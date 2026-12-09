@@ -17,7 +17,7 @@
 | `E2E_BASE_URL` | Vhost to test against | `https://vendix.com` |
 | `E2E_EMAIL`    | Demo-account email | — |
 | `E2E_PASSWORD` | Demo-account password | — |
-| `E2E_ORG_SLUG` | Organization slug (used by the legacy `.e2e.js` runner) | `roku` |
+| `E2E_ORG_SLUG` | Organization slug of the login form, when it asks for one | `roku` |
 
 Specs short-circuit with `test.skip()` when `E2E_EMAIL` / `E2E_PASSWORD`
 are missing, so a credential-less run never reports a false PASS.
@@ -35,9 +35,9 @@ npx playwright install --with-deps chromium
 E2E_EMAIL=demo@vendix.com E2E_PASSWORD=**** \
   npx playwright test
 
-# 3. Run only the Hub specs:
+# 3. Run only the print templates list specs:
 E2E_EMAIL=demo@vendix.com E2E_PASSWORD=**** \
-  npx playwright test print-formats-hub
+  npx playwright test templates-print-list
 
 # 4. Run against staging:
 E2E_BASE_URL=https://staging.vendix.com \
@@ -49,7 +49,7 @@ E2E_BASE_URL=https://staging.vendix.com \
 
 | File | Purpose |
 |------|---------|
-| `print-formats-hub.spec.ts`    | Hub load + card-grouping + click-through |
+| `templates-print-list.spec.ts` | Configuración → Plantillas → impresión: redirect, tabs, cards, search, open editor |
 | `print-formats-editor.spec.ts` | Editor preview iframe + save round-trip |
 | `fixtures/demo-account.ts`     | `DEMO_ACCOUNT` credential loader |
 | `../playwright.config.ts`      | Playwright config (`baseURL`, projects, reporters) |
@@ -61,6 +61,3 @@ E2E_BASE_URL=https://staging.vendix.com \
 - Specs follow the `how-to-test` rule of thumb: at least one Happy Path;
   Sad Path / Brute-Force variants can be added under the same describe
   block in future P-rounds.
-- The legacy `.e2e.js` runner (`print-formats-hub.e2e.js`) is kept for
-  environments that cannot install `@playwright/test`; it uses
-  `PLAYWRIGHT_MODULE` to point at a global install.

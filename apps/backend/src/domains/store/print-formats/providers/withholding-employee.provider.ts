@@ -221,12 +221,12 @@ export class WithholdingEmployeeCertificateDataProvider implements IDocumentData
 
   getAvailableTokens(): PrintTokenDefinition[] {
     return [
-      { token: '{{ document.number }}', path: 'document.number', description: 'Número del certificado laboral', example: 'WH-EMP-2026-0001' },
-      { token: '{{ customer.name }}', path: 'customer.name', description: 'Nombre del empleado', example: 'Juan Pérez' },
-      { token: '{{ customer.address }}', path: 'customer.address', description: 'Dirección del empleado', example: 'Calle 80 # 10-20, Bogotá D.C.' },
-      { token: '{{ customer.tax_id }}', path: 'customer.tax_id', description: 'Cédula del empleado', example: '79.123.456' },
-      { token: '{{ totals.grand_total }}', path: 'totals.grand_total_formatted', description: 'Total retenido al empleado', example: '$1.500.000' },
-      { token: '{{ year }}', path: 'custom_variables.year', description: 'Periodo gravable', example: '2026' },
+      { token: '{{document.number}}', path: 'document.number', description: 'Número del certificado laboral', example: 'WH-EMP-2026-0001' },
+      { token: '{{customer.name}}', path: 'customer.name', description: 'Nombre del empleado', example: 'Juan Pérez' },
+      { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección del empleado', example: 'Calle 80 # 10-20, Bogotá D.C.' },
+      { token: '{{customer.tax_id}}', path: 'customer.tax_id', description: 'Cédula del empleado', example: '79.123.456' },
+      { token: '{{totals.grand_total_formatted}}', path: 'totals.grand_total_formatted', description: 'Total retenido al empleado', example: '$1.500.000' },
+      { token: '{{custom_variables.year}}', path: 'custom_variables.year', description: 'Periodo gravable', example: '2026' },
     ];
   }
 

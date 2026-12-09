@@ -1,0 +1,456 @@
+@let f = flow();
+<div class="flex flex-col gap-4 px-3 pb-4 pt-1 md:px-4" [attr.aria-busy]="busy()">
+  @if (f.lock) {
+    <app-alert-banner variant="info" icon="lock">
+      {{ f.lock.reason }} {{ lockHint() }}
+    </app-alert-banner>
+  }
+
+  @if (f.needs_attention) {
+    <app-alert-banner variant="warning" icon="alert-triangle" heading="Requiere atención">
+      {{ attentionText() }} Este aviso dejó de enviarse por WhatsApp; el correo sigue saliendo.
+      Vuelve solo cuando se resuelve la causa (Meta aprueba de nuevo la plantilla, se reconecta el
+      número o se asignan sus variables); también puedes elegir otra plantilla y volver a activar WhatsApp.
+    </app-alert-banner>
+  }
+
+  @if (forbiddenListNames().length) {
+    <app-alert-banner variant="info" icon="lock">
+      No tienes permiso para ver {{ forbiddenListNames().join(' ni ') }}: lo que ya está guardado se
+      mantiene.
+    </app-alert-banner>
+  }
+
+  @if (failedLists().length) {
+    <app-alert-banner variant="warning" icon="alert-triangle">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="min-w-0 flex-1">
+          No se pudieron cargar las {{ failedLists().join(' y ') }}: lo que ves puede estar incompleto.
+        </span>
+        <app-button variant="outline" size="sm" (clicked)="retryChoices.emit()">
+          <app-icon name="refresh-cw" [size]="14" slot="icon" />
+          Reintentar
+        </app-button>
+      </div>
+    </app-alert-banner>
+  }
+
+  <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+    <!-- Campana y sonido (personal) -->
+    @if (isAdmin() && f.channels.in_app) {
+      <section class="flex flex-col gap-3 rounded-xl border border-border p-3">
+        <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          <app-icon name="bell" [size]="14" class="text-text-secondary" />
+          En la aplicación
+        </h4>
+        <div class="flex items-center justify-between gap-3">
+          <span class="text-sm text-text-secondary">Mostrar en la campana</span>
+          <app-toggle
+            [checked]="f.in_app"
+            [disabled]="blocked() || !f.enabled || (locked() && f.in_app)"
+            ariaLabel="Mostrar en la campana"
+            (changed)="setInApp($event)"
+          />
+        </div>
+        @if (takesSound()) {
+          <div class="flex items-end gap-2">
+            <div class="min-w-0 flex-1">
+              <app-selector
+                label="Sonido"
+                size="sm"
+                [options]="soundOptions()"
+                [value]="f.sound"
+                [disabled]="blocked()"
+                (valueChange)="setSound($event)"
+              />
+            </div>
+            <app-button
+              variant="outline"
+              size="sm"
+              [disabled]="soundsMuted() || !effectiveSound()"
+              ariaLabel="Escuchar el sonido de este aviso"
+              (clicked)="listen()"
+            >
+              <app-icon name="play" [size]="14" slot="icon" />
+              Escuchar
+            </app-button>
+          </div>
+          @if (soundsMuted()) {
+            <p class="text-xs text-text-secondary">
+              Los sonidos están silenciados en Preferencias generales: el aviso llega sin audio.
+            </p>
+          }
+        }
+      </section>
+    }
+
+    <!-- Campana del cliente -->
+    @if (!isAdmin() && f.channels.in_app) {
+      <section class="flex flex-col gap-2 rounded-xl border border-border p-3">
+        <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          <app-icon name="bell" [size]="14" class="text-text-secondary" />
+          En la cuenta del cliente
+        </h4>
+        <p class="text-xs text-text-secondary">
+          Le aparece al cliente en las notificaciones de su cuenta en la tienda en línea mientras el aviso esté activo.
+        </p>
+      </section>
+    }
+
+    <!-- Correo -->
+    @if (f.channels.email) {
+      <section class="flex flex-col gap-3 rounded-xl border border-border p-3">
+        <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          <app-icon name="mail" [size]="14" class="text-text-secondary" />
+          Correo electrónico
+        </h4>
+        <div class="flex items-center justify-between gap-3">
+          <span class="text-sm text-text-secondary">Enviar por correo</span>
+          <app-toggle
+            [checked]="f.email_enabled"
+            [disabled]="blocked() || !f.enabled || (emailLocked() && f.email_enabled)"
+            ariaLabel="Enviar por correo"
+            (changed)="setEmail($event)"
+          />
+        </div>
+        @if (f.templates) {
+          @if (emailListState() === 'loading') {
+            <p class="text-xs text-text-secondary">Cargando plantillas…</p>
+          }
+          <div class="flex items-end gap-2">
+            <div class="min-w-0 flex-1">
+              <app-selector
+                label="Mensaje"
+                size="sm"
+                [options]="emailTemplateOptions()"
+                [value]="emailTemplateValue()"
+                [disabled]="blocked()"
+                (valueChange)="setEmailTemplate($event)"
+              />
+            </div>
+            <app-button
+              variant="outline"
+              size="sm"
+              [disabled]="(emailTemplateValue() === 0 && !f.default_email) || emailPreviewForbidden()"
+              [ariaLabel]="emailPreviewLabel()"
+              [title]="emailPreviewLabel()"
+              (clicked)="previewOpen.set(true)"
+            >
+              <app-icon name="eye" [size]="14" slot="icon" />
+              Vista previa
+            </app-button>
+          </div>
+          @if (requiredVariables().length) {
+            <p class="text-xs text-text-secondary">
+              La plantilla debe usar
+              @for (variable of requiredVariables(); track variable.token; let last = $last) {
+                <code class="rounded bg-surface-secondary px-1">{{ tokenText(variable.token) }}</code>
+                ({{ variable.label }}){{ last ? '.' : ',' }}
+              }
+              Sin esa variable se envía el correo de siempre.
+            </p>
+          }
+          <a
+            class="inline-flex w-fit items-center gap-1 text-xs font-medium text-primary hover:underline"
+            routerLink="/admin/settings/templates/email"
+          >
+            <app-icon name="external-link" [size]="12" />
+            Crear o editar plantillas de correo
+          </a>
+          @if (f.email_note) {
+            <p class="flex items-start gap-1.5 text-xs text-text-secondary">
+              <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+              <span>{{ f.email_note }}</span>
+            </p>
+          }
+        } @else if (f.email_note) {
+          <p class="flex items-start gap-1.5 text-xs text-text-secondary">
+            <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+            <span>{{ f.email_note }}</span>
+          </p>
+        } @else if (isAdmin()) {
+          <p class="text-xs text-text-secondary">
+            Este correo lo arma el módulo que lo envía; cada persona puede apagarlo en sus preferencias.
+          </p>
+        }
+      </section>
+    } @else if (f.email_note) {
+      <!-- Correo que Vendix envía a la organización: no se configura por tienda. -->
+      <section class="flex flex-col gap-3 rounded-xl border border-border p-3">
+        <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          <app-icon name="mail" [size]="14" class="text-text-secondary" />
+          Correo electrónico
+        </h4>
+        <p class="flex items-start gap-1.5 text-xs text-text-secondary">
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+          <span>{{ f.email_note }}</span>
+        </p>
+      </section>
+    }
+
+    <!-- WhatsApp (clientes) -->
+    @if (f.channels.whatsapp) {
+      <section class="flex flex-col gap-3 rounded-xl border border-border p-3">
+        <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          <app-icon name="message-circle" [size]="14" class="text-text-secondary" />
+          WhatsApp
+        </h4>
+        @if (!whatsappConnected()) {
+          <div class="flex items-center justify-between gap-3 opacity-60">
+            <span class="text-sm text-text-secondary">Enviar por WhatsApp</span>
+            <app-toggle [checked]="false" [disabled]="true" ariaLabel="Enviar por WhatsApp" />
+          </div>
+          <p class="text-sm text-text-secondary">Conecta WhatsApp para usar este canal</p>
+          <a
+            class="inline-flex w-fit items-center gap-1 text-xs font-medium text-primary hover:underline"
+            routerLink="/admin/integrations/channels"
+          >
+            <app-icon name="external-link" [size]="12" />
+            Conectar WhatsApp
+          </a>
+        } @else {
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-sm text-text-secondary">Enviar por WhatsApp</span>
+            <app-toggle
+              [checked]="f.whatsapp_enabled"
+              [disabled]="blocked() || !f.enabled || (!f.whatsapp_enabled && !!whatsappBlocker())"
+              ariaLabel="Enviar por WhatsApp"
+              (changed)="setWhatsapp($event)"
+            />
+          </div>
+          @if (!f.whatsapp_enabled && whatsappBlocker(); as blocker) {
+            <p class="flex items-start gap-1.5 text-xs text-text-secondary">
+              <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+              <span>{{ blocker }}</span>
+            </p>
+          }
+          @if (f.template_source === 'product') {
+            <p class="flex items-start gap-1.5 text-xs text-text-secondary">
+              <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+              <span>La plantilla de WhatsApp se elige en la ficha de cada producto o servicio.</span>
+            </p>
+          } @else {
+            @if (whatsappListState() === 'loading') {
+              <p class="text-xs text-text-secondary">Cargando plantillas…</p>
+            }
+            <app-selector
+              label="Plantilla de WhatsApp"
+              size="sm"
+              [options]="whatsappOptions()"
+              [value]="whatsappTemplateId() ?? 0"
+              [disabled]="blocked()"
+              [helpText]="whatsappTemplateHelp()"
+              (valueChange)="setWhatsappTemplate($event)"
+            />
+            @if (whatsappVariables().length) {
+              <div class="flex flex-col gap-2">
+                <span class="text-xs font-medium text-text-primary">Qué dato del aviso va en cada variable</span>
+                @for (variable of whatsappVariables(); track variable.key) {
+                  <div class="flex items-end gap-2">
+                    <app-icon
+                      [name]="variable.assigned ? 'check' : 'alert-triangle'"
+                      [size]="14"
+                      class="mb-2.5 shrink-0"
+                      [class]="variable.assigned ? 'text-success' : 'text-warning'"
+                    />
+                    <app-selector
+                      class="min-w-0 flex-1"
+                      size="sm"
+                      [label]="'Variable ' + variable.position"
+                      [options]="variable.options"
+                      [value]="variable.token"
+                      [disabled]="blocked()"
+                      (valueChange)="setVariable(variable.key, $event)"
+                    />
+                  </div>
+                }
+                <p class="text-xs text-text-secondary">
+                  La asignación se guarda en la plantilla: también la usan los demás avisos y las campañas con esta plantilla,
+                  y no se puede quitar un dato que otro aviso con WhatsApp activo necesita.
+                  Para guardar, cada variable necesita un dato del aviso.
+                </p>
+                @if (variablesDirty() && variablesSaveBlocker(); as blocker) {
+                  <p class="flex items-start gap-1.5 text-xs text-warning">
+                    <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0" />
+                    <span>{{ blocker }}</span>
+                  </p>
+                }
+                <div class="flex justify-end">
+                  <app-button
+                    variant="primary"
+                    size="sm"
+                    [disabled]="blocked() || !variablesDirty() || !!variablesSaveBlocker()"
+                    (clicked)="saveVariables()"
+                  >
+                    <app-icon name="save" [size]="14" slot="icon" />
+                    Guardar variables
+                  </app-button>
+                </div>
+              </div>
+            }
+            @if (unusableWhatsappTemplates().length) {
+              <div class="flex flex-col gap-1">
+                <span class="text-xs font-medium text-text-primary">No disponibles</span>
+                <ul class="flex flex-col gap-1">
+                  @for (template of unusableWhatsappTemplates(); track template.id) {
+                    <li class="flex flex-wrap items-center gap-2 text-xs text-text-secondary opacity-70">
+                      <span>{{ template.name }}</span>
+                      <app-badge variant="neutral" size="xs" badgeStyle="outline">{{ template.state }}</app-badge>
+                      @if (template.detail) {
+                        <span>{{ template.detail }}</span>
+                      }
+                    </li>
+                  }
+                </ul>
+              </div>
+            }
+            <a
+              class="inline-flex w-fit items-center gap-1 text-xs font-medium text-primary hover:underline"
+              routerLink="/admin/customers/whatsapp-templates"
+            >
+              <app-icon name="external-link" [size]="12" />
+              Crear o editar plantillas de WhatsApp
+            </a>
+          }
+        }
+      </section>
+    }
+
+    <!-- Quién lo recibe (personal) -->
+    @if (isAdmin()) {
+      <section class="flex flex-col gap-3 rounded-xl border border-border p-3">
+        <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          <app-icon name="users" [size]="14" class="text-text-secondary" />
+          Quién lo recibe
+        </h4>
+        <p class="text-xs text-text-secondary">{{ recipientsText() }}</p>
+        @if (canChooseRecipients()) {
+          <app-multi-selector
+            label="Roles"
+            size="sm"
+            placeholder="Todo el personal"
+            [options]="roleOptions()"
+            [ngModel]="roleDraft()"
+            [disabled]="blocked()"
+            (valueChange)="setRoles($event)"
+          />
+          <div class="flex flex-col gap-1">
+            <span class="text-sm font-medium text-text-primary">Personas</span>
+            <app-store-user-multi-select
+              lookupMode="staff"
+              placeholder="Buscar a alguien del equipo..."
+              [ngModel]="userDraft()"
+              [disabled]="blocked()"
+              (ngModelChange)="setUsers($event)"
+            />
+          </div>
+          <div class="flex flex-wrap justify-end gap-2">
+            @if (f.recipients) {
+              <app-button variant="ghost" size="sm" [disabled]="blocked()" (clicked)="resetRecipients()">
+                <app-icon name="rotate-ccw" [size]="14" slot="icon" />
+                {{ recipientsResetLabel() }}
+              </app-button>
+            }
+            <app-button
+              variant="primary"
+              size="sm"
+              [disabled]="blocked() || !recipientsDirty()"
+              (clicked)="saveRecipients()"
+            >
+              <app-icon name="save" [size]="14" slot="icon" />
+              Guardar destinatarios
+            </app-button>
+          </div>
+        }
+      </section>
+    }
+
+    <!-- Parámetros propios -->
+    @if (f.params.length) {
+      <section class="flex flex-col gap-3 rounded-xl border border-border p-3">
+        <h4 class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          <app-icon name="sliders-horizontal" [size]="14" class="text-text-secondary" />
+          Ajustes del aviso
+        </h4>
+        @for (param of f.params; track param.key) {
+          <app-input
+            type="number"
+            size="sm"
+            [label]="param.unit ? param.label + ' (' + param.unit + ')' : param.label"
+            [min]="param.min"
+            [max]="param.max"
+            [step]="param.type === 'decimal' ? 'any' : 1"
+            [ngModel]="paramDraft()[param.key]"
+            [error]="paramErrors()[param.key]"
+            [helperText]="'Entre ' + param.min + ' y ' + param.max + '.'"
+            [disabled]="blocked()"
+            (ngModelChange)="setParam(param.key, $event)"
+          />
+        }
+        <div class="flex justify-end">
+          <app-button
+            variant="primary"
+            size="sm"
+            [disabled]="blocked() || !paramsDirty() || !paramsValid()"
+            (clicked)="saveParams()"
+          >
+            <app-icon name="save" [size]="14" slot="icon" />
+            Guardar ajustes
+          </app-button>
+        </div>
+      </section>
+    }
+  </div>
+
+  <!-- Enviar prueba -->
+  @if (f.channels.email || (f.channels.whatsapp && whatsappConnected())) {
+    <div class="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+      <span class="text-sm text-text-secondary">Enviar prueba a tu correo o a tu WhatsApp:</span>
+      @if (f.channels.email) {
+        <app-button
+          variant="outline"
+          size="sm"
+          [disabled]="blocked() || testing()"
+          ariaLabel="Probar correo: envía el correo de este aviso a tu correo"
+          (clicked)="test.emit('email')"
+        >
+          <app-icon name="send" [size]="14" slot="icon" />
+          Probar correo
+        </app-button>
+      }
+      @if (f.channels.whatsapp && whatsappConnected() && f.template_source !== 'product') {
+        <app-button
+          variant="outline"
+          size="sm"
+          [disabled]="blocked() || testing() || !whatsappTemplateId()"
+          [ariaLabel]="whatsappTemplateId() ? 'Probar WhatsApp: envía el WhatsApp de este aviso a tu teléfono' : 'Probar WhatsApp: elige primero una plantilla'"
+          (clicked)="test.emit('whatsapp')"
+        >
+          <app-icon name="send" [size]="14" slot="icon" />
+          Probar WhatsApp
+        </app-button>
+      }
+      @if (f.channels.whatsapp && whatsappConnected() && f.template_source === 'product') {
+        <p class="flex w-full items-start gap-1.5 text-xs text-text-secondary">
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+          <span>La prueba de WhatsApp de este aviso se hace desde la ficha de cada producto, donde se asigna su plantilla.</span>
+        </p>
+      }
+      @if (emailTestHint(); as hint) {
+        <p class="flex w-full items-start gap-1.5 text-xs text-text-secondary">
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0" />
+          <span>{{ hint }}</span>
+        </p>
+      }
+    </div>
+  }
+</div>
+
+@if (previewOpen()) {
+  <app-notification-flow-email-preview
+    [(isOpen)]="previewOpen"
+    [templateId]="emailTemplateValue()"
+    [flowKey]="flow().key"
+    [variables]="flow().variables"
+  />
+}

@@ -1,13 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { TemplateAssignmentsService } from './template-assignments.service';
 import {
-  AutomaticEmailKey,
   TemplateAssignmentScope,
   TemplateChannel,
-  TemplateContextRefs,
   TemplateDispatchRequest,
   TemplateDispatchResult,
-  TemplateRecipient,
   TemplateSender,
 } from './template-flows.types';
 
@@ -61,70 +58,8 @@ export class TemplateDispatchService {
       this.logger.error(
         `Template ${request.templateId} (${request.channel}) failed for store ${request.storeId}: ${reason}`,
       );
-      return { sent: false, channel: request.channel, reason };
+      // The raw text stays in the log: callers may hand the reason to a browser.
+      return { sent: false, channel: request.channel, reason: 'provider_error' };
     }
-  }
-
-  /**
-   * Trigger helper: resolves every enabled assignment of a flow (one per
-   * channel) and dispatches it. No assignment → nothing happens (today's
-   * behaviour).
-   */
-  async dispatchAssigned(params: {
-    storeId: number;
-    scope: TemplateAssignmentScope;
-    scopeRef: string | number;
-    recipient: TemplateRecipient;
-    context?: TemplateContextRefs;
-    required_tokens?: readonly string[];
-  }): Promise<TemplateDispatchResult[]> {
-    const rows = await this.assignments
-      .resolveAll(params.storeId, params.scope, params.scopeRef)
-      .catch((error) => {
-        this.logger.error(`Could not resolve template assignments: ${error?.message ?? error}`);
-        return [];
-      });
-    const results: TemplateDispatchResult[] = [];
-    for (const row of rows) {
-      results.push(
-        await this.dispatch({
-          storeId: params.storeId,
-          channel: row.channel,
-          templateId: row.template_id,
-          recipient: params.recipient,
-          context: params.context,
-          source: `${params.scope}:${params.scopeRef}`,
-          required_tokens: params.required_tokens,
-        }),
-      );
-    }
-    return results;
-  }
-
-  /**
-   * Existing automatic customer emails (reminders, confirmations…): sends the
-   * template assigned to `automatic_email:<key>` when its switch is on.
-   * Returns true only when that template email actually went out; the caller
-   * then skips its fixed email. False (no assignment, switch off, template
-   * gone, send failed) → the caller sends its usual email, as always.
-   */
-  async dispatchAutomaticEmail(params: {
-    storeId: number;
-    key: AutomaticEmailKey;
-    recipient: TemplateRecipient;
-    context?: TemplateContextRefs;
-    /** See {@link TemplateDispatchRequest.required_tokens}. */
-    required_tokens?: readonly string[];
-  }): Promise<boolean> {
-    if (!params.storeId) return false;
-    const results = await this.dispatchAssigned({
-      storeId: params.storeId,
-      scope: 'automatic_email',
-      scopeRef: params.key,
-      recipient: params.recipient,
-      context: params.context,
-      required_tokens: params.required_tokens,
-    }).catch(() => [] as TemplateDispatchResult[]);
-    return results.some((result) => result.channel === 'email' && result.sent);
   }
 }

@@ -719,11 +719,13 @@
               <app-icon name="stethoscope" [size]="15"></app-icon>
               {{ consultationButtonLabel() }}
             </button>
-          } @else {
+          } @else if (!activeSessionId()) {
             <button class="btn-footer primary" [disabled]="checkingIn()" (click)="startBooking()">
               <app-icon name="play" [size]="15"></app-icon>
               Iniciar
             </button>
+          } @else if (!showStationAccess()) {
+            <span class="station-note" data-testid="station-in-progress-note">En atención en la estación</span>
           }
           @if (canCheckIn()) {
             <button class="btn-footer success-outline" [disabled]="checkingIn()" (click)="checkIn()">
@@ -752,11 +754,13 @@
               <app-icon name="stethoscope" [size]="15"></app-icon>
               {{ consultationButtonLabel() }}
             </button>
-          } @else {
+          } @else if (!activeSessionId()) {
             <button class="btn-footer primary" [disabled]="checkingIn()" (click)="startBooking()">
               <app-icon name="play" [size]="15"></app-icon>
               Iniciar
             </button>
+          } @else if (!showStationAccess()) {
+            <span class="station-note" data-testid="station-in-progress-note">En atención en la estación</span>
           }
         } @else if (f.status === 'in_progress') {
           <button class="btn-footer ghost" (click)="closed.emit()">Cerrar</button>
@@ -769,6 +773,12 @@
           <button class="btn-footer success" [disabled]="completing()" (click)="completeBooking()">
             <app-icon name="check-circle" [size]="15"></app-icon>
             Completar
+          </button>
+        }
+        @if (showStationAccess()) {
+          <button class="btn-footer primary" data-testid="go-to-station" (click)="goToStation()">
+            <app-icon name="warehouse" [size]="15"></app-icon>
+            Ir a la estación
           </button>
         }
       </div>

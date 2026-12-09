@@ -232,6 +232,11 @@ export interface KitchenTicket {
      */
     table_note?: string | null;
     users?: { first_name: string; last_name: string } | null;
+    /**
+     * QUI-1192 — station attention that owns the order (its account fires
+     * like a table). The KDS labels the ticket "Estación <nombre>".
+     */
+    service_session?: { id: number; station?: { id: number; name: string } | null } | null;
   } | null;
   /**
    * QUI-756 — rótulo humano de la mesa, anidado por `KITCHEN_TICKET_INCLUDE`

@@ -2486,6 +2486,22 @@ describe('PaymentsService', () => {
         (sessionsService.getActiveSession as jest.Mock).mockResolvedValue({ id: 5 });
       });
 
+      it('stores the optional initial payment reference trimmed, and omits it when blank', async () => {
+        const withRef = buildDb('bank_transfer');
+        await run(
+          dtoFor('free', { initial_payment_bank_account_id: 12, initial_payment_reference: '  TRX-77 ' }),
+          withRef,
+        );
+        expect(withRef.payments.create.mock.calls[0][0].data.gateway_response.reference).toBe('TRX-77');
+
+        const blank = buildDb('bank_transfer');
+        await run(
+          dtoFor('free', { initial_payment_bank_account_id: 12, initial_payment_reference: '   ' }),
+          blank,
+        );
+        expect(blank.payments.create.mock.calls[0][0].data.gateway_response).not.toHaveProperty('reference');
+      });
+
       it('libre + transferencia con cuenta: registra el pago con la cuenta validada, baja el saldo y lo devuelve para el asiento', async () => {
         const db = buildDb('bank_transfer');
 
@@ -8207,6 +8223,32 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
     const { client } = inMemoryTx();
     await service.createOrUpdateOrderFromPos(client, dto(overrides), user).catch(() => undefined);
     expect(lineBookings.createForOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ paidNow }));
+  });
+
+  it('QUI-1193: el anticipo de la estación del bloque de reserva viaja a createForOrder con el recolector de eventos', async () => {
+    const deposit = { amount: 300000, method: 'cash', request_id: 'pos-dep-0001' };
+    const events: unknown[] = [];
+    const { client } = inMemoryTx();
+    lineBookings.createForOrder.mockImplementation(async (_tx: unknown, input: { depositEvents?: unknown[] }) => {
+      input.depositEvents?.push({ deposit_id: 1 });
+      return [501];
+    });
+
+    await service.createOrUpdateOrderFromPos(
+      client,
+      dto({ items: [serviceItem(10, { ...stationBooking, deposit })] }),
+      user,
+      events,
+    );
+
+    expect(lineBookings.createForOrder).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        depositEvents: events,
+        lines: [expect.objectContaining({ booking: { ...stationBooking, deposit } })],
+      }),
+    );
+    expect(events).toEqual([{ deposit_id: 1 }]);
   });
 
   it('crea la reserva con estación en la misma transacción, pasa la puerta de estación y la liga a la orden', async () => {

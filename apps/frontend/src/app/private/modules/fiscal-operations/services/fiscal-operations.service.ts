@@ -11,7 +11,6 @@ import {
   FiscalConfigChecklist,
   FiscalDataEnvelope,
   FiscalEvidence,
-  FiscalFlowState,
   FiscalObligation,
   FiscalOperationEvent,
   FiscalOverview,
@@ -344,23 +343,6 @@ export class FiscalOperationsService {
   // -------------------------------------------------------------------------
   // Centro Fiscal — append-only
   // -------------------------------------------------------------------------
-
-  /** Estado vivo del pipeline fiscal del período (ventas/compras/nómina + convergencia). */
-  getFlowState(
-    scope: FiscalApiScope,
-    params: { year: number; month: number; store_id?: number },
-  ): Observable<ApiResponse<FiscalFlowState>> {
-    let httpParams = new HttpParams()
-      .set('year', String(params.year))
-      .set('month', String(params.month));
-    if (params.store_id !== undefined && params.store_id !== null) {
-      httpParams = httpParams.set('store_id', String(params.store_id));
-    }
-    return this.http.get<ApiResponse<FiscalFlowState>>(
-      this.getApiUrl(scope, 'flow-state'),
-      { params: httpParams },
-    );
-  }
 
   /** Checklist de configuración fiscal con % de completitud. */
   getConfigChecklist(

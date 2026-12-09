@@ -119,4 +119,20 @@ describe('PANEL_UI_FALLBACK ↔ APP_MODULES drift', () => {
     expect(mergePanelUiSoft({}, defaults, ['manager']).ORG_ADMIN?.invoicing).toBeUndefined();
     expect(computeNewPanelUiKeys(defaults, {}, ['owner']).ORG_ADMIN).toContain('invoicing');
   });
+
+  it('QUI-1199: Configuración → Plantillas (`settings_templates`) viene encendida por defecto en STORE_ADMIN y respeta un false explícito', async () => {
+    const service = new DefaultPanelUIService({
+      default_templates: {
+        findFirst: jest.fn().mockResolvedValue({ template_data: { panel_ui: { STORE_ADMIN: {} } } }),
+      },
+    } as unknown as GlobalPrismaService);
+    const defaults = (await service.generatePanelUI('STORE_ADMIN')).panel_ui;
+
+    expect(defaults.STORE_ADMIN.settings_templates).toBe(true);
+    expect(mergePanelUiSoft({}, defaults, ['owner']).STORE_ADMIN.settings_templates).toBe(true);
+    expect(
+      mergePanelUiSoft({ STORE_ADMIN: { settings_templates: false } }, defaults, ['owner']).STORE_ADMIN
+        .settings_templates,
+    ).toBe(false);
+  });
 });

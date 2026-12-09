@@ -6,6 +6,7 @@ import {
   HostListener,
   inject,
   DestroyRef,
+  viewChild,
   viewChildren,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -608,6 +609,7 @@ export function resolvePosPaymentCustomerName(
         (tableSessionOpened)="onPaymentTableSessionOpened($event)"
         (draftSaved)="onCreateOrderConfirmed($event)"
         (editorUpdated)="onEditorUpdated($event)"
+        (editReservation)="onEditReservation($event)"
       ></app-pos-checkout-shell>
 
       <app-pos-order-confirmation
@@ -616,6 +618,7 @@ export function resolvePosPaymentCustomerName(
         (closed)="onOrderConfirmationClosed()"
         (newSale)="onStartNewSale()"
         (viewDetail)="onViewOrderDetail($event)"
+        (collectBalance)="onCollectBalance($event)"
       ></app-pos-order-confirmation>
 
       <!-- Cash Register Modals -->
@@ -943,8 +946,6 @@ export class PosComponent {
   cartBookingsFromChild = signal<Map<string, any>>(new Map());
 
   onBookingsChanged(map: Map<string, any>): void {
-    const sz = map ? map.size : -1;
-    console.log('POS-DBG onBookingsChanged size=', sz);
     this.cartBookingsFromChild.set(new Map(map ?? []));
   }
 
@@ -1223,6 +1224,10 @@ export class PosComponent {
    * variant-selection methods so stock validation, variant mapping, sourcing
    * fallback and success/error toasts stay consistent with a manual tap.
    */
+  /** Desktop cart and mobile cart modal: both own the existing booking scheduler. */
+  private readonly desktopCart = viewChild(PosCartComponent);
+  private readonly mobileCartModal = viewChild(PosCartModalComponent);
+
   private readonly productSelectionList = viewChildren(
     PosProductSelectionComponent,
   );
@@ -3275,6 +3280,48 @@ export class PosComponent {
     // CP-pos-checkout-enter-focus (step A.2) — venta terminada: el foco
     // vuelve al buscador (la confirmación, si abrió, re-enfoca al cerrarse).
     this.focusSearchSoon();
+  }
+
+  /**
+   * «Cobrar saldo» from the confirmation of an order left with a balance (abono):
+   * loads the order and opens the existing flow/pay charge modal.
+   */
+  onCollectBalance(event: { orderId: string; balance: number }): void {
+    this.ordersService
+      .getOrderById(event.orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response: any) => {
+          const order: Order | null = response?.data || response || null;
+          if (!order?.id) {
+            this.toastService.error('No se pudo cargar la orden para cobrar el saldo.');
+            return;
+          }
+          this.readyToPayOrder.set(order);
+          this.showOrderConfirmation.set(false);
+          this.completedOrder.set(null);
+          this.fetchPaymentMethodsCatalog();
+          this.chargeModalOpen.set(true);
+        },
+        error: () => {
+          this.toastService.error('No se pudo cargar la orden para cobrar el saldo.');
+        },
+      });
+  }
+
+  /**
+   * «Editar reserva» from the checkout panel: the booking is scheduled outside the
+   * checkout, so close it and open the existing scheduler for that cart line.
+   */
+  onEditReservation(item: CartItem): void {
+    this.showCheckoutModal.set(false);
+    if (this.isMobile() || this.isTablet()) {
+      this.showCartModal.set(true);
+      // The modal mounts on the next render; open its scheduler for the line right after.
+      setTimeout(() => this.mobileCartModal()?.openScheduler(item), 0);
+      return;
+    }
+    this.desktopCart()?.openScheduler(item);
   }
 
   onOrderConfirmationClosed(): void {

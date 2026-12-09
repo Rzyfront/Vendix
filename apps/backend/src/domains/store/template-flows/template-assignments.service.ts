@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { template_assignments } from '@prisma/client';
+import { Prisma, template_assignments } from '@prisma/client';
+import { lockTemplateRow } from '../templates/core/template-row-lock';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -13,6 +14,10 @@ import {
 } from './template-flows.types';
 import { waTemplateSendBlocker } from '../customers/crm/templates/whatsapp-templates';
 import { waTemplateStoredFiles } from './carousel-media';
+import {
+  getNotificationFlow,
+  notificationFlowTemplateScope,
+} from '../notifications/flows/notification-flow-catalog';
 
 /** `scope_ref` of a workflow node: `<definition_id>:<node_key>`. */
 export const WORKFLOW_NODE_REF = /^\d{1,10}:[A-Za-z0-9_-]{1,60}$/;
@@ -29,6 +34,12 @@ export function isValidScopeRef(scope: TemplateAssignmentScope, scopeRef: string
       return (AUTOMATIC_EMAIL_KEYS as readonly string[]).includes(scopeRef);
     case 'workflow_node':
       return WORKFLOW_NODE_REF.test(scopeRef);
+    case 'notification_flow': {
+      // QUI-1196: only flows that keep their template here (not the ones
+      // still under `order_event` / `automatic_email`).
+      const flow = getNotificationFlow(scopeRef);
+      return !!flow && notificationFlowTemplateScope(flow)?.scope === 'notification_flow';
+    }
     default:
       return false;
   }
@@ -75,52 +86,73 @@ export class TemplateAssignmentsService {
     });
   }
 
-  async upsert(input: UpsertTemplateAssignmentInput): Promise<template_assignments | null> {
+  /**
+   * `tx`: the caller's transaction (the notice flows save the assignment and
+   * the flow row together). Inside it a lost double-click race aborts the
+   * whole save instead of recovering, so the person retries.
+   */
+  async upsert(
+    input: UpsertTemplateAssignmentInput,
+    tx?: Prisma.TransactionClient,
+  ): Promise<template_assignments | null> {
+    const db = tx ?? this.prisma;
     const storeId = this.storeId();
     const scopeRef = String(input.scope_ref ?? '').trim();
     if (!scopeRef || scopeRef.length > 100 || !isValidScopeRef(input.scope, scopeRef)) {
       throw new VendixHttpException(ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID);
     }
-    const current = await this.prisma.template_assignments.findFirst({
-      where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
-    });
+    // `tx` is the store-scoped transaction client; the store is also named
+    // explicitly, so a save never reads or touches another store's row.
+    const key = { store_id: storeId, scope: input.scope, scope_ref: scopeRef, channel: input.channel };
+    const current = await db.template_assignments.findFirst({ where: key });
 
     if (input.template_id === null) {
-      if (current) {
-        await this.prisma.template_assignments.delete({ where: { id: current.id } });
-      }
+      if (current) await db.template_assignments.deleteMany({ where: key });
       return null;
     }
 
     await this.assertTemplateOwned(storeId, input.channel, input.template_id);
+    // QUI-1199: choosing a switched-off WhatsApp template would send nothing
+    // without warning. Keeping the one already assigned stays allowed.
+    if (input.channel === 'whatsapp' && current?.template_id !== input.template_id) {
+      await this.assertWhatsappTemplateActive(storeId, input.template_id);
+    }
     const enabled = input.enabled ?? current?.enabled ?? false;
+    const templateId = input.template_id;
+    const where = { store_id: storeId, scope: input.scope, scope_ref: scopeRef, channel: input.channel };
 
-    const update = (id: number) =>
-      this.prisma.template_assignments.update({
-        where: { id },
-        data: { template_id: input.template_id!, enabled, updated_at: new Date() },
-      });
-    if (current) return update(current.id);
+    // r9 H11: the write happens with the template row locked FOR SHARE. A
+    // delete of that template locks it FOR UPDATE and counts its uses after
+    // the lock, so one of the two waits: never an assignment switched on
+    // towards a template that no longer exists (no FK stops it).
+    // QUI-1196: with the caller's `tx` the lock and the write join that
+    // transaction (the notice flow and its assignment save together).
+    const body = async (client: Prisma.TransactionClient) => {
+      const table = input.channel === 'whatsapp' ? 'crm_message_templates' : 'email_templates';
+      if (!(await lockTemplateRow(client, table, templateId, 'share'))) {
+        throw new VendixHttpException(
+          input.channel === 'whatsapp' ? ErrorCodes.CRM_WA_TEMPLATE_001 : ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND,
+        );
+      }
+      // Inside a transaction the client is not store-scoped: name the store.
+      const row = await client.template_assignments.findFirst({ where, select: { id: true } });
+      if (row) {
+        return client.template_assignments.update({
+          where: { id: row.id, store_id: storeId },
+          data: { template_id: templateId, enabled, updated_at: new Date() },
+        });
+      }
+      return client.template_assignments.create({ data: { ...where, template_id: templateId, enabled } });
+    };
+    const write = () => (tx ? body(tx) : this.prisma.$transaction((inner: Prisma.TransactionClient) => body(inner)));
     try {
-      return await this.prisma.template_assignments.create({
-        data: {
-          store_id: storeId,
-          scope: input.scope,
-          scope_ref: scopeRef,
-          channel: input.channel,
-          template_id: input.template_id,
-          enabled,
-        },
-      });
+      return await write();
     } catch (error) {
       // Two saves at once (double click): the unique index keeps one row and
-      // the loser updates it instead of answering 500.
-      if ((error as { code?: string })?.code !== 'P2002') throw error;
-      const winner = await this.prisma.template_assignments.findFirst({
-        where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
-      });
-      if (!winner) throw error;
-      return update(winner.id);
+      // the loser, run again, updates it instead of answering 500. Inside the
+      // caller's `tx` a lost race aborts the whole save so the person retries.
+      if (tx || (error as { code?: string })?.code !== 'P2002') throw error;
+      return write();
     }
   }
 
@@ -183,6 +215,19 @@ export class TemplateAssignmentsService {
     }
   }
 
+  private async assertWhatsappTemplateActive(storeId: number, templateId: number): Promise<void> {
+    const row = await this.globalPrisma.crm_message_templates.findFirst({
+      where: { id: templateId, store_id: storeId },
+      select: { is_active: true },
+    });
+    if (row?.is_active === false) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_WA_TEMPLATE_004,
+        'La plantilla de WhatsApp está desactivada. Actívala en Configuración → Plantillas para usarla.',
+      );
+    }
+  }
+
   private templateUsable(storeId: number, channel: TemplateChannel, templateId: number) {
     return this.templateExists(storeId, channel, templateId, true);
   }
@@ -211,11 +256,14 @@ export class TemplateAssignmentsService {
       // one that Vendix knows how to send (`waTemplateSendBlocker`) resolves.
       const row = await this.globalPrisma.crm_message_templates.findFirst({
         where: { id: templateId, store_id: storeId },
-        select: { status: true, components: true, header_media: true },
+        select: { status: true, components: true, header_media: true, is_active: true },
       });
       if (!row) return false;
       if (!activeOnly) return true;
+      // QUI-1199 (D8): switched off in Plantillas = not resolved, like an
+      // inactive email template. Every template is active by default.
       return (
+        row.is_active !== false &&
         row.status === 'APPROVED' &&
         waTemplateSendBlocker(row.components, waTemplateStoredFiles(row.header_media)) === null
       );

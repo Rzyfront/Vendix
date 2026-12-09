@@ -106,6 +106,10 @@ export const EMAIL_TEMPLATE_VARIABLE_GROUPS: readonly EmailTemplateVariableGroup
       variables: [
         { key: 'product.name', label: 'Nombre', fallback: 'nuestros productos', sample: 'Camiseta básica' },
         { key: 'product.price', label: 'Precio', fallback: 'precio especial', sample: '$ 59.900' },
+        // No fallback: before this key was in the catalog an existing template
+        // rendered `{{product.quantity}}` as '' without an order, and it must
+        // keep doing so (an invented «1» would tell a customer a quantity).
+        { key: 'product.quantity', label: 'Cantidad comprada', fallback: '', sample: '2' },
         { key: 'product.image_url', label: 'Imagen (URL)', fallback: '', sample: 'https://placehold.co/600x400/png?text=Producto' },
         { key: 'product.url', label: 'Enlace', fallback: '', sample: 'https://mitienda.vendix.com/producto/camiseta-basica' },
         { key: 'product.duration', label: 'Duración (servicio)', fallback: '', sample: '90 minutos' },
@@ -159,7 +163,7 @@ const VARIABLE_INDEX: ReadonlyMap<string, EmailTemplateVariable> = new Map(
  * `{{ key }}` or `{{ key | fallback }}`. Keys are lowercase snake_case
  * segments joined by dots; flat legacy keys (`{{customer_name}}`) also match.
  */
-const VARIABLE_PATTERN =
+export const VARIABLE_PATTERN =
   /\{\{\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\s*(?:\|([^{}]*))?\}\}/gi;
 
 export type EmailTemplateData = Record<string, unknown>;

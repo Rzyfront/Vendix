@@ -62,6 +62,22 @@ export const TURN_BOUND_CONVERSATION_TOOLS: ReadonlySet<string> = new Set([
   'vex_wa_template_read',
   'vex_wa_template_apply',
   'vex_wa_template_discard',
+  // QUI-1199: el borrador de «Diseñar con Vex» del editor de plantillas de impresión, igual.
+  'vex_print_template_read',
+  'vex_print_template_apply',
+  'vex_print_template_discard',
+]);
+
+/**
+ * QUI-1199 · Reads of a template being designed with Vex. The model rewrites
+ * the whole document it reads, so the read must reach it complete: compacting
+ * it to a block reference (a reader the design turn does not have) made Vex
+ * redesign blind and hide what it never saw. Each draft has its own size cap.
+ */
+export const TEMPLATE_DESIGN_READ_TOOLS: ReadonlySet<string> = new Set([
+  'vex_print_template_read',
+  'vex_email_read',
+  'vex_wa_template_read',
 ]);
 
 /**

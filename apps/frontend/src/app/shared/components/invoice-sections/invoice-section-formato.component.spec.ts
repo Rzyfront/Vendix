@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { FormBuilder, FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
+import { provideRouter } from '@angular/router';
 
 import {
   FormatoSectionPaths,
@@ -55,6 +56,8 @@ describe('InvoiceSectionFormatoComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [ReactiveFormsModule, InvoiceSectionFormatoComponent],
+      // The notice links to Configuración → Plantillas → Formatos de impresión.
+      providers: [provideRouter([])],
     }).compileComponents();
 
     fixture = TestBed.createComponent(InvoiceSectionFormatoComponent);
@@ -104,5 +107,21 @@ describe('InvoiceSectionFormatoComponent', () => {
     expect(text).toContain('Plantilla «Aseo tenue»');
     expect(text).not.toContain('Mostrar el desglose AIU');
     expect(text).not.toContain('Decimales a mostrar');
+  });
+
+  it('el enlace abre el editor de la plantilla elegida y el del formato fiscal cuando rige la de la tienda', async () => {
+    form = buildInvoiceForm();
+    fixture.componentRef.setInput('context', 'invoice');
+    fixture.componentRef.setInput('form', form);
+    fixture.componentRef.setInput('paths', invoicePaths);
+    fixture.detectChanges();
+    const href = () => (fixture.nativeElement as HTMLElement).querySelector('a')!.getAttribute('href');
+
+    expect(href()).toBe('/admin/settings/templates/print/fiscal_electronic_invoice');
+    form.get('template_id')!.setValue('12');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(href()).toBe('/admin/settings/templates/print/library/12');
   });
 });

@@ -9,7 +9,9 @@
   <div [style.display]="wompiAwaitingPayment() ? 'none' : 'block'">
     <app-payment-collector
       context="pos"
-      [layout]="'stepped'"
+      [layout]="'flat'"
+      variant="pos-flat"
+      [allowPartial]="partialAllowed()"
       [amount]="effectiveAmount()"
       [tipBase]="tipBase()"
       [paymentMethods]="paymentMethods()"
@@ -72,6 +74,29 @@
     </div>
   }
 </div>
+<!-- Abono: confirmation before creating an order with less than the total. -->
+<app-modal
+  [(isOpen)]="partialDialogOpen"
+  title="Estás cobrando menos del total"
+  size="sm"
+  [closeOnBackdrop]="false"
+  (cancel)="onPartialVerify()"
+>
+  <p class="partial-text">
+    La orden se creará <b>ABONADA</b> y quedará abierta con un saldo pendiente de
+    <b>{{ formatAmount(partialBalance()) }}</b>. El abono aparecerá en el ticket.
+  </p>
+  <div class="partial-figures">
+    <div><span>Total</span><b>{{ formatAmount(partialTotal()) }}</b></div>
+    <div><span>Abono</span><b class="is-paid">{{ formatAmount(partialPaid()) }}</b></div>
+    <div><span>Saldo</span><b class="is-balance">{{ formatAmount(partialBalance()) }}</b></div>
+  </div>
+  <div slot="footer" class="partial-actions">
+    <app-button label="Verificar pago" variant="outline" size="md" (clicked)="onPartialVerify()"></app-button>
+    <app-button label="Crear orden abonada" variant="primary" size="md" (clicked)="onPartialConfirm()"></app-button>
+  </div>
+</app-modal>
+
 <app-pos-serial-selection-modal
   [isOpen]="serialModalOpen()"
   [productName]="serialModalProductName()"
@@ -88,3 +113,15 @@
   (saved)="onRegisterSaved()"
   (closed)="onRegisterModalClosed()"
 ></app-pos-register-config-modal>
+<!-- QUI-1193: anticipo de la estación de un servicio gratis, cobrado antes de enviar la venta. -->
+<app-deposit-payment-modal
+  [(open)]="depositModalOpen"
+  title="Anticipo de la estación"
+  [subtitle]="depositModalSubtitle()"
+  [amount]="depositModalAmount()"
+  [minimum]="depositModalAmount()"
+  [customer]="depositModalCustomer()"
+  submitLabel="Registrar anticipo"
+  (confirmed)="onStationDepositConfirmed($event)"
+  (closed)="onStationDepositClosed()"
+></app-deposit-payment-modal>

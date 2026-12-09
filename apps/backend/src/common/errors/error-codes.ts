@@ -26,6 +26,18 @@ export const ErrorCodes = {
   EMAIL_TEMPLATE_TEST_SEND_FAILED: { code: 'EMAIL_TEMPLATE_TEST_SEND_FAILED', httpStatus: 502, devMessage: 'No se pudo enviar el correo de prueba. Inténtalo de nuevo.' },
   // QUI-1131 · Asignación de plantillas a flujos (producto, orden, campaña, workflow).
   TEMPLATE_ASSIGNMENT_INVALID: { code: 'TEMPLATE_ASSIGNMENT_INVALID', httpStatus: 400, devMessage: 'La asignación de plantilla no es válida.' },
+  // QUI-1199 · Catálogo único de variables de plantillas (impresión, correo, WhatsApp).
+  TEMPLATE_VARIABLE_INVALID_001: { code: 'TEMPLATE_VARIABLE_INVALID_001', httpStatus: 422, devMessage: 'La plantilla usa variables que no existen. Revisa details.issues.' },
+  // QUI-1199 P5 · Configuración → Plantillas (uso, versiones, fábrica).
+  TEMPLATE_NOT_FOUND_001: { code: 'TEMPLATE_NOT_FOUND_001', httpStatus: 404, devMessage: 'No se encontró la plantilla.' },
+  TEMPLATE_IN_USE_001: { code: 'TEMPLATE_IN_USE_001', httpStatus: 409, devMessage: 'La plantilla está en uso y no se puede eliminar. Revisa details.uses.' },
+  TEMPLATE_VERSION_NOT_FOUND_001: { code: 'TEMPLATE_VERSION_NOT_FOUND_001', httpStatus: 404, devMessage: 'No se encontró esa versión de la plantilla.' },
+  TEMPLATE_FACTORY_UNAVAILABLE_001: { code: 'TEMPLATE_FACTORY_UNAVAILABLE_001', httpStatus: 409, devMessage: 'Esta plantilla todavía no se ha editado: lo que ves ya es su versión original, no hay otra a la que volver.' },
+  TEMPLATE_VERSION_CAPTURE_001: { code: 'TEMPLATE_VERSION_CAPTURE_001', httpStatus: 503, devMessage: 'No se pudo guardar el historial de la plantilla; el cambio no se aplicó para no perder lo que había. Intenta de nuevo.' },
+  TEMPLATE_ACTION_UNSUPPORTED_001: { code: 'TEMPLATE_ACTION_UNSUPPORTED_001', httpStatus: 400, devMessage: 'Esta acción no aplica a este tipo de plantilla.' },
+  // QUI-1199 P12 · «Diseñar con Vex» del editor de plantillas de impresión.
+  TEMPLATE_DESIGN_INVALID_001: { code: 'TEMPLATE_DESIGN_INVALID_001', httpStatus: 400, devMessage: 'No se pudo abrir «Diseñar con Vex» para esta plantilla.' },
+  PRINT_TEMPLATE_NOT_EDITABLE_001: { code: 'PRINT_TEMPLATE_NOT_EDITABLE_001', httpStatus: 403, devMessage: 'Esta plantilla es de la organización. Duplícala para editarla en tu tienda.' },
   CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID: { code: 'CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID', httpStatus: 400, devMessage: 'La plantilla de correo elegida no existe o está inactiva.' },
 
 
@@ -2041,6 +2053,23 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'A draft (is_draft=true) cannot be combined with requires_payment=true; save the order first, then charge it via flow/pay',
+  },
+  // S7 (abono general) — `is_partial_payment` only makes sense on a cash sale
+  // that is charged now: a draft, a credit sale, a table bill, a serialized
+  // hand-over or a sale with customer withholding cannot be left open with a
+  // balance by the POS charge.
+  POS_PARTIAL_NOT_ALLOWED_001: {
+    code: 'POS_PARTIAL_NOT_ALLOWED_001',
+    httpStatus: 422,
+    devMessage:
+      'is_partial_payment is only allowed on a cash POS sale charged now (not a draft, credit sale, table bill, serialized hand-over or sale with withholding)',
+  },
+  // S7 — a partial payment must register a real amount (> 0 and < total).
+  POS_PARTIAL_AMOUNT_001: {
+    code: 'POS_PARTIAL_AMOUNT_001',
+    httpStatus: 422,
+    devMessage:
+      'is_partial_payment requires a paid amount greater than 0 (payments[].amount, or amount_received for a single method)',
   },
   POS_DRAFT_DUPLICATE_ORDER_001: {
     code: 'POS_DRAFT_DUPLICATE_ORDER_001',
@@ -5237,6 +5266,28 @@ export const ErrorCodes = {
     devMessage:
       'RADIAN event is missing data the annex requires for its code (operation type, endorsement listID or negotiation amounts)',
   },
+  /**
+   * QUI-1188 · platform rail: 034 (aceptación tácita) only after the buyer
+   * registered 032 and 3 business days lapsed without 031/033, and only when
+   * DIAN confirms that state at registration time.
+   */
+  DIAN_EVENT_006: {
+    code: 'DIAN_EVENT_006',
+    httpStatus: 409,
+    devMessage:
+      'Tacit acceptance (034) is not allowed yet for this platform invoice (missing 032, claim/express acceptance registered, term not lapsed or DIAN state unconfirmed)',
+  },
+  /**
+   * QUI-1188 · platform rail: Vendix is the ISSUER of platform invoices, so the
+   * buyer-side events (030-033) and the negotiable-instrument family are not
+   * offered; only 034 can be registered.
+   */
+  DIAN_EVENT_007: {
+    code: 'DIAN_EVENT_007',
+    httpStatus: 422,
+    devMessage:
+      'Only the tacit acceptance (034) can be registered by Vendix on a platform invoice; 030-033 are registered by the buyer',
+  },
   DIAN_ENABLEMENT_001: {
     code: 'DIAN_ENABLEMENT_001',
     httpStatus: 412,
@@ -7556,6 +7607,34 @@ export const ErrorCodes = {
   PAYMENT_REQUEST_METHOD_INVALID: { code: 'PAYMENT_REQUEST_METHOD_INVALID', httpStatus: 400, devMessage: 'Elige un medio de transferencia disponible de la tienda.' },
   PAYMENT_REQUEST_WOMPI_UNAVAILABLE: { code: 'PAYMENT_REQUEST_WOMPI_UNAVAILABLE', httpStatus: 400, devMessage: 'No pudimos iniciar el pago con Wompi. Intenta con otro medio.' },
   PAYMENT_REQUEST_REJECT_REASON: { code: 'PAYMENT_REQUEST_REJECT_REASON', httpStatus: 400, devMessage: 'Indica el motivo del rechazo.' },
+  // QUI-1197 — módulo Pagos y asistente de validación de pagos.
+  PAYVAL_INVALID_REF: { code: 'PAYVAL_INVALID_REF', httpStatus: 400, devMessage: 'Referencia de pago inválida. Usa order_payment:<id> o payment_request:<id>.' },
+  PAYVAL_PAYMENT_NOT_FOUND: { code: 'PAYVAL_PAYMENT_NOT_FOUND', httpStatus: 404, devMessage: 'No encontramos este pago en la tienda.' },
+  PAYVAL_PAYMENT_NOT_PENDING: { code: 'PAYVAL_PAYMENT_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente de validación.' },
+  PAYVAL_ORDER_NOT_PENDING_PAYMENT: { code: 'PAYVAL_ORDER_NOT_PENDING_PAYMENT', httpStatus: 409, devMessage: 'La orden de este pago no está pendiente de pago.' },
+  PAYVAL_REJECT_REASON_REQUIRED: { code: 'PAYVAL_REJECT_REASON_REQUIRED', httpStatus: 400, devMessage: 'Indica el motivo del rechazo.' },
+  PAYVAL_NOTICE_NOT_FOUND: { code: 'PAYVAL_NOTICE_NOT_FOUND', httpStatus: 404, devMessage: 'No encontramos este aviso del banco.' },
+  PAYVAL_NOTICE_ALREADY_USED: { code: 'PAYVAL_NOTICE_ALREADY_USED', httpStatus: 409, devMessage: 'Este aviso del banco ya se usó para validar otro pago.' },
+  PAYVAL_PAYMENT_ALREADY_HAS_NOTICE: { code: 'PAYVAL_PAYMENT_ALREADY_HAS_NOTICE', httpStatus: 409, devMessage: 'Este pago ya tiene un aviso del banco asignado.' },
+  PAYVAL_NOTICE_NOT_USABLE: { code: 'PAYVAL_NOTICE_NOT_USABLE', httpStatus: 409, devMessage: 'Este aviso no se puede usar para validar (descartado o sin datos).' },
+  PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso no es confiable o no se pudo leer con seguridad: confirma que verificaste el pago en tu banco para usarlo.' },
+  PAYVAL_MODE_UNAVAILABLE: { code: 'PAYVAL_MODE_UNAVAILABLE', httpStatus: 409, devMessage: 'La validación automática estará disponible en una próxima versión.' },
+  PAYVAL_AI_UNAVAILABLE: { code: 'PAYVAL_AI_UNAVAILABLE', httpStatus: 409, devMessage: 'Mejorar precisión con IA estará disponible en una próxima versión.' },
+  PAYVAL_SETTINGS_INVALID: { code: 'PAYVAL_SETTINGS_INVALID', httpStatus: 400, devMessage: 'La configuración del asistente tiene un valor fuera de rango.' },
+  PAYVAL_BANK_ACCOUNT_INVALID: { code: 'PAYVAL_BANK_ACCOUNT_INVALID', httpStatus: 400, devMessage: 'Elige cuentas bancarias activas de la tienda.' },
+  PAYVAL_PARTIAL_PAYMENT: { code: 'PAYVAL_PARTIAL_PAYMENT', httpStatus: 409, devMessage: 'Esta transferencia no cubre el saldo de la orden o la orden tiene otro pago por confirmar. Usa «Registrar pago» en la orden.' },
+  PAYVAL_NOTICE_MISMATCH: { code: 'PAYVAL_NOTICE_MISMATCH', httpStatus: 409, devMessage: 'El aviso no corresponde a este pago: el valor o la cuenta de destino no coinciden.' },
+  PAYVAL_MAILBOX_UNAVAILABLE: { code: 'PAYVAL_MAILBOX_UNAVAILABLE', httpStatus: 409, devMessage: 'La recepción de correos no está habilitada en este entorno.' },
+  PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED: { code: 'PAYVAL_NOTICE_OUT_OF_WINDOW_ACK_REQUIRED', httpStatus: 409, devMessage: 'El aviso está fuera de la ventana del pago o llegó a una cuenta no configurada: confirma que verificaste el pago en tu banco para usarlo.' },
+  PAYVAL_NOTICE_RAW_UNAVAILABLE: { code: 'PAYVAL_NOTICE_RAW_UNAVAILABLE', httpStatus: 410, devMessage: 'El correo original de este aviso ya no está disponible (venció o el aviso fue descartado).' },
+  PAYVAL_NOTICE_RAW_STORAGE_ERROR: { code: 'PAYVAL_NOTICE_RAW_STORAGE_ERROR', httpStatus: 503, devMessage: 'No pudimos leer el correo original en este momento. Intenta de nuevo.' },
+  PAYVAL_REVERT_UNSUPPORTED: { code: 'PAYVAL_REVERT_UNSUPPORTED', httpStatus: 409, devMessage: 'Los anticipos no se pueden revertir desde Pagos. Usa Solicitudes de pago.' },
+  PAYVAL_REVERT_NOT_VALIDATED: { code: 'PAYVAL_REVERT_NOT_VALIDATED', httpStatus: 409, devMessage: 'Este pago no está validado desde Pagos, no hay validación que revertir.' },
+  PAYVAL_REVERT_MULTI_LEG: { code: 'PAYVAL_REVERT_MULTI_LEG', httpStatus: 409, devMessage: 'La orden tiene otros pagos. Anula este pago desde la orden.' },
+  // QUI-1197 F4 — IA opcional (odd/tasks/qui-1197-pagos-ia.md).
+  PAYVAL_AI_DISABLED: { code: 'PAYVAL_AI_DISABLED', httpStatus: 409, devMessage: 'Mejorar precisión con IA está apagado en el asistente de validación.' },
+  PAYVAL_AI_NO_RECEIPT: { code: 'PAYVAL_AI_NO_RECEIPT', httpStatus: 409, devMessage: 'Este pago no tiene comprobante para analizar.' },
+  PAYVAL_AI_CONFIRM_REQUIRED: { code: 'PAYVAL_AI_CONFIRM_REQUIRED', httpStatus: 400, devMessage: 'Confirma que quieres volver a analizar: se descontará otra vez de tu saldo de IA.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },
@@ -8093,6 +8172,21 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'La atención no maneja anticipo',
   },
+  SERVICE_DEPOSIT_012: {
+    code: 'SERVICE_DEPOSIT_012',
+    httpStatus: 400,
+    devMessage: 'Elige la cuenta bancaria que recibe la transferencia del anticipo',
+  },
+  SERVICE_DEPOSIT_013: {
+    code: 'SERVICE_DEPOSIT_013',
+    httpStatus: 400,
+    devMessage: 'La cuenta bancaria elegida no está disponible para esta tienda',
+  },
+  SERVICE_DEPOSIT_014: {
+    code: 'SERVICE_DEPOSIT_014',
+    httpStatus: 400,
+    devMessage: 'El método de pago elegido no es válido para esta tienda o no corresponde al medio del anticipo',
+  },
   LODGING_RESTRICTION_STAY_001: {
     code: 'LODGING_RESTRICTION_STAY_001',
     httpStatus: 409,
@@ -8214,6 +8308,112 @@ export const ErrorCodes = {
     code: 'NOTIFICATION_TEST_RATE_LIMITED',
     httpStatus: 429,
     devMessage: 'Espera unos segundos antes de enviarte otra prueba.',
+  },
+  NOTIFICATION_TEST_DAILY_LIMIT: {
+    code: 'NOTIFICATION_TEST_DAILY_LIMIT',
+    httpStatus: 429,
+    devMessage: 'La tienda ya envió hoy todas las pruebas de WhatsApp permitidas. Vuelve a intentarlo mañana.',
+  },
+  NOTIFICATION_TEST_EMAIL_DAILY_LIMIT: {
+    code: 'NOTIFICATION_TEST_EMAIL_DAILY_LIMIT',
+    httpStatus: 429,
+    devMessage: 'La tienda ya envió hoy todas las pruebas de correo permitidas. Vuelve a intentarlo mañana.',
+  },
+
+  // QUI-1196 · notification flows per store
+  NOTIFICATION_FLOW_NOT_FOUND: {
+    code: 'NOTIFICATION_FLOW_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'El aviso que intentas configurar no existe.',
+  },
+  NOTIFICATION_FLOW_LOCKED: {
+    code: 'NOTIFICATION_FLOW_LOCKED',
+    httpStatus: 422,
+    devMessage: 'Este aviso es obligatorio: no se puede apagar.',
+  },
+  NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE: {
+    code: 'NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE',
+    httpStatus: 422,
+    devMessage: 'Este aviso no admite ese canal o ajuste.',
+  },
+  NOTIFICATION_FLOW_SOUND_INVALID: {
+    code: 'NOTIFICATION_FLOW_SOUND_INVALID',
+    httpStatus: 422,
+    devMessage: 'El sonido elegido no existe o ya no está disponible.',
+    field: 'sound',
+  },
+  NOTIFICATION_FLOW_RECIPIENTS_INVALID: {
+    code: 'NOTIFICATION_FLOW_RECIPIENTS_INVALID',
+    httpStatus: 422,
+    devMessage: 'Algún rol o persona elegida no pertenece al personal activo de la tienda.',
+    field: 'recipients',
+  },
+  NOTIFICATION_FLOW_PARAM_INVALID: {
+    code: 'NOTIFICATION_FLOW_PARAM_INVALID',
+    httpStatus: 422,
+    devMessage: 'Un valor del aviso no existe o está fuera del rango permitido.',
+    field: 'params',
+  },
+  NOTIFICATION_FLOW_TEMPLATE_MISSING_VARIABLES: {
+    code: 'NOTIFICATION_FLOW_TEMPLATE_MISSING_VARIABLES',
+    httpStatus: 422,
+    devMessage: 'La plantilla no usa las variables obligatorias de este aviso.',
+    field: 'email_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED',
+    httpStatus: 422,
+    devMessage: 'Conecta WhatsApp para usar este canal.',
+    suggested_action: { label: 'Conectar WhatsApp', route: '/admin/integrations/channels' },
+  },
+  NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Elige una plantilla de WhatsApp aprobada para activar este canal.',
+    field: 'whatsapp_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_NOT_APPROVED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_NOT_APPROVED',
+    httpStatus: 422,
+    devMessage: 'La plantilla de WhatsApp no está aprobada o Vendix no puede enviarla.',
+    field: 'whatsapp_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED',
+    httpStatus: 422,
+    devMessage: 'Asigna un dato de este aviso a cada variable de la plantilla de WhatsApp.',
+    field: 'whatsapp_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_INVALID: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_INVALID',
+    httpStatus: 422,
+    devMessage: 'Cada variable de la plantilla solo puede llevar un dato de este aviso o el texto de ejemplo.',
+    field: 'variables',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_SHARED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_SHARED',
+    httpStatus: 409,
+    devMessage:
+      'Otro aviso con WhatsApp activo usa esta plantilla y se quedaría sin datos en sus variables. Asígnale otra plantilla o apaga su WhatsApp antes de cambiarlas.',
+    field: 'variables',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_SHARED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_SHARED',
+    httpStatus: 409,
+    devMessage:
+      'Esta plantilla también la usan campañas, productos o automatizaciones. Cambiar sus variables desde aquí cambiaría también esos mensajes: elige otra plantilla para este aviso.',
+    field: 'variables',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_CHANGED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_CHANGED',
+    httpStatus: 409,
+    devMessage: 'Alguien cambió las variables de esta plantilla mientras guardabas. Revisa cómo quedaron y vuelve a guardar.',
+    field: 'variables',
+  },
+  NOTIFICATION_FLOW_BULK_EMPTY: {
+    code: 'NOTIFICATION_FLOW_BULK_EMPTY',
+    httpStatus: 400,
+    devMessage: 'Indica qué quieres cambiar en el grupo.',
   },
 
   // Help Center
@@ -9622,6 +9822,93 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'La tienda alcanzó su tope mensual de SMS. Sube el tope en Integraciones → Canales o espera al próximo mes.',
+  },
+
+  // Correos enviados a clientes (QUI-1198). 404 tanto si el correo o el
+  // adjunto es de otra tienda como si su conversación no es visible.
+  CRM_EMAIL_NOT_FOUND: {
+    code: 'CRM_EMAIL_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'El correo no existe o no tienes acceso a él.',
+  },
+  // Correo con código, PIN o enlace de acceso: se registra el envío, no el contenido.
+  CRM_EMAIL_CONTENT_PROTECTED: {
+    code: 'CRM_EMAIL_CONTENT_PROTECTED',
+    httpStatus: 409,
+    devMessage:
+      'Contenido protegido: este correo contiene un código o enlace de acceso y no se guarda ni se reenvía.',
+  },
+  // El contenido no se pudo guardar al enviarlo (o el archivo ya no está).
+  CRM_EMAIL_CONTENT_UNAVAILABLE: {
+    code: 'CRM_EMAIL_CONTENT_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage: 'El contenido de este correo no está disponible.',
+  },
+  CRM_EMAIL_ATTACHMENT_UNAVAILABLE: {
+    code: 'CRM_EMAIL_ATTACHMENT_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Este adjunto no se guardó (era muy pesado o falló al guardarse) y no se puede descargar.',
+  },
+  CRM_EMAIL_RESEND_UNAVAILABLE: {
+    code: 'CRM_EMAIL_RESEND_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Este correo no se puede reenviar: su contenido o alguno de sus adjuntos no se guardó.',
+  },
+  // Solo campañas (marketing): los correos transaccionales se reenvían igual.
+  CRM_EMAIL_RESEND_OPTED_OUT: {
+    code: 'CRM_EMAIL_RESEND_OPTED_OUT',
+    httpStatus: 409,
+    devMessage:
+      'El cliente pidió no recibir correos de marketing de esta tienda. No se puede reenviar esta campaña.',
+  },
+  // La dirección rebotó en firme (no existe o SES la bloquea): reenviar daña la
+  // reputación de la cuenta de envío que comparten todas las tiendas.
+  CRM_EMAIL_RESEND_BOUNCED: {
+    code: 'CRM_EMAIL_RESEND_BOUNCED',
+    httpStatus: 409,
+    devMessage:
+      'Esta dirección de correo no existe o rechaza los mensajes. Pide al cliente otra dirección antes de reenviar.',
+  },
+  // El cliente marcó un correo de esta conversación como no deseado.
+  CRM_EMAIL_RESEND_COMPLAINED: {
+    code: 'CRM_EMAIL_RESEND_COMPLAINED',
+    httpStatus: 409,
+    devMessage:
+      'El cliente marcó un correo de esta tienda como correo no deseado. No se le puede reenviar.',
+  },
+  CRM_EMAIL_RESEND_IN_PROGRESS: {
+    code: 'CRM_EMAIL_RESEND_IN_PROGRESS',
+    httpStatus: 409,
+    devMessage:
+      'Este correo todavía se está enviando. Podrás reenviarlo cuando termine.',
+  },
+  CRM_EMAIL_RESEND_RATE_LIMITED: {
+    code: 'CRM_EMAIL_RESEND_RATE_LIMITED',
+    httpStatus: 429,
+    devMessage:
+      'Ya reenviaste este correo hace poco o alcanzaste el límite de reenvíos. Intenta más tarde.',
+  },
+  // El proveedor no aceptó el reenvío; queda registrado como fallido.
+  CRM_EMAIL_RESEND_FAILED: {
+    code: 'CRM_EMAIL_RESEND_FAILED',
+    httpStatus: 502,
+    devMessage:
+      'No pudimos reenviar el correo. Quedó registrado como fallido; intenta de nuevo en unos minutos.',
+  },
+  CRM_EMAIL_INVALID_DATE_RANGE: {
+    code: 'CRM_EMAIL_INVALID_DATE_RANGE',
+    httpStatus: 400,
+    devMessage:
+      'Las fechas del filtro no son válidas: usa días reales y una fecha inicial que no sea posterior a la final.',
+  },
+  // La exportación a Excel tiene tope de filas (plan S10).
+  CRM_EMAIL_EXPORT_TOO_LARGE: {
+    code: 'CRM_EMAIL_EXPORT_TOO_LARGE',
+    httpStatus: 422,
+    devMessage:
+      'Hay demasiados correos para exportar de una vez (máximo 10.000). Acota las fechas o los filtros.',
   },
 
   // CRM 360, tareas y pipeline (PLAN-CRM §4.4-§4.6). Igual que la bandeja,

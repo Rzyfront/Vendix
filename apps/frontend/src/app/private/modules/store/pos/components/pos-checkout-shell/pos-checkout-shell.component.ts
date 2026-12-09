@@ -19,10 +19,17 @@ import { NgTemplateOutlet } from '@angular/common';
 import {
   ModalComponent,
   IconComponent,
-  StepsLineComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type { StepsLineItem, PaymentSubmit } from '../../../../../../shared/components';
+import { consumableDepositOffCounterBlocker, stationChargeOf } from '../../utils/pos-station-deposit.util';
+import {
+  ADVANCE_KEYS,
+  TriplePressDetector,
+  TRIPLE_PRESS_COUNT,
+  canFireQuickSale,
+  isTextEntryTarget,
+} from '../../utils/pos-checkout-keys.util';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { PosCustomerSelectorComponent } from '../pos-customer-selector/pos-customer-selector.component';
 import {
@@ -30,6 +37,7 @@ import {
   EntregaChoice,
 } from './steps/pos-entrega-step.component';
 import { PosPaymentStepComponent } from './steps/pos-payment-step.component';
+import type { PosPaymentCta, PosReservationContext } from './steps/pos-payment-step.component';
 import { PosShippingStepComponent } from './steps/pos-shipping-step.component';
 import {
   OpenTableSessionResult,
@@ -103,7 +111,6 @@ import { FiscalModuleNoticeComponent } from '../../../../../../shared/components
   imports: [
     ModalComponent,
     IconComponent,
-    StepsLineComponent,
     CurrencyPipe,
     PosCustomerSelectorComponent,
     PosEntregaStepComponent,
@@ -179,6 +186,11 @@ export class PosCheckoutShellComponent {
    * order without leaving the POS.
    */
   readonly editorUpdated = output<any>();
+  /**
+   * S5 — «Editar reserva»: the booking is scheduled outside the checkout, so the
+   * shell only names the cart line and the POS opens the existing scheduler.
+   */
+  readonly editReservation = output<CartItem>();
 
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly settingsFacade = inject(StoreSettingsFacade);
@@ -321,6 +333,7 @@ export class PosCheckoutShellComponent {
   readonly customerRequiredByAddress = computed<boolean>(
     () =>
       this.scheduledActive() ||
+      this.isReservation() ||
       (this.requiresAddress() && this.saleMode() !== 'alias'),
   );
 
@@ -365,6 +378,8 @@ export class PosCheckoutShellComponent {
   readonly customerErrorMessage = computed<string>(() =>
     this.scheduledActive()
       ? 'El pedido programado necesita un cliente para saber a quién entregar y a quién recordar.'
+      : this.isReservation()
+      ? 'Una reserva siempre lleva un cliente: selecciónalo o créalo para continuar.'
       : this.requiresAddress()
       ? 'Indica un cliente o un nombre de referencia para continuar con el envío.'
       : 'Selecciona o crea un cliente para continuar.',
@@ -693,6 +708,7 @@ export class PosCheckoutShellComponent {
     () =>
       this.allowAnonymousSales() &&
       !this.scheduledActive() &&
+      !this.isReservation() &&
       this.paymentStep()?.mode() !== 'credito',
   );
 
@@ -707,6 +723,7 @@ export class PosCheckoutShellComponent {
     () =>
       this.allowAliasSales() &&
       !this.scheduledActive() &&
+      !this.isReservation() &&
       this.paymentStep()?.mode() !== 'credito',
   );
 
@@ -811,6 +828,295 @@ export class PosCheckoutShellComponent {
   readonly summaryQuantity = computed<number>(() =>
     countSummaryQuantity(this.cartState()?.items),
   );
+
+  // ── Single panel (S1, S10): sections that organise themselves ────────────
+  /** Last lane written by the reservation rule (not by the cashier). */
+  private lastReservationLocation: 'home' | 'shop' | null = null;
+  /**
+   * True from opening until the cashier acts: while it holds, the panel lands on
+   * the first section that still needs input (defaults make a quick sale open
+   * straight on Cobro).
+   */
+  readonly autoAdvancePending = signal<boolean>(true);
+  /** S8: with a table, Cobro is an optional muted row until «Cobrar ahora». */
+  readonly cobroExpanded = signal<boolean>(false);
+  /** Primary action published by the payment step (`ctaChange`). */
+  readonly paymentCta = signal<PosPaymentCta | null>(null);
+  /** Quick-sale burst detector (S11); replaceable in tests with a fake clock. */
+  protected triple = new TriplePressDetector();
+  /** Live-region text for the quick-sale burst. */
+  readonly quickSaleProgress = signal<string>('');
+
+  onPaymentCta(cta: PosPaymentCta): void {
+    this.paymentCta.set(cta);
+  }
+
+  // ── Reservation (S4, S5): the cart carries a booking scheduled elsewhere ──
+  readonly reservationItems = computed<CartItem[]>(() =>
+    (this.cartState()?.items ?? []).filter(
+      (i) => !!i.booking && !!(i.booking.date || i.booking.start_time || (i.booking.booking_id ?? 0) > 0),
+    ),
+  );
+  /** Editing an existing order keeps its own CTA («Actualizar»). */
+  readonly isReservation = computed<boolean>(
+    () => this.effectiveMode() !== 'edit' && this.reservationItems().length > 0,
+  );
+  /** The service decides the modality: 'home' → domicilio, otherwise in the shop. */
+  readonly reservationLocation = computed<'home' | 'shop'>(() =>
+    this.reservationItems().some((i) => i.booking?.service_location_type === 'home') ? 'home' : 'shop',
+  );
+  readonly reservationContext = computed<PosReservationContext | null>(() =>
+    this.isReservation() ? { hasBooking: true } : null,
+  );
+  readonly reservationChip = computed<string>(() =>
+    this.reservationLocation() === 'home' ? 'Reserva · A domicilio' : 'Reserva · En el local',
+  );
+  readonly panelTitle = computed<string>(() =>
+    this.isReservation() ? 'Reservar servicio' : 'Finalizar venta',
+  );
+  /** Read-only rows of the «Reserva» section. */
+  readonly reservationRows = computed<ReservationRow[]>(() =>
+    this.reservationItems().map((item) => {
+      const b = item.booking!;
+      const who = [b.provider_name, b.station_name].filter(Boolean).join(' · ');
+      const pax = b.pax_adults != null ? (b.pax_adults ?? 0) + (b.pax_children ?? 0) : null;
+      return {
+        item,
+        name: item.product.name,
+        when: [formatDateOnly(b.date), b.start_time ? `${b.start_time}${b.end_time ? '–' + b.end_time : ''}` : '']
+          .filter(Boolean)
+          .join(' · '),
+        who,
+        pax,
+        modality: b.service_location_type === 'home' ? 'A domicilio' : 'En el local',
+      };
+    }),
+  );
+  /**
+   * Mandatory deposit of the reserved services: the station deposit policy
+   * (`booking.station_charge`) is the only per-service source today.
+   */
+  readonly stationDepositMin = computed<number>(() =>
+    this.reservationItems().reduce(
+      (sum, item) => sum + Number(stationChargeOf(item)?.min_amount ?? 0),
+      0,
+    ),
+  );
+
+  /** S8: Cobro is optional (muted) while a table is chosen and «Cobrar ahora» was not tapped. */
+  readonly cobroOptional = computed<boolean>(
+    () =>
+      this.effectiveMode() === 'create-payment' &&
+      this.stepKeys().includes('cobro') &&
+      this.entregaChoice() === 'mesa' &&
+      !(this.entregaStep()?.needsTable?.() ?? false) &&
+      !this.cobroExpanded(),
+  );
+
+  /** One row per step, stacked in the main column. */
+  readonly panelSections = computed<PanelSection[]>(() => {
+    const keys = this.stepKeys();
+    const steps = this.steps();
+    const cur = this.currentStep();
+    return keys.map((key, index) => {
+      let state: PanelSection['state'] = index < cur ? 'done' : index === cur ? 'open' : 'todo';
+      if (key === 'cobro' && this.cobroOptional()) state = 'optional';
+      return {
+        key,
+        index,
+        label: steps[index]?.label ?? '',
+        state,
+        summary: state === 'done' ? this.sectionSummary(key) : '',
+      };
+    });
+  });
+
+  private sectionSummary(key: string): string {
+    switch (key) {
+      case 'entrega': {
+        const choice = this.entregaChoice();
+        if (choice === 'mesa') {
+          const label = this.entregaStep()?.selectedTableLabel?.() ?? '';
+          return label ? `Mesa · ${label}` : 'Mesa';
+        }
+        return choice === 'enviar' ? 'Domicilio' : 'Para llevar';
+      }
+      case 'cliente': {
+        if (this.isAnonymousSale()) return 'Consumidor final';
+        if (this.saleMode() === 'alias') return `Alias · ${this.customerAlias().trim() || 'sin nombre'}`;
+        return this.cartState()?.customer ? this.customerDisplayName : 'Cliente registrado';
+      }
+      case 'envio': {
+        const ship = this.shippingStep();
+        const address = ship?.addressSummary?.() ?? '';
+        const cost = this.currencyService.format(this.shippingCost());
+        return [address, `envío ${cost}`].filter(Boolean).join(' · ');
+      }
+      default:
+        return '';
+    }
+  }
+
+  /** A section is complete when its defaults already answer it (S1). */
+  private isSectionComplete(key: string): boolean {
+    switch (key) {
+      case 'entrega':
+        if (this.scheduledActive() && !this.scheduledOrders.hasSlot()) return false;
+        return !(this.entregaStep()?.needsTable?.() ?? false);
+      case 'cliente': {
+        if (this.addressInCliente()) return false; // the address is confirmed by the cashier
+        if (this.isAnonymousSale()) return true;
+        if (this.saleMode() === 'alias') return !!this.customerAlias().trim();
+        return !!this.cartState()?.customer;
+      }
+      case 'envio':
+        return this.shippingStep()?.canConfirm?.() ?? false;
+      default:
+        return false;
+    }
+  }
+
+  private firstIncompleteIndex(): number {
+    const keys = this.stepKeys();
+    for (let i = 0; i < keys.length; i++) {
+      if (!this.isSectionComplete(keys[i])) return i;
+    }
+    return Math.max(0, keys.length - 1);
+  }
+
+  /** «Editar» on a collapsed row: reopen it; completing it collapses it again. */
+  editSection(index: number): void {
+    this.goToStep(index);
+    if (this.stepKeys()[index] === 'cobro') this.cobroExpanded.set(true);
+    this.focusActiveStepSoon();
+  }
+
+  /** S8: «Cobrar ahora» expands the optional Cobro row. */
+  expandCobro(): void {
+    this.cobroExpanded.set(true);
+    this.goToStepKey('cobro');
+    this.focusActiveStepSoon();
+  }
+
+  onEditReservation(item: CartItem): void {
+    this.editReservation.emit(item);
+  }
+
+  /** Footer primary action (one button for every section and mode). */
+  readonly primaryCta = computed<PanelCta>(() => {
+    const processing = this.footerProcessing();
+    const mode = this.effectiveMode();
+    if (!this.isLastStep() || this.cobroNeedsAdvance()) {
+      return { kind: 'continue', label: 'Continuar', disabled: processing, hint: null };
+    }
+    if (this.cobroOptional()) {
+      const table = this.entregaStep()?.selectedTableLabel?.() ?? '';
+      return {
+        kind: 'save-table',
+        label: `Guardar en ${table || 'mesa'} y enviar a cocina`,
+        disabled: processing || this.draftDeliveryBlocked(),
+        hint: null,
+      };
+    }
+    if (mode === 'create-draft') {
+      return {
+        kind: 'submit',
+        label: this.isReservation() ? 'Guardar reserva' : this.confirmLabel(),
+        disabled: this.confirmDisabled(),
+        hint: null,
+      };
+    }
+    if (mode === 'edit') {
+      return { kind: 'submit', label: this.confirmLabel(), disabled: this.confirmDisabled(), hint: null };
+    }
+    const cta = this.paymentCta();
+    let label = cta?.label ?? this.confirmLabel();
+    if (this.scheduledActive() && cta?.kind === 'pay') label = 'Programar pedido';
+    if (this.effectiveIntent() === 'delivery' && !cta) label = this.confirmLabel();
+    return { kind: 'submit', label, disabled: this.confirmDisabled(), hint: cta?.hint ?? null };
+  });
+
+  /** Optional secondary button of the footer. */
+  readonly secondaryCta = computed<PanelCta | null>(() => {
+    const processing = this.footerProcessing();
+    if (this.cobroOptional() && this.isLastStep()) {
+      return {
+        kind: 'expand-cobro',
+        label: `Cobrar ahora ${this.currencyService.format(this.totalToCollect())}`,
+        disabled: processing,
+        hint: null,
+      };
+    }
+    if (this.isReservation() && this.effectiveMode() === 'create-payment' && this.isLastStep()) {
+      const mustDeposit = this.stationDepositMin() > 0;
+      return {
+        kind: 'save-reservation',
+        label: 'Guardar reserva sin cobro',
+        disabled: processing || mustDeposit || this.draftDeliveryBlocked(),
+        hint: mustDeposit ? 'Este servicio exige anticipo' : null,
+      };
+    }
+    return null;
+  });
+
+  readonly footerHint = computed<string | null>(
+    () => this.primaryCta().hint ?? this.secondaryCta()?.hint ?? null,
+  );
+
+  /** «Guardar borrador» stays where it exists today, except where the primary already saves. */
+  readonly showDraftButton = computed<boolean>(
+    () => !this.cobroOptional() && !(this.isReservation() && this.effectiveMode() === 'create-payment'),
+  );
+
+  onPrimaryAction(): void {
+    const cta = this.primaryCta();
+    if (cta.disabled) return;
+    switch (cta.kind) {
+      case 'continue':
+        this.attemptNextStep({ source: 'button' });
+        this.focusActiveStepSoon();
+        return;
+      case 'save-table':
+        this.onSaveDraft();
+        return;
+      default:
+        this.onPrimaryConfirm();
+    }
+  }
+
+  onSecondaryAction(): void {
+    const cta = this.secondaryCta();
+    if (!cta || cta.disabled) return;
+    if (cta.kind === 'expand-cobro') this.expandCobro();
+    else this.onSaveDraft();
+  }
+
+  /** S11: the zero-decision sale is only for the plain default sale. */
+  readonly quickSaleEligible = computed<boolean>(() => {
+    const pay = this.paymentStep();
+    const cta = this.paymentCta();
+    return canFireQuickSale({
+      hasReservation: this.isReservation(),
+      hasTable: this.entregaChoice() === 'mesa' || this.checkoutTableId() != null,
+      creditMode: pay?.mode() === 'credito',
+      scheduled: this.scheduledActive(),
+      isDefaultSale:
+        this.effectiveMode() === 'create-payment' &&
+        !this.postEditPaymentMode() &&
+        this.entregaChoice() === 'llevar' &&
+        this.isAnonymousSale() &&
+        !this.editingOrderId() &&
+        this.cartState()?.linkedOrderId == null &&
+        !!pay &&
+        pay.selectedMethodType() === 'cash' &&
+        (pay.tipAmount() ?? 0) === 0,
+      canChargeDefault:
+        this.currentStepKey() === 'cobro' &&
+        cta?.kind === 'pay' &&
+        !cta.disabled &&
+        !this.footerProcessing(),
+    });
+  });
 
   // ── Footer projections (read from the Cobro + Envío steps) ───────────────
   readonly footerProcessing = computed<boolean>(
@@ -1005,13 +1311,56 @@ export class PosCheckoutShellComponent {
     effect(() => {
       if (!this.scheduledActive()) return;
       untracked(() => {
-        if (this.entregaChoice() !== 'enviar') this.entregaChoice.set('enviar');
+        if (this.entregaChoice() !== 'enviar') {
+          // «Quitar» must give back the lane that was forced here (S9).
+          this.scheduledOrders.rememberDelivery(this.entregaChoice());
+          this.entregaChoice.set('enviar');
+        }
       });
     });
 
-    // Pedido programado: siempre con cliente (S1). Sin venta anónima ni alias.
+    // «Quitar programación»: the service hands back the lane it had forced.
     effect(() => {
-      if (!this.scheduledActive()) return;
+      const back = this.scheduledOrders.revertDelivery();
+      if (back == null) return;
+      untracked(() => {
+        this.scheduledOrders.revertDelivery.set(null);
+        if (back === 'mesa' || back === 'llevar' || back === 'enviar') {
+          this.seededEntrega = back;
+          this.entregaChoice.set(back);
+        }
+      });
+    });
+
+    // S4: a reservation decides its own lane (home → domicilio, shop → local).
+    effect(() => {
+      const loc = this.isReservation() ? this.reservationLocation() : null;
+      untracked(() => {
+        if (loc === this.lastReservationLocation) return;
+        this.lastReservationLocation = loc;
+        if (!loc) return;
+        const next: EntregaChoice =
+          loc === 'home' ? 'enviar' : this.entregaChoice() === 'enviar' ? 'llevar' : this.entregaChoice();
+        this.seededEntrega = next;
+        this.entregaChoice.set(next);
+      });
+    });
+
+    // S1: land on the first section that still needs the cashier.
+    effect(() => {
+      if (!this.autoAdvancePending() || !this.isOpen()) return;
+      // Readiness: the POS settings drive the defaults; wait for them.
+      if (this.settingsFacade.pos() == null) return;
+      const target = this.firstIncompleteIndex();
+      untracked(() => {
+        if (this.currentStep() !== target) this.currentStep.set(target);
+      });
+    });
+
+    // Pedido programado y reserva: siempre con cliente (S1, S5). Sin venta
+    // anónima ni alias.
+    effect(() => {
+      if (!this.scheduledActive() && !this.isReservation()) return;
       const mode = this.saleMode();
       if (mode === 'customer') return;
       untracked(() => {
@@ -1109,7 +1458,10 @@ export class PosCheckoutShellComponent {
           this.seededEntrega = choice;
           return;
         }
-        if (choice !== this.seededEntrega) this.entregaTouched.set(true);
+        if (choice !== this.seededEntrega) {
+          this.entregaTouched.set(true);
+          this.autoAdvancePending.set(false);
+        }
       });
     });
 
@@ -1195,10 +1547,17 @@ export class PosCheckoutShellComponent {
         ? 'mesa'
         : initialEntrega;
 
+    let lane: EntregaChoice = defaultEntrega;
+    this.lastReservationLocation = this.isReservation() ? this.reservationLocation() : null;
+    if (this.lastReservationLocation === 'home') lane = 'enviar';
+    else if (this.lastReservationLocation === 'shop' && lane === 'enviar') lane = 'llevar';
+
     this.currentStep.set(0);
     this.clienteSubStep.set(0);
-    this.seededEntrega = defaultEntrega;
-    this.entregaChoice.set(defaultEntrega);
+    this.cobroExpanded.set(false);
+    this.autoAdvancePending.set(this.effectiveMode() !== 'edit');
+    this.seededEntrega = lane;
+    this.entregaChoice.set(lane);
     this.entregaTouched.set(false);
     this.initializedFlowKey = flowKey;
     this.initializedTableId = tableId;
@@ -1207,6 +1566,9 @@ export class PosCheckoutShellComponent {
   /** Resets child/shell state after success or when a genuinely new checkout replaces the current one. */
   private resetState(): void {
     this.withholdingCertificate.clearPending();
+    this.lastReservationLocation = null;
+    this.cobroExpanded.set(false);
+    this.autoAdvancePending.set(true);
     this.currentStep.set(0);
     this.clienteSubStep.set(0);
     this.seededEntrega = 'llevar';
@@ -1235,6 +1597,11 @@ export class PosCheckoutShellComponent {
   // ── Stepper navigation (non-blocking) ────────────────────────────────────
   goToStep(index: number): void {
     if (index < 0 || index >= this.stepKeys().length) return;
+    // A reservation decides its own lane: its hidden Pedido section is never a destination.
+    if (this.isReservation() && this.stepKeys()[index] === 'entrega' && this.stepKeys().length > 1) {
+      index = this.stepKeys().indexOf('entrega') + 1;
+    }
+    this.autoAdvancePending.set(false);
     const block = this.scheduledBlockIndex();
     if (block >= 0 && index > block) {
       // Pedido programado incompleto: no se pasa del paso que falta; se lleva
@@ -1254,8 +1621,8 @@ export class PosCheckoutShellComponent {
   private scheduledBlockIndex(): number {
     if (!this.scheduledActive()) return -1;
     const keys = this.stepKeys();
+    if (!this.scheduledOrders.hasSlot()) return keys.indexOf('entrega');
     if (!this.scheduledHasCustomer()) return keys.indexOf('cliente');
-    if (!this.scheduledOrders.hasSlot()) return keys.indexOf('cliente');
     return -1;
   }
 
@@ -1465,19 +1832,6 @@ export class PosCheckoutShellComponent {
     }
 
     this.goToStep(this.currentStep() - 1);
-  }
-
-  /**
-   * Botón "Atrás" del footer móvil (estilo Pencil): retrocede un paso, o cierra
-   * el modal cuando ya está en el primero (equivale a Cancelar). En desktop el
-   * footer conserva Cancelar/Anterior por separado.
-   */
-  onBackMobile(): void {
-    if (this.isFirstStep()) {
-      this.onModalClosed();
-    } else {
-      this.prevStep();
-    }
   }
 
   /** Navigate by step key; no-op when the key is not part of the current flow. */
@@ -1789,29 +2143,11 @@ export class PosCheckoutShellComponent {
   }
 
   onConfirm(): void {
-    // pickup (B1): the Cobro step self-executes (autoExecute=true).
+    // pickup (B1): the Cobro step self-executes (autoExecute=true). The payment
+    // step is a single section: `requestSubmit` names what is missing when the
+    // gate is closed and charges otherwise, in the SAME click.
     if (this.effectiveIntent() !== 'delivery') {
-      // CP-POS-MODAL-SCOPE-001 / Phase F.10 — the cashier enters the Cobro
-      // step and the collector's sub-wizard (Forma → Método → Monto) may
-      // still have pending sub-steps, OR the Monto sub-step may hold a
-      // value that the operator typed but has not yet collapsed with the
-      // in-panel confirm. `triggerSubmit()` early-returns while
-      // `canSubmit()` is false in either case, so the first CTA click is
-      // silently absorbed — the cashier clicks "Cobrar" and nothing
-      // happens. Route through `advanceSubStepOrConfirm` first so the
-      // collector collapses the amount (and advances any leftover
-      // sub-step) before `triggerSubmit` fires.
-      if (this.currentStepKey() === 'cobro') {
-        const pay = this.paymentStep();
-        if (pay && pay.advanceSubStepOrConfirm()) {
-          // Sub-wizard still had work to do (Forma→Método→Monto or
-          // amount-not-yet-collapsed). The shell will land back here on
-          // the next click with the wizard now terminal — that click
-          // will hit the triggerSubmit below.
-          return;
-        }
-      }
-      this.paymentStep()?.triggerSubmit();
+      this.paymentStep()?.requestSubmit();
       return;
     }
 
@@ -1836,7 +2172,7 @@ export class PosCheckoutShellComponent {
       pay?.flashValidation();
       return;
     }
-    pay.triggerSubmit();
+    pay.requestSubmit();
   }
 
   /** Deferred-payment channel from the Cobro step (delivery pay-now). */
@@ -1856,16 +2192,16 @@ export class PosCheckoutShellComponent {
    * schedule change detection through the signal graph.
    */
   onAmountConfirmed(): void {
-    setTimeout(() => {
-      if (this.isLastStep()) {
-        this.onConfirm();
-      } else {
-        // El monto ya se confirmó dentro del collector: avanzamos el paso mayor
-        // directamente. Usar nextStep() (no attemptNextStep) evita re-entrar en
-        // la rama Cobro del sub-wizard, que volvería a confirmar y se colgaría.
-        this.nextStep();
-      }
-    }, 420);
+    // S9: no timer. The old 420 ms retry raced the payment step's own lock and
+    // swallowed the first «Cobrar»; the payment step now guards against a
+    // double charge itself (`processing()`), so this runs in the same click.
+    if (this.isLastStep()) {
+      this.onConfirm();
+    } else {
+      // The amount is already confirmed inside the collector: move on without
+      // re-entering the payment sub-wizard.
+      this.nextStep();
+    }
   }
 
   /** Re-emit the Envío step result to the parent (POS). */
@@ -1910,6 +2246,7 @@ export class PosCheckoutShellComponent {
    *  caller — including keyboard shortcuts or tests).
    */
   onSelectSaleMode(mode: 'anonymous' | 'alias' | 'customer'): void {
+    this.autoAdvancePending.set(false);
     if (mode === 'anonymous') {
       // Round 8 — `pos.allow_anonymous_sales=true` is the POS-side escape
       // hatch: even when `checkout.require_customer_data=true` (which
@@ -2013,16 +2350,44 @@ export class PosCheckoutShellComponent {
     if (this.footerProcessing()) return;
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName;
-    const editable =
-      tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!target?.isContentEditable;
+    const editable = isTextEntryTarget(target);
+
+    // S11 — three advance presses inside ~1.5 s charge the default quick sale.
+    // Only the plain default sale qualifies; in every other case the burst is
+    // ignored and Enter / → keep their normal «accept and advance» meaning.
+    const isAdvanceKey =
+      ADVANCE_KEYS.has(event.key) &&
+      !editable &&
+      !(event.key === 'Enter' && target?.closest?.('button')) &&
+      !(event.key === 'Enter' && target?.closest?.('app-pos-customer-selector app-inputsearch'));
+    if (!isAdvanceKey) {
+      if (!['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
+        this.triple.reset();
+        this.quickSaleProgress.set('');
+      }
+    } else if (this.quickSaleEligible()) {
+      event.preventDefault();
+      const count = this.triple.press();
+      if (count === TRIPLE_PRESS_COUNT) {
+        this.quickSaleProgress.set('');
+        this.onPrimaryConfirm();
+      } else {
+        this.quickSaleProgress.set(
+          `Cobro rápido: ${count} de ${TRIPLE_PRESS_COUNT}. Pulsa ${TRIPLE_PRESS_COUNT - count} vez más para cobrar.`,
+        );
+      }
+      return;
+    } else {
+      this.triple.reset();
+    }
 
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       // En campos editables las flechas mueven el caret, no navegan.
       if (editable) return;
       event.preventDefault();
-      // En el CTA terminal las flechas no avanzan ni cobran (B.2). En modo
-      // crédito el guard vive en `attemptNextStep` (source arrows nunca hace
-      // submit), así Forma→Plan sí avanza con flechas.
+      // Fuera de la venta rápida por defecto, una flecha en la sección final no
+      // cobra (B.2): solo avanza secciones. La venta rápida (tres Enter o →)
+      // se resuelve arriba con `TriplePressDetector`.
       if (!this.isLastStep() || this.cobroNeedsAdvance()) {
         this.attemptNextStep({ source: 'arrows' });
         this.focusActiveStepSoon();
@@ -2256,6 +2621,12 @@ export class PosCheckoutShellComponent {
 
     const state = this.cartState();
     if (!state || !(state.items?.length ?? 0)) return;
+
+    const depositBlocker = consumableDepositOffCounterBlocker(state, (n) => this.currencyService.format(n));
+    if (depositBlocker) {
+      this.toastService.error(depositBlocker);
+      return;
+    }
 
     // A delivery draft must not silently become a counter/direct-delivery
     // order when the shipping step has no selected method. Navigate back to
@@ -2855,4 +3226,39 @@ function isRenderedVisible(el: HTMLElement): boolean {
   if (el.getClientRects().length === 0) return false;
   const style = getComputedStyle(el);
   return style.visibility !== 'hidden' && style.display !== 'none';
+}
+
+/** One stacked section of the single checkout panel. */
+export interface PanelSection {
+  key: string;
+  index: number;
+  label: string;
+  state: 'done' | 'open' | 'todo' | 'optional';
+  summary: string;
+}
+
+/** Read-only row of the reservation section. */
+export interface ReservationRow {
+  item: CartItem;
+  name: string;
+  when: string;
+  who: string;
+  pax: number | null;
+  modality: string;
+}
+
+/** Footer button model (primary and secondary). */
+export interface PanelCta {
+  kind: 'continue' | 'submit' | 'save-table' | 'expand-cobro' | 'save-reservation';
+  label: string;
+  disabled: boolean;
+  hint: string | null;
+}
+
+/** «2026-12-08» → «mar 8 dic» without going through UTC (no off-by-one day). */
+function formatDateOnly(date: string | undefined): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(date ?? '');
+  if (!m) return date ?? '';
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' }).replace(/\./g, '');
 }

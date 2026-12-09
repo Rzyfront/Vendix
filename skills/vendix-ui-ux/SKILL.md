@@ -63,6 +63,7 @@ Every admin view is navigated in four layers. Use the component that belongs to 
 
 ## Core Standards
 
+- **Main dashboard rule (Rafael, permanent):** «Nunca poner indicadores/tarjetas invasivas o intrusivas en el panel principal (dashboard). Como máximo un banner de una línea (30-40 px) que enlace al módulo donde están los detalles». Pending setup, checklists, % progress and lists of missing pieces live in their own module; the home dashboard only gets a one-line link (reference: `store/dashboard/components/fiscal-setup-banner`, 36 px, shown only while something is missing).
 - Mobile-first base styles; add larger-screen behavior with `min-width` media queries.
 - Semantic HTML: actions use `button`, navigation uses `a`/router links.
 - Accessible touch targets: at least 44px where practical.

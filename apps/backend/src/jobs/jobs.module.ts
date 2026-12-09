@@ -35,6 +35,9 @@ import { PlanIntentReminderJob } from './plan-intent-reminder.job';
 import { SubscriptionArchivedPlanNotifierJob } from './subscription-archived-plan-notifier.job';
 import { PaymentMethodExpiryNotifierJob } from './payment-method-expiry-notifier.job';
 import { MembershipExpiryNotifierJob } from './membership-expiry-notifier.job';
+import { BatchExpiryNotifierJob } from './batch-expiry-notifier.job';
+import { CreditInstallmentOverdueJob } from './credit-installment-overdue.job';
+import { SubscriptionRenewalUpcomingJob } from './subscription-renewal-upcoming.job';
 import { MembershipAforoJob } from './membership-aforo.job';
 import { MembershipAccessModule } from '../domains/store/membership-access/membership-access.module';
 import { SettingsModule } from '../domains/store/settings/settings.module';
@@ -137,6 +140,9 @@ import { ServiceAllocationModule } from '../domains/store/reservations/service-a
     SubscriptionArchivedPlanNotifierJob,
     PaymentMethodExpiryNotifierJob,
     MembershipExpiryNotifierJob,
+    BatchExpiryNotifierJob,
+    CreditInstallmentOverdueJob,
+    SubscriptionRenewalUpcomingJob,
     MembershipAforoJob,
     PromotionalActivationJob,
     PartnerPayoutBatchJob,

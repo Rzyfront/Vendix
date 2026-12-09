@@ -121,6 +121,7 @@ import { VEX_DESIGN_CONVERSATION_SURFACE } from '../apps/vex-design/vex-design.t
 import { VEX_FLOW_DESIGN_TOOL_NAMES } from '../workflows/vex-design/workflow-vex-design.types';
 import { WA_TEMPLATE_DESIGN_TOOL_NAMES } from '../customers/crm/templates/vex-design/wa-template-design.types';
 import { VEX_EMAIL_DESIGN_TOOL_NAMES } from '../email-vex-design/email-vex-design.types';
+import { PRINT_TEMPLATE_DESIGN_TOOL_NAMES } from '../print-formats/vex-design/print-template-design.types';
 import { vexLearningBlockKind } from '../../../ai-engine/tools/domains/vex-learning-blocks.kinds';
 import {
   ConversationTitleFrame,
@@ -2098,6 +2099,11 @@ export class AIChatService {
     }
   }
 
+  /** Same check, public: a design handshake runs it BEFORE it opens a thread. */
+  async assertAiPoolAvailable(): Promise<void> {
+    await this.assertTurnAiPool();
+  }
+
   /**
    * cuotas-ia-planes (S3) — la bolsa de IA de la tienda antes de crear el
    * turno, para cualquier asistente: al 100 % de una ventana (5 h, semana o
@@ -2640,7 +2646,8 @@ export class AIChatService {
     const tools =
       agent.allowed_tools.length > 0 ? agent.allowed_tools : undefined;
     const max_iterations = agent.max_iterations ?? undefined;
-    // Las herramientas `vex_design_*`, `vex_flow_*` y `vex_email_*` solo pertenecen a los editores: en
+    // Las herramientas `vex_design_*`, `vex_flow_*`, `vex_email_*`, `vex_wa_template_*` y
+    // `vex_print_template_*` solo pertenecen a los editores: en
     // cualquier turno normal de `/admin/vex` (sin `intent.design_context`) se
     // excluyen explícitamente vía `agent_denied_tools`.
     const deniedTools =
@@ -2655,6 +2662,8 @@ export class AIChatService {
               ...WA_TEMPLATE_DESIGN_TOOL_NAMES,
               // QUI-1131: las de «Diseñar con Vex» del diseñador de correos, igual.
               ...VEX_EMAIL_DESIGN_TOOL_NAMES,
+              // QUI-1199: las de «Diseñar con Vex» del editor de plantillas de impresión, igual.
+              ...PRINT_TEMPLATE_DESIGN_TOOL_NAMES,
             ]),
           )
         : agent.denied_tools;

@@ -23,6 +23,7 @@ describe('OnboardingWizardService.setupAppConfig · dominio core de la plataform
   const CORE_CONFIG = { landing: { hero: 'Vendix' } };
   let db: InMemoryDb;
   let service: OnboardingWizardService;
+  const events = { emit: jest.fn() };
 
   const dto = {
     app_type: 'STORE_ADMIN',
@@ -73,6 +74,7 @@ describe('OnboardingWizardService.setupAppConfig · dominio core de la plataform
       {} as any,
       {} as any,
       {} as any,
+      events as any,
     );
   }
 
@@ -86,6 +88,15 @@ describe('OnboardingWizardService.setupAppConfig · dominio core de la plataform
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  it('QUI-1196: rewriting the store settings drops the cached notice flows of that store', async () => {
+    build('vendix_core');
+    events.emit.mockClear();
+
+    await service.setupAppConfig(USER_ID, dto);
+
+    expect(events.emit).toHaveBeenCalledWith('store_settings.updated', { store_id: STORE_ID });
+  });
 
   it.each(['vendix_core', 'organization'])(
     'leaves the core domain (domain_type %s) untouched and creates its own -org domain',

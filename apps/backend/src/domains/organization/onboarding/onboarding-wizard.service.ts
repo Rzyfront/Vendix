@@ -3,7 +3,13 @@ import {
   Logger,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  type StoreSettingsUpdatedEvent,
+} from '@common/constants/store-settings-events';
 import { Prisma, domain_settings } from '@prisma/client';
 import { ensureDefaultStoreHomeApp } from '../../store/apps/store-home/store-home-default';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
@@ -98,6 +104,7 @@ export class OnboardingWizardService {
     private readonly orgSettingsService: OrgSettingsService,
     private readonly staffProvisioning: StaffProvisioningService,
     private readonly userRoleAssignment: UserRoleAssignmentService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   /**
@@ -750,6 +757,7 @@ export class OnboardingWizardService {
       where: { store_id: storeId },
       data: { settings, updated_at: new Date() },
     });
+    this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, { store_id: storeId });
   }
 
   /**
@@ -1085,6 +1093,7 @@ export class OnboardingWizardService {
         where: { store_id },
         data: { settings: nextSettings as any, updated_at: new Date() },
       });
+      this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, { store_id });
     } else {
       const existing = await this.prismaService.organization_settings.findFirst({
         where: { organization_id: organizationId },
@@ -1464,6 +1473,11 @@ export class OnboardingWizardService {
           updated_at: new Date(),
         },
       });
+      // The settings above restart from the defaults (default sound, bound
+      // notice switches): the notice flows gate drops its cached copy.
+      this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+        store_id: store.id,
+      } satisfies StoreSettingsUpdatedEvent);
 
       // El dominio `-store` por defecto nace como Inicio de tienda (STORE_HOME),
       // la portada que lleva al panel tras el login, y su fila de store_apps

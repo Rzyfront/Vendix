@@ -51,6 +51,33 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(Object.prototype.hasOwnProperty.call(post.calls.mostRecent().args[1], 'order_id')).toBeFalse();
   });
 
+  describe('home reservation deposit (abono with shipping)', () => {
+    const method = { id: '7', name: 'Efectivo', type: 'cash' } as unknown as PaymentMethod;
+    const leg = { store_payment_method_id: 7, amount: 300 } as any;
+    const request = (extra: Record<string, unknown>): PaymentRequest =>
+      ({ orderId: 'ORDER_1', amount: 1500, paymentMethod: method, cashReceived: 300, ...extra } as unknown as PaymentRequest);
+
+    it('sends one leg plus is_partial_payment for a partial deposit', async () => {
+      await firstValueFrom(service.processShippingSale(
+        cart(null), shipping, request({ payments: [leg], is_partial_payment: true }), 'current_user',
+      ));
+      const body = post.calls.mostRecent().args[1];
+      expect(body.is_partial_payment).toBeTrue();
+      expect(body.payments).toEqual([leg]);
+      expect(Object.prototype.hasOwnProperty.call(body, 'store_payment_method_id')).toBeFalse();
+    });
+
+    it('keeps the scalar payload for a full single-method sale', async () => {
+      await firstValueFrom(service.processShippingSale(
+        cart(null), shipping, request({}), 'current_user',
+      ));
+      const body = post.calls.mostRecent().args[1];
+      expect(body.store_payment_method_id).toBe(7);
+      expect(Object.prototype.hasOwnProperty.call(body, 'is_partial_payment')).toBeFalse();
+      expect(Object.prototype.hasOwnProperty.call(body, 'payments')).toBeFalse();
+    });
+  });
+
   it('uses the shell editing id when the cart has not hydrated its link yet', async () => {
     await firstValueFrom(service.processShippingSale(
       cart(null), shipping, null, 'current_user', undefined, 57,
@@ -307,6 +334,47 @@ describe('PosPaymentService.processSaleWithPayment — prior table status', () =
       ...request, tip_amount: 100, cashReceived: 2000,
     }, 'current_user'));
     expect(post.calls.mostRecent().args[1].amount_received).toBe(2000);
+  });
+
+  // S7 — abono: `is_partial_payment` + `payments[]` (even with one leg).
+  it('S7: an abono sends is_partial_payment with the single-leg payments[] and no scalar method keys', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124, is_partial: true, amount_paid: 400 } } }));
+    const legs = [{ store_payment_method_id: 1, amount: 400, amount_received: 400 }];
+    const result = await firstValueFrom(service.processSaleWithPayment(cart, {
+      ...request, payments: legs, is_partial_payment: true,
+    }, 'current_user'));
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.is_partial_payment).toBeTrue();
+    expect(payload.payments).toEqual(legs);
+    expect('store_payment_method_id' in payload).toBeFalse();
+    expect(result.order?.is_partial).toBeTrue();
+    expect(result.order?.amount_paid).toBe(400);
+  });
+
+  it('S7 regression: a normal sale and a 2+ leg multimétodo send no is_partial_payment', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
+    await firstValueFrom(service.processSaleWithPayment(cart, request, 'current_user'));
+    expect('is_partial_payment' in post.calls.mostRecent().args[1]).toBeFalse();
+    await firstValueFrom(service.processSaleWithPayment(cart, {
+      ...request,
+      payments: [
+        { store_payment_method_id: 1, amount: 400 },
+        { store_payment_method_id: 2, amount: 600 },
+      ],
+    }, 'current_user'));
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.payments.length).toBe(2);
+    expect('is_partial_payment' in payload).toBeFalse();
+  });
+
+  it('S7: a single leg WITHOUT the abono flag keeps the scalar payload (no payments[])', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
+    await firstValueFrom(service.processSaleWithPayment(cart, {
+      ...request, payments: [{ store_payment_method_id: 1, amount: 1000 }],
+    }, 'current_user'));
+    const payload = post.calls.mostRecent().args[1];
+    expect('payments' in payload).toBeFalse();
+    expect(payload.store_payment_method_id).toBe(1);
   });
 
   // QUI-743: customer_name/customer_phone are deprecated server-side (accepted
@@ -922,6 +990,36 @@ describe('PosPaymentService.processSaleWithPayment — agenda con la orden (QUI-
     });
     expect(payload.items[2].booking).toBeUndefined();
     expect(payload.booking_ids).toEqual([55]);
+  });
+
+  // QUI-1193: the deposit collected for a free service travels inside its `booking`.
+  it('a consumable station line sends the collected deposit in items[].booking.deposit', async () => {
+    const deposit = { amount: 20000, method: 'cash', store_payment_method_id: 4, bank_account_id: 8, request_id: 'req-1' };
+    await firstValueFrom(service.processSaleWithPayment(
+      cart([
+        serviceLine('a', 968, true, {
+          ...stationSchedule,
+          station_charge: { mode: 'consumable', min_amount: 20000 },
+          deposit,
+        }),
+      ]),
+      request,
+      'current_user',
+    ));
+    const booking = post.calls.mostRecent().args[1].items[0].booking;
+    expect(booking.deposit).toEqual(deposit);
+    expect(booking.station_id).toBe(3);
+    expect(booking.station_charge).toBeUndefined();
+  });
+
+  it('a station that asks no deposit sends no `deposit` (S2.4)', async () => {
+    await firstValueFrom(service.processSaleWithPayment(
+      cart([serviceLine('a', 968, true, stationSchedule)]),
+      request,
+      'current_user',
+    ));
+    const booking = post.calls.mostRecent().args[1].items[0].booking;
+    expect(Object.prototype.hasOwnProperty.call(booking, 'deposit')).toBeFalse();
   });
 
   it('a line whose booking is already saved sends no new `booking`', async () => {

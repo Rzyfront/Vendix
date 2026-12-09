@@ -5,8 +5,14 @@ import {
   ConflictException,
   BadRequestException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  type StoreSettingsUpdatedEvent,
+} from '@common/constants/store-settings-events';
 import type { Cache } from 'cache-manager';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import {
@@ -60,6 +66,8 @@ export class StoresService {
     private readonly staffProvisioning: StaffProvisioningService,
     private readonly pwaCache: PwaCacheService,
     @Inject(CACHE_MANAGER) private readonly cache: Cache,
+    // Optional: without the event bus (unit tests) the save is the same.
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   // ... (lines 27-465 remain unchanged, I will use MultiReplace to target specific blocks)
@@ -411,7 +419,7 @@ export class StoresService {
     // `findOne` ya comprobó que es de esta organización.
     let updated;
     try {
-      updated = await this.prisma.$transaction(async (tx: any) => {
+      updated = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         // Se vuelve a validar dentro de la transacción, justo antes de
         // escribir: acorta la ventana con otra tienda que tome el mismo slug.
         // El índice único `(organization_id, slug)` cierra el resto (P2002).
@@ -430,6 +438,9 @@ export class StoresService {
         // pattern as SettingsService.updateSettings). Building the JSON from the
         // DTO alone wiped fiscal_data, invoicing, pos, general.timezone, etc.
         if (settings || storeData.industries?.length) {
+          // Lock the row like `updateStoreSettings` and the notice flows do
+          // (QUI-1196): a flow saved meanwhile is not lost under READ COMMITTED.
+          await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${id} FOR UPDATE`;
           const current = await tx.store_settings.findUnique({
             where: { store_id: id },
             select: { settings: true },
@@ -530,6 +541,11 @@ export class StoresService {
     if (storeData.logo_url !== undefined || storeData.name !== undefined) {
       await this.pwaCache.invalidateStore(id);
     }
+    if (settings || storeData.industries?.length) {
+      this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+        store_id: id,
+      } satisfies StoreSettingsUpdatedEvent);
+    }
 
     return updated;
   }
@@ -587,11 +603,38 @@ export class StoresService {
     settingsDto: UpdateStoreSettingsDto,
   ) {
     await this.findOne(storeId);
-    return this.prisma.store_settings.upsert({
-      where: { store_id: storeId },
-      update: { settings: settingsDto.settings, updated_at: new Date() },
-      create: { store_id: storeId, settings: settingsDto.settings },
+    // PATCH by key (QUI-1196): a section or a key the request does not carry
+    // keeps what is stored, so a modal opened before a notice flow saved its
+    // bound setting (`notifications.low_stock_alerts`) does not bring the old
+    // value back. The row is locked like the notice flows do
+    // (`NotificationFlowsService.writeSettings`), so two writers never merge
+    // over the same stale copy.
+    // The store's own settings PATCH (`store/stores/stores.service.ts`) and
+    // the super-admin one still replace what they receive, but keep the
+    // flow-bound keys the request leaves out
+    // (`keepNotificationFlowSettingsNotSent`); this one merges every key.
+    const saved = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${storeId} FOR UPDATE`;
+      const current = await tx.store_settings.findUnique({
+        where: { store_id: storeId },
+        select: { settings: true },
+      });
+      const settings = this.mergeSettingsSections(
+        current?.settings,
+        settingsDto.settings as Record<string, any>,
+      ) as Prisma.InputJsonValue;
+      return tx.store_settings.upsert({
+        where: { store_id: storeId },
+        update: { settings, updated_at: new Date() },
+        create: { store_id: storeId, settings },
+      });
     });
+    // The notice flows cache the default sound and the switches bound to
+    // these settings: drop that copy now, not after its TTL (QUI-1196).
+    this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+      store_id: storeId,
+    } satisfies StoreSettingsUpdatedEvent);
+    return saved;
   }
 
   async getStoreSettings(storeId: number) {
@@ -685,6 +728,11 @@ export class StoresService {
       .catch(() => {
         // Ignore if settings don't exist
       });
+    // The notice flows cache the switches bound to these settings: drop that
+    // copy so the defaults apply now, not after its TTL (QUI-1196).
+    this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+      store_id: storeId,
+    } satisfies StoreSettingsUpdatedEvent);
 
     // Return default settings with store data and branding
     return this.getStoreSettings(storeId);

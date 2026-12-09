@@ -295,7 +295,7 @@ export class PosElectronicInvoiceDataProvider implements IDocumentDataProvider {
       { token: '{{store.tax_id}}', path: 'store.tax_id', description: 'NIT o identificación fiscal', example: '901.555.333-2' },
       { token: '{{customer.name}}', path: 'customer.name', description: 'Nombre del cliente', example: 'Consumidor Final' },
       { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección del cliente', example: 'Calle 45 # 12-30, Bogotá D.C.' },
-      { token: '{{totals.grand_total}}', path: 'totals.grand_total_formatted', description: 'Total a pagar con formato', example: '$89.250' },
+      { token: '{{totals.grand_total_formatted}}', path: 'totals.grand_total_formatted', description: 'Total a pagar con formato', example: '$89.250' },
     ];
   }
 }

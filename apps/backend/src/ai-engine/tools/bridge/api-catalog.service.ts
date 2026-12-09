@@ -204,6 +204,19 @@ function fileFieldFor(path: string): string {
  * user's own bearer token, so guards, interceptors and tenant scoping decide,
  * exactly as they would for a browser request.
  */
+/**
+ * Whether `held` reaches a route that declares `required`. Mirrors
+ * `PermissionsGuard`: `@Permissions('a', 'b')` admits whoever holds ANY of them
+ * (an old permission OR its replacement), so the catalog must not ask for all
+ * of them or Vex/Vexi would hide routes the person can call (QUI-1199).
+ */
+export function holdsRoutePermission(
+  required: readonly string[],
+  held: readonly string[],
+): boolean {
+  return required.length === 0 || required.some((p) => held.includes(p));
+}
+
 @Injectable()
 export class ApiCatalogService implements OnApplicationBootstrap {
   private readonly logger = new Logger(ApiCatalogService.name);
@@ -377,7 +390,7 @@ export class ApiCatalogService implements OnApplicationBootstrap {
       if (area && e.area !== area) return false;
       if (domain && e.domain !== domain) return false;
       if (methods && !methods.includes(e.method)) return false;
-      if (!e.requiredPermissions.every((p) => scopes.includes(p))) return false;
+      if (!holdsRoutePermission(e.requiredPermissions, scopes)) return false;
       // Fuera del dominio del token (p. ej. `organization/*` con token de
       // tienda) el guard responde 403 aunque sobren permisos: no se ofrece.
       return options.ignoreDomainScope || callerDomainScope(e.path).allowed;

@@ -123,6 +123,7 @@ import {
   hasKitchenLinesAwaitingHandoff,
   OrderActionSnapshot,
 } from './order-flow/order-action-policy.util';
+import { hasLiveDepositAdvance } from './order-flow/utils/deposit-advance-guard.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { resolveLineDestinations } from './utils/line-destination.loader';
 import { lineConsumesOwnStock } from './utils/resolve-line-destination.util';
@@ -1299,6 +1300,7 @@ export class OrdersService {
           order_number: order.order_number,
           grand_total: order.grand_total,
           currency: order.currency,
+          channel: order.channel,
         });
 
         // QUI-995: one production order per `production` product of the sale.
@@ -1585,6 +1587,7 @@ export class OrdersService {
           payments: {
             select: {
               state: true,
+              transaction_id: true,
               store_payment_method: {
                 select: {
                   system_payment_method: {
@@ -2463,7 +2466,11 @@ export class OrdersService {
     // reachable from either GET endpoint without a second round-trip. Built
     // entirely from data this query already loaded (plus the `refunds`
     // include added above) — no extra queries.
-    const available_actions = this.buildOrderAvailableActions(order, hasIssuedSalesInvoice);
+    const hasLiveAdvance =
+      order.state === 'delivered' || order.state === 'finished'
+        ? await hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
+        : false;
+    const available_actions = this.buildOrderAvailableActions(order, hasIssuedSalesInvoice, hasLiveAdvance);
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
     );
@@ -2766,6 +2773,7 @@ export class OrdersService {
   private buildOrderAvailableActions(
     order: any,
     hasIssuedSalesInvoice: boolean,
+    hasLiveAdvance = false,
   ): Array<{ code: string; label_key: string; enabled: boolean; reason?: string }> {
     const actions: Array<{
       code: string;
@@ -2808,6 +2816,7 @@ export class OrdersService {
       isKitchenOrder,
       hasOrderItems: (order.order_items ?? []).length > 0,
       hasIssuedSalesInvoice,
+      hasLiveDepositAdvance: hasLiveAdvance,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
 

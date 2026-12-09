@@ -837,6 +837,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // consecutivo del evento y RADIAN lo rechazaría igual.
   DIAN_EVENT_005:
     'Al evento RADIAN le faltan datos que el anexo exige para su código: el tipo de operación, si el endoso es completo o en blanco, o los montos de la negociación. Complétalos antes de registrarlo: enviarlo incompleto gasta el consecutivo del evento y RADIAN lo rechaza igual.',
+  // QUI-1188 · facturas de plataforma (Vendix es el emisor).
+  DIAN_EVENT_006:
+    'La aceptación tácita todavía no procede: el comercio debe haber registrado el recibo del bien o servicio y deben haber pasado 3 días hábiles sin reclamo ni aceptación expresa. Actualice desde la DIAN y vuelva a intentarlo.',
+  DIAN_EVENT_007:
+    'En las facturas de plataforma Vendix es el emisor: el acuse, el reclamo, el recibo y la aceptación expresa los registra el comercio. Vendix solo puede registrar la aceptación tácita.',
 
   // Umbral 5 UVT (Art. 616-1 ET / Res. 000165 de 2023)
   FISCAL_UVT_INVOICE_REQUIRED:
@@ -1545,6 +1550,24 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // reintente, y a quién avisar.
   PRINT_TOKEN_SYNTAX_001:
     'La venta quedó registrada, pero el formato de impresión tiene un error en su plantilla y el documento no se puede generar. Reintentar no lo resuelve: avisa al administrador para que corrija la plantilla.',
+
+  // QUI-1199 · Catálogo único de variables: el backend devuelve la lista
+  // exacta en `details.issues` y el editor la marca en el texto.
+  TEMPLATE_VARIABLE_INVALID_001:
+    'La plantilla usa variables que no existen. Corrige las variables marcadas y vuelve a guardar.',
+  // QUI-1199 (D48) · Configuración → Plantillas.
+  TEMPLATE_NOT_FOUND_001: 'No encontramos esa plantilla. Puede que se haya eliminado.',
+  TEMPLATE_IN_USE_001:
+    'La plantilla está en uso y no se puede eliminar. Cambia o apaga sus usos, o desactívala.',
+  TEMPLATE_VERSION_NOT_FOUND_001: 'No encontramos esa versión de la plantilla.',
+  TEMPLATE_FACTORY_UNAVAILABLE_001:
+    'Esta plantilla todavía no se ha editado: lo que ves ya es su versión original.',
+  TEMPLATE_VERSION_CAPTURE_001:
+    'No pudimos guardar el historial, así que no se aplicó el cambio. Intenta de nuevo.',
+  TEMPLATE_ACTION_UNSUPPORTED_001: 'Esta acción no aplica a este tipo de plantilla.',
+  TEMPLATE_DESIGN_INVALID_001: 'No se pudo abrir «Diseñar con Vex» para esta plantilla.',
+  PRINT_TEMPLATE_NOT_EDITABLE_001:
+    'Esta plantilla es de la organización. Duplícala para editarla en tu tienda.',
 
   // Vendix Platform · enlace CRM ↔ organización cliente (solo tienda plataforma).
   PLATFORM_CRM_001: 'Este cliente ya no está en el CRM de Vendix Platform.',

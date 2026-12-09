@@ -231,6 +231,17 @@ import { cartOptionLines } from '../models/cart.model';
               <span class="confirm-grand-label">Total:</span>
               <span class="confirm-grand-amount">{{ formatCurrency(orderTotal) }}</span>
             </div>
+            <!-- S7 — orden abonada: el abono y el saldo quedan a la vista. -->
+            @if (isPartialOrder()) {
+              <div class="confirm-sum-row confirm-partial-paid">
+                <span>Abono:</span>
+                <span>{{ formatCurrency(orderAmountPaid) }}</span>
+              </div>
+              <div class="confirm-sum-row confirm-partial-balance">
+                <span><strong>Saldo pendiente:</strong></span>
+                <span><strong>{{ formatCurrency(orderBalance) }}</strong></span>
+              </div>
+            }
             <!-- QUI-576 — el cliente agente retenedor retuvo parte del total:
                  se cobró el neto. Esta fila explica la diferencia entre el
                  Total y lo cobrado que aparece abajo. -->
@@ -382,7 +393,13 @@ import { cartOptionLines } from '../models/cart.model';
     
         <!-- Acciones secundarias: ghost, compactos, en fila -->
         <div class="confirm-footer-row">
-          @if (derivedIsPaid()) {
+          @if (isPartialOrder() && orderId) {
+            <app-button variant="ghost" size="md" (clicked)="onCollectBalance()" title="Cobrar el saldo pendiente">
+              <app-icon name="banknote" [size]="16" slot="icon" ></app-icon>
+              <span class="hidden sm:inline">Cobrar saldo</span>
+            </app-button>
+          }
+          @if (derivedIsPaid() || isPartialOrder()) {
             <app-button
               variant="ghost"
               size="md"
@@ -816,6 +833,11 @@ export class PosOrderConfirmationComponent {
   readonly orderData = input<any>(null);
   readonly closed = output<void>();
   readonly newSale = output<void>();
+  /**
+   * «Cobrar saldo» of an abonada order. The host opens the existing
+   * pay-existing-order path (`flow/pay`) with this order and balance.
+   */
+  readonly collectBalance = output<{ orderId: string; balance: number }>();
   private readonly router = inject(Router);
   readonly showRequirementsModal = signal(false);
   readonly viewDetail = output<string>();
@@ -1107,6 +1129,17 @@ export class PosOrderConfirmationComponent {
   orderDiscount = 0;
   orderTax = 0;
   orderTotal = 0;
+  /** S7 — abono: `order.is_partial` / `amount_paid` / remaining balance. */
+  orderIsPartial = false;
+  orderAmountPaid = 0;
+  orderBalance = 0;
+  /** An abonada order: opened with a payment below the total, balance still due. */
+  readonly isPartialOrder = signal(false);
+
+  onCollectBalance(): void {
+    if (!this.orderId) return;
+    this.collectBalance.emit({ orderId: this.orderId, balance: this.orderBalance });
+  }
   /**
    * QUI-576 — retención sufrida del cobro (`PosSalePaymentResponse.withholding.total`).
    * `computed` sobre `orderData()` (zoneless): no un campo escrito en un effect.
@@ -1336,6 +1369,16 @@ private authFacade = inject(AuthFacade);
     this.orderSubtotal = Number(data?.invoice?.subtotal_amount ?? data?.subtotal ?? data?.subtotal_amount ?? 0);
     this.orderDiscount = Number(data?.invoice?.discount_amount ?? data?.discount_amount ?? data?.discount ?? 0);
     this.orderTax = this.invoiceTaxSnapshotTotal(data) ?? Number(data?.invoice?.tax_amount ?? data?.tax_amount ?? data?.tax ?? 0);
+    // S7 — abono. Without the flag the ticket and the summary stay as before.
+    const isPartial = data?.is_partial === true;
+    const amountPaid = Number(data?.amount_paid ?? data?.total_paid ?? 0) || 0;
+    const rawBalance = data?.remaining_balance;
+    this.orderIsPartial = isPartial;
+    this.orderAmountPaid = isPartial ? amountPaid : 0;
+    this.orderBalance = isPartial
+      ? Math.max(0, Number(rawBalance ?? this.orderTotal - amountPaid) || 0)
+      : 0;
+    this.isPartialOrder.set(isPartial && this.orderBalance > 0);
     this.appliedPromotions = data?.applied_promotions || data?.appliedPromotions || [];
     this.appliedCoupons = data?.applied_coupons || data?.appliedCoupons || [];
     // Multimétodo: `payments[]` (misma forma que `payment`) solo llega si
@@ -1564,6 +1607,13 @@ private authFacade = inject(AuthFacade);
       total: this.derivedOrderTotal() ?? this.orderTotal,
       paymentMethod: this.paymentInfo?.method || 'Pago',
       paymentBreakdown: this.paymentBreakdown ?? undefined,
+      ...(this.orderIsPartial
+        ? {
+            isPartial: true,
+            amountPaid: this.orderAmountPaid,
+            balanceDue: this.orderBalance,
+          }
+        : {}),
       // B15(3)/(4) — multimétodo: recibido/vuelto del tiquete local salen del
       // desglose (Σ tramos + Σ vuelto), no del primer tramo ni del total de
       // la venta. Escalar: `paymentInfo.change` (ya trae `payment.change`,

@@ -887,7 +887,26 @@ export class PosTicketService {
             <td style="text-align: left; padding: 2px;">TOTAL:</td>
             <td style="text-align: right; padding: 2px;">${this.currencyService.format(ticketData.total)}</td>
           </tr>
+          ${
+            ticketData.isPartial
+              ? `
+          <tr>
+            <td style="text-align: left; padding: 2px;">ABONO:</td>
+            <td style="text-align: right; padding: 2px;">${this.currencyService.format(ticketData.amountPaid ?? 0)}</td>
+          </tr>
+          <tr style="font-weight: bold;">
+            <td style="text-align: left; padding: 2px;">SALDO:</td>
+            <td style="text-align: right; padding: 2px;">${this.currencyService.format(ticketData.balanceDue ?? 0)}</td>
+          </tr>
+          `
+              : ''
+          }
         </table>
+        ${
+          ticketData.isPartial
+            ? `<p style="margin: 6px 0 0; font-size: 12px; font-weight: bold; text-align: center;">ABONADA</p>`
+            : ''
+        }
       </div>
     `;
 

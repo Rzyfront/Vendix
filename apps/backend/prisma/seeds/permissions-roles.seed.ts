@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { getPrismaClient } from './shared/client';
 import { syncRolePermissions } from './shared/sync-role-permissions';
+import { templatesPermissionsImpliedBy } from '../../src/domains/store/templates/templates-permissions.constant';
 import {
   HOUSEKEEPER_ROLE,
   LODGING_ROLE_PERMISSIONS,
@@ -1872,6 +1873,22 @@ export async function seedPermissionsAndRoles(
       description: 'Gestionar plantillas de email',
       path: '/api/store/email-templates/:eventType',
       method: 'PUT',
+    },
+    // QUI-1199 D3: Configuración → Plantillas (impresión, correo y WhatsApp).
+    // La migración 20270305090100_templates_unified los otorga a todo rol que
+    // ya tenía los permisos viejos de los TRES canales (D90); el seed agrega, al
+    // final y solo de forma aditiva, lo que `templatesPermissionsImpliedBy` deriva.
+    {
+      name: 'store:templates:read',
+      description: 'Ver plantillas de impresión, correo y WhatsApp',
+      path: '/api/store/templates',
+      method: 'GET',
+    },
+    {
+      name: 'store:templates:manage',
+      description: 'Gestionar plantillas de impresión, correo y WhatsApp',
+      path: '/api/store/templates',
+      method: 'POST',
     },
     {
       name: 'store:reservations:write',
@@ -5136,6 +5153,25 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/payment-requests/:id/confirm',
       method: 'POST',
     },
+    // QUI-1197 — módulo Pagos (listado unificado, validación y asistente).
+    // No dependen de `store:settings:*`. owner/admin/manager los heredan por
+    // el prefijo `store:`; la migración 20270303100000_payment_validation_assistant los otorga en bases
+    // existentes. Nombres distintos de `store:payments:read|process` a
+    // propósito: el seed filtra supervisor/cajero con `includes()` de esos.
+    {
+      name: 'store:payments:view',
+      description:
+        'Ver el módulo Pagos: listado unificado, detalle, cola por validar y bandeja de avisos del banco',
+      path: '/api/store/payment-center',
+      method: 'GET',
+    },
+    {
+      name: 'store:payments:validate',
+      description:
+        'Validar o rechazar pagos recibidos, enlazar avisos del banco y configurar el asistente de validación',
+      path: '/api/store/payment-center',
+      method: 'POST',
+    },
     // Vendix Platform · enlace prospecto CRM ↔ organización cliente
     // (odd/tasks/vendix-platform-crm-enlace.md). Prefijo `platform:` = permiso
     // de SISTEMA (`isPlatformPermission` abajo): ninguna organización puede
@@ -6229,6 +6265,39 @@ export async function seedPermissionsAndRoles(
       .filter((p) => names.includes(p.name))
       .map((p) => p.id);
     const sync = await syncRolePermissions(client, role.id, ids, role.name);
+    assignmentsCreated += sync.added;
+  }
+
+  // QUI-1199 (r3 H26): additive derivation of the templates permissions for
+  // every role (system or custom) that already holds the old ones of all three
+  // channels. Never revokes; a row marked `granted = false` is neither counted
+  // as held nor re-granted (createMany skips the existing row).
+  const templatePermissionIds = new Map(
+    allPermissions
+      .filter((p) => p.name.startsWith('store:templates:'))
+      .map((p) => [p.name, p.id]),
+  );
+  const rolesForTemplates = await client.roles.findMany({
+    where: { name: { not: 'super_admin' } },
+    select: { id: true, name: true },
+  });
+  for (const role of rolesForTemplates) {
+    const held = await client.role_permissions.findMany({
+      where: { role_id: role.id, granted: true },
+      select: { permissions: { select: { name: true } } },
+    });
+    const implied = templatesPermissionsImpliedBy(
+      held.map((row) => row.permissions.name),
+    )
+      .map((name) => templatePermissionIds.get(name))
+      .filter((id): id is number => id !== undefined);
+    if (implied.length === 0) continue;
+    const sync = await syncRolePermissions(
+      client,
+      role.id,
+      implied,
+      `${role.name} (plantillas)`,
+    );
     assignmentsCreated += sync.added;
   }
 

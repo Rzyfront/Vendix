@@ -129,13 +129,15 @@
             >
               {{ title() }}
             </h1>
-            <!-- Badge - Hidden on mobile -->
+            <!-- Badge - Hidden on mobile unless `badgeOnMobile` -->
             @if (badgeText() && badgeVariant(); as variant) {
               <!-- QUI-1014: shared pill (theme tokens, AA, same size as the
                    page pills). Same wrapper classes as the legacy badge so
                    pages that show it on mobile keep doing so. -->
               <div
-                class="hidden md:flex items-center flex-shrink-0"
+                class="md:flex items-center flex-shrink-0"
+                [class.hidden]="!badgeOnMobile()"
+                [class.flex]="badgeOnMobile()"
                 [class.animate-pulse]="badgePulse()"
                 data-testid="sticky-header-badge"
               >
@@ -150,7 +152,10 @@
               </div>
             } @else if (badgeText()) {
               <div
-                class="hidden md:flex items-center gap-1.5 px-1.5 py-0.5 rounded-md flex-shrink-0"
+                class="md:flex items-center gap-1.5 px-1.5 py-0.5 rounded-md flex-shrink-0"
+                [class.hidden]="!badgeOnMobile()"
+                [class.flex]="badgeOnMobile()"
+                data-testid="sticky-header-badge-legacy"
                 [ngClass]="[
                   getBadgeClasses(),
                   badgePulse() ? 'animate-pulse' : '',
@@ -197,6 +202,7 @@
               [disabled]="!!action.disabled"
               [ariaLabel]="action.label"
               [attr.data-action-id]="action.id"
+              [attr.title]="action.title || null"
               (clicked)="onActionClick(action.id)"
               size="xsm"
               [iconOnlyMobile]="!!action.icon"
@@ -222,4 +228,8 @@
       </div>
     </div>
   </div>
+  <!-- Additive slot: a second row that stays fixed with the header (for
+       example the Editar / Vista previa switch of an editor on a phone).
+       Without projected content it renders nothing. -->
+  <ng-content select="[header-below]"></ng-content>
 </div>

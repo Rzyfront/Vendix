@@ -10,6 +10,7 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { keepNotificationFlowSettingsNotSent } from '../notifications/flows/notification-flow-catalog';
 import { ModuleRef } from '@nestjs/core';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import {
@@ -18,6 +19,10 @@ import {
   VatCalendarChangeDecision,
   pickFiscalCalendarSummary,
 } from '@common/constants/fiscal-data-events';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  StoreSettingsUpdatedEvent,
+} from '@common/constants/store-settings-events';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -139,6 +144,8 @@ export const KNOWN_SECTIONS = [
   'product_options',
   // Recordatorios de cuotas de venta a crédito. Sección + DTO, ver `scheduled_orders`.
   'credit_reminders',
+  // Bandeja de clientes (QUI-1198 P6). Sección + DTO, ver `scheduled_orders`.
+  'crm',
   // Panel Principal de la tienda (QUI-967). Sección + DTO, ver `scheduled_orders`.
   'home_panel',
   // `app` is intentionally accepted here because the service maps it to
@@ -429,6 +436,7 @@ export class SettingsService {
             where: { store_id },
             data: { settings: migratedSettings, updated_at: new Date() },
           });
+          this.emitSettingsUpdated(store_id);
           this.logger.log(
             `[Settings] migrated store ${store_id}: v${result.fromVersion}->v${result.toVersion}`,
           );
@@ -627,22 +635,52 @@ export class SettingsService {
    * slug)` cierra la ventana restante y su P2002 se traduce a
    * `STORE_SLUG_TAKEN`. Ambas escrituras filtran por la tienda del contexto.
    */
-  private async persistSettingsWithSlug(
+  private async persistSettings(
     store_id: number,
-    settings: StoreSettings,
-    change: StoreSlugChange,
+    merged: StoreSettings,
+    notifications: Record<string, unknown> | undefined,
+    change: StoreSlugChange | null,
+    sent: Record<string, unknown> = {},
   ) {
     try {
       return await this.prisma.$transaction(async (tx: any) => {
-        await assertStoreSlugAvailable(tx.stores, {
-          organization_id: change.organization_id,
-          store_id,
-          slug: change.slug,
+        // QUI-1196 — the notification flows screen writes single keys of
+        // `notifications` (low stock switch, days, hours) under the same row
+        // lock. The section is rebuilt from the row as it is now, plus only
+        // the keys this PATCH sends, so a save made meanwhile is kept.
+        await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${store_id} FOR UPDATE`;
+        const fresh = await tx.store_settings.findUnique({
+          where: { store_id },
+          select: { settings: true },
         });
-        await tx.stores.update({
-          where: { id: store_id },
-          data: { slug: change.slug },
-        });
+        const definedNotifications = notifications
+          ? Object.fromEntries(
+              Object.entries(notifications).filter(([, value]) => value !== undefined),
+            )
+          : {};
+        const stored = mergeStoreSettingsWithDefaults(fresh?.settings);
+        const settings = {
+          ...merged,
+          notifications: {
+            ...stored.notifications,
+            ...definedNotifications,
+          },
+        } as StoreSettings;
+        // The flows screen also writes single keys outside `notifications`
+        // (`inventory.low_stock_threshold`, `hospitality.guest_email_*`)
+        // under this lock: the ones this PATCH did not send keep what is stored.
+        keepNotificationFlowSettingsNotSent(settings, fresh?.settings, sent);
+        if (change) {
+          await assertStoreSlugAvailable(tx.stores, {
+            organization_id: change.organization_id,
+            store_id,
+            slug: change.slug,
+          });
+          await tx.stores.update({
+            where: { id: store_id },
+            data: { slug: change.slug },
+          });
+        }
         return tx.store_settings.upsert({
           where: { store_id },
           update: { settings, updated_at: new Date() },
@@ -796,7 +834,7 @@ export class SettingsService {
     // valida aquí (formato y unicidad), antes de cualquier escritura, para que
     // un slug inválido o en uso devuelva un error claro sin guardar nada. Se
     // escribe al final, en la misma transacción que el JSON de settings (ver
-    // `persistSettingsWithSlug`). Sólo toca `stores.slug`: no renombra, crea ni
+    // `persistSettings`). Sólo toca `stores.slug`: no renombra, crea ni
     // borra dominios.
     let slugChange: StoreSlugChange | null = null;
     if (dto.general && 'slug' in dto.general) {
@@ -1244,22 +1282,17 @@ export class SettingsService {
 
     // QUI-1003 r4 — con cambio de slug, el slug va último y en la misma
     // transacción que el JSON: un 409 no deja el guardado a medias.
-    const result = slugChange
-      ? await this.persistSettingsWithSlug(store_id, updatedSettings, slugChange)
-      : await this.prisma.store_settings.upsert({
-          where: { store_id },
-          update: {
-            settings: updatedSettings,
-            updated_at: new Date(),
-          },
-          create: {
-            store_id,
-            settings: updatedSettings,
-          },
-        });
+    const result = await this.persistSettings(
+      store_id,
+      updatedSettings,
+      dto.notifications as Record<string, unknown> | undefined,
+      slugChange,
+      dto as Record<string, unknown>,
+    );
     if (slugChange) {
       await this.auditStoreSlugChange(store_id, user_id, slugChange);
     }
+    this.emitSettingsUpdated(store_id);
 
     // El manifest y el ícono instalable se derivan de dos tablas: el nombre y
     // el logo viven en `stores`, los colores y el favicon en este branding.
@@ -1352,6 +1385,7 @@ export class SettingsService {
         settings: defaults,
       },
     });
+    this.emitSettingsUpdated(store_id);
 
     return this.getSettings();
   }
@@ -1418,8 +1452,15 @@ export class SettingsService {
         settings,
       },
     });
+    this.emitSettingsUpdated(store_id);
 
     return settings;
+  }
+
+  /** Tells the caches built on the settings JSON to drop this store's copy. */
+  private emitSettingsUpdated(store_id: number): void {
+    const event: StoreSettingsUpdatedEvent = { store_id };
+    this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, event);
   }
 
   /**
@@ -1524,6 +1565,7 @@ export class SettingsService {
         },
       });
 
+      this.emitSettingsUpdated(storeId);
       this.logger.log(`Favicon updated in store_settings for store ${storeId}`);
 
       // Corre fuera de la petición que subió el logo (se dispara con
@@ -1599,6 +1641,7 @@ export class SettingsService {
       },
     });
 
+    this.emitSettingsUpdated(storeId);
     this.logger.log(`Branding updated in store_settings for store ${storeId}`);
 
     // QUI-1072: store branding never renames the organization.
@@ -1634,10 +1677,12 @@ export class SettingsService {
 
   async update(id: number, data: any) {
     await this.findOne(id);
-    return this.prisma.store_settings.update({
+    const updated = await this.prisma.store_settings.update({
       where: { id },
       data,
     });
+    this.emitSettingsUpdated(updated.store_id);
+    return updated;
   }
 
   async remove(id: number) {
@@ -2004,6 +2049,7 @@ export class SettingsService {
         });
       }
     });
+    this.emitSettingsUpdated(store_id);
 
     try {
       await this.auditService.logUpdate(

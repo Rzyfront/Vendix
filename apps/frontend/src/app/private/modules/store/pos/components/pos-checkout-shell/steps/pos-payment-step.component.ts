@@ -18,6 +18,7 @@ import { Observable, Subscription, firstValueFrom } from 'rxjs';
 import {
   SpinnerComponent,
   ButtonComponent,
+  ModalComponent,
   PaymentCollectorComponent,
   IconComponent,
 } from '../../../../../../../shared/components';
@@ -51,6 +52,7 @@ import {
   WompiPaymentStatusUpdate,
 } from '../../../../../../../shared/services/wompi.service';
 import { CartState } from '../../../models/cart.model';
+import { PosCartService } from '../../../services/pos-cart.service';
 import { extractApiError } from '../../../../../../../shared/utils/http-error.util';
 import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
@@ -59,6 +61,24 @@ import { ERROR_MESSAGES } from '../../../../../../../core/utils/error-messages';
 import { PosSerialSelectionModalComponent } from '../../pos-serial-selection-modal/pos-serial-selection-modal.component';
 import { SerialNumbersService } from '../../../../serial-numbers/services/serial-numbers.service';
 import { PosRegisterConfigModalComponent } from '../../pos-register-config-modal.component';
+import { DepositPaymentModalComponent } from '../../../../reservations/components/service-stations/deposit-payment-modal/deposit-payment-modal.component';
+import type { DepositPaymentInput } from '../../../../reservations/components/service-stations/service-stations.service';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
+import {
+  STATION_DEPOSIT_CUSTOMER_MESSAGE,
+  STATION_QUOTE_RETRY_MESSAGE,
+  consumableDepositLines,
+  consumableDepositOffCounterBlocker,
+  rentalMinimumBlocker,
+  rentalMinimumTotal,
+  salePaidNow,
+  stationDepositSignature,
+  stationDepositRejection,
+  isStationQuoteMissingError,
+  linesMissingStationCharge,
+  stationDepositSkippedMessage,
+  withStationDeposits,
+} from '../../../utils/pos-station-deposit.util';
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { CartItem } from '../../../models/cart.model';
 import { resolveStockUnitsConsumed } from '../../../utils/line-units.util';
@@ -102,7 +122,25 @@ const MULTI_TENDER_ERROR_COPY: Record<string, string> = {
     'Solo se permite un pago en efectivo dentro del cobro combinado.',
   PAY_MULTI_TENDER_CASH_INSUFFICIENT:
     'El efectivo recibido es menor que el monto en efectivo. Revisa el recibido.',
+  // Abono (is_partial_payment) rejections.
+  POS_PARTIAL_NOT_ALLOWED_001:
+    'Este cobro no admite abono. Cobra el total, o guarda la orden y cobra después.',
+  POS_PARTIAL_AMOUNT_001:
+    'El abono debe ser mayor que cero y menor que el total de la orden.',
 };
+
+/** State of the primary action, published to the shell footer (`ctaChange`). */
+export interface PosPaymentCta {
+  label: string;
+  disabled: boolean;
+  hint: string | null;
+  kind: 'pay' | 'partial' | 'credit' | 'reserve' | 'reserve-deposit';
+}
+
+/** Reservation cart context: labels switch to «Reservar y cobrar». */
+export interface PosReservationContext {
+  hasBooking: boolean;
+}
 
 /**
  * Fase 5·B1 — `app-pos-payment-step`.
@@ -121,6 +159,28 @@ const MULTI_TENDER_ERROR_COPY: Record<string, string> = {
  * `selectedMethodType`, `isProcessing`) para el footer y dispara el cobro vía
  * `triggerSubmit()`.
  */
+/**
+ * An edited or adopted order is never charged as an abono, reservation
+ * included: the backend partial plan does not cover adopted orders.
+ */
+/**
+ * Touch keypad visibility: shown unless the store turned it off explicitly.
+ * A store that never saved `show_onscreen_keypad` keeps it (behavior before
+ * #1794), so touch terminals without a physical keyboard do not lose it.
+ */
+export function isOnscreenKeypadEnabled(
+  pos: { show_onscreen_keypad?: boolean | null } | null | undefined,
+): boolean {
+  return pos?.show_onscreen_keypad !== false;
+}
+
+export function isAdoptedOrEditedOrder(
+  editingOrderId: unknown,
+  linkedOrderId: unknown,
+): boolean {
+  return editingOrderId != null || linkedOrderId != null;
+}
+
 @Component({
   selector: 'app-pos-payment-step',
   standalone: true,
@@ -128,9 +188,11 @@ const MULTI_TENDER_ERROR_COPY: Record<string, string> = {
   imports: [
     SpinnerComponent,
     ButtonComponent,
+    ModalComponent,
     PaymentCollectorComponent,
     PosSerialSelectionModalComponent,
     PosRegisterConfigModalComponent,
+    DepositPaymentModalComponent,
   ],
   templateUrl: './pos-payment-step.component.html',
   styleUrl: './pos-payment-step.component.scss',
@@ -238,6 +300,18 @@ export class PosPaymentStepComponent implements OnInit {
    * owns the advance/finalize timing (it waits for the green collapse animation).
    */
   readonly amountConfirmed = output<void>();
+  /**
+   * State of the primary action (label, disabled, hint, kind). The shell renders
+   * its footer button from it and calls {@link requestSubmit} on click. Emits
+   * only when the value changes.
+   */
+  readonly ctaChange = output<PosPaymentCta>();
+  /**
+   * Reservation cart: `{ hasBooking: true }` switches the labels to «Reservar y
+   * cobrar $X» / «Reservar y cobrar anticipo $X» and skips the abono dialog (a
+   * deposit below the total is expected). `null` = a normal sale.
+   */
+  readonly reservationContext = input<PosReservationContext | null>(null);
 
   /** The headless collector — the shell drives it through this step's API. */
   protected readonly collector = viewChild(PaymentCollectorComponent);
@@ -307,6 +381,147 @@ export class PosPaymentStepComponent implements OnInit {
       editingDigitalTip,
     });
     return { route, immediateSerials, walletMultiInExistingOrder };
+  }
+
+  // ── QUI-1193 · station deposit of a scheduled service ────────────────────
+  private readonly currencyFormat = inject(CurrencyFormatService);
+  /** Deposits already collected per cart line; kept (with their request_id) until the sale succeeds. */
+  private readonly stationDeposits = new Map<string, DepositPaymentInput>();
+  /** What each stored deposit was collected for, so a changed or removed line drops it. */
+  private readonly stationDepositSignatures = new Map<string, string>();
+  private pendingDepositSubmit: PaymentSubmit | null = null;
+  private depositJustConfirmed = false;
+  readonly depositModalOpen = signal(false);
+  readonly depositModalAmount = signal(0);
+  readonly depositModalSubtitle = signal<string | null>(null);
+  private depositModalLineId: string | null = null;
+  private depositModalMinimum = 0;
+
+  readonly depositModalCustomer = computed(() => {
+    const id = this.cartState()?.customer?.id;
+    return id != null ? { id } : null;
+  });
+
+  private formatMoney = (amount: number): string => this.currencyFormat.format(amount);
+
+  /**
+   * Station deposit gate of a new schedule sold now. Returns true when the sale must not continue
+   * yet: the payment would not settle the priced services' minimums (message), the free service's
+   * deposit needs a customer (message) or its deposit is being collected (modal). The sale is only
+   * submitted once every deposit is collected, so a reservation is never confirmed without it.
+   */
+  private gateStationDeposit(submit: PaymentSubmit): boolean {
+    const cart = this.cartState();
+    if (!cart || cart.linkedOrderId != null || this.editingOrderId() != null) return false;
+    const rentalMinimum = rentalMinimumTotal(cart);
+    if (rentalMinimum > 0) {
+      const blocker = rentalMinimumBlocker(rentalMinimum, salePaidNow(submit), this.formatMoney);
+      if (blocker) {
+        this.toastService.error(blocker);
+        return true;
+      }
+    }
+    this.pruneStationDeposits(cart);
+    const pending = consumableDepositLines(cart).filter(({ item }) => !this.stationDeposits.has(item.id));
+    if (pending.length === 0) return false;
+    if (!cart.customer?.id) {
+      this.toastService.info(STATION_DEPOSIT_CUSTOMER_MESSAGE);
+      this.requestCustomer.emit();
+      return true;
+    }
+    const { item, minimum } = pending[0];
+    const booking = item.booking;
+    this.pendingDepositSubmit = submit;
+    this.depositModalLineId = item.id;
+    this.depositModalMinimum = minimum;
+    this.depositModalAmount.set(minimum);
+    this.depositModalSubtitle.set(
+      [booking?.station_name, booking?.date ? `${booking.date} ${String(booking.start_time ?? '').slice(0, 5)}`.trim() : null]
+        .filter((part): part is string => !!part)
+        .join(' · ') || null,
+    );
+    this.depositJustConfirmed = false;
+    this.depositModalOpen.set(true);
+    return true;
+  }
+
+  /**
+   * Drops the stored deposit of every line that left the cart or whose station booking / minimum
+   * changed, so an abandoned or edited cart never reuses a stale deposit (and its request_id).
+   */
+  private pruneStationDeposits(cart: CartState | null | undefined): void {
+    if (this.stationDeposits.size === 0) return;
+    const lines = new Map((cart?.items ?? []).map((item) => [item.id, item] as const));
+    for (const lineId of [...this.stationDeposits.keys()]) {
+      const item = lines.get(lineId);
+      if (!item || stationDepositSignature(item) !== this.stationDepositSignatures.get(lineId)) {
+        this.stationDeposits.delete(lineId);
+        this.stationDepositSignatures.delete(lineId);
+      }
+    }
+  }
+
+  /**
+   * The backend refused the deposit we sent (or its quote): drop the stored deposits of the
+   * consumable lines so the next «Cobrar» opens the modal again. A missing quote
+   * (STATION_BOOKING_023) is re-read first; the backend message toast stays.
+   */
+  private handleStationDepositRejection(error: unknown): void {
+    if (stationDepositRejection(error) !== 'rejected') return;
+    for (const { item } of consumableDepositLines(this.cartState())) {
+      this.stationDeposits.delete(item.id);
+      this.stationDepositSignatures.delete(item.id);
+    }
+    if (
+      isStationQuoteMissingError(error) &&
+      linesMissingStationCharge(this.cartState()).length > 0
+    ) {
+      this.cartService
+        .refreshMissingStationCharges()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (stillMissing) => {
+            if (stillMissing > 0) this.toastService.error(STATION_QUOTE_RETRY_MESSAGE);
+          },
+          error: () => this.toastService.error(STATION_QUOTE_RETRY_MESSAGE),
+        });
+    }
+  }
+
+  /** The sale went through: the deposits it carried are registered with the reservation. */
+  private announceStationDeposits(): void {
+    if (this.stationDeposits.size === 0) return;
+    this.stationDeposits.clear();
+    this.stationDepositSignatures.clear();
+    this.toastService.success('Anticipo registrado');
+  }
+
+  onStationDepositConfirmed(deposit: DepositPaymentInput): void {
+    const lineId = this.depositModalLineId;
+    const submit = this.pendingDepositSubmit;
+    if (lineId == null || !submit) return;
+    this.stationDeposits.set(lineId, deposit);
+    this.stationDepositSignatures.set(
+      lineId,
+      stationDepositSignature(this.cartState()?.items.find((item) => item.id === lineId)),
+    );
+    this.depositJustConfirmed = true;
+    this.pendingDepositSubmit = null;
+    this.depositModalLineId = null;
+    this.depositModalOpen.set(false);
+    // Next line with a deposit to collect, or the sale itself.
+    this.onCollectorSubmit(submit);
+  }
+
+  onStationDepositClosed(): void {
+    if (this.depositJustConfirmed) {
+      this.depositJustConfirmed = false;
+      return;
+    }
+    if (!this.pendingDepositSubmit) return;
+    this.pendingDepositSubmit = null;
+    this.depositModalLineId = null;
+    this.toastService.warning(stationDepositSkippedMessage(this.depositModalMinimum, this.formatMoney));
   }
 
   private collectSerialsBeforeCharge(submit: PaymentSubmit): boolean {
@@ -386,7 +601,7 @@ export class PosPaymentStepComponent implements OnInit {
   }
 
   private cartWithConfirmedSerials(): CartState {
-    const cart = this.cartState()!;
+    const cart = withStationDeposits(this.cartState()!, this.stationDeposits);
     return {
       ...cart,
       items: cart.items.map((item) => {
@@ -405,6 +620,7 @@ export class PosPaymentStepComponent implements OnInit {
   // shared between create-payment (processSaleWithPayment) and edit-then-
   // cobrar (flowPayOrder) flows, so we inject both and branch in onSubmit.
   private readonly ordersService = inject(StoreOrdersService);
+  private readonly cartService = inject(PosCartService);
   private readonly toastService = inject(ToastService);
   private readonly walletService = inject(PosWalletService);
   private readonly wompiService = inject(WompiService);
@@ -466,9 +682,38 @@ export class PosPaymentStepComponent implements OnInit {
   readonly enableScheduleValidation = computed(
     () => this.settingsFacade.pos()?.enable_schedule_validation ?? false,
   );
-  readonly showOnscreenKeypad = computed(
-    () => this.settingsFacade.pos()?.show_onscreen_keypad !== false,
+  /**
+   * Touch keypad: shown unless the store turned it off (a missing key keeps it
+   * visible). Mobile never shows it (the collector hides it under 768px and the
+   * system keyboard is used).
+   */
+  readonly showOnscreenKeypad = computed(() =>
+    isOnscreenKeypadEnabled(this.settingsFacade.pos()),
   );
+  /**
+   * Abono is offered only for a new contado sale charged at the counter: not
+   * for edited/adopted orders, table bills, delivery, withholding or an
+   * immediate serialized hand-over (the backend rejects them). A reservation
+   * cart always allows a deposit below the total.
+   */
+  readonly partialAllowed = computed<boolean>(() => {
+    const cart = this.cartState();
+    if (!cart) return false;
+    const adopted = isAdoptedOrEditedOrder(this.editingOrderId(), cart.linkedOrderId);
+    if (adopted) return false;
+    if (this.reservationContext()) return true;
+    if (!this.autoExecute()) return false;
+    if (this.checkoutIntent() === 'delivery') return false;
+    if (this.tableId() != null || this.sessionId() != null) return false;
+    if ((Number(cart.summary?.withholdingAmount ?? 0) || 0) > 0) return false;
+    if (
+      this.needsImmediateSerialCapture({ mode: 'contado' }) &&
+      cart.items.some((item) => item.product.requires_serial_numbers)
+    ) {
+      return false;
+    }
+    return true;
+  });
   /**
    * Legacy `settings.pos.default_payment_form` ('contado' | 'credito'). Seeds
    * the collector's `initialMode`. `PosSettings` doesn't type this key, so we
@@ -581,6 +826,69 @@ export class PosPaymentStepComponent implements OnInit {
     () => this.collector()?.canSubmit() ?? false,
   );
 
+  // ── Primary action (published to the shell footer) ───────────────────────
+  readonly cta = computed<PosPaymentCta>(() => {
+    const c = this.collector();
+    const fmt = this.formatMoney;
+    const reservation = this.reservationContext();
+    const disabledByState = !c || !c.canSubmit() || this.isProcessing();
+    const total = c?.effectiveTotal() ?? this.effectiveAmount();
+    const paid = c?.paidAmount() ?? total;
+    const partial = c?.isPartialPayment() ?? false;
+    let hint: string | null = null;
+    if (c && !c.canSubmit()) {
+      if (c.mode() === 'credito') {
+        hint = !c.customer() ? 'Selecciona un cliente para vender a crédito' : null;
+      } else if (c.bankAccountHint()) {
+        hint = c.bankAccountHint();
+      } else if (c.amountEditable() && !(c.cashReceived() > 0)) {
+        hint = 'Ingresa el monto recibido';
+      } else if (c.nonCashOverTotal()) {
+        hint = 'Solo el efectivo puede superar el total';
+      }
+    }
+    if (c?.mode() === 'credito') {
+      return { label: 'Crear venta a crédito', disabled: disabledByState, hint, kind: 'credit' };
+    }
+    if (reservation) {
+      return partial
+        ? { label: `Reservar y cobrar anticipo ${fmt(paid)}`, disabled: disabledByState, hint, kind: 'reserve-deposit' }
+        : { label: `Reservar y cobrar ${fmt(total)}`, disabled: disabledByState, hint, kind: 'reserve' };
+    }
+    if (partial) {
+      return { label: 'Crear orden abonada', disabled: disabledByState, hint: hint ?? 'Pagas menos del total', kind: 'partial' };
+    }
+    return {
+      label: c?.noChargeActive() ? 'Finalizar venta' : `Cobrar ${fmt(total)}`,
+      disabled: disabledByState,
+      hint,
+      kind: 'pay',
+    };
+  });
+  private lastCtaKey = '';
+
+  // ── Abono confirmation dialog ───────────────────────────────────────────
+  readonly partialDialogOpen = signal(false);
+  readonly partialTotal = signal(0);
+  readonly partialPaid = signal(0);
+  readonly partialBalance = computed<number>(() => Math.max(0, this.partialTotal() - this.partialPaid()));
+  private pendingPartialSubmit: PaymentSubmit | null = null;
+  protected readonly formatAmount = (amount: number): string => this.currencyFormat.format(amount);
+
+  /** «Verificar pago»: close and keep editing. */
+  onPartialVerify(): void {
+    this.pendingPartialSubmit = null;
+    this.partialDialogOpen.set(false);
+  }
+
+  /** «Crear orden abonada»: send the abono. */
+  onPartialConfirm(): void {
+    const submit = this.pendingPartialSubmit;
+    this.pendingPartialSubmit = null;
+    this.partialDialogOpen.set(false);
+    if (submit) this.onCollectorSubmit(submit, true);
+  }
+
   // ── Sub-wizard (stepped) projections + footer driver ─────────────────────
   /** Current collector sub-step index (0-based; 0 while unmounted). */
   readonly subStep = computed<number>(() => this.collector()?.subStep() ?? 0);
@@ -594,132 +902,51 @@ export class PosPaymentStepComponent implements OnInit {
   );
 
   /**
-   * True while the collector sub-wizard still has sub-steps BEFORE Monto
-   * (`subStep < montoIndex`). The shell footer reads this to keep showing
-   * "Siguiente" (instead of the terminal CTA) even when Cobro is the last major
-   * step (delivery), so the operator can walk Forma de pago → Método → Monto.
+   * The POS collector is a single section (variant `pos-flat`): there are no
+   * sub-steps left to walk. Kept for the shell footer contract.
    */
-  readonly hasPendingSubSteps = computed<boolean>(
-    () => this.subStep() < this.montoIndex(),
-  );
-  /**
-   * Whether the CURRENT sub-step can advance from the footer "Siguiente":
-   * Forma de pago (`subStep < modoOffset`) y Método (`subStep === modoOffset`)
-   * siempre habilitan el botón; en/después de Monto ya no avanza (se confirma).
-   * Mirrors {@link advanceSubStepOrConfirm}'s per-sub-step gate so the footer's
-   * disabled state matches the driver.
-   *
-   * QUI-561: Método ya NO exige método elegido para habilitar el botón. Antes
-   * devolvía `false` y el footer quedaba deshabilitado, así que el clic nunca
-   * llegaba al driver y el cajero no recibía explicación alguna. Ahora el
-   * driver siempre hace algo en ese sub-paso —avanza si hay método, avisa
-   * "Elige un método de pago" si no—, y un CTA que explica es mejor que un CTA
-   * muerto.
-   */
-  readonly canAdvanceSubStep = computed<boolean>(() => {
-    const cur = this.subStep();
-    if (cur <= this.modoOffset()) return true; // Forma de pago / Método → el driver responde siempre
-    return false; // en/paso Monto ya no avanza; se confirma
-  });
-
-  /**
-   * True desde que este driver confirma el monto hasta que el shell consume el
-   * avance de paso mayor que esa confirmación dispara (el shell espera a que
-   * termine el colapso del sub-wizard, ~420 ms, antes de navegar).
-   *
-   * QUI-561 (segundo defecto): `amountCollapsed()` por sí solo no distingue
-   * "acabo de confirmar, el avance ya viene en camino" de "el monto quedó
-   * confirmado de antes porque el operador volvió a Cobro". El driver trataba
-   * ambos casos como el primero y devolvía `true`, así que al volver atrás
-   * "Siguiente" quedaba mudo de forma permanente: ni cancelar y reabrir el
-   * checkout liberaba (el cierre a mitad preserva estado a propósito), solo
-   * recargar la página. Esta señal marca la ventana real del avance en vuelo.
-   */
-  private readonly advancePending = signal<boolean>(false);
-  private advancePendingTimeout: ReturnType<typeof setTimeout> | null = null;
+  readonly hasPendingSubSteps = computed<boolean>(() => false);
+  readonly canAdvanceSubStep = computed<boolean>(() => false);
 
   goToSubStep(index: number): void {
     this.collector()?.goToSubStep(index);
   }
 
   attemptPrevSubStep(): boolean {
+    return false;
+  }
+
+  /**
+   * Footer driver kept for the current shell. Single section: there is nothing
+   * to advance, so it returns `true` ONLY when the gate is closed (after naming
+   * what is missing) and `false` otherwise, so the shell's next call
+   * (`triggerSubmit`) runs the charge in the SAME click. The old 450 ms
+   * `advancePending` window that swallowed the first "Cobrar" is gone: the
+   * double-submit protection is `processing()` (see `onCollectorSubmit`) plus
+   * the collector's `isProcessing` gate.
+   */
+  advanceSubStepOrConfirm(): boolean {
     const c = this.collector();
     if (!c) return false;
-    const cur = c.subStep();
-    if (cur > 0) {
-      c.goToSubStep(cur - 1);
+    if (!c.canSubmit()) {
+      c.flashValidation();
       return true;
     }
     return false;
   }
 
   /**
-   * Footer "Siguiente" driver for the stepped Cobro sub-wizard (pickup flows,
-   * where Cobro is NOT the last major step). Advances Forma de pago → Método →
-   * Monto using the current selection — mirroring the auto-advance-on-tap model
-   * so a user who leaves the default selected still moves forward. Returns:
-   *  - `true`  → handled internally (an intermediate sub-step advanced, a
-   *              required method is missing, or the amount was confirmed); the
-   *              shell must NOT advance the major step now.
-   *  - `false` → the collector is done for this footer press (credito plan,
-   *              which finalizes at a later step); the shell may advance.
-   * On the last contado sub-step it confirms the amount (guarded by
-   * `canConfirmAmount`), which bubbles `amountConfirmed` so the shell advances
-   * after the collapse.
-   *
-   * QUI-561: ninguna salida de este driver puede devolver `true` sin haber
-   * hecho algo observable. Un `true` silencioso deja "Siguiente" mudo —el clic
-   * se consume, el paso no avanza y el cajero no recibe explicación—, que es
-   * exactamente el bug que este ticket cierra.
+   * Primary action for the shell footer: charges, or opens the abono
+   * confirmation. A closed gate names what is missing instead of staying mute.
    */
-  advanceSubStepOrConfirm(): boolean {
+  requestSubmit(): void {
     const c = this.collector();
-    if (!c) return false;
-    const last = c.subSteps().length - 1;
-    const cur = c.subStep();
-    if (cur < last) {
-      if (cur < c.modoOffset()) {
-        c.goToSubStep(c.modoOffset()); // Forma de pago → Método / Plan
-      } else if (c.multiEnabled() ? !c.isMultiValid() : !c.selectedMethod()) {
-        c.flashValidation(); // Método sin elegir → decir qué falta, no ignorar el clic
-        return true;
-      } else {
-        c.goToSubStep(c.montoIndex()); // Método → Monto
-      }
-      return true;
-    }
-    // Last sub-step:
-    if (c.amountCollapsed()) {
-      // Monto ya confirmado. Solo absorbemos el clic mientras el avance que
-      // disparó esa confirmación sigue en vuelo; si no hay ninguno pendiente,
-      // el operador volvió a Cobro y el paso mayor debe avanzar.
-      return this.advancePending();
-    }
-    if (c.mode() === 'credito') return false; // credit finalizes at a later step
-    if (!c.canConfirmAmount()) {
-      // El cliente obligatorio NO bloquea aquí (lo exige el cobro, no el
-      // monto); lo que falte —método, efectivo, referencia— se nombra.
+    if (!c) return;
+    if (!c.canSubmit()) {
       c.flashValidation();
-      return true;
+      return;
     }
-    this.markAdvancePending();
-    c.confirmAmount(); // → amountConfirmed → shell advances after the collapse
-    return true;
-  }
-
-  /**
-   * Abre la ventana de "avance en vuelo" que {@link advanceSubStepOrConfirm}
-   * consulta al volver a Cobro con el monto ya confirmado. Se cierra sola algo
-   * después del colapso que espera el shell (~420 ms) para no depender de que
-   * el shell nos avise: pasada esa ventana, un nuevo "Siguiente" navega.
-   */
-  private markAdvancePending(): void {
-    this.advancePending.set(true);
-    if (this.advancePendingTimeout) clearTimeout(this.advancePendingTimeout);
-    this.advancePendingTimeout = setTimeout(() => {
-      this.advancePending.set(false);
-      this.advancePendingTimeout = null;
-    }, 450);
+    c.triggerSubmit();
   }
 
   /**
@@ -731,24 +958,34 @@ export class PosPaymentStepComponent implements OnInit {
     this.collector()?.flashValidation();
   }
 
-  /**
-   * El collector confirmó el monto por su propia vía (tap en el teclado, no el
-   * footer): marcamos el avance en vuelo igual que si lo hubiéramos disparado
-   * nosotros y reemitimos al shell, que navega tras el colapso.
-   */
+  /** Bubbled for the shell contract; the single section never confirms an amount. */
   onCollectorAmountConfirmed(): void {
-    this.markAdvancePending();
     this.amountConfirmed.emit();
   }
 
   constructor() {
+    // Publish the primary action to the shell (deduplicated).
+    effect(() => {
+      const cta = this.cta();
+      untracked(() => {
+        const key = JSON.stringify(cta);
+        if (key === this.lastCtaKey) return;
+        this.lastCtaKey = key;
+        this.ctaChange.emit(cta);
+      });
+    });
     inject(DestroyRef).onDestroy(() => {
       this.wompiPollingSubscription?.unsubscribe();
       this.stopWompiConfirmPolling();
-      if (this.advancePendingTimeout) clearTimeout(this.advancePendingTimeout);
     });
     // Credit sales cannot be anonymous — that flag is owned by the shell; the
     // step only reads `isAnonymous` as an input, so no local effect is needed.
+
+    // A stored station deposit belongs to its cart line: drop it when the line goes away or changes.
+    effect(() => {
+      const cart = this.cartState();
+      untracked(() => this.pruneStationDeposits(cart));
+    });
 
     // POS default: preselect Efectivo when available, else Transferencia, else
     // nothing — so a cashier can complete a default sale with Enter only. Runs
@@ -921,9 +1158,17 @@ export class PosPaymentStepComponent implements OnInit {
 
   // ── The single collector submit handler (all POS gates preserved) ────────
   //
-  onCollectorSubmit(submit: PaymentSubmit): void {
+  onCollectorSubmit(submit: PaymentSubmit, partialConfirmed = false): void {
     if (this.processing()) return;
     if (!this.cartState()) return;
+    // Abono: confirm first (never for reservations, where a deposit is expected).
+    if (submit.partial && !partialConfirmed && !this.reservationContext()) {
+      this.pendingPartialSubmit = submit;
+      this.partialTotal.set(this.collector()?.effectiveTotal() ?? this.effectiveAmount());
+      this.partialPaid.set(submit.paidAmount ?? 0);
+      this.partialDialogOpen.set(true);
+      return;
+    }
     if (this.autoExecute() && this.checkoutIntent() === 'pickup' &&
         this.fulfillment() === 'entrega' && this.tableId() == null && this.sessionId() == null &&
         this.cartState()!.items.some((item) => item.product.requires_serial_numbers) &&
@@ -957,13 +1202,18 @@ export class PosPaymentStepComponent implements OnInit {
     // Business-hours / cash-register gates are intentionally skipped — the
     // legacy shipping flow (confirmShipping) never enforced them.
     if (!this.autoExecute()) {
+      const blocker = consumableDepositOffCounterBlocker(this.cartState(), this.formatMoney);
+      if (blocker) {
+        this.toastService.error(blocker);
+        return;
+      }
       this.paymentReady.emit(submit);
       return;
     }
 
     // Credito plan creation.
     if (submit.mode === 'credito') {
-      this.runCreditSale(submit.credit ?? null);
+      this.runCreditSale(submit.credit ?? null, submit);
       return;
     }
 
@@ -1018,6 +1268,10 @@ export class PosPaymentStepComponent implements OnInit {
       return;
     }
 
+    // QUI-1193: the station deposit is collected last, after the customer, register and business-hours
+    // checks, so the cashier never takes the money for a sale that is refused right after.
+    if (this.gateStationDeposit(submit)) return;
+
     this.processing.set(true);
 
     const isWompi = method.type === 'wompi';
@@ -1054,10 +1308,12 @@ export class PosPaymentStepComponent implements OnInit {
     // `payments[]` y el servicio omite las claves escalares de método (el
     // backend prefiere `payments[]`). Con 1 tramo, el payload escalar es
     // idéntico al actual.
+    const isPartial = submit.partial === true && !!submit.legs?.length;
     const multiLegs =
-      submit.legs && submit.legs.length >= 2 ? submit.legs : null;
+      submit.legs && (submit.legs.length >= 2 || isPartial) ? submit.legs : null;
     if (multiLegs) {
       payment_request.payments = toPosPaymentLegs(multiLegs);
+      if (isPartial) payment_request.is_partial_payment = true;
       if (multiLegs.some((leg) => leg.methodType === PaymentMethodType.WALLET)) {
         const signature = JSON.stringify({
           customerId: this.cartState()?.customer?.id ?? null,
@@ -1154,6 +1410,7 @@ export class PosPaymentStepComponent implements OnInit {
             this.processing.set(false);
             this.walletMultiAttemptKey = null;
             this.walletMultiAttemptSignature = null;
+            this.announceStationDeposits();
             if (
               !editingId &&
               response.order?.payment_status === 'succeeded' &&
@@ -1196,6 +1453,7 @@ export class PosPaymentStepComponent implements OnInit {
         error: (error: any) => {
           this.processing.set(false);
           console.error('Payment error:', error);
+          this.handleStationDepositRejection(error);
           // Multimétodo: ambas vías (`processSaleWithPayment` y `flowPayOrder`)
           // dejan el `errorCode` en superficie; se traduce al copy en español.
           const surfaceCode: string | undefined =
@@ -1254,7 +1512,7 @@ export class PosPaymentStepComponent implements OnInit {
     }));
   }
 
-  private runCreditSale(terms: CreditTerms | null): void {
+  private runCreditSale(terms: CreditTerms | null, submit: PaymentSubmit): void {
     if (!this.cartState() || !this.cartState()!.customer) {
       this.toastService.info('Seleccione un cliente para continuar');
       return;
@@ -1271,7 +1529,7 @@ export class PosPaymentStepComponent implements OnInit {
     }
 
     if (!register_id) {
-      this.recoverMissingRegister(() => this.runCreditSale(terms));
+      this.recoverMissingRegister(() => this.runCreditSale(terms, submit));
       return;
     }
 
@@ -1294,6 +1552,10 @@ export class PosPaymentStepComponent implements OnInit {
       return;
     }
 
+    // QUI-1193: the station deposit is collected last, after the customer, register and
+    // business-hours checks; the modal resumes this credit sale through onCollectorSubmit.
+    if (this.gateStationDeposit(submit)) return;
+
     this.processing.set(true);
 
     // QUI-1159 — libre y cuotas viajan por el mismo endpoint con su
@@ -1301,7 +1563,7 @@ export class PosPaymentStepComponent implements OnInit {
     // transferencia) se registra en ambos. Antes «Libre» iba sin términos y
     // el abono se perdía.
     const request$ = this.paymentService.processCreditSaleWithTerms(
-      this.cartState()!,
+      withStationDeposits(this.cartState()!, this.stationDeposits),
       {
         num_installments: terms.numInstallments,
         frequency: terms.frequency,
@@ -1311,6 +1573,7 @@ export class PosPaymentStepComponent implements OnInit {
         initial_payment: terms.initialPayment,
         initial_payment_method_id: terms.initialPaymentMethodId,
         initial_payment_bank_account_id: terms.initialPaymentBankAccountId,
+        initial_payment_reference: terms.initialPaymentReference,
       },
       'current_user',
       terms.type,
@@ -1320,6 +1583,7 @@ export class PosPaymentStepComponent implements OnInit {
       next: (response) => {
         this.processing.set(false);
         if (response.success) {
+          this.announceStationDeposits();
           this.paymentCompleted.emit({
             success: true,
             order: response.order,
@@ -1339,6 +1603,7 @@ export class PosPaymentStepComponent implements OnInit {
       },
       error: (error) => {
         this.processing.set(false);
+        this.handleStationDepositRejection(error);
         this.toastService.show({
           variant: 'error',
           title: 'Error',

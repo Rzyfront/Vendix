@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, map } from 'rxjs';
 import { environment } from '../../../../environments/environment';
+import { templatesUrl } from '../../constants/templates-module.constant';
 
 /** QUI-1131 · Same values as the backend `template_assignment_scope_enum`. */
 export type TemplateAssignmentScope =
@@ -43,7 +44,11 @@ export interface TemplateChannelSource {
   toggleLabel: string;
   /** Selector label, e.g. «Plantilla de correo». */
   selectorLabel: string;
-  /** Link to create templates when the list is empty. */
+  /**
+   * Channel tab of Configuración → Plantillas (QUI-1199): «Crear una
+   * plantilla» when the list is empty, and the base of «Editar plantilla»
+   * (`<manageRoute>/<id>`).
+   */
   manageRoute: string;
   /** Templates the place (`scope`) can use; a campaign may need fewer. */
   list(scope?: TemplateAssignmentScope): Observable<TemplateOption[]>;
@@ -64,7 +69,7 @@ export class TemplateAssignmentService {
     this.registerSource('email', {
       toggleLabel: 'Enviar este correo',
       selectorLabel: 'Plantilla de correo',
-      manageRoute: '/admin/marketing/email-templates',
+      manageRoute: templatesUrl('email'),
       list: () =>
         this.http
           .get<ApiResponse<Array<{ id: number; name: string; is_active: boolean }>>>(
@@ -83,7 +88,7 @@ export class TemplateAssignmentService {
     this.registerSource('whatsapp', {
       toggleLabel: 'Enviar este WhatsApp',
       selectorLabel: 'Plantilla de WhatsApp',
-      manageRoute: '/admin/customers/whatsapp-templates',
+      manageRoute: templatesUrl('whatsapp'),
       list: (scope) =>
         this.http
           .get<
@@ -94,6 +99,7 @@ export class TemplateAssignmentService {
                 language: string;
                 status: string;
                 category: string;
+                is_active?: boolean;
                 send_blocker: string | null;
                 campaign_blocker?: string | null;
               }>
@@ -104,7 +110,8 @@ export class TemplateAssignmentService {
           .pipe(
             map((res) =>
               (res.data ?? [])
-                .filter((row) => row.status === 'APPROVED' && !row.send_blocker)
+                // QUI-1199: a switched-off template resolves to nothing, so it is not offered.
+                .filter((row) => row.status === 'APPROVED' && !row.send_blocker && row.is_active !== false)
                 .filter(
                   (row) =>
                     scope !== 'campaign' || (row.category === 'MARKETING' && !row.campaign_blocker),

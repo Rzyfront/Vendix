@@ -404,7 +404,38 @@ export class AccountsReceivableService {
       return { payment, ar: updated_ar };
     });
 
+    // A manual abono (no POS payment) that settles a credit sale completes the
+    // credit. With `payment_id` the POS lane (`registerCreditPayment`) owns the
+    // event, so it is never emitted twice.
+    if (
+      !dto.payment_id &&
+      result.ar.status === 'paid' &&
+      ar.source_id &&
+      (ar.source_type === 'credit_sale' || ar.source_type === 'order')
+    ) {
+      await this.emitCreditCompleted(ar.store_id, ar.source_id);
+    }
+
     return result;
+  }
+
+  /** `credit.completed` for a credit sale paid in full from Cuentas por Cobrar. Never throws. */
+  private async emitCreditCompleted(store_id: number, order_id: number): Promise<void> {
+    try {
+      const order = await this.prisma.orders.findFirst({
+        where: { id: order_id, store_id },
+        select: { order_number: true, customer_id: true },
+      });
+      this.event_emitter.emit('credit.completed', {
+        store_id,
+        credit_id: order_id,
+        credit_number: order?.order_number ?? null,
+        customer_id: order?.customer_id ?? null,
+        order_id,
+      });
+    } catch (error) {
+      this.logger.warn(`credit.completed not emitted for order ${order_id}: ${(error as Error).message}`);
+    }
   }
 
   // ─── WRITE OFF ─────────────────────────────────────────────

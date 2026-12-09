@@ -39,12 +39,30 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Notificaciones por flujo (20270305090100, QUI-1196) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, la
+  // pestaña Notificaciones y guardar un flujo dan 500.
+  'store_notification_flows.flow_key',
+  'store_notification_flows.needs_attention',
+  'store_notification_flows.attention_reason',
+  // --- Eventos RADIAN de plataforma (20270305090000, QUI-1188) ---
+  // Tabla nueva: sin la migración, la tarjeta «Aceptación RADIAN» de las
+  // facturas de plataforma da 500.
+  'platform_dian_events.fiscal_transmission_id',
+  'platform_dian_events.event_date',
   // --- Plantillas de WhatsApp: ciclo de vida y encabezado multimedia
   // (20270301090000 y 20270301090100, QUI-1132) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // plantillas de WhatsApp y las campañas de WhatsApp dan 500.
   'crm_message_templates.variable_bindings',
   'crm_message_templates.header_media',
+  // --- Plantillas unificadas (20270305090100, QUI-1199) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, imprimir
+  // (plantilla efectiva), enviar correos con plantilla y listar o enviar
+  // plantillas de WhatsApp dan 500.
+  'print_templates.store_id',
+  'crm_message_templates.is_active',
+  'crm_message_templates.edited_at',
   // --- Paquete estaciones (20270302090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // estaciones y abrir una atención dan 500.
@@ -77,6 +95,22 @@ const REQUIRED_COLUMNS = [
   'email_templates.design_json',
   'template_assignments.enabled',
   'crm_campaigns.coupon_id',
+  // --- Bandeja con todos los correos enviados (QUI-1198, 20270304090100) ---
+  // Prisma nombra todas las columnas en cada SELECT de crm_messages: sin la
+  // migración, la Bandeja, las campañas y el registro de correos dan 500.
+  'crm_messages.origin',
+  'crm_messages.is_automatic',
+  'crm_messages.html_s3_key',
+  'crm_messages.provider_message_id_alt',
+  'crm_messages.resent_from_message_id',
+  'crm_message_events.provider_event_id',
+  'crm_message_attachments.s3_key',
+  // Respuestas de clientes a la Bandeja (QUI-1198 P6, 20270304090200).
+  'crm_messages.from_address',
+  'crm_messages.sender_verified',
+  'crm_email_mailboxes.local_part',
+  // Descripción del adjunto tal como salió (QUI-1198 r10 H3, 20270304090600).
+  'crm_message_attachments.description',
   // --- Contacto de la compra/reserva sin sesión (20270222090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // órdenes, la agenda y el checkout dan 500.
@@ -486,6 +520,9 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // QUI-1199 (20270305090100): historial de versiones de plantillas; guardar
+  // una plantilla desde Configuración → Plantillas escribe aquí.
+  'template_versions',
   // Paquete estaciones (20270302090000): plantilla de reglas por tipo.
   'service_station_type_rules',
   // QUI-1135 (migración 20270224090000): historial de segmentos del cliente;
@@ -634,6 +671,76 @@ function findBrokenPartialIndexes(rows, required = REQUIRED_PARTIAL_INDEXES) {
   });
 }
 
+/**
+ * Índices creados con `CREATE INDEX CONCURRENTLY IF NOT EXISTS` (QUI-1198,
+ * 20270304090110-090160, 090310, 090500 y 090510). Si su construcción se interrumpe, Postgres
+ * deja el índice INVALID; el reintento con `IF NOT EXISTS` lo salta y la
+ * migración queda aplicada con un índice que el planificador nunca usa. El
+ * deploy falla para que el operador lo reconstruya:
+ *   DROP INDEX CONCURRENTLY "<nombre>"; y volver a correr su CREATE.
+ * Otros índices INVALID del esquema solo se avisan (no son de este cambio).
+ */
+const REQUIRED_VALID_INDEXES = [
+  'crm_messages_store_id_channel_direction_created_at_idx',
+  'crm_messages_store_id_status_created_at_idx',
+  'crm_messages_store_id_origin_created_at_idx',
+  'crm_messages_provider_message_id_alt_idx',
+  'crm_messages_resent_from_message_id_idx',
+  'crm_messages_store_id_business_ref_type_business_ref_id_idx',
+  'users_email_idx',
+  // r6 H5: búsqueda por asunto y destinatario (GIN trigram, 090500 y 090510).
+  'crm_messages_email_subject_trgm_idx',
+  'crm_messages_email_to_address_trgm_idx',
+];
+
+/**
+ * Separa los índices INVALID en `failing` (de REQUIRED_VALID_INDEXES) y
+ * `warnings` (el resto). `rows` son filas `{ indexname, indisvalid }`.
+ */
+function findInvalidIndexes(rows, required = REQUIRED_VALID_INDEXES) {
+  const invalid = rows
+    .filter((r) => r.indisvalid === false)
+    .map((r) => r.indexname);
+  const requiredSet = new Set(required);
+  return {
+    failing: invalid
+      .filter((name) => requiredSet.has(name))
+      .map(
+        (name) =>
+          `índice ${name} INVALID (construcción CONCURRENTLY interrumpida): DROP INDEX CONCURRENTLY "${name}" y volver a crearlo`,
+      ),
+    warnings: invalid.filter((name) => !requiredSet.has(name)),
+  };
+}
+
+/**
+ * Columnas ampliadas por una migración (QUI-1198 r7 N4): existir no basta.
+ * `crm_messages.subject` pasa de VARCHAR(200) a VARCHAR(998) en 20270304090400;
+ * si esa migración no corrió, el asunto de un correo largo se recorta al
+ * registrarlo como si la columna ya midiera 998.
+ */
+const REQUIRED_MIN_COLUMN_LENGTHS = {
+  'crm_messages.subject': 998,
+};
+
+/**
+ * Describe cada columna de REQUIRED_MIN_COLUMN_LENGTHS más corta de lo que
+ * espera el código. Una columna ausente la reporta REQUIRED_COLUMNS, no esta.
+ * `rows` son filas `{ table_name, column_name, character_maximum_length }`.
+ */
+function findShortColumns(rows, required = REQUIRED_MIN_COLUMN_LENGTHS) {
+  const lengths = new Map(
+    rows.map((r) => [`${r.table_name}.${r.column_name}`, r.character_maximum_length]),
+  );
+  return Object.entries(required).flatMap(([column, min]) => {
+    if (!lengths.has(column)) return [];
+    const length = lengths.get(column);
+    // NULL = sin límite (TEXT o VARCHAR sin largo): cabe cualquier valor.
+    if (length == null || Number(length) >= min) return [];
+    return [`columna ${column} mide ${length}, el código espera al menos ${min}`];
+  });
+}
+
 async function main() {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
@@ -649,7 +756,7 @@ async function main() {
     // One pg Client must not run concurrent query() calls (pg@9 removes that
     // deprecated behavior); this gate runs only once per deploy.
     const columns = await client.query(
-        `SELECT table_name, column_name
+        `SELECT table_name, column_name, character_maximum_length
            FROM information_schema.columns
           WHERE table_schema = current_schema()`,
       );
@@ -667,6 +774,19 @@ async function main() {
       );
     const indexes = await client.query(`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema()`);
     const foreignKeys = await client.query(`SELECT conname FROM pg_constraint WHERE contype = 'f' AND connamespace = current_schema()::regnamespace`);
+    const indexValidity = await client.query(
+        `SELECT c.relname AS indexname, i.indisvalid
+           FROM pg_index i
+           JOIN pg_class c ON c.oid = i.indexrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = current_schema()`,
+      );
+    const invalidIndexes = findInvalidIndexes(indexValidity.rows);
+    if (invalidIndexes.warnings.length > 0) {
+      console.warn(
+        `Aviso: índices INVALID fuera de la lista requerida: ${invalidIndexes.warnings.join(', ')}`,
+      );
+    }
 
     const haveColumns = new Set(
       columns.rows.map((r) => `${r.table_name}.${r.column_name}`),
@@ -703,7 +823,9 @@ async function main() {
       ...REQUIRED_FOREIGN_KEYS.filter((f) => !haveForeignKeys.has(f)).map(
         (f) => `clave foránea ${f}`,
       ),
+      ...findShortColumns(columns.rows),
       ...findBrokenPartialIndexes(indexes.rows),
+      ...invalidIndexes.failing,
     ];
 
     if (missing.length > 0) {
@@ -745,7 +867,11 @@ if (require.main === module) {
 }
 
 module.exports = {
+  findShortColumns,
+  REQUIRED_MIN_COLUMN_LENGTHS,
   findBrokenPartialIndexes,
+  findInvalidIndexes,
+  REQUIRED_VALID_INDEXES,
   REQUIRED_PARTIAL_INDEXES,
   REQUIRED_COLUMNS,
   REQUIRED_ENUM_TYPES,

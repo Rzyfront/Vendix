@@ -321,6 +321,11 @@ describe('StoreBootstrapHelper — default CRM pipeline (PLAN-CRM PR 2)', () => 
         create: jest.fn().mockImplementation(({ data }: any) => ({ id: 2, ...data })),
       },
       kds: { findFirst: jest.fn(), create: jest.fn() },
+      store_notification_flows: {
+        create: jest.fn(),
+        createMany: jest.fn(),
+        upsert: jest.fn(),
+      },
       crm_pipelines: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockImplementation(({ data }: any) => ({
@@ -421,5 +426,21 @@ describe('StoreBootstrapHelper — default CRM pipeline (PLAN-CRM PR 2)', () => 
     expect(txMock.crm_pipelines.create.mock.calls[0][0].data.store_id).toBe(
       STORE_ID,
     );
+  });
+
+  // QUI-1196 (decision of 2026-12-08): the new staff notices start off for
+  // every store, new stores included. The bootstrap writes no flow row, so
+  // every flow takes the catalog default (new notices: enabled false).
+  it('the bootstrap transaction writes no notification flow row for a new store', async () => {
+    const helper = await buildHelper();
+
+    await helper.createStoreWithDefaultLocation({
+      organization_id: 9,
+      store_data: { name: 'CRM Tienda', slug: 'crm-tienda' },
+    });
+
+    expect(txMock.store_notification_flows.create).not.toHaveBeenCalled();
+    expect(txMock.store_notification_flows.createMany).not.toHaveBeenCalled();
+    expect(txMock.store_notification_flows.upsert).not.toHaveBeenCalled();
   });
 });

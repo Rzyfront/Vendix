@@ -100,6 +100,10 @@ export class DefaultPanelUIService {
         orders_purchase_orders: true,
         orders_quotations: true,
         orders_scheduled: true,
+        // QUI-1197 · Pagos. Plan decisions: `default_visible_for_privileged_users=true`
+        // (owner/admin lo ven sin backfill; el permiso `store:payments:view`
+        // sigue mandando), `show_new_badge=yes`.
+        payments: true,
         // Contratos de obra (A.2, ADR-02, FB-02).
         // Plan decisions: `default_visible_for_privileged_users=true`
         // (owner/admin de una constructora ven "Contratos" en el proximo
@@ -286,6 +290,9 @@ export class DefaultPanelUIService {
         // cualquier guardado de `panel_ui` de un usuario que tuviera ese árbol completo
         // disparara `SYS_VALIDATION_001` desde `PanelUiKeysWhitelist`.
         settings_print_formats: true,
+        // QUI-1199: Configuración → Plantillas. Opt-out in the sidebar; each
+        // tab keeps the verdict of the entry it replaced (D4).
+        settings_templates: true,
         settings_fiscal_management: true,
         accounting_withholding_tax: true,
         accounting_exogenous: true,

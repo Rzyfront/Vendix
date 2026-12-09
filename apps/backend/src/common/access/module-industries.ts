@@ -74,6 +74,8 @@ export const MODULE_INDUSTRIES: Readonly<Record<string, ModuleIndustryRule>> = {
   // ── Orders ───────────────────────────────────────────────────────────
   orders: 'all',
   orders_sales: 'all',
+  // QUI-1197: módulo Pagos (listado, por validar, bandeja de avisos, asistente).
+  payments: 'all',
   orders_purchase_orders: 'all',
   purchase_orders: 'all',
   orders_quotations: 'all',
@@ -219,6 +221,7 @@ export const MODULE_INDUSTRIES: Readonly<Record<string, ModuleIndustryRule>> = {
   settings_payments: 'all',
   settings_payment_methods: 'all',
   settings_print_formats: 'all',
+  settings_templates: 'all',
   settings_appearance: 'all',
   settings_security: 'all',
   settings_domains: 'all',

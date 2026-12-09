@@ -6,6 +6,7 @@ import { NgTemplateOutlet } from '@angular/common';
 import { of } from 'rxjs';
 
 import { PosCheckoutShellComponent } from './pos-checkout-shell.component';
+import { TriplePressDetector } from '../../utils/pos-checkout-keys.util';
 import { PosCartService } from '../../services/pos-cart.service';
 import { PosPaymentService } from '../../services/pos-payment.service';
 import { PosRestaurantIntegrationService } from '../../services/pos-restaurant-integration.service';
@@ -116,7 +117,9 @@ class PaymentStub {
   readonly paymentResetKey = input(0);
   readonly takeawayOrder = input(false);
   readonly deliveryType = input<string | null>(null);
+  readonly reservationContext = input<{ hasBooking: boolean } | null>(null);
   readonly paymentCompleted = output<unknown>();
+  readonly ctaChange = output<unknown>();
   readonly paymentReady = output<unknown>();
   readonly amountConfirmed = output<void>();
   readonly requestCustomer = output<void>();
@@ -141,6 +144,9 @@ class PaymentStub {
   }
   flashValidation(): void {}
   triggerSubmit(): void {}
+  requestSubmit(): void {
+    this.triggerSubmit();
+  }
 }
 
 @Component({ selector: 'app-pos-shipping-step', standalone: true, template: `<ng-template #clientDetails><span class="projected-delivery">Dirección junto al cliente</span></ng-template>` })
@@ -268,9 +274,12 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     hasSlot: WritableSignal<boolean>;
     showValidation: WritableSignal<boolean>;
     clear: () => void;
-    reset: () => void;
+    reset: (opts?: { revertDelivery?: boolean }) => void;
     resetCalls: number;
     activate: () => void;
+    previousDelivery: WritableSignal<string | null>;
+    revertDelivery: WritableSignal<string | null>;
+    rememberDelivery: (choice: string) => void;
   };
 
   const payStub = (): PaymentStub =>
@@ -375,13 +384,20 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       hasSlot: signal(false),
       showValidation: signal(false),
       clear: () => {},
-      reset: () => {
+      reset: (opts?: { revertDelivery?: boolean }) => {
+        scheduledMock.revertDelivery.set(opts?.revertDelivery ? scheduledMock.previousDelivery() : null);
+        scheduledMock.previousDelivery.set(null);
         scheduledMock.active.set(false);
         scheduledMock.hasSlot.set(false);
         scheduledMock.resetCalls++;
       },
       resetCalls: 0,
       activate: () => scheduledMock.active.set(true),
+      previousDelivery: signal<string | null>(null),
+      revertDelivery: signal<string | null>(null),
+      rememberDelivery: (choice: string) => {
+        if (scheduledMock.previousDelivery() === null) scheduledMock.previousDelivery.set(choice);
+      },
     };
 
     certificateMock = {
@@ -402,7 +418,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         { provide: PosRestaurantIntegrationService, useValue: integrationMock },
         { provide: StoreOrdersService, useValue: { getOrderById: (id: string) => of({ id: Number(id) }) } },
         { provide: ToastService, useValue: {} },
-        { provide: CurrencyFormatService, useValue: { loadCurrency: () => {} } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => {}, format: (n: number) => '$' + n } },
         { provide: KitchenTicketPrintService, useValue: { printAfterFire: () => {} } },
         { provide: LodgingReservationsService, useValue: {} },
         // El servicio real inyecta HttpClient y este spec no lo provee; el
@@ -457,8 +473,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     fixture.detectChanges();
 
     const alias = [...fixture.nativeElement.querySelectorAll('.sale-type-btn')]
-      .find((button: HTMLButtonElement) => button.textContent?.includes('Venta con nombre o referencia')) as HTMLButtonElement;
-    expect(alias.textContent).toContain('Venta con nombre o referencia');
+      .find((button: HTMLButtonElement) => button.textContent?.includes('Alias')) as HTMLButtonElement;
+    expect(alias.textContent).toContain('Alias');
     expect(alias.disabled).toBeFalse();
     component.onSelectSaleMode('alias');
     expect(component.saleMode()).toBe('alias');
@@ -475,7 +491,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     fixture.detectChanges();
 
     const aliasButton = [...fixture.nativeElement.querySelectorAll('.sale-type-btn')]
-      .find((button: HTMLButtonElement) => button.textContent?.includes('Venta con nombre o referencia')) as HTMLButtonElement;
+      .find((button: HTMLButtonElement) => button.textContent?.includes('Alias')) as HTMLButtonElement;
     expect(aliasButton.disabled).toBeFalse();
     aliasButton.click();
     fixture.detectChanges(); // Flush constructor effects that can rewrite saleMode.
@@ -1201,6 +1217,380 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     });
   });
 
+  describe('panel único: secciones que se ordenan solas (S1, S10)', () => {
+    const quickSettings = { allow_anonymous_sales: true, anonymous_sales_as_default: true };
+
+    const open = (cart: Record<string, unknown> = {}): void => {
+      fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), cart));
+      posSettings.set(quickSettings);
+      fixture.detectChanges();
+      wireStubs();
+      fixture.detectChanges();
+    };
+
+    const emitCta = (cta: Record<string, unknown>): void => {
+      (payStub().ctaChange as unknown as { emit: (v: unknown) => void }).emit(cta);
+      fixture.detectChanges();
+    };
+
+    const sectionState = (key: string): string => {
+      const el = fixture.nativeElement.querySelector(`section.cs[data-section="${key}"]`) as HTMLElement;
+      return ['cs--open', 'cs--done', 'cs--todo', 'cs--optional'].find((c) => el.classList.contains(c)) ?? '';
+    };
+
+    it('la venta rápida abre directo en Cobro: Pedido y Cliente quedan contraídos en verde con «Editar»', () => {
+      open({ customer: null });
+
+      expect(component.currentStepKey()).toBe('cobro');
+      expect(sectionState('entrega')).toBe('cs--done');
+      expect(sectionState('cliente')).toBe('cs--done');
+      expect(sectionState('cobro')).toBe('cs--open');
+      const summaries = [...fixture.nativeElement.querySelectorAll('.cs--done .cs-summary')].map(
+        (e: HTMLElement) => e.textContent?.trim(),
+      );
+      expect(summaries).toEqual(['Para llevar', 'Consumidor final']);
+      const edits = [...fixture.nativeElement.querySelectorAll('.cs--done .cs-edit')] as HTMLButtonElement[];
+      expect(edits.map((b) => b.textContent?.trim())).toEqual(['Editar', 'Editar']);
+    });
+
+    it('«Editar» reabre la sección y las siguientes quedan como filas tenues', () => {
+      open({ customer: null });
+
+      (fixture.nativeElement.querySelector('.cs--done .cs-edit') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(component.currentStepKey()).toBe('entrega');
+      expect(sectionState('entrega')).toBe('cs--open');
+      expect(sectionState('cliente')).toBe('cs--todo');
+      expect(sectionState('cobro')).toBe('cs--todo');
+    });
+
+    it('con un cliente por elegir se detiene en Cliente (no salta lo que falta)', () => {
+      posSettings.set({ allow_anonymous_sales: false });
+      fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: null }));
+      fixture.detectChanges();
+      wireStubs();
+      fixture.detectChanges();
+
+      expect(component.currentStepKey()).toBe('cliente');
+      expect(sectionState('entrega')).toBe('cs--done');
+      expect(sectionState('cobro')).toBe('cs--todo');
+    });
+
+    it('un solo clic en el CTA principal cobra una sola vez, sin reintento a los 420 ms (S9)', () => {
+      jasmine.clock().install();
+      try {
+        open({ customer: null });
+        const submit = spyOn(payStub(), 'requestSubmit');
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+        payStub().canSubmit.set(true);
+        fixture.detectChanges();
+
+        (fixture.nativeElement.querySelector('[data-testid="pos-primary-cta"]') as HTMLButtonElement).click();
+        jasmine.clock().tick(1000);
+
+        expect(submit).toHaveBeenCalledTimes(1);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
+    it('onAmountConfirmed actúa en el mismo toque: sin temporizador que duplique el cobro (S9)', () => {
+      jasmine.clock().install();
+      try {
+        open({ customer: null });
+        const submit = spyOn(payStub(), 'requestSubmit');
+
+        component.onAmountConfirmed();
+        expect(submit).toHaveBeenCalledTimes(1);
+        jasmine.clock().tick(1000);
+
+        expect(submit).toHaveBeenCalledTimes(1);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
+    describe('reserva (S4, S5)', () => {
+      const booking = (over: Record<string, unknown> = {}) => ({
+        date: '2026-12-10', start_time: '10:00', end_time: '11:00',
+        provider_name: 'Ana', service_location_type: 'home', ...over,
+      });
+      const withBooking = (over: Record<string, unknown> = {}, itemOver: Record<string, unknown> = {}) =>
+        open({
+          items: [{ id: 'line-1', product: { id: '7', name: 'Corte de cabello' }, quantity: 1,
+            unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0, booking: booking(over), ...itemOver }],
+        });
+
+      it('detecta la reserva: título «Reservar servicio», chip y fila de solo lectura', () => {
+        withBooking();
+
+        expect(component.isReservation()).toBeTrue();
+        expect(component.panelTitle()).toBe('Reservar servicio');
+        expect(fixture.nativeElement.querySelector('.reservation-chip').textContent).toContain('Reserva · A domicilio');
+        const row = fixture.nativeElement.querySelector('.cs--reserva') as HTMLElement;
+        expect(row.textContent).toContain('Corte de cabello');
+        expect(row.textContent).toContain('10:00–11:00');
+        expect(row.textContent).toContain('Ana');
+        expect(row.textContent).toContain('A domicilio');
+        expect(payStub().reservationContext()).toEqual({ hasBooking: true });
+      });
+
+      it('la modalidad la define el servicio: a domicilio → envío, en el local → sin envío', () => {
+        withBooking({ service_location_type: 'home' });
+        expect(component.entregaChoice()).toBe('enviar');
+
+        withBooking({ service_location_type: 'shop' });
+        expect(component.entregaChoice()).toBe('llevar');
+        expect(fixture.nativeElement.querySelector('.reservation-chip').textContent).toContain('Reserva · En el local');
+      });
+
+      it('el cliente es obligatorio: sin Consumidor final ni Alias', () => {
+        posSettings.set({ allow_anonymous_sales: true, allow_alias_sales: true });
+        withBooking();
+
+        expect(component.canBeAnonymous()).toBeFalse();
+        expect(component.canBeAlias()).toBeFalse();
+        expect(component.customerRequired()).toBeTrue();
+      });
+
+      it('«Editar reserva» emite la línea para que el POS abra el agendador existente', () => {
+        withBooking();
+        const emitted: unknown[] = [];
+        component.editReservation.subscribe((item) => emitted.push(item));
+
+        (fixture.nativeElement.querySelector('.cs--reserva .cs-edit') as HTMLButtonElement).click();
+
+        expect(emitted.length).toBe(1);
+        expect((emitted[0] as { id: string }).id).toBe('line-1');
+      });
+
+      it('el CTA viene del paso de pago («Reservar y cobrar») y «Guardar reserva sin cobro» usa el borrador', () => {
+        withBooking();
+        component.currentStep.set(component.stepKeys().length - 1);
+        emitCta({ label: 'Reservar y cobrar $1000', disabled: false, hint: null, kind: 'reserve' });
+        payStub().canSubmit.set(true);
+        fixture.detectChanges();
+        const draft = spyOn(component, 'onSaveDraft');
+
+        expect(component.primaryCta().label).toBe('Reservar y cobrar $1000');
+        const secondary = fixture.nativeElement.querySelector('[data-testid="pos-secondary-cta"]') as HTMLButtonElement;
+        expect(secondary.textContent?.trim()).toBe('Guardar reserva sin cobro');
+        expect(secondary.disabled).toBeFalse();
+        secondary.click();
+        expect(draft).toHaveBeenCalledTimes(1);
+      });
+
+      it('con anticipo obligatorio, «Guardar reserva sin cobro» se deshabilita y explica por qué', () => {
+        withBooking(
+          { station_id: 3, station_charge: { mode: 'rental', min_amount: 200 } },
+        );
+        component.currentStep.set(component.stepKeys().length - 1);
+        fixture.detectChanges();
+
+        expect(component.stationDepositMin()).toBe(200);
+        const secondary = component.secondaryCta()!;
+        expect(secondary.disabled).toBeTrue();
+        expect(secondary.hint).toBe('Este servicio exige anticipo');
+        expect(component.footerHint()).toBe('Este servicio exige anticipo');
+      });
+    });
+
+    describe('mesa: guardar o cobrar (S8)', () => {
+      const withTable = (): void => {
+        open({ customer: null });
+        component.entregaChoice.set('mesa');
+        component.currentStep.set(component.stepKeys().length - 1);
+        fixture.detectChanges();
+      };
+
+      it('Cobro queda como fila opcional y el CTA principal guarda en mesa', () => {
+        withTable();
+        const draft = spyOn(component, 'onSaveDraft');
+
+        expect(sectionState('cobro')).toBe('cs--optional');
+        expect(fixture.nativeElement.querySelector('.cs--optional').textContent).toContain('Opcional · cobrar ahora o después');
+        expect(component.primaryCta().label).toBe('Guardar en mesa y enviar a cocina');
+        (fixture.nativeElement.querySelector('[data-testid="pos-primary-cta"]') as HTMLButtonElement).click();
+        expect(draft).toHaveBeenCalledTimes(1);
+      });
+
+      it('«Cobrar ahora» expande Cobro y el CTA pasa a ser el del paso de pago', () => {
+        withTable();
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+
+        const secondary = fixture.nativeElement.querySelector('[data-testid="pos-secondary-cta"]') as HTMLButtonElement;
+        expect(secondary.textContent?.trim()).toBe('Cobrar ahora $1000');
+        secondary.click();
+        fixture.detectChanges();
+
+        expect(sectionState('cobro')).toBe('cs--open');
+        expect(component.primaryCta().label).toBe('Cobrar $1000');
+        expect(component.secondaryCta()).toBeNull();
+      });
+    });
+
+    describe('«Quitar programación» (S9, S10)', () => {
+      it('devuelve el tipo de entrega que la programación había forzado', () => {
+        open({ customer: null });
+        component.entregaChoice.set('llevar');
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+        expect(component.entregaChoice()).toBe('enviar');
+
+        scheduledMock.reset({ revertDelivery: true });
+        fixture.detectChanges();
+
+        expect(scheduledMock.active()).toBeFalse();
+        expect(component.entregaChoice()).toBe('llevar');
+      });
+
+      it('un reset sin «Quitar» (cobro, carrito vacío) no mueve el tipo de entrega', () => {
+        open({ customer: null });
+        component.entregaChoice.set('llevar');
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+
+        scheduledMock.reset();
+        fixture.detectChanges();
+
+        expect(component.entregaChoice()).toBe('enviar');
+      });
+
+      it('la zona «Programar para más tarde» aparece en Pedido solo para llevar o domicilio', () => {
+        open({ customer: null });
+        scheduledMock.enabled.set(true);
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.sched-zone')).not.toBeNull();
+
+        component.entregaChoice.set('mesa');
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.sched-zone')).toBeNull();
+      });
+    });
+
+    describe('teclado: tres Enter cobran la venta rápida (S11)', () => {
+      let now = 0;
+      const readyQuickSale = (cart: Record<string, unknown> = { customer: null }): void => {
+        open(cart);
+        now = 1000;
+        (component as unknown as { triple: TriplePressDetector }).triple = new TriplePressDetector(() => now);
+        payStub().selectedMethodType.set('cash');
+        payStub().canSubmit.set(true);
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+      };
+      const press = (key = 'Enter', gap = 200): void => {
+        now += gap;
+        component.onShellKeydown(keyEvent(key));
+      };
+
+      it('tres Enter seguidos ejecutan una sola venta; los dos primeros no cobran', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+
+        press();
+        press();
+        expect(charge).not.toHaveBeenCalled();
+        press();
+        expect(charge).toHaveBeenCalledTimes(1);
+
+        press();
+        expect(charge).toHaveBeenCalledTimes(1);
+      });
+
+      it('la flecha derecha cuenta igual que Enter', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+
+        press('ArrowRight');
+        press('ArrowRight');
+        press('ArrowRight');
+
+        expect(charge).toHaveBeenCalledTimes(1);
+      });
+
+      it('fuera de la ventana de ~1,5 s no dispara', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+
+        press('Enter', 100);
+        press('Enter', 100);
+        press('Enter', 1600);
+
+        expect(charge).not.toHaveBeenCalled();
+      });
+
+      it('con foco en un campo de texto las pulsaciones no cuentan para la ráfaga', () => {
+        readyQuickSale();
+        const detector = new TriplePressDetector(() => now);
+        (component as unknown as { triple: TriplePressDetector }).triple = detector;
+        const input = { tagName: 'INPUT', closest: () => null, isContentEditable: false };
+
+        for (let i = 0; i < 2; i++) {
+          now += 100;
+          component.onShellKeydown(keyEvent('Enter', input));
+        }
+
+        expect(component.quickSaleProgress()).toBe('');
+        // The detector was never fed: the next advance press starts a new burst.
+        expect(detector.press()).toBe(1);
+      });
+
+      it('nunca es elegible con reserva, mesa, crédito, pedido programado o un dato pendiente', () => {
+        readyQuickSale();
+        expect(component.quickSaleEligible()).toBeTrue();
+
+        component.entregaChoice.set('mesa');
+        fixture.detectChanges();
+        expect(component.quickSaleEligible()).toBeFalse();
+        component.entregaChoice.set('llevar');
+
+        payStub().mode.set('credito');
+        expect(component.quickSaleEligible()).toBeFalse();
+        payStub().mode.set('contado');
+
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+        expect(component.quickSaleEligible()).toBeFalse();
+        scheduledMock.active.set(false);
+        component.entregaChoice.set('llevar');
+        component.toggleAnonymousSale(true); // scheduling forced a registered customer
+        fixture.detectChanges();
+        expect(component.quickSaleEligible()).toBeTrue();
+
+        payStub().tipAmount.set(500);
+        expect(component.quickSaleEligible()).toBeFalse();
+        payStub().tipAmount.set(0);
+
+        emitCta({ label: 'Crear orden abonada', disabled: false, hint: null, kind: 'partial' });
+        expect(component.quickSaleEligible()).toBeFalse();
+      });
+
+      it('con una reserva en el carrito no es elegible', () => {
+        readyQuickSale({
+          customer: { id: 99, first_name: 'Cliente' },
+          items: [{ id: 'l1', product: { id: '7', name: 'Servicio' }, quantity: 1, unitPrice: 1000,
+            finalPrice: 1000, totalPrice: 1000, taxAmount: 0,
+            booking: { date: '2026-12-10', start_time: '10:00', end_time: '11:00' } }],
+        });
+        expect(component.quickSaleEligible()).toBeFalse();
+      });
+
+      it('un Enter aislado acepta la opción premarcada y pasa a la siguiente sección', () => {
+        // Sin ajustes resueltos el panel queda en Pedido (paso 0).
+        fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: null }));
+        fixture.detectChanges();
+        wireStubs();
+        expect(component.currentStepKey()).toBe('entrega');
+
+        component.onShellKeydown(keyEvent('Enter'));
+
+        expect(component.currentStepKey()).toBe('cliente');
+      });
+    });
+  });
+
   describe('chip compacto de cliente', () => {
     const withCustomer = () => {
       fixture.componentRef.setInput('cartState', {
@@ -1336,7 +1726,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
     it('QUI-1001: fuera de restaurante el bloque de pedido programado no aparece', () => {
       fixture.detectChanges();
-      expect(pickerSections()).toEqual(['toggle']);
+      expect(pickerSections()).toEqual(['inline']);
 
       industryAllowsScheduled.set(false);
       fixture.detectChanges();
@@ -1345,12 +1735,12 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
       industryAllowsScheduled.set(true);
       fixture.detectChanges();
-      expect(pickerSections()).toEqual(['toggle']);
+      expect(pickerSections()).toEqual(['inline']);
     });
 
     it('el toggle vive en Pedido y Cobro no muestra nada de entrega programada', () => {
       fixture.detectChanges();
-      expect(pickerSections()).toEqual(['toggle']);
+      expect(pickerSections()).toEqual(['inline']);
       const cobroPanel = fixture.debugElement
         .query(By.directive(PaymentStub))
         .nativeElement.closest('.step-panel') as HTMLElement;
@@ -1361,7 +1751,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         .query(By.directive(PaymentStub))
         .nativeElement.closest('.step-panel') as HTMLElement;
       expect(cobro.querySelector('app-pos-scheduled-order-picker')).toBeNull();
-      expect(pickerSections()).toEqual(['toggle', 'slot', 'summary']);
+      expect(pickerSections()).toEqual(['inline', 'summary']);
     });
 
     it('activo, el paso Entrega aparece, oculta mesa/llevar/domicilio y usa el carril de envío', () => {
@@ -2263,7 +2653,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
         },
         { provide: StoreOrdersService, useValue: { getOrderById: (id: string) => of({ id: Number(id) }) } },
         { provide: ToastService, useValue: {} },
-        { provide: CurrencyFormatService, useValue: { loadCurrency: () => {} } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => {}, format: (n: number) => '$' + n } },
         { provide: KitchenTicketPrintService, useValue: { printAfterFire: () => {} } },
         { provide: LodgingReservationsService, useValue: {} },
         {
@@ -2277,6 +2667,9 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
             clear: () => {},
             reset: () => {},
             activate: () => {},
+            previousDelivery: signal(null),
+            revertDelivery: signal(null),
+            rememberDelivery: () => {},
           },
         },
         {

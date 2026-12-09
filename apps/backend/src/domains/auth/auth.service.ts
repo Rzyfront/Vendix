@@ -7,6 +7,7 @@ import {
   NotFoundException,
   HttpException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import {
   buildIntendedPlan,
@@ -55,6 +56,7 @@ import {
   isSessionBlockedState,
 } from './constants/account-state.constants';
 import { CustomersService } from '../store/customers/customers.service';
+import { CustomerFlowSenderService } from '../store/template-flows/customer-flow-sender.service';
 import { S3Service } from '@common/services/s3.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, organizations } from '@prisma/client';
@@ -143,6 +145,8 @@ export class AuthService {
     private readonly eventEmitter: EventEmitter2,
     private readonly customersService: CustomersService,
     private readonly concurrentSessions: ConcurrentSessionsService,
+    // QUI-1196: the store can switch off (or template) the customer welcome.
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   /**
@@ -1387,8 +1391,16 @@ export class AuthService {
         // Continuar sin branding si hay error
       }
 
-      // Customers reciben email con branding de la tienda (si tienen correo)
-      if (userWithRoles.email) {
+      // Customers reciben email con branding de la tienda (si tienen correo),
+      // salvo que la tienda apague el flujo «Bienvenida» o lo cambie por su
+      // plantilla (QUI-1196).
+      const welcome = await this.customerFlows.send({
+        storeId: store_id,
+        flow_key: 'account_welcome',
+        recipient: { customer_id: user.id, email: userWithRoles.email },
+        context: { customer_id: user.id },
+      });
+      if (userWithRoles.email && (welcome?.send_default_email ?? true)) {
         await this.emailService.sendWelcomeEmail(
           userWithRoles.email,
           userWithRoles.first_name,
@@ -1398,6 +1410,13 @@ export class AuthService {
             storeName,
             organizationName,
             organizationSlug,
+            // QUI-1198: welcome of a store customer → recorded in the inbox.
+            outbound_log: {
+              store_id,
+              origin: 'notification',
+              origin_key: 'account_welcome',
+              customer_id: userWithRoles.id,
+            },
           },
         );
       }
@@ -2896,8 +2915,56 @@ export class AuthService {
         organizationSlug,
       );
 
-      // También enviamos email de bienvenida después del registro
-      await this.emailService.sendWelcomeEmail(user.email, user.first_name);
+      // También enviamos email de bienvenida después del registro. Un cliente
+      // de una tienda la recibe solo si la tienda no apagó «Bienvenida» o no
+      // la cambió por su plantilla (QUI-1196).
+      if (await this.welcomeDefaultOnResend(user)) {
+        await this.emailService.sendWelcomeEmail(user.email, user.first_name);
+      }
+    }
+  }
+
+  /**
+   * The welcome of a verification resend asks the flow «Bienvenida» of the
+   * store where the customer registered (its first store membership; the
+   * main store when it has none). Any other account keeps today's welcome,
+   * and so does a customer whose store cannot be read: the verification
+   * email already went out, so the resend never fails here (S8.7). Only the
+   * email of the flow goes out again, never its WhatsApp.
+   */
+  private async welcomeDefaultOnResend(user: {
+    id: number;
+    email: string | null;
+    main_store_id: number | null;
+  }): Promise<boolean> {
+    try {
+      const isCustomer = await this.prismaService.user_roles.findFirst({
+        where: { user_id: user.id, roles: { name: 'customer' } },
+        select: { id: true },
+      });
+      if (!isCustomer) return true;
+      const registration = await this.prismaService.store_users.findFirst({
+        where: { user_id: user.id },
+        orderBy: { id: 'asc' },
+        select: { store_id: true },
+      });
+      const storeId = registration?.store_id ?? user.main_store_id;
+      if (!storeId) return true;
+      const welcome = await this.customerFlows.send({
+        storeId,
+        flow_key: 'account_welcome',
+        recipient: { customer_id: user.id, email: user.email },
+        context: { customer_id: user.id },
+        // Anyone who knows the address can ask for a resend: the welcome
+        // WhatsApp already went out at registration and is never repeated.
+        email_only: true,
+      });
+      return welcome.send_default_email;
+    } catch (error) {
+      this.logger.warn(
+        `Welcome flow of user ${user.id} unresolved on resend; the default welcome goes out: ${(error as Error)?.message}`,
+      );
+      return true;
     }
   }
 
@@ -3050,6 +3117,7 @@ export class AuthService {
       user,
       token,
       'forgotPassword',
+      this.panelResetOutboundLog(user.id, storeId),
     );
 
     // Registrar auditoría de solicitud de recuperación. QUI-943: la petición
@@ -3177,6 +3245,40 @@ export class AuthService {
     const lookup = await this.findUserAccountsByEmail(email);
     if (lookup.matchType !== 'single_account' || !lookup.user) return null;
     return { user: lookup.user, storeId: lookup.user.main_store_id ?? null };
+  }
+
+  /**
+   * QUI-1198 r8 H4: the panel recovery also answers a store customer who
+   * types the email there. An account whose every role is `customer`, with a
+   * store (the V-link's or its main one), is recorded in that store's inbox
+   * without the token, like `forgotPasswordCustomer`. The role lookup runs in
+   * the recorder after the send (`exclude_recipient`): staff, platform
+   * accounts or a failed lookup record nothing, and the send is the same.
+   */
+  private panelResetOutboundLog(
+    userId: number,
+    storeId: number | null,
+  ): PasswordResetEmailOptions | undefined {
+    if (!storeId) return undefined;
+    return {
+      outbound_log: {
+        store_id: storeId,
+        origin: 'notification',
+        origin_key: 'account_password_reset',
+        customer_id: userId,
+        protected_content: true,
+        exclude_recipient: async () => {
+          const roles = await this.prismaService.user_roles.findMany({
+            where: { user_id: userId },
+            select: { roles: { select: { name: true } } },
+          });
+          const onlyCustomer =
+            roles.length > 0 &&
+            roles.every((role) => role.roles?.name === 'customer');
+          return !onlyCustomer;
+        },
+      },
+    };
   }
 
   /**
@@ -3327,13 +3429,41 @@ export class AuthService {
     // 6. Branding de la tienda para personalizar el email
     const branding = await this.emailBrandingService.getStoreBranding(store_id);
 
-    // 7. Enviar email de recuperación (fallos del proveedor quedan en log)
-    const delivery = await this.deliverPasswordResetEmail(
-      user,
-      token,
-      'forgotPasswordCustomer',
-      { resetUrl, branding, storeName: store.name },
-    );
+    // 7. Enviar email de recuperación (fallos del proveedor quedan en log).
+    // Con plantilla de la tienda para «Recuperación de contraseña» que use
+    // {{account.reset_url}} sale esa plantilla; si no, el correo de siempre
+    // (QUI-1196, D39).
+    // QUI-1198: store customer → recorded in the inbox, without the token.
+    const template_log = {
+      origin: 'notification' as const,
+      origin_key: 'account_password_reset',
+      customer_id: user.id,
+      protected_content: true,
+    };
+    const templated = await this.customerFlows.send({
+      storeId: store_id,
+      flow_key: 'account_password_reset',
+      recipient: { customer_id: user.id, email: user.email },
+      context: {
+        customer_id: user.id,
+        extra: { account: { reset_url: resetUrl } },
+      },
+      outbound_log: template_log,
+    });
+    const delivery: { sent: boolean; failureReason?: string } = templated
+      ?.email?.sent
+      ? { sent: true }
+      : await this.deliverPasswordResetEmail(
+          user,
+          token,
+          'forgotPasswordCustomer',
+          {
+            resetUrl,
+            branding,
+            storeName: store.name,
+            outbound_log: { store_id, ...template_log },
+          },
+        );
 
     // 8. Registrar auditoría de solicitud de recuperación
     await this.auditService.logAuth(

@@ -33,14 +33,29 @@ export interface SessionOrderPayment {
     display_name?: string | null;
     system_payment_method?: { display_name?: string | null } | null;
   } | null;
+  /** Destination account of a transfer (deposits and payments received by transfer). */
+  bank_account?: { name?: string | null; bank_name?: string | null; account_last4?: string | null } | null;
 }
 
 export interface SessionPaymentLine {
   id: number;
   method: string;
   amount: number;
+  /** Bank account the transfer went to, when the payment carries one. */
+  bankAccount: string | null;
   /** Gateway has not settled it yet. */
   inFlight: boolean;
+}
+
+function bankAccountLabel(account: SessionOrderPayment['bank_account']): string | null {
+  if (!account) return null;
+  const last4 = typeof account.account_last4 === 'string' ? account.account_last4.trim() : '';
+  // The backend only sends the last 4 digits: the full number never reaches the screen.
+  const masked = last4 ? `****${last4.slice(-4)}` : '';
+  const parts = [account.bank_name, masked, account.name]
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter(Boolean);
+  return parts.length ? parts.join(' · ') : null;
 }
 
 const SETTLED_STATES = ['succeeded', 'captured', 'partially_refunded'];
@@ -57,6 +72,7 @@ export function sessionPaymentLines(payments: readonly SessionOrderPayment[] | n
         payment.store_payment_method?.system_payment_method?.display_name?.trim() ||
         'Otro método',
       amount: Math.round(Number(payment.amount ?? 0) * 100) / 100,
+      bankAccount: bankAccountLabel(payment.bank_account),
       inFlight: IN_FLIGHT_STATES.includes(payment.state),
     }));
 }

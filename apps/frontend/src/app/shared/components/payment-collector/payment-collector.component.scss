@@ -1153,3 +1153,384 @@
   font-weight: 600;
   color: var(--color-text-secondary, #6b7280);
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// POS FLAT (variant="pos-flat") — single-section cobro. Scoped under `.pf` so
+// no other context is affected. Tenant branding: tokens only (never hex).
+// ═══════════════════════════════════════════════════════════════════════════
+.pf {
+  --pf-gap: 12px;
+  display: grid;
+  gap: var(--pf-gap);
+  min-width: 0;
+}
+
+.pf-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+// Both segmented controls share ONE line (also on mobile): equal parts, never
+// wrapped text.
+.pf-modes {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pf-seg {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface-secondary, var(--color-background));
+}
+
+.pf-seg-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+
+  &.is-on {
+    background: var(--color-primary);
+    color: var(--color-surface);
+  }
+
+  @media (max-width: 480px) {
+    padding: 4px 4px;
+    font-size: 12px;
+  }
+}
+
+.pf-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+
+  &.is-on {
+    border-color: var(--color-primary);
+    background: rgba(var(--color-primary-rgb), 0.1);
+    color: var(--color-primary);
+  }
+}
+
+// Every enabled method in one row, equal parts, icon above label.
+.pf-mets {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pf-met {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 66px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    border-color: var(--color-primary);
+  }
+
+  &.is-on {
+    border: 1.5px solid var(--color-primary);
+    background: rgba(var(--color-primary-rgb), 0.1);
+    color: var(--color-primary);
+    font-weight: 600;
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .pf-met-short {
+    display: none;
+  }
+
+  @media (max-width: 640px) {
+    min-height: 58px;
+    font-size: 11px;
+    padding: 6px 2px;
+    gap: 3px;
+
+    .pf-met-long {
+      display: none;
+    }
+    .pf-met-short {
+      display: inline;
+    }
+  }
+}
+
+.pf-pay {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: end;
+
+  @media (max-width: 640px) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+}
+
+.pf-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pf-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.pf-money,
+.pf-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+}
+
+.pf-money {
+  height: 58px;
+  padding: 0 14px;
+  font-size: 26px;
+  font-weight: 600;
+
+  &--sm {
+    height: 42px;
+    font-size: 18px;
+  }
+
+  &.error {
+    border-color: var(--color-destructive);
+  }
+
+  @media (max-width: 640px) {
+    height: 50px;
+    font-size: 24px;
+    text-align: right;
+  }
+}
+
+.pf-input {
+  height: 42px;
+  padding: 0 12px;
+  font-size: 14px;
+
+  &.is-required {
+    border-color: rgba(var(--color-warning-rgb), 0.6);
+    background: rgba(var(--color-warning-rgb), 0.1);
+  }
+}
+
+.pf-side {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pf-change {
+  small {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--color-text-muted);
+  }
+  b {
+    font-size: 34px;
+    line-height: 1.1;
+    color: var(--color-primary);
+  }
+
+  @media (max-width: 640px) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: rgba(var(--color-primary-rgb), 0.1);
+
+    b {
+      font-size: 24px;
+    }
+  }
+}
+
+// The touch keypad never shows on mobile (POS setting only gates desktop).
+.pf-keypad {
+  @media (max-width: 767px) {
+    display: none;
+  }
+}
+
+.pf-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  font-size: 14px;
+
+  &--warn {
+    border-color: rgba(var(--color-warning-rgb), 0.4);
+    background: rgba(var(--color-warning-rgb), 0.1);
+  }
+  &--ok {
+    border-color: rgba(var(--color-primary-rgb), 0.35);
+    background: rgba(var(--color-primary-rgb), 0.1);
+    color: var(--color-primary);
+  }
+  &--err {
+    border-color: rgba(var(--color-destructive-rgb), 0.45);
+    background: rgba(var(--color-destructive-rgb), 0.1);
+    color: var(--color-destructive);
+  }
+}
+
+.pf-legs {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.pf-leg {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 140px) 36px;
+  gap: 8px 10px;
+  align-items: center;
+  padding: 8px 12px;
+
+  & + & {
+    border-top: 1px solid var(--color-border);
+  }
+
+  @media (min-width: 641px) {
+    grid-template-columns: 130px 150px minmax(0, 1fr) 36px;
+  }
+}
+
+.pf-leg-name {
+  font-weight: 600;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.pf-leg-extra {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+
+  @media (min-width: 641px) {
+    grid-column: 3 / 4;
+    grid-row: 1;
+  }
+}
+
+.pf-del {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--color-text-muted);
+  cursor: pointer;
+
+  &:hover {
+    background: rgba(var(--color-destructive-rgb), 0.1);
+    color: var(--color-destructive);
+  }
+}
+
+.pf-del-spacer {
+  width: 36px;
+}
+
+.pf-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pf-muted {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.pf-error {
+  font-size: 13px;
+  color: var(--color-destructive);
+}
+
+.pf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+
+  &--warn {
+    background: rgba(var(--color-warning-rgb), 0.12);
+    color: var(--color-warning);
+  }
+  &--ok {
+    background: rgba(var(--color-primary-rgb), 0.1);
+    color: var(--color-primary);
+  }
+  &--err {
+    background: rgba(var(--color-destructive-rgb), 0.1);
+    color: var(--color-destructive);
+  }
+}

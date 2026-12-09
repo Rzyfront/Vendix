@@ -15,8 +15,9 @@ import { resolveCrmViewer } from '../shared/crm-access';
 import { CrmSegmentQueryService } from '../segments/crm-segment-query.service';
 import {
   waTemplateBodyVariableCount,
-  waTemplateCampaignBlocker,
+  waTemplateSendBlocker,
 } from '../templates/whatsapp-templates';
+import { waTemplateStoredFiles } from '../../../template-flows/carousel-media';
 import {
   CampaignAudience,
   CampaignChannel,
@@ -36,6 +37,9 @@ import {
   LaunchCrmCampaignDto,
 } from './dto/crm-campaigns.dto';
 import type { ResolvedSegment } from '../segments/crm-segment-query.service';
+import { pickCampaignTemplate, type CampaignTemplateCandidate } from './campaign-template-pick';
+import { campaignRecipientTokens } from './campaign-recipient-tokens';
+import { TemplateTokenResolver } from '../../../template-flows/template-token-resolver.service';
 
 /** Largest audience one campaign may have (`CRM_CAMPAIGN_MAX_RECIPIENTS`). */
 export const DEFAULT_CAMPAIGN_MAX_RECIPIENTS = 5000;
@@ -57,6 +61,8 @@ export interface CampaignContent {
   template_variables: string[];
   body: string | null;
   subject: string | null;
+  /** Coupon whose code the message may carry (`{promotion.code}`). */
+  coupon_id?: number | null;
 }
 
 /** What the first eligible recipient would receive (QUI-1133). */
@@ -131,6 +137,12 @@ const CAMPAIGN_SELECT = {
 
 type CampaignRow = Prisma.crm_campaignsGetPayload<{ select: typeof CAMPAIGN_SELECT }>;
 
+/** A candidate with what the campaign validation reads from it. */
+interface CampaignTemplateRow extends CampaignTemplateCandidate {
+  components: unknown;
+  header_media: unknown;
+}
+
 /**
  * Marketing campaigns over a saved segment (PLAN-CRM §4.7). A campaign is a
  * draft until someone with `store:crm_campaigns:send` confirms the current
@@ -159,6 +171,7 @@ export class CrmCampaignsService {
     private readonly events: EventEmitter2,
     private readonly prices: MessagingPricesService,
     private readonly assignments: TemplateAssignmentsService,
+    private readonly tokens: TemplateTokenResolver,
   ) {}
 
   async estimate(dto: CrmCampaignContentDto): Promise<CampaignEstimate> {
@@ -507,7 +520,9 @@ export class CrmCampaignsService {
    * Delivery funnel of the campaign. `read` implies delivered and sent, so
    * each figure counts the messages that reached at least that state.
    * `opted_out` counts recipients who unsubscribed from the channel after
-   * the campaign started.
+   * the campaign started. `bounced` (delivery events, QUI-1198) left the
+   * provider but was rejected by the recipient server: it counts as failed
+   * and is also reported on its own.
    */
   async metrics(campaign: {
     id: number;
@@ -527,7 +542,7 @@ export class CrmCampaignsService {
 
     const failures = await this.prisma.crm_messages.groupBy({
       by: ['error_code'],
-      where: { campaign_id: campaign.id, status: 'failed' },
+      where: { campaign_id: campaign.id, status: { in: ['failed', 'bounced'] } },
       _count: { _all: true },
     });
 
@@ -566,7 +581,8 @@ export class CrmCampaignsService {
       sent,
       delivered,
       read,
-      failed: by('failed'),
+      failed: by('failed') + by('bounced'),
+      bounced: by('bounced'),
       opted_out: optedOut,
       failed_by_reason: Object.fromEntries(
         failures.map((row) => [row.error_code ?? 'UNKNOWN', row._count._all]),
@@ -698,7 +714,7 @@ export class CrmCampaignsService {
         max_recipients: max,
         exceeds_max_recipients: rows.length > max,
         template_verified: content.channel === 'whatsapp' ? templateVerified : null,
-        sample: this.sample(content, audience, storeName),
+        sample: await this.sample(storeId, content, audience, storeName),
       },
     };
   }
@@ -719,15 +735,32 @@ export class CrmCampaignsService {
     return { total: unique.size, overlap: appearances - unique.size };
   }
 
-  private sample(
+  /**
+   * What the first eligible recipient receives. A WhatsApp campaign is sent
+   * with the store data, the coupon and that customer's own data (E-W2, D144),
+   * so the sample the owner confirms is rendered with the same tokens: it
+   * never shows a fallback the real message replaces.
+   */
+  private async sample(
+    storeId: number,
     content: CampaignContent,
     audience: CampaignAudience,
     storeName: string,
-  ): CampaignSample | null {
+  ): Promise<CampaignSample | null> {
     const first = audience.eligible[0];
     if (!first) return null;
+    const tokens =
+      content.channel === 'whatsapp'
+        ? await campaignRecipientTokens(this.tokens, storeId, {
+            couponId: content.coupon_id ?? null,
+            segmentIds: content.segment_ids,
+            customerIds: [first.customer_id],
+            segmentName: async (id) =>
+              (await this.prisma.crm_segments.findFirst({ where: { id }, select: { name: true } }))?.name ?? null,
+          }).then((byCustomer) => byCustomer.get(first.customer_id) ?? {})
+        : {};
     const render = (text: string | null) =>
-      text === null ? null : renderPlaceholders(text, first, storeName);
+      text === null ? null : renderPlaceholders(text, first, storeName, tokens);
     return {
       customer_name: [first.first_name, first.last_name]
         .map((part) => part?.trim())
@@ -736,7 +769,7 @@ export class CrmCampaignsService {
       subject: content.channel === 'email' ? render(content.subject) : null,
       body: content.channel === 'whatsapp' ? null : render(content.body),
       template_variables: content.template_name
-        ? content.template_variables.map((value) => renderPlaceholders(value, first, storeName))
+        ? content.template_variables.map((value) => renderPlaceholders(value, first, storeName, tokens))
         : [],
     };
   }
@@ -763,6 +796,7 @@ export class CrmCampaignsService {
       template_variables: unknown;
       body: string | null;
       subject: string | null;
+      coupon_id?: number | null;
     },
     segmentIds?: number[],
   ): CampaignContent {
@@ -791,6 +825,7 @@ export class CrmCampaignsService {
         : [],
       body: campaign.body,
       subject: campaign.subject,
+      coupon_id: campaign.coupon_id ?? null,
     };
   }
 
@@ -937,6 +972,7 @@ export class CrmCampaignsService {
       template_variables: isWhatsapp ? (dto.template?.variables ?? []) : [],
       body: isWhatsapp ? null : dto.body?.trim() || null,
       subject: dto.channel === 'email' ? dto.subject?.trim() || null : null,
+      coupon_id: dto.coupon_id ?? null,
     };
   }
 
@@ -972,27 +1008,50 @@ export class CrmCampaignsService {
     if (!content.template_name || !content.template_language) {
       throw invalid('Las campañas de WhatsApp solo se envían con una plantilla aprobada.');
     }
-    const cached = await this.prisma.crm_message_templates.findMany({
-      where: { name: content.template_name, language: content.template_language },
-      select: { status: true, category: true, components: true, header_media: true },
-    });
-    if (!cached.length) return false;
-    const usable = cached.find(
-      (row) => row.status === 'APPROVED' && row.category === 'MARKETING',
+    // QUI-1199: the store can keep several templates with the same name
+    // and language (one per channel). Validate the one the campaign will send,
+    // the same one `linkWhatsappTemplate` records as its assignment.
+    const cached = await this.whatsappTemplateCandidates(
+      content.template_name,
+      content.template_language,
     );
+    if (!cached.length) return false;
+    const usable = pickCampaignTemplate(cached);
     if (!usable) {
       throw invalid('La plantilla debe estar aprobada en Meta y ser de categoría MARKETING.');
     }
-    const media = (usable.header_media ?? null) as { s3_key?: string } | null;
-    const blocker = waTemplateCampaignBlocker(usable.components, {
-      hasMediaFile: !!media?.s3_key,
-    });
+    // QUI-1199 (D8): the dispatcher would not send a switched-off template.
+    if (usable.is_active === false) {
+      throw invalid('La plantilla está desactivada. Actívala en Configuración → Plantillas.');
+    }
+    // Same reading of the stored files as the dispatcher, so a carousel the
+    // dispatcher would send is not refused here (QUI-1199 · E-W1).
+    const blocker = waTemplateSendBlocker(
+      usable.components,
+      waTemplateStoredFiles(usable.header_media),
+    );
     if (blocker) throw invalid(`Esta plantilla no se puede usar en campañas. ${blocker}`);
     const expected = countTemplateVariables(usable.components);
     if (expected !== null && expected !== content.template_variables.length) {
       throw invalid(`La plantilla espera ${expected} variables.`);
     }
     return true;
+  }
+
+  /** Every template of the store with this name and language, oldest first. */
+  private whatsappTemplateCandidates(name: string, language: string): Promise<CampaignTemplateRow[]> {
+    return this.prisma.crm_message_templates.findMany({
+      where: { name, language },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        status: true,
+        category: true,
+        components: true,
+        header_media: true,
+        is_active: true,
+      },
+    });
   }
 
   /**
@@ -1011,10 +1070,9 @@ export class CrmCampaignsService {
       return;
     }
     try {
-      const template = await this.prisma.crm_message_templates.findFirst({
-        where: { name: content.template_name, language: content.template_language },
-        select: { id: true },
-      });
+      const template = pickCampaignTemplate(
+        await this.whatsappTemplateCandidates(content.template_name, content.template_language),
+      );
       // A template Vendix does not keep yet (typed by name) is sent by name, as before.
       if (!template) return;
       await this.assignments.upsert({

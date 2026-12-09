@@ -70,6 +70,13 @@ export class ServiceSessionDepositDto {
   @Min(1)
   store_payment_method_id?: number;
 
+  /** QUI-1195: destination account of a transfer; required when the store has accounts for it. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  bank_account_id?: number;
+
   /** Idempotency key: a replay with the same id never credits twice. */
   @IsString()
   @MinLength(8)

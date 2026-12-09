@@ -237,7 +237,68 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // pendientes), ADITIVA en `custom_variables` con el mismo contrato: sin
     // crédito, el modelo sale byte-idéntico. Nunca lanza: ver el método.
     await this.attachCreditSection(storeId, orderId, model, tz);
+    // S7 (abono general): ABONO/SALDO de una venta de contado abonada,
+    // ADITIVA en `custom_variables` con el mismo contrato. Nunca lanza.
+    await this.attachPartialPaymentSection(storeId, orderId, model);
     return model;
+  }
+
+  /**
+   * S7 (abono general) — la tirilla de una venta de contado ABONADA (pagó
+   * menos del total; la orden sigue abierta con saldo) muestra Total, Abono y
+   * Saldo debajo del TOTAL.
+   *
+   * ADITIVA en `model.custom_variables.partial_payment` — jamás toca
+   * `model.totals`, `model.items` ni `model.taxes`. La presencia del dato ES el
+   * gate: sin abono (orden pagada, sin ningún pago, crédito o cancelada) el
+   * modelo sale byte-idéntico al de antes. El crédito conserva su propia
+   * sección (`custom_variables.credit`); una orden a crédito nunca entra aquí.
+   *
+   * Lectura pura, nunca lanza: sin la sección la tirilla sale como siempre.
+   */
+  private async attachPartialPaymentSection(
+    storeId: number,
+    orderId: number,
+    model: StandardPrintDataModel,
+  ): Promise<void> {
+    try {
+      const order = await this.prisma.orders.findFirst({
+        where: { id: orderId, store_id: storeId },
+        select: {
+          state: true,
+          payment_form: true,
+          grand_total: true,
+          total_paid: true,
+          remaining_balance: true,
+        },
+      });
+      if (
+        !order ||
+        order.payment_form === '2' ||
+        ['cancelled', 'refunded'].includes(order.state as string)
+      ) {
+        return;
+      }
+      const paid = Math.round(Number(order.total_paid ?? 0) * 100) / 100;
+      const balance =
+        Math.round(Math.max(Number(order.remaining_balance ?? 0), 0) * 100) /
+        100;
+      if (!(paid > 0) || !(balance > 0.01)) return;
+
+      model.custom_variables = {
+        ...(model.custom_variables ?? {}),
+        partial_payment: {
+          is_partial: true,
+          status_label: 'ABONADA',
+          amount_paid: paid,
+          amount_paid_formatted: this.formatOrderMoney(paid),
+          balance_due: balance,
+          balance_due_formatted: this.formatOrderMoney(balance),
+        },
+      };
+    } catch {
+      // Ver docblock: la tirilla sin sección es el fallback.
+    }
   }
 
   /**
@@ -963,12 +1024,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     return [
       { token: '{{store.name}}', path: 'store.name', description: 'Nombre comercial de la tienda', example: 'Mi Tienda' },
       { token: '{{store.tax_id}}', path: 'store.tax_id', description: 'NIT o documento de la tienda', example: '900.123.456-7' },
-      { token: '{{order.order_number}}', path: 'document.number', description: 'Número de ticket u orden', example: 'POS-1002' },
-      { token: '{{order.cashier_name}}', path: 'document.cashier_name', description: 'Nombre del cajero', example: 'Ana Torres' },
+      { token: '{{document.number}}', path: 'document.number', description: 'Número de ticket u orden', example: 'POS-1002' },
       { token: '{{customer.name}}', path: 'customer.name', description: 'Nombre del cliente', example: 'Consumidor Final' },
       { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección del cliente', example: 'Carrera 15 # 88-64, Bogotá D.C.' },
-      { token: '{{order.grand_total}}', path: 'totals.grand_total_formatted', description: 'Total a pagar con formato', example: '$87.500' },
-      { token: '{{order.change_due}}', path: 'document.change_due_formatted', description: 'Cambio o vuelto entregado', example: '$12.500' },
+      { token: '{{totals.grand_total_formatted}}', path: 'totals.grand_total_formatted', description: 'Total a pagar con formato', example: '$87.500' },
+      { token: '{{document.change_due_formatted}}', path: 'document.change_due_formatted', description: 'Cambio o vuelto entregado', example: '$12.500' },
       { token: '{{document.non_fiscal_disclaimer}}', path: 'document.non_fiscal_disclaimer', description: 'Leyenda fija: no es factura electrónica', example: 'Este documento no es factura electrónica de venta.' },
     ];
   }

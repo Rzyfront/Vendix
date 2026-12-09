@@ -1,13 +1,14 @@
 import { Injectable } from '@angular/core';
+import { NotificationSoundThrottle } from './notification-sound-throttle';
 
 @Injectable({ providedIn: 'root' })
 export class NotificationSoundPlayerService {
   private cache = new Map<string, HTMLAudioElement>();
-  private lastPlayedAt = 0;
-  // Anti-spam: si suena, espera 30s antes de volver a sonar.
-  // Notificaciones recibidas en esa ventana NO se encolan — se dan por
-  // notificadas por el sonido anterior.
-  private readonly THROTTLE_MS = 30_000;
+  private readonly throttle = new NotificationSoundThrottle();
+  /** Safety cap: notification sounds are short and play in full; a long file stops here. */
+  private readonly PREVIEW_MS = 10_000;
+  private previewAudio: HTMLAudioElement | null = null;
+  private previewTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
    * Preload an audio element for a given sound, keyed by id.
@@ -28,11 +29,7 @@ export class NotificationSoundPlayerService {
    * autoplay errors (NotAllowedError) — first user interaction unlocks audio.
    */
   async play(soundId: string, url: string, volume: number): Promise<void> {
-    // Anti-spam: si suena, espera 30s. Notificaciones en esa ventana NO se
-    // encolan — se dan por notificadas por el primer play.
-    const now = Date.now();
-    if (now - this.lastPlayedAt < this.THROTTLE_MS) return;
-    this.lastPlayedAt = now;
+    if (!this.throttle.take(soundId, Date.now())) return;
 
     const audio = this.preload(soundId, url);
     audio.volume = Math.max(0, Math.min(1, volume / 100));
@@ -42,6 +39,36 @@ export class NotificationSoundPlayerService {
       await audio.play();
     } catch {
       // Autoplay blocked or audio failed — ignore silently
+    }
+  }
+
+  /**
+   * «Escuchar» in the settings: plays `url` once at `volume` (0-100), without
+   * the anti-spam window of live notifications. A new preview stops the
+   * previous one; each plays to its end (at most 10 s).
+   */
+  preview(url: string, volume: number): void {
+    this.stopPreview();
+    const audio = new Audio(url);
+    audio.volume = Math.max(0, Math.min(1, volume / 100));
+    this.previewAudio = audio;
+    audio.addEventListener('ended', () => {
+      if (this.previewAudio === audio) this.stopPreview();
+    });
+    audio.play().catch(() => {
+      // Autoplay blocked until the first interaction with the page — ignore.
+    });
+    this.previewTimer = setTimeout(() => this.stopPreview(), this.PREVIEW_MS);
+  }
+
+  stopPreview(): void {
+    if (this.previewTimer) {
+      clearTimeout(this.previewTimer);
+      this.previewTimer = null;
+    }
+    if (this.previewAudio) {
+      this.previewAudio.pause();
+      this.previewAudio = null;
     }
   }
 

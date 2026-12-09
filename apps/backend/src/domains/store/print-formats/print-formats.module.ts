@@ -1,5 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { TemplatesCoreModule } from '../templates/core/templates-core.module';
 import { ResponseService } from '@common/responses/response.service';
 import { QrService } from '../../../common/services/qr.service';
 import { S3Module } from '../../../common/services/s3.module';
@@ -103,10 +104,12 @@ import { InvoiceProviderModule } from '../invoicing/providers/invoice-provider.m
 // porque el ciclo es de carga, no de inyección. El porqué completo, con el
 // error medido, está en `dispatch-note-pdf.module.ts`.
 import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.module';
+import { NotificationFlowsModule } from '../notifications/flows/notification-flows.module';
 
 @Module({
   imports: [
     PrismaModule,
+    TemplatesCoreModule,
     // E.11 casilla 4 — el render PDF bajo demanda descarga el logo del emisor
     // desde S3 (best-effort), igual que hace `generatePdf` en invoicing.
     S3Module,
@@ -117,6 +120,8 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
     // este módulo no vuelve acá. Ver el import arriba.
     DispatchNotePdfModule,
     EmailModule,
+    // QUI-1196: el correo del cierre ciego respeta su flujo de notificación.
+    NotificationFlowsModule,
   ],
   // ORDEN DELIBERADO. `PrintTemplatesLibraryController` sirve
   // `store/print-formats/library`; `PrintFormatsController` sirve
@@ -195,6 +200,8 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
   exports: [
     PrintGatewayService,
     PrintFormatsService,
+    // QUI-1199 (S9): «Diseñar con Vex» describe las secciones de cada formato.
+    FormatAdapterRegistryService,
     FiscalInvoicePdfRenderService,
   ],
 })

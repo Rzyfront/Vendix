@@ -20,6 +20,8 @@ export interface DocumentEmailMimeResult {
   subject: string;
   text: string;
   rfc_message_id_hash: string | null;
+  /** `In-Reply-To` then `References` ids, without `<>`, deduplicated (max 20). */
+  thread_message_ids: string[];
   parts: DocumentEmailInternalPart[];
 }
 interface MimeBudget { raw_bytes: number; header_bytes: number; header_fields: number; text_bytes: number; parts: number; internal_messages: number; next_message_index: number; }
@@ -131,7 +133,7 @@ export class DocumentEmailMimeService {
     };
     const parser = new MailParser(options);
     const guard = new MimeInputGuard(this.limits, budget, depth === 0);
-    const result: DocumentEmailMimeResult = { sender: '', subject: '', text: '', rfc_message_id_hash: null, parts: [] };
+    const result: DocumentEmailMimeResult = { sender: '', subject: '', text: '', rfc_message_id_hash: null, thread_message_ids: [], parts: [] };
     const streams = new Set<Readable>();
     const attachments = new Set<AttachmentStream>();
     const tasks: Promise<void>[] = [];
@@ -159,6 +161,7 @@ export class DocumentEmailMimeService {
       result.subject = this.metadata(typeof headers.get('subject') === 'string' ? headers.get('subject') as string : '', 255);
       const messageId = headers.get('message-id');
       if (typeof messageId === 'string' && messageId.trim()) result.rfc_message_id_hash = createHash('sha256').update(messageId.trim()).digest('hex');
+      result.thread_message_ids = threadMessageIds(headers.get('in-reply-to'), headers.get('references'));
     });
     parser.on('data', (part: AttachmentStream | ParserText) => {
       if (failure) {
@@ -268,4 +271,19 @@ export class DocumentEmailMimeService {
     const name = this.metadata(raw || `adjunto-${ordinal}`, 120).replace(/[\/\\]/g, '_').replace(/\.\./g, '_');
     return name || `adjunto-${ordinal}`;
   }
+}
+
+/** Message ids a reply points to (`In-Reply-To` first), bounded and without `<>`. */
+function threadMessageIds(...values: unknown[]): string[] {
+  const ids = new Set<string>();
+  for (const value of values) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (typeof item !== 'string') continue;
+      for (const match of item.slice(0, 8192).matchAll(/<?([^\s<>]{1,250})>?/g)) {
+        if (ids.size >= 20) return [...ids];
+        if (match[1].includes('@')) ids.add(match[1]);
+      }
+    }
+  }
+  return [...ids];
 }

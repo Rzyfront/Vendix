@@ -6,12 +6,19 @@ import {
 } from './order-line-bookings.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { planEndDate } from './service-plans/service-plan-pricing.util';
+import { ReservationDepositsService } from './reservation-deposits.service';
+import { ServiceDepositsService } from '../service-deposits/service-deposits.service';
+import { RequestContextService } from '@common/context/request-context.service';
 
 /**
  * QUI-1089 — the POS schedules in the cart and the bookings are born with the
  * order, inside its transaction. These specs use an in-memory store whose
  * `$transaction` only commits when the callback resolves, like Prisma.
  */
+// The deposit services are loaded on demand by the service under test; only their tokens matter here.
+jest.mock('./reservation-deposits.service', () => ({ ReservationDepositsService: class ReservationDepositsService {} }));
+jest.mock('../service-deposits/service-deposits.service', () => ({ ServiceDepositsService: class ServiceDepositsService {} }));
+
 type Row = Record<string, any>;
 
 const dayOf = (value: Date | string) =>
@@ -192,7 +199,7 @@ const providerServices = [
   { provider_id: 66, product_id: 20, provider: { id: 66, is_active: true, store_id: OTHER_STORE } },
 ];
 
-function build(opts: { allocate?: jest.Mock; available?: boolean; freeProviders?: Array<{ id: number }>; resolveBooking?: jest.Mock } = {}) {
+function build(opts: { allocate?: jest.Mock; available?: boolean; freeProviders?: Array<{ id: number }>; resolveBooking?: jest.Mock; startInTx?: jest.Mock } = {}) {
   const coordinator = {
     allocateBooking: opts.allocate ?? jest.fn().mockResolvedValue({ id: 1 }),
     releaseBooking: jest.fn().mockResolvedValue(undefined),
@@ -207,8 +214,11 @@ function build(opts: { allocate?: jest.Mock; available?: boolean; freeProviders?
     resolveBooking: opts.resolveBooking ?? jest.fn(),
     reserveSeatsInTx: jest.fn().mockResolvedValue(undefined),
   };
-  const service = new OrderLineBookingsService(coordinator as any, availability as any, emitter as any, servicePlans as any);
-  return { service, coordinator, availability, emitter, servicePlans };
+  const reservationDeposits = { startInTx: opts.startInTx ?? jest.fn().mockResolvedValue({ mode: 'desk', publicToken: null, event: { deposit_id: 1 } }) };
+  const serviceDeposits = { announceReceived: jest.fn() };
+  const moduleRef = { get: jest.fn((token: unknown) => (token === ReservationDepositsService ? reservationDeposits : token === ServiceDepositsService ? serviceDeposits : null)) };
+  const service = new OrderLineBookingsService(coordinator as any, availability as any, emitter as any, servicePlans as any, moduleRef as any);
+  return { service, coordinator, availability, emitter, servicePlans, reservationDeposits, serviceDeposits };
 }
 
 const stationLine = {
@@ -266,10 +276,143 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       await expect(sell(unpaid, build().service)).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_021' });
     });
 
-    it('alquiler $0 con anticipo consumible: el carrito no la agenda (STATION_BOOKING_023)', async () => {
-      const db = memoryDb({ products, providerServices, stations: [{ ...rentalStation, deposit_amount: 300000 }], items: [{ ...rentalItem, final_unit_price: 0 }] });
-      await expect(sell(db, build().service, 'full')).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_023' });
-      expect(db.state.bookings).toHaveLength(0);
+    describe('QUI-1193: servicio gratis + estación con anticipo consumible', () => {
+      const freeSetup = () =>
+        memoryDb({ products, providerServices, stations: [{ ...rentalStation, deposit_amount: 300000 }], items: [{ ...rentalItem, final_unit_price: 0 }] });
+      const deposit = { amount: 300000, method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, request_id: 'pos-dep-0001' };
+      const sellWith = (db: ReturnType<typeof memoryDb>, service: any, block: Record<string, unknown> | undefined, depositEvents: unknown[] = []) =>
+        db.$transaction(async (tx) => {
+          const order = await tx.orders.create({ data: { store_id: STORE } });
+          return service.createForOrder(tx, {
+            storeId: STORE,
+            orderId: order.id,
+            customerId: 9,
+            lines: [{ ...stationLine, booking: { ...stationLine.booking, ...(block ? { deposit: block } : {}) } }],
+            paidNow: 'full',
+            depositEvents,
+          });
+        });
+      beforeEach(() => jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(42));
+      afterEach(() => jest.restoreAllMocks());
+
+      it('S2.1: con el anticipo cobrado la reserva queda creada y el anticipo se recibe en su misma transacción', async () => {
+        const db = freeSetup();
+        const { service, reservationDeposits } = build();
+        const events: unknown[] = [];
+
+        const ids = await sellWith(db, service, deposit, events);
+
+        expect(ids).toHaveLength(1);
+        expect(db.state.bookings).toHaveLength(1);
+        expect(db.state.bookings[0]).toMatchObject({ status: 'confirmed' });
+        expect(reservationDeposits.startInTx).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            storeId: STORE,
+            bookingId: ids[0],
+            customerId: 9,
+            stationId: 7,
+            userId: 42,
+            attachToOrder: false,
+            deposit: expect.objectContaining({ mode: 'desk', amount: 300000, method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, request_id: 'pos-dep-0001' }),
+          }),
+        );
+        expect(events).toEqual([{ deposit_id: 1 }]);
+      });
+
+      it('S2.5: sin anticipo rechaza con un mensaje que dice cuánto cobrar en el POS (STATION_BOOKING_023) y no deja nada', async () => {
+        const db = freeSetup();
+        const error = await sellWith(db, build().service, undefined).catch((e: any) => e);
+        expect(error).toMatchObject({ errorCode: 'STATION_BOOKING_023' });
+        expect(String(error.message)).toContain('Cobra el anticipo de la estación ($');
+        expect(String(error.message)).toContain('en el POS antes de agendarla.');
+        expect(db.state.bookings).toHaveLength(0);
+        expect(db.state.orders).toHaveLength(0);
+      });
+
+      it('P2-2: fuera del POS (editor de órdenes, borradores) el mensaje manda a Reservas o Estaciones, no al POS', async () => {
+        const db = freeSetup();
+        const { service } = build();
+        const error = await db.$transaction(async (tx) => {
+          const order = await tx.orders.create({ data: { store_id: STORE } });
+          return service.createForOrder(tx, { storeId: STORE, orderId: order.id, customerId: 9, lines: [stationLine], paidNow: 'full' });
+        }).catch((e: any) => e);
+        expect(error).toMatchObject({ errorCode: 'STATION_BOOKING_023' });
+        expect(String(error.message)).toContain('agéndala desde Reservas o ábrela desde Estaciones');
+        expect(String(error.message)).toContain('$');
+        expect(String(error.message)).not.toContain('en el POS');
+      });
+
+      it('S2.5: un anticipo por debajo del mínimo dice cuánto falta y no agenda', async () => {
+        const db = freeSetup();
+        const { service, reservationDeposits } = build();
+        const error = await sellWith(db, service, { ...deposit, amount: 100000 }).catch((e: any) => e);
+        expect(error).toMatchObject({ errorCode: 'STATION_BOOKING_023' });
+        expect(String(error.message)).toContain('Falta');
+        expect(reservationDeposits.startInTx).not.toHaveBeenCalled();
+        expect(db.state.bookings).toHaveLength(0);
+      });
+
+      it('S2.7: si el anticipo no se puede recibir la venta se revierte: ni orden ni reserva', async () => {
+        const db = freeSetup();
+        const failing = jest.fn().mockRejectedValue(new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_012));
+        await expect(sellWith(db, build({ startInTx: failing }).service, deposit)).rejects.toMatchObject({ errorCode: 'SERVICE_DEPOSIT_012' });
+        expect(db.state.bookings).toHaveLength(0);
+        expect(db.state.orders).toHaveLength(0);
+      });
+
+      it('D3: un anticipo por pasarela, enlace o contra entrega no asienta el anticipo', async () => {
+        for (const method of ['wompi', 'cash_on_delivery', 'wallet']) {
+          const db = freeSetup();
+          await expect(sellWith(db, build().service, { ...deposit, method })).rejects.toMatchObject({ errorCode: 'SERVICE_DEPOSIT_014' });
+          expect(db.state.bookings).toHaveLength(0);
+        }
+      });
+
+      it('una ruta que no recibe anticipos (sin depositEvents) ignora el bloque y mantiene la regla: pide cobrarlo en el POS', async () => {
+        const db = freeSetup();
+        const { service, reservationDeposits } = build();
+        await expect(
+          db.$transaction(async (tx) => {
+            const order = await tx.orders.create({ data: { store_id: STORE } });
+            return service.createForOrder(tx, {
+              storeId: STORE,
+              orderId: order.id,
+              customerId: 9,
+              lines: [{ ...stationLine, booking: { ...stationLine.booking, deposit } }],
+              paidNow: 'full',
+            });
+          }),
+        ).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_023' });
+        expect(reservationDeposits.startInTx).not.toHaveBeenCalled();
+      });
+
+      it('servicio con costo (D2): un anticipo aparte se rechaza, la regla de QUI-1166 sigue siendo el pago mínimo', async () => {
+        const db = memoryDb({ products, providerServices, stations: [rentalStation], items: [rentalItem] });
+        await expect(sellWith(db, build().service, deposit)).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_022' });
+      });
+
+      it('announceDeposits emite service_deposit.received de cada anticipo recibido', async () => {
+        const { service, serviceDeposits } = build();
+        await service.announceDeposits([{ deposit_id: 1 } as any, { deposit_id: 2 } as any]);
+        expect(serviceDeposits.announceReceived).toHaveBeenCalledTimes(2);
+      });
+
+      it('P3-1: sin ServiceDepositsService resoluble registra un error con los ids y no lanza', async () => {
+        const { service } = build();
+        (service as any).moduleRef = { get: jest.fn(() => null) };
+        const error = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+        await expect(service.announceDeposits([{ deposit_id: 1 } as any, { deposit_id: 2 } as any])).resolves.toBeUndefined();
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('#1, #2'));
+      });
+
+      it('r10 P3-3: si ModuleRef lanza al no encontrar el servicio, también registra el error y no lanza', async () => {
+        const { service } = build();
+        (service as any).moduleRef = { get: jest.fn(() => { throw new Error('UnknownElementException'); }) };
+        const error = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+        await expect(service.announceDeposits([{ deposit_id: 3 } as any])).resolves.toBeUndefined();
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('#3'));
+      });
     });
 
     it('regresión: una estación sin anticipo agenda como siempre, aun sin pago, y sin cotización congelada', async () => {

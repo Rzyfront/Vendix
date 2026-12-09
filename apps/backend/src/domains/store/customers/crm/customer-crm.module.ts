@@ -46,6 +46,7 @@ import { WaTemplateDesignController } from './templates/vex-design/wa-template-d
 import { WaTemplateDesignService } from './templates/vex-design/wa-template-design.service';
 import type { AIChatModule } from '../../ai-chat/ai-chat.module';
 import { TemplateFlowsModule } from '../../template-flows/template-flows.module';
+import { TemplatesCoreModule } from '../../templates/core/templates-core.module';
 import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { CrmOpenTrackingController } from './campaigns/crm-open-tracking.controller';
 import { CrmCampaignEmailService } from './campaigns/crm-campaign-email.service';
@@ -82,6 +83,7 @@ function loadAIChatModule(): typeof AIChatModule {
     forwardRef(loadAIChatModule),
     // QUI-1132: datos de la tienda en las campañas (TemplateTokenResolver).
     TemplateFlowsModule,
+    TemplatesCoreModule,
     EmailModule,
   ],
   controllers: [
@@ -125,7 +127,7 @@ function loadAIChatModule(): typeof AIChatModule {
   // CustomerCrmService: the Flujos action "asignar etiqueta" uses setTags.
   // CrmSegmentQueryService: el listado de clientes (CustomersController) filtra
   // por segmento con la MISMA evaluacion de reglas que campanas y segmentos.
-  exports: [CrmTasksService, CustomerCrmService, CrmSegmentQueryService],
+  exports: [CrmTasksService, CustomerCrmService, CrmSegmentQueryService, WhatsappTemplatesService],
 })
 export class CustomerCrmModule implements OnModuleInit {
   constructor(

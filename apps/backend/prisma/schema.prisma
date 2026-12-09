@@ -313,6 +313,7 @@ model users {
   // usuario que lo cargó (retención indefinida, ver el modelo).
   dian_configuration_documents_uploaded dian_configuration_documents[]
   print_templates_created               print_templates[]             @relation("print_templates_created_by")
+  template_versions_created             template_versions[]           @relation("template_versions_created_by")
 
   service_progress_events_actor_user_id_fkey service_progress_events[] @relation("service_progress_events_actor_user_id_fkey")
 
@@ -347,6 +348,8 @@ model users {
   @@index([state])
   @@index([document_number])
   @@index([requires_terms_update])
+  /// QUI-1198 r2 H6: cliente de la tienda por su correo (ya normalizado a minúsculas).
+  @@index([email])
   // Pedidos programados
   order_fulfillment_schedules_created order_fulfillment_schedules[] @relation("order_fulfillment_schedules_created_by")
   order_fulfillment_changes_made      order_fulfillment_changes[]   @relation("order_fulfillment_changes_changed_by")
@@ -794,6 +797,7 @@ model organizations {
   dian_document_events          dian_document_events[]
   invoice_delivery_events invoice_delivery_events[]
   fiscal_transmissions          fiscal_transmissions[]
+  platform_dian_events          platform_dian_events[]
   fiscal_evidences              fiscal_evidences[]
   fiscal_obligations            fiscal_obligations[]
   tax_declaration_drafts        tax_declaration_drafts[]
@@ -1276,6 +1280,7 @@ model stores {
   booking_reschedule_requests booking_reschedule_requests[]
   email_templates             email_templates[]
   template_assignments        template_assignments[]
+  store_notification_flows    store_notification_flows[]
   messaging_channels          messaging_channels[]
   social_channels             social_channels[]
   social_webhook_events       social_webhook_events[]
@@ -1347,6 +1352,10 @@ model stores {
 
   // Print Formats Hub
   store_print_format_configs store_print_format_configs[]
+  /// QUI-1199 D5: print templates created by this store (library of the store).
+  print_templates            print_templates[]
+  /// QUI-1199 D9: version history of the store templates (print, email, WhatsApp).
+  template_versions          template_versions[]
 
   // CRM Landing (QUI-719)
   crm_landing_page crm_landing_pages?
@@ -1362,6 +1371,9 @@ model stores {
   // CRM (PLAN-CRM §2.3)
   crm_conversations     crm_conversations[]
   crm_messages          crm_messages[]
+  crm_message_events      crm_message_events[]
+  crm_message_attachments crm_message_attachments[]
+  crm_email_mailbox       crm_email_mailboxes?
   crm_tags              crm_tags[]
   crm_customer_tags     crm_customer_tags[]
   crm_segment_members   crm_segment_members[]
@@ -1390,6 +1402,16 @@ model stores {
   product_options                  product_options[]
   product_option_group_assignments product_option_group_assignments[]
   order_item_options               order_item_options[]
+  // QUI-1197 — módulo Pagos / asistente de validación
+  payment_assistant_settings             payment_assistant_settings?
+  payment_assistant_destination_accounts payment_assistant_destination_accounts[]
+  bank_payment_notices                   bank_payment_notices[]
+  bank_payment_notice_uses               bank_payment_notice_uses[]
+  payment_validation_records             payment_validation_records[]
+  payment_validation_events              payment_validation_events[]
+  payment_assistant_ai_usage             payment_assistant_ai_usage[]
+  payment_ai_analyses                    payment_ai_analyses[]
+  payment_receipt_fingerprints           payment_receipt_fingerprints[]
 }
 
 model store_settings {
@@ -5560,6 +5582,31 @@ enum notification_type_enum {
   certificate_expiry_fiscal
   resolution_range_low_fiscal
   onboarding_stale_fiscal
+  /// QUI-1197 F4 — la IA del asistente de pagos marcó un comprobante como
+  /// sospechoso, reutilizado o programado (H11).
+  payment_receipt_suspicious
+  /// QUI-1197 — la tienda rechazó el comprobante de un pago (cliente).
+  payment_rejected
+  // QUI-1196: same order as in the database (its migrations run after QUI-1197).
+  /// QUI-1196: un flujo dejó de enviar por WhatsApp (plantilla no aprobada o canal desconectado).
+  notification_flow_attention
+  /// QUI-1196: avisos del catálogo mínimo del ticket que no se emitían. Sus
+  /// flujos nacen apagados en todas las tiendas.
+  payment_failed
+  out_of_stock
+  batch_expiring
+  stock_transfer_received
+  purchase_order_created
+  purchase_order_received
+  invoice_dian_rejected
+  cash_session_opened
+  cash_session_closed
+  cash_session_discrepancy
+  payroll_pending
+  ai_balance_low
+  /// QUI-1196 — nueva comanda enviada a cocina o producción (`kitchen.fired`).
+  /// Su flujo nace apagado en todas las tiendas.
+  kitchen_ticket_fired
 }
 
 model notifications {
@@ -6266,6 +6313,8 @@ enum template_assignment_scope_enum {
   campaign
   workflow_node
   automatic_email
+  /// QUI-1196: plantilla de un flujo de notificación (`scope_ref` = clave del flujo).
+  notification_flow
 }
 
 enum template_channel_enum {
@@ -6293,6 +6342,39 @@ model template_assignments {
 
   @@unique([store_id, scope, scope_ref, channel])
   @@index([store_id, channel, template_id])
+}
+
+/// QUI-1196 · Configuración de un flujo de notificación por tienda. Solo guarda
+/// lo que la tienda cambió: un campo nulo (o la ausencia de fila) toma el
+/// default del catálogo (`notification-flow-catalog.ts`), que reproduce lo que
+/// la tienda recibía antes del módulo.
+model store_notification_flows {
+  id                 Int       @id @default(autoincrement())
+  store_id           Int
+  flow_key           String    @db.VarChar(100)
+  enabled            Boolean?
+  in_app             Boolean?
+  /// null o 'default' = sonido por defecto de la tienda; 'none' = sin sonido; o el id de `notification_sounds`.
+  sound              String?   @db.VarChar(64)
+  email_enabled      Boolean?
+  whatsapp_enabled   Boolean?
+  /// `{ role_ids: number[], user_ids: number[] }`; solo flujos que hoy van a toda la tienda.
+  recipients         Json?
+  /// Reservada: hoy todo parámetro de un flujo vive en su setting (`params[].binding`) y nadie la lee ni la escribe.
+  params             Json?
+  /// Lo escribe el sistema cuando el flujo deja de poder enviar por WhatsApp.
+  needs_attention    Boolean   @default(false)
+  /// whatsapp_disconnected | template_not_approved | template_not_sendable | template_variables_unassigned
+  attention_reason   String?   @db.VarChar(60)
+  attention_since    DateTime? @db.Timestamp(6)
+  updated_by_user_id Int?
+  created_at         DateTime  @default(now()) @db.Timestamp(6)
+  updated_at         DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([store_id, flow_key])
+  @@index([store_id, needs_attention])
 }
 
 model memberships {
@@ -9913,6 +9995,8 @@ model fiscal_transmissions {
   /// Original document that a credit/debit note corrects (platform rail). NULL for every other document.
   related_transmission fiscal_transmissions?  @relation("fiscal_transmission_notes", fields: [related_transmission_id], references: [id], onDelete: Restrict)
   related_notes        fiscal_transmissions[] @relation("fiscal_transmission_notes")
+  /// QUI-1188: RADIAN events of a platform invoice (platform rail only).
+  platform_dian_events platform_dian_events[]
 
   @@unique([accounting_entity_id, document_type, idempotency_key])
   @@unique([accounting_entity_id, document_type, document_number])
@@ -9923,6 +10007,46 @@ model fiscal_transmissions {
   @@index([tracking_id])
   @@index([dian_status, transmission_status])
   @@index([created_at])
+}
+
+/// QUI-1188 · RADIAN events of a PLATFORM invoice (Vendix as issuer).
+/// Platform invoices live in `fiscal_transmissions`, not `invoices`, so they get
+/// their own table instead of bending `dian_document_events` (store rail, FK to
+/// `invoices`). `source='dian_sync'` rows were read from DIAN (GetStatusEvent):
+/// the buyer registered them (030-033). `source='vendix'` rows were issued by
+/// Vendix itself (034 aceptación tácita).
+model platform_dian_events {
+  id                     Int       @id @default(autoincrement())
+  organization_id        Int
+  fiscal_transmission_id Int
+  dian_configuration_id  Int?
+  event_code             String    @db.VarChar(3)
+  /// 'dian_sync' | 'vendix'
+  source                 String    @db.VarChar(20)
+  event_number           String?   @db.VarChar(50)
+  /// CUDE of the ApplicationResponse itself.
+  cude                   String?   @db.VarChar(255)
+  /// CUFE of the referenced invoice, denormalized so the event stays diagnosable.
+  referenced_cufe        String?   @db.VarChar(255)
+  /// 'pending' | 'accepted' | 'rejected' | 'error'
+  status                 String    @default("pending") @db.VarChar(20)
+  /// Effective date of the event as reported by DIAN (or issue date for 034).
+  event_date             DateTime? @db.Timestamp(6)
+  dian_status_code       String?   @db.VarChar(20)
+  dian_status_message    String?
+  request_xml            String?
+  response_xml           String?
+  issued_at              DateTime? @db.Timestamp(6)
+  synced_at              DateTime? @db.Timestamp(6)
+  created_at             DateTime? @default(now()) @db.Timestamp(6)
+  updated_at             DateTime? @default(now()) @db.Timestamp(6)
+
+  organization         organizations        @relation(fields: [organization_id], references: [id], onDelete: Restrict)
+  fiscal_transmission  fiscal_transmissions @relation(fields: [fiscal_transmission_id], references: [id], onDelete: Restrict)
+
+  @@unique([fiscal_transmission_id, event_code])
+  @@index([organization_id])
+  @@index([status, created_at])
 }
 
 model fiscal_evidences {
@@ -11219,6 +11343,10 @@ model bank_accounts {
   refund_items         refund_items[]
   // CP-POLLO-ARABE-727 A.3 — pagos asociados a esta cuenta (FK Restrict)
   payments             payments[]
+  // QUI-1195 — anticipos de estación recibidos por transferencia a esta cuenta (FK Restrict)
+  service_deposits     service_deposits[]
+  // QUI-1197 — cuentas de destino del asistente de validación de pagos
+  payment_assistant_destination_accounts payment_assistant_destination_accounts[]
 
   // QUI-1061 — unicidad según el scope fiscal de la organización:
   // - cuentas de tienda: única por (organización, tienda, número);
@@ -13286,6 +13414,10 @@ enum print_format_type_enum {
 model print_templates {
   id              Int                    @id @default(autoincrement())
   organization_id Int?
+  /// QUI-1199 D5: store that owns the template (templates created from
+  /// Configuración → Plantillas). NULL = system or organization library
+  /// template, as before QUI-1199.
+  store_id        Int?
   format_type     print_format_type_enum
   name            String                 @db.VarChar(120)
   description     String?                @db.VarChar(255)
@@ -13298,9 +13430,11 @@ model print_templates {
 
   organization    organizations?         @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   author          users?                 @relation("print_templates_created_by", fields: [created_by], references: [id], onUpdate: NoAction, onDelete: SetNull)
+  store           stores?                @relation(fields: [store_id], references: [id], onUpdate: NoAction, onDelete: Restrict)
   store_configs   store_print_format_configs[]
 
   @@index([organization_id, format_type])
+  @@index([store_id, format_type])
   @@index([is_system, format_type])
   @@index([is_shared, organization_id])
 }
@@ -16834,6 +16968,24 @@ enum crm_message_status_enum {
   read
   failed
   received
+  /// QUI-1198: el proveedor aceptó el correo pero el servidor del destinatario
+  /// lo rebotó (permanente o temporal; un rebote permanente reemplaza a uno
+  /// temporal). Una queja solo añade un evento y no cambia el estado. Distinto
+  /// de `failed`, que es un rechazo antes de que el proveedor lo aceptara.
+  bounced
+}
+
+/// QUI-1198: quién originó un correo saliente registrado en la Bandeja.
+enum crm_message_origin_enum {
+  /// Aviso automático de la tienda (orden, factura, reserva, cartera...).
+  notification
+  /// Lo envió un asesor (Bandeja, cotización, recordatorio manual).
+  direct
+  campaign
+  /// Flujo automatizado (template-flows o motor de Flujos).
+  flow
+  /// Reenvío desde la Bandeja de un correo ya registrado.
+  resend
 }
 
 enum crm_message_channel_enum {
@@ -16958,7 +17110,7 @@ model crm_messages {
   status              crm_message_status_enum
   body                String?                    @db.Text
   /// Asunto del correo (campañas por correo).
-  subject             String?                    @db.VarChar(200)
+  subject             String?                    @db.VarChar(998)
   template_name       String?                    @db.VarChar(120)
   template_language   String?                    @db.VarChar(10)
   template_variables  Json?
@@ -16979,16 +17131,126 @@ model crm_messages {
   failed_at           DateTime?                  @db.Timestamp(6)
   created_at          DateTime                   @default(now()) @db.Timestamp(6)
 
-  store         stores                 @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  conversation  crm_conversations      @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  sent_by       users?                 @relation("crm_messages_sent_by", fields: [sent_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
-  campaign      crm_campaigns?         @relation(fields: [campaign_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
-  webhook_event social_webhook_events? @relation(fields: [webhook_event_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  // ---- Registro de correos salientes (QUI-1198). Todas opcionales: las filas
+  // anteriores quedan con `origin` nulo y la Bandeja las muestra como hoy. ----
+  origin                  crm_message_origin_enum?
+  /// Clave estable del emisor (p. ej. `order_created`, `invoice_delivery`).
+  origin_key              String?                  @db.VarChar(80)
+  /// Nombre visible de la campaña o del flujo que lo originó.
+  origin_name             String?                  @db.VarChar(160)
+  /// Clave o nombre de la plantilla usada.
+  template_key            String?                  @db.VarChar(120)
+  /// Copia del id de la plantilla de la biblioteca (`email_templates`). Sin FK:
+  /// la plantilla puede borrarse y el registro conserva `template_key`.
+  email_template_id       Int?
+  /// Saliente del sistema (no lo escribió un asesor): insignia «Automático».
+  is_automatic            Boolean                  @default(false)
+  /// Destinatario tal cual se envió.
+  to_address              String?                  @db.VarChar(254)
+  /// HTML renderizado (gzip) en S3. Nunca se expone; se sirve por endpoint.
+  html_s3_key             String?                  @db.Text
+  /// stored | failed | protected
+  storage_status          String?                  @db.VarChar(20)
+  /// OTP, PIN, credenciales o enlaces de acceso: no se guarda el contenido.
+  content_protected       Boolean                  @default(false)
+  /// Message-ID RFC del correo (respaldo de correlación y respuestas).
+  provider_message_id_alt String?                  @db.VarChar(255)
+  bounced_at              DateTime?                @db.Timestamp(6)
+  /// Código normalizado del motivo; `error_message` guarda el texto simple.
+  status_reason_code      String?                  @db.VarChar(60)
+  /// order | invoice | quotation | booking | document | pqr | credit | workflow_instance
+  business_ref_type       String?                  @db.VarChar(40)
+  business_ref_id         Int?
+  resent_from_message_id  Int?
+  /// Remitente real de una respuesta entrante por correo (QUI-1198 P6); puede
+  /// diferir de `contact_address` cuando la respuesta casó por `In-Reply-To`.
+  from_address            String?                  @db.VarChar(254)
+  /// Respuesta entrante (QUI-1198 r2 H1): SES autenticó el remitente (DMARC y
+  /// spam PASS) y coincide con `contact_address`. Nulo en salientes; false se
+  /// muestra como «Remitente no verificado».
+  sender_verified         Boolean?
+
+  store         stores                    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  conversation  crm_conversations         @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  sent_by       users?                    @relation("crm_messages_sent_by", fields: [sent_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  campaign      crm_campaigns?            @relation(fields: [campaign_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  webhook_event social_webhook_events?    @relation(fields: [webhook_event_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  resent_from   crm_messages?             @relation("crm_messages_resent", fields: [resent_from_message_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  resends       crm_messages[]            @relation("crm_messages_resent")
+  events        crm_message_events[]
+  attachments   crm_message_attachments[]
 
   @@unique([provider, provider_message_id])
   @@index([conversation_id, created_at])
   @@index([store_id, created_at])
   @@index([campaign_id])
+  @@index([store_id, channel, direction, created_at(sort: Desc)])
+  @@index([store_id, status, created_at(sort: Desc)])
+  @@index([store_id, origin, created_at(sort: Desc)])
+  @@index([provider_message_id_alt])
+  @@index([resent_from_message_id])
+  @@index([store_id, business_ref_type, business_ref_id])
+}
+
+/// QUI-1198 P6: buzón de respuestas de la Bandeja (`bandeja-<hex>@<dominio>`),
+/// uno por tienda. El token es aleatorio y solo lo genera el servidor (nunca
+/// sale de un ajuste editable): una tienda no puede apuntar al buzón de otra.
+model crm_email_mailboxes {
+  id         Int      @id @default(autoincrement())
+  store_id   Int      @unique
+  local_part String   @unique @db.VarChar(64)
+  domain     String   @db.VarChar(120)
+  created_at DateTime @default(now()) @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+}
+
+/// QUI-1198: historial de estados de entrega de un mensaje (correo).
+model crm_message_events {
+  id                Int      @id @default(autoincrement())
+  store_id          Int
+  message_id        Int
+  /// queued | sent | delivered | bounced | failed | complained | opened | resent
+  event_type        String   @db.VarChar(30)
+  provider          String   @db.VarChar(30)
+  /// Id de la notificación del proveedor (SNS/SQS): idempotencia.
+  provider_event_id String?  @db.VarChar(160)
+  reason_code       String?  @db.VarChar(60)
+  reason_text       String?  @db.VarChar(300)
+  /// Extracto acotado del evento (tipo, subtipo, diagnóstico recortado).
+  raw               Json?
+  occurred_at       DateTime @db.Timestamp(6)
+  created_at        DateTime @default(now()) @db.Timestamp(6)
+
+  store   stores       @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  message crm_messages @relation(fields: [message_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([provider, provider_event_id])
+  @@index([message_id, occurred_at])
+  @@index([store_id])
+}
+
+/// QUI-1198: adjuntos de un correo saliente registrado (copia en S3).
+model crm_message_attachments {
+  id           Int      @id @default(autoincrement())
+  store_id     Int
+  message_id   Int
+  filename     String   @db.VarChar(255)
+  content_type String   @db.VarChar(120)
+  size_bytes   Int
+  /// cid de una imagen en línea.
+  content_id   String?  @db.VarChar(160)
+  /// Nulo si la subida falló, superó el tope o el contenido es protegido.
+  s3_key       String?  @db.Text
+  /// Qué contiene el adjunto tal como salió (p. ej. el ZIP de la factura con o sin PDF).
+  description  String?  @db.VarChar(160)
+  created_at   DateTime @default(now()) @db.Timestamp(6)
+
+  store   stores       @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  message crm_messages @relation(fields: [message_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([message_id])
+  @@index([store_id])
 }
 
 model crm_tags {
@@ -17345,6 +17607,12 @@ model crm_message_templates {
   variable_bindings Json      @default("[]")
   /// Media header kept by Vendix to send it: `{format, s3_key, filename, handle}`
   header_media      Json?
+  /// QUI-1199 D8: inactive templates are not resolved by assignments or
+  /// campaigns. Defaults to true so existing templates keep sending.
+  is_active         Boolean   @default(true)
+  /// QUI-1199 D98: last time the template EDITOR changed the content. Written
+  /// only by the editor update path; "unsent edit" = edited_at > synced_at.
+  edited_at         DateTime? @db.Timestamp(6)
   submitted_at      DateTime? @db.Timestamp(6)
   synced_at         DateTime? @db.Timestamp(6)
   created_at        DateTime  @default(now()) @db.Timestamp(6)
@@ -17355,6 +17623,41 @@ model crm_message_templates {
 
   @@unique([social_channel_id, name, language])
   @@index([store_id, status])
+}
+
+/// QUI-1199 D9: version history of the templates of a store, one table for
+/// the three channels. A row is written on every save, Vex apply, restore and
+/// restore-to-factory; the first edit of an existing template captures its
+/// current content first as source `original`. The row is written right after
+/// the save, outside its transaction: a failed write is logged and the save is
+/// kept. Only the latest 50 versions are kept per template, plus its first one
+/// (the `original`, or the creation), which is never pruned (D110).
+/// `channel` and `source` are guarded by CHECK constraints in the migration
+/// `20270305090100_templates_unified`.
+model template_versions {
+  id           Int      @id @default(autoincrement())
+  store_id     Int
+  /// print | email | whatsapp
+  channel      String   @db.VarChar(16)
+  /// print: the format_type (store format) or `lib:<print_templates.id>`;
+  /// email: email_templates.id; whatsapp: crm_message_templates.id.
+  template_ref String   @db.VarChar(80)
+  /// 1-based, consecutive per (store_id, channel, template_ref).
+  version      Int
+  /// Full content of the template at that moment: print definition/overrides,
+  /// email subject/body/design, WhatsApp components/bindings/media.
+  snapshot     Json
+  /// original | manual | vex | restore | factory
+  source       String   @db.VarChar(16)
+  label        String?  @db.VarChar(120)
+  created_by   Int?
+  created_at   DateTime @default(now()) @db.Timestamp(6)
+
+  store  stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  author users? @relation("template_versions_created_by", fields: [created_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([store_id, channel, template_ref, version])
+  @@index([store_id, channel, template_ref, created_at])
 }
 
 
@@ -18382,6 +18685,8 @@ model service_deposits {
   amount                  Decimal                     @db.Decimal(12, 2)
   method                  String?                     @db.VarChar(30)
   store_payment_method_id Int?
+  /// QUI-1195: cuenta bancaria de destino cuando el anticipo se recibe por transferencia.
+  bank_account_id         Int?
   payment_request_id      Int?                        @unique
   wallet_transaction_id   Int?                        @unique
   payment_id              Int?                        @unique
@@ -18399,11 +18704,13 @@ model service_deposits {
   payment_request    payment_requests?    @relation(fields: [payment_request_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   wallet_transaction wallet_transactions? @relation(fields: [wallet_transaction_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   payment            payments?            @relation(fields: [payment_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  bank_account       bank_accounts?       @relation(fields: [bank_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([store_id, request_id])
   @@index([store_id, booking_id])
   @@index([store_id, session_id])
   @@index([customer_id])
+  @@index([bank_account_id])
   @@map("service_deposits")
 }
 
@@ -19267,4 +19574,311 @@ model qui1090_hourly_price_migration {
   variants_materialized Int      @default(0)
 
   @@map("_qui1090_hourly_price_migration")
+}
+
+// ---------------------------------------------------------------------------
+// QUI-1197 — Módulo Pagos + Asistente de validación de pagos (PR1).
+// Todo el asistente viene APAGADO por defecto; sin fila de configuración la
+// tienda funciona igual que antes (validación manual). Plan:
+// odd/tasks/qui-1197-pagos-validacion.md.
+// ---------------------------------------------------------------------------
+
+/// Estado de un aviso bancario recibido por el buzón del asistente.
+enum bank_payment_notice_status_enum {
+  /// Aviso confiable sin pago asignado todavía.
+  unassigned
+  /// Ya concilió un pago (ver `bank_payment_notice_uses`).
+  assigned
+  /// Sin firma del banco o desde un remitente no autorizado: se muestra,
+  /// nunca valida solo.
+  untrusted
+  /// No es un aviso bancario o lo descartó una persona.
+  discarded
+}
+
+/// Estado de validación de un pago recibido (cualquier origen).
+enum payment_validation_status_enum {
+  pending
+  validated
+  rejected
+}
+
+/// Modo del asistente. PR1 solo admite `indicator` (D12).
+enum payment_assistant_mode_enum {
+  indicator
+  auto
+}
+
+/// Configuración del asistente por tienda (una fila por tienda, creada al
+/// primer guardado). Interruptores apagados por defecto.
+model payment_assistant_settings {
+  id                           Int                         @id @default(autoincrement())
+  store_id                     Int                         @unique
+  enabled                      Boolean                     @default(false)
+  notices_email_enabled        Boolean                     @default(false)
+  ai_enabled                   Boolean                     @default(false)
+  mode                         payment_assistant_mode_enum @default(indicator)
+  window_before_minutes        Int                         @default(10)
+  window_after_minutes         Int                         @default(4320)
+  pos_window_minutes           Int                         @default(15)
+  amount_tolerance_abs         Decimal                     @default(0) @db.Decimal(12, 2)
+  amount_tolerance_pct         Decimal                     @default(0) @db.Decimal(5, 2)
+  auto_threshold               Int                         @default(80)
+  auto_max_amount              Decimal                     @default(2000000) @db.Decimal(14, 2)
+  /// Parte local opaca `pagos-<hex32>` (sin nombre ni NIT); rotable.
+  mailbox_local_part           String?                     @unique @db.VarChar(64)
+  mailbox_domain               String?                     @db.VarChar(255)
+  mailbox_rotated_at           DateTime?                   @db.Timestamptz(6)
+  /// Correo desde el que la empresa reenvía los avisos.
+  authorized_forwarder_email   String?                     @db.VarChar(255)
+  last_notice_at               DateTime?                   @db.Timestamptz(6)
+  /// Código de confirmación de reenvío de Gmail (cifrado, vence en 24 h).
+  gmail_code_encrypted         String?                     @db.Text
+  gmail_code_received_at       DateTime?                   @db.Timestamptz(6)
+  gmail_code_expires_at        DateTime?                   @db.Timestamptz(6)
+  updated_by_user_id           Int?
+  created_at                   DateTime                    @default(now()) @db.Timestamptz(6)
+  updated_at                   DateTime                    @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store                stores                                @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  destination_accounts payment_assistant_destination_accounts[]
+
+  @@map("payment_assistant_settings")
+}
+
+/// Cuentas bancarias de la empresa contra las que el asistente cruza avisos.
+model payment_assistant_destination_accounts {
+  id              Int      @id @default(autoincrement())
+  store_id        Int
+  settings_id     Int
+  bank_account_id Int
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  store        stores                     @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  settings     payment_assistant_settings @relation(fields: [settings_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  bank_account bank_accounts              @relation(fields: [bank_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, bank_account_id])
+  @@index([settings_id])
+  @@map("payment_assistant_destination_accounts")
+}
+
+/// Aviso bancario recibido (o descartado) por el buzón del asistente.
+/// Un aviso `discarded` por no ser bancario no guarda remitente, asunto ni
+/// datos (se descarta sin procesarse).
+model bank_payment_notices {
+  id                        Int                             @id @default(autoincrement())
+  store_id                  Int
+  status                    bank_payment_notice_status_enum
+  /// Clave del banco (`bancolombia`); NULL si no es un aviso bancario.
+  bank                      String?                         @db.VarChar(40)
+  amount                    Decimal?                        @db.Decimal(14, 2)
+  currency                  String                          @default("COP") @db.VarChar(10)
+  occurred_at               DateTime?                       @db.Timestamptz(6)
+  destination_account_last4 String?                         @db.VarChar(8)
+  payer_name                String?                         @db.VarChar(200)
+  reference                 String?                         @db.VarChar(120)
+  /// `template` (lectura completa) | `partial` (valor y fecha leídos, cuenta
+  /// ausente o dudosa: «Sin leer / revisar», D18) | `unrecognized` (formato
+  /// desconocido o ambiguo: solo sugerencia, queda para la IA) | `ai` (QUI-1197
+  /// F4, H10: formato desconocido leído con IA; solo sugiere, nunca verificado)
+  /// | `none` (descartado).
+  parse_status              String                          @db.VarChar(20)
+  /// `dkim` | `arc` | `none`
+  signature_method          String                          @default("none") @db.VarChar(10)
+  signature_verified        Boolean                         @default(false)
+  signing_domain            String?                         @db.VarChar(255)
+  forwarder_authorized      Boolean                         @default(false)
+  /// Motivo legible del estado (`not_bank_sender`, `unsigned`,
+  /// `forwarder_not_authorized`, `manual`…).
+  status_reason             String?                         @db.VarChar(60)
+  ses_message_id            String                          @db.VarChar(255)
+  /// sha256 del Message-ID RFC + cuerpo normalizado (idempotencia).
+  content_hash              String                          @db.VarChar(64)
+  raw_bucket                String?                         @db.VarChar(255)
+  raw_key                   String?                         @db.VarChar(512)
+  raw_expires_at            DateTime?                       @db.Timestamptz(6)
+  received_at               DateTime                        @db.Timestamptz(6)
+  discarded_by_user_id      Int?
+  discarded_at              DateTime?                       @db.Timestamptz(6)
+  created_at                DateTime                        @default(now()) @db.Timestamptz(6)
+  updated_at                DateTime                        @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store stores                     @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  use   bank_payment_notice_uses?
+
+  @@unique([store_id, ses_message_id])
+  @@unique([store_id, content_hash])
+  @@index([store_id, status, received_at])
+  @@index([store_id, amount, occurred_at])
+  @@map("bank_payment_notices")
+}
+
+/// Uso de un aviso: un aviso concilia UNA sola vez (`notice_id` único) y un
+/// pago consume un solo aviso (`store_id, source_type, source_id` único).
+model bank_payment_notice_uses {
+  id               Int      @id @default(autoincrement())
+  store_id         Int
+  notice_id        Int      @unique
+  /// `order_payment` | `payment_request`
+  source_type      String   @db.VarChar(30)
+  source_id        Int
+  used_by_user_id  Int?
+  /// `manual` | `suggested`
+  method           String   @db.VarChar(20)
+  used_at          DateTime @default(now()) @db.Timestamptz(6)
+
+  store  stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  notice bank_payment_notices @relation(fields: [notice_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, source_type, source_id])
+  @@map("bank_payment_notice_uses")
+}
+
+/// Estado de validación de un pago recibido, por origen. Sin fila = pendiente
+/// (si el pago es manual y está pendiente) o no aplica.
+model payment_validation_records {
+  id                   Int                            @id @default(autoincrement())
+  store_id             Int
+  /// `order_payment` | `payment_request`
+  source_type          String                         @db.VarChar(30)
+  source_id            Int
+  status               payment_validation_status_enum @default(pending)
+  /// `manual` | `assistant` (solo indicador en PR1)
+  validation_source    String?                        @db.VarChar(20)
+  notice_id            Int?
+  score                Int?
+  explanation          String?                        @db.VarChar(500)
+  validated_by_user_id Int?
+  validated_at         DateTime?                      @db.Timestamptz(6)
+  rejected_by_user_id  Int?
+  rejected_at          DateTime?                      @db.Timestamptz(6)
+  rejection_reason     String?                        @db.VarChar(500)
+  created_at           DateTime                       @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime                       @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store  stores                      @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  events payment_validation_events[]
+
+  @@unique([store_id, source_type, source_id])
+  @@index([store_id, status])
+  @@map("payment_validation_records")
+}
+
+/// Historial de validación de un pago (registró, validó, rechazó, aviso…).
+model payment_validation_events {
+  id            Int      @id @default(autoincrement())
+  store_id      Int
+  record_id     Int
+  /// `validated` | `rejected` | `notice_linked` | `notice_released`
+  action        String   @db.VarChar(30)
+  actor_user_id Int?
+  reason        String?  @db.VarChar(500)
+  payload       Json?
+  created_at    DateTime @default(now()) @db.Timestamptz(6)
+
+  store  stores                     @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  record payment_validation_records @relation(fields: [record_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, record_id, created_at])
+  @@map("payment_validation_events")
+}
+
+/// Consumo de IA del asistente (lectura de comprobantes, avisos desconocidos,
+/// análisis). Cada fila corresponde a un consumo ya descontado de `ai-pool`.
+/// PR1: la IA va apagada; la tabla es el contrato.
+model payment_assistant_ai_usage {
+  id          Int      @id @default(autoincrement())
+  store_id    Int
+  /// `receipt_read` | `notice_parse` | `analysis`
+  kind        String   @db.VarChar(30)
+  tokens      Int
+  /// Referencia de dedup enviada a `ai-pool.consume`.
+  dedup_id    String   @db.VarChar(120)
+  source_type String?  @db.VarChar(30)
+  source_id   Int?
+  created_at  DateTime @default(now()) @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, dedup_id])
+  @@index([store_id, created_at])
+  @@map("payment_assistant_ai_usage")
+}
+
+// ---------------------------------------------------------------------------
+// QUI-1197 F4 — IA opcional en la validación de pagos. Plan:
+// odd/tasks/qui-1197-pagos-ia.md (H1-H15). Solo corre con
+// `payment_assistant_settings.enabled && ai_enabled` (apagado por defecto).
+// ---------------------------------------------------------------------------
+
+/// Una lectura de comprobante, un análisis de veracidad o una extracción de
+/// aviso con IA. Es el rastro de auditoría (H12) y el candado de idempotencia
+/// (H5): `dedup_key` se reclama ANTES de llamar a la IA.
+model payment_ai_analyses {
+  id                   Int       @id @default(autoincrement())
+  store_id             Int
+  /// `receipt_read` | `classification` | `notice_parse`
+  kind                 String    @db.VarChar(30)
+  /// H8: `read:<source>:<id>:<sha256>`, `cls:…:<notice|none>`, `notice:<id>`, `…:manual:<nonce>`.
+  dedup_key            String    @db.VarChar(200)
+  /// `order_payment` | `payment_request` (NULL en `notice_parse`).
+  source_type          String?   @db.VarChar(30)
+  source_id            Int?
+  notice_id            Int?
+  receipt_sha256       String?   @db.VarChar(64)
+  /// `pending` | `running` | `done` | `failed` | `no_balance` | `skipped`
+  status               String    @default("pending") @db.VarChar(20)
+  /// `primary` | `fallback` | `rules_only`
+  engine_path          String?   @db.VarChar(20)
+  app_key              String?   @db.VarChar(100)
+  model                String?   @db.VarChar(200)
+  /// Lectura: campos extraídos. Análisis: veredicto, comparación y señales.
+  /// Nunca la imagen ni el texto completo del comprobante.
+  result               Json?
+  /// `CONSISTENT` | `INCONSISTENT` | `FRAUD_SUSPECTED` | `INSUFFICIENT_DATA`
+  verdict              String?   @db.VarChar(30)
+  confidence           Decimal?  @db.Decimal(5, 2)
+  explanation          String?   @db.VarChar(500)
+  tokens               Int       @default(0)
+  cost_usd             Decimal?  @db.Decimal(12, 6)
+  attempts             Int       @default(0)
+  error_code           String?   @db.VarChar(60)
+  /// `true` = «Volver a analizar» (cobra de nuevo a propósito).
+  manual               Boolean   @default(false)
+  requested_by_user_id Int?
+  notified_at          DateTime? @db.Timestamptz(6)
+  completed_at         DateTime? @db.Timestamptz(6)
+  created_at           DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, dedup_key])
+  @@index([store_id, source_type, source_id, kind, created_at])
+  @@index([store_id, kind, status])
+  @@index([store_id, notice_id])
+  @@map("payment_ai_analyses")
+}
+
+/// Huella de un comprobante leído (H9): detecta el mismo archivo o el mismo
+/// número + valor en otro pago de la MISMA tienda.
+model payment_receipt_fingerprints {
+  id             Int      @id @default(autoincrement())
+  store_id       Int
+  source_type    String   @db.VarChar(30)
+  source_id      Int
+  receipt_sha256 String   @db.VarChar(64)
+  /// Referencia leída, solo A-Z0-9 en mayúsculas (NULL si no se leyó).
+  reference_norm String?  @db.VarChar(120)
+  amount         Decimal? @db.Decimal(14, 2)
+  created_at     DateTime @default(now()) @db.Timestamptz(6)
+  updated_at     DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, source_type, source_id, receipt_sha256])
+  @@index([store_id, receipt_sha256])
+  @@index([store_id, reference_norm, amount])
+  @@map("payment_receipt_fingerprints")
 }

@@ -318,6 +318,33 @@ jobs:
           src/domains/public/pwa/public-pwa.manifest-guard.spec.ts
           src/domains/public/pwa/public-pwa.service.spec.ts
 
+  # QUI-1196: un tipo de notification_type_enum sin flujo en el catálogo no se
+  # envía (D149). Este spec cruza el enum del schema con el catálogo y los
+  # emisores de src: corre en todo PR de backend, aunque solo cambie el enum
+  # o un emisor y no el spec, para que un aviso nuevo nunca se pierda en silencio.
+  notification-flow-catalog-guard:
+    name: Notification Flow Catalog Guard
+    runs-on: ubuntu-latest
+    needs: audits
+    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - run: npm ci
+      - name: Generar Prisma Client
+        working-directory: apps/backend
+        run: npx prisma generate
+      - name: Jest — cobertura del catálogo de flujos de notificaciones
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --config jest.isolated.config.js
+          --runTestsByPath
+          src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
+
   # Lo que un doble en memoria no prueba del motor de Flujos: concurrencia,
   # SKIP LOCKED, idempotencia, triggers de evidencia y outbox transaccional.
   # El esquema sale de `migrate diff` y no de `migrate deploy`: las migraciones
@@ -805,9 +832,9 @@ jobs:
           --include='**/store/dashboard/utils/auto-rotator.util.spec.ts'
           --include='**/store/dashboard/components/channels-log-card/channels-log-card.component.spec.ts'
           --include='**/store/dashboard/dashboard.component.spec.ts'
-          --include='**/store/dashboard/components/fiscal-setup-status-card/fiscal-setup-status-card.component.spec.ts'
+          --include='**/store/dashboard/components/fiscal-setup-banner/fiscal-setup-banner.component.spec.ts'
           --include='**/fiscal-operations/utils/fiscal-checklist-route.util.spec.ts'
-          --include='**/fiscal-operations/components/fiscal-flow-dashboard.component.spec.ts'
+          --include='**/fiscal-operations/components/fiscal-dashboard.component.spec.ts'
           --include='**/analytics/pages/financial/profit-loss.component.spec.ts'
           --include='**/store/shared/utils/analytics-load-error.util.spec.ts'
           --include='**/store/vex/state/vex-reminders.util.spec.ts'
@@ -859,6 +886,11 @@ jobs:
           --include='**/customers/components/customer-modal/customer-modal.component.spec.ts'
           --include='**/customers/components/customer-list/crm-filters.util.spec.ts'
           --include='**/customers/crm/segments/segment-members.utils.spec.ts'
+          --include='**/customers/crm/inbox/crm-inbox.utils.spec.ts'
+          --include='**/customers/crm/inbox/components/email-preview-frame.component.spec.ts'
+          --include='**/customers/crm/inbox/components/email-message-card.component.spec.ts'
+          --include='**/customers/crm/sent-emails/sent-emails.component.spec.ts'
+          --include='**/customers/crm/inbox/components/email-detail-modal.component.spec.ts'
           --include='**/customers/details/customer-details.component.spec.ts'
           --include='**/pos/utils/customer-tier-prompt.util.spec.ts'
           --include='**/pos/components/pos-customer-tier-modal.component.spec.ts'
@@ -946,6 +978,7 @@ jobs:
           --include='**/inventory/suppliers/components/supplier-form-modal.component.spec.ts'
           --include='**/dashboard/components/reminders-log/reminders-log.component.spec.ts'
           --include='**/fiscal-operations/components/fiscal-identity-panel.component.spec.ts'
+          --include='**/shared/components/forms/legal-data-form/legal-data-form.component.spec.ts'
           --include='**/fiscal-operations/components/fiscal-calendar-change-dialog.component.spec.ts'
           --include='**/store/platform-crm/*.spec.ts'
           --include='**/core/utils/async-job-poll.util.spec.ts'

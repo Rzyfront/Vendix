@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output, viewChild } from '@angular/core';
 
 import { InputsearchComponent } from '../inputsearch/inputsearch.component';
 import { OptionsDropdownComponent } from '../options-dropdown/options-dropdown.component';
@@ -96,6 +96,17 @@ export class ListSearchBarComponent {
   readonly filterChange = output<FilterValues>();
   readonly clearAllFilters = output<void>();
   readonly actionClick = output<string>();
+
+  private readonly searchInput = viewChild(InputsearchComponent);
+
+  /**
+   * Empties the search box from the page (e.g. the «Limpiar filtros» of an
+   * empty state): the box is owned here, so clearing the page's term alone
+   * would leave the old text on screen. Emits `searchChange('')` as typing would.
+   */
+  clearSearch(): void {
+    this.searchInput()?.setValue('');
+  }
 
   protected readonly containerClasses = computed(() =>
     [

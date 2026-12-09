@@ -77,6 +77,7 @@ import {
 } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
+import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 
 @Component({
   selector: 'vendix-invoice-detail',
@@ -2558,7 +2559,7 @@ export class InvoiceDetailComponent {
         this.printing.set(false);
         if (!result) {
           this.toast.error(
-            'No se pudo imprimir: revisa el formato «Factura Electrónica (DIAN)» en el Hub de formatos de impresión.',
+            `No se pudo imprimir: revisa el formato «Factura Electrónica (DIAN)» en ${PRINT_FORMATS_MENU_PATH}.`,
           );
         }
       })

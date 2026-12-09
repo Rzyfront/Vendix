@@ -3,6 +3,7 @@ import {
   toStockUnitsByFactor,
 } from '@money-kernel/uom-conversion';
 import { isBookedServiceLine } from '../services/pos-station-booking.service';
+import { stationChargeLabel } from '../utils/pos-station-deposit.util';
 import { PosPlanPaxStepperComponent } from './pos-plan-pax-stepper/pos-plan-pax-stepper.component';
 import {
   isPerPersonPackageQuantityLine,
@@ -552,6 +553,12 @@ import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
                         Re-agendar
                       </button>
                     </div>
+                    @if (stationChargeCaption(item); as caption) {
+                      <div class="flex items-center gap-1.5 px-2 py-1 rounded-md bg-sky-50 border border-sky-200 text-[10px] text-sky-900 mt-0.5" data-testid="station-charge-caption">
+                        <app-icon name="wallet" [size]="12" class="text-sky-600 shrink-0"></app-icon>
+                        <span class="font-medium">{{ caption }}</span>
+                      </div>
+                    }
                   } @else if (needsSchedule(item.product)) {
                     <div class="flex items-center justify-between gap-1.5 px-2 py-1 rounded-md bg-amber-50 border border-amber-200 text-[10px] text-amber-900 mt-0.5">
                       <div class="flex items-center gap-1.5 min-w-0">
@@ -2892,6 +2899,11 @@ export class PosCartModalComponent {
    */
   bookingTimeLabel(item: { product?: any } | null | undefined, booking: any): string {
     return scheduledLineTimeLabel(item?.product, booking);
+  }
+
+  /** QUI-1193 — caption of the station deposit of a scheduled line (not a sale line); null when none. */
+  stationChargeCaption(item: CartItem): string | null {
+    return stationChargeLabel(item, (amount) => this.formatCurrency(amount));
   }
 
   schedulerFor(itemId: string): any {

@@ -1,3 +1,5 @@
+import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
+
 export type CancellationBlockerCode =
   | 'ORD_CANCEL_STOCK_COMMITTED_001'
   | 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
@@ -12,9 +14,11 @@ export interface OrderCancellationSnapshot {
     inventory_committed?: boolean | null;
     inventory_consumed_at_fire?: boolean | null;
     delivered_at?: Date | string | null;
+    cancelled_at?: Date | string | null;
   }>;
   payments?: ReadonlyArray<{
     state: string;
+    transaction_id?: string | null;
     store_payment_method?: {
       system_payment_method?: {
         processing_mode?: string | null;
@@ -74,6 +78,9 @@ export function hasNonDirectSettledPayment(
 ): boolean {
   return (payments ?? []).some((payment) => {
     if (!SETTLED_PAYMENT_STATES.has(payment.state)) return false;
+    // QUI-1194: the deposit advance of a booking/attention is returned from its deposit ledger, never reversed as an
+    // order payment (it carries a real method now, so the method no longer fails closed by itself).
+    if (isDepositAdvancePayment(payment.transaction_id)) return true;
     const method = payment.store_payment_method?.system_payment_method;
     // Decisión del dueño: una transferencia bancaria es un cobro confirmado
     // a mano por el operador — no hay pasarela que reversar, así que se anula
@@ -124,8 +131,11 @@ export function getCancellationBlocker(
     DELIVERED_STATES.has(order.state) ||
     !!order.delivered_at ||
     hasDeliveryMetadata(order.internal_notes) ||
+    // A line already cancelled from the order (delivery reversed with its restock/waste decision,
+    // `cancelDeliveredOrderItem`) no longer holds committed stock for the sale (D9, QUI-1192).
     (order.order_items ?? []).some(
       (item) =>
+        item.cancelled_at == null &&
         item.inventory_consumed_at_fire !== true &&
         (item.inventory_committed === true || !!item.delivered_at),
     )

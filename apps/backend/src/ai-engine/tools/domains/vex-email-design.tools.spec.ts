@@ -1,13 +1,18 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { EmailVexDesignService } from '../../../domains/store/email-vex-design/email-vex-design.service';
 import { createVexEmailDesignTools } from './vex-email-design.tools';
+import {
+  buildEmailVariableCatalog,
+  catalogKeys,
+} from '../../../domains/store/templates/variables/message-variables.catalog';
+import { findInvalidEmailVariables } from '../../../domains/store/templates/variables/template-variables.validator';
 
 const ctx = {
   store_id: 22,
   organization_id: 5,
   user_id: 88,
   roles: ['owner'],
-  permissions: ['store:email_templates:write'],
+  permissions: ['store:email_templates:write', 'store:templates:manage'],
 } as any;
 
 const BASE = `<mjml><mj-body><mj-section><mj-column><mj-text>Hola {{customer.first_name|cliente}}</mj-text></mj-column></mj-section></mj-body></mjml>`;
@@ -40,7 +45,7 @@ describe('vex_email_* tools (diseñador de correos)', () => {
     const { byName } = await setup();
     expect(Object.keys(byName).sort()).toEqual(['vex_email_apply', 'vex_email_discard', 'vex_email_read']);
     for (const tool of Object.values(byName)) {
-      expect(tool.requiredPermissions).toEqual(['store:email_templates:write']);
+      expect(tool.requiredPermissions).toEqual(['store:templates:manage']);
     }
   });
 
@@ -89,6 +94,42 @@ describe('vex_email_* tools (diseñador de correos)', () => {
     const out = await call('vex_email_apply', { mjml: wrap('<mj-text>{{foo.bar}}</mj-text>'), summary: 'x' });
     expect(out.issues[0].message).toContain('{{foo.bar}}');
     expect(out.issues[0].message).toContain('{{customer.first_name}}');
+  });
+
+  it('valida las variables con la misma regla que Guardar: rechaza lo que Guardar rechaza y acepta lo que acepta (QUI-1199 S7)', async () => {
+    const cases = [
+      '{{customer.first_name}}',
+      '{{customer.first_name|cliente}}',
+      '{{ store.name }}',
+      '{{foo.bar}}',
+      '{{customer.first_name',
+      '{{store.nombre}}',
+    ];
+    for (const token of cases) {
+      const { call } = await setup();
+      const out = await call('vex_email_apply', { mjml: wrap(`<mj-text>${token}</mj-text>`), summary: 'x' });
+      const saveIssues = findInvalidEmailVariables([{ field: 'mjml', text: token }]);
+      expect({ token, rejected: Boolean(out.error) }).toEqual({ token, rejected: saveIssues.length > 0 });
+    }
+  });
+
+  it('una variable no válida en el asunto también se rechaza', async () => {
+    const { call, service } = await setup();
+    const out = await call('vex_email_apply', { mjml: BASE, subject: 'Hola {{cliente.nombre}}', summary: 'x' });
+    expect(out.error).toBeTruthy();
+    expect(out.issues[0].code).toBe('TOKEN_INVALID');
+    expect(out.issues[0].message).toContain('{{cliente.nombre}}');
+    expect((await service.getState(22, 5))?.subject).toBe('Asunto base');
+  });
+
+  it('cada variable del catálogo único de correo se acepta', async () => {
+    const keys = [...catalogKeys(buildEmailVariableCatalog())];
+    const { call } = await setup();
+    const out = await call('vex_email_apply', {
+      mjml: wrap(`<mj-text>${keys.map((key) => `{{${key}}}`).join(' ')}</mj-text>`),
+      summary: 'todas',
+    });
+    expect(out.error).toBeUndefined();
   });
 
   it('acepta los tokens nuevos de reserva, estadía, servicio y orden (Rafael 7-dic)', async () => {

@@ -86,7 +86,8 @@ describe('PrintGatewayService — mergeDefinition (P1.4 deep merge)', () => {
       }),
     },
     stores: { findFirst: jest.fn().mockResolvedValue({ organization_id: 7 }) },
-    print_templates: { findFirst: jest.fn().mockResolvedValue(null) },
+    // `preview` resolves the base through `resolveBaseDefinition` (system template when none is assigned).
+    print_templates: { findFirst: jest.fn().mockResolvedValue({ definition }) },
     invoices: { findFirst: jest.fn().mockResolvedValue(null) },
   });
 

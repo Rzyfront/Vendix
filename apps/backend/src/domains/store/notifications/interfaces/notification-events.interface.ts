@@ -1,3 +1,5 @@
+import type { order_channel_enum } from '@prisma/client';
+
 export interface OrderCreatedEvent {
   store_id: number;
   order_id: number;
@@ -5,6 +7,8 @@ export interface OrderCreatedEvent {
   customer_name?: string;
   grand_total: number;
   currency: string;
+  /** Sales channel of the order (QUI-1196: picks the «Nueva orden» flow of that channel). */
+  channel?: order_channel_enum | null;
 }
 
 export interface OrderStatusChangedEvent {
@@ -49,6 +53,12 @@ export interface LowStockEvent {
   threshold: number;
 }
 
+/** Sound the browser plays for a notice (QUI-1196, S6.3). */
+export interface SseNotificationSound {
+  /** `notification_sounds.id` of the flow; `null` = the flow is silent. */
+  id: string | null;
+}
+
 export interface SseNotificationPayload {
   id: number;
   type: string;
@@ -56,4 +66,16 @@ export interface SseNotificationPayload {
   body: string;
   data?: any;
   created_at: string;
+  /**
+   * Effective sound of the notice flow. Live event only (never stored in the
+   * bell row). Absent in events of other emitters: the browser then plays the
+   * store default sound, as before.
+   */
+  sound?: SseNotificationSound;
+  /**
+   * QUI-1196: operational state for the tables floor plan (waiter call,
+   * table payment) sent when the notice flow does not reach the store bell
+   * (flow off, bell off or chosen recipients). Never a bell notice.
+   */
+  floor_signal?: true;
 }

@@ -146,18 +146,28 @@ export class NotificationSoundsService {
   async remove(id: string) {
     const sound = await this.findOrFail(id);
 
-    // Reference check against store_settings.notifications.sound_id
-    const refs = await this.globalPrisma.store_settings.findMany({
-      where: {
-        settings: { path: ['notifications', 'sound_id'], equals: id } as any,
-      },
-      select: { store_id: true },
-    });
+    // Reference check against store_settings.notifications.sound_id and the
+    // sound each store chose for a notification flow (QUI-1196): deleting it
+    // would silently switch that flow to the default sound.
+    const [refs, flowRefs] = await Promise.all([
+      this.globalPrisma.store_settings.findMany({
+        where: {
+          settings: { path: ['notifications', 'sound_id'], equals: id } as any,
+        },
+        select: { store_id: true },
+      }),
+      this.globalPrisma.store_notification_flows.findMany({
+        where: { sound: id },
+        select: { store_id: true },
+        distinct: ['store_id'],
+      }),
+    ]);
+    const stores = new Set([...refs, ...flowRefs].map((ref) => ref.store_id));
 
-    if (refs.length > 0) {
+    if (stores.size > 0) {
       throw new VendixHttpException(
         ErrorCodes.NOTIFICATION_SOUND_IN_USE,
-        `Sonido referenciado por ${refs.length} tienda(s). Desactívalo en lugar de eliminarlo.`,
+        `Sonido referenciado por ${stores.size} tienda(s). Desactívalo en lugar de eliminarlo.`,
       );
     }
 

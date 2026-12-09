@@ -9,8 +9,8 @@ import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade'
 import { ToastService } from '../../../../../../shared/components';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignContentInput, CampaignEstimate, CrmSegment } from '../shared/crm-segments.interface';
-import { WaTemplateRow } from '../whatsapp-templates/whatsapp-templates.interface';
-import { WhatsappTemplatesService } from '../whatsapp-templates/whatsapp-templates.service';
+import { WaTemplateRow } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.interface';
+import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
 import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
 
 const ESTIMATE = {
@@ -60,12 +60,16 @@ const PROMO = {
   updated_at: '2026-12-01T00:00:00Z',
 } as unknown as WaTemplateRow;
 
+/** QUI-1199 (H3): switched off in Plantillas, so the wizard must not offer it. */
+const SWITCHED_OFF = { ...PROMO, id: 32, name: 'promo_apagada', is_active: false } as WaTemplateRow;
+
 /** What the specs drive; the markup of the shared component is not under test here. */
 interface WizardInternals {
   name: WritableSignal<string>;
   whatsappEnabled: Signal<boolean>;
   contentValid: Signal<boolean>;
   variables: Signal<string[]>;
+  waTemplates: Signal<WaTemplateRow[]>;
   couponId: WritableSignal<number | null>;
   coupons: Signal<Array<{ id: number; code: string; name: string }>>;
   onWhatsappAssignment(values: Array<{ channel: 'whatsapp'; template_id: number | null; enabled: boolean }>): void;
@@ -89,7 +93,7 @@ describe('QUI-1132 · P2-1 · campaña de WhatsApp con «Enviar este WhatsApp» 
     api.estimateCampaign.and.returnValue(of(ESTIMATE));
     api.activeCoupons.and.returnValue(of([{ id: 77, code: 'NAVIDAD20', name: 'Navidad' }]));
     const templates = jasmine.createSpyObj<WhatsappTemplatesService>('WhatsappTemplatesService', ['list', 'sync']);
-    templates.list.and.returnValue(of([PROMO]));
+    templates.list.and.returnValue(of([PROMO, SWITCHED_OFF]));
     await TestBed.configureTestingModule({
       imports: [CampaignWizardModalComponent],
       providers: [
@@ -112,6 +116,10 @@ describe('QUI-1132 · P2-1 · campaña de WhatsApp con «Enviar este WhatsApp» 
   });
 
   afterEach(() => TestBed.inject(HttpTestingController).match(() => true));
+
+  it('QUI-1199 (H3): no ofrece una plantilla desactivada en Plantillas', () => {
+    expect(wizard().waTemplates().map((t) => t.id)).toEqual([31]);
+  });
 
   it('muestra el componente compartido de plantilla con el interruptor', () => {
     const host: HTMLElement = fixture.nativeElement;

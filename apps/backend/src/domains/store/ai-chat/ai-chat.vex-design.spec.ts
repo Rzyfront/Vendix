@@ -4,6 +4,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VEX_DESIGN_TOOL_NAMES } from '../../../ai-engine/tools/domains/vex-design.tools';
 import { VEX_DESIGN_CONVERSATION_SURFACE } from '../apps/vex-design/vex-design.types';
 import { AIChatService } from './ai-chat.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import {
+  PRINT_TEMPLATE_DESIGN_TOOL_NAMES,
+  printTemplateDesignKind,
+} from '../print-formats/vex-design/print-template-design.types';
 
 const VEX_ROW = {
   key: 'vex',
@@ -247,6 +252,31 @@ describe('AIChatService — seguridad y alcance del chat de diseño con Vex', ()
     expect(h.streamIntents.create).not.toHaveBeenCalled();
   });
 
+  it('QUI-1199: el diseño de impresión cobra de la bolsa de IA y sin saldo no abre el turno', async () => {
+    const designContext = {
+      app_kind: printTemplateDesignKind('pos_sale_ticket'),
+      prompt_context: '[CONTEXTO]',
+      allowed_tools: [...PRINT_TEMPLATE_DESIGN_TOOL_NAMES, 'finish_turn'],
+    };
+    const h = buildHarness({});
+    await RequestContextService.runIsolated(OWNER_CTX, () =>
+      h.service.createDesignStreamIntent(7, 'Ticket minimalista', designContext),
+    );
+    expect(h.assertAvailable).toHaveBeenCalledWith(1);
+    expect(h.streamIntents.create).toHaveBeenCalledWith(
+      expect.objectContaining({ design_context: designContext }),
+    );
+
+    const empty = buildHarness({});
+    empty.assertAvailable.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_POOL_001));
+    await RequestContextService.runIsolated(OWNER_CTX, async () => {
+      await expect(
+        empty.service.createDesignStreamIntent(7, 'Ticket minimalista', designContext),
+      ).rejects.toMatchObject({ errorCode: 'AI_POOL_001' });
+    });
+    expect(empty.streamIntents.create).not.toHaveBeenCalled();
+  });
+
   it('sendMessageStream acota tools y agent_allowed_tools al design_context cuando coincide expectedDesignAppKind', async () => {
     const h = buildHarness({});
     const allowed = [...VEX_DESIGN_TOOL_NAMES, 'finish_turn'];
@@ -340,7 +370,7 @@ describe('AIChatService — seguridad y alcance del chat de diseño con Vex', ()
     await collectStream(h.service);
 
     const streamArgs = h.runStream.mock.calls[0][0];
-    for (const toolName of VEX_DESIGN_TOOL_NAMES) {
+    for (const toolName of [...VEX_DESIGN_TOOL_NAMES, ...PRINT_TEMPLATE_DESIGN_TOOL_NAMES]) {
       expect(streamArgs.agent_denied_tools).toContain(toolName);
     }
 

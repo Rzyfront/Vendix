@@ -15,6 +15,8 @@ import { CrmOutboundQueue } from './queue/crm-outbound.queue';
 import { CrmOutboundProcessor } from './queue/crm-outbound.processor';
 import { CampaignEmailRendererRegistry } from './queue/campaign-email-renderer.registry';
 import { CrmInboxEventsService } from './events/crm-inbox-events.service';
+import { OutboundEmailStatusService } from '../email/outbound-log/outbound-email-status.service';
+import { SesEmailEventsSqsConsumer } from '../email/outbound-log/ses-email-events-sqs-consumer.service';
 
 @Global()
 @Module({
@@ -36,6 +38,10 @@ import { CrmInboxEventsService } from './events/crm-inbox-events.service';
     CrmOutboundProcessor,
     CrmInboxEventsService,
     CampaignEmailRendererRegistry,
+    // QUI-1198 S6: delivery events of outbound emails (next to the inbox
+    // events they publish; EmailModule cannot import this module).
+    OutboundEmailStatusService,
+    SesEmailEventsSqsConsumer,
   ],
   exports: [
     MessagingService,

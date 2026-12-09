@@ -179,6 +179,7 @@ export class StorePrismaService extends BasePrismaService {
     'store_business_hours',
     'email_templates',
     'template_assignments',
+    'store_notification_flows',
     'messaging_channels',
     'social_channels',
     'social_webhook_events',
@@ -336,6 +337,11 @@ export class StorePrismaService extends BasePrismaService {
     // Todas llevan `store_id` propio NOT NULL → scoping directo por tienda.
     'crm_conversations',
     'crm_messages',
+    // QUI-1198: historial de entrega y adjuntos de correos salientes.
+    'crm_message_events',
+    'crm_message_attachments',
+    // QUI-1198 P6: buzón de respuestas de la Bandeja.
+    'crm_email_mailboxes',
     'crm_tags',
     'crm_customer_tags',
     'crm_segment_members',
@@ -348,9 +354,24 @@ export class StorePrismaService extends BasePrismaService {
     'crm_tasks',
     'crm_task_assignees',
     'user_reminders',
+    // QUI-1197 — módulo Pagos / asistente de validación (todas con store_id
+    // propio NOT NULL).
+    'payment_assistant_settings',
+    'payment_assistant_destination_accounts',
+    'bank_payment_notices',
+    'bank_payment_notice_uses',
+    'payment_validation_records',
+    'payment_validation_events',
+    'payment_assistant_ai_usage',
+    // QUI-1197 F4 — IA opcional (store_id propio NOT NULL).
+    'payment_ai_analyses',
+    'payment_receipt_fingerprints',
     'crm_notes',
     'crm_campaigns',
     'crm_message_templates',
+    // ===== Plantillas unificadas (QUI-1199 D9) =====
+    // Historial de versiones de impresión, correo y WhatsApp; `store_id` NOT NULL.
+    'template_versions',
     // ===== Pedidos programados + adiciones =====
     // Todas llevan `store_id` propio NOT NULL → scoping directo por tienda.
     'fulfillment_schedule_exceptions',
@@ -2241,6 +2262,10 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.template_assignments;
   }
 
+  get store_notification_flows() {
+    return this.scoped_client.store_notification_flows;
+  }
+
   // Messaging Channels
   get messaging_channels() {
     return this.scoped_client.messaging_channels;
@@ -2445,6 +2470,18 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.crm_messages;
   }
 
+  get crm_message_events() {
+    return this.scoped_client.crm_message_events;
+  }
+
+  get crm_message_attachments() {
+    return this.scoped_client.crm_message_attachments;
+  }
+
+  get crm_email_mailboxes() {
+    return this.scoped_client.crm_email_mailboxes;
+  }
+
   get crm_tags() {
     return this.scoped_client.crm_tags;
   }
@@ -2493,6 +2530,43 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.user_reminders;
   }
 
+  // QUI-1197 — módulo Pagos / asistente de validación de pagos.
+  get payment_assistant_settings() {
+    return this.scoped_client.payment_assistant_settings;
+  }
+
+  get payment_assistant_destination_accounts() {
+    return this.scoped_client.payment_assistant_destination_accounts;
+  }
+
+  get bank_payment_notices() {
+    return this.scoped_client.bank_payment_notices;
+  }
+
+  get bank_payment_notice_uses() {
+    return this.scoped_client.bank_payment_notice_uses;
+  }
+
+  get payment_validation_records() {
+    return this.scoped_client.payment_validation_records;
+  }
+
+  get payment_validation_events() {
+    return this.scoped_client.payment_validation_events;
+  }
+
+  get payment_assistant_ai_usage() {
+    return this.scoped_client.payment_assistant_ai_usage;
+  }
+
+  get payment_ai_analyses() {
+    return this.scoped_client.payment_ai_analyses;
+  }
+
+  get payment_receipt_fingerprints() {
+    return this.scoped_client.payment_receipt_fingerprints;
+  }
+
   get crm_notes() {
     return this.scoped_client.crm_notes;
   }
@@ -2503,6 +2577,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_message_templates() {
     return this.scoped_client.crm_message_templates;
+  }
+
+  get template_versions() {
+    return this.scoped_client.template_versions;
   }
 
   // Subscription models

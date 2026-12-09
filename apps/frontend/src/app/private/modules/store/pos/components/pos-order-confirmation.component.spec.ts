@@ -692,6 +692,70 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     });
   });
 
+  describe('S7 — orden abonada', () => {
+    const partialOrder = {
+      ...sampleOrder,
+      grand_total: 100000,
+      is_partial: true,
+      amount_paid: 40000,
+      remaining_balance: 60000,
+      payment: { method: 'Efectivo', amount: 40000, change: 0 },
+    };
+
+    beforeEach(() => {
+      activeFiscalAreasSignal.set([]);
+      mockTicketService.shouldAutoPrint.and.returnValue(Promise.resolve(false));
+    });
+
+    const open = async (order: unknown) => {
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.componentRef.setInput('orderData', order);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    it('shows Total / Abono / Saldo pendiente and the «Cobrar saldo» action', async () => {
+      await open(partialOrder);
+      const text: string = fixture.nativeElement.textContent;
+      expect(text).toContain('Total:');
+      expect(text).toContain('Abono:');
+      expect(text).toContain('$40000');
+      expect(text).toContain('Saldo pendiente:');
+      expect(text).toContain('$60000');
+      expect(text).toContain('Cobrar saldo');
+    });
+
+    it('«Cobrar saldo» emits the order id and the balance for the pay-existing-order path', async () => {
+      await open(partialOrder);
+      const emitted: Array<{ orderId: string; balance: number }> = [];
+      component.collectBalance.subscribe((e) => emitted.push(e));
+      component.onCollectBalance();
+      expect(emitted.length).toBe(1);
+      expect(emitted[0].balance).toBe(60000);
+      expect(emitted[0].orderId).toBe(String(sampleOrder.id));
+    });
+
+    it('the printed ticket carries isPartial, amountPaid and balanceDue', async () => {
+      await open(partialOrder);
+      component.printReceipt();
+      const ticket = mockTicketService.printTicket.calls.mostRecent().args[0];
+      expect(ticket.isPartial).toBeTrue();
+      expect(ticket.amountPaid).toBe(40000);
+      expect(ticket.balanceDue).toBe(60000);
+    });
+
+    it('a fully paid order shows no Abono/Saldo and its ticket has no paid fields', async () => {
+      await open(sampleOrder);
+      const text: string = fixture.nativeElement.textContent;
+      expect(text).not.toContain('Saldo pendiente:');
+      expect(text).not.toContain('Cobrar saldo');
+      component.printReceipt();
+      const ticket = mockTicketService.printTicket.calls.mostRecent().args[0];
+      expect('isPartial' in ticket).toBeFalse();
+    });
+  });
+
   it('una FE emitida manualmente revalida el gate y pasa trigger automatic', async () => {
     activeFiscalAreasSignal.set([]);
     mockTicketService.shouldAutoPrint.and.returnValue(Promise.resolve(false));

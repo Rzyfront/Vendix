@@ -212,51 +212,8 @@ export interface FiscalRuleSet {
 }
 
 // ---------------------------------------------------------------------------
-// Centro Fiscal — flow-state + config-checklist (GET /:scope/fiscal/flow-state
-// y GET /:scope/fiscal/config-checklist). Append-only.
+// Centro Fiscal — config-checklist (GET /:scope/fiscal/config-checklist).
 // ---------------------------------------------------------------------------
-
-export type FiscalFlowStageStatus =
-  | 'ok'
-  | 'warning'
-  | 'blocked'
-  | 'empty'
-  | 'not_applicable';
-
-export interface FiscalFlowStage {
-  key: string;
-  label: string;
-  status: FiscalFlowStageStatus;
-  counts: Record<string, number>;
-  detail?: string;
-}
-
-export interface FiscalCloseChecksSummary {
-  total: number;
-  passed: number;
-  failed: number;
-  warnings: number;
-}
-
-export interface FiscalFlowState {
-  period: {
-    year: number;
-    month: number;
-    start_date: string;
-    end_date: string;
-  };
-  flows: {
-    sales: { stages: FiscalFlowStage[] };
-    purchases: { stages: FiscalFlowStage[] };
-    payroll: { stages: FiscalFlowStage[] };
-  };
-  convergence: {
-    journal: FiscalFlowStage;
-    declarations: FiscalFlowStage;
-    obligations: FiscalFlowStage;
-    close: FiscalFlowStage & { checks_summary?: FiscalCloseChecksSummary };
-  };
-}
 
 export interface FiscalConfigChecklistItem {
   key: string;

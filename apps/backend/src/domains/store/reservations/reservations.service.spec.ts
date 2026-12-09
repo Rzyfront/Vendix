@@ -1411,16 +1411,26 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
       availabilityService,
       {} as any,
       { signUrl: jest.fn((u: string) => Promise.resolve(u)) } as any,
-      { emit: jest.fn() } as any,
+      eventEmitter as any,
       {} as any,
       {} as any,
       {} as any,
       { record: jest.fn().mockResolvedValue(null) } as any,
     );
-    return { service, prisma, bookings, availabilityService };
+    return { service, prisma, bookings, availabilityService, eventEmitter };
   }
+  const eventEmitter = { emit: jest.fn() };
+  beforeEach(() => eventEmitter.emit.mockClear());
 
   const dto = { date: '2099-11-03', start_time: '09:00', end_time: '09:30' };
+
+  it('QUI-1196: a direct reschedule announces booking.rescheduled without via_request (the customer is told)', async () => {
+    const { service } = build();
+    await service.reschedule(7, dto as any);
+    const call = eventEmitter.emit.mock.calls.find(([name]) => name === 'booking.rescheduled');
+    expect(call?.[1]).toEqual(expect.objectContaining({ booking_id: expect.any(Number), new_date: '2099-11-03' }));
+    expect(call?.[1].via_request).toBeUndefined();
+  });
 
   it('keeps the provider when dto has no provider_id', async () => {
     const { service, prisma, availabilityService } = build();
@@ -1496,6 +1506,8 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     };
     await service.approveRescheduleRequest(3, { decidedByUserId: 1 });
+    // QUI-1196: the customer already gets «Reprogramación aprobada»; not a second notice.
+    expect(eventEmitter.emit).toHaveBeenCalledWith('booking.rescheduled', expect.objectContaining({ via_request: true }));
     expect(availabilityService.isSlotAvailable).toHaveBeenCalledWith(10, '2099-11-03', '09:00', '09:00', 1, 7, '2099-11-05');
     expect(prisma.bookings.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1631,6 +1643,7 @@ describe('ReservationsService — station deposits', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       tables: { updateMany: jest.fn() },
+      service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
     const coordinator: any = {
@@ -2159,6 +2172,18 @@ describe('ReservationsService — station deposits', () => {
     const detail: any = await service.findOneDetail(77);
     expect(deposits.summary).toHaveBeenCalledWith(77, due);
     expect(detail.deposit).toBe(block);
+  });
+
+  it('findOneDetail: exposes the open station session of the booking and null when there is none (QUI-1190)', async () => {
+    const { service, prisma } = build();
+    const none: any = await service.findOneDetail(77);
+    expect(none.active_session_id).toBeNull();
+    expect(prisma.service_sessions.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { booking_id: 77, status: { in: ['open', 'paused'] }, settled_at: null } }),
+    );
+    prisma.service_sessions.findFirst.mockResolvedValue({ id: 321 });
+    const open: any = await service.findOneDetail(77);
+    expect(open.active_session_id).toBe(321);
   });
 
   it('decideDeposit: retain, refund and credit go to the deposits service and answer the detail', async () => {

@@ -45,6 +45,12 @@ export type PaymentMode = 'contado' | 'credito';
  */
 export type PaymentCollectorLayout = 'flat' | 'stepped';
 
+/**
+ * Visual variant. `default` keeps each context's current rendering;
+ * `pos-flat` is the POS single-section cobro (see the component docs).
+ */
+export type PaymentCollectorVariant = 'default' | 'pos-flat';
+
 /** Credit terms produced by `app-payment-credit-fields`. */
 export interface CreditTerms {
   /**
@@ -71,6 +77,11 @@ export interface CreditTerms {
    * terms stay `null` until the cashier picks it.
    */
   initialPaymentBankAccountId?: number;
+  /**
+   * Optional free-text reference (transfer number, voucher) of the initial
+   * payment. Only set in the POS context, for a non-cash initial method.
+   */
+  initialPaymentReference?: string;
 }
 
 /** Wompi slice produced by `app-payment-wompi-fields`. `payload` is the raw
@@ -212,6 +223,13 @@ export interface PaymentSubmit {
   method: PaymentMethod;
   /** Multi-tender legs (present only on split contado payments). */
   legs?: PaymentLeg[];
+  /**
+   * `pos-flat` abono: true when the contado payment is below the total.
+   * `legs` then carries the legs that add up to `paidAmount`.
+   */
+  partial?: boolean;
+  /** Amount collected now when `partial` (Σ legs). */
+  paidAmount?: number;
   /**
    * QUI-1160: the sale has nothing to charge ($0). No payment method travels
    * and no payment row is created; `storePaymentMethodId` is `null`.

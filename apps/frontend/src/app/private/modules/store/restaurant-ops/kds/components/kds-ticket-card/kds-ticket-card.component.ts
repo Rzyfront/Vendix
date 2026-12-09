@@ -68,7 +68,19 @@ export class KdsTicketCardComponent {
    */
   readonly isTableTicket = computed<boolean>(() => {
     const t = this.ticket();
-    return t.table_id != null || t.table != null || t.order?.delivery_type === 'dine_in';
+    return (
+      t.table_id != null ||
+      t.table != null ||
+      t.order?.delivery_type === 'dine_in' ||
+      // QUI-1192: a station attention is served in place, like a table.
+      t.order?.service_session != null
+    );
+  });
+
+  /** QUI-1192 — "Estación <nombre>" when the order belongs to a station attention. */
+  readonly stationLabel = computed<string | null>(() => {
+    const name = this.ticket().order?.service_session?.station?.name;
+    return name ? `Estación ${name}` : null;
   });
 
   /**

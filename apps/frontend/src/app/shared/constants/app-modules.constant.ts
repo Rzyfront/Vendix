@@ -194,6 +194,11 @@ export const APP_MODULES: {
           description: '\u00d3rdenes de venta',
         },
         {
+          key: 'payments',
+          label: 'Pagos',
+          description: 'Pagos de clientes, validación de transferencias y avisos del banco',
+        },
+        {
           key: 'orders_purchase_orders',
           label: '\u00d3rdenes de Compra',
           description: '\u00d3rdenes de compra a proveedores',
@@ -341,7 +346,7 @@ export const APP_MODULES: {
         {
           key: 'customers_segments',
           label: 'Segmentos',
-          description: 'Grupos de clientes y campañas',
+          description: 'Grupos de clientes y campañas. Si lo apagas, también se oculta la pestaña de WhatsApp en Configuración → Plantillas.',
         },
         {
           key: 'customers_reviews',
@@ -386,7 +391,7 @@ export const APP_MODULES: {
         {
           key: 'marketing_email_templates',
           label: 'Plantillas de correo',
-          description: 'Diseño de correos con imágenes y datos del negocio',
+          description: 'Pestaña de correo del módulo Plantillas (Configuración)',
         },
         {
           key: 'marketing_social_sales',
@@ -678,7 +683,7 @@ export const APP_MODULES: {
         },
         {
           key: 'documents_templates',
-          label: 'Plantillas',
+          label: 'Plantillas de documentos',
           description: 'Plantillas para generar documentos',
         },
       ],
@@ -906,9 +911,14 @@ export const APP_MODULES: {
           description: 'M\u00e9todos de pago aceptados',
         },
         {
+          key: 'settings_templates',
+          label: 'Plantillas',
+          description: 'Plantillas de impresi\u00f3n, correo y WhatsApp',
+        },
+        {
           key: 'settings_print_formats',
           label: 'Formatos de Impresi\u00f3n',
-          description: 'Plantillas de impresi\u00f3n de documentos',
+          description: 'Pesta\u00f1a de impresi\u00f3n del m\u00f3dulo Plantillas',
         },
         {
           key: 'settings_appearance',

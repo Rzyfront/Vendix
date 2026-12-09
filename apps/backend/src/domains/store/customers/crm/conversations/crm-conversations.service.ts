@@ -3,11 +3,11 @@ import { Prisma } from '@prisma/client';
 import Redis from 'ioredis';
 import { Observable, filter } from 'rxjs';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
-import { RequestContextService } from '@common/context/request-context.service';
 import { REDIS_CLIENT } from '../../../../../common/redis/redis.module';
 import { S3Service } from '../../../../../common/services/s3.service';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import { escapeLikePattern, literalSearchLength } from '../../../../../common/utils/email.util';
 import { MessagingService } from '../../../../../messaging/messaging.service';
 import { CrmOutboundQueue } from '../../../../../messaging/queue/crm-outbound.queue';
 import { SmsSpendService } from '../../../../../messaging/spend/sms-spend.service';
@@ -21,10 +21,22 @@ import {
   SendCrmMessageDto,
 } from './dto/crm-conversations.dto';
 import { isActiveStoreStaff } from '../shared/crm-access';
-
-/** Seeing every conversation of the store comes with being able to assign them. */
-export const CRM_INBOX_SEE_ALL_PERMISSION = 'store:crm_inbox:assign';
-export const CRM_INBOX_READ_PERMISSION = 'store:crm_inbox:read';
+import {
+  emailStatusWhere,
+  resolveCreatedRange,
+  emailDateWhere,
+  statusReasonText,
+} from './crm-email-filters';
+import {
+  CRM_INBOX_READ_PERMISSION,
+  InboxViewer,
+  inboxVisibility,
+  resolveInboxViewer,
+} from './crm-inbox-viewer';
+import {
+  emailAttachmentDescription,
+  emailNoticeLabel,
+} from '../../../../../email/outbound-log/email-notice-label';
 
 const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SEND_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
@@ -47,15 +59,30 @@ type ConversationRow = Prisma.crm_conversationsGetPayload<{
   include: typeof CONVERSATION_INCLUDE;
 }>;
 
-type MessageRow = Prisma.crm_messagesGetPayload<{
-  include: { sent_by: { select: typeof PERSON_SELECT } };
-}>;
+/**
+ * Attachments go out without their S3 key (they are downloaded through signed
+ * URLs); the key is read only to say whether the file can be downloaded.
+ */
+const MESSAGE_INCLUDE = {
+  sent_by: { select: PERSON_SELECT },
+  campaign: { select: { name: true } },
+  attachments: {
+    select: {
+      id: true,
+      filename: true,
+      content_type: true,
+      size_bytes: true,
+      content_id: true,
+      s3_key: true,
+      description: true,
+    },
+    orderBy: { id: 'asc' },
+  },
+} satisfies Prisma.crm_messagesInclude;
 
-interface InboxViewer {
-  store_id: number;
-  user_id: number;
-  can_see_all: boolean;
-}
+type MessageRow = Prisma.crm_messagesGetPayload<{
+  include: typeof MESSAGE_INCLUDE;
+}>;
 
 /**
  * Store inbox (PLAN-CRM §4.3).
@@ -70,6 +97,9 @@ interface InboxViewer {
  * Sending never talks to a provider: it stores the row as `queued` and hands
  * its id to the `crm-outbound` queue of the messaging layer.
  */
+/** Shorter texts only search names and addresses, not inside the emails. */
+const EMAIL_SEARCH_MIN_LENGTH = 3;
+
 @Injectable()
 export class CrmConversationsService {
   private readonly logger = new Logger(CrmConversationsService.name);
@@ -89,7 +119,7 @@ export class CrmConversationsService {
     const viewer = this.viewer();
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-    const where = this.listWhere(viewer, query);
+    const where = await this.listWhere(viewer, query);
 
     const [total, rows] = await Promise.all([
       this.prisma.crm_conversations.count({ where }),
@@ -151,7 +181,7 @@ export class CrmConversationsService {
         conversation_id: id,
         ...(query.before_id ? { id: { lt: query.before_id } } : {}),
       },
-      include: { sent_by: { select: PERSON_SELECT } },
+      include: MESSAGE_INCLUDE,
       orderBy: { id: 'desc' },
       take: limit + 1,
     });
@@ -210,7 +240,7 @@ export class CrmConversationsService {
           sent_by_user_id: viewer.user_id,
           created_at: now,
         },
-        include: { sent_by: { select: PERSON_SELECT } },
+        include: MESSAGE_INCLUDE,
       });
       message = created;
       // Answering a closed conversation reopens it.
@@ -284,7 +314,7 @@ export class CrmConversationsService {
         sent_at: now,
         created_at: now,
       },
-      include: { sent_by: { select: PERSON_SELECT } },
+      include: MESSAGE_INCLUDE,
     });
     await this.publishMessage(conversation, note.id, 'sent');
     return this.toMessage(note);
@@ -378,51 +408,96 @@ export class CrmConversationsService {
   }
 
   private viewer(): InboxViewer {
-    const context = RequestContextService.getContext();
-    if (!context?.store_id || !context.user_id) {
-      throw new VendixHttpException(ErrorCodes.CRM_INBOX_001);
-    }
-    return {
-      store_id: context.store_id,
-      user_id: context.user_id,
-      can_see_all:
-        !!context.is_super_admin ||
-        !!context.is_owner ||
-        !!context.permissions?.includes(CRM_INBOX_SEE_ALL_PERMISSION),
-    };
+    return resolveInboxViewer();
   }
 
   private visibility(
     viewer: InboxViewer,
   ): Prisma.crm_conversationsWhereInput {
-    return viewer.can_see_all ? {} : { assigned_user_id: viewer.user_id };
+    return inboxVisibility(viewer);
   }
 
-  private listWhere(
+  private async listWhere(
     viewer: InboxViewer,
     query: CrmConversationsQueryDto,
-  ): Prisma.crm_conversationsWhereInput {
+  ): Promise<Prisma.crm_conversationsWhereInput> {
     const and: Prisma.crm_conversationsWhereInput[] = [this.visibility(viewer)];
     if (query.status) and.push({ status: query.status });
     if (query.channel) and.push({ channel: query.channel });
     if (query.assigned === 'me') {
       and.push({ assigned_user_id: viewer.user_id });
     } else if (query.assigned === 'unassigned') {
-      and.push({ assigned_user_id: null });
+      // r10 H1: the triage tab lists what still waits for someone, exactly
+      // what its counter in `stats()` counts: closed conversations (campaign
+      // and automatic email threads) only show with an explicit status.
+      and.push(
+        query.status
+          ? { assigned_user_id: null }
+          : { assigned_user_id: null, status: { not: 'closed' } },
+      );
     } else if (query.assigned) {
       and.push({ assigned_user_id: Number(query.assigned) });
     }
-    const q = query.q?.trim();
-    if (q) {
-      and.push({
-        OR: [
-          { contact_address: { contains: q, mode: 'insensitive' } },
-          { customer: { first_name: { contains: q, mode: 'insensitive' } } },
-          { customer: { last_name: { contains: q, mode: 'insensitive' } } },
-        ],
-      });
+    const text = query.q?.trim();
+    if (text) {
+      // r9 H7: `%`, `_` and `\` match literally, and only real characters
+      // count toward the minimum, so `___` never scans every message.
+      const q = escapeLikePattern(text);
+      // Searching inside the emails scans the store's messages: only when the
+      // list can hold email conversations and the text is long enough.
+      const searchEmails =
+        (!query.channel || query.channel === 'email') &&
+        literalSearchLength(text) >= EMAIL_SEARCH_MIN_LENGTH;
+      const anyOf: Prisma.crm_conversationsWhereInput[] = [
+        { contact_address: { contains: q, mode: 'insensitive' } },
+        { customer: { first_name: { contains: q, mode: 'insensitive' } } },
+        { customer: { last_name: { contains: q, mode: 'insensitive' } } },
+      ];
+      if (searchEmails) {
+        anyOf.push({
+          messages: {
+            some: {
+              store_id: viewer.store_id,
+              channel: 'email',
+              OR: [
+                { subject: { contains: q, mode: 'insensitive' } },
+                { to_address: { contains: q, mode: 'insensitive' } },
+              ],
+            },
+          },
+        });
+      }
+      and.push({ OR: anyOf });
     }
+    const email = await this.emailFilter(viewer, query);
+    if (email) and.push({ messages: { some: email } });
     return { AND: and };
+  }
+
+  /**
+   * QUI-1198 · Origin, delivery state and dates of the emails (plan S1.6),
+   * applied together to the same outbound email. Null when none is set.
+   */
+  private async emailFilter(
+    viewer: InboxViewer,
+    query: CrmConversationsQueryDto,
+  ): Promise<Prisma.crm_messagesWhereInput | null> {
+    const created = await resolveCreatedRange(
+      this.prisma,
+      viewer.store_id,
+      query,
+    );
+    if (!query.origin && !query.message_status && !created) return null;
+    return {
+      store_id: viewer.store_id,
+      channel: 'email',
+      direction: 'outbound',
+      ...(query.origin ? { origin: query.origin } : {}),
+      ...(query.message_status
+        ? { status: emailStatusWhere(query.message_status) }
+        : {}),
+      ...(created ? emailDateWhere(created) : {}),
+    };
   }
 
   private async findVisible(
@@ -484,7 +559,7 @@ export class CrmConversationsService {
     }
     const existing = await this.prisma.crm_messages.findFirst({
       where: { id: existingId },
-      include: { sent_by: { select: PERSON_SELECT } },
+      include: MESSAGE_INCLUDE,
     });
     if (!existing) throw new VendixHttpException(ErrorCodes.CRM_INBOX_003);
     return this.toMessage(existing);
@@ -587,6 +662,36 @@ export class CrmConversationsService {
       template_language: row.template_language,
       media: signed,
       sent_by: row.sent_by,
+      // QUI-1198 · Email data of the message card (plan S10); null for other channels.
+      subject: row.subject,
+      from_address: row.from_address,
+      // r2 H1: false = SES could not vouch for the reply's sender (null outside replies).
+      sender_verified: row.sender_verified,
+      origin: row.origin,
+      origin_name: row.origin_name ?? row.campaign?.name ?? null,
+      template_key: row.template_key,
+      notice_label: emailNoticeLabel(row.origin_key),
+      is_automatic: row.is_automatic,
+      content_protected: row.content_protected,
+      status_reason: statusReasonText(row),
+      has_attachments: row.attachments.length > 0,
+      attachments: row.attachments.map((attachment) => ({
+        id: attachment.id,
+        filename: attachment.filename,
+        content_type: attachment.content_type,
+        size_bytes: attachment.size_bytes,
+        inline: !!attachment.content_id,
+        description: emailAttachmentDescription(
+          row.origin_key,
+          attachment.filename,
+          attachment.content_type,
+          attachment.description,
+        ),
+        // r7 H15: same rule as the email detail (protected content or no stored file).
+        available:
+          !row.content_protected && row.storage_status !== 'protected' && !!attachment.s3_key,
+      })),
+      resent_from_message_id: row.resent_from_message_id,
       error_code: row.error_code,
       error_message: row.error_message,
       created_at: row.created_at,
@@ -594,6 +699,7 @@ export class CrmConversationsService {
       delivered_at: row.delivered_at,
       read_at: row.read_at,
       failed_at: row.failed_at,
+      bounced_at: row.bounced_at,
     };
   }
 

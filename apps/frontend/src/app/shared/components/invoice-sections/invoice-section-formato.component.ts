@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { of, startWith, switchMap } from 'rxjs';
 
 import { IconComponent } from '../icon/icon.component';
 import { InputComponent } from '../input/input.component';
@@ -10,6 +12,7 @@ import { ToggleComponent } from '../toggle/toggle.component';
 import { optionalControl } from './invoice-section-controls';
 import type { InvoiceSectionContext } from './invoice-section-context';
 import { isInvoiceContext, isProfileContext } from './invoice-section-context';
+import { printTemplateEditorUrl } from '../../constants/templates-module.constant';
 
 const SECTION = 'Formato';
 
@@ -85,20 +88,20 @@ export interface FormatoSectionPaths {
       <p class="text-xs leading-relaxed text-text-secondary">
         @if (isProfile()) {
           El diseño del documento —papel, secciones, columnas y estilos— se
-          edita en el
+          edita en
           <a
-            routerLink="/admin/settings/print-formats"
+            [routerLink]="editorRoute()"
             class="font-semibold text-[var(--color-primary)] underline underline-offset-2"
-            >Hub de formatos de impresión</a
+            >Configuración → Plantillas</a
           >, sobre el formato <strong>Factura Electrónica (DIAN)</strong>.
           Aquí sólo se elige la plantilla con que este perfil imprime y qué se
           muestra en ella.
         } @else {
-          El diseño se edita en el
+          El diseño se edita en
           <a
-            routerLink="/admin/settings/print-formats"
+            [routerLink]="editorRoute()"
             class="font-semibold text-[var(--color-primary)] underline underline-offset-2"
-            >Hub de formatos de impresión</a
+            >Configuración → Plantillas</a
           >. La biblioteca es de la <strong>ORGANIZACIÓN</strong>: la comparten
           todas sus tiendas. Cambiar el formato no altera ningún importe del XML.
         }
@@ -123,7 +126,7 @@ export interface FormatoSectionPaths {
 
       @if (libraryFailed()) {
         <p class="text-[11px] text-warning">
-          No se pudo leer la biblioteca del Hub.
+          No se pudo leer la biblioteca de plantillas de impresión.
           @if (isProfile()) {
             El perfil se guarda igual y la factura se imprimirá con la
             plantilla activa de la tienda.
@@ -166,7 +169,7 @@ export interface FormatoSectionPaths {
           [formControl]="legacyControl"
           [maxlength]="templateKeyLimit()"
           size="sm"
-          helperText="Catálogo anterior. Si eliges una plantilla del Hub arriba, manda esa."
+          helperText="Catálogo anterior. Si eliges una plantilla de impresión arriba, manda esa."
         ></app-input>
       }
 
@@ -241,4 +244,21 @@ export class InvoiceSectionFormatoComponent {
   readonly displayDecimalsControl = computed(
     () => optionalControl(this.form(), this.paths().display_decimals) as FormControl | null,
   );
+
+  /** Template the selector holds right now ('' = the active one of the store). */
+  private readonly selectedTemplate = toSignal(
+    toObservable(this.templateIdControl).pipe(
+      switchMap((control) =>
+        control ? control.valueChanges.pipe(startWith(control.value as unknown)) : of(''),
+      ),
+    ),
+    { initialValue: '' as unknown },
+  );
+
+  /** Editor of the chosen library template, or of the fiscal format when the store's active one rules (QUI-1199). */
+  protected readonly editorRoute = computed(() => {
+    const id = this.selectedTemplate();
+    const chosen = id === null || id === undefined ? '' : `${id}`.trim();
+    return printTemplateEditorUrl(chosen ? `lib:${chosen}` : FISCAL_INVOICE_FORMAT_TYPE);
+  });
 }

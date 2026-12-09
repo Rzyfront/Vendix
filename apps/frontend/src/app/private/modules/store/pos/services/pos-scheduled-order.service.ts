@@ -95,6 +95,16 @@ export class PosScheduledOrderService {
   readonly days = signal<FulfillmentDay[]>([]);
   readonly selectedDate = signal<string | null>(null);
   readonly selectedStart = signal<string | null>(null);
+  /**
+   * Delivery lane ('mesa' | 'llevar' | 'enviar') the cashier had before the
+   * scheduled order forced the delivery lane; kept so "Quitar" can give it back.
+   */
+  readonly previousDelivery = signal<string | null>(null);
+  /**
+   * Set by `reset({ revertDelivery: true })`: the lane the checkout must restore.
+   * The checkout consumes it (and clears it) because it owns the lane.
+   */
+  readonly revertDelivery = signal<string | null>(null);
   /** Set by the checkout when it refuses to advance; shows the missing field. */
   readonly showValidation = signal(false);
   readonly selectedDay = computed(
@@ -139,7 +149,9 @@ export class PosScheduledOrderService {
    * toggle off ("Quitar programación"), charge completed or cart emptied.
    * Closing the checkout modal must NOT call it.
    */
-  reset(): void {
+  reset(opts: { revertDelivery?: boolean } = {}): void {
+    this.revertDelivery.set(opts.revertDelivery ? this.previousDelivery() : null);
+    this.previousDelivery.set(null);
     this.active.set(false);
     this.days.set([]);
     this.selectedDate.set(null);
@@ -147,6 +159,11 @@ export class PosScheduledOrderService {
     this.loadError.set(null);
     this.showValidation.set(false);
     this.clear();
+  }
+
+  /** Remembers the lane that scheduling is about to override (only the first time per schedule). */
+  rememberDelivery(choice: string): void {
+    if (this.previousDelivery() === null) this.previousDelivery.set(choice);
   }
 
   selectDay(date: string): void {

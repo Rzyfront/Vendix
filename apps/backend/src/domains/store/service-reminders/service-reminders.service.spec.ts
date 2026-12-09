@@ -2,9 +2,10 @@ import { BadRequestException } from '@nestjs/common';
 import { RequestContext, RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ServiceRemindersService } from './service-reminders.service';
+import { OutboundEmailContext } from '../../../email/outbound-log/outbound-email-context';
 
 describe('ServiceRemindersService — envío (punto 7 review)', () => {
-  const context: RequestContext = { store_id: 1, is_super_admin: false, is_owner: false };
+  const context: RequestContext = { store_id: 1, user_id: 5, is_super_admin: false, is_owner: false };
   let service: ServiceRemindersService;
   let prisma: Record<string, any>;
   let email: { sendEmail: jest.Mock };
@@ -32,6 +33,8 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
       {} as any,
       {} as any,
       email as any,
+      // Flow on, no store template: the sender asks for the default email.
+      { send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }) } as any,
     );
     jest.spyOn(service as any, 'contextForLog').mockResolvedValue(ctx);
   });
@@ -53,7 +56,13 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
   });
 
   it('con plantilla encendida pasa la reserva del servicio al resolver (booking.*)', async () => {
-    const templates = { dispatchAutomaticEmail: jest.fn().mockResolvedValue(true) };
+    const templates = {
+      send: jest.fn().mockResolvedValue({
+        send_default_email: false,
+        email: { sent: true, channel: 'email' },
+        whatsapp: null,
+      }),
+    };
     service = new ServiceRemindersService(
       prisma as unknown as StorePrismaService,
       {} as any,
@@ -67,14 +76,57 @@ describe('ServiceRemindersService — envío (punto 7 review)', () => {
       .mockResolvedValue({ ...ctx, row: { ...ctx.row, customer: { ...ctx.row.customer, id: 3 }, service: { ...ctx.row.service, id: 11 }, source_order_id: 40 }, bookingId: 77 });
     const result = await RequestContextService.runIsolated(context, () => service.sendEmail(9));
     expect(result.success).toBe(true);
-    expect(templates.dispatchAutomaticEmail).toHaveBeenCalledWith(
+    expect(templates.send).toHaveBeenCalledWith(
       expect.objectContaining({
         storeId: 1,
-        key: 'service_reminder',
+        flow_key: 'service_reminder',
         context: { customer_id: 3, product_id: 11, order_id: 40, booking_id: 77 },
       }),
     );
     expect(email.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1198: el correo fijo queda en la Bandeja como «Mensaje directo» del asesor', async () => {
+    email.sendEmail.mockResolvedValue({ success: true });
+    await RequestContextService.runIsolated(context, () => service.sendEmail(9));
+    expect(email.sendEmail.mock.calls[0][5]).toEqual({
+      outbound_log: {
+        store_id: 1,
+        origin: 'direct',
+        origin_key: 'service_reminder',
+        sent_by_user_id: 5,
+      },
+    });
+  });
+
+  it('QUI-1198: con plantilla, el envío corre dentro del mismo contexto de Bandeja', async () => {
+    let seen: unknown;
+    // QUI-1196: the flow sender runs inside the same inbox context.
+    const templates = {
+      send: jest.fn().mockImplementation(async () => {
+        seen = OutboundEmailContext.current();
+        return { send_default_email: false, email: { sent: true, channel: 'email' }, whatsapp: null };
+      }),
+    };
+    service = new ServiceRemindersService(
+      prisma as unknown as StorePrismaService,
+      {} as any,
+      {} as any,
+      {} as any,
+      email as any,
+      templates as any,
+    );
+    jest
+      .spyOn(service as any, 'contextForLog')
+      .mockResolvedValue({ ...ctx, row: { ...ctx.row, customer: { ...ctx.row.customer, id: 3 } } });
+    await RequestContextService.runIsolated(context, () => service.sendEmail(9));
+    expect(seen).toEqual({
+      store_id: 1,
+      origin: 'direct',
+      origin_key: 'service_reminder',
+      customer_id: 3,
+      sent_by_user_id: 5,
+    });
   });
 
   it('no marca enviado y lanza cuando el proveedor rechaza el correo', async () => {

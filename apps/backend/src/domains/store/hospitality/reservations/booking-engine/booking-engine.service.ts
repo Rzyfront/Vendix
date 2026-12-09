@@ -1,5 +1,5 @@
-import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
-import { TemplateDispatchService } from '../../../template-flows/template-dispatch.service';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
+import { CustomerFlowSenderService } from '../../../template-flows/customer-flow-sender.service';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -180,7 +180,7 @@ export class LodgingBookingEngineService {
     private readonly email: EmailService,
     private readonly eventEmitter: EventEmitter2,
     private readonly storeContextRunner: StoreContextRunner,
-    @Optional() private readonly templates?: TemplateDispatchService,
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   // ------------------------------------------------------------------ hotel
@@ -1116,10 +1116,10 @@ export class LodgingBookingEngineService {
     });
     const to = reservation?.customer?.email;
     if (!reservation || !to) return;
-    // QUI-1131: template assigned and switched on → it replaces the fixed email.
-    const templated = await this.templates?.dispatchAutomaticEmail({
+    // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed email.
+    const outcome = await this.customerFlows.send({
       storeId: event.store_id,
-      key: 'lodging_receipt_rejected',
+      flow_key: 'lodging_receipt_rejected',
       recipient: { customer_id: reservation.customer_id, email: to },
       context: {
         customer_id: reservation.customer_id,
@@ -1127,7 +1127,7 @@ export class LodgingBookingEngineService {
         extra: { booking: { number: reservation.reservation_number } },
       },
     });
-    if (templated) return;
+    if (outcome && !outcome.send_default_email) return;
     const [timezone, domain] = await Promise.all([
       resolveStoreTimezone(this.prisma, event.store_id),
       findGuestDomain(this.prisma, event.store_id),
@@ -1142,7 +1142,14 @@ export class LodgingBookingEngineService {
         ? `${guestBaseUrl(domain.hostname)}/${RESERVATION_STATUS_PATH}/${reservation.id}`
         : null,
     });
-    const result = await this.email.sendEmail(to, message.subject, message.html, message.text);
+    const result = await this.email.sendEmail(to, message.subject, message.html, message.text, undefined, {
+      outbound_log: {
+        store_id: event.store_id,
+        origin: 'notification',
+        origin_key: 'lodging_receipt_rejected',
+        ...(reservation.customer_id ? { customer_id: reservation.customer_id } : {}),
+      },
+    });
     if (!result.success) {
       this.logger.error(`Rejected-receipt email of reservation ${reservation_id} not sent: ${result.error}`);
     }
@@ -1182,10 +1189,10 @@ export class LodgingBookingEngineService {
       if (!reservation || !to) return;
       const arrival = reservation.arrival_date.toISOString().slice(0, 10);
       const departure = reservation.departure_date.toISOString().slice(0, 10);
-      // QUI-1131: template assigned and switched on → it replaces the fixed email.
-      const templated = await this.templates?.dispatchAutomaticEmail({
+      // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed email.
+      const outcome = await this.customerFlows.send({
         storeId: store_id,
-        key: 'lodging_booking_confirmation',
+        flow_key: 'lodging_booking_confirmation',
         recipient: { customer_id: reservation.customer_id, email: to },
         context: {
           customer_id: reservation.customer_id,
@@ -1199,7 +1206,7 @@ export class LodgingBookingEngineService {
           },
         },
       });
-      if (templated) return;
+      if (outcome && !outcome.send_default_email) return;
       const total = Number(reservation.total_amount);
       const room = reservation.rooms[0];
       const message = bookingConfirmationEmail({
@@ -1220,7 +1227,14 @@ export class LodgingBookingEngineService {
         policy: policyText(asPolicySnapshot(room?.cancellation_policy_snapshot)),
         rnt_number: settings.rnt_number,
       });
-      const result = await this.email.sendEmail(to, message.subject, message.html, message.text);
+      const result = await this.email.sendEmail(to, message.subject, message.html, message.text, undefined, {
+        outbound_log: {
+          store_id,
+          origin: 'notification',
+          origin_key: 'lodging_booking_confirmation',
+          ...(reservation.customer_id ? { customer_id: reservation.customer_id } : {}),
+        },
+      });
       if (!result.success) {
         this.logger.error(`Booking confirmation for reservation ${reservation_id} not sent: ${result.error}`);
       }

@@ -1,0 +1,444 @@
+<div class="w-full space-y-4">
+  @if (loading() && !settings()) {
+    <app-card [responsive]="true">
+      <div class="flex items-center justify-center py-12"><app-spinner size="md" /></div>
+    </app-card>
+  } @else if (error() && !settings()) {
+    <app-card [responsive]="true">
+      <app-empty-state
+        mode="error"
+        icon="alert-triangle"
+        title="No pudimos cargar el asistente"
+        [description]="error() ?? ''"
+        actionButtonText="Reintentar"
+        (actionClick)="load()"
+      />
+    </app-card>
+  } @else if (settings(); as s) {
+    @if (!canEdit()) {
+      <app-alert-banner variant="info" icon="lock">
+        Solo quien puede validar pagos cambia esta configuración. Aquí puedes consultar cómo está.
+      </app-alert-banner>
+    }
+
+    <!-- 1 · General switch and privacy (S1, ticket 30) -->
+    <app-card [responsive]="true">
+      <div class="flex items-start gap-3">
+        <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+          <app-icon name="sparkles" [size]="20" />
+        </div>
+        <div class="min-w-0 flex-1">
+          <h2 class="text-base font-semibold text-text-primary">Asistente de validación</h2>
+          <p class="mt-1 text-sm text-text-secondary">
+            Cruza cada transferencia por validar con el aviso que te envía tu banco y te muestra un puntaje con su
+            explicación. Una persona sigue validando cada pago. Apagado, el módulo Pagos funciona igual, con
+            validación manual.
+          </p>
+        </div>
+      </div>
+
+      <app-setting-toggle
+        label="Asistente de validación"
+        description="Apagado por defecto. Al apagarlo también se deja de recibir avisos."
+        [formControl]="enabledCtrl"
+        (changed)="onToggle('enabled', $event)"
+      />
+      <app-setting-toggle
+        label="Correo de avisos bancarios"
+        description="Te damos una dirección única para reenviar los avisos de transferencias de tu banco."
+        [formControl]="emailCtrl"
+        (changed)="onToggle('notices_email_enabled', $event)"
+      />
+
+      <details class="mt-4 rounded-xl border border-border bg-background p-3 text-sm">
+        <summary class="cursor-pointer font-semibold text-text-primary">Privacidad: qué leemos y qué guardamos</summary>
+        <ul class="mt-2 list-disc space-y-1 pl-5 text-text-secondary">
+          <li>Solo leemos los avisos de transferencias de los bancos admitidos que llegan a tu dirección de Vendix.</li>
+          <li>
+            Los correos que no son avisos bancarios se descartan sin leer su contenido; solo queda registro de que
+            llegaron y por qué se descartaron.
+          </li>
+          <li>
+            De cada aviso guardamos banco, valor, fecha, cuenta de destino (últimos 4 dígitos), pagador y referencia.
+            El correo original se guarda máximo 90 días para revisión.
+          </li>
+          <li>Nunca pedimos claves del banco ni vemos tus saldos.</li>
+          <li>La validación automática, cuando esté disponible, será responsabilidad de quien la active.</li>
+        </ul>
+      </details>
+    </app-card>
+
+    @if (s.notices_email_enabled) {
+      <!-- 2 · Mailbox, connection status and «Probar» (S2, S6) -->
+      <app-card [responsive]="true">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-text-primary">Tu dirección de avisos</h3>
+          <app-badge [variant]="connectionVariant()" size="sm">{{ connection() }}</app-badge>
+        </div>
+
+        @if (mailboxAddress(); as address) {
+          <div class="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <code
+              class="min-w-0 flex-1 break-all rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm"
+              >{{ address }}</code
+            >
+            <div class="flex gap-2">
+              <app-button variant="outline" size="sm" (clicked)="copyAddress()">
+                <app-icon slot="icon" name="copy" [size]="14" />
+                Copiar
+              </app-button>
+              @if (canEdit()) {
+                <app-button variant="ghost" size="sm" [loading]="rotating()" (clicked)="rotate()">
+                  <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                  Cambiar dirección
+                </app-button>
+              }
+            </div>
+          </div>
+          <p class="mt-2 text-xs text-text-secondary">
+            La dirección no lleva el nombre ni el NIT de tu negocio. Si crees que se filtró, cámbiala: la anterior deja
+            de recibir avisos.
+          </p>
+        } @else {
+          <p class="mt-2 text-sm text-text-secondary">La dirección se está generando. Recarga en unos segundos.</p>
+        }
+
+        @if (canEdit()) {
+          <div class="mt-4 rounded-xl border border-border p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p class="text-sm font-semibold text-text-primary">Probar la conexión</p>
+                <p class="text-xs text-text-secondary">
+                  Pulsa «Probar» y reenvía a tu dirección un aviso de transferencia de Bancolombia. La pantalla te
+                  avisa en cuanto llegue.
+                </p>
+              </div>
+              @if (test().phase === 'waiting') {
+                <app-button variant="ghost" size="sm" (clicked)="stopTest()">
+                  <app-icon slot="icon" name="x" [size]="14" />
+                  Detener
+                </app-button>
+              } @else {
+                <app-button variant="primary" size="sm" [disabled]="!emailOn()" (clicked)="startTest()">
+                  <app-icon slot="icon" name="send" [size]="14" />
+                  Probar
+                </app-button>
+              }
+            </div>
+
+            @switch (test().phase) {
+              @case ('waiting') {
+                <div class="mt-3 flex items-center gap-2 text-sm text-text-secondary" aria-live="polite">
+                  <app-spinner size="sm" />
+                  Esperando el correo… (se detiene solo a los 10 minutos)
+                </div>
+              }
+              @case ('done') {
+                <app-alert-banner class="mt-3" [variant]="testVariant()" [icon]="testVariant() === 'success' ? 'check-circle' : 'alert-triangle'">
+                  {{ testText() }}
+                </app-alert-banner>
+              }
+              @case ('timeout') {
+                <app-alert-banner class="mt-3" variant="warning" icon="clock">
+                  No llegó ningún correo en 10 minutos. Revisa el reenvío o el filtro de tu correo y vuelve a probar.
+                </app-alert-banner>
+              }
+              @case ('error') {
+                @if (test(); as view) {
+                  <app-alert-banner class="mt-3" variant="danger" icon="alert-triangle">
+                    {{ view.phase === 'error' ? view.message : '' }}
+                  </app-alert-banner>
+                }
+              }
+            }
+          </div>
+        }
+      </app-card>
+
+      <!-- 3 · Guide (S3) -->
+      <app-card [responsive]="true">
+        <h3 class="mb-3 text-sm font-semibold text-text-primary">Guía de configuración</h3>
+        <app-assistant-guide
+          [address]="mailboxAddress()"
+          [gmailCode]="gmailCode()"
+          [loadingCode]="loadingCode()"
+          [canEdit]="canEdit()"
+          [timezone]="timezone()"
+          (refreshCode)="refreshGmailCode()"
+        />
+      </app-card>
+    }
+
+    <!-- 4 · Supported banks (S4) -->
+    <app-card [responsive]="true">
+      <h3 class="text-sm font-semibold text-text-primary">Bancos admitidos</h3>
+      <ul class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        @for (bank of s.supported_banks; track bank.key) {
+          <li class="flex items-center justify-between rounded-xl border border-border px-3 py-2">
+            <span class="flex items-center gap-2 text-sm">
+              <app-icon name="landmark" [size]="16" class="text-text-secondary" />
+              {{ bank.name }}
+            </span>
+            @if (bank.status === 'active') {
+              <app-badge variant="success" size="sm">Activo</app-badge>
+            } @else {
+              <app-badge variant="neutral" size="sm">Próximamente</app-badge>
+            }
+          </li>
+        }
+      </ul>
+    </app-card>
+
+    <!-- 5 · Matching configuration (S5, S7, S8) -->
+    <app-card [responsive]="true">
+      <form [formGroup]="form" (ngSubmit)="save()" class="space-y-5">
+        <div>
+          <h3 class="text-sm font-semibold text-text-primary">Cuentas y remitente</h3>
+          @if (s.enabled && !s.destination_bank_account_ids.length) {
+            <app-alert-banner class="mt-3" variant="warning" icon="alert-triangle">
+              Elige al menos una cuenta de destino: sin cuentas el asistente no cruza ningún aviso con tus pagos.
+            </app-alert-banner>
+          }
+          <div class="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+            <app-multi-selector
+              label="Cuentas de destino"
+              placeholder="Elige las cuentas"
+              helpText="El asistente solo cruza avisos de transferencias que lleguen a estas cuentas."
+              [options]="accountOptions()"
+              formControlName="destination_bank_account_ids"
+            />
+            <app-input
+              label="Remitente autorizado"
+              type="email"
+              placeholder="pagos@tunegocio.com"
+              helperText="Correo desde el que reenvías los avisos. Los que lleguen desde otro correo o sin firma del banco quedan como no confiables."
+              formControlName="authorized_forwarder_email"
+              [control]="form.controls.authorized_forwarder_email"
+            />
+          </div>
+        </div>
+
+        @if (limits(); as L) {
+          <div>
+            <h3 class="text-sm font-semibold text-text-primary">Ventana de tiempo y tolerancia</h3>
+            <div class="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <app-input
+                label="Minutos antes del pago"
+                type="number"
+                [min]="L.min_window_minutes"
+                [max]="L.max_window_before_minutes"
+                helperText="Un aviso puede llegar hasta estos minutos antes de registrar el pago."
+                formControlName="window_before_minutes"
+                [control]="form.controls.window_before_minutes"
+              />
+              <app-input
+                label="Horas después del pago"
+                type="number"
+                [min]="0"
+                [max]="L.max_window_after_minutes / 60"
+                helperText="Por defecto 72 horas."
+                formControlName="window_after_hours"
+                [control]="form.controls.window_after_hours"
+              />
+              <app-input
+                label="Minutos para pagos del POS"
+                type="number"
+                [min]="L.min_window_minutes"
+                [max]="L.max_pos_window_minutes"
+                helperText="Antes y después del pago, en el punto de venta. Por defecto 15."
+                formControlName="pos_window_minutes"
+                [control]="form.controls.pos_window_minutes"
+              />
+              <app-input
+                label="Tolerancia de valor"
+                [currency]="true"
+                [helperText]="'Diferencia máxima aceptada, hasta ' + formatMoney(L.max_amount_tolerance_abs) + '. Por defecto 0.'"
+                formControlName="amount_tolerance_abs"
+                [control]="form.controls.amount_tolerance_abs"
+              />
+              <app-input
+                label="Tolerancia en porcentaje"
+                type="number"
+                step="0.1"
+                [min]="0"
+                [max]="L.max_amount_tolerance_pct"
+                [helperText]="'Hasta ' + L.max_amount_tolerance_pct + ' %. Por defecto 0.'"
+                formControlName="amount_tolerance_pct"
+                [control]="form.controls.amount_tolerance_pct"
+              />
+            </div>
+          </div>
+
+          <div>
+            <h3 class="text-sm font-semibold text-text-primary">Modo de validación</h3>
+            <ul class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2" aria-label="Modos de validación">
+              @for (option of s.mode_options; track option.value) {
+                <li
+                  [class]="
+                    'rounded-xl border p-3 ' +
+                    (s.mode === option.value ? 'border-primary bg-primary/5' : 'border-border') +
+                    (option.available ? '' : ' opacity-60')
+                  "
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-sm font-semibold">{{ option.value === 'indicator' ? 'Solo indicador' : 'Validación automática' }}</span>
+                    @if (s.mode === option.value) {
+                      <app-badge variant="primary" size="sm">Activo</app-badge>
+                    } @else if (!option.available) {
+                      <app-badge variant="neutral" size="sm">Disponible pronto</app-badge>
+                    }
+                  </div>
+                  <p class="mt-1 text-xs text-text-secondary">
+                    @if (option.value === 'indicator') {
+                      El asistente muestra el puntaje y la explicación; una persona valida cada pago.
+                    } @else {
+                      Validará solo los pagos con aviso auténtico, valor exacto, un único candidato y puntaje sobre el
+                      umbral, bajo el tope de valor.
+                    }
+                  </p>
+                </li>
+              }
+            </ul>
+            <div class="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <app-input
+                label="Umbral de autovalidación"
+                type="number"
+                [min]="L.min_auto_threshold"
+                [max]="L.max_auto_threshold"
+                helperText="Puntaje mínimo sobre 100. Por defecto 80."
+                formControlName="auto_threshold"
+                [control]="form.controls.auto_threshold"
+              />
+              <app-input
+                label="Tope de valor"
+                [currency]="true"
+                [helperText]="'Por encima de este valor siempre se valida a mano. Por defecto ' + formatMoney(2000000) + '.'"
+                formControlName="auto_max_amount"
+                [control]="form.controls.auto_max_amount"
+              />
+            </div>
+            <p class="mt-2 text-xs text-text-secondary">
+              El umbral y el tope quedan guardados para cuando la validación automática esté disponible.
+            </p>
+          </div>
+        }
+
+        @if (canEdit()) {
+          <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <app-button variant="ghost" [disabled]="pristine() || saving()" (clicked)="discard()">Descartar cambios</app-button>
+            <app-button variant="primary" type="submit" [loading]="saving()" [disabled]="pristine()">
+              <app-icon slot="icon" name="check" [size]="16" />
+              Guardar cambios
+            </app-button>
+          </div>
+        }
+      </form>
+    </app-card>
+
+    <!-- 6 · AI (QUI-1197 F4): real switch, balance and month usage, privacy -->
+    @if (s.ai.available) {
+      <app-card [responsive]="true">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="text-sm font-semibold text-text-primary">Inteligencia artificial</h3>
+          <span class="vx-ai-badge vx-ai-badge--soft"><app-icon name="sparkles" [size]="12" /> IA</span>
+        </div>
+
+        <app-setting-toggle
+          label="Mejorar precisión con IA"
+          [description]="s.enabled
+            ? 'Lee el comprobante del cliente y lo compara con el pago y el aviso del banco. Nunca valida un pago por sí sola. Solo analiza sola los comprobantes de los últimos 7 días; los más antiguos, con «Volver a analizar».'
+            : 'Enciende primero el asistente de validación para usar la IA.'"
+          [formControl]="aiCtrl"
+          (changed)="onAiToggle($event)"
+        />
+
+        @if (aiNoBalance()) {
+          <app-alert-banner class="mt-3" variant="warning" icon="alert-triangle">
+            Sin saldo de IA: el asistente sigue solo con reglas.
+            @if (aiUsage()?.balance?.message; as balanceMessage) {
+              <span class="block text-xs mt-0.5">{{ balanceMessage }}</span>
+            }
+            <app-button bannerActions variant="outline" size="sm" (clicked)="goToPlans()">
+              <app-icon slot="icon" name="trending-up" [size]="14" />
+              Mejorar plan
+            </app-button>
+          </app-alert-banner>
+        }
+
+        <div class="mt-4 rounded-xl border border-border p-3" aria-live="polite">
+          <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary">Saldo y consumo de IA</h4>
+          @if (aiUsageLoading() && !aiUsage()) {
+            <div class="mt-3 flex items-center gap-2 text-sm text-text-secondary">
+              <app-spinner size="sm" /> Consultando el saldo…
+            </div>
+          } @else if (aiUsageError(); as usageError) {
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <p class="flex items-center gap-2 text-sm text-text-secondary">
+                <app-icon name="alert-circle" [size]="16" class="text-warning" /> {{ usageError }}
+              </p>
+              <app-button variant="ghost" size="sm" (clicked)="loadAiUsage()">
+                <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                Reintentar
+              </app-button>
+            </div>
+          } @else if (aiUsage(); as usage) {
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              @if (usage.balance.allowed) {
+                <app-badge variant="success" size="sm">Con saldo</app-badge>
+              } @else {
+                <app-badge variant="warning" size="sm">Pausado</app-badge>
+              }
+              @if (usage.balance.tier_label) {
+                <span class="text-xs text-text-secondary">Plan: {{ usage.balance.tier_label }}</span>
+              }
+              @if (!usage.balance.allowed && aiPausedUntil()) {
+                <span class="text-xs text-text-secondary">Se reactiva el {{ aiPausedUntil() }}</span>
+              }
+            </div>
+            @if (usage.balance.allowed && usage.balance.message) {
+              <p class="mt-1 text-xs text-text-secondary">{{ usage.balance.message }}</p>
+            }
+            <dl class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div class="rounded-lg bg-background p-2">
+                <dt class="text-[11px] text-text-secondary">Lecturas de comprobantes</dt>
+                <dd class="font-mono text-lg font-bold text-text-primary">{{ formatCount(usage.month.receipt_reads) }}</dd>
+              </div>
+              <div class="rounded-lg bg-background p-2">
+                <dt class="text-[11px] text-text-secondary">Análisis</dt>
+                <dd class="font-mono text-lg font-bold text-text-primary">{{ formatCount(usage.month.analyses) }}</dd>
+              </div>
+              <div class="rounded-lg bg-background p-2">
+                <dt class="text-[11px] text-text-secondary">Avisos leídos con IA</dt>
+                <dd class="font-mono text-lg font-bold text-text-primary">{{ formatCount(usage.month.notice_parses) }}</dd>
+              </div>
+              <div class="rounded-lg bg-background p-2">
+                <dt class="text-[11px] text-text-secondary">Tokens</dt>
+                <dd class="font-mono text-lg font-bold text-text-primary">{{ formatCount(usage.month.tokens) }}</dd>
+              </div>
+            </dl>
+            <p class="mt-2 text-xs text-text-secondary">Consumo del asistente en el mes en curso.</p>
+          }
+        </div>
+
+        <details class="mt-4 rounded-xl border border-border bg-background p-3 text-sm">
+          <summary class="cursor-pointer font-semibold text-text-primary">Privacidad de la IA: qué lee y qué guarda</summary>
+          <ul class="mt-2 list-disc space-y-1 pl-5 text-text-secondary">
+            <li>
+              La IA lee el comprobante que sube el cliente y el texto de los avisos de bancos que Vendix no reconoce.
+            </li>
+            <li>
+              Para leerlos, el comprobante, el texto del aviso y los datos del pago se envían a un proveedor de IA
+              externo. Solo se envía lo necesario para cada lectura.
+            </li>
+            <li>
+              Guardamos solo los datos extraídos (valor, fecha, banco, pagador, referencia y cuenta) y una huella del
+              archivo para detectar si se reutiliza. Nunca guardamos la imagen otra vez.
+            </li>
+            <li>Cada lectura y cada análisis gasta saldo de IA del plan.</li>
+            <li>La IA solo ayuda a revisar: nunca valida un pago por sí sola.</li>
+          </ul>
+        </details>
+      </app-card>
+    }
+  }
+</div>

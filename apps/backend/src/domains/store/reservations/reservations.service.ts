@@ -2205,7 +2205,13 @@ export class ReservationsService {
       : null;
     // What the "cobro para reservar" collected and still asks (null when the station charges nothing).
     const prepay = this.rentalPrepay ? await this.rentalPrepay.summary(id) : null;
-    return { ...booking, deposit, prepay };
+    // QUI-1190: id of the station attention that is open for this booking («Ir a la estación»); null when none.
+    const activeSession = await this.prisma.service_sessions.findFirst({
+      where: { booking_id: id, status: { in: ['open', 'paused'] }, settled_at: null },
+      select: { id: true },
+      orderBy: { id: 'desc' },
+    });
+    return { ...booking, deposit, prepay, active_session_id: activeSession?.id ?? null };
   }
 
   /**
@@ -3084,6 +3090,8 @@ export class ReservationsService {
       new_date: this.formatDateOnly(request.requested_date),
       new_start_time: request.requested_start_time,
       new_end_time: approvedEndTime,
+      // The customer gets «Reprogramación aprobada»: not a second notice.
+      via_request: true,
     });
 
     this.eventEmitter.emit('booking.reschedule_approved', {

@@ -310,6 +310,9 @@ describe('whatsapp-templates shared contract', () => {
     it('translates known Meta codes and keeps unknown ones', () => {
       expect(waTemplateRejectionLabel('INVALID_FORMAT')).toContain('formato no es válido');
       expect(waTemplateRejectionLabel('NEW_CODE')).toBe('NEW_CODE');
+      // QUI-1199 r7 H23: Meta's generic code is explained, not shown raw.
+      expect(waTemplateRejectionLabel('OTHER')).toBe('Meta no detalló el motivo; revisa el contenido contra sus políticas.');
+      expect(waTemplateRejectionLabel('none')).toBe('Meta no detalló el motivo; revisa el contenido contra sus políticas.');
       expect(waTemplateRejectionLabel(null)).toBe('');
     });
   });
@@ -542,6 +545,12 @@ describe('QUI-1132 · catálogo de variables igual al resolver compartido (QUI-1
       expect(token.token).toMatch(/^[a-z]+\.[a-z_]+$/);
     }
     expect(waKeys.size).toBe(WA_TEMPLATE_TOKENS.length);
+  });
+
+  it('r5 H11 · ambos catálogos publican las mismas variables: ninguna válida en un canal se rechaza en el otro', () => {
+    const emailKeys = new Set(EMAIL_TEMPLATE_VARIABLE_GROUPS.flatMap((g) => g.variables.map((v) => v.key)));
+    expect([...waKeys].filter((key) => !emailKeys.has(key))).toEqual([]);
+    expect([...emailKeys].filter((key) => !waKeys.has(key))).toEqual([]);
   });
 
   it('cada lugar que envía ofrece los grupos de datos que el resolver le llena', () => {

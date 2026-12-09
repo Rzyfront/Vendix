@@ -1,0 +1,232 @@
+import { NO_ERRORS_SCHEMA } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { BehaviorSubject, of, Subject } from 'rxjs';
+import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { PaymentCenterDetail } from '../../interfaces/payment-center.interface';
+import { PaymentActionsService } from '../../services/payment-actions.service';
+import { PaymentCenterService } from '../../services/payment-center.service';
+import { isRevertible, PaymentDetailPageComponent } from './payment-detail-page.component';
+
+const detail = (overrides: Partial<PaymentCenterDetail> = {}): PaymentCenterDetail => ({
+  ref: 'order_payment:10',
+  source_type: 'order_payment',
+  source_id: 10,
+  origin: { type: 'order', id: 7, number: 'ORD-0007', order_id: 7, payment_request_id: null, layaway_plan_id: null, reservation_id: null },
+  customer: { id: 1, name: 'Ana Pérez' },
+  method: { type: 'bank_transfer', name: 'Transferencia' },
+  bank_account: { id: 3, name: 'Principal', last4: '4321' },
+  amount: 50000,
+  currency: 'COP',
+  state: 'pending',
+  validation_state: 'pending',
+  has_receipt: true,
+  channel: 'ecommerce',
+  created_at: '2026-12-08T15:00:00.000Z',
+  paid_at: null,
+  reference: 'REF-1',
+  order_state: 'pending_payment',
+  description: null,
+  receipt: { available: true, url: 'https://bucket.s3.amazonaws.com/r/receipt.png?sig=1', expires_in_seconds: 300, uploaded_at: '2026-12-08T15:01:00.000Z' },
+  validation: { state: 'pending', source: null, validated_by: null, validated_at: null, rejected_by: null, rejected_at: null, reason: null, score: null, explanation: null },
+  matched_notice: null,
+  history: [{ at: '2026-12-08T15:00:00.000Z', action: 'payment_registered', actor: { id: 1, name: 'Cajero' }, reason: null }],
+  ...overrides,
+});
+
+describe('PaymentDetailPageComponent (QUI-1197)', () => {
+  let api: jasmine.SpyObj<PaymentCenterService>;
+  let roles: string[];
+  let permissions: string[];
+  let owner: boolean;
+  const params = new BehaviorSubject(convertToParamMap({ ref: 'order_payment:10' }));
+
+  function setup(d: PaymentCenterDetail) {
+    api = jasmine.createSpyObj<PaymentCenterService>('PaymentCenterService', ['detail', 'paymentCandidates', 'notice']);
+    api.detail.and.returnValue(of(d));
+    api.paymentCandidates.and.returnValue(
+      of({ assistant_enabled: true, candidates: [{ notice_id: 4, payment_ref: d.ref, score: 85, band: 'verified', explanation: 'Valor exacto, 2 minutos de diferencia', ambiguous: false, trusted: true }] }),
+    );
+    api.notice.and.returnValue(of({ id: 4, status: 'unassigned', received_at: null, bank: 'bancolombia', amount: 50000, occurred_at: '2026-12-08T15:02:00.000Z', payer_name: 'ANA PEREZ' }));
+    TestBed.configureTestingModule({
+      imports: [PaymentDetailPageComponent],
+      providers: [
+        provideRouter([]),
+        { provide: ActivatedRoute, useValue: { paramMap: params.asObservable() } },
+        { provide: PaymentCenterService, useValue: api },
+        { provide: PaymentActionsService, useValue: jasmine.createSpyObj('PaymentActionsService', ['validate', 'reject', 'revert']) },
+        { provide: AuthFacade, useValue: { isOwner: () => owner, hasPermission: (p: string) => permissions.includes(p), userRoles: () => roles } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$ ${v}` } },
+      ],
+    }).overrideComponent(PaymentDetailPageComponent, { set: { imports: [IconComponent], schemas: [NO_ERRORS_SCHEMA] } });
+    const fixture = TestBed.createComponent(PaymentDetailPageComponent);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  beforeEach(() => {
+    roles = ['manager'];
+    permissions = ['store:payments:view', 'store:payments:validate'];
+    owner = false;
+  });
+
+  const visible = (fixture: ReturnType<typeof setup>) =>
+    fixture.componentInstance.headerActions().filter((a) => a.visible).map((a) => a.id);
+
+  it('QUI-1197 F4: candidates show the AI signals and the «Leído con IA: solo sugerencia» label', () => {
+    const fixture = setup(detail());
+    api.paymentCandidates.and.returnValue(
+      of({
+        assistant_enabled: true,
+        candidates: [
+          {
+            notice_id: 4,
+            payment_ref: 'order_payment:10',
+            score: 70,
+            band: 'review',
+            explanation: 'Valor exacto',
+            ambiguous: false,
+            trusted: true,
+            ai_signals: ['comprobante coherente +10', 'señales de fraude -30'],
+            ai_read_notice: true,
+          },
+        ],
+      }),
+    );
+    fixture.componentInstance.load();
+    fixture.detectChanges();
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('comprobante coherente +10');
+    expect(text).toContain('señales de fraude -30');
+    expect(text).toContain('Leído con IA: solo sugerencia');
+  });
+
+  it('QUI-1197 F4: a plain candidate shows no AI label', () => {
+    const fixture = setup(detail());
+    expect(fixture.nativeElement.textContent as string).not.toContain('Leído con IA');
+  });
+
+  it('pending order transfer: shows data, origin link and the scored candidate; validate and reject available', () => {
+    const fixture = setup(detail());
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Ana Pérez');
+    expect(text).toContain('Ir a la orden');
+    expect(text).toContain('Valor exacto, 2 minutos de diferencia');
+    expect(text).toContain('85/100');
+    expect(text).toContain('Validar con este aviso');
+    expect(visible(fixture)).toEqual(['reject', 'validate']);
+  });
+
+  it('without validate permission there are no actions', () => {
+    permissions = ['store:payments:view'];
+    const fixture = setup(detail());
+    expect(visible(fixture)).toEqual([]);
+    expect((fixture.nativeElement.textContent as string)).not.toContain('Validar con este aviso');
+  });
+
+  it('a validated order payment can be reverted only by an admin', () => {
+    const validated = detail({
+      state: 'succeeded',
+      validation_state: 'validated',
+      validation: { state: 'validated', source: 'manual', validated_by: { id: 2, name: 'Admin' }, validated_at: '2026-12-08T16:00:00.000Z', rejected_by: null, rejected_at: null, reason: null, score: 85, explanation: 'Valor exacto' },
+    });
+    expect(visible(setup(validated))).toEqual([]);
+    TestBed.resetTestingModule();
+    roles = ['admin'];
+    expect(visible(setup(validated))).toEqual(['revert']);
+  });
+
+  it('an advance (payment request) is never revertible from Pagos', () => {
+    roles = ['admin'];
+    const fixture = setup(
+      detail({
+        ref: 'payment_request:3',
+        source_type: 'payment_request',
+        state: 'succeeded',
+        validation_state: 'validated',
+        validation: { state: 'validated', source: 'manual', validated_by: null, validated_at: '2026-12-08T16:00:00.000Z', rejected_by: null, rejected_at: null, reason: null, score: null, explanation: null },
+      }),
+    );
+    expect(visible(fixture)).toEqual([]);
+  });
+
+  it('history shows readable actions with actor and reason', () => {
+    const fixture = setup(
+      detail({
+        history: [
+          { at: '2026-12-08T15:00:00.000Z', action: 'payment_registered', actor: { id: 1, name: 'Cajero' }, reason: null },
+          { at: '2026-12-08T16:00:00.000Z', action: 'rejected', actor: { id: 2, name: 'Admin' }, reason: 'Valor distinto' },
+        ],
+      }),
+    );
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Pago registrado');
+    expect(text).toContain('Pago rechazado');
+    expect(text).toContain('Motivo: Valor distinto');
+  });
+
+  it('revert stays available on a voided payment (to finish a revert) but not on a finished order', () => {
+    roles = ['admin'];
+    const validation = { state: 'validated' as const, source: 'manual', validated_by: null, validated_at: '2026-12-08T16:00:00.000Z', rejected_by: null, rejected_at: null, reason: null, score: null, explanation: null };
+    expect(visible(setup(detail({ state: 'cancelled', validation_state: 'validated', validation })))).toEqual(['revert']);
+    TestBed.resetTestingModule();
+    expect(visible(setup(detail({ state: 'succeeded', order_state: 'finished', validation_state: 'validated', validation })))).toEqual([]);
+    TestBed.resetTestingModule();
+    expect(visible(setup(detail({ state: 'captured', validation_state: 'validated', validation })))).toEqual([]);
+    // Already voided: the revert only releases the notice, so a finished order still allows it.
+    TestBed.resetTestingModule();
+    expect(visible(setup(detail({ state: 'cancelled', order_state: 'finished', validation_state: 'validated', validation })))).toEqual(['revert']);
+  });
+
+  it('a paid payment is revertible only while its order still lets the payment be voided', () => {
+    expect(['pending_payment', 'processing', 'shipped', 'delivered'].every((s) => isRevertible('succeeded', s))).toBeTrue();
+    expect(['created', 'draft', 'cancelled', 'refunded', 'finished', null].some((s) => isRevertible('succeeded', s))).toBeFalse();
+    expect(isRevertible('cancelled', 'refunded')).toBeTrue();
+    expect(isRevertible('pending', 'processing')).toBeFalse();
+  });
+
+  it('candidates still in flight are dropped when the payment reloads (e.g. after validating)', () => {
+    const fixture = setup(detail());
+    const late = new Subject<any>();
+    api.paymentCandidates.and.returnValue(late.asObservable());
+    fixture.componentInstance.load();
+    api.detail.and.returnValue(of(detail({ validation_state: 'validated', state: 'succeeded' })));
+    fixture.componentInstance.load();
+    late.next({ assistant_enabled: true, candidates: [{ notice_id: 4, payment_ref: 'order_payment:10', score: 85, band: 'verified', explanation: 'x', ambiguous: false, trusted: true }] });
+    expect(fixture.componentInstance.candidates()).toEqual([]);
+    expect(fixture.componentInstance.candidatesLoading()).toBeFalse();
+  });
+
+  it('an untrusted candidate shows its label and a partially read notice shows «Sin leer / revisar»', () => {
+    const fixture = setup(detail());
+    api.paymentCandidates.and.returnValue(
+      of({ assistant_enabled: true, candidates: [{ notice_id: 4, payment_ref: 'order_payment:10', score: 60, band: 'review', explanation: 'Valor exacto', ambiguous: false, trusted: false, trust_label: 'No confiable: verifica en tu banco antes de validar' }] }),
+    );
+    api.notice.and.returnValue(of({ id: 4, status: 'untrusted', received_at: null, bank: 'bancolombia', amount: 50000, occurred_at: '2026-12-08T15:02:00.000Z', review: { needed: true, label: 'Sin leer / revisar', reason: 'No se pudo leer la cuenta de destino con seguridad' } }));
+    fixture.componentInstance.load();
+    fixture.detectChanges();
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('No confiable: verifica en tu banco antes de validar');
+    expect(text).toContain('Sin leer / revisar: No se pudo leer la cuenta de destino con seguridad');
+  });
+
+  it('a newer load drops the previous detail request still in flight', () => {
+    const fixture = setup(detail());
+    const late = new Subject<PaymentCenterDetail>();
+    api.detail.and.returnValue(late.asObservable());
+    fixture.componentInstance.load();
+    api.detail.and.returnValue(of(detail({ amount: 70000 })));
+    fixture.componentInstance.load();
+    late.next(detail({ amount: 1 }));
+    expect(fixture.componentInstance.detail()?.amount).toBe(70000);
+  });
+
+  it('order state is shown in Spanish', () => {
+    const fixture = setup(detail({ order_state: 'created' }));
+    expect(fixture.nativeElement.textContent as string).toContain('Creada');
+  });
+});
