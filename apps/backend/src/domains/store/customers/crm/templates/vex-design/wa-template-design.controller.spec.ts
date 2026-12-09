@@ -29,7 +29,7 @@ function build() {
   const design = {
     initOrSyncSession: jest.fn().mockRejectedValue(new Error('stop after the conversation')),
   };
-  const controller = new WaTemplateDesignController(design as any, chatService as any, { success: jest.fn() } as any);
+  const controller = new WaTemplateDesignController(design as any, chatService as any, { success: jest.fn() } as any, { storedInvalidBindings: jest.fn() } as any);
   return { controller, chatService, order };
 }
 
