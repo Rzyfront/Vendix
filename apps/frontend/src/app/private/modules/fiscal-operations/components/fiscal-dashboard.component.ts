@@ -88,8 +88,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
             </app-tooltip>
             @if (checklist(); as cl) {
               <span
-                class="ml-auto text-sm font-semibold"
-                [class]="pctTextClass()"
+                class="ml-auto text-sm font-semibold text-text-primary"
                 data-testid="fiscal-setup-pct"
               >
                 {{ cl.completion_pct }}% completo
@@ -119,9 +118,12 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
             </div>
           } @else if (checklist(); as cl) {
             <div class="mt-3 h-2 w-full overflow-hidden rounded-full bg-[var(--color-surface-secondary)]">
+              <!-- The tone lives on the bar; the percentage stays in readable text color. -->
               <div
-                class="h-full rounded-full bg-success transition-all"
+                class="h-full rounded-full transition-all"
+                [class]="pctBarClass()"
                 [style.width.%]="cl.completion_pct"
+                data-testid="fiscal-setup-bar"
               ></div>
             </div>
             <p class="mt-2 text-xs text-text-secondary" data-testid="fiscal-setup-summary">
@@ -215,7 +217,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
               <span class="ml-auto whitespace-nowrap text-xs text-text-secondary" data-testid="obligations-count">
                 {{ ov.stats.upcoming || 0 }} por vencer
                 @if (ov.stats.overdue) {
-                  · <strong class="text-error">{{ ov.stats.overdue }} vencidas</strong>
+                  · <strong class="text-error-700">{{ ov.stats.overdue }} vencidas</strong>
                 }
               </span>
             }
@@ -306,11 +308,11 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
           <div class="mt-4 grid gap-3 text-sm sm:grid-cols-3">
             <div class="flex items-center justify-between gap-3">
               <span class="text-text-secondary">Documentos rechazados</span>
-              <strong class="text-error">{{ stat(overview()?.stats?.rejected_documents) }}</strong>
+              <strong class="text-error-700">{{ stat(overview()?.stats?.rejected_documents) }}</strong>
             </div>
             <div class="flex items-center justify-between gap-3">
               <span class="text-text-secondary">Cierres abiertos</span>
-              <strong class="text-warning">{{ stat(overview()?.stats?.open_close_sessions) }}</strong>
+              <strong class="text-warning-700">{{ stat(overview()?.stats?.open_close_sessions) }}</strong>
             </div>
             <div class="flex items-center justify-between gap-3">
               <span class="text-text-secondary">Valor final aprobado</span>
@@ -530,11 +532,11 @@ export class FiscalDashboardComponent {
   // Presentación
   // ---------------------------------------------------------------------------
 
-  pctTextClass(): string {
+  pctBarClass(): string {
     const pct = this.checklist()?.completion_pct ?? 0;
-    if (pct >= 100) return 'text-success';
-    if (pct >= 60) return 'text-warning';
-    return 'text-error';
+    if (pct >= 100) return 'bg-success';
+    if (pct >= 60) return 'bg-warning';
+    return 'bg-error';
   }
 
   checklistItemClass(item: FiscalConfigChecklistItem): string {

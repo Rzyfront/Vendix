@@ -342,4 +342,19 @@ describe('FiscalDashboardComponent — prioridad: configuración y próximas obl
     expect(risk.querySelector('[data-testid="fiscal-operational-risk-loading"]')).not.toBeNull();
     expect(risk.querySelector('[role="status"]')!.textContent).toContain('Cargando');
   });
+
+  it('el porcentaje y «Cierres abiertos» se leen en el color de texto principal; el tono va en la barra', async () => {
+    const el = await render();
+    const pct = el.querySelector('[data-testid="fiscal-setup-pct"]')!;
+    expect(pct.classList).toContain('text-text-primary');
+    for (const tone of ['text-warning', 'text-error', 'text-success']) {
+      expect(pct.classList).not.toContain(tone);
+    }
+    const bar = el.querySelector('[data-testid="fiscal-setup-bar"]')!;
+    expect(bar.classList).toContain('bg-error'); // 50 % → tono de error en la barra
+    // Riesgo operativo keeps its color in the dark text shades (AA on white).
+    const risk = el.querySelector('[data-testid="fiscal-operational-risk"]')!;
+    expect(risk.querySelector('.text-warning, .text-error')).toBeNull();
+    expect(risk.querySelectorAll('strong.text-error-700, strong.text-warning-700').length).toBe(2);
+  });
 });
