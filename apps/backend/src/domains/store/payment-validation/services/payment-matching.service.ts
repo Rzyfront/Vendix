@@ -3,18 +3,28 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { DEFAULT_STORE_TIMEZONE, resolveStoreTimezone } from '../../../../common/utils/store-timezone.util';
 import { isManualConfirmationPending } from '../../orders/order-flow/order-flow.service';
 import {
+  AiVerdict,
   DEFAULT_ASSISTANT_SETTINGS,
   formatPaymentRef,
   MatchablePayment,
   NoticeCandidate,
   parseValidatableRef,
+  ReceiptReading,
   ResolvedAssistantSettings,
 } from '../payment-validation.types';
 import {
+  buildScoreSignals,
+  compareReceipt,
+  EMPTY_REUSE,
+  ReuseSummary,
+} from '../ai/payment-ai-signals';
+import {
   amountMatches,
   ScorableNotice,
+  ScoreAiSignals,
   ScorablePayment,
   scoreCandidate,
   withinWindow,
@@ -37,11 +47,23 @@ export interface LoadedPayment extends ScorablePayment {
 interface NoticeRow {
   id: number;
   status: string;
+  /** Solo se trae con la IA encendida (`ai` = aviso leído por IA, H10). */
+  parse_status?: string;
   amount: unknown;
   occurred_at: Date | null;
   destination_account_last4: string | null;
   payer_name: string | null;
   reference: string | null;
+}
+
+/** QUI-1197 F4 (H4): lo último que la IA dejó de un pago (lectura, veredicto y reutilización). */
+export interface PaymentAiState {
+  /** null = sin lectura (falló, sin saldo, muy grande): solo cuenta la reutilización por archivo (H5 r1). */
+  reading: ReceiptReading | null;
+  reuse: ReuseSummary;
+  verdict: AiVerdict | null;
+  /** Zona horaria de la tienda para comparar fecha y hora del comprobante (H9 r1). */
+  tz: string;
 }
 
 /**
@@ -157,6 +179,17 @@ export class PaymentMatchingService {
     return this.toLoadedRequest(request);
   }
 
+  /** Regla D3 para un solo pago: base «por validar» y registro de validación (mismo criterio que las acciones). */
+  async isPendingValidation(ref: string): Promise<boolean> {
+    const payment = await this.loadMatchablePayment(ref);
+    if (!payment.pending_basis) return false;
+    const record = await this.prisma.payment_validation_records.findFirst({
+      where: { source_type: payment.source_type, source_id: payment.source_id },
+      select: { status: true, rejected_at: true },
+    });
+    return isPendingByRecord(record, payment.resubmitted_at);
+  }
+
   /**
    * Avisos candidatos de un pago (S4, ticket 33: varios, ordenados). Con el
    * asistente apagado no hay cruce (S10).
@@ -172,11 +205,12 @@ export class PaymentMatchingService {
     if (!last4s.length) return { assistant_enabled: true, candidates: [] };
 
     const range = this.windowRange([payment], settings);
-    const notices = await this.eligibleNotices(last4s, range);
+    const notices = await this.eligibleNotices(last4s, range, settings.ai_enabled);
     const matching = notices.filter((notice) => this.noticeMatches(payment, notice, settings, accounts));
     if (!matching.length) return { assistant_enabled: true, candidates: [] };
 
     const pending = await this.loadPendingPayments();
+    const aiState = await this.loadAiState(settings, [payment]);
     const candidates = matching.map((notice) => {
       const competing = this.countMatchingPayments(notice, pending, settings, payment, accounts);
       const ambiguous = matching.length >= 2 || competing >= 2;
@@ -185,6 +219,7 @@ export class PaymentMatchingService {
         notice: this.toScorableNotice(notice),
         ambiguous,
         settings,
+        ai: this.aiSignals(settings, aiState, payment, notice),
       });
     });
     return { assistant_enabled: true, candidates: this.sortCandidates(candidates) };
@@ -206,7 +241,11 @@ export class PaymentMatchingService {
       ['unassigned', 'untrusted'].includes(notice.status) &&
       !notice.use &&
       notice.amount != null &&
-      !!notice.occurred_at;
+      !!notice.occurred_at &&
+      // QUI-1197 F4 (H10): un aviso leído con IA solo sugiere con la IA
+      // encendida (ahí `aiSignals` topa su banda en «review»). Apagada, no es
+      // candidato: nunca sale «Verificado» (verificación independiente, B1).
+      (notice.parse_status !== 'ai' || settings.ai_enabled);
     if (!usable) return { assistant_enabled: true, candidates: [] };
     const accounts = await this.destinationAccounts(settings);
     const last4s = [...new Set(accounts.values())];
@@ -219,7 +258,8 @@ export class PaymentMatchingService {
     if (!matching.length) return { assistant_enabled: true, candidates: [] };
 
     const range = this.windowRange(matching, settings);
-    const allNotices = await this.eligibleNotices(last4s, range);
+    const allNotices = await this.eligibleNotices(last4s, range, settings.ai_enabled);
+    const aiState = await this.loadAiState(settings, matching);
     const candidates = matching.map((payment) => {
       const competingNotices = allNotices.filter((other) =>
         this.noticeMatches(payment, other, settings, accounts),
@@ -230,6 +270,7 @@ export class PaymentMatchingService {
         notice: this.toScorableNotice(notice),
         ambiguous,
         settings,
+        ai: this.aiSignals(settings, aiState, payment, notice),
       });
     });
     return { assistant_enabled: true, candidates: this.sortCandidates(candidates) };
@@ -251,9 +292,10 @@ export class PaymentMatchingService {
     const last4s = [...new Set(accounts.values())];
     if (!last4s.length) return result;
 
-    const notices = await this.eligibleNotices(last4s, this.windowRange(payments, settings));
+    const notices = await this.eligibleNotices(last4s, this.windowRange(payments, settings), settings.ai_enabled);
     if (!notices.length) return result;
     const pending = await this.loadPendingPayments();
+    const aiState = await this.loadAiState(settings, payments);
 
     for (const payment of payments) {
       const matching = notices.filter((notice) => this.noticeMatches(payment, notice, settings, accounts));
@@ -265,6 +307,7 @@ export class PaymentMatchingService {
           notice: this.toScorableNotice(notice),
           ambiguous: matching.length >= 2 || competing >= 2,
           settings,
+          ai: this.aiSignals(settings, aiState, payment, notice),
         });
       });
       result.set(payment.ref, this.sortCandidates(candidates)[0] ?? null);
@@ -430,11 +473,14 @@ export class PaymentMatchingService {
   private async eligibleNotices(
     last4s: string[],
     range: { from: Date; to: Date },
+    includeAiNotices = false,
   ): Promise<NoticeRow[]> {
     return (await this.prisma.bank_payment_notices.findMany({
       where: {
         status: { in: ['unassigned', 'untrusted'] },
-        parse_status: 'template',
+        // QUI-1197 F4 (H10): con la IA encendida también entran los avisos
+        // leídos por IA (`ai`), solo como sugerencia. Apagada: igual que antes.
+        parse_status: includeAiNotices ? { in: ['template', 'ai'] } : 'template',
         amount: { not: null },
         use: { is: null },
         destination_account_last4: { in: last4s },
@@ -449,8 +495,136 @@ export class PaymentMatchingService {
         destination_account_last4: true,
         payer_name: true,
         reference: true,
+        ...(includeAiNotices ? { parse_status: true } : {}),
       },
     })) as unknown as NoticeRow[];
+  }
+
+  /**
+   * H4: lo último que la IA dejó de cada pago, en UNA consulta. Solo con el
+   * interruptor encendido y una lectura `done`; apagado no toca la tabla.
+   */
+  private async loadAiState(
+    settings: ResolvedAssistantSettings,
+    payments: Array<Pick<MatchablePayment, 'ref' | 'source_type' | 'source_id'>>,
+  ): Promise<Map<string, PaymentAiState>> {
+    const state = new Map<string, PaymentAiState>();
+    if (!settings.ai_enabled || !payments.length) return state;
+    const byType = (type: string) => payments.filter((p) => p.source_type === type).map((p) => p.source_id);
+    const rows = (await this.prisma.payment_ai_analyses.findMany({
+      where: {
+        // Las lecturas terminadas sin éxito también: traen la reutilización por archivo (H5 r1).
+        status: { in: ['done', 'failed', 'no_balance', 'skipped'] },
+        kind: { in: ['receipt_read', 'classification'] },
+        OR: [
+          { source_type: 'order_payment', source_id: { in: byType('order_payment') } },
+          { source_type: 'payment_request', source_id: { in: byType('payment_request') } },
+        ],
+      },
+      select: { kind: true, status: true, source_type: true, source_id: true, result: true, verdict: true, created_at: true },
+      orderBy: { id: 'desc' },
+    })) as Array<{
+      kind: string;
+      status: string;
+      source_type: string;
+      source_id: number;
+      result: unknown;
+      verdict: string | null;
+      created_at: Date;
+    }>;
+
+    // Solo cuenta lo hecho para el comprobante ACTUAL: si el cliente subió otro
+    // después, las señales del anterior no aplican (verificación, A2).
+    const uploadedAt = new Map<string, number>();
+    for (const p of payments) {
+      const at = (p as { resubmitted_at?: Date | null }).resubmitted_at;
+      if (at) uploadedAt.set(p.ref, new Date(at).getTime());
+    }
+    const reads = new Map<string, { reading: ReceiptReading; reuse: ReuseSummary }>();
+    const unreadReuse = new Map<string, ReuseSummary>();
+    const verdicts = new Map<string, AiVerdict>();
+    for (const row of rows) {
+      const ref = `${row.source_type}:${row.source_id}`;
+      const since = uploadedAt.get(ref);
+      if (since != null && new Date(row.created_at).getTime() < since) continue;
+      if (row.kind === 'receipt_read' && row.result && typeof row.result === 'object') {
+        const { reuse, ...reading } = row.result as ReceiptReading & { reuse?: ReuseSummary };
+        if (row.status === 'done' && !reads.has(ref)) {
+          reads.set(ref, { reading: reading as ReceiptReading, reuse: reuse ?? EMPTY_REUSE });
+        } else if (row.status !== 'done' && reuse?.reused && !unreadReuse.has(ref)) {
+          unreadReuse.set(ref, reuse);
+        }
+      }
+      if (row.kind === 'classification' && row.status === 'done' && !verdicts.has(ref) && row.verdict) {
+        verdicts.set(ref, row.verdict as AiVerdict);
+      }
+    }
+    if (!reads.size && !unreadReuse.size) return state;
+    const tz = await this.storeTimezone();
+    for (const [ref, read] of reads) {
+      state.set(ref, { ...read, verdict: verdicts.get(ref) ?? null, tz });
+    }
+    for (const [ref, reuse] of unreadReuse) {
+      if (!state.has(ref)) state.set(ref, { reading: null, reuse, verdict: null, tz });
+    }
+    return state;
+  }
+
+  /** Zona de la tienda; si no se puede leer, Bogotá (la comparación degrada, no falla). */
+  private async storeTimezone(): Promise<string> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return DEFAULT_STORE_TIMEZONE;
+    try {
+      return await resolveStoreTimezone(this.prisma, storeId);
+    } catch {
+      return DEFAULT_STORE_TIMEZONE;
+    }
+  }
+
+  /**
+   * Señales de IA de UN aviso candidato (H4, H10). `undefined` = sin IA: el
+   * puntaje es el de siempre. Un aviso leído por IA siempre las lleva (aunque
+   * el pago no tenga lectura) para que tope en «review».
+   */
+  private aiSignals(
+    settings: ResolvedAssistantSettings,
+    state: Map<string, PaymentAiState>,
+    payment: MatchablePayment,
+    notice: Pick<NoticeRow, 'amount' | 'occurred_at' | 'destination_account_last4' | 'payer_name' | 'reference' | 'parse_status'>,
+  ): ScoreAiSignals | undefined {
+    if (!settings.ai_enabled) return undefined;
+    const aiRead = notice.parse_status === 'ai';
+    const ai = state.get(payment.ref);
+    if (!ai && !aiRead) return undefined;
+    const coherent = ai?.reading
+      ? compareReceipt(
+          ai.reading,
+          {
+            amount: payment.amount,
+            registered_at: payment.registered_at,
+            customer_name: payment.customer_name,
+            receipt_reference: null,
+            destination_account_last4: null,
+            bank: null,
+          },
+          {
+            amount: notice.amount == null ? null : Number(notice.amount),
+            occurred_at: notice.occurred_at ?? null,
+            payer_name: notice.payer_name ?? null,
+            reference: notice.reference ?? null,
+            destination_account_last4: notice.destination_account_last4 ?? null,
+            bank: null,
+          },
+          ai.tz,
+        ).coherent_with_notice
+      : false;
+    return buildScoreSignals({
+      reading: ai?.reading ?? null,
+      verdict: ai?.verdict ?? null,
+      reuse: ai?.reuse ?? null,
+      coherent_with_notice: coherent,
+      ai_read_notice: aiRead,
+    });
   }
 
   /**

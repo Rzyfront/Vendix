@@ -371,6 +371,16 @@ describe('PaymentValidationActionsService.validate', () => {
     });
   });
 
+  it('QUI-1197 F4 (H10): aviso leído por IA exige la misma confirmación que uno parcial, y con ella valida', async () => {
+    const { service, orderFlow } = build({ notices: { 1: noticeRow({ status: 'unassigned', parse_status: 'ai' }) } });
+    await expect(service.validate('order_payment:10', { notice_id: 1 })).rejects.toMatchObject({
+      errorCode: 'PAYVAL_NOTICE_UNTRUSTED_ACK_REQUIRED',
+    });
+    expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+    await service.validate('order_payment:10', { notice_id: 1, acknowledge_untrusted: true });
+    expect(orderFlow.confirmPayment).toHaveBeenCalledTimes(1);
+  });
+
   it('D18: aviso leído con dudas (cuenta sin leer) exige confirmación aunque sea confiable', async () => {
     const { service, orderFlow } = build({
       notices: { 1: noticeRow({ status: 'unassigned', parse_status: 'partial', destination_account_last4: null }) },

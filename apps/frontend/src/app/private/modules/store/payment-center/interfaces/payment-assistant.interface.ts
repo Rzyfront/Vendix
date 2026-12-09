@@ -62,6 +62,8 @@ export interface AssistantSettings {
 export type AssistantSettingsUpdate = Partial<{
   enabled: boolean;
   notices_email_enabled: boolean;
+  /** QUI-1197 F4 · «Mejorar precisión con IA». */
+  ai_enabled: boolean;
   window_before_minutes: number;
   window_after_minutes: number;
   pos_window_minutes: number;

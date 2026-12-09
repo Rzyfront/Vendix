@@ -394,6 +394,9 @@ export class NotificationsService {
       'low_stock',
       'new_customer',
       'payment_received',
+      // QUI-1197 F4 — la IA del asistente de pagos avisa de un comprobante
+      // sospechoso; sin la fila el web push lo filtraría.
+      'payment_receipt_suspicious',
       'layaway_payment_received',
       'layaway_payment_reminder',
       'layaway_overdue',

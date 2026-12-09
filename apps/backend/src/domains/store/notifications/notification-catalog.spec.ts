@@ -83,6 +83,17 @@ describe('NOTIFICATION_CATALOG', () => {
     expect(NOTIFICATION_GROUPS.map((g) => g.key)).toContain('dispatch');
   });
 
+  it('QUI-1197 F4: el comprobante sospechoso es un aviso de tienda del grupo Pagos', () => {
+    expect(getNotificationCatalogEntry('payment_receipt_suspicious')).toMatchObject({
+      group: 'payments',
+      label: 'Comprobante sospechoso',
+      defaults: { push: true, email: false },
+      channels: { push: true, email: false },
+      user_configurable: true,
+    });
+    expect(CONFIGURABLE_NOTIFICATION_TYPES).toContain('payment_receipt_suspicious');
+  });
+
   it('el resumen diario de tareas solo ofrece correo (F1)', () => {
     expect(getNotificationCatalogEntry('crm_task_digest')?.channels).toEqual({
       push: false,

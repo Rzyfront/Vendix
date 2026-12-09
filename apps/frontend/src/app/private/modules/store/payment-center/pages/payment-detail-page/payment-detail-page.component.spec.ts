@@ -77,6 +77,39 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
   const visible = (fixture: ReturnType<typeof setup>) =>
     fixture.componentInstance.headerActions().filter((a) => a.visible).map((a) => a.id);
 
+  it('QUI-1197 F4: candidates show the AI signals and the «Leído con IA: solo sugerencia» label', () => {
+    const fixture = setup(detail());
+    api.paymentCandidates.and.returnValue(
+      of({
+        assistant_enabled: true,
+        candidates: [
+          {
+            notice_id: 4,
+            payment_ref: 'order_payment:10',
+            score: 70,
+            band: 'review',
+            explanation: 'Valor exacto',
+            ambiguous: false,
+            trusted: true,
+            ai_signals: ['comprobante coherente +10', 'señales de fraude -30'],
+            ai_read_notice: true,
+          },
+        ],
+      }),
+    );
+    fixture.componentInstance.load();
+    fixture.detectChanges();
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('comprobante coherente +10');
+    expect(text).toContain('señales de fraude -30');
+    expect(text).toContain('Leído con IA: solo sugerencia');
+  });
+
+  it('QUI-1197 F4: a plain candidate shows no AI label', () => {
+    const fixture = setup(detail());
+    expect(fixture.nativeElement.textContent as string).not.toContain('Leído con IA');
+  });
+
   it('pending order transfer: shows data, origin link and the scored candidate; validate and reject available', () => {
     const fixture = setup(detail());
     const text = fixture.nativeElement.textContent as string;
