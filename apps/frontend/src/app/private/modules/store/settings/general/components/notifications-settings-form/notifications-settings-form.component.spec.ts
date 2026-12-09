@@ -85,4 +85,25 @@ describe('NotificationsSettingsForm · solo lectura', () => {
     expect(cmp.form.controls.email_enabled.enabled).toBeTrue();
     expect(cmp.form.controls.sound_id.disabled).toBeTrue();
   });
+
+  it('r20 H10: el volumen se deshabilita desde su control al silenciar y vuelve al quitar el silencio, y se emite igual', () => {
+    const fixture = render(false);
+    const cmp = fixture.componentInstance;
+    const emitted: NotificationsSettings[] = [];
+    cmp.settingsChange.subscribe((value) => emitted.push(value));
+    const range = () => (fixture.nativeElement as HTMLElement).querySelector('input[type="range"]') as HTMLInputElement;
+
+    cmp.form.controls.sound_muted.setValue(true);
+    cmp.onFieldChange();
+    fixture.detectChanges();
+    expect(cmp.form.controls.sound_volume.disabled).toBeTrue();
+    expect(range().disabled).toBeTrue();
+    expect(emitted[0].sound_volume).toBe(70);
+
+    cmp.form.controls.sound_muted.setValue(false);
+    cmp.onFieldChange();
+    fixture.detectChanges();
+    expect(cmp.form.controls.sound_volume.enabled).toBeTrue();
+    expect(range().disabled).toBeFalse();
+  });
 });

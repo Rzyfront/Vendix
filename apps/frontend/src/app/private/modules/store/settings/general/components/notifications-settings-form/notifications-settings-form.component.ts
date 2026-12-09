@@ -373,10 +373,11 @@ export class NotificationsSettingsForm implements OnInit {
       return;
     }
     if (this.form.disabled) this.form.enable({ emitEvent: false });
-    if (this.isSoundMuted) {
-      this.soundIdControl.disable({ emitEvent: false });
-    } else {
-      this.soundIdControl.enable({ emitEvent: false });
+    // The volume follows the same switch, from the control and not from
+    // `[attr.disabled]` in the template.
+    for (const control of [this.soundIdControl, this.soundVolumeControl]) {
+      if (this.isSoundMuted) control.disable({ emitEvent: false });
+      else control.enable({ emitEvent: false });
     }
   }
 
