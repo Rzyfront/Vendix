@@ -13,10 +13,10 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { outputFromObservable, takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { Subscription, firstValueFrom } from 'rxjs';
-import { switchMap } from 'rxjs/operators';
+import { filter, map, switchMap } from 'rxjs/operators';
 
 import { VexiRealtimeService } from '../../../../../core/services/vexi-realtime.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
@@ -683,7 +683,6 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   readonly close = output<void>();
   readonly applyDraft = output<VexDesignApplyEvent<T>>();
   readonly discardDraft = output<VexDesignDiscardEvent<T>>();
-  readonly previewDraft = output<VexDesignPreviewEvent<T> | null>();
 
   private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
   private readonly messagesContainer = viewChild<ElementRef<HTMLElement>>('messagesContainer');
@@ -801,7 +800,30 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
     const msg = id ? (this.messages().find((m) => m.id === id) ?? null) : null;
     return msg && this.canApplyProposal(msg) ? msg : null;
   });
-  private lastPreviewDocument: VexDesignDocument | null = null;
+  /** The pending proposal, changing only when its document does. */
+  private readonly pendingPreviewProposal = computed(() => this.pendingProposalMessage()?.proposal ?? null, {
+    equal: (a, b) => (a?.document ?? null) === (b?.document ?? null),
+  });
+  /**
+   * The pending proposal travels to the editor to be seen in its preview (also
+   * while Vex is building it); `null` once it can no longer be applied. Derived
+   * from the signal instead of emitted from an effect (QUI-1199 r6 H19); the
+   * initial «nothing pending» is not an event.
+   */
+  readonly previewDraft = outputFromObservable<VexDesignPreviewEvent<T> | null>(
+    toObservable(this.pendingPreviewProposal).pipe(
+      filter((proposal, index) => index > 0 || proposal !== null),
+      map((proposal) =>
+        proposal
+          ? {
+              document: cloneDesignDocument(proposal.document) as T,
+              summary: proposal.summary,
+              touchedBlockId: proposal.touchedBlockId,
+            }
+          : null,
+      ),
+    ),
+  );
 
   /** «Aplicar» from the host's preview bar: the same as the proposal's own button. */
   applyPendingProposal(): void {
@@ -846,27 +868,6 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
       const err = this.pipeline.errorMessage();
       // Errores de otras superficies (Vex principal, Vexi) no se muestran aquí.
       if (err && untracked(() => this.voiceInUse)) this.voiceNotice.set(err);
-    });
-
-    // La propuesta pendiente viaja al editor para verse en su vista previa
-    // (también mientras Vex la va armando); `null` cuando ya no se puede aplicar.
-    effect(() => {
-      const msg = this.pendingProposalMessage();
-      const proposal = msg?.proposal ?? null;
-      const document = proposal?.document ?? null;
-      if (document === this.lastPreviewDocument) return;
-      this.lastPreviewDocument = document;
-      untracked(() =>
-        this.previewDraft.emit(
-          proposal
-            ? {
-                document: cloneDesignDocument(proposal.document) as T,
-                summary: proposal.summary,
-                touchedBlockId: proposal.touchedBlockId,
-              }
-            : null,
-        ),
-      );
     });
 
     // Al abrir el panel se lee el cupo de IA de la tienda.

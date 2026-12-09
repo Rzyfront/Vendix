@@ -4,7 +4,6 @@ import {
   computed,
   DestroyRef,
   ElementRef,
-  HostListener,
   inject,
   input,
   model,
@@ -41,6 +40,7 @@ interface OrderResult extends TemplateSampleOrder {
   selector: 'app-template-order-select',
   standalone: true,
   imports: [FormsModule, IconComponent],
+  host: { '(document:click)': 'onDocumentClick($event)' },
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="space-y-1">
@@ -218,7 +218,6 @@ export class TemplateOrderSelectComponent {
     }
   }
 
-  @HostListener('document:click', ['$event'])
   protected onDocumentClick(event: MouseEvent): void {
     if (this.isOpen() && !this.elementRef.nativeElement.contains(event.target as Node)) this.isOpen.set(false);
   }
