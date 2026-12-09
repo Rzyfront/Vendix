@@ -343,8 +343,18 @@ describe('PaymentCenterQueryService', () => {
       const out: any = await run(() => service.detail('order_payment:11'));
 
       expect(out.ref).toBe('order_payment:11');
-      expect(out.receipt).toEqual({ available: true, url: 'https://signed.example/receipt', expires_in_seconds: 300, uploaded_at: '2027-03-01T10:00:00.000Z' });
+      expect(out.receipt).toEqual({
+        available: true,
+        url: 'https://signed.example/receipt',
+        download_url: 'https://signed.example/receipt',
+        expires_in_seconds: 300,
+        uploaded_at: '2027-03-01T10:00:00.000Z',
+      });
       expect(s3.getPresignedUrl).toHaveBeenCalledWith('receipts/secret-key.png', 300);
+      // QUI-1197: «Descargar» firma con Content-Disposition: attachment.
+      expect(s3.getPresignedUrl).toHaveBeenCalledWith('receipts/secret-key.png', 300, {
+        downloadName: expect.stringMatching(/^comprobante-pago-\d+\.png$/),
+      });
       expect(out.validation).toMatchObject({
         state: 'pending',
         source: 'manual',
