@@ -7,6 +7,7 @@ import {
   IsString,
   MaxLength,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { MaxSerializedLength } from '@common/decorators/max-serialized-length.decorator';
 import { PrintFormatTypeEnum } from '../enums/print-format.enum';
 
@@ -15,6 +16,10 @@ import { PrintFormatTypeEnum } from '../enums/print-format.enum';
 // P2000 y la API respondía 500 en vez de un 400 legible.
 export const PRINT_TEMPLATE_NAME_MAX = 120;
 export const PRINT_TEMPLATE_DESCRIPTION_MAX = 255;
+
+/** A name of only spaces is no name: trimmed before `@IsNotEmpty` checks it. */
+const trimName = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
+const NAME_REQUIRED = { message: 'La plantilla necesita un nombre.' };
 
 /**
  * QUI-1199 · Whole definition (or overrides) as JSON. The schema caps
@@ -27,8 +32,9 @@ export class CreatePrintTemplateDto {
   @IsEnum(PrintFormatTypeEnum)
   format_type: PrintFormatTypeEnum;
 
+  @Transform(trimName)
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty(NAME_REQUIRED)
   @MaxLength(PRINT_TEMPLATE_NAME_MAX, {
     message: `El nombre de la plantilla admite máximo ${PRINT_TEMPLATE_NAME_MAX} caracteres.`,
   })
@@ -52,8 +58,9 @@ export class CreatePrintTemplateDto {
 
 export class UpdatePrintTemplateDto {
   @IsOptional()
+  @Transform(trimName)
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty(NAME_REQUIRED)
   @MaxLength(PRINT_TEMPLATE_NAME_MAX, {
     message: `El nombre de la plantilla admite máximo ${PRINT_TEMPLATE_NAME_MAX} caracteres.`,
   })
