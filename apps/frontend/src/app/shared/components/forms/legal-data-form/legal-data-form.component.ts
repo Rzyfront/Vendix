@@ -337,7 +337,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         [maxlength]="sectioned() ? ciiuCodeMaxLength : null"
         [helperText]="
           sectioned()
-            ? '4 dígitos (ej. 4711, comercio al por menor); con él se calcula la tarifa de ICA.'
+            ? '4 dígitos; con él se calcula la tarifa de ICA.'
             : 'Clasificación Industrial Internacional Uniforme'
         "
       ></app-input>

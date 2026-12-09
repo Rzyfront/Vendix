@@ -475,6 +475,15 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       expect(field.querySelector('input')!.getAttribute('placeholder')).toBe('Ej: 4711');
     });
 
+    it('el ejemplo 4711 sale una sola vez: en el marcador, no repetido en la ayuda', () => {
+      fixture.componentRef.setInput('sectioned', true);
+      fixture.detectChanges();
+      const field = ciiuInputs()[0];
+      const visibleText = (field.textContent ?? '').replace(/\s+/g, ' ').trim();
+      expect(visibleText).toContain('4 dígitos; con él se calcula la tarifa de ICA.');
+      expect(visibleText).not.toContain('4711');
+    });
+
     it('prellena con el CIIU dedicado (ciiu_code) y guarda el mismo valor en ciiu y ciiu_code', () => {
       fixture.componentRef.setInput('sectioned', true);
       fixture.componentRef.setInput('initialValue', {
