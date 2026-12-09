@@ -2,8 +2,10 @@
 // only needs the injection token.
 jest.mock('../../../../email/email.service', () => ({ EmailService: class {} }));
 
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { RequestContextService } from '@common/context/request-context.service';
-import { EMAIL_BASE_TEMPLATES } from '../../../../../../frontend/src/app/private/modules/store/settings/templates/email/lib/utils/email-base-templates';
+import { EMAIL_BASE_TEMPLATES } from './email-base-templates';
 import { buildSampleEmailTemplateData } from '../../../../email/services/email-template-variables';
 import { EmailTemplateLibraryService } from './email-template-library.service';
 
@@ -69,6 +71,19 @@ describe('Cada plantilla de partida de correo: crear, editar, guardar, previsual
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  it('the starting points are the same bytes the editor ships (shared contract)', () => {
+    // Three byte-identical copies (no executable shared package between runtimes).
+    const repoRoot = join(__dirname, '../../../../../../..');
+    const [canonical, ...copies] = [
+      'libs/shared-types/email-base-templates.ts',
+      'apps/backend/src/domains/store/settings/email-template-library/email-base-templates.ts',
+      'apps/frontend/src/app/shared/constants/email-base-templates.ts',
+    ].map((path) => ({ path, bytes: readFileSync(join(repoRoot, path)) }));
+    copies.forEach((copy) =>
+      expect({ copy: copy.path, equal: copy.bytes.equals(canonical.bytes) }).toEqual({ copy: copy.path, equal: true }),
+    );
+  });
 
   it('the editor offers the six starting points', () => {
     expect(EMAIL_BASE_TEMPLATES.map((t) => t.id)).toEqual([
