@@ -72,6 +72,9 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
     }),
   };
   const prisma = {
+    // r9 H11: the locked write runs on the same client (template row found).
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 9 }]),
+    $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
     crm_message_templates: templates,
     crm_messages: { groupBy: jest.fn().mockResolvedValue([]) },
     withoutScope: () => ({ stores }),

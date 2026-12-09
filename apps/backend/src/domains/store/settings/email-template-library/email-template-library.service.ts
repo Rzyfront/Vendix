@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { Prisma, email_templates } from '@prisma/client';
+import { lockTemplateRow } from '../../templates/core/template-row-lock';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
@@ -397,9 +398,14 @@ export class EmailTemplateLibraryService {
    */
   async remove(id: number) {
     const current = await this.getOwned(id);
-    const uses = await this.usage.emailUses([current.id]);
-    this.usage.assertNotInUse(uses.get(current.id));
-    await this.prisma.email_templates.delete({ where: { id: current.id } });
+    // r9 H11: the uses are counted with the row locked, so an assignment
+    // switched on meanwhile (it locks the same row) is seen or waits.
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      if (!(await lockTemplateRow(tx, 'email_templates', current.id, 'update'))) return;
+      const uses = await this.usage.emailUses([current.id]);
+      this.usage.assertNotInUse(uses.get(current.id));
+      await tx.email_templates.delete({ where: { id: current.id } });
+    });
     await this.versions.forget('email', String(current.id));
   }
 

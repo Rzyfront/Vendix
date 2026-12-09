@@ -26,11 +26,14 @@ describe('TemplateAssignmentsService · pantallas de Notificaciones y Ventas (QU
     'event',
   );
 
-  let store: { template_assignments: Record<string, jest.Mock> };
+  let store: { template_assignments: Record<string, jest.Mock>; $queryRaw: jest.Mock; $transaction: jest.Mock };
   let service: TemplateAssignmentsService;
 
   beforeEach(() => {
     store = {
+      // r9 H11: the locked write runs on the same client (template row found).
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 9 }]),
+      $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(store)),
       template_assignments: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 1, ...data })),

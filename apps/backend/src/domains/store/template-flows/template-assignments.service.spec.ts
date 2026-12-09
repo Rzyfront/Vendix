@@ -2,7 +2,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { TemplateAssignmentsService } from './template-assignments.service';
 
 describe('TemplateAssignmentsService (QUI-1131)', () => {
-  let storePrisma: { template_assignments: Record<string, jest.Mock> };
+  let storePrisma: { template_assignments: Record<string, jest.Mock>; $queryRaw: jest.Mock; $transaction: jest.Mock };
   let globalPrisma: {
     template_assignments: Record<string, jest.Mock>;
     email_templates: { findFirst: jest.Mock };
@@ -12,6 +12,9 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
 
   beforeEach(() => {
     storePrisma = {
+      // r9 H11: the locked write runs on the same client (template row found).
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 9 }]),
+      $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(storePrisma)),
       template_assignments: {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),
@@ -54,6 +57,23 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
       }),
     });
     expect(row?.enabled).toBe(false);
+  });
+
+  it('r9 H11 · writes with the template row locked FOR SHARE; a template deleted meanwhile is a 404, not a dangling assignment', async () => {
+    await service.upsert({ scope: 'product', scope_ref: '15', channel: 'email', template_id: 9, enabled: true });
+    const lock = storePrisma.$queryRaw.mock.calls[0][0] as { text: string; values: unknown[] };
+    expect(lock.text).toBe('SELECT id FROM email_templates WHERE id = $1 FOR SHARE');
+    expect(lock.values).toEqual([9]);
+    expect(storePrisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      storePrisma.template_assignments.create.mock.invocationCallOrder[0],
+    );
+
+    storePrisma.template_assignments.create.mockClear();
+    storePrisma.$queryRaw.mockResolvedValue([]);
+    await expect(
+      service.upsert({ scope: 'product', scope_ref: '16', channel: 'email', template_id: 9, enabled: true }),
+    ).rejects.toMatchObject({ errorCode: 'EMAIL_TEMPLATE_NOT_FOUND' });
+    expect(storePrisma.template_assignments.create).not.toHaveBeenCalled();
   });
 
   it('only accepts a library template of the same store', async () => {

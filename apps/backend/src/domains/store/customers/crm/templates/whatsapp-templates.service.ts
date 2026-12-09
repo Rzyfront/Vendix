@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { lockTemplateRow } from '../../../templates/core/template-row-lock';
 import { S3Service } from '@common/services/s3.service';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
@@ -604,9 +605,13 @@ export class WhatsappTemplatesService {
       );
     }
     // QUI-1199 (D7): never leave a flow or a campaign pointing at nothing.
-    const uses = await this.usage.whatsappUses([current]);
-    this.usage.assertNotInUse(uses.get(current.id));
-    await this.prisma.crm_message_templates.delete({ where: { id } });
+    // r9 H11: counted with the row locked (an assignment locks it too).
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      if (!(await lockTemplateRow(tx, 'crm_message_templates', current.id, 'update'))) return;
+      const uses = await this.usage.whatsappUses([current]);
+      this.usage.assertNotInUse(uses.get(current.id));
+      await tx.crm_message_templates.delete({ where: { id: current.id } });
+    });
     await this.versions.forget('whatsapp', String(id));
     return { id };
   }

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { template_assignments } from '@prisma/client';
+import { Prisma, template_assignments } from '@prisma/client';
+import { lockTemplateRow } from '../templates/core/template-row-lock';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -99,33 +100,38 @@ export class TemplateAssignmentsService {
       await this.assertWhatsappTemplateActive(storeId, input.template_id);
     }
     const enabled = input.enabled ?? current?.enabled ?? false;
+    const templateId = input.template_id;
+    const where = { store_id: storeId, scope: input.scope, scope_ref: scopeRef, channel: input.channel };
 
-    const update = (id: number) =>
-      this.prisma.template_assignments.update({
-        where: { id },
-        data: { template_id: input.template_id!, enabled, updated_at: new Date() },
+    // r9 H11: the write happens with the template row locked FOR SHARE. A
+    // delete of that template locks it FOR UPDATE and counts its uses after
+    // the lock, so one of the two waits: never an assignment switched on
+    // towards a template that no longer exists (no FK stops it).
+    const write = () =>
+      this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const table = input.channel === 'whatsapp' ? 'crm_message_templates' : 'email_templates';
+        if (!(await lockTemplateRow(tx, table, templateId, 'share'))) {
+          throw new VendixHttpException(
+            input.channel === 'whatsapp' ? ErrorCodes.CRM_WA_TEMPLATE_001 : ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND,
+          );
+        }
+        // Inside `$transaction` the client is not store-scoped: name the store.
+        const row = await tx.template_assignments.findFirst({ where, select: { id: true } });
+        if (row) {
+          return tx.template_assignments.update({
+            where: { id: row.id },
+            data: { template_id: templateId, enabled, updated_at: new Date() },
+          });
+        }
+        return tx.template_assignments.create({ data: { ...where, template_id: templateId, enabled } });
       });
-    if (current) return update(current.id);
     try {
-      return await this.prisma.template_assignments.create({
-        data: {
-          store_id: storeId,
-          scope: input.scope,
-          scope_ref: scopeRef,
-          channel: input.channel,
-          template_id: input.template_id,
-          enabled,
-        },
-      });
+      return await write();
     } catch (error) {
       // Two saves at once (double click): the unique index keeps one row and
-      // the loser updates it instead of answering 500.
+      // the loser, run again, updates it instead of answering 500.
       if ((error as { code?: string })?.code !== 'P2002') throw error;
-      const winner = await this.prisma.template_assignments.findFirst({
-        where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
-      });
-      if (!winner) throw error;
-      return update(winner.id);
+      return write();
     }
   }
 

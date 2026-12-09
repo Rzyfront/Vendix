@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { isAlwaysActiveFormat } from '../lib/always-active-formats';
 import { Prisma, print_format_type_enum } from '@prisma/client';
+import { lockTemplateRow } from '../../templates/core/template-row-lock';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -1108,9 +1109,15 @@ export class PrintFormatsService {
   /** Borra una plantilla que nada usa (D7); si algo la usa, 409 con la lista. */
   async deleteLibraryTemplate(storeId: number, organizationId: number, templateId: number) {
     const current = await this.getEditableLibraryTemplate(storeId, organizationId, templateId);
-    const uses = await this.usage.printTemplateUses(organizationId, [current.id], storeId);
-    this.usage.assertNotInUse(uses.get(current.id));
-    await this.storePrisma.withoutScope().print_templates.delete({ where: { id: current.id } });
+    // r9 H11: the uses are counted with the row locked; a format assigned
+    // meanwhile waits on it through its FK and then fails instead of falling
+    // back to the system template in silence.
+    await this.storePrisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      if (!(await lockTemplateRow(tx, 'print_templates', current.id, 'update'))) return;
+      const uses = await this.usage.printTemplateUses(organizationId, [current.id], storeId);
+      this.usage.assertNotInUse(uses.get(current.id));
+      await tx.print_templates.delete({ where: { id: current.id } });
+    });
     await this.versions.forget('print', printLibraryRef(current.id));
     return { id: current.id };
   }

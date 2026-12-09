@@ -36,6 +36,8 @@ function makeRow(overrides: Record<string, unknown> = {}) {
 describe('EmailTemplateLibraryService (QUI-1131)', () => {
   let prisma: {
     email_templates: Record<string, jest.Mock>;
+    $queryRaw: jest.Mock;
+    $transaction: jest.Mock;
   };
   let s3: { signUrl: jest.Mock; getBucketName: jest.Mock };
   let service: EmailTemplateLibraryService;
@@ -48,6 +50,9 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
 
   beforeEach(() => {
     prisma = {
+      // r9 H11: the locked write runs on the same client (template row found).
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 9 }]),
+      $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
       email_templates: {
         findMany: jest.fn().mockResolvedValue([makeRow()]),
         findFirst: jest.fn().mockResolvedValue(makeRow()),
@@ -740,6 +745,18 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       expect(usage.emailUses).toHaveBeenCalledWith([7]);
       expect(usage.assertNotInUse).toHaveBeenCalledWith(uses);
       expect(prisma.email_templates.delete).not.toHaveBeenCalled();
+    });
+
+    it('r9 H11 · cuenta los usos con la fila bloqueada, dentro de la misma transacción que borra', async () => {
+      await service.remove(7);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      const lock = prisma.$queryRaw.mock.calls[0][0] as { text: string; values: unknown[] };
+      expect(lock.text).toBe('SELECT id FROM email_templates WHERE id = $1 FOR UPDATE');
+      expect(lock.values).toEqual([7]);
+      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(usage.emailUses.mock.invocationCallOrder[0]);
+      expect(usage.emailUses.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.email_templates.delete.mock.invocationCallOrder[0],
+      );
     });
 
     it('sin usos activos la elimina como antes', async () => {
