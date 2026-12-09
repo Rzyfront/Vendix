@@ -15,6 +15,8 @@ import {
   ValidateNested,
   IsInt,
   Matches,
+  ValidateBy,
+  ValidationArguments,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { table_status_enum } from '@prisma/client';
@@ -591,10 +593,25 @@ export class CreatePosPaymentDto {
    * total a cobrar. Si llega con elementos, gana sobre el contrato escalar
    * (`store_payment_method_id` + `amount_received` + …); si no llega, el cobro
    * sigue el camino escalar de siempre. Ver `normalizePaymentLegs`.
+   *
+   * Abono (`is_partial_payment: true`): 1..5 tramos — el POS envía el abono
+   * con un solo método como un único tramo. Sin abono se siguen exigiendo 2.
    */
   @IsOptional()
   @IsArray()
-  @ArrayMinSize(2)
+  @ArrayMinSize(1)
+  @ValidateBy({
+    name: 'posPaymentsMinLegs',
+    validator: {
+      validate: (value: unknown, args?: ValidationArguments) =>
+        !Array.isArray(value) ||
+        value.length >= 2 ||
+        (args?.object as CreatePosPaymentDto | undefined)?.is_partial_payment ===
+          true,
+      defaultMessage: () =>
+        'payments must contain at least 2 elements unless is_partial_payment is true',
+    },
+  })
   @ArrayMaxSize(5)
   @ValidateNested({ each: true })
   @Type(() => PaymentLegDto)

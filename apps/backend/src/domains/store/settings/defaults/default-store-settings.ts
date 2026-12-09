@@ -202,8 +202,10 @@ export function getDefaultStoreSettings(): StoreSettings {
         require_email: false,
       },
       default_payment_form: 'contado',
-      // L14: the on-screen keypad is opt-in (off unless the store enables it).
-      show_onscreen_keypad: false,
+      // Existing stores that never saved this key keep the touch keypad (as
+      // before #1794). New stores created from the organization panel save
+      // `false` explicitly, so they start without it.
+      show_onscreen_keypad: true,
     },
     receipts: {
       print_receipt: true,

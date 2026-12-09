@@ -163,6 +163,17 @@ export interface PosReservationContext {
  * An edited or adopted order is never charged as an abono, reservation
  * included: the backend partial plan does not cover adopted orders.
  */
+/**
+ * Touch keypad visibility: shown unless the store turned it off explicitly.
+ * A store that never saved `show_onscreen_keypad` keeps it (behavior before
+ * #1794), so touch terminals without a physical keyboard do not lose it.
+ */
+export function isOnscreenKeypadEnabled(
+  pos: { show_onscreen_keypad?: boolean | null } | null | undefined,
+): boolean {
+  return pos?.show_onscreen_keypad !== false;
+}
+
 export function isAdoptedOrEditedOrder(
   editingOrderId: unknown,
   linkedOrderId: unknown,
@@ -672,12 +683,12 @@ export class PosPaymentStepComponent implements OnInit {
     () => this.settingsFacade.pos()?.enable_schedule_validation ?? false,
   );
   /**
-   * Touch keypad: only when the store enables it (default OFF). Mobile never
-   * shows it (the collector hides it under 768px and the system keyboard is
-   * used).
+   * Touch keypad: shown unless the store turned it off (a missing key keeps it
+   * visible). Mobile never shows it (the collector hides it under 768px and the
+   * system keyboard is used).
    */
-  readonly showOnscreenKeypad = computed(
-    () => this.settingsFacade.pos()?.show_onscreen_keypad === true,
+  readonly showOnscreenKeypad = computed(() =>
+    isOnscreenKeypadEnabled(this.settingsFacade.pos()),
   );
   /**
    * Abono is offered only for a new contado sale charged at the counter: not

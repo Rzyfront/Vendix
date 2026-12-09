@@ -1,6 +1,10 @@
 import { of } from 'rxjs';
 import { signal } from '@angular/core';
-import { PosPaymentStepComponent, isAdoptedOrEditedOrder } from './pos-payment-step.component';
+import {
+  PosPaymentStepComponent,
+  isAdoptedOrEditedOrder,
+  isOnscreenKeypadEnabled,
+} from './pos-payment-step.component';
 
 describe('PosPaymentStepComponent — cobro de una sola sección (S9: un toque en «Cobrar»)', () => {
   const makeStep = (canSubmit: boolean) => {
@@ -188,6 +192,19 @@ describe('isAdoptedOrEditedOrder (abono guard)', () => {
   it('allows a fresh cart', () => {
     expect(isAdoptedOrEditedOrder(null, null)).toBeFalse();
     expect(isAdoptedOrEditedOrder(undefined, undefined)).toBeFalse();
+  });
+});
+
+describe('isOnscreenKeypadEnabled (touch keypad default)', () => {
+  it('keeps the keypad for a store that never saved the setting', () => {
+    expect(isOnscreenKeypadEnabled({})).toBeTrue();
+    expect(isOnscreenKeypadEnabled(null)).toBeTrue();
+    expect(isOnscreenKeypadEnabled(undefined)).toBeTrue();
+  });
+
+  it('shows it when enabled and hides it only when explicitly turned off', () => {
+    expect(isOnscreenKeypadEnabled({ show_onscreen_keypad: true })).toBeTrue();
+    expect(isOnscreenKeypadEnabled({ show_onscreen_keypad: false })).toBeFalse();
   });
 });
 

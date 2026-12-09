@@ -35,6 +35,22 @@ describe('store settings defaults', () => {
     expect((merged as any).app).toBeUndefined();
   });
 
+  it('keeps the touch keypad for stores that never saved show_onscreen_keypad', () => {
+    const merged = mergeStoreSettingsWithDefaults({
+      pos: { allow_anonymous_sales: true },
+    });
+
+    expect(merged.pos.show_onscreen_keypad).toBe(true);
+  });
+
+  it('respects a store that turned the touch keypad off', () => {
+    const merged = mergeStoreSettingsWithDefaults({
+      pos: { show_onscreen_keypad: false },
+    });
+
+    expect(merged.pos.show_onscreen_keypad).toBe(false);
+  });
+
   it('falls back to default section objects when persisted sections are invalid', () => {
     const merged = mergeStoreSettingsWithDefaults({
       pos: null,
