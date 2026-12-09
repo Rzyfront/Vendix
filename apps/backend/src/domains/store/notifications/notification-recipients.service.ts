@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { CUSTOMER_ROLE_NAME } from '../../../common/utils/vendix-user.util';
 
@@ -57,6 +58,19 @@ export class NotificationRecipientsService {
   constructor(private readonly global_prisma: GlobalPrismaService) {}
 
   /**
+   * `user_roles` filter of a role that applies to the store, same rule as
+   * `classify`: assigned to the store, or to the whole organization
+   * (`store_id` null) of a user of the store's organization. The user must be
+   * linked to the store.
+   */
+  private roleScope(store_id: number): Prisma.user_rolesWhereInput {
+    return {
+      OR: [{ store_id }, { store_id: null, users: { organizations: { stores: { some: { id: store_id } } } } }],
+      users: { store_users: { some: { store_id } } },
+    };
+  }
+
+  /**
    * Users linked to the store that hold one of `role_ids` in it: assigned to
    * the store or to its whole organization (`user_roles.store_id` null), same
    * rule as `classify`. Only candidates: `classify` still drops anyone who is
@@ -68,8 +82,7 @@ export class NotificationRecipientsService {
     const assignments = await this.global_prisma.user_roles.findMany({
       where: {
         role_id: { in: ids },
-        OR: [{ store_id }, { store_id: null }],
-        users: { store_users: { some: { store_id } } },
+        ...this.roleScope(store_id),
       },
       select: { user_id: true },
     });
@@ -91,8 +104,7 @@ export class NotificationRecipientsService {
     const assignments = await this.global_prisma.user_roles.findMany({
       where: {
         roles: { name: { in: [...STORE_ADMIN_ROLE_NAMES] } },
-        OR: [{ store_id }, { store_id: null }],
-        users: { store_users: { some: { store_id } } },
+        ...this.roleScope(store_id),
       },
       select: { user_id: true },
     });

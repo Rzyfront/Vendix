@@ -174,11 +174,20 @@ export class NotificationDispatcher {
         }));
       }
 
+      const own = new Set(user_ids);
       if (flow.copies) user_ids = await this.withCopies(input.store_id, user_ids, flow.copies, type);
 
-      const eligible = await this.recipients.classify(input.store_id, user_ids, {
+      // One read for the notice's own people and its copies. Only the own
+      // people may be store customers (`allow_store_customers`, the buyer of
+      // an order): a copy reaches active staff only, the same rule as
+      // `copyRecipients`, so a chosen person who is now just a customer of the
+      // store never gets the bell row, the live event nor the push.
+      const classified = await this.recipients.classify(input.store_id, user_ids, {
         allow_store_customers: input.allow_store_customers,
       });
+      const eligible = new Map(
+        [...classified].filter(([user_id, recipient]) => own.has(user_id) || recipient.kind === 'staff'),
+      );
       const skipped: NotifyRecipientResult[] = user_ids
         .filter((id) => !eligible.has(id))
         .map((user_id) => ({
@@ -259,8 +268,8 @@ export class NotificationDispatcher {
 
   /**
    * Roles y personas que la tienda eligió para recibir también una copia de
-   * este aviso dirigido (QUI-1196, S8.4). Pasan por la misma clasificación que
-   * la persona del aviso: quien ya no es del personal queda fuera. Si los roles
+   * este aviso dirigido (QUI-1196, S8.4). Solo candidatos: `notify` y
+   * `copyRecipients` dejan únicamente al personal activo. Si los roles
    * no se pueden leer, el aviso sale igual a su persona y a las personas
    * elegidas.
    */

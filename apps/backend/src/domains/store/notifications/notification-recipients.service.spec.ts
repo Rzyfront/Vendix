@@ -1,4 +1,4 @@
-import { NotificationRecipientsService } from './notification-recipients.service';
+import { NotificationRecipientsService, STORE_ADMIN_ROLE_NAMES } from './notification-recipients.service';
 
 const STORE_ID = 10;
 const ORG_ID = 1;
@@ -119,15 +119,30 @@ describe('NotificationRecipientsService.userIdsByRoles (QUI-1196)', () => {
     return { service: new NotificationRecipientsService(prisma), userRolesFindMany };
   }
 
+  // r20 H2: a role of the whole organization (`store_id` null) only counts
+  // for a user of the store's organization, same rule as `classify`.
+  const scope = {
+    OR: [
+      { store_id: STORE_ID },
+      { store_id: null, users: { organizations: { stores: { some: { id: STORE_ID } } } } },
+    ],
+    users: { store_users: { some: { store_id: STORE_ID } } },
+  };
+
   it('busca solo asignaciones de esos roles que aplican a ESA tienda y con vínculo a ella', async () => {
     const { service, userRolesFindMany } = buildRoles([{ user_id: 4 }, { user_id: 4 }, { user_id: 9 }, { user_id: null }]);
     expect(await service.userIdsByRoles(STORE_ID, [3, 3, 5])).toEqual([4, 9]);
     expect(userRolesFindMany).toHaveBeenCalledWith({
-      where: {
-        role_id: { in: [3, 5] },
-        OR: [{ store_id: STORE_ID }, { store_id: null }],
-        users: { store_users: { some: { store_id: STORE_ID } } },
-      },
+      where: { role_id: { in: [3, 5] }, ...scope },
+      select: { user_id: true },
+    });
+  });
+
+  it('r20 H2: los administradores siguen la misma regla de tienda y organización', async () => {
+    const { service, userRolesFindMany } = buildRoles([{ user_id: 7 }]);
+    expect(await service.adminUserIds(STORE_ID)).toEqual([7]);
+    expect(userRolesFindMany).toHaveBeenCalledWith({
+      where: { roles: { name: { in: [...STORE_ADMIN_ROLE_NAMES] } }, ...scope },
       select: { user_id: true },
     });
   });

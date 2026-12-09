@@ -353,6 +353,26 @@ describe('NotificationDispatcher.notify', () => {
       expect(sse.pushToUser).toHaveBeenCalledTimes(3);
     });
 
+    it('r20 H2: una copia que hoy solo es cliente de la tienda no recibe fila, SSE ni push; el comprador del aviso sí', async () => {
+      const customer = (user_id: number): NotificationRecipient => ({ user_id, kind: 'customer', email: null, first_name: null });
+      const { dispatcher, classify, notificationsCreate, sse, push } = build({
+        recipients: [customer(1), customer(8), staff(5)],
+        roleUsers: [5],
+        flow: { copies: { role_ids: [3], user_ids: [8] } },
+      });
+      const results = await dispatcher.notify(input({ allow_store_customers: true }));
+      expect(classify).toHaveBeenCalledWith(STORE_ID, [1, 5, 8], { allow_store_customers: true });
+      expect(results.map((r) => [r.user_id, r.status])).toEqual([
+        [8, 'skipped'],
+        [1, 'delivered'],
+        [5, 'delivered'],
+      ]);
+      const reached = (mock: jest.Mock, at: number) => mock.mock.calls.map((c) => c[at]);
+      expect(reached(sse.pushToUser, 1)).toEqual([1, 5]);
+      expect(reached(push.sendToUser, 1)).toEqual([1, 5]);
+      expect(notificationsCreate.mock.calls.map((c) => c[0].data.data.target_user_id)).toEqual([1, 5]);
+    });
+
     it('un aviso a dos personas con una copia: la copia lo recibe una sola vez (S8.4)', async () => {
       const { dispatcher, classify, sse } = build({
         recipients: [staff(1), staff(2), staff(8)],
