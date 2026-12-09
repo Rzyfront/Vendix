@@ -785,7 +785,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     // It writes the bell rows itself, without the stream: no sound.
     bell_sound: false,
   }),
-  admin('pqr_update', 'customers_crm', 'PQR actualizada', 'Cuando se responde una PQR. Llega a las personas que la siguen.', {
+  admin('pqr_update', 'customers_crm', 'PQR actualizada', 'Cuando se responde una PQR. Llega a los administradores de la tienda (dueño, administradores y gerentes).', {
     keywords: ['pqr', 'queja', 'reclamo', 'respuesta'],
     delivery: 'targeted',
     bell_sound: false,

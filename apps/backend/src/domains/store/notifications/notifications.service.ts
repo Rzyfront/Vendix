@@ -160,9 +160,7 @@ export class NotificationsService {
       return notification;
     } catch (error) {
       // Log but don't throw - notifications should never break the main flow
-      console.error(
-        `[NotificationsService] Failed to create notification: ${error.message}`,
-      );
+      this.logger.error(`Failed to create notification: ${(error as Error)?.message}`, (error as Error)?.stack);
       return null;
     }
   }
