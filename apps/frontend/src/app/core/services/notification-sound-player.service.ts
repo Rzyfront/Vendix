@@ -5,7 +5,8 @@ import { NotificationSoundThrottle } from './notification-sound-throttle';
 export class NotificationSoundPlayerService {
   private cache = new Map<string, HTMLAudioElement>();
   private readonly throttle = new NotificationSoundThrottle();
-  private readonly PREVIEW_MS = 1_500;
+  /** Safety cap: notification sounds are short and play in full; a long file stops here. */
+  private readonly PREVIEW_MS = 10_000;
   private previewAudio: HTMLAudioElement | null = null;
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -44,13 +45,16 @@ export class NotificationSoundPlayerService {
   /**
    * «Escuchar» in the settings: plays `url` once at `volume` (0-100), without
    * the anti-spam window of live notifications. A new preview stops the
-   * previous one; each stops by itself after 1.5 s.
+   * previous one; each plays to its end (at most 10 s).
    */
   preview(url: string, volume: number): void {
     this.stopPreview();
     const audio = new Audio(url);
     audio.volume = Math.max(0, Math.min(1, volume / 100));
     this.previewAudio = audio;
+    audio.addEventListener('ended', () => {
+      if (this.previewAudio === audio) this.stopPreview();
+    });
     audio.play().catch(() => {
       // Autoplay blocked until the first interaction with the page — ignore.
     });

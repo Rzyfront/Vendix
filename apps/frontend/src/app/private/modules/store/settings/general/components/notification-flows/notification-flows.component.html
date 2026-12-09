@@ -68,7 +68,7 @@
             type="button"
             class="flex w-full items-center gap-2 rounded-xl bg-surface-secondary px-3 py-2.5 text-left md:px-4"
             [attr.aria-expanded]="isGroupOpen(group.key)"
-            [attr.aria-controls]="'flow-group-' + audience() + '-' + group.key"
+            [attr.aria-controls]="isGroupOpen(group.key) ? 'flow-group-' + audience() + '-' + group.key : null"
             (click)="toggleGroup(group.key)"
           >
             <app-icon
@@ -137,7 +137,7 @@
                       class="flex min-w-0 flex-1 items-start gap-2 text-left disabled:cursor-default"
                       [disabled]="!active"
                       [attr.aria-expanded]="active ? isFlowOpen(flow.key) : null"
-                      [attr.aria-controls]="active ? 'flow-detail-' + flow.key : null"
+                      [attr.aria-controls]="active && isFlowOpen(flow.key) ? 'flow-detail-' + flow.key : null"
                       (click)="toggleFlow(flow)"
                     >
                       <app-icon
@@ -172,7 +172,7 @@
                       </div>
                       <app-toggle
                         [checked]="flow.enabled"
-                        [disabled]="!active || !!flow.lock || row.busy"
+                        [disabled]="!active || (!!flow.lock && flow.enabled) || row.busy"
                         [ariaLabel]="(flow.enabled ? 'Desactivar ' : 'Activar ') + flow.name"
                         (changed)="setEnabled(flow, $event)"
                       />
@@ -202,6 +202,7 @@
                         [emailTemplatesLoaded]="choiceLoaded('email')"
                         [whatsappTemplatesLoaded]="choiceLoaded('whatsapp')"
                         [rolesFailed]="choiceFailed('roles')"
+                        [forbiddenLists]="forbiddenLists()"
                         [draft]="flowDraft(flow.key)"
                         (draftChange)="setFlowDraft(flow.key, $event)"
                         (retryChoices)="retryChoices()"

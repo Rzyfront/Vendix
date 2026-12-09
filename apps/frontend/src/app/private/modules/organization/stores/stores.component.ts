@@ -1071,8 +1071,8 @@ openCreateStoreModal(): void {
 
   /**
    * The per-flow notices live in the store panel: switch there on request and
-   * open Notificaciones. The modal closes only once the switch is confirmed,
-   * so cancelling leaves the person where they were.
+   * open Notificaciones. The modal closes only once the switch succeeded,
+   * so cancelling or a failed switch leaves the person where they were.
    */
   openStoreNotifications(onConfirmed?: () => void): void {
     const store = this.selectedStoreForSettings();
@@ -1145,7 +1145,6 @@ openCreateStoreModal(): void {
       );
 
       if (confirmed) {
-        onConfirmed?.();
         const success =
           await this.environmentSwitchService.performEnvironmentSwitch(
             'STORE_ADMIN',
@@ -1154,6 +1153,9 @@ openCreateStoreModal(): void {
           );
 
         if (success) {
+          // Closing the modal only after a switch that worked keeps it open
+          // (with its state) when the switch fails.
+          onConfirmed?.();
           this.toastService.success(
             `Cambiado al entorno de la tienda "${store.name}"`,
           );
