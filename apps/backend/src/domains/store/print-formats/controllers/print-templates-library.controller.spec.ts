@@ -80,7 +80,7 @@ async function build(found: ReturnType<typeof row> | null, uses: unknown[] = [],
     store_print_format_configs: { findFirst: jest.fn().mockResolvedValue(null) },
     // r9 H11: deleting counts the uses with the row locked inside a transaction.
     $transaction: jest.fn(async (run: (tx: unknown) => Promise<unknown>) =>
-      run({ $queryRaw: jest.fn().mockResolvedValue([{ id: found.id }]), print_templates: printTemplates }),
+      run({ $queryRaw: jest.fn().mockResolvedValue(found ? [{ id: found.id }] : []), print_templates: printTemplates }),
     ),
   };
   const versions = {
