@@ -30,16 +30,22 @@ const ORDER_EVENT_LABELS: Record<string, string> = {
 
 /**
  * Invoice profile versions that froze one of `templateIds` (one query for
- * every template). Every version of a profile counts, not only its current
- * one: an issued invoice reprints with the template frozen in ITS version
- * (`print-gateway.resolveProfileTemplateId`), so deleting a template an old
- * version still names would change a reprint. Shared by the library delete and
- * the store deletion.
+ * every template) and still need it: the profile's CURRENT version (the next
+ * invoice is issued with it) or a version an issued invoice was issued with
+ * (it reprints with the template frozen in ITS version,
+ * `print-gateway.resolveProfileTemplateId`). An older version nobody issued
+ * with does not hold the template: switching the profile to another template
+ * releases it. Shared by the library delete and the store deletion.
+ *
+ * With `viewerStoreId`, a profile of a sister store is named generically and
+ * its id is not exposed (D152); organization profiles (no store) are shared
+ * by every store and keep their name.
  */
 export async function invoiceProfileTemplateUses(
   client: Pick<PrismaClient, 'invoice_profile_versions'>,
   templateIds: number[],
   organizationId?: number,
+  viewerStoreId: number | null = null,
 ): Promise<Map<number, TemplateUse[]>> {
   const uses = new Map<number, TemplateUse[]>();
   if (!templateIds.length) return uses;
@@ -50,28 +56,49 @@ export async function invoiceProfileTemplateUses(
         config: { path: ['format', 'template_id'], equals: templateId },
       })),
     },
-    select: { config: true, profile: { select: { id: true, name: true } } },
+    select: {
+      version: true,
+      config: true,
+      profile: { select: { id: true, name: true, store_id: true, current_version: true } },
+      _count: { select: { invoices: true } },
+    },
   });
   const wanted = new Set(templateIds);
-  const profilesByTemplate = new Map<number, Map<number, string>>();
+  type Holder = { name: string; storeId: number | null; issued: boolean };
+  const profilesByTemplate = new Map<number, Map<number, Holder>>();
   for (const row of versions) {
     const templateId = (row.config as { format?: { template_id?: unknown } } | null)?.format?.template_id;
     if (typeof templateId !== 'number' || !wanted.has(templateId)) continue;
-    const profiles = profilesByTemplate.get(templateId) ?? new Map<number, string>();
-    profiles.set(row.profile.id, row.profile.name);
+    const current = row.version === row.profile.current_version;
+    const issued = row._count.invoices > 0;
+    if (!current && !issued) continue;
+    const profiles = profilesByTemplate.get(templateId) ?? new Map<number, Holder>();
+    const previous = profiles.get(row.profile.id);
+    profiles.set(row.profile.id, {
+      name: row.profile.name,
+      storeId: row.profile.store_id,
+      issued: issued || !!previous?.issued,
+    });
     profilesByTemplate.set(templateId, profiles);
   }
   for (const templateId of templateIds) {
     const profiles = profilesByTemplate.get(templateId);
     if (!profiles) continue;
+    let others = 0;
     uses.set(
       templateId,
-      [...profiles].map(([profileId, name]) => ({
-        kind: 'invoice_profile' as const,
-        ref: String(profileId),
-        label: `Perfil de facturación: ${name}`,
-        active: true,
-      })),
+      [...profiles].map(([profileId, holder]) => {
+        const foreign = viewerStoreId !== null && holder.storeId !== null && holder.storeId !== viewerStoreId;
+        const name = foreign ? 'de otra tienda de la organización' : holder.name;
+        return {
+          kind: 'invoice_profile' as const,
+          ref: foreign ? `other-store-${++others}` : String(profileId),
+          label: foreign
+            ? `Perfil de facturación ${name}${holder.issued ? ' (facturas emitidas)' : ''}`
+            : `Perfil de facturación: ${name}${holder.issued ? ' (facturas emitidas)' : ''}`,
+          active: true,
+        };
+      }),
     );
   }
   return uses;
@@ -179,19 +206,26 @@ export class TemplatesUsageService {
         store: { select: { id: true, name: true } },
       },
     });
+    let others = 0;
     for (const config of configs) {
+      const visible = viewerStoreId === null || config.store.id === viewerStoreId;
       push(config.template_id as number, {
         kind: 'print_format',
-        ref: `${config.store.id}:${config.format_type}`,
-        label:
-          viewerStoreId === null || config.store.id === viewerStoreId
-            ? `Formato de impresión de la tienda ${config.store.name}`
-            : 'Formato de impresión de otra tienda de la organización',
+        // A sister store's id is not exposed either (D152).
+        ref: visible ? `${config.store.id}:${config.format_type}` : `other-store-${++others}`,
+        label: visible
+          ? `Formato de impresión de la tienda ${config.store.name}`
+          : 'Formato de impresión de otra tienda de la organización',
         active: true,
       });
     }
 
-    for (const [templateId, profileUses] of await invoiceProfileTemplateUses(unscoped, templateIds, organizationId)) {
+    for (const [templateId, profileUses] of await invoiceProfileTemplateUses(
+      unscoped,
+      templateIds,
+      organizationId,
+      viewerStoreId,
+    )) {
       profileUses.forEach((use) => push(templateId, use));
     }
     return uses;

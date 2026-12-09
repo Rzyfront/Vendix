@@ -100,7 +100,12 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
     const { service, prisma } = build(0);
     prisma.print_templates.findMany.mockResolvedValue([{ id: 31 }]);
     prisma.invoice_profile_versions.findMany.mockResolvedValue([
-      { config: { format: { template_id: 31 } }, profile: { id: 4, name: 'Principal' } },
+      {
+        version: 2,
+        config: { format: { template_id: 31 } },
+        profile: { id: 4, name: 'Principal', store_id: null, current_version: 2 },
+        _count: { invoices: 0 },
+      },
     ]);
 
     const error: any = await service.remove(12).catch((e) => e);

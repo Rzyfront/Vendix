@@ -112,7 +112,12 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
     const { service, prisma } = build(0);
     prisma.print_templates.findMany.mockResolvedValue([{ id: 31 }]);
     prisma.invoice_profile_versions.findMany.mockResolvedValue([
-      { config: { format: { template_id: 31 } }, profile: { id: 4, name: 'Principal' } },
+      {
+        version: 2,
+        config: { format: { template_id: 31 } },
+        profile: { id: 4, name: 'Principal', store_id: null, current_version: 2 },
+        _count: { invoices: 0 },
+      },
     ]);
 
     const error: any = await service.remove(12).catch((e) => e);
@@ -125,5 +130,23 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
     expect(prisma.template_versions.deleteMany).not.toHaveBeenCalled();
     expect(prisma.print_templates.deleteMany).not.toHaveBeenCalled();
     expect(prisma.stores.delete).not.toHaveBeenCalled();
+  });
+
+  it('r9 H10 · una versión vieja del perfil sin facturas emitidas ya no bloquea el borrado', async () => {
+    const { service, prisma } = build(0);
+    prisma.print_templates.findMany.mockResolvedValue([{ id: 31 }]);
+    prisma.invoice_profile_versions.findMany.mockResolvedValue([
+      {
+        version: 1,
+        config: { format: { template_id: 31 } },
+        profile: { id: 4, name: 'Principal', store_id: null, current_version: 2 },
+        _count: { invoices: 0 },
+      },
+    ]);
+
+    await service.remove(12);
+
+    expect(prisma.print_templates.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
+    expect(prisma.stores.delete).toHaveBeenCalled();
   });
 });

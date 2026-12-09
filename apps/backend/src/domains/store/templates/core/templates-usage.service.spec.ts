@@ -19,15 +19,22 @@ function build(data: {
   workflows?: Array<{ id: number; name: string; status: string; is_enabled: boolean }>;
   configs?: Array<{ template_id: number; format_type: string; is_active: boolean; store: { id: number; name: string } }>;
   /** Every version row the single query returns, with the template its frozen config names. */
-  profileVersions?: Array<{ template_id: number; profile: { id: number; name: string } }>;
+  profileVersions?: Array<{
+    template_id: number;
+    profile: { id: number; name: string; store_id?: number | null; current_version?: number };
+    version?: number;
+    invoices?: number;
+  }>;
 }) {
   const unscoped = {
     store_print_format_configs: { findMany: jest.fn().mockResolvedValue(data.configs ?? []) },
     invoice_profile_versions: {
       findMany: jest.fn(async () =>
         (data.profileVersions ?? []).map((row) => ({
+          version: row.version ?? 1,
           config: { format: { template_id: row.template_id } },
-          profile: row.profile,
+          profile: { store_id: null, current_version: 1, ...row.profile },
+          _count: { invoices: row.invoices ?? 0 },
         })),
       ),
     },
@@ -194,9 +201,44 @@ describe('TemplatesUsageService (QUI-1199 D7)', () => {
       const fromCentro = (await service.printTemplateUses(1, [3, 4], 10)).get(3) ?? [];
       expect(fromCentro.map((use) => [use.ref, use.label, use.active])).toEqual([
         ['10:pos_sale_ticket', 'Formato de impresión de la tienda Centro', true],
-        ['11:pos_sale_ticket', 'Formato de impresión de otra tienda de la organización', true],
+        // r9 H9 · nor is its id exposed.
+        ['other-store-1', 'Formato de impresión de otra tienda de la organización', true],
         ['2', 'Perfil de facturación: POS', true],
       ]);
+    });
+
+    it('r9 H9 · desde una tienda, el perfil de facturación de otra tienda no se nombra ni expone su id', async () => {
+      const { service } = build({
+        profileVersions: [
+          { template_id: 3, profile: { id: 2, name: 'Sede Norte', store_id: 11 } },
+          { template_id: 3, profile: { id: 4, name: 'Centro', store_id: 10 } },
+          { template_id: 3, profile: { id: 6, name: 'Organización', store_id: null } },
+        ],
+      });
+      const fromCentro = (await service.printTemplateUses(1, [3], 10)).get(3) ?? [];
+      expect(fromCentro.map((use) => [use.ref, use.label])).toEqual([
+        ['other-store-1', 'Perfil de facturación de otra tienda de la organización'],
+        ['4', 'Perfil de facturación: Centro'],
+        ['6', 'Perfil de facturación: Organización'],
+      ]);
+      expect(JSON.stringify(fromCentro)).not.toContain('Sede Norte');
+    });
+
+    it('r9 H10 · solo cuenta la versión actual del perfil o una con facturas emitidas', async () => {
+      const { service } = build({
+        profileVersions: [
+          // Old version, nobody issued with it: the profile already moved on.
+          { template_id: 3, version: 1, invoices: 0, profile: { id: 2, name: 'POS', current_version: 2 } },
+          // Old version with issued invoices: they reprint with it.
+          { template_id: 4, version: 1, invoices: 3, profile: { id: 5, name: 'Facturas', current_version: 2 } },
+          // Current version.
+          { template_id: 8, version: 2, invoices: 0, profile: { id: 7, name: 'Mostrador', current_version: 2 } },
+        ],
+      });
+      const uses = await service.printTemplateUses(1, [3, 4, 8], null);
+      expect(uses.get(3)).toBeUndefined();
+      expect(uses.get(4)?.map((use) => use.label)).toEqual(['Perfil de facturación: Facturas (facturas emitidas)']);
+      expect(uses.get(8)?.map((use) => use.label)).toEqual(['Perfil de facturación: Mostrador']);
     });
   });
 
