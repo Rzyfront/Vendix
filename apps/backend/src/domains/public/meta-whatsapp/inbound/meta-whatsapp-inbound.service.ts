@@ -616,6 +616,7 @@ export class MetaWhatsappInboundService {
       store_id,
       reason: 'template_not_approved',
       template_ids,
+      was_approved: true,
     } satisfies NotificationFlowWhatsappDegradedEvent);
   }
 

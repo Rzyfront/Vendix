@@ -1276,6 +1276,7 @@ describe('MetaWhatsappInboundService', () => {
           store_id: 10,
           reason: 'template_not_approved',
           template_ids: [31],
+          was_approved: true,
         });
       });
 

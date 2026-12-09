@@ -46,6 +46,13 @@ export interface NotificationFlowWhatsappDegradedEvent {
    * every flow with WhatsApp.
    */
   template_ids?: number[];
+  /**
+   * `template_ids` were `APPROVED` just before (Meta webhook or sync). One of
+   * them now back in review (`PENDING`, `IN_APPEAL`, e.g. edited in WhatsApp
+   * Manager) stopped sending a flow that worked, so it is marked too; only a
+   * template that was never approved is skipped silently (D70).
+   */
+  was_approved?: boolean;
   /** Flows already known (a send that found the problem); skips the lookup. */
   flow_keys?: string[];
 }
@@ -70,6 +77,12 @@ export interface NotificationFlowWhatsappRestoredEvent {
    * for `template_not_sendable`: any change to the template may have fixed it.
    */
   template_ids?: number[];
+  /**
+   * A send found these flows ready again (`CustomerFlowSenderService`):
+   * their marks are checked again whatever their reason, and `reason` and
+   * `template_ids` are not used.
+   */
+  flow_keys?: string[];
 }
 
 /**

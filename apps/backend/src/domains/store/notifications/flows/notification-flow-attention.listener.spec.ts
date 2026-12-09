@@ -232,6 +232,18 @@ describe('NotificationFlowAttentionListener', () => {
     }
   });
 
+  it('una plantilla que ESTABA aprobada y vuelve a revisión de Meta sí marca el flujo y avisa', async () => {
+    for (const status of ['PENDING', 'IN_APPEAL']) {
+      const { listener, notifications, rows } = build({
+        assignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 21 }],
+        templates: [{ id: 21, ...APPROVED, status }],
+      });
+      await listener.handle({ store_id: STORE, reason: 'template_not_approved', template_ids: [21], was_approved: true });
+      expect(rows.get('order_created')).toMatchObject({ needs_attention: true, attention_reason: 'template_not_approved' });
+      expect(notifications.createForStoreAdmins).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('avisos que la pantalla ya marcó al encenderlos: solo avisa a los administradores', async () => {
     const { listener, prisma, notifications } = build();
     await listener.announce({ store_id: STORE, reason: 'template_not_approved', flow_keys: ['order_created'] });
@@ -416,6 +428,22 @@ describe('NotificationFlowAttentionListener', () => {
         attention_since: null,
       });
       expect(rows.get('order_paid')).toMatchObject({ needs_attention: true, attention_reason: 'template_not_approved' });
+      expect(policy.invalidate).toHaveBeenCalledWith(STORE);
+      expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
+    });
+
+    it('un envío que encontró el flujo listo limpia su marca, sea cual sea el motivo, y solo la de ese flujo', async () => {
+      const { listener, policy, notifications, rows } = build({
+        rows: [
+          marked('order_created', 'template_not_approved'),
+          marked('order_paid', 'template_not_approved'),
+        ],
+        assignments: [ORDER, PAID],
+        templates: [{ id: 21, ...APPROVED }, { id: 99, ...APPROVED }],
+      });
+      await listener.restore({ store_id: STORE, reason: 'template_not_approved', flow_keys: ['order_created'] });
+      expect(rows.get('order_created')).toMatchObject({ needs_attention: false, attention_reason: null });
+      expect(rows.get('order_paid')).toMatchObject({ needs_attention: true });
       expect(policy.invalidate).toHaveBeenCalledWith(STORE);
       expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
     });

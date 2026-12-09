@@ -455,6 +455,7 @@ export class WhatsappTemplatesService {
         store_id: viewer.store_id,
         reason: 'template_not_approved',
         template_ids: noLongerApproved,
+        was_approved: true,
       } satisfies NotificationFlowWhatsappDegradedEvent);
     }
     if (approvedAgain.length) {

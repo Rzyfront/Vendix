@@ -7,10 +7,11 @@ import {
   findCustomerFlowByTemplateScope,
   getNotificationFlow,
 } from './notification-flow-catalog';
-import { connectedWhatsappChannelWhere, waAttentionProblem } from './notification-flow-whatsapp';
+import { connectedWhatsappChannelWhere, waAttentionProblem, waFlowProblem } from './notification-flow-whatsapp';
 import { NotificationFlowPolicyService } from './notification-flow-policy.service';
 import {
   NOTIFICATION_FLOW_ATTENTION_MARKED,
+  NOTIFICATION_FLOW_ATTENTION_REASONS,
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
   NOTIFICATION_FLOW_WHATSAPP_RESTORED,
   type NotificationFlowAttentionMarkedEvent,
@@ -78,6 +79,7 @@ export class NotificationFlowAttentionListener {
       const current = await this.currentProblems(
         event.store_id,
         candidates.map((flow_key) => ({ flow_key, whatsapp_enabled: switches.get(flow_key) ?? null })),
+        new Set(event.was_approved ? (event.template_ids ?? []) : []),
       );
       const marked = new Map<NotificationFlowAttentionReason, string[]>();
       let changed = false;
@@ -102,8 +104,8 @@ export class NotificationFlowAttentionListener {
   async restore(event: NotificationFlowWhatsappRestoredEvent): Promise<void> {
     if (!event?.store_id) return;
     try {
-      let flow_keys: string[] | null = null;
-      if (event.reason !== 'whatsapp_disconnected') {
+      let flow_keys: string[] | null = event.flow_keys?.length ? [...event.flow_keys] : null;
+      if (!flow_keys && event.reason !== 'whatsapp_disconnected') {
         if (!event.template_ids?.length) return;
         const assignments = await this.prisma.template_assignments.findMany({
           where: {
@@ -124,8 +126,9 @@ export class NotificationFlowAttentionListener {
       }
       // A change to a template may also have fixed what kept it from being
       // sent (its files): those flows are checked again with it.
-      const reasons =
-        event.reason === 'whatsapp_disconnected'
+      const reasons = event.flow_keys?.length
+        ? [...NOTIFICATION_FLOW_ATTENTION_REASONS]
+        : event.reason === 'whatsapp_disconnected'
           ? [event.reason]
           : [...new Set<NotificationFlowAttentionReason>([event.reason, 'template_not_sendable'])];
       const rows: MarkedRow[] = await this.prisma.store_notification_flows.findMany({
@@ -177,6 +180,8 @@ export class NotificationFlowAttentionListener {
   private async currentProblems(
     store_id: number,
     rows: AttentionRow[],
+    /** Templates that were approved just before: back in review is a problem too. */
+    was_approved: ReadonlySet<number> = new Set(),
   ): Promise<Map<string, NotificationFlowAttentionReason | null>> {
     const [channels, assignments] = await Promise.all([
       this.prisma.social_channels.findMany({
@@ -226,7 +231,9 @@ export class NotificationFlowAttentionListener {
       problems.set(
         row.flow_key,
         template_ids
-          .map((id) => waAttentionProblem(flow, connected, byId.get(id) ?? null, check_variables))
+          .map((id) =>
+            (was_approved.has(id) ? waFlowProblem : waAttentionProblem)(flow, connected, byId.get(id) ?? null, check_variables),
+          )
           .find((problem) => problem !== null) ?? null,
       );
     }

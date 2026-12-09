@@ -11,8 +11,10 @@ import {
 } from '../notifications/flows/notification-flow-policy.service';
 import {
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  NOTIFICATION_FLOW_WHATSAPP_RESTORED,
   type NotificationFlowAttentionReason,
   type NotificationFlowWhatsappDegradedEvent,
+  type NotificationFlowWhatsappRestoredEvent,
 } from '../notifications/flows/notification-flow-attention.events';
 import type {
   NotificationFlowDefinition,
@@ -183,7 +185,7 @@ export class CustomerFlowSenderService {
         ? // One product template with a problem must not stop the rest: each
           // send checks its own template below; «Requiere atención» only warns.
           flow.channels.whatsapp && effective.whatsapp_switch !== false
-        : effective.whatsapp_enabled;
+        : effective.whatsapp_enabled || this.attentionRecheck(flow, effective);
     if (binding && whatsapp && !request.email_only) {
       result.whatsapp = await this.sendWhatsapp(templated, binding, flow, effective);
     }
@@ -204,14 +206,24 @@ export class CustomerFlowSenderService {
   /**
    * A manual send of a flow the store switched off (the automatic reminder
    * setting) keeps the WhatsApp its assignment sent before the flows, unless
-   * the store switched the flow WhatsApp off or it needs attention. Read
-   * from the gate snapshot, no extra query.
+   * the store switched the flow WhatsApp off. Read from the gate snapshot,
+   * no extra query. A flow that needs attention checks its cause again.
    */
   private manualWhatsappAllowed(
     flow: NotificationFlowDefinition,
     effective: EffectiveNotificationFlow,
   ): boolean {
-    return flow.channels.whatsapp && !effective.needs_attention && effective.whatsapp_switch !== false;
+    return flow.channels.whatsapp && effective.whatsapp_switch !== false;
+  }
+
+  /**
+   * «Requiere atención» stops WhatsApp only while its cause is there. Each
+   * send checks the cause again (`sendWhatsapp`), as sending did before the
+   * flows: a reconnected number or a template approved again sends at once
+   * and clears the mark, even if the webhook that announces it was lost.
+   */
+  private attentionRecheck(flow: NotificationFlowDefinition, effective: EffectiveNotificationFlow): boolean {
+    return effective.needs_attention && flow.channels.whatsapp && effective.whatsapp_switch !== false;
   }
 
   private async sendEmailTemplate(
@@ -291,6 +303,14 @@ export class CustomerFlowSenderService {
         } satisfies NotificationFlowWhatsappDegradedEvent);
       }
       if (problem) return { sent: false, channel: 'whatsapp', reason: problem };
+      if (effective.needs_attention) {
+        // The cause is gone: the listener clears the mark (whatever its reason).
+        this.events.emit(NOTIFICATION_FLOW_WHATSAPP_RESTORED, {
+          store_id: request.storeId,
+          reason: 'template_not_approved',
+          flow_keys: [flow.key],
+        } satisfies NotificationFlowWhatsappRestoredEvent);
+      }
 
       return await this.dispatch.dispatch({
         storeId: request.storeId,

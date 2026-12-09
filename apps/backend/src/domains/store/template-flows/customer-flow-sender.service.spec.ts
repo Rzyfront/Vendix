@@ -246,16 +246,25 @@ describe('CustomerFlowSenderService', () => {
         ]);
       });
 
-      it.each([
-        ['la tienda apagó el WhatsApp del flujo', { whatsapp_enabled: false }],
-        ['el flujo requiere atención', { needs_attention: true }],
-      ])('recordatorio automático apagado y %s: sale el correo, sin WhatsApp', async (_label, row) => {
+      it('recordatorio automático apagado y la tienda apagó el WhatsApp del flujo: sale el correo, sin WhatsApp', async () => {
         const { sender, dispatch } = build({
           settings: reminderOff,
-          flows: [{ flow_key: 'lodging_guest_pre_arrival', ...row }],
+          flows: [{ flow_key: 'lodging_guest_pre_arrival', whatsapp_enabled: false }],
           whatsappAssignment: { store_id: STORE, template_id: 21 },
         });
         expect(await sender.send(request)).toEqual({ send_default_email: true, email: null, whatsapp: null });
+        expect(dispatch.dispatch).not.toHaveBeenCalled();
+      });
+
+      it('recordatorio automático apagado y el flujo requiere atención: revisa la causa; si sigue, sale solo el correo', async () => {
+        const { sender, dispatch } = build({
+          settings: reminderOff,
+          flows: [{ flow_key: 'lodging_guest_pre_arrival', needs_attention: true }],
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+          templateStatus: 'REJECTED',
+        });
+        const result = await sender.send(request);
+        expect(result).toMatchObject({ send_default_email: true, email: null, whatsapp: { sent: false, reason: 'template_not_approved' } });
         expect(dispatch.dispatch).not.toHaveBeenCalled();
       });
 
@@ -653,15 +662,42 @@ describe('CustomerFlowSenderService', () => {
       });
     });
 
-    it('flujo en «Requiere atención»: no envía WhatsApp mientras siga marcado (D70)', async () => {
-      const { sender, dispatch, prisma } = build({
+    it('flujo en «Requiere atención» con la causa todavía presente: no envía WhatsApp y no repite el aviso', async () => {
+      const { sender, dispatch, events } = build({
+        flows: [{ flow_key: 'order_created', needs_attention: true }],
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+        templateStatus: 'REJECTED',
+      });
+      const result = await send(sender, 'order_created');
+      expect(result.whatsapp).toMatchObject({ sent: false, reason: 'template_not_approved' });
+      // Order messages have no default email (D137): nothing else changes.
+      expect(result.send_default_email).toBe(false);
+      expect(dispatch.dispatch).not.toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', expect.anything());
+    });
+
+    it('flujo en «Requiere atención» cuya causa ya no existe (webhook perdido): envía el WhatsApp y pide limpiar la marca', async () => {
+      const { sender, dispatch, events } = build({
         flows: [{ flow_key: 'order_created', needs_attention: true }],
         whatsappAssignment: { store_id: STORE, template_id: 21 },
       });
       const result = await send(sender, 'order_created');
-      expect(result.whatsapp).toBeNull();
-      // Order messages have no default email (D137): nothing else changes.
-      expect(result.send_default_email).toBe(false);
+      expect(result.whatsapp).toEqual({ sent: true, channel: 'whatsapp' });
+      expect(dispatch.dispatch).toHaveBeenCalledWith(expect.objectContaining({ channel: 'whatsapp', templateId: 21 }));
+      expect(events.emit).toHaveBeenCalledWith('notification_flows.whatsapp_restored', {
+        store_id: STORE,
+        reason: 'template_not_approved',
+        flow_keys: ['order_created'],
+      });
+    });
+
+    it('flujo marcado con su WhatsApp apagado por la tienda: no revisa nada ni envía', async () => {
+      const { sender, prisma, dispatch } = build({
+        flows: [{ flow_key: 'order_created', needs_attention: true, whatsapp_enabled: false }],
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+      });
+      expect((await send(sender, 'order_created')).whatsapp).toBeNull();
       expect(prisma.template_assignments.findFirst).not.toHaveBeenCalled();
       expect(dispatch.dispatch).not.toHaveBeenCalled();
     });

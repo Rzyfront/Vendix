@@ -665,6 +665,7 @@ describe('WhatsappTemplatesService', () => {
         store_id: STORE,
         reason: 'template_not_approved',
         template_ids: [2, 1],
+        was_approved: true,
       });
     });
 
