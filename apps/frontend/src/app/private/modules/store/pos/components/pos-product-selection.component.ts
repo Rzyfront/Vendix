@@ -1921,7 +1921,7 @@ export class PosProductSelectionComponent {
    */
   onSearchEnter(): void {
     const current = this.searchQuery().trim();
-    if (!current || current === this.consumedQuery()) return;
+    if (!current || this.consumedQuery.blocks(current)) return;
     if (current !== this.lastLoadedQuery) {
       this.searchSubject$.next(current);
       return;
@@ -1933,7 +1933,10 @@ export class PosProductSelectionComponent {
       this.toastService.info('El primer resultado está agotado');
       return;
     }
-    void this.onAddToCart(rank1);
+    // H8 — mientras el alta sigue en curso, otro Enter con este texto no
+    // agrega otra unidad ni abre el cobro antes de tiempo.
+    this.consumedQuery.beginAdd(current);
+    void this.onAddToCart(rank1).finally(() => this.consumedQuery.endAdd());
   }
 
   /**

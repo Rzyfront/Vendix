@@ -2,7 +2,7 @@ import { WritableSignal, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { PosComponent } from './pos.component';
 import { PosProductSelectionComponent } from './components/pos-product-selection.component';
-import { trackConsumedSearch } from './utils/pos-consumed-search.util';
+import { ConsumedSearch, trackConsumedSearch } from './utils/pos-consumed-search.util';
 
 /**
  * R7 · Enter 1 — the real ways a cashier adds products (search + Enter, card
@@ -27,7 +27,7 @@ describe('POS Enter abre el cobro (R7 · Enter 1)', () => {
   let input: HTMLInputElement;
   let cartQty: WritableSignal<number>;
   let query: WritableSignal<string>;
-  let consumed: () => string | null;
+  let consumed: ConsumedSearch;
   let pos: ShortcutHost;
   let selection: SelectionHost;
   let modes: { quotation: boolean; layaway: boolean; charging: boolean; modal: boolean };
@@ -53,7 +53,7 @@ describe('POS Enter abre el cobro (R7 · Enter 1)', () => {
     selection = Object.create(PosProductSelectionComponent.prototype) as SelectionHost;
     Object.assign(selection, {
       searchQuery: query,
-      consumedQuery: () => consumed(),
+      consumedQuery: consumed,
       lastLoadedQuery: '',
       loading: () => false,
       searching: () => false,
@@ -115,6 +115,37 @@ describe('POS Enter abre el cobro (R7 · Enter 1)', () => {
       expect(pos.onCheckout).toHaveBeenCalledTimes(1);
       expect(second.defaultPrevented).toBeTrue();
       // …and its keyup does not add the rank-1 again.
+      selection.onSearchEnter();
+      expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
+    });
+
+    it('H8: un Enter que llega mientras el alta sigue en curso no agrega otra unidad ni abre el cobro', async () => {
+      let finishAdd: () => void = () => undefined;
+      selection.onAddToCart.and.callFake(
+        () =>
+          new Promise<void>((resolve) => {
+            finishAdd = () => {
+              cartQty.update((q) => q + 1);
+              resolve();
+            };
+          }),
+      );
+      type('coca');
+      (selection as unknown as { lastLoadedQuery: string }).lastLoadedQuery = 'coca';
+      selection.onSearchEnter();
+
+      // Enter #2 before the quantity went up (the add awaits the add-ons lookup).
+      expect(pressEnter(input).defaultPrevented).toBeFalse();
+      selection.onSearchEnter();
+      expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
+      expect(pos.onCheckout).not.toHaveBeenCalled();
+
+      finishAdd();
+      await Promise.resolve();
+      TestBed.tick();
+      // Once the add landed, the same text is consumed: Enter opens the charge.
+      pressEnter(input);
+      expect(pos.onCheckout).toHaveBeenCalledTimes(1);
       selection.onSearchEnter();
       expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
     });
@@ -254,5 +285,28 @@ describe('trackConsumedSearch', () => {
     );
     TestBed.tick();
     expect(consumed()).toBeNull();
+  });
+
+  it('H8: un alta en curso bloquea su texto; si no agregó nada, lo libera', () => {
+    const qty = signal(1);
+    const text = signal('coca');
+    const consumed = TestBed.runInInjectionContext(() =>
+      trackConsumedSearch(qty, text),
+    );
+    TestBed.tick();
+
+    consumed.beginAdd('coca');
+    expect(consumed.blocks('coca')).toBeTrue();
+    expect(consumed.blocks('pepsi')).toBeFalse();
+    consumed.endAdd(); // the add opened a picker: nothing added yet
+    expect(consumed.blocks('coca')).toBeFalse();
+
+    consumed.beginAdd('coca');
+    qty.set(2);
+    consumed.endAdd();
+    expect(consumed.blocks('coca')).toBeTrue();
+    TestBed.tick();
+    expect(consumed()).toBe('coca');
+    expect(consumed.blocks('coca')).toBeTrue();
   });
 });
