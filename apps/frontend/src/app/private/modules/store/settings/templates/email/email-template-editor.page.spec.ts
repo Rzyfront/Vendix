@@ -394,7 +394,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     page().onAction('test');
     await settle();
     expect(service.update).not.toHaveBeenCalled();
-    expect(service.testSend).toHaveBeenCalledWith(5, { customer_id: 31 });
+    expect(service.testSend).toHaveBeenCalledWith(5, { customer_id: 31 }, undefined);
 
     page().sampleData.set({ kind: 'real', customer: { id: 404, name: 'Otro' }, order: null });
     await afterDebounce();
@@ -457,46 +457,31 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(service.update.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ subject: 'Hola' }));
   });
 
-  it('«Enviarme una prueba» guarda primero si hay cambios y avisa a qué correo llegó', async () => {
+  it('r11 H7 · con cambios, la prueba envía el borrador sin guardarlo ni confirmar y avisa a qué correo llegó', async () => {
     await setup();
-    page().onName('Cambio');
+    page().onSubject('Asunto nuevo');
+    page().onPreheader(' Solo hoy ');
+    page().onDesignChanged({ mjml: '<mjml>x</mjml>', html: '<p>nuevo</p>' });
     await afterDebounce();
     page().onAction('test');
     await settle();
     await settle();
-    expect(service.update).toHaveBeenCalled();
-    expect(service.testSend).toHaveBeenCalledWith(5, {});
-    expect(toast.success).toHaveBeenCalledWith('Te enviamos la prueba a yo@tienda.co');
-  });
-
-  it('r6 H20 · con cambios, la prueba pide confirmar que guardar publica en los flujos; al cancelar no guarda ni envía', async () => {
-    await setup();
-    page().onName('Cambio');
-    await afterDebounce();
-    dialog.confirm.and.resolveTo(false);
-    page().onAction('test');
-    await settle();
-    await settle();
-    expect(dialog.confirm).toHaveBeenCalledWith(
-      jasmine.objectContaining({
-        title: 'Guardar y enviarme una prueba',
-        message: jasmine.stringContaining('se publican en los flujos activos'),
-      }),
-    );
+    expect(dialog.confirm).not.toHaveBeenCalled();
     expect(service.update).not.toHaveBeenCalled();
-    expect(service.testSend).not.toHaveBeenCalled();
+    expect(service.testSend).toHaveBeenCalledWith(5, {}, { subject: 'Asunto nuevo', preheader: 'Solo hoy', body_html: '<p>nuevo</p>' });
+    expect(toast.success).toHaveBeenCalledWith('Te enviamos la prueba a yo@tienda.co');
     expect(page().hasUnsavedChanges()).toBeTrue();
   });
 
-  it('r6 H20 · sin cambios la prueba se envía sin confirmar', async () => {
+  it('r6 H20 · sin cambios la prueba envía lo guardado sin confirmar', async () => {
     await setup();
     page().onAction('test');
     await settle();
     expect(dialog.confirm).not.toHaveBeenCalled();
-    expect(service.testSend).toHaveBeenCalledWith(5, {});
+    expect(service.testSend).toHaveBeenCalledWith(5, {}, undefined);
   });
 
-  it('H30: con cambios el botón dice que guarda primero y explica que se publica en los flujos', async () => {
+  it('r11 H7 · con cambios el botón dice que la prueba no guarda ni publica', async () => {
     await setup();
     const action = () =>
       page()
@@ -507,8 +492,8 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
 
     page().onName('Cambio');
     await afterDebounce();
-    expect(action().label).toBe('Guardar y enviarme una prueba');
-    expect(action().title).toContain('se publican en los flujos activos');
+    expect(action().label).toBe('Enviarme una prueba');
+    expect(action().title).toBe('Te envía lo que ves, sin guardarlo: tus cambios no se publican.');
   });
 
   it('la prueba se deshabilita con su motivo en una plantilla inactiva', async () => {
@@ -732,7 +717,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
 
     page().onAction('test');
     await settle();
-    expect(service.testSend).toHaveBeenCalledWith(5, { customer_id: 31, order_id: 905 });
+    expect(service.testSend).toHaveBeenCalledWith(5, { customer_id: 31, order_id: 905 }, undefined);
 
     service.preview.and.returnValue(
       of({ success: true, data: { subject: 's', preheader: '', body_html: '<p>ok</p>', order_found: false } }),

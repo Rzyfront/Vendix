@@ -643,6 +643,26 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       expect(email.sendEmail.mock.calls[0][1]).toBe('[Prueba] Hola María');
     });
 
+    it('r11 H7 · sends the unsaved draft (with its preheader) and stores nothing', async () => {
+      await service.testSend(7, undefined, undefined, {
+        subject: ' Borrador {{customer.first_name}} ',
+        body_html: '<p>Nuevo {{promotion.code}}</p>',
+        preheader: 'Solo hoy',
+      });
+      expect(email.sendEmail.mock.calls[0][1]).toBe('[Prueba] Borrador María');
+      const html = email.sendEmail.mock.calls[0][2] as string;
+      expect(html).toContain('>Solo hoy</div><!--/vendix-preheader--><p>Nuevo NAVIDAD20</p>');
+      expect(prisma.email_templates.update).not.toHaveBeenCalled();
+      expect(versions.record).not.toHaveBeenCalled();
+    });
+
+    it('r11 H7 · a draft with an invalid variable answers the same 422 as saving and sends nothing', async () => {
+      await expect(
+        service.testSend(7, undefined, undefined, { subject: 'Hola', body_html: '<p>{{orden.numero_malo}}</p>' }),
+      ).rejects.toMatchObject({ errorCode: 'TEMPLATE_VARIABLE_INVALID_001' });
+      expect(email.sendEmail).not.toHaveBeenCalled();
+    });
+
     it('fails when the user has no e-mail', async () => {
       globalPrisma.users.findFirst.mockResolvedValue({ email: null });
       await expect(service.testSend(7)).rejects.toMatchObject({

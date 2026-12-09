@@ -96,7 +96,11 @@ export class EmailTemplateLibraryController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: TestSendEmailTemplateDto,
   ) {
-    const result = await this.library.testSend(id, dto.customer_id, dto.order_id);
+    const draft =
+      dto.body_html !== undefined && dto.subject !== undefined
+        ? { subject: dto.subject, body_html: dto.body_html, preheader: dto.preheader }
+        : undefined;
+    const result = await this.library.testSend(id, dto.customer_id, dto.order_id, draft);
     return this.responseService.success(
       result,
       `Te enviamos la prueba a ${result.sent_to}`,

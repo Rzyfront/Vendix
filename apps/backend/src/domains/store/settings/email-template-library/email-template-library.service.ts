@@ -452,13 +452,22 @@ export class EmailTemplateLibraryService {
   /**
    * Sends the SAVED template to the e-mail of the current user, rendered with
    * the data of `customerId` and/or `orderId` (or sample data), subject
-   * prefixed «[Prueba] ».
+   * prefixed «[Prueba] ». With `draft` (r11 H7) it sends the editor's unsaved
+   * content instead, checked like a save (same 422 for invalid variables,
+   * the stored ones tolerated) and never stored: testing a draft does not
+   * publish it.
    */
-  async testSend(id: number, customerId?: number, orderId?: number) {
+  async testSend(
+    id: number,
+    customerId?: number,
+    orderId?: number,
+    draft?: { subject: string; body_html: string; preheader?: string },
+  ) {
     const row = await this.getOwned(id);
     if (!row.is_active) {
       throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_INACTIVE);
     }
+    const content = draft ? this.draftContent(row, draft) : { subject: row.subject, bodyHtml: row.body_html };
     // Before the module the test send already used a real customer with `store:email_templates:write`.
     assertRealSampleDataAccess({ customer_id: customerId, order_id: orderId }, ['store:email_templates:write']);
     // 404 before the hourly quota is spent.
@@ -479,11 +488,11 @@ export class EmailTemplateLibraryService {
 
     const { data } = await this.dataFor(customerId, orderId);
     const published = this.assets.publishImageKeys(
-      row.body_html,
+      content.bodyHtml,
       this.ownKeyPattern(),
     );
     const rendered = renderEmailTemplate(
-      { subject: row.subject, body_html: published, body_text: row.body_text },
+      { subject: content.subject, body_html: published, body_text: row.body_text },
       data,
     );
     const result = await this.email.sendEmail(
@@ -496,6 +505,23 @@ export class EmailTemplateLibraryService {
       throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_TEST_SEND_FAILED);
     }
     return { sent_to: to };
+  }
+
+  /** A draft as `update` would store it (normalized HTML, preheader inside), after its variable check. */
+  private draftContent(
+    row: { subject: string; body_html: string; body_text: string | null; design_json: unknown },
+    draft: { subject: string; body_html: string; preheader?: string },
+  ): { subject: string; bodyHtml: string } {
+    const subject = draft.subject.trim();
+    const preheader = normalizeEmailPreheader(draft.preheader);
+    const contentHtml = this.normalizeHtml(draft.body_html);
+    this.assertVariables(subject, contentHtml, row.body_text, preheader, {
+      subject: row.subject,
+      bodyHtml: stripEmailPreheader(row.body_html),
+      bodyText: row.body_text,
+      preheader: storedEmailPreheader(row.design_json),
+    });
+    return { subject, bodyHtml: withEmailPreheader(contentHtml, preheader) };
   }
 
   /**

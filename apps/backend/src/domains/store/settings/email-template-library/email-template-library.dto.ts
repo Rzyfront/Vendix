@@ -6,6 +6,7 @@ import {
   IsNotEmpty,
   IsObject,
   IsOptional,
+  ValidateIf,
   Min,
   IsString,
   MaxLength,
@@ -134,6 +135,28 @@ export class TestSendEmailTemplateDto {
   @IsInt()
   @Min(1)
   customer_id?: number;
+
+  /**
+   * QUI-1199 (r11 H7) · The editor's unsaved draft, sent as the test instead
+   * of what is saved and never stored: a draft is tested without publishing
+   * it to the flows and campaigns that use the template. With `body_html`,
+   * `subject` is required too (same fields as the preview).
+   */
+  @ValidateIf((dto: TestSendEmailTemplateDto) => dto.body_html !== undefined || dto.subject !== undefined)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  subject?: string;
+
+  @ValidateIf((dto: TestSendEmailTemplateDto) => dto.body_html !== undefined || dto.subject !== undefined)
+  @IsString()
+  @MaxLength(EMAIL_TEMPLATE_HTML_MAX_LENGTH)
+  body_html?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(EMAIL_PREHEADER_MAX_LENGTH)
+  preheader?: string;
 
   /** Same as in the preview: a real order of the store (D93). */
   @IsOptional()

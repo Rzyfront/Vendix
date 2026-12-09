@@ -11,6 +11,7 @@ import {
   EmailTemplatePayload,
   EmailTemplatePreview,
   EmailTemplatePreviewRequest,
+  EmailTemplateTestSendDraft,
   EmailTemplateTestSendRequest,
   EmailTemplateTestSendResult,
 } from './email-templates.interface';
@@ -50,11 +51,15 @@ export class EmailTemplatesService {
     );
   }
 
-  /** Sends the saved template to the current user (optionally with a real customer's and/or order's data). */
-  testSend(id: number, sample: EmailTemplateTestSendRequest = {}) {
-    const body: EmailTemplateTestSendRequest = {
+  /**
+   * Sends the template to the current user (optionally with a real customer's
+   * and/or order's data): the saved one, or `draft` without storing it.
+   */
+  testSend(id: number, sample: EmailTemplateTestSendRequest = {}, draft?: EmailTemplateTestSendDraft) {
+    const body: EmailTemplateTestSendRequest & Partial<EmailTemplateTestSendDraft> = {
       ...(sample.customer_id ? { customer_id: sample.customer_id } : {}),
       ...(sample.order_id ? { order_id: sample.order_id } : {}),
+      ...(draft ?? {}),
     };
     return this.http.post<ApiResponse<EmailTemplateTestSendResult>>(
       `${this.apiUrl}/${id}/test-send`,

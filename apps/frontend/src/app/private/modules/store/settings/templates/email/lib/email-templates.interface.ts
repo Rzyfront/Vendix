@@ -67,6 +67,13 @@ export interface EmailTemplateTestSendRequest {
   order_id?: number;
 }
 
+/** The editor's unsaved content: tested as is, never stored (not published). */
+export interface EmailTemplateTestSendDraft {
+  subject: string;
+  body_html: string;
+  preheader?: string;
+}
+
 export interface EmailTemplateTestSendResult {
   sent_to: string;
 }

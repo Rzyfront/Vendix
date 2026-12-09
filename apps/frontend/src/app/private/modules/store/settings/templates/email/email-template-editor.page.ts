@@ -29,6 +29,7 @@ import {
 import type {
   EmailTemplatePayload,
   EmailTemplatePreview,
+  EmailTemplateTestSendDraft,
 } from './lib/email-templates.interface';
 import { EmailTemplatesService } from './lib/email-templates.service';
 import {
@@ -569,9 +570,10 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
           : !this.html().trim()
             ? 'El correo aún no tiene contenido.'
             : '';
-    // The test sends what is SAVED, so with changes (or a new template) it
-    // saves first, and saving publishes the change in the flows that use it.
-    const savesFirst = this.dirty() || !this.templateId();
+    // Unsaved changes travel with the test and are not stored, so testing
+    // never publishes them (r11 H7). Only a new template is saved first: it
+    // needs an address and nothing uses it yet.
+    const savesFirst = !this.templateId();
     return [
       {
         id: 'test',
@@ -583,8 +585,10 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
         title:
           reason ||
           (savesFirst
-            ? 'Guarda los cambios, que se publican en los flujos activos que usan esta plantilla, y luego te envía la prueba.'
-            : ''),
+            ? 'Guarda la plantilla nueva y te envía la prueba.'
+            : this.dirty()
+              ? 'Te envía lo que ves, sin guardarlo: tus cambios no se publican.'
+              : ''),
       },
     ];
   });
@@ -1017,36 +1021,43 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     }
   }
 
-  /** Sends the saved template to the current user; saves first when needed. */
+  /**
+   * Sends the template to the current user. Unsaved changes go as a draft
+   * that is not stored (nothing is published); a new template is saved first.
+   */
   private async sendTest(): Promise<void> {
     if (this.testing()) return;
-    // Saving publishes the change in the flows that use the template:
-    // said in a confirmation, not only in a `title` a phone never shows.
-    if (this.dirty() && this.templateId()) {
-      const proceed = await this.dialog.confirm({
-        title: 'Guardar y enviarme una prueba',
-        message:
-          'La prueba envía lo guardado, así que primero se guardan tus cambios. Al guardar se publican en los flujos activos que usan esta plantilla.',
-        confirmText: 'Guardar y enviar',
-        cancelText: 'Cancelar',
-      });
-      if (!proceed) return;
-    }
-    if ((this.dirty() || !this.templateId()) && !(await this.save())) return;
+    if (!this.templateId() && !(await this.save())) return;
     const id = this.templateId();
     if (!id) return;
     this.testing.set(true);
+    let draft: EmailTemplateTestSendDraft | undefined;
     try {
+      if (this.dirty()) {
+        // The draft passes the same checks as saving it would.
+        await this.validation.settled();
+        if (!this.canSave()) {
+          const reason = this.saveBlockedReason();
+          if (reason) this.toast.warning(reason);
+          return;
+        }
+        draft = { subject: this.subject().trim(), preheader: this.preheader().trim(), body_html: this.html() };
+      }
       const customerId = sampleCustomerId(this.sampleData());
       const orderId = sampleOrderId(this.sampleData());
       const response = await firstValueFrom(
-        this.service.testSend(id, {
-          ...(customerId ? { customer_id: customerId } : {}),
-          ...(orderId ? { order_id: orderId } : {}),
-        }),
+        this.service.testSend(
+          id,
+          {
+            ...(customerId ? { customer_id: customerId } : {}),
+            ...(orderId ? { order_id: orderId } : {}),
+          },
+          draft,
+        ),
       );
       this.toast.success(`Te enviamos la prueba a ${response.data.sent_to}`);
     } catch (error) {
+      if (draft) this.validation.reportServerIssues(error);
       this.toast.error(parseApiError(error).userMessage);
     } finally {
       this.testing.set(false);
