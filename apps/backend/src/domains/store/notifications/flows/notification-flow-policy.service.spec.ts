@@ -2,6 +2,8 @@ import { Logger } from '@nestjs/common';
 import {
   NOTIFICATION_FLOWS_CACHE_PREFIX,
   NOTIFICATION_FLOWS_CACHE_TTL_SECONDS,
+  NOTIFICATION_FLOWS_LAST_GOOD_PREFIX,
+  NOTIFICATION_FLOWS_LAST_GOOD_TTL_SECONDS,
   NOTIFICATION_FLOWS_REINVALIDATE_MS,
   NotificationFlowPolicyService,
   offersNoSound,
@@ -552,6 +554,24 @@ describe('NotificationFlowPolicyService', () => {
       expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
       findMany.mockRejectedValueOnce(new Error('db down'));
       expect((await service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
+    });
+
+    // A worker that never read the store takes the last configuration any
+    // process read (Redis, 30 days), not the catalog defaults.
+    it('base ilegible en un proceso que nunca leyó la tienda: aplica la última configuración compartida', async () => {
+      const first = build({ rows: [{ flow_key: 'new_order', enabled: false }] });
+      await first.service.resolveEmission(STORE_ID, 'new_order');
+      const shared = first.redis.set.mock.calls.find(
+        (call) => call[0] === `${NOTIFICATION_FLOWS_LAST_GOOD_PREFIX}${STORE_ID}`,
+      );
+      expect(shared?.slice(2)).toEqual(['EX', NOTIFICATION_FLOWS_LAST_GOOD_TTL_SECONDS]);
+
+      const fresh = build({ rowsError: new Error('db down') });
+      fresh.redis.get.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith(NOTIFICATION_FLOWS_LAST_GOOD_PREFIX) ? shared?.[1] : null),
+      );
+      expect((await fresh.service.resolveEmission(STORE_ID, 'new_order')).enabled).toBe(false);
+      expect(fresh.redis.set).not.toHaveBeenCalled();
     });
 
     it('base ilegible: defaults del catálogo (nunca bloquea) y no cachea', async () => {

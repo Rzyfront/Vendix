@@ -22,6 +22,13 @@ import type {
 export const NOTIFICATION_FLOWS_CACHE_PREFIX = 'notif-flows:';
 export const NOTIFICATION_FLOWS_CACHE_TTL_SECONDS = 60;
 /**
+ * Last configuration read from the database, shared by every process and kept
+ * apart from the 60 s cache: a worker that never read the store still applies
+ * it when the database fails, instead of the catalog defaults.
+ */
+export const NOTIFICATION_FLOWS_LAST_GOOD_PREFIX = 'notif-flows:last-good:';
+export const NOTIFICATION_FLOWS_LAST_GOOD_TTL_SECONDS = 30 * 24 * 60 * 60;
+/**
  * Second drop of the cache after a save: an emission that read the
  * database just before the save committed may write the old snapshot back
  * after the first drop. This one removes it.
@@ -428,7 +435,8 @@ export class NotificationFlowPolicyService {
    */
   async invalidate(store_id: number): Promise<void> {
     try {
-      this.remember(store_id, await this.load(store_id));
+      const snapshot = this.remember(store_id, await this.load(store_id));
+      await this.shareLastGood(store_id, snapshot);
     } catch (error) {
       this.logger.warn(
         `Notification flows of store ${store_id} not re-read after a save; the last read stays: ${(error as Error)?.message}`,
@@ -478,20 +486,21 @@ export class NotificationFlowPolicyService {
     try {
       snapshot = await this.load(store_id);
     } catch (error) {
-      const last = this.lastGood.get(store_id);
+      const last = this.lastGood.get(store_id) ?? (await this.sharedLastGood(store_id));
       const reason = (error as Error)?.message;
       if (last) {
         this.logger.warn(`Notification flows of store ${store_id} unreadable; last read configuration applies: ${reason}`);
       } else {
-        // Never read by this process: the catalog defaults may send a flow
-        // the store switched off until the database answers again.
+        // Never read by any process in the last 30 days: the catalog defaults
+        // may send a flow the store switched off until the database answers.
         this.logger.error(
-          `Notification flows of store ${store_id} unreadable and never read by this process; catalog defaults apply (flows the store switched off may go out): ${reason}`,
+          `Notification flows of store ${store_id} unreadable and no last read configuration; catalog defaults apply (flows the store switched off may go out): ${reason}`,
         );
       }
       return last ?? EMPTY_SNAPSHOT;
     }
     this.remember(store_id, snapshot);
+    await this.shareLastGood(store_id, snapshot);
 
     try {
       await this.redis.set(key, JSON.stringify(snapshot), 'EX', NOTIFICATION_FLOWS_CACHE_TTL_SECONDS);
@@ -499,6 +508,29 @@ export class NotificationFlowPolicyService {
       // Without cache the next emission reads the database again.
     }
     return snapshot;
+  }
+
+  /** Keeps a configuration just read from the database for every process (see `NOTIFICATION_FLOWS_LAST_GOOD_PREFIX`). */
+  private async shareLastGood(store_id: number, snapshot: StoreNotificationFlowsSnapshot): Promise<void> {
+    try {
+      await this.redis.set(
+        `${NOTIFICATION_FLOWS_LAST_GOOD_PREFIX}${store_id}`,
+        JSON.stringify(snapshot),
+        'EX',
+        NOTIFICATION_FLOWS_LAST_GOOD_TTL_SECONDS,
+      );
+    } catch {
+      // Only the in-memory copy of this process remains.
+    }
+  }
+
+  private async sharedLastGood(store_id: number): Promise<StoreNotificationFlowsSnapshot | null> {
+    try {
+      const shared = await this.redis.get(`${NOTIFICATION_FLOWS_LAST_GOOD_PREFIX}${store_id}`);
+      return shared ? this.remember(store_id, JSON.parse(shared) as StoreNotificationFlowsSnapshot) : null;
+    } catch {
+      return null;
+    }
   }
 
   private remember(
