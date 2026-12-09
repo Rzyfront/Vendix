@@ -74,12 +74,30 @@ export class PrintFiscalValidatorService {
       return;
     }
 
-    if (!definition) {
+    const missing = this.fiscalMissing(definition);
+    if (!missing) return;
+    if (missing.kind === 'definition') {
       throw new VendixHttpException(
         ErrorCodes.PRINT_FISCAL_STRUCTURE_VIOLATION_001,
         'La definición del formato fiscal no puede ser nula.',
       );
     }
+    throw new VendixHttpException(
+      ErrorCodes.PRINT_FISCAL_STRUCTURE_VIOLATION_001,
+      missing.kind === 'tokens'
+        ? `La plantilla custom fiscal debe incluir obligatoriamente los siguientes elementos DIAN: ${missing.items.join(', ')}.`
+        : `El formato fiscal no puede omitir las siguientes secciones exigidas por la DIAN: ${missing.items.join(', ')}.`,
+    );
+  }
+
+  /**
+   * What a fiscal definition lacks: the DIAN tokens of a custom template, or
+   * the required sections of a structured one (null when nothing is missing).
+   */
+  private fiscalMissing(
+    definition: PrintFormatDefinition | null | undefined,
+  ): { kind: 'definition' } | { kind: 'tokens' | 'sections'; items: string[] } | null {
+    if (!definition) return { kind: 'definition' };
 
     // Si usa plantilla custom, debe contener tokens indispensables de DIAN
     if (definition.custom_template && definition.custom_template.trim().length > 0) {
@@ -95,14 +113,7 @@ export class PrintFiscalValidatorService {
       if (!template.includes('store.tax_id')) {
         missingTokens.push('{{store.tax_id}} (NIT Emisor)');
       }
-
-      if (missingTokens.length > 0) {
-        throw new VendixHttpException(
-          ErrorCodes.PRINT_FISCAL_STRUCTURE_VIOLATION_001,
-          `La plantilla custom fiscal debe incluir obligatoriamente los siguientes elementos DIAN: ${missingTokens.join(', ')}.`,
-        );
-      }
-      return;
+      return missingTokens.length > 0 ? { kind: 'tokens', items: missingTokens } : null;
     }
 
     // Si usa definición estructurada, verificar presencia y activación de secciones obligatorias
@@ -129,12 +140,51 @@ export class PrintFiscalValidatorService {
       missingSectionTypes.push('Resumen de Totales e Impuestos');
     }
 
-    if (missingSectionTypes.length > 0) {
-      throw new VendixHttpException(
-        ErrorCodes.PRINT_FISCAL_STRUCTURE_VIOLATION_001,
-        `El formato fiscal no puede omitir las siguientes secciones exigidas por la DIAN: ${missingSectionTypes.join(', ')}.`,
-      );
+    return missingSectionTypes.length > 0 ? { kind: 'sections', items: missingSectionTypes } : null;
+  }
+
+  /**
+   * QUI-1199 · Every save rule a definition breaks, one id per rule (the
+   * missing DIAN token or section, the ticket's legend). Saving compares these
+   * sets, not the error text: fixing one of two missing sections changes the
+   * message but is not worse than what was stored.
+   */
+  saveComplianceViolations(
+    formatType: print_format_type_enum,
+    definition: PrintFormatDefinition | null | undefined,
+  ): string[] {
+    const violations: string[] = [];
+    if (FISCAL_FORMATS.has(formatType as string)) {
+      const missing = this.fiscalMissing(definition);
+      if (missing?.kind === 'definition') violations.push('definition');
+      else if (missing) violations.push(...missing.items.map((item) => `${missing.kind}:${item}`));
     }
+    if ((formatType as string) === 'pos_sale_ticket' && definition && !this.hasTicketDisclaimer(definition)) {
+      violations.push('ticket_disclaimer');
+    }
+    return violations;
+  }
+
+  /** The POS ticket declares it is not an electronic invoice (see `assertSaveCompliance`). */
+  private hasTicketDisclaimer(definition: PrintFormatDefinition): boolean {
+    const customTemplate = definition?.custom_template;
+    const usesCustomTemplate = typeof customTemplate === 'string' && customTemplate.trim().length > 0;
+    // QUI-1199 (E-P2, D12): `{{ document.non_fiscal_disclaimer }}` con espacios
+    // es la misma variable para el compilador; exigir la forma compacta
+    // bloqueaba guardar tickets cuya leyenda se insertó desde el editor.
+    const hasToken =
+      usesCustomTemplate && /\{\{\s*document\.non_fiscal_disclaimer\s*\}\}/.test(customTemplate);
+    const hasStructuredDisclaimer =
+      !usesCustomTemplate &&
+      (definition?.sections ?? []).some(
+        (section) =>
+          section?.type === 'footer' &&
+          section.enabled === true &&
+          (section.fields ?? []).some(
+            (field) => field?.id === 'f_disclaimer' && field?.enabled === true,
+          ),
+      );
+    return hasToken || hasStructuredDisclaimer;
   }
 
   /**
@@ -156,24 +206,7 @@ export class PrintFiscalValidatorService {
     // habilitado en el footer; custom: substring del token. Cualquier otro
     // formato no fiscal sigue pasando sin chequeos (B.6 intacto).
     if ((formatType as string) === 'pos_sale_ticket') {
-      const customTemplate = definition?.custom_template;
-      const usesCustomTemplate = typeof customTemplate === 'string' && customTemplate.trim().length > 0;
-      // QUI-1199 (E-P2, D12): `{{ document.non_fiscal_disclaimer }}` con espacios
-      // es la misma variable para el compilador; exigir la forma compacta
-      // bloqueaba guardar tickets cuya leyenda se insertó desde el editor.
-      const hasToken =
-        usesCustomTemplate && /\{\{\s*document\.non_fiscal_disclaimer\s*\}\}/.test(customTemplate);
-      const hasStructuredDisclaimer =
-        !usesCustomTemplate &&
-        (definition?.sections ?? []).some(
-          (section) =>
-            section?.type === 'footer' &&
-            section.enabled === true &&
-            (section.fields ?? []).some(
-              (field) => field?.id === 'f_disclaimer' && field?.enabled === true,
-            ),
-        );
-      if (!hasToken && !hasStructuredDisclaimer) {
+      if (!this.hasTicketDisclaimer(definition)) {
         throw new VendixHttpException(
           // Código propio (no el 001 fiscal): el invariante B.6 reserva
           // PRINT_FISCAL_STRUCTURE_VIOLATION_001 a formatos fiscales.

@@ -161,4 +161,17 @@ describe('Ticket POS — flujo de edición completo (E-P9)', () => {
       message: 'No se puede guardar el formato: el orden de las secciones debe ser un número entero.',
     });
   });
+
+  it('r9 H5 · un ticket guardado antes de la regla, sin leyenda, se puede seguir editando (cambiar la letra)', async () => {
+    const legacy = { v: 2, paper: systemDefinition.paper, custom_template: '<h1>{{store.name}}</h1>' };
+    storePrisma.store_print_format_configs.findFirst.mockResolvedValue({
+      id: 1, is_active: true, gateway_enabled: false, template_id: null, overrides: legacy,
+    });
+    await expect(
+      service.updateStoreFormat(10, 3, 'pos_sale_ticket', {
+        overrides: { ...legacy, styles: { font_size_base_pt: 10 } },
+      }),
+    ).resolves.toBeDefined();
+    expect(storePrisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
+  });
 });

@@ -452,6 +452,69 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
     });
   });
 
+  describe('r9 H5 · regla fiscal heredada: «no empeorar» compara reglas, no el texto', () => {
+    const paper = { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 10, copies: 1 };
+    const section = (type: string, enabled = true) => ({ id: `sec_${type}`, type, title: type, enabled, order: 1 });
+    const invoiceBase = {
+      v: 2,
+      paper,
+      sections: [
+        section('fiscal_header'),
+        section('fiscal_cufe_box'),
+        section('fiscal_qr_section'),
+        section('items_table'),
+        section('totals_summary'),
+      ],
+    } as unknown as PrintFormatDefinition;
+    // Stored before the rule: no QR and no totals.
+    const storedOverrides = { v: 2, paper, sections: [section('fiscal_qr_section', false), section('totals_summary', false)] };
+
+    async function buildInvoice() {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: null, overrides: storedOverrides },
+      });
+      const realGateway = Object.create(PrintGatewayService.prototype) as PrintGatewayService;
+      const service = await build(
+        prisma,
+        {
+          resolveBaseDefinition: jest.fn().mockResolvedValue(invoiceBase),
+          mergeDefinition: jest.fn((b, o) => realGateway.mergeDefinition(b, o)),
+        },
+        new PrintFiscalValidatorService(),
+      );
+      return { prisma, service };
+    }
+
+    it('arreglar una de las dos secciones que faltaban se guarda (el mensaje cambió, el formato mejoró)', async () => {
+      const { prisma, service } = await buildInvoice();
+      await expect(
+        service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', {
+          overrides: { v: 2, paper, sections: [section('fiscal_qr_section'), section('totals_summary', false)] },
+        }),
+      ).resolves.toBeDefined();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalled();
+    });
+
+    it('cambiar solo el tamaño de letra conserva lo heredado y se guarda', async () => {
+      const { service } = await buildInvoice();
+      await expect(
+        service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', {
+          overrides: { ...storedOverrides, styles: { font_size_base_pt: 11 } },
+        }),
+      ).resolves.toBeDefined();
+    });
+
+    it('quitar otra sección obligatoria sí responde 422 aunque ya faltaran otras', async () => {
+      const { prisma, service } = await buildInvoice();
+      await expect(
+        service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', {
+          overrides: { v: 2, paper, sections: [...storedOverrides.sections, section('items_table', false)] },
+        }),
+      ).rejects.toMatchObject({ errorCode: 'PRINT_FISCAL_STRUCTURE_VIOLATION_001' });
+      expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('QUI-1199 (P3, D11) — variables del catálogo único al guardar', () => {
     const quotationOverrides = (custom_template: string, sections: unknown[] = []) => ({
       overrides: { v: 2, paper: { format: 'letter' }, sections, custom_template },

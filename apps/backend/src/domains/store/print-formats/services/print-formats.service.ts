@@ -341,8 +341,10 @@ export class PrintFormatsService {
 
   /**
    * Fiscal rules at save time reject only what the stored definition did
-   * not already break (same error before and after): a store whose saved format
-   * predates a rule can still change its font size.
+   * not already break: every rule the draft breaks must already be broken by
+   * what is stored. A store whose saved format predates a rule can still
+   * change its font size, or fix one of two missing sections (the message
+   * changes, the format got better).
    */
   private assertSaveComplianceNoWorse(
     formatType: print_format_type_enum,
@@ -361,13 +363,11 @@ export class PrintFormatsService {
           before = null;
         }
         if (before) {
-          try {
-            this.fiscalValidator.assertSaveCompliance(formatType, before);
-          } catch (previousError) {
-            if (previousError instanceof VendixHttpException && previousError.message === error.message) {
-              this.logger.warn(`Saving ${formatType} with a legacy fiscal error: ${error.message}`);
-              return;
-            }
+          const broken = new Set(this.fiscalValidator.saveComplianceViolations(formatType, before));
+          const now = this.fiscalValidator.saveComplianceViolations(formatType, next);
+          if (now.length > 0 && now.every((rule) => broken.has(rule))) {
+            this.logger.warn(`Saving ${formatType} with legacy fiscal rule(s): ${now.join(', ')}`);
+            return;
           }
         }
         throw error;
