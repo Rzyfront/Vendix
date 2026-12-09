@@ -10,6 +10,40 @@ export interface CompilationResult {
   usedTokens: string[];
 }
 
+/** The tag forms one compilation reads (see `compile`). */
+interface TagSyntax {
+  each: RegExp;
+  if: RegExp;
+  raw: RegExp;
+  helper: RegExp;
+  token: RegExp;
+  /** `{{addons}}` prints its names instead of `[object Object]` (QUI-1199). */
+  listsAsText: boolean;
+}
+
+/** QUI-1199: tags may carry spaces inside the braces (`{{ #if x }}`). */
+const SPACED_TAGS: TagSyntax = {
+  each: /\{\{\s*#each\s+([a-zA-Z0-9_.]+)\s*\}\}([\s\S]*?)\{\{\s*\/each\s*\}\}/g,
+  if: /\{\{\s*#if\s+(!?\s*[a-zA-Z0-9_.]+)\s*\}\}([\s\S]*?)(?:\{\{\s*else\s*\}\}([\s\S]*?))?\{\{\s*\/if\s*\}\}/g,
+  raw: /\{\{\{\s*([@a-zA-Z0-9_.]+)\s*\}\}\}/g,
+  helper: /\{\{\s*(money|date|upper|lower|raw)\s+([@a-zA-Z0-9_.]+)\s*\}\}/g,
+  token: /\{\{\s*([@a-zA-Z0-9_.]+)\s*\}\}/g,
+  listsAsText: true,
+};
+
+/**
+ * The tags exactly as they were read before QUI-1199 (compact, no spaces), for
+ * a saved template that only that rule accepts: it prints as it always did.
+ */
+const COMPACT_TAGS: TagSyntax = {
+  each: /\{\{#each\s+([a-zA-Z0-9_.]+)\}\}([\s\S]*?)\{\{\/each\}\}/g,
+  if: /\{\{#if\s+([!a-zA-Z0-9_.]+)\}\}([\s\S]*?)(?:\{\{else\}\}([\s\S]*?))?\{\{\/if\}\}/g,
+  raw: /\{\{\{([@a-zA-Z0-9_.]+)\}\}\}/g,
+  helper: /\{\{(money|date|upper|lower|raw)\s+([@a-zA-Z0-9_.]+)\}\}/g,
+  token: /\{\{([@a-zA-Z0-9_.]+)\}\}/g,
+  listsAsText: false,
+};
+
 @Injectable()
 export class PrintTemplateCompilerService {
   private readonly logger = new Logger(PrintTemplateCompilerService.name);
@@ -131,19 +165,22 @@ export class PrintTemplateCompilerService {
         `Printing a template with unbalanced spaced block tags as before QUI-1199: ${validation.errors.join('; ')}`,
       );
     }
+    // Such a template compiles with the compact tags it was written for, so it
+    // prints byte for byte as before: a spaced `{{ #if }}` stays text instead
+    // of swallowing up to the first `{{/if}}` (and an opener left unclosed
+    // costs nothing instead of scanning the rest of the template).
+    const syntax = validation.valid ? SPACED_TAGS : COMPACT_TAGS;
 
     const usedTokens: string[] = [];
     let result = template;
 
     // 1. Procesar bloques {{#each collection}}...{{/each}}
-    const eachRegex =
-      /\{\{\s*#each\s+([a-zA-Z0-9_.]+)\s*\}\}([\s\S]*?)\{\{\s*\/each\s*\}\}/g;
-    result = result.replace(eachRegex, (_, collectionPath, innerTemplate) => {
+    result = result.replace(syntax.each, (_, collectionPath, innerTemplate) => {
       usedTokens.push(`each:${collectionPath}`);
       const collection = this.resolvePath(data, collectionPath);
       if (!Array.isArray(collection) || collection.length === 0) {
         if (mode === 'tokenized') {
-          return `<div class="vendix-token-each" data-token="each:${collectionPath}"><span class="vendix-token-pill">#each ${collectionPath}</span>${this.compileInner(innerTemplate, { '@index': 0, '@number': 1 }, usedTokens, mode, tz)}</div>`;
+          return `<div class="vendix-token-each" data-token="each:${collectionPath}"><span class="vendix-token-pill">#each ${collectionPath}</span>${this.compileInner(innerTemplate, { '@index': 0, '@number': 1 }, usedTokens, mode, tz, syntax)}</div>`;
         }
         return '';
       }
@@ -158,16 +195,16 @@ export class PrintTemplateCompilerService {
             '@number': index + 1,
             ...item,
           };
-          return this.compileInner(innerTemplate, itemContext, usedTokens, mode, tz);
+          return this.compileInner(innerTemplate, itemContext, usedTokens, mode, tz, syntax);
         })
         .join('');
     });
 
     // 2. Procesar bloques {{#if condition}}...{{else}}...{{/if}}
-    result = this.processConditionals(result, data, usedTokens);
+    result = this.processConditionals(result, data, usedTokens, syntax);
 
     // 3. Procesar tokens simples y helpers
-    result = this.processTokens(result, data, usedTokens, mode, tz);
+    result = this.processTokens(result, data, usedTokens, mode, tz, syntax);
 
     // 4. Sanitizar HTML contra inyecciones de scripts y handlers maliciosos
     result = this.sanitizeHtml(result);
@@ -282,16 +319,20 @@ export class PrintTemplateCompilerService {
     usedTokens: string[],
     mode: 'dummy' | 'tokenized' = 'dummy',
     tz?: string,
+    syntax: TagSyntax = SPACED_TAGS,
   ): string {
-    let res = this.processConditionals(template, data, usedTokens);
-    res = this.processTokens(res, data, usedTokens, mode, tz);
+    let res = this.processConditionals(template, data, usedTokens, syntax);
+    res = this.processTokens(res, data, usedTokens, mode, tz, syntax);
     return res;
   }
 
-  private processConditionals(template: string, data: any, usedTokens: string[]): string {
-    const ifRegex =
-      /\{\{\s*#if\s+(!?\s*[a-zA-Z0-9_.]+)\s*\}\}([\s\S]*?)(?:\{\{\s*else\s*\}\}([\s\S]*?))?\{\{\s*\/if\s*\}\}/g;
-    return template.replace(ifRegex, (_, conditionExpr, trueBranch, falseBranch = '') => {
+  private processConditionals(
+    template: string,
+    data: any,
+    usedTokens: string[],
+    syntax: TagSyntax = SPACED_TAGS,
+  ): string {
+    return template.replace(syntax.if, (_, conditionExpr, trueBranch, falseBranch = '') => {
       let isNegated = false;
       let path = conditionExpr.trim();
       if (path.startsWith('!')) {
@@ -327,10 +368,10 @@ export class PrintTemplateCompilerService {
     usedTokens: string[],
     mode: 'dummy' | 'tokenized' = 'dummy',
     tz?: string,
+    syntax: TagSyntax = SPACED_TAGS,
   ): string {
     // Soportar {{#raw}}...{{/raw}} o triple llave {{{raw_html}}} para contenido HTML explícito (ej: QR svg o base64 image tag)
-    const rawTokenRegex = /\{\{\{\s*([@a-zA-Z0-9_.]+)\s*\}\}\}/g;
-    let res = template.replace(rawTokenRegex, (_, tokenPath) => {
+    let res = template.replace(syntax.raw, (_, tokenPath) => {
       usedTokens.push(tokenPath);
       if (mode === 'tokenized') {
         return `<span class="vendix-token-pill" data-token="${tokenPath}">&#123;&#123;{ ${tokenPath} }&#125;&#125;</span>`;
@@ -340,8 +381,7 @@ export class PrintTemplateCompilerService {
     });
 
     // Helper tokens: {{helperName path}}
-    const helperRegex = /\{\{\s*(money|date|upper|lower|raw)\s+([@a-zA-Z0-9_.]+)\s*\}\}/g;
-    res = res.replace(helperRegex, (_, helperName, tokenPath) => {
+    res = res.replace(syntax.helper, (_, helperName, tokenPath) => {
       usedTokens.push(`${helperName}:${tokenPath}`);
       if (mode === 'tokenized') {
         return `<span class="vendix-token-pill" data-token="${tokenPath}">&#123;&#123; ${helperName} ${tokenPath} &#125;&#125;</span>`;
@@ -371,14 +411,13 @@ export class PrintTemplateCompilerService {
     });
 
     // Standard tokens: {{path.to.val}}
-    const standardTokenRegex = /\{\{\s*([@a-zA-Z0-9_.]+)\s*\}\}/g;
-    res = res.replace(standardTokenRegex, (_, tokenPath) => {
+    res = res.replace(syntax.token, (_, tokenPath) => {
       usedTokens.push(tokenPath);
       if (mode === 'tokenized') {
         return `<span class="vendix-token-pill" data-token="${tokenPath}">&#123;&#123; ${tokenPath} &#125;&#125;</span>`;
       }
       const val = this.resolvePath(data, tokenPath);
-      return this.escapeHtml(this.listOfNamedAsText(val));
+      return this.escapeHtml(syntax.listsAsText ? this.listOfNamedAsText(val) : val);
     });
 
     return res;

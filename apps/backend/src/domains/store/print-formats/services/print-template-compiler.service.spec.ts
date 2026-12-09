@@ -115,6 +115,19 @@ describe('PrintTemplateCompilerService', () => {
       expect(res.compiled).toBe('<p>{{ #if show }}Hola Mi Tienda</p>');
     });
 
+    it('r9 H1 · una plantilla heredada imprime byte a byte como develop: el «{{ #if }}» con espacios no se come el «{{/if}}» de otro bloque', () => {
+      const tpl = '<p>{{ #if show }}Hola {{#if store.name}}{{store.name}}{{/if}} {{ store.name }}</p>';
+      expect(service.compile(tpl, data).compiled).toBe('<p>{{ #if show }}Hola Mi Tienda {{ store.name }}</p>');
+    });
+
+    it('r9 H1 · miles de aperturas con espacios sin cerrar compilan en tiempo lineal', () => {
+      const tpl = '{{ #if a }}x{{ #each a }}y'.repeat(4000);
+      const started = Date.now();
+      const res = service.compile(tpl, data);
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(res.compiled).toBe(tpl);
+    });
+
     it('r8 H8 · lo que ya fallaba antes sigue fallando: «{{#if}}» compacto sin cerrar', () => {
       expect(() => service.compile('<p>{{#if show}}Hola</p>', data)).toThrow(VendixHttpException);
     });
