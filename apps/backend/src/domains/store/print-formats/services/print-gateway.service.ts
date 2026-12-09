@@ -814,9 +814,10 @@ export class PrintGatewayService {
       // Resolved above: the reprint's own template.
     } else if (templateId) {
       const base = await this.assignableTemplateDefinition(storeId, formatType, templateId);
-      previewDef = !overrides
-        ? base
-        : (normalizeTemplateDefinition(overrides) as unknown as PrintFormatDefinition);
+      previewDef =
+        !overrides || Object.keys(overrides).length === 0
+          ? base
+          : (normalizeTemplateDefinition(overrides) as unknown as PrintFormatDefinition);
     } else if (overrides) {
       const saved = await this.prisma.store_print_format_configs.findFirst({
         where: { store_id: storeId, format_type: formatType },
@@ -832,19 +833,20 @@ export class PrintGatewayService {
     }
 
     // El borrador fusionado pasa por el mismo normalize + AJV que el guardado,
-    // pero sólo bloquea errores del papel (geometría): un borrador a medio
-    // editar (columnas que aún no suman 100, token incompleto) debe seguir
-    // previsualizándose; el guardado aplica la validación completa.
+    // pero sólo bloquea lo que impide dibujarlo: el papel (geometría, también
+    // cuando falta) y los textos por encima del tope del esquema (un borrador
+    // que no se puede guardar tampoco se compila: el costo del compilador
+    // crece con el largo del texto). Un borrador a medio editar (columnas que
+    // aún no suman 100, token incompleto) sigue previsualizándose; el guardado
+    // aplica la validación completa.
     if (!templateSource && overrides && Object.keys(overrides).length > 0) {
       const normalized = normalizeDefinition(previewDef) as Record<string, any>;
       const validation = validatePrintFormatDefinition(normalized);
-      const paperErrors = (validation.errors ?? []).filter((e: any) =>
-        String(e?.instancePath ?? '').startsWith('/paper'),
-      );
-      if (paperErrors.length > 0) {
+      const blocking = (validation.errors ?? []).filter(isPreviewBlockingError);
+      if (blocking.length > 0) {
         throw new VendixHttpException(
           ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-          describeDefinitionErrors(paperErrors, 'No se puede previsualizar el borrador'),
+          describeDefinitionErrors(blocking, 'No se puede previsualizar el borrador'),
           { errors: validation.errors },
         );
       }
@@ -1055,4 +1057,18 @@ export class PrintGatewayService {
 
     return merged;
   }
+}
+
+/** A draft error that keeps the preview from drawing at all (see `preview`). */
+function isPreviewBlockingError(error: {
+  instancePath?: string;
+  keyword?: string;
+  params?: Record<string, unknown>;
+}): boolean {
+  const path = String(error?.instancePath ?? '');
+  return (
+    path.startsWith('/paper') ||
+    (error?.keyword === 'required' && error?.params?.missingProperty === 'paper') ||
+    error?.keyword === 'maxLength'
+  );
 }

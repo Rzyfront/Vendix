@@ -127,6 +127,30 @@ describe('PrintGatewayService.preview — plantilla de la biblioteca', () => {
     expect(result.definition).toBe(composed);
   });
 
+  it('r9 H6 · la plantilla con overrides vacíos se previsualiza tal cual (no responde 500)', async () => {
+    const { service, compose } = await build();
+    const result = await service.preview(10, 'pos_sale_ticket', {}, undefined, undefined, 22);
+    expect(compose.mock.calls[0][0].sections.map((s: { id: string }) => s.id)).toEqual(['lib-22']);
+    expect(result.width_mm).toBe(80);
+  });
+
+  it('r9 H6 · un borrador de plantilla sin papel responde 400 legible, no un TypeError', async () => {
+    const { service, compose } = await build();
+    await expect(
+      service.preview(10, 'pos_sale_ticket', { sections: [] }, undefined, undefined, 22),
+    ).rejects.toMatchObject({ errorCode: 'PRINT_CONFIG_VALIDATION_001' });
+    expect(compose).not.toHaveBeenCalled();
+  });
+
+  it('r9 H1 · un borrador con el texto libre por encima del tope del esquema no se compila (400)', async () => {
+    const { service, compose } = await build();
+    const draft = { paper: definition('x').paper, sections: [], custom_template: '{{ #if a }}x'.repeat(30000) };
+    await expect(
+      service.preview(10, 'pos_sale_ticket', draft, undefined, undefined, 22),
+    ).rejects.toMatchObject({ errorCode: 'PRINT_CONFIG_VALIDATION_001' });
+    expect(compose).not.toHaveBeenCalled();
+  });
+
   it('el borrador de una plantilla que la tienda no ve no se pinta (404)', async () => {
     const { service, compose } = await build();
     await expect(
