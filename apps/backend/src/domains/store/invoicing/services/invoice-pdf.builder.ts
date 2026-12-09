@@ -7,6 +7,10 @@ import { amountToSpanishWords } from '@common/utils/amount-in-words.util';
 import { assertSafeTimezone } from '@common/utils/store-timezone.util';
 import { PrintFormat } from '../../settings/interfaces/store-settings.interface';
 import { resolvePrintGeometry } from '../../print-formats/lib/print-geometry';
+import {
+  measureExactPdfLogo,
+  PDF_LOGO_BESIDE_MAX_RATIO,
+} from '../../print-formats/lib/pdf-logo';
 
 export interface InvoicePdfData {
   // Emisor
@@ -16,6 +20,12 @@ export interface InvoicePdfData {
   company_phone?: string;
   company_email?: string;
   company_logo_buffer?: Buffer;
+  /**
+   * QUI-1200 D1 — ancho exacto del logo en mm (la definición de impresión
+   * tiene `logo.sizing: 'exact'`). Ausente: el logo se dibuja como siempre
+   * (rollo 48 pt, hoja 60×60) para que los PDF de siempre no cambien.
+   */
+  company_logo_width_mm?: number;
   /** Commercial name when it differs from the legal one. */
   company_trade_name?: string;
   /**
@@ -666,7 +676,22 @@ export class InvoicePdfBuilder {
     // On roll paper the issuer block is centred under the logo: there is no
     // horizontal room for a logo-beside-text arrangement.
     if (L.roll) {
-      if (data.company_logo_buffer) {
+      const exact_roll_logo = data.company_logo_buffer
+        ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, L.content)
+        : null;
+      if (data.company_logo_buffer && exact_roll_logo) {
+        try {
+          doc.image(
+            data.company_logo_buffer,
+            L.margin + (L.content - exact_roll_logo.width) / 2,
+            header_y,
+            { width: exact_roll_logo.width, height: exact_roll_logo.height },
+          );
+          doc.y = header_y + exact_roll_logo.height + 4;
+        } catch {
+          // If logo fails to load, skip it silently
+        }
+      } else if (data.company_logo_buffer) {
         const size = Math.min(48, L.content);
         try {
           doc.image(
@@ -718,7 +743,21 @@ export class InvoicePdfBuilder {
       return;
     }
 
-    if (data.company_logo_buffer) {
+    const exact_logo = data.company_logo_buffer
+      ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, L.content)
+      : null;
+    // A wide exact logo leaves no room beside it: the issuer text goes below.
+    const logo_stacked = !!exact_logo && exact_logo.width > L.content * PDF_LOGO_BESIDE_MAX_RATIO;
+    if (data.company_logo_buffer && exact_logo) {
+      try {
+        doc.image(data.company_logo_buffer, L.margin, header_y, {
+          width: exact_logo.width,
+          height: exact_logo.height,
+        });
+      } catch {
+        // If logo fails to load, skip it silently
+      }
+    } else if (data.company_logo_buffer) {
       try {
         doc.image(data.company_logo_buffer, L.margin, header_y, {
           width: 60,
@@ -730,13 +769,20 @@ export class InvoicePdfBuilder {
       }
     }
 
-    const text_x = data.company_logo_buffer ? L.margin + 70 : L.margin;
+    const text_x = exact_logo
+      ? logo_stacked
+        ? L.margin
+        : L.margin + exact_logo.width + 10
+      : data.company_logo_buffer
+        ? L.margin + 70
+        : L.margin;
     const text_width = L.margin + L.content - text_x;
+    const text_y = exact_logo && logo_stacked ? header_y + exact_logo.height + 6 : header_y;
 
     doc
       .font('Helvetica-Bold')
       .fontSize(this.fs(L, 14))
-      .text(data.company_name, text_x, header_y, { width: text_width });
+      .text(data.company_name, text_x, text_y, { width: text_width });
 
     if (
       data.company_trade_name &&
@@ -773,7 +819,12 @@ export class InvoicePdfBuilder {
     }
 
     // Ensure we are past the logo height
-    if (data.company_logo_buffer) {
+    if (exact_logo) {
+      const min_y = header_y + exact_logo.height + 5;
+      if (doc.y < min_y) {
+        doc.y = min_y;
+      }
+    } else if (data.company_logo_buffer) {
       const min_y = header_y + 65;
       if (doc.y < min_y) {
         doc.y = min_y;

@@ -70,9 +70,15 @@ export interface PrintPaperConfig {
 export interface PrintLogoBlock {
   url?: string;
   position?: 'left' | 'center' | 'right' | 'full';
-  /** [print-editor-dsk P1.2] — v2 NEW. */
+  /** [print-editor-dsk P1.2] — v2 NEW. Ancho impreso en mm (QUI-1200 D2). */
   size_mm?: number;
   opacity?: number;
+  /**
+   * QUI-1200 D1. `exact`: `size_mm` es el ancho impreso real. Ausente: modo
+   * anterior (tope de ~17 mm, defecto 14), para que lo guardado imprima igual.
+   * El editor lo escribe al mover el control de tamaño.
+   */
+  sizing?: 'exact';
 }
 
 /** [print-editor-dsk P1.2] — v2 NEW. Tipos permitidos de campos del bloque de empresa. */

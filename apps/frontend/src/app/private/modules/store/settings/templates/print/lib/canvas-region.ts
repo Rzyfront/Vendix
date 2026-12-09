@@ -4,6 +4,7 @@ import {
   PrintFormatDefinition,
   PrintSectionDefinition,
 } from '../../../../../../../core/models/print-formats.model';
+import { PRINT_LOGO_DEFAULT_SIZE_MM } from '../../../../../../../core/lib/print-logo-size';
 
 /**
  * [print-editor-dsk P4.2] Region model for the WYSIWYG canvas.
@@ -40,8 +41,8 @@ export function definitionToRegions(
       label: 'Logo de la Tienda',
       x_mm: 0,
       y_mm: 0,
-      width_mm: definition.logo.size_mm ?? 15,
-      height_mm: definition.logo.size_mm ?? 15,
+      width_mm: definition.logo.size_mm ?? PRINT_LOGO_DEFAULT_SIZE_MM,
+      height_mm: definition.logo.size_mm ?? PRINT_LOGO_DEFAULT_SIZE_MM,
       zIndex: 3,
     });
   }

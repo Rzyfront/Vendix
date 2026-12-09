@@ -7,6 +7,7 @@ import {
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
+import { PRINT_LOGO_DEFAULT_SIZE_MM, resolveExactLogoWidthMm } from '../lib/print-logo-size';
 import { FISCAL_FORMATS } from './print-fiscal-validator.service';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
@@ -411,6 +412,63 @@ export class PrintLayoutComposerService {
     }
   }
 
+  /**
+   * Marcado del logo del encabezado (normal y fiscal comparten este helper).
+   *
+   * QUI-1200 D1/D2 — dos modos:
+   *  - Sin `logo.sizing` (todo lo guardado antes de QUI-1200 y las plantillas
+   *    de fábrica): modo anterior byte a byte. `size_mm ?? 14` se convierte a
+   *    px y se acota a [8, 64] como `max-height`/`max-width`; el tamaño real
+   *    depende de los píxeles del archivo. Congelado por
+   *    `print-output-parity.spec.ts`.
+   *  - `sizing: 'exact'`: `size_mm` es el ANCHO impreso en mm (conserva
+   *    proporción, agranda y achica), acotado al ancho de contenido del papel
+   *    (rollo 58 mm → 48 mm). `full` = ancho completo.
+   */
+  private renderLogoMarkup(
+    definition: PrintFormatDefinition,
+    logoUrl: string | undefined,
+    mode: 'dummy' | 'tokenized',
+  ): string {
+    const defLogoBlock = definition.logo;
+    // El defecto SIN posición explícita depende del papel: en rollo
+    // térmico (`paper.is_roll`) el logo es el encabezado del tiquete y va
+    // centrado, igual que el resto del header (`header_alignment` por
+    // defecto ya cae a `center` en rollo, ver `renderStyles`). En hoja
+    // (carta/A4) el defecto sigue siendo izquierda, como antes. Un
+    // `position` explícito en la definición SIEMPRE gana — esto sólo
+    // decide qué pasa cuando la plantilla no lo declaró.
+    const pos = defLogoBlock?.position || (definition.paper?.is_roll ? 'center' : 'left');
+    const sizeMm = typeof defLogoBlock?.size_mm === 'number' ? defLogoBlock.size_mm : PRINT_LOGO_DEFAULT_SIZE_MM;
+    const opacity = typeof defLogoBlock?.opacity === 'number' ? defLogoBlock.opacity : 100;
+    const opacityCss = `opacity: ${Math.max(0, Math.min(100, opacity)) / 100}`;
+    let styleParts: string[];
+    const exactWidthMm = resolveExactLogoWidthMm(
+      defLogoBlock,
+      this.resolveDocumentGeometry(definition.paper).content_width_mm,
+    );
+    if (exactWidthMm !== null) {
+      const width = pos === 'full' ? '100%' : `${exactWidthMm}mm`;
+      styleParts = [`width: ${width}`, 'height: auto', 'max-width: 100%', opacityCss];
+    } else {
+      const maxPx = pos === 'full' ? '100%' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
+      const heightPx = pos === 'full' ? 'auto' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
+      styleParts = [`max-height: ${heightPx}`, `max-width: ${maxPx}`, opacityCss];
+    }
+    const alignStyle =
+      pos === 'center' ? 'text-align: center;' : pos === 'right' ? 'text-align: right;' : 'text-align: left;';
+    if (mode === 'tokenized') {
+      return `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><span class="vendix-token-pill" data-token="store.logo_url">&#123;&#123; store.logo_url &#125;&#125;</span></div>`;
+    }
+    if (!logoUrl) return '';
+    // [print-fiscal-gate P6] — `data-image-preset="logo-print"` marca la
+    // imagen para que el driver de la térmica (o el navegador) la imprima
+    // al ancho nativo del papel y, cuando exista una versión monocroma en
+    // S3, la prefiera. Sin este hint, las impresoras térmicas reescalan
+    // el logo al límite de píxeles que el navegador decida y sale borroso.
+    return `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><img src="${this.compiler.escapeHtml(logoUrl)}" alt="Logo" data-image-preset="logo-print" style="${styleParts.join('; ')}; object-fit: contain; image-rendering: -webkit-optimize-contrast;" /></div>`;
+  }
+
   private renderHeaderSection(
     section: any,
     definition: PrintFormatDefinition,
@@ -452,35 +510,7 @@ export class PrintLayoutComposerService {
     const showLogo = mode === 'tokenized' || this.isFieldActive(section, 'f_logo');
     let logo = '';
     if ((logoUrl || mode === 'tokenized') && showLogo) {
-      // El defecto SIN posición explícita depende del papel: en rollo
-      // térmico (`paper.is_roll`) el logo es el encabezado del tiquete y va
-      // centrado, igual que el resto del header (`header_alignment` por
-      // defecto ya cae a `center` en rollo, ver `renderStyles`). En hoja
-      // (carta/A4) el defecto sigue siendo izquierda, como antes. Un
-      // `position` explícito en la definición SIEMPRE gana — esto sólo
-      // decide qué pasa cuando la plantilla no lo declaró.
-      const pos = defLogoBlock?.position || (definition.paper?.is_roll ? 'center' : 'left');
-      const sizeMm = typeof defLogoBlock?.size_mm === 'number' ? defLogoBlock.size_mm : 14;
-      const opacity = typeof defLogoBlock?.opacity === 'number' ? defLogoBlock.opacity : 100;
-      const maxPx = pos === 'full' ? '100%' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
-      const heightPx = pos === 'full' ? 'auto' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
-      const styleParts = [
-        `max-height: ${heightPx}`,
-        `max-width: ${maxPx}`,
-        `opacity: ${Math.max(0, Math.min(100, opacity)) / 100}`,
-      ];
-      const alignStyle =
-        pos === 'center' ? 'text-align: center;' : pos === 'right' ? 'text-align: right;' : 'text-align: left;';
-      if (mode === 'tokenized') {
-        logo = `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><span class="vendix-token-pill" data-token="store.logo_url">&#123;&#123; store.logo_url &#125;&#125;</span></div>`;
-      } else if (logoUrl) {
-        // [print-fiscal-gate P6] — `data-image-preset="logo-print"` marca la
-        // imagen para que el driver de la térmica (o el navegador) la imprima
-        // al ancho nativo del papel y, cuando exista una versión monocroma en
-        // S3, la prefiera. Sin este hint, las impresoras térmicas reescalan
-        // el logo al límite de píxeles que el navegador decida y sale borroso.
-        logo = `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><img src="${this.compiler.escapeHtml(logoUrl)}" alt="Logo" data-image-preset="logo-print" style="${styleParts.join('; ')}; object-fit: contain; image-rendering: -webkit-optimize-contrast;" /></div>`;
-      }
+      logo = this.renderLogoMarkup(definition, logoUrl, mode);
     }
 
     const isNameActive = this.isFieldActive(section, 'store_name') && this.isFieldActive(section, 'f_name');
@@ -568,23 +598,7 @@ export class PrintLayoutComposerService {
     let logo = '';
     const showFiscalLogo = mode === 'tokenized' || this.isFieldActive(section, 'f_logo');
     if ((logoUrl || mode === 'tokenized') && showFiscalLogo) {
-      const pos = defLogoBlock?.position || (definition.paper?.is_roll ? 'center' : 'left');
-      const sizeMm = typeof defLogoBlock?.size_mm === 'number' ? defLogoBlock.size_mm : 14;
-      const opacity = typeof defLogoBlock?.opacity === 'number' ? defLogoBlock.opacity : 100;
-      const maxPx = pos === 'full' ? '100%' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
-      const heightPx = pos === 'full' ? 'auto' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
-      const styleParts = [
-        `max-height: ${heightPx}`,
-        `max-width: ${maxPx}`,
-        `opacity: ${Math.max(0, Math.min(100, opacity)) / 100}`,
-      ];
-      const alignStyle =
-        pos === 'center' ? 'text-align: center;' : pos === 'right' ? 'text-align: right;' : 'text-align: left;';
-      if (mode === 'tokenized') {
-        logo = `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><span class="vendix-token-pill" data-token="store.logo_url">&#123;&#123; store.logo_url &#125;&#125;</span></div>`;
-      } else if (logoUrl) {
-        logo = `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><img src="${this.compiler.escapeHtml(logoUrl)}" alt="Logo" data-image-preset="logo-print" style="${styleParts.join('; ')}; object-fit: contain; image-rendering: -webkit-optimize-contrast;" /></div>`;
-      }
+      logo = this.renderLogoMarkup(definition, logoUrl, mode);
     }
 
     const isNameActive = this.isFieldActive(section, 'store_name') && this.isFieldActive(section, 'f_name');

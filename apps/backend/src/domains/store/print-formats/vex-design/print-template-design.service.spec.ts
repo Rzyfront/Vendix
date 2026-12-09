@@ -135,7 +135,8 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
     );
     const definition = applied.ok ? applied.document.definition : {};
     expect(definition.v).toBe(2);
-    expect(definition.logo).toEqual({ url: STORE_LOGO, position: 'center', size_mm: 30 });
+    // QUI-1200 D1: changing size_mm moves the logo to exact sizing.
+    expect(definition.logo).toEqual({ url: STORE_LOGO, position: 'center', size_mm: 30, sizing: 'exact' });
 
     const undone = await service.discardLast(22, 1);
     expect(undone).toEqual(expect.objectContaining({ ok: true, history_depth: 0, can_discard: false }));
@@ -268,6 +269,35 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
       'x',
     );
     expect(invented.ok && invented.document.definition.logo).toEqual({ position: 'center' });
+  });
+
+  /**
+   * QUI-1200 D1 · Historia: le pido a Vex «el logo más grande»; desde entonces
+   * el logo imprime a su tamaño real. Si Vex solo lo mueve, el logo conserva el
+   * modo anterior y sigue imprimiendo igual que antes.
+   */
+  it('QUI-1200 · cambiar size_mm pasa el logo a tamaño exacto; moverlo conserva el modo', async () => {
+    await open();
+    const moved = await service.apply(
+      22,
+      1,
+      { ...posTicket(), logo: { url: STORE_LOGO, position: 'right', size_mm: 20 } },
+      'Logo a la derecha',
+    );
+    expect(moved.ok && moved.document.definition.logo).toEqual({ url: STORE_LOGO, position: 'right', size_mm: 20 });
+
+    const bigger = await service.apply(
+      22,
+      1,
+      { ...posTicket(), logo: { url: STORE_LOGO, position: 'right', size_mm: 60 } },
+      'Logo de 60 mm',
+    );
+    expect(bigger.ok && bigger.document.definition.logo).toEqual({
+      url: STORE_LOGO,
+      position: 'right',
+      size_mm: 60,
+      sizing: 'exact',
+    });
   });
 
   it('read informa si el borrador pasaría el guardado y lista también lo heredado (r7 H7)', async () => {

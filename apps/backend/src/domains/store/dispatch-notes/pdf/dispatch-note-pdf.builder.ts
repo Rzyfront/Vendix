@@ -7,6 +7,10 @@
 // dispatch-routes/route-flow/pdf-export.service.ts.
 import * as PDFKitNs from 'pdfkit';
 import { DispatchTransporter } from '../utils/dispatch-transporter.util';
+import {
+  measureExactPdfLogo,
+  PDF_LOGO_BESIDE_MAX_RATIO,
+} from '../../print-formats/lib/pdf-logo';
 const PDFDocument: typeof import('pdfkit') =
   ((PDFKitNs as unknown as { default?: typeof import('pdfkit') }).default ??
     PDFKitNs) as typeof import('pdfkit');
@@ -40,6 +44,11 @@ export interface DispatchNotePdfData {
   company_phone?: string;
   company_email?: string;
   company_logo_buffer?: Buffer;
+  /**
+   * QUI-1200 D1 — ancho exacto del logo en mm (`logo.sizing: 'exact'` en la
+   * definición de impresión). Ausente: logo 60×60 como siempre.
+   */
+  company_logo_width_mm?: number;
 
   // Dirección de salida (origen físico del despacho)
   origin_location_name?: string;
@@ -172,7 +181,21 @@ export class DispatchNotePdfBuilder {
   ): void {
     const header_y = MARGIN;
 
-    if (data.company_logo_buffer) {
+    const exact_logo = data.company_logo_buffer
+      ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, CONTENT_WIDTH)
+      : null;
+    // A wide exact logo leaves no room beside it: the issuer text goes below.
+    const logo_stacked = !!exact_logo && exact_logo.width > CONTENT_WIDTH * PDF_LOGO_BESIDE_MAX_RATIO;
+    if (data.company_logo_buffer && exact_logo) {
+      try {
+        doc.image(data.company_logo_buffer, MARGIN, header_y, {
+          width: exact_logo.width,
+          height: exact_logo.height,
+        });
+      } catch {
+        // If logo fails to render, skip it silently.
+      }
+    } else if (data.company_logo_buffer) {
       try {
         doc.image(data.company_logo_buffer, MARGIN, header_y, {
           width: 60,
@@ -184,13 +207,20 @@ export class DispatchNotePdfBuilder {
       }
     }
 
-    const text_x = data.company_logo_buffer ? MARGIN + 70 : MARGIN;
+    const text_x = exact_logo
+      ? logo_stacked
+        ? MARGIN
+        : MARGIN + exact_logo.width + 10
+      : data.company_logo_buffer
+        ? MARGIN + 70
+        : MARGIN;
+    const text_y = exact_logo && logo_stacked ? header_y + exact_logo.height + 6 : header_y;
 
     doc
       .font('Helvetica-Bold')
       .fontSize(14)
       .fillColor('#000000')
-      .text(data.company_name, text_x, header_y);
+      .text(data.company_name, text_x, text_y);
 
     doc
       .font('Helvetica')
@@ -209,7 +239,10 @@ export class DispatchNotePdfBuilder {
     }
 
     // Ensure we clear the logo height before continuing.
-    if (data.company_logo_buffer) {
+    if (exact_logo) {
+      const min_y = header_y + exact_logo.height + 5;
+      if (doc.y < min_y) doc.y = min_y;
+    } else if (data.company_logo_buffer) {
       const min_y = header_y + 65;
       if (doc.y < min_y) doc.y = min_y;
     }

@@ -137,6 +137,11 @@
           "minimum": 0,
           "maximum": 100,
           "description": "Opacidad 0-100. 0 = invisible, 100 = opaco. Default 100."
+        },
+        "sizing": {
+          "type": "string",
+          "enum": ["exact"],
+          "description": "QUI-1200 D1. `exact` = `size_mm` es el ancho impreso real (agranda y achica, acotado al ancho imprimible). Ausente = modo anterior (tope 64 px, defecto 14 mm), para que lo guardado imprima igual."
         }
       }
     },

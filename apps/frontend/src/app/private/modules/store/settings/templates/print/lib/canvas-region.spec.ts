@@ -132,3 +132,20 @@ describe('canvas-region — definitionToRegions / regionsToDelta (P4.2)', () => 
     expect(delta).toEqual({});
   });
 });
+/**
+ * QUI-1200 P3 (D1) · La región del logo en el lienzo usa el mismo defecto que
+ * la impresión y el panel (14 mm), no 15.
+ */
+describe('canvas-region — logo (QUI-1200 P3)', () => {
+  const paper = { format: 'letter', width_mm: 216, is_roll: false, copies: 1 } as PrintFormatDefinition['paper'];
+
+  it('sin size_mm usa 14 mm', () => {
+    const regions = definitionToRegions({ paper, logo: {}, sections: [] });
+    expect(regions.find((r) => r.kind === 'logo')).toEqual(jasmine.objectContaining({ width_mm: 14 }));
+  });
+
+  it('con size_mm usa el valor guardado', () => {
+    const regions = definitionToRegions({ paper, logo: { size_mm: 40, sizing: 'exact' }, sections: [] });
+    expect(regions.find((r) => r.kind === 'logo')).toEqual(jasmine.objectContaining({ width_mm: 40 }));
+  });
+});

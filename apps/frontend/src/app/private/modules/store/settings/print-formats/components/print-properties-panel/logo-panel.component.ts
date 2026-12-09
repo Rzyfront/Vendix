@@ -6,6 +6,13 @@ import {
   PrintLogoBlock,
 } from '../../../../../../../core/models/print-formats.model';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import { resolvePrintGeometry } from '../../../../../../../core/lib/print-geometry';
+import {
+  PRINT_LOGO_DEFAULT_SIZE_MM,
+  PRINT_LOGO_LEGACY_MAX_MM,
+  PRINT_LOGO_MAX_SIZE_MM,
+  PRINT_LOGO_MIN_SIZE_MM,
+} from '../../../../../../../core/lib/print-logo-size';
 
 @Component({
   selector: 'app-print-logo-panel',
@@ -62,6 +69,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
             <button
               type="button"
               (click)="updatePosition(p.value)"
+              [attr.aria-pressed]="(logo().position || 'left') === p.value"
               [class.bg-primary-500]="(logo().position || 'left') === p.value"
               [class.text-white]="(logo().position || 'left') === p.value"
               [class.bg-surface-secondary]="(logo().position || 'left') !== p.value"
@@ -75,30 +83,54 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
         </div>
       </div>
 
-      <!-- Size mm -->
+      <!-- Size mm (QUI-1200 D1/D2: ancho impreso real) -->
       <div>
         <div class="flex items-center justify-between mb-1">
-          <label class="block text-[11px] font-medium text-text-secondary">
-            Tamaño Máximo (mm)
+          <label for="print-logo-size" class="block text-[11px] font-medium text-text-secondary">
+            Tamaño (ancho en mm)
           </label>
-          <span class="text-[10px] font-mono text-primary-500 font-bold">
-            {{ logo().size_mm ?? 20 }} mm
+          <span class="text-[10px] font-mono text-primary-500 font-bold" data-testid="logo-size-value">
+            {{ isFullWidth() ? 'Ancho completo' : sizeMm() + ' mm' }}
           </span>
         </div>
         <input
+          id="print-logo-size"
           type="range"
-          min="5"
-          max="80"
+          [min]="minSize"
+          [max]="maxSize"
           step="1"
-          [ngModel]="logo().size_mm ?? 20"
+          [ngModel]="sizeMm()"
           (ngModelChange)="updateSize($event)"
-          class="w-full accent-primary-500 cursor-pointer"
+          [disabled]="isFullWidth()"
+          [attr.aria-valuetext]="sizeMm() + ' milímetros'"
+          data-testid="logo-size-range"
+          class="w-full accent-primary-500 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
         />
         <div class="flex justify-between text-[9px] text-text-tertiary font-mono">
-          <span>5mm (Icono)</span>
-          <span>20mm (Estándar)</span>
-          <span>80mm (Banner)</span>
+          <span>{{ minSize }} mm</span>
+          <span>{{ defaultSize }} mm (predeterminado)</span>
+          <span>{{ maxSize }} mm</span>
         </div>
+        @if (isFullWidth()) {
+          <p class="mt-1.5 text-[11px] text-text-secondary leading-relaxed" data-testid="logo-full-width-note">
+            Con «Ancho» el logo ocupa todo el ancho imprimible del papel.
+          </p>
+        } @else if (paperMaxMm() < maxSize) {
+          <p class="mt-1.5 text-[11px] text-text-secondary leading-relaxed" data-testid="logo-paper-max-note">
+            En este papel el logo imprime como máximo a {{ paperMaxMm() }} mm de ancho.
+          </p>
+        }
+        @if (isLegacySizing()) {
+          <div
+            class="mt-2 p-2 rounded-lg bg-surface-secondary border border-border flex items-start gap-2"
+            data-testid="logo-legacy-sizing-note"
+          >
+            <app-icon name="info" [size]="14" class="text-primary-500 shrink-0 mt-0.5"></app-icon>
+            <p class="text-[11px] text-text-secondary leading-relaxed">
+              Este logo usa el tamaño anterior (máximo {{ legacyMaxMm }} mm). Al cambiarlo pasará a imprimirse al tamaño exacto.
+            </p>
+          </div>
+        }
       </div>
 
       <!-- Opacity -->
@@ -160,9 +192,30 @@ export class PrintLogoPanelComponent {
     { value: 'full', label: 'Ancho', icon: 'maximize' },
   ];
 
+  readonly minSize = PRINT_LOGO_MIN_SIZE_MM;
+  readonly maxSize = PRINT_LOGO_MAX_SIZE_MM;
+  readonly defaultSize = PRINT_LOGO_DEFAULT_SIZE_MM;
+  readonly legacyMaxMm = PRINT_LOGO_LEGACY_MAX_MM;
+
   readonly logo = computed<PrintLogoBlock>(() => {
     return this.definition().logo ?? {};
   });
+
+  /** Valor efectivo: el mismo con el que imprime el compositor (`size_mm ?? 14`). */
+  readonly sizeMm = computed(() => {
+    const size = this.logo().size_mm;
+    return typeof size === 'number' ? size : PRINT_LOGO_DEFAULT_SIZE_MM;
+  });
+
+  readonly isFullWidth = computed(() => this.logo().position === 'full');
+
+  /** Sin `sizing: 'exact'` el logo imprime en el modo anterior (QUI-1200 D1). */
+  readonly isLegacySizing = computed(() => this.logo().sizing !== 'exact');
+
+  /** Ancho de contenido del papel: el compositor nunca imprime el logo más ancho. */
+  readonly paperMaxMm = computed(() =>
+    Math.floor(resolvePrintGeometry(this.definition().paper).content_width_mm),
+  );
 
   emit(next: PrintFormatDefinition): void {
     this.definitionChanged.emit(next);
@@ -181,9 +234,13 @@ export class PrintLogoPanelComponent {
     this.withLogo({ position });
   }
 
+  /** Mover el control pasa el logo al tamaño exacto (QUI-1200 D1). */
   updateSize(value: number): void {
-    const size_mm = Math.max(5, Math.min(80, Math.round(Number(value) || 20)));
-    this.withLogo({ size_mm });
+    const size_mm = Math.max(
+      PRINT_LOGO_MIN_SIZE_MM,
+      Math.min(PRINT_LOGO_MAX_SIZE_MM, Math.round(Number(value) || PRINT_LOGO_DEFAULT_SIZE_MM)),
+    );
+    this.withLogo({ size_mm, sizing: 'exact' });
   }
 
   updateOpacity(value: number): void {
