@@ -692,6 +692,21 @@ describe('CustomerFlowSenderService', () => {
       });
     });
 
+    it('flujo marcado cuya causa ya no existe: pide limpiar la marca una sola vez por ventana, no en cada envío', async () => {
+      const { sender, dispatch, events } = build({
+        flows: [{ flow_key: 'order_created', needs_attention: true }],
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+      });
+      await send(sender, 'order_created');
+      await send(sender, 'order_created');
+      await send(sender, 'order_created');
+      expect(dispatch.dispatch).toHaveBeenCalledTimes(3);
+      const restored = (events.emit as jest.Mock).mock.calls.filter(
+        ([name]) => name === 'notification_flows.whatsapp_restored',
+      );
+      expect(restored).toHaveLength(1);
+    });
+
     it('flujo marcado con su WhatsApp apagado por la tienda: no revisa nada ni envía', async () => {
       const { sender, prisma, dispatch } = build({
         flows: [{ flow_key: 'order_created', needs_attention: true, whatsapp_enabled: false }],

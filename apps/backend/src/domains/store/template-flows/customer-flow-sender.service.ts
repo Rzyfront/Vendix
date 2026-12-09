@@ -118,7 +118,8 @@ export class CustomerFlowSenderService {
   private readonly logger = new Logger(CustomerFlowSenderService.name);
 
   /**
-   * Degradations announced lately, by store, flow, reason and template: while
+   * Degradations (and restore requests) announced lately, by store, flow,
+   * reason and template: while
    * the flow stays in «Requiere atención» a broken product template would
    * otherwise announce it on every sale, and each event costs the listener
    * several queries that change nothing.
@@ -303,8 +304,10 @@ export class CustomerFlowSenderService {
         } satisfies NotificationFlowWhatsappDegradedEvent);
       }
       if (problem) return { sent: false, channel: 'whatsapp', reason: problem };
-      if (effective.needs_attention) {
+      if (effective.needs_attention && this.shouldAnnounceRestored(request.storeId, flow.key, assignment.template_id)) {
         // The cause is gone: the listener clears the mark (whatever its reason).
+        // A product flow stays marked while another product template is
+        // broken, so the request is repeated at most once per window.
         this.events.emit(NOTIFICATION_FLOW_WHATSAPP_RESTORED, {
           store_id: request.storeId,
           reason: 'template_not_approved',
@@ -353,12 +356,41 @@ export class CustomerFlowSenderService {
     const key = `${store_id}:${flow_key}:${reason}:${template_id}`;
     const last = this.announced.get(key);
     if (effective.needs_attention && last !== undefined && now - last < DEGRADED_REANNOUNCE_MS) return false;
+    this.remember(key, now);
+    // A new degradation re-arms the restore request of the same template.
+    this.announced.delete(this.restoredKey(store_id, flow_key, template_id));
+    return true;
+  }
+
+  /**
+   * Restore requests from sends of a flow still marked: once per store, flow
+   * and template within `DEGRADED_REANNOUNCE_MS`. Without the memo, every
+   * sale of a healthy product would cost the listener several queries while
+   * another product template keeps `product_acquired` marked.
+   */
+  private shouldAnnounceRestored(
+    store_id: number,
+    flow_key: string,
+    template_id: number,
+    now: number = Date.now(),
+  ): boolean {
+    const key = this.restoredKey(store_id, flow_key, template_id);
+    const last = this.announced.get(key);
+    if (last !== undefined && now - last < DEGRADED_REANNOUNCE_MS) return false;
+    this.remember(key, now);
+    return true;
+  }
+
+  private restoredKey(store_id: number, flow_key: string, template_id: number): string {
+    return `${store_id}:${flow_key}:restored:${template_id}`;
+  }
+
+  private remember(key: string, now: number): void {
     if (this.announced.size >= DEGRADED_MEMO_MAX) {
       for (const [k, at] of this.announced) if (now - at >= DEGRADED_REANNOUNCE_MS) this.announced.delete(k);
       if (this.announced.size >= DEGRADED_MEMO_MAX) this.announced.clear();
     }
     this.announced.set(key, now);
-    return true;
   }
 
   private async whatsappProblem(
