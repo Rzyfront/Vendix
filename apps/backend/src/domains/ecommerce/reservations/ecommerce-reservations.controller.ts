@@ -178,7 +178,7 @@ export class EcommerceReservationsController {
     @Param('productId', ParseIntPipe) productId: number,
   ) {
     const providers =
-      await this.providersService.getProvidersForService(productId);
+      await this.providersService.getProvidersForService(productId, { bookableOnly: true });
     return { success: true, data: providers };
   }
 
