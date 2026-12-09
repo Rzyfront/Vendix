@@ -91,6 +91,7 @@ describe('AIAgentService.runAgentStream', () => {
       def('send_invoice_dian'),
       def('vex_render_table'),
       def('vex_show_help_article'),
+      def('vex_print_template_read'),
       def('remember'),
       def('preview_archive_product'),
       def('archive_product'),
@@ -122,6 +123,7 @@ describe('AIAgentService.runAgentStream', () => {
       send_invoice_dian: 'invoicing',
       vex_render_table: 'vex',
       vex_show_help_article: 'vex',
+      vex_print_template_read: 'vex',
       remember: 'memory',
       run_analysis: 'sandbox',
       preview_archive_product: 'products',
@@ -836,6 +838,27 @@ describe('AIAgentService.runAgentStream', () => {
     expect(JSON.parse(result.tools_used[0].result).data.block_id).toBe(
       'block-1',
     );
+  });
+
+  it('r9 H4 · the read of a template being designed reaches the model whole, even over 6000 chars', async () => {
+    const save = jest.fn().mockResolvedValue('block-1');
+    const definition = { custom_template: `<p>${'z'.repeat(9000)}</p>` };
+    const read = JSON.stringify({
+      tool: 'vex_print_template_read',
+      version: '1',
+      data: { format_type: 'pos_sale_ticket', definition, valid: true, issues: [] },
+    });
+    executeTool.mockResolvedValueOnce(read);
+    chat
+      .mockResolvedValueOnce(ok({ tool_calls: [call('c1', 'vex_print_template_read', {})] }))
+      .mockResolvedValueOnce(ok({ content: 'listo' }));
+
+    const { result } = await drain({ agent_key: 'vex', block_sink: { save }, conversation_id: 7 });
+
+    expect(save).not.toHaveBeenCalled();
+    expect(JSON.parse(result.tools_used[0].result).data.definition).toEqual(definition);
+    const toolMessage = chat.mock.calls[1][0].find((m: { role: string }) => m.role === 'tool');
+    expect(JSON.parse(toolMessage.content).data.definition).toEqual(definition);
   });
 
   // The durable path calls the same `withTurnConversationId` (surface-tools

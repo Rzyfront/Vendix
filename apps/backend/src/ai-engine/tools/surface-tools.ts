@@ -69,6 +69,18 @@ export const TURN_BOUND_CONVERSATION_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * QUI-1199 · Reads of a template being designed with Vex. The model rewrites
+ * the whole document it reads, so the read must reach it complete: compacting
+ * it to a block reference (a reader the design turn does not have) made Vex
+ * redesign blind and hide what it never saw. Each draft has its own size cap.
+ */
+export const TEMPLATE_DESIGN_READ_TOOLS: ReadonlySet<string> = new Set([
+  'vex_print_template_read',
+  'vex_email_read',
+  'vex_wa_template_read',
+]);
+
+/**
  * Tool arguments with the conversation the turn owns. `remember` loses any
  * `conversation_id` the model sent (the turn binds it outside the arguments);
  * the other Vex-only tools get the turn's id only as a default when the
