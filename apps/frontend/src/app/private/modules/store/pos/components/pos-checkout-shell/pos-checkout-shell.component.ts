@@ -1639,10 +1639,6 @@ export class PosCheckoutShellComponent {
     this.currentStep.set(index);
   }
 
-  /**
-   * Índice del primer paso que el pedido programado no deja abandonar: Cliente
-   * sin cliente o sin día/franja. -1 cuando no bloquea.
-   */
   /** Lane of a reservation: home → domicilio, shop → keeps the lane unless it was domicilio. */
   private applyReservationLane(loc: 'home' | 'shop'): void {
     const next: EntregaChoice =
@@ -1650,6 +1646,11 @@ export class PosCheckoutShellComponent {
     this.seededEntrega = next;
     this.entregaChoice.set(next);
   }
+
+  /**
+   * Índice del primer paso que el pedido programado no deja abandonar: Cliente
+   * sin cliente o sin día/franja. -1 cuando no bloquea.
+   */
 
   private scheduledBlockIndex(): number {
     if (!this.scheduledActive()) return -1;
