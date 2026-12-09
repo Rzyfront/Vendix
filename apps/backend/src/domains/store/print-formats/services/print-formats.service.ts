@@ -990,8 +990,19 @@ export class PrintFormatsService {
     return created;
   }
 
-  /** Plantilla de biblioteca o de tienda visible para la tienda, o 404. */
-  /** `storeId` null (organization console): only system and organization templates are visible. */
+  /** 404 unless the template is visible to the store, like `getLibraryTemplate`; reads only its id. */
+  async assertLibraryTemplateVisible(storeId: number, organizationId: number, templateId: number): Promise<void> {
+    const template = await this.storePrisma.withoutScope().print_templates.findFirst({
+      where: { id: templateId, OR: [{ is_system: true }, this.visibleToStore(organizationId, storeId)] },
+      select: { id: true },
+    });
+    if (!template) throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
+  }
+
+  /**
+   * Plantilla de biblioteca o de tienda visible para la tienda, o 404.
+   * `storeId` null (organization console): only system and organization templates are visible.
+   */
   async getLibraryTemplate(storeId: number | null, organizationId: number, templateId: number) {
     const template = await this.storePrisma.withoutScope().print_templates.findFirst({
       where: {

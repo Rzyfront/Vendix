@@ -287,9 +287,25 @@ export class TemplatesService {
     return target;
   }
 
-  /** 404 of the owning service when the template is not of this store. */
+  /**
+   * 404 of the owning service when the template is not of this store. Reads
+   * only the id: the history, a restore or «volver de fábrica» do not need
+   * the uses (r9 H21). A store format always exists (its type was parsed).
+   */
   private async assertExists(target: TemplateTarget): Promise<void> {
-    await this.usesOf(target);
+    switch (target.channel) {
+      case 'print': {
+        if (target.kind === 'format') return;
+        const { storeId, organizationId } = requireTemplatesStoreScope();
+        await this.print.assertLibraryTemplateVisible(storeId, organizationId, target.id);
+        return;
+      }
+      case 'email':
+        await this.email.assertExists(target.id);
+        return;
+      default:
+        await this.whatsapp.assertExists(target.id);
+    }
   }
 
   private async usesOf(target: TemplateTarget): Promise<TemplateUse[]> {

@@ -559,6 +559,15 @@ export class EmailTemplateLibraryService {
     };
   }
 
+  /** 404 unless the library template is of this store; reads only its id. */
+  async assertExists(id: number): Promise<void> {
+    const row = await this.prisma.email_templates.findFirst({
+      where: { id, kind: EMAIL_TEMPLATE_LIBRARY_KIND },
+      select: { id: true },
+    });
+    if (!row) throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND);
+  }
+
   private async getOwned(id: number): Promise<EmailTemplateRow> {
     const row = await this.prisma.email_templates.findFirst({
       where: { id, kind: EMAIL_TEMPLATE_LIBRARY_KIND },

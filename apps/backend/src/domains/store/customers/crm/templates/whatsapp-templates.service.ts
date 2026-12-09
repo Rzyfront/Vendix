@@ -626,6 +626,12 @@ export class WhatsappTemplatesService {
     };
   }
 
+  /** 404 unless the template is of this store; reads only its id. */
+  async assertExists(id: number): Promise<void> {
+    const row = await this.prisma.crm_message_templates.findFirst({ where: { id }, select: { id: true } });
+    if (!row) throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_001);
+  }
+
   private async findOrFail(id: number): Promise<TemplateRecord> {
     const row = await this.prisma.crm_message_templates.findFirst({
       where: { id },

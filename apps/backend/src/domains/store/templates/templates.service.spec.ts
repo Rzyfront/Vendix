@@ -66,6 +66,7 @@ function build() {
     createStoreTemplate: jest.fn().mockResolvedValue({ id: 20 }),
     getStoreFormatDetail: jest.fn().mockResolvedValue({ name: 'Ticket de Venta POS', is_active: true }),
     getLibraryTemplate: jest.fn().mockResolvedValue({ id: 4 }),
+    assertLibraryTemplateVisible: jest.fn().mockResolvedValue(undefined),
     updateStoreFormat: jest.fn().mockResolvedValue({ format_type: 'pos_sale_ticket' }),
     updateLibraryTemplate: jest.fn().mockResolvedValue({ id: 4 }),
     resetStoreFormatToDefault: jest.fn().mockResolvedValue({ success: true }),
@@ -79,6 +80,7 @@ function build() {
       uses: await usage.emailUses([5]),
     })),
     snapshot: jest.fn().mockResolvedValue({ subject: 'Hola' }),
+    assertExists: jest.fn().mockResolvedValue(undefined),
     update: jest.fn().mockResolvedValue({ id: 5 }),
     duplicate: jest.fn().mockResolvedValue({ id: 6 }),
     remove: jest.fn().mockResolvedValue(undefined),
@@ -86,6 +88,7 @@ function build() {
   const whatsapp = {
     list: jest.fn().mockResolvedValue([{ id: 9, name: 'promo', language: 'es', is_active: true }]),
     get: jest.fn().mockResolvedValue({ id: 9, name: 'promo', language: 'es' }),
+    assertExists: jest.fn().mockResolvedValue(undefined),
     update: jest.fn().mockResolvedValue({ id: 9 }),
     setActive: jest.fn().mockResolvedValue({ id: 9, is_active: false }),
     duplicate: jest.fn().mockResolvedValue({ id: 10 }),
@@ -308,9 +311,12 @@ describe('TemplatesService (QUI-1199 P5)', () => {
     beforeEach(() => context(['store:templates:manage']));
 
     it('el historial se pide por la referencia de la plantilla, tras comprobar que es de la tienda', async () => {
-      const { service, versions, print } = build();
+      const { service, versions, print, usage } = build();
       await service.listVersions('print', 'lib:4');
-      expect(print.getLibraryTemplate).toHaveBeenCalledWith(STORE, ORG, 4);
+      // r9 H21 · only its existence is checked: the uses are not computed.
+      expect(print.assertLibraryTemplateVisible).toHaveBeenCalledWith(STORE, ORG, 4);
+      expect(print.getLibraryTemplate).not.toHaveBeenCalled();
+      expect(usage.printTemplateUses).not.toHaveBeenCalled();
       expect(versions.list).toHaveBeenCalledWith('print', 'lib:4', {});
 
       await service.listVersions('print', 'lib:4', { page: 2, limit: 10 });
