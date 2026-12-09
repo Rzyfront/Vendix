@@ -1,3 +1,4 @@
+import type { PrismaClient } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 
 /**
@@ -49,7 +50,10 @@ export async function prepareStoreDeletionResolutions(
  * deletion puts it in the same batch transaction as `stores.delete`
  * (QUI-1199 r7 H9), after {@link assertStoreHasNoAssignedResolution}.
  */
-export function releaseArchivedResolutions(client: any, store_id: number) {
+export function releaseArchivedResolutions(
+  client: Pick<PrismaClient, 'invoice_resolution_establishments'>,
+  store_id: number,
+) {
   return client.invoice_resolution_establishments.deleteMany({
     where: { store_id, invoice_resolution: { archived_at: { not: null } } },
   });
