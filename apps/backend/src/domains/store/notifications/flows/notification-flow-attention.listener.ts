@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
+import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { NotificationsService } from '../notifications.service';
 import {
@@ -76,17 +77,19 @@ export class NotificationFlowAttentionListener {
         select: { flow_key: true, whatsapp_enabled: true },
       });
       const switches = new Map(saved.map((row) => [row.flow_key, row.whatsapp_enabled]));
+      const culprits = new Map<string, number[]>();
       const current = await this.currentProblems(
         event.store_id,
         candidates.map((flow_key) => ({ flow_key, whatsapp_enabled: switches.get(flow_key) ?? null })),
         new Set(event.was_approved ? (event.template_ids ?? []) : []),
+        culprits,
       );
       const marked = new Map<NotificationFlowAttentionReason, string[]>();
       let changed = false;
       for (const flow_key of candidates) {
         const problem = current.get(flow_key) ?? null;
         if (!problem) continue;
-        const outcome = await this.markAttention(event.store_id, flow_key, problem);
+        const outcome = await this.markAttention(event.store_id, flow_key, problem, culprits.get(flow_key) ?? []);
         if (outcome) changed = true;
         if (outcome === 'marked') marked.set(problem, [...(marked.get(problem) ?? []), flow_key]);
       }
@@ -182,6 +185,8 @@ export class NotificationFlowAttentionListener {
     rows: AttentionRow[],
     /** Templates that were approved just before: back in review is a problem too. */
     was_approved: ReadonlySet<number> = new Set(),
+    /** Filled with the templates that cause each problem found. */
+    culprits?: Map<string, number[]>,
   ): Promise<Map<string, NotificationFlowAttentionReason | null>> {
     const [channels, assignments] = await Promise.all([
       this.prisma.social_channels.findMany({
@@ -228,14 +233,23 @@ export class NotificationFlowAttentionListener {
               .flatMap((binding) => (binding ? [templateOf.get(`${binding.scope}:${binding.scope_ref}`)] : []))
               .filter((id): id is number => id !== undefined);
       const check_variables = flow.template_source === 'flow' && row.whatsapp_enabled === true;
-      problems.set(
-        row.flow_key,
-        template_ids
-          .map((id) =>
-            (was_approved.has(id) ? waFlowProblem : waAttentionProblem)(flow, connected, byId.get(id) ?? null, check_variables),
-          )
-          .find((problem) => problem !== null) ?? null,
-      );
+      const found = template_ids.map((id) => ({
+        id,
+        problem: (was_approved.has(id) ? waFlowProblem : waAttentionProblem)(
+          flow,
+          connected,
+          byId.get(id) ?? null,
+          check_variables,
+        ),
+      }));
+      const problem = found.find((item) => item.problem !== null)?.problem ?? null;
+      problems.set(row.flow_key, problem);
+      if (problem && culprits) {
+        culprits.set(
+          row.flow_key,
+          found.filter((item) => item.problem === problem).map((item) => item.id),
+        );
+      }
     }
     return problems;
   }
@@ -278,35 +292,53 @@ export class NotificationFlowAttentionListener {
    * it was not marked before (a new incident, announced). A flow already
    * marked for another reason keeps `attention_since` and only takes the
    * new reason: `moved`, nobody is told again. `null` = nothing changed.
+   *
+   * The problem was read before this write: a person may have moved the
+   * flow to another template meanwhile. The enabled WhatsApp assignments of
+   * the flow are locked (`FOR UPDATE`, the same rows the settings API writes
+   * in its transaction) and the flow is marked only while one of them still
+   * points to a template that causes the problem.
    */
   private async markAttention(
     store_id: number,
     flow_key: string,
     reason: NotificationFlowAttentionReason,
+    culprits: readonly number[],
   ): Promise<'marked' | 'moved' | null> {
-    // `not: false` would also drop NULL (= WhatsApp as decided by its template).
-    const whatsappOn = { OR: [{ whatsapp_enabled: null }, { whatsapp_enabled: true }] };
-    const data = { needs_attention: true, attention_reason: reason, attention_since: new Date() };
-    const { count } = await this.prisma.store_notification_flows.updateMany({
-      where: { store_id, flow_key, needs_attention: false, ...whatsappOn },
-      data,
-    });
-    if (count > 0) return 'marked';
-
-    const existing = await this.prisma.store_notification_flows.findFirst({
-      where: { store_id, flow_key },
-      select: { id: true },
-    });
-    if (existing) {
-      const moved = await this.prisma.store_notification_flows.updateMany({
-        where: { store_id, flow_key, needs_attention: true, attention_reason: { not: reason }, ...whatsappOn },
-        data: { attention_reason: reason },
-      });
-      return moved.count > 0 ? 'moved' : null;
-    }
+    const flow = getNotificationFlow(flow_key);
+    if (!flow) return null;
+    const binding = flow.template_source === 'product' ? null : customerFlowTemplateScope(flow);
+    if (flow.template_source !== 'product' && !binding) return null;
     try {
-      await this.prisma.store_notification_flows.create({ data: { store_id, flow_key, ...data } });
-      return 'marked';
+      return await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const locked: Array<{ template_id: number }> = binding
+          ? await tx.$queryRaw`SELECT template_id FROM template_assignments WHERE store_id = ${store_id} AND scope = ${binding.scope} AND scope_ref = ${binding.scope_ref} AND channel = 'whatsapp' AND enabled = true FOR UPDATE`
+          : await tx.$queryRaw`SELECT template_id FROM template_assignments WHERE store_id = ${store_id} AND scope = 'product' AND channel = 'whatsapp' AND enabled = true FOR UPDATE`;
+        if (!locked.some((row) => culprits.includes(row.template_id))) return null;
+
+        // `not: false` would also drop NULL (= WhatsApp as decided by its template).
+        const whatsappOn = { OR: [{ whatsapp_enabled: null }, { whatsapp_enabled: true }] };
+        const data = { needs_attention: true, attention_reason: reason, attention_since: new Date() };
+        const { count } = await tx.store_notification_flows.updateMany({
+          where: { store_id, flow_key, needs_attention: false, ...whatsappOn },
+          data,
+        });
+        if (count > 0) return 'marked';
+
+        const existing = await tx.store_notification_flows.findFirst({
+          where: { store_id, flow_key },
+          select: { id: true },
+        });
+        if (existing) {
+          const moved = await tx.store_notification_flows.updateMany({
+            where: { store_id, flow_key, needs_attention: true, attention_reason: { not: reason }, ...whatsappOn },
+            data: { attention_reason: reason },
+          });
+          return moved.count > 0 ? 'moved' : null;
+        }
+        await tx.store_notification_flows.create({ data: { store_id, flow_key, ...data } });
+        return 'marked';
+      });
     } catch (error) {
       // Another event marked it at the same time: that one announces it.
       if ((error as { code?: string })?.code === 'P2002') return null;

@@ -57,9 +57,21 @@ function build(opts: {
     variable_bindings: unknown;
     social_channel_id?: number;
   }>;
+  /** What the assignments hold when the listener locks them (default: `assignments`). */
+  lockedAssignments?: Array<{ scope: string; scope_ref: string; template_id: number }>;
 } = {}) {
   const rows = new Map<string, Row>((opts.rows ?? []).map((row) => [row.flow_key, { ...row }]));
-  const prisma = {
+  const prisma: Record<string, any> = {
+    // Locked read of the flow's enabled WhatsApp assignments in `markAttention`:
+    // values are (store, scope, scope_ref) for a flow template, (store) for products.
+    $queryRaw: jest.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) =>
+      (opts.lockedAssignments ?? opts.assignments ?? [])
+        .filter((a) =>
+          values.length === 3 ? a.scope === values[1] && a.scope_ref === values[2] : a.scope === 'product',
+        )
+        .map((a) => ({ template_id: a.template_id })),
+    ),
+    $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
     social_channels: {
       findFirst: jest.fn(async () => (opts.connected === false ? null : { id: 1 })),
       findMany: jest.fn(async () => (opts.connected === false ? [] : (opts.channelIds ?? [1]).map((id) => ({ id })))),
@@ -122,6 +134,22 @@ function build(opts: {
 describe('NotificationFlowAttentionListener', () => {
   beforeEach(() => jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined));
   afterEach(() => jest.restoreAllMocks());
+
+  it('si el flujo pasó a otra plantilla antes de marcarlo, no lo marca ni avisa (lectura vieja)', async () => {
+    const { listener, notifications, rows, prisma } = build({
+      assignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 21 }],
+      templates: [{ id: 21, status: 'REJECTED', components: [], variable_bindings: {} }],
+      // A person moved the flow to the approved template 22 meanwhile.
+      lockedAssignments: [{ scope: 'order_event', scope_ref: 'created', template_id: 22 }],
+    });
+
+    await listener.handle({ store_id: STORE, reason: 'template_not_approved', template_ids: [21] });
+
+    expect(prisma.$queryRaw).toHaveBeenCalled();
+    expect(String(prisma.$queryRaw.mock.calls[0][0].join('?'))).toContain('FOR UPDATE');
+    expect(rows.get('order_created')?.needs_attention ?? false).toBe(false);
+    expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
+  });
 
   it('plantilla no aprobada: marca los flujos que la usan y avisa una vez a los administradores', async () => {
     const { listener, prisma, policy, notifications, rows } = build({
