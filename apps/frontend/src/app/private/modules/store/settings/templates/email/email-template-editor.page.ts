@@ -654,8 +654,12 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       const raw = params.get('id');
       const id = raw === 'new' ? null : raw;
       if (id !== null && id === this.routeId) return;
+      // r7 H3 · another template on the same route (the copy of «Duplicar»,
+      // «Atrás» back to the original) reloads WITHOUT the loading frame: the
+      // designer stays in the DOM and takes the new design with `setMjml`.
+      const switching = this.templateId() !== null && id !== null;
       this.routeId = id;
-      void this.load();
+      void this.load({ silent: switching, navigation: switching });
     });
   }
 
@@ -681,13 +685,20 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     return this.load({ silent: true });
   }
 
-  async load(options: { silent?: boolean } = {}): Promise<void> {
+  /**
+   * Reads the template of the route. `silent` keeps the editor on screen (no
+   * loading frame); `navigation` marks a change of template, whose failure is
+   * the error state (not a toast over the previous template).
+   */
+  async load(options: { silent?: boolean; navigation?: boolean } = {}): Promise<void> {
     const silent = !!options.silent;
     const id = this.routeId === null ? null : Number(this.routeId);
-    if (!silent) {
-      this.loading.set(true);
-      this.error.set(null);
-    }
+    // r7 H5 · a Vex proposal belongs to the document it was made for: a restore
+    // or another template drops it (as print does), so Guardar is not left
+    // blocked by a proposal the panel no longer offers.
+    this.vex.reset();
+    if (!silent) this.loading.set(true);
+    if (!silent || options.navigation) this.error.set(null);
     if (id === null) {
       this.vexKind.set(emailTemplateDesignKind(null));
       this.savedTexts.set(null);
@@ -720,13 +731,15 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.hasDesign.set(!!mjml);
       this.mjml.set(mjml ?? '');
       this.initialMjml.set(mjml ?? '');
-      // A designer that is already open takes the restored design itself; it is not recreated.
-      if (silent && mjml && this.hasDesign()) this.designer()?.setMjml(mjml);
+      // A designer that is already open (restore, or another template on the
+      // same route, r7 H3) takes the new design itself; it is not recreated.
+      // One created now reads `initialMjml` when it starts.
+      if (mjml) this.designer()?.setMjml(mjml);
       this.editView.set(mjml ? (silent ? this.editView() : 'design') : 'code');
       this.galleryOpen.set(false);
       this.dirty.set(false);
     } catch (error) {
-      if (silent) this.toast.error(parseApiError(error).userMessage);
+      if (silent && !options.navigation) this.toast.error(parseApiError(error).userMessage);
       else this.error.set(parseApiError(error).userMessage);
     } finally {
       if (!silent) this.loading.set(false);

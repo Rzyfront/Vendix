@@ -832,6 +832,52 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(designer.brandColor()).toBe('#0044aa');
   });
 
+  /**
+   * r7 H3 · Historia: como dueño, duplico una plantilla, edito la copia y con
+   * «Atrás» vuelvo a la original: el lienzo muestra la original, no la copia,
+   * y guardar no pisa la original con el diseño de la copia.
+   */
+  describe('r7 H3 · otra plantilla en la misma ruta', () => {
+    const copy = () => detail({ id: 30, name: 'Navidad (copia)', subject: 'Copia', design_json: { mjml: '<mjml>copia</mjml>' } });
+    const original = () => detail({ design_json: { mjml: '<mjml>original</mjml>' } });
+
+    it('el diseñador abierto recibe el diseño de cada plantilla, sin cargar de nuevo ni recrearse', async () => {
+      await setup({ id: '5' }, original());
+      const designer = FakeDesignerComponent.last!;
+
+      service.get.and.returnValue(of(copy()));
+      params.next(convertToParamMap({ id: '30' }));
+      expect(page().loading()).toBeFalse();
+      await settle();
+      expect(FakeDesignerComponent.last).toBe(designer);
+      expect(designer.loaded).toEqual(['<mjml>copia</mjml>']);
+      expect(page().subject()).toBe('Copia');
+
+      service.get.and.returnValue(of(original()));
+      params.next(convertToParamMap({ id: '5' }));
+      await settle();
+      expect(designer.loaded).toEqual(['<mjml>copia</mjml>', '<mjml>original</mjml>']);
+      expect(page().subject()).toBe('Hola');
+      expect(page().templateId()).toBe(5);
+      expect(page().dirty()).toBeFalse();
+    });
+
+    it('si la otra plantilla no se puede abrir muestra el error, no la anterior con otra dirección', async () => {
+      await setup();
+      service.get.and.returnValue(throwError(() => new HttpErrorResponse({ status: 404, error: { message: 'No existe' } })));
+      params.next(convertToParamMap({ id: '31' }));
+      await settle();
+      expect(page().error()).toBeTruthy();
+      expect(toast.error).not.toHaveBeenCalled();
+
+      service.get.and.returnValue(of(copy()));
+      params.next(convertToParamMap({ id: '30' }));
+      await settle();
+      expect(page().error()).toBeNull();
+      expect(page().subject()).toBe('Copia');
+    });
+  });
+
   describe('Diseñar con Vex (QUI-1199 P13)', () => {
     const proposal = (subject: string, mjml: string) => ({
       document: { subject, mjml },
@@ -922,6 +968,33 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       page().onVexPreview(null);
       await settle();
       expect(page().saveBlockedReason()).not.toBe('Aplica o descarta la propuesta de Vex primero.');
+    });
+
+    it('r7 H5 · duplicar con una propuesta en pantalla abre la copia sin propuesta ni Guardar bloqueado', async () => {
+      await setup();
+      page().onVexPreview(proposal('Nuevo asunto', '<mjml>vex</mjml>'));
+      await settle();
+      expect(page().vex.proposal()).not.toBeNull();
+      service.get.and.returnValue(of(detail({ id: 30, subject: 'Copia', design_json: { mjml: '<mjml>copia</mjml>' } })));
+      params.next(convertToParamMap({ id: '30' }));
+      await settle();
+      expect(page().vex.proposal()).toBeNull();
+      expect(page().saveBlockedReason()).not.toBe('Aplica o descarta la propuesta de Vex primero.');
+      expect(byTestId('template-vex-proposal-bar')).toBeNull();
+    });
+
+    it('r7 H5 · restaurar con una propuesta en pantalla la descarta; Descartar después no deshace lo restaurado', async () => {
+      await setup();
+      page().onVexPreview(proposal('Nuevo asunto', '<mjml>vex</mjml>'));
+      await settle();
+      service.get.and.returnValue(of(detail({ subject: 'Restaurado', design_json: { mjml: '<mjml>restaurado</mjml>' } })));
+      await page().reloadRestored();
+      await settle();
+      expect(page().vex.proposal()).toBeNull();
+      page().onVexPreview(null);
+      await settle();
+      expect(page().subject()).toBe('Restaurado');
+      expect(FakeDesignerComponent.last?.loaded.at(-1)).toBe('<mjml>restaurado</mjml>');
     });
 
     it('Aplicar en una plantilla guardada la guarda como versión de Vex', async () => {
