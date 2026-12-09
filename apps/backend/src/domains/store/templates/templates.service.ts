@@ -218,6 +218,7 @@ export class TemplatesService {
     const uses = await this.usage.printTemplateUses(
       organizationId,
       own.map((template) => template.id),
+      storeId,
     );
     return {
       formats: formats
@@ -307,7 +308,7 @@ export class TemplatesService {
           ];
         }
         const template = await this.print.getLibraryTemplate(storeId, organizationId, target.id);
-        return (await this.usage.printTemplateUses(organizationId, [template.id])).get(template.id) ?? [];
+        return (await this.usage.printTemplateUses(organizationId, [template.id], storeId)).get(template.id) ?? [];
       }
       case 'email':
         await this.email.snapshot(target.id);

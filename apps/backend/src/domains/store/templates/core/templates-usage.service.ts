@@ -153,8 +153,16 @@ export class TemplatesUsageService {
    * Store formats (any store of the organization: deleting the template would
    * change what they print) and invoice profile versions (issued invoices are
    * reprinted with the template their profile froze) that use the template.
+   *
+   * r7 H23: whoever looks from a store sees the names of that store's uses
+   * only; a sister store is named generically (`viewerStoreId` null = an
+   * organization-level caller, who sees every name).
    */
-  async printTemplateUses(organizationId: number, templateIds: number[]): Promise<Map<number, TemplateUse[]>> {
+  async printTemplateUses(
+    organizationId: number,
+    templateIds: number[],
+    viewerStoreId: number | null,
+  ): Promise<Map<number, TemplateUse[]>> {
     const uses = new Map<number, TemplateUse[]>();
     if (!templateIds.length) return uses;
     const push = (id: number, use: TemplateUse) => uses.set(id, [...(uses.get(id) ?? []), use]);
@@ -175,7 +183,10 @@ export class TemplatesUsageService {
       push(config.template_id as number, {
         kind: 'print_format',
         ref: `${config.store.id}:${config.format_type}`,
-        label: `Formato de impresión de la tienda ${config.store.name}`,
+        label:
+          viewerStoreId === null || config.store.id === viewerStoreId
+            ? `Formato de impresión de la tienda ${config.store.name}`
+            : 'Formato de impresión de otra tienda de la organización',
         active: true,
       });
     }
@@ -239,10 +250,14 @@ export class TemplatesUsageService {
         };
       case 'workflow_node': {
         const definitionId = Number(row.scope_ref.split(':')[0]);
+        const flow = names.workflows.get(definitionId);
+        // r7 H23: a paused, draft or archived flow can be turned back on (or
+        // unarchived), so it still keeps its template; the label says it is off.
+        const running = !!flow && flow.is_enabled && flow.status === 'active';
         return {
           kind,
           ref: row.scope_ref,
-          label: `Flujo: ${names.workflows.get(definitionId) ?? `#${definitionId}`}`,
+          label: `Flujo: ${flow?.name ?? `#${definitionId}`}${flow && !running ? ' (apagado)' : ''}`,
           active: row.enabled,
         };
       }
@@ -292,14 +307,16 @@ export class TemplatesUsageService {
       workflowIds.length
         ? this.prisma.workflow_definitions.findMany({
             where: { id: { in: workflowIds } },
-            select: { id: true, name: true },
+            select: { id: true, name: true, status: true, is_enabled: true },
           })
         : [],
     ]);
     return {
       campaigns: new Map(campaigns.map((row) => [row.id, { name: row.name, status: row.status }])),
       products: new Map(products.map((row) => [row.id, row.name])),
-      workflows: new Map(workflows.map((row) => [row.id, row.name])),
+      workflows: new Map(
+        workflows.map((row) => [row.id, { name: row.name, status: row.status, is_enabled: row.is_enabled }]),
+      ),
     };
   }
 }
@@ -307,5 +324,5 @@ export class TemplatesUsageService {
 interface ReferenceNames {
   campaigns: Map<number, { name: string; status: string }>;
   products: Map<number, string>;
-  workflows: Map<number, string>;
+  workflows: Map<number, { name: string; status: string; is_enabled: boolean }>;
 }

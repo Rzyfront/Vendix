@@ -16,7 +16,7 @@ function build(data: {
   assignments?: Array<{ scope: string; scope_ref: string; template_id: number; enabled: boolean }>;
   campaigns?: Array<{ id: number; name: string; status: string; template_name?: string; template_language?: string }>;
   products?: Array<{ id: number; name: string }>;
-  workflows?: Array<{ id: number; name: string }>;
+  workflows?: Array<{ id: number; name: string; status: string; is_enabled: boolean }>;
   configs?: Array<{ template_id: number; format_type: string; is_active: boolean; store: { id: number; name: string } }>;
   /** Every version row the single query returns, with the template its frozen config names. */
   profileVersions?: Array<{ template_id: number; profile: { id: number; name: string } }>;
@@ -67,10 +67,14 @@ describe('TemplatesUsageService (QUI-1199 D7)', () => {
           { scope: 'order_event', scope_ref: 'paid', template_id: 5, enabled: false },
           { scope: 'product', scope_ref: '31', template_id: 5, enabled: true },
           { scope: 'workflow_node', scope_ref: '4:send_mail', template_id: 5, enabled: true },
+          { scope: 'workflow_node', scope_ref: '8:send_mail', template_id: 5, enabled: true },
           { scope: 'automatic_email', scope_ref: 'customer_updated', template_id: 6, enabled: true },
         ],
         products: [{ id: 31, name: 'Corte de cabello' }],
-        workflows: [{ id: 4, name: 'Bienvenida' }],
+        workflows: [
+          { id: 4, name: 'Bienvenida', status: 'active', is_enabled: true },
+          { id: 8, name: 'Recompra', status: 'active', is_enabled: false },
+        ],
       });
 
       const uses = await service.emailUses([5, 6, 7]);
@@ -85,6 +89,8 @@ describe('TemplatesUsageService (QUI-1199 D7)', () => {
         { kind: 'order_event', ref: 'paid', label: 'Evento de orden: Orden pagada', active: false },
         { kind: 'product', ref: '31', label: 'Producto: Corte de cabello', active: true },
         { kind: 'workflow_node', ref: '4:send_mail', label: 'Flujo: Bienvenida', active: true },
+        // r7 H23: a paused flow can be turned back on, so it still blocks; the label says it is off.
+        { kind: 'workflow_node', ref: '8:send_mail', label: 'Flujo: Recompra (apagado)', active: true },
       ]);
       expect(uses.get(6)).toHaveLength(1);
       expect(uses.get(7)).toBeUndefined();
@@ -157,7 +163,8 @@ describe('TemplatesUsageService (QUI-1199 D7)', () => {
         ],
       });
 
-      const uses = (await service.printTemplateUses(1, [3, 4])).get(3) ?? [];
+      // An organization-level caller sees every store by name.
+      const uses = (await service.printTemplateUses(1, [3, 4], null)).get(3) ?? [];
 
       expect(uses.map((use) => [use.kind, use.ref, use.label, use.active])).toEqual([
         ['print_format', '10:pos_sale_ticket', 'Formato de impresión de la tienda Centro', true],
@@ -181,8 +188,15 @@ describe('TemplatesUsageService (QUI-1199 D7)', () => {
           },
         }),
       );
-      const other = (await service.printTemplateUses(1, [3, 4])).get(4) ?? [];
+      const other = (await service.printTemplateUses(1, [3, 4], null)).get(4) ?? [];
       expect(other.map((use) => [use.kind, use.ref])).toEqual([['invoice_profile', '5']]);
+      // r7 H23: from store 10 the sister store is not named, but still blocks.
+      const fromCentro = (await service.printTemplateUses(1, [3, 4], 10)).get(3) ?? [];
+      expect(fromCentro.map((use) => [use.ref, use.label, use.active])).toEqual([
+        ['10:pos_sale_ticket', 'Formato de impresión de la tienda Centro', true],
+        ['11:pos_sale_ticket', 'Formato de impresión de otra tienda de la organización', true],
+        ['2', 'Perfil de facturación: POS', true],
+      ]);
     });
   });
 

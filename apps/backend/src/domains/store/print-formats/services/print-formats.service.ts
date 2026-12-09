@@ -1050,7 +1050,7 @@ export class PrintFormatsService {
   /** Borra una plantilla que nada usa (D7); si algo la usa, 409 con la lista. */
   async deleteLibraryTemplate(storeId: number, organizationId: number, templateId: number) {
     const current = await this.getEditableLibraryTemplate(storeId, organizationId, templateId);
-    const uses = await this.usage.printTemplateUses(organizationId, [current.id]);
+    const uses = await this.usage.printTemplateUses(organizationId, [current.id], storeId);
     this.usage.assertNotInUse(uses.get(current.id));
     await this.storePrisma.withoutScope().print_templates.delete({ where: { id: current.id } });
     await this.versions.forget('print', printLibraryRef(current.id));

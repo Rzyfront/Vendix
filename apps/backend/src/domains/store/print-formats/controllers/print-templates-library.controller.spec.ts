@@ -445,7 +445,7 @@ describe('PrintTemplatesLibraryController (QUI-1199 P5)', () => {
     it('sin usos se elimina', async () => {
       const { controller, printTemplates, usage } = await build(row());
       await controller.deleteTemplate(4);
-      expect(usage.printTemplateUses).toHaveBeenCalledWith(ORG, [4]);
+      expect(usage.printTemplateUses).toHaveBeenCalledWith(ORG, [4], STORE);
       expect(printTemplates.delete).toHaveBeenCalledWith({ where: { id: 4 } });
     });
 
