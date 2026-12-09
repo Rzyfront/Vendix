@@ -91,6 +91,12 @@ describe('PrintLogoPanelComponent (QUI-1200 P3)', () => {
     expect(emitted.map((d) => d.logo?.size_mm)).toEqual([80, 5]);
   });
 
+  it('un tamaño exacto guardado fuera de 5..80 (Vex o una plantilla, hasta 100) se muestra como imprime: 80 mm (r2 N5)', async () => {
+    await setup(definition({ size_mm: 100, sizing: 'exact' }));
+    expect(byTestId('logo-size-value')!.textContent!.trim()).toBe('80 mm');
+    expect(byTestId<HTMLInputElement>('logo-size-range')!.value).toBe('80');
+  });
+
   it('rollo de 58 mm avisa el máximo imprimible (48 mm)', async () => {
     await setup(definition(undefined, { format: 'thermal_58', is_roll: true }));
     expect(byTestId('logo-paper-max-note')!.textContent).toContain('como máximo a 48 mm');
@@ -129,5 +135,16 @@ describe('PrintLogoPanelComponent (QUI-1200 P3)', () => {
     const pressed = Array.from(root().querySelectorAll('button[aria-pressed="true"]'));
     expect(pressed.length).toBe(1);
     expect(pressed[0].textContent).toContain('Der');
+  });
+
+  it('sin posición marca la que imprime: centro en rollo, izquierda en hoja (r2 N8)', async () => {
+    await setup(definition(undefined, { format: 'thermal_80', is_roll: true }));
+    const pressed = () => Array.from(root().querySelectorAll('button[aria-pressed="true"]'));
+    expect(pressed().length).toBe(1);
+    expect(pressed()[0].getAttribute('aria-label')).toBe('Logo centrado');
+
+    fixture.componentRef.setInput('definition', definition());
+    fixture.detectChanges();
+    expect(pressed()[0].getAttribute('aria-label')).toBe('Logo a la izquierda');
   });
 });

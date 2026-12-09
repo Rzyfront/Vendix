@@ -19,64 +19,56 @@ import {
   standalone: true,
   imports: [CommonModule, FormsModule, IconComponent],
   template: `
-    <section class="vendix-subpanel space-y-3">
-      <div class="flex items-center justify-between pb-2 border-b border-border">
+    <section class="space-y-4 rounded-2xl border border-border bg-surface p-3" data-testid="print-logo-panel">
+      <div class="flex items-center justify-between border-b border-border pb-2">
         <div>
-          <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary">
-            Logo del Documento
-          </h4>
-          <span class="text-[10px] text-text-tertiary">
-            Personaliza el encabezado gráfico
-          </span>
+          <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary">Logo del documento</h4>
+          <span class="text-xs text-text-tertiary">Encabezado gráfico del documento</span>
         </div>
-        <span class="text-[10px] px-1.5 py-0.5 rounded bg-primary-500/10 text-primary-500 font-mono">
-          Header
-        </span>
+        <app-icon name="image" [size]="16" class="text-primary"></app-icon>
       </div>
 
-      <!-- Store Logo Detection Banner -->
-      <div class="p-2.5 rounded-lg bg-surface-secondary border border-border flex items-start gap-2.5">
-        <app-icon name="image" [size]="16" class="text-primary-500 shrink-0 mt-0.5"></app-icon>
-        <div class="text-xs space-y-1">
-          <span class="font-semibold text-text-primary block">Logo de la Tienda</span>
-          <p class="text-[11px] text-text-secondary leading-relaxed">
-            Por defecto, el documento imprime automáticamente el logo configurado en los ajustes de tu tienda. Puedes sobreescribirlo aquí con una URL específica si lo deseas.
+      <!-- Store logo -->
+      <div class="flex items-start gap-2 rounded-xl border border-border bg-surface-secondary/40 p-2.5">
+        <app-icon name="store" [size]="14" class="mt-0.5 shrink-0 text-primary"></app-icon>
+        <div class="space-y-0.5">
+          <span class="block text-xs font-semibold text-text-primary">Logo de la tienda</span>
+          <p class="text-xs leading-relaxed text-text-secondary">
+            El documento imprime el logo configurado en los ajustes de tu tienda. Puedes reemplazarlo aquí con una URL específica.
           </p>
         </div>
       </div>
 
       <!-- Custom URL Override -->
       <div>
-        <label class="block text-[11px] font-medium text-text-secondary mb-1">
-          URL Personalizada (Opcional)
+        <label for="print-logo-url" class="mb-1 block text-xs font-medium text-text-secondary">
+          URL personalizada <span class="text-text-tertiary">(opcional)</span>
         </label>
         <input
+          id="print-logo-url"
           type="text"
           [ngModel]="logo().url ?? ''"
           (ngModelChange)="updateUrl($event)"
-          placeholder="Dejar vacío para usar el logo de la tienda"
-          class="w-full px-2.5 py-1.5 bg-surface-secondary border border-border rounded text-xs text-text-primary focus:border-primary-500 focus:outline-none placeholder:text-text-tertiary"
+          placeholder="Vacío = logo de la tienda"
+          class="h-10 w-full rounded-xl border border-border bg-surface-secondary px-2.5 text-xs text-text-primary placeholder:text-text-tertiary focus:border-primary focus:outline-none"
         />
       </div>
 
       <!-- Position -->
       <div>
-        <label class="block text-[11px] font-medium text-text-secondary mb-1">
-          Alineación del Logo
-        </label>
-        <div class="grid grid-cols-4 gap-1">
+        <span id="print-logo-align-label" class="mb-1 block text-xs font-medium text-text-secondary">Alineación</span>
+        <div class="grid grid-cols-4 gap-1" role="group" aria-labelledby="print-logo-align-label">
           @for (p of positions; track p.value) {
             <button
               type="button"
               (click)="updatePosition(p.value)"
-              [attr.aria-pressed]="(logo().position || 'left') === p.value"
-              [class.bg-primary-500]="(logo().position || 'left') === p.value"
-              [class.text-white]="(logo().position || 'left') === p.value"
-              [class.bg-surface-secondary]="(logo().position || 'left') !== p.value"
-              [class.text-text-secondary]="(logo().position || 'left') !== p.value"
-              class="py-1.5 text-xs font-medium rounded border border-border hover:bg-surface-hover transition flex items-center justify-center gap-1 cursor-pointer"
+              [attr.aria-pressed]="position() === p.value"
+              [attr.aria-label]="p.ariaLabel"
+              [title]="p.ariaLabel"
+              [class]="position() === p.value ? 'border-primary/25 bg-primary/10 text-primary-on-tint' : 'border-border bg-surface text-text-secondary hover:bg-surface-hover'"
+              class="flex h-10 flex-col items-center justify-center gap-0.5 rounded-md border text-xs font-medium transition cursor-pointer"
             >
-              <app-icon [name]="p.icon" [size]="12"></app-icon>
+              <app-icon [name]="p.icon" [size]="14"></app-icon>
               <span>{{ p.label }}</span>
             </button>
           }
@@ -85,11 +77,9 @@ import {
 
       <!-- Size mm (QUI-1200 D1/D2: ancho impreso real) -->
       <div>
-        <div class="flex items-center justify-between mb-1">
-          <label for="print-logo-size" class="block text-[11px] font-medium text-text-secondary">
-            Tamaño (ancho en mm)
-          </label>
-          <span class="text-[10px] font-mono text-primary-500 font-bold" data-testid="logo-size-value">
+        <div class="mb-1 flex items-center justify-between">
+          <label for="print-logo-size" class="text-xs font-medium text-text-secondary">Tamaño (ancho en mm)</label>
+          <span class="font-mono text-xs font-bold text-primary" data-testid="logo-size-value">
             {{ isFullWidth() ? 'Ancho completo' : sizeMm() + ' mm' }}
           </span>
         </div>
@@ -104,40 +94,40 @@ import {
           [disabled]="isFullWidth()"
           [attr.aria-valuetext]="sizeMm() + ' milímetros'"
           data-testid="logo-size-range"
-          class="w-full accent-primary-500 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+          class="h-10 w-full cursor-pointer accent-primary disabled:cursor-not-allowed disabled:opacity-50"
         />
-        <div class="flex justify-between text-[9px] text-text-tertiary font-mono">
+        <div class="flex justify-between font-mono text-xs text-text-tertiary">
           <span>{{ minSize }} mm</span>
           <span>{{ defaultSize }} mm (predeterminado)</span>
           <span>{{ maxSize }} mm</span>
         </div>
         @if (isFullWidth() && isLegacySizing()) {
           <div
-            class="mt-2 p-2 rounded-lg bg-surface-secondary border border-border flex items-start gap-2"
+            class="mt-2 flex items-start gap-2 rounded-xl border border-border bg-surface-secondary/40 p-2.5"
             data-testid="logo-legacy-full-note"
           >
-            <app-icon name="info" [size]="14" class="text-primary-500 shrink-0 mt-0.5"></app-icon>
-            <p class="text-[11px] text-text-secondary leading-relaxed">
+            <app-icon name="info" [size]="14" class="mt-0.5 shrink-0 text-primary"></app-icon>
+            <p class="text-xs leading-relaxed text-text-secondary">
               Este logo usa el modo anterior: imprime a su tamaño original, sin pasar del ancho del papel.
               Pulsa «Ancho» para que ocupe todo el ancho imprimible.
             </p>
           </div>
         } @else if (isFullWidth()) {
-          <p class="mt-1.5 text-[11px] text-text-secondary leading-relaxed" data-testid="logo-full-width-note">
+          <p class="mt-1.5 text-xs leading-relaxed text-text-secondary" data-testid="logo-full-width-note">
             Con «Ancho» el logo ocupa todo el ancho imprimible del papel.
           </p>
         } @else if (paperMaxMm() < maxSize) {
-          <p class="mt-1.5 text-[11px] text-text-secondary leading-relaxed" data-testid="logo-paper-max-note">
+          <p class="mt-1.5 text-xs leading-relaxed text-text-secondary" data-testid="logo-paper-max-note">
             En este papel el logo imprime como máximo a {{ paperMaxMm() }} mm de ancho.
           </p>
         }
         @if (isLegacySizing() && !isFullWidth()) {
           <div
-            class="mt-2 p-2 rounded-lg bg-surface-secondary border border-border flex items-start gap-2"
+            class="mt-2 flex items-start gap-2 rounded-xl border border-border bg-surface-secondary/40 p-2.5"
             data-testid="logo-legacy-sizing-note"
           >
-            <app-icon name="info" [size]="14" class="text-primary-500 shrink-0 mt-0.5"></app-icon>
-            <p class="text-[11px] text-text-secondary leading-relaxed">
+            <app-icon name="info" [size]="14" class="mt-0.5 shrink-0 text-primary"></app-icon>
+            <p class="text-xs leading-relaxed text-text-secondary">
               Este logo usa el tamaño anterior (máximo {{ legacyMaxMm }} mm). Al cambiarlo pasará a imprimirse al tamaño exacto.
             </p>
           </div>
@@ -146,22 +136,20 @@ import {
 
       <!-- Opacity -->
       <div>
-        <div class="flex items-center justify-between mb-1">
-          <label class="block text-[11px] font-medium text-text-secondary">
-            Opacidad de Impresión
-          </label>
-          <span class="text-[10px] font-mono text-text-tertiary">
-            {{ logo().opacity ?? 100 }}%
-          </span>
+        <div class="mb-1 flex items-center justify-between">
+          <label for="print-logo-opacity" class="text-xs font-medium text-text-secondary">Opacidad de impresión</label>
+          <span class="font-mono text-xs font-bold text-primary">{{ logo().opacity ?? 100 }} %</span>
         </div>
         <input
+          id="print-logo-opacity"
           type="range"
           min="10"
           max="100"
           step="5"
           [ngModel]="logo().opacity ?? 100"
           (ngModelChange)="updateOpacity($event)"
-          class="w-full accent-primary-500 cursor-pointer"
+          [attr.aria-valuetext]="(logo().opacity ?? 100) + ' por ciento'"
+          class="h-10 w-full cursor-pointer accent-primary"
         />
       </div>
 
@@ -170,10 +158,10 @@ import {
         <button
           type="button"
           (click)="clearCustomUrl()"
-          class="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs text-text-secondary hover:text-red-500 bg-surface-secondary hover:bg-red-500/10 border border-border rounded transition cursor-pointer"
+          class="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-border bg-surface-secondary px-3 text-xs font-medium text-text-secondary transition hover:bg-error/10 hover:text-error cursor-pointer"
         >
           <app-icon name="rotate-ccw" [size]="12"></app-icon>
-          Restablecer al logo por defecto de la tienda
+          Restablecer al logo de la tienda
         </button>
       }
     </section>
@@ -183,12 +171,6 @@ import {
       :host {
         display: block;
       }
-      .vendix-subpanel {
-        padding: 0.75rem;
-        border: 1px solid var(--color-border, #e5e7eb);
-        border-radius: 0.5rem;
-        background: var(--color-surface, #ffffff);
-      }
     `,
   ],
 })
@@ -196,12 +178,20 @@ export class PrintLogoPanelComponent {
   readonly definition = input.required<PrintFormatDefinition>();
   readonly definitionChanged = output<PrintFormatDefinition>();
 
-  readonly positions: Array<{ value: 'left' | 'center' | 'right' | 'full'; label: string; icon: string }> = [
-    { value: 'left', label: 'Izq', icon: 'align-left' },
-    { value: 'center', label: 'Centro', icon: 'align-center' },
-    { value: 'right', label: 'Der', icon: 'align-right' },
-    { value: 'full', label: 'Ancho', icon: 'maximize' },
+  readonly positions: Array<{ value: 'left' | 'center' | 'right' | 'full'; label: string; ariaLabel: string; icon: string }> = [
+    { value: 'left', label: 'Izq', ariaLabel: 'Logo a la izquierda', icon: 'align-left' },
+    { value: 'center', label: 'Centro', ariaLabel: 'Logo centrado', icon: 'align-center' },
+    { value: 'right', label: 'Der', ariaLabel: 'Logo a la derecha', icon: 'align-right' },
+    { value: 'full', label: 'Ancho', ariaLabel: 'Logo a todo el ancho', icon: 'maximize' },
   ];
+
+  /**
+   * Alignment the logo prints with: without `position` the composer centres it
+   * on a roll and left-aligns it on a sheet (r2 N8), so the editor marks that.
+   */
+  readonly position = computed<'left' | 'center' | 'right' | 'full'>(
+    () => this.logo().position ?? (this.definition().paper?.is_roll ? 'center' : 'left'),
+  );
 
   readonly minSize = PRINT_LOGO_MIN_SIZE_MM;
   readonly maxSize = PRINT_LOGO_MAX_SIZE_MM;
@@ -212,10 +202,14 @@ export class PrintLogoPanelComponent {
     return this.definition().logo ?? {};
   });
 
-  /** Valor efectivo: el mismo con el que imprime el compositor (`size_mm ?? 14`). */
+  /**
+   * Valor efectivo: el mismo con el que imprime el compositor (`size_mm ?? 14`,
+   * y en tamaño exacto acotado a 5..80 mm aunque lo guardado diga hasta 100).
+   */
   readonly sizeMm = computed(() => {
     const size = this.logo().size_mm;
-    return typeof size === 'number' ? size : PRINT_LOGO_DEFAULT_SIZE_MM;
+    if (typeof size !== 'number') return PRINT_LOGO_DEFAULT_SIZE_MM;
+    return this.logo().sizing === 'exact' ? Math.max(this.minSize, Math.min(this.maxSize, size)) : size;
   });
 
   readonly isFullWidth = computed(() => this.logo().position === 'full');
