@@ -114,6 +114,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
     <section class="space-y-4 pb-2" data-testid="fiscal-identity">
       @if (loading()) {
         <!-- Skeleton: summary + one section per block of the form -->
+        <span class="sr-only" role="status">Cargando la identidad fiscal…</span>
         <div class="space-y-4 animate-pulse" aria-hidden="true" data-testid="fiscal-identity-loading">
           <div class="h-24 rounded-xl bg-[var(--color-surface-secondary)]"></div>
           @for (i of [1, 2, 3]; track i) {
@@ -129,7 +130,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
       } @else if (loadError()) {
         <app-card>
           <div class="flex flex-col items-center gap-3 py-10 text-center" data-testid="fiscal-identity-error">
-            <app-icon name="alert-triangle" [size]="32" class="text-warning"></app-icon>
+            <app-icon name="alert-triangle" [size]="32" class="text-error"></app-icon>
             <p class="text-sm font-medium text-text-primary">
               No pudimos cargar tu identidad fiscal
             </p>
@@ -178,7 +179,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
             >
               <span class="inline-flex items-center gap-2">
                 <app-icon name="sparkles" [size]="14"></app-icon>
-                {{ isEmpty() ? 'Escanear RUT' : 'Re-escanear RUT' }}
+                {{ isEmpty() ? 'Escanear RUT' : 'Volver a escanear RUT' }}
               </span>
             </app-button>
           </div>
@@ -231,6 +232,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
             [catalog]="catalog()"
             [disabled]="saving()"
             [sectioned]="true"
+            [savedCiiu]="savedCiiu()"
             [showResponsibilities]="true"
             [requireMunicipalityCode]="true"
             [showVatPeriodicity]="true"
@@ -245,13 +247,20 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
           class="sticky bottom-0 z-10 -mx-1 flex flex-col gap-2 rounded-xl border border-border bg-[var(--color-surface)] px-3 py-2.5 shadow-[0_-2px_8px_rgba(0,0,0,0.06)] sm:flex-row sm:items-center"
           data-testid="fiscal-identity-savebar"
         >
-          <span class="flex min-w-0 flex-1 items-center gap-1.5 text-xs" data-testid="fiscal-identity-save-state">
+          <span
+            class="flex min-w-0 flex-1 items-center gap-1.5 text-xs"
+            aria-live="polite"
+            data-testid="fiscal-identity-save-state"
+          >
             @if (saving()) {
               <app-icon name="loader-2" [size]="14" class="animate-spin text-text-secondary"></app-icon>
               <span class="text-text-secondary">Guardando…</span>
-            } @else if (dirty()) {
+            } @else if (hasEdits()) {
               <span class="h-2 w-2 shrink-0 rounded-full bg-warning"></span>
               <span class="text-text-primary">Tienes cambios sin guardar</span>
+            } @else if (ciiuUnificationPending()) {
+              <span class="h-2 w-2 shrink-0 rounded-full bg-warning"></span>
+              <span class="text-text-primary">Guarda para unificar el CIIU</span>
             } @else {
               <app-icon name="check-circle" [size]="14" class="text-success"></app-icon>
               <span class="text-text-secondary">Todo está guardado</span>
@@ -262,7 +271,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
               class="flex-1 sm:flex-none"
               variant="outline"
               size="sm"
-              [disabled]="!dirty() || saving()"
+              [disabled]="!hasEdits() || saving()"
               (clicked)="discard()"
             >
               Descartar
@@ -323,6 +332,11 @@ export class FiscalIdentityPanelComponent {
   readonly current = signal<LegalDataValue | null>(null);
   /** Seed of what is saved on the server (Descartar goes back to it). */
   private savedSeed: Partial<LegalDataValue> = {};
+  /**
+   * CIIU pair stored on the server: the CIIU conflict follows it, so a RUT
+   * scan that unifies the field does not hide a conflict that is not saved yet.
+   */
+  readonly savedCiiu = signal<Pick<LegalDataValue, 'ciiu' | 'ciiu_code'> | null>(null);
   /** Nothing saved yet: shows the empty state and «Escanear RUT». */
   readonly isEmpty = signal(false);
   /** Missing/invalid fields, named (same text the save toast uses). */
@@ -351,7 +365,8 @@ export class FiscalIdentityPanelComponent {
     return chips;
   });
 
-  private readonly legalFormRef = viewChild<LegalDataFormComponent>('legalForm');
+  /** The form only exists once loaded (it is not rendered while loading). */
+  private readonly legalForm = viewChild<LegalDataFormComponent>('legalForm');
 
   // ── Dirty tracking ────────────────────────────────────────
   /**
@@ -366,7 +381,25 @@ export class FiscalIdentityPanelComponent {
   private readonly legalJson = signal('');
   private readonly baselineLegalJson = signal('');
 
-  readonly dirty = computed(() => this.legalJson() !== this.baselineLegalJson());
+  /** Edits made on screen since the last load: what «Descartar» undoes. */
+  readonly hasEdits = computed(
+    () => this.legalJson() !== this.baselineLegalJson(),
+  );
+
+  /**
+   * A saved RUT `ciiu` that differs from the ICA `ciiu_code` is shown unified
+   * (one field). It is not an edit, so «Descartar» cannot undo it, but saving
+   * it is a change the person has to confirm: it stays pending until the next
+   * save writes the same code in both.
+   */
+  readonly ciiuUnificationPending = computed(
+    () => !!this.legalForm()?.ciiuConflict(),
+  );
+
+  /** Something to save: edits or the pending CIIU unification. */
+  readonly dirty = computed(
+    () => this.hasEdits() || this.ciiuUnificationPending(),
+  );
 
   // ── Re-escaneo de RUT ─────────────────────────────────────
   readonly scannerOpen = signal(false);
@@ -376,9 +409,6 @@ export class FiscalIdentityPanelComponent {
    * Si es null o falla la red, el formulario LegalDataFormComponent usa su lista de respaldo.
    */
   readonly catalog = signal<FiscalResponsibilitiesCatalog | null>(null);
-
-  private readonly legalForm =
-    viewChild.required<LegalDataFormComponent>('legalForm');
 
   // ── Cambio de periodicidad de IVA (F3) ────────────────────
   /**
@@ -453,13 +483,13 @@ export class FiscalIdentityPanelComponent {
   discard(): void {
     // The seed only carries saved fields: clear first so a field typed after
     // loading (and never saved) does not survive the discard.
-    this.legalFormRef()?.form.reset(undefined, { emitEvent: false });
+    this.legalForm()?.form.reset(undefined, { emitEvent: false });
     this.awaitingBaseline = true;
     this.formSeed.set({ ...this.savedSeed });
   }
 
   private refreshProblems(): void {
-    const form = this.legalFormRef();
+    const form = this.legalForm();
     this.problems.set(form && !this.legalValid() ? form.describeProblems() : []);
   }
 
@@ -478,7 +508,9 @@ export class FiscalIdentityPanelComponent {
    * interno (la sección vive en el form desde la deduplicación).
    */
   onScanConfirmed(result: RutScanResult): void {
-    const current = this.legalForm().getValue();
+    const form = this.legalForm();
+    if (!form) return;
+    const current = form.getValue();
     const scanned: Partial<LegalDataValue> = {
       nit: result.nit,
       nit_dv: result.nit_dv,
@@ -487,6 +519,8 @@ export class FiscalIdentityPanelComponent {
       person_type: result.person_type,
       tax_regime: result.tax_regime,
       ciiu: result.ciiu,
+      // Identidad fiscal edits one CIIU: the scanned one replaces both.
+      ciiu_code: result.ciiu,
       fiscal_address: result.fiscal_address,
       country: result.country,
       department: result.department,
@@ -515,6 +549,7 @@ export class FiscalIdentityPanelComponent {
   // ── Guardado ──────────────────────────────────────────────
   save(): void {
     const form = this.legalForm();
+    if (!form) return;
     form.markAllTouched();
     if (!this.legalValid()) {
       // Nombrar lo que falla en vez de decir "hay campos incompletos" sobre un
@@ -679,6 +714,7 @@ export class FiscalIdentityPanelComponent {
     this.currentPeriodicity = fiscal?.vat_periodicity ?? '';
     const seed = this.toLegalSeed(fiscal);
     this.savedSeed = seed;
+    this.savedCiiu.set({ ciiu: seed.ciiu ?? '', ciiu_code: seed.ciiu_code ?? '' });
     this.isEmpty.set(Object.keys(seed).length === 0);
     this.formSeed.set({ ...seed });
   }

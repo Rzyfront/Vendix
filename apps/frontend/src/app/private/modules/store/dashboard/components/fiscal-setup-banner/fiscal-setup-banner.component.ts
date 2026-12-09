@@ -55,6 +55,7 @@ export const FISCAL_SETUP_BANNER_HEIGHT_PX = 36;
         <a
           class="inline-flex shrink-0 items-center gap-0.5 font-semibold text-[var(--color-primary)] hover:underline"
           [routerLink]="route"
+          aria-label="Revisar la configuración fiscal en Operación fiscal"
           data-testid="fiscal-setup-banner-link"
         >
           Revisar

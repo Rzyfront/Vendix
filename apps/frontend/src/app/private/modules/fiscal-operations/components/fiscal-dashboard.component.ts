@@ -2,13 +2,16 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  TemplateRef,
   computed,
   effect,
   inject,
   input,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
@@ -57,6 +60,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
     CardComponent,
     FiscalPendingListComponent,
     IconComponent,
+    NgTemplateOutlet,
     ResponsiveDataViewComponent,
     StatsComponent,
     TooltipComponent,
@@ -77,14 +81,16 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
             >
               <span
                 class="inline-flex h-5 w-5 cursor-help items-center justify-center rounded-full text-text-secondary hover:text-text-primary"
+                tabindex="0"
+                role="img"
+                aria-label="Más información"
               >
                 <app-icon name="help-circle" [size]="15" />
               </span>
             </app-tooltip>
             @if (checklist(); as cl) {
               <span
-                class="ml-auto text-sm font-semibold"
-                [class]="pctTextClass()"
+                class="ml-auto text-sm font-semibold text-text-primary"
                 data-testid="fiscal-setup-pct"
               >
                 {{ cl.completion_pct }}% completo
@@ -103,6 +109,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
               </app-button>
             </div>
           } @else if (checklistLoading() && !checklist()) {
+            <span class="sr-only" role="status">Cargando la configuración fiscal…</span>
             <div class="mt-4 space-y-3" aria-hidden="true">
               <div class="h-2 w-full animate-pulse rounded-full bg-[var(--color-surface-secondary)]"></div>
               @for (i of [1, 2, 3, 4]; track i) {
@@ -113,9 +120,12 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
             </div>
           } @else if (checklist(); as cl) {
             <div class="mt-3 h-2 w-full overflow-hidden rounded-full bg-[var(--color-surface-secondary)]">
+              <!-- The tone lives on the bar; the percentage stays in readable text color. -->
               <div
-                class="h-full rounded-full bg-success transition-all"
+                class="h-full rounded-full transition-all"
+                [class]="pctBarClass()"
                 [style.width.%]="cl.completion_pct"
+                data-testid="fiscal-setup-bar"
               ></div>
             </div>
             <p class="mt-2 text-xs text-text-secondary" data-testid="fiscal-setup-summary">
@@ -127,30 +137,38 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
               <ul class="mt-3 flex flex-col gap-2" data-testid="fiscal-setup-missing">
                 @for (item of missingItems(); track item.key) {
                   <li class="min-w-0">
-                    <button
-                      type="button"
-                      [class]="checklistItemClass(item)"
-                      [attr.aria-label]="item.label + ': pendiente'"
-                      (click)="goToChecklistItem(item)"
-                    >
-                      <app-icon name="alert-circle" [size]="18" class="shrink-0 text-warning" />
-                      <span class="min-w-0 flex-1">
-                        <span class="block text-xs font-semibold text-text-primary">
-                          {{ item.label }}
-                        </span>
-                        <span class="mt-0.5 block text-[11px] leading-snug text-text-secondary">
-                          {{ item.detail }}
-                        </span>
-                      </span>
-                      @if (checklistRoute(item)) {
+                    <!-- Only a piece with a destination is a button (platform has some without). -->
+                    @if (checklistRoute(item)) {
+                      <button
+                        type="button"
+                        [class]="checklistItemClass(true)"
+                        (click)="goToChecklistItem(item)"
+                      >
+                        <ng-container *ngTemplateOutlet="missingItemBody; context: { $implicit: item }" />
                         <span class="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-[var(--color-primary)]">
                           Configurar
                           <app-icon name="chevron-right" [size]="14" />
                         </span>
-                      }
-                    </button>
+                      </button>
+                    } @else {
+                      <div [class]="checklistItemClass(false)">
+                        <ng-container *ngTemplateOutlet="missingItemBody; context: { $implicit: item }" />
+                      </div>
+                    }
                   </li>
                 }
+                <ng-template #missingItemBody let-item>
+                  <app-icon name="alert-circle" [size]="18" class="shrink-0 text-warning" />
+                  <span class="min-w-0 flex-1">
+                    <span class="block text-xs font-semibold text-text-primary">
+                      <span class="sr-only">Pendiente: </span>
+                      {{ item.label }}
+                    </span>
+                    <span class="mt-0.5 block text-[11px] leading-snug text-text-secondary">
+                      {{ item.detail }}
+                    </span>
+                  </span>
+                </ng-template>
               </ul>
             } @else {
               <div
@@ -199,16 +217,17 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
           [overflow]="'auto'"
           data-testid="fiscal-next-obligations"
         >
-          <div class="flex items-center gap-2 px-4 py-3 md:px-6 md:py-4 md:border-b md:border-border">
+          <!-- Wraps on narrow phones: the counter drops whole to a second line. -->
+          <div class="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3 md:px-6 md:py-4 md:border-b md:border-border">
             <app-icon name="calendar-clock" [size]="18" class="text-[var(--color-primary)]" />
             <h2 class="text-sm font-semibold text-text-primary md:text-base">
               Próximas obligaciones
             </h2>
-            @if (overview(); as ov) {
-              <span class="ml-auto text-xs text-text-secondary">
+            @if (overviewError() ? null : overview(); as ov) {
+              <span class="ml-auto whitespace-nowrap text-xs text-text-secondary" data-testid="obligations-count">
                 {{ ov.stats.upcoming || 0 }} por vencer
                 @if (ov.stats.overdue) {
-                  · <strong class="text-error">{{ ov.stats.overdue }} vencidas</strong>
+                  · <strong class="text-error-700">{{ ov.stats.overdue }} vencidas</strong>
                 }
               </span>
             }
@@ -228,11 +247,10 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
             <div class="px-2 pb-2 pt-3 md:p-4">
               <app-responsive-data-view
                 [data]="overview()?.next_obligations || []"
-                [columns]="dashboardObligationColumns"
+                [columns]="dashboardObligationColumns()"
                 [cardConfig]="obligationCardConfig"
                 [loading]="overviewLoading()"
                 emptyTitle="Sin obligaciones próximas"
-                emptyMessage="Sin obligaciones próximas"
                 emptyDescription="Cuando se acerque una fecha para declarar o pagar, aparecerá aquí."
                 emptyIcon="calendar-clock"
                 [showEmptyAction]="false"
@@ -246,7 +264,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
       <div class="stats-container">
         <app-stats
           title="Próximos vencimientos"
-          [value]="overview()?.stats?.upcoming || 0"
+          [value]="stat(overview()?.stats?.upcoming)"
           smallText="obligaciones por vencer"
           iconName="calendar-clock"
           iconBgColor="bg-blue-100"
@@ -255,7 +273,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
         />
         <app-stats
           title="Pendientes críticos"
-          [value]="overview()?.stats?.overdue || 0"
+          [value]="stat(overview()?.stats?.overdue)"
           smallText="vencidas"
           iconName="alert-triangle"
           iconBgColor="bg-red-100"
@@ -264,7 +282,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
         />
         <app-stats
           title="Declaraciones listas"
-          [value]="overview()?.stats?.declarations_ready || 0"
+          [value]="stat(overview()?.stats?.declarations_ready)"
           smallText="listas para revisar"
           iconName="file-check"
           iconBgColor="bg-emerald-100"
@@ -273,7 +291,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
         />
         <app-stats
           title="Estimado a pagar"
-          [value]="money(overview()?.stats?.estimated_amount)"
+          [value]="statMoney(overview()?.stats?.estimated_amount)"
           smallText="según obligaciones"
           iconName="dollar-sign"
           iconBgColor="bg-purple-100"
@@ -283,24 +301,53 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
       </div>
 
       <!-- ================= Riesgo operativo ================= -->
-      <app-card [responsive]="true">
+      <app-card [responsive]="true" data-testid="fiscal-operational-risk">
         <h2 class="text-sm font-semibold text-text-primary">Riesgo operativo</h2>
-        <div class="mt-4 grid gap-3 text-sm sm:grid-cols-3">
-          <div class="flex items-center justify-between gap-3">
-            <span class="text-text-secondary">Documentos rechazados</span>
-            <strong class="text-error">{{ overview()?.stats?.rejected_documents || 0 }}</strong>
+        @if (overviewLoading() && !overview()) {
+          <span class="sr-only" role="status">Cargando el riesgo operativo…</span>
+          <div
+            class="mt-4 grid gap-3 sm:grid-cols-3"
+            aria-hidden="true"
+            data-testid="fiscal-operational-risk-loading"
+          >
+            @for (i of [1, 2, 3]; track i) {
+              <div class="h-5 animate-pulse rounded bg-[var(--color-surface-secondary)]"></div>
+            }
           </div>
-          <div class="flex items-center justify-between gap-3">
-            <span class="text-text-secondary">Cierres abiertos</span>
-            <strong class="text-warning">{{ overview()?.stats?.open_close_sessions || 0 }}</strong>
+        } @else {
+          <div class="mt-4 grid gap-3 text-sm sm:grid-cols-3">
+            <div class="flex items-center justify-between gap-3">
+              <span class="text-text-secondary">Documentos rechazados</span>
+              <strong class="text-error-700">{{ stat(overview()?.stats?.rejected_documents) }}</strong>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <span class="text-text-secondary">Cierres abiertos</span>
+              <strong class="text-warning-700">{{ stat(overview()?.stats?.open_close_sessions) }}</strong>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <span class="text-text-secondary">Valor final aprobado</span>
+              <strong class="text-text-primary">{{ statMoney(overview()?.stats?.final_amount) }}</strong>
+            </div>
           </div>
-          <div class="flex items-center justify-between gap-3">
-            <span class="text-text-secondary">Valor final aprobado</span>
-            <strong class="text-text-primary">{{ money(overview()?.stats?.final_amount) }}</strong>
-          </div>
-        </div>
+        }
       </app-card>
     </div>
+
+    <!--
+      Half-width card: type on top, period and entity stacked below. Both
+      wrap (no truncate): in an auto-layout table nowrap text widens the
+      column instead of cutting it, and a cut entity could not be read.
+    -->
+    <ng-template #obligationCell let-item>
+      <div class="min-w-0" data-testid="obligation-cell">
+        <span class="block whitespace-normal break-words font-medium text-text-primary" data-testid="obligation-type">
+          {{ typeLabel(item.type) }}
+        </span>
+        <span class="block whitespace-normal break-words text-xs text-text-secondary" data-testid="obligation-meta">
+          {{ obligationPeriodLabel(item) }} · {{ entityLabel(item) }}
+        </span>
+      </div>
+    </ng-template>
   `,
 })
 export class FiscalDashboardComponent {
@@ -352,13 +399,23 @@ export class FiscalDashboardComponent {
     colorFn: (value: unknown) => this.statusColor(String(value ?? '')),
   };
 
-  readonly dashboardObligationColumns: TableColumn[] = [
-    { key: 'type', label: 'Tipo', priority: 1, transform: (_v, r) => this.typeLabel(r.type) },
-    { key: 'period_year', label: 'Periodo', priority: 2, transform: (_v, r) => this.obligationPeriodLabel(r) },
-    { key: 'accounting_entity', label: 'Entidad', priority: 3, transform: (_v, r) => this.entityLabel(r) },
-    { key: 'due_date', label: 'Vence', priority: 2, transform: (v) => this.formatDate(v) },
+  private readonly obligationCell = viewChild<TemplateRef<unknown>>('obligationCell');
+
+  /**
+   * Three columns so the table fits the half-width card (lg+): period and
+   * entity are stacked under the type. Phones get the card list.
+   */
+  readonly dashboardObligationColumns = computed<TableColumn[]>(() => [
+    {
+      key: 'type',
+      label: 'Obligación',
+      priority: 1,
+      template: this.obligationCell(),
+      transform: (_v, r) => `${this.typeLabel(r.type)} · ${this.obligationPeriodLabel(r)} · ${this.entityLabel(r)}`,
+    },
+    { key: 'due_date', label: 'Vence', priority: 1, transform: (v) => this.formatDate(v) },
     { key: 'status', label: 'Estado', align: 'center', priority: 1, badgeConfig: this.statusBadge, transform: (v) => this.obligationStatusLabel(String(v ?? '')) },
-  ];
+  ]);
 
   readonly obligationCardConfig: ItemListCardConfig = {
     titleKey: 'type',
@@ -412,7 +469,7 @@ export class FiscalDashboardComponent {
         },
         error: () => {
           this.checklistError.set(
-            'No se pudo cargar el checklist de configuración fiscal.',
+            'No se pudo cargar la configuración fiscal.',
           );
           this.checklistLoading.set(false);
         },
@@ -485,28 +542,33 @@ export class FiscalDashboardComponent {
   // Presentación
   // ---------------------------------------------------------------------------
 
-  pctTextClass(): string {
+  pctBarClass(): string {
     const pct = this.checklist()?.completion_pct ?? 0;
-    if (pct >= 100) return 'text-success';
-    if (pct >= 60) return 'text-warning';
-    return 'text-error';
+    if (pct >= 100) return 'bg-success';
+    if (pct >= 60) return 'bg-warning';
+    return 'bg-error';
   }
 
-  checklistItemClass(item: FiscalConfigChecklistItem): string {
+  /** A missing piece: warning tone; only the navigable ones look clickable. */
+  checklistItemClass(navigable: boolean): string {
     const base =
-      'flex w-full items-center gap-2.5 rounded-lg border p-3 text-left transition-colors';
-    const tone = item.complete
-      ? 'border-border bg-[var(--color-surface)]'
-      : 'border-warning bg-warning-light';
-    if (this.checklistRoute(item)) {
-      return `${base} ${tone} cursor-pointer hover:border-primary`;
-    }
-    return `${base} ${tone} cursor-default`;
+      'flex w-full items-center gap-2.5 rounded-lg border border-warning bg-warning-light p-3 text-left transition-colors';
+    return navigable ? `${base} cursor-pointer hover:border-primary` : base;
   }
 
   // ---------------------------------------------------------------------------
   // Helpers de próximas obligaciones (mismos formatos que el módulo)
   // ---------------------------------------------------------------------------
+
+  /** An overview figure; «—» when the overview failed, so an unknown is never read as 0. */
+  stat(value?: number | null): string | number {
+    return this.overviewError() ? '—' : value || 0;
+  }
+
+  /** Same as `stat` for amounts. */
+  statMoney(value?: string | number | null): string {
+    return this.overviewError() ? '—' : this.money(value);
+  }
 
   money(value?: string | number | null): string {
     const amount = Number(value ?? 0);

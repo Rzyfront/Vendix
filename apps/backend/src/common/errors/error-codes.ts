@@ -5249,6 +5249,28 @@ export const ErrorCodes = {
     devMessage:
       'RADIAN event is missing data the annex requires for its code (operation type, endorsement listID or negotiation amounts)',
   },
+  /**
+   * QUI-1188 · platform rail: 034 (aceptación tácita) only after the buyer
+   * registered 032 and 3 business days lapsed without 031/033, and only when
+   * DIAN confirms that state at registration time.
+   */
+  DIAN_EVENT_006: {
+    code: 'DIAN_EVENT_006',
+    httpStatus: 409,
+    devMessage:
+      'Tacit acceptance (034) is not allowed yet for this platform invoice (missing 032, claim/express acceptance registered, term not lapsed or DIAN state unconfirmed)',
+  },
+  /**
+   * QUI-1188 · platform rail: Vendix is the ISSUER of platform invoices, so the
+   * buyer-side events (030-033) and the negotiable-instrument family are not
+   * offered; only 034 can be registered.
+   */
+  DIAN_EVENT_007: {
+    code: 'DIAN_EVENT_007',
+    httpStatus: 422,
+    devMessage:
+      'Only the tacit acceptance (034) can be registered by Vendix on a platform invoice; 030-033 are registered by the buyer',
+  },
   DIAN_ENABLEMENT_001: {
     code: 'DIAN_ENABLEMENT_001',
     httpStatus: 412,

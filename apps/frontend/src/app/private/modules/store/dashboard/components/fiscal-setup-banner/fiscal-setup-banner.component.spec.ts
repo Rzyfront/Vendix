@@ -96,6 +96,9 @@ describe('FiscalSetupBannerComponent (panel principal: una línea, sin tarjeta i
       '[data-testid="fiscal-setup-banner-link"]',
     )!;
     expect(link.getAttribute('href')).toBe(FISCAL_SETUP_BANNER_ROUTE);
+    expect(link.getAttribute('aria-label')).toBe(
+      'Revisar la configuración fiscal en Operación fiscal',
+    );
     expect(FISCAL_SETUP_BANNER_ROUTE).toBe('/admin/fiscal/dashboard');
     link.click();
     expect(navigate).toHaveBeenCalled();

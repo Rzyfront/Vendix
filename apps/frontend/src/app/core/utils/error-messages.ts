@@ -837,6 +837,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // consecutivo del evento y RADIAN lo rechazaría igual.
   DIAN_EVENT_005:
     'Al evento RADIAN le faltan datos que el anexo exige para su código: el tipo de operación, si el endoso es completo o en blanco, o los montos de la negociación. Complétalos antes de registrarlo: enviarlo incompleto gasta el consecutivo del evento y RADIAN lo rechaza igual.',
+  // QUI-1188 · facturas de plataforma (Vendix es el emisor).
+  DIAN_EVENT_006:
+    'La aceptación tácita todavía no procede: el comercio debe haber registrado el recibo del bien o servicio y deben haber pasado 3 días hábiles sin reclamo ni aceptación expresa. Actualice desde la DIAN y vuelva a intentarlo.',
+  DIAN_EVENT_007:
+    'En las facturas de plataforma Vendix es el emisor: el acuse, el reclamo, el recibo y la aceptación expresa los registra el comercio. Vendix solo puede registrar la aceptación tácita.',
 
   // Umbral 5 UVT (Art. 616-1 ET / Res. 000165 de 2023)
   FISCAL_UVT_INVOICE_REQUIRED:
