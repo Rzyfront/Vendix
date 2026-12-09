@@ -17,7 +17,7 @@ const result = (over: Partial<StoreReceiptUploadResult> = {}): StoreReceiptUploa
   replaced: false,
   receipt_content_type: 'image/png',
   receipt_uploaded_at: '2026-12-09T10:00:00.000Z',
-  assistant: { active: false, ai_queued: false, reused_in: [] },
+  assistant: { active: false, ai_will_read: false, reused_in: [] },
   ...over,
 });
 
@@ -114,7 +114,7 @@ describe('PaymentReceiptUploadComponent (QUI-1197)', () => {
   it('asistente activo con archivo repetido: muestra el aviso anti-duplicado', async () => {
     const { fixture, upload, el } = setup();
     service.upload.and.returnValue(
-      of(result({ assistant: { active: true, ai_queued: true, reused_in: ['order_payment:9'] } })),
+      of(result({ assistant: { active: true, ai_will_read: true, reused_in: ['order_payment:9'] } })),
     );
     await upload.upload(png());
     fixture.detectChanges();

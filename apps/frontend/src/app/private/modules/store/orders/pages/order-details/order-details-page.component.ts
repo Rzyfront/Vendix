@@ -5701,16 +5701,12 @@ export class OrderDetailsPageComponent {
 
   /**
    * QUI-1197: subir o reemplazar el comprobante de un pago desde la orden.
-   * Mismo permiso que el backend (`store:orders:update`; dueño y admin
-   * también) y nunca en pagos anulados.
+   * Mismo permiso que el backend (`store:orders:update`; el dueño también) y
+   * nunca en pagos anulados.
    */
   canUploadPaymentReceipt(payment: Payment): boolean {
     if (['cancelled', 'failed'].includes(payment.state)) return false;
-    return (
-      this.authFacade.isOwner() ||
-      this.authFacade.isAdmin() ||
-      this.hasNamedPermission('store:orders:update')
-    );
+    return this.authFacade.isOwner() || this.hasNamedPermission('store:orders:update');
   }
 
   /** Tras subir: recarga la orden (botón «Ver comprobante» e historial). */

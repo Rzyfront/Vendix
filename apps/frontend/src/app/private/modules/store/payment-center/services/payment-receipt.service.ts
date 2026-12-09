@@ -13,7 +13,8 @@ export interface StoreReceiptUploadResult {
   receipt_uploaded_at: string;
   assistant: {
     active: boolean;
-    ai_queued: boolean;
+    /** La IA leerá el comprobante en el próximo barrido. */
+    ai_will_read: boolean;
     /** Otros pagos de la tienda con el mismo archivo (`order_payment:9`). */
     reused_in: string[];
   };

@@ -41,9 +41,9 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
       expect(self.canUploadPaymentReceipt(payment({ state: 'pending' }))).toBeTrue();
     });
 
-    it('dueño y administrador también', () => {
+    it('el dueño también; un administrador sin el permiso no (el backend respondería 403)', () => {
       expect(page({ owner: true }).canUploadPaymentReceipt(payment())).toBeTrue();
-      expect(page({ admin: true }).canUploadPaymentReceipt(payment())).toBeTrue();
+      expect(page({ admin: true }).canUploadPaymentReceipt(payment())).toBeFalse();
     });
 
     it('sin permiso (solo lectura) no ve subir/reemplazar', () => {

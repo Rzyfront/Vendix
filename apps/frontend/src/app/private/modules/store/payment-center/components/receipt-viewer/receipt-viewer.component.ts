@@ -53,7 +53,7 @@ export function receiptKind(url: string | null | undefined, contentType?: string
                 <app-icon name="external-link" [size]="16" />
               </a>
               @if (downloadUrl(); as download) {
-                <a class="viewer-btn" [href]="download" rel="noopener noreferrer" aria-label="Descargar comprobante" data-testid="receipt-download">
+                <a class="viewer-btn" [href]="download" download rel="noopener noreferrer" aria-label="Descargar comprobante" data-testid="receipt-download">
                   <app-icon name="download" [size]="16" />
                 </a>
               }
@@ -104,7 +104,7 @@ export function receiptKind(url: string | null | undefined, contentType?: string
               <app-icon name="external-link" [size]="14" /> Abrir el PDF en una pestaña nueva
             </a>
             @if (downloadUrl(); as download) {
-              <a class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline" [href]="download" rel="noopener noreferrer" data-testid="receipt-download">
+              <a class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline" [href]="download" download rel="noopener noreferrer" data-testid="receipt-download">
                 <app-icon name="download" [size]="14" /> Descargar
               </a>
             }
@@ -117,7 +117,7 @@ export function receiptKind(url: string | null | undefined, contentType?: string
             <app-icon name="external-link" [size]="16" /> Abrir el comprobante
           </a>
           @if (downloadUrl(); as download) {
-            <a class="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline" [href]="download" rel="noopener noreferrer" data-testid="receipt-download">
+            <a class="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline" [href]="download" download rel="noopener noreferrer" data-testid="receipt-download">
               <app-icon name="download" [size]="16" /> Descargar
             </a>
           }

@@ -41,9 +41,8 @@ function build(opts: { settings?: Record<string, unknown>; pending?: boolean; ro
     recordImage: jest.fn().mockResolvedValue(undefined),
     find: jest.fn().mockResolvedValue({ reused: false, reasons: [], matches: [] }),
   };
-  const aiQueue: any = { enqueue: jest.fn().mockResolvedValue(undefined) };
-  const service = new PaymentReceiptUploadService(prisma, s3, history, matching, reuse, aiQueue);
-  return { service, prisma, tx, s3, history, matching, reuse, aiQueue };
+  const service = new PaymentReceiptUploadService(prisma, s3, history, matching, reuse);
+  return { service, prisma, tx, s3, history, matching, reuse };
 }
 
 beforeEach(() => mockRequestContext({ store_id: 100, organization_id: 1, user_id: 7 }));
@@ -227,11 +226,11 @@ describe('PaymentReceiptUploadService (QUI-1197, comprobante que sube la tienda)
 
   describe('asistente de validación (huella anti-duplicado e IA)', () => {
     it('asistente apagado: solo se guarda (sin huella ni IA)', async () => {
-      const { service, reuse, aiQueue } = build();
+      const { service, reuse, matching } = build();
       const out = await service.uploadForOrderPayment(9, 55, file(PNG));
       expect(reuse.recordImage).not.toHaveBeenCalled();
-      expect(aiQueue.enqueue).not.toHaveBeenCalled();
-      expect(out.assistant).toEqual({ active: false, ai_queued: false, reused_in: [] });
+      expect(matching.isPendingValidation).not.toHaveBeenCalled();
+      expect(out.assistant).toEqual({ active: false, ai_will_read: false, reused_in: [] });
     });
 
     it('asistente activo: registra la huella y avisa si el archivo ya se usó en otro pago', async () => {
@@ -245,23 +244,20 @@ describe('PaymentReceiptUploadService (QUI-1197, comprobante que sube la tienda)
       const sha = createHash('sha256').update(PNG).digest('hex');
       expect(reuse.recordImage).toHaveBeenCalledWith({ type: 'order_payment', id: 55 }, sha);
       expect(reuse.find).toHaveBeenCalledWith({ type: 'order_payment', id: 55 }, sha, null, expect.stringMatching(/receipts\//));
-      expect(out.assistant).toEqual({ active: true, ai_queued: false, reused_in: ['order_payment:9'] });
+      expect(out.assistant).toEqual({ active: true, ai_will_read: false, reused_in: ['order_payment:9'] });
     });
 
-    it('IA activa y pago por validar: encola la lectura con el jobId del barrido', async () => {
-      const { service, aiQueue } = build({ settings: { enabled: true, ai_enabled: true } });
+    it('IA activa y pago por validar: el barrido lo leerá (sin encolar con otra llave)', async () => {
+      const { service, matching } = build({ settings: { enabled: true, ai_enabled: true } });
       const out = await service.uploadForOrderPayment(9, 55, file(PNG));
-      const [data, jobId] = aiQueue.enqueue.mock.calls[0];
-      expect(data).toEqual({ kind: 'payment', store_id: 100, organization_id: 1, ref: 'order_payment:55' });
-      const uploadedMs = new Date(out.receipt_uploaded_at).getTime();
-      expect(jobId).toBe(`100|pay|order_payment|55|${uploadedMs}|none`);
-      expect(out.assistant.ai_queued).toBe(true);
+      expect(matching.isPendingValidation).toHaveBeenCalledWith('order_payment:55');
+      expect(out.assistant.ai_will_read).toBe(true);
     });
 
-    it('IA activa pero el pago ya no está por validar: no gasta saldo', async () => {
-      const { service, aiQueue } = build({ settings: { enabled: true, ai_enabled: true }, pending: false });
-      await service.uploadForOrderPayment(9, 55, file(PNG));
-      expect(aiQueue.enqueue).not.toHaveBeenCalled();
+    it('IA activa pero el pago ya no está por validar: no se leerá', async () => {
+      const { service } = build({ settings: { enabled: true, ai_enabled: true }, pending: false });
+      const out = await service.uploadForOrderPayment(9, 55, file(PNG));
+      expect(out.assistant.ai_will_read).toBe(false);
     });
 
     it('un fallo del asistente no deshace la subida', async () => {

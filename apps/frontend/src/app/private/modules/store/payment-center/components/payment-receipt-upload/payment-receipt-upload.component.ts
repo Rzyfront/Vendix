@@ -45,6 +45,7 @@ function isTouchDevice(): boolean {
           variant="outline"
           size="xsm"
           [disabled]="uploading()"
+          [loading]="uploading()"
           ariaLabel="Tomar foto del comprobante"
           (clicked)="pickCamera()"
         >

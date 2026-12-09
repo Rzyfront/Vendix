@@ -12,8 +12,6 @@ import { OrderHistoryService } from '../../orders/order-history/order-history.se
 import { parseValidatableRef } from '../payment-validation.types';
 import { PaymentMatchingService } from './payment-matching.service';
 import { PaymentReceiptReuseService } from '../ai/payment-receipt-reuse.service';
-import { PaymentAiQueueService } from '../ai/payment-ai-queue.service';
-import { jobIdFor } from '../ai/payment-ai-signals';
 
 /** 10 MB: una foto de celular pesa 3-8 MB (D10 en odd/tasks/qui-1197-comprobante-pago.md). */
 export const STORE_RECEIPT_MAX_BYTES = 10 * 1024 * 1024;
@@ -40,7 +38,8 @@ export interface StoreReceiptUploadResult {
   /** Asistente de validación: huella y lectura con IA (S7). */
   assistant: {
     active: boolean;
-    ai_queued: boolean;
+    /** La IA leerá el comprobante en el próximo barrido (IA activa y pago por validar). */
+    ai_will_read: boolean;
     /** Otros pagos de la tienda que usaron el mismo archivo (`order_payment:9`). */
     reused_in: string[];
   };
@@ -64,7 +63,6 @@ export class PaymentReceiptUploadService {
     private readonly history: OrderHistoryService,
     private readonly matching: PaymentMatchingService,
     private readonly reuse: PaymentReceiptReuseService,
-    private readonly aiQueue: PaymentAiQueueService,
   ) {}
 
   /** Desde el detalle de la orden: el pago debe ser de ESA orden. */
@@ -171,7 +169,7 @@ export class PaymentReceiptUploadService {
       throw error;
     }
 
-    const assistant = await this.runAssistant(storeId, store.organization_id ?? null, payment.id, sha256, key, now);
+    const assistant = await this.runAssistant(payment.id, sha256, key);
     return {
       payment_id: payment.id,
       order_id: payment.order_id,
@@ -217,18 +215,15 @@ export class PaymentReceiptUploadService {
   /**
    * S7: con el asistente activo, huella del archivo y chequeo inmediato de
    * reutilización (regla, sin IA ni costo); con la IA activa y el pago por
-   * validar, encola la lectura con el MISMO `jobId` del barrido (no duplica).
+   * validar, el barrido existente lo lee (misma ruta que el comprobante del cliente).
    * Apagado: solo se guarda. Un fallo aquí no deshace la subida.
    */
   private async runAssistant(
-    storeId: number,
-    organizationId: number | null,
     paymentId: number,
     sha256: string,
     key: string,
-    uploadedAt: Date,
   ): Promise<StoreReceiptUploadResult['assistant']> {
-    const out: StoreReceiptUploadResult['assistant'] = { active: false, ai_queued: false, reused_in: [] };
+    const out: StoreReceiptUploadResult['assistant'] = { active: false, ai_will_read: false, reused_in: [] };
     try {
       const settings = await this.matching.getSettings();
       if (!settings.enabled) return out;
@@ -237,15 +232,10 @@ export class PaymentReceiptUploadService {
       await this.reuse.recordImage(source, sha256);
       const summary = await this.reuse.find(source, sha256, null, key);
       out.reused_in = [...new Set(summary.matches.map((m) => m.ref))];
-      const ref = `order_payment:${paymentId}`;
-      if (settings.ai_enabled && (await this.matching.isPendingValidation(ref))) {
-        const jobKey = `pay:order_payment:${paymentId}:${uploadedAt.getTime()}:none`;
-        await this.aiQueue.enqueue(
-          { kind: 'payment', store_id: storeId, organization_id: organizationId, ref },
-          jobIdFor(storeId, jobKey),
-        );
-        out.ai_queued = true;
-      }
+      // La lectura con IA la hace el barrido (cada 2 min) con su propia llave
+      // (comprobante + aviso candidato): encolar aquí con otra llave podría
+      // leer dos veces y cobrar doble. Solo se informa si se leerá.
+      out.ai_will_read = settings.ai_enabled && (await this.matching.isPendingValidation(`order_payment:${paymentId}`));
     } catch (error) {
       this.logger.warn(`PAYVAL store receipt assistant step failed payment=${paymentId}: ${(error as Error)?.message}`);
     }
