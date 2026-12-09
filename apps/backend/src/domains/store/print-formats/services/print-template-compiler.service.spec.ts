@@ -215,6 +215,10 @@ describe('PrintTemplateCompilerService', () => {
       ['meta refresh', '<meta http-equiv="refresh" content="0;url=//evil.example">', /<meta|evil/i],
       ['link', '<link rel="import" href="//evil.example/x.html">', /<link|evil/i],
       ['tag split to survive one pass', '<scr<script>ipt>alert(1)</script>', /<script|<iframe/i],
+      // r9 H13 · SVG animation rewriting href to an encoded javascript: URL.
+      ['svg animate', '<svg><a><animate attributeName="href" values="&#106;avascript:alert(1)"/><text>x</text></a></svg>', /<animate|values=/i],
+      ['svg set', '<svg><a><set attributeName="href" to="&#x6a;avascript:alert(1)"></set><text>x</text></a></svg>', /<set|to=/i],
+      ['svg animateMotion', '<svg><animateMotion attributeName="href" values="javascript:alert(1)"/></svg>', /<animateMotion/i],
       ['uppercase and extra spaces', '<IFRAME  SRC="//evil.example" ></IFRAME >', /iframe|evil/i],
     ])('removes %s', (_name, template, forbidden) => {
       const out = compile(template);

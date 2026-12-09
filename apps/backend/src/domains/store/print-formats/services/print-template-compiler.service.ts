@@ -219,7 +219,8 @@ export class PrintTemplateCompilerService {
    * QUI-1199 (D107) · The template text may come from a person or from
    * Vex, and it prints in the cashier's origin. Removes, before anything else:
    * script-capable and navigation elements (`script`, `iframe`, `object`,
-   * `embed`, `applet`, `base`, `form`, frames, `meta http-equiv`, any `link`
+   * `embed`, `applet`, `base`, `form`, frames, SVG animation (`animate`, `set`…),
+ * `meta http-equiv`, any `link`
    * other than an https stylesheet), `srcdoc`,
    * inline event handlers and any URL attribute that resolves to
    * `javascript:`, `vbscript:` or `data:text/html`, also when the scheme is
@@ -239,6 +240,9 @@ export class PrintTemplateCompilerService {
         // Stray opening or closing tags (void or unclosed elements, `form` keeps its
         // children): only the tag itself goes, never the rest of the document.
         .replace(/<\/?(?:script|iframe|object|embed|noembed|applet|frameset|frame|param|base|form)\b[^>]*>?/gi, '')
+        // SVG animation can rewrite `href` to a `javascript:` URL after load
+        // (`<animate attributeName="href" values="javascript:…">`): no print needs it.
+        .replace(/<\/?(?:animate|animateMotion|animateTransform|set)\b[^>]*>?/gi, '')
         // `link` and `meta` are kept when they cannot navigate or load code.
         .replace(/<(link|meta)\b[^>]*>?/gi, (tag: string, name: string) =>
           this.isSafeHeadTag(name.toLowerCase(), tag) ? tag : '',

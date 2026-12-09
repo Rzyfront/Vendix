@@ -590,6 +590,42 @@ describe('PrintLayoutComposerService — valores de la definición escapados (QU
     expect(html).toContain('font-family: "Arial;}\\3c /style>\\3c b>x"');
   });
 
+  it('r9 H13 · las etiquetas personalizadas (NIT, teléfono, cliente) salen escapadas', () => {
+    const evil = '<img src=x onerror=alert(1)>';
+    const html = service.compose(
+      {
+        v: 2,
+        paper: { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 12 },
+        sections: [
+          {
+            id: 'sec_header', type: 'header', title: 'H', enabled: true, order: 1,
+            fields: [
+              { id: 'f_nit', key: 'store.tax_id', enabled: true, custom_label: evil },
+              { id: 'f_phone', key: 'store.phone', enabled: true, custom_label: evil },
+            ],
+          },
+          {
+            id: 'sec_customer', type: 'customer_info', title: 'C', enabled: true, order: 2,
+            fields: [
+              { id: 'f_cnit', key: 'customer.tax_id', enabled: true, custom_label: evil },
+              { id: 'f_cphone', key: 'customer.phone', enabled: true, custom_label: evil },
+              { id: 'f_cemail', key: 'customer.email', enabled: true, custom_label: evil },
+            ],
+          },
+        ],
+        columns: [],
+      } as any,
+      {
+        ...data,
+        store: { name: 'Tienda', tax_id: '900', phone: '601' },
+        customer: { name: 'Ana', tax_id: '10', phone: '300', email: 'a@b.co' },
+      },
+      'dummy',
+    );
+    expect(html).not.toContain('<img src=x');
+    expect(html.match(/&lt;img src=x onerror=alert\(1\)&gt;: /g)?.length).toBe(5);
+  });
+
   it('safeFontFamily acepta pilas CSS reales y vuelve texto lo demás', () => {
     expect(safeFontFamily("'Courier New', Courier, monospace")).toBe("'Courier New', Courier, monospace");
     expect(safeFontFamily('Arial; color: red')).toBe('"Arial; color: red"');

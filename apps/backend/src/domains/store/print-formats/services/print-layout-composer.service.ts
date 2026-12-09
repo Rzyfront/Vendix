@@ -463,8 +463,8 @@ export class PrintLayoutComposerService {
     const isAddrActive = this.isFieldActive(section, 'store_address') && this.isFieldActive(section, 'f_addr');
     const isPhoneActive = this.isFieldActive(section, 'store_phone') && this.isFieldActive(section, 'f_phone');
 
-    const nitLabel = this.getFieldCustomLabel(section, 'f_nit', this.getFieldCustomLabel(section, 'store_tax_id', 'NIT'));
-    const phoneLabel = this.getFieldCustomLabel(section, 'f_phone', this.getFieldCustomLabel(section, 'store_phone', 'Tel'));
+    const nitLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_nit', this.getFieldCustomLabel(section, 'store_tax_id', 'NIT')));
+    const phoneLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_phone', this.getFieldCustomLabel(section, 'store_phone', 'Tel')));
 
     const nameVal = mode === 'tokenized' ? '<span class="vendix-token-pill" data-token="store.name">&#123;&#123; store.name &#125;&#125;</span>' : this.compiler.escapeHtml(store.name || '');
     const name = isNameActive ? `<h1 class="store-name" data-element-id="f_name" data-section-id="sec_header" data-token="store.name">${nameVal}</h1>` : '';
@@ -567,8 +567,8 @@ export class PrintLayoutComposerService {
     const isAddrActive = this.isFieldActive(section, 'store_address') && this.isFieldActive(section, 'f_addr');
     const isPhoneActive = this.isFieldActive(section, 'store_phone') && this.isFieldActive(section, 'f_phone');
 
-    const nitLabel = this.getFieldCustomLabel(section, 'f_nit', this.getFieldCustomLabel(section, 'store_tax_id', 'NIT'));
-    const phoneLabel = this.getFieldCustomLabel(section, 'f_phone', this.getFieldCustomLabel(section, 'store_phone', 'Tel'));
+    const nitLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_nit', this.getFieldCustomLabel(section, 'store_tax_id', 'NIT')));
+    const phoneLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_phone', this.getFieldCustomLabel(section, 'store_phone', 'Tel')));
 
     const nameVal = mode === 'tokenized' ? '<span class="vendix-token-pill" data-token="store.name">&#123;&#123; store.name &#125;&#125;</span>' : this.compiler.escapeHtml(store.name || '');
     const name = isNameActive ? `<h1 class="store-name" data-element-id="f_name" data-section-id="sec_header" data-token="store.name">${nameVal}</h1>` : '';
@@ -709,6 +709,7 @@ export class PrintLayoutComposerService {
     return f ? f.enabled !== false : true;
   }
 
+  /** Raw text: escape it wherever it is interpolated into HTML (r9 H13). */
   private getFieldCustomLabel(section: any, keyOrId: string, defaultLabel: string): string {
     if (!section?.fields || !Array.isArray(section.fields)) return defaultLabel;
     const f = section.fields.find((field: any) => field.id === keyOrId || field.key === keyOrId);
@@ -853,8 +854,8 @@ export class PrintLayoutComposerService {
     const isCashierActive = this.isFieldActive(section, 'order_cashier') && this.isFieldActive(section, 'f_cashier');
     const isTerminalActive = this.isFieldActive(section, 'order_terminal') && this.isFieldActive(section, 'f_terminal');
 
-    const cashierLabel = this.getFieldCustomLabel(section, 'f_cashier', this.getFieldCustomLabel(section, 'order_cashier', 'Cajero'));
-    const terminalLabel = this.getFieldCustomLabel(section, 'f_terminal', this.getFieldCustomLabel(section, 'order_terminal', 'Caja'));
+    const cashierLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_cashier', this.getFieldCustomLabel(section, 'order_cashier', 'Cajero')));
+    const terminalLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_terminal', this.getFieldCustomLabel(section, 'order_terminal', 'Caja')));
 
     const numVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="order.order_number">&#123;&#123; order.order_number &#125;&#125;</span>'
@@ -903,9 +904,9 @@ export class PrintLayoutComposerService {
     const isPhoneActive = this.isFieldActive(section, 'customer_phone') && this.isFieldActive(section, 'f_cphone');
     const isEmailActive = this.isFieldActive(section, 'customer_email') && this.isFieldActive(section, 'f_cemail');
 
-    const nitLabel = this.getFieldCustomLabel(section, 'f_cnit', this.getFieldCustomLabel(section, 'customer_tax_id', 'Doc / NIT'));
-    const phoneLabel = this.getFieldCustomLabel(section, 'f_cphone', this.getFieldCustomLabel(section, 'customer_phone', 'Tel'));
-    const emailLabel = this.getFieldCustomLabel(section, 'f_cemail', this.getFieldCustomLabel(section, 'customer_email', 'Email'));
+    const nitLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_cnit', this.getFieldCustomLabel(section, 'customer_tax_id', 'Doc / NIT')));
+    const phoneLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_cphone', this.getFieldCustomLabel(section, 'customer_phone', 'Tel')));
+    const emailLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_cemail', this.getFieldCustomLabel(section, 'customer_email', 'Email')));
 
     const nameVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="customer.name">&#123;&#123; customer.name &#125;&#125;</span>'
