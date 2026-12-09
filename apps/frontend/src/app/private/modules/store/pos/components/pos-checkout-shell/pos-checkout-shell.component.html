@@ -450,7 +450,7 @@
                 [editingOrderId]="editingOrderId()"
                 [detailsInCliente]="!scheduledActive()"
                 (shippingCompleted)="onShippingCompleted($event)"
-                (selectionMade)="onSectionInteraction(currentStepKey())"
+                (selectionMade)="onSectionInteraction(scheduledActive() ? 'envio' : 'cliente')"
               ></app-pos-shipping-step>
             }
 

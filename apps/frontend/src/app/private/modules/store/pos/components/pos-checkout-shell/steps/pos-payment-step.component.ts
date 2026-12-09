@@ -822,6 +822,10 @@ export class PosPaymentStepComponent implements OnInit {
   readonly selectedMethodType = computed<string | null>(
     () => this.collector()?.selectedMethod()?.type ?? null,
   );
+  /** Several payment legs (multipago): never the one-method quick sale (R7). */
+  readonly multiEnabled = computed<boolean>(
+    () => this.collector()?.multiEnabled() ?? false,
+  );
   readonly canSubmit = computed<boolean>(
     () => this.collector()?.canSubmit() ?? false,
   );

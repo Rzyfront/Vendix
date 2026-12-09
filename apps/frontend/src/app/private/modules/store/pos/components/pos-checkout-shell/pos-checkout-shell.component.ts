@@ -26,7 +26,7 @@ import {
 import type { StepsLineItem, PaymentSubmit } from '../../../../../../shared/components';
 import { consumableDepositOffCounterBlocker, stationChargeOf } from '../../utils/pos-station-deposit.util';
 import {
-  ADVANCE_KEYS,
+  QUICK_SALE_KEY,
   canFireQuickSale,
   isTextEntryTarget,
 } from '../../utils/pos-checkout-keys.util';
@@ -108,6 +108,12 @@ export type { EntregaChoice };
 import { PosScheduledOrderPickerComponent } from '../pos-scheduled-order-picker/pos-scheduled-order-picker.component';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
 import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
+
+/**
+ * H3 — window after an auto-advance in which clicks on the section it just
+ * opened are dropped: the tail of a double click on the option that advanced.
+ */
+const AUTO_ADVANCE_CLICK_GUARD_MS = 400;
 
 @Component({
   selector: 'app-pos-checkout-shell',
@@ -958,7 +964,9 @@ export class PosCheckoutShellComponent {
           const label = this.entregaStep()?.selectedTableLabel?.() ?? '';
           return label ? `Mesa · ${label}` : 'Mesa';
         }
-        return choice === 'enviar' ? 'Domicilio' : 'Para llevar';
+        const lane = choice === 'enviar' ? 'Domicilio' : 'Para llevar';
+        const when = this.scheduledWhen();
+        return when ? `${lane} · Programado · ${when}` : lane;
       }
       case 'cliente': {
         if (this.isAnonymousSale()) return 'Consumidor final';
@@ -974,6 +982,15 @@ export class PosCheckoutShellComponent {
       default:
         return '';
     }
+  }
+
+  /** R1 — «jue 10 dic · 08:00–09:00» of the scheduled order; empty without slot. */
+  private scheduledWhen(): string {
+    if (!this.scheduledActive()) return '';
+    const day = this.scheduledOrders.selectedDay();
+    const slot = day?.slots.find((s) => s.start === this.scheduledOrders.selectedStart());
+    if (!day || !slot) return '';
+    return `${formatDateOnly(day.date)} · ${slot.local_start}–${slot.local_end}`;
   }
 
   /** A section is complete when its defaults already answer it (S1). */
@@ -1018,17 +1035,61 @@ export class PosCheckoutShellComponent {
    * volver a ella), nunca pasa de Cobro y nunca cobra: el cobro sigue siendo
    * una acción explícita. Si falta un dato, la sección se queda y lo muestra.
    */
-  onSectionInteraction(key: string): void {
+  onSectionInteraction(key: string, opts: { flashMissing?: boolean } = {}): void {
     if (this.currentStepKey() !== key) return;
     if (!this.sectionAnsweredByTap(key)) {
-      if (key === 'entrega' && this.scheduledActive()) this.scheduledOrders.showValidation.set(true);
+      if (opts.flashMissing !== false) this.flashMissingInSection(key);
       return;
     }
+    this.tapAdvancePending.set(null);
     const keys = this.stepKeys();
     let target = this.currentStep() + 1;
     while (target < keys.length - 1 && this.isSectionComplete(keys[target])) target++;
     this.goToStep(target);
+    // H3 — the second click of a double click must not land on the section
+    // that this advance just opened (see `guardClickAfterAutoAdvance`).
+    this.autoAdvancedAt = performance.now();
     this.focusActiveStepSoon();
+  }
+
+  /** R3 — a tap that leaves its section incomplete names what is missing. */
+  private flashMissingInSection(key: string): void {
+    if (key === 'entrega' && this.scheduledActive()) {
+      this.scheduledOrders.showValidation.set(true);
+    } else if (key === 'cliente' && this.addressInCliente() && this.clienteIdentityComplete()) {
+      this.shippingStep()?.validateDetailsForCliente();
+    } else if (key === 'envio') {
+      this.shippingStep()?.flashValidation();
+    }
+  }
+
+  /**
+   * R3 — the cashier picked a customer for a delivery: the shipping method is
+   * preselected and the customer's saved address (and the shipping quote)
+   * arrive asynchronously. The section advances as soon as they complete it,
+   * as long as the cashier has not moved on (another key, tap or section).
+   */
+  private readonly tapAdvancePending = signal<string | null>(null);
+
+  /** H3 — `performance.now()` of the last auto-advance (0 = none). */
+  private autoAdvancedAt = 0;
+
+  /**
+   * H3 — clicks this soon after an auto-advance are the tail of a double
+   * click on the option that advanced, not a decision in the new section.
+   */
+  private guardClickAfterAutoAdvance(event: MouseEvent): void {
+    // `detail === 0`: a click synthesized by the keyboard (Enter/Space on a
+    // focused control) is always deliberate.
+    if (!this.autoAdvancedAt || event.detail === 0) return;
+    if (performance.now() - this.autoAdvancedAt > AUTO_ADVANCE_CLICK_GUARD_MS) {
+      this.autoAdvancedAt = 0;
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest?.('.checkout-main .step-panel:not(.step-hidden)')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   }
 
   private firstIncompleteIndex(): number {
@@ -1164,6 +1225,7 @@ export class PosCheckoutShellComponent {
         this.cartState()?.linkedOrderId == null &&
         !!pay &&
         pay.selectedMethodType() === 'cash' &&
+        !pay.multiEnabled() &&
         (pay.tipAmount() ?? 0) === 0,
       canChargeDefault:
         this.currentStepKey() === 'cobro' &&
@@ -1287,6 +1349,27 @@ export class PosCheckoutShellComponent {
   constructor() {
     // Ensure currency is loaded for the Resumen rail (| currency pipe).
     this.currencyService.loadCurrency();
+
+    // H3 — capture phase, so it runs before any handler of the section that an
+    // auto-advance just opened.
+    const shellHost = this.host.nativeElement as HTMLElement;
+    const onClickCapture = (event: MouseEvent) => this.guardClickAfterAutoAdvance(event);
+    shellHost.addEventListener('click', onClickCapture, true);
+    this.destroyRef.onDestroy(() => shellHost.removeEventListener('click', onClickCapture, true));
+
+    // R3 — deferred advance after picking a delivery customer: fires once the
+    // asynchronous address / quote complete the section, unless the cashier
+    // already moved on (another section, key or tap clears it).
+    effect(() => {
+      const key = this.tapAdvancePending();
+      if (!key) return;
+      if (!this.isOpen() || this.currentStepKey() !== key) {
+        untracked(() => this.tapAdvancePending.set(null));
+        return;
+      }
+      if (!this.sectionAnsweredByTap(key)) return;
+      untracked(() => this.onSectionInteraction(key, { flashMissing: false }));
+    });
 
     // Reactive sync: derive the anonymous flag from settings unless the user
     // explicitly overrode it or a customer is already attached to the cart.
@@ -2407,18 +2490,21 @@ export class PosCheckoutShellComponent {
     if (this.footerProcessing()) return;
     const editable = isTextEntryTarget(target);
 
+    // Cualquier tecla del cajero (salvo modificadores) es una decisión propia:
+    // el auto-avance diferido de R3 ya no aplica.
+    const isModifier = ['Shift', 'Control', 'Alt', 'Meta'].includes(event.key);
+    if (!isModifier) this.tapAdvancePending.set(null);
+
     // R7 — venta rápida: el Enter que abrió el panel fue el 1; este (2) acepta
     // los valores por defecto y muestra qué se cobrará; el siguiente (3) cobra.
-    // Solo la venta por defecto califica; en cualquier otro caso Enter / →
-    // conservan su significado normal de «aceptar y avanzar».
-    const isAdvanceKey =
-      ADVANCE_KEYS.has(event.key) &&
+    // Solo Enter (nunca una flecha) y solo la venta por defecto califican; en
+    // cualquier otro caso Enter conserva su significado de «aceptar y avanzar».
+    const isQuickSaleKey =
+      event.key === QUICK_SALE_KEY &&
       !editable &&
-      !(event.key === 'Enter' && target?.closest?.('button')) &&
-      !(event.key === 'Enter' && target?.closest?.('app-pos-customer-selector app-inputsearch'));
-    if (!isAdvanceKey) {
-      if (!['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) this.quickSaleArmed.set(false);
-    } else if (this.quickSaleEligible()) {
+      !target?.closest?.('button') &&
+      !target?.closest?.('app-pos-customer-selector app-inputsearch');
+    if (isQuickSaleKey && this.quickSaleEligible()) {
       event.preventDefault();
       if (this.quickSaleArmed()) {
         this.quickSaleArmed.set(false);
@@ -2427,17 +2513,15 @@ export class PosCheckoutShellComponent {
         this.quickSaleArmed.set(true);
       }
       return;
-    } else {
-      this.quickSaleArmed.set(false);
     }
+    if (!isModifier) this.quickSaleArmed.set(false);
 
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       // En campos editables las flechas mueven el caret, no navegan.
       if (editable) return;
       event.preventDefault();
-      // Fuera de la venta rápida por defecto, una flecha en la sección final no
-      // cobra (B.2): solo avanza secciones. La venta rápida (tres Enter o →)
-      // se resuelve arriba con `quickSaleArmed`.
+      // Una flecha en la sección final nunca cobra (B.2): solo avanza
+      // secciones. La venta rápida (solo con Enter) se resuelve arriba.
       if (!this.isLastStep() || this.cobroNeedsAdvance()) {
         this.attemptNextStep({ source: 'arrows' });
         this.focusActiveStepSoon();
@@ -2465,6 +2549,12 @@ export class PosCheckoutShellComponent {
       if (!this.isLastStep() || this.cobroNeedsAdvance()) {
         this.attemptNextStep({ source: 'enter' });
         this.focusActiveStepSoon();
+        return;
+      }
+      // Mesa con Cobro opcional: el CTA visible es «Guardar en mesa y enviar
+      // a cocina»; Enter hace eso, nunca cobra la cuenta por detrás.
+      if (this.primaryCta().kind === 'save-table') {
+        this.onPrimaryAction();
         return;
       }
       if (this.confirmDisabled()) {
@@ -2548,7 +2638,12 @@ export class PosCheckoutShellComponent {
     const panel = this.host.nativeElement?.querySelector?.(
       '.checkout-main .step-panel:not(.step-hidden)',
     ) as HTMLElement | null;
-    if (!panel) return;
+    if (!panel) {
+      // Ninguna sección abierta (mesa con Cobro opcional): la acción
+      // principal es el CTA visible del pie.
+      this.focusVisiblePrimaryCta();
+      return;
+    }
     const active = document.activeElement;
     if (active && active !== panel && panel.contains(active)) return;
     const choice = this.currentStepKey() === 'cobro'
@@ -2557,10 +2652,20 @@ export class PosCheckoutShellComponent {
     (choice ?? panel).focus({ preventScroll: true });
   }
 
+  private focusVisiblePrimaryCta(): void {
+    const root = this.host.nativeElement as HTMLElement | null;
+    const ctas = root?.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="pos-primary-cta"], [data-testid="pos-primary-cta-mobile"]',
+    );
+    const cta = Array.from(ctas ?? []).find((b) => !b.disabled && isRenderedVisible(b));
+    cta?.focus({ preventScroll: true });
+  }
+
   /** A tap or click is a decision of its own: the quick-sale Enter starts over. */
   @HostListener('pointerdown')
   onShellPointerDown(): void {
     this.quickSaleArmed.set(false);
+    this.tapAdvancePending.set(null);
   }
 
   /**
@@ -2591,7 +2696,14 @@ export class PosCheckoutShellComponent {
   onSelectCustomerAndAdvance(customer: PosCustomer): void {
     this.customerPickerOpen.set(false);
     this.selectCustomer(customer);
-    if (!this.addressInCliente()) this.nextStep();
+    if (!this.addressInCliente()) {
+      this.nextStep();
+      return;
+    }
+    // R3 — domicilio: avanza en cuanto el método, la dirección guardada del
+    // cliente y el costo quedan listos (llegan de forma asíncrona).
+    this.tapAdvancePending.set('cliente');
+    this.onSectionInteraction('cliente', { flashMissing: false });
   }
 
   // ── Cliente step handlers ───────────────────────────────────────────────
