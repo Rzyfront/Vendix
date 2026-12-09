@@ -26,6 +26,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import {
+  PAYMENT_AI_ANALYSIS_NO_BALANCE_TEXT,
   paymentAiPollDelays,
   PAYMENT_AI_REUSE_REASON_TEXT,
   PAYMENT_AI_STATUS_HINT,
@@ -260,6 +261,29 @@ export const REANALYZE_CONFIRM_MESSAGE =
             </div>
           }
 
+          @if (ai.status === 'read' && !busy() && !ai.verdict) {
+            @if (ai.analysis_status === 'no_balance') {
+              <app-alert-banner class="mt-4" variant="warning" icon="alert-triangle">
+                {{ analysisNoBalanceText }}
+                <a bannerActions [routerLink]="plansRoute" class="text-xs font-semibold text-primary hover:underline">
+                  Mejorar plan
+                </a>
+              </app-alert-banner>
+            } @else if (ai.analysis_status === 'failed') {
+              <div class="mt-4 rounded-xl border border-border p-3">
+                <p class="flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-text-secondary">
+                  <app-icon name="info" [size]="12" /> Análisis solo con reglas
+                </p>
+                <p class="mt-2 text-sm text-text-primary break-words">
+                  {{ ai.rules_explanation || 'Los modelos de IA no respondieron: revisa la comparación antes de validar.' }}
+                </p>
+                @if (footnote(); as note) {
+                  <p class="mt-1 text-xs text-text-secondary">{{ note }}</p>
+                }
+              </div>
+            }
+          }
+
           <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
             <p class="flex min-w-0 flex-1 items-start gap-1 text-xs text-text-secondary">
               <app-icon name="info" [size]="12" class="mt-0.5 shrink-0" />
@@ -302,6 +326,7 @@ export class ReceiptAiReadingComponent {
    */
   readonly everEnabled = signal(false);
   readonly plansRoute = PLANS_ROUTE;
+  readonly analysisNoBalanceText = PAYMENT_AI_ANALYSIS_NO_BALANCE_TEXT;
 
   private loadSub?: Subscription;
   private pollSub?: Subscription;

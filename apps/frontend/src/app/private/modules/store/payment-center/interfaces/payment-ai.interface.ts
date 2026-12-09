@@ -61,6 +61,8 @@ export interface PaymentAi {
   receipt: PaymentAiReceipt | null;
   comparison: PaymentAiComparisonRow[];
   verdict: PaymentAiVerdict | null;
+  /** Both models failed and the analysis stayed with rules only (`analysis_status = 'failed'`). */
+  rules_explanation: string | null;
   reuse: PaymentAiReuse;
   can_reanalyze: boolean;
 }
@@ -150,6 +152,10 @@ export const PAYMENT_AI_STATUS_HINT: Record<PaymentAiStatus, string> = {
   no_balance: 'Sin saldo de IA: el asistente sigue solo con reglas.',
   no_receipt: 'Este pago no tiene comprobante para leer.',
 };
+
+/** The reading is done but the AI balance ran out before the verdict (H2 r4). */
+export const PAYMENT_AI_ANALYSIS_NO_BALANCE_TEXT =
+  'Sin saldo de IA para comparar el comprobante: el asistente sigue solo con reglas.';
 
 export const PAYMENT_AI_VERDICT_LABELS: Record<PaymentAiVerdictValue, string> = {
   CONSISTENT: 'Consistente',

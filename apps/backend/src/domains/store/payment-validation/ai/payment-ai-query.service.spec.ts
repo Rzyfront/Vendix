@@ -147,6 +147,35 @@ describe('PaymentAiQueryService.get', () => {
     expect(outRules.verdict).toBeNull();
   });
 
+  it('H2 r4: análisis solo con reglas (intentos agotados): failed con la explicación por reglas; mientras reintenta, no', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      clsRow({ status: 'failed', attempts: 3, engine_path: 'rules_only', verdict: null, confidence: null, explanation: 'Solo reglas: coinciden valor.' }),
+      readRow(),
+    ]);
+    const out = await t.service.get('order_payment:10');
+    expect(out).toMatchObject({ analysis_status: 'failed', verdict: null, rules_explanation: 'Solo reglas: coinciden valor.' });
+    expect(out.engine.classifier).toBe('rules_only');
+
+    const retrying = build();
+    retrying.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      clsRow({ status: 'failed', attempts: 1, engine_path: 'rules_only', verdict: null, explanation: 'Solo reglas: coinciden valor.' }),
+      readRow(),
+    ]);
+    expect(await retrying.service.get('order_payment:10')).toMatchObject({ analysis_status: 'pending', rules_explanation: null });
+  });
+
+  it('H2 r4: análisis sin saldo: no_balance, sin veredicto ni explicación', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.findMany.mockResolvedValue([
+      clsRow({ status: 'no_balance', engine_path: null, verdict: null, confidence: null, explanation: null, completed_at: null }),
+      readRow(),
+    ]);
+    expect(await t.service.get('order_payment:10')).toMatchObject({
+      status: 'read', analysis_status: 'no_balance', verdict: null, rules_explanation: null,
+    });
+  });
+
   it('H13 r1: el último análisis falló (solo reglas): no se muestra un veredicto viejo de otro análisis', async () => {
     const t = build();
     t.prisma.payment_ai_analyses.findMany.mockResolvedValue([

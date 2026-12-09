@@ -37,6 +37,7 @@ const ai = (overrides: Partial<PaymentAi> = {}): PaymentAi => ({
     { field: 'reference', label: 'Referencia', receipt: 'REF123', payment: null, notice: null, match: 'unknown' },
   ],
   verdict: { value: 'CONSISTENT', label: 'Consistente', confidence: 0.87, explanation: 'El valor y la fecha coinciden.' },
+  rules_explanation: null,
   reuse: { reused: false, matches: [] },
   can_reanalyze: true,
   ...overrides,
@@ -222,6 +223,30 @@ describe('ReceiptAiReadingComponent (QUI-1197 F4)', () => {
     const fixture = render(ai({ receipt: { ...base, edit_signals: [injected, 'Otra'] } }));
     expect(text(fixture)).toContain('La lectura encontró 2 detalles que podrían indicar edición');
     expect(text(fixture)).not.toContain(injected);
+  });
+
+  it('H2 r4: an analysis left with rules only shows the notice, the rules explanation and the footnote', () => {
+    const fixture = render(
+      ai({
+        analysis_status: 'failed',
+        engine: { vision: 'primary', classifier: 'rules_only' },
+        verdict: null,
+        rules_explanation: 'Solo reglas: no coinciden fecha y hora; coinciden valor.',
+      }),
+    );
+    expect(text(fixture)).toContain('Análisis solo con reglas');
+    expect(text(fixture)).toContain('Solo reglas: no coinciden fecha y hora; coinciden valor.');
+    expect(text(fixture)).toContain('Análisis: solo reglas');
+    expect(text(fixture)).not.toContain('Veredicto');
+  });
+
+  it('H2 r4: an analysis without AI balance shows «Sin saldo de IA» with «Mejorar plan»', () => {
+    const fixture = render(ai({ analysis_status: 'no_balance', engine: { vision: 'primary', classifier: null }, verdict: null }));
+    expect(text(fixture)).toContain('Leído');
+    expect(text(fixture)).toContain('Sin saldo de IA para comparar el comprobante: el asistente sigue solo con reglas.');
+    const link = (fixture.nativeElement as HTMLElement).querySelector('a[href="/admin/subscription/plans"]');
+    expect(link?.textContent).toContain('Mejorar plan');
+    expect(text(fixture)).not.toContain('Análisis solo con reglas');
   });
 
   it('H3 r3: a verdict whose confidence is null (rules changed it) hides the percentage', () => {

@@ -37,6 +37,11 @@ export interface PaymentAiView {
   receipt: ReceiptReading | null;
   comparison: AiComparisonRow[];
   verdict: { value: AiVerdict; label: string; confidence: number | null; explanation: string } | null;
+  /**
+   * H2 r4: ambos modelos fallaron y el análisis quedó solo con reglas
+   * (`analysis_status = 'failed'`): la explicación por reglas de esa fila.
+   */
+  rules_explanation: string | null;
   reuse: { reused: boolean; matches: Array<{ ref: string; reason: 'same_image' | 'same_reference_amount' }> };
   can_reanalyze: boolean;
 }
@@ -66,6 +71,7 @@ const EMPTY_VIEW = (enabled: boolean, status: PaymentAiUiStatus): PaymentAiView 
   receipt: null,
   comparison: [],
   verdict: null,
+  rules_explanation: null,
   reuse: { reused: false, matches: [] },
   can_reanalyze: false,
 });
@@ -180,6 +186,9 @@ export class PaymentAiQueryService {
         confidence: shownCls.confidence == null ? null : Number(shownCls.confidence),
         explanation: shownCls.explanation ?? '',
       };
+    }
+    if (view.analysis_status === 'failed' && shownCls?.engine_path === 'rules_only') {
+      view.rules_explanation = shownCls.explanation ?? null;
     }
     const times = [doneRead?.completed_at, shownCls?.completed_at].filter((d): d is Date => !!d).map((d) => d.getTime());
     view.analyzed_at = times.length ? new Date(Math.max(...times)).toISOString() : null;
