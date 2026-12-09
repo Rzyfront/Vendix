@@ -188,12 +188,12 @@ describe('PosStationBookingService (QUI-1089)', () => {
       expect(await firstValueFrom(service.stationCharge(query))).toEqual({ mode: 'rental', min_amount: 15000 });
     });
 
-    it('returns null when the station asks nothing (S2.4)', async () => {
+    it('returns a `none` quote when the station asks nothing (S2.4), told apart from a quote never read', async () => {
       quoted('none', 0);
-      expect(await firstValueFrom(service.stationCharge(query))).toBeNull();
+      expect(await firstValueFrom(service.stationCharge(query))).toEqual({ mode: 'none', min_amount: 0 });
     });
 
-    it('returns null when the quote cannot be read, so the sale keeps its backend rule', async () => {
+    it('returns null only when the quote cannot be read (the payment step reads it again before the sale)', async () => {
       stationsApi.getRentalQuote.and.returnValue(throwError(() => new Error('boom')));
       expect(await firstValueFrom(service.stationCharge(query))).toBeNull();
     });

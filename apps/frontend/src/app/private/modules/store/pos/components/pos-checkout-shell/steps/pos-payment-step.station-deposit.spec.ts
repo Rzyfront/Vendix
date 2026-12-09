@@ -203,7 +203,7 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
   });
 
   it('a station that asks nothing leaves the sale untouched', () => {
-    const plain = { ...freeLine, booking: { ...freeLine.booking, station_charge: undefined } };
+    const plain = { ...freeLine, booking: { ...freeLine.booking, station_charge: { mode: 'none', min_amount: 0 } } };
     const { step, charge } = makeStep([plain]);
     step.onCollectorSubmit(cash);
     expect(step.depositModalOpen()).toBeFalse();
@@ -269,25 +269,58 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     });
   });
 
-  describe('missing station quote (P3-2)', () => {
+  describe('missing station quote (P3-2, hotfix prod 9-dic: el POS no pedía el anticipo)', () => {
     const noQuote = { ...freeLine, booking: { ...freeLine.booking, station_charge: undefined } };
-    const quoteMissing = () =>
-      throwError(() => ({ status: 400, error: { error_code: 'STATION_BOOKING_023', message: 'Cobra el anticipo' } }));
+    const refreshTo = (step: any, line: object | null, stillMissing = 0) =>
+      jasmine.createSpy('refresh').and.callFake(() => {
+        if (line) step.cartState().items = [line];
+        return of(stillMissing);
+      });
 
-    it('STATION_BOOKING_023 re-reads the quote of the lines without it', () => {
+    it('reads the quote again BEFORE sending: a station that asks a deposit opens the modal and sends nothing', () => {
       const { step, charge } = makeStep([noQuote]);
-      charge.and.returnValue(quoteMissing());
-      step.cartService = { refreshMissingStationCharges: jasmine.createSpy('refresh').and.returnValue(of(0)) };
+      step.cartService = { refreshMissingStationCharges: refreshTo(step, freeLine) };
       step.onCollectorSubmit(cash);
       expect(step.cartService.refreshMissingStationCharges).toHaveBeenCalledTimes(1);
+      expect(step.depositModalOpen()).toBeTrue();
+      expect(step.depositModalAmount()).toBe(20000);
+      expect(charge).not.toHaveBeenCalled();
     });
 
-    it('shows a clear message when the quote still fails', () => {
+    it('a quote that still cannot be read blocks the sale with a clear message (nothing is sent)', () => {
       const { step, charge, toastService } = makeStep([noQuote]);
-      charge.and.returnValue(quoteMissing());
-      step.cartService = { refreshMissingStationCharges: () => of(1) };
+      step.cartService = { refreshMissingStationCharges: refreshTo(step, null, 1) };
       step.onCollectorSubmit(cash);
       expect(toastService.error).toHaveBeenCalledWith('No se pudo consultar el anticipo de la estación. Intenta de nuevo.');
+      expect(step.depositModalOpen()).toBeFalse();
+      expect(charge).not.toHaveBeenCalled();
+    });
+
+    it('a failed re-read (error) also blocks the sale', () => {
+      const { step, charge, toastService } = makeStep([noQuote]);
+      step.cartService = { refreshMissingStationCharges: () => throwError(() => new Error('offline')) };
+      step.onCollectorSubmit(cash);
+      expect(toastService.error).toHaveBeenCalledWith('No se pudo consultar el anticipo de la estación. Intenta de nuevo.');
+      expect(charge).not.toHaveBeenCalled();
+    });
+
+    it('r3: a delivery sale (deferred execution) also reads the missing quote again before emitting', () => {
+      const { step } = makeStep([noQuote]);
+      step.autoExecute = () => false;
+      step.paymentReady = { emit: jasmine.createSpy('paymentReady') };
+      step.cartService = { refreshMissingStationCharges: refreshTo(step, null, 1) };
+      step.onCollectorSubmit(cash);
+      expect(step.cartService.refreshMissingStationCharges).toHaveBeenCalledTimes(1);
+      expect(step.paymentReady.emit).not.toHaveBeenCalled();
+    });
+
+    it('regression: once read, a station that asks nothing sends the sale once', () => {
+      const { step, charge } = makeStep([noQuote]);
+      const none = { ...freeLine, booking: { ...freeLine.booking, station_charge: { mode: 'none', min_amount: 0 } } };
+      step.cartService = { refreshMissingStationCharges: refreshTo(step, none) };
+      step.onCollectorSubmit(cash);
+      expect(step.depositModalOpen()).toBeFalse();
+      expect(charge).toHaveBeenCalledTimes(1);
     });
   });
 
