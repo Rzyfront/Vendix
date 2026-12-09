@@ -1080,6 +1080,38 @@ describe('orders.tools · contrato T4', () => {
       expect(user).toEqual({ id: 9 });
     });
 
+    it('hotfix G: la nota de cada renglón llega a la orden (cocina/producción); en blanco viaja vacía', async () => {
+      const { deps, tools } = buildTools();
+      deps.stockValidatorService.findInsufficientLines.mockResolvedValue([]);
+      deps.ordersService.create.mockResolvedValue({
+        id: 302,
+        order_number: 'ORD260800302',
+        state: 'created',
+        grand_total: 15000,
+      });
+      const LONG = 'sin-espacios-' + 'x'.repeat(200);
+
+      await run(tools, 'create_order', {
+        notes: 'Entregar en portería\nTimbre dañado',
+        items: [
+          { ...ITEMS[0], notes: '  Bien fría\n' + LONG + '  ' },
+          { product_id: 12, product_name: 'Papas', quantity: 1, unit_price: 5000, notes: '   ' },
+        ],
+      });
+
+      const [dto] = deps.ordersService.create.mock.calls[0];
+      expect(dto.notes).toBe('Entregar en portería\nTimbre dañado');
+      expect(dto.items[0].notes).toBe('Bien fría\n' + LONG);
+      // Blank clears on update; on create it stores nothing visible.
+      expect(dto.items[1].notes).toBe('');
+    });
+
+    it('hotfix G: el esquema de renglón publica `notes` para el agente', () => {
+      const { tools } = buildTools();
+      const tool = tools.find((t: any) => t.name === 'create_order') as any;
+      expect(tool.parameters.properties.items.items.properties.notes.type).toBe('string');
+    });
+
     it('(e) preview ok: sujeto humano + dominio de refresh', async () => {
       const { deps, tools } = buildTools();
       deps.stockValidatorService.findInsufficientLines.mockResolvedValue([]);

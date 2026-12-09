@@ -45,9 +45,9 @@
   @if (orderNote()) {
     <div class="kds-card__order-note" role="note">
       <app-icon name="sticky-note" [size]="14" />
-      <div>
+      <div class="kds-card__order-note-body">
         <span class="kds-card__order-note-label">Nota de la orden</span>
-        <span>{{ orderNote() }}</span>
+        <span class="vx-note-text" data-testid="kds-card-order-note-text">{{ orderNote() }}</span>
       </div>
     </div>
   }
@@ -168,7 +168,7 @@
                 <span class="kds-card__addon-text">
                   <span class="kds-card__addon-name">+ {{ addon.name }} ×{{ addon.quantity }}@if (addon.uom) { {{ addon.uom }}}</span>
                   @if (addon.note) {
-                    <span class="kds-card__addon-note">“{{ addon.note }}”</span>
+                    <span class="kds-card__addon-note vx-note-text">“{{ addon.note }}”</span>
                   }
                 </span>
               </li>
@@ -181,7 +181,7 @@
           <p class="kds-card__notes" [attr.title]="'Nota del mesero: ' + item.notes">
             <app-icon name="message-square" [size]="12" />
             <span class="kds-card__notes-label">Nota</span>
-            <span>{{ item.notes }}</span>
+            <span class="vx-note-text" data-testid="kds-card-item-note-text">{{ item.notes }}</span>
           </p>
         }
       </li>

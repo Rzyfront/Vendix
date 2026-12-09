@@ -3912,6 +3912,67 @@ describe('OrdersService', () => {
       }
     });
 
+    // Hotfix G — el editor borra y recrea las líneas; la nota de cocina de
+    // cada ítem (KDS, comanda, producción) no puede perderse al guardar.
+    describe('hotfix G: nota por ítem al guardar desde el editor', () => {
+      const PREVIOUS_NOTE = 'Sin cebolla\nBien cocido\n' + 'x'.repeat(250);
+      const arrangeWithPreviousNote = () => {
+        arrangeEditableDraft();
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1,
+          name: 'Test product',
+          product_type: 'simple',
+          product_variants: [],
+        } as any);
+        mockPrismaService.order_items.findMany.mockResolvedValue([
+          {
+            id: 10,
+            order_id: 500,
+            product_id: 1,
+            product_variant_id: null,
+            product_name: 'Test product',
+            quantity: 3,
+            unit_price: 80,
+            total_price: 240,
+            notes: PREVIOUS_NOTE,
+            order_item_taxes: [],
+            order_item_options: [],
+          },
+        ] as any);
+      };
+      const createdNotes = () =>
+        mockPrismaService.order_items.create.mock.calls.map(
+          ([arg]: any[]) => arg.data.notes,
+        );
+
+      it('sin `notes` en la línea conserva la nota previa del mismo producto', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeWithPreviousNote();
+          await service.updateOrderFromEditor(500, fullDto);
+          expect(createdNotes()).toEqual([PREVIOUS_NOTE]);
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('con `notes` en la línea guarda la nueva nota', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeWithPreviousNote();
+          await service.updateOrderFromEditor(500, {
+            ...fullDto,
+            items: [{ ...fullDto.items[0], notes: ' Nueva\nnota ' }],
+          });
+          expect(createdNotes()).toEqual(['Nueva\nnota']);
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+    });
+
     it('orden creada (no borrador): reserva las líneas nuevas resolviendo la bodega con la tx del editor', async () => {
       setupContext();
       const contextSpy = spyContext();
@@ -5953,6 +6014,58 @@ describe('OrdersService', () => {
         ],
       } as any);
     };
+
+    // Hotfix G — PUT /items recrea las líneas: la nota de cocina de cada
+    // ítem se conserva si no llega, se reemplaza si llega y se borra con ''.
+    describe('hotfix G: nota por ítem en PUT /items', () => {
+      const MARKER = '[BOOKING:{"booking_id":7}]';
+      const arrangeWithNote = (notes: string) => {
+        arrange();
+        mockPrismaService.orders.findUnique.mockResolvedValue({
+          id: 700,
+          order_items: [
+            {
+              product_id: 1,
+              product_variant_id: null,
+              quantity: 3,
+              unit_price: '10000.00',
+              total_price: '30000.00',
+              tax_rate: '0.19',
+              tax_amount_item: '1900.00',
+              final_unit_price: '11900.00',
+              notes,
+              order_item_taxes: [],
+              products: { id: 1, track_inventory: false },
+            },
+          ],
+        } as any);
+      };
+      const line = (extra: Record<string, unknown> = {}) => ({
+        items: [
+          { product_id: 1, product_name: 'Test product', quantity: 2, unit_price: 10000, total_price: 20000, ...extra },
+        ],
+      } as any);
+      const savedNotes = () =>
+        mockPrismaService.order_items.create.mock.calls.map(([arg]: any[]) => arg.data.notes);
+
+      it('sin `notes` (cliente viejo) conserva la nota previa, con saltos', async () => {
+        arrangeWithNote('Sin cebolla\nBien cocido');
+        await service.updateOrderItems(700, line());
+        expect(savedNotes()).toEqual(['Sin cebolla\nBien cocido']);
+      });
+
+      it('«Quitar nota» (notes vacía) borra la nota y conserva solo el marcador de la reserva', async () => {
+        arrangeWithNote(`Sin cebolla ${MARKER}`);
+        await service.updateOrderItems(700, line({ notes: '' }));
+        expect(savedNotes()).toEqual([MARKER]);
+      });
+
+      it('una nota nueva reemplaza la anterior', async () => {
+        arrangeWithNote('Sin cebolla');
+        await service.updateOrderItems(700, line({ notes: ' Poca sal ' }));
+        expect(savedNotes()).toEqual(['Poca sal']);
+      });
+    });
 
     describe('QUI-999 B2/B4 — destino al editar items', () => {
       const dish = {
