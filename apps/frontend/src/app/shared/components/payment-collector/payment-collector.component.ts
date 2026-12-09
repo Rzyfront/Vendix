@@ -2003,14 +2003,8 @@ export class PaymentCollectorComponent implements OnInit {
           };
         }
       }
-      if (
-        legs.some(
-          (l) =>
-            this.legNeedsReference(l) &&
-            !acceptsOptionalReferenceFor(l.methodType) &&
-            !l.reference?.trim(),
-        )
-      ) {
+      // Same rule as `isLegValid`: the message never names an optional reference.
+      if (legs.some((l) => this.legNeedsReference(l) && !this.legReferenceOptional(l) && !l.reference?.trim())) {
         return { section: 'reference', message: 'Ingresa la referencia del pago' };
       }
       if (this.config().requireCustomer && !this.customer()) {
