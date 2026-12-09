@@ -1078,7 +1078,8 @@ export class ReservationDepositsService {
           request_id: `cancel-prepay:${bookingId}:received:${leg.paymentId}`,
           user_id: userId,
         });
-        if (taken.created) events.push(taken.event);
+        // Money already paid on the booking order, now held as a deposit: not a new payment of the customer.
+        if (taken.created && taken.event) events.push({ ...taken.event, origin: 'prepay_reclassification' });
       }
       return events;
     });
@@ -1329,7 +1330,8 @@ export class ReservationDepositsService {
           request_id: `cancel-prepay:${booking.id}:received:${leg.paymentId}`,
           user_id: userId,
         });
-        if (taken.created) events.push(taken.event);
+        // Money already paid on the booking order, now held as a deposit: not a new payment of the customer.
+        if (taken.created && taken.event) events.push({ ...taken.event, origin: 'prepay_reclassification' });
       }
       return events;
     });

@@ -183,7 +183,8 @@ export interface CartItemBooking {
 }
 
 export interface StationLineCharge {
-  mode: 'rental' | 'consumable';
+  /** `none`: the quote was read and the station asks nothing (tells it apart from a quote never read). */
+  mode: 'rental' | 'consumable' | 'none';
   min_amount: number;
 }
 
@@ -537,6 +538,33 @@ export function cartOptionLines(
  * active recipe). Restaurant gating is the caller's job.
  */
 export type LineFulfillmentMode = 'choose' | 'production' | null;
+
+/**
+ * A service reservation sale: it books at least one service (a line with its
+ * `booking`, or a saved booking in `pendingBookings`, which the sale sends as
+ * `booking_ids`) and every line is a service, so nothing is delivered.
+ * Rafael's rule: a service reservation is not a scheduled order, so the POS
+ * never offers, keeps or sends the scheduled-order slot for it. Same criterion
+ * as the backend guard (`isServiceReservationSale`). A sale with no
+ * reservation at all (e.g. a service sold without a booking) keeps the
+ * scheduled-order flow it has today.
+ */
+export function isServiceReservationSale(
+  cartState: (Pick<CartState, 'items'> & Partial<Pick<CartState, 'pendingBookings'>>) | null | undefined,
+): boolean {
+  const items = cartState?.items ?? [];
+  const carriesReservation =
+    items.some((item) => !!item.booking) ||
+    (cartState?.pendingBookings ?? []).some((b) => Number(b?.id ?? 0) > 0);
+  return (
+    carriesReservation &&
+    items.every(
+      (item) =>
+        item.itemType !== 'custom' &&
+        (!!item.booking || item.product?.product_type === 'service'),
+    )
+  );
+}
 
 export function isProducibleProduct(product: Product | undefined | null): boolean {
   return product?.is_producible === true;

@@ -1054,6 +1054,56 @@ describe('ServiceDepositsService · estaciones anticipos review fixes', () => {
     expect(Number(order.total_paid ?? 0)).toBe(0);
   });
 
+  it('hotfix prod 9-dic: the POS sale attaches the deposit of its booking as a payment of the SALE order (RSV advance), after receiving it', async () => {
+    const { service, tx, rows, payments, order } = buildOnOrder();
+    tx.bookings.findFirst.mockResolvedValue({ order_id: 500, cart_item_id: 'cart-12' });
+    await bookingDeposit(service, tx, { attach_to_order: false, amount: 500000, request_id: 'pos-dep-64' });
+    expect(rows).toEqual([expect.objectContaining({ kind: 'received', on_order: true, booking_id: 70 })]);
+    expect(payments).toHaveLength(0);
+    // `OrderLineBookingsService.attachSaleDepositsInTx` → the same move the agenda and «Iniciar» use.
+    await service.moveToOrderInTx(tx, { store_id: 3, booking_id: 70, order_id: 500, user_id: 42 });
+    expect(payments).toEqual([
+      expect.objectContaining({ order_id: 500, state: 'succeeded', transaction_id: 'RSV-70-ADVANCE-1', store_payment_method_id: 4 }),
+    ]);
+    expect(Number(payments[0].amount)).toBe(500000);
+    expect(Number(order.total_paid)).toBe(500000);
+    // Idempotent: a second move pays nothing twice.
+    await service.moveToOrderInTx(tx, { store_id: 3, booking_id: 70, order_id: 500, user_id: 42 });
+    expect(payments).toHaveLength(1);
+  });
+
+  it('hotfix prod 9-dic: full cycle $0 sale → «Iniciar»: the RSV advance leaves the sale and the SVC account holds it once', async () => {
+    const { service, tx, payments, order: sale } = buildOnOrder();
+    // Two orders: the closed $0 POS sale (500) and the attention account opened at «Iniciar» (600).
+    Object.assign(sale, { order_number: 'POS-2026-0009', state: 'finished' });
+    const account: any = { ...sale, id: 600, order_number: 'SVC-11', state: 'draft', total_paid: new Prisma.Decimal(0) };
+    const byId = (id: number) => (id === account.id ? account : sale);
+    const withPayments = (id: number) => ({ ...byId(id), payments: payments.filter((p) => p.order_id === id) });
+    tx.$queryRaw.mockImplementation(async (_sql: unknown, id: number) => [{ id }]);
+    tx.orders.findUnique.mockImplementation(async ({ where }: any) => withPayments(where.id));
+    tx.orders.findUniqueOrThrow.mockImplementation(async ({ where }: any) => withPayments(where.id));
+    tx.orders.update.mockImplementation(async ({ where, data }: any) => Object.assign(byId(where.id), data));
+    tx.bookings.findFirst.mockResolvedValue({ order_id: 500, cart_item_id: 'cart-12' });
+
+    await bookingDeposit(service, tx, { attach_to_order: false, amount: 500000, request_id: 'pos-dep-64' });
+    // The sale attaches it (attachSaleDepositsInTx).
+    await service.moveToOrderInTx(tx, { store_id: 3, booking_id: 70, order_id: 500, user_id: 42 });
+    expect(Number(sale.total_paid)).toBe(500000);
+    // «Iniciar»: the session account takes it.
+    await service.moveToOrderInTx(tx, { store_id: 3, booking_id: 70, session_id: 11, order_id: 600, user_id: 42 });
+
+    const live = payments.filter((p) => p.state === 'succeeded');
+    expect(live).toHaveLength(1);
+    expect(live[0]).toMatchObject({ order_id: 600 });
+    expect(Number(live[0].amount)).toBe(500000);
+    expect(payments.find((p) => p.transaction_id === 'RSV-70-ADVANCE-1')).toMatchObject({ order_id: 500, state: 'cancelled' });
+    expect(Number(sale.total_paid)).toBe(0);
+    expect(Number(account.total_paid)).toBe(500000);
+    // Replaying «Iniciar» pays nothing twice.
+    await service.moveToOrderInTx(tx, { store_id: 3, booking_id: 70, session_id: 11, order_id: 600, user_id: 42 });
+    expect(payments.filter((p) => p.state === 'succeeded')).toHaveLength(1);
+  });
+
   it('S2.3: the POS deposit of a booking moves to the account of the session that opens from it', async () => {
     const { service, tx, payments, order } = buildOnOrder();
     tx.bookings.findFirst.mockResolvedValue({ order_id: 900, cart_item_id: 'cart-12' });

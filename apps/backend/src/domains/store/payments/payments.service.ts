@@ -18,6 +18,7 @@ import {
 } from '../reservations/order-line-bookings.service';
 import { isPlanSale, planLineName, planResolutionAtEditedPrice } from '../reservations/service-plans/service-plan-pricing.util';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
+import { isServiceReservationSale } from '../scheduled-orders/utils/service-reservation-sale.util';
 import {
   OptionPricingService,
   ResolvedOptions,
@@ -1140,6 +1141,27 @@ export class PaymentsService {
 
       if (!ctxStoreId) {
         throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+      }
+
+      // Una reserva de servicio no es un pedido programado: una venta que
+      // reserva servicios (línea con `booking` o reservas guardadas) y cuyas
+      // líneas son todas servicios no pasa por pedidos programados ni valida
+      // ese ajuste, aunque el POS mande `schedule` (franja vieja de otra
+      // tienda o venta). Se ignora y queda en el log. Se borra del DTO porque
+      // todo lo de abajo (entrega, adiciones, cocina) lee `dto.schedule`.
+      if (
+        createPosPaymentDto.schedule &&
+        (await isServiceReservationSale(
+          this.prisma,
+          createPosPaymentDto.items,
+          (createPosPaymentDto.items ?? []).some((item) => !!item.booking) ||
+            (createPosPaymentDto.booking_ids?.length ?? 0) > 0,
+        ))
+      ) {
+        this.logger.warn(
+          `POS sale in store ${ctxStoreId} by user ${user?.id ?? 'unknown'} is a service reservation: ignoring the scheduled-order slot it carried`,
+        );
+        delete createPosPaymentDto.schedule;
       }
 
       // Pedido programado: la entrega es en la franja, nunca en el acto. Una
@@ -2864,6 +2886,24 @@ export class PaymentsService {
               );
             }
           }
+        }
+
+        // Hotfix (reserva cobrada en el POS): the station deposit received
+        // with a $0 reservation sale is a payment of this order, added after
+        // the sale's own charge so it never changes what the sale charges.
+        if (lineDepositEvents.length > 0 && !createPosPaymentDto.is_draft) {
+          if (!this.orderLineBookings) {
+            throw new VendixHttpException(
+              ErrorCodes.POS_BOOKING_INVALID,
+              'No se pudo registrar el anticipo de la estación como pago de la venta. Intenta de nuevo.',
+            );
+          }
+          await this.orderLineBookings.attachSaleDepositsInTx(tx, {
+            storeId: order.store_id,
+            orderId: order.id,
+            events: lineDepositEvents,
+            userId: user?.id ?? null,
+          });
         }
 
         // Plan KDS fire-flows (B5): refresh the in-memory `order`
