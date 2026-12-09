@@ -147,6 +147,12 @@ function setup(options: {
     upsert: jest.fn().mockResolvedValue({ id: 1 }),
     resolve: jest.fn().mockResolvedValue({ template_id: 31, enabled: true }),
   };
+  const tokens = {
+    resolve: jest.fn().mockResolvedValue({ store: { phone: '6011234' }, promotion: { code: 'NAVIDAD' } }),
+    customerTokens: jest.fn(async (_store: number, ids: number[]) =>
+      new Map(ids.map((id) => [id, { 'customer.document_number': `10${id}` }])),
+    ),
+  };
   const service = new CrmCampaignsService(
     prisma as never,
     segments as never,
@@ -157,8 +163,9 @@ function setup(options: {
     events as never,
     prices,
     assignments as never,
+    tokens as never,
   );
-  return { service, prisma, assignments, segments, audit, events, smsSpend };
+  return { service, prisma, assignments, segments, audit, events, smsSpend, tokens };
 }
 
 const asStore = <T>(fn: () => Promise<T>) =>
@@ -881,6 +888,29 @@ describe('CrmCampaignsService', () => {
         body: 'En Tienda Sol te esperamos',
         template_variables: [],
       });
+    });
+
+    it('r9 H8 · the WhatsApp sample carries the same store, coupon and customer data the real send uses', async () => {
+      const body = [{ type: 'BODY', text: 'Hola {{1}}, doc {{2}}, llama al {{3}} con {{4}} en {{5}}' }];
+      const { service, prisma, tokens } = setup({
+        templates: [{ status: 'APPROVED', category: 'MARKETING', components: body }],
+      });
+      (prisma.crm_segments as Record<string, jest.Mock>).findFirst = jest.fn().mockResolvedValue({ name: 'VIP' });
+      const estimate = await asStore(() =>
+        service.estimate({
+          segment_id: 4,
+          channel: 'whatsapp',
+          coupon_id: 77,
+          template: {
+            name: 'promo',
+            language: 'es',
+            variables: ['{first_name}', '{customer.document_number}', '{store.phone}', '{promotion.code}', '{customer.segment}'],
+          },
+        }),
+      );
+      expect(estimate.sample?.template_variables).toEqual(['C1', '101', '6011234', 'NAVIDAD', 'VIP']);
+      expect(tokens.resolve).toHaveBeenCalledWith(STORE, { coupon_id: 77 });
+      expect(tokens.customerTokens).toHaveBeenCalledWith(STORE, [1]);
     });
 
     it('refuses an estimate without segments', async () => {

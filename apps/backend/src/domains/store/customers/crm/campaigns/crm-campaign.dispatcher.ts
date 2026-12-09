@@ -30,6 +30,7 @@ import {
   CampaignContent,
   CrmCampaignsService,
 } from './crm-campaigns.service';
+import { campaignCustomerTokens, campaignStoreTokens } from './campaign-recipient-tokens';
 import { CrmUnsubscribeService } from './crm-unsubscribe.service';
 import { pickCampaignTemplate } from './campaign-template-pick';
 
@@ -534,24 +535,13 @@ export class CrmCampaignDispatcher {
     } as Prisma.InputJsonValue;
   }
 
-  /**
-   * Store data, send date and (QUI-1132) the campaign coupon of the catalog
-   * (`{store.phone}`, `{promotion.code}`), once per campaign.
-   */
+  /** Store data, send date and the campaign coupon, once per campaign. */
   private async storeTokens(
     storeId: number,
     couponId?: number | null,
   ): Promise<Record<string, string>> {
     try {
-      const data = await this.tokens.resolve(storeId, couponId ? { coupon_id: couponId } : {});
-      const flat: Record<string, string> = {};
-      for (const group of ['store', 'promotion', 'extra'] as const) {
-        const values = (data[group] ?? {}) as Record<string, unknown>;
-        for (const [key, value] of Object.entries(values)) {
-          if (typeof value === 'string' && value) flat[`${group}.${key}`] = value;
-        }
-      }
-      return flat;
+      return await campaignStoreTokens(this.tokens, storeId, couponId);
     } catch (error) {
       this.logger.warn(`Store tokens unavailable for store ${storeId}: ${(error as Error)?.message}`);
       return {};
@@ -559,45 +549,35 @@ export class CrmCampaignDispatcher {
   }
 
   /**
-   * QUI-1199 · E-W2 · `customer.*` of each WhatsApp recipient (document,
-   * balance, email) and the campaign segment, read like an email campaign reads
-   * them (`CrmCampaignEmailService`), so a variable is never the fallback when
-   * the customer has the data. Only WhatsApp: SMS and plain email keep their
-   * rendering (an SMS estimate is priced on that length). Unavailable data
-   * falls back as before.
+   * QUI-1199 · E-W2 · `customer.*` of each WhatsApp recipient, read like an
+   * email campaign reads them (`CrmCampaignEmailService`), so a variable is
+   * never the fallback when the customer has the data. Only WhatsApp: SMS and
+   * plain email keep their rendering (an SMS estimate is priced on that
+   * length). Unavailable data falls back as before.
    */
   private async recipientTokens(
     campaign: { id: number; store_id: number; segment_id?: number | null; segment_ids?: number[] | null },
     recipients: CampaignRecipient[],
   ): Promise<Map<number, Record<string, string>>> {
     try {
-      const tokens = await this.tokens.customerTokens(
-        campaign.store_id,
-        recipients.map((recipient) => recipient.customer_id),
-      );
-      // With several segments the recipient's own segment is unknown here, so
-      // `customer.segment` keeps its fallback instead of naming the first one to all.
       const segmentIds = campaign.segment_ids?.length
         ? campaign.segment_ids
         : campaign.segment_id
           ? [campaign.segment_id]
           : [];
-      const segmentId = segmentIds.length === 1 ? segmentIds[0] : null;
-      const segment = segmentId
-        ? await this.prisma.crm_segments.findFirst({
-            where: { id: segmentId, store_id: campaign.store_id },
-            select: { name: true },
-          })
-        : null;
-      if (segment?.name) {
-        for (const recipient of recipients) {
-          tokens.set(recipient.customer_id, {
-            ...(tokens.get(recipient.customer_id) ?? {}),
-            'customer.segment': segment.name,
-          });
-        }
-      }
-      return tokens;
+      return await campaignCustomerTokens(
+        this.tokens,
+        campaign.store_id,
+        recipients.map((recipient) => recipient.customer_id),
+        segmentIds,
+        async (id) =>
+          (
+            await this.prisma.crm_segments.findFirst({
+              where: { id, store_id: campaign.store_id },
+              select: { name: true },
+            })
+          )?.name ?? null,
+      );
     } catch (error) {
       this.logger.warn(
         `Recipient tokens unavailable for campaign ${campaign.id}: ${(error as Error)?.message}`,

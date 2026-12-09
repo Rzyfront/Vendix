@@ -38,6 +38,8 @@ import {
 } from './dto/crm-campaigns.dto';
 import type { ResolvedSegment } from '../segments/crm-segment-query.service';
 import { pickCampaignTemplate, type CampaignTemplateCandidate } from './campaign-template-pick';
+import { campaignRecipientTokens } from './campaign-recipient-tokens';
+import { TemplateTokenResolver } from '../../../template-flows/template-token-resolver.service';
 
 /** Largest audience one campaign may have (`CRM_CAMPAIGN_MAX_RECIPIENTS`). */
 export const DEFAULT_CAMPAIGN_MAX_RECIPIENTS = 5000;
@@ -59,6 +61,8 @@ export interface CampaignContent {
   template_variables: string[];
   body: string | null;
   subject: string | null;
+  /** Coupon whose code the message may carry (`{promotion.code}`). */
+  coupon_id?: number | null;
 }
 
 /** What the first eligible recipient would receive (QUI-1133). */
@@ -167,6 +171,7 @@ export class CrmCampaignsService {
     private readonly events: EventEmitter2,
     private readonly prices: MessagingPricesService,
     private readonly assignments: TemplateAssignmentsService,
+    private readonly tokens: TemplateTokenResolver,
   ) {}
 
   async estimate(dto: CrmCampaignContentDto): Promise<CampaignEstimate> {
@@ -709,7 +714,7 @@ export class CrmCampaignsService {
         max_recipients: max,
         exceeds_max_recipients: rows.length > max,
         template_verified: content.channel === 'whatsapp' ? templateVerified : null,
-        sample: this.sample(content, audience, storeName),
+        sample: await this.sample(storeId, content, audience, storeName),
       },
     };
   }
@@ -730,15 +735,32 @@ export class CrmCampaignsService {
     return { total: unique.size, overlap: appearances - unique.size };
   }
 
-  private sample(
+  /**
+   * What the first eligible recipient receives. A WhatsApp campaign is sent
+   * with the store data, the coupon and that customer's own data (E-W2, D144),
+   * so the sample the owner confirms is rendered with the same tokens: it
+   * never shows a fallback the real message replaces.
+   */
+  private async sample(
+    storeId: number,
     content: CampaignContent,
     audience: CampaignAudience,
     storeName: string,
-  ): CampaignSample | null {
+  ): Promise<CampaignSample | null> {
     const first = audience.eligible[0];
     if (!first) return null;
+    const tokens =
+      content.channel === 'whatsapp'
+        ? await campaignRecipientTokens(this.tokens, storeId, {
+            couponId: content.coupon_id ?? null,
+            segmentIds: content.segment_ids,
+            customerIds: [first.customer_id],
+            segmentName: async (id) =>
+              (await this.prisma.crm_segments.findFirst({ where: { id }, select: { name: true } }))?.name ?? null,
+          }).then((byCustomer) => byCustomer.get(first.customer_id) ?? {})
+        : {};
     const render = (text: string | null) =>
-      text === null ? null : renderPlaceholders(text, first, storeName);
+      text === null ? null : renderPlaceholders(text, first, storeName, tokens);
     return {
       customer_name: [first.first_name, first.last_name]
         .map((part) => part?.trim())
@@ -747,7 +769,7 @@ export class CrmCampaignsService {
       subject: content.channel === 'email' ? render(content.subject) : null,
       body: content.channel === 'whatsapp' ? null : render(content.body),
       template_variables: content.template_name
-        ? content.template_variables.map((value) => renderPlaceholders(value, first, storeName))
+        ? content.template_variables.map((value) => renderPlaceholders(value, first, storeName, tokens))
         : [],
     };
   }
@@ -774,6 +796,7 @@ export class CrmCampaignsService {
       template_variables: unknown;
       body: string | null;
       subject: string | null;
+      coupon_id?: number | null;
     },
     segmentIds?: number[],
   ): CampaignContent {
@@ -802,6 +825,7 @@ export class CrmCampaignsService {
         : [],
       body: campaign.body,
       subject: campaign.subject,
+      coupon_id: campaign.coupon_id ?? null,
     };
   }
 
@@ -948,6 +972,7 @@ export class CrmCampaignsService {
       template_variables: isWhatsapp ? (dto.template?.variables ?? []) : [],
       body: isWhatsapp ? null : dto.body?.trim() || null,
       subject: dto.channel === 'email' ? dto.subject?.trim() || null : null,
+      coupon_id: dto.coupon_id ?? null,
     };
   }
 
