@@ -281,6 +281,24 @@ describe('PlatformDianEventsService (QUI-1188)', () => {
     });
   });
 
+  describe('syncFromDian with a DIAN error envelope', () => {
+    it('reports failure with the DIAN message when StatusCode is not 00, and stores nothing', async () => {
+      const { svc, prisma } = build({
+        query: { ...dianEvents(['030', '2026-12-01']), status_code: '66', message: 'CUFE no encontrado' },
+      });
+
+      const result = await svc.syncFromDian(7);
+
+      expect(result.sync).toEqual({
+        success: false,
+        status_code: '66',
+        message: 'La DIAN respondió con el código 66: CUFE no encontrado',
+      });
+      expect(prisma.platform_dian_events.upsert).not.toHaveBeenCalled();
+      expect(result.last_synced_at).toBeNull();
+    });
+  });
+
   describe('registerEvent', () => {
     it.each(['030', '031', '032', '033', '037', ''])(
       'refuses %j with DIAN_EVENT_007 without touching DIAN or the DB',

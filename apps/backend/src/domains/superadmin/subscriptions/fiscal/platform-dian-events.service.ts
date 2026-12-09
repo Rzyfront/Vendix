@@ -224,10 +224,10 @@ export class PlatformDianEventsService {
     const invoice = await this.loadAcceptedInvoice(invoice_id);
 
     // The buyer may have claimed since the last sync: confirm with DIAN first.
-    // Only an answered query with DIAN's OK verdict counts as a confirmation; an
-    // error envelope (other StatusCode) says nothing about a fresh 031/033.
+    // Only an answered query with DIAN's OK verdict counts as a confirmation
+    // (`pullFromDian` reports any other StatusCode as a failure).
     const sync = await this.pullFromDian(invoice);
-    if (!sync.success || sync.status_code !== DIAN_STATUS_OK) {
+    if (!sync.success) {
       throw new VendixHttpException(
         ErrorCodes.DIAN_EVENT_006,
         `No se pudo confirmar en la DIAN el estado de la factura ${invoice.document_number} (${sync.message}); la aceptación tácita no se registra sin esa confirmación.`,
@@ -533,6 +533,15 @@ export class PlatformDianEventsService {
 
     if (!query.success) {
       return { success: false, status_code: query.status_code, message: query.message };
+    }
+    // An answered query with an error StatusCode (CUFE not found, credentials…)
+    // says nothing about the events: same rule the 034 applies.
+    if (query.status_code !== DIAN_STATUS_OK) {
+      return {
+        success: false,
+        status_code: query.status_code,
+        message: `La DIAN respondió con el código ${query.status_code}: ${query.message}`,
+      };
     }
 
     const now = new Date();
