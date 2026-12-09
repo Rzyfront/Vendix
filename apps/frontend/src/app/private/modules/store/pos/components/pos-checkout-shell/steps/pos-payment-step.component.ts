@@ -459,7 +459,10 @@ export class PosPaymentStepComponent implements OnInit {
    * be read the sale is not sent (the deposit rule of that station is unknown).
    */
   private refreshStationQuotesThenResume(submit: PaymentSubmit): void {
-    if (this.stationQuotesRefreshing) return;
+    if (this.stationQuotesRefreshing) {
+      this.toastService.info('Consultando el anticipo de la estación…');
+      return;
+    }
     this.stationQuotesRefreshing = true;
     this.cartService
       .refreshMissingStationCharges()

@@ -101,10 +101,11 @@ const OPEN_RENTAL_ORDER_STATES = ['draft', 'created', 'pending_payment'] as cons
  */
 const MERGEABLE_BOOKING_ORDER_STATES = ['draft', 'created'] as const;
 /**
- * Hotfix (reserva cobrada en el POS): states of a POS sale that sold the booked service and that «Iniciar» keeps
- * as it is (the attention opens its own account): closed, or open on credit with lines of its own.
+ * States of a POS sale that sold the booked service and that «Iniciar» keeps as it is (the attention opens its own
+ * account): closed, paid and waiting for the kitchen or a later handover (`processing`), or open on credit with
+ * lines of its own. Never merged into a sale that already charged what it sold.
  */
-const KEPT_POS_SALE_STATES = ['created', 'finished', 'delivered'] as const;
+const KEPT_POS_SALE_STATES = ['created', 'processing', 'finished', 'delivered'] as const;
 
 /**
  * QUI-1166: a line the booking brought to the order it gave the session (kept when the session is cancelled):
@@ -1915,9 +1916,9 @@ export class ServiceSessionsService {
   }
 
   /**
-   * Hotfix (reserva cobrada en el POS): whether the booking order is a presential POS sale that sold the booked
-   * service as one of its lines (`cart_item_id = cart-<line>`, line still live) and that «Iniciar» cannot take as
-   * the account: closed (`finished`/`delivered`) or open on credit with other lines (`created`). That sale is
+   * Whether the booking order is a presential POS sale that sold the booked service as one of its lines
+   * (`cart_item_id = cart-<line>`, line still live) and that «Iniciar» cannot take as the account: closed
+   * (`finished`/`delivered`), paid and in the kitchen (`processing`) or open on credit with other lines (`created`). That sale is
    * never reopened nor re-linked: the attention opens its own account. A sale taken by another attention, voided,
    * refunded or with its charge still pending (`pending_payment`) keeps STATION_006.
    */

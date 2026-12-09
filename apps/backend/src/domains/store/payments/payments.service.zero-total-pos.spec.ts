@@ -329,6 +329,17 @@ describe('PaymentsService POS sale with nothing to charge (QUI-1160)', () => {
       expect(lineBookings.announceDeposits).toHaveBeenCalledWith([depositEvent]);
     });
 
+    it('r2: a draft never gets the deposit as a payment', async () => {
+      const { lineBookings } = arrangeBookingSale([depositEvent]);
+
+      const outcome: any = await service
+        .processPosPayment(buildDto({ is_draft: true, requires_payment: false }), posUser)
+        .catch((error: unknown) => ({ error }));
+
+      expect(outcome?.error).toBeUndefined();
+      expect(lineBookings.attachSaleDepositsInTx).not.toHaveBeenCalled();
+    });
+
     it('regression: a booking sale without a station deposit attaches nothing', async () => {
       const { lineBookings } = arrangeBookingSale([]);
 
