@@ -9,6 +9,8 @@ import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import { BadgeComponent, BadgeVariant } from '../../../../shared/components/badge/badge.component';
 import { TooltipComponent } from '../../../../shared/components/tooltip/tooltip.component';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { arrivalActionLabel, industryAllowsArrival } from '../reservations/utils/booking-industry-actions.util';
 
 @Component({
   selector: 'app-consultations',
@@ -49,7 +51,7 @@ import { TooltipComponent } from '../../../../shared/components/tooltip/tooltip.
             </div>
           </div>
           <p class="text-2xl font-bold" style="color: var(--color-text)">{{ statsPending() }}</p>
-          <p class="text-xs" style="color: var(--color-text-muted)">Pendientes check-in</p>
+          <p class="text-xs" style="color: var(--color-text-muted)">Pendientes de atender</p>
         </app-card>
         <app-card class="flex-shrink-0 w-40 sm:w-auto" [padding]="true" shadow="none" customClasses="!p-4">
           <div class="flex items-center gap-2 mb-1">
@@ -119,16 +121,16 @@ import { TooltipComponent } from '../../../../shared/components/tooltip/tooltip.
                 }
               </div>
               <div class="flex gap-2 mt-3 pt-3" style="border-top: 1px solid var(--color-border)">
-                @if (c.status === 'confirmed' && !c.checked_in_at) {
+                @if (c.status === 'confirmed' && !c.checked_in_at && arrivalAllowed()) {
                   <app-tooltip content="Registrar llegada del paciente" position="top" size="sm">
                     <button class="flex-1 flex items-center justify-center gap-1 py-2 rounded-lg text-xs font-medium text-white"
                             style="background: var(--color-warning)"
                             (click)="doCheckIn(c.id)">
-                      <app-icon name="log-in" [size]="14"></app-icon> Check-in
+                      <app-icon name="log-in" [size]="14"></app-icon> {{ arrivalLabel() }}
                     </button>
                   </app-tooltip>
                 }
-                @if (c.status === 'confirmed' && c.checked_in_at) {
+                @if (c.status === 'confirmed' && (c.checked_in_at || !arrivalAllowed())) {
                   <app-tooltip content="Iniciar la consulta" position="top" size="sm">
                     <button class="flex-1 flex items-center justify-center gap-1 py-2 rounded-lg text-xs font-medium text-white"
                             style="background: var(--color-info)"
@@ -197,16 +199,16 @@ import { TooltipComponent } from '../../../../shared/components/tooltip/tooltip.
                     </app-badge>
                   </td>
                   <td class="px-4 py-3 text-right">
-                    @if (c.status === 'confirmed' && !c.checked_in_at) {
+                    @if (c.status === 'confirmed' && !c.checked_in_at && arrivalAllowed()) {
                       <app-tooltip content="Registrar llegada del paciente" position="top" size="sm">
                         <button class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-white"
                                 style="background: var(--color-warning)"
                                 (click)="doCheckIn(c.id)">
-                          <app-icon name="log-in" [size]="14"></app-icon> Check-in
+                          <app-icon name="log-in" [size]="14"></app-icon> {{ arrivalLabel() }}
                         </button>
                       </app-tooltip>
                     }
-                    @if (c.status === 'confirmed' && c.checked_in_at) {
+                    @if (c.status === 'confirmed' && (c.checked_in_at || !arrivalAllowed())) {
                       <app-tooltip content="Iniciar la consulta" position="top" size="sm">
                         <button class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-white"
                                 style="background: var(--color-info)"
@@ -248,6 +250,12 @@ export class ConsultationsComponent {
   private toastService = inject(ToastService);
   private router = inject(Router);
   private destroyRef = inject(DestroyRef);
+  private auth = inject(AuthFacade);
+
+  /** Registering the arrival needs the service or hospitality industry; otherwise a confirmed consultation starts directly. */
+  readonly arrivalAllowed = computed(() => industryAllowsArrival(this.auth.storeIndustries()));
+  /** «Check-in» with hospitality, «Registrar llegada» otherwise. */
+  readonly arrivalLabel = computed(() => arrivalActionLabel(this.auth.storeIndustries()));
 
   consultations = signal<ConsultationBooking[]>([]);
   loading = signal(true);
@@ -295,7 +303,7 @@ export class ConsultationsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Check-in realizado');
+          this.toastService.success('Llegada registrada');
           this.loadConsultations();
         },
         error: (err) => this.toastService.error(extractApiErrorMessage(err)),

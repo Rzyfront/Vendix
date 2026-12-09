@@ -2222,6 +2222,50 @@ describe('PaymentsService', () => {
       expect(data.order_items.create[0].notes).toBe('Sin cebolla');
     });
 
+    it('hotfix G: venta directa que manda la nota del carrito solo como internal_notes también la deja en la nota que lee cocina', async () => {
+      const client: any = tx(null);
+      client.orders.create.mockResolvedValue({
+        ...order, id: 43, state: 'draft', store_id: 1, order_items: [], stores: { id: 1 },
+      });
+      jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-43');
+      jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+      // Ítem real: `buildOrderItemSnapshot` es quien copia `item.notes`.
+      jest.spyOn(service as any, 'buildPosOrderItem').mockImplementation(async (...args: any[]) =>
+        (service as any).buildOrderItemSnapshot({
+          item: args[1],
+          productName: 'Hamburguesa',
+          itemType: 'physical',
+          quantity: 1,
+          lineUnits: 1,
+          unitBasePrice: 1000,
+          finalUnitPrice: 1000,
+          taxInfo: { total_rate: 0, total_tax_amount: 0, taxes: [] },
+          costPrice: null,
+        }),
+      );
+      jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+        total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+      });
+      jest.spyOn(service as any, 'calculatePosCouponDiscount').mockResolvedValue({
+        coupon_id: null, coupon_code: null, discount_amount: 0,
+      });
+
+      await (service as any).createOrUpdateOrderFromPos(
+        client,
+        dto({
+          order_id: undefined, is_draft: true, requires_payment: false,
+          internal_notes: 'Para llevar\nsin cubiertos',
+          items: [{ product_id: 5, quantity: 1, unit_price: 1000, total_price: 1000, notes: 'Sin cebolla' }],
+        }),
+        user,
+      );
+
+      const data = client.orders.create.mock.calls[0][0].data;
+      expect(data.notes).toBe('Para llevar\nsin cubiertos');
+      expect(data.internal_notes).toBe('Para llevar\nsin cubiertos');
+      expect(data.order_items.create[0].notes).toBe('Sin cebolla');
+    });
+
     it('F.2 reuses the adopted alias draft orphan row instead of leaking a second address', async () => {
       const client: any = tx({ ...order, shipping_address_id: 901 });
       client.orders.count = jest.fn().mockResolvedValue(0);

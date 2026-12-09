@@ -2000,7 +2000,10 @@ export class PosCheckoutShellComponent {
         product_sku: it.product?.sku ?? null,
         variant_sku: it.variant_sku ?? null,
         variant_attributes: it.variant_attributes ?? null,
-        description: it.description ?? it.notes ?? null,
+        // Hotfix G — the note travels in `notes` (always, '' clears it) and is
+        // no longer copied into `description`, same as `pos.component.ts`.
+        description: it.description ?? null,
+        notes: String(it.notes ?? '').trim(),
         quantity: Number(it.quantity ?? 1),
         unit_price: Number((it.unitPrice ?? 0).toFixed(2)),
         final_unit_price: Number(
