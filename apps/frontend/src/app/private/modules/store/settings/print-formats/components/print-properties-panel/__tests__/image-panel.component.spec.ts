@@ -315,6 +315,22 @@ describe('PrintImagePanelComponent (QUI-1200 P9)', () => {
     expect('alt' in lastImage()).toBeFalse();
   });
 
+  it('renombrar el bloque lo guarda; dejarlo vacío no lo guarda y vuelve a mostrar el nombre', async () => {
+    await setup(definition([imageSection('img_a', {})]));
+    const field = root().querySelector<HTMLInputElement>('#print-image-title')!;
+    field.value = '  Sello  ';
+    field.dispatchEvent(new Event('change'));
+    await settle();
+    expect(emitted[emitted.length - 1].sections.find((s) => s.id === 'img_a')!.title).toBe('Sello');
+
+    const before = emitted.length;
+    field.value = '   ';
+    field.dispatchEvent(new Event('change'));
+    await settle();
+    expect(emitted.length).toBe(before);
+    expect(field.value).toBe('Sello');
+  });
+
   it('quitar la imagen deja el bloque sin media_id', async () => {
     await setup(definition([imageSection('img_a', { source: 'media', media_id: 7, width_mm: 30 })]));
     byTestId<HTMLButtonElement>('print-image-clear')!.click();

@@ -1,4 +1,15 @@
-import { Component, ElementRef, inject, computed, input, output, signal, viewChild } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  inject,
+  computed,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList } from '@angular/cdk/drag-drop';
@@ -40,14 +51,16 @@ import {
       @if (!readOnly()) {
         <div #addBlock class="relative" data-testid="print-add-block">
           <button
+            #addBlockButton
             type="button"
             class="inline-flex h-10 items-center gap-1.5 rounded-lg border border-dashed border-primary-500/60 bg-primary-500/5 px-3 text-xs font-semibold text-primary-600 hover:bg-primary-500/10 cursor-pointer"
             aria-haspopup="menu"
             [attr.aria-expanded]="addMenuOpen()"
             aria-controls="print-add-block-menu"
             data-testid="print-add-block-button"
-            (click)="addMenuOpen.set(!addMenuOpen())"
-            (keydown.escape)="addMenuOpen.set(false)"
+            (click)="toggleAddMenu()"
+            (keydown.escape)="closeAddMenu()"
+            (keydown.arrowdown)="openAddMenuFromKeyboard($event)"
           >
             <app-icon name="plus" [size]="14"></app-icon>
             Agregar bloque
@@ -56,9 +69,10 @@ import {
             <div
               id="print-add-block-menu"
               role="menu"
+              tabindex="-1"
               aria-label="Tipos de bloque"
               class="absolute left-0 z-20 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-1 shadow-lg"
-              (keydown.escape)="addMenuOpen.set(false)"
+              (keydown.escape)="closeAddMenu()"
             >
               @if (hasCustomTemplate()) {
                 <p class="flex items-start gap-2 p-2 text-xs text-text-secondary" data-testid="print-add-image-custom-template">
@@ -260,6 +274,8 @@ import {
                     <button
                       type="button"
                       class="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
+                      [attr.aria-label]="'Configurar ' + (section.title || 'imagen')"
+                      [attr.data-testid]="'print-image-configure-' + section.id"
                       (click)="openSectionProperties(section.id)"
                     >
                       <app-icon name="sliders" [size]="12"></app-icon>
@@ -477,6 +493,42 @@ export class PrintSectionsEditorComponent {
   readonly imageLimit = PRINT_IMAGE_MAX_PER_FORMAT;
   readonly addMenuOpen = signal(false);
   private readonly addBlock = viewChild<ElementRef<HTMLElement>>('addBlock');
+  private readonly addBlockButton = viewChild<ElementRef<HTMLButtonElement>>('addBlockButton');
+  private readonly injector = inject(Injector);
+
+  /**
+   * Opens or closes «Agregar bloque». Opening moves the focus to the first
+   * enabled option, so the keyboard lands inside the menu (WAI-ARIA menu button).
+   */
+  toggleAddMenu(): void {
+    if (this.addMenuOpen()) {
+      this.closeAddMenu();
+      return;
+    }
+    this.addMenuOpen.set(true);
+    afterNextRender(
+      () => {
+        const menu = this.addBlock()?.nativeElement.querySelector<HTMLElement>('[role="menu"]');
+        const option = menu?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])');
+        (option ?? menu)?.focus();
+      },
+      { injector: this.injector },
+    );
+  }
+
+  /** Arrow down on the closed button opens the menu, as in any menu button. */
+  openAddMenuFromKeyboard(event: Event): void {
+    if (this.addMenuOpen()) return;
+    event.preventDefault();
+    this.toggleAddMenu();
+  }
+
+  /** Escape closes the menu and gives the focus back to «Agregar bloque». */
+  closeAddMenu(): void {
+    if (!this.addMenuOpen()) return;
+    this.addMenuOpen.set(false);
+    this.addBlockButton()?.nativeElement.focus();
+  }
 
   /** A click anywhere outside «Agregar bloque» closes its menu. */
   closeAddMenuOutside(event: Event): void {
@@ -504,14 +556,14 @@ export class PrintSectionsEditorComponent {
     this.addMenuOpen.set(false);
     if (this.hasCustomTemplate() || this.imageLimitReached()) return;
     const id = `img_${Math.random().toString(36).slice(2, 8)}`;
-    const count = this.sections().filter((s) => s.type === PRINT_IMAGE_SECTION_TYPE).length;
+    const title = this.nextImageTitle();
     const applied = this.update((def) => {
       // After the last block, whatever numbering the document uses.
       const last = def.sections.reduce((max, s) => Math.max(max, s.order ?? 0), 0);
       def.sections.push({
         id,
         type: PRINT_IMAGE_SECTION_TYPE,
-        title: count === 0 ? 'Imagen' : `Imagen ${count + 1}`,
+        title,
         enabled: true,
         order: last + 1,
         image: {},
@@ -521,6 +573,18 @@ export class PrintSectionsEditorComponent {
     if (!applied) return;
     this.expandedSections.update((set) => new Set(set).add(id));
     this.openSectionProperties(id);
+  }
+
+  /**
+   * «Imagen», «Imagen 2»…: the first name no other block of the format uses,
+   * so deleting one block and adding another never repeats a name.
+   */
+  private nextImageTitle(): string {
+    const taken = new Set(this.sections().map((s) => (s.title ?? '').trim()));
+    if (!taken.has('Imagen')) return 'Imagen';
+    let n = 2;
+    while (taken.has(`Imagen ${n}`)) n++;
+    return `Imagen ${n}`;
   }
 
   /** One line about an «Imagen» block for the list. */

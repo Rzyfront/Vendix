@@ -260,6 +260,53 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
       );
     });
 
+    /**
+     * QUI-1200 P12 · Historia: como dueño que usa el teclado, abro «Agregar
+     * bloque» y el foco queda en «Imagen»; con Escape el menú se cierra y el
+     * foco vuelve al botón.
+     */
+    it('al abrir el menú el foco va a «Imagen» y Escape lo devuelve al botón', async () => {
+      const button = byTestId<HTMLButtonElement>('print-add-block-button');
+      button.click();
+      await settle();
+      expect(document.activeElement).toBe(byTestId('print-add-image'));
+
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await settle();
+      expect(root().querySelector('[role="menu"]')).toBeNull();
+      expect(document.activeElement).toBe(button);
+    });
+
+    it('flecha abajo sobre el botón abre el menú', async () => {
+      byTestId<HTMLButtonElement>('print-add-block-button').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+      );
+      await settle();
+      expect(root().querySelector('[role="menu"]')).not.toBeNull();
+    });
+
+    it('tras borrar una imagen, la nueva no repite el nombre de otra', async () => {
+      const withTwo = definition();
+      withTwo.sections.push({ id: 'img_b', type: 'image', title: 'Imagen 2', enabled: true, order: 4, image: {} });
+      draft.set(withTwo);
+      await settle();
+      fixture.componentInstance.addImageBlock();
+      await settle();
+      fixture.componentInstance.addImageBlock();
+      await settle();
+      const titles = draft()!.sections.filter((item) => item.type === 'image').map((item) => item.title);
+      expect(titles).toEqual(['Imagen 2', 'Imagen', 'Imagen 3']);
+    });
+
+    it('«Configurar imagen» dice qué bloque abre', async () => {
+      const withImage = definition();
+      withImage.sections.push({ id: 'img_s', type: 'image', title: 'Firma', enabled: true, order: 4, image: {} });
+      draft.set(withImage);
+      fixture.componentInstance.expandedSections.set(new Set(['img_s']));
+      await settle();
+      expect(byTestId('print-image-configure-img_s').getAttribute('aria-label')).toBe('Configurar Firma');
+    });
+
     it('un clic fuera del menú lo cierra', async () => {
       await openAddMenu();
       document.body.click();

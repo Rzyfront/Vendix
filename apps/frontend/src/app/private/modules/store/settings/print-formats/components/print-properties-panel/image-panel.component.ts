@@ -95,7 +95,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
             type="text"
             maxlength="80"
             [value]="s.title"
-            (change)="updateTitle($any($event.target).value)"
+            (change)="updateTitle($any($event.target))"
             class="h-10 w-full rounded-lg border border-border bg-surface-secondary px-2.5 text-xs text-text-primary focus:border-primary-500 focus:outline-none"
           />
         </div>
@@ -573,9 +573,13 @@ export class PrintImagePanelComponent {
     return Math.max(PRINT_IMAGE_MIN_OPACITY, Math.min(this.maxOpacity(), Math.round(raw)));
   });
 
-  updateTitle(value: string): void {
-    const title = value.trim();
-    if (!title) return;
+  /** An empty name is not saved: the field shows the current one again. */
+  updateTitle(field: HTMLInputElement): void {
+    const title = field.value.trim();
+    if (!title) {
+      field.value = this.section()?.title ?? '';
+      return;
+    }
     this.patchSection({ title });
   }
 
