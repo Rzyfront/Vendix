@@ -43,11 +43,11 @@ Criterios de aceptación observables:
 
 | ID | Specs | Ruta | Estado | Commit |
 | --- | --- | --- | --- | --- |
-| P1 · Migración + modelo `platform_dian_events` | S2, S4 | inline | pendiente | |
-| P2 · Parser GetStatusEvent + `DianDirectProvider.queryDocumentEvents` | S5, S7 | inline | pendiente | |
-| P3 · `PlatformDianEventsService` sobre `fiscal_transmissions` (resumen, sync, 034) + controlador + errores + specs | S1, S3, S5, S7 | inline | pendiente | |
-| P4 · UI: tarjeta, historial, «Actualizar desde la DIAN», «Registrar aceptación tácita» (modal y página) | S6, S3 | inline | pendiente | |
-| P5 · Verificación final por criterio + `tsc` acotado | S1–S7 | inline | pendiente | |
+| P1 · Migración + modelo `platform_dian_events` | S2, S4 | inline | hecho | 808d2b941 |
+| P2 · Parser GetStatusEvent + `DianDirectProvider.queryDocumentEvents` | S5, S7 | inline | hecho | fff81bb142 |
+| P3 · `PlatformDianEventsService` sobre `fiscal_transmissions` (resumen, sync, 034) + controlador + errores + specs | S1, S3, S5, S7 | inline | hecho | dfc7ecfe87 |
+| P4 · UI: tarjeta, historial, «Actualizar desde la DIAN», «Registrar aceptación tácita» (modal y página) | S6, S3 | inline | hecho | 361809d030 |
+| P5 · Verificación final por criterio + `tsc` acotado | S1–S7 | inline | hecho | (este commit) |
 
 Ruta: todo inline (tareas dependientes en cadena; ninguna dispara el Writer trigger). Risk: item 1 (migración aditiva) — sin mutación de filas.
 
@@ -55,3 +55,8 @@ Ruta: todo inline (tareas dependientes en cadena; ninguna dispara el Writer trig
 
 - L1 (2026-12-08) Encargo: «Desarrollo: encargo qui-1188 — Eventos RADIAN en facturas de plataforma (Vendix)» + TICKET.md + decisión de alcance de Aurora (ver S5).
 - L2 Inventario: `platform-dian-events.service.ts` busca en `invoices` (falla siempre); `DianEventsService` (tienda) no valida 034; `DianSoapClient.getStatusEvent` existe sin uso; `colombianHolidays` existe; UI quitada en `ac7125f2e` (#1748), métodos frontend `listPlatformDianEvents`/`registerPlatformDianEvent` conservados; adquirente en `fiscal_evidences` `platform_acquirer_snapshot`.
+- L3 Tests (todos con heavy-lock, uno a uno, `jest --config jest.isolated.config.js`: el config por defecto revienta el heap con los tipos de Prisma, como documenta el propio repo): dian-status-event.parser 6/6, provider.query-events 3/3, platform-radian.rules 16/16, platform-dian-events.service 25/25. No-regresión: dian-direct.provider 19/19, dian-soap.client 19/19, dian-events.service (tienda) 18/18. Todas las llamadas DIAN son mocks.
+- L4 Compilación acotada: `tsc` sobre los archivos backend tocados y `ngc -p tsconfig.buildcheck.json` del frontend sin errores propios. Fallas ambientales ajenas: `nodemailer` y `grapesjs` no instalados en el node_modules local (también impiden cargar `platform-invoicing.controller.spec.ts`).
+- L5 Cliente Prisma generado solo en este worktree (overlay local de node_modules) para no pisar el compartido. Dry-run SQL de la migración pendiente: Docker apagado; la migración es solo CREATE TABLE/INDEX/FK idempotente, sin mutación de filas.
+- L6 Verificación por criterio: S1/S2 (servicio lee fiscal_transmissions y escribe platform_dian_events, spec), S3 (DIAN_EVENT_001 sin aceptación/CUFE; FISCAL_DOCUMENT_UNSUPPORTED en notas crédito/débito y documento soporte; la UI solo monta la tarjeta con aceptada+CUFE y se oculta ante esos códigos), S4 (`git diff` del riel tienda: 0 líneas borradas, solo un método aditivo del proveedor; dian-events.service.spec tienda 18/18), S5 (030-033 → DIAN_EVENT_007; 034 solo con 032 + 3 días hábiles sin 031/033, reconfirmado en la DIAN), S6 (tarjeta en modal y página), S7 (mocks).
+
