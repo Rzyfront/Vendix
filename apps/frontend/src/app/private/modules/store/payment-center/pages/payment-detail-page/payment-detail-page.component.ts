@@ -36,6 +36,7 @@ import {
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { ReceiptViewerComponent } from '../../components/receipt-viewer/receipt-viewer.component';
+import { PaymentReceiptUploadComponent } from '../../components/payment-receipt-upload/payment-receipt-upload.component';
 import { ReceiptAiReadingComponent } from '../../components/receipt-ai-reading/receipt-ai-reading.component';
 import { bankAccountLabel, channelLabel, methodLabel, stateLabel, stateVariant } from '../../utils/payment-center-view.util';
 
@@ -90,6 +91,7 @@ export function isRevertible(paymentState: string, orderState: string | null | u
     RouterLink,
     ReceiptViewerComponent,
     ReceiptAiReadingComponent,
+    PaymentReceiptUploadComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './payment-detail-page.component.html',
@@ -123,6 +125,14 @@ export class PaymentDetailPageComponent implements OnInit {
   );
 
   readonly isPending = computed(() => this.detail()?.validation_state === 'pending');
+  /**
+   * QUI-1197: subir/reemplazar el comprobante — permiso de validar y solo
+   * pagos de orden no anulados (los cobros por enlace los sube el cliente).
+   */
+  readonly canUploadReceipt = computed(() => {
+    const d = this.detail();
+    return !!d && this.canValidate() && d.source_type === 'order_payment' && !['cancelled', 'failed'].includes(d.state);
+  });
   /** Validable desde Pagos: solo órdenes y anticipos (D2 del PR1). */
   readonly isValidatableSource = computed(() => {
     const source = this.detail()?.source_type;

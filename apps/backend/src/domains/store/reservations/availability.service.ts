@@ -40,6 +40,7 @@ import {
 } from '@common/utils/schedule-window.util';
 import { daysBetweenDateStrings } from '@common/utils/store-timezone.util';
 import { peakOverlap } from './service-slot-capacity.util';
+import { providersAtServingStationWhere } from './station-coverage.util';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -1140,7 +1141,7 @@ export class AvailabilityService {
     // a provider can't be available if the venue is closed that day.
     const product = await this.prisma.products.findFirst({
       where: { id: product_id },
-      select: { store_id: true },
+      select: { store_id: true, requires_station: true },
     });
     if (!product) return [];
     const storeHoursMap = await this.businessHoursService.loadStoreHours(
@@ -1151,11 +1152,14 @@ export class AvailabilityService {
     if (storeCoverage.length === 0) return [];
     const slot = this.slotSpanFor(start_time, end_time, dateStr, end_date);
 
-    // Obtener providers activos que ofrecen este servicio
+    // Obtener providers activos que ofrecen este servicio. Hotfix STATION_012: with a
+    // station, only those linked to a station that offers it can take the booking
+    // (auto-assignment, "who is free" and the slot check all read this list).
     const providers = await this.prisma.service_providers.findMany({
       where: {
         is_active: true,
         services: { some: { product_id } },
+        ...(product.requires_station ? providersAtServingStationWhere(product.store_id, product_id) : {}),
       },
       select: { id: true, display_name: true, avatar_url: true },
     });

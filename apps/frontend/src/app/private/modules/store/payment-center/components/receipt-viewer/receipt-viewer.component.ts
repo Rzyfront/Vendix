@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, linkedSignal, signal } from '@angular/core';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { IconComponent, ModalComponent } from '../../../../../../shared/components';
 
@@ -6,8 +6,15 @@ const IMAGE_EXTENSION = /\.(png|jpe?g|webp|gif|heic|heif)$/i;
 const PDF_EXTENSION = /\.pdf$/i;
 const ZOOM_STEPS = [1, 1.5, 2, 3, 4] as const;
 
-/** Tipo del comprobante según la extensión de su llave firmada. */
-export function receiptKind(url: string | null | undefined): 'image' | 'pdf' | 'other' {
+/**
+ * Tipo del comprobante: por su `Content-Type` cuando se conoce (QUI-1197, el
+ * detalle de la orden lo trae del HEAD de S3) y, si no, por la extensión de
+ * su llave firmada.
+ */
+export function receiptKind(url: string | null | undefined, contentType?: string | null): 'image' | 'pdf' | 'other' {
+  const type = (contentType ?? '').toLowerCase();
+  if (type.startsWith('image/')) return 'image';
+  if (type === 'application/pdf') return 'pdf';
   const path = (url ?? '').split('?')[0];
   if (IMAGE_EXTENSION.test(path)) return 'image';
   if (PDF_EXTENSION.test(path)) return 'pdf';
@@ -45,17 +52,31 @@ export function receiptKind(url: string | null | undefined): 'image' | 'pdf' | '
               <a class="viewer-btn" [href]="url()" target="_blank" rel="noopener noreferrer" aria-label="Abrir en una pestaña nueva">
                 <app-icon name="external-link" [size]="16" />
               </a>
+              @if (downloadUrl(); as download) {
+                <a class="viewer-btn" [href]="download" download rel="noopener noreferrer" aria-label="Descargar comprobante" data-testid="receipt-download">
+                  <app-icon name="download" [size]="16" />
+                </a>
+              }
             </div>
           </div>
-          <div class="rounded-xl border border-border bg-background overflow-auto max-h-[70vh]" [class.cursor-zoom-in]="zoomIndex() === 0">
-            <img
-              [src]="url()"
-              [alt]="alt()"
-              class="block h-auto max-w-none mx-auto"
-              [style.width.%]="zoom() * 100"
-              (click)="zoomIndex() === 0 ? zoomIn() : null"
-            />
-          </div>
+          @if (imageFailed()) {
+            <!-- HEIC y otros formatos que el navegador no pinta (QUI-1197) -->
+            <div class="rounded-xl border border-border bg-background p-4 text-center space-y-2">
+              <app-icon name="image-off" [size]="24" class="text-text-secondary" />
+              <p class="text-xs text-text-secondary">Este navegador no puede mostrar la foto (por ejemplo, HEIC de iPhone). Descárgala para verla.</p>
+            </div>
+          } @else {
+            <div class="rounded-xl border border-border bg-background overflow-auto max-h-[70vh]" [class.cursor-zoom-in]="zoomIndex() === 0">
+              <img
+                [src]="url()"
+                [alt]="alt()"
+                class="block h-auto max-w-none mx-auto"
+                [style.width.%]="zoom() * 100"
+                (click)="zoomIndex() === 0 ? zoomIn() : null"
+                (error)="imageFailed.set(true)"
+              />
+            </div>
+          }
         </div>
 
         <app-modal [(isOpen)]="fullscreen" [title]="alt()" size="full">
@@ -78,15 +99,29 @@ export function receiptKind(url: string | null | undefined): 'image' | 'pdf' | '
           <object [attr.data]="pdfUrl()" type="application/pdf" class="w-full h-[70vh] rounded-xl border border-border" [attr.aria-label]="alt()">
             <p class="p-3 text-xs text-text-secondary">Tu navegador no muestra PDF aquí.</p>
           </object>
-          <a class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline" [href]="url()" target="_blank" rel="noopener noreferrer">
-            <app-icon name="external-link" [size]="14" /> Abrir el PDF en una pestaña nueva
-          </a>
+          <div class="flex flex-wrap items-center gap-3">
+            <a class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline" [href]="url()" target="_blank" rel="noopener noreferrer">
+              <app-icon name="external-link" [size]="14" /> Abrir el PDF en una pestaña nueva
+            </a>
+            @if (downloadUrl(); as download) {
+              <a class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline" [href]="download" download rel="noopener noreferrer" data-testid="receipt-download">
+                <app-icon name="download" [size]="14" /> Descargar
+              </a>
+            }
+          </div>
         </div>
       }
       @default {
-        <a class="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline" [href]="url()" target="_blank" rel="noopener noreferrer">
-          <app-icon name="external-link" [size]="16" /> Abrir el comprobante
-        </a>
+        <div class="flex flex-wrap items-center gap-3">
+          <a class="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline" [href]="url()" target="_blank" rel="noopener noreferrer">
+            <app-icon name="external-link" [size]="16" /> Abrir el comprobante
+          </a>
+          @if (downloadUrl(); as download) {
+            <a class="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline" [href]="download" download rel="noopener noreferrer" data-testid="receipt-download">
+              <app-icon name="download" [size]="16" /> Descargar
+            </a>
+          }
+        </div>
       }
     }
   `,
@@ -116,13 +151,19 @@ export function receiptKind(url: string | null | undefined): 'image' | 'pdf' | '
 export class ReceiptViewerComponent {
   readonly url = input.required<string>();
   readonly alt = input('Comprobante de pago');
+  /** URL firmada con `Content-Disposition: attachment` (QUI-1197). Sin ella no hay «Descargar». */
+  readonly downloadUrl = input<string | null>(null);
+  /** `Content-Type` real del archivo, si se conoce; manda sobre la extensión. */
+  readonly contentType = input<string | null>(null);
 
   private readonly sanitizer = inject(DomSanitizer);
 
   readonly maxZoomIndex = ZOOM_STEPS.length - 1;
   readonly zoomIndex = signal(0);
   readonly fullscreen = signal(false);
-  readonly kind = computed(() => receiptKind(this.url()));
+  /** El navegador no pudo pintar la imagen (HEIC fuera de Safari). Vuelve a false con otra URL. */
+  readonly imageFailed = linkedSignal({ source: this.url, computation: () => false });
+  readonly kind = computed(() => receiptKind(this.url(), this.contentType()));
   readonly zoom = computed(() => ZOOM_STEPS[this.zoomIndex()]);
   readonly zoomLabel = computed(() => `${this.zoom()}x`);
   /**

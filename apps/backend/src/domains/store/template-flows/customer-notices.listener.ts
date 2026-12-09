@@ -13,6 +13,7 @@ import {
   formatStoreTime,
   resolveTimezoneCascade,
 } from '../../../common/utils/store-timezone.util';
+import { formatMoney } from '../documents/templates/template-tokens';
 
 const CLAIM_TTL_SECONDS = 60 * 24 * 60 * 60;
 /**
@@ -36,10 +37,15 @@ const NOTICE_FLOW = {
   order_ready: 'order_ready_for_pickup',
   scheduled_order_rescheduled: 'scheduled_order_rescheduled_customer',
   review: 'review_request',
+  booking_created: 'booking_created_customer',
   booking_confirmed: 'booking_confirmed_customer',
   booking_rescheduled: 'booking_rescheduled_customer',
   booking_reminder: 'booking_reminder_customer',
   booking_cancelled: 'booking_cancelled_customer',
+  booking_deposit_paid: 'booking_deposit_paid_customer',
+  booking_started: 'booking_started_customer',
+  booking_completed: 'booking_completed_customer',
+  booking_no_show: 'booking_no_show_customer',
   installment_overdue: 'credit_installment_overdue_customer',
   installment_paid: 'credit_payment_received_customer',
   credit_completed: 'credit_completed_customer',
@@ -66,6 +72,9 @@ const day = (value: unknown): string => {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   return match ? `${match[3]}/${match[2]}/${match[1]}` : '';
 };
+
+/** The booking has not started yet: the customer is still expected. */
+const BOOKING_AHEAD_STATES: readonly string[] = ['pending', 'confirmed'];
 
 const fullName = (first?: string | null, last?: string | null): string | null =>
   [first, last].filter((part) => part && part.trim()).join(' ') || null;
@@ -233,13 +242,49 @@ export class CustomerNoticesListener {
   /**
    * A booking born confirmed (sold in the POS, or created confirmed in the
    * panel) never emits `booking.confirmed`. Same claim as that event, so a
-   * booking is confirmed to the customer once.
+   * booking is confirmed to the customer once. A booking born pending gets
+   * «Reserva recibida» instead: each booking gets one of the two at birth.
    */
   @OnEvent('booking.created', { async: true })
   async onBookingCreated(event: StoreEvent & { booking_id: number }) {
     await this.bookingNotice(
       event,
       'booking.created',
+      NOTICE_FLOW.booking_created,
+      `booking_created:${event.booking_id}`,
+      (b) => ({
+        title: 'Recibimos tu reserva',
+        lines: [
+          `Tu reserva ${b.number} de ${b.service} para el ${b.date} a las ${b.time} quedó registrada.`,
+          'Te avisaremos cuando quede confirmada.',
+        ],
+      }),
+      'pending',
+    );
+    await this.bookingNotice(
+      event,
+      'booking.created',
+      NOTICE_FLOW.booking_confirmed,
+      `booking_confirmed:${event.booking_id}`,
+      (b) => ({
+        title: 'Tu reserva está confirmada',
+        lines: [`Tu reserva ${b.number} de ${b.service} quedó confirmada.`, `Te esperamos el ${b.date} a las ${b.time}.`],
+      }),
+      'confirmed',
+    );
+  }
+
+  /**
+   * The online deposit of a pending booking was paid and confirmed it
+   * (`pending` → `confirmed` without `booking.confirmed`): «Reserva confirmada»
+   * keeps the promise of «Reserva recibida». Same claim as the other
+   * confirmations, so it goes out once per booking.
+   */
+  @OnEvent('booking.deposit_paid', { async: true })
+  async onBookingDepositPaid(event: StoreEvent & { booking_id: number }) {
+    await this.bookingNotice(
+      event,
+      'booking.deposit_paid',
       NOTICE_FLOW.booking_confirmed,
       `booking_confirmed:${event.booking_id}`,
       (b) => ({
@@ -297,14 +342,73 @@ export class CustomerNoticesListener {
     }));
   }
 
+  @OnEvent('booking.started', { async: true })
+  async onBookingStarted(event: StoreEvent & { booking_id: number }) {
+    await this.bookingNotice(event, 'booking.started', NOTICE_FLOW.booking_started, `booking_started:${event.booking_id}`, (b) => ({
+      title: 'Comenzó tu atención',
+      lines: [`Ya empezamos con tu reserva ${b.number} de ${b.service} de las ${b.time}.`, 'Gracias por elegirnos.'],
+    }));
+  }
+
+  @OnEvent('booking.completed', { async: true })
+  async onBookingCompleted(event: StoreEvent & { booking_id: number }) {
+    await this.bookingNotice(event, 'booking.completed', NOTICE_FLOW.booking_completed, `booking_completed:${event.booking_id}`, (b) => ({
+      title: 'Gracias por tu visita',
+      lines: [`Tu reserva ${b.number} de ${b.service} del ${b.date} a las ${b.time} quedó finalizada.`, 'Esperamos verte pronto.'],
+    }));
+  }
+
+  @OnEvent('booking.no_show', { async: true })
+  async onBookingNoShow(event: StoreEvent & { booking_id: number }) {
+    await this.bookingNotice(event, 'booking.no_show', NOTICE_FLOW.booking_no_show, `booking_no_show:${event.booking_id}`, (b) => ({
+      title: 'No pudimos atenderte',
+      lines: [
+        `Registramos que no asististe a tu reserva ${b.number} de ${b.service} del ${b.date} a las ${b.time}.`,
+        'Si quieres, puedes hacer una nueva reserva o comunicarte con la tienda.',
+      ],
+    }));
+  }
+
+  /**
+   * A booking deposit was received (panel, POS or online payment). The
+   * deposit service announces each received deposit once, after its commit;
+   * a deposit of a station session without a booking is not a booking notice.
+   * Once per deposit.
+   */
+  @OnEvent('service_deposit.received', { async: true })
+  async onServiceDepositReceived(
+    event: StoreEvent & { deposit_id: number; booking_id?: number | null; amount: number; origin?: string },
+  ) {
+    // A prepaid booking cancelled late or missed: its order payment becomes a deposit, no new money.
+    if (!event.booking_id || !event.deposit_id || event.origin === 'prepay_reclassification') return;
+    await this.bookingNotice(
+      { store_id: event.store_id, booking_id: event.booking_id },
+      'service_deposit.received',
+      NOTICE_FLOW.booking_deposit_paid,
+      `booking_deposit_paid:${event.deposit_id}`,
+      (b) => ({
+        title: 'Recibimos tu anticipo',
+        lines: [
+          `Registramos tu anticipo de ${formatMoney(Number(event.amount), b.currency)} para la reserva ${b.number} de ${b.service}.`,
+          // A deposit taken when the attention starts (station session) reaches a customer already there.
+          ...(BOOKING_AHEAD_STATES.includes(b.status) ? [`Te esperamos el ${b.date} a las ${b.time}.`] : []),
+        ],
+      }),
+      undefined,
+      (b) => ({ deposit: { amount: formatMoney(Number(event.amount), b.currency) } }),
+    );
+  }
+
   private async bookingNotice(
     event: StoreEvent & { booking_id: number },
     name: string,
     flow_key: string,
     claimKey: string,
-    build: (booking: { number: string; service: string; date: string; time: string }) => CustomerNotice,
+    build: (booking: BookingNoticeData) => CustomerNotice,
     /** Only a booking in this status is notified. */
     status?: string,
+    /** Values of the flow's own template variables (`extra_variables`). */
+    extra?: (booking: BookingNoticeData) => TemplateContextRefs['extra'],
   ) {
     await this.guard(name, async () => {
       if (!event.store_id || !event.booking_id) return;
@@ -320,16 +424,20 @@ export class CustomerNoticesListener {
           customer_id: true,
           customer: { select: { email: true, phone: true, first_name: true, last_name: true } },
           product: { select: { name: true } },
+          store: { select: { store_settings: { select: { settings: true } } } },
         },
       });
       if (!booking?.customer_id) return;
       if (status && booking.status !== status) return;
       if (!(await this.claim(claimKey))) return;
-      const data = {
+      const settings = booking.store?.store_settings?.settings as { general?: { currency?: string } } | null | undefined;
+      const data: BookingNoticeData = {
         number: booking.booking_number,
         service: booking.product?.name ?? 'tu servicio',
         date: day(booking.date),
         time: booking.start_time,
+        status: booking.status,
+        currency: settings?.general?.currency || 'COP',
       };
       await this.notify(
         event.store_id,
@@ -340,7 +448,7 @@ export class CustomerNoticesListener {
           phone: booking.customer?.phone,
           name: fullName(booking.customer?.first_name, booking.customer?.last_name),
         },
-        { booking_id: booking.id, customer_id: booking.customer_id },
+        { booking_id: booking.id, customer_id: booking.customer_id, ...(extra ? { extra: extra(data) } : {}) },
         build(data),
       );
     });
@@ -629,6 +737,16 @@ export class CustomerNoticesListener {
       return true;
     }
   }
+}
+
+interface BookingNoticeData {
+  number: string;
+  service: string;
+  date: string;
+  time: string;
+  status: string;
+  /** Store currency (`settings.general.currency`), as the template tokens use it. */
+  currency: string;
 }
 
 interface LayawayEvent extends CustomerEvent {

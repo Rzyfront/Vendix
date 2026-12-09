@@ -23,6 +23,8 @@ import {
 } from '../../../common/utils/schedule-window.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { BusinessHoursService } from './business-hours/business-hours.service';
+import { providerDisplayName } from './providers/provider-name.util';
+import { stationsServingProductWhere } from './station-coverage.util';
 
 const ACTIVE_STATES = ['held', 'payment_pending', 'confirmed', 'in_service'];
 const DEFAULT_OPEN_END_BLOCK_MINUTES = 360;
@@ -123,7 +125,7 @@ export class ServiceAllocationCoordinator {
     const stationId = input.stationId
       ?? await this.preferredStation(tx, { storeId: input.storeId, productId: input.productId!, providerId: input.providerId, startAt, endAt })
       ?? await this.pickStation(tx, { storeId: input.storeId, productId: input.productId!, providerId: input.providerId, startAt, endAt });
-    if (!stationId) throw new VendixHttpException(ErrorCodes.STATION_012);
+    if (!stationId) throw await this.missingStationError(tx, { storeId: input.storeId, productId: input.productId!, providerId: input.providerId });
 
     const station = await tx.service_stations.findFirst({
       where: { id: stationId, store_id: input.storeId, status: 'active', capacity: 1 },
@@ -366,6 +368,56 @@ export class ServiceAllocationCoordinator {
   }
 
   /**
+   * Hotfix STATION_012 (9-dic): why no station could be assigned, told to the person who books.
+   * Keeps the STATION_012 code (callers that react to codes see no change); only the message
+   * says which of the three cases happened: the service has no active station, the chosen
+   * provider serves in none of its stations, or every compatible station is taken then.
+   */
+  private async missingStationError(
+    tx: Prisma.TransactionClient,
+    input: { storeId: number; productId: number; providerId?: number | null },
+  ): Promise<VendixHttpException> {
+    const serving = stationsServingProductWhere(input.storeId, input.productId);
+    const anyStation = await tx.service_stations.findFirst({ where: serving, select: { id: true } });
+    if (!anyStation) {
+      return new VendixHttpException(
+        ErrorCodes.STATION_012,
+        'Este servicio no tiene ninguna estación activa que lo ofrezca. Asígnalo a una estación para poder reservarlo.',
+        { reason: 'service_without_station' },
+      );
+    }
+    const providerStation = input.providerId
+      ? await tx.service_stations.findFirst({
+          where: { ...serving, service_station_providers_station_fkey: { some: { provider_id: input.providerId } } },
+          select: { id: true },
+        })
+      : anyStation;
+    if (!providerStation) {
+      const provider = await tx.service_providers.findFirst({
+        where: { id: input.providerId!, store_id: input.storeId },
+        select: {
+          display_name: true,
+          user: { select: { first_name: true, last_name: true } },
+          employee: { select: { first_name: true, last_name: true } },
+        },
+      });
+      const name = providerDisplayName(provider) || 'El proveedor elegido';
+      return new VendixHttpException(
+        ErrorCodes.STATION_012,
+        `${name} no atiende en ninguna estación con este servicio; asígnalo a una estación o elige otro proveedor.`,
+        { reason: 'provider_not_at_station' },
+      );
+    }
+    return new VendixHttpException(
+      ErrorCodes.STATION_012,
+      input.providerId
+        ? 'No hay ninguna estación libre para este servicio y este proveedor en ese horario. Elige otro horario u otro proveedor.'
+        : 'No hay ninguna estación libre para este servicio en ese horario. Elige otro horario.',
+      { reason: 'no_free_station' },
+    );
+  }
+
+  /**
    * S10: estación preferida del proveedor (`service_providers.default_station_id`), solo si
    * hoy sirve con los MISMOS filtros que `pickStation` (activa, de la tienda, presta el
    * servicio, vinculada al proveedor y libre en [startAt, endAt)). `null` si no hay
@@ -422,11 +474,8 @@ export class ServiceAllocationCoordinator {
     const now = new Date();
     const candidates = await db.service_stations.findMany({
       where: {
-        store_id: input.storeId,
-        status: 'active',
-        capacity: 1,
+        ...stationsServingProductWhere(input.storeId, input.productId),
         ...(input.excludeStationIds?.length ? { id: { notIn: input.excludeStationIds } } : {}),
-        service_station_services_station_fkey: { some: { product_id: input.productId } },
         ...(input.providerId ? { service_station_providers_station_fkey: { some: { provider_id: input.providerId } } } : {}),
         ...(input.requireIdle ? { service_sessions_station_fkey: { none: { status: { in: ['open', 'paused'] } } } } : {}),
         service_allocations_station_fkey: {

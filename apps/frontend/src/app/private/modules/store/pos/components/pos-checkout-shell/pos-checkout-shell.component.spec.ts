@@ -1329,6 +1329,30 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(payStub().reservationContext()).toEqual({ hasBooking: true });
       });
 
+      // Hotfix SCHED_DISABLED: una reserva de servicio no es un pedido programado.
+      it('con pedidos programados encendidos, una reserva no ofrece «Programar para más tarde»', () => {
+        scheduledMock.enabled.set(true);
+        withBooking({ service_location_type: 'shop' });
+        fixture.detectChanges();
+
+        expect(component.serviceReservationSale()).toBeTrue();
+        expect(fixture.nativeElement.querySelector('.sched-zone')).toBeNull();
+      });
+
+      it('una programación que quedó activa se descarta y la reserva vuelve a su carril', () => {
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        const before = scheduledMock.resetCalls;
+        withBooking({ service_location_type: 'shop' });
+        fixture.detectChanges();
+
+        expect(scheduledMock.resetCalls).toBeGreaterThan(before);
+        expect(scheduledMock.active()).toBeFalse();
+        expect(component.scheduledActive()).toBeFalse();
+        expect(component.entregaChoice()).toBe('llevar');
+        expect(component.primaryCta().label).not.toBe('Programar pedido');
+      });
+
       it('la modalidad la define el servicio: a domicilio → envío, en el local → sin envío', () => {
         withBooking({ service_location_type: 'home' });
         expect(component.entregaChoice()).toBe('enviar');

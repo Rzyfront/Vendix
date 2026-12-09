@@ -135,8 +135,8 @@
             <!-- S10/L7 + R1: «Programar para más tarde» es un dato más de este
                  paso: no oculta ni reemplaza el tipo de pedido (para llevar o
                  domicilio) y se puede elegir antes o después. No aplica a
-                 borradores ni a cobros de mesa. -->
-            @if (scheduledOrdersAvailable() && effectiveMode() !== 'create-draft' && tableId() == null && entregaChoice() !== 'mesa') {
+                 borradores, cobros de mesa ni reservas de servicio. -->
+            @if (scheduledOrdersAvailable() && effectiveMode() !== 'create-draft' && tableId() == null && entregaChoice() !== 'mesa' && !serviceReservationSale()) {
               <div class="sched-zone">
                 <app-pos-scheduled-order-picker
                   section="inline"

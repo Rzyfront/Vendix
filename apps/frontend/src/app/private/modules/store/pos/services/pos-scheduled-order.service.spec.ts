@@ -8,6 +8,7 @@ import {
   FulfillmentSlot,
   PosScheduledOrderService,
 } from './pos-scheduled-order.service';
+import { resetStoreScopedCaches } from '../../../../../core/utils/store-scoped-cache';
 
 const slot = (start: string, over: Partial<FulfillmentSlot> = {}): FulfillmentSlot => ({
   start: `2026-11-12T${start}:00.000Z`,
@@ -103,5 +104,40 @@ describe('PosScheduledOrderService (pedido programado del POS)', () => {
     expect(service.selectedStart()).toBeNull();
     expect(service.days()).toEqual([]);
     expect(service.schedule()).toBeNull();
+  });
+  it('S9: Quitar programación devuelve el tipo de entrega que la programación había forzado', () => {
+    service.rememberDelivery('mesa');
+    service.rememberDelivery('enviar'); // a second write must not overwrite the first
+    service.activate();
+
+    service.reset({ revertDelivery: true });
+
+    expect(service.revertDelivery()).toBe('mesa');
+    expect(service.previousDelivery()).toBeNull();
+    expect(service.active()).toBeFalse();
+  });
+
+  it('S9: un reset sin Quitar (cobro, carrito vacío) no pide revertir la entrega', () => {
+    service.rememberDelivery('llevar');
+    service.activate();
+
+    service.reset();
+
+    expect(service.revertDelivery()).toBeNull();
+    expect(service.previousDelivery()).toBeNull();
+  });
+
+  it('cambiar de tienda limpia la programación elegida en la tienda anterior', () => {
+    service.activate();
+    service.selectDay('2026-11-12');
+    service.selectSlot(DAYS[1].slots[0]);
+    expect(service.schedule()).not.toBeNull();
+
+    resetStoreScopedCaches();
+
+    expect(service.schedule()).toBeNull();
+    expect(service.active()).toBeFalse();
+    expect(service.selectedDate()).toBeNull();
+    expect(service.selectedStart()).toBeNull();
   });
 });

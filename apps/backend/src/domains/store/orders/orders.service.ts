@@ -3095,7 +3095,13 @@ export class OrdersService {
   async getPaymentReceiptUrl(
     orderId: number,
     paymentId: number,
-  ): Promise<{ url: string; expires_at: string; content_type: string | null }> {
+  ): Promise<{
+    url: string;
+    download_url: string;
+    expires_at: string;
+    content_type: string | null;
+    uploaded_at: string | null;
+  }> {
     const payment = await this.prisma.payments.findFirst({
       where: { id: paymentId, order_id: orderId },
       select: {
@@ -3115,8 +3121,14 @@ export class OrdersService {
     }
 
     const TTL_SECONDS = 300;
-    const [url, head] = await Promise.all([
+    // QUI-1197: `download_url` firma con `Content-Disposition: attachment`
+    // para que «Descargar» guarde el archivo en vez de abrirlo.
+    const extension = /\.([a-z0-9]+)$/i.exec(payment.receipt_s3_key)?.[1] ?? 'pdf';
+    const [url, download_url, head] = await Promise.all([
       this.s3Service.getPresignedUrl(payment.receipt_s3_key, TTL_SECONDS),
+      this.s3Service.getPresignedUrl(payment.receipt_s3_key, TTL_SECONDS, {
+        downloadName: `comprobante-pago-${payment.id}.${extension.toLowerCase()}`,
+      }),
       this.s3Service.headObject(payment.receipt_s3_key),
     ]);
     const expires_at = new Date(
@@ -3127,7 +3139,13 @@ export class OrdersService {
     // (`<img>`) o incrusta como PDF (`<iframe>`/`<embed>`). Se obtiene del HEAD
     // del objeto S3 — no se persiste en BD para no añadir migración. Si el HEAD
     // falla (objeto borrado, red) devolvemos `null` y el frontend cae al PDF.
-    return { url, expires_at, content_type: head?.contentType ?? null };
+    return {
+      url,
+      download_url,
+      expires_at,
+      content_type: head?.contentType ?? null,
+      uploaded_at: payment.receipt_uploaded_at?.toISOString() ?? null,
+    };
   }
 
   async update(id: number, updateOrderDto: UpdateOrderDto) {

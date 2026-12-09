@@ -16,6 +16,14 @@ export type OrderEventType =
    * El pago sigue `pending` y la orden en `pending_payment`. `paymentId` +
    * `amount`; payload: `reason`. */
   | 'payment_rejected'
+  /** QUI-1197: la tienda adjuntó el primer comprobante de un pago (detalle de
+   * la orden o módulo Pagos). `paymentId`; payload: `content_type`,
+   * `size_bytes`, `sha256`, `file_name`. */
+  | 'payment_receipt_uploaded'
+  /** QUI-1197: la tienda reemplazó el comprobante de un pago. El archivo
+   * anterior NO se borra: su llave queda en el payload. Payload: lo de
+   * `payment_receipt_uploaded` + `previous_receipt_key`, `previous_uploaded_at`. */
+  | 'payment_receipt_replaced'
   | 'refund_created'
   | 'refund_resolved'
   /** Saldo de la orden reducido sin pago (QUI-1127: entrega parcial en ruta

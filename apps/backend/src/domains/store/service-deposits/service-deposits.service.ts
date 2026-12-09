@@ -53,6 +53,13 @@ export interface ServiceDepositReceivedEvent {
   user_id: number | null;
   /** QUI-1159/1195: destination bank account of a transfer deposit (received only); additive. */
   bank_account_id?: number | null;
+  /**
+   * `prepay_reclassification`: a payment the customer already made on the
+   * booking order, taken back as a deposit on a late cancel or a no-show.
+   * Accounting books it like any receipt; the customer is not told about a
+   * new payment. Absent on a real receipt; additive.
+   */
+  origin?: 'prepay_reclassification';
 }
 
 /** Payload of `service_deposit.refunded` (booked DR 2805, CR cash/bank). */
