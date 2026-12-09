@@ -1552,6 +1552,27 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect(redis.del).toHaveBeenCalledWith(`notification-flows:test:${STORE}:${USER}`);
     });
 
+    it('caps the email tests of a store per day, with its own counter', async () => {
+      redis.incr.mockResolvedValue(21);
+      await expect(service.test(NEW_ORDER.key, { channel: 'email' }, 1_000)).rejects.toEqual(
+        reject('NOTIFICATION_TEST_EMAIL_DAILY_LIMIT'),
+      );
+      expect(redis.incr).toHaveBeenCalledWith(`notification-flows:test-email:${STORE}:1970-01-01`);
+      expect(email.send).not.toHaveBeenCalled();
+      expect(redis.del).toHaveBeenCalledWith(`notification-flows:test:${STORE}:${USER}`);
+    });
+
+    it('an email test that does not go out gives its daily quota back; one that goes out keeps it', async () => {
+      email.isStoreEmailEnabled.mockResolvedValue(false);
+      expect((await service.test(NEW_ORDER.key, { channel: 'email' }, 1_000)).status).toBe('store_disabled');
+      expect(redis.decr).toHaveBeenCalledWith(`notification-flows:test-email:${STORE}:1970-01-01`);
+
+      redis.decr.mockClear();
+      email.isStoreEmailEnabled.mockResolvedValue(true);
+      expect((await service.test(NEW_ORDER.key, { channel: 'email' }, 50_000)).status).toBe('sent');
+      expect(redis.decr).not.toHaveBeenCalled();
+    });
+
     it('does not test WhatsApp without the requirements', async () => {
       storePrisma.social_channels.findFirst.mockResolvedValue(null);
       await expect(

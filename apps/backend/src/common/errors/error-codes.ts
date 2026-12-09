@@ -8285,6 +8285,11 @@ export const ErrorCodes = {
     httpStatus: 429,
     devMessage: 'La tienda ya envió hoy todas las pruebas de WhatsApp permitidas. Vuelve a intentarlo mañana.',
   },
+  NOTIFICATION_TEST_EMAIL_DAILY_LIMIT: {
+    code: 'NOTIFICATION_TEST_EMAIL_DAILY_LIMIT',
+    httpStatus: 429,
+    devMessage: 'La tienda ya envió hoy todas las pruebas de correo permitidas. Vuelve a intentarlo mañana.',
+  },
 
   // QUI-1196 · notification flows per store
   NOTIFICATION_FLOW_NOT_FOUND: {

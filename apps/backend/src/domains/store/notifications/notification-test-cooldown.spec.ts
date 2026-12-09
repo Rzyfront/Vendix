@@ -1,7 +1,9 @@
 import type { Logger } from '@nestjs/common';
 import {
+  EMAIL_TEST_DAILY_LIMIT,
   NOTIFICATION_TEST_COOLDOWN_MS,
   WHATSAPP_TEST_DAILY_LIMIT,
+  acquireDailyTest,
   acquireDailyWhatsappTest,
   releaseDailyWhatsappTest,
   acquireNotificationTestSlot,
@@ -84,6 +86,19 @@ describe('acquireDailyWhatsappTest', () => {
     });
     return { redis: { multi, incr, expire } as never, multi };
   }
+
+  it('el correo tiene su propio contador y su propio tope', async () => {
+    let count = 0;
+    const incr = jest.fn(async () => ++count);
+    const { redis } = multiRedis(incr);
+    const memory = new Map<string, number>();
+    for (let i = 0; i < EMAIL_TEST_DAILY_LIMIT; i++) {
+      expect(await acquireDailyTest(redis, memory, logger, 'email', 7, DAY)).toBe(true);
+    }
+    expect(await acquireDailyTest(redis, memory, logger, 'email', 7, DAY)).toBe(false);
+    expect(incr).toHaveBeenCalledWith('notification-flows:test-email:7:2026-12-08');
+    expect(EMAIL_TEST_DAILY_LIMIT).toBeGreaterThan(WHATSAPP_TEST_DAILY_LIMIT);
+  });
 
   it('cuenta en Redis por tienda y día y corta al pasar el tope', async () => {
     let count = 0;

@@ -26,7 +26,9 @@ import { NotificationEmailService } from '../notification-email.service';
 import { NotificationRecipientsService } from '../notification-recipients.service';
 import { AuditAction, AuditService } from '../../../../common/audit/audit.service';
 import {
+  acquireDailyTest,
   acquireDailyWhatsappTest,
+  releaseDailyTest,
   releaseDailyWhatsappTest,
   acquireNotificationTestSlot,
   releaseNotificationTestSlot,
@@ -367,6 +369,8 @@ export class NotificationFlowsService {
   private readonly lastTest = new Map<string, number>();
   /** WhatsApp tests per store and day when Redis is unreachable. */
   private readonly whatsappTestsToday = new Map<string, number>();
+  /** Email tests per store and day when Redis is unreachable. */
+  private readonly emailTestsToday = new Map<string, number>();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -921,7 +925,8 @@ export class NotificationFlowsService {
    * "Enviar prueba" (S6.6): the email or WhatsApp of the flow to the person
    * asking, with the sample data of its variables. One test every 30 s per
    * person and store (`NOTIFICATION_TEST_RATE_LIMITED`); WhatsApp, at most
-   * `WHATSAPP_TEST_DAILY_LIMIT` per store and day (`NOTIFICATION_TEST_DAILY_LIMIT`).
+   * `WHATSAPP_TEST_DAILY_LIMIT` per store and day (`NOTIFICATION_TEST_DAILY_LIMIT`);
+   * email, at most `EMAIL_TEST_DAILY_LIMIT` (`NOTIFICATION_TEST_EMAIL_DAILY_LIMIT`).
    */
   async test(
     flow_key: string,
@@ -1005,6 +1010,34 @@ export class NotificationFlowsService {
 
     const email = user?.email?.trim();
     if (!email) return { channel: 'email', status: 'no_address', to: null };
+    // The address is the profile's, not verified: a daily cap per store, as
+    // with WhatsApp. Read after the 30 s slot; a refusal gives the slot back.
+    if (!(await acquireDailyTest(this.redis, this.emailTestsToday, this.logger, 'email', store_id, now))) {
+      await releaseNotificationTestSlot(this.redis, this.lastTest, this.logger, slotKey);
+      throw new VendixHttpException(ErrorCodes.NOTIFICATION_TEST_EMAIL_DAILY_LIMIT);
+    }
+    let result: NotificationFlowTestResult | null = null;
+    try {
+      result = await this.sendEmailTest(flow, plan, store_id, email, name, extra, now);
+      return result;
+    } finally {
+      // Nothing went out (store email off, provider error, or it threw): the quota is given back.
+      if (result?.status !== 'sent') {
+        await releaseDailyTest(this.redis, this.emailTestsToday, this.logger, 'email', store_id, now);
+      }
+    }
+  }
+
+  /** The email part of `test`: the template of the flow, or its default email. */
+  private async sendEmailTest(
+    flow: NotificationFlowDefinition,
+    plan: Exclude<TestPlan, { kind: 'whatsapp' | 'no_default_email' }>,
+    store_id: number,
+    email: string,
+    name: string | null,
+    extra: ReturnType<typeof sampleData>,
+    now: number,
+  ): Promise<NotificationFlowTestResult> {
     if (plan.kind === 'customer_email') {
       const sent = await this.dispatch.dispatch({
         storeId: store_id,
