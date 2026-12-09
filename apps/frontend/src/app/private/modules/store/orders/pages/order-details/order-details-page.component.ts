@@ -19,6 +19,8 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { ReceiptViewerComponent } from '../../../payment-center/components/receipt-viewer/receipt-viewer.component';
+import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
 import { NgClass, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
@@ -70,7 +72,6 @@ import {
   Validators,
 } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
-import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { forkJoin, firstValueFrom, Observable, of } from 'rxjs';
 import { switchMap, finalize, catchError } from 'rxjs/operators';
@@ -555,12 +556,11 @@ interface OrderItemRowView {
   deliveryHint: string;
 }
 
-type PaymentReceiptPreviewKind = 'image' | 'pdf';
-
+/** Comprobante abierto en el visor compartido de Pagos (QUI-1197). */
 interface PaymentReceiptPreview {
   url: string;
-  safeUrl: SafeResourceUrl;
-  kind: PaymentReceiptPreviewKind;
+  downloadUrl: string | null;
+  contentType: string | null;
   uploadedAt?: string | null;
 }
 
@@ -1270,6 +1270,8 @@ export function orderEventLabel(
   }
   const labels: Partial<Record<OrderEventType, string>> = {
     payment_cancelled: 'Pago anulado',
+    payment_receipt_uploaded: 'Comprobante de pago subido',
+    payment_receipt_replaced: 'Comprobante de pago reemplazado (el anterior queda guardado)',
     refund_created: 'Reembolso creado',
     refund_resolved: 'Reembolso resuelto',
     customer_changed: 'Cliente cambiado',
@@ -1355,7 +1357,7 @@ import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/temp
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
-  imports: [ProviderNamePipe, AccountingEntriesPanelComponent, 
+  imports: [ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, 
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
@@ -3578,7 +3580,6 @@ export class OrderDetailsPageComponent {
   // dispatch them from this page).
   private kitchenTicketsService = inject(KitchenTicketsService);
   protected readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
-  private sanitizer = inject(DomSanitizer);
   // Carril B - B3: SSE del detalle. connect(orderId) en el init del page,
   // disconnect via DestroyRef cuando el componente se destruye. Un effect
   // reacciona a `lastRelevantEvent()` y dispara `loadData()` para
@@ -5682,13 +5683,9 @@ export class OrderDetailsPageComponent {
 
       this.paymentReceiptPreview.set({
         url: res.url,
-        safeUrl: this.sanitizer.bypassSecurityTrustResourceUrl(res.url),
-        kind: this.getPaymentReceiptPreviewKind(
-          res.content_type,
-          payment.receipt_s3_key,
-          res.url,
-        ),
-        uploadedAt: payment.receipt_uploaded_at,
+        downloadUrl: res.download_url ?? null,
+        contentType: res.content_type ?? null,
+        uploadedAt: res.uploaded_at ?? payment.receipt_uploaded_at,
       });
       this.showPaymentReceiptModal.set(true);
     } catch (err: unknown) {
@@ -5702,25 +5699,24 @@ export class OrderDetailsPageComponent {
     }
   }
 
+  /**
+   * QUI-1197: subir o reemplazar el comprobante de un pago desde la orden.
+   * Mismo permiso que el backend (`store:orders:update`; el dueño también) y
+   * nunca en pagos anulados.
+   */
+  canUploadPaymentReceipt(payment: Payment): boolean {
+    if (['cancelled', 'failed'].includes(payment.state)) return false;
+    return this.authFacade.isOwner() || this.hasNamedPermission('store:orders:update');
+  }
+
+  /** Tras subir: recarga la orden (botón «Ver comprobante» e historial). */
+  onPaymentReceiptUploaded(): void {
+    this.refreshOrder();
+  }
+
   closePaymentReceiptModal(): void {
     this.showPaymentReceiptModal.set(false);
     this.paymentReceiptPreview.set(null);
-  }
-
-  private getPaymentReceiptPreviewKind(
-    contentType?: string,
-    receiptKey?: string | null,
-    url?: string,
-  ): PaymentReceiptPreviewKind {
-    const normalizedContentType = (contentType ?? '').toLowerCase();
-    if (normalizedContentType.startsWith('image/')) return 'image';
-    if (normalizedContentType.includes('pdf')) return 'pdf';
-
-    const source = `${receiptKey ?? ''} ${url ?? ''}`
-      .split('?')[0]
-      .toLowerCase();
-    if (/\.(jpe?g|png|webp)$/.test(source)) return 'image';
-    return 'pdf';
   }
 
   /**

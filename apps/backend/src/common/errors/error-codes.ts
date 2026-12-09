@@ -7631,6 +7631,13 @@ export const ErrorCodes = {
   // QUI-1197 — módulo Pagos y asistente de validación de pagos.
   PAYVAL_INVALID_REF: { code: 'PAYVAL_INVALID_REF', httpStatus: 400, devMessage: 'Referencia de pago inválida. Usa order_payment:<id> o payment_request:<id>.' },
   PAYVAL_PAYMENT_NOT_FOUND: { code: 'PAYVAL_PAYMENT_NOT_FOUND', httpStatus: 404, devMessage: 'No encontramos este pago en la tienda.' },
+  // QUI-1197 — comprobante que sube la tienda (detalle de la orden y Pagos).
+  PAYVAL_RECEIPT_FILE_REQUIRED: { code: 'PAYVAL_RECEIPT_FILE_REQUIRED', httpStatus: 400, devMessage: 'Adjunta el comprobante: una imagen (JPG, PNG, WEBP, HEIC) o un PDF de hasta 10 MB.' },
+  PAYVAL_RECEIPT_FILE_TYPE: { code: 'PAYVAL_RECEIPT_FILE_TYPE', httpStatus: 400, devMessage: 'El archivo no es una imagen (JPG, PNG, WEBP, HEIC) ni un PDF.' },
+  PAYVAL_RECEIPT_TOO_LARGE: { code: 'PAYVAL_RECEIPT_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 10 MB. Comprime la imagen o el PDF e inténtalo de nuevo.' },
+  PAYVAL_RECEIPT_PAYMENT_VOID: { code: 'PAYVAL_RECEIPT_PAYMENT_VOID', httpStatus: 409, devMessage: 'Este pago está anulado y no recibe comprobante.' },
+  PAYVAL_RECEIPT_CONFLICT: { code: 'PAYVAL_RECEIPT_CONFLICT', httpStatus: 409, devMessage: 'El comprobante cambió mientras subías el tuyo. Recarga e inténtalo de nuevo.' },
+  PAYVAL_RECEIPT_REQUEST_SOURCE: { code: 'PAYVAL_RECEIPT_REQUEST_SOURCE', httpStatus: 400, devMessage: 'Este cobro recibe el comprobante desde su enlace de pago.' },
   PAYVAL_PAYMENT_NOT_PENDING: { code: 'PAYVAL_PAYMENT_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente de validación.' },
   PAYVAL_ORDER_NOT_PENDING_PAYMENT: { code: 'PAYVAL_ORDER_NOT_PENDING_PAYMENT', httpStatus: 409, devMessage: 'La orden de este pago no está pendiente de pago.' },
   PAYVAL_REJECT_REASON_REQUIRED: { code: 'PAYVAL_REJECT_REASON_REQUIRED', httpStatus: 400, devMessage: 'Indica el motivo del rechazo.' },

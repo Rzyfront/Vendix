@@ -80,6 +80,8 @@ export interface PaymentCenterDetail extends PaymentCenterItem {
   receipt: {
     available: boolean;
     url: string | null;
+    /** Firmada con `Content-Disposition: attachment` (QUI-1197, «Descargar»). */
+    download_url?: string | null;
     expires_in_seconds: number | null;
     uploaded_at: string | null;
   };
@@ -331,6 +333,8 @@ export const HISTORY_LABELS: Record<string, string> = {
   refund_created: 'Reembolso creado',
   refund_resolved: 'Reembolso resuelto',
   receipt_uploaded: 'Comprobante subido',
+  payment_receipt_uploaded: 'Comprobante subido por la tienda',
+  payment_receipt_replaced: 'Comprobante reemplazado',
   state_changed: 'Cambio de estado de la orden',
 };
 
