@@ -1,3 +1,5 @@
+import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
+
 /**
  * Hotfix G — "todas las notas por ítem llegan al KDS".
  *
@@ -6,12 +8,16 @@
  * order (or adopting it in the POS) silently erased each item's kitchen note
  * and the KDS, the comanda and production never saw it again.
  *
- * Rule per incoming line:
- * - the request sends `notes` (string, even empty) → that value wins
- *   (trimmed; blank clears the note);
- * - the request omits `notes` → the line keeps the note of the previous row
- *   of the same product + variant (first unused one, in order), so an edit
- *   that only changes quantities or prices never loses the note.
+ * Each incoming line is paired with its previous row: the row matched as
+ * unchanged (`keptByIndex`) or else the first unused row of the same
+ * product + variant, in order. Then:
+ * - the request sends `notes` (string, even empty) → that text wins (trimmed;
+ *   blank clears the note the person wrote);
+ * - the request omits `notes` (older clients) → the line keeps the previous
+ *   row's note, so an edit that only changes quantities never loses it.
+ * In both cases the internal `[BOOKING:{...}]` schedule markers are kept (the
+ * request's own, or else the previous row's), the same rule as editing a note
+ * at the table (QUI-1152).
  */
 export interface ItemNoteCarryOverLine {
   product_id?: number | null;
@@ -36,7 +42,7 @@ export function carryOverItemNotes(
     `${productId ?? 'null'}:${variantId ?? 'null'}`;
 
   // Kept rows are claimed first so a later line of the same product does not
-  // take their note.
+  // take them.
   const keptRow = (index: number): ItemNotePreviousRow | undefined => {
     const kept = keptByIndex?.get(index) as ItemNotePreviousRow | undefined;
     return kept && previous.includes(kept) ? kept : undefined;
@@ -46,19 +52,28 @@ export function carryOverItemNotes(
     if (kept) used.add(kept);
   }
 
-  return incoming.map((line, index) => {
-    if (line.notes !== undefined && line.notes !== null) {
-      const explicit = String(line.notes).trim();
-      return explicit.length > 0 ? explicit : null;
-    }
+  const sourceRow = (line: ItemNoteCarryOverLine, index: number) => {
     const kept = keptRow(index);
-    if (kept) return kept.notes ?? null;
+    if (kept) return kept;
     const key = keyOf(line.product_id, line.product_variant_id);
     const match = previous.find(
       (row) => !used.has(row) && keyOf(row.product_id, row.product_variant_id) === key,
     );
-    if (!match) return null;
-    used.add(match);
-    return match.notes ?? null;
+    if (match) used.add(match);
+    return match;
+  };
+
+  return incoming.map((line, index) => {
+    const source = sourceRow(line, index);
+    if (line.notes === undefined || line.notes === null) {
+      return source?.notes ?? null;
+    }
+    const raw = String(line.notes);
+    const text = stripBookingMarker(raw) ?? '';
+    // A client that already sends its marker keeps it; otherwise the
+    // previous row's schedule marker survives the edit.
+    const ownMarkers = bookingMarkersOf(raw);
+    const markers = ownMarkers.length > 0 ? ownMarkers : bookingMarkersOf(source?.notes);
+    return [text, ...markers].filter(Boolean).join(' ') || null;
   });
 }

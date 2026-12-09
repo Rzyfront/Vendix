@@ -47,9 +47,16 @@ describe('mergeOrderNote (hotfix G)', () => {
     expect(mergeOrderNote('Cumpleaños', undefined)).toBeUndefined();
   });
 
-  it('never exceeds the column length', () => {
-    const merged = mergeOrderNote('a'.repeat(400), 'b'.repeat(400));
-    expect(merged).toHaveLength(ORDER_NOTE_MAX_LENGTH);
-    expect(merged!.startsWith('a'.repeat(400))).toBe(true);
+  it('never exceeds the column length and keeps the new note whole', () => {
+    const merged = mergeOrderNote('a'.repeat(480), 'Sin picante, alergia al maní, traer servilletas extra');
+    expect(merged!.length).toBeLessThanOrEqual(ORDER_NOTE_MAX_LENGTH);
+    expect(merged!.endsWith('\n\nSin picante, alergia al maní, traer servilletas extra')).toBe(true);
+    expect(merged!.startsWith('aaaa')).toBe(true);
+    expect(merged).toContain('…');
+  });
+
+  it('a new note of the full column length replaces the old one', () => {
+    const next = 'b'.repeat(ORDER_NOTE_MAX_LENGTH);
+    expect(mergeOrderNote('a'.repeat(100), next)).toBe(next);
   });
 });
