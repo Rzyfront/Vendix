@@ -489,8 +489,8 @@ export class WhatsappTemplatesListPage {
     }
     actions.push(
       row.is_active
-        ? { id: 'deactivate', label: 'Desactivar', icon: 'power' }
-        : { id: 'activate', label: 'Activar', icon: 'power' },
+        ? { id: 'deactivate', label: 'Desactivar', icon: 'toggle-left' }
+        : { id: 'activate', label: 'Activar', icon: 'toggle-right' },
       { id: 'delete', label: 'Eliminar', icon: 'trash-2', danger: true },
     );
     return actions;

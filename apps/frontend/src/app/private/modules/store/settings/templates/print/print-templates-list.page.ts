@@ -79,8 +79,8 @@ const STATUS_FILTER: FilterConfig = {
   type: 'select',
   placeholder: 'Todos',
   options: [
-    { value: 'active', label: 'Activas o en uso' },
-    { value: 'inactive', label: 'Inactivas o sin asignar' },
+    { value: 'active', label: 'Activos o en uso' },
+    { value: 'inactive', label: 'Inactivos o sin asignar' },
   ],
 };
 
@@ -628,8 +628,8 @@ export class PrintTemplatesListPage {
       if (!row.always_active) {
         actions.push(
           row.is_active
-            ? { id: 'deactivate', label: 'Desactivar', icon: 'power' }
-            : { id: 'activate', label: 'Activar', icon: 'power' },
+            ? { id: 'deactivate', label: 'Desactivar', icon: 'toggle-left' }
+            : { id: 'activate', label: 'Activar', icon: 'toggle-right' },
           row.gateway_enabled
             ? { id: 'gateway', label: 'Usar el emisor estándar', icon: 'zap-off' }
             : { id: 'gateway', label: 'Usar Print Gateway', icon: 'zap' },
