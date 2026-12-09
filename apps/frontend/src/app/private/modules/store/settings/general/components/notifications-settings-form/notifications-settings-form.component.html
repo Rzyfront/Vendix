@@ -155,6 +155,11 @@
           Para toda la tienda
         </app-badge>
       </h4>
+      @if (readOnly()) {
+        <app-alert-banner variant="info" icon="lock">
+          Solo lectura: necesitas el permiso para editar los ajustes de la tienda.
+        </app-alert-banner>
+      }
       <p class="section-hint">
         Suena cuando llega un aviso mientras la app está abierta. El sonido por
         defecto es el de los avisos que no tienen uno propio; cada aviso puede
@@ -210,7 +215,7 @@
             step="1"
             [formControl]="soundVolumeControl"
             (input)="onFieldChange()"
-            [attr.disabled]="soundMuted() ? '' : null"
+            [attr.disabled]="soundMuted() || readOnly() ? '' : null"
             class="w-full"
             aria-label="Volumen del sonido de notificaciones"
           />

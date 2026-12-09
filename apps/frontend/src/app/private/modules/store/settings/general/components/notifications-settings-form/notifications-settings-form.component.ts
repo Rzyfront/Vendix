@@ -172,6 +172,12 @@ export class NotificationsSettingsForm implements OnInit {
    * section, so the hint names where to find it instead.
    */
   readonly teamNoticesOnPage = input(true);
+  /**
+   * Without `store:settings:update` the store-wide preferences (sound, mute,
+   * volume, staff e-mail) are shown but cannot change; the personal ones
+   * (this device, my notices) stay editable, they are per person.
+   */
+  readonly readOnly = input(false);
   readonly settingsChange = output<NotificationsSettings>();
 
   private notificationsApi = inject(NotificationsApiService);
@@ -197,6 +203,10 @@ export class NotificationsSettingsForm implements OnInit {
         this.syncSoundIdDisabledState();
         this.syncSoundSignals();
       }
+    });
+    effect(() => {
+      this.readOnly();
+      this.syncSoundIdDisabledState();
     });
 
     this.destroyRef.onDestroy(() => this.soundPlayer.stopPreview());
@@ -342,6 +352,7 @@ export class NotificationsSettingsForm implements OnInit {
   }
 
   onFieldChange() {
+    if (this.readOnly()) return;
     this.syncSoundIdDisabledState();
     this.syncSoundSignals();
     if (this.form.valid) {
@@ -357,6 +368,11 @@ export class NotificationsSettingsForm implements OnInit {
    * form directive". Al silenciar sonidos, el selector queda deshabilitado.
    */
   private syncSoundIdDisabledState(): void {
+    if (this.readOnly()) {
+      this.form.disable({ emitEvent: false });
+      return;
+    }
+    if (this.form.disabled) this.form.enable({ emitEvent: false });
     if (this.isSoundMuted) {
       this.soundIdControl.disable({ emitEvent: false });
     } else {

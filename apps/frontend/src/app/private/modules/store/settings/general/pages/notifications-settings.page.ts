@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, effect, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute } from '@angular/router';
 import { map } from 'rxjs';
@@ -13,6 +13,7 @@ import { NotificationFlowsComponent } from '../components/notification-flows/not
 import { NotificationFlowAudience } from '../components/notification-flows/notification-flows.interface';
 import { SettingsSectionComponent } from '../components/settings-section/settings-section.component';
 import { GeneralSettingsStore } from '../services/general-settings.store';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 const TABS: ScrollableTab[] = [
   { id: 'admin', label: 'Notificaciones administrativas', icon: 'bell' },
@@ -69,6 +70,7 @@ const TABS: ScrollableTab[] = [
           hint="Sonido por defecto, silencio y volumen, correo al personal y tus preferencias personales. Tus preferencias personales se guardan al instante; los ajustes de toda la tienda, con «Guardar Cambios».">
           <app-notifications-settings-form
             [settings]="store.settings().notifications"
+            [readOnly]="!canEditStoreSettings()"
             (settingsChange)="store.onSectionChange('notifications', $event)" />
         </app-settings-section>
 
@@ -99,6 +101,11 @@ const TABS: ScrollableTab[] = [
 })
 export class NotificationsSettingsPage {
   protected readonly store = inject(GeneralSettingsStore);
+  private readonly auth = inject(AuthFacade);
+  /** Same rule as the notice flows: the store-wide preferences need `store:settings:update`. */
+  protected readonly canEditStoreSettings = computed(
+    () => this.auth.isOwner() || this.auth.hasAnyPermission(['store:settings:update']),
+  );
   protected readonly tabs = TABS;
   protected readonly active = signal<NotificationFlowAudience>('admin');
   protected readonly visited = signal<ReadonlySet<NotificationFlowAudience>>(new Set(['admin']));
