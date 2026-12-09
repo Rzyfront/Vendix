@@ -3321,6 +3321,8 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
           orderLines([SOLD_LINE]);
           return service.open({ booking_id: 7 } as any);
         };
+        // The sale is not reopened nor re-linked (no order/booking update). Its deposit advance payment does leave it
+        // for the attention account: that is `moveToOrderInTx` (real service: service-deposits.service.spec.ts).
         const touchedSale = () =>
           tx.orders.updateMany.mock.calls.some((c: any) => c[0].where.id === 55) ||
           tx.bookings.updateMany.mock.calls.some((c: any) => 'order_id' in (c[0].data ?? {}));
@@ -3340,6 +3342,12 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
           const otherBooking = () => tx.bookings.findFirst.mockResolvedValue({ id: 8 });
           await expect(openSold({ state: 'created', grand_total: 50000 }, {}, otherBooking)).resolves.toMatchObject({ order_id: 200 });
           expect(touchedSale()).toBe(false);
+        });
+
+        it('r2: una venta pagada que espera cocina (processing) no se vuelve la cuenta: la atención abre la suya', async () => {
+          await expect(openSold({ state: 'processing', grand_total: 30000 })).resolves.toMatchObject({ order_id: 200, rental_order_id: null });
+          expect(touchedSale()).toBe(false);
+          expect(deposits.moveToOrderInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ booking_id: 7, session_id: 30, order_id: 200 }));
         });
 
         it('regresión: una venta cancelada sigue rechazando con STATION_006', async () => {
