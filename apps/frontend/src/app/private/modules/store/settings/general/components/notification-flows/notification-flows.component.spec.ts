@@ -7,6 +7,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { NotificationFlowsComponent } from './notification-flows.component';
+import { NotificationFlowDetailComponent } from './notification-flow-detail.component';
 import { NotificationFlowsService } from '../../services/notification-flows.service';
 import { GeneralSettingsStore } from '../../services/general-settings.store';
 import { MenuFilterService } from '../../../../../../../core/services/menu-filter.service';
@@ -585,14 +586,80 @@ describe('NotificationFlowsComponent', () => {
     const { fixture, component } = setup(makeView([makeFlow()]), { permissions: ['store:settings:read'] });
     fixture.detectChanges();
 
+    // The email templates list asks for `store:email_templates:read`, not the settings one.
     expect(rolesApi.listRoles).not.toHaveBeenCalled();
-    expect(emailTemplatesApi.list).toHaveBeenCalledTimes(1);
-    expect(component.forbiddenLists()).toEqual({ email: false, whatsapp: false, roles: true });
+    expect(emailTemplatesApi.list).not.toHaveBeenCalled();
+    expect(component.forbiddenLists()).toEqual({ email: true, whatsapp: false, roles: true });
     expect(component.choiceFailed('roles')).toBeTrue();
 
     // «Reintentar» has nothing to read again: a missing permission does not change by retrying.
     component.retryChoices();
     expect(rolesApi.listRoles).not.toHaveBeenCalled();
+  });
+
+  it('the email templates list is read with its own permission', () => {
+    const { component } = setup(makeView([makeFlow()]), {
+      permissions: ['store:settings:read', 'store:email_templates:read'],
+    });
+    expect(emailTemplatesApi.list).toHaveBeenCalledTimes(1);
+    expect(component.forbiddenLists().email).toBeFalse();
+  });
+
+  it('without permission to edit, the screen is read only: no switches, no group actions, and it says so', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales' });
+    const { fixture, component } = setup(makeView([flow]), { permissions: ['store:settings:read'] });
+    component.toggleGroup('sales');
+    component.toggleFlow(flow);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+
+    expect(component.canEdit()).toBeFalse();
+    expect(el.textContent).toContain('Solo lectura');
+    expect(el.querySelector('[id^="bulk-action-"]')).toBeNull();
+    const detail = fixture.debugElement.query(By.directive(NotificationFlowDetailComponent));
+    expect(detail.componentInstance.readOnly()).toBeTrue();
+    expect(detail.componentInstance.blocked()).toBeTrue();
+  });
+
+  it('with permission to edit, the group action selectors have an accessible name', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales' });
+    const { fixture, component } = setup(makeView([flow]));
+    component.toggleGroup('sales');
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const select = el.querySelector<HTMLSelectElement>('select[id^="bulk-action-"]')!;
+    expect(select).not.toBeNull();
+    expect(el.querySelector(`label[for="${select.id}"]`)?.textContent?.trim()).toBe('Acción para todo el grupo');
+  });
+
+  it('a row whose module is off inside an active group says why it is locked', () => {
+    const on = makeFlow({ key: 'new_order', module: 'sales' });
+    const off = makeFlow({ key: 'scheduled_order_reminder', module: 'sales', module_keys: ['scheduled_orders'] });
+    const { fixture, component } = setup(makeView([on, off]));
+    component.setShowInactiveModules(true);
+    component.toggleGroup('sales');
+    fixture.detectChanges();
+    const badges = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('app-badge')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(badges.filter((text) => text === 'Módulo no activo').length).toBeGreaterThan(0);
+  });
+
+  it('«Volver a cargar» superseded by a group action does not leave the spinner on', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales' });
+    const { component } = setup(makeView([flow]));
+    const firstRead$ = new Subject<NotificationFlowsView>();
+    api.list.and.returnValue(firstRead$);
+    component.load();
+    expect(component.loading()).toBeTrue();
+
+    api.list.and.returnValue(of(makeView([flow])));
+    (component as unknown as { reloadAfterBulk(m: string, u: ReadonlySet<string>): void }).reloadAfterBulk(
+      'sales',
+      new Set(),
+    );
+    expect(component.loading()).toBeFalse();
+    expect(component.loadError()).toBeNull();
   });
 
   it('a 403 marks the list as not readable instead of failed', () => {

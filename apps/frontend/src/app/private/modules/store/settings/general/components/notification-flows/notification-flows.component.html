@@ -12,6 +12,13 @@
     (collapseAll)="collapseAll()"
   />
 
+  @if (!canEdit()) {
+    <app-alert-banner variant="info" icon="info" heading="Solo lectura">
+      Puedes ver cómo están configurados los avisos, pero cambiarlos requiere el permiso de editar la configuración de la
+      tienda.
+    </app-alert-banner>
+  }
+
   @if (stale()) {
     <app-alert-banner variant="warning" icon="alert-triangle" heading="Puede que veas datos desactualizados">
       No se pudo volver a leer la configuración después del último cambio. «Guardar Cambios» queda en espera hasta que
@@ -89,11 +96,13 @@
         @if (isGroupOpen(group.key)) {
           <div [id]="'flow-group-' + audience() + '-' + group.key">
             <!-- Group actions: only those that change some flow of the group -->
-            @if (!group.inactive && bulkActionOptions(group.key).length) {
+            @if (canEdit() && !group.inactive && bulkActionOptions(group.key).length) {
               <div class="flex flex-wrap items-end gap-2 border-b border-border px-3 py-2 md:px-4">
                 <div class="w-full sm:w-64">
+                  <label class="sr-only" [for]="'bulk-action-' + audience() + '-' + group.key">Acción para todo el grupo</label>
                   <app-selector
                     size="sm"
+                    [id]="'bulk-action-' + audience() + '-' + group.key"
                     placeholder="Acción para todo el grupo"
                     [options]="bulkActionOptions(group.key)"
                     [value]="bulkDraft(group.key).action || null"
@@ -103,8 +112,10 @@
                 </div>
                 @if (bulkDraft(group.key).action === 'sound') {
                   <div class="w-full sm:w-56">
+                    <label class="sr-only" [for]="'bulk-sound-' + audience() + '-' + group.key">Sonido para el grupo</label>
                     <app-selector
                       size="sm"
+                      [id]="'bulk-sound-' + audience() + '-' + group.key"
                       [options]="bulkSoundOptions()"
                       [value]="bulkDraft(group.key).sound"
                       [disabled]="busyGroup() === group.key"
@@ -168,11 +179,11 @@
                     <!-- Short indicators, beside the name from sm: up -->
                     <div class="flex shrink-0 items-center gap-1.5 pt-0.5">
                       <div class="hidden items-center gap-1.5 sm:flex">
-                        <ng-container *ngTemplateOutlet="indicators; context: { $implicit: flow, row: row }" />
+                        <ng-container *ngTemplateOutlet="indicators; context: { $implicit: flow, row: row, groupInactive: group.inactive }" />
                       </div>
                       <app-toggle
                         [checked]="flow.enabled"
-                        [disabled]="!active || (!!flow.lock && flow.enabled) || row.busy"
+                        [disabled]="!canEdit() || !active || (!!flow.lock && flow.enabled) || row.busy"
                         [ariaLabel]="(flow.enabled ? 'Desactivar ' : 'Activar ') + flow.name"
                         (changed)="setEnabled(flow, $event)"
                       />
@@ -180,7 +191,7 @@
                   </div>
                   <!-- Below sm the indicators go under the name, so the name keeps the width. -->
                   <div class="flex flex-wrap items-center gap-1.5 px-3 pb-3 pl-8 sm:hidden">
-                    <ng-container *ngTemplateOutlet="indicators; context: { $implicit: flow, row: row }" />
+                    <ng-container *ngTemplateOutlet="indicators; context: { $implicit: flow, row: row, groupInactive: group.inactive }" />
                   </div>
 
                   @if (active && isFlowOpen(flow.key)) {
@@ -188,6 +199,7 @@
                       <app-notification-flow-detail
                         [flow]="flow"
                         [busy]="row.busy"
+                        [readOnly]="!canEdit()"
                         [testing]="isTesting(flow)"
                         [whatsappConnected]="view()?.whatsapp_connected ?? false"
                         [sounds]="sounds()"
@@ -235,7 +247,16 @@
 }
 
 <!-- Badges and channel indicators of one row (beside the name from sm: up, under it below). -->
-<ng-template #indicators let-flow let-row="row">
+<ng-template #indicators let-flow let-row="row" let-groupInactive="groupInactive">
+  <!-- A row whose own module is off inside an active group: say why it is grey and locked. -->
+  @if (!row.active && !groupInactive) {
+    <app-tooltip content="Activa el módulo para configurarlo" position="top" color="default">
+      <span tabindex="0" class="inline-flex rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+        <app-badge variant="neutral" size="xs">Módulo no activo</app-badge>
+        <span class="sr-only">: Activa el módulo para configurarlo</span>
+      </span>
+    </app-tooltip>
+  }
   @if (row.unsaved) {
     <app-tooltip content="Tienes cambios sin guardar en este aviso" position="top" color="warning">
       <app-badge variant="warning" size="xs">Sin guardar</app-badge>

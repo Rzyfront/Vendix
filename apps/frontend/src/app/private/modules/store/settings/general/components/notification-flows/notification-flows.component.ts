@@ -97,7 +97,7 @@ type ChoiceList = 'email' | 'whatsapp' | 'roles';
  * an error with a «Reintentar» that would fail again.
  */
 const CHOICE_PERMISSIONS: Record<ChoiceList, readonly string[]> = {
-  email: ['store:settings:read'],
+  email: ['store:email_templates:read'],
   whatsapp: ['store:social_sales:read', 'store:crm_campaigns:send'],
   roles: ['store:users:read'],
 };
@@ -489,6 +489,13 @@ export class NotificationFlowsComponent implements OnInit {
       },
     });
   }
+
+  /**
+   * Every change of this screen (switches, group actions, «Enviar prueba»)
+   * needs `store:settings:update`: without it the controls are read only
+   * instead of answering with a 403.
+   */
+  readonly canEdit = computed(() => this.auth.isOwner() || this.auth.hasAnyPermission(['store:settings:update']));
 
   /** The owner reads everything; anyone else needs one of the list's permissions. */
   private canReadChoice(list: ChoiceList): boolean {
@@ -949,6 +956,9 @@ export class NotificationFlowsComponent implements OnInit {
         finalize(() => {
           this.busyGroup.set(null);
           this.settingsStore.endFlowSave();
+          // This read superseded a «Volver a cargar» in flight: that one no
+          // longer turns its spinner off, so this one does.
+          if (read === this.listRead) this.loading.set(false);
         }),
       )
       .subscribe({
@@ -959,6 +969,7 @@ export class NotificationFlowsComponent implements OnInit {
           if (read === this.listRead) {
             this.view.set(mergeReloadedFlows(this.view(), view, keep));
             this.stale.set(false);
+            this.loadError.set(null);
           }
           view.flows
             .filter((f) => updated.has(f.key) && !keep.has(f.key))

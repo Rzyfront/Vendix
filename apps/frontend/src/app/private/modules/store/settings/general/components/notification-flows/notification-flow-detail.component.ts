@@ -106,6 +106,10 @@ export class NotificationFlowDetailComponent {
 
   readonly flow = input.required<NotificationFlow>();
   readonly busy = input(false);
+  /** The person can read the screen but not change it (no `store:settings:update`). */
+  readonly readOnly = input(false);
+  /** Every control waits while saving and stays off for a read-only person. */
+  readonly blocked = computed(() => this.busy() || this.readOnly());
   /** A test of this flow is on its way: its buttons wait. */
   readonly testing = input(false);
   readonly whatsappConnected = input(false);

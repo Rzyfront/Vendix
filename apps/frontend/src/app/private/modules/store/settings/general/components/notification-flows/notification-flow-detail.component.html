@@ -47,7 +47,7 @@
           <span class="text-sm text-text-secondary">Mostrar en la campana</span>
           <app-toggle
             [checked]="f.in_app"
-            [disabled]="busy() || !f.enabled || (locked() && f.in_app)"
+            [disabled]="blocked() || !f.enabled || (locked() && f.in_app)"
             ariaLabel="Mostrar en la campana"
             (changed)="setInApp($event)"
           />
@@ -60,7 +60,7 @@
                 size="sm"
                 [options]="soundOptions()"
                 [value]="f.sound"
-                [disabled]="busy()"
+                [disabled]="blocked()"
                 (valueChange)="setSound($event)"
               />
             </div>
@@ -108,7 +108,7 @@
           <span class="text-sm text-text-secondary">Enviar por correo</span>
           <app-toggle
             [checked]="f.email_enabled"
-            [disabled]="busy() || !f.enabled || (emailLocked() && f.email_enabled)"
+            [disabled]="blocked() || !f.enabled || (emailLocked() && f.email_enabled)"
             ariaLabel="Enviar por correo"
             (changed)="setEmail($event)"
           />
@@ -124,7 +124,7 @@
                 size="sm"
                 [options]="emailTemplateOptions()"
                 [value]="emailTemplateValue()"
-                [disabled]="busy()"
+                [disabled]="blocked()"
                 (valueChange)="setEmailTemplate($event)"
               />
             </div>
@@ -212,7 +212,7 @@
             <span class="text-sm text-text-secondary">Enviar por WhatsApp</span>
             <app-toggle
               [checked]="f.whatsapp_enabled"
-              [disabled]="busy() || !f.enabled || (!f.whatsapp_enabled && !!whatsappBlocker())"
+              [disabled]="blocked() || !f.enabled || (!f.whatsapp_enabled && !!whatsappBlocker())"
               ariaLabel="Enviar por WhatsApp"
               (changed)="setWhatsapp($event)"
             />
@@ -237,7 +237,7 @@
               size="sm"
               [options]="whatsappOptions()"
               [value]="whatsappTemplateId() ?? 0"
-              [disabled]="busy()"
+              [disabled]="blocked()"
               [helpText]="whatsappTemplateHelp()"
               (valueChange)="setWhatsappTemplate($event)"
             />
@@ -258,7 +258,7 @@
                       [label]="'Variable ' + variable.position"
                       [options]="variable.options"
                       [value]="variable.token"
-                      [disabled]="busy()"
+                      [disabled]="blocked()"
                       (valueChange)="setVariable(variable.key, $event)"
                     />
                   </div>
@@ -278,7 +278,7 @@
                   <app-button
                     variant="primary"
                     size="sm"
-                    [disabled]="busy() || !variablesDirty() || !!variablesSaveBlocker()"
+                    [disabled]="blocked() || !variablesDirty() || !!variablesSaveBlocker()"
                     (clicked)="saveVariables()"
                   >
                     <app-icon name="save" [size]="14" slot="icon" />
@@ -330,7 +330,7 @@
             placeholder="Todo el personal"
             [options]="roleOptions()"
             [ngModel]="roleDraft()"
-            [disabled]="busy()"
+            [disabled]="blocked()"
             (valueChange)="setRoles($event)"
           />
           <div class="flex flex-col gap-1">
@@ -339,13 +339,13 @@
               lookupMode="staff"
               placeholder="Buscar a alguien del equipo..."
               [ngModel]="userDraft()"
-              [disabled]="busy()"
+              [disabled]="blocked()"
               (ngModelChange)="setUsers($event)"
             />
           </div>
           <div class="flex flex-wrap justify-end gap-2">
             @if (f.recipients) {
-              <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="resetRecipients()">
+              <app-button variant="ghost" size="sm" [disabled]="blocked()" (clicked)="resetRecipients()">
                 <app-icon name="rotate-ccw" [size]="14" slot="icon" />
                 {{ recipientsResetLabel() }}
               </app-button>
@@ -353,7 +353,7 @@
             <app-button
               variant="primary"
               size="sm"
-              [disabled]="busy() || !recipientsDirty()"
+              [disabled]="blocked() || !recipientsDirty()"
               (clicked)="saveRecipients()"
             >
               <app-icon name="save" [size]="14" slot="icon" />
@@ -382,7 +382,7 @@
             [ngModel]="paramDraft()[param.key]"
             [error]="paramErrors()[param.key]"
             [helperText]="'Entre ' + param.min + ' y ' + param.max + '.'"
-            [disabled]="busy()"
+            [disabled]="blocked()"
             (ngModelChange)="setParam(param.key, $event)"
           />
         }
@@ -390,7 +390,7 @@
           <app-button
             variant="primary"
             size="sm"
-            [disabled]="busy() || !paramsDirty() || !paramsValid()"
+            [disabled]="blocked() || !paramsDirty() || !paramsValid()"
             (clicked)="saveParams()"
           >
             <app-icon name="save" [size]="14" slot="icon" />
@@ -409,7 +409,7 @@
         <app-button
           variant="outline"
           size="sm"
-          [disabled]="busy() || testing()"
+          [disabled]="blocked() || testing()"
           ariaLabel="Probar correo: envía el correo de este aviso a tu correo"
           (clicked)="test.emit('email')"
         >
@@ -421,7 +421,7 @@
         <app-button
           variant="outline"
           size="sm"
-          [disabled]="busy() || testing() || !whatsappTemplateId()"
+          [disabled]="blocked() || testing() || !whatsappTemplateId()"
           [ariaLabel]="whatsappTemplateId() ? 'Probar WhatsApp: envía el WhatsApp de este aviso a tu teléfono' : 'Probar WhatsApp: elige primero una plantilla'"
           (clicked)="test.emit('whatsapp')"
         >
