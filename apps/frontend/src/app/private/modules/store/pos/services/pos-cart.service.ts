@@ -1,4 +1,5 @@
 import { providerDisplayName } from '../../../../../shared/utils/provider-display-name';
+import { bookingNoteText } from '../../../../../shared/utils/booking-note.util';
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
 import { Observable, defer, of, throwError, forkJoin } from 'rxjs';
@@ -1340,6 +1341,9 @@ export class PosCartService {
       itemType:
         item.item_type === 'custom' || !item.product_id ? 'custom' : 'product',
       description: item.description || undefined,
+      // Hotfix G — the line keeps its kitchen note in the cart (without the
+      // internal schedule marker) so editing or clearing it is saved.
+      notes: bookingNoteText(item.notes) ?? undefined,
       variant_id: item.product_variant_id ?? undefined,
       variant_sku: item.variant_sku ?? undefined,
       variant_attributes: item.variant_attributes ?? undefined,
@@ -2002,7 +2006,12 @@ export class PosCartService {
         product_variant_id: it.variant_id ?? null,
         variant_sku: it.variant_sku ?? null,
         variant_attributes: it.variant_attributes ?? null,
-        description: it.description ?? it.notes ?? null,
+        // Hotfix G — the note travels in `notes`; it is no longer copied into
+        // `description`, where it went stale once the note was edited.
+        description: it.description ?? null,
+        // Hotfix G — the KDS, comanda and production read `order_items.notes`.
+        // Always sent: '' clears it (the server keeps the schedule marker).
+        notes: (it.notes ?? '').trim(),
         // QUI-649 — PUT /items replaces the whole list: a station line must
         // carry its booking or the server rejects it (and a retained line
         // without it would cancel its booking).

@@ -2603,6 +2603,30 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     return { state, update, error, ship };
   };
 
+  // Hotfix G — «Cobrar» en modo edición guarda por el editor: la nota de cada
+  // línea viaja en `notes` (vacía la borra) y no se copia a `description`.
+  it('hotfix G: el editor recibe la nota editada de cada línea en `notes`, sin duplicarla en `description`', () => {
+    const { state, update } = prepareShippingEdit();
+    fixture.componentRef.setInput('cartState', {
+      ...state,
+      items: [
+        { itemType: 'product', product: { id: '7', name: 'Hamburguesa' }, notes: ' con cebolla\nsin tomate ',
+          quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 },
+        { itemType: 'product', product: { id: '8', name: 'Papas' },
+          quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 },
+      ],
+    });
+    fixture.detectChanges();
+
+    component.onPrimaryConfirm();
+
+    expect(update).toHaveBeenCalledTimes(1);
+    const items = update.calls.mostRecent().args[1].items;
+    expect(items[0].notes).toBe('con cebolla\nsin tomate');
+    expect(items[0].description).toBeNull();
+    expect(items[1].notes).toBe('');
+  });
+
   it('omits synthetic custom cart ids from the editor request for a reopened shipping draft', () => {
     const { state, update } = prepareShippingEdit();
     fixture.componentRef.setInput('cartState', {

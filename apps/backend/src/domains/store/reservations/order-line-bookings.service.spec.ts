@@ -398,6 +398,41 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
         expect(serviceDeposits.announceReceived).toHaveBeenCalledTimes(2);
       });
 
+      it('hotfix prod 9-dic: attachSaleDepositsInTx deja el anticipo de cada reserva como pago de la orden de la venta', async () => {
+        const { service, serviceDeposits } = build();
+        const moveToOrderInTx = jest.fn().mockResolvedValue(undefined);
+        Object.assign(serviceDeposits, { moveToOrderInTx });
+        const tx = { orders: { findFirst: jest.fn().mockResolvedValue({ grand_total: '0.00' }) } } as any;
+        await service.attachSaleDepositsInTx(tx, {
+          storeId: 1,
+          orderId: 30603,
+          events: [{ deposit_id: 64, booking_id: 273 } as any, { deposit_id: 65, booking_id: 273 } as any, { deposit_id: 66, booking_id: null } as any],
+          userId: 9,
+        });
+        // One move per booking (it pays every peso still held), on the sale order, in the sale's transaction.
+        expect(moveToOrderInTx).toHaveBeenCalledTimes(1);
+        expect(moveToOrderInTx).toHaveBeenCalledWith(tx, { store_id: 1, booking_id: 273, order_id: 30603, user_id: 9 });
+        expect(tx.orders.findFirst).toHaveBeenCalledWith({ where: { id: 30603, store_id: 1 }, select: { grand_total: true } });
+      });
+
+      it('hotfix r1 BLOCKER: una venta que además vende algo (crédito, abono o contado) no recibe el anticipo: su saldo y su CxC no cambian', async () => {
+        const { service, serviceDeposits } = build();
+        const moveToOrderInTx = jest.fn().mockResolvedValue(undefined);
+        Object.assign(serviceDeposits, { moveToOrderInTx });
+        const tx = { orders: { findFirst: jest.fn().mockResolvedValue({ grand_total: '1000000.00' }) } } as any;
+        await service.attachSaleDepositsInTx(tx, { storeId: 1, orderId: 900, events: [{ deposit_id: 1, booking_id: 70 } as any], userId: 9 });
+        // The deposit stays in the ledger (on_order) and moves to the attention account at «Iniciar».
+        expect(moveToOrderInTx).not.toHaveBeenCalled();
+      });
+
+      it('hotfix: sin ServiceDepositsService resoluble attachSaleDepositsInTx lanza (la venta se revierte, nunca queda el anticipo fuera de la orden)', async () => {
+        const { service } = build();
+        (service as any).moduleRef = { get: jest.fn(() => null) };
+        await expect(
+          service.attachSaleDepositsInTx({ orders: { findFirst: jest.fn().mockResolvedValue({ grand_total: 0 }) } } as any, { storeId: 1, orderId: 1, events: [{ deposit_id: 1, booking_id: 2 } as any], userId: null }),
+        ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_INVALID' });
+      });
+
       it('P3-1: sin ServiceDepositsService resoluble registra un error con los ids y no lanza', async () => {
         const { service } = build();
         (service as any).moduleRef = { get: jest.fn(() => null) };
