@@ -36,6 +36,23 @@ export const PAYMENT_DECISIONS_CRITERIA: Record<AiVerdict, string> = {
     'The receipt is unreadable or lacks the key fields to judge. Datos insuficientes.',
 };
 
+/** Short closed answer (choice + confidence) of a decisions call. */
+const DECISIONS_ANSWER_TOKENS = 16;
+
+/**
+ * H4 r4: tokens to charge when decisions answered but sent no `usage`.
+ * Rough estimate (~4 characters per token) of what was sent plus the short
+ * answer, so every analysis still charges the store's AI pool.
+ */
+export function estimateDecisionsTokens(
+  state: string,
+  instructions: string,
+  criteria: Record<string, string>,
+): number {
+  const chars = state.length + instructions.length + JSON.stringify(criteria).length;
+  return Math.ceil(chars / 4) + DECISIONS_ANSWER_TOKENS;
+}
+
 const DEFAULT_TIMEOUT_MS = 4000;
 const MIN_TIMEOUT_MS = 500;
 const MAX_TIMEOUT_MS = 10_000;
@@ -114,24 +131,22 @@ export class PaymentClassifierAdapter implements PaymentClassifierPort {
     const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, rawTimeout));
 
     const criteria: Record<string, string> = { ...PAYMENT_DECISIONS_CRITERIA };
-    const result = await this.decisions.askChoice({
-      target,
-      state: JSON.stringify(data),
-      instructions: `${app.system_prompt?.trim() || DEFAULT_INSTRUCTIONS}\n\n${PROMPT_INJECTION_GUARD}`,
-      criteria,
-      timeoutMs,
-    });
+    const state = JSON.stringify(data);
+    const instructions = `${app.system_prompt?.trim() || DEFAULT_INSTRUCTIONS}\n\n${PROMPT_INJECTION_GUARD}`;
+    const result = await this.decisions.askChoice({ target, state, instructions, criteria, timeoutMs });
+    // H4 r4: an answer without `usage` still charges an estimated minimum.
+    const tokens = result.ok && !(result.tokens > 0) ? estimateDecisionsTokens(state, instructions, criteria) : result.tokens;
 
     calls.push({
       app_key: appKey,
       model: target.model,
       engine_path: 'primary',
       ok: result.ok,
-      tokens: result.tokens,
+      tokens,
       cost_usd: result.cost > 0 ? result.cost : null,
       error_code: result.ok ? null : result.reason,
     });
-    if (result.tokens > 0) await this.charge(storeId, result.tokens, `${dedupId}:decisions`);
+    if (tokens > 0) await this.charge(storeId, tokens, `${dedupId}:decisions`);
 
     if (!result.ok || !isAiVerdict(result.choice)) return null;
     return { verdict: result.choice, confidence: result.confidence, reason: null };

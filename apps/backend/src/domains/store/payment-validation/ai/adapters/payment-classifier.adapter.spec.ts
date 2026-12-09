@@ -10,7 +10,7 @@ jest.mock('../../../../../ai-engine/decisions/decisions-choice.client', () => ({
 
 import { AiExtractionError } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
 import { ClassificationInput } from '../../payment-validation.types';
-import { PaymentClassifierAdapter } from './payment-classifier.adapter';
+import { PaymentClassifierAdapter, estimateDecisionsTokens } from './payment-classifier.adapter';
 import { PROMPT_INJECTION_GUARD } from './payment-ai.schemas';
 
 const DATA = {
@@ -80,6 +80,28 @@ describe('PaymentClassifierAdapter', () => {
       ['CONSISTENT', 'FRAUD_SUSPECTED', 'INCONSISTENT', 'INSUFFICIENT_DATA'],
     );
     expect(JSON.parse(call.state)).toEqual(JSON.parse(JSON.stringify(DATA)));
+  });
+
+  it('H4 r4: decisions ok without usage charges an estimated minimum once, with the same key', async () => {
+    const { adapter, decisions, aiPool } = build();
+    decisions.askChoice.mockResolvedValue({ ok: true, choice: 'CONSISTENT', confidence: 0.9, tokens: 0, cost: 0 });
+    const res = await adapter.classify({ store_id: 3, data: DATA, dedup_id: 'cls:1' });
+    expect(res).toMatchObject({ ok: true, path: 'primary' });
+    const call = decisions.askChoice.mock.calls[0][0];
+    const expected = estimateDecisionsTokens(call.state, call.instructions, call.criteria);
+    expect(expected).toBeGreaterThan(0);
+    expect(aiPool.consume).toHaveBeenCalledTimes(1);
+    expect(aiPool.consume).toHaveBeenCalledWith(3, expected, 'cls:1:decisions');
+    // The trace carries the charged amount, so the assistant ledger and the pool agree.
+    expect((res as { calls: Array<{ tokens: number }> }).calls[0].tokens).toBe(expected);
+  });
+
+  it('H4 r4: a failed decisions call without usage charges nothing', async () => {
+    const { adapter, decisions, extraction, aiPool } = build();
+    decisions.askChoice.mockResolvedValue({ ok: false, reason: 'provider_error', tokens: 0, cost: 0 });
+    extraction.extract.mockRejectedValue(new Error('down'));
+    await adapter.classify({ store_id: 3, data: DATA, dedup_id: 'cls:1' });
+    expect(aiPool.consume).not.toHaveBeenCalled();
   });
 
   it('decisions timeout: falls back to chat with path fallback', async () => {
