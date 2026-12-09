@@ -132,7 +132,7 @@ describe('QUI-1132 · TemplateAssignmentsService con plantillas de WhatsApp', ()
       prisma.template_assignments.create.mockRejectedValue(Object.assign(new Error('unique'), { code: 'P2002' }));
       await service.upsert({ scope: 'workflow_node', scope_ref: '31:n_ab12', channel: 'whatsapp', template_id: 9, enabled: true });
       expect(prisma.template_assignments.update).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: 77 }, data: expect.objectContaining({ template_id: 9, enabled: true }) }),
+        expect.objectContaining({ where: { id: 77, store_id: STORE_ID }, data: expect.objectContaining({ template_id: 9, enabled: true }) }),
       );
     });
   });
