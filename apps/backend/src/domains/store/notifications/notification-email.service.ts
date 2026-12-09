@@ -143,6 +143,21 @@ export class NotificationEmailService {
   }
 
   /**
+   * Plantilla de correo que la tienda asignó al flujo; `null` = ninguna (va el
+   * correo por defecto). El job de entregas la lee una vez por tienda, flujo y
+   * lote, y la pasa como `template_id`.
+   */
+  async resolveFlowTemplateId(store_id: number, flow_key: string): Promise<number | null> {
+    const assignment = await this.template_assignments.resolve(
+      store_id,
+      NOTIFICATION_FLOW_TEMPLATE_SCOPE,
+      flow_key,
+      'email',
+    );
+    return assignment?.template_id ?? null;
+  }
+
+  /**
    * Plantilla de la tienda asignada al flujo, renderizada con las variables
    * del aviso (`notification.*`) y las de la tienda (`store.*`). `null` = no
    * hay plantilla usable (sin asignación, apagada, borrada, inactiva o que no
@@ -157,15 +172,7 @@ export class NotificationEmailService {
   ): Promise<EmailResult | null> {
     if (!delivery.flow_key || delivery.template_id === null) return null;
     const template_id =
-      delivery.template_id ??
-      (
-        await this.template_assignments.resolve(
-          delivery.store_id,
-          NOTIFICATION_FLOW_TEMPLATE_SCOPE,
-          delivery.flow_key,
-          'email',
-        )
-      )?.template_id;
+      delivery.template_id ?? (await this.resolveFlowTemplateId(delivery.store_id, delivery.flow_key));
     if (!template_id) return null;
 
     const rendered = await this.template_sender.render({

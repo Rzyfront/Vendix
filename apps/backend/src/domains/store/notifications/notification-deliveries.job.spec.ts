@@ -42,6 +42,7 @@ function build(opts: {
   buried?: number;
   /** Correo del flujo en la tienda (default: encendido, como hoy). */
   hubEmail?: boolean;
+  templateId?: number | null;
 } = {}) {
   const updateMany = jest.fn().mockImplementation(({ where }) =>
     Promise.resolve({ count: where.attempts ? opts.buried ?? 0 : 1 }),
@@ -63,6 +64,8 @@ function build(opts: {
     .mockResolvedValue(new Map([[5, { push: true, email: opts.emailPref ?? true }]]));
   const send = opts.send ?? jest.fn().mockResolvedValue({ success: true });
   const isStoreEmailEnabled = jest.fn().mockResolvedValue(opts.storeEmail ?? true);
+  // Plantilla de correo asignada al flujo (default: ninguna, correo por defecto).
+  const resolveFlowTemplateId = jest.fn().mockResolvedValue(opts.templateId ?? null);
   const flowFor = (flow_key: string | null) => ({ flow_key, hub_email: opts.hubEmail ?? true });
   const resolveFlow = jest.fn().mockImplementation((_s, key: string) => Promise.resolve(flowFor(key)));
   const resolveEmission = jest
@@ -73,10 +76,21 @@ function build(opts: {
     prisma,
     { classify } as any,
     { resolveForUsers } as any,
-    { send, isStoreEmailEnabled } as any,
+    { send, isStoreEmailEnabled, resolveFlowTemplateId } as any,
     { resolveFlow, resolveEmission } as any,
   );
-  return { job, updateMany, queryRaw, classify, send, resolveForUsers, resolveFlow, resolveEmission, isStoreEmailEnabled };
+  return {
+    job,
+    updateMany,
+    queryRaw,
+    classify,
+    send,
+    resolveForUsers,
+    resolveFlow,
+    resolveEmission,
+    isStoreEmailEnabled,
+    resolveFlowTemplateId,
+  };
 }
 
 /** La escritura de cierre de la fila (excluye el entierro de abandonadas). */
@@ -99,6 +113,7 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
       url: '/admin/customers/tasks',
       flow_key: 'crm_task_assigned',
       created_at: QUEUED_AT,
+      template_id: null,
     });
     expect(finishCall(updateMany)).toEqual({
       where: { id: 1, status: 'pending' },
@@ -180,6 +195,30 @@ describe('NotificationDeliveriesJob.dispatchBatch', () => {
     await job.dispatchBatch(20, NOW);
     expect(send).toHaveBeenCalledTimes(3);
     expect(resolveFlow).toHaveBeenCalledTimes(1);
+  });
+
+  it('lee la plantilla de correo de cada flujo una vez por tienda y lote, y la pasa al envío', async () => {
+    const { job, send, resolveFlowTemplateId } = build({
+      templateId: 44,
+      rows: [row({ id: 1 }), row({ id: 2 }), row({ id: 3, store_id: 11 })],
+    });
+    await job.dispatchBatch(20, NOW);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(resolveFlowTemplateId.mock.calls).toEqual([
+      [STORE_ID, 'crm_task_assigned'],
+      [11, 'crm_task_assigned'],
+    ]);
+    for (const [delivery] of send.mock.calls) expect(delivery.template_id).toBe(44);
+  });
+
+  it('si la plantilla no se puede leer, la fila reintenta y la siguiente vuelve a leerla', async () => {
+    const { job, send, resolveFlowTemplateId, updateMany } = build({ rows: [row({ id: 1 }), row({ id: 2 })] });
+    resolveFlowTemplateId.mockRejectedValueOnce(new Error('db down'));
+    const summary = await job.dispatchBatch(20, NOW);
+    expect(resolveFlowTemplateId).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(summary).toMatchObject({ sent: 1, retried: 1 });
+    expect(updateMany).toHaveBeenCalled();
   });
 
   it.each([

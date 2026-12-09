@@ -123,11 +123,13 @@ export class NotificationDeliveriesJob {
       failed: buried,
     };
     // The store master and each flow are read once per store and batch, not per row.
+    // The same goes for the e-mail template each flow uses.
     const masters = new Map<number, Promise<boolean>>();
     const flows = new Map<string, Promise<EffectiveNotificationFlow>>();
+    const templates = new Map<string, Promise<number | null>>();
     for (const row of rows) {
       try {
-        const outcome = await this.deliver(row, masters, flows);
+        const outcome = await this.deliver(row, masters, flows, templates);
         await this.finish(row, outcome);
         summary[outcome.status]++;
       } catch (error) {
@@ -183,6 +185,7 @@ export class NotificationDeliveriesJob {
     row: ClaimedDelivery,
     masters: Map<number, Promise<boolean>>,
     flows: Map<string, Promise<EffectiveNotificationFlow>> = new Map(),
+    templates: Map<string, Promise<number | null>> = new Map(),
   ): Promise<DeliveryOutcome> {
     const recipient = (
       await this.recipients.classify(row.store_id, [row.user_id])
@@ -224,6 +227,19 @@ export class NotificationDeliveriesJob {
       return { status: 'skipped', reason: 'Store e-mail notifications are disabled' };
     }
 
+    let template_id: number | null | undefined;
+    if (flow.flow_key) {
+      const template_key = `${row.store_id}|${flow.flow_key}`;
+      let template = templates.get(template_key);
+      if (!template) {
+        template = this.email_service.resolveFlowTemplateId(row.store_id, flow.flow_key);
+        // A failed read is not remembered: the row retries, the next one reads again.
+        template.catch(() => templates.delete(template_key));
+        templates.set(template_key, template);
+      }
+      template_id = await template;
+    }
+
     const result = await this.email_service.send({
       store_id: row.store_id,
       to: recipient.email,
@@ -233,6 +249,7 @@ export class NotificationDeliveriesJob {
       url: payload.url,
       flow_key: flow.flow_key,
       created_at: row.created_at,
+      template_id,
     });
     if (!result.success) {
       throw new Error(result.error || 'E-mail provider rejected the message');
