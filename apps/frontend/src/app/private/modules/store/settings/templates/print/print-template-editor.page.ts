@@ -772,7 +772,11 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     // A pending variable check does not disable Guardar (it would flicker on
     // every keystroke): wait for its answer and decide with it (r1 H22).
     await this.validation.settled();
-    if (!this.canSave()) return;
+    if (!this.canSave()) {
+      const reason = this.saveBlockedReason();
+      if (reason) this.toast.warning(reason);
+      return;
+    }
     await this.facade.saveCurrentFormat();
   }
 
