@@ -10,6 +10,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Observable, finalize, map } from 'rxjs';
 
@@ -144,6 +145,21 @@ interface FlowSearchMarks {
   keywords: { keyword: string; parts: HighlightPart[] }[];
 }
 
+/** What one row of the list renders (see `NotificationFlowsComponent.rowViews`). */
+export interface FlowRowView {
+  active: boolean;
+  unsaved: boolean;
+  busy: boolean;
+  in_app_on: boolean;
+  email_on: boolean;
+  whatsapp_on: boolean;
+  bell_icon: 'bell' | 'bell-off';
+  in_app_tooltip: string;
+  email_tooltip: string;
+  whatsapp_tooltip: string;
+  summary: string;
+}
+
 /**
  * QUI-1196 · One section of Configuración → Notificaciones (administrativas
  * or a clientes): search and filters, groups by module with counter and
@@ -155,6 +171,7 @@ interface FlowSearchMarks {
   changeDetection: ChangeDetectionStrategy.OnPush,
   standalone: true,
   imports: [
+    NgTemplateOutlet,
     AlertBannerComponent,
     BadgeComponent,
     ButtonComponent,
@@ -519,6 +536,40 @@ export class NotificationFlowsComponent implements OnInit {
       }
     }
     return marks;
+  });
+
+  /**
+   * What each shown row renders (state, indicators, tooltips), worked out
+   * once per change of the list, drafts, busy state or sounds instead of
+   * several calls per row on every render.
+   */
+  readonly rowViews = computed<ReadonlyMap<string, FlowRowView>>(() => {
+    const rows = new Map<string, FlowRowView>();
+    const admin = this.audience() === 'admin';
+    for (const group of this.groups()) {
+      for (const flow of group.flows) {
+        const in_app_on = this.channelOn(flow, 'in_app');
+        const email_on = this.channelOn(flow, 'email');
+        rows.set(flow.key, {
+          active: this.isFlowActiveInStore(flow),
+          unsaved: this.hasUnsavedDraft(flow),
+          busy: this.isBusy(flow),
+          in_app_on,
+          email_on,
+          whatsapp_on: this.channelOn(flow, 'whatsapp'),
+          bell_icon: in_app_on && admin && this.silent(flow) ? 'bell-off' : 'bell',
+          in_app_tooltip: this.inAppTooltip(flow),
+          email_tooltip: email_on
+            ? flow.email_template?.enabled
+              ? 'Correo con plantilla de la tienda'
+              : 'Correo por defecto'
+            : 'Correo apagado',
+          whatsapp_tooltip: this.whatsappTooltip(flow),
+          summary: this.indicatorsSummary(flow),
+        });
+      }
+    }
+    return rows;
   });
 
   channelOn(flow: NotificationFlow, channel: 'in_app' | 'email' | 'whatsapp'): boolean {

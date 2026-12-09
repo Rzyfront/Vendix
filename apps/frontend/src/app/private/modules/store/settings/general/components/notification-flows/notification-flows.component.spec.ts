@@ -410,6 +410,26 @@ describe('NotificationFlowsComponent', () => {
     expect(component.inAppTooltip(flow)).toBe('Campana, sin sonido');
   });
 
+  it('each row reads one view worked out once per change (state, indicators, tooltips)', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales', email_enabled: true });
+    const { component } = setup(makeView([flow]));
+    const row = component.rowViews().get('new_order')!;
+    expect(row).toEqual(
+      jasmine.objectContaining({
+        in_app_on: true,
+        email_on: true,
+        bell_icon: 'bell',
+        in_app_tooltip: 'Campana con sonido',
+        email_tooltip: 'Correo por defecto',
+      }),
+    );
+    expect(row.summary).toBe(component.indicatorsSummary(flow));
+
+    savedNotifications.set({ sound_id: 'chime', sound_muted: true });
+    const muted = component.rowViews().get('new_order')!;
+    expect([muted.bell_icon, muted.in_app_tooltip]).toEqual(['bell-off', 'Campana, sin sonido']);
+  });
+
   it('«Reintentar» of the load error reads the flows again', () => {
     const flow = makeFlow({ key: 'new_order', module: 'sales' });
     const { fixture, component } = setup(makeView([flow]));
