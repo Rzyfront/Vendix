@@ -37,6 +37,7 @@ import type {
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
 import { definitionToRegions } from './lib/canvas-region';
 import { applyAnnexAutoFix } from '../../print-formats/services/annex-auto-fix';
+import { sortSectionsByOrder } from '../../print-formats/services/section-field-catalog';
 import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
 import { PrintColumnsEditorComponent } from '../../print-formats/components/print-columns-editor/print-columns-editor.component';
 import { PrintPropertiesPanelComponent } from '../../print-formats/components/print-properties-panel/print-properties-panel.component';
@@ -424,7 +425,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
       return definition ? { definition } : null;
     },
     load: (document, reason) => {
-      const applied = this.facade.updateDraftDefinition(() => document.definition);
+      const applied = this.facade.updateDraftDefinition(() => sortSectionsByOrder(document.definition));
       if (applied) {
         // Putting the previous design back (`restore`) must not hide why the proposal was dropped.
         if (reason === 'preview' || reason === 'apply') this.vexRejection.set('');

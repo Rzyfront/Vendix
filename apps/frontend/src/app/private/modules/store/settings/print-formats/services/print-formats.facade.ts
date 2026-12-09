@@ -20,7 +20,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { TemplateSaveRequestOptions } from '../../../../../../shared/constants/templates-module.constant';
 import { PrintAnnexValidatorService } from './print-annex-validator.service';
-import { preparePosSaleTicketDraft } from './section-field-catalog';
+import { preparePosSaleTicketDraft, sortSectionsByOrder } from './section-field-catalog';
 import {
   POS_DISCLAIMER_REQUIRED_MESSAGE,
   collectDraftSaveBlockers,
@@ -254,10 +254,11 @@ export class PrintFormatsFacade {
 
   /** Deep copy of what was opened as the draft; the copy as saved is the dirty baseline. */
   private startDraft(formatType: PrintFormatType, definition: PrintFormatDefinition): void {
+    const ordered = sortSectionsByOrder(definition);
     const prepared = formatType === 'pos_sale_ticket'
-      ? preparePosSaleTicketDraft(definition)
-      : { definition: JSON.parse(JSON.stringify(definition)) as PrintFormatDefinition, repaired: false };
-    this.savedDefinition.set(JSON.stringify(definition));
+      ? preparePosSaleTicketDraft(ordered)
+      : { definition: ordered, repaired: false };
+    this.savedDefinition.set(JSON.stringify(ordered));
     this.draftDefinition.set(prepared.definition);
     if (prepared.repaired) {
       this.toast.info('Se agregó la Leyenda No Fiscal al pie del borrador POS; revisa el cambio antes de guardar.');

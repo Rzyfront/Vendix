@@ -57,6 +57,22 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
     expect(toast.info).toHaveBeenCalled();
   });
 
+  it('lists blocks in paper order when an override left them out of order, and opens clean', async () => {
+    const response = detail();
+    response.format_type = 'fiscal_electronic_invoice' as typeof response.format_type;
+    response.definition.sections = [
+      { id: 'sec_totals', type: 'totals_summary', title: 'Totales', enabled: true, order: 3, fields: [] },
+      { id: 'sec_header', type: 'header', title: 'Cabecera', enabled: true, order: 1, fields: [] },
+      { id: 'sec_customer', type: 'customer_info', title: 'Cliente', enabled: true, order: 2, fields: [] },
+    ];
+    client.getFormatDetail.and.returnValue(of(response));
+    await facade.selectFormat('fiscal_electronic_invoice');
+
+    expect(facade.draftDefinition()!.sections.map((section) => section.id)).toEqual(['sec_header', 'sec_customer', 'sec_totals']);
+    expect(facade.draftDefinition()!.sections.map((section) => section.order)).toEqual([1, 2, 3]);
+    expect(facade.isDirty()).toBeFalse();
+  });
+
   it('repairs a cloned POS template and preserves its customizations', async () => {
     const response = detail();
     client.cloneLibraryTemplate.and.returnValue(of(response));
