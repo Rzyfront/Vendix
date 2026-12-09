@@ -697,6 +697,34 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       expect(api.update).not.toHaveBeenCalled();
     });
 
+    it('r7 H5 · restaurar o abrir otra plantilla con una propuesta en pantalla la descarta; Descartar después no deshace nada', async () => {
+      permissions = ['store:social_sales:manage'];
+      vexEnabled = true;
+      await setup();
+      page().onVexPreview({
+        document: {
+          design: { ...row().design, body: { text: 'Hola {{1}}, te esperamos.', examples: ['Ana'] } },
+          variable_bindings: { header: '', body: ['customer.first_name'], buttons: [] },
+        },
+        summary: 'Texto más cálido',
+        touchedBlockId: null,
+      });
+      await settle();
+
+      const restored = row({ design: { ...row().design, body: { text: 'Texto restaurado {{1}}', examples: ['Ana'] } } });
+      api.get.and.returnValue(of(restored));
+      await page().load();
+      await settle();
+      expect(page().vex.proposal()).toBeNull();
+      expect(root().querySelector('[data-testid="template-vex-proposal-bar"]')).toBeNull();
+      const submit = page().headerActions().find((action: { id: string }) => action.id === 'submit');
+      expect(submit?.title).not.toBe('Aplica o descarta la propuesta de Vex primero.');
+
+      page().onVexPreview(null);
+      await settle();
+      expect(page().bodyText()).toBe('Texto restaurado {{1}}');
+    });
+
     it('una dirección inválida y un error de carga se muestran con Reintentar', async () => {
       await setup({ id: 'abc' });
       expect(text()).toContain('La dirección no corresponde a ninguna plantilla de WhatsApp.');

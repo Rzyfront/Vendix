@@ -656,10 +656,17 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     return this.draft.dirty();
   }
 
-  /** Loads the route's template into the draft; a pending side panel and caret are left behind. */
+  /**
+   * Loads the route's template into the draft (also after «Restaurar» in
+   * Historial); a pending side panel, caret and Vex proposal are left behind.
+   */
   async load(): Promise<void> {
     this.sidePanel.set(null);
     this.caret = null;
+    // r7 H5 · a Vex proposal belongs to the document it was made for: another
+    // template or a restore drops it, so Guardar is not left blocked by a
+    // proposal the panel no longer offers and Descartar cannot undo a restore.
+    this.vex.reset();
     await this.draft.load();
     this.vexKind.set(whatsappTemplateDesignKind(this.draft.template()?.id));
   }
