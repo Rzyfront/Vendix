@@ -259,13 +259,17 @@ export function validatePrintFormatDefinition(definition: unknown): {
 }
 
 /**
- * QUI-1199 · The `pattern` rules of ids and `styles.font_family` came
- * after stores had saved definitions. A value the stored definition already
- * had at the same place (array indexes ignored, since sections and columns
- * move) never blocks a save, the same tolerance the variables have; a new
- * value still has to follow the pattern. Every other error stays.
+ * QUI-1199 · The `pattern` rules of ids and `styles.font_family`, and the
+ * `maxItems` / `maxLength` caps, came after stores had saved definitions.
+ * What the stored definition already had at the same place (array indexes
+ * ignored, since sections and columns move) never blocks a save, the same
+ * tolerance the variables have:
+ * - `pattern`: the same value was already stored there;
+ * - `maxItems` / `maxLength`: a stored list or text there was already at
+ *   least as long (it may shrink, never grow past what was saved).
+ * A new value still has to follow the rule. Every other error stays.
  */
-export function withoutStoredPatternErrors(
+export function withoutStoredLegacyErrors(
   errors: unknown[],
   definition: unknown,
   baseline: unknown,
@@ -273,11 +277,22 @@ export function withoutStoredPatternErrors(
   if (!baseline || typeof baseline !== 'object') return errors;
   return errors.filter((error) => {
     const { keyword, instancePath } = (error ?? {}) as { keyword?: string; instancePath?: string };
-    if (keyword !== 'pattern' || typeof instancePath !== 'string') return true;
+    if (typeof instancePath !== 'string') return true;
+    if (keyword !== 'pattern' && keyword !== 'maxItems' && keyword !== 'maxLength') return true;
     const segments = pointerSegments(instancePath);
     const value = valueAt(definition, segments);
-    return !valuesAtShape(baseline, segments).some((stored) => stored === value);
+    const stored = valuesAtShape(baseline, segments);
+    if (keyword === 'pattern') return !stored.some((previous) => previous === value);
+    const size = sizeOf(value);
+    return size === null || !stored.some((previous) => (sizeOf(previous) ?? -1) >= size);
   });
+}
+
+/** Length of a text or a list (`maxLength` / `maxItems`); `null` otherwise. */
+function sizeOf(value: unknown): number | null {
+  if (Array.isArray(value)) return value.length;
+  if (typeof value === 'string') return [...value].length;
+  return null;
 }
 
 function pointerSegments(pointer: string): string[] {

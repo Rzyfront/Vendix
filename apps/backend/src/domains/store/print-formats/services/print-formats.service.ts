@@ -27,7 +27,7 @@ import {
 // Runs UNCONDITIONALLY now (see `shouldValidateV2Payload` below for why the
 // old gate was removed from the call sites) — every non-empty payload is
 // normalized with `normalizeDefinition()` first, then validated here.
-import { validatePrintFormatDefinition, withoutStoredPatternErrors } from '../schemas/ajv-instance';
+import { validatePrintFormatDefinition, withoutStoredLegacyErrors } from '../schemas/ajv-instance';
 // [print-editor-dsk] — Reescribe los 8 alias camelCase legados
 // (`heightMm`, `marginTopMm`, ..., `customLabel`, `companyBlock`) a su
 // forma snake_case canónica ANTES de validar, y estampa `v: 2` cuando falta.
@@ -507,7 +507,7 @@ export class PrintFormatsService {
 
       const result = validatePrintFormatDefinition(normalizedOverrides);
       // A pattern the stored definition already broke never blocks.
-      const errors = withoutStoredPatternErrors(result.errors, normalizedOverrides, baseline);
+      const errors = withoutStoredLegacyErrors(result.errors, normalizedOverrides, baseline);
       if (errors.length) {
         throw new VendixHttpException(
           ErrorCodes.PRINT_CONFIG_VALIDATION_001,
@@ -831,7 +831,7 @@ export class PrintFormatsService {
 
     const result = validatePrintFormatDefinition(normalizedDefinition);
     // On a library edit, a pattern the stored definition already broke never blocks.
-    const errors = withoutStoredPatternErrors(result.errors, normalizedDefinition, options.baselineDefinition);
+    const errors = withoutStoredLegacyErrors(result.errors, normalizedDefinition, options.baselineDefinition);
     if (errors.length) {
       throw new VendixHttpException(
         ErrorCodes.PRINT_CONFIG_VALIDATION_001,
