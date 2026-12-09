@@ -73,3 +73,19 @@ Lee el registro (`docs/seo/redirects-registry.csv`) y sale con 1 si encuentra: d
 node scripts/seo/seo-smoke.test.cjs
 node scripts/seo/redirects-audit.test.cjs
 ```
+
+
+## claims-gate.cjs — puerta editorial de claims (SEO-TECH-15)
+
+Corre en cada PR que toque el frontend (workflow *Marketing HTML preview*). Compara el texto visible de la web comercial (landing, guías, precios, comparativas, implementación, sectores, herramientas, metadatos e `index.html`) contra la rama base y mira solo lo **nuevo** con forma de claim: porcentaje, «ilimitado», promesa sobre la DIAN, cifra con «+», tiempos, «gratis», «garantizado», uptime o 24/7.
+
+- Si casa con un claim **permitido** de `docs/seo/claims-revisados.json`, pasa.
+- Si casa con uno **revisar** (sin prueba) o con ninguno, falla hasta registrar la revisión en `revisiones`: por texto exacto, o por página con `archivo` y `vence`.
+- Si casa con uno **prohibido** (retirado), falla siempre.
+
+```bash
+node scripts/seo/claims-gate.cjs --base origin/develop   # informe local
+node scripts/seo/claims-gate.test.cjs                    # pruebas
+```
+
+`claims-revisados.json` es la parte pública del registro de claims del seguimiento SEO (OPS-03). Las notas internas se quedan allá.
