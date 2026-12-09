@@ -1126,18 +1126,18 @@ export class LegalDataFormComponent implements OnInit {
   );
 
   /**
+   * Sectioned mode saves the single CIIU in `ciiu_code` too, whose column
+   * (and DTO `@MaxLength`) is 10 characters, while the RUT `ciiu` allows 16.
+   */
+  private static readonly CIIU_CODE_MAX_LENGTH = 10;
+
+  /**
    * Etiquetas de los controles obligatorios, para poder nombrar en el error
    * exactamente lo que falta. Sin esto el usuario solo ve "hay campos
    * incompletos" sobre un formulario que a simple vista está lleno, y no tiene
    * forma de saber cuál falla — sobre todo con `department`/`city`, que son
    * selectores en cascada y quedan vacíos si el catálogo no cargó.
    */
-  /**
-   * Sectioned mode saves the single CIIU in `ciiu_code` too, whose column
-   * (and DTO `@MaxLength`) is 10 characters, while the RUT `ciiu` allows 16.
-   */
-  private static readonly CIIU_CODE_MAX_LENGTH = 10;
-
   private static readonly REQUIRED_LABELS: Record<string, string> = {
     nit: 'Número de documento',
     nit_dv: 'Dígito de verificación',
