@@ -42,6 +42,27 @@ export function assertRealSampleDataAccess(ids: { customer_id?: number | null; o
   if (ids.order_id) requires(SAMPLE_ORDER_PERMISSION, 'órdenes');
 }
 
+/**
+ * r7 H11 · Permissions that read a real document of the store in the print
+ * preview (`sample_document_id`) and list them (`:formatType/documents`): the
+ * ones those endpoints took before the templates module. The module's own
+ * `store:templates:*` permissions open the editor with the examples, not the
+ * customers and amounts of real documents.
+ */
+export const REAL_PRINT_DOCUMENT_PERMISSIONS: readonly string[] = ['store:settings:read', 'store:settings:update', 'invoicing:read'];
+
+/** Throws `AUTH_PERM_001` unless the person may see real documents in the print preview. */
+export function assertRealPrintDocumentAccess(): void {
+  const context = RequestContextService.getContext();
+  if (context?.is_super_admin) return;
+  const granted = new Set(context?.permissions ?? []);
+  if (REAL_PRINT_DOCUMENT_PERMISSIONS.some((permission) => granted.has(permission))) return;
+  throw new VendixHttpException(
+    ErrorCodes.AUTH_PERM_001,
+    'Para ver la vista previa con documentos reales necesitas el permiso de ver la configuración de la tienda o la facturación.',
+  );
+}
+
 @Injectable()
 export class TemplateSampleDataService {
   constructor(private readonly tokens: TemplateTokenResolver) {}

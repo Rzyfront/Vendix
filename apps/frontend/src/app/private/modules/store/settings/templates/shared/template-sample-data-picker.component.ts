@@ -27,6 +27,8 @@ export const DEMO_SAMPLE_DATA: TemplateSampleData = { kind: 'demo' };
 
 /** Same permissions the API demands to preview with a real customer / order. */
 export const SAMPLE_CUSTOMER_PERMISSION = 'store:customers:read';
+/** Same list as the backend's `REAL_PRINT_DOCUMENT_PERMISSIONS` (r7 H11). */
+export const REAL_PRINT_DOCUMENT_PERMISSIONS: readonly string[] = ['store:settings:read', 'store:settings:update', 'invoicing:read'];
 export const SAMPLE_ORDER_PERMISSION = 'store:orders:read';
 
 /** `sample_document_id` of the print preview, or null for the examples. */
@@ -66,14 +68,16 @@ export function sampleOrderId(sample: TemplateSampleData): number | null {
   template: `
     <div class="flex flex-col gap-2" data-testid="template-sample-data-picker">
       @if (channel() === 'print') {
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-xs font-medium text-text-secondary">Datos de la vista previa</span>
-          <app-print-sample-picker
-            [formatType]="formatType() ?? ''"
-            [selectedDocumentId]="documentId()"
-            (documentSelected)="pickDocument($event.id)"
-          />
-        </div>
+        @if (canReadDocuments()) {
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-medium text-text-secondary">Datos de la vista previa</span>
+            <app-print-sample-picker
+              [formatType]="formatType() ?? ''"
+              [selectedDocumentId]="documentId()"
+              (documentSelected)="pickDocument($event.id)"
+            />
+          </div>
+        }
       } @else {
         @if (canReadCustomers() || canReadOrders()) {
         <div class="flex flex-wrap items-center gap-2">
@@ -137,6 +141,13 @@ export class TemplateSampleDataPickerComponent {
    */
   protected readonly canReadCustomers = computed(
     () => this.auth.isOwner() || this.auth.hasPermission(SAMPLE_CUSTOMER_PERMISSION),
+  );
+  /**
+   * r7 H11 · real documents of the print preview carry customer data: they are
+   * offered with the permissions the backend asks for them (`REAL_PRINT_DOCUMENT_PERMISSIONS`).
+   */
+  protected readonly canReadDocuments = computed(
+    () => this.auth.isOwner() || REAL_PRINT_DOCUMENT_PERMISSIONS.some((permission) => this.auth.hasPermission(permission)),
   );
   protected readonly canReadOrders = computed(
     () => this.auth.isOwner() || this.auth.hasPermission(SAMPLE_ORDER_PERMISSION),

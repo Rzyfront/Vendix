@@ -38,6 +38,7 @@ import {
   ResolveDocumentTypeEnum,
 } from '../dto/print-resolve.dto';
 import { PrintFiscalGateService } from '../services/print-fiscal-gate.service';
+import { assertRealPrintDocumentAccess } from '../../templates/variables/template-sample-data.service';
 import { ParsePrintFormatTypePipe } from '../lib/parse-print-format-type.pipe';
 import { TEMPLATES_PERMISSIONS } from '../../templates/templates-permissions.constant';
 import { TemplateSaveQueryDto, templateSaveOptions } from '../../templates/core/template-save-query.dto';
@@ -156,6 +157,9 @@ export class PrintFormatsController {
     if (!storeId) {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
     }
+
+    // r7 H11 · a real document carries customer data: read it with the permission of that data.
+    if (dto.sample_document_id) assertRealPrintDocumentAccess();
 
     const preview = await this.gatewayService.preview(
       storeId,
@@ -304,6 +308,8 @@ export class PrintFormatsController {
     if (!storeId) {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
     }
+
+    assertRealPrintDocumentAccess();
 
     const requested = limit ? Number(limit) : 20;
     // Cap defensivo en el controller: si llega `?limit=99999`, el servicio

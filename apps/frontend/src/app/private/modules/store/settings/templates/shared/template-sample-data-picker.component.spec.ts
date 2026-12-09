@@ -20,7 +20,7 @@ import {
 
 describe('TemplateSampleDataPickerComponent (QUI-1199 P8)', () => {
   let fixture: ComponentFixture<TemplateSampleDataPickerComponent>;
-  const ALL = ['store:customers:read', 'store:orders:read'];
+  const ALL = ['store:customers:read', 'store:orders:read', 'store:settings:read'];
 
   async function setup(channel: 'print' | 'email' | 'whatsapp', permissions: string[] = ALL) {
     const held = signal(permissions);
@@ -126,6 +126,12 @@ describe('TemplateSampleDataPickerComponent (QUI-1199 P8)', () => {
       expect(sampleOrderId(value())).toBeNull();
       expect(sampleCustomerId(value())).toBe(31);
     }
+  });
+
+  it('r7 H11 · print: sin permiso de ver documentos reales no ofrece el selector (quedan los ejemplos)', async () => {
+    await setup('print', ['store:templates:read']);
+    expect(fixture.debugElement.query(By.directive(PrintSamplePickerComponent))).toBeNull();
+    expect(value()).toEqual(DEMO_SAMPLE_DATA);
   });
 
   it('print: never offers customer or order', async () => {

@@ -4,6 +4,7 @@ import { RequestMethod } from '@nestjs/common';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 import { TemplatesController } from './templates.controller';
 import { PrintFormatsController } from '../print-formats/controllers/print-formats.controller';
+import { RequestContextService } from '@common/context/request-context.service';
 import { PrintTemplatesLibraryController } from '../print-formats/controllers/print-templates-library.controller';
 import { EmailTemplateLibraryController } from '../settings/email-template-library/email-template-library.controller';
 import { WhatsappTemplatesController } from '../customers/crm/templates/whatsapp-templates.controller';
@@ -119,4 +120,46 @@ describe('Controladores de cada canal aceptan también el permiso nuevo (D3)', (
       'store:templates:read',
     );
   });
+});
+
+/**
+ * r7 H11 · Historia: como encargado con solo «Ver plantillas», abro el ticket
+ * POS y veo la vista previa con los ejemplos; elegir un documento real (con
+ * los datos de un cliente) me pide el permiso de ver esos datos, como el
+ * correo y WhatsApp piden el de clientes u órdenes.
+ */
+describe('r7 H11 · la vista previa de impresión con un documento real exige el permiso de esos datos', () => {
+  const controller = () => {
+    const instance = Object.create(PrintFormatsController.prototype) as PrintFormatsController & Record<string, unknown>;
+    instance.gatewayService = { preview: jest.fn().mockResolvedValue({ html: '<p/>' }) };
+    instance.documentIndexService = { listRecent: jest.fn().mockResolvedValue([]) };
+    instance.responseService = { success: (data: unknown) => ({ success: true, data }) };
+    return instance as PrintFormatsController & {
+      gatewayService: { preview: jest.Mock };
+      documentIndexService: { listRecent: jest.Mock };
+    };
+  };
+  const as = (permissions: string[]) =>
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 2, permissions } as never);
+  afterEach(() => jest.restoreAllMocks());
+
+  it('solo con el permiso de plantillas: ejemplos sí, documento real y listado no (AUTH_PERM_001)', async () => {
+    as(['store:templates:read']);
+    const api = controller();
+    await expect(api.previewFormat('pos_sale_ticket', {})).resolves.toMatchObject({ success: true });
+    await expect(api.previewFormat('pos_sale_ticket', { sample_document_id: 7 })).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+    await expect(api.getRecentDocuments('pos_sale_ticket')).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+    expect(api.gatewayService.preview).toHaveBeenCalledTimes(1);
+    expect(api.documentIndexService.listRecent).not.toHaveBeenCalled();
+  });
+
+  it.each(['store:settings:read', 'store:settings:update', 'invoicing:read'])(
+    'con %s (quien ya lo veía antes del módulo) sigue viendo documentos reales',
+    async (permission) => {
+      as(['store:templates:read', permission]);
+      const api = controller();
+      await expect(api.previewFormat('pos_sale_ticket', { sample_document_id: 7 })).resolves.toMatchObject({ success: true });
+      await expect(api.getRecentDocuments('pos_sale_ticket')).resolves.toMatchObject({ success: true });
+    },
+  );
 });
