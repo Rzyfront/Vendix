@@ -258,6 +258,15 @@ describe('PlatformDianEventsService (QUI-1188)', () => {
       expect(result.status).toBe('goods_received');
     });
 
+    it('a successful query without events still reports when DIAN was consulted', async () => {
+      const { svc } = build();
+
+      const result = await svc.syncFromDian(7);
+
+      expect(result.events).toHaveLength(0);
+      expect(result.last_synced_at).toEqual(new Date('2026-12-15T15:00:00Z'));
+    });
+
     it('a second sync updates instead of duplicating', async () => {
       const { svc, rows } = build({ query: dianEvents(['030', '2026-12-01']) });
 

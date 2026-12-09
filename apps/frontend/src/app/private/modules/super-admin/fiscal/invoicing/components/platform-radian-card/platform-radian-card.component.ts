@@ -139,7 +139,7 @@ const EVENT_STATUS: Record<string, { label: string; classes: string }> = {
             @if (s.last_synced_at) {
               Consultado en la DIAN el {{ s.last_synced_at | date: 'short' }}.
             } @else {
-              Aún no se ha consultado la DIAN para esta factura.
+              No hay eventos del comercio guardados; use «Actualizar desde la DIAN» para consultarlos.
             }
             El acuse, el reclamo, el recibo y la aceptación expresa los registra el comercio.
           </p>
@@ -255,7 +255,7 @@ export class PlatformRadianCardComponent {
             this.toast.success('Eventos RADIAN actualizados desde la DIAN', 'RADIAN');
           } else {
             this.toast.warning(
-              `No se pudo consultar la DIAN (${result.sync.message}). Se muestran los eventos guardados.`,
+              `No se pudo actualizar desde la DIAN (${result.sync.message}). Se muestran los eventos guardados.`,
               'RADIAN',
             );
           }

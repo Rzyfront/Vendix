@@ -201,7 +201,10 @@ export class PlatformDianEventsService {
     const invoice = await this.loadAcceptedInvoice(invoice_id);
     const sync = await this.pullFromDian(invoice);
     const summary = await this.buildSummary(invoice);
-    return { ...summary, sync };
+    // A successful query with no events leaves no row to carry `synced_at`; the
+    // answer still is "DIAN was consulted now".
+    const last_synced_at = sync.success ? new Date() : summary.last_synced_at;
+    return { ...summary, last_synced_at, sync };
   }
 
   /**
