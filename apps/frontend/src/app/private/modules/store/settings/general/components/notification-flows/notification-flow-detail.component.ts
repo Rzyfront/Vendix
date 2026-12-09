@@ -420,9 +420,10 @@ export class NotificationFlowDetailComponent {
     if (typeof value === 'string' && value !== this.flow().sound) this.patch.emit({ sound: value });
   }
 
+  /** Same rule as «Probar» of Preferencias generales: with the sounds muted nothing plays. */
   listen(): void {
     const sound = this.effectiveSound();
-    if (sound) this.soundPlayer.preview(sound.url, this.soundVolume());
+    if (sound && !this.soundsMuted()) this.soundPlayer.preview(sound.url, this.soundVolume());
   }
 
   setEmail(value: boolean): void {

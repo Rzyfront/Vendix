@@ -187,6 +187,36 @@ describe('NotificationFlowDetailComponent', () => {
     expect(wa.disabled()).toBeTrue();
   });
 
+  it('«Escuchar» follows the muted sounds of Preferencias generales, like «Probar»', () => {
+    const adminFlow = customerFlow({
+      key: 'new_order',
+      audience: 'admin',
+      channels: { in_app: true, email: true, whatsapp: false },
+      delivery: 'broadcast',
+      default_recipients: 'all_staff',
+      in_app: true,
+      takes_sound: true,
+      sound: 'default',
+    });
+    const sounds = [{ id: 'chime', name: 'Campanita', url: '/sounds/chime.mp3', sort_order: 1 }];
+    const listenButton = (fixture: ReturnType<typeof render>) =>
+      fixture.debugElement
+        .queryAll(By.directive(ButtonComponent))
+        .map((d) => d.componentInstance as ButtonComponent)
+        .find((b) => b.ariaLabel() === 'Escuchar el sonido de este aviso')!;
+    const player = TestBed.inject(NotificationSoundPlayerService) as unknown as { preview: jasmine.Spy };
+
+    const audible = render(adminFlow, { sounds, defaultSoundId: 'chime', soundsMuted: false });
+    expect(listenButton(audible).disabled()).toBeFalse();
+    audible.componentInstance.listen();
+    expect(player.preview).toHaveBeenCalledTimes(1);
+
+    const muted = render(adminFlow, { sounds, defaultSoundId: 'chime', soundsMuted: true });
+    expect(listenButton(muted).disabled()).toBeTrue();
+    muted.componentInstance.listen();
+    expect(player.preview).toHaveBeenCalledTimes(1);
+  });
+
   it('a locked notice shows its padlock and its bell cannot be switched off', () => {
     const locked = customerFlow({
       key: 'subscription_suspended',

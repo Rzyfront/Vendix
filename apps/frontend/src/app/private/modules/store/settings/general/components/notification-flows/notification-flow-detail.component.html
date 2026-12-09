@@ -60,7 +60,7 @@
             <app-button
               variant="outline"
               size="sm"
-              [disabled]="!effectiveSound()"
+              [disabled]="soundsMuted() || !effectiveSound()"
               ariaLabel="Escuchar el sonido de este aviso"
               (clicked)="listen()"
             >
