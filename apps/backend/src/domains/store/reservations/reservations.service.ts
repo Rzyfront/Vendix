@@ -44,6 +44,7 @@ import { OrderHistoryService } from '../orders/order-history/order-history.servi
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { BookingRequestValidator, SLOT_UNAVAILABLE_MESSAGE } from './booking-request-validator';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { storeSupportsBookingArrival } from '../../../common/helpers/industry-capabilities.helper';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { ReservationDepositsService, type BookingCancelActor } from './reservation-deposits.service';
 import { RentalQuoteService } from '../service-stations/rental-quote/rental-quote.service';
@@ -3483,6 +3484,11 @@ export class ReservationsService {
 
     if (!booking) throw new NotFoundException('Booking not found');
 
+    // Staff arrival is a service/hospitality action whatever the entry point
+    // (agenda, Consultas, Vexi). Customer self check-in from the online store
+    // («Ya llegué») is not gated.
+    if (source === 'staff') await this.assertArrivalIndustry(booking.store_id);
+
     // The appointment redesign accepts check-in from either 'confirmed' or
     // 'arriving' so staff can correct/refresh the timestamp without having to
     // walk the booking back to 'confirmed' first. Anything else (pending,
@@ -3553,7 +3559,26 @@ export class ReservationsService {
    * front desk instead of via the ecommerce link).
    */
   async markArriving(id: number) {
+    const booking = await this.findOne(id);
+    await this.assertArrivalIndustry(booking.store_id);
     return this.transition(id, 'arriving');
+  }
+
+  /**
+   * Staff arrival (check-in / mark-arriving) only exists in stores with the
+   * `service` (attention queue) or `hospitality` (hotel check-in) industry:
+   * any other store gets 403 BOOKING_ARRIVAL_INDUSTRY_001.
+   */
+  private async assertArrivalIndustry(storeId: number): Promise<void> {
+    const store = await this.prisma.stores.findFirst({
+      where: { id: storeId },
+      select: { industries: true },
+    });
+    if (store && storeSupportsBookingArrival(store.industries)) return;
+    throw new VendixHttpException(ErrorCodes.BOOKING_ARRIVAL_INDUSTRY_001, undefined, {
+      store_id: storeId,
+      industries: store?.industries ?? [],
+    });
   }
 
   /**

@@ -53,7 +53,6 @@ import {
   DEFAULT_STORE_TIMEZONE,
 } from '@common/utils/store-timezone.util';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
-import { BookingArrivalIndustryGuard } from './booking-arrival-industry.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { Public } from '@common/decorators/public.decorator';
 import { ResponseService } from '@common/responses/response.service';
@@ -708,12 +707,11 @@ export class ReservationsController {
     );
   }
 
-  // Registrar la llegada (check-in de hotelería o llegada a la cola de
-  // servicios) solo aplica a tiendas con `service` u `hospitality`; las demás
-  // reciben 403 BOOKING_ARRIVAL_INDUSTRY_001, igual que la agenda.
+  // Registrar la llegada solo aplica a tiendas con `service` u `hospitality`:
+  // ReservationsService.checkIn/markArriving responden 403
+  // BOOKING_ARRIVAL_INDUSTRY_001 (también desde Consultas y Vexi).
   @Patch(':id/check-in')
   @Permissions('store:reservations:write')
-  @UseGuards(BookingArrivalIndustryGuard)
   async checkIn(@Param('id', ParseIntPipe) id: number) {
     const result = await this.reservationsService.checkIn(id, 'staff');
     return this.responseService.success(
@@ -724,7 +722,6 @@ export class ReservationsController {
 
   @Patch(':id/mark-arriving')
   @Permissions('store:reservations:update')
-  @UseGuards(BookingArrivalIndustryGuard)
   async markArriving(@Param('id', ParseIntPipe) id: number) {
     const result = await this.reservationsService.markArriving(id);
     return this.responseService.success(
