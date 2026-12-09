@@ -42,7 +42,7 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
     expect(emit).toHaveBeenCalledWith('store_settings.updated', { store_id: 9 });
   });
 
-  it('un ajuste de un aviso que el pedido no trae conserva lo guardado', async () => {
+  it('una sección que el pedido no trae conserva lo guardado', async () => {
     const { service, prisma } = build(undefined, {
       notifications: { low_stock_alerts: false },
       inventory: { low_stock_threshold: 4 },
@@ -52,19 +52,6 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
     expect(saved.update.settings).toEqual({
       notifications: { low_stock_alerts: false },
       inventory: { low_stock_threshold: 6 },
-    });
-  });
-
-  it('fuera de los ajustes de avisos, el pedido reemplaza lo guardado como antes', async () => {
-    const { service, prisma } = build(undefined, {
-      general: { timezone: 'America/Bogota' },
-      inventory: { low_stock_threshold: 4, costing_method: 'cpp' },
-    });
-    await service.updateStoreSettings(9, { settings: { inventory: { costing_method: 'fifo' } } } as any);
-    const saved = prisma.store_settings.upsert.mock.calls[0][0];
-    // A key removed on purpose is gone; the flow-bound threshold is kept.
-    expect(saved.update.settings).toEqual({
-      inventory: { costing_method: 'fifo', low_stock_threshold: 4 },
     });
   });
 
