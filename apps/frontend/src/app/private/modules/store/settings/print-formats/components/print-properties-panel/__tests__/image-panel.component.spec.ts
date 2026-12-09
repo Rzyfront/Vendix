@@ -56,6 +56,7 @@ describe('PrintImagePanelComponent (QUI-1200 P9)', () => {
     def: PrintFormatDefinition,
     sectionId = 'img_a',
     formatType: PrintFormatType | null = 'quotation',
+    galleryAllowed = true,
   ): Promise<void> {
     emitted = [];
     uploads = [];
@@ -77,6 +78,7 @@ describe('PrintImagePanelComponent (QUI-1200 P9)', () => {
     fixture.componentRef.setInput('definition', def);
     fixture.componentRef.setInput('sectionId', sectionId);
     fixture.componentRef.setInput('formatType', formatType);
+    fixture.componentRef.setInput('galleryAllowed', galleryAllowed);
     fixture.componentInstance.definitionChanged.subscribe((next) => {
       emitted.push(next);
       fixture.componentRef.setInput('definition', next);
@@ -311,6 +313,40 @@ describe('PrintImagePanelComponent (QUI-1200 P9)', () => {
   it('un documento no fiscal no muestra avisos fiscales', async () => {
     await setup(definition([imageSection('img_a', { source: 'media', media_id: 7 })]), 'img_a', 'pos_sale_ticket');
     expect(byTestId('print-image-fiscal-note')).toBeNull();
+  });
+
+  it('en factura y nota crédito avisa que en el PDF la imagen de arriba va bajo el encabezado', async () => {
+    await setup(definition([imageSection('img_a', { source: 'media', media_id: 7 })]), 'img_a', 'fiscal_electronic_invoice');
+    expect(byTestId('print-image-pdf-order-note')!.textContent).toContain('bajo el encabezado');
+    expect(byTestId('print-image-pdf-order-note')!.textContent).not.toContain('al final');
+  });
+
+  it('en la remisión avisa además que las del medio van al final del PDF', async () => {
+    await setup(definition([imageSection('img_a', { source: 'media', media_id: 7 })]), 'img_a', 'dispatch_note');
+    expect(byTestId('print-image-pdf-order-note')!.textContent).toContain('las del medio, al final');
+  });
+
+  it('un documento sin PDF propio (cotización) y la contramarca no muestran el aviso del PDF', async () => {
+    await setup(definition([imageSection('img_a', { source: 'media', media_id: 7 })]));
+    expect(byTestId('print-image-pdf-order-note')).toBeNull();
+    fixture.componentRef.setInput('formatType', 'dispatch_note');
+    fixture.componentInstance.setWatermark(true);
+    await settle();
+    expect(byTestId('print-image-pdf-order-note')).toBeNull();
+  });
+
+  it('en una plantilla de la organización solo ofrece el logo de la tienda y explica por qué (D8)', async () => {
+    await setup(definition([imageSection('img_a', { source: 'store_logo' })]), 'img_a', 'quotation', false);
+    expect(byTestId<HTMLButtonElement>('print-image-source-media')!.disabled).toBe(true);
+    expect(byTestId('print-image-source-store_logo')!.getAttribute('aria-pressed')).toBe('true');
+    expect(byTestId('print-image-org-template-note')!.textContent).toContain('solo puede llevar el logo');
+    expect(byTestId('print-image-open-library')).toBeNull();
+  });
+
+  it('en una plantilla de la organización un bloque sin origen se muestra con el logo de la tienda', async () => {
+    await setup(definition([imageSection('img_a', {})]), 'img_a', 'quotation', false);
+    expect(byTestId('print-image-source-store_logo')!.getAttribute('aria-pressed')).toBe('true');
+    expect(byTestId('print-image-store-logo-note')).not.toBeNull();
   });
 
   it('el texto alternativo se guarda recortado y vacío lo quita', async () => {

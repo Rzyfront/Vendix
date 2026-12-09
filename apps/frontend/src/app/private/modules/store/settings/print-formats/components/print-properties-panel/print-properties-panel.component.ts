@@ -115,6 +115,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
               [definition]="definition()"
               [sectionId]="selectedRegion()!.anchorId"
               [formatType]="formatType()"
+              [galleryAllowed]="galleryAllowed()"
               (definitionChanged)="onDefinitionChanged($event)"
               (removed)="unselectRequested.emit()"
             ></app-print-image-panel>
@@ -194,6 +195,8 @@ export class PrintPropertiesPanelComponent {
   /** Live print-format definition being edited. */
   readonly definition = input.required<PrintFormatDefinition>();
   readonly formatType = input<PrintFormatType | null>(null);
+  /** QUI-1200 (D8): `false` in an organization template (store logo only). */
+  readonly galleryAllowed = input(true);
 
   /** Variables del formato (`detail.available_tokens`) para los subpaneles. */
   readonly availableTokens = input<PrintTokenDefinition[]>([]);

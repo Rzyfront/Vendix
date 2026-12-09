@@ -1,4 +1,4 @@
-import { signal } from '@angular/core';
+import { WritableSignal, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type { PrintFormatDefinition } from '../../../../../../../core/models/print-formats.model';
 import { PrintFormatsFacade } from '../../services/print-formats.facade';
@@ -30,15 +30,18 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
   let updates: number;
   let rejectNext: boolean;
   let selectElement: jasmine.Spy;
+  let galleryAllowed: WritableSignal<boolean>;
 
   beforeEach(async () => {
     draft = signal<PrintFormatDefinition | null>(definition());
     updates = 0;
     rejectNext = false;
     selectElement = jasmine.createSpy('selectElement');
+    galleryAllowed = signal(true);
     // Same contract as the facade: the updater gets a copy, the result replaces the draft.
     const facade = {
       draftDefinition: draft,
+      galleryImagesAllowed: galleryAllowed,
       selectElement,
       updateDraftDefinition: (updater: (current: PrintFormatDefinition) => PrintFormatDefinition): boolean => {
         // A refusal (the POS legend) leaves the draft untouched and tells the caller.
@@ -210,6 +213,15 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
       expect(root().querySelector('[role="menu"]')).toBeNull();
       expect(byTestId(`print-image-summary-${added.id}`).textContent).toContain('Sin imagen elegida');
       expect(byTestId(`print-section-${added.id}`).textContent).toContain('Imagen');
+    });
+
+    it('en una plantilla de la organización la imagen nueva arranca con el logo de la tienda (D8)', async () => {
+      galleryAllowed.set(false);
+      fixture.componentInstance.addImageBlock();
+      await settle();
+      const added = draft()!.sections[draft()!.sections.length - 1];
+      expect(added.image).toEqual({ source: 'store_logo' });
+      expect(byTestId(`print-image-summary-${added.id}`).textContent).toContain('Logo de la tienda');
     });
 
     it('una segunda imagen se numera y el bloque se reordena como cualquier otro', async () => {

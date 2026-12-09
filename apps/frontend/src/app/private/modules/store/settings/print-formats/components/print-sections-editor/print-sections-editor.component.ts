@@ -29,6 +29,7 @@ import {
 import {
   PRINT_IMAGE_MAX_PER_FORMAT,
   PRINT_IMAGE_SECTION_TYPE,
+  renumberPrintSections,
 } from '../../../../../../../core/lib/print-image';
 
 @Component({
@@ -53,7 +54,7 @@ import {
           <button
             #addBlockButton
             type="button"
-            class="inline-flex h-10 items-center gap-1.5 rounded-lg border border-dashed border-primary-500/60 bg-primary-500/5 px-3 text-xs font-semibold text-primary-600 hover:bg-primary-500/10 cursor-pointer"
+            class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-dashed border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 cursor-pointer"
             aria-haspopup="menu"
             [attr.aria-expanded]="addMenuOpen()"
             aria-controls="print-add-block-menu"
@@ -71,27 +72,27 @@ import {
               role="menu"
               tabindex="-1"
               aria-label="Tipos de bloque"
-              class="absolute left-0 z-20 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-1 shadow-lg"
+              class="absolute left-0 z-20 mt-1 w-72 max-w-full rounded-xl border border-border bg-surface p-1 shadow-lg"
               (keydown.escape)="closeAddMenu()"
             >
               @if (hasCustomTemplate()) {
                 <p class="flex items-start gap-2 p-2 text-xs text-text-secondary" data-testid="print-add-image-custom-template">
-                  <app-icon name="info" [size]="14" class="mt-0.5 shrink-0 text-primary-500"></app-icon>
+                  <app-icon name="info" [size]="14" class="mt-0.5 shrink-0 text-primary"></app-icon>
                   Este formato usa una plantilla personalizada (HTML), que no tiene bloques. Para agregar imágenes, quita la plantilla personalizada en la pestaña Diseño.
                 </p>
               } @else {
                 <button
                   type="button"
                   role="menuitem"
-                  class="flex w-full items-start gap-2.5 rounded-lg p-2 text-left hover:bg-surface-hover disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
+                  class="flex w-full items-start gap-2.5 rounded-xl p-2 text-left hover:bg-surface-hover disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
                   [disabled]="imageLimitReached()"
                   data-testid="print-add-image"
                   (click)="addImageBlock()"
                 >
-                  <app-icon name="image-plus" [size]="16" class="mt-0.5 shrink-0 text-primary-500"></app-icon>
+                  <app-icon name="image-plus" [size]="16" class="mt-0.5 shrink-0 text-primary"></app-icon>
                   <span class="min-w-0">
                     <span class="block text-xs font-semibold text-text-primary">Imagen</span>
-                    <span class="block text-[11px] text-text-secondary">
+                    <span class="block text-xs text-text-secondary">
                       @if (imageLimitReached()) {
                         Ya tienes {{ imageLimit }} imágenes, el máximo por formato.
                       } @else {
@@ -269,11 +270,11 @@ import {
                 </div>
 
                 @if (section.type === imageType) {
-                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-secondary/40 p-2.5" [attr.data-testid]="'print-image-summary-' + section.id">
+                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-secondary/40 p-2.5" [attr.data-testid]="'print-image-summary-' + section.id">
                     <span class="text-xs text-text-secondary">{{ imageSummary(section) }}</span>
                     <button
                       type="button"
-                      class="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
+                      class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-border bg-surface px-3 text-xs font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
                       [attr.aria-label]="'Configurar ' + (section.title || 'imagen')"
                       [attr.data-testid]="'print-image-configure-' + section.id"
                       (click)="openSectionProperties(section.id)"
@@ -566,7 +567,8 @@ export class PrintSectionsEditorComponent {
         title,
         enabled: true,
         order: last + 1,
-        image: {},
+        // An organization template only takes the store logo (D8).
+        image: this.facade.galleryImagesAllowed() ? {} : { source: 'store_logo' },
       });
       return def;
     });
@@ -769,7 +771,7 @@ export class PrintSectionsEditorComponent {
       if (from < 0 || to < 0 || from >= def.sections.length || to >= def.sections.length) return def;
       const [moved] = def.sections.splice(from, 1);
       def.sections.splice(to, 0, moved);
-      def.sections.forEach((s, idx) => (s.order = idx + 1));
+      def.sections = renumberPrintSections(def.sections);
       return def;
     });
   }

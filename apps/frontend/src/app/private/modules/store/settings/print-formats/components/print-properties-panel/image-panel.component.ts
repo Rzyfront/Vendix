@@ -36,9 +36,17 @@ import {
   PRINT_WATERMARK_DEFAULT_OPACITY,
   PRINT_WATERMARK_MAX_OPACITY,
   isFiscalPrintFormat,
+  renumberPrintSections,
 } from '../../../../../../../core/lib/print-image';
 import { PrintImageItem, PrintImagesService } from '../../services/print-images.service';
 import { PrintImageLibraryModalComponent } from '../print-image-library-modal/print-image-library-modal.component';
+
+/** Formats whose stored PDF is drawn by pdfkit with the print design (D26). */
+const PDFKIT_DESIGN_FORMATS: ReadonlySet<PrintFormatType> = new Set<PrintFormatType>([
+  'fiscal_electronic_invoice',
+  'fiscal_credit_note',
+  'dispatch_note',
+]);
 
 interface WatermarkCell {
   value: PrintWatermarkPosition | null;
@@ -73,21 +81,21 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
   imports: [IconComponent, ToggleComponent, ConfirmationModalComponent, PrintImageLibraryModalComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <section class="vendix-subpanel space-y-4" data-testid="print-image-panel">
+    <section class="space-y-4 rounded-2xl border border-border bg-surface p-3" data-testid="print-image-panel">
       @if (section(); as s) {
         <div class="flex items-center justify-between border-b border-border pb-2">
           <div>
             <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary">Imagen</h4>
-            <span class="text-[11px] text-text-tertiary">
+            <span class="text-xs text-text-tertiary">
               {{ isWatermark() ? 'Contramarca detrás del contenido' : 'Imagen en el documento' }}
             </span>
           </div>
-          <app-icon [name]="isWatermark() ? 'layers' : 'image'" [size]="16" class="text-primary-500"></app-icon>
+          <app-icon [name]="isWatermark() ? 'layers' : 'image'" [size]="16" class="text-primary"></app-icon>
         </div>
 
         <!-- Name of the block (editor only) -->
         <div>
-          <label for="print-image-title" class="mb-1 block text-[11px] font-medium text-text-secondary">
+          <label for="print-image-title" class="mb-1 block text-xs font-medium text-text-secondary">
             Nombre del bloque <span class="text-text-tertiary">(no se imprime)</span>
           </label>
           <input
@@ -96,20 +104,21 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
             maxlength="80"
             [value]="s.title"
             (change)="updateTitle($any($event.target))"
-            class="h-10 w-full rounded-lg border border-border bg-surface-secondary px-2.5 text-xs text-text-primary focus:border-primary-500 focus:outline-none"
+            class="h-10 w-full rounded-xl border border-border bg-surface-secondary px-2.5 text-xs text-text-primary focus:border-primary focus:outline-none"
           />
         </div>
 
         <!-- Origin -->
         <div>
-          <span id="print-image-source-label" class="mb-1 block text-[11px] font-medium text-text-secondary">Origen</span>
-          <div class="grid grid-cols-2 gap-1 rounded-lg border border-border bg-surface-secondary p-0.5" role="group" aria-labelledby="print-image-source-label">
+          <span id="print-image-source-label" class="mb-1 block text-xs font-medium text-text-secondary">Origen</span>
+          <div class="grid grid-cols-2 gap-1 rounded-xl border border-border bg-surface-secondary p-0.5" role="group" aria-labelledby="print-image-source-label">
             @for (option of sourceOptions; track option.value) {
               <button
                 type="button"
-                class="flex h-10 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition cursor-pointer"
-                [class]="source() === option.value ? 'bg-primary-500 text-white' : 'text-text-secondary hover:bg-surface-hover'"
+                class="flex h-10 items-center justify-center gap-1.5 rounded-md text-xs font-medium transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                [class]="source() === option.value ? 'bg-primary/10 text-primary-on-tint' : 'text-text-secondary hover:bg-surface-hover'"
                 [attr.aria-pressed]="source() === option.value"
+                [disabled]="option.value === 'media' && !galleryAllowed()"
                 [attr.data-testid]="'print-image-source-' + option.value"
                 (click)="setSource(option.value)"
               >
@@ -120,17 +129,27 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
           </div>
         </div>
 
+        @if (!galleryAllowed()) {
+          <div class="flex items-start gap-2 rounded-xl border border-border bg-surface-secondary p-2.5" data-testid="print-image-org-template-note">
+            <app-icon name="info" [size]="14" class="mt-0.5 shrink-0 text-primary"></app-icon>
+            <p class="text-xs leading-relaxed text-text-secondary">
+              Esta plantilla es de la organización y la usan todas sus tiendas: solo puede llevar el logo de cada tienda.
+              Para usar una imagen de la galería, guárdala como plantilla de la tienda.
+            </p>
+          </div>
+        }
+
         @if (source() === 'store_logo') {
-          <div class="flex items-start gap-2 rounded-lg border border-border bg-surface-secondary p-2.5" data-testid="print-image-store-logo-note">
-            <app-icon name="info" [size]="14" class="mt-0.5 shrink-0 text-primary-500"></app-icon>
-            <p class="text-[11px] leading-relaxed text-text-secondary">
+          <div class="flex items-start gap-2 rounded-xl border border-border bg-surface-secondary p-2.5" data-testid="print-image-store-logo-note">
+            <app-icon name="info" [size]="14" class="mt-0.5 shrink-0 text-primary"></app-icon>
+            <p class="text-xs leading-relaxed text-text-secondary">
               Se imprime el logo configurado en los ajustes de tu tienda. Si la tienda no tiene logo, el bloque no imprime nada.
             </p>
           </div>
         } @else {
           <!-- Chosen image -->
           <div class="space-y-2">
-            <div class="flex items-center gap-3 rounded-lg border border-border bg-surface-secondary p-2" data-testid="print-image-current">
+            <div class="flex items-center gap-3 rounded-xl border border-border bg-surface-secondary p-2" data-testid="print-image-current">
               <div class="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-surface">
                 @if (current(); as item) {
                   @if (item.thumb_url || item.url) {
@@ -151,18 +170,18 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
                   </p>
                   @if (current(); as item) {
                     @if (item.width && item.height) {
-                      <p class="text-[11px] text-text-tertiary">{{ item.width }} × {{ item.height }} px</p>
+                      <p class="text-xs text-text-tertiary">{{ item.width }} × {{ item.height }} px</p>
                     }
                   }
                 } @else {
                   <p class="font-semibold text-text-primary">Sin imagen</p>
-                  <p class="text-[11px] text-text-tertiary">Elige o sube una imagen: hasta entonces el bloque no imprime nada.</p>
+                  <p class="text-xs text-text-tertiary">Elige o sube una imagen: hasta entonces el bloque no imprime nada.</p>
                 }
               </div>
               @if (mediaId()) {
                 <button
                   type="button"
-                  class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer"
+                  class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer"
                   aria-label="Quitar la imagen del bloque"
                   title="Quitar la imagen del bloque"
                   data-testid="print-image-clear"
@@ -176,7 +195,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
             <div class="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                class="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-2 text-xs font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
+                class="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-border bg-surface px-2 text-xs font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
                 data-testid="print-image-open-library"
                 (click)="libraryOpen.set(true)"
               >
@@ -184,7 +203,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
                 {{ mediaId() ? 'Cambiar' : 'Elegir de la galería' }}
               </button>
               <label
-                class="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-2 text-xs font-medium text-text-primary hover:bg-surface-hover focus-within:ring-2 focus-within:ring-primary-300"
+                class="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-surface px-2 text-xs font-medium text-text-primary hover:bg-surface-hover focus-within:ring-2 focus-within:ring-primary/20"
                 [class.pointer-events-none]="uploading()"
                 [class.opacity-60]="uploading()"
               >
@@ -200,14 +219,14 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
                 {{ uploading() ? 'Subiendo…' : 'Subir imagen' }}
               </label>
             </div>
-            <p class="text-[11px] text-text-tertiary">{{ fileRule }}</p>
+            <p class="text-xs text-text-tertiary">{{ fileRule }}</p>
             @if (uploading()) {
               <div class="h-1 w-full overflow-hidden rounded-full bg-surface-secondary" role="progressbar" aria-label="Subiendo imagen">
-                <div class="h-full w-full animate-pulse rounded-full bg-primary-500"></div>
+                <div class="h-full w-full animate-pulse rounded-full bg-primary"></div>
               </div>
             }
             @if (uploadError(); as message) {
-              <p class="flex items-start gap-1.5 text-[11px] text-red-600" role="alert" data-testid="print-image-upload-error">
+              <p class="flex items-start gap-1.5 text-xs text-error" role="alert" data-testid="print-image-upload-error">
                 <app-icon name="alert-circle" [size]="12" class="mt-0.5 shrink-0"></app-icon>
                 {{ message }}
               </p>
@@ -216,11 +235,11 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
         }
 
         <!-- Watermark switch -->
-        <div class="rounded-lg border border-border bg-surface-secondary p-2.5">
+        <div class="rounded-xl border border-border bg-surface-secondary p-2.5">
           <div class="flex items-center justify-between gap-2">
             <div class="min-w-0">
               <span class="block text-xs font-semibold text-text-primary">Contramarca</span>
-              <span class="block text-[11px] text-text-tertiary">Va detrás del texto, tenue, sin ocupar espacio.</span>
+              <span class="block text-xs text-text-tertiary">Va detrás del texto, tenue, sin ocupar espacio.</span>
             </div>
             <app-toggle
               [checked]="isWatermark()"
@@ -231,7 +250,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
             />
           </div>
           @if (watermarkTaken()) {
-            <p class="mt-1.5 text-[11px] text-text-secondary" data-testid="print-image-watermark-taken">
+            <p class="mt-1.5 text-xs text-text-secondary" data-testid="print-image-watermark-taken">
               Este formato ya tiene una contramarca. Solo se permite una.
             </p>
           }
@@ -240,7 +259,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
         @if (isWatermark()) {
           <!-- Watermark position -->
           <div>
-            <span id="print-image-position-label" class="mb-1 block text-[11px] font-medium text-text-secondary">Posición</span>
+            <span id="print-image-position-label" class="mb-1 block text-xs font-medium text-text-secondary">Posición</span>
             <div class="flex items-start gap-3">
               <div class="grid w-32 shrink-0 grid-cols-3 gap-1" role="group" aria-labelledby="print-image-position-label">
                 @for (cell of watermarkGrid; track $index) {
@@ -248,7 +267,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
                     <button
                       type="button"
                       class="flex h-10 items-center justify-center rounded-md border transition cursor-pointer"
-                      [class]="position() === value ? 'border-primary-500 bg-primary-500 text-white' : 'border-border bg-surface text-text-tertiary hover:bg-surface-hover'"
+                      [class]="position() === value ? 'border-primary/25 bg-primary/10 text-primary-on-tint' : 'border-border bg-surface text-text-tertiary hover:bg-surface-hover'"
                       [attr.aria-pressed]="position() === value"
                       [attr.aria-label]="cell.label"
                       [title]="cell.label"
@@ -265,7 +284,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
               <button
                 type="button"
                 class="inline-flex h-10 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition cursor-pointer"
-                [class]="position() === 'custom' ? 'border-primary-500 bg-primary-500 text-white' : 'border-border bg-surface text-text-secondary hover:bg-surface-hover'"
+                [class]="position() === 'custom' ? 'border-primary/25 bg-primary/10 text-primary-on-tint' : 'border-border bg-surface text-text-secondary hover:bg-surface-hover'"
                 [attr.aria-pressed]="position() === 'custom'"
                 data-testid="print-image-position-custom"
                 (click)="setPosition('custom')"
@@ -278,29 +297,29 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
               <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <div class="mb-1 flex items-center justify-between">
-                    <label for="print-image-x" class="text-[11px] font-medium text-text-secondary">Horizontal</label>
-                    <span class="font-mono text-[11px] text-text-tertiary">{{ xPct() }} %</span>
+                    <label for="print-image-x" class="text-xs font-medium text-text-secondary">Horizontal</label>
+                    <span class="font-mono text-xs text-text-tertiary">{{ xPct() }} %</span>
                   </div>
                   <input id="print-image-x" type="range" min="0" max="100" step="1" [value]="xPct()"
                     (input)="setCustom('watermark_x_pct', $any($event.target).value)"
                     [attr.aria-valuetext]="xPct() + ' por ciento desde la izquierda'"
                     data-testid="print-image-x"
-                    class="h-10 w-full cursor-pointer accent-primary-500" />
+                    class="h-10 w-full cursor-pointer accent-primary" />
                 </div>
                 <div>
                   <div class="mb-1 flex items-center justify-between">
-                    <label for="print-image-y" class="text-[11px] font-medium text-text-secondary">Vertical</label>
-                    <span class="font-mono text-[11px] text-text-tertiary">{{ yPct() }} %</span>
+                    <label for="print-image-y" class="text-xs font-medium text-text-secondary">Vertical</label>
+                    <span class="font-mono text-xs text-text-tertiary">{{ yPct() }} %</span>
                   </div>
                   <input id="print-image-y" type="range" min="0" max="100" step="1" [value]="yPct()"
                     (input)="setCustom('watermark_y_pct', $any($event.target).value)"
                     [attr.aria-valuetext]="yPct() + ' por ciento desde arriba'"
                     data-testid="print-image-y"
-                    class="h-10 w-full cursor-pointer accent-primary-500" />
+                    class="h-10 w-full cursor-pointer accent-primary" />
                 </div>
               </div>
             }
-            <p class="mt-2 text-[11px] text-text-secondary" data-testid="print-image-watermark-note">
+            <p class="mt-2 text-xs text-text-secondary" data-testid="print-image-watermark-note">
               @if (isRoll()) {
                 En rollo la contramarca cubre todo el tiquete y se imprime en escala de grises.
               } @else {
@@ -311,13 +330,13 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
         } @else {
           <!-- Alignment -->
           <div>
-            <span id="print-image-align-label" class="mb-1 block text-[11px] font-medium text-text-secondary">Alineación</span>
+            <span id="print-image-align-label" class="mb-1 block text-xs font-medium text-text-secondary">Alineación</span>
             <div class="grid grid-cols-4 gap-1" role="group" aria-labelledby="print-image-align-label">
               @for (option of alignOptions; track option.value) {
                 <button
                   type="button"
-                  class="flex h-10 flex-col items-center justify-center gap-0.5 rounded-md border text-[11px] font-medium transition cursor-pointer"
-                  [class]="align() === option.value ? 'border-primary-500 bg-primary-500 text-white' : 'border-border bg-surface text-text-secondary hover:bg-surface-hover'"
+                  class="flex h-10 flex-col items-center justify-center gap-0.5 rounded-md border text-xs font-medium transition cursor-pointer"
+                  [class]="align() === option.value ? 'border-primary/25 bg-primary/10 text-primary-on-tint' : 'border-border bg-surface text-text-secondary hover:bg-surface-hover'"
                   [attr.aria-pressed]="align() === option.value"
                   [attr.aria-label]="option.ariaLabel"
                   [title]="option.ariaLabel"
@@ -335,8 +354,8 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
         <!-- Width -->
         <div>
           <div class="mb-1 flex items-center justify-between">
-            <label for="print-image-width" class="text-[11px] font-medium text-text-secondary">Ancho (mm)</label>
-            <span class="font-mono text-[11px] font-bold text-primary-500" data-testid="print-image-width-value">
+            <label for="print-image-width" class="text-xs font-medium text-text-secondary">Ancho (mm)</label>
+            <span class="font-mono text-xs font-bold text-primary" data-testid="print-image-width-value">
               {{ isFullWidth() ? 'Ancho completo' : widthMm() + ' mm' }}
             </span>
           </div>
@@ -352,7 +371,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
               [attr.aria-valuetext]="widthMm() + ' milímetros'"
               (input)="setWidth($any($event.target).value)"
               data-testid="print-image-width-range"
-              class="h-10 flex-1 cursor-pointer accent-primary-500 disabled:cursor-not-allowed disabled:opacity-50"
+              class="h-10 flex-1 cursor-pointer accent-primary disabled:cursor-not-allowed disabled:opacity-50"
             />
             <input
               type="number"
@@ -364,10 +383,10 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
               aria-label="Ancho en milímetros"
               (change)="setWidth($any($event.target).value)"
               data-testid="print-image-width-number"
-              class="h-10 w-20 rounded-lg border border-border bg-surface-secondary px-2 text-xs text-text-primary focus:border-primary-500 focus:outline-none disabled:opacity-50"
+              class="h-10 w-20 rounded-xl border border-border bg-surface-secondary px-2 text-xs text-text-primary focus:border-primary focus:outline-none disabled:opacity-50"
             />
           </div>
-          <p class="mt-1 text-[11px] text-text-tertiary" data-testid="print-image-width-note">
+          <p class="mt-1 text-xs text-text-tertiary" data-testid="print-image-width-note">
             @if (isFullWidth()) {
               Ocupa todo el ancho imprimible del papel ({{ paperMaxMm() }} mm). La altura sigue la proporción de la imagen.
             } @else {
@@ -379,11 +398,11 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
         <!-- Opacity -->
         <div>
           <div class="mb-1 flex items-center justify-between">
-            <label for="print-image-opacity" class="flex items-center gap-1 text-[11px] font-medium text-text-secondary">
+            <label for="print-image-opacity" class="flex items-center gap-1 text-xs font-medium text-text-secondary">
               <app-icon name="droplet" [size]="12"></app-icon>
               Opacidad
             </label>
-            <span class="font-mono text-[11px] text-text-tertiary" data-testid="print-image-opacity-value">{{ opacity() }} %</span>
+            <span class="font-mono text-xs text-text-tertiary" data-testid="print-image-opacity-value">{{ opacity() }} %</span>
           </div>
           <input
             id="print-image-opacity"
@@ -395,18 +414,29 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
             [attr.aria-valuetext]="opacity() + ' por ciento'"
             (input)="setOpacity($any($event.target).value)"
             data-testid="print-image-opacity-range"
-            class="h-10 w-full cursor-pointer accent-primary-500"
+            class="h-10 w-full cursor-pointer accent-primary"
           />
-          <div class="flex justify-between font-mono text-[10px] text-text-tertiary">
+          <div class="flex justify-between font-mono text-xs text-text-tertiary">
             <span>{{ minOpacity }} %</span>
             <span>{{ maxOpacity() }} %</span>
           </div>
         </div>
 
+        @if (pdfMovesImages() && !isWatermark()) {
+          <p class="flex items-start gap-1.5 text-xs text-text-secondary" data-testid="print-image-pdf-order-note">
+            <app-icon name="file-text" [size]="12" class="mt-0.5 shrink-0 text-text-tertiary"></app-icon>
+            @if (isFiscal()) {
+              En el PDF de este documento las imágenes de arriba van bajo el encabezado.
+            } @else {
+              En el PDF de este documento las imágenes de arriba van bajo el encabezado y las del medio, al final.
+            }
+          </p>
+        }
+
         @if (isFiscal()) {
-          <div class="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5" data-testid="print-image-fiscal-note">
-            <app-icon name="shield-check" [size]="14" class="mt-0.5 shrink-0 text-amber-600"></app-icon>
-            <p class="text-[11px] leading-relaxed text-text-secondary">
+          <div class="flex items-start gap-2 rounded-xl border border-warning/25 bg-warning/5 p-2.5" data-testid="print-image-fiscal-note">
+            <app-icon name="shield-check" [size]="14" class="mt-0.5 shrink-0 text-warning"></app-icon>
+            <p class="text-xs leading-relaxed text-text-secondary">
               @if (isWatermark()) {
                 Documento fiscal: la contramarca va como máximo al {{ fiscalWatermarkMax }} % y el CUFE, el QR y los datos obligatorios quedan sobre fondo blanco.
               } @else {
@@ -418,7 +448,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
 
         <!-- Alternative text -->
         <div>
-          <label for="print-image-alt" class="mb-1 block text-[11px] font-medium text-text-secondary">Texto alternativo</label>
+          <label for="print-image-alt" class="mb-1 block text-xs font-medium text-text-secondary">Texto alternativo</label>
           <input
             id="print-image-alt"
             type="text"
@@ -427,14 +457,14 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
             placeholder="Ej.: Firma del representante legal"
             (change)="setAlt($any($event.target).value)"
             data-testid="print-image-alt"
-            class="h-10 w-full rounded-lg border border-border bg-surface-secondary px-2.5 text-xs text-text-primary placeholder:text-text-tertiary focus:border-primary-500 focus:outline-none"
+            class="h-10 w-full rounded-xl border border-border bg-surface-secondary px-2.5 text-xs text-text-primary placeholder:text-text-tertiary focus:border-primary focus:outline-none"
           />
-          <p class="mt-1 text-[11px] text-text-tertiary">Describe la imagen para lectores de pantalla.</p>
+          <p class="mt-1 text-xs text-text-tertiary">Describe la imagen para lectores de pantalla.</p>
         </div>
 
         <button
           type="button"
-          class="flex h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-surface-secondary text-xs font-medium text-red-500 transition hover:bg-red-500/10 cursor-pointer"
+          class="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-error/25 bg-error/10 text-xs font-medium text-error transition hover:bg-error/15 cursor-pointer"
           data-testid="print-image-remove-block"
           (click)="confirmingRemove.set(true)"
         >
@@ -463,19 +493,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
       (confirm)="removeBlock()"
     />
   `,
-  styles: [
-    `
-      :host {
-        display: block;
-      }
-      .vendix-subpanel {
-        padding: 0.75rem;
-        border: 1px solid var(--color-border, #e5e7eb);
-        border-radius: 0.5rem;
-        background: var(--color-surface, #ffffff);
-      }
-    `,
-  ],
+  host: { class: 'block' },
 })
 export class PrintImagePanelComponent {
   private readonly images = inject(PrintImagesService);
@@ -484,6 +502,8 @@ export class PrintImagePanelComponent {
   readonly definition = input.required<PrintFormatDefinition>();
   readonly sectionId = input.required<string>();
   readonly formatType = input<PrintFormatType | null>(null);
+  /** QUI-1200 (D8): `false` in an organization template, which only takes the store logo. */
+  readonly galleryAllowed = input(true);
   readonly definitionChanged = output<PrintFormatDefinition>();
   /** The block was deleted: the parent drops the selection. */
   readonly removed = output<void>();
@@ -523,8 +543,13 @@ export class PrintImagePanelComponent {
 
   readonly image = computed<PrintImageBlock>(() => this.section()?.image ?? {});
 
-  /** A new block has no origin yet: the panel starts on the gallery. */
-  readonly source = computed<PrintImageSource>(() => this.image().source ?? 'media');
+  /**
+   * A new block has no origin yet: the panel starts on the gallery, or on the
+   * store logo in an organization template (D8).
+   */
+  readonly source = computed<PrintImageSource>(
+    () => this.image().source ?? (this.galleryAllowed() ? 'media' : 'store_logo'),
+  );
   readonly mediaId = computed<number | null>(() =>
     this.image().source === 'media' && typeof this.image().media_id === 'number' ? this.image().media_id! : null,
   );
@@ -533,6 +558,13 @@ export class PrintImagePanelComponent {
   readonly isWatermark = computed(() => this.image().mode === 'watermark');
   readonly isFiscal = computed(() => isFiscalPrintFormat(this.formatType()));
   readonly isRoll = computed(() => !!this.definition().paper?.is_roll);
+
+  /**
+   * The pdfkit PDF of these documents keeps its legal layout (D11, D26): an
+   * image ordered above the header goes under it, one in the middle of the
+   * body goes to the end. The panel says so (the preview follows the order).
+   */
+  readonly pdfMovesImages = computed(() => PDFKIT_DESIGN_FORMATS.has(this.formatType() as PrintFormatType));
 
   /** Another enabled or disabled block of the format is already the watermark (D5). */
   readonly watermarkTaken = computed(
@@ -693,9 +725,7 @@ export class PrintImagePanelComponent {
    */
   removeBlock(): void {
     const id = this.sectionId();
-    const remaining = this.definition().sections.filter((s) => s.id !== id);
-    const base = remaining.some((s) => s.order === 0) ? 0 : 1;
-    const sections = remaining.map((s, index) => ({ ...s, order: base + index }));
+    const sections = renumberPrintSections(this.definition().sections.filter((s) => s.id !== id));
     this.definitionChanged.emit({ ...this.definition(), sections });
     this.removed.emit();
   }

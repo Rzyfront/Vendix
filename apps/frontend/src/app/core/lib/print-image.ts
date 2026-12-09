@@ -49,3 +49,11 @@ export function printImageFileProblem(file: Pick<File, 'type' | 'size'>): string
   if (file.size <= 0 || file.size > PRINT_IMAGE_MAX_BYTES) return PRINT_IMAGE_FILE_RULE_MESSAGE;
   return null;
 }
+
+/**
+ * `order` 1..n following the list, so the print follows what the editor
+ * shows. Moving a block and deleting one renumber the same way.
+ */
+export function renumberPrintSections<T extends { order?: number }>(sections: readonly T[]): T[] {
+  return sections.map((section, index) => ({ ...section, order: index + 1 }));
+}

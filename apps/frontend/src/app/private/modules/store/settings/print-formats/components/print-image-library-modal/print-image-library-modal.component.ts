@@ -65,7 +65,7 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
             ></app-icon>
             <input
               type="search"
-              class="h-10 w-full rounded-lg border border-border bg-surface-secondary pl-8 pr-3 text-sm text-text-primary focus:border-primary-500 focus:outline-none"
+              class="h-10 w-full rounded-xl border border-border bg-surface-secondary pl-8 pr-3 text-sm text-text-primary focus:border-primary focus:outline-none"
               placeholder="Buscar por texto alternativo"
               [value]="search()"
               (input)="onSearch($any($event.target).value)"
@@ -73,7 +73,7 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
             />
           </label>
           <label
-            class="inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-lg bg-primary-500 px-4 text-sm font-semibold text-white transition hover:bg-primary-600 focus-within:ring-2 focus-within:ring-primary-300"
+            class="inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-surface transition hover:bg-primary/90 focus-within:ring-2 focus-within:ring-primary/20"
             [class.pointer-events-none]="uploading()"
             [class.opacity-60]="uploading()"
           >
@@ -91,37 +91,37 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
         </div>
 
         <div
-          class="flex items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-text-secondary transition"
-          [class]="dragging() ? 'border-primary-500 bg-primary-500/5' : 'border-border'"
+          class="flex items-center gap-2 rounded-xl border border-dashed px-3 py-2 text-xs text-text-secondary transition"
+          [class]="dragging() ? 'border-primary bg-primary/5' : 'border-border'"
           (dragover)="onDragOver($event)"
           (dragleave)="dragging.set(false)"
           (drop)="onDrop($event)"
           data-testid="print-image-dropzone"
         >
-          <app-icon name="upload-cloud" [size]="16" class="shrink-0 text-primary-500"></app-icon>
+          <app-icon name="upload-cloud" [size]="16" class="shrink-0 text-primary"></app-icon>
           <span>Arrastra una imagen aquí. {{ fileRule }}</span>
         </div>
 
         @if (uploading()) {
           <div class="h-1 w-full overflow-hidden rounded-full bg-surface-secondary" role="progressbar" aria-label="Subiendo imagen" data-testid="print-image-upload-progress">
-            <div class="vx-upload-bar h-full w-1/3 rounded-full bg-primary-500"></div>
+            <div class="vx-upload-bar h-full w-1/3 rounded-full bg-primary"></div>
           </div>
         }
 
         @if (uploadError(); as message) {
-          <div class="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/5 p-2.5 text-xs text-red-600" role="alert" data-testid="print-image-upload-error">
+          <div class="flex items-start gap-2 rounded-xl border border-error/25 bg-error/10 p-2.5 text-xs text-error" role="alert" data-testid="print-image-upload-error">
             <app-icon name="alert-circle" [size]="14" class="mt-0.5 shrink-0"></app-icon>
             <span class="flex-1">{{ message }}</span>
-            <button type="button" class="shrink-0 rounded p-0.5 hover:bg-red-500/10 cursor-pointer" aria-label="Cerrar aviso" (click)="uploadError.set(null)">
+            <button type="button" class="shrink-0 rounded-md p-0.5 hover:bg-error/15 cursor-pointer" aria-label="Cerrar aviso" (click)="uploadError.set(null)">
               <app-icon name="x" [size]="12"></app-icon>
             </button>
           </div>
         }
 
         @if (blockedUses(); as uses) {
-          <div class="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 text-xs text-text-primary" role="alert" data-testid="print-image-in-use">
+          <div class="rounded-xl border border-warning/25 bg-warning/5 p-2.5 text-xs text-text-primary" role="alert" data-testid="print-image-in-use">
             <div class="flex items-start gap-2">
-              <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0 text-amber-600"></app-icon>
+              <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0 text-warning"></app-icon>
               <div class="flex-1 space-y-1">
                 <p class="font-semibold">No se puede eliminar: la imagen está en uso.</p>
                 <p class="text-text-secondary">Quítala de estos formatos y vuelve a intentarlo:</p>
@@ -131,7 +131,7 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
                   }
                 </ul>
               </div>
-              <button type="button" class="shrink-0 rounded p-0.5 hover:bg-amber-500/10 cursor-pointer" aria-label="Cerrar aviso" (click)="blockedUses.set(null)">
+              <button type="button" class="shrink-0 rounded-md p-0.5 hover:bg-warning/15 cursor-pointer" aria-label="Cerrar aviso" (click)="blockedUses.set(null)">
                 <app-icon name="x" [size]="12"></app-icon>
               </button>
             </div>
@@ -140,11 +140,11 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
 
         @if (loadError() && items().length === 0) {
           <div class="flex flex-col items-center gap-3 py-10 text-center" role="alert" data-testid="print-image-load-error">
-            <app-icon name="alert-circle" [size]="28" class="text-red-500"></app-icon>
+            <app-icon name="alert-circle" [size]="28" class="text-error"></app-icon>
             <p class="text-sm text-text-secondary">{{ loadError() }}</p>
             <button
               type="button"
-              class="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-surface px-4 text-sm font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
+              class="inline-flex h-10 items-center gap-2 rounded-xl border border-border bg-surface px-4 text-sm font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
               (click)="retry()"
               data-testid="print-image-retry"
             >
@@ -155,7 +155,7 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
         } @else if (loading() && items().length === 0) {
           <ul class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4" aria-busy="true" aria-label="Cargando imágenes" data-testid="print-image-skeleton">
             @for (tile of skeletonTiles; track tile) {
-              <li class="aspect-square animate-pulse rounded-xl bg-surface-secondary"></li>
+              <li class="aspect-square animate-pulse rounded-2xl bg-surface-secondary"></li>
             }
           </ul>
         } @else if (items().length === 0) {
@@ -171,8 +171,8 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
           <ul class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4" data-testid="print-image-grid">
             @for (item of items(); track item.id) {
               <li
-                class="flex flex-col overflow-hidden rounded-xl border bg-surface"
-                [class]="item.id === selectedId() ? 'border-primary-500 ring-2 ring-primary-500/30' : 'border-border'"
+                class="flex flex-col overflow-hidden rounded-2xl border bg-surface"
+                [class]="item.id === selectedId() ? 'border-primary ring-2 ring-primary/20' : 'border-border'"
                 [attr.data-testid]="'print-image-item-' + item.id"
               >
                 <button
@@ -192,7 +192,7 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
                 <div class="flex items-center gap-1 border-t border-border px-2 py-1.5">
                   <div class="min-w-0 flex-1">
                     <p class="truncate text-xs font-medium text-text-primary">{{ item.alt || 'Sin texto alternativo' }}</p>
-                    <p class="text-[11px] text-text-tertiary">
+                    <p class="text-xs text-text-tertiary">
                       {{ item.size_bytes / 1024 | number: '1.0-0' }} KB
                       @if (item.in_use.length > 0) {
                         · En uso
@@ -201,7 +201,7 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
                   </div>
                   <button
                     type="button"
-                    class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                    class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-error/15 hover:text-error cursor-pointer"
                     [attr.aria-label]="'Eliminar ' + (item.alt || 'imagen ' + item.id)"
                     title="Eliminar de la galería"
                     (click)="askRemove(item)"
@@ -217,7 +217,7 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
             <div class="flex justify-center">
               <button
                 type="button"
-                class="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-surface px-4 text-sm font-medium text-text-primary hover:bg-surface-hover disabled:opacity-50 cursor-pointer"
+                class="inline-flex h-10 items-center gap-2 rounded-xl border border-border bg-surface px-4 text-sm font-medium text-text-primary hover:bg-surface-hover disabled:opacity-50 cursor-pointer"
                 [disabled]="loading()"
                 (click)="loadMore()"
               >
@@ -233,7 +233,7 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
       [isOpen]="removing() !== null"
       (isOpenChange)="!$event && removing.set(null)"
       title="Eliminar imagen"
-      message="La imagen sale de la galería de la tienda. Si algún formato la usa, no se eliminará."
+      message="La imagen sale de la galería de la tienda (también de la galería de Apps). Si algún formato de impresión la usa, no se eliminará."
       confirmText="Eliminar"
       confirmVariant="danger"
       (confirm)="confirmRemove()"

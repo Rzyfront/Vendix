@@ -152,6 +152,15 @@ export class PrintFormatsFacade {
    */
   readonly openToken = signal<number>(0);
 
+  /**
+   * QUI-1200 (D8): an organization template is shared by every store, and a
+   * gallery image belongs to one store, so only the store logo goes there.
+   */
+  readonly galleryImagesAllowed = computed<boolean>(() => {
+    const template = this.editingTemplate();
+    return !template || template.store_id !== null;
+  });
+
   /** Document type of what the editor shows: the format, or the template's format. */
   readonly editorFormatType = computed<PrintFormatType | null>(
     () => this.selectedFormatDetail()?.format_type ?? this.editingTemplate()?.format_type ?? null,
