@@ -1849,19 +1849,53 @@ for (const flow of NOTIFICATION_FLOWS) {
 }
 
 /**
+ * Every store setting a notice flow is bound to (switches bound with
+ * `enabled_binding` and params), as `section.key`: what the notification
+ * flows screen writes into `store_settings.settings`.
+ */
+export const NOTIFICATION_FLOW_BOUND_SETTING_PATHS: readonly string[] = [
+  ...new Set(
+    NOTIFICATION_FLOWS.flatMap((flow) => [
+      ...(flow.enabled_binding ? [flow.enabled_binding.path] : []),
+      ...flow.params.map((param) => param.binding),
+    ]),
+  ),
+];
+
+/**
  * Store settings the notification flows screen writes outside `notifications`
  * (switches bound with `enabled_binding` and params), as `section.key`. A
  * settings PATCH that does not send one of them keeps the value stored under
  * the row lock, so it never reverts a flow save made meanwhile.
  */
-export const NOTIFICATION_FLOW_SETTING_PATHS: readonly string[] = [
-  ...new Set(
-    NOTIFICATION_FLOWS.flatMap((flow) => [
-      ...(flow.enabled_binding ? [flow.enabled_binding.path] : []),
-      ...flow.params.map((param) => param.binding),
-    ]).filter((path) => !path.startsWith('notifications.')),
-  ),
-];
+export const NOTIFICATION_FLOW_SETTING_PATHS: readonly string[] = NOTIFICATION_FLOW_BOUND_SETTING_PATHS.filter(
+  (path) => !path.startsWith('notifications.'),
+);
+
+/**
+ * For each of `paths` the request did not send (`sent`), the value stored
+ * now (`stored`, read under the row lock) is copied into `settings`, so a
+ * writer that replaces whole sections from an older copy never reverts or
+ * drops what the notification flows screen saved. Only a value really
+ * stored (not a default) is carried over.
+ */
+export function keepNotificationFlowSettingsNotSent(
+  settings: object,
+  stored: unknown,
+  sent: Record<string, unknown>,
+  paths: readonly string[] = NOTIFICATION_FLOW_SETTING_PATHS,
+): void {
+  const target = settings as Record<string, Record<string, unknown> | undefined>;
+  const source = (stored ?? {}) as Record<string, Record<string, unknown> | undefined>;
+  for (const path of paths) {
+    const [section, key] = path.split('.');
+    const sentSection = sent[section] as Record<string, unknown> | undefined;
+    if (sentSection?.[key] !== undefined) continue;
+    const value = source[section]?.[key];
+    if (value === undefined) continue;
+    target[section] = { ...(target[section] ?? {}), [key]: value };
+  }
+}
 
 /** Flow by key; keys are unique across both audiences. */
 export function getNotificationFlow(

@@ -25,3 +25,30 @@ describe('Superadmin StoresService.update · announces a settings write', () => 
     expect(emit).not.toHaveBeenCalled();
   });
 });
+
+describe('Superadmin StoresService · settings merge keeps the notice settings', () => {
+  const service = new StoresService({} as any, {} as any, {} as any, {} as any, undefined as any);
+  const merge = (existing: unknown, top: Record<string, unknown>, settings?: Record<string, unknown>) =>
+    (service as any).mergeJsonbSettings(existing, top, settings);
+
+  it('a section sent whole keeps the notice keys it omits; the rest is replaced as before', () => {
+    const existing = {
+      notifications: { low_stock_alerts: false, sound_enabled: true },
+      hospitality: { guest_email_confirmation: false, check_in_time: '15:00' },
+    };
+    expect(
+      merge(existing, {}, { notifications: { sound_enabled: false }, hospitality: { check_in_time: '14:00' } }),
+    ).toEqual({
+      notifications: { sound_enabled: false, low_stock_alerts: false },
+      hospitality: { check_in_time: '14:00', guest_email_confirmation: false },
+    });
+  });
+
+  it('a notice key the request carries wins, and sections not sent stay', () => {
+    const existing = { notifications: { low_stock_alerts: false }, branding: { name: 'A' } };
+    expect(merge(existing, {}, { notifications: { low_stock_alerts: true } })).toEqual({
+      notifications: { low_stock_alerts: true },
+      branding: { name: 'A' },
+    });
+  });
+});
