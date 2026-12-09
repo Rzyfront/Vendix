@@ -61,4 +61,33 @@ describe('carryOverItemNotes (hotfix G)', () => {
   it('a new product never inherits a note', () => {
     expect(carryOverItemNotes([{ product_id: 9 }], [prev(1, 'x')])).toEqual([null]);
   });
+
+  describe('booking schedule markers (QUI-1152)', () => {
+    const MARKER = '[BOOKING:{"booking_id":7,"notes":"a}]b"}]';
+
+    it('clearing the note ("") keeps only the previous schedule marker', () => {
+      expect(
+        carryOverItemNotes([{ product_id: 1, notes: '' }], [prev(1, `Sin cebolla ${MARKER}`)]),
+      ).toEqual([MARKER]);
+    });
+
+    it('editing the note keeps the previous schedule marker', () => {
+      expect(
+        carryOverItemNotes([{ product_id: 1, notes: 'Poca sal' }], [prev(1, `Sin sal ${MARKER}`)]),
+      ).toEqual([`Poca sal ${MARKER}`]);
+    });
+
+    it('a marker the request already carries is kept as sent', () => {
+      const own = '[BOOKING:{"booking_id":9}]';
+      expect(
+        carryOverItemNotes([{ product_id: 1, notes: `Hola ${own}` }], [prev(1, `x ${MARKER}`)]),
+      ).toEqual([`Hola ${own}`]);
+    });
+
+    it('clearing a note without marker leaves null', () => {
+      expect(carryOverItemNotes([{ product_id: 1, notes: '' }], [prev(1, 'Sin cebolla')])).toEqual([
+        null,
+      ]);
+    });
+  });
 });

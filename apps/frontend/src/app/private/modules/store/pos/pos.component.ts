@@ -4725,11 +4725,6 @@ export class PosComponent {
         variant_sku: item?.variant_sku ?? null,
         variant_attributes: item?.variant_attributes ?? null,
         description: item?.description ?? item?.notes ?? null,
-        // Hotfix G — the KDS, comanda and production read `order_items.notes`;
-        // without it the backend keeps the line's previous note.
-        ...(typeof item?.notes === 'string' && item.notes.trim()
-          ? { notes: item.notes.trim() }
-          : {}),
         quantity: Number(item?.quantity ?? 0),
         unit_price: Number(item?.unitPrice ?? 0),
         // F-002-like (C.8, mismo defecto que `serializeItemsForAdoptedOrder`
@@ -4764,7 +4759,10 @@ export class PosComponent {
           : {}),
         tax_category_id: item?.taxCategoryId ?? null,
         applied_price_tier_id: item?.applied_price_tier_id ?? null,
-        notes: item?.notes ?? null,
+        // Hotfix G — the KDS, comanda and production read `order_items.notes`.
+        // Always sent as text: '' clears it; the server keeps the line's
+        // internal schedule marker.
+        notes: String(item?.notes ?? '').trim(),
         // Strip the echo fields that are only used by the cart-to-modal
         // pipeline; the editor DTO only accepts the canonical booking
         // shape (booking_id?, provider_id?, date, start_time, end_time,

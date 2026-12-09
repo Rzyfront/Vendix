@@ -28,7 +28,8 @@ export function resolvePosOrderNote(dto: {
 /**
  * Note to store on an order that may already have one (a table's open order
  * paid at the POS). Never drops the existing note: the new one is appended
- * unless one already contains the other. Capped at the column length.
+ * unless one already contains the other. Capped at the column length: the new
+ * note is always kept whole; the older one is shortened if needed.
  */
 export function mergeOrderNote(
   existing: string | null | undefined,
@@ -41,5 +42,13 @@ export function mergeOrderNote(
     return next.slice(0, ORDER_NOTE_MAX_LENGTH);
   }
   if (current.includes(next)) return undefined;
-  return `${current}\n\n${next}`.slice(0, ORDER_NOTE_MAX_LENGTH);
+  const separator = '\n\n';
+  if (current.length + separator.length + next.length <= ORDER_NOTE_MAX_LENGTH) {
+    return `${current}${separator}${next}`;
+  }
+  // Over the column: the new note (what the kitchen must do now) stays whole
+  // and the older one is shortened, marked with an ellipsis.
+  const room = ORDER_NOTE_MAX_LENGTH - separator.length - next.length - 1;
+  if (room <= 0) return next.slice(0, ORDER_NOTE_MAX_LENGTH);
+  return `${current.slice(0, room).trimEnd()}…${separator}${next}`;
 }
