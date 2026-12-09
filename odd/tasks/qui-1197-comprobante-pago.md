@@ -44,16 +44,16 @@ Criterios de aceptación (lo que se ve):
 - **D8 Tipo guardado.** El `Content-Type` y la extensión de la llave salen de la firma de bytes, no del nombre del cliente (la IA deduce el tipo por la extensión de la llave).
 - **D9 HEIC.** Se acepta; los navegadores que no lo pintan muestran «Descargar» en el visor.
 - **D10 Límite 10 MB.** Una foto de celular suele pesar 3-8 MB; 5 MB (límite del cliente) rechazaría fotos normales.
-- **D11 Descarga.** `GET …/receipt-url?download=1` firma con `Content-Disposition: attachment` (opción ya existente `downloadName`).
+- **D11 Descarga.** `GET …/receipt-url` y el detalle de Pagos devuelven además `download_url`, firmada con `Content-Disposition: attachment` (opción ya existente `downloadName`).
 
 ## Tasks
 
 | ID | Specs | Ruta | Estado | Commit |
 |----|-------|------|--------|--------|
-| T1 | S1 S2 S4 S5 S7 S8 S9 | inline | hecho (specs verdes) | |
-| T2 | S1 S3 S4 S5 S6 | inline | hecho (Karma pendiente) | |
-| T3 | S2 S3 S4 S5 S6 | inline | hecho (Karma pendiente) | |
-| T4 | gate revisión ciega + PR | inline | pendiente | |
+| T1 | S1 S2 S4 S5 S7 S8 S9 | inline | hecho (jest 26+4+4+19) | 005c9ad364, 59c326756e |
+| T2 | S1 S3 S4 S5 S6 | inline | hecho (Karma 41/41 junto con T3) | 005c9ad364, 59c326756e |
+| T3 | S2 S3 S4 S5 S6 | inline | hecho | 005c9ad364, 59c326756e |
+| T4 | gate revisión ciega + PR | inline | ronda 1: 91, ronda 2: 91 (aprueba) | |
 
 - T1 Backend: firma HEIF, `PaymentReceiptUploadService` + controlador, eventos de historial, descarga, specs.
 - T2 Frontend orden: componente `app-payment-receipt-upload` (archivo + cámara), servicio, integración en detalle de orden, visor con Descargar, specs.
@@ -68,3 +68,4 @@ Criterios de aceptación (lo que se ve):
 - **L5:** Frontend: `app-payment-receipt-upload` (archivo + cámara `capture="environment"` en pantallas táctiles), `PaymentReceiptService`, `receipt-file.util` (firma de bytes), `app-receipt-viewer` con «Descargar», `contentType` y aviso HEIC; el modal de la orden ahora usa el mismo visor. Etiquetas de historial en orden y Pagos.
 - **L6:** Karma (stub temporal de `grapesjs` para sass fuera del repo; `angular.json` restaurado): 41/41. Commit `005c9ad364`.
 - **L7:** Revisión ciega ronda 1 (Opus): 91/100, sin BLOCKER/MAJOR. Se corrigen MINOR 1 (no encolar IA con llave distinta al barrido), MINOR 2 (admin sin permiso no ve el botón), NIT 5 (cargando en «Tomar foto») y NIT 7 (`download`). Quedan como mejora: ver archivos anteriores desde la pantalla (D2) y conservar el aviso de duplicado tras recargar (hay toast de 8 s).
+- **L8:** Revisión ciega ronda 2 (Opus, proceso nuevo): 91/100, sin BLOCKER/MAJOR, APRUEBA. Mejoras registradas para después (no bloquean): confirmar al reemplazar en un pago ya validado; avisar «volvió a por validar» cuando un pago rechazado recibe comprobante; limpiar la huella del archivo reemplazado; texto explicativo en separe/reservas; «ver anterior» desde el historial; helper común para el nombre de descarga.
