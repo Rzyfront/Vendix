@@ -25,7 +25,7 @@ import {
         type="button"
         aria-haspopup="menu"
         [attr.aria-expanded]="open()"
-        class="inline-flex w-full items-center justify-center gap-x-1.5 rounded-lg bg-[var(--color-background)] px-3 py-1.5 text-sm font-semibold text-[var(--color-text-primary)] shadow-sm ring-1 ring-inset ring-[var(--color-border)] hover:bg-[var(--color-surface)] active:scale-95 transition-all min-h-[36px]"
+        class="inline-flex w-full items-center justify-center gap-x-1.5 rounded-lg bg-[var(--color-background)] px-3 py-1.5 text-sm font-semibold text-[var(--color-text-primary)] shadow-sm ring-1 ring-inset ring-[var(--color-border)] hover:bg-[var(--color-surface)] active:scale-95 transition-all min-h-[44px] min-w-[44px] md:min-h-[36px] md:min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
         (click)="toggle($event)"
       >
         <ng-content select="[dropdown-trigger]"></ng-content>

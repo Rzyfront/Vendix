@@ -110,6 +110,12 @@ export class TemplateRemovalComponent {
   protected readonly usesOpen = signal(false);
   protected readonly uses = signal<TemplateUse[]>([]);
   protected readonly confirmMessage = signal('');
+  /**
+   * A usage query or a DELETE is in flight: a second click (double tap on
+   * «Eliminar») is ignored instead of sending it twice, which ended in a
+   * «no encontrada» toast after a good delete.
+   */
+  readonly busy = signal(false);
 
   protected readonly kindLabel = TEMPLATE_USE_KIND_LABEL;
   protected readonly kindIcon = TEMPLATE_USE_KIND_ICON;
@@ -117,6 +123,8 @@ export class TemplateRemovalComponent {
 
   /** Starts the flow: uses first, then confirmation. */
   async start(target: TemplateRemovalTarget): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(true);
     this.target.set(target);
     try {
       const usage = await firstValueFrom(this.api.usage(target.channel, target.ref));
@@ -132,12 +140,15 @@ export class TemplateRemovalComponent {
       this.confirmOpen.set(true);
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.busy.set(false);
     }
   }
 
   protected async remove(): Promise<void> {
     const target = this.target();
-    if (!target) return;
+    if (!target || this.busy()) return;
+    this.busy.set(true);
     try {
       await firstValueFrom(this.api.remove(target.channel, target.ref));
       this.toast.success('Plantilla eliminada.');
@@ -150,6 +161,8 @@ export class TemplateRemovalComponent {
         return;
       }
       this.toast.error(parsed.userMessage);
+    } finally {
+      this.busy.set(false);
     }
   }
 
