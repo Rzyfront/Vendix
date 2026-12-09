@@ -708,6 +708,23 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     expect(client.getFormatDetail).toHaveBeenCalledTimes(2);
   });
 
+  it('al restaurar una versión el historial sigue abierto y es el mismo, no se cierra y se vuelve a abrir', async () => {
+    await setup({ formatType: 'quotation' });
+    await menu('history');
+    const drawerElement = () => fixture.debugElement.query(By.directive(TemplateHistoryDrawerComponent));
+    const before = drawerElement().componentInstance as TemplateHistoryDrawerComponent;
+    expect(before.isOpen()).toBeTrue();
+
+    drawerElement().triggerEventHandler('restored', { kind: 'version', version: 2 });
+    fixture.detectChanges();
+    expect(drawerElement()?.componentInstance).toBe(before);
+    await settle();
+
+    expect(drawerElement().componentInstance).toBe(before);
+    expect(before.isOpen()).toBeTrue();
+    expect(client.getFormatDetail).toHaveBeenCalledTimes(2);
+  });
+
   it('al salir del editor limpia el borrador para el siguiente', async () => {
     await setup({ formatType: 'quotation' });
     fixture.destroy();

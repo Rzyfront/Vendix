@@ -360,7 +360,7 @@ const NOT_EDITABLE_HERE_NOTE =
       </div>
     </app-template-editor-layout>
 
-    @if (historyRef(); as ref) {
+    @if (historyRef() ?? reloadingHistoryRef(); as ref) {
       <app-template-history-drawer
         [(isOpen)]="historyOpen"
         channel="print"
@@ -458,6 +458,9 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     if (template) return `lib:${template.id}`;
     return this.facade.selectedFormatDetail()?.format_type ?? null;
   });
+
+  /** Keeps the history drawer mounted while a restored version is reloaded (it would close and reopen). */
+  protected readonly reloadingHistoryRef = signal<string | null>(null);
 
   protected readonly loading = computed(
     () => this.target().kind !== 'invalid' && !this.facade.draftDefinition() && !this.facade.editorError(),
@@ -871,7 +874,8 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   /** A version or the factory design was put back: reopen what is saved now. */
   protected onRestored(): void {
-    void this.open(this.target());
+    this.reloadingHistoryRef.set(this.historyRef());
+    void this.open(this.target()).finally(() => this.reloadingHistoryRef.set(null));
   }
 
   protected onAutoFix(rule: PrintAnnexValidationRule): void {
