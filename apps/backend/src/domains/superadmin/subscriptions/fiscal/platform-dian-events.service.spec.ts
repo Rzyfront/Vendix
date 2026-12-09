@@ -366,7 +366,28 @@ describe('PlatformDianEventsService (QUI-1188)', () => {
 
       const event = await svc.registerEvent(7, { event_code: '034' });
 
-      expect(event).toMatchObject({ status: 'error', dian_status_message: 'timeout of 30000ms exceeded' });
+      expect(event).toMatchObject({ status: 'error', dian_status_message: expect.stringContaining('timeout of 30000ms exceeded') });
+    });
+
+    // Real shape of a timeout / network error / DIAN unavailable: the SOAP client
+    // returns raw_response '' and sendDocumentEvent parses it to status 'unknown'.
+    it.each([
+      ['timeout (empty response)', ''],
+      ['SOAP fault without verdict', '<s:Envelope><s:Body><s:Fault><faultstring>Unauthorized</faultstring></s:Fault></s:Body></s:Envelope>'],
+    ])('stores a 034 without DIAN verdict (%s) as error, never rejected', async (_label, response_xml) => {
+      const { svc } = build({
+        query: dianEvents(['032', '2026-12-04']),
+        send: {
+          success: false, event_code: '034', dian_configuration_id: 3, cude: 'cude-x',
+          tracking_id: 'cude-x', status_code: 'unknown', message: 'Evento 034 rechazado',
+          request_xml: '<r/>', response_xml, errors: [],
+        },
+      });
+
+      const event = await svc.registerEvent(7, { event_code: '034' });
+
+      expect(event.status).toBe('error');
+      expect(event.dian_status_message).toMatch(/resultado.*desconocido/i);
     });
 
     it('answers 409 DIAN_EVENT_003 when a simultaneous 034 already created the row', async () => {
@@ -477,7 +498,9 @@ describe('PlatformDianEventsService (QUI-1188)', () => {
         query: dianEvents(['032', '2026-12-04']),
         send: {
           success: false, event_code: '034', dian_configuration_id: 3, cude: 'cude-x',
-          status_code: '99', message: 'Rechazado', request_xml: '<r/>', errors: [{ code: 'R1', message: 'x' }],
+          status_code: '99', message: 'Rechazado', request_xml: '<r/>',
+          response_xml: '<s:Envelope><s:Body><b:StatusCode>99</b:StatusCode></s:Body></s:Envelope>',
+          errors: [{ code: 'R1', message: 'x' }],
         },
       });
 
@@ -496,7 +519,7 @@ describe('PlatformDianEventsService (QUI-1188)', () => {
 
       const event = await svc.registerEvent(7, { event_code: '034' });
 
-      expect(event).toMatchObject({ status: 'error', dian_status_message: 'sin certificado', cude: null });
+      expect(event).toMatchObject({ status: 'error', dian_status_message: expect.stringContaining('sin certificado'), cude: null });
     });
   });
 });

@@ -91,6 +91,31 @@ export function tacitAcceptanceNote(args: {
   );
 }
 
+/** `StatusCode` values that are not a DIAN verdict (transport or parse outcome). */
+const NO_VERDICT_STATUS_CODES = new Set([
+  'unknown',
+  'PARSE_ERROR',
+  'TIMEOUT',
+  'NETWORK_ERROR',
+  'DIAN_UNAVAILABLE',
+]);
+
+/**
+ * True only when DIAN answered the 034 with a verdict: a SOAP envelope with a
+ * real `StatusCode`. Presence of text alone proves nothing (a timeout yields
+ * status 'unknown' and an empty response).
+ */
+export function hasDianVerdict(
+  result: { status_code?: string | null; response_xml?: string | null } | null,
+): boolean {
+  const status_code = result?.status_code?.trim();
+  return (
+    Boolean(result?.response_xml?.includes('Envelope')) &&
+    Boolean(status_code) &&
+    !NO_VERDICT_STATUS_CODES.has(status_code as string)
+  );
+}
+
 const EVENT_SELECT = {
   id: true,
   event_code: true,
@@ -282,16 +307,22 @@ export class PlatformDianEventsService {
       );
     }
 
-    // "Rejected" only when DIAN actually answered with a verdict. A timeout or
-    // transport failure comes back as success=false with a bare error message and
-    // no DIAN response: the outcome is unknown, so it is an `error` (a retry
-    // syncs first and picks up a 034 DIAN did register).
-    const dian_answered = Boolean(result?.status_code || result?.response_xml);
+    // "Rejected" only when DIAN actually answered with a verdict. On a timeout,
+    // network error or DIAN outage the SOAP client does not throw: it returns an
+    // empty raw response that `sendDocumentEvent` parses to status 'unknown'
+    // (likewise a SOAP fault carries no StatusCode). The outcome is then unknown
+    // — DIAN may have registered it — so it is an `error`; a retry syncs first
+    // and picks up a 034 DIAN did register.
+    const dian_answered = hasDianVerdict(result);
     const status = result?.success
       ? PLATFORM_DIAN_EVENT_STATUS.ACCEPTED
-      : result && dian_answered
+      : dian_answered
         ? PLATFORM_DIAN_EVENT_STATUS.REJECTED
         : PLATFORM_DIAN_EVENT_STATUS.ERROR;
+    const status_message =
+      result?.success || dian_answered
+        ? (result?.message ?? null)
+        : `Sin veredicto de la DIAN (${failure ?? result?.message ?? 'sin respuesta'}): el resultado del envío es desconocido. Al reintentar se consulta primero la DIAN.`;
     const now = new Date();
 
     const persisted = await this.prisma.withoutScope().platform_dian_events.update({
@@ -304,7 +335,7 @@ export class PlatformDianEventsService {
         status,
         event_date: result?.success ? new Date(`${today}T00:00:00.000Z`) : null,
         dian_status_code: result?.status_code ?? null,
-        dian_status_message: result?.message ?? failure,
+        dian_status_message: status_message,
         request_xml: result?.request_xml ?? null,
         response_xml: result?.response_xml ?? null,
         issued_at: result?.success ? now : null,
