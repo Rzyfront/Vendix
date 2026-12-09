@@ -25,6 +25,7 @@ import {
   markLegacyIssues,
   MAX_REPORTED_ISSUES,
   NESTED_EACH_MESSAGE,
+  STRAY_ELSE_MESSAGE,
   NESTED_IF_MESSAGE,
   outOfScopeVariableMessage,
   strayCloseMessage,
@@ -120,6 +121,20 @@ describe('Validación de variables de impresión', () => {
         '{{store.name}} {{ customer.name }} {{money totals.grand_total}} ' +
           '{{#if document.table_number}}Mesa {{document.table_number}}{{else}}Sin mesa{{/if}} {{#if !customer.email}}-{{/if}}',
       ),
+    ).toEqual([]);
+  });
+
+  it('r9 H3 · {{else}} fuera de un {{#if}} o repetido en el mismo {{#if}} se marca antes de guardar', () => {
+    expect(invalid('{{#each items}}{{product_name}}{{else}}Sin productos{{/each}}').map((i) => i.message)).toEqual([
+      STRAY_ELSE_MESSAGE,
+    ]);
+    expect(invalid('{{#if store.name}}A{{else}}B{{ else }}C{{/if}}').map((i) => i.message)).toEqual([
+      STRAY_ELSE_MESSAGE,
+    ]);
+    expect(invalid('Hola {{else}}').map((i) => i.message)).toEqual([STRAY_ELSE_MESSAGE]);
+    // An `{{#if}}` inside a list keeps its own `{{else}}`; each `{{#if}}` has one.
+    expect(
+      invalid('{{#each items}}{{#if product_name}}A{{else}}B{{/if}}{{/each}}{{#if store.name}}C{{else}}D{{/if}}'),
     ).toEqual([]);
   });
 
@@ -535,6 +550,14 @@ describe('assertTemplateVariablesValid (D11: 422 con la lista)', () => {
     ]);
     expect(() => assertTemplateVariablesValid(marked)).toThrow('La variable «c.d» no existe');
     expect(() => assertTemplateVariablesValid(markLegacyIssues(baseline, baseline))).not.toThrow();
+  });
+
+  it('r9 H12 · cuando no todo son variables inexistentes, el 422 cuenta problemas y dice el primero', () => {
+    const issues = findInvalidPrintVariables(catalog, 'custom_template', '{{#if a.b}}x {{/each}}');
+    expect(issues.length).toBe(3);
+    expect(() => assertTemplateVariablesValid(issues)).toThrow(
+      `Hay 3 problemas en las variables. El primero: ${issues[0].message} Corrígelos antes de guardar.`,
+    );
   });
 
   it('varias variables: un mensaje con todas, sin repetir', () => {

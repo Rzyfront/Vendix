@@ -65,6 +65,11 @@ export function unknownVariableMessage(channel: TemplateVariableChannel, key: st
   return `La variable «${key}» no existe para ${CHANNEL_NOUN[channel]}.`;
 }
 
+/** True for an issue built with `unknownVariableMessage` (a variable not in the catalog). */
+function isUnknownVariableIssue(item: TemplateVariableIssue): boolean {
+  return /^La variable «[\s\S]*» no existe para /.test(item.message);
+}
+
 /**
  * Line starts of the text being validated, computed once per text and
  * searched in O(log n) per issue. Slicing the text up to each issue made a
@@ -195,6 +200,9 @@ export function unclosedBlockMessage(kind: 'if' | 'each', tag: string): string {
   return `El bloque «${tag}» no está cerrado: agrega {{/${kind}}} donde termina.`;
 }
 
+export const STRAY_ELSE_MESSAGE =
+  'Sobra un {{else}}: solo puede ir una vez dentro de un {{#if}} abierto (en una lista {{#each}} no tiene efecto).';
+
 export function strayCloseMessage(kind: 'if' | 'each'): string {
   return `Sobra un {{/${kind}}}: no hay un {{#${kind}}} abierto que cierre.`;
 }
@@ -230,7 +238,7 @@ export function findInvalidPrintVariables(
   // `{{#each}}` (or the other way round) is supported.
   // Every block must be closed in order, as `validateSyntax` demands at
   // print time: what saves here always compiles.
-  const blocks: { kind: 'if' | 'each'; at: number; tag: string }[] = [];
+  const blocks: { kind: 'if' | 'each'; at: number; tag: string; hasElse?: boolean }[] = [];
   let openEach = 0;
   const ifOpenInCurrentEach = (): boolean => {
     for (let i = blocks.length - 1; i >= 0; i--) {
@@ -258,7 +266,15 @@ export function findInvalidPrintVariables(
       if (check(body, at) && !SAFE_HTML_PRINT_PATHS.has(body)) issues.push(issue(field, text, at, body, unescapedVariableMessage(body)));
       continue;
     }
-    if (body === 'else') continue;
+    if (body === 'else') {
+      // The compiler reads `{{else}}` only as the one branch of an `{{#if}}`;
+      // anywhere else it prints as an empty variable (`{{#each}}…{{else}}` would
+      // print the fallback after every row).
+      const open = blocks[blocks.length - 1];
+      if (open?.kind === 'if' && !open.hasElse) open.hasElse = true;
+      else issues.push(issue(field, text, at, match[0], STRAY_ELSE_MESSAGE));
+      continue;
+    }
     if (body === '/if') {
       if (blocks[blocks.length - 1]?.kind === 'if') blocks.pop();
       else issues.push(issue(field, text, at, match[0], strayCloseMessage('if')));
@@ -482,9 +498,14 @@ export function assertTemplateVariablesValid(allIssues: TemplateVariableIssue[])
   const issues = allIssues.filter((item) => !item.legacy);
   if (!issues.length) return;
   const keys = [...new Set(issues.map((item) => item.key))];
-  const message =
-    issues.length === 1
-      ? issues[0].message
-      : `Hay ${keys.length === 1 ? 'una variable que no existe' : `${keys.length} variables que no existen`}: ${namedKeys(keys)}. Corrígelas antes de guardar.`;
+  let message: string;
+  if (issues.length === 1) {
+    message = issues[0].message;
+  } else if (issues.every(isUnknownVariableIssue)) {
+    message = `Hay ${keys.length === 1 ? 'una variable que no existe' : `${keys.length} variables que no existen`}: ${namedKeys(keys)}. Corrígelas antes de guardar.`;
+  } else {
+    // Unclosed blocks, stray tags… are not "variables that do not exist".
+    message = `Hay ${issues.length} problemas en las variables. El primero: ${issues[0].message} Corrígelos antes de guardar.`;
+  }
   throw new VendixHttpException(ErrorCodes.TEMPLATE_VARIABLE_INVALID_001, message, capIssues(issues));
 }
