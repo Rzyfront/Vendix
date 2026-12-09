@@ -1124,6 +1124,50 @@ describe('VexDesignChatPanelComponent · saldo de IA y vista previa (QUI-1199 P1
     expect(fixture.nativeElement.textContent).not.toContain('No pude obtener respuesta del sistema');
   });
 
+  it('r9 H14 · con una propuesta pendiente, el saldo agotado a mitad de turno no dice que no hubo cambios', async () => {
+    await setup();
+    fixture.componentInstance.sendPrompt('Rediseña el correo');
+    stream$.next({
+      type: 'design_draft',
+      app_kind: 'quotation',
+      op: 'set_theme',
+      document: baseDraft(),
+      summary: 'Encabezado nuevo',
+      history_depth: 1,
+      can_discard: true,
+    } as VexDesignStreamChunk);
+    stream$.next({ type: 'done', execution: { outcome: 'failed', error_code: 'AI_POOL_001' } });
+    await settle();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Dejé una propuesta lista, pero se agotó el cupo de IA antes de terminar.');
+    expect(text).not.toContain('No hice cambios');
+    expect(byTestId('vex-design-apply')).toBeTruthy();
+  });
+
+  it('r9 H14 · en un editor de plantillas, revertir lo aplicado se rotula como volver al diseño anterior sin guardar', async () => {
+    await setup();
+    fixture.componentRef.setInput('copy', { appliedDiscardTitle: 'Volver al diseño anterior (sin guardar; usa Historial para restaurar)' });
+    fixture.componentInstance.sendPrompt('Rediseña el correo');
+    stream$.next({
+      type: 'design_draft',
+      app_kind: 'quotation',
+      op: 'set_theme',
+      document: baseDraft(),
+      summary: 'Encabezado nuevo',
+      history_depth: 1,
+      can_discard: true,
+    } as VexDesignStreamChunk);
+    stream$.next({ type: 'done' });
+    await settle();
+    (byTestId('vex-design-apply') as HTMLButtonElement).click();
+    await settle();
+
+    expect((byTestId('vex-design-discard') as HTMLButtonElement).title).toBe(
+      'Volver al diseño anterior (sin guardar; usa Historial para restaurar)',
+    );
+  });
+
   it('un error AI_POOL_001 dentro del stream también lleva al estado sin saldo', async () => {
     await setup();
     fixture.componentInstance.sendPrompt('Rediseña el correo');

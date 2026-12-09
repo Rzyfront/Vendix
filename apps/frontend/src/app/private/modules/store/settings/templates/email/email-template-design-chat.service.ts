@@ -91,6 +91,7 @@ export const EMAIL_TEMPLATE_DESIGN_CHAT_COPY: VexDesignChatCopy = {
     'Vex usa solo las variables del catálogo de correo y componentes seguros. Cada propuesta se ve primero en la vista previa: tú decides si la aplicas o la descartas.',
   placeholder: 'Ej: Agrega un bloque de redes sociales y cambia el botón a verde…',
   notice: 'Al aplicar una propuesta se guarda como una versión nueva; puedes volver atrás desde Historial.',
+  appliedDiscardTitle: 'Volver al diseño anterior (sin guardar; usa Historial para restaurar)',
   toolLabels: {
     vex_email_read: 'Leyendo la plantilla…',
     vex_email_apply: 'Validando el correo…',

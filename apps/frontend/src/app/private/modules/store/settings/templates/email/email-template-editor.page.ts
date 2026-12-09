@@ -634,7 +634,10 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     ...EMAIL_TEMPLATE_DESIGN_CHAT_COPY,
     ...(this.templateId()
       ? {}
-      : { notice: 'Al aplicar una propuesta queda en el editor; guarda la plantilla para conservarla.' }),
+      : {
+          notice: 'Al aplicar una propuesta queda en el editor; guarda la plantilla para conservarla.',
+          appliedDiscardTitle: undefined,
+        }),
   }));
   /** «Sin guardar» from before the proposal on screen, put back when it is discarded. */
   private dirtyBeforeVex = false;

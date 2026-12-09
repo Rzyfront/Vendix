@@ -60,6 +60,8 @@ const DESIGN_TURN_PREFIX = 'vex-design-msg:';
 /** Code of the 429 the backend sends when the store's AI pool is exhausted. */
 export const AI_POOL_EXHAUSTED_CODE = 'AI_POOL_001';
 /** Shown when the AI balance runs out while Vex is working on a turn. */
+export const AI_POOL_PROPOSAL_READY_MESSAGE =
+  'Dejé una propuesta lista, pero se agotó el cupo de IA antes de terminar.';
 export const AI_POOL_MID_TURN_MESSAGE = 'Tu tienda alcanzó el tope de IA de su plan mientras Vex trabajaba.';
 export type { VexDesignAiBalance } from './vex-design-ai-balance.component';
 
@@ -139,6 +141,12 @@ export interface VexDesignChatCopy {
    * D14: saves a version) or a channel rule (WhatsApp: Meta approval again).
    */
   notice?: string;
+  /**
+   * Title of the button that reverts an already applied change when the
+   * editor saved a version on «Aplicar» (template editors): it only moves the
+   * editor back, the saved version stays in Historial.
+   */
+  appliedDiscardTitle?: string;
 }
 
 const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
@@ -397,7 +405,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
                           ? 'Descarta primero el cambio más reciente'
                           : proposal.status === 'pending'
                             ? 'Descartar esta propuesta sin cambiar el borrador'
-                            : 'Revertir este cambio en el borrador'
+                            : (copy()?.appliedDiscardTitle ?? 'Revertir este cambio en el borrador')
                       "
                       (click)="discardProposal(msg.id)"
                       data-testid="vex-design-discard"
@@ -1462,7 +1470,11 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
     this.updateMessage(messageId, (msg) => ({
       ...msg,
       streaming: false,
-      content: msg.content || 'No hice cambios: tu tienda no tiene cupo de IA disponible ahora.',
+      // A proposal already waiting in this turn must not sit next to «no hice cambios».
+      content:
+        msg.proposal?.status === 'pending'
+          ? AI_POOL_PROPOSAL_READY_MESSAGE
+          : msg.content || 'No hice cambios: tu tienda no tiene cupo de IA disponible ahora.',
     }));
     this.liveStatus.set(`Sin cupo de IA: ${message}`);
     void this.refreshAiPool();
