@@ -244,6 +244,8 @@ export interface PrintTemplate {
   definition: PrintFormatDefinition;
   is_system: boolean;
   is_shared: boolean;
+  /** The store that owns it; null for system and organization templates (QUI-1199). */
+  store_id?: number | null;
   created_at: string;
   updated_at: string;
   author?: {

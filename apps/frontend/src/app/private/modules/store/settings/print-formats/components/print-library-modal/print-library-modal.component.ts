@@ -43,7 +43,7 @@ const USE_ACTION = { id: 'use', label: 'Usar esta plantilla', icon: 'download' }
       [(isOpen)]="isOpen"
       size="xl"
       title="Usar otra plantilla"
-      subtitle="Elige una plantilla de Vendix o de tu organización para este formato."
+      subtitle="Elige una plantilla de Vendix, de tu tienda o de tu organización para este formato."
     >
       <div class="max-h-[70vh] overflow-y-auto p-1" data-testid="print-library-body">
         @if (facade.libraryLoading()) {
@@ -63,7 +63,7 @@ const USE_ACTION = { id: 'use', label: 'Usar esta plantilla', icon: 'download' }
             size="sm"
             icon="inbox"
             title="No hay otras plantillas para este formato"
-            description="Cuando tu organización o Vendix agreguen plantillas para este formato, aparecerán aquí."
+            description="Cuando tu tienda, tu organización o Vendix agreguen plantillas para este formato, aparecerán aquí."
             [showActionButton]="false"
           />
         } @else {
@@ -114,7 +114,8 @@ export class PrintLibraryModalComponent {
   protected readonly templates = computed<PrintTemplate[]>(() => this.facade.libraryTemplates());
 
   protected originOf(template: PrintTemplate): string {
-    return template.is_system ? 'Plantilla de Vendix' : 'Plantilla de la organización';
+    if (template.is_system) return 'Plantilla de Vendix';
+    return template.store_id != null ? 'Plantilla de esta tienda' : 'Plantilla de la organización';
   }
 
   protected badgesOf(template: PrintTemplate): TemplateCardBadge[] {
