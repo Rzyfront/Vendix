@@ -1651,7 +1651,6 @@ export class PosCheckoutShellComponent {
    * Índice del primer paso que el pedido programado no deja abandonar: Cliente
    * sin cliente o sin día/franja. -1 cuando no bloquea.
    */
-
   private scheduledBlockIndex(): number {
     if (!this.scheduledActive()) return -1;
     const keys = this.stepKeys();
