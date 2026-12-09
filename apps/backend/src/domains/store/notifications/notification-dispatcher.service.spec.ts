@@ -325,6 +325,17 @@ describe('NotificationDispatcher.notify', () => {
       expect(notificationsCreate.mock.calls[0][0].data.data).not.toHaveProperty('sound');
     });
 
+    it('flujo de campana sin sonido (asientos con error) con destinatarios elegidos: solo la fila, sin SSE ni push, como su emisor', async () => {
+      const { dispatcher, sse, push, notificationsCreate } = build({
+        flow: { flow_key: 'accounting_entry_failures', email_enabled: false, hub_email: false },
+      });
+      const [result] = await dispatcher.notify(input({ type: 'weekly_report', data: { flow_variant: 'accounting_entry_failures' } }));
+      expect(notificationsCreate).toHaveBeenCalledTimes(1);
+      expect(sse.pushToUser).not.toHaveBeenCalled();
+      expect(push.sendToUser).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ status: 'delivered', push: false });
+    });
+
     it('copias de un aviso dirigido: además de su persona, los roles y personas elegidos (S8.4)', async () => {
       const { dispatcher, classify, userIdsByRoles, sse } = build({
         recipients: [staff(1), staff(5), staff(8)],

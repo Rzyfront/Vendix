@@ -16,7 +16,9 @@ import {
   NotificationFlowPolicyService,
   NotificationFlowRecipientsOverride,
   liveSoundPayload,
+  offersNoSound,
 } from './flows/notification-flow-policy.service';
+import { getNotificationFlow } from './flows/notification-flow-catalog';
 
 /** How long the whole-staff list of a broadcast e-mail is reused. */
 export const BROADCAST_TARGETS_TTL_MS = 10_000;
@@ -219,13 +221,20 @@ export class NotificationDispatcher {
           )
         : false;
 
+      // A staff bell without sound (`bell_sound: false`) is one its emitter
+      // always wrote as a bare row, without stream nor push: chosen
+      // recipients keep that same channel (QUI-1196).
+      const definition = flow.flow_key ? getNotificationFlow(flow.flow_key) : undefined;
+      const rowOnly = definition !== undefined && offersNoSound(definition);
+
       const delivered: NotifyRecipientResult[] = [];
       for (const recipient of eligible.values()) {
         delivered.push(
           await this.deliverTo(input, type, flow.flow_key, recipient, {
             in_app: flow.in_app,
+            row_only: rowOnly,
             sound_id: flow.sound_id,
-            push: prefs.get(recipient.user_id)?.push ?? true,
+            push: !rowOnly && (prefs.get(recipient.user_id)?.push ?? true),
             email: wantsEmail(recipient.user_id),
             emailCapable,
             storeEmail,
@@ -426,6 +435,8 @@ export class NotificationDispatcher {
     recipient: NotificationRecipient,
     channels: {
       in_app: boolean;
+      /** Solo la fila de la campana, sin SSE ni push (flujo sin sonido). */
+      row_only?: boolean;
       /** Sonido efectivo del flujo (S6.3); `null` = sin sonido, `undefined` = el de la tienda, desconocido. */
       sound_id: string | null | undefined;
       push: boolean;
@@ -454,15 +465,17 @@ export class NotificationDispatcher {
         },
       });
 
-      this.sse_service.pushToUser(store_id, user_id, {
-        id: notification.id,
-        type: notification.type,
-        title: notification.title,
-        body: notification.body,
-        data: notification.data,
-        created_at: notification.created_at.toISOString(),
-        ...liveSoundPayload(channels.sound_id),
-      });
+      if (!channels.row_only) {
+        this.sse_service.pushToUser(store_id, user_id, {
+          id: notification.id,
+          type: notification.type,
+          title: notification.title,
+          body: notification.body,
+          data: notification.data,
+          created_at: notification.created_at.toISOString(),
+          ...liveSoundPayload(channels.sound_id),
+        });
+      }
 
       if (channels.push) {
         // Fire-and-forget, igual que antes: el push nunca bloquea ni lanza.
