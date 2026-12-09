@@ -718,6 +718,27 @@ describe('NotificationsEventsListener.handleOrderStatusChanged', () => {
       { order_id: 10, order_number: 'SVC-1' },
     );
   });
+
+  it.each([
+    ['cancelled', 'cancelled'],
+    ['refunded', 'refunded'],
+  ])('QUI-1196: a %s order goes through its own flow, with the same text as before', async (new_state, variant) => {
+    const { listener, notificationsService } = build();
+    await listener.handleOrderStatusChanged({
+      store_id: 1,
+      order_id: 10,
+      order_number: 'SVC-1',
+      old_state: 'processing',
+      new_state,
+    } as any);
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+      1,
+      'order_status_change',
+      'Estado de Orden Actualizado',
+      `Orden #SVC-1: processing → ${new_state}`,
+      { order_id: 10, order_number: 'SVC-1', flow_variant: variant },
+    );
+  });
 });
 
 describe('NotificationsEventsListener — customer order notifications (QUI-854)', () => {

@@ -329,10 +329,24 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'order_status_change',
     'sales',
     'Cambios de estado de orden',
-    'Cuando una orden avanza o retrocede: confirmada, despachada, entregada, anulada.',
+    'Cuando una orden avanza o retrocede: confirmada, despachada, entregada. Las canceladas y las reembolsadas tienen su propio aviso.',
     {
-      keywords: ['estado', 'cancelada', 'cancelación', 'anulada', 'devolución', 'entregada', 'despachada'],
+      keywords: ['estado', 'confirmada', 'entregada', 'despachada', 'avance'],
       user_preference: { group: 'sales', kind: 'broadcast' },
+    },
+  ),
+  admin('order_cancelled_staff', 'sales', 'Orden cancelada', 'Cuando una orden pasa a cancelada o anulada.', {
+    keywords: ['cancelada', 'cancelación', 'anulada', 'anulación', 'orden', 'pedido'],
+    match: [{ type: 'order_status_change', variant: 'cancelled' }],
+  }),
+  admin(
+    'order_refunded_staff',
+    'sales',
+    'Devolución o reembolso',
+    'Cuando una orden queda reembolsada por completo.',
+    {
+      keywords: ['devolución', 'reembolso', 'reembolsada', 'refund', 'orden', 'pedido'],
+      match: [{ type: 'order_status_change', variant: 'refunded' }],
     },
   ),
   admin(

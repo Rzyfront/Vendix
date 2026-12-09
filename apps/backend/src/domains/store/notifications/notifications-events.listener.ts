@@ -226,7 +226,13 @@ export class NotificationsEventsListener {
       'order_status_change',
       'Estado de Orden Actualizado',
       `Orden #${event.order_number}: ${event.old_state} → ${event.new_state}`,
-      { order_id: event.order_id, order_number: event.order_number },
+      {
+        order_id: event.order_id,
+        order_number: event.order_number,
+        // QUI-1196: cancelled and refunded orders have their own staff flow.
+        ...(event.new_state === 'cancelled' && { flow_variant: 'cancelled' }),
+        ...(event.new_state === 'refunded' && { flow_variant: 'refunded' }),
+      },
     );
 
     // QUI-854 — the storefront bell only shows notifications targeted at the
