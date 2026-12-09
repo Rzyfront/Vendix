@@ -45,6 +45,7 @@ function build(settings: Record<string, unknown> = {}, receipt: Record<string, u
   const prisma: any = {
     payment_ai_analyses: {
       findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({ id: 55 }),
       update: jest.fn().mockResolvedValue({ id: 55 }),
     },
@@ -344,15 +345,15 @@ describe('PaymentAiQueryService.reanalyze', () => {
     // H1 r2: la lectura pedida queda escrita antes de encolar, con la llave que tomará el trabajo.
     expect(t.prisma.payment_ai_analyses.create).toHaveBeenCalledWith({
       data: {
-        store_id: STORE, kind: 'receipt_read', dedup_key: 'read:order_payment:10:manual:n0nce000',
+        store_id: STORE, kind: 'receipt_read', dedup_key: 'read:order_payment:10:manual:m0',
         source_type: 'order_payment', source_id: 10, status: 'pending', attempts: 0, manual: true, requested_by_user_id: 7,
       },
       select: { id: true },
     });
     expect(t.prisma.payment_ai_analyses.create.mock.invocationCallOrder[0]).toBeLessThan(t.queue.enqueue.mock.invocationCallOrder[0]);
     expect(t.queue.enqueue).toHaveBeenCalledWith(
-      { kind: 'payment', store_id: STORE, organization_id: 1, ref: 'order_payment:10', manual: true, nonce: 'n0nce000', requested_by: 7 },
-      '100|pay|order_payment|10|manual|n0nce000',
+      { kind: 'payment', store_id: STORE, organization_id: 1, ref: 'order_payment:10', manual: true, nonce: 'm0', requested_by: 7 },
+      '100|pay|order_payment|10|manual|m0',
     );
   });
 });
@@ -373,6 +374,52 @@ describe('PaymentAiQueryService.reanalyze (H1 r2)', () => {
     t.pool.check.mockResolvedValue({ allowed: false });
     await t.service.reanalyze('order_payment:10', true);
     expect(t.prisma.payment_ai_analyses.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('PaymentAiQueryService.reanalyze (H5 r4): un solo pedido manual a la vez', () => {
+  it('con una lectura manual en curso responde pending sin crear, encolar ni consultar el saldo', async () => {
+    for (const status of ['pending', 'running']) {
+      const t = build();
+      t.prisma.payment_ai_analyses.findFirst.mockResolvedValue({ id: 41, status, updated_at: new Date() });
+      expect(await t.service.reanalyze('order_payment:10', true)).toEqual({ status: 'pending' });
+      expect(t.prisma.payment_ai_analyses.findFirst).toHaveBeenCalledWith({
+        where: { source_type: 'order_payment', source_id: 10, kind: 'receipt_read', manual: true },
+        orderBy: { id: 'desc' },
+        select: { id: true, status: true, updated_at: true },
+      });
+      expect(t.prisma.payment_ai_analyses.create).not.toHaveBeenCalled();
+      expect(t.queue.enqueue).not.toHaveBeenCalled();
+      expect(t.pool.check).not.toHaveBeenCalled();
+    }
+  });
+
+  it('la llave sale de la última lectura manual: terminada o abandonada, se pide otra nueva', async () => {
+    for (const last of [
+      { id: 41, status: 'done', updated_at: new Date() },
+      { id: 41, status: 'pending', updated_at: new Date(Date.now() - 60 * 60 * 1000) },
+    ]) {
+      const t = build();
+      t.prisma.payment_ai_analyses.findFirst.mockResolvedValue(last);
+      expect(await t.service.reanalyze('order_payment:10', true)).toEqual({ status: 'pending' });
+      expect(t.prisma.payment_ai_analyses.create.mock.calls[0][0].data.dedup_key).toBe('read:order_payment:10:manual:m41');
+      expect(t.queue.enqueue.mock.calls[0][1]).toBe('100|pay|order_payment|10|manual|m41');
+    }
+  });
+
+  it('dos pedidos simultáneos: el segundo choca en la llave única y responde pending sin encolar', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.create.mockRejectedValue(Object.assign(new Error('unique'), { code: 'P2002' }));
+    expect(await t.service.reanalyze('order_payment:10', true)).toEqual({ status: 'pending' });
+    expect(t.queue.enqueue).not.toHaveBeenCalled();
+    expect(t.prisma.payment_ai_analyses.update).not.toHaveBeenCalled();
+  });
+
+  it('otro error al crear la fila sube tal cual', async () => {
+    const t = build();
+    t.prisma.payment_ai_analyses.create.mockRejectedValue(new Error('db down'));
+    await expect(t.service.reanalyze('order_payment:10', true)).rejects.toThrow('db down');
+    expect(t.queue.enqueue).not.toHaveBeenCalled();
   });
 });
 

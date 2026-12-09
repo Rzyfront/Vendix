@@ -248,28 +248,51 @@ export class PaymentAiQueryService {
     const receipt = await this.receipts.load(parsed);
     if (!receipt.key) throw new VendixHttpException(ErrorCodes.PAYVAL_AI_NO_RECEIPT);
 
+    // H5 r4: un solo pedido manual a la vez por pago. Con uno en curso (otra
+    // pestaña, doble envío) se responde `pending` sin crear, encolar ni cobrar.
+    const lastManual = await this.prisma.payment_ai_analyses.findFirst({
+      where: { source_type: parsed.source_type, source_id: parsed.source_id, kind: 'receipt_read', manual: true },
+      orderBy: { id: 'desc' },
+      select: { id: true, status: true, updated_at: true },
+    });
+    if (
+      lastManual &&
+      (lastManual.status === 'pending' || lastManual.status === 'running') &&
+      Date.now() - lastManual.updated_at.getTime() < PAYMENT_AI_LIMITS.stale_claim_ms
+    ) {
+      return { status: 'pending' };
+    }
+
     const decision = await this.pool.check(storeId);
     if (!decision.allowed) return { status: 'no_balance' };
 
-    const nonce = PaymentAiOrchestratorService.newNonce();
+    // La llave sale de la última lectura manual: dos pedidos simultáneos que la
+    // vieron igual chocan en la llave única y solo uno encola (y cobra).
+    const nonce = `m${lastManual?.id ?? 0}`;
     const requestedBy = RequestContextService.getUserId() ?? null;
     // H1 r2: la lectura pedida queda escrita YA (`pending`, 0 intentos), así la
     // vista dice «Pendiente» desde el primer sondeo y no la lectura anterior.
     // El trabajo la toma con la misma llave (`claim`), sin crear otra.
-    const requested = await this.prisma.payment_ai_analyses.create({
-      data: {
-        store_id: storeId,
-        kind: 'receipt_read',
-        dedup_key: manualReadKey(parsed.source_type, parsed.source_id, nonce),
-        source_type: parsed.source_type,
-        source_id: parsed.source_id,
-        status: 'pending',
-        attempts: 0,
-        manual: true,
-        requested_by_user_id: requestedBy,
-      },
-      select: { id: true },
-    });
+    let requested: { id: number };
+    try {
+      requested = await this.prisma.payment_ai_analyses.create({
+        data: {
+          store_id: storeId,
+          kind: 'receipt_read',
+          dedup_key: manualReadKey(parsed.source_type, parsed.source_id, nonce),
+          source_type: parsed.source_type,
+          source_id: parsed.source_id,
+          status: 'pending',
+          attempts: 0,
+          manual: true,
+          requested_by_user_id: requestedBy,
+        },
+        select: { id: true },
+      });
+    } catch (e) {
+      if ((e as { code?: string } | null)?.code === 'P2002') return { status: 'pending' };
+      throw e;
+    }
     try {
       await this.queue.enqueue(
         {
