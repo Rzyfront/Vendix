@@ -64,7 +64,25 @@ export interface NotificationFlowWhatsappRestoredEvent {
   reason: NotificationFlowAttentionReason;
   /**
    * `template_not_approved`: templates approved again.
+   * `template_not_sendable`: templates whose files were saved again in Vendix.
    * `template_variables_unassigned`: templates whose variables were assigned again.
+   * A template event also checks again the flows of those templates waiting
+   * for `template_not_sendable`: any change to the template may have fixed it.
    */
   template_ids?: number[];
+}
+
+/**
+ * QUI-1196 · The settings API marked these flows «Requiere atención» while
+ * switching them on (their WhatsApp cannot go out). The mark is written with
+ * the switch, in the same transaction, so the screen shows it at once; this
+ * event, emitted after the commit, only tells the store administrators,
+ * as a degradation found elsewhere does.
+ */
+export const NOTIFICATION_FLOW_ATTENTION_MARKED = 'notification_flows.attention_marked';
+
+export interface NotificationFlowAttentionMarkedEvent {
+  store_id: number;
+  reason: NotificationFlowAttentionReason;
+  flow_keys: string[];
 }

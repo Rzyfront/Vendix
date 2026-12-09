@@ -19,6 +19,7 @@ import type {
   NotificationFlowTemplateBinding,
 } from '../notifications/flows/notification-flow.types';
 import {
+  WA_TEMPLATE_IN_REVIEW,
   connectedWhatsappChannelWhere,
   waFlowProblem,
 } from '../notifications/flows/notification-flow-whatsapp';
@@ -105,9 +106,6 @@ export interface CustomerFlowSendResult {
  * or under `notification_flow:<key>`. Never throws: a business flow must not
  * fail because a message could not go out.
  */
-/** Meta statuses of a template that was never approved yet: skipped without warning (D70). */
-const WA_TEMPLATE_IN_REVIEW = new Set(['PENDING', 'IN_APPEAL']);
-
 /** How long a degradation already marked is not announced again from sends. */
 const DEGRADED_REANNOUNCE_MS = 10 * 60 * 1000;
 /** Bound of the in-memory memo of announced degradations. */

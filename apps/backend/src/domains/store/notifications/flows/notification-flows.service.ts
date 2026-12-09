@@ -56,12 +56,15 @@ import {
 } from './notification-flow-policy.service';
 import { NOTIFICATION_FLOWS_ROUTE } from './notification-flow-attention.listener';
 import {
+  NOTIFICATION_FLOW_ATTENTION_MARKED,
   NOTIFICATION_FLOW_WHATSAPP_RESTORED,
+  type NotificationFlowAttentionMarkedEvent,
+  type NotificationFlowAttentionReason,
   type NotificationFlowWhatsappRestoredEvent,
 } from './notification-flow-attention.events';
 import {
   connectedWhatsappChannelWhere,
-  waFlowProblem,
+  waAttentionProblem,
   waTemplateBindingsWithSlots,
   waTemplateFlowVariablesComplete,
   waTemplateVariableSlots,
@@ -494,6 +497,7 @@ export class NotificationFlowsService {
       if (Object.keys(changes).length) await this.saveOverride(tx, store_id, flow.key, changes);
     });
     await this.policy.invalidate(store_id);
+    this.announceAttention(store_id, [{ flow_key: flow.key, changes }]);
 
     return this.toView(flow, await this.loadState());
   }
@@ -716,14 +720,39 @@ export class NotificationFlowsService {
   /**
    * Switching a customer flow on while its WhatsApp cannot go out (number
    * disconnected, template not approved, variables without data) marks it
-   * «Requiere atención» with that reason instead of sending nothing silently
-   *. Nothing when WhatsApp is off, unassigned or already marked.
+   * «Requiere atención» with that reason instead of sending nothing silently.
+   * Nothing when WhatsApp is off, unassigned, already marked or its template
+   * is still in Meta review (skipped silently at send time, D70).
    */
   private async attentionOnEnable(
     store_id: number,
     flow: NotificationFlowDefinition,
   ): Promise<OverrideChanges> {
     return (await this.attentionChecker(store_id, [flow]))(flow);
+  }
+
+  /**
+   * After the commit, tells the store administrators about the flows this
+   * change marked «Requiere atención» (one notice per reason), as a
+   * degradation found elsewhere does. The mark itself is already saved.
+   */
+  private announceAttention(
+    store_id: number,
+    saved: ReadonlyArray<{ flow_key: string; changes: OverrideChanges }>,
+  ): void {
+    const byReason = new Map<NotificationFlowAttentionReason, string[]>();
+    for (const { flow_key, changes } of saved) {
+      if (changes.needs_attention !== true || !changes.attention_reason) continue;
+      const reason = changes.attention_reason as NotificationFlowAttentionReason;
+      byReason.set(reason, [...(byReason.get(reason) ?? []), flow_key]);
+    }
+    for (const [reason, flow_keys] of byReason) {
+      this.events.emit(NOTIFICATION_FLOW_ATTENTION_MARKED, {
+        store_id,
+        reason,
+        flow_keys,
+      } satisfies NotificationFlowAttentionMarkedEvent);
+    }
   }
 
   /**
@@ -791,7 +820,7 @@ export class NotificationFlowsService {
       const override = overrideOf.get(flow.key);
       if (!assignment?.enabled || override?.whatsapp_enabled === false || override?.needs_attention) return {};
       const template = templateOf.get(assignment.template_id) ?? null;
-      const problem = waFlowProblem(flow, connected, template, override?.whatsapp_enabled === true);
+      const problem = waAttentionProblem(flow, connected, template, override?.whatsapp_enabled === true);
       return problem
         ? { needs_attention: true, attention_reason: problem, attention_since: new Date() }
         : {};
@@ -864,6 +893,7 @@ export class NotificationFlowsService {
         }
       });
       await this.policy.invalidate(store_id);
+      this.announceAttention(store_id, pending);
     }
     return result;
   }

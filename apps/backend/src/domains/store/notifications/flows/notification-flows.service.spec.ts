@@ -10,6 +10,7 @@ import {
 } from './notification-flow-catalog';
 import type { NotificationFlowDefinition } from './notification-flow.types';
 import { NotificationFlowsService } from './notification-flows.service';
+import { NOTIFICATION_FLOW_ATTENTION_MARKED } from './notification-flow-attention.events';
 
 const STORE = 7;
 const OTHER_STORE = 8;
@@ -772,6 +773,39 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
             attention_reason: 'template_not_approved',
             attention_since: expect.any(Date),
           });
+        });
+
+        it('la marca al encender avisa a los administradores después de guardar', async () => {
+          storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+          storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...APPROVED_WA, status: 'REJECTED' });
+          let committed = false;
+          const transaction = storePrisma.$transaction.getMockImplementation()!;
+          storePrisma.$transaction.mockImplementation(async (...args: unknown[]) => {
+            const result = await transaction(...args);
+            committed = true;
+            return result;
+          });
+          events.emit.mockImplementation((name: string) => {
+            if (name === NOTIFICATION_FLOW_ATTENTION_MARKED) expect(committed).toBe(true);
+          });
+          await service.update(WA_FLOW.key, { enabled: true });
+          expect(events.emit).toHaveBeenCalledWith(NOTIFICATION_FLOW_ATTENTION_MARKED, {
+            store_id: expect.any(Number),
+            reason: 'template_not_approved',
+            flow_keys: [WA_FLOW.key],
+          });
+        });
+
+        it('con la plantilla todavía en revisión de Meta no marca ni avisa (D70)', async () => {
+          storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
+          for (const status of ['PENDING', 'IN_APPEAL']) {
+            storePrisma.store_notification_flows.upsert.mockClear();
+            events.emit.mockClear();
+            storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...APPROVED_WA, status });
+            await service.update(WA_FLOW.key, { enabled: true });
+            expect(upserted()).not.toHaveProperty('needs_attention');
+            expect(events.emit).not.toHaveBeenCalledWith(NOTIFICATION_FLOW_ATTENTION_MARKED, expect.anything());
+          }
         });
 
         it('con el número desconectado queda en atención por desconexión', async () => {

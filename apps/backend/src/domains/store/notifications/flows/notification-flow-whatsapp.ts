@@ -221,3 +221,24 @@ export function waFlowProblem(
   }
   return null;
 }
+
+/** Meta statuses of a template still in review (never approved yet): skipped without warning (D70). */
+export const WA_TEMPLATE_IN_REVIEW: ReadonlySet<string> = new Set(['PENDING', 'IN_APPEAL']);
+
+/**
+ * `waFlowProblem` as «Requiere atención» sees it: a template still in Meta
+ * review is skipped silently at send time (D70), so it is not a reason to
+ * mark the flow or tell the administrators. Every other problem is.
+ */
+export function waAttentionProblem(
+  flow: NotificationFlowDefinition,
+  connected: boolean | ReadonlySet<number>,
+  template: WaFlowTemplateState | null,
+  check_variables: boolean,
+): NotificationFlowAttentionReason | null {
+  const problem = waFlowProblem(flow, connected, template, check_variables);
+  if (problem === 'template_not_approved' && template && WA_TEMPLATE_IN_REVIEW.has(template.status ?? '')) {
+    return null;
+  }
+  return problem;
+}

@@ -7,11 +7,13 @@ import {
   findCustomerFlowByTemplateScope,
   getNotificationFlow,
 } from './notification-flow-catalog';
-import { connectedWhatsappChannelWhere, waFlowProblem } from './notification-flow-whatsapp';
+import { connectedWhatsappChannelWhere, waAttentionProblem } from './notification-flow-whatsapp';
 import { NotificationFlowPolicyService } from './notification-flow-policy.service';
 import {
+  NOTIFICATION_FLOW_ATTENTION_MARKED,
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
   NOTIFICATION_FLOW_WHATSAPP_RESTORED,
+  type NotificationFlowAttentionMarkedEvent,
   type NotificationFlowAttentionReason,
   type NotificationFlowWhatsappDegradedEvent,
   type NotificationFlowWhatsappRestoredEvent,
@@ -31,6 +33,7 @@ const REASON_TEXT: Record<NotificationFlowAttentionReason, string> = {
 };
 
 type AttentionRow = { flow_key: string; whatsapp_enabled: boolean | null };
+type MarkedRow = AttentionRow & { attention_reason: string | null };
 
 /**
  * QUI-1196 · «Requiere atención» (S1.9, §S6.5). When WhatsApp of a customer
@@ -38,8 +41,10 @@ type AttentionRow = { flow_key: string; whatsapp_enabled: boolean | null };
  * the gate stops its WhatsApp, and tells the store administrators with one
  * `notification_flow_attention` notice. A flow switched off is marked too, so
  * it does not come back on silently without WhatsApp. A flow already
- * marked for the same reason is not marked or announced again. Email is never
- * touched. When a cause goes away (the template is approved again, the number
+ * marked is not announced again: when the cause of the same incident changes
+ * (variables, then the template) only the reason is updated, keeping when the
+ * problem started. A template still in Meta review is not a problem (D70).
+ * Email is never touched. When a cause goes away (the template is approved again, the number
  * reconnects, the variables are assigned again) the listener checks the flow
  * once more: with no cause left the attention is cleared and WhatsApp comes
  * back on its own (D70); with another cause still there the flow keeps its
@@ -75,14 +80,15 @@ export class NotificationFlowAttentionListener {
         candidates.map((flow_key) => ({ flow_key, whatsapp_enabled: switches.get(flow_key) ?? null })),
       );
       const marked = new Map<NotificationFlowAttentionReason, string[]>();
+      let changed = false;
       for (const flow_key of candidates) {
         const problem = current.get(flow_key) ?? null;
         if (!problem) continue;
-        if (await this.markAttention(event.store_id, flow_key, problem)) {
-          marked.set(problem, [...(marked.get(problem) ?? []), flow_key]);
-        }
+        const outcome = await this.markAttention(event.store_id, flow_key, problem);
+        if (outcome) changed = true;
+        if (outcome === 'marked') marked.set(problem, [...(marked.get(problem) ?? []), flow_key]);
       }
-      if (!marked.size) return;
+      if (!changed) return;
       await this.policy.invalidate(event.store_id);
       for (const [reason, flow_keys] of marked) await this.notify(event.store_id, reason, flow_keys);
     } catch (error) {
@@ -116,44 +122,45 @@ export class NotificationFlowAttentionListener {
         ];
         if (!flow_keys.length) return;
       }
-      const rows: AttentionRow[] = await this.prisma.store_notification_flows.findMany({
+      // A change to a template may also have fixed what kept it from being
+      // sent (its files): those flows are checked again with it.
+      const reasons =
+        event.reason === 'whatsapp_disconnected'
+          ? [event.reason]
+          : [...new Set<NotificationFlowAttentionReason>([event.reason, 'template_not_sendable'])];
+      const rows: MarkedRow[] = await this.prisma.store_notification_flows.findMany({
         where: {
           store_id: event.store_id,
           needs_attention: true,
-          attention_reason: event.reason,
+          attention_reason: { in: reasons },
           ...(flow_keys && { flow_key: { in: flow_keys } }),
         },
-        select: { flow_key: true, whatsapp_enabled: true },
+        select: { flow_key: true, whatsapp_enabled: true, attention_reason: true },
       });
       if (!rows.length) return;
 
       const remaining = await this.currentProblems(event.store_id, rows);
       let changed = false;
-      // Flows that now wait for another cause: the administrators are told,
-      // as when a flow is first marked.
-      const moved = new Map<NotificationFlowAttentionReason, string[]>();
+      // A flow that now waits for another cause is the same incident: only
+      // its reason changes, keeping `attention_since`, and nobody is told again.
       for (const row of rows) {
         const problem = remaining.get(row.flow_key) ?? null;
-        if (problem === event.reason) continue;
+        if (problem === row.attention_reason) continue;
         const { count } = await this.prisma.store_notification_flows.updateMany({
           // Only while it still waits for this reason: a person may have reviewed it meanwhile.
           where: {
             store_id: event.store_id,
             flow_key: row.flow_key,
             needs_attention: true,
-            attention_reason: event.reason,
+            attention_reason: row.attention_reason,
           },
           data: problem
             ? { attention_reason: problem }
             : { needs_attention: false, attention_reason: null, attention_since: null },
         });
-        if (count > 0) {
-          changed = true;
-          if (problem) moved.set(problem, [...(moved.get(problem) ?? []), row.flow_key]);
-        }
+        if (count > 0) changed = true;
       }
       if (changed) await this.policy.invalidate(event.store_id);
-      for (const [reason, flow_keys] of moved) await this.notify(event.store_id, reason, flow_keys);
     } catch (error) {
       this.logger.error(
         `Attention of store ${event.store_id} (${event.reason}) not cleared: ${(error as Error)?.message ?? error}`,
@@ -219,7 +226,7 @@ export class NotificationFlowAttentionListener {
       problems.set(
         row.flow_key,
         template_ids
-          .map((id) => waFlowProblem(flow, connected, byId.get(id) ?? null, check_variables))
+          .map((id) => waAttentionProblem(flow, connected, byId.get(id) ?? null, check_variables))
           .find((problem) => problem !== null) ?? null,
       );
     }
@@ -260,41 +267,59 @@ export class NotificationFlowAttentionListener {
   }
 
   /**
-   * Marks the flow unless it already waits for review for this same reason,
-   * or the store switched its WhatsApp off. True when it was marked now.
+   * Marks the flow unless the store switched its WhatsApp off. `marked` when
+   * it was not marked before (a new incident, announced). A flow already
+   * marked for another reason keeps `attention_since` and only takes the
+   * new reason: `moved`, nobody is told again. `null` = nothing changed.
    */
   private async markAttention(
     store_id: number,
     flow_key: string,
     reason: NotificationFlowAttentionReason,
-  ): Promise<boolean> {
+  ): Promise<'marked' | 'moved' | null> {
+    // `not: false` would also drop NULL (= WhatsApp as decided by its template).
+    const whatsappOn = { OR: [{ whatsapp_enabled: null }, { whatsapp_enabled: true }] };
     const data = { needs_attention: true, attention_reason: reason, attention_since: new Date() };
     const { count } = await this.prisma.store_notification_flows.updateMany({
-      where: {
-        store_id,
-        flow_key,
-        // `not: false` would also drop NULL (= WhatsApp as decided by its template).
-        AND: [
-          { OR: [{ whatsapp_enabled: null }, { whatsapp_enabled: true }] },
-          { OR: [{ needs_attention: false }, { attention_reason: { not: reason } }] },
-        ],
-      },
+      where: { store_id, flow_key, needs_attention: false, ...whatsappOn },
       data,
     });
-    if (count > 0) return true;
+    if (count > 0) return 'marked';
 
     const existing = await this.prisma.store_notification_flows.findFirst({
       where: { store_id, flow_key },
       select: { id: true },
     });
-    if (existing) return false;
+    if (existing) {
+      const moved = await this.prisma.store_notification_flows.updateMany({
+        where: { store_id, flow_key, needs_attention: true, attention_reason: { not: reason }, ...whatsappOn },
+        data: { attention_reason: reason },
+      });
+      return moved.count > 0 ? 'moved' : null;
+    }
     try {
       await this.prisma.store_notification_flows.create({ data: { store_id, flow_key, ...data } });
-      return true;
+      return 'marked';
     } catch (error) {
       // Another event marked it at the same time: that one announces it.
-      if ((error as { code?: string })?.code === 'P2002') return false;
+      if ((error as { code?: string })?.code === 'P2002') return null;
       throw error;
+    }
+  }
+
+  /**
+   * Flows the settings API marked while switching them on: the mark is
+   * already saved with the switch, so only the administrators are told.
+   */
+  @OnEvent(NOTIFICATION_FLOW_ATTENTION_MARKED, { async: true })
+  async announce(event: NotificationFlowAttentionMarkedEvent): Promise<void> {
+    if (!event?.store_id || !event.flow_keys?.length) return;
+    try {
+      await this.notify(event.store_id, event.reason, event.flow_keys);
+    } catch (error) {
+      this.logger.error(
+        `Attention notice of store ${event.store_id} (${event.reason}) not sent: ${(error as Error)?.message ?? error}`,
+      );
     }
   }
 
