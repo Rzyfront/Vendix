@@ -304,6 +304,16 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
       expect(charge).not.toHaveBeenCalled();
     });
 
+    it('r3: a delivery sale (deferred execution) also reads the missing quote again before emitting', () => {
+      const { step } = makeStep([noQuote]);
+      step.autoExecute = () => false;
+      step.paymentReady = { emit: jasmine.createSpy('paymentReady') };
+      step.cartService = { refreshMissingStationCharges: refreshTo(step, null, 1) };
+      step.onCollectorSubmit(cash);
+      expect(step.cartService.refreshMissingStationCharges).toHaveBeenCalledTimes(1);
+      expect(step.paymentReady.emit).not.toHaveBeenCalled();
+    });
+
     it('regression: once read, a station that asks nothing sends the sale once', () => {
       const { step, charge } = makeStep([noQuote]);
       const none = { ...freeLine, booking: { ...freeLine.booking, station_charge: { mode: 'none', min_amount: 0 } } };
