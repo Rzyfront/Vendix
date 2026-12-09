@@ -110,7 +110,7 @@ describe('NotificationFlowsComponent', () => {
       isSaving: signal(false),
       setFlowDraftCount: jasmine.createSpy('setFlowDraftCount'),
     };
-    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning', 'info']);
 
     TestBed.configureTestingModule({
       imports: [NotificationFlowsComponent],

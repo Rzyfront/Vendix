@@ -273,8 +273,30 @@ export class NotificationFlowsComponent implements OnInit {
   /** Module the store has active (store panel and industry; never the person's own panel). */
   private readonly isKeyActive = (key: string): boolean => this.menuFilter.isKeyActiveForStore(key);
 
-  readonly isFlowActiveInStore = (flow: NotificationFlow): boolean =>
-    isFlowModuleActive(flow, this.isKeyActive);
+  /**
+   * Keys of the flows whose module the store has active, computed once per
+   * list and store layer (each module key is asked to the store layer once),
+   * so rows, groups and group actions read a set instead of rebuilding it.
+   */
+  private readonly activeFlowKeys = computed<ReadonlySet<string>>(() => {
+    const known = new Map<string, boolean>();
+    const isKeyActive = (key: string): boolean => {
+      let active = known.get(key);
+      if (active === undefined) {
+        active = this.isKeyActive(key);
+        known.set(key, active);
+      }
+      return active;
+    };
+    return new Set(
+      (this.view()?.flows ?? []).filter((flow) => isFlowModuleActive(flow, isKeyActive)).map((flow) => flow.key),
+    );
+  });
+
+  readonly isFlowActiveInStore = (flow: NotificationFlow): boolean => this.activeFlowKeys().has(flow.key);
+
+  /** Row whose channel summary has keyboard focus: its tooltip shows the summary. */
+  readonly focusedChannels = signal<string | null>(null);
 
   /** Flows on the screen: the active modules, or all with «Mostrar también módulos no activos». */
   readonly screenFlows = computed<NotificationFlow[]>(() => {
@@ -526,7 +548,10 @@ export class NotificationFlowsComponent implements OnInit {
 
   /** Closing or reloading the tab with unsaved flow drafts: the browser asks first. */
   onBeforeUnload(event: BeforeUnloadEvent): void {
-    if (this.unsavedDraftCount() > 0) event.preventDefault();
+    if (this.unsavedDraftCount() === 0) return;
+    event.preventDefault();
+    // Older Chromium asks only when `returnValue` is set.
+    event.returnValue = '';
   }
 
   hasUnsavedDraft(flow: NotificationFlow): boolean {
@@ -548,8 +573,14 @@ export class NotificationFlowsComponent implements OnInit {
   }
 
   /** A flow of the group is still saving: the group action waits for it. */
+  /** Modules with a flow saving on its own. */
+  private readonly busyModules = computed<ReadonlySet<string>>(() => {
+    const busy = this.busyFlows();
+    return new Set((this.view()?.flows ?? []).filter((f) => busy.has(f.key)).map((f) => f.module));
+  });
+
   groupHasBusyFlow(module: string): boolean {
-    return (this.view()?.flows ?? []).some((f) => f.module === module && this.busyFlows().has(f.key));
+    return this.busyModules().has(module);
   }
 
   /**
@@ -809,14 +840,18 @@ export class NotificationFlowsComponent implements OnInit {
     const draft = this.bulkDraft(group.key);
     const action = this.bulkActions().find((a) => a.key === draft.action);
     if (!action) return;
-    const scope = bulkFlowScope(this.view()?.flows ?? [], group.key, this.isFlowActiveInStore, action.key);
-    if (!scope.flow_keys.length) return;
+    const targetSound = action.key === 'sound' ? draft.sound : undefined;
+    const scope = bulkFlowScope(this.view()?.flows ?? [], group.key, this.isFlowActiveInStore, action.key, targetSound);
+    if (!scope.flow_keys.length) {
+      this.toast.info(`Ningún aviso de «${group.label}» cambia con esta acción: ya están así.`);
+      return;
+    }
     const sound =
       action.key === 'sound'
         ? this.bulkSoundOptions().find((o) => o.value === draft.sound)?.label ?? ''
         : '';
     const visibleActiveCount = group.flows.filter(
-      (flow) => this.isFlowActiveInStore(flow) && bulkActionApplies(flow, action.key),
+      (flow) => this.isFlowActiveInStore(flow) && bulkActionApplies(flow, action.key, targetSound),
     ).length;
     const hiddenActiveCount = Math.max(0, scope.flow_keys.length - visibleActiveCount);
     this.pendingBulk.set({
@@ -893,14 +928,6 @@ export class NotificationFlowsComponent implements OnInit {
         },
         error: () => this.stale.set(true),
       });
-  }
-
-  /**
-   * «Volver a cargar» after a failed reload. «stale» stays until a read
-   * answers, so «Guardar Cambios» is not released by a read that fails.
-   */
-  reload(): void {
-    this.load();
   }
 }
 

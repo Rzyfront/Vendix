@@ -38,6 +38,7 @@ import {
   templateListState,
   whatsappEnableBlocker,
   whatsappVariablesSaveBlocker,
+  sameNumberIds,
 } from './notification-flow-state';
 import {
   FLOW_SOUND_DEFAULT,
@@ -264,8 +265,8 @@ export class NotificationFlowDetailComponent {
   readonly recipientsDirty = computed(() => {
     const saved = this.flow().recipients;
     return (
-      !sameIds(this.roleDraft(), saved?.role_ids ?? []) ||
-      !sameIds(this.userDraft(), saved?.user_ids ?? [])
+      !sameNumberIds(this.roleDraft(), saved?.role_ids ?? []) ||
+      !sameNumberIds(this.userDraft(), saved?.user_ids ?? [])
     );
   });
 
@@ -403,7 +404,7 @@ export class NotificationFlowDetailComponent {
 
   /** «Guardar variables» waits while a variable has no data of the notice. */
   readonly variablesSaveBlocker = computed(() =>
-    whatsappVariablesSaveBlocker(this.flow(), this.whatsappVariables()),
+    whatsappVariablesSaveBlocker(this.whatsappVariables()),
   );
 
   readonly variablesDirty = computed(() =>
@@ -527,10 +528,4 @@ export class NotificationFlowDetailComponent {
     if (id === this.whatsappTemplateId()) return;
     this.patch.emit({ whatsapp_template_id: id });
   }
-}
-
-function sameIds(a: readonly number[], b: readonly number[]): boolean {
-  if (a.length !== b.length) return false;
-  const set = new Set(b);
-  return a.every((id) => set.has(id));
 }

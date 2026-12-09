@@ -95,7 +95,8 @@ export interface NotificationFlowDraft {
   variables?: { savedKey: string; values: Record<string, string> };
 }
 
-function sameNumberIds(a: readonly number[], b: readonly number[]): boolean {
+/** Same ids, in any order. */
+export function sameNumberIds(a: readonly number[], b: readonly number[]): boolean {
   if (a.length !== b.length) return false;
   const set = new Set(b);
   return a.every((id) => set.has(id));
@@ -188,7 +189,6 @@ export function whatsappEnableBlocker(
  * variable needs data of the notice, with WhatsApp on or off.
  */
 export function whatsappVariablesSaveBlocker(
-  _flow: NotificationFlow,
   slots: readonly { assigned: boolean }[],
 ): string | null {
   const unassigned = slots.filter((slot) => !slot.assigned).length;
@@ -345,30 +345,36 @@ export function lockedFlowHint(
 
 /**
  * Whether a group action changes this flow, with the rules the server applies
- * to each flow of the group: a lock is never switched off, and a channel or
- * a sound the flow does not have is left as it is.
+ * to each flow of the group (a lock is never switched off, and a channel or a
+ * sound the flow does not have is left as it is) and its current value: a
+ * flow already in the target state does not change. `sound` is the sound the
+ * action would set; without it, any flow that takes a sound may change.
  */
 export function bulkActionApplies(
-  flow: Pick<NotificationFlow, 'audience' | 'lock' | 'channels' | 'takes_sound'>,
+  flow: Pick<
+    NotificationFlow,
+    'audience' | 'lock' | 'channels' | 'takes_sound' | 'enabled' | 'in_app' | 'email_enabled' | 'whatsapp_enabled' | 'sound'
+  >,
   action: NotificationFlowBulkActionKey,
+  sound?: string,
 ): boolean {
   switch (action) {
     case 'enable':
-      return true;
+      return !flow.enabled;
     case 'disable':
-      return !flow.lock;
+      return flow.enabled && !flow.lock;
     case 'in_app_on':
-      return flow.channels.in_app;
+      return flow.channels.in_app && !flow.in_app;
     case 'in_app_off':
-      return flow.channels.in_app && !flow.lock;
+      return flow.channels.in_app && flow.in_app && !flow.lock;
     case 'email_on':
-      return flow.channels.email;
+      return flow.channels.email && !flow.email_enabled;
     case 'email_off':
-      return flow.channels.email && !(flow.lock && flow.audience === 'customer');
+      return flow.channels.email && flow.email_enabled && !(flow.lock && flow.audience === 'customer');
     case 'whatsapp_off':
-      return flow.channels.whatsapp;
+      return flow.channels.whatsapp && flow.whatsapp_enabled;
     case 'sound':
-      return flow.takes_sound;
+      return flow.takes_sound && (sound === undefined || flow.sound !== sound);
   }
 }
 
@@ -384,10 +390,11 @@ export function bulkFlowScope(
   module: string,
   isFlowActiveInStore: (flow: NotificationFlow) => boolean,
   action?: NotificationFlowBulkActionKey,
+  sound?: string,
 ): { flow_keys: string[]; inactive: number; unaffected: number } {
   const group = flows.filter((flow) => flow.module === module);
   const active = group.filter(isFlowActiveInStore);
-  const flow_keys = active.filter((flow) => !action || bulkActionApplies(flow, action)).map((flow) => flow.key);
+  const flow_keys = active.filter((flow) => !action || bulkActionApplies(flow, action, sound)).map((flow) => flow.key);
   return { flow_keys, inactive: group.length - active.length, unaffected: active.length - flow_keys.length };
 }
 
@@ -467,7 +474,7 @@ export function bulkConfirmMessage(opts: {
   activeCount: number;
   hiddenActiveCount: number;
   inactiveCount: number;
-  /** Active flows of the group the action does not change (lock, no such channel or sound). */
+  /** Active flows of the group the action does not change (lock, no such channel or sound, already so). */
   unaffectedCount?: number;
 }): string {
   const action = `${opts.actionLabel}${opts.soundLabel ? `: ${opts.soundLabel}` : ''}`;
@@ -480,9 +487,9 @@ export function bulkConfirmMessage(opts: {
   const unaffectedCount = opts.unaffectedCount ?? 0;
   const unaffected =
     unaffectedCount === 1
-      ? ' Un aviso del grupo no cambia: tiene candado o no tiene ese canal.'
+      ? ' Un aviso del grupo no cambia: ya está así, tiene candado o no tiene ese canal.'
       : unaffectedCount > 1
-        ? ` ${unaffectedCount} avisos del grupo no cambian: tienen candado o no tienen ese canal.`
+        ? ` ${unaffectedCount} avisos del grupo no cambian: ya están así, tienen candado o no tienen ese canal.`
         : '';
   const inactive =
     opts.inactiveCount === 1

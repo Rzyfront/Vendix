@@ -16,7 +16,7 @@
     <app-alert-banner variant="warning" icon="alert-triangle" heading="Puede que veas datos desactualizados">
       No se pudo volver a leer la configuración después del último cambio. «Guardar Cambios» queda en espera hasta que
       vuelvas a cargarla.
-      <app-button bannerActions variant="outline" size="sm" (clicked)="reload()">
+      <app-button bannerActions variant="outline" size="sm" (clicked)="load()">
         <app-icon name="rotate-ccw" [size]="14" slot="icon" />
         Volver a cargar
       </app-button>
@@ -251,12 +251,21 @@
       </span>
     </app-tooltip>
   }
-  <!-- One keyboard stop per row: the summary reads every channel; each icon keeps its tooltip on hover. -->
+  <!-- One keyboard stop per row: the summary reads every channel and shows as a tooltip
+       on focus; each icon keeps its own tooltip on hover. -->
+  <app-tooltip
+    [content]="row.channels_summary"
+    position="top"
+    color="default"
+    [visible]="focusedChannels() === flow.key"
+  >
   <div
     tabindex="0"
     role="img"
     [attr.aria-label]="row.channels_summary"
     class="flex items-center gap-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+    (focus)="focusedChannels.set(flow.key)"
+    (blur)="focusedChannels.set(null)"
   >
     @if (flow.channels.in_app) {
       <app-tooltip [content]="row.in_app_tooltip" position="top" color="default">
@@ -302,4 +311,5 @@
       </app-tooltip>
     }
   </div>
+  </app-tooltip>
 </ng-template>

@@ -225,12 +225,9 @@ describe('notification flow state (QUI-1196)', () => {
     const slots = (...assigned: boolean[]) => assigned.map((a) => ({ assigned: a }));
 
     it('no deja guardar variables sin dato, con WhatsApp activo o apagado', () => {
-      for (const whatsapp_enabled of [true, false]) {
-        const f = flow({ audience: 'customer', whatsapp_enabled });
-        expect(whatsappVariablesSaveBlocker(f, slots(true, false))).toContain('la variable que falta');
-        expect(whatsappVariablesSaveBlocker(f, slots(false, false))).toContain('las 2 variables que faltan');
-        expect(whatsappVariablesSaveBlocker(f, slots(true, true))).toBeNull();
-      }
+      expect(whatsappVariablesSaveBlocker(slots(true, false))).toContain('la variable que falta');
+      expect(whatsappVariablesSaveBlocker(slots(false, false))).toContain('las 2 variables que faltan');
+      expect(whatsappVariablesSaveBlocker(slots(true, true))).toBeNull();
     });
   });
 
@@ -394,16 +391,38 @@ describe('bulkFlowScope', () => {
       unaffected: 1,
     });
     expect(bulkFlowScope(flows, 'sales', () => true, 'sound').flow_keys).toEqual(['a']);
-    expect(bulkFlowScope(flows, 'sales', () => true, 'in_app_on').flow_keys).toEqual(['a', 'locked']);
+    expect(bulkFlowScope(flows, 'sales', () => true, 'in_app_off').flow_keys).toEqual(['a']);
     expect(bulkFlowScope(flows, 'sales', () => true, 'whatsapp_off').flow_keys).toEqual([]);
-    expect(bulkFlowScope(flows, 'sales', () => true, 'enable').flow_keys).toEqual(['a', 'locked', 'no_bell']);
+  });
+
+  it('a group already in the target state offers and counts nothing', () => {
+    const on = [
+      flow({ key: 'a', module: 'sales', enabled: true, in_app: true, email_enabled: true, sound: 'bell' }),
+      flow({ key: 'b', module: 'sales', enabled: true, in_app: true, email_enabled: true, sound: 'bell' }),
+    ];
+    for (const action of ['enable', 'in_app_on', 'email_on'] as const) {
+      expect(bulkFlowScope(on, 'sales', () => true, action)).toEqual({ flow_keys: [], inactive: 0, unaffected: 2 });
+    }
+    expect(bulkFlowScope(on, 'sales', () => true, 'sound', 'bell').flow_keys).toEqual([]);
+    expect(bulkFlowScope(on, 'sales', () => true, 'sound', 'chime').flow_keys).toEqual(['a', 'b']);
+    expect(bulkFlowScope(on, 'sales', () => true, 'disable').flow_keys).toEqual(['a', 'b']);
+
+    const off = [
+      flow({ key: 'a', module: 'sales', enabled: false, in_app: false, email_enabled: false }),
+      flow({ key: 'b', module: 'sales', enabled: true, in_app: true, email_enabled: false }),
+    ];
+    expect(bulkFlowScope(off, 'sales', () => true, 'enable').flow_keys).toEqual(['a']);
+    expect(bulkFlowScope(off, 'sales', () => true, 'disable').flow_keys).toEqual(['b']);
+    expect(bulkFlowScope(off, 'sales', () => true, 'in_app_on').flow_keys).toEqual(['a']);
+    expect(bulkFlowScope(off, 'sales', () => true, 'email_off').flow_keys).toEqual([]);
+    expect(bulkFlowScope(off, 'sales', () => true, 'email_on').flow_keys).toEqual(['a', 'b']);
   });
 
   it('a customer lock keeps its email on; a staff lock lets its email go off', () => {
     const customer = flow({ key: 'c', module: 'm', audience: 'customer', lock: { kind: 'mandatory', reason: 'x' } });
     const staff = flow({ key: 's', module: 'm', audience: 'admin', lock: { kind: 'critical', reason: 'x' } });
-    expect(bulkActionApplies(customer, 'email_off')).toBe(false);
-    expect(bulkActionApplies(staff, 'email_off')).toBe(true);
+    expect(bulkActionApplies({ ...customer, email_enabled: true }, 'email_off')).toBe(false);
+    expect(bulkActionApplies({ ...staff, email_enabled: true }, 'email_off')).toBe(true);
   });
 
   describe('template lists while loading', () => {
@@ -557,7 +576,7 @@ describe('bulkFlowScope', () => {
 
     it('names the flows of the group the action does not change, and nothing when all change', () => {
       const base = { actionLabel: 'Desactivar todos', groupLabel: 'Ventas', activeCount: 2, hiddenActiveCount: 0, inactiveCount: 0 };
-      expect(bulkConfirmMessage({ ...base, unaffectedCount: 1 })).toContain('Un aviso del grupo no cambia: tiene candado o no tiene ese canal.');
+      expect(bulkConfirmMessage({ ...base, unaffectedCount: 1 })).toContain('Un aviso del grupo no cambia: ya está así, tiene candado o no tiene ese canal.');
       expect(bulkConfirmMessage({ ...base, unaffectedCount: 3 })).toContain('3 avisos del grupo no cambian');
       expect(bulkConfirmMessage(base)).toBe('Se aplicará «Desactivar todos» a los 2 avisos de «Ventas» que cambian.');
     });
