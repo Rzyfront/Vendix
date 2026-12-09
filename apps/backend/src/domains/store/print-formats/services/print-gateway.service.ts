@@ -87,7 +87,7 @@ export interface PreviewResult {
   is_roll: boolean;
   definition: PrintFormatDefinition;
   /**
-   * QUI-1199 (r2 H6, D105) · Additive. Present only when the preview of a real
+   * QUI-1199 (D105) · Additive. Present only when the preview of a real
    * document is drawn with the template that document reprints with (the one
    * its invoice profile froze), not with the store's current one.
    */
@@ -95,7 +95,7 @@ export interface PreviewResult {
   /** Name of that template, when known. */
   template_name?: string | null;
   /**
-   * QUI-1199 (r6 H6) · Additive. Present (true) only when a real document was
+   * QUI-1199 · Additive. Present (true) only when a real document was
    * asked for and could not be read (deleted, not of this store): the preview
    * shows the sample data instead, and the editor says so.
    */
@@ -204,7 +204,7 @@ export class PrintGatewayService {
     //     plantilla específica, esa fila debe existir primero (la crea el Hub),
     //     y sembrar una por defecto competiría con la elección explícita.
     //
-    //     QUI-1199 (r2 H16, D108): `options.seed === false` resolves the same
+    // QUI-1199 (D108): `options.seed === false` resolves the same
     //     effective config in memory without that insert. The editor preview
     //     and its list thumbnails pass it: looking must not write.
     if (!storeConfig && !templateIdOverride && options.seed !== false) {
@@ -521,7 +521,7 @@ export class PrintGatewayService {
     if (templateId) {
       const owned = await this.resolveOwnedTemplate(storeId, formatType, templateId);
       if (owned) return owned as PrintFormatDefinition;
-      // r5 H23 · the render prints the template the store row points at with
+      // The render prints the template the store row points at with
       // no owner or format filter (rows older than E-P14 may hold a foreign
       // one). The preview and the save take that same base so they say what
       // prints today; nothing the store prints changes. Without a definition
@@ -766,14 +766,14 @@ export class PrintGatewayService {
     // With `templateId` AND `overrides` (P9, the template editor) the
     // overrides are the whole draft of that template: it is what PATCH
     // `library/:id` stores, so it is previewed as it will be saved, not merged.
-    // QUI-1199 (r1 H4): with a saved format and a draft, the draft is previewed
+    // QUI-1199: with a saved format and a draft, the draft is previewed
     // exactly as saving it prints: the SAME base the render starts from (the
     // assigned template or the system one, WITHOUT the stored overrides, which
     // the save replaces) merged with the draft normalized as the save does.
     // Merging onto the already customized definition kept showing what the
     // draft removed (e.g. `custom_template`) and skipped the roll-paper rules.
     //
-    // QUI-1199 (r2 H6, D105): a real document is previewed with the template it
+    // QUI-1199 (D105): a real document is previewed with the template it
     // REPRINTS with. When its invoice profile froze another template (same
     // `resolveProfileTemplateId` + `resolveEffectiveConfig` as `renderDocument`),
     // that template is drawn instead of the draft and the response says so: the
@@ -786,7 +786,7 @@ export class PrintGatewayService {
       try {
         data = await provider.fetchDocumentData(storeId, sampleDocId);
       } catch (error) {
-        // The preview still draws (with the sample) but says it is not that document (r6 H6).
+        // The preview still draws (with the sample) but says it is not that document.
         this.logger.warn(
           `PrintGateway preview: document ${sampleDocId} (${formatType}, store ${storeId}) unavailable, using sample data: ${(error as Error)?.message}`,
         );
@@ -853,7 +853,7 @@ export class PrintGatewayService {
     // QUI-1199 (P9, D13): a real document is previewed with exactly the data
     // the render prints (painting the store row over it made the preview lie).
     // Only the made-up sample takes the store's real logo and business data.
-    // r6 H1 (D139): shaped like the format's real print, so a field its
+    // D139: shaped like the format's real print, so a field its
     // provider never fills (a kitchen ticket's store name) is empty here too.
     if (!data) {
       data = projectPrintSampleToFormat(

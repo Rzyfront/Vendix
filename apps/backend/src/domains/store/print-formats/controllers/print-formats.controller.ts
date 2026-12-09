@@ -158,7 +158,7 @@ export class PrintFormatsController {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
     }
 
-    // r7 H11 · a real document carries customer data: read it with the permission of that data.
+    // A real document carries customer data: read it with the permission of that data.
     if (dto.sample_document_id) assertRealPrintDocumentAccess();
 
     const preview = await this.gatewayService.preview(

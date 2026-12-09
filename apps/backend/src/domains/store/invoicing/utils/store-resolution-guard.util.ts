@@ -47,8 +47,8 @@ export async function prepareStoreDeletionResolutions(
 
 /**
  * The release of the archived assignments, as a query not yet run: the store
- * deletion puts it in the same batch transaction as `stores.delete`
- * (QUI-1199 r7 H9), after {@link assertStoreHasNoAssignedResolution}.
+ * deletion puts it in the same batch transaction as `stores.delete`,
+ * after {@link assertStoreHasNoAssignedResolution}.
  */
 export function releaseArchivedResolutions(
   client: Pick<PrismaClient, 'invoice_resolution_establishments'>,

@@ -37,7 +37,7 @@ const HELPER = /^(money|date|upper|lower|raw)\s+(\S+)$/;
 /**
  * Paths that hold HTML-safe content by design (the system builds it: it is not
  * typed by a customer), the only ones `{{{path}}}` and `{{raw path}}` accept
- * (r1 H14, D96). Any other path would print unescaped data.
+ * (D96). Any other path would print unescaped data.
  */
 export const SAFE_HTML_PRINT_PATHS: ReadonlySet<string> = new Set(['fiscal.qr_code_png_base64']);
 
@@ -66,7 +66,7 @@ export function unknownVariableMessage(channel: TemplateVariableChannel, key: st
 }
 
 /**
- * r7 H1 · Line starts of the text being validated, computed once per text and
+ * Line starts of the text being validated, computed once per text and
  * searched in O(log n) per issue. Slicing the text up to each issue made a
  * 512 KB body full of `{{a}}` quadratic (seconds of blocked event loop).
  */
@@ -146,8 +146,8 @@ function customRootOf(path: string): string {
 /**
  * Roots of `custom_variables` whose inner paths are not catalogued one by one:
  * the cash close report is an aggregate its own section draws (D140), so a
- * path below it is accepted as before. Every other root is checked whole
- * (r6 H7): `custom_variables.refunds.totals.typo` prints empty and is marked.
+ * path below it is accepted as before. Every other root is checked whole:
+ * `custom_variables.refunds.totals.typo` prints empty and is marked.
  */
 const OPEN_CUSTOM_ROOTS: ReadonlySet<string> = new Set(['cash_report']);
 
@@ -182,7 +182,7 @@ function isPrintPathInScope(index: PrintIndex, scopes: PrintScope[], path: strin
 
 /** Opens the scope of `{{#each list}}`: known row fields or open for an unknown list. */
 function eachScope(index: PrintIndex, scopes: PrintScope[], list: string): PrintScope {
-  // A list with catalogued rows accepts only those fields (r6 H7); a provider
+  // A list with catalogued rows accepts only those fields; a provider
   // list without them (inside the open cash report) and the nested lists of a
   // row (`modifiers`, `addons`) render whatever their rows carry.
   const known = index.rows.get(list);
@@ -225,10 +225,10 @@ export function findInvalidPrintVariables(
   const index = indexPrintCatalog(catalog);
   const issues: TemplateVariableIssue[] = [];
   const scopes: PrintScope[] = [];
-  // H27 · the compiler resolves blocks with non-greedy regexes: `{{#each}}` inside
+  // The compiler resolves blocks with non-greedy regexes: `{{#each}}` inside
   // `{{#each}}` and `{{#if}}` inside `{{#if}}` do not nest. An `{{#if}}` inside an
   // `{{#each}}` (or the other way round) is supported.
-  // r4 H1 · every block must be closed in order, as `validateSyntax` demands at
+  // Every block must be closed in order, as `validateSyntax` demands at
   // print time: what saves here always compiles.
   const blocks: { kind: 'if' | 'each'; at: number; tag: string }[] = [];
   let openEach = 0;
@@ -296,7 +296,7 @@ export function findInvalidPrintVariables(
         issues.push(issue(field, text, at, match[0], NESTED_IF_MESSAGE));
       }
       blocks.push({ kind: 'if', at, tag: match[0] });
-      // r5 NIT · the compiler's `{{#if}}` reads data paths only; `@index` and
+      // The compiler's `{{#if}}` reads data paths only; `@index` and
       // `@number` print as text but are not conditions (it would print the tag).
       if (condition[1].startsWith('@')) {
         issues.push(issue(field, text, at, condition[1], IF_ROW_COUNTER_MESSAGE(condition[1])));
@@ -348,12 +348,12 @@ export function findInvalidPrintDefinitionVariables(
 
 /**
  * Same pattern as `renderEmailTemplateText` (`{{key}}` or `{{key|alternativo}}`).
- * Sticky (r7 H1): it matches at `lastIndex` without copying the rest of the text.
+ * Sticky: it matches at `lastIndex` without copying the rest of the text.
  */
 const EMAIL_VARIABLE = /\{\{\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\s*(?:\|[^{}]*)?\}\}/iy;
 
 /**
- * r4 H13 · A variable of the catalog that the use does not fill (an `order.*`
+ * A variable of the catalog that the use does not fill (an `order.*`
  * in a booking reminder) would always send its fallback text.
  */
 export function outOfScopeVariableMessage(key: string): string {
@@ -378,7 +378,7 @@ function messageKeyProblem(
 
 /**
  * Invalid variables of email texts (subject, HTML, plain text). With the use
- * (`scope`) known, a variable that use never fills is reported too (r4 H13).
+ * (`scope`) known, a variable that use never fills is reported too.
  */
 export function findInvalidEmailVariables(
   fields: TemplateTextField[],
@@ -390,7 +390,7 @@ export function findInvalidEmailVariables(
   for (const { field, text } of fields) {
     if (!text) continue;
     let from = text.indexOf('{{');
-    // The next `}}` only moves forward: found once, reused until passed (r7 H1).
+    // The next `}}` only moves forward: found once, reused until passed.
     let close = -2;
     while (from !== -1) {
       EMAIL_VARIABLE.lastIndex = from;
@@ -435,7 +435,7 @@ export function findInvalidWhatsappBindings(
 }
 
 /**
- * H10 · Marks as `legacy` every issue that the saved content (the baseline)
+ * Marks as `legacy` every issue that the saved content (the baseline)
  * already had: same variable and same problem. Only new issues may block a save.
  */
 export function markLegacyIssues(
@@ -448,7 +448,7 @@ export function markLegacyIssues(
 }
 
 /**
- * r7 H1 · Most issues one answer carries. A text full of broken tags would
+ * Most issues one answer carries. A text full of broken tags would
  * otherwise return hundreds of thousands of them; `issues_total` tells how
  * many there are, and the person fixes the first ones and validates again.
  */
@@ -470,8 +470,8 @@ function namedKeys(keys: string[]): string {
 }
 
 /**
- * 422 `TEMPLATE_VARIABLE_INVALID_001` with the list (capped, r7 H1) when
- * anything NEW is invalid. Legacy issues (already in the saved content, H10)
+ * 422 `TEMPLATE_VARIABLE_INVALID_001` with the list (capped) when
+ * anything NEW is invalid. Legacy issues (already in the saved content)
  * are only logged.
  */
 export function assertTemplateVariablesValid(allIssues: TemplateVariableIssue[]): void {

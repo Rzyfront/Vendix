@@ -81,7 +81,7 @@ export class PrintTemplatesLibraryController {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_002);
     }
 
-    // r5 H22 · «configuración por tienda, nunca por organización»: una plantilla
+    // «configuración por tienda, nunca por organización»: una plantilla
     // de la organización la ven y la imprimen todas las tiendas, así que solo la
     // crea quien tiene permiso de organización. Con permiso de tienda se crea como
     // plantilla de la tienda (privada, la ven solo ellos).
@@ -133,7 +133,7 @@ export class PrintTemplatesLibraryController {
     if (!orgId) {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_002);
     }
-    // r7 H10 · sharing is an organization decision: with the organization
+    // Sharing is an organization decision: with the organization
     // permission it works without a store (the organization console, as before
     // QUI-1199); a store-only token still needs its store.
     if (!storeId && !this.printFormatsService.canManageOrganizationTemplates()) {

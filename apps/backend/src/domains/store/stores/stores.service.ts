@@ -354,7 +354,7 @@ export class StoresService {
     // D99 · una plantilla privada que congeló un perfil de facturación también.
     await assertStoreTemplatesDeletable(client, id);
 
-    // QUI-1199 r4 H4 / r7 H9 · una transacción por lotes: si `stores.delete`
+    // QUI-1199 · una transacción por lotes: si `stores.delete`
     // falla por otra FK RESTRICT, nada de lo preparado se pierde, y sin el
     // tope de una transacción interactiva (una tienda grande borra como antes).
     const deleted = await client.$transaction([

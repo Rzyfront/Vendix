@@ -55,7 +55,7 @@ import type { PrintFormatDefinition } from '../interfaces/print-format.interface
 /**
  * How a definition is checked: `baselineDefinition` is what is stored (the
  * template edited, the source of a copy, the document Vex started from):
- * a problem it already had never blocks (H10, r7 H6/H7).
+ * a problem it already had never blocks.
  */
 export type DefinitionCheckOptions = Pick<TemplateSaveOptions, 'skipVariableValidation'> & {
   baselineDefinition?: Record<string, any> | null;
@@ -209,7 +209,7 @@ function assertSectionsWithinAdapterRegions(
 ): void {
   if (!payload || !Array.isArray(payload.sections)) return;
   const allowed = new Set(adapters.availableRegions(formatType as string));
-  // QUI-1199 r7 H6 · a section the stored definition already had (same id and
+  // QUI-1199 · a section the stored definition already had (same id and
   // type) prints today: it never blocks a save or a copy, like the variables.
   const stored = new Set(
     (Array.isArray(baseline?.sections) ? baseline.sections : [])
@@ -333,14 +333,14 @@ export class PrintFormatsService {
   ): void {
     const catalog = this.getVariableCatalog(formatType);
     const found = findInvalidPrintDefinitionVariables(catalog, definition);
-    // H10: invalid variables already in what is stored never block another save.
+    // Invalid variables already in what is stored never block another save.
     assertTemplateVariablesValid(
       baseline ? markLegacyIssues(found, findInvalidPrintDefinitionVariables(catalog, baseline)) : found,
     );
   }
 
   /**
-   * H10: fiscal rules at save time reject only what the stored definition did
+   * Fiscal rules at save time reject only what the stored definition did
    * not already break (same error before and after): a store whose saved format
    * predates a rule can still change its font size.
    */
@@ -416,7 +416,7 @@ export class PrintFormatsService {
    * Obtiene la configuración detallada de un formato de impresión
    */
   async getStoreFormatDetail(storeId: number, formatType: print_format_type_enum) {
-    // r7 H23 (D108): reading a format never seeds its row; the first print
+    // D108: reading a format never seeds its row; the first print
     // or the first save creates it.
     const effective = await this.gateway.resolveEffectiveConfig(storeId, formatType, undefined, { seed: false });
     const provider = this.registry.getProvider(formatType);
@@ -486,7 +486,7 @@ export class PrintFormatsService {
         normalizeDefinition(rawOverrides) as Record<string, any>,
       );
 
-      // r5 H3 · the reference of what was already saved is what the store
+      // The reference of what was already saved is what the store
       // printed before this save: the assigned (or system) template merged
       // with its overrides, the same `previous` of the fiscal rule below.
       // The editor marks as inherited what comes from that merged
@@ -495,7 +495,7 @@ export class PrintFormatsService {
       const baseline = await this.storedFormatBaseline(storeId, formatType, existing);
 
       const result = validatePrintFormatDefinition(normalizedOverrides);
-      // r6 H16 · a pattern the stored definition already broke never blocks.
+      // A pattern the stored definition already broke never blocks.
       const errors = withoutStoredPatternErrors(result.errors, normalizedOverrides, baseline);
       if (errors.length) {
         throw new VendixHttpException(
@@ -551,8 +551,8 @@ export class PrintFormatsService {
       });
     }
 
-    // H18: the original is stored BEFORE the first overwrite (a failure stops
-    // the save instead of losing what the format printed). r4 H10 · only when
+    // The original is stored BEFORE the first overwrite (a failure stops
+    // the save instead of losing what the format printed). Only when
     // the request carries content: the on/off and gateway switches change
     // nothing a version holds, so they never depend on writing one.
     if (rawOverrides !== undefined || dto.template_id !== undefined) {
@@ -702,7 +702,7 @@ export class PrintFormatsService {
   }
 
   /**
-   * r8 H34 · The store's and organization's own templates for the module
+   * The store's and organization's own templates for the module
    * listing, without `definition`: system templates are the formats
    * themselves there, so they are not read at all. Same visibility and
    * `withoutScope()` reason as {@link listLibraryTemplates}.
@@ -755,7 +755,7 @@ export class PrintFormatsService {
    * Applies a library template to the store's format. Scoped like every other
    * library read (`getLibraryTemplate`): a system template, one of the
    * organization or one of THIS store; a template private to another store is
-   * a 404 even inside the same organization (QUI-1199 r2 H10).
+   * a 404 even inside the same organization.
    */
   async cloneTemplateToStore(
     storeId: number,
@@ -776,7 +776,7 @@ export class PrintFormatsService {
 
   /**
    * Shares an ORGANIZATION template with the stores of the organization.
-   * Same scope and edit rules as editing it (QUI-1199 r2 H10): a template
+   * Same scope and edit rules as editing it: a template
    * private to another store is a 404, a system one is protected, and one that
    * belongs to a store is never shared (it is private by design, D5).
    */
@@ -819,7 +819,7 @@ export class PrintFormatsService {
     const normalizedDefinition = normalizeTemplateDefinition(definition);
 
     const result = validatePrintFormatDefinition(normalizedDefinition);
-    // r6 H16 · on a library edit, a pattern the stored definition already broke never blocks.
+    // On a library edit, a pattern the stored definition already broke never blocks.
     const errors = withoutStoredPatternErrors(result.errors, normalizedDefinition, options.baselineDefinition);
     if (errors.length) {
       throw new VendixHttpException(
@@ -852,7 +852,7 @@ export class PrintFormatsService {
         normalizedDefinition as PrintFormatDefinition,
       );
     } catch (error) {
-      // H10: a library template saved before a fiscal rule can still be edited.
+      // A library template saved before a fiscal rule can still be edited.
       if (!baseline || !(error instanceof VendixHttpException)) throw error;
       try {
         this.fiscalValidator.assertSaveCompliance(formatType, baseline as PrintFormatDefinition);
@@ -897,7 +897,7 @@ export class PrintFormatsService {
   }
 
   /**
-   * QUI-1199 (r2 H1, D101) — the save gate for a draft of a STORE format, which
+   * QUI-1199 (D101) — the save gate for a draft of a STORE format, which
    * is stored as `overrides` and printed as `mergeDefinition(base, overrides)`:
    * that merge keeps every base section or column whose `id` the draft omits,
    * so a redesign that renames or drops blocks would print them twice. The
@@ -982,7 +982,7 @@ export class PrintFormatsService {
       channel: 'print',
       ref: printLibraryRef(created.id),
       after: printTemplateSnapshot(created),
-      // r8 H35 · same first version as e-mail and WhatsApp: `original` «Creada».
+      // Same first version as e-mail and WhatsApp: `original` «Creada».
       source: 'original',
       label: 'Creada',
     });
@@ -990,7 +990,7 @@ export class PrintFormatsService {
   }
 
   /** Plantilla de biblioteca o de tienda visible para la tienda, o 404. */
-  /** `storeId` null (organization console, r7 H10): only system and organization templates are visible. */
+  /** `storeId` null (organization console): only system and organization templates are visible. */
   async getLibraryTemplate(storeId: number | null, organizationId: number, templateId: number) {
     const template = await this.storePrisma.withoutScope().print_templates.findFirst({
       where: {
@@ -1003,7 +1003,7 @@ export class PrintFormatsService {
   }
 
   /**
-   * r5 H22 · quien gestiona plantillas de la ORGANIZACIÓN (las ven y las
+   * Quien gestiona plantillas de la ORGANIZACIÓN (las ven y las
    * imprimen todas las tiendas): permiso de organización o superadministrador.
    * El permiso de tienda (`store:templates:manage`) solo alcanza a la tienda.
    */
@@ -1013,10 +1013,10 @@ export class PrintFormatsService {
   }
 
   /**
-   * r5 H3 · What a store-format save is compared against: what the store
+   * What a store-format save is compared against: what the store
    * printed before it, the assigned (or system) template merged with its
    * overrides. `null` without a saved row. Vex reviews its proposals against
-   * the same reference (r8 H11).
+   * the same reference.
    */
   async storedFormatBaseline(
     storeId: number,
@@ -1043,7 +1043,7 @@ export class PrintFormatsService {
   /**
    * Quién puede editar o borrar una plantilla (D5): nunca las de sistema; las
    * de la tienda, quien gestiona plantillas de la tienda; las de la
-   * organización, solo quien tiene permiso de organización (r5 H22: haber sido
+   * organización, solo quien tiene permiso de organización (haber sido
    * su autor con un permiso de tienda ya no basta, porque afecta a otras tiendas).
    */
   canEditLibraryTemplate(
@@ -1134,7 +1134,7 @@ export class PrintFormatsService {
         description: source.description ?? undefined,
         definition: source.definition as Record<string, any>,
       },
-      // r7 H6 · the copy is checked against its source: what the source
+      // The copy is checked against its source: what the source
       // already had (an old section id, a ticket without its legend) copies.
       { ...options, baselineDefinition: source.definition as Record<string, any> },
     );
@@ -1165,7 +1165,7 @@ export class PrintFormatsService {
 }
 
 /**
- * QUI-1199 (r2 H1, D101) · The base sections and columns a store-format draft
+ * QUI-1199 (D101) · The base sections and columns a store-format draft
  * omits, added to it hidden (`enabled: false`) so `mergeDefinition` has nothing
  * left to bring back. Ids the draft already has are never touched.
  */

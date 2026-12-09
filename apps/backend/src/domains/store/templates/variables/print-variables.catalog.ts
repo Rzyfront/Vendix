@@ -256,7 +256,7 @@ const FORMAT_LISTS: Record<string, Entry[]> = {
 };
 
 /**
- * QUI-1199 (r1 H13, D96) · Blocks of the data model that only some providers
+ * QUI-1199 (D96) · Blocks of the data model that only some providers
  * fill. A variable of a block a format's provider never fills would print
  * empty, so the catalog of that format does not offer it (and the save rejects
  * it). `organization.*` is not filled by any provider (only the preview's
@@ -295,7 +295,7 @@ function blockOf(key: string): DataBlock | null {
 }
 
 /**
- * QUI-1199 (r6 H1, D139) · What the REAL print of each format fills of the
+ * QUI-1199 (D139) · What the REAL print of each format fills of the
  * shared model, read from its provider's `fetchDocumentData` (and the fiscal
  * mapper it calls). The preview's made-up sample fills more (and gets the
  * store's identity), so a variable offered from the model alone could show in
@@ -479,7 +479,7 @@ const MODEL_DOCUMENT_FIELDS: ReadonlySet<string> = new Set(
   ),
 );
 
-/** Whether the real print of a format fills this model variable (r6 H1). */
+/** Whether the real print of a format fills this model variable. */
 function isFilledByFormat(fields: FilledFields | undefined, item: Pick<Entry, 'key' | 'collection'>): boolean {
   if (!fields) return true;
   if (item.collection === 'items') return fields.items.includes(item.key);
@@ -492,7 +492,7 @@ function isFilledByFormat(fields: FilledFields | undefined, item: Pick<Entry, 'k
 }
 
 /**
- * The made-up sample of a format shaped like its real print (r6 H1): the store
+ * The made-up sample of a format shaped like its real print: the store
  * keeps only the identity fields the provider fills (a kitchen ticket prints
  * no store name) and the document drops the model fields the real print never
  * sets (the POS ticket has no cashier). Keys outside the catalog (`id`, flags
@@ -531,7 +531,7 @@ const cvRow = (list: string, key: string, label: string, sample: string): Entry 
   });
 
 /**
- * QUI-1199 (r6 H7, D140) · The real paths of the nested bags, so the panel
+ * QUI-1199 (D140) · The real paths of the nested bags, so the panel
  * lists them and the save checks the whole path (a typo below a known root is
  * marked too). Read from the providers that fill them.
  */

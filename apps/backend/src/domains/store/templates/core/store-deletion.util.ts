@@ -12,14 +12,14 @@ import { invoiceProfileTemplateUses } from './templates-usage.service';
  * to the system template (`store_print_format_configs.template_id` is SET
  * NULL, and the configs themselves go with the store).
  *
- * Two steps (r7 H9):
+ * Two steps:
  *  1. {@link assertStoreTemplatesDeletable}: reads only. A private template an
  *     invoice profile version froze blocks the deletion with 409
  *     `TEMPLATE_IN_USE_001`: that profile's issued invoices reprint with it.
  *  2. {@link storeTemplatesCleanup}: the deletes, as queries not yet run, for
  *     the caller's BATCH transaction (`$transaction([...])`) together with
  *     `stores.delete`. If the store delete fails on another RESTRICT FK, the
- *     history and the private templates stay (r4 H4); and a batch has no
+ * history and the private templates stay; and a batch has no
  *     interactive-transaction timeout, so a store with years of data deletes
  *     as it did before this module (an interactive transaction cut it at 60 s).
  *

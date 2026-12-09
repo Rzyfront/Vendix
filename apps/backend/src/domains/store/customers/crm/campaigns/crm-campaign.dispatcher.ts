@@ -575,7 +575,7 @@ export class CrmCampaignDispatcher {
         campaign.store_id,
         recipients.map((recipient) => recipient.customer_id),
       );
-      // H8: with several segments the recipient's own segment is unknown here, so
+      // With several segments the recipient's own segment is unknown here, so
       // `customer.segment` keeps its fallback instead of naming the first one to all.
       const segmentIds = campaign.segment_ids?.length
         ? campaign.segment_ids
@@ -644,7 +644,7 @@ export class CrmCampaignDispatcher {
       });
       if (!row) return 'template_unavailable';
     } else {
-      // H29: the same pick the campaign validation makes (approved marketing, active
+      // The same pick the campaign validation makes (approved marketing, active
       // first). Without a marketing candidate the oldest approved one keeps sending
       // exactly as before (golden rule).
       const candidates = await this.prisma.crm_message_templates.findMany({

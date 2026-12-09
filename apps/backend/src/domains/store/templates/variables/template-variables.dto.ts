@@ -24,7 +24,7 @@ import { TEMPLATE_VARIABLE_CHANNELS, type TemplateVariableChannel } from './temp
 const CHANNEL_MESSAGE = `El canal debe ser uno de: ${TEMPLATE_VARIABLE_CHANNELS.join(', ')}.`;
 const FORMAT_MESSAGE = 'Indica un formato de impresión válido.';
 /**
- * r7 H1 · All the texts of one validation together: one email (subject, HTML
+ * All the texts of one validation together: one email (subject, HTML
  * and plain text at their own maximums) fits; fifty maximum-size texts do not.
  */
 export const TEMPLATE_VALIDATION_TEXTS_MAX_LENGTH = 2 * EMAIL_TEMPLATE_HTML_MAX_LENGTH + 10_000;
@@ -87,7 +87,7 @@ export class TemplateBindingDto {
 }
 
 /**
- * H10 · The saved content the editor opened. Variables that are already
+ * The saved content the editor opened. Variables that are already
  * invalid there come back as `legacy` and do not make the result invalid.
  */
 export class TemplateVariablesBaselineDto {

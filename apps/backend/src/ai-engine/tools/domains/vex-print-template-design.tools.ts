@@ -24,7 +24,7 @@ export interface VexPrintTemplateDesignToolDeps {
 const DOMAIN = 'vex_print_template_design';
 const PERMISSION = TEMPLATES_PERMISSIONS.MANAGE;
 /**
- * H15 · same access as the channel's own endpoints (D3): the module permission
+ * Same access as the channel's own endpoints (D3): the module permission
  * OR the old permission of this channel, never only the module one.
  */
 const canManageChannel = (held: readonly string[]) =>

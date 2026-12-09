@@ -205,7 +205,7 @@ export class WhatsappTemplatesService {
       },
       select: TEMPLATE_SELECT,
     });
-    // QUI-1199 (H8 · D106): version 1 is the starting point, stored as `original`,
+    // QUI-1199 (D106): version 1 is the starting point, stored as `original`,
     // so «Volver a la primera versión» returns to what the template was created
     // with. A failure here is not fatal: the first edit captures the original
     // again from the stored row (`update`).
@@ -251,7 +251,7 @@ export class WhatsappTemplatesService {
       );
     }
 
-    // H18: the original is stored BEFORE the first overwrite.
+    // The original is stored BEFORE the first overwrite.
     await this.versions.captureOriginal('whatsapp', String(current.id), this.snapshotOf(current));
     const row = await this.prisma.crm_message_templates.update({
       where: { id },
@@ -314,7 +314,7 @@ export class WhatsappTemplatesService {
       channel: 'whatsapp',
       ref: String(row.id),
       after: this.snapshotOf(row),
-      // r5 NIT · like the e-mail duplicate: the copy's first version is its
+      // Like the e-mail duplicate: the copy's first version is its
       // `original`, the one «Volver a la primera versión» goes back to.
       source: 'original',
       label: 'Duplicada',
@@ -724,7 +724,7 @@ export class WhatsappTemplatesService {
     design: WaTemplateDesign,
     rawBindings: unknown,
     options: Pick<TemplateSaveOptions, 'skipVariableValidation'> & {
-      /** H10: the saved bindings; variables already invalid there never block a save. */
+      /** The saved bindings; variables already invalid there never block a save. */
       baselineBindings?: WaTemplateBindings;
     } = {},
   ): WaTemplateBindings {
@@ -765,7 +765,7 @@ export class WhatsappTemplatesService {
     ];
     const bound = boundOf(bindings);
     // D91: a restore writes back bindings that were already saved.
-    // H10: bindings already invalid in the saved template never block another save.
+    // Bindings already invalid in the saved template never block another save.
     const invalidBound = options.skipVariableValidation ? [] : findInvalidWhatsappBindings(bound);
     const legacyBound = options.baselineBindings
       ? markLegacyIssues(invalidBound, findInvalidWhatsappBindings(boundOf(options.baselineBindings)))

@@ -81,7 +81,7 @@ function groupsFor(scope: MessageVariableScope | undefined): Set<WaTemplateToken
 }
 
 /**
- * r4 H13 · Point 9 groups variables by store, customer, order, products,
+ * Point 9 groups variables by store, customer, order, products,
  * payment and invoice. The payment data an order send carries (`order.*`, the
  * same keys the resolver fills) is listed in its own «Pago» group, right
  * after the order; it is filled exactly when the order group is. Messages

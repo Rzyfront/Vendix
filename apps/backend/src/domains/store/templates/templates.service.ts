@@ -246,7 +246,7 @@ export class TemplatesService {
   }
 
   private async listEmail(search?: string) {
-    // One read of the uses: the library listing already has them (r5 NIT).
+    // One read of the uses: the library listing already has them.
     const { rows, uses } = await this.email.findAllWithUses({ search });
     return rows.map((row) => ({
       ...row,

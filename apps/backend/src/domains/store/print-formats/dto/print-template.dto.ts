@@ -17,7 +17,7 @@ export const PRINT_TEMPLATE_NAME_MAX = 120;
 export const PRINT_TEMPLATE_DESCRIPTION_MAX = 255;
 
 /**
- * QUI-1199 r7 H12 · Whole definition (or overrides) as JSON. The schema caps
+ * QUI-1199 · Whole definition (or overrides) as JSON. The schema caps
  * each text and list; this caps the sum (the global body admits 50 MB). A
  * real format is a few KB; the free template alone admits 100 000 characters.
  */

@@ -51,7 +51,7 @@ export class PrintTemplateCompilerService {
 
     // Verificar balance de llaves. Solo cuenta el `}}` que cierra un `{{`
     // abierto: un `}}` suelto es texto (p. ej. el CSS `@media print{body{margin:0}}`
-    // de un `<style>`) y el compilador lo deja tal cual (QUI-1199 r4 H1).
+    // de un `<style>`) y el compilador lo deja tal cual.
     if (this.hasUnclosedTag(template)) {
       errors.push('Etiqueta "{{" abierta no fue cerrada correctamente con "}}"');
     }
@@ -179,7 +179,7 @@ export class PrintTemplateCompilerService {
   }
 
   /**
-   * QUI-1199 (r2 H11, D107) · The template text may come from a person or from
+   * QUI-1199 (D107) · The template text may come from a person or from
    * Vex, and it prints in the cashier's origin. Removes, before anything else:
    * script-capable and navigation elements (`script`, `iframe`, `object`,
    * `embed`, `applet`, `base`, `form`, frames, `meta http-equiv`, any `link`
@@ -221,7 +221,7 @@ export class PrintTemplateCompilerService {
   }
 
   /**
-   * H2 (golden rule): saved templates keep `<link rel="stylesheet" href="https://...">`
+   * Golden rule: saved templates keep `<link rel="stylesheet" href="https://...">`
    * (fonts) and plain `<meta>`; `meta http-equiv` (refresh) and any other `link` go.
    */
   private isSafeHeadTag(name: string, tag: string): boolean {
@@ -232,7 +232,7 @@ export class PrintTemplateCompilerService {
     const hrefValue = this.decodeHtmlEntities(href?.[1] ?? href?.[2] ?? href?.[3] ?? '')
       .replace(/[\u0000-\u0020\u007f-\u009f]/g, '')
       .toLowerCase();
-    // r5 H21 · a stylesheet runs no code, so `//host/x.css` and `http://` stay
+    // A stylesheet runs no code, so `//host/x.css` and `http://` stay
     // as they always printed (a store whose template loads its font that way
     // must not change); only the scheme-less relative forms are not kept.
     const isRemote = /^(?:https?:)?\/\//.test(hrefValue);
@@ -385,7 +385,7 @@ export class PrintTemplateCompilerService {
   }
 
   /**
-   * r5 H12 · a list of `{ name, note? }` (the `addons` of a ticket line) used
+   * A list of `{ name, note? }` (the `addons` of a ticket line) used
    * as a plain `{{variable}}` prints its names, with the note after a dash,
    * instead of `[object Object]`. Any other value is returned untouched, so
    * what stores print today (scalars, lists of strings) does not change.

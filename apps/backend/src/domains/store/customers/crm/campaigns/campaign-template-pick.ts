@@ -6,7 +6,7 @@ export interface CampaignTemplateCandidate {
 }
 
 /**
- * QUI-1199 (H28): the template a campaign sends when several share its name and
+ * QUI-1199: the template a campaign sends when several share its name and
  * language: approved marketing ones only, an active one before a switched-off one.
  * Shared by the validation (service) and the sending (dispatcher).
  */

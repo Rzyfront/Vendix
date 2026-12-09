@@ -30,7 +30,7 @@ const MAX_MEMORY_SESSIONS = 200;
 const MAX_MEMORY_CHARS = 20_000_000;
 
 /**
- * r4 H9 · The session as written to Redis, within
+ * The session as written to Redis, within
  * `PRINT_TEMPLATE_DESIGN_MAX_SESSION_CHARS`: the oldest undo steps are dropped
  * until it fits (the initial and the current draft always stay).
  */
@@ -92,7 +92,7 @@ function keepStoreLogo(
 export class PrintTemplateDesignService {
   private readonly logger = new Logger(PrintTemplateDesignService.name);
   private readonly memorySessions = new Map<string, PrintTemplateDesignSession>();
-  /** Serialized size of each in-memory session, to bound the fallback by size too (r4 H9). */
+  /** Serialized size of each in-memory session, to bound the fallback by size too. */
   private readonly memorySizes = new Map<string, number>();
   private memoryChars = 0;
 
@@ -142,7 +142,7 @@ export class PrintTemplateDesignService {
         throw new Error('Esta conversación pertenece a otra plantilla. Abre «Diseñar con Vex» de nuevo.');
       }
     }
-    // H13 / r8 H11 · the `template_id` comes from the client and decides how
+    // The `template_id` comes from the client and decides how
     // the draft is reviewed (whole template or merged over the base): it must
     // be a template THIS store may change (the rule of Guardar, not just
     // visible) and of this format. No AI balance is spent on a template the
@@ -185,7 +185,7 @@ export class PrintTemplateDesignService {
       conversation_id: params.conversationId,
       format_type: params.formatType,
       template_id: templateId,
-      // r8 H11 · the baseline is what is stored, as Guardar uses it, never the
+      // The baseline is what is stored, as Guardar uses it, never the
       // draft the client sent: a proposal Vex calls valid must save.
       baseline_definition: storedTemplate
         ? ((storedTemplate.definition ?? null) as Record<string, unknown> | null)
@@ -216,8 +216,8 @@ export class PrintTemplateDesignService {
   > {
     const session = await this.loadSession(storeId, conversationId);
     if (!session) return { ok: false, error: NO_SESSION };
-    // `valid` is the save gate (what was there at the start never blocks, r7
-    // H7); `issues` still lists every problem, legacy ones included, so Vex
+    // `valid` is the save gate (what was there at the start never blocks);
+    // `issues` still lists every problem, legacy ones included, so Vex
     // can mention them without having to fix them.
     const definition = session.current_document.definition;
     const review = await this.reviewDraft(session, clone(definition));
@@ -284,9 +284,9 @@ export class PrintTemplateDesignService {
    * The save gate for this session's target. A template (library or store) is
    * saved whole, so it is reviewed as it is; a store format is saved as
    * overrides over its base, so the draft is completed against that base and
-   * the merged result is reviewed (r2 H1, D101).
+   * the merged result is reviewed (D101).
    *
-   * r7 H7 / r8 H11 · what is stored is the baseline, as the save uses it: a
+   * What is stored is the baseline, as the save uses it: a
    * problem it already had (legacy content) never rejects a proposal, so Vex
    * is not pushed to «fix» what nobody asked, and a proposal it calls valid
    * is one Guardar accepts.

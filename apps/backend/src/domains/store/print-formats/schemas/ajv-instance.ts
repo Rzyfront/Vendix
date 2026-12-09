@@ -190,7 +190,7 @@ function checkPrintableWidthRange(definition: any): unknown | null {
  * Skips when `custom_template` is absent or not a string. Counts every `{{`
  * and only the `}}` that close an open one, like the print compiler's
  * `validateSyntax`: a lone `}}` is text (the CSS `@media print{body{margin:0}}`
- * of a `<style>`) and prints as is (QUI-1199 r4 H1).
+ * of a `<style>`) and prints as is.
  */
 function checkCustomTemplateBalanced(definition: any): unknown | null {
   if (typeof definition?.custom_template !== 'string') return null;
@@ -259,7 +259,7 @@ export function validatePrintFormatDefinition(definition: unknown): {
 }
 
 /**
- * QUI-1199 r6 H16 · The `pattern` rules of ids and `styles.font_family` came
+ * QUI-1199 · The `pattern` rules of ids and `styles.font_family` came
  * after stores had saved definitions. A value the stored definition already
  * had at the same place (array indexes ignored, since sections and columns
  * move) never blocks a save, the same tolerance the variables have; a new

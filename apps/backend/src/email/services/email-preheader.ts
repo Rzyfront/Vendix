@@ -16,7 +16,7 @@ const START = '<!--vendix-preheader-->';
 const END = '<!--/vendix-preheader-->';
 const BLOCK = /<!--vendix-preheader-->[\s\S]*?<!--\/vendix-preheader-->/g;
 const BODY_OPEN = /<body\b[^>]*>/i;
-/** Where a document with no `<body>` can take its first visible node (r5 NIT). */
+/** Where a document with no `<body>` can take its first visible node. */
 const HEAD_CLOSE = /<\/head\s*>/i;
 const HTML_OPEN = /<html\b[^>]*>/i;
 const DOCTYPE = /<!doctype[^>]*>/i;
@@ -26,7 +26,7 @@ const HIDDEN_STYLE =
   'display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;';
 
 /**
- * r5 H16 · escapes the literal text only. A `{{variable|fallback}}` keeps its
+ * Escapes the literal text only. A `{{variable|fallback}}` keeps its
  * own characters: the render escapes its value (fallback included), so
  * escaping it here too showed `&amp;amp;` in the inbox for `{{x|Ana & Luis}}`.
  */
@@ -69,7 +69,7 @@ export function withEmailPreheader(html: string, preheader: string | null | unde
   if (!text) return clean;
   const block = `${START}<div class="vendix-preheader" style="${HIDDEN_STYLE}">${escapePreheaderText(text)}</div>${END}`;
   const body = BODY_OPEN.exec(clean);
-  // r5 NIT · without `<body>` the block goes after `</head>`, `<html>` or the
+  // Without `<body>` the block goes after `</head>`, `<html>` or the
   // doctype (never before the doctype, which would put the page in quirks mode).
   const anchor = body ?? HEAD_CLOSE.exec(clean) ?? HTML_OPEN.exec(clean) ?? DOCTYPE.exec(clean);
   if (!anchor) return `${block}${clean}`;

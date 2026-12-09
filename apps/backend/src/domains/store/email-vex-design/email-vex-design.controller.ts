@@ -101,7 +101,7 @@ export class EmailVexDesignController {
       );
       conversationId = dto.conversationId;
     } else {
-      // QUI-1199 r6 H15 · without balance no thread is opened: the stream
+      // QUI-1199 · without balance no thread is opened: the stream
       // intent would refuse the turn after leaving an empty conversation.
       await this.chatService.assertAiPoolAvailable();
       const conversation = await this.chatService.createConversation(

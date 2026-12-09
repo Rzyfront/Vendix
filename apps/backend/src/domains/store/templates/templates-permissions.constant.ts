@@ -32,7 +32,7 @@ export const LEGACY_TEMPLATES_READ_PERMISSIONS = [
 ] as const;
 
 /**
- * H7 · Other old permissions that already opened the screen of one channel
+ * Other old permissions that already opened the screen of one channel
  * (print formats API accepted `invoicing:read`, WhatsApp templates accepted
  * `store:crm_campaigns:send`). They open that channel for READING only, never
  * manage, and the migration does not derive the new permissions from them.
@@ -45,7 +45,7 @@ export const LEGACY_TEMPLATES_CHANNEL_READ_EXTRAS = {
 
 /**
  * Read access to the module: the new permission or any old read one, and every
- * manage permission too (managing a channel also reads it, r6 H10: a role with
+ * manage permission too (managing a channel also reads it: a role with
  * only «Gestionar plantillas» could save but not list).
  */
 export const TEMPLATES_READ_ANY_OF = [

@@ -29,7 +29,7 @@ function describeOne(raw: unknown): string {
   }
 
   if (err.keyword === 'maxItems') {
-    // r7 H12 · each list of the definition has a ceiling.
+    // Each list of the definition has a ceiling.
     const limit = Number(params.limit);
     if (path === '/sections') return `el formato admite como máximo ${limit} secciones`;
     if (path === '/columns') return `la tabla admite como máximo ${limit} columnas`;

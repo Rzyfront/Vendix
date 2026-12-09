@@ -29,12 +29,12 @@ const ORDER_EVENT_LABELS: Record<string, string> = {
 };
 
 /**
- * Invoice profile versions that froze one of `templateIds` (H16: one query for
+ * Invoice profile versions that froze one of `templateIds` (one query for
  * every template). Every version of a profile counts, not only its current
  * one: an issued invoice reprints with the template frozen in ITS version
  * (`print-gateway.resolveProfileTemplateId`), so deleting a template an old
  * version still names would change a reprint. Shared by the library delete and
- * the store deletion (r4 H4).
+ * the store deletion.
  */
 export async function invoiceProfileTemplateUses(
   client: Pick<PrismaClient, 'invoice_profile_versions'>,
@@ -154,7 +154,7 @@ export class TemplatesUsageService {
    * change what they print) and invoice profile versions (issued invoices are
    * reprinted with the template their profile froze) that use the template.
    *
-   * r7 H23: whoever looks from a store sees the names of that store's uses
+   * Whoever looks from a store sees the names of that store's uses
    * only; a sister store is named generically (`viewerStoreId` null = an
    * organization-level caller, who sees every name).
    */
@@ -251,7 +251,7 @@ export class TemplatesUsageService {
       case 'workflow_node': {
         const definitionId = Number(row.scope_ref.split(':')[0]);
         const flow = names.workflows.get(definitionId);
-        // r7 H23: a paused, draft or archived flow can be turned back on (or
+        // A paused, draft or archived flow can be turned back on (or
         // unarchived), so it still keeps its template; the label says it is off.
         const running = !!flow && flow.is_enabled && flow.status === 'active';
         return {

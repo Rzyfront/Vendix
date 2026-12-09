@@ -106,8 +106,8 @@ interface ComposerCreditSection {
  * Characters a CSS font stack needs (`-apple-system, 'Segoe UI', Roboto,
  * sans-serif`). `styles.font_family` goes inside the document `<style>`, so
  * anything else (`;`, `{`, `<`) would let a definition write its own CSS or
- * close the tag (QUI-1199 r4 H14): such a value is printed as quoted CSS
- * strings instead (r6 H16), never as raw CSS.
+ * close the tag: such a value is printed as quoted CSS
+ * strings instead, never as raw CSS.
  * Same pattern as `definition-v2.schema.json`.
  */
 export const FONT_FAMILY_PATTERN = /^[A-Za-z0-9 ,'"._-]*$/;
@@ -115,7 +115,7 @@ export const FONT_FAMILY_PATTERN = /^[A-Za-z0-9 ,'"._-]*$/;
 export function safeFontFamily(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
   if (FONT_FAMILY_PATTERN.test(value)) return value;
-  // r6 H16 · a value saved before the pattern (an accent, a parenthesis) keeps
+  // A value saved before the pattern (an accent, a parenthesis) keeps
   // printing with its font: a family that follows the pattern stays as it is
   // (so `sans-serif` is still the generic family) and any other becomes a CSS
   // string, where `;`, `{` and `}` are plain text. Escaping `\`, `"` and `<`
@@ -247,7 +247,7 @@ export class PrintLayoutComposerService {
   }
 
   /**
-   * QUI-1199 (r3 H4): tamano y peso de la letra propios de un bloque
+   * QUI-1199: tamano y peso de la letra propios de un bloque
    * (`section.style`). Sin `style` valido devuelve el HTML tal cual (salida
    * byte-identica a la de siempre); con el, envuelve el bloque en un `div`
    * cuyo estilo se hereda hacia todo su contenido (ver `sectionStyleCss`).
@@ -2455,7 +2455,7 @@ export class PrintLayoutComposerService {
     const { margins } = geometry;
     const contentWidth = geometry.content_width_mm;
     const pageSize = geometry.page_size;
-    // QUI-1199 (r3 H6): with asymmetric side margins the print box already
+    // QUI-1199: with asymmetric side margins the print box already
     // starts at the left margin (the container is as wide as the page content),
     // but a screen preview has no @page margins and `margin: 0 auto` would
     // centre it by (left - right) / 2 mm. Screen only; symmetric margins keep

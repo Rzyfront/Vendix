@@ -983,7 +983,7 @@ export class CrmCampaignsService {
     if (!content.template_name || !content.template_language) {
       throw invalid('Las campañas de WhatsApp solo se envían con una plantilla aprobada.');
     }
-    // QUI-1199 (H28): the store can keep several templates with the same name
+    // QUI-1199: the store can keep several templates with the same name
     // and language (one per channel). Validate the one the campaign will send,
     // the same one `linkWhatsappTemplate` records as its assignment.
     const cached = await this.whatsappTemplateCandidates(

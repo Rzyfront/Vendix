@@ -111,7 +111,7 @@ export class PrintTemplateDesignController {
       );
       conversationId = dto.conversation_id;
     } else {
-      // r5 NIT · without balance no thread is opened: the stream intent would
+      // Without balance no thread is opened: the stream intent would
       // refuse the turn after leaving an empty conversation behind.
       await this.chatService.assertAiPoolAvailable();
       const conversation = await this.chatService.createConversation(

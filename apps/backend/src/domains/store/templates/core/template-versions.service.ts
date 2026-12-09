@@ -43,7 +43,7 @@ const MAX_INSERT_ATTEMPTS = 3;
 export const TEMPLATE_VERSIONS_KEPT = 50;
 
 /**
- * r7 H12 · Approximate storage one template's history may take. An email
+ * Approximate storage one template's history may take. An email
  * version holds its HTML, its plain text and its MJML (up to ~1.5 MB): fifty
  * of them would be ~75 MB per template. Heavy templates keep fewer versions,
  * as many as fit in this budget at the size of the newest, never under
@@ -93,14 +93,14 @@ export function sameTemplateSnapshot(a: unknown, b: unknown): boolean {
  * every save; the facade reads, restores and goes back to the factory version.
  *
  * The `original` is captured BEFORE the first update of a template
- * (`captureOriginal`, H18): if it cannot be stored the save does not happen,
+ * (`captureOriginal`): if it cannot be stored the save does not happen,
  * so the content that was there is never lost. The version of the new content
  * (`record`) is written right after the save, outside its transaction, and
  * never makes it fail: the save already happened and the store must keep
  * printing and sending as always (regla de oro). A failure is logged and the
  * save is kept; the next save writes the next number. After each insert it
  * prunes: the last 50 versions plus the first one (the `original`) stay (D110);
- * a heavy template keeps fewer, down to 10, by size (r7 H12).
+ * a heavy template keeps fewer, down to 10, by size.
  *
  * Rows are scoped to the store of the request (`store_id`): the history of a
  * template shared by several stores (an organization print template, `lib:<id>`)
@@ -117,7 +117,7 @@ export class TemplateVersionsService {
    * history yet. Call it before the first update; errors propagate on
    * purpose (a failed capture must stop the edit that would overwrite it).
    * `label`: «Original» for content that existed before the history, «Creada»
-   * when it is the content a template was just created with (r8 H35: the same
+   * when it is the content a template was just created with (the same
    * first-version names in every channel).
    */
   async captureOriginal(
@@ -150,7 +150,7 @@ export class TemplateVersionsService {
     } catch (error) {
       // A save at the same time captured it first: it is there, which is all we need.
       if ((error as { code?: string })?.code === 'P2002') return;
-      // r5 NIT · the edit stops on purpose, with a registered code instead of a
+      // The edit stops on purpose, with a registered code instead of a
       // generic 500 so the editor can say why nothing was applied.
       this.logger.error(
         `No se pudo guardar la versión original de ${channel}:${ref}: ${(error as Error)?.message ?? error}`,
@@ -243,7 +243,7 @@ export class TemplateVersionsService {
   }
 
   /**
-   * QUI-1199 r4 H17 · The template was deleted: its history goes with it, in
+   * QUI-1199 · The template was deleted: its history goes with it, in
    * every store that kept one (`template_ref` has no FK, so nothing else would
    * remove it). Unscoped on purpose: the ref names one template id, and a
    * deleted template has no history left to show anywhere. Call it AFTER the

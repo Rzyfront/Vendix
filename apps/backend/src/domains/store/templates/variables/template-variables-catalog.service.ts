@@ -48,7 +48,7 @@ export class TemplateVariablesCatalogService {
   /**
    * `valid` is true when nothing NEW is invalid. With a `baseline` (the saved
    * content the editor opened), invalid variables already there are returned
-   * with `legacy: true` and do not count (H10).
+   * with `legacy: true` and do not count.
    */
   validate(dto: ValidateTemplateVariablesDto): { valid: boolean; issues: TemplateVariableIssue[]; issues_total: number } {
     const found = this.findIssues(dto, dto);
@@ -69,7 +69,7 @@ export class TemplateVariablesCatalogService {
           ...texts.flatMap(({ field, text }) => findInvalidPrintVariables(catalog, field, text)),
         ];
       }
-      // r4 H13 · with the use known, a variable it never fills is reported too.
+      // With the use known, a variable it never fills is reported too.
       case 'email':
         return findInvalidEmailVariables(texts, dto.scope as MessageVariableScope | undefined);
       case 'whatsapp':

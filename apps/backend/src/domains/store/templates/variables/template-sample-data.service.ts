@@ -20,7 +20,7 @@ export const SAMPLE_CUSTOMER_PERMISSION = 'store:customers:read';
 export const SAMPLE_ORDER_PERMISSION = 'store:orders:read';
 
 /**
- * r4 H5 / r5 H2 · real data of a customer or an order is read with the
+ * Real data of a customer or an order is read with the
  * permission of that data, not only with the templates one: holding a template
  * permission must not open every customer's contact data by id. Throws
  * `AUTH_PERM_001` before anything is read. Shared by the message sample, the
@@ -43,7 +43,7 @@ export function assertRealSampleDataAccess(ids: { customer_id?: number | null; o
 }
 
 /**
- * r7 H11 · Permissions that read a real document of the store in the print
+ * Permissions that read a real document of the store in the print
  * preview (`sample_document_id`) and list them (`:formatType/documents`): the
  * ones those endpoints took before the templates module. The module's own
  * `store:templates:*` permissions open the editor with the examples, not the

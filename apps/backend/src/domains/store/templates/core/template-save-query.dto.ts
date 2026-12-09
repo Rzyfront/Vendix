@@ -9,7 +9,7 @@ export const TEMPLATE_SAVE_QUERY_SOURCES = ['vex'] as const;
  * proposal saves it as a new version whose source is `vex`. Any other save
  * keeps the default (`manual`); nothing else changes in the save.
  *
- * H28 (decision): the client may send it on any save of a template it can
+ * Decision: the client may send it on any save of a template it can
  * already manage; it only changes the history label (no access, no content
  * change). Vex sessions are kept per conversation in Redis, not per template,
  * so there is no cheap way to prove a live proposal for that template.

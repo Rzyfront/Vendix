@@ -93,7 +93,7 @@ export class TemplateAssignmentsService {
     }
 
     await this.assertTemplateOwned(storeId, input.channel, input.template_id);
-    // QUI-1199 (H3): choosing a switched-off WhatsApp template would send nothing
+    // QUI-1199: choosing a switched-off WhatsApp template would send nothing
     // without warning. Keeping the one already assigned stays allowed.
     if (input.channel === 'whatsapp' && current?.template_id !== input.template_id) {
       await this.assertWhatsappTemplateActive(storeId, input.template_id);

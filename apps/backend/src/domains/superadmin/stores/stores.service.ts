@@ -593,7 +593,7 @@ export class StoresService {
     // D99 · una plantilla privada que congeló un perfil de facturación también.
     await assertStoreTemplatesDeletable(client, id);
 
-    // QUI-1199 r4 H4 / r7 H9 · one batch transaction with the delete: if it
+    // QUI-1199 · one batch transaction with the delete: if it
     // fails nothing prepared is lost, and no interactive-transaction timeout.
     const deleted = await client.$transaction([
       // P2-3 · las asignaciones a resoluciones archivadas se sueltan.

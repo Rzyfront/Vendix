@@ -325,7 +325,7 @@ export class EmailTemplateLibraryService {
           )
         : undefined;
 
-    // H18: the original is stored BEFORE the first overwrite. r4 H10 · only
+    // The original is stored BEFORE the first overwrite. Only
     // when the request carries content: the on/off switch never depends on
     // writing a version.
     const changesContent = (Object.keys(dto) as (keyof UpdateEmailTemplateDto)[]).some(
@@ -429,7 +429,7 @@ export class EmailTemplateLibraryService {
   }
 
   /**
-   * H16 · The SAVED template rendered with sample data, in one call (list
+   * The SAVED template rendered with sample data, in one call (list
    * thumbnails and the quick preview of a card): the same render as `preview`
    * over what is stored, so the client does not read the detail first.
    */
@@ -598,7 +598,7 @@ export class EmailTemplateLibraryService {
   ): void {
     const fieldsOf = emailVariableFields;
     const found = findInvalidEmailVariables(fieldsOf({ subject, bodyHtml, bodyText, preheader }));
-    // H10: a variable already invalid in the saved template never blocks another edit.
+    // A variable already invalid in the saved template never blocks another edit.
     assertTemplateVariablesValid(
       baseline ? markLegacyIssues(found, findInvalidEmailVariables(fieldsOf(baseline))) : found,
     );
