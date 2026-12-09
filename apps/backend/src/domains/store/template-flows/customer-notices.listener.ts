@@ -7,6 +7,11 @@ import { EmailBrandingService } from '../../../email/services/email-branding.ser
 import { CustomerNoticeEmailService, type CustomerNotice } from './customer-notice-email.service';
 import type { TemplateContextRefs, TemplateRecipient } from './template-flows.types';
 import { NotificationFlowPolicyService } from '../notifications/flows/notification-flow-policy.service';
+import {
+  formatStoreDate,
+  formatStoreTime,
+  resolveTimezoneCascade,
+} from '../../../common/utils/store-timezone.util';
 
 const CLAIM_TTL_SECONDS = 60 * 24 * 60 * 60;
 const LOCAL_CLAIMS_MAX = 10_000;
@@ -22,8 +27,10 @@ const NOTICE_FLOW = {
   payment_failed: 'customer_payment_failed',
   order_processing: 'order_processing',
   order_ready: 'order_ready_for_pickup',
+  scheduled_order_rescheduled: 'scheduled_order_rescheduled_customer',
   review: 'review_request',
   booking_confirmed: 'booking_confirmed_customer',
+  booking_rescheduled: 'booking_rescheduled_customer',
   booking_reminder: 'booking_reminder_customer',
   booking_cancelled: 'booking_cancelled_customer',
   installment_overdue: 'credit_installment_overdue_customer',
@@ -151,6 +158,32 @@ export class CustomerNoticesListener {
     });
   }
 
+  /** The team moved the delivery of a scheduled order: once per order and new start. */
+  @OnEvent('scheduled_order.rescheduled', { async: true })
+  async onScheduledOrderRescheduled(event: StoreEvent & { order_id: number; schedule_id: number; to_start: Date | string }) {
+    await this.guard('scheduled_order.rescheduled', async () => {
+      if (!event.store_id || !event.order_id) return;
+      const flow_key = NOTICE_FLOW.scheduled_order_rescheduled;
+      if (await this.flowOff(event.store_id, flow_key)) return;
+      const start = new Date(event.to_start);
+      if (Number.isNaN(start.getTime())) return;
+      const order = await this.prisma.orders.findFirst({
+        where: { id: event.order_id, store_id: event.store_id },
+        select: { id: true, order_number: true, customer_id: true, stores: { select: { timezone: true } } },
+      });
+      if (!order?.customer_id) return;
+      if (!(await this.claim(`scheduled_order_rescheduled:${event.store_id}:${order.id}:${start.toISOString()}`))) return;
+      const tz = resolveTimezoneCascade(order.stores?.timezone ?? null, null);
+      await this.notify(event.store_id, flow_key, { customer_id: order.customer_id }, { order_id: order.id, customer_id: order.customer_id }, {
+        title: 'Cambiamos la entrega de tu pedido',
+        lines: [
+          `La entrega de tu pedido ${order.order_number} quedó para el ${formatStoreDate(start, tz)} a las ${formatStoreTime(start, tz)}.`,
+          'Si tienes alguna duda, comunícate con la tienda.',
+        ],
+      });
+    });
+  }
+
   /** Once per order; needs the public order page (`/pedido/:token`), where the customer reviews. */
   private async requestOrderReview(
     storeId: number,
@@ -186,6 +219,46 @@ export class CustomerNoticesListener {
     }));
   }
 
+  /**
+   * A booking born confirmed (sold in the POS, or created confirmed in the
+   * panel) never emits `booking.confirmed`. Same claim as that event, so a
+   * booking is confirmed to the customer once.
+   */
+  @OnEvent('booking.created', { async: true })
+  async onBookingCreated(event: StoreEvent & { booking_id: number }) {
+    await this.bookingNotice(
+      event,
+      'booking.created',
+      NOTICE_FLOW.booking_confirmed,
+      `booking_confirmed:${event.booking_id}`,
+      (b) => ({
+        title: 'Tu reserva está confirmada',
+        lines: [`Tu reserva ${b.number} de ${b.service} quedó confirmada.`, `Te esperamos el ${b.date} a las ${b.time}.`],
+      }),
+      'confirmed',
+    );
+  }
+
+  /**
+   * The date or time of the booking changed. A request the store approved
+   * already sends «Reprogramación aprobada» (`via_request`), so it is skipped.
+   * Once per booking and new slot.
+   */
+  @OnEvent('booking.rescheduled', { async: true })
+  async onBookingRescheduled(event: StoreEvent & { booking_id: number; new_date?: string; new_start_time?: string; via_request?: boolean }) {
+    if (event.via_request) return;
+    await this.bookingNotice(
+      event,
+      'booking.rescheduled',
+      NOTICE_FLOW.booking_rescheduled,
+      `booking_rescheduled:${event.booking_id}:${event.new_date ?? ''}:${event.new_start_time ?? ''}`,
+      (b) => ({
+        title: 'Tu reserva cambió de fecha',
+        lines: [`Tu reserva ${b.number} de ${b.service} quedó para el ${b.date} a las ${b.time}.`, 'Si no puedes asistir, comunícate con la tienda.'],
+      }),
+    );
+  }
+
   @OnEvent('booking.cancelled', { async: true })
   async onBookingCancelled(event: StoreEvent & { booking_id: number }) {
     await this.cancelledNotice(event, 'booking.cancelled');
@@ -219,6 +292,8 @@ export class CustomerNoticesListener {
     flow_key: string,
     claimKey: string,
     build: (booking: { number: string; service: string; date: string; time: string }) => CustomerNotice,
+    /** Only a booking in this status is notified. */
+    status?: string,
   ) {
     await this.guard(name, async () => {
       if (!event.store_id || !event.booking_id) return;
@@ -228,6 +303,7 @@ export class CustomerNoticesListener {
         select: {
           id: true,
           booking_number: true,
+          status: true,
           date: true,
           start_time: true,
           customer_id: true,
@@ -236,6 +312,7 @@ export class CustomerNoticesListener {
         },
       });
       if (!booking?.customer_id) return;
+      if (status && booking.status !== status) return;
       if (!(await this.claim(claimKey))) return;
       const data = {
         number: booking.booking_number,
@@ -463,11 +540,23 @@ export class CustomerNoticesListener {
       const [request, base] = await Promise.all([
         this.prisma.withoutScope().invoice_data_requests.findFirst({
           where: { id: event.request_id, store_id: event.store_id },
-          select: { id: true, order_id: true, token: true, email: true, phone: true, first_name: true, last_name: true },
+          select: {
+            id: true,
+            order_id: true,
+            token: true,
+            email: true,
+            phone: true,
+            first_name: true,
+            last_name: true,
+            document_type: true,
+            document_number: true,
+          },
         }),
         this.branding.getStoreEcommerceUrl(event.store_id),
       ]);
       if (!request || !base || (!request.email?.trim() && !request.phone?.trim())) return;
+      // A guest checkout already carries the buyer's document: nothing to ask.
+      if (request.document_type?.trim() && request.document_number?.trim()) return;
       if (!(await this.claim(`invoice_data:${event.store_id}:${request.id}`))) return;
       const url = `${base}/factura/${request.token}`;
       await this.notify(

@@ -6,6 +6,11 @@ import {
   NotificationFlowPolicyService,
 } from './flows/notification-flow-policy.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import {
+  formatStoreDate,
+  formatStoreTime,
+  resolveTimezoneCascade,
+} from '../../../common/utils/store-timezone.util';
 
 /** Payload of `payment.failed` (also read by the customer message). */
 export interface PaymentFailedEvent {
@@ -17,6 +22,12 @@ export interface PaymentFailedEvent {
   reason: string | null;
   customer_id: number | null;
 }
+
+/**
+ * States a store comes back from when its subscription turns `active` again
+ * (the same ones the reactivation email of `SubscriptionStateListener` uses).
+ */
+const REACTIVATED_FROM = ['cancelled', 'expired', 'suspended', 'blocked'];
 
 const money = (value: unknown): string => {
   const amount = Number(value);
@@ -374,6 +385,76 @@ export class OperationalNoticesListener {
     });
   }
 
+  @OnEvent('scheduled_order.rescheduled')
+  async handleScheduledOrderRescheduled(event: {
+    store_id: number;
+    schedule_id: number;
+    order_id: number;
+    to_start: Date | string;
+  }): Promise<void> {
+    await this.safely('scheduled_order.rescheduled', async () => {
+      if (!event.store_id || !event.order_id) return;
+      const flow = await this.flowFor(event.store_id, 'scheduled_order_rescheduled');
+      if (!flow) return;
+      const order = await this.global_prisma.orders.findFirst({
+        where: { id: event.order_id, store_id: event.store_id },
+        select: { order_number: true, stores: { select: { timezone: true } } },
+      });
+      const label = order?.order_number ? `#${order.order_number}` : `#${event.order_id}`;
+      const start = new Date(event.to_start);
+      const when = Number.isNaN(start.getTime())
+        ? ''
+        : (() => {
+            const tz = resolveTimezoneCascade(order?.stores?.timezone ?? null, null);
+            return ` para el ${formatStoreDate(start, tz)} a las ${formatStoreTime(start, tz)}`;
+          })();
+      await this.notify(
+        event.store_id,
+        'scheduled_order_rescheduled',
+        'Pedido programado reprogramado',
+        `El pedido programado ${label} se reprogramó${when}.`,
+        {
+          order_id: event.order_id,
+          schedule_id: event.schedule_id,
+          to_start: Number.isNaN(start.getTime()) ? null : start.toISOString(),
+          route: '/admin/scheduled-orders',
+        },
+        flow,
+      );
+    });
+  }
+
+  /** Every fire (and every remake that spends supplies) sends a ticket to the kitchen. */
+  @OnEvent('kitchen.fired')
+  async handleKitchenFired(event: {
+    store_id?: number | null;
+    order_id: number;
+    kitchen_ticket_id?: number;
+  }): Promise<void> {
+    await this.safely('kitchen.fired', async () => {
+      if (!event.store_id || !event.order_id) return;
+      const flow = await this.flowFor(event.store_id, 'kitchen_ticket_fired');
+      if (!flow) return;
+      const order = await this.global_prisma.orders.findFirst({
+        where: { id: event.order_id, store_id: event.store_id },
+        select: { order_number: true },
+      });
+      const label = order?.order_number ? `#${order.order_number}` : `#${event.order_id}`;
+      await this.notify(
+        event.store_id,
+        'kitchen_ticket_fired',
+        'Nueva comanda en cocina',
+        `Llegó a cocina una comanda del pedido ${label}.`,
+        {
+          order_id: event.order_id,
+          kitchen_ticket_id: event.kitchen_ticket_id ?? null,
+          route: '/admin/restaurant-ops/kds',
+        },
+        flow,
+      );
+    });
+  }
+
   @OnEvent('payroll.calculated')
   async handlePayrollCalculated(event: { payroll_run_id: number; store_id?: number }): Promise<void> {
     await this.notifyPayroll(event, 'calculated');
@@ -423,6 +504,23 @@ export class OperationalNoticesListener {
     toState: string;
     reason?: string;
   }): Promise<void> {
+    if (event?.toState === 'active' && REACTIVATED_FROM.includes(event.fromState ?? '')) {
+      await this.safely('subscription.state.changed', () =>
+        this.notify(
+          event.storeId,
+          'subscription_reactivated',
+          'Tienda reactivada',
+          'La suscripción a Vendix volvió a quedar activa y la tienda opera con normalidad.',
+          {
+            flow_variant: 'store_active',
+            from_state: event.fromState ?? null,
+            reason: event.reason ?? null,
+            route: '/admin/subscription',
+          },
+        ),
+      );
+      return;
+    }
     if (event?.toState !== 'blocked') return;
     await this.safely('subscription.state.changed', async () => {
       await this.notify(

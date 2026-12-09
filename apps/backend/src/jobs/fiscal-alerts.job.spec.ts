@@ -14,6 +14,7 @@ import {
   buildCertificateItem,
   buildOnboardingItem,
   buildPlatformDigest,
+  buildResolutionExpiryItems,
   buildResolutionItems,
   colombiaDayStart,
   countBusinessDays,
@@ -141,6 +142,40 @@ describe('fiscal alert helpers', () => {
     expect(
       buildResolutionItems([r({ range_from: 5001, range_to: 6000, current_number: 0 })]),
     ).toHaveLength(0);
+  });
+
+  it('resolution expiry: the latest valid_to of the owner and type, 30/15/7 tiers, none past 30 days', () => {
+    const res = (id: number, days: number, extra: Record<string, unknown> = {}) => ({
+      id,
+      organization_id: 1,
+      store_id: 10,
+      document_type: 'sales_invoice' as const,
+      prefix: 'FE',
+      range_to: 1000,
+      current_number: 10,
+      valid_to: new Date(NOW.getTime() + days * DAY),
+      ...extra,
+    });
+    expect(buildResolutionExpiryItems([res(1, 31)], NOW)).toEqual([]);
+
+    const [item] = buildResolutionExpiryItems([res(1, 20)], NOW);
+    expect(item).toMatchObject({
+      type: 'resolution_range_low_fiscal',
+      flow_variant: 'expiring',
+      store_id: 10,
+      stage: 'tier_30',
+      urgency: 20,
+      title: 'Resolución de factura electrónica vence en 20 días',
+      data: expect.objectContaining({ days_remaining: 20, resolution_ids: [1] }),
+    });
+    expect(item.line).toContain('vence el 27/12/2026');
+    expect(buildResolutionExpiryItems([res(1, 10)], NOW)[0].stage).toBe('tier_15');
+    expect(buildResolutionExpiryItems([res(1, 1)], NOW)[0]).toMatchObject({ stage: 'tier_7', title: expect.stringContaining('en 1 día') });
+
+    // A newer resolution already loaded for the same type: nothing to warn.
+    expect(buildResolutionExpiryItems([res(1, 5), res(2, 200, { prefix: 'FE2' })], NOW)).toEqual([]);
+    // An exhausted one is told by the range alert, not by date.
+    expect(buildResolutionExpiryItems([res(1, 5, { current_number: 1000 })], NOW)).toEqual([]);
   });
 
   it('onboarding is stale only after N business days without changes', () => {
@@ -559,6 +594,66 @@ describe('FiscalAlertsJob.runOnce', () => {
       expect.stringContaining('le quedan 5 números'),
       expect.objectContaining({ route: '/admin/invoicing/resolutions' }),
     );
+  });
+
+  it('a resolution about to expire goes to the store under its own flow (variant expiring), never to the Vendix digest', async () => {
+    const { job, notifications, platform } = makeJob({
+      resolutions: [
+        {
+          id: 1,
+          organization_id: 1,
+          store_id: 10,
+          document_type: 'sales_invoice',
+          prefix: 'FE',
+          range_from: 1,
+          range_to: 1000,
+          current_number: 10,
+          valid_to: new Date(NOW.getTime() + 12 * DAY),
+        },
+      ],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+    });
+
+    await job.runOnce(NOW);
+
+    expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    expect(notifications.createAndBroadcast).toHaveBeenCalledWith(
+      10,
+      'resolution_range_low_fiscal',
+      'Resolución de factura electrónica vence en 12 días',
+      expect.stringContaining('Solicita una nueva autorización'),
+      expect.objectContaining({
+        flow_variant: 'expiring',
+        route: '/admin/invoicing/resolutions',
+        items: [expect.objectContaining({ stage: 'tier_15', days_remaining: 12 })],
+      }),
+    );
+    expect(platform.notifyPlatform).not.toHaveBeenCalled();
+  });
+
+  it('a range running low and a date about to expire are two notices of two flows', async () => {
+    const { job, notifications } = makeJob({
+      resolutions: [
+        {
+          id: 1,
+          organization_id: 1,
+          store_id: 10,
+          document_type: 'sales_invoice',
+          prefix: 'FE',
+          range_from: 1,
+          range_to: 100,
+          current_number: 95,
+          valid_to: new Date(NOW.getTime() + 3 * DAY),
+        },
+      ],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+    });
+
+    await job.runOnce(NOW);
+
+    const calls = notifications.createAndBroadcast.mock.calls as unknown as Array<[number, string, string, string, any]>;
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c[4].flow_variant ?? null).sort()).toEqual(['expiring', null]);
   });
 
   it('a failing check does not stop the others', async () => {

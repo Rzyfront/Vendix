@@ -3090,6 +3090,8 @@ export class ReservationsService {
       new_date: this.formatDateOnly(request.requested_date),
       new_start_time: request.requested_start_time,
       new_end_time: approvedEndTime,
+      // The customer gets «Reprogramación aprobada»: not a second notice.
+      via_request: true,
     });
 
     this.eventEmitter.emit('booking.reschedule_approved', {

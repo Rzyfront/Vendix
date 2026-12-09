@@ -5,6 +5,7 @@ describe('NotificationsEventsListener — appointment redesign handlers', () => 
   function buildListener() {
     const notificationsService = {
       createAndBroadcast: jest.fn().mockResolvedValue({}),
+      sendToUser: jest.fn().mockResolvedValue({}),
     } as any;
     const globalPrisma = {} as any;
     const emailService = {} as any;
@@ -39,6 +40,31 @@ describe('NotificationsEventsListener — appointment redesign handlers', () => 
       eventEmitter,
     };
   }
+
+  it('the customer withdrawing a reschedule request tells the team under its own staff flow (variant staff)', async () => {
+    const { listener, notificationsService } = buildListener();
+    const event = { store_id: 1, booking_id: 42, booking_number: 'BKG-1', request_id: 7, customer_id: 30 };
+    await listener.handleBookingRescheduleCancelled({ ...event, cancelled_by_user_id: null });
+    await listener.handleBookingRescheduleCancelled({ ...event, cancelled_by_user_id: 30 });
+    expect(notificationsService.sendToUser).toHaveBeenCalledTimes(2);
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledTimes(2);
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+      1,
+      'booking_reschedule_cancelled',
+      'Solicitud de reprogramación retirada',
+      expect.stringContaining('BKG-1'),
+      expect.objectContaining({ booking_id: 42, request_id: 7, flow_variant: 'staff', route: '/admin/reservations' }),
+    );
+  });
+
+  it('a reschedule request withdrawn by the team itself does not tell the team', async () => {
+    const { listener, notificationsService } = buildListener();
+    await listener.handleBookingRescheduleCancelled({
+      store_id: 1, booking_id: 42, booking_number: 'BKG-1', request_id: 7, customer_id: 30, cancelled_by_user_id: 99,
+    });
+    expect(notificationsService.sendToUser).toHaveBeenCalledTimes(1);
+    expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+  });
 
   it('handleAppointmentUpcoming emits appointment_upcoming with the right payload', async () => {
     const { listener, notificationsService } = buildListener();

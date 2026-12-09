@@ -121,6 +121,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'callers ask account_password_reset first (forgotPasswordCustomer); the staff reset is an account email',
   'domains/organization/settings/fiscal-scope-events.listener.ts#handleFiscalScopeChanged#sendEmail':
     'asks fiscal_scope_changed of every store through emailAllowed before sending',
+  'domains/store/notifications/flows/notification-flows.service.ts#sendEmailTest#send':
+    '«Enviar prueba» of the flow (`test(flow_key)`): goes only to the person asking, by design even with the flow off',
   'domains/store/notifications/notification-email.service.ts#send#sendEmail':
     'the hub sender itself: every caller passes the flow already resolved',
   'domains/store/service-sessions/service-sessions.service.ts#sendDefaultAccessEmail#sendEmail':
@@ -250,6 +252,17 @@ function ungatedCalls(text: string, call: RegExp): { key: string; line: number }
   return found;
 }
 
+/**
+ * Customer flows whose sender does not name the key: what that sender's code
+ * still says. `product_acquired` goes through the exported
+ * `PRODUCT_TEMPLATES_FLOW`; `account_email_verification` (locked, no store
+ * template) is the verification email of `AuthService`.
+ */
+const CUSTOMER_FLOWS_SENT_WITHOUT_KEY: Record<string, RegExp> = {
+  product_acquired: /flow_key: PRODUCT_TEMPLATES_FLOW\.key/,
+  account_email_verification: /\.sendVerificationEmail\(/,
+};
+
 const adminFlows = NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin');
 const customerFlows = NOTIFICATION_FLOWS.filter((f) => f.audience === 'customer');
 
@@ -262,7 +275,7 @@ describe('notification flow catalog', () => {
     it('reads the enum from the schema', () => {
       expect(enumTypes).toContain('new_order');
       expect(enumTypes).toContain('notification_flow_attention');
-      expect(enumTypes.length).toBe(112);
+      expect(enumTypes.length).toBe(113);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -302,6 +315,40 @@ describe('notification flow catalog', () => {
         }
       }
       expect(offenders).toEqual([]);
+    });
+
+    /**
+     * A switch on screen must do something: deleting the emitter of a visible
+     * flow fails here instead of leaving a dead switch (ticket: «un aviso
+     * nuevo… aparezca automáticamente»). Staff and in-app flows: a file that
+     * notifies names each matched type (and its variant). Customer flows that
+     * send through `CustomerFlowSenderService` without a template binding
+     * (those are pinned by the test below): a file outside the catalog names
+     * the flow key.
+     */
+    it('every visible flow has an emitter in src', () => {
+      const files = sourceFiles(SRC_ROOT)
+        .filter((path) => !/notification-flow(-catalog|\.types)\.ts$/.test(path))
+        .map((path) => ({ path, text: readFileSync(path, 'utf8') }));
+      // Reminder sources answer `action: 'notify'` and the scheduler sends them.
+      const notifiers = files.filter(({ text }) =>
+        /createAndBroadcast|sendToUsers?\(|sendToUserDetailed|dispatcher\.notify|notify\(|notifications\.create|customerFlows?\.send|action: 'notify'/.test(text),
+      );
+      const missing: string[] = [];
+      for (const flow of NOTIFICATION_FLOWS) {
+        for (const m of flow.match) {
+          const found = notifiers.some(
+            ({ text }) => namesType(text, m.type) && (!m.variant || namesType(text, m.variant)),
+          );
+          if (!found) missing.push(`${flow.key} (${m.type}${m.variant ? `/${m.variant}` : ''})`);
+        }
+        if (flow.audience === 'customer' && flow.match.length === 0 && !flow.template_binding) {
+          const sender = CUSTOMER_FLOWS_SENT_WITHOUT_KEY[flow.key];
+          const key = sender ?? new RegExp(`['"]${flow.key}['"]`);
+          if (!files.some(({ text }) => key.test(text))) missing.push(flow.key);
+        }
+      }
+      expect(missing).toEqual([]);
     });
 
     it('every automatic customer email and every order event has its customer flow', () => {
@@ -418,7 +465,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 115 staff flows and 52 customer flows', () => {
+    it('keeps the inventory size of the plan: 120 staff flows and 54 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -426,8 +473,8 @@ describe('notification flow catalog', () => {
       // of the online store, WhatsApp and Vexi split from «Nuevas órdenes» (D168);
       // 31 customer flows plus the 20 messages of the ticket minimum (S8.2)
       // and the rejected payment receipt QUI-1197 already sends.
-      expect(adminFlows).toHaveLength(115);
-      expect(customerFlows).toHaveLength(52);
+      expect(adminFlows).toHaveLength(120);
+      expect(customerFlows).toHaveLength(54);
     });
   });
 

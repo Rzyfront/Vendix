@@ -18,6 +18,9 @@ describe('OperationalNoticesListener', () => {
         findFirst: jest.fn().mockResolvedValue({ store_id: 5, payroll_number: 'NOM-001' }),
       },
       subscription_plans: { findFirst: jest.fn().mockResolvedValue({ name: 'Navidad' }) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({ order_number: 'ORD-9', stores: { timezone: 'America/Bogota' } }),
+      },
     };
     // Models GlobalPrismaService does not expose are read from its base client.
     prisma.withoutScope = jest.fn(() => prisma);
@@ -219,13 +222,63 @@ describe('OperationalNoticesListener', () => {
     expect(n.notifications.createAndBroadcast).not.toHaveBeenCalled();
   });
 
-  it('subscription.state.changed only notifies the move to blocked', async () => {
+  it('subscription.state.changed only notifies the move to blocked and the way back to active', async () => {
     const n = make();
     await n.listener.handleSubscriptionStateChanged({ storeId: 3, fromState: 'degraded', toState: 'grace_soft' });
+    // A first activation (trial -> active) is not a reactivation.
+    await n.listener.handleSubscriptionStateChanged({ storeId: 3, fromState: 'trial', toState: 'active' });
     expect(n.notifications.createAndBroadcast).not.toHaveBeenCalled();
     await n.listener.handleSubscriptionStateChanged({ storeId: 3, fromState: 'degraded', toState: 'blocked', reason: 'no_pago' });
     expect(call(n).slice(0, 3)).toEqual([3, 'subscription_blocked', 'Tienda bloqueada']);
     expect(call(n)[4].reason).toBe('no_pago');
+  });
+
+  it('subscription back to active from suspended or blocked -> subscription_reactivated, variant store_active', async () => {
+    const n = make();
+    await n.listener.handleSubscriptionStateChanged({ storeId: 3, fromState: 'blocked', toState: 'active', reason: 'pago' });
+    await n.listener.handleSubscriptionStateChanged({ storeId: 3, fromState: 'suspended', toState: 'active' });
+    const [store, type, title, , data] = call(n);
+    expect([store, type, title]).toEqual([3, 'subscription_reactivated', 'Tienda reactivada']);
+    expect(data).toEqual(expect.objectContaining({ flow_variant: 'store_active', from_state: 'blocked', route: '/admin/subscription' }));
+    expect(call(n, 1)[4].from_state).toBe('suspended');
+  });
+
+  it('scheduled_order.rescheduled -> scheduled_order_rescheduled with the order and the new local date', async () => {
+    const n = make();
+    await n.listener.handleScheduledOrderRescheduled({
+      store_id: 3,
+      schedule_id: 4,
+      order_id: 9,
+      to_start: new Date('2027-03-05T15:30:00Z'),
+    });
+    expect(n.prisma.orders.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 9, store_id: 3 } }));
+    const [store, type, title, body, data] = call(n);
+    expect([store, type, title]).toEqual([3, 'scheduled_order_rescheduled', 'Pedido programado reprogramado']);
+    // 15:30 UTC is 10:30 in Bogota.
+    expect(body).toContain('#ORD-9');
+    expect(body).toContain('05/03/2027');
+    expect(body).toMatch(/10:30/);
+    expect(data).toEqual(
+      expect.objectContaining({ order_id: 9, schedule_id: 4, to_start: '2027-03-05T15:30:00.000Z', route: '/admin/scheduled-orders' }),
+    );
+    expect(call(n)[5]).toEqual({ flow: expect.objectContaining({ enabled: true }) });
+  });
+
+  it('kitchen.fired -> kitchen_ticket_fired naming the order of the ticket', async () => {
+    const n = make();
+    await n.listener.handleKitchenFired({ store_id: 3, order_id: 9, kitchen_ticket_id: 55 });
+    const [store, type, title, body, data] = call(n);
+    expect([store, type, title]).toEqual([3, 'kitchen_ticket_fired', 'Nueva comanda en cocina']);
+    expect(body).toContain('#ORD-9');
+    expect(data).toEqual({ order_id: 9, kitchen_ticket_id: 55, route: '/admin/restaurant-ops/kds' });
+  });
+
+  it('a rescheduled order or a fired ticket of a flow that is off reads nothing and sends nothing (both start off)', async () => {
+    const n = make(['scheduled_order_rescheduled', 'kitchen_ticket_fired']);
+    await n.listener.handleScheduledOrderRescheduled({ store_id: 3, schedule_id: 4, order_id: 9, to_start: '2027-03-05T15:30:00Z' });
+    await n.listener.handleKitchenFired({ store_id: 3, order_id: 9 });
+    expect(n.prisma.orders.findFirst).not.toHaveBeenCalled();
+    expect(n.notifications.createAndBroadcast).not.toHaveBeenCalled();
   });
 
   it('subscription.promotional.applied -> subscription_promo_applied with the promo name', async () => {

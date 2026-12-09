@@ -5593,6 +5593,9 @@ enum notification_type_enum {
   cash_session_discrepancy
   payroll_pending
   ai_balance_low
+  /// QUI-1196 — nueva comanda enviada a cocina o producción (`kitchen.fired`).
+  /// Su flujo nace apagado en todas las tiendas.
+  kitchen_ticket_fired
   /// QUI-1197 F4 — la IA del asistente de pagos marcó un comprobante como
   /// sospechoso, reutilizado o programado (H11).
   payment_receipt_suspicious

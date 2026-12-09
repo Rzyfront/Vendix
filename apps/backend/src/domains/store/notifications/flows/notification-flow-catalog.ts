@@ -381,6 +381,17 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'Antes de la entrega de un pedido programado, según los recordatorios de Pedidos programados.',
     { keywords: ['programado', 'agendado', 'entrega', 'recordatorio'], module_keys: ['orders_scheduled'] },
   ),
+  admin(
+    'scheduled_order_rescheduled',
+    'sales',
+    'Pedido programado reprogramado',
+    'Cuando alguien del equipo cambia la fecha u hora de entrega de un pedido programado.',
+    {
+      keywords: ['programado', 'agendado', 'entrega', 'reprogramación', 'reagenda', 'cambio de fecha'],
+      module_keys: ['orders_scheduled'],
+      new_notice: true,
+    },
+  ),
 
   // ── Pagos ─────────────────────────────────────────────────────────────────
   admin('payment_received', 'payments', 'Pagos recibidos', 'Cuando se registra un pago sobre una orden o una cuenta.', {
@@ -429,6 +440,13 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     keywords: ['cocina', 'comanda', 'listo', 'mesa', 'kds'],
     user_preference: { group: 'restaurant', kind: 'broadcast' },
   }),
+  admin(
+    'kitchen_ticket_fired',
+    'restaurant',
+    'Nueva comanda en cocina',
+    'Cuando se envía una comanda a cocina o producción, también cuando se rehace un plato que gasta insumos.',
+    { keywords: ['cocina', 'comanda', 'producción', 'kds', 'pedido', 'enviar a cocina'], new_notice: true },
+  ),
   admin('table_call_waiter', 'restaurant', 'Mesa llama al mesero', 'Cuando un comensal pide atención desde el QR de la mesa.', {
     keywords: ['mesa', 'mesero', 'qr', 'llamado'],
   }),
@@ -692,6 +710,17 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     {
       keywords: ['reserva', 'cita', 'doble', 'cruce', 'conflicto'],
       match: [{ type: 'booking_attending', variant: 'double_booking' }],
+    },
+  ),
+  admin(
+    'booking_reschedule_withdrawn',
+    'bookings',
+    'Solicitud de reprogramación retirada',
+    'Cuando un cliente retira la solicitud de cambio de fecha que la tienda tenía pendiente de aprobar.',
+    {
+      keywords: ['reserva', 'cita', 'reagenda', 'solicitud', 'retirada', 'cancelada'],
+      match: [{ type: 'booking_reschedule_cancelled', variant: 'staff' }],
+      new_notice: true,
     },
   ),
   admin('booking_completed', 'bookings', 'Reserva completada', 'Cuando una reserva se marca como completada.', {
@@ -961,6 +990,18 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     { keywords: ['dian', 'resolución', 'numeración', 'consecutivo'], user_preference: { group: 'fiscal', kind: 'broadcast' } },
   ),
   admin(
+    'resolution_expiry_fiscal',
+    'fiscal',
+    'Resolución de facturación por vencer',
+    'Cuando a la resolución de numeración vigente le quedan 30 días o menos para vencer y no hay otra cargada que la reemplace.',
+    {
+      keywords: ['dian', 'resolución', 'numeración', 'vencimiento', 'vence', 'fecha'],
+      match: [{ type: 'resolution_range_low_fiscal', variant: 'expiring' }],
+      user_preference: { group: 'fiscal', kind: 'broadcast' },
+      new_notice: true,
+    },
+  ),
+  admin(
     'onboarding_stale_fiscal',
     'fiscal',
     'Activación de facturación sin avanzar',
@@ -1094,6 +1135,17 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'Renovación automática reactivada',
     'Cuando la renovación automática de la suscripción vuelve a quedar activa.',
     { keywords: ['suscripción', 'renovación', 'reactivada'], lock: CRITICAL_ACCOUNT_LOCK, vendix_email: true },
+  ),
+  admin(
+    'subscription_store_reactivated',
+    'vendix_account',
+    'Tienda reactivada',
+    'Cuando la suscripción a Vendix vuelve a quedar activa después de una suspensión, un bloqueo, una cancelación o un vencimiento.',
+    {
+      keywords: ['suscripción', 'reactivación', 'reactivada', 'desbloqueo', 'pago', 'vendix'],
+      match: [{ type: 'subscription_reactivated', variant: 'store_active' }],
+      new_notice: true,
+    },
   ),
   // No bell: Vendix mails the organization, and the store may also mail its
   // team (off by default). Shown with its lock (§2.7).
@@ -1362,6 +1414,19 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       variable_groups: ORDER_VARS,
     },
   ),
+  customer(
+    'scheduled_order_rescheduled_customer',
+    'customer_orders',
+    'Pedido programado reprogramado',
+    'Cuando la tienda cambia la fecha u hora de entrega del pedido programado del cliente.',
+    {
+      keywords: ['programado', 'agendado', 'entrega', 'reprogramación', 'reagenda', 'cambio de fecha'],
+      channels: { email: true, whatsapp: true },
+      module_keys: ['orders_scheduled'],
+      variable_groups: ORDER_VARS,
+      new_notice: true,
+    },
+  ),
 
   // ── Créditos y cartera ────────────────────────────────────────────────────
   customer(
@@ -1454,6 +1519,18 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     variable_groups: BOOKING_VARS,
     new_notice: true,
   }),
+  customer(
+    'booking_rescheduled_customer',
+    'bookings',
+    'Reserva reprogramada',
+    'Cuando cambia la fecha u hora de la reserva o cita del cliente, desde el panel o por el propio cliente. Si el cliente lo pidió y la tienda lo aprobó, sale «Reprogramación aprobada».',
+    {
+      keywords: ['reserva', 'cita', 'reprogramada', 'reprogramación', 'reagenda', 'cambio de fecha'],
+      channels: { email: true, whatsapp: true },
+      variable_groups: BOOKING_VARS,
+      new_notice: true,
+    },
+  ),
   customer('booking_cancelled_customer', 'bookings', 'Reserva cancelada', 'Cuando se cancela la reserva o cita del cliente, también si se cancela automáticamente.', {
     keywords: ['reserva', 'cita', 'cancelada', 'cancelación', 'automática'],
     channels: { email: true, whatsapp: true },
@@ -1619,14 +1696,14 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     'invoice_data_request_customer',
     'customers_crm',
     'Solicitud de datos para la factura',
-    'Cuando la tienda le pide al cliente sus datos para la factura electrónica, con el enlace del formulario.',
+    'Cuando la tienda le pide al cliente sus datos para la factura electrónica, con el enlace del formulario. No sale si el cliente ya dio su documento al comprar.',
     {
       keywords: ['factura', 'datos', 'facturación', 'formulario', 'enlace', 'nit'],
       channels: { email: true, whatsapp: true },
       required_variables: [
         { token: 'invoice_data.form_url', label: 'Enlace del formulario', sample: 'https://tiendademo.vendix.com/datos-factura/abc123' },
       ],
-      module_keys: ['invoicing'],
+      // Same visibility as «Datos para factura recibidos», its staff pair.
       variable_groups: ORDER_VARS,
       new_notice: true,
     },
@@ -1738,7 +1815,6 @@ export const NOTIFICATION_FLOWS: readonly NotificationFlowDefinition[] = [
  * gets an emitter, so it moves to a visible flow.
  */
 export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[] = [
-  { type: 'scheduled_order_rescheduled', reason: 'La reprogramación de pedidos programados no emite aviso.' },
   { type: 'booking_started', reason: 'El inicio de una reserva no emite aviso.' },
   { type: 'booking_check_in', reason: 'El check-in usa booking_arrival; este tipo no se emite.' },
   { type: 'booking_pending_attention', reason: 'Ningún proceso emite reservas pendientes de atención.' },

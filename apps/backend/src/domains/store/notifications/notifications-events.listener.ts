@@ -2261,5 +2261,23 @@ export class NotificationsEventsListener {
         kind: 'reschedule_cancelled',
       },
     );
+
+    // QUI-1196: the customer withdrew the request (no user, or the customer
+    // themself): the team had it in its queue. Its own staff flow, off by default.
+    if (event.cancelled_by_user_id == null || event.cancelled_by_user_id === event.customer_id) {
+      await this.notifications_service.createAndBroadcast(
+        event.store_id,
+        'booking_reschedule_cancelled',
+        'Solicitud de reprogramación retirada',
+        `El cliente retiró su solicitud de cambio de fecha de la reserva ${event.booking_number}.`,
+        {
+          booking_id: event.booking_id,
+          booking_number: event.booking_number,
+          request_id: event.request_id,
+          flow_variant: 'staff',
+          route: '/admin/reservations',
+        },
+      );
+    }
   }
 }

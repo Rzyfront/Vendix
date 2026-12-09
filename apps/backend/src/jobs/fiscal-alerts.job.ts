@@ -13,6 +13,12 @@ const COLOMBIA_OFFSET_MS = 5 * 60 * 60 * 1000;
 export const CERTIFICATE_ALERT_DAYS = 30;
 /** A numbering range is "running out" at ≤10 % of its authorized size. */
 export const RESOLUTION_LOW_PERCENT = 10;
+/**
+ * QUI-1196 · A resolution is "about to expire" from 30 days before `valid_to`,
+ * with the certificate tiers (30/15/7). Its own flow (`resolution_expiry_fiscal`,
+ * variant `expiring`), which starts off in every store.
+ */
+export const RESOLUTION_EXPIRY_ALERT_DAYS = 30;
 /** Default business days without progress before an onboarding is stale. */
 export const DEFAULT_ONBOARDING_STALE_BUSINESS_DAYS = 5;
 /** Env var that overrides the stale threshold (positive integer). */
@@ -79,6 +85,11 @@ export interface FiscalAlertItem {
   stage: string;
   /** Minimum days between two notifications of the same (ref, stage). */
   repeat_days: number;
+  /**
+   * `data.flow_variant` of the store notice: the fact belongs to another flow
+   * of the same type. Told only to the store, never in the platform digest.
+   */
+  flow_variant?: string;
   /** Lower = more urgent; used to pick the title of a grouped alert. */
   urgency: number;
   title: string;
@@ -287,6 +298,95 @@ export function buildResolutionItems(
   return items;
 }
 
+/** Tier of a date `days` ahead (certificate cadence); null past the alert window. */
+function expiryTier(days: number, window: number): { stage: string; repeat_days: number } | null {
+  if (days > window) return null;
+  if (days <= 7) return { stage: 'tier_7', repeat_days: 1 };
+  if (days <= 15) return { stage: 'tier_15', repeat_days: 15 - 7 };
+  return { stage: 'tier_30', repeat_days: window - 15 };
+}
+
+/**
+ * QUI-1196 · Resolutions about to expire by date, per owner + document type.
+ * The group is measured by its LATEST `valid_to` among the resolutions that
+ * still have numbers: a tenant who already loaded the next resolution is not
+ * warned, and an exhausted one is told by `buildResolutionItems`.
+ */
+export function buildResolutionExpiryItems(
+  resolutions: Array<{
+    id: number;
+    organization_id: number;
+    store_id: number | null;
+    document_type: fiscal_document_type_enum;
+    prefix: string;
+    range_to: number;
+    current_number: number;
+    valid_to: Date;
+  }>,
+  now: Date,
+): FiscalAlertItem[] {
+  const groups = new Map<
+    string,
+    {
+      organization_id: number;
+      store_id: number | null;
+      document_type: fiscal_document_type_enum;
+      valid_to: Date;
+      prefixes: string[];
+      resolution_ids: number[];
+    }
+  >();
+  for (const r of resolutions) {
+    if (r.current_number >= r.range_to || !(r.valid_to instanceof Date)) continue;
+    const key = `${r.organization_id}:${r.store_id ?? 'org'}:${r.document_type}`;
+    const group = groups.get(key);
+    if (!group) {
+      groups.set(key, {
+        organization_id: r.organization_id,
+        store_id: r.store_id,
+        document_type: r.document_type,
+        valid_to: r.valid_to,
+        prefixes: [r.prefix],
+        resolution_ids: [r.id],
+      });
+      continue;
+    }
+    if (r.valid_to > group.valid_to) group.valid_to = r.valid_to;
+    if (!group.prefixes.includes(r.prefix)) group.prefixes.push(r.prefix);
+    group.resolution_ids.push(r.id);
+  }
+
+  const items: FiscalAlertItem[] = [];
+  for (const g of groups.values()) {
+    const days = Math.max(0, Math.ceil((g.valid_to.getTime() - now.getTime()) / DAY_MS));
+    const tier = expiryTier(days, RESOLUTION_EXPIRY_ALERT_DAYS);
+    if (!tier) continue;
+    const label = DOCUMENT_TYPE_LABEL[g.document_type] ?? g.document_type;
+    const prefixes = g.prefixes.join(', ') || '(sin prefijo)';
+    const [y, m, d] = colombiaDayKey(g.valid_to).split('-');
+    const when = days === 0 ? 'hoy' : `en ${days} ${days === 1 ? 'día' : 'días'}`;
+    items.push({
+      type: 'resolution_range_low_fiscal',
+      flow_variant: 'expiring',
+      organization_id: g.organization_id,
+      store_id: g.store_id,
+      ref: `resolution_expiry:${g.store_id ?? `org-${g.organization_id}`}:${g.document_type}:${g.valid_to.toISOString().slice(0, 10)}`,
+      stage: tier.stage,
+      repeat_days: tier.repeat_days,
+      urgency: days,
+      title: `Resolución de ${label} vence ${when}`,
+      line: `La resolución de numeración de ${label} (prefijo ${prefixes}) vence el ${d}/${m}/${y}. Solicita una nueva autorización en la DIAN y cárgala en Resoluciones antes de esa fecha.`,
+      data: {
+        document_type: g.document_type,
+        days_remaining: days,
+        valid_to: g.valid_to.toISOString(),
+        resolution_ids: g.resolution_ids,
+      },
+    });
+  }
+  return items;
+}
+
 /** Most recent of the given dates (nulls ignored); null when none. */
 function latestDate(dates: Array<Date | null | undefined>): Date | null {
   let latest: Date | null = null;
@@ -354,7 +454,9 @@ export function buildOnboardingItem(
  *
  * Detects, across every tenant:
  * 1. DIAN certificates expiring in ≤30 days or already expired (tiers 30/15/7).
- * 2. Numbering ranges at ≤10 % of their authorized size, per document type.
+ * 2. Numbering ranges at ≤10 % of their authorized size, per document type,
+ *    and (QUI-1196) resolutions ≤30 days from `valid_to` with no newer one
+ *    loaded, under their own flow (variant `expiring`, store only).
  * 3. Fiscal onboarding stalled for N business days (env
  *    `FISCAL_ONBOARDING_STALE_BUSINESS_DAYS`, default 5).
  *
@@ -456,12 +558,20 @@ export class FiscalAlertsJob {
 
     const storesByItem = await this.resolveTargetStores(items);
 
-    // Store alerts: one notification per (store, type), grouping its facts.
-    const byStoreType = new Map<string, { store_id: number; type: FiscalAlertType; items: FiscalAlertItem[] }>();
+    // Store alerts: one notification per (store, type, flow variant), grouping its facts.
+    const byStoreType = new Map<
+      string,
+      { store_id: number; type: FiscalAlertType; flow_variant?: string; items: FiscalAlertItem[] }
+    >();
     items.forEach((item, index) => {
       for (const store of storesByItem[index]) {
-        const key = `${store.id}:${item.type}`;
-        const bucket = byStoreType.get(key) ?? { store_id: store.id, type: item.type, items: [] };
+        const key = `${store.id}:${item.type}:${item.flow_variant ?? ''}`;
+        const bucket = byStoreType.get(key) ?? {
+          store_id: store.id,
+          type: item.type,
+          flow_variant: item.flow_variant,
+          items: [],
+        };
         bucket.items.push(item);
         byStoreType.set(key, bucket);
       }
@@ -475,7 +585,7 @@ export class FiscalAlertsJob {
      * only its email) does not leave it (QUI-1196).
      */
     const notified = new Set<FiscalAlertItem>();
-    for (const { store_id, type, items: group } of byStoreType.values()) {
+    for (const { store_id, type, flow_variant, items: group } of byStoreType.values()) {
       try {
         const max_repeat = Math.max(...group.map((i) => i.repeat_days));
         const recent = await this.recentStoreAlerts(
@@ -503,6 +613,7 @@ export class FiscalAlertsJob {
             alert_type: type,
             alert_day: day_key,
             route: STORE_ROUTE[type],
+            ...(flow_variant ? { flow_variant } : {}),
             items: sorted.map((i) => ({ ref: i.ref, stage: i.stage, ...i.data })),
           },
         );
@@ -521,7 +632,7 @@ export class FiscalAlertsJob {
     // the team already saw the fact at this stage.
     const byType = new Map<FiscalAlertType, Array<{ item: FiscalAlertItem; stores: Array<{ id: number; name: string }> }>>();
     items.forEach((item, index) => {
-      if (!notified.has(item)) return;
+      if (!notified.has(item) || item.flow_variant) return;
       const list = byType.get(item.type) ?? [];
       list.push({ item, stores: storesByItem[index] });
       byType.set(item.type, list);
@@ -618,9 +729,10 @@ export class FiscalAlertsJob {
         range_from: true,
         range_to: true,
         current_number: true,
+        valid_to: true,
       },
     });
-    return buildResolutionItems(resolutions);
+    return [...buildResolutionItems(resolutions), ...buildResolutionExpiryItems(resolutions, now)];
   }
 
   private async collectOnboarding(now: Date): Promise<FiscalAlertItem[]> {

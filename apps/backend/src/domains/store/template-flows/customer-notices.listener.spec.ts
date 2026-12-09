@@ -17,12 +17,14 @@ function build(opts: { claimed?: boolean; baseUrl?: string | null; off?: boolean
         customer_id: 5,
         delivery_type: 'direct_delivery',
         shipping_method: null,
+        stores: { timezone: 'America/Bogota' },
       }),
     },
     bookings: {
       findFirst: jest.fn().mockResolvedValue({
         id: 90,
         booking_number: 'RES-90',
+        status: 'confirmed',
         date: new Date('2027-03-05T00:00:00.000Z'),
         start_time: '15:30',
         customer_id: 5,
@@ -160,6 +162,38 @@ describe('CustomerNoticesListener · pedidos y pagos', () => {
   });
 });
 
+describe('CustomerNoticesListener · pedidos programados', () => {
+  it('la reprogramación avisa al cliente la nueva entrega en la hora de la tienda, una vez por horario', async () => {
+    const { listener, prisma, notices, redis } = build();
+    await listener.onScheduledOrderRescheduled({ store_id: STORE, order_id: 31, schedule_id: 4, to_start: '2027-03-05T15:30:00Z' });
+    expect(prisma.orders.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 31, store_id: STORE } }));
+    expect(redis.set.mock.calls[0][0]).toBe('customer-notice:scheduled_order_rescheduled:7:31:2027-03-05T15:30:00.000Z');
+    const call = lastCall(notices);
+    expect(call).toMatchObject({
+      storeId: STORE,
+      flow_key: 'scheduled_order_rescheduled_customer',
+      recipient: { customer_id: 5 },
+      context: { order_id: 31, customer_id: 5 },
+    });
+    const text = call.notice.lines.join(' ');
+    expect(text).toContain('ORD-31');
+    expect(text).toContain('05/03/2027');
+    expect(text).toMatch(/10:30/);
+  });
+
+  it('con el flujo apagado (nace apagado) no lee el pedido; sin cliente no envía', async () => {
+    const off = build({ off: true });
+    await off.listener.onScheduledOrderRescheduled({ store_id: STORE, order_id: 31, schedule_id: 4, to_start: '2027-03-05T15:30:00Z' });
+    expect(off.prisma.orders.findFirst).not.toHaveBeenCalled();
+    expect(off.notices.notify).not.toHaveBeenCalled();
+
+    const guest = build();
+    guest.prisma.orders.findFirst.mockResolvedValue({ id: 31, order_number: 'ORD-31', customer_id: null, stores: null });
+    await guest.listener.onScheduledOrderRescheduled({ store_id: STORE, order_id: 31, schedule_id: 4, to_start: '2027-03-05T15:30:00Z' });
+    expect(guest.notices.notify).not.toHaveBeenCalled();
+  });
+});
+
 describe('CustomerNoticesListener · reservas', () => {
   const event = { store_id: STORE, booking_id: 90 };
 
@@ -168,6 +202,8 @@ describe('CustomerNoticesListener · reservas', () => {
     ['onBookingCancelled', 'booking_cancelled_customer', {}],
     ['onBookingAutoCancelled', 'booking_cancelled_customer', {}],
     ['onBookingReminder', 'booking_reminder_customer', { channels: ['email', 'push'], time_before: '24h' }],
+    ['onBookingCreated', 'booking_confirmed_customer', {}],
+    ['onBookingRescheduled', 'booking_rescheduled_customer', { new_date: '2027-03-05', new_start_time: '15:30' }],
   ])('%s envía %s con la reserva y los datos de la persona', async (method, flow_key, extra) => {
     const { listener, notices } = build();
     await (listener as any)[method]({ ...event, ...extra });
@@ -194,6 +230,41 @@ describe('CustomerNoticesListener · reservas', () => {
     await listener.onBookingCancelled(event);
     await listener.onBookingAutoCancelled(event);
     expect(notices.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('una reserva creada sin confirmar (pendiente) no avisa la confirmación', async () => {
+    const { listener, prisma, notices, redis } = build();
+    prisma.bookings.findFirst.mockResolvedValue({
+      id: 90, booking_number: 'R', status: 'pending', date: new Date(), start_time: '10:00', customer_id: 5, customer: null, product: null,
+    });
+    await listener.onBookingCreated(event);
+    expect(notices.notify).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
+  });
+
+  it('la reserva creada confirmada y su confirmación posterior comparten la clave: una sola confirmación', async () => {
+    const { listener, notices, redis } = build();
+    redis.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+    await listener.onBookingCreated(event);
+    await listener.onBookingConfirmed(event);
+    expect(redis.set.mock.calls.map((c: unknown[]) => c[0])).toEqual([
+      'customer-notice:booking_confirmed:90',
+      'customer-notice:booking_confirmed:90',
+    ]);
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('la reprogramación aprobada desde una solicitud no repite el aviso (ya sale «Reprogramación aprobada»)', async () => {
+    const { listener, prisma, notices } = build();
+    await listener.onBookingRescheduled({ ...event, new_date: '2027-03-05', new_start_time: '15:30', via_request: true });
+    expect(prisma.bookings.findFirst).not.toHaveBeenCalled();
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('cada nuevo horario de la reserva avisa una vez', async () => {
+    const { listener, redis } = build();
+    await listener.onBookingRescheduled({ ...event, new_date: '2027-03-05', new_start_time: '15:30' });
+    expect(redis.set.mock.calls[0][0]).toBe('customer-notice:booking_rescheduled:90:2027-03-05:15:30');
   });
 
   it('una reserva sin cliente no envía nada', async () => {
@@ -323,6 +394,17 @@ describe('CustomerNoticesListener · membresías, cola y factura', () => {
       context: { order_id: 31, extra: { invoice_data: { form_url: 'https://tienda.test/factura/tok-abc' } } },
     });
     expect(call.notice.button.url).toBe('https://tienda.test/factura/tok-abc');
+  });
+
+  it('un comprador que ya dio su documento al pagar (checkout de invitado) no recibe la solicitud', async () => {
+    const { listener, prisma, notices, redis } = build();
+    prisma.invoice_data_requests.findFirst.mockResolvedValue({
+      id: 3, order_id: 31, token: 'tok-abc', email: 'cliente@test.co', phone: null, first_name: 'Carla', last_name: 'Ruiz',
+      document_type: 'CC', document_number: '1020304050',
+    });
+    await listener.onInvoiceDataRequestCreated({ store_id: STORE, request_id: 3, order_id: 31, token: 'tok-abc', status: 'pending' });
+    expect(notices.notify).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
   });
 
   it('sin dominio de la tienda no hay enlace y no se envía la solicitud', async () => {
