@@ -23,6 +23,7 @@ import {
 import { ReservationsService } from '../../services/reservations.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { industryAllowsCheckIn } from '../../utils/booking-industry-actions.util';
+import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 
 const SPANISH_MONTHS = [
   'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
@@ -214,8 +215,9 @@ export class TodayReservationsPanelComponent {
         this.toastService.success('Llegada registrada exitosamente');
         this.checkedIn.emit(updated);
       },
-      error: () => {
-        this.toastService.error('Error al registrar la llegada');
+      error: (error) => {
+        // A coded rejection (e.g. 403 LODGING_INDUSTRY_001) says why; anything else keeps the generic text.
+        this.toastService.error(error?.error?.error_code ? extractApiErrorMessage(error) : 'Error al registrar la llegada');
       },
     });
   }
@@ -225,7 +227,18 @@ export class TodayReservationsPanelComponent {
   }
 
   canStart(booking: Booking): boolean {
-    return booking.status === 'arriving' || booking.status === 'attending';
+    if (booking.status === 'arriving' || booking.status === 'attending') return true;
+    // Without hospitality there is no check-in step: a confirmed booking starts
+    // directly, as in the detail modal. Station, station-only and consultation
+    // bookings start through their own flow, so they open the detail instead.
+    return (
+      booking.status === 'confirmed' &&
+      !this.checkInAllowed() &&
+      booking.product_id != null &&
+      !booking.product?.requires_station &&
+      !booking.product?.is_consultation &&
+      booking.active_session_id == null
+    );
   }
 
   canComplete(booking: Booking): boolean {

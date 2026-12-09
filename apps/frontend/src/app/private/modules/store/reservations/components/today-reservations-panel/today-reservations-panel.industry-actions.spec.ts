@@ -1,6 +1,7 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { HttpErrorResponse } from '@angular/common/http';
+import { of, throwError } from 'rxjs';
 import { TodayReservationsPanelComponent } from './today-reservations-panel.component';
 import { ReservationsService } from '../../services/reservations.service';
 import { ToastService } from '../../../../../../shared/components';
@@ -11,16 +12,31 @@ import { Booking, BookingStatus } from '../../interfaces/reservation.interface';
 describe('TodayReservationsPanelComponent — check-in según la industria', () => {
   let checkIn: jasmine.Spy;
 
-  const booking = (status: BookingStatus): Booking =>
-    ({ id: 5, booking_number: 'R-5', status, date: '2026-12-09', start_time: '10:00', end_time: '11:00' }) as unknown as Booking;
+  let toastError: jasmine.Spy;
+  let start: jasmine.Spy;
+
+  const booking = (status: BookingStatus, extra: Partial<Booking> = {}): Booking =>
+    ({
+      id: 5,
+      booking_number: 'R-5',
+      status,
+      product_id: 10,
+      product: { id: 10, name: 'Corte' },
+      date: '2026-12-09',
+      start_time: '10:00',
+      end_time: '11:00',
+      ...extra,
+    }) as unknown as Booking;
 
   const create = (industries: string[]) => {
     checkIn = jasmine.createSpy('checkInReservation').and.returnValue(of(booking('arriving')));
+    toastError = jasmine.createSpy('error');
+    start = jasmine.createSpy('startReservation').and.returnValue(of(booking('in_progress')));
     TestBed.configureTestingModule({
       imports: [TodayReservationsPanelComponent],
       providers: [
-        { provide: ReservationsService, useValue: { checkInReservation: checkIn } },
-        { provide: ToastService, useValue: { success: () => undefined, error: () => undefined } },
+        { provide: ReservationsService, useValue: { checkInReservation: checkIn, startReservation: start } },
+        { provide: ToastService, useValue: { success: () => undefined, error: toastError } },
         { provide: AuthFacade, useValue: { storeIndustries: signal(industries) } },
       ],
     }).overrideComponent(TodayReservationsPanelComponent, { set: { template: '' } });
@@ -45,5 +61,39 @@ describe('TodayReservationsPanelComponent — check-in según la industria', () 
     const c = create(['service']);
     expect(c.canStart(booking('arriving'))).toBeTrue();
     expect(c.canComplete(booking('in_progress'))).toBeTrue();
+  });
+
+  it('una tienda de servicios inicia directo una reserva confirmada desde el panel', () => {
+    const c = create(['service']);
+    expect(c.canStart(booking('confirmed'))).toBeTrue();
+    c.quickStart(booking('confirmed'), new Event('click'));
+    expect(start).toHaveBeenCalledOnceWith(5);
+  });
+
+  it('sin hotelería, las reservas de estación, de consulta o con atención abierta no se inician desde el panel', () => {
+    const c = create(['service']);
+    expect(c.canStart(booking('confirmed', { product: { id: 10, name: 'Cancha', requires_station: true } }))).toBeFalse();
+    expect(c.canStart(booking('confirmed', { product_id: null, product: null }))).toBeFalse();
+    expect(c.canStart(booking('confirmed', { product: { id: 10, name: 'Consulta', is_consultation: true } }))).toBeFalse();
+    expect(c.canStart(booking('confirmed', { active_session_id: 9 }))).toBeFalse();
+  });
+
+  it('con hotelería la reserva confirmada sigue pasando por «Registrar» antes de «Iniciar»', () => {
+    const c = create(['hospitality']);
+    expect(c.canStart(booking('confirmed'))).toBeFalse();
+    expect(c.canStart(booking('arriving'))).toBeTrue();
+  });
+
+  it('muestra el motivo cuando la API rechaza el check-in por industria', () => {
+    const c = create(['hospitality']);
+    checkIn.and.returnValue(
+      throwError(() => new HttpErrorResponse({
+        status: 403,
+        error: { error_code: 'LODGING_INDUSTRY_001', message: 'La industria de la tienda no incluye Hotelería' },
+      })),
+    );
+    c.quickCheckIn(booking('confirmed'), new Event('click'));
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith('La industria de la tienda no incluye Hotelería');
   });
 });

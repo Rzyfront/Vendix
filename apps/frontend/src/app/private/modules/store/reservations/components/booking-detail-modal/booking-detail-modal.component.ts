@@ -876,8 +876,9 @@ export class BookingDetailModalComponent {
           this.checkedIn.emit(updated);
           this.toastService.success('Check-in registrado. Cliente en cola.');
         },
-        error: () => {
-          this.toastService.error('No se pudo registrar el check-in');
+        error: (error) => {
+          // A coded rejection (e.g. 403 LODGING_INDUSTRY_001) says why; anything else keeps the generic text.
+          this.toastService.error(error?.error?.error_code ? extractApiErrorMessage(error) : 'No se pudo registrar el check-in');
         },
       });
   }
