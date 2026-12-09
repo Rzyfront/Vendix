@@ -1662,6 +1662,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       software_security: this.buildSoftwareSecurity(config, event.event_number),
       environment: config.environment,
       description: event.description,
+      note: event.note,
     });
 
     // El documento de un evento es un ApplicationResponse, así que su prefijo es

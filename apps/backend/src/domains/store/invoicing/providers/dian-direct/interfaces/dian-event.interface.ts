@@ -52,6 +52,8 @@ export interface DianDocumentEventRequest {
   issue_time?: string;
   /** Justification. RADIAN expects one on a reclamo (031). */
   description?: string;
+  /** `cbc:Note`. Required by the RADIAN annex on the aceptación tácita (034). */
+  note?: string;
 }
 
 /** Exact fiscal DIAN configuration selected by the caller for a buyer event. */
