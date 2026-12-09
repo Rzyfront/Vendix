@@ -1121,6 +1121,10 @@ describe('notification flow catalog', () => {
         expect(flow.match).toEqual([]);
       }
       expect(flowOf('booking_deposit_paid_customer')!.extra_variables?.map((v) => v.token)).toEqual(['deposit.amount']);
+      // The template editor offers it next to the booking variables.
+      const offered = getNotificationFlowVariables(flowOf('booking_deposit_paid_customer')!);
+      expect(offered).toContainEqual({ token: 'deposit.amount', label: 'Valor de este anticipo', sample: '$40.000' });
+      expect(offered.map((v) => v.token)).toEqual(expect.arrayContaining(['booking.number', 'booking.date', 'booking.time', 'booking.deposit_paid']));
     });
 
     it('they are shown only to stores whose industry has bookings (orders_reservations)', () => {

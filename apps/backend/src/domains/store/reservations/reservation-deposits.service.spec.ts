@@ -766,7 +766,8 @@ describe('ReservationDepositsService', () => {
       expect(cancelOrder).toHaveBeenCalledWith(900, expect.anything(), false, { keepGatewayFunds: true });
       expect(deposits.receiveInTx).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ booking_id: 77, amount: 100000, method: 'cash' }));
       expect(deposits.applyToOrderInTx).toHaveBeenCalledTimes(1);
-      expect(deposits.releaseInTx).toHaveBeenCalledTimes(1);
+      expect(deposits.releaseInTx).toHaveBeenCalledTimes(1);      // The order payment taken back as a deposit is no new payment: the customer notice skips it.
+      expect(deposits.announceReceived).toHaveBeenCalledWith({ deposit_id: 1, amount: 400000, origin: 'prepay_reclassification' });
     });
 
     it('devolver: cancela la orden devolviendo cada pago por su medio y cierra la reserva', async () => {
