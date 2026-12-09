@@ -19,7 +19,9 @@ export function stationsServingProductWhere(storeId: number, productId: number):
  * Providers linked to at least one station that can take the service. For a
  * service that requires a station, a provider outside every such station can
  * never be allocated (`pickStation` demands the provider link), so booking lists
- * must not offer them. Every provider list of a booking flow reads this filter.
+ * must not offer them. Read by the booking provider lists (`ProvidersService.getProvidersForService`
+ * with `bookableOnly`) and by `AvailabilityService.getAvailableProvidersForSlot` (auto-assignment,
+ * "who is free", slot check). Slots of station services already list station providers only.
  */
 export function providersAtServingStationWhere(storeId: number, productId: number): Prisma.service_providersWhereInput {
   return {
