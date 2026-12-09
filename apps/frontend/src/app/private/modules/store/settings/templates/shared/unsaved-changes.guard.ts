@@ -5,6 +5,12 @@ import { DialogService } from '../../../../../../shared/components/dialog/dialog
 /** An editor page the guard can ask whether it has unsaved changes. */
 export interface UnsavedChangesAware {
   hasUnsavedChanges(): boolean;
+  /**
+   * True while the editor itself moves to another URL of the same editor
+   * (the first save of a new email gives it its address): that navigation
+   * keeps the page and its edits, so it must not ask.
+   */
+  isNavigatingInternally?(): boolean;
 }
 
 /**
@@ -12,7 +18,7 @@ export interface UnsavedChangesAware {
  * unsaved changes asks first (inside the app: links, back button, tabs).
  */
 export const unsavedChangesGuard: CanDeactivateFn<UnsavedChangesAware> = (editor) => {
-  if (!editor?.hasUnsavedChanges()) return true;
+  if (!editor?.hasUnsavedChanges() || editor.isNavigatingInternally?.()) return true;
   return inject(DialogService).confirm({
     title: 'Salir sin guardar',
     message: 'Hay cambios sin guardar en la plantilla. Si sales, se perderán.',

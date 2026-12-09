@@ -527,6 +527,24 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/email/9', { replaceUrl: true });
   });
 
+  it('r9 H19 · el primer guardado marca la navegación a su dirección como interna, para que el aviso de salir no la intercepte', async () => {
+    await setup({});
+    byTestId('base-promotion')!.click();
+    await settle();
+    await settle();
+    let internalDuringNavigation: boolean | null = null;
+    navigate.and.callFake((() => {
+      internalDuringNavigation = page().isNavigatingInternally();
+      return Promise.resolve(true);
+    }) as never);
+    page().onName('Promo');
+    await afterDebounce();
+    await page().save();
+    expect(internalDuringNavigation as boolean | null).toBeTrue();
+    await Promise.resolve();
+    expect(page().isNavigatingInternally()).toBeFalse();
+  });
+
   it('H10 · la validacion lleva como baseline el contenido guardado que abrio el editor', async () => {
     await setup({ id: '5' });
     page().onSubject('Hola {{customer.apodo}}');

@@ -34,6 +34,11 @@ describe('unsavedChangesGuard / warnOnUnload (QUI-1199 P8)', () => {
     expect(dialog.confirm).not.toHaveBeenCalled();
   });
 
+  it('r9 H19 · does not ask while the editor moves itself to its saved address', () => {
+    expect(run({ hasUnsavedChanges: () => true, isNavigatingInternally: () => true })).toBeTrue();
+    expect(dialog.confirm).not.toHaveBeenCalled();
+  });
+
   it('asks before leaving with unsaved changes and stays when the person keeps editing', async () => {
     dialog.confirm.and.resolveTo(false);
     expect(await run({ hasUnsavedChanges: () => true })).toBeFalse();

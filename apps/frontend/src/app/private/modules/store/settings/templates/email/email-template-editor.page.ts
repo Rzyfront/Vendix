@@ -727,6 +727,13 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     return this.dirty();
   }
 
+  /** The first save moves `email/new` to `email/:id` in the same editor (H19). */
+  private internalNavigation = false;
+
+  isNavigatingInternally(): boolean {
+    return this.internalNavigation;
+  }
+
   /**
    * After «Restaurar» in Historial (also «Volver a la primera versión»): reads the template again
    * WITHOUT the loading frame, which would take the designer out of the DOM, and puts the
@@ -989,7 +996,11 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
         // `email/new` and `email/:id` are one route: the editor is reused, so the
         // designer and the Vex conversation stay while the URL, the title and the
         // breadcrumb move to the saved template (D100).
-        void this.router.navigateByUrl(templatesUrl('email', response.data.id), { replaceUrl: true });
+        // Edits made while saving stay (the page is reused), so the unsaved-changes guard must not ask.
+        this.internalNavigation = true;
+        void this.router
+          .navigateByUrl(templatesUrl('email', response.data.id), { replaceUrl: true })
+          .finally(() => (this.internalNavigation = false));
       }
       this.savedTexts.set(this.textsOf(payload.subject, payload.preheader ?? '', payload.body_html));
       return true;
