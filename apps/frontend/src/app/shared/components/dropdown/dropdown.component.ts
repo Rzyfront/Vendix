@@ -1,7 +1,9 @@
 import {
   Component,
   ElementRef,
-  HostListener,
+  Injector,
+  afterNextRender,
+  inject,
   input,
   output,
   signal,
@@ -12,11 +14,17 @@ import {
   selector: 'app-dropdown',
   standalone: true,
   imports: [],
+  host: {
+    '(document:click)': 'onDocumentClick($event)',
+    '(keydown)': 'onKeydown($event)',
+  },
   template: `
     <div class="relative inline-block text-left" #root>
       <button
         #trigger
         type="button"
+        aria-haspopup="menu"
+        [attr.aria-expanded]="open()"
         class="inline-flex w-full items-center justify-center gap-x-1.5 rounded-lg bg-[var(--color-background)] px-3 py-1.5 text-sm font-semibold text-[var(--color-text-primary)] shadow-sm ring-1 ring-inset ring-[var(--color-border)] hover:bg-[var(--color-surface)] active:scale-95 transition-all min-h-[36px]"
         (click)="toggle($event)"
       >
@@ -42,6 +50,7 @@ import {
   `,
 })
 export class DropdownComponent {
+  private readonly injector = inject(Injector);
   readonly align = input<'right' | 'left'>('right');
   open = signal(false);
   readonly isOpenChange = output<boolean>();
@@ -55,6 +64,8 @@ export class DropdownComponent {
     const next = !this.open();
     this.open.set(next);
     this.isOpenChange.emit(next);
+    // Menu pattern: opening moves the focus to the first item.
+    if (next) afterNextRender(() => this.focusItem(0), { injector: this.injector });
   }
 
   close() {
@@ -64,7 +75,51 @@ export class DropdownComponent {
     }
   }
 
-  @HostListener('document:click', ['$event'])
+  /** Escape closes and gives the focus back to the trigger; arrows, Home and End walk the items; Tab leaves. */
+  onKeydown(event: KeyboardEvent) {
+    if (!this.open()) return;
+    const items = this.items();
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    switch (event.key) {
+      case 'Escape':
+        event.preventDefault();
+        this.close();
+        this.triggerRef().nativeElement.focus();
+        return;
+      case 'ArrowDown':
+        event.preventDefault();
+        this.focusItem(current < 0 ? 0 : (current + 1) % items.length);
+        return;
+      case 'ArrowUp':
+        event.preventDefault();
+        this.focusItem(current <= 0 ? items.length - 1 : current - 1);
+        return;
+      case 'Home':
+        event.preventDefault();
+        this.focusItem(0);
+        return;
+      case 'End':
+        event.preventDefault();
+        this.focusItem(items.length - 1);
+        return;
+      case 'Tab':
+        this.close();
+        return;
+    }
+  }
+
+  private items(): HTMLElement[] {
+    const panel = this.panelRef()?.nativeElement;
+    if (!panel) return [];
+    return Array.from(
+      panel.querySelectorAll<HTMLElement>('[role="menuitem"], button, a[href]'),
+    ).filter((el) => !el.hasAttribute('disabled'));
+  }
+
+  private focusItem(index: number) {
+    this.items()[index]?.focus();
+  }
+
   onDocumentClick(e: MouseEvent) {
     if (!this.open()) return;
     const root = this.rootRef()?.nativeElement;
