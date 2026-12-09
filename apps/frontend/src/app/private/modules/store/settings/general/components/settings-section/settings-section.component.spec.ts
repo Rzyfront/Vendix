@@ -39,6 +39,9 @@ describe('SettingsSectionComponent', () => {
     expect(body.querySelector('.contenido')).not.toBeNull();
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.getAttribute('aria-controls')).toBe('plegable-body');
+    // Valid HTML: the heading holds the button, never a heading or a paragraph inside it.
+    expect(toggle.parentElement?.tagName).toBe('H2');
+    expect(toggle.querySelector('h1, h2, h3, h4, h5, h6, p, div')).toBeNull();
 
     toggle.click();
     await fixture.whenStable();

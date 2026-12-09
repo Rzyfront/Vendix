@@ -105,7 +105,14 @@
   padding-top: 2px;
 }
 
+.section-toggle-heading {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
 .section-title {
+  display: block;
   font-size: 16px;
   font-weight: 600;
   color: var(--color-text-primary);
@@ -113,6 +120,7 @@
 }
 
 .section-hint {
+  display: block;
   font-size: 12px;
   line-height: 1.5;
   color: var(--color-text-secondary);

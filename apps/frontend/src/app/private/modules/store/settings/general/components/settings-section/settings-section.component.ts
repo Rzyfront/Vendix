@@ -34,25 +34,28 @@ export type SettingsSectionTone =
   template: `
     <section class="settings-section" [attr.id]="anchorId() || null">
       @if (collapsible()) {
-        <button
-          type="button"
-          class="section-header section-header--toggle"
-          [class.section-header--collapsed]="!expanded()"
-          [attr.aria-expanded]="expanded()"
-          [attr.aria-controls]="bodyId()"
-          (click)="expanded.set(!expanded())"
-        >
-          <div [class]="iconClasses()">
-            <app-icon [name]="icon()" size="18"></app-icon>
-          </div>
-          <div class="section-heading">
-            <h2 class="section-title">{{ title() }}</h2>
-            @if (hint()) {
-              <p class="section-hint">{{ hint() }}</p>
-            }
-          </div>
-          <app-icon class="section-chevron" [name]="expanded() ? 'chevron-up' : 'chevron-down'" size="18"></app-icon>
-        </button>
+        <!-- The heading holds the button: a heading or a paragraph inside a button is not valid HTML. -->
+        <h2 class="section-toggle-heading">
+          <button
+            type="button"
+            class="section-header section-header--toggle"
+            [class.section-header--collapsed]="!expanded()"
+            [attr.aria-expanded]="expanded()"
+            [attr.aria-controls]="bodyId()"
+            (click)="expanded.set(!expanded())"
+          >
+            <span [class]="iconClasses()">
+              <app-icon [name]="icon()" size="18"></app-icon>
+            </span>
+            <span class="section-heading">
+              <span class="section-title">{{ title() }}</span>
+              @if (hint()) {
+                <span class="section-hint">{{ hint() }}</span>
+              }
+            </span>
+            <app-icon class="section-chevron" [name]="expanded() ? 'chevron-up' : 'chevron-down'" size="18"></app-icon>
+          </button>
+        </h2>
       } @else {
         <div class="section-header">
           <div [class]="iconClasses()">
