@@ -209,6 +209,8 @@ interface CustomerFlowOptions {
   templates?: boolean;
   /** See `NotificationFlowDefinition.required_variables`. */
   required_variables?: readonly NotificationFlowVariable[];
+  /** See `NotificationFlowDefinition.extra_variables`. */
+  extra_variables?: readonly NotificationFlowVariable[];
   /** See `NotificationFlowDefinition.email_note`. */
   email_note?: string;
   /** See `NotificationFlowDefinition.template_source`. */
@@ -259,6 +261,7 @@ function customer(
     email_note: options.email_note ?? null,
     default_email: options.template_source === 'product' ? false : (options.default_email ?? true),
     required_variables: options.required_variables ?? [],
+    ...(options.extra_variables ? { extra_variables: options.extra_variables } : {}),
     module_keys: options.module_keys,
     variable_groups: options.variable_groups,
     defaults: {
@@ -1624,6 +1627,16 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
   customer('pqr_status', 'customers_crm', 'PQR resuelta o cerrada', 'Cuando una PQR se marca como resuelta o cerrada.', {
     keywords: ['pqr', 'queja', 'reclamo', 'resuelta', 'cerrada'],
     channels: { email: true },
+    // Without the ticket number the customer cannot tell which PQR changed.
+    required_variables: [PQR_TICKET_NUMBER],
+    extra_variables: [
+      { token: 'pqr.status', label: 'Nuevo estado de la PQR', sample: 'resuelta' },
+      {
+        token: 'pqr.resolution_summary',
+        label: 'Resumen de la resolución',
+        sample: 'Hicimos el reembolso a tu tarjeta.',
+      },
+    ],
     variable_groups: CUSTOMER_STORE,
   }),
 
@@ -1812,5 +1825,5 @@ export function getNotificationFlowVariables(
       variables.push({ token: token.token, label: token.label, sample: token.sample });
     }
   }
-  return [...variables, ...flow.required_variables];
+  return [...variables, ...flow.required_variables, ...(flow.extra_variables ?? [])];
 }

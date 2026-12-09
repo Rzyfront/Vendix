@@ -218,6 +218,12 @@ export interface NotificationFlowDefinition {
    * (D34, D39). Empty for most flows.
    */
   required_variables: readonly NotificationFlowVariable[];
+  /**
+   * Other values only the emitter knows that it passes in `context.extra`
+   * and a template of the flow MAY use (the new status of a PQR). Offered to
+   * the template editor like the required ones, but never required.
+   */
+  extra_variables?: readonly NotificationFlowVariable[];
   /** Overrides the module visibility keys for this flow. */
   module_keys?: readonly string[];
   /** Token groups a template of this flow may use (`WA_TEMPLATE_TOKENS`). */

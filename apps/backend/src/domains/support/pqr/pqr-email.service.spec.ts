@@ -68,9 +68,21 @@ describe('PqrEmailService — PQR resuelta o cerrada (QUI-1196)', () => {
       storeId: 7,
       flow_key: 'pqr_status',
       recipient: { email: 'ana@shop.co', name: 'Ana Ruiz' },
+      // The template gets the ticket, its new status and the summary.
+      context: { extra: { pqr: { ticket_number: 'PQR-1', status: 'resuelta', resolution_summary: 'Listo' } } },
       outbound_log: { origin: 'notification', origin_key: 'pqr_status' },
     });
     expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('una PQR cerrada sin resumen le pasa a la plantilla el estado «cerrada» y un resumen vacío', async () => {
+    const { service, customerFlows } = build({ store_id: 7, sendDefault: false });
+    await service.handlePqrStatusChanged({ ...resolved, new_status: 'CLOSED', resolution_summary: undefined } as never);
+    expect(customerFlows!.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        context: { extra: { pqr: { ticket_number: 'PQR-1', status: 'cerrada', resolution_summary: '' } } },
+      }),
+    );
   });
 
   it('flujo apagado (o plantilla enviada): sin el correo de siempre', async () => {

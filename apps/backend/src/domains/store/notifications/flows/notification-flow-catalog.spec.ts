@@ -863,6 +863,8 @@ describe('notification flow catalog', () => {
         service_session_link: ['service_session.url'],
         pqr_received: ['pqr.ticket_number'],
         pqr_response: ['pqr.ticket_number', 'pqr.response'],
+        // Without the ticket number the customer cannot tell which PQR changed.
+        pqr_status: ['pqr.ticket_number'],
         // The form link travels as a required variable.
         data_collection_form: ['data_collection.form_url'],
         // Without the link the message asks for nothing the customer can do.
@@ -876,6 +878,16 @@ describe('notification flow catalog', () => {
         }).toEqual({ key: flow.key, carried: true });
       }
       expect(adminFlows.every((f) => f.required_variables.length === 0)).toBe(true);
+    });
+
+    it('«PQR resuelta o cerrada» also offers the new status and the resolution summary, not required', () => {
+      const flow = customerFlows.find((f) => f.key === 'pqr_status')!;
+      const tokens = getNotificationFlowVariables(flow).map((v) => v.token);
+      expect(tokens).toEqual(
+        expect.arrayContaining(['pqr.ticket_number', 'pqr.status', 'pqr.resolution_summary']),
+      );
+      expect(flow.required_variables.map((v) => v.token)).toEqual(['pqr.ticket_number']);
+      expect(NOTIFICATION_FLOWS.filter((f) => f.extra_variables).map((f) => f.key)).toEqual(['pqr_status']);
     });
 
     it('required variables are offered to the template editor with a label and a sample', () => {

@@ -428,6 +428,17 @@ export class PqrEmailService {
         storeId: ticket.store_id,
         flow_key: 'pqr_status',
         recipient: { email: contact.email, name: contact.name },
+        // A store template of «PQR resuelta o cerrada» must carry
+        // {{pqr.ticket_number}} and may show the new status and the summary.
+        context: {
+          extra: {
+            pqr: {
+              ticket_number: payload.ticket_number,
+              status: payload.new_status === 'RESOLVED' ? 'resuelta' : 'cerrada',
+              resolution_summary: payload.resolution_summary ?? '',
+            },
+          },
+        },
         outbound_log: templateOutboundLog(
           requesterOutboundLog(ticket.store_id, 'pqr_status', ticket.id),
         ),
