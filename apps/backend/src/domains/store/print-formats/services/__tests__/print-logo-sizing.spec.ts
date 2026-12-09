@@ -136,5 +136,8 @@ describe('resolveExactLogoWidthMm', () => {
     expect(resolveExactLogoWidthMm({ size_mm: 80, sizing: 'exact' }, 48)).toBe(48);
     expect(resolveExactLogoWidthMm({ size_mm: 12.345, sizing: 'exact' }, 48)).toBe(12.35);
     expect(resolveExactLogoWidthMm({ position: 'full', size_mm: 10, sizing: 'exact' }, 72)).toBe(72);
+    // r2 N5 — the editor's range 5..80 mm even when the schema let 100 or 3 in.
+    expect(resolveExactLogoWidthMm({ size_mm: 100, sizing: 'exact' }, 196)).toBe(80);
+    expect(resolveExactLogoWidthMm({ size_mm: 3, sizing: 'exact' }, 196)).toBe(5);
   });
 });

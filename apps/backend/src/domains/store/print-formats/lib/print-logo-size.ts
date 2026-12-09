@@ -35,7 +35,11 @@ export function resolveExactLogoWidthMm(
     typeof logo.size_mm === 'number' && Number.isFinite(logo.size_mm)
       ? logo.size_mm
       : PRINT_LOGO_DEFAULT_SIZE_MM;
-  return roundMm(Math.max(1, Math.min(requested, maxWidthMm)));
+  // r2 N5 — exact sizing prints the editor's range (5..80 mm) even when a
+  // template or Vex stored up to the schema's legacy 100 mm, so what the
+  // control shows is what prints.
+  const ranged = Math.max(PRINT_LOGO_MIN_SIZE_MM, Math.min(PRINT_LOGO_MAX_SIZE_MM, requested));
+  return roundMm(Math.max(1, Math.min(ranged, maxWidthMm)));
 }
 
 function roundMm(value: number): number {
