@@ -30,6 +30,7 @@ import {
   type TemplateVariableScope,
   type TemplateVariableSelection,
 } from './template-variables.model';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { TemplateVariablesService } from './template-variables.service';
 
 /**
@@ -239,6 +240,7 @@ import { TemplateVariablesService } from './template-variables.service';
 export class TemplateVariablesPanelComponent {
   private readonly variables = inject(TemplateVariablesService);
   private readonly registry = inject(TemplateVariableTargetRegistry, { optional: true });
+  private readonly toast = inject(ToastService);
 
   readonly channel = input.required<TemplatesChannel>();
   /** Print: the catalog of this format. */
@@ -376,11 +378,21 @@ export class TemplateVariablesPanelComponent {
     return this.channel() === 'email' && issue.field === 'body_html' ? `{{${issue.key}}}` : '';
   }
 
+  /** Below `lg` the side panel takes the whole width (the editor's mobile layout). */
+  private coversEditor(): boolean {
+    return typeof window !== 'undefined' && window.matchMedia?.('(max-width: 1023px)').matches === true;
+  }
+
   protected pick(variable: TemplateVariable): void {
     const insertion = templateVariableInsertion(this.channel(), variable);
     if (this.registry) {
       const inserted = this.registry.insert(insertion);
       this.hint.set(inserted ? '' : this.noTargetHint());
+      // On a phone the panel covers the field: without this the person sees
+      // nothing happen, taps again and the variable ends up twice.
+      if (inserted && this.coversEditor()) {
+        this.toast.success(`Variable insertada en ${this.registry.activeLabel()}`, undefined, 2000);
+      }
     }
     this.selected.emit({ variable, token: insertion.text });
   }

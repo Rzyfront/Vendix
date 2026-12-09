@@ -144,6 +144,18 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
     expect(host().actions).toEqual(['test-print', 'history']);
   });
 
+  it('r9 H18 · choosing a «Más» item closes the menu and leaves the focus on its trigger', async () => {
+    await setup();
+    document.body.appendChild(root());
+    const trigger = root().querySelector('[data-testid="template-editor-menu"]')!.closest('button') as HTMLButtonElement;
+    trigger.click();
+    await settle();
+    (root().querySelector('[data-testid="template-editor-action-history"]') as HTMLButtonElement).click();
+    await settle();
+    expect(document.activeElement).toBe(trigger);
+    root().remove();
+  });
+
   it('r8 H6 · H21 · on a phone the state and the Editar / Vista previa switch stay in the fixed header', async () => {
     await setup();
     host().dirty.set(true);

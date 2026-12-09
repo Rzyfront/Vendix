@@ -13,6 +13,7 @@ import type {
   TemplateVariableIssue,
   TemplateVariableSelection,
 } from './template-variables.model';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { TemplateVariablesService } from './template-variables.service';
 
 const PRINT_CATALOG: TemplateVariableCatalog = {
@@ -155,6 +156,27 @@ describe('TemplateVariablesPanelComponent (QUI-1199 P8)', () => {
     expect(textarea.selectionStart).toBe('Mesa: {{table_number}}'.length);
     expect(host().selected.map((s) => s.token)).toEqual(['{{table_number}}']);
     expect(root().querySelector('[data-testid="template-variables-hint"]')).toBeNull();
+  });
+
+  it('r9 H18 · on a phone, inserting a variable confirms where it went, because the panel covers the field', async () => {
+    await setup();
+    spyOn(window, 'matchMedia').and.returnValue({ matches: true } as MediaQueryList);
+    const toast = spyOn(TestBed.inject(ToastService), 'success');
+    field().setAttribute('aria-label', 'Asunto');
+    field().focus();
+    variableButton('store.name')!.click();
+    await settle();
+    expect(toast).toHaveBeenCalledWith('Variable insertada en Asunto', undefined, 2000);
+  });
+
+  it('r9 H18 · on a wide screen the field is visible, so no toast', async () => {
+    await setup();
+    spyOn(window, 'matchMedia').and.returnValue({ matches: false } as MediaQueryList);
+    const toast = spyOn(TestBed.inject(ToastService), 'success');
+    field().focus();
+    variableButton('store.name')!.click();
+    await settle();
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it('opens a list block with the caret inside it', async () => {

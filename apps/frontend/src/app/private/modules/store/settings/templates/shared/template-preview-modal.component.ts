@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
   computed,
   effect,
   inject,
@@ -8,7 +9,9 @@ import {
   model,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 import { DomSanitizer } from '@angular/platform-browser';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
@@ -20,6 +23,7 @@ import type {
   WaTemplateDesign,
 } from '../../../../../../shared/constants/whatsapp-templates';
 import { MmToPxService } from '../../../../../../shared/services/print/mm-to-px.service';
+import { emailPreviewScale } from '../email/email-preview-pane.component';
 import { WhatsappTemplatePreviewComponent } from '../whatsapp/lib/whatsapp-template-preview.component';
 
 /** Rendered HTML of the backend (print or email), shown as is in a sandboxed frame. */
@@ -124,14 +128,29 @@ const EMAIL_WIDTH = { desktop: 600, mobile: 375 } as const;
                 {{ preview.preheader }}
               </p>
             }
-            <div class="flex w-full justify-center overflow-auto rounded-xl bg-surface-secondary p-3">
-              <iframe
-                [title]="request()?.title ?? 'Vista previa'"
-                sandbox=""
-                class="h-[65vh] max-w-full rounded-xl border border-border bg-white shadow-2xs"
-                [style.width.px]="frameWidth()"
-                [srcdoc]="frameDocument()"
-              ></iframe>
+            <!-- Nominal width (paper or email) scaled to the modal, like print-paper-preview: it never reflows. -->
+            <div
+              #previewBox
+              class="w-full overflow-hidden rounded-xl bg-surface-secondary p-3"
+              data-testid="template-preview-box"
+            >
+              <div
+                class="mx-auto"
+                [style.width.px]="scaledWidth()"
+                [style.height.px]="scaledHeight()"
+                data-testid="template-preview-scaled"
+              >
+                <iframe
+                  [title]="request()?.title ?? 'Vista previa'"
+                  sandbox=""
+                  class="block origin-top-left rounded-xl border border-border bg-surface shadow-2xs"
+                  data-testid="template-preview-frame"
+                  [style.width.px]="frameWidth()"
+                  [style.height.px]="frameHeight()"
+                  [style.transform]="'scale(' + scale() + ')'"
+                  [srcdoc]="frameDocument()"
+                ></iframe>
+              </div>
             </div>
           } @else {
             <div class="w-full max-w-sm">
@@ -149,6 +168,11 @@ const EMAIL_WIDTH = { desktop: 600, mobile: 375 } as const;
 export class TemplatePreviewModalComponent {
   private readonly sanitizer = inject(DomSanitizer);
   private readonly mmToPx = inject(MmToPxService);
+  private readonly document = inject(DOCUMENT);
+  private readonly previewBox = viewChild<ElementRef<HTMLElement>>('previewBox');
+  /** Inner width of the box that holds the frame, 0 until measured. */
+  private readonly availableWidth = signal(0);
+  private readonly viewportHeight = signal(0);
 
   readonly isOpen = model(false);
   readonly request = input<TemplatePreviewRequest | null>(null);
@@ -165,6 +189,12 @@ export class TemplatePreviewModalComponent {
     return EMAIL_WIDTH[this.device()];
   });
 
+  protected readonly scale = computed(() => emailPreviewScale(this.availableWidth(), this.frameWidth()));
+  /** Visible height stays at 65 % of the viewport whatever the scale. */
+  protected readonly scaledHeight = computed(() => Math.max(240, Math.round(this.viewportHeight() * 0.65)));
+  protected readonly frameHeight = computed(() => Math.round(this.scaledHeight() / this.scale()));
+  protected readonly scaledWidth = computed(() => Math.round(this.frameWidth() * this.scale()));
+
   /** The backend already sanitized it; the frame has no scripts nor same origin. */
   protected readonly frameDocument = computed(() => {
     const preview = this.content();
@@ -172,6 +202,25 @@ export class TemplatePreviewModalComponent {
   });
 
   constructor() {
+    // The box only exists with an HTML preview; the observer follows it.
+    effect((onCleanup) => {
+      const box = this.previewBox()?.nativeElement;
+      if (!box || typeof ResizeObserver === 'undefined') return;
+      const measure = (width: number) => {
+        this.availableWidth.set(width);
+        this.viewportHeight.set(this.document.defaultView?.innerHeight ?? 0);
+      };
+      const style = this.document.defaultView?.getComputedStyle(box);
+      untracked(() =>
+        measure(box.clientWidth - (parseFloat(style?.paddingLeft ?? '0') || 0) - (parseFloat(style?.paddingRight ?? '0') || 0)),
+      );
+      const observer = new ResizeObserver((entries) => {
+        const width = entries[0]?.contentRect.width;
+        if (width !== undefined) measure(width);
+      });
+      observer.observe(box);
+      onCleanup(() => observer.disconnect());
+    });
     effect(() => {
       if (this.isOpen() && this.request()) untracked(() => void this.load());
     });

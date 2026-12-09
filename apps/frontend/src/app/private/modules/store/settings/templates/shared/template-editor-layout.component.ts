@@ -107,7 +107,7 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
                   [class.text-error]="action.danger"
                   [class.text-text-primary]="!action.danger"
                   [attr.data-testid]="'template-editor-action-' + action.id"
-                  (click)="actionClicked.emit(action.id); menu.close()"
+                  (click)="actionClicked.emit(action.id); menu.close(true)"
                 >
                   <app-icon [name]="action.icon" [size]="15" />
                   {{ action.label }}

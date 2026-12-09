@@ -73,6 +73,22 @@ export class TemplateVariableTargetRegistry {
     if (this.active() === target) this.active.set(null);
   }
 
+  /**
+   * Name of the place the next variable lands in, for the confirmation the
+   * person sees when the panel covers the field (phones).
+   */
+  activeLabel(): string {
+    const target = this.active();
+    if (!target) return '';
+    if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return 'el diseño';
+    const label =
+      target.getAttribute('aria-label') ||
+      target.labels?.[0]?.textContent?.replace(/\s+/g, ' ').replace(/\*/g, '').trim() ||
+      target.getAttribute('placeholder') ||
+      '';
+    return label ? label : 'el campo activo';
+  }
+
   /** False when no field was focused yet (or it was disabled since). */
   insert(insertion: TemplateVariableInsertion): boolean {
     const target = this.active();
