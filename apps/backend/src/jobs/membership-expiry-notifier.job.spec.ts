@@ -28,10 +28,11 @@ interface Window {
 interface FindManyArgs {
   where: {
     period_end?: Window;
+    id?: { notIn?: number[]; gt?: number };
     OR?: { store_id: { in: number[] }; period_end: Window }[];
   };
   distinct?: string[];
-  orderBy?: { period_end: 'asc' | 'desc' } | Array<Record<string, 'asc' | 'desc'>>;
+  orderBy?: Record<string, 'asc' | 'desc'> | Array<Record<string, 'asc' | 'desc'>>;
   take?: number;
   cursor?: { id: number };
   skip?: number;
@@ -44,6 +45,8 @@ function membershipsTable(rows: MembershipRow[]) {
   return jest.fn(async (args: FindManyArgs) => {
     let result = rows.filter((m) => {
       if (args.where.period_end && !inWindow(m.period_end, args.where.period_end)) return false;
+      if (args.where.id?.notIn?.includes(m.id)) return false;
+      if (args.where.id?.gt !== undefined && m.id <= args.where.id.gt) return false;
       if (args.where.OR) {
         return args.where.OR.some(
           (clause) => clause.store_id.in.includes(m.store_id) && inWindow(m.period_end, clause.period_end),
@@ -54,10 +57,16 @@ function membershipsTable(rows: MembershipRow[]) {
     if (args.distinct) {
       result = result.filter((m, i) => result.findIndex((o) => o.store_id === m.store_id) === i);
     }
-    if (args.orderBy) {
+    if (Array.isArray(args.orderBy)) {
       result = [...result].sort((a, b) => a.period_end.getTime() - b.period_end.getTime() || a.id - b.id);
+    } else if (args.orderBy?.id) {
+      result = [...result].sort((a, b) => a.id - b.id);
+    } else if (args.orderBy) {
+      result = [...result].sort((a, b) => a.period_end.getTime() - b.period_end.getTime());
     }
-    if (args.cursor) result = result.slice(result.findIndex((m) => m.id === args.cursor!.id) + (args.skip ?? 0));
+    // Prisma anchors a cursor by its sort values even when that row is outside
+    // the filter, then `skip` drops the next row: the job must not use one.
+    if (args.cursor) throw new Error('cursor pagination skips rows across filters');
     if (args.take !== undefined) result = result.slice(0, args.take);
     return result.map((m) => ({ ...m, customer_id: 3, plan_id: 4 }));
   });
@@ -222,10 +231,25 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
     const ids = notifiedIds(createAndBroadcast);
     expect(ids).toContain(9000);
     expect(ids).not.toContain(501);
-    expect(membershipsFindMany.mock.calls[2][0]).toMatchObject({ cursor: { id: 500 }, skip: 1 });
+    expect(membershipsFindMany.mock.calls[2][0]).toMatchObject({ orderBy: { id: 'asc' }, take: 500 });
+    expect(membershipsFindMany.mock.calls[2][0].where.id.notIn).toHaveLength(500);
     expect(membershipsFindMany.mock.calls[2][0].where.OR).toEqual([
       { store_id: { in: [7, 8] }, period_end: { gte: inDays(2), lte: inDays(3) } },
     ]);
+  });
+
+  it('las páginas siguientes no se saltan ninguna membresía que entró hoy a su ventana, ni al cruzar 500', async () => {
+    // Página 1: 500 que vencen en 1,5 días. Las 1000..1500 vencen en 2,5 días
+    // (entraron hoy): ninguna queda fuera, tampoco la primera de cada página.
+    const old = Array.from({ length: 500 }, (_, i) => ({ id: i + 1, store_id: 7, period_end: inDays(1.5) }));
+    const today = Array.from({ length: 501 }, (_, i) => ({ id: 1000 + i, store_id: 7, period_end: inDays(2.5) }));
+    const { job, createAndBroadcast, membershipsFindMany } = build({ memberships: [...old, ...today] });
+
+    expect(await job.runExpiringPass()).toBe(1001);
+    const ids = notifiedIds(createAndBroadcast);
+    expect(new Set(ids).size).toBe(1001);
+    expect(ids).toEqual(expect.arrayContaining([1000, 1499, 1500]));
+    expect(membershipsFindMany.mock.calls[3][0].where.id).toMatchObject({ gt: 1499 });
   });
 
   it('las páginas siguientes usan el último día de la ventana de cada tienda', async () => {

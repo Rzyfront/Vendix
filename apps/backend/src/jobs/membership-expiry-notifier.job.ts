@@ -136,27 +136,48 @@ export class MembershipExpiryNotifierJob {
     if (active.length === 0) return 0;
 
     const windows = await this.storeWindows(active);
-    let notified = 0;
+    const select = {
+      id: true,
+      store_id: true,
+      customer_id: true,
+      plan_id: true,
+      period_end: true,
+    } as const;
+
+    // First page: every membership inside its window, soonest first (as before).
+    const first = await client.memberships.findMany({
+      where: {
+        status: membership_status_enum.active,
+        OR: [...windows].map(([days, store_ids]) => ({
+          store_id: { in: store_ids },
+          period_end: { gte: now, lte: this.windowEnd(now, days) },
+        })),
+      },
+      select,
+      orderBy: [{ period_end: 'asc' }, { id: 'asc' }],
+      take: EXPIRING_BATCH_SIZE,
+    });
+    let notified = await this.notifyExpiring(first, flows);
+    if (first.length < EXPIRING_BATCH_SIZE) return notified;
+
+    // Next pages: only the memberships that entered their window in the last
+    // day, with one stable filter and keyset pagination by id. A Prisma cursor
+    // taken from the first page (another filter) would skip a valid row.
+    const seen = first.map((m) => m.id);
     let after: number | undefined;
-    for (let page = 0; page < EXPIRING_MAX_PAGES; page++) {
+    for (let page = 1; page < EXPIRING_MAX_PAGES; page++) {
       const candidates = await client.memberships.findMany({
         where: {
           status: membership_status_enum.active,
+          id: { notIn: seen, ...(after !== undefined && { gt: after }) },
           OR: [...windows].map(([days, store_ids]) => ({
             store_id: { in: store_ids },
-            period_end: { gte: page === 0 ? now : this.windowStartToday(now, days), lte: this.windowEnd(now, days) },
+            period_end: { gte: this.windowStartToday(now, days), lte: this.windowEnd(now, days) },
           })),
         },
-        select: {
-          id: true,
-          store_id: true,
-          customer_id: true,
-          plan_id: true,
-          period_end: true,
-        },
-        orderBy: [{ period_end: 'asc' }, { id: 'asc' }],
+        select,
+        orderBy: { id: 'asc' },
         take: EXPIRING_BATCH_SIZE,
-        ...(after !== undefined && { cursor: { id: after }, skip: 1 }),
       });
       notified += await this.notifyExpiring(candidates, flows);
       if (candidates.length < EXPIRING_BATCH_SIZE) break;
