@@ -86,7 +86,10 @@ import { NotificationFlowAudience, NotificationFlowModule } from './notification
             ariaLabel="Mostrar también módulos no activos"
             (changed)="showInactive.set($event)"
           />
-          <span aria-hidden="true">Mostrar también módulos no activos</span>
+          <!-- The visible text also switches it; the toggle button is what assistive tech reads. -->
+          <span aria-hidden="true" class="cursor-pointer select-none" (click)="showInactive.set(!showInactive())">
+            Mostrar también módulos no activos
+          </span>
         </div>
         <div class="ml-auto flex items-center gap-1">
           @if (active()) {

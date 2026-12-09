@@ -60,4 +60,14 @@ describe('NotificationFlowFinderBarComponent', () => {
     await type('cancel');
     expect(host.criteria().search).toBe('cancel');
   });
+
+  it('the visible text «Mostrar también módulos no activos» also switches it', async () => {
+    const text = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('span')).find(
+      (el) => el.textContent?.trim() === 'Mostrar también módulos no activos',
+    ) as HTMLElement;
+    expect(host.bar().showInactive()).toBeFalse();
+    text.click();
+    await fixture.whenStable();
+    expect(host.bar().showInactive()).toBeTrue();
+  });
 });
