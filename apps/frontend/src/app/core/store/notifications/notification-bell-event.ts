@@ -1,13 +1,13 @@
 /**
  * Diner echoes of the QR tables (QUI-1196): they share the store SSE hub but
  * belong to the guest's own stream. Their staff side is a governed notice of
- * its own (`table_request_bill`, `table_payment_pending`,
+ * its own that goes to the whole store (`table_payment_pending`,
  * `table_payment_confirmed`), so the bell never shows nor plays them.
- * `item_added` and `guest_count_changed` have no governed staff notice and
- * keep reaching the bell as before the module (D85).
+ * `bill.requested` keeps reaching the bell as before the module: the backend
+ * gates it with the `table_request_bill` flow and its sound. `item_added` and
+ * `guest_count_changed` keep reaching the bell, gated by their live flow.
  */
 export const DINER_TABLE_ECHO_TYPES: ReadonlySet<string> = new Set([
-  'bill.requested',
   'payment.pending',
   'payment.confirmed',
 ]);

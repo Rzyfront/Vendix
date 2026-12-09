@@ -8,15 +8,19 @@ import { type EffectiveNotificationFlow, liveSoundPayload } from './flows/notifi
  *
  * QUI-1196 (S1.4, S1.5): these diner echoes carry `id`, `title` and `body`
  * for the guest's own stream, and their staff side is already a governed
- * notice (`table_request_bill`, `table_payment_pending`,
+ * notice that goes to the whole store (`table_payment_pending`,
  * `table_payment_confirmed`), so the echo never reaches the bell.
+ *
+ * `bill.requested` is not here: before the module every connected staff
+ * member saw and heard it, while `table_request_bill` only reaches the
+ * assigned waiters. It keeps reaching the bell, governed by that flow: see
+ * {@link BELL_ECHO_FLOW_BY_STREAM_TYPE}.
  *
  * `item_added`, `guest_count_changed` and `service_session.progress` are
  * live signals governed by their own `live` flow: see
  * {@link gateLiveBellEvent}.
  */
 export const DINER_TABLE_ECHO_TYPES: ReadonlySet<string> = new Set([
-  'bill.requested',
   'payment.pending',
   'payment.confirmed',
 ]);
@@ -37,10 +41,20 @@ export function isStaffBellEvent(payload: unknown): boolean {
   return !DINER_TABLE_ECHO_TYPES.has(type);
 }
 
-/** Live store-stream signal type → its `live` flow. */
-const LIVE_FLOW_BY_STREAM_TYPE = new Map<string, string>(
-  NOTIFICATION_FLOWS.flatMap((flow) => (flow.stream_types ?? []).map((type) => [type, flow.key] as [string, string])),
-);
+/**
+ * Store-wide echoes whose staff side is a targeted notice: the echo keeps
+ * reaching every connected staff member as before the module, but only while
+ * that flow is on with its bell on, and it rings with the flow sound.
+ */
+export const BELL_ECHO_FLOW_BY_STREAM_TYPE: ReadonlyMap<string, string> = new Map([
+  ['bill.requested', 'table_request_bill'],
+]);
+
+/** Live store-stream signal type → its `live` flow, plus the governed echoes. */
+const LIVE_FLOW_BY_STREAM_TYPE = new Map<string, string>([
+  ...NOTIFICATION_FLOWS.flatMap((flow) => (flow.stream_types ?? []).map((type) => [type, flow.key] as [string, string])),
+  ...BELL_ECHO_FLOW_BY_STREAM_TYPE,
+]);
 
 /** Flow key that governs a live store-stream signal, `null` for any other event. */
 export function liveBellFlowKey(payload: unknown): string | null {
@@ -50,7 +64,7 @@ export function liveBellFlowKey(payload: unknown): string | null {
 
 /**
  * What the staff bell does with a live signal (QR table items, guest count,
- * service session progress): with its flow on and its bell on, it
+ * service session progress) or a governed echo (`bill.requested`): with its flow on and its bell on, it
  * shows and rings with the flow sound; otherwise it is dropped from the bell
  * only. The tables plan, the diner and the service screens read the same
  * signal from their own streams, so they keep updating. Any other event

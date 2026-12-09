@@ -7,7 +7,7 @@ import {
   AUTOMATIC_EMAIL_KEYS,
   ORDER_TEMPLATE_EVENTS,
 } from '../../template-flows/template-flows.types';
-import { DINER_TABLE_ECHO_TYPES } from '../notification-bell-stream.filter';
+import { BELL_ECHO_FLOW_BY_STREAM_TYPE, DINER_TABLE_ECHO_TYPES } from '../notification-bell-stream.filter';
 import {
   computeEffectiveNotificationFlow,
   notificationFlowSettingsSnapshot,
@@ -398,9 +398,10 @@ describe('notification flow catalog', () => {
     });
 
     it('every notice pushed with an id on the store stream is a flow, a diner echo or a documented exception', () => {
-      const flowTypes = new Set<string>(
-        NOTIFICATION_FLOWS.flatMap((f) => [...f.match.map((m) => m.type), ...(f.stream_types ?? [])]),
-      );
+      const flowTypes = new Set<string>([
+        ...NOTIFICATION_FLOWS.flatMap((f) => [...f.match.map((m) => m.type), ...(f.stream_types ?? [])]),
+        ...BELL_ECHO_FLOW_BY_STREAM_TYPE.keys(),
+      ]);
       const offenders = sourceFiles(SRC_ROOT)
         .map((path) => ({ path: relative(SRC_ROOT, path), text: readFileSync(path, 'utf8') }))
         .filter(({ text }) => /NotificationsSseService/.test(text))
@@ -410,6 +411,13 @@ describe('notification flow catalog', () => {
           return !flowTypes.has(type) && !DINER_TABLE_ECHO_TYPES.has(type) && !(type in STORE_STREAM_NOTICES_OUTSIDE_FLOWS);
         });
       expect(offenders).toEqual([]);
+    });
+
+    it('r20 H1: every governed bell echo points to a cataloged admin flow', () => {
+      for (const [type, key] of BELL_ECHO_FLOW_BY_STREAM_TYPE) {
+        expect([type, NOTIFICATION_FLOWS.find((f) => f.key === key)?.audience]).toEqual([type, 'admin']);
+        expect(DINER_TABLE_ECHO_TYPES.has(type)).toBe(false);
+      }
     });
 
     it('the gate is looked for in the method of each send, not anywhere in the file', () => {

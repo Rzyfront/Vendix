@@ -454,7 +454,7 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'table_request_bill',
     'restaurant',
     'Mesa pide la cuenta',
-    'Cuando un comensal pide la cuenta desde el QR. Llega a los meseros asignados a la mesa; si no hay, a todo el equipo.',
+    'Cuando un comensal pide la cuenta desde el QR. Llega a los meseros asignados a la mesa (si no hay, a todo el equipo) y aparece en la campana de todo el equipo conectado.',
     { keywords: ['mesa', 'cuenta', 'qr', 'pagar'], delivery: 'targeted' },
   ),
   admin(

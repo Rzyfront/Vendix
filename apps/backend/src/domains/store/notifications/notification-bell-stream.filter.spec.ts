@@ -27,11 +27,14 @@ function flow(over: Partial<EffectiveNotificationFlow>): EffectiveNotificationFl
 
 describe('isStaffBellEvent (QUI-1196, staff bell stream)', () => {
   it.each([
-    'bill.requested',
     'payment.pending',
     'payment.confirmed',
   ])('drops the diner table echo %s so it never rings nor shows in the bell', (type) => {
     expect(isStaffBellEvent({ id: 1, type, title: 't', body: 'b' })).toBe(false);
+  });
+
+  it('r20 H1: keeps the bill.requested echo on the staff bell stream, as in develop', () => {
+    expect(isStaffBellEvent({ id: 1, type: 'bill.requested', title: 'Solicitud de cuenta', body: 'Mesa 4' })).toBe(true);
   });
 
   it.each(['item_added', 'guest_count_changed'])(
@@ -95,6 +98,29 @@ describe('gateLiveBellEvent (live signals governed by their flow)', () => {
   it('flow off or bell off: the bell drops it', async () => {
     await expect(gateLiveBellEvent(item, async () => flow({ enabled: false, in_app: false }))).resolves.toBeNull();
     await expect(gateLiveBellEvent(item, async () => flow({ in_app: false }))).resolves.toBeNull();
+  });
+
+  describe('r20 H1: the bill.requested echo, governed by table_request_bill', () => {
+    const bill = { id: 13, type: 'bill.requested', title: 'Solicitud de cuenta', body: 'Mesa 4 solicita la cuenta' };
+
+    it('maps the echo to the table_request_bill flow', () => {
+      expect(liveBellFlowKey(bill)).toBe('table_request_bill');
+    });
+
+    it('flow on (default): every connected staff member, waiter or cashier, sees it with the flow sound', async () => {
+      const resolve = jest.fn().mockResolvedValue(flow({ flow_key: 'table_request_bill', sound_id: 'bell-1' }));
+      await expect(gateLiveBellEvent(bill, resolve)).resolves.toEqual({ ...bill, sound: { id: 'bell-1' } });
+      expect(resolve).toHaveBeenCalledWith('table_request_bill');
+    });
+
+    it('flow off or bell off: the echo never reaches the bell', async () => {
+      await expect(
+        gateLiveBellEvent(bill, async () => flow({ flow_key: 'table_request_bill', enabled: false, in_app: false })),
+      ).resolves.toBeNull();
+      await expect(
+        gateLiveBellEvent(bill, async () => flow({ flow_key: 'table_request_bill', in_app: false })),
+      ).resolves.toBeNull();
+    });
   });
 
   it('unreadable flow: the signal reaches the bell as before the module', async () => {
