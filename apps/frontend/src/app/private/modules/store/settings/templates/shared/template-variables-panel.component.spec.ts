@@ -64,6 +64,7 @@ const EMAIL_CATALOG: TemplateVariableCatalog = {
       [formatType]="formatType()"
       [issues]="issues()"
       [fieldLabels]="{ subject: 'Asunto' }"
+      [noTargetHint]="noTargetHint()"
       (selected)="selected.push($event)"
       (issueSelected)="picked.push($event)"
     />
@@ -74,6 +75,7 @@ class HostComponent {
   readonly formatType = signal<PrintFormatType | null>('pos_sale_ticket');
   readonly issues = signal<TemplateVariableIssue[]>([]);
   readonly text = signal('Mesa: ');
+  readonly noTargetHint = signal('Haz clic primero en el texto donde va la variable y vuelve a elegirla.');
   readonly selected: TemplateVariableSelection[] = [];
   readonly picked: TemplateVariableIssue[] = [];
 }
@@ -176,6 +178,17 @@ describe('TemplateVariablesPanelComponent (QUI-1199 P8)', () => {
       'Haz clic primero en el texto donde va la variable',
     );
     expect(host().selected[0].variable.key).toBe('store.name');
+  });
+
+  it('r6 H17 · the editor can name where its variables go when nothing is focused', async () => {
+    await setup();
+    fixture.componentRef.instance.noTargetHint.set('Abre un bloque «Texto personalizado».');
+    await settle();
+    variableButton('store.name')!.click();
+    await settle();
+    expect(root().querySelector('[data-testid="template-variables-hint"]')?.textContent?.trim()).toBe(
+      'Abre un bloque «Texto personalizado».',
+    );
   });
 
   it('filters by label, key or description', async () => {

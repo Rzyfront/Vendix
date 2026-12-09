@@ -217,6 +217,8 @@ export class TemplateVariablesPanelComponent {
   readonly issues = input<TemplateVariableIssue[]>([]);
   /** Spanish name of each validated field (`subject` → «Asunto»); unknown fields show as sent. */
   readonly fieldLabels = input<Readonly<Record<string, string>>>({});
+  /** What to say when a variable is picked with no text field to receive it (r6 H17: print names its fields). */
+  readonly noTargetHint = input('Haz clic primero en el texto donde va la variable y vuelve a elegirla.');
 
   readonly selected = output<TemplateVariableSelection>();
   readonly issueSelected = output<TemplateVariableIssue>();
@@ -320,7 +322,7 @@ export class TemplateVariablesPanelComponent {
     const insertion = templateVariableInsertion(this.channel(), variable);
     if (this.registry) {
       const inserted = this.registry.insert(insertion);
-      this.hint.set(inserted ? '' : 'Haz clic primero en el texto donde va la variable y vuelve a elegirla.');
+      this.hint.set(inserted ? '' : this.noTargetHint());
     }
     this.selected.emit({ variable, token: insertion.text });
   }

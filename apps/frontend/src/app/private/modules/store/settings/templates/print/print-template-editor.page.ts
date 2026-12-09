@@ -318,6 +318,7 @@ const NOT_EDITABLE_HERE_NOTE =
             [formatType]="formatType"
             [issues]="validation.issues()"
             [fieldLabels]="fieldLabels()"
+            [noTargetHint]="printNoTargetHint"
             (issueSelected)="onIssueSelected($event)"
           />
         }
@@ -386,6 +387,12 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   protected readonly backRoute = BACK_ROUTE;
   protected readonly editTabs = EDIT_TABS;
+  /**
+   * r6 H17 · Structured blocks have no text to click: a variable only goes in
+   * a «Texto personalizado» block or in the «Plantilla personalizada».
+   */
+  protected readonly printNoTargetHint =
+    'Las variables van en un bloque «Texto personalizado» o en la «Plantilla personalizada»: ábrelo, haz clic en su texto y vuelve a elegir la variable.';
 
   protected readonly canManage = injectCanManageTemplates('print');
 

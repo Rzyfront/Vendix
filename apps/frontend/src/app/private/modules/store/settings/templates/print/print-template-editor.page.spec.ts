@@ -30,6 +30,7 @@ import { TemplateEditorLayoutComponent } from '../shared/template-editor-layout.
 import { TemplateHistoryDrawerComponent } from '../shared/template-history-drawer.component';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import { TemplateVariablesService } from '../shared/template-variables.service';
+import { TemplateVariablesPanelComponent } from '../shared/template-variables-panel.component';
 import { PrintPaperPreviewComponent } from './print-paper-preview.component';
 import { PrintTemplateEditorPage } from './print-template-editor.page';
 
@@ -601,6 +602,16 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     const notice = root().querySelector('[data-testid="template-editor-variable-issues"]');
     expect(notice?.textContent).toContain('Hay 1 variable que no existe.');
     expect(notice?.textContent).toContain('tienda.nombre');
+  });
+
+  it('r6 H17: el panel Variables dice en qué bloques se escriben las variables de impresión', async () => {
+    await setup({ formatType: 'quotation' });
+    (fixture.componentInstance as unknown as { sidePanel: { set(v: string): void } }).sidePanel.set('variables');
+    await settle();
+    const panel = fixture.debugElement.query(By.directive(TemplateVariablesPanelComponent))
+      .componentInstance as TemplateVariablesPanelComponent;
+    expect(panel.noTargetHint()).toContain('«Texto personalizado»');
+    expect(panel.noTargetHint()).toContain('«Plantilla personalizada»');
   });
 
   it('r1 H22: Guardar no se apaga mientras se revisan las variables; guardar espera la respuesta y la respeta', async () => {
