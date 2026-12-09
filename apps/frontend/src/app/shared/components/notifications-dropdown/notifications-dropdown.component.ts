@@ -260,6 +260,11 @@ export class NotificationsDropdownComponent {
         return d?.dispatch_route_id
           ? `/admin/orders/rutas/${d.dispatch_route_id}`
           : '/admin/orders/rutas';
+      // QUI-1197 F4: the backend sends `data.route`; this is the fallback.
+      case 'payment_receipt_suspicious':
+        return typeof d?.ref === 'string' && /^(order_payment|payment_request):\d+$/.test(d.ref)
+          ? `/admin/payments/detail/${d.ref}`
+          : '/admin/payments/queue';
       // Flujos: the backend outbox sends `data.url`; this is the fallback.
       case 'workflow_task':
         return d?.instance_id
@@ -292,6 +297,8 @@ export class NotificationsDropdownComponent {
       payment_received: 'credit-card',
       new_review: 'star',
       layaway_payment_received: 'credit-card',
+      // QUI-1197 F4 — «Comprobante sospechoso» (IA del asistente de pagos).
+      payment_receipt_suspicious: 'shield-alert',
       layaway_payment_reminder: 'clock',
       credit_installment_reminder: 'calendar-clock',
       layaway_overdue: 'alert-triangle',

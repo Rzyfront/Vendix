@@ -70,6 +70,7 @@ function build() {
     payments: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     payment_requests: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     payment_validation_records: { findMany: jest.fn().mockResolvedValue([]) },
+    store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
   };
   return { prisma, service: new PaymentMatchingService(prisma) };
 }
@@ -549,3 +550,182 @@ describe('isValidatableTransfer (D15)', () => {
   });
 });
 
+
+describe('PaymentMatchingService con IA (QUI-1197 F4, H4, H10)', () => {
+  const AI_READING = {
+    amount: 100000, currency: 'COP', occurred_at: '2026-12-01T05:03', bank: 'Bancolombia', payer_name: 'Juan Pérez',
+    reference: null, destination_account_last4: '1234', scheduled: false, edit_signals: [] as string[], confidence: 90,
+  };
+  const readRow = (over: Record<string, unknown> = {}) => ({
+    kind: 'receipt_read', status: 'done', source_type: 'order_payment', source_id: 10, verdict: null,
+    result: { ...AI_READING, reuse: { reused: false, reasons: [], matches: [] }, ...over },
+  });
+  const clsRow = (verdict: string) => ({ kind: 'classification', status: 'done', source_type: 'order_payment', source_id: 10, result: {}, verdict });
+
+  const arrange = (prisma: any, notices: any[] = [noticeRow(1)]) => {
+    prisma.payments.findFirst.mockResolvedValue(orderPaymentRow(10));
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10)]);
+    prisma.bank_payment_notices.findMany.mockResolvedValue(notices);
+  };
+  const withAi = (prisma: any, analyses: any[] = []) => {
+    prisma.payment_assistant_settings.findFirst.mockResolvedValue(settingsRow({ ai_enabled: true }));
+    prisma.payment_ai_analyses = { findMany: jest.fn().mockResolvedValue(analyses) };
+  };
+
+  it('IA apagada: mismas consultas y mismo resultado que antes, sin tocar payment_ai_analyses', async () => {
+    const { prisma, service } = build();
+    arrange(prisma);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    const args = prisma.bank_payment_notices.findMany.mock.calls[0][0];
+    expect(args.where.parse_status).toBe('template');
+    expect(args.select).toEqual({
+      id: true, status: true, amount: true, occurred_at: true, destination_account_last4: true, payer_name: true, reference: true,
+    });
+    expect(prisma.payment_ai_analyses).toBeUndefined();
+    expect(candidates[0]).toEqual({
+      notice_id: 1, payment_ref: 'order_payment:10', score: 90, band: 'verified',
+      explanation: 'Valor exacto, 3 minutos de diferencia, nombre coincide', ambiguous: false, trusted: true, trust_label: null,
+    });
+  });
+
+  it('IA encendida: también entran los avisos leídos por IA y se carga lo último de cada pago en UNA consulta', async () => {
+    const { prisma, service } = build();
+    arrange(prisma);
+    withAi(prisma);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    const args = prisma.bank_payment_notices.findMany.mock.calls[0][0];
+    expect(args.where.parse_status).toEqual({ in: ['template', 'ai'] });
+    expect(args.select.parse_status).toBe(true);
+    expect(prisma.payment_ai_analyses.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.payment_ai_analyses.findMany.mock.calls[0][0].where).toMatchObject({
+      status: { in: ['done', 'failed', 'no_balance', 'skipped'] },
+    });
+    // Sin lectura todavía: el puntaje es el de siempre.
+    expect(candidates[0]).toMatchObject({ score: 90, band: 'verified' });
+    expect(candidates[0]).not.toHaveProperty('ai_signals');
+  });
+
+  it('comprobante coherente con el aviso suma 10 y lo explica', async () => {
+    const { prisma, service } = build();
+    arrange(prisma);
+    withAi(prisma, [clsRow('CONSISTENT'), readRow()]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0]).toMatchObject({ score: 100, band: 'verified', ai_signals: ['comprobante coherente'] });
+    expect(candidates[0].explanation).toContain('comprobante coherente');
+  });
+
+  it('H1 r1: 75 (sin nombre) + comprobante con valor y fecha pero sin dato que identifique: sigue en review', async () => {
+    const { prisma, service } = build();
+    const noName = { orders: { id: 910, state: 'pending_payment', channel: 'ecommerce', users: { first_name: 'Ana', last_name: '' } } };
+    prisma.payments.findFirst.mockResolvedValue(orderPaymentRow(10, noName));
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10, noName)]);
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1)]);
+    withAi(prisma, [clsRow('CONSISTENT'), readRow({ occurred_at: '2026-12-01', payer_name: 'Ana', reference: null })]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0]).toMatchObject({ score: 75, band: 'review' });
+    expect(candidates[0]).not.toHaveProperty('ai_signals');
+  });
+
+  it('H1 r1: referencia del comprobante distinta a la del aviso: no suma coherencia', async () => {
+    const { prisma, service } = build();
+    arrange(prisma, [noticeRow(1, { reference: 'XYZ999' })]);
+    withAi(prisma, [clsRow('CONSISTENT'), readRow({ reference: 'AB1234' })]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0].ai_signals ?? []).not.toContain('comprobante coherente');
+    expect(candidates[0].score).toBeLessThanOrEqual(90);
+  });
+
+  it('sospecha de fraude resta 30 y nunca deja verificado', async () => {
+    const { prisma, service } = build();
+    arrange(prisma);
+    withAi(prisma, [clsRow('FRAUD_SUSPECTED'), readRow()]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0].score).toBe(60); // 90 − 30 (un veredicto en contra no suma coherencia, H1 r1)
+    expect(candidates[0].band).toBe('review');
+    expect(candidates[0].ai_signals).toContain('señales de fraude en el comprobante');
+  });
+
+  it('H5 r1: la visión falló pero el archivo ya se usó en otro pago: igual banda alerta', async () => {
+    const { prisma, service } = build();
+    arrange(prisma);
+    withAi(prisma, [{
+      kind: 'receipt_read', status: 'failed', source_type: 'order_payment', source_id: 10, verdict: null,
+      result: { reuse: { reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:9', reason: 'same_image' }] } },
+    }]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0].band).toBe('alert');
+    expect(candidates[0].ai_signals).toContain('comprobante ya usado en otro pago');
+    expect(candidates[0].ai_signals).not.toContain('comprobante coherente');
+  });
+
+  it('comprobante reutilizado: banda alerta con la señal explicada', async () => {
+    const { prisma, service } = build();
+    arrange(prisma);
+    withAi(prisma, [readRow({ reuse: { reused: true, reasons: ['same_image'], matches: [{ ref: 'order_payment:9', reason: 'same_image' }] } })]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0].band).toBe('alert');
+    expect(candidates[0].ai_signals).toContain('comprobante ya usado en otro pago');
+  });
+
+  it('aviso leído por IA: marca el candidato, etiqueta «solo sugerencia» y tope en review aunque sume ≥ 80', async () => {
+    const { prisma, service } = build();
+    arrange(prisma, [noticeRow(1, { parse_status: 'ai' })]);
+    withAi(prisma);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0]).toMatchObject({
+      score: 90, band: 'review', ai_read_notice: true, trust_label: 'Leído con IA: solo sugerencia',
+    });
+  });
+
+  it('desde el aviso: los pagos se puntúan con la IA del pago', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findFirst.mockResolvedValue({ ...noticeRow(1), use: null });
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10)]);
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1)]);
+    withAi(prisma, [readRow()]);
+    const { candidates } = await service.candidatesForNotice(1);
+    expect(candidates[0]).toMatchObject({ payment_ref: 'order_payment:10', score: 100, ai_signals: ['comprobante coherente'] });
+  });
+
+  it('resumen de la cola: el mejor candidato lleva las señales de IA', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1)]);
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10)]);
+    withAi(prisma, [readRow()]);
+    const result = await service.summarize([
+      { ref: 'order_payment:10', source_type: 'order_payment', source_id: 10, amount: 100000, registered_at: REGISTERED, channel: 'ecommerce', customer_name: 'Juan Pérez', bank_account_id: null },
+    ]);
+    expect(result.get('order_payment:10')).toMatchObject({ score: 100, ai_signals: ['comprobante coherente'] });
+    expect(prisma.payment_ai_analyses.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('aviso leído por IA con la IA apagada: desde el aviso no hay candidatos (verificación, B1)', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findFirst.mockResolvedValue({ ...noticeRow(1, { parse_status: 'ai' }), use: null });
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10)]);
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1, { parse_status: 'ai' })]);
+    await expect(service.candidatesForNotice(1)).resolves.toEqual({ assistant_enabled: true, candidates: [] });
+  });
+
+  it('aviso leído por IA con la IA encendida: desde el aviso topa en review', async () => {
+    const { prisma, service } = build();
+    prisma.bank_payment_notices.findFirst.mockResolvedValue({ ...noticeRow(1, { parse_status: 'ai' }), use: null });
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10)]);
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1, { parse_status: 'ai' })]);
+    withAi(prisma);
+    const { candidates } = await service.candidatesForNotice(1);
+    expect(candidates[0]).toMatchObject({ band: 'review', ai_read_notice: true });
+  });
+
+  it('comprobante nuevo después de la lectura: las señales del anterior no aplican (verificación, A2)', async () => {
+    const { prisma, service } = build();
+    const resubmitted = new Date('2026-12-02T10:00:00Z');
+    prisma.payments.findFirst.mockResolvedValue(orderPaymentRow(10, { receipt_uploaded_at: resubmitted }));
+    prisma.payments.findMany.mockResolvedValue([orderPaymentRow(10, { receipt_uploaded_at: resubmitted })]);
+    prisma.bank_payment_notices.findMany.mockResolvedValue([noticeRow(1)]);
+    withAi(prisma, [{ ...readRow(), created_at: new Date('2026-12-01T10:05:00Z') }]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates[0]).toMatchObject({ score: 90, band: 'verified' });
+    expect(candidates[0]).not.toHaveProperty('ai_signals');
+  });
+});

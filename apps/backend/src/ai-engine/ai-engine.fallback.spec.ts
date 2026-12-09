@@ -230,4 +230,72 @@ describe('AIEngineService fallback model + real cost (T24)', () => {
     expect(done?.context_budget?.max_output_tokens).toBe(1500);
     expect(done?.context_budget?.compaction_percent).toBe(70);
   });
+  describe('QUI-1197 F4 r3 (H4, H5): which config served', () => {
+    it('H3 r4: allowMissingPrimary never reaches the provider', async () => {
+      const { service } = build(9);
+      const chat = jest.fn().mockResolvedValue({ success: true, content: 'ok', usage: USAGE });
+      (service as any).providers.set(5, { chat });
+      await service.run('vex_chat', {}, [], { allowMissingPrimary: true });
+      expect(chat.mock.calls[0][1]).not.toHaveProperty('allowMissingPrimary');
+    });
+
+    it('primary ok -> engine_path primary, no primary_error_code', async () => {
+      const { service } = build(9);
+      (service as any).providers.set(5, { chat: jest.fn().mockResolvedValue({ success: true, content: 'ok', usage: USAGE }) });
+      (service as any).providers.set(9, { chat: jest.fn() });
+      const res = await service.run('vex_chat');
+      expect(res.engine_path).toBe('primary');
+      expect(res.primary_error_code).toBeUndefined();
+    });
+
+    it('primary answers with a failure -> fallback serves and the primary code travels', async () => {
+      const { service } = build(9);
+      (service as any).providers.set(5, { chat: jest.fn().mockResolvedValue({ success: false, error: 'x', error_code: 'provider_timeout' }) });
+      (service as any).providers.set(9, { chat: jest.fn().mockResolvedValue({ success: true, content: 'ok', usage: USAGE }) });
+      const res = await service.run('vex_chat');
+      expect(res).toMatchObject({ success: true, engine_path: 'fallback', primary_error_code: 'provider_timeout' });
+    });
+
+    it('H3 r4: linked primary not loaded + loaded fallback WITHOUT opt-in -> same AI_CONFIG_001 as before', async () => {
+      const { service, logging } = build(9);
+      const backup = jest.fn().mockResolvedValue({ success: true, content: 'ok', usage: USAGE });
+      (service as any).providers.set(9, { chat: backup });
+      await expect(service.run('vex_chat')).rejects.toMatchObject({ errorCode: 'AI_CONFIG_001' });
+      expect(backup).not.toHaveBeenCalled();
+      expect(logging.logRequest.mock.calls.some((c) => c[0].status === 'success')).toBe(false);
+    });
+
+    it('linked primary not loaded + loaded fallback + allowMissingPrimary -> fallback serves alone', async () => {
+      const { service, logging } = build(9);
+      const backup = jest.fn().mockResolvedValue({ success: true, content: 'ok', usage: USAGE });
+      (service as any).providers.set(9, { chat: backup });
+      const res = await service.run('vex_chat', {}, [], { allowMissingPrimary: true });
+      expect(res).toMatchObject({ success: true, engine_path: 'fallback', primary_error_code: 'AI_CONFIG_001' });
+      expect(backup).toHaveBeenCalledTimes(1);
+      const logs = logging.logRequest.mock.calls.map((c) => c[0]);
+      expect(logs.some((l) => l.config_id === 5 && l.status === 'error')).toBe(true);
+      expect(logs.some((l) => l.config_id === 9 && l.status === 'success')).toBe(true);
+    });
+
+    it('linked primary not loaded + loaded fallback that throws -> the error surfaces', async () => {
+      const { service } = build(9);
+      (service as any).providers.set(9, { chat: jest.fn().mockRejectedValue(new Error('backup down')) });
+      await expect(service.run('vex_chat', {}, [], { allowMissingPrimary: true })).rejects.toThrow('backup down');
+    });
+
+    it('linked primary not loaded without a fallback -> same AI_CONFIG_001 as before', async () => {
+      const { service } = build(null);
+      await expect(service.run('vex_chat')).rejects.toMatchObject({ errorCode: 'AI_CONFIG_001' });
+      await expect(service.run('vex_chat', {}, [], { allowMissingPrimary: true })).rejects.toMatchObject({ errorCode: 'AI_CONFIG_001' });
+    });
+
+    it('assertVisionModelLinked: allowFallback accepts a loaded fallback; default keeps refusing', async () => {
+      const { service } = build(9);
+      (service as any).providers.set(9, { chat: jest.fn() });
+      await expect(service.assertVisionModelLinked('vex_chat')).rejects.toMatchObject({ errorCode: 'AI_CONFIG_001' });
+      await expect(service.assertVisionModelLinked('vex_chat', { allowFallback: true })).resolves.toBeUndefined();
+      const none = build(null).service;
+      await expect(none.assertVisionModelLinked('vex_chat', { allowFallback: true })).rejects.toMatchObject({ errorCode: 'AI_CONFIG_001' });
+    });
+  });
 });
