@@ -5,7 +5,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideMockStore } from '@ngrx/store/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter, type ParamMap } from '@angular/router';
-import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
+import { BehaviorSubject, Observable, Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -1121,5 +1121,33 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     page().refreshPreview();
     await settle();
     expect(byTestId('email-preview-error')).toBeNull();
+  });
+
+  it('una vista previa nueva cancela la petición anterior que sigue en vuelo y pinta solo la última', async () => {
+    await setup();
+    await afterDebounce();
+    const cancelled: string[] = [];
+    const pending = new Map<string, Subject<unknown>>();
+    service.preview.and.callFake((payload) => {
+      const reply = new Subject<unknown>();
+      pending.set(payload.subject, reply);
+      return new Observable((subscriber) => {
+        const inner = reply.subscribe(subscriber);
+        return () => {
+          inner.unsubscribe();
+          cancelled.push(payload.subject);
+        };
+      }) as never;
+    });
+    page().onSubject('Uno');
+    await afterDebounce();
+    page().onSubject('Dos');
+    await afterDebounce();
+
+    expect(cancelled).toEqual(['Uno']);
+    pending.get('Dos')!.next({ success: true, data: { subject: 'R:Dos', preheader: '', body_html: '<p>ok</p>' } });
+    pending.get('Dos')!.complete();
+    await settle();
+    expect(byTestId('email-preview-subject')?.textContent?.trim()).toBe('R:Dos');
   });
 });

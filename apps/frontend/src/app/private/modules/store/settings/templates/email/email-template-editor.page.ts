@@ -13,7 +13,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
-import { firstValueFrom } from 'rxjs';
+import { Subject, catchError, finalize, firstValueFrom, map, of, switchMap } from 'rxjs';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
@@ -83,6 +83,14 @@ import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-change
 import { EmailPreviewPaneComponent } from './email-preview-pane.component';
 
 type EditView = 'design' | 'code';
+
+interface EmailPreviewRequest {
+  subject: string;
+  preheader: string;
+  body_html: string;
+  customer_id?: number;
+  order_id?: number;
+}
 
 export const EMAIL_PREVIEW_DEBOUNCE_MS = 400;
 export const EMAIL_PREHEADER_MAX_LENGTH = 255;
@@ -655,7 +663,8 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     },
   };
 
-  private previewSeq = 0;
+  /** Each request cancels the one still in flight, so the server never compiles stale designs. */
+  private readonly previewRequests = new Subject<EmailPreviewRequest>();
   /** `:id` of the route; null on `email/new`. */
   private routeId: string | null = null;
 
@@ -664,9 +673,29 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     effect((onCleanup) => {
       const request = this.previewRequest();
       if (!request) return;
-      const timer = setTimeout(() => void this.loadPreview(request), EMAIL_PREVIEW_DEBOUNCE_MS);
+      const timer = setTimeout(() => this.previewRequests.next(request), EMAIL_PREVIEW_DEBOUNCE_MS);
       onCleanup(() => clearTimeout(timer));
     });
+    this.previewRequests
+      .pipe(
+        switchMap((request) => {
+          this.previewLoading.set(true);
+          return this.service.preview(request).pipe(
+            map((response) => ({ data: response.data, error: null as string | null })),
+            catchError((error: unknown) => of({ data: null, error: parseApiError(error).userMessage })),
+            finalize(() => this.previewLoading.set(false)),
+          );
+        }),
+        takeUntilDestroyed(),
+      )
+      .subscribe((result) => {
+        if (result.data) {
+          this.preview.set(result.data);
+          this.previewError.set(null);
+        } else {
+          this.previewError.set(result.error);
+        }
+      });
     inject(DestroyRef).onDestroy(() => this.registry.release(this.designerTarget));
     // «Duplicar» opens the copy on the same route: reload on every other id.
     // The id the editor already has (the first save writes it to the URL) is
@@ -910,7 +939,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
 
   protected refreshPreview(): void {
     const request = this.previewRequest();
-    if (request) void this.loadPreview(request);
+    if (request) this.previewRequests.next(request);
   }
 
   /**
@@ -1021,27 +1050,6 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.toast.error(parseApiError(error).userMessage);
     } finally {
       this.duplicating.set(false);
-    }
-  }
-
-  private async loadPreview(request: {
-    subject: string;
-    preheader: string;
-    body_html: string;
-    customer_id?: number;
-    order_id?: number;
-  }): Promise<void> {
-    const seq = ++this.previewSeq;
-    this.previewLoading.set(true);
-    try {
-      const response = await firstValueFrom(this.service.preview(request));
-      if (seq !== this.previewSeq) return;
-      this.preview.set(response.data);
-      this.previewError.set(null);
-    } catch (error) {
-      if (seq === this.previewSeq) this.previewError.set(parseApiError(error).userMessage);
-    } finally {
-      if (seq === this.previewSeq) this.previewLoading.set(false);
     }
   }
 }
