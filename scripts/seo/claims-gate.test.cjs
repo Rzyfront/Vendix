@@ -86,7 +86,7 @@ test('el alcance es la web comercial, no las tiendas ni las pruebas', () => {
 });
 
 test('el registro del repo es válido: firmas que compilan y usos conocidos', () => {
-  const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '../../docs/seo/claims-revisados.json'), 'utf8'));
+  const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '../../scripts/seo/claims-revisados.json'), 'utf8'));
   assert.ok(doc.claims.length >= 33);
   for (const c of doc.claims) {
     assert.ok(['permitido', 'revisar', 'prohibido'].includes(c.nuevo_uso), `${c.id} nuevo_uso`);

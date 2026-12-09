@@ -8,7 +8,7 @@
  * Lo ya publicado lo revisó OPS-03 y no se vuelve a juzgar aquí.
  *
  * Cada fragmento nuevo con forma de claim:
- *   - pasa si su texto exacto está en «revisiones» de docs/seo/claims-revisados.json, o si su
+ *   - pasa si su texto exacto está en «revisiones» de scripts/seo/claims-revisados.json, o si su
  *     archivo tiene una revisión de página vigente («archivo» + «vence» ≥ hoy);
  *   - si casa con una firma de un claim «prohibido» → FALLA (no puede volver);
  *   - si casa con un claim «revisar» → FALLA hasta registrar la revisión;
@@ -39,7 +39,7 @@ const EXTRA_FILES = [
   'apps/frontend/src/app/public/marketing-page-metadata.ts',
   'apps/frontend/src/index.html',
 ];
-const REGISTRY = 'docs/seo/claims-revisados.json';
+const REGISTRY = 'scripts/seo/claims-revisados.json';
 
 const CLAIM_SHAPES = [
   { name: 'porcentaje', re: /\d+(?:[.,]\d+)?\s?%/ },

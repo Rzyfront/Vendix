@@ -1,0 +1,490 @@
+{
+  "_descripcion": "SEO-TECH-15 / OPS-03: claims revisados de la web comercial (parte pública del registro de claims). nuevo_uso: permitido = un texto nuevo que lo use pasa; revisar = necesita revisión registrada en «revisiones»; prohibido = no puede volver a aparecer en texto nuevo. Lo usa scripts/seo/claims-gate.cjs.",
+  "fuente": "Registro de claims del seguimiento SEO (OPS-03), exportado el 2026-12-09",
+  "claims": [
+    {
+      "id": "C01",
+      "claim": "Operación continua 24/7",
+      "estado": "Excepción vigente",
+      "nuevo_uso": "permitido",
+      "fecha": "2026-11-03",
+      "firmas": [
+        {
+          "re": "24\\s*\\/\\s*7",
+          "flags": ""
+        }
+      ]
+    },
+    {
+      "id": "C02",
+      "claim": "+150.000 facturas DIAN emitidas",
+      "estado": "Excepción vigente",
+      "nuevo_uso": "permitido",
+      "fecha": "2026-11-03",
+      "firmas": [
+        {
+          "re": "150[.,]000",
+          "flags": ""
+        }
+      ]
+    },
+    {
+      "id": "C03",
+      "claim": "99,98 % uptime en punto de venta",
+      "estado": "Excepción vigente",
+      "nuevo_uso": "permitido",
+      "fecha": "2026-11-03",
+      "firmas": [
+        {
+          "re": "99[.,]98",
+          "flags": ""
+        },
+        {
+          "re": "uptime",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C04",
+      "claim": "3 horas ahorradas cada noche / al día",
+      "estado": "Sin prueba",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "\\b3 horas\\b",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C05",
+      "claim": "Tique DIAN en 0,8 s",
+      "estado": "Sin prueba",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "0[.,]8\\s?s(eg)?\\b",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C06",
+      "claim": "Sigue facturando aunque se corte la luz o internet (modo offline)",
+      "estado": "Refutado",
+      "nuevo_uso": "prohibido",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "sin (luz|internet|conexi[oó]n)",
+          "flags": "i"
+        },
+        {
+          "re": "\\boffline\\b",
+          "flags": "i"
+        },
+        {
+          "re": "fuera de l[ií]nea",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C07",
+      "claim": "Facturación DIAN nativa e ilimitada, sin recargo por folio",
+      "estado": "Parcial",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-29",
+      "firmas": [
+        {
+          "re": "folio",
+          "flags": "i"
+        },
+        {
+          "re": "DIAN[^.]{0,40}ilimitad|ilimitad[^.]{0,40}DIAN",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C08",
+      "claim": "Habilitado para facturación electrónica DIAN",
+      "estado": "Por probar",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "habilitad\\w*\\s+(para\\s+)?(la\\s+)?facturaci[oó]n",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C09",
+      "claim": "Resolución DIAN autorizada (pie de página)",
+      "estado": "Ambiguo",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "resoluci[oó]n DIAN autorizada",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C10",
+      "claim": "Habilitación DIAN en menos de 24 horas",
+      "estado": "Contradicho por caso real",
+      "nuevo_uso": "prohibido",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "24 horas",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C11",
+      "claim": "100 % compatible con impresoras térmicas ESC/POS USB, Bluetooth y WiFi",
+      "estado": "Por probar",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "ESC\\s*\\/\\s*POS",
+          "flags": "i"
+        },
+        {
+          "re": "100\\s?%\\s?compatible",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C12",
+      "claim": "Lectores USB, Bluetooth y cámara del celular",
+      "estado": "Por probar",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "c[aá]mara de(l)? (celular|m[oó]vil)",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C13",
+      "claim": "Control de acceso con huella o QR (gimnasios)",
+      "estado": "Sin respaldo",
+      "nuevo_uso": "prohibido",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "huella",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C14",
+      "claim": "Manufactura: fórmulas/recetas y costeo estándar vs real",
+      "estado": "Parcial",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-29",
+      "firmas": [
+        {
+          "re": "costeo est[aá]ndar",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C15",
+      "claim": "Construcción: AIU con base gravable aprobada por la DIAN, remisiones en obra, actas",
+      "estado": "Por probar",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "\\bAIU\\b",
+          "flags": ""
+        }
+      ]
+    },
+    {
+      "id": "C16",
+      "claim": "Usuarios, industrias y tiendas ilimitados",
+      "estado": "Confirmado por configuración",
+      "nuevo_uso": "permitido",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "(usuarios|industrias|tiendas|productos)\\s+ilimitad",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C17",
+      "claim": "Calculadora de ahorro: Vendix Pro $1.142.400/año, hasta 3 tiendas, $350.000 por tienda extra",
+      "estado": "Desactualizado",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "1[.,]142[.,]400",
+          "flags": ""
+        },
+        {
+          "re": "350[.,]000 por tienda",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C18",
+      "claim": "~90 horas de tiempo libre al mes",
+      "estado": "Sin prueba",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "90 horas",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C19",
+      "claim": "Prueba de 14 días con acceso completo e ilimitado a todas las funciones del «Plan Pro»",
+      "estado": "Parcial",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "14 d[ií]as",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C20",
+      "claim": "Listo para vender en menos de 10 minutos",
+      "estado": "Sin prueba",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "10 minutos",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C21",
+      "claim": "Testimonios con nombres de comercios y resultados (35 %, 10 minutos)",
+      "estado": "Excepción vigente",
+      "nuevo_uso": "permitido",
+      "fecha": "2026-11-03",
+      "firmas": [
+        {
+          "re": "\\b35\\s?%",
+          "flags": ""
+        }
+      ]
+    },
+    {
+      "id": "C22",
+      "claim": "0 % comisión por venta realizada",
+      "estado": "Confirmado por configuración",
+      "nuevo_uso": "permitido",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "\\b0\\s?%\\s*(de\\s+)?comisi",
+          "flags": "i"
+        },
+        {
+          "re": "comisi[oó]n por venta realizada",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C23",
+      "claim": "Ejemplos de Vexi con productos y márgenes concretos",
+      "estado": "Ilustrativo",
+      "nuevo_uso": "permitido",
+      "fecha": "2026-10-21",
+      "firmas": [
+        {
+          "re": "Huawei Watch",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C24",
+      "claim": "Migración gratuita de tu catálogo anterior",
+      "estado": "Refutado por el usuario",
+      "nuevo_uso": "prohibido",
+      "fecha": "2026-10-22",
+      "firmas": [
+        {
+          "re": "migraci[oó]n gratuita",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C25",
+      "claim": "En los planes Pro y Enterprise el equipo técnico migra tus datos",
+      "estado": "Refutado por el usuario",
+      "nuevo_uso": "prohibido",
+      "fecha": "2026-10-22",
+      "firmas": [
+        {
+          "re": "equipo t[eé]cnico (migra|te migra)",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C26",
+      "claim": "Cancela cuando quieras / sin permanencia; exporta tus datos",
+      "estado": "Confirmado por el usuario",
+      "nuevo_uso": "permitido",
+      "fecha": "2026-10-22",
+      "firmas": [
+        {
+          "re": "cancela cuando quieras",
+          "flags": "i"
+        },
+        {
+          "re": "sin permanencia",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C27",
+      "claim": "Cobros en menos de 5 segundos",
+      "estado": "Sin prueba",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-23",
+      "firmas": [
+        {
+          "re": "5 segundos",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C28",
+      "claim": "Reposición automática (control de existencias mínimas)",
+      "estado": "Sin respaldo",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-23",
+      "firmas": [
+        {
+          "re": "reposici[oó]n autom[aá]tica",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C29",
+      "claim": "Libreta de créditos/fiados a clientes recurrentes",
+      "estado": "Parcial",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-23",
+      "firmas": [
+        {
+          "re": "fiad[oa]s?",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C30",
+      "claim": "Activa en segundos los flujos específicos de tu modelo comercial",
+      "estado": "Sin prueba",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-23",
+      "firmas": [
+        {
+          "re": "en segundos",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C31",
+      "claim": "Testimonio: «El onboarding asistido nos migró 4.000 repuestos en 2 horas»",
+      "estado": "Excepción vigente",
+      "nuevo_uso": "prohibido",
+      "fecha": "2026-11-03",
+      "firmas": [
+        {
+          "re": "4[.,]000 repuestos",
+          "flags": "i"
+        }
+      ]
+    },
+    {
+      "id": "C32",
+      "claim": "Costo mensual estimado en software disperso ~$350.000 COP / mes",
+      "estado": "Sin prueba",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-23",
+      "firmas": [
+        {
+          "re": "350[.,]000",
+          "flags": ""
+        }
+      ]
+    },
+    {
+      "id": "C33",
+      "claim": "Soporte garantizado",
+      "estado": "Sin prueba",
+      "nuevo_uso": "revisar",
+      "fecha": "2026-10-23",
+      "firmas": [
+        {
+          "re": "soporte garantizado",
+          "flags": "i"
+        }
+      ]
+    }
+  ],
+  "revisiones": [
+    {
+      "archivo": "apps/frontend/src/app/public/comparisons/comparison-page.content.ts",
+      "revisor": "Adel Toro",
+      "fecha": "2026-12-03",
+      "vence": "2027-01-03",
+      "prueba": "Revisión legal y de marca firmada el 3-dic-2026 (OPS-30); precios revalidados con fuente oficial por fila. Vence con la revalidación mensual de precios."
+    },
+    {
+      "archivo": "apps/frontend/src/app/public/comparisons/comparison-page.component.html",
+      "revisor": "Adel Toro",
+      "fecha": "2026-12-03",
+      "vence": "2027-01-03",
+      "prueba": "Revisión legal y de marca firmada el 3-dic-2026 (OPS-30)."
+    },
+    {
+      "archivo": "apps/frontend/src/app/public/comparisons/comparison-page.component.ts",
+      "revisor": "Adel Toro",
+      "fecha": "2026-12-03",
+      "vence": "2027-01-03",
+      "prueba": "Revisión legal y de marca firmada el 3-dic-2026 (OPS-30): título y descripción de la página."
+    }
+  ]
+}
