@@ -22,6 +22,7 @@ import { canOpenModuleTab } from '../module-tabs-shell/module-tab.model';
 import { moduleTabAccess } from '../module-tabs-shell/module-tab-permission.guard';
 import {
   TEMPLATES_LEGACY_PANEL_PATHS,
+  TEMPLATES_MANAGE_PERMISSIONS,
   TEMPLATES_READ_PERMISSIONS,
 } from '../../constants/templates-module.constant';
 import {
@@ -92,7 +93,7 @@ interface ChannelState {
             <p class="flex items-center gap-2 text-xs text-text-secondary">
               <app-icon name="info" [size]="14" />
               Aún no tienes plantillas.
-              @if (canOpenTab(row.channel)) {
+              @if (canManageTab(row.channel)) {
                 <a
                   class="inline-flex items-center gap-1 font-medium text-primary underline"
                   [routerLink]="[row.manageRoute, 'new']"
@@ -112,11 +113,11 @@ interface ChannelState {
               [routerLink]="[row.manageRoute, row.template_id]"
               target="_blank"
               rel="noopener"
-              aria-label="Editar plantilla (se abre en una pestaña nueva)"
+              [attr.aria-label]="(canManageTab(row.channel) ? 'Editar' : 'Ver') + ' plantilla (se abre en una pestaña nueva)'"
               data-testid="template-assignment-edit"
             >
-              <app-icon name="pencil" [size]="12" />
-              Editar plantilla
+              <app-icon [name]="canManageTab(row.channel) ? 'pencil' : 'eye'" [size]="12" />
+              {{ canManageTab(row.channel) ? 'Editar plantilla' : 'Ver plantilla' }}
               <app-icon name="external-link" [size]="12" />
             </a>
           }
@@ -171,6 +172,19 @@ export class TemplateAssignmentComponent {
         id: channel,
         label: channel,
         permissionAnyOf: TEMPLATES_READ_PERMISSIONS[channel],
+        panelUiPath: TEMPLATES_LEGACY_PANEL_PATHS[channel],
+      },
+      moduleTabAccess(this.injector),
+    );
+  }
+
+  /** Creating or editing needs the channel's manage permission; reading alone only views. */
+  canManageTab(channel: TemplateChannel): boolean {
+    return canOpenModuleTab(
+      {
+        id: channel,
+        label: channel,
+        permissionAnyOf: TEMPLATES_MANAGE_PERMISSIONS[channel],
         panelUiPath: TEMPLATES_LEGACY_PANEL_PATHS[channel],
       },
       moduleTabAccess(this.injector),

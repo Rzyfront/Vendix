@@ -87,6 +87,7 @@ describe('TemplateAssignmentComponent (QUI-1131)', () => {
   });
 
   it('QUI-1199: links «Editar plantilla» to the chosen template in Configuración → Plantillas', async () => {
+    permissions = ['store:templates:manage'];
     await setup(15, [
       { id: 1, scope: 'product', scope_ref: '15', channel: 'email', template_id: 9, enabled: true },
     ]);
@@ -117,7 +118,28 @@ describe('TemplateAssignmentComponent (QUI-1131)', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="template-assignment-edit"]')).toBeNull();
   });
 
+  it('r11 H9: con solo lectura el enlace dice «Ver plantilla»', async () => {
+    await setup(15, [
+      { id: 1, scope: 'product', scope_ref: '15', channel: 'email', template_id: 9, enabled: true },
+    ]);
+    const link = fixture.nativeElement.querySelector('[data-testid="template-assignment-edit"]') as HTMLAnchorElement | null;
+    expect(link?.textContent?.trim()).toBe('Ver plantilla');
+    expect(link?.getAttribute('href')).toBe('/admin/settings/templates/email/9');
+  });
+
+  it('r11 H9: con solo lectura no se ofrece «Crear una plantilla»', async () => {
+    const original = emailSource.list;
+    emailSource.list = () => of([]);
+    try {
+      await setup(15);
+    } finally {
+      emailSource.list = original;
+    }
+    expect(fixture.nativeElement.querySelector('[data-testid="template-assignment-create"]')).toBeNull();
+  });
+
   it('r9 H24: «Crear una plantilla» abre el editor nuevo en una pestaña nueva', async () => {
+    permissions = ['store:templates:manage'];
     const original = emailSource.list;
     emailSource.list = () => of([]);
     try {
