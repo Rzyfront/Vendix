@@ -879,6 +879,11 @@ export class LegalDataFormComponent implements OnInit {
    * activation wizards keep the compact layout.
    */
   readonly sectioned = input<boolean>(false);
+  /**
+   * CIIU pair stored on the server. A re-seed that is not saved (a RUT scan)
+   * unifies the field, but the stored conflict is still there until a save.
+   */
+  readonly savedCiiu = input<{ ciiu?: string | null; ciiu_code?: string | null } | null>(null);
 
   /**
    * Hace que `municipality_code` sea obligatorio (aparece como `required` en
@@ -1248,8 +1253,16 @@ export class LegalDataFormComponent implements OnInit {
    * Sectioned mode edits one CIIU for both columns. When the saved RUT `ciiu`
    * and the ICA `ciiu_code` differ, the screen says so (and the parent counts
    * it as an unsaved change) instead of unifying them silently on the next save.
+   * With `savedCiiu` the conflict follows what the server holds; otherwise it
+   * follows the last seed.
    */
-  readonly ciiuConflict = signal<{ rut: string; ica: string } | null>(null);
+  private readonly seedCiiuConflict = signal<{ rut: string; ica: string } | null>(null);
+  readonly ciiuConflict = computed(() => {
+    const saved = this.savedCiiu();
+    return saved
+      ? this.ciiuConflictOf(saved.ciiu, saved.ciiu_code)
+      : this.seedCiiuConflict();
+  });
   protected readonly ciiuCodeMaxLength = LegalDataFormComponent.CIIU_CODE_MAX_LENGTH;
 
   /** The stored periodicity was the legacy «mensual», no longer valid. */
@@ -1290,11 +1303,7 @@ export class LegalDataFormComponent implements OnInit {
       const rutCiiu = v.ciiu?.trim() || '';
       const icaCiiu = v.ciiu_code?.trim() || '';
       const unifiedCiiu = this.sectioned() ? icaCiiu || rutCiiu : '';
-      this.ciiuConflict.set(
-        this.sectioned() && rutCiiu && icaCiiu && rutCiiu !== icaCiiu
-          ? { rut: rutCiiu, ica: icaCiiu }
-          : null,
-      );
+      this.seedCiiuConflict.set(this.ciiuConflictOf(rutCiiu, icaCiiu));
       this.syncCiiuValidators();
       this.form.patchValue(
         {
@@ -1661,6 +1670,18 @@ export class LegalDataFormComponent implements OnInit {
    */
   ciiuTooLong(): boolean {
     return this.form.controls.ciiu.hasError('maxlength');
+  }
+
+  /** Sectioned mode only: both CIIU present and different. */
+  private ciiuConflictOf(
+    rut?: string | null,
+    ica?: string | null,
+  ): { rut: string; ica: string } | null {
+    const rutCiiu = rut?.trim() || '';
+    const icaCiiu = ica?.trim() || '';
+    return this.sectioned() && rutCiiu && icaCiiu && rutCiiu !== icaCiiu
+      ? { rut: rutCiiu, ica: icaCiiu }
+      : null;
   }
 
   /** Only sectioned mode limits `ciiu`: there it is also saved as `ciiu_code`. */

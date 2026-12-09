@@ -563,6 +563,47 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(body.ciiu_code).toBe('5611');
   });
 
+  it('escanear un RUT con el mismo CIIU del ICA no esconde el conflicto guardado: el aviso y «Guardar» siguen', async () => {
+    configure('store', () =>
+      of({ success: true, data: { fiscal_data: { ...SAVED, ciiu: '4711', ciiu_code: '4719' } } }),
+    );
+    const { fixture, panel, el, form } = await mount();
+    const button = (label: string) =>
+      Array.from(el.querySelectorAll('[data-testid="fiscal-identity-savebar"] button')).find((b) =>
+        (b.textContent ?? '').includes(label),
+      ) as HTMLButtonElement;
+    expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).not.toBeNull();
+
+    // The scanned RUT brings the same CIIU the ICA already uses: nothing is saved yet.
+    panel.onScanConfirmed({
+      nit: SAVED.nit,
+      nit_dv: SAVED.nit_dv,
+      nit_type: 'NIT',
+      legal_name: SAVED.legal_name,
+      person_type: 'JURIDICA',
+      tax_regime: 'COMUN',
+      ciiu: '4719',
+      fiscal_address: SAVED.fiscal_address,
+      country: '',
+      department: '',
+      city: '',
+      tax_responsibilities: [],
+      tax_scheme: '',
+      confidence: 0.9,
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(form!.form.controls.ciiu.value).toBe('4719');
+    expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).not.toBeNull();
+    expect(panel.dirty()).toBe(true);
+    expect(button('Guardar cambios').disabled).toBe(false);
+    expect(el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent).not.toContain(
+      'Todo está guardado',
+    );
+  });
+
   it('sin identidad guardada muestra el estado vacío con «Escanear RUT»', async () => {
     configure('store', () => of({ success: true, data: { fiscal_data: null } }));
     const { el } = await mount();

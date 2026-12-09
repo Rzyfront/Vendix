@@ -231,6 +231,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
             [catalog]="catalog()"
             [disabled]="saving()"
             [sectioned]="true"
+            [savedCiiu]="savedCiiu()"
             [showResponsibilities]="true"
             [requireMunicipalityCode]="true"
             [showVatPeriodicity]="true"
@@ -330,6 +331,11 @@ export class FiscalIdentityPanelComponent {
   readonly current = signal<LegalDataValue | null>(null);
   /** Seed of what is saved on the server (Descartar goes back to it). */
   private savedSeed: Partial<LegalDataValue> = {};
+  /**
+   * CIIU pair stored on the server: the CIIU conflict follows it, so a RUT
+   * scan that unifies the field does not hide a conflict that is not saved yet.
+   */
+  readonly savedCiiu = signal<Pick<LegalDataValue, 'ciiu' | 'ciiu_code'> | null>(null);
   /** Nothing saved yet: shows the empty state and «Escanear RUT». */
   readonly isEmpty = signal(false);
   /** Missing/invalid fields, named (same text the save toast uses). */
@@ -707,6 +713,7 @@ export class FiscalIdentityPanelComponent {
     this.currentPeriodicity = fiscal?.vat_periodicity ?? '';
     const seed = this.toLegalSeed(fiscal);
     this.savedSeed = seed;
+    this.savedCiiu.set({ ciiu: seed.ciiu ?? '', ciiu_code: seed.ciiu_code ?? '' });
     this.isEmpty.set(Object.keys(seed).length === 0);
     this.formSeed.set({ ...seed });
   }
