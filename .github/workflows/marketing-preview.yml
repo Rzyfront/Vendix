@@ -25,6 +25,8 @@ jobs:
       - run: npm ci
       - run: node --test apps/frontend/scripts/marketing-preview.test.cjs
       - run: node infra/cloudfront/spa-rewrite.test.cjs
+      # SEO-TECH-03: toda ruta de primer nivel de Angular que sirven las tiendas está en STORE_SEGMENTS.
+      - run: node infra/cloudfront/store-routes-drift.test.cjs
       - run: node apps/frontend/scripts/make-noindex-shell.test.cjs
       - name: Produce neutral production artifact
         run: npm run build:prod -w apps/frontend
