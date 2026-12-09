@@ -270,15 +270,22 @@ export class MembershipExpiryNotifierJob {
   ): Promise<Map<number, StoreFlows>> {
     const flows = new Map<number, StoreFlows>();
     for (const store_id of store_ids) {
-      let staff: EffectiveNotificationFlow | null = null;
-      let customerOn = false;
-      try {
-        staff = await this.flowPolicy.resolveFlow(store_id, staffKey);
-        customerOn = (await this.flowPolicy.resolveFlow(store_id, customerKey)).enabled;
-      } catch (err: any) {
-        this.logger.error(
-          `Membership flows of store ${store_id} unresolved: ${err?.message ?? err}`,
-        );
+      // Both flows of the store in parallel (one snapshot read per store).
+      const [staffRead, customerRead] = await Promise.allSettled([
+        this.flowPolicy.resolveFlow(store_id, staffKey),
+        this.flowPolicy.resolveFlow(store_id, customerKey),
+      ]);
+      const staff: EffectiveNotificationFlow | null =
+        staffRead.status === 'fulfilled' ? staffRead.value : null;
+      // As before: with the staff flow unreadable the customer message stays off.
+      const customerOn =
+        staff !== null && customerRead.status === 'fulfilled' && customerRead.value.enabled;
+      const failed = [staffRead, customerRead].find(
+        (read): read is PromiseRejectedResult => read.status === 'rejected',
+      );
+      if (failed) {
+        const err = failed.reason as { message?: string } | undefined;
+        this.logger.error(`Membership flows of store ${store_id} unresolved: ${err?.message ?? failed.reason}`);
       }
       flows.set(store_id, { staff, staffOn: staff ? staff.enabled : true, customerOn });
     }
