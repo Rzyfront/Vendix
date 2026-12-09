@@ -49,6 +49,7 @@ import {
   type TemplateSaveOptions,
 } from '../../templates/core/templates.types';
 import { PRINT_FORMAT_AVAILABILITY } from '../lib/print-format-availability';
+import { isPrintFormatCustomized } from '../lib/print-format-customization';
 import type { PrintFormatDefinition } from '../interfaces/print-format.interface';
 
 /**
@@ -403,7 +404,7 @@ export class PrintFormatsService {
         gateway_enabled: cfg?.gateway_enabled ?? false,
         template_name: cfg?.template?.name || (cfg?.overrides ? 'Personalizado (Overrides)' : 'Por defecto del sistema'),
         template_id: cfg?.template_id ?? null,
-        is_customized: Boolean(cfg?.template_id || cfg?.overrides),
+        is_customized: isPrintFormatCustomized(cfg),
         /** QUI-1199 D17: `editable`, `not_editable_here` or `no_current_use`. */
         availability: PRINT_FORMAT_AVAILABILITY[type] ?? 'editable',
         updated_at: cfg?.updated_at || null,

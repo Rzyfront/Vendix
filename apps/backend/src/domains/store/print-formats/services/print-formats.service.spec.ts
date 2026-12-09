@@ -221,6 +221,49 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       const quotation = formats.find((f) => f.format_type === 'quotation');
 
       expect(quotation?.template_name).toBe('Personalizado (Overrides)');
+      expect(quotation?.is_customized).toBe(true);
+    });
+
+    it('la fila que siembra la primera impresión (plantilla de sistema, sin overrides) sigue siendo de fábrica', async () => {
+      const prisma = buildStorePrismaStub({
+        configs: [
+          {
+            format_type: 'pos_sale_ticket',
+            is_active: true,
+            gateway_enabled: false,
+            template_id: 7,
+            template: { name: 'Ticket POS', is_system: true },
+            overrides: null,
+            updated_at: new Date('2026-08-20'),
+          },
+          {
+            format_type: 'quotation',
+            is_active: true,
+            gateway_enabled: false,
+            template_id: null,
+            template: null,
+            overrides: {},
+            updated_at: new Date('2026-08-20'),
+          },
+          {
+            format_type: 'fiscal_electronic_invoice',
+            is_active: true,
+            gateway_enabled: true,
+            template_id: 55,
+            template: { name: 'Factura de mi tienda', is_system: false },
+            overrides: null,
+            updated_at: new Date('2026-08-20'),
+          },
+        ],
+      });
+      const service = await build(prisma);
+
+      const formats = await service.listStoreFormats(10, 3);
+      const byType = (type: string) => formats.find((f) => f.format_type === type);
+
+      expect(byType('pos_sale_ticket')?.is_customized).toBe(false);
+      expect(byType('quotation')?.is_customized).toBe(false);
+      expect(byType('fiscal_electronic_invoice')?.is_customized).toBe(true);
     });
   });
 

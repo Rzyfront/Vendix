@@ -41,6 +41,7 @@ import {
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
 import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
+import { isPrintFormatCustomized } from '../lib/print-format-customization';
 import { projectPrintSampleToFormat } from '../../templates/variables/print-variables.catalog';
 
 export interface RenderResult {
@@ -211,7 +212,6 @@ export class PrintGatewayService {
     }
 
     let baseDefinition: PrintFormatDefinition | null = null;
-    let templateFound = false;
 
     // 0. Plantilla EXPLÍCITA (la que congeló el perfil de facturación).
     //
@@ -233,7 +233,6 @@ export class PrintGatewayService {
       const owned = await this.resolveOwnedTemplate(storeId, formatType, templateIdOverride);
       if (owned) {
         baseDefinition = owned as unknown as PrintFormatDefinition;
-        templateFound = true;
       } else {
         this.logger.warn(
           `PrintGateway: la plantilla ${templateIdOverride} no existe para ${formatType} en la tienda ${storeId}; se usa la plantilla activa de la tienda.`,
@@ -256,7 +255,6 @@ export class PrintGatewayService {
 
     if (storeConfig?.template?.definition) {
       baseDefinition = storeConfig.template.definition as unknown as PrintFormatDefinition;
-      templateFound = true;
     } else {
       // 2. Buscar plantilla del sistema para este tipo
       const systemTemplate = await this.prisma.print_templates.findFirst({
@@ -287,7 +285,7 @@ export class PrintGatewayService {
       definition: effectiveDefinition,
       is_active: isAlwaysActiveFormat(formatType) || (storeConfig?.is_active ?? true),
       gateway_enabled: storeConfig?.gateway_enabled ?? false,
-      is_customized: Boolean(storeConfig?.overrides || templateFound),
+      is_customized: isPrintFormatCustomized(storeConfig),
     };
   }
 
