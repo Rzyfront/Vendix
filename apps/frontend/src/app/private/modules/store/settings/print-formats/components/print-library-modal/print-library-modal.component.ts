@@ -2,7 +2,6 @@ import { ChangeDetectionStrategy, Component, computed, inject, model, signal } f
 import { firstValueFrom } from 'rxjs';
 import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
 import { EmptyStateComponent } from '../../../../../../../shared/components/empty-state/empty-state.component';
-import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { MmToPxService } from '../../../../../../../shared/services/print/mm-to-px.service';
@@ -32,7 +31,6 @@ const USE_ACTION = { id: 'use', label: 'Usar esta plantilla', icon: 'download' }
   standalone: true,
   imports: [
     ModalComponent,
-    IconComponent,
     ButtonComponent,
     EmptyStateComponent,
     TemplateCardComponent,
