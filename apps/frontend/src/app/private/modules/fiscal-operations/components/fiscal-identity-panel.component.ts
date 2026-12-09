@@ -114,6 +114,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
     <section class="space-y-4 pb-2" data-testid="fiscal-identity">
       @if (loading()) {
         <!-- Skeleton: summary + one section per block of the form -->
+        <span class="sr-only" role="status">Cargando la identidad fiscal…</span>
         <div class="space-y-4 animate-pulse" aria-hidden="true" data-testid="fiscal-identity-loading">
           <div class="h-24 rounded-xl bg-[var(--color-surface-secondary)]"></div>
           @for (i of [1, 2, 3]; track i) {

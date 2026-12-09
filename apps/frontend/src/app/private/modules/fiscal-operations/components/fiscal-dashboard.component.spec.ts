@@ -1,6 +1,6 @@
 import { DeferBlockState, TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
-import { NEVER, of } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
 import { Router, provideRouter } from '@angular/router';
 
 import { FiscalDashboardComponent } from './fiscal-dashboard.component';
@@ -130,9 +130,9 @@ describe('FiscalDashboardComponent — prioridad: configuración y próximas obl
 
   afterEach(() => TestBed.resetTestingModule());
 
-  async function render() {
+  async function render(scope: 'store' | 'platform' = 'store') {
     const fixture = TestBed.createComponent(FiscalDashboardComponent);
-    fixture.componentRef.setInput('scope', 'store');
+    fixture.componentRef.setInput('scope', scope);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -308,5 +308,15 @@ describe('FiscalDashboardComponent — prioridad: configuración y próximas obl
     } finally {
       host.remove();
     }
+  });
+
+  it('mientras carga la configuración, el lector de pantalla oye «Cargando»', async () => {
+    service['getConfigChecklist'].and.returnValue(NEVER);
+    const el = await render();
+    const setup = el.querySelector('[data-testid="fiscal-setup-section"]')!;
+    const status = setup.querySelector('[role="status"]');
+    expect(status).not.toBeNull();
+    expect(status!.closest('[aria-hidden="true"]')).toBeNull();
+    expect(status!.textContent).toContain('Cargando');
   });
 });

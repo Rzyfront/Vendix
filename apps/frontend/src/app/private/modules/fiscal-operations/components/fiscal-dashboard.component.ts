@@ -108,6 +108,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
               </app-button>
             </div>
           } @else if (checklistLoading() && !checklist()) {
+            <span class="sr-only" role="status">Cargando la configuración fiscal…</span>
             <div class="mt-4 space-y-3" aria-hidden="true">
               <div class="h-2 w-full animate-pulse rounded-full bg-[var(--color-surface-secondary)]"></div>
               @for (i of [1, 2, 3, 4]; track i) {

@@ -4,7 +4,7 @@ import { By } from '@angular/platform-browser';
 import { ActivatedRoute } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { of, throwError } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
 
 import { FiscalIdentityPanelComponent } from './fiscal-identity-panel.component';
 import {
@@ -602,6 +602,20 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent).not.toContain(
       'Todo está guardado',
     );
+  });
+
+  it('mientras carga, el lector de pantalla oye «Cargando»', async () => {
+    configure('store', () => NEVER);
+    const fixture = TestBed.createComponent(FiscalIdentityPanelComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="fiscal-identity-loading"]')).not.toBeNull();
+    const status = el.querySelector('[role="status"]');
+    expect(status).not.toBeNull();
+    expect(status!.closest('[aria-hidden="true"]')).toBeNull();
+    expect(status!.textContent).toContain('Cargando');
   });
 
   it('sin identidad guardada muestra el estado vacío con «Escanear RUT»', async () => {
