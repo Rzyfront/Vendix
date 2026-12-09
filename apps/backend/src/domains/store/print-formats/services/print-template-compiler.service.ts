@@ -52,17 +52,7 @@ export class PrintTemplateCompilerService {
     // Verificar balance de llaves. Solo cuenta el `}}` que cierra un `{{`
     // abierto: un `}}` suelto es texto (p. ej. el CSS `@media print{body{margin:0}}`
     // de un `<style>`) y el compilador lo deja tal cual (QUI-1199 r4 H1).
-    let openCount = 0;
-    for (let i = 0; i < template.length; i++) {
-      if (template[i] === '{' && template[i + 1] === '{') {
-        openCount++;
-        i++;
-      } else if (openCount > 0 && template[i] === '}' && template[i + 1] === '}') {
-        openCount--;
-        i++;
-      }
-    }
-    if (openCount > 0) {
+    if (this.hasUnclosedTag(template)) {
       errors.push('Etiqueta "{{" abierta no fue cerrada correctamente con "}}"');
     }
 
@@ -86,6 +76,35 @@ export class PrintTemplateCompilerService {
   }
 
   /**
+   * The block rule before QUI-1199: only the compact `{{#if x}}` / `{{/if}}`
+   * (and `#each`) counted, and every `{{` had to be closed. A template that
+   * passed it printed; `compile` keeps printing it (see there).
+   */
+  private passesLegacyBlockCount(template: string): boolean {
+    if (this.hasUnclosedTag(template)) return false;
+    const count = (pattern: RegExp) => (template.match(pattern) || []).length;
+    return (
+      count(/\{\{#if\s+[^}]+\}\}/g) === count(/\{\{\/if\}\}/g) &&
+      count(/\{\{#each\s+[^}]+\}\}/g) === count(/\{\{\/each\}\}/g)
+    );
+  }
+
+  /** An `{{` never closed by `}}` (a lone `}}` is text, see `validateSyntax`). */
+  private hasUnclosedTag(template: string): boolean {
+    let openCount = 0;
+    for (let i = 0; i < template.length; i++) {
+      if (template[i] === '{' && template[i + 1] === '{') {
+        openCount++;
+        i++;
+      } else if (openCount > 0 && template[i] === '}' && template[i + 1] === '}') {
+        openCount--;
+        i++;
+      }
+    }
+    return openCount > 0;
+  }
+
+  /**
    * Compila una plantilla con un modelo de datos seguro
    */
   compile(
@@ -98,9 +117,18 @@ export class PrintTemplateCompilerService {
 
     const validation = this.validateSyntax(template);
     if (!validation.valid) {
-      throw new VendixHttpException(
-        ErrorCodes.PRINT_TOKEN_SYNTAX_001,
-        `Errores de sintaxis en plantilla: ${validation.errors.join('; ')}`,
+      // `{{ #if x }}` with spaces counts as a block opener since QUI-1199. A
+      // saved template that left one unclosed printed before (the opener was
+      // not a block, so it came out as text): it must keep printing the same.
+      // Saving already demands closed blocks (`template-variables.validator`).
+      if (!this.passesLegacyBlockCount(template)) {
+        throw new VendixHttpException(
+          ErrorCodes.PRINT_TOKEN_SYNTAX_001,
+          `Errores de sintaxis en plantilla: ${validation.errors.join('; ')}`,
+        );
+      }
+      this.logger.warn(
+        `Printing a template with unbalanced spaced block tags as before QUI-1199: ${validation.errors.join('; ')}`,
       );
     }
 

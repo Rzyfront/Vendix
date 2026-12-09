@@ -110,6 +110,15 @@ describe('PrintTemplateCompilerService', () => {
       show: true,
     };
 
+    it('r8 H8 · una plantilla guardada con «{{ #if x }}» sin cerrar sigue imprimiendo como antes (el bloque sale como texto)', () => {
+      const res = service.compile('<p>{{ #if show }}Hola {{store.name}}</p>', data);
+      expect(res.compiled).toBe('<p>{{ #if show }}Hola Mi Tienda</p>');
+    });
+
+    it('r8 H8 · lo que ya fallaba antes sigue fallando: «{{#if}}» compacto sin cerrar', () => {
+      expect(() => service.compile('<p>{{#if show}}Hola</p>', data)).toThrow(VendixHttpException);
+    });
+
     it('resuelve un token simple con espacios', () => {
       const res = service.compile('<b>{{ store.name }}</b>', data);
       expect(res.compiled).toBe('<b>Mi Tienda</b>');
