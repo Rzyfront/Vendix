@@ -5,7 +5,6 @@ import {
   Get,
   HttpCode,
   Param,
-  ParseIntPipe,
   Patch,
   Post,
   Query,
@@ -22,6 +21,7 @@ import {
   SetTemplateActiveDto,
 } from './templates.dto';
 import { TEMPLATES_MANAGE_ANY_OF, TEMPLATES_READ_ANY_OF } from './templates-permissions.constant';
+import { parseTemplateVersionId } from './core/template-target';
 
 /**
  * QUI-1199 (P5) · Configuración → Plantillas. Templates are addressed as
@@ -72,9 +72,9 @@ export class TemplatesController {
   async version(
     @Param('channel') channel: string,
     @Param('ref') ref: string,
-    @Param('versionId', ParseIntPipe) versionId: number,
+    @Param('versionId') versionId: string,
   ) {
-    return this.responseService.success(await this.templates.getVersion(channel, ref, versionId));
+    return this.responseService.success(await this.templates.getVersion(channel, ref, parseTemplateVersionId(versionId)));
   }
 
   @Post(':channel/:ref/versions/:versionId/restore')
@@ -83,10 +83,10 @@ export class TemplatesController {
   async restore(
     @Param('channel') channel: string,
     @Param('ref') ref: string,
-    @Param('versionId', ParseIntPipe) versionId: number,
+    @Param('versionId') versionId: string,
   ) {
     return this.responseService.success(
-      await this.templates.restoreVersion(channel, ref, versionId),
+      await this.templates.restoreVersion(channel, ref, parseTemplateVersionId(versionId)),
       'Versión restaurada.',
     );
   }

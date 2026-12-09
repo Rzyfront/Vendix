@@ -166,3 +166,34 @@ describe('r7 H11 · la vista previa de impresión con un documento real exige el
     },
   );
 });
+
+describe('TemplatesController · version id from the URL (QUI-1199 r8 H32)', () => {
+  function versionsApi() {
+    const templates = {
+      getVersion: jest.fn().mockResolvedValue({ id: 5 }),
+      restoreVersion: jest.fn().mockResolvedValue({ id: 5 }),
+    };
+    const responseService = { success: jest.fn((data: unknown) => ({ success: true, data })) };
+    const api = new TemplatesController(templates as never, responseService as never);
+    return { api, templates };
+  }
+
+  it.each(['2147483648', '99999999999', '0', '-1', 'abc', '1.5'])(
+    '%s is a version that does not exist: 404 TEMPLATE_VERSION_NOT_FOUND_001 without querying',
+    async (raw) => {
+      const { api, templates } = versionsApi();
+      await expect(api.version('email', '12', raw)).rejects.toMatchObject({ errorCode: 'TEMPLATE_VERSION_NOT_FOUND_001' });
+      await expect(api.restore('email', '12', raw)).rejects.toMatchObject({ errorCode: 'TEMPLATE_VERSION_NOT_FOUND_001' });
+      expect(templates.getVersion).not.toHaveBeenCalled();
+      expect(templates.restoreVersion).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a valid id reaches the service as a number, as with ParseIntPipe', async () => {
+    const { api, templates } = versionsApi();
+    await api.version('email', '12', '2147483647');
+    await api.restore('email', '12', '5');
+    expect(templates.getVersion).toHaveBeenCalledWith('email', '12', 2147483647);
+    expect(templates.restoreVersion).toHaveBeenCalledWith('email', '12', 5);
+  });
+});

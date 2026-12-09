@@ -27,10 +27,21 @@ function notFound(): never {
   throw new VendixHttpException(ErrorCodes.TEMPLATE_NOT_FOUND_001);
 }
 
-function parseId(raw: string): number {
-  if (!POSITIVE_ID.test(raw)) notFound();
+function parseId(raw: string, missing: () => never = notFound): number {
+  if (!POSITIVE_ID.test(raw)) missing();
   const id = Number(raw);
-  return Number.isSafeInteger(id) && id <= 2_147_483_647 ? id : notFound();
+  return Number.isSafeInteger(id) && id <= 2_147_483_647 ? id : missing();
+}
+
+/**
+ * A version id from the URL: anything that is not a positive int4 (letters,
+ * zero, or beyond 2147483647, which Postgres cannot even compare) is a version
+ * that does not exist, 404 `TEMPLATE_VERSION_NOT_FOUND_001`, never a 500.
+ */
+export function parseTemplateVersionId(raw: string): number {
+  return parseId(String(raw ?? '').trim(), () => {
+    throw new VendixHttpException(ErrorCodes.TEMPLATE_VERSION_NOT_FOUND_001);
+  });
 }
 
 /** 404 `TEMPLATE_NOT_FOUND_001` for any channel or reference that cannot exist. */
