@@ -237,6 +237,7 @@ import { OrganizationStoreSettingsService } from '../../services/organization-st
                   </h3>
                   <app-notifications-settings-form
                     [settings]="settings().notifications"
+                    [teamNoticesOnPage]="false"
                     (settingsChange)="onSectionChange('notifications', $event)"
                   />
                   <div

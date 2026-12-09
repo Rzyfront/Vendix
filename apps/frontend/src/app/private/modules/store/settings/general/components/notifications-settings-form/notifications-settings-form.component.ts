@@ -166,6 +166,12 @@ const SUBSCRIPTION_META: Readonly<Record<string, SubscriptionMeta>> = {
 export class NotificationsSettingsForm implements OnInit {
   private destroyRef = inject(DestroyRef);
   readonly settings = input.required<NotificationsSettings>();
+  /**
+   * The page shows «Notificaciones administrativas» right below: the hint
+   * links to it. Elsewhere (the organization store modal) there is no such
+   * section, so the hint names where to find it instead.
+   */
+  readonly teamNoticesOnPage = input(true);
   readonly settingsChange = output<NotificationsSettings>();
 
   private notificationsApi = inject(NotificationsApiService);

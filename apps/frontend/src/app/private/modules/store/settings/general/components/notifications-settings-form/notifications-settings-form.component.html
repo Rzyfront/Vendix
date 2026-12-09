@@ -77,7 +77,11 @@
           <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
           <span>
             Para apagar un aviso para todo el equipo, búscalo en
-            <a class="personal-link" href="#avisos-administrativos" (click)="goToTeamNotices($event)">Notificaciones administrativas</a>
+            @if (teamNoticesOnPage()) {
+              <a class="personal-link" href="#avisos-administrativos" (click)="goToTeamNotices($event)">Notificaciones administrativas</a>
+            } @else {
+              Configuración → Notificaciones → Notificaciones administrativas de la tienda
+            }
             y apágalo allí.
           </span>
         </p>
