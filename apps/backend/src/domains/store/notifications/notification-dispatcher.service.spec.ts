@@ -358,7 +358,7 @@ describe('NotificationDispatcher.notify', () => {
       const { dispatcher, classify, notificationsCreate, sse, push } = build({
         recipients: [customer(1), customer(8), staff(5)],
         roleUsers: [5],
-        flow: { copies: { role_ids: [3], user_ids: [8] } },
+        flow: { copies: { role_ids: [3], user_ids: [8] }, sound_id: 'bell-1' },
       });
       const results = await dispatcher.notify(input({ allow_store_customers: true }));
       expect(classify).toHaveBeenCalledWith(STORE_ID, [1, 5, 8], { allow_store_customers: true });
@@ -368,6 +368,11 @@ describe('NotificationDispatcher.notify', () => {
         [5, 'delivered'],
       ]);
       const reached = (mock: jest.Mock, at: number) => mock.mock.calls.map((c) => c[at]);
+      // r20 H10: the flow sound only travels to staff.
+      expect(sse.pushToUser.mock.calls.map((c: any[]) => [c[1], 'sound' in c[2]])).toEqual([
+        [1, false],
+        [5, true],
+      ]);
       expect(reached(sse.pushToUser, 1)).toEqual([1, 5]);
       expect(reached(push.sendToUser, 1)).toEqual([1, 5]);
       expect(notificationsCreate.mock.calls.map((c) => c[0].data.data.target_user_id)).toEqual([1, 5]);

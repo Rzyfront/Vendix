@@ -1132,6 +1132,19 @@ describe('NotificationsEventsListener — correos a clientes con su flujo (QUI-1
     );
   });
 
+  it('r20 H10: cliente sin correo: el formulario pasa igual por su remitente (WhatsApp), sin el correo de siempre', async () => {
+    const { listener, emailService, customerFlows } = build(true);
+    (listener as any).global_prisma.users.findUnique.mockResolvedValue({ email: null, first_name: 'Ana', last_name: 'Ruiz' });
+    await listener.handleSubmissionCreated(submission);
+    expect(customerFlows.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flow_key: 'data_collection_form',
+        recipient: { customer_id: 9, email: null },
+      }),
+    );
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
   it('sin el módulo de flujos (cableado antiguo) los correos salen como antes', async () => {
     const { listener, emailService } = build(null);
     await listener.handleBookingRescheduleRejected(rejected);

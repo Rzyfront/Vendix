@@ -89,8 +89,10 @@ export class BookingReviewReminderJob {
             submitted_at,
             hold_open: reservation?.status === 'tentative',
           };
-          // The listener answers with the bell it created; with the flow off
-          // nothing went out and nothing is counted (QUI-1196).
+          // The listener answers with the bell it created: the count is of
+          // bell reminders. With the flow off nothing went out; with the bell
+          // off and the e-mail on, the e-mail is queued (once per receipt and
+          // day, by its key) but has no row to count (QUI-1196).
           const delivered = await this.eventEmitter.emitAsync('payment_request.review_reminder', event);
           if (delivered.some(Boolean)) sent += 1;
         } catch (err: unknown) {
@@ -99,7 +101,7 @@ export class BookingReviewReminderJob {
           );
         }
       }
-      if (sent > 0) this.logger.log(`BookingReviewReminderJob: ${sent} reminder(s) sent`);
+      if (sent > 0) this.logger.log(`BookingReviewReminderJob: ${sent} bell reminder(s) written`);
       return sent;
     } finally {
       this.isRunning = false;

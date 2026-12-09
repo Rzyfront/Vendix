@@ -1655,23 +1655,22 @@ export class NotificationsEventsListener {
         });
 
         // The form link is the required variable of the flow: a store
-        // template that carries it replaces the default email.
-        const formUrl = customer?.email
-          ? await this.buildPublicFormUrl(event.store_id, event.token)
-          : null;
-        if (
-          customer?.email &&
-          formUrl &&
+        // template that carries it replaces the default email. A customer
+        // without email still goes through the sender, which may send the
+        // flow WhatsApp, like the booking reschedule notices.
+        const formUrl = customer ? await this.buildPublicFormUrl(event.store_id, event.token) : null;
+        const sendDefault =
+          !!formUrl &&
           (await this.sendsDefaultCustomerEmail(
             event.store_id,
             'data_collection_form',
-            { id: event.customer_id, email: customer.email },
+            { id: event.customer_id, email: customer?.email },
             {
               booking_id: event.booking_id,
               extra: { data_collection: { form_url: formUrl } },
             },
-          ))
-        ) {
+          ));
+        if (customer?.email && formUrl && sendDefault) {
           const customerName =
             `${customer.first_name || ''} ${customer.last_name || ''}`.trim() ||
             'cliente';

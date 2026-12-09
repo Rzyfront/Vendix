@@ -491,7 +491,9 @@ export class NotificationDispatcher {
           body: notification.body,
           data: notification.data,
           created_at: notification.created_at.toISOString(),
-          ...liveSoundPayload(channels.sound_id),
+          // The flow sound is a staff setting: a store customer (the buyer of
+          // an order) gets the event as before the module, without it.
+          ...(recipient.kind === 'staff' ? liveSoundPayload(channels.sound_id) : {}),
         });
       }
 

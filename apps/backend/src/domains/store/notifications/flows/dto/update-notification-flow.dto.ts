@@ -152,9 +152,11 @@ export class BulkUpdateNotificationFlowsDto {
   patch!: BulkNotificationFlowPatchDto;
 
   /**
-   * The flows of the group the screen shows, required: flows of modules not
-   * active in the store (hidden on the screen) are never touched by a group
-   * action, also through a direct call to the API.
+   * The flows of the group the action changes, required: the server only
+   * touches these (of this audience and module). Which modules are active is
+   * decided by the screen (`panel_ui` and industry), which never sends the
+   * flows of a module not active in the store nor the ones the search or the
+   * filters hide; the server does not check module activity.
    */
   @IsArray()
   @ArrayNotEmpty()
