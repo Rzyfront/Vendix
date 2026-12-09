@@ -3,6 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { TemplateTokenResolver } from '../../template-flows/template-token-resolver.service';
 import { canAccessTemplatesChannel } from '../templates-permissions.constant';
+import { requireTemplatesStoreScope } from '../core/store-scope';
 import { buildEmailVariableCatalog, buildWhatsappVariableCatalog } from './message-variables.catalog';
 import type { SampleTemplateVariablesDto } from './template-variables.dto';
 
@@ -81,8 +82,8 @@ export class TemplateSampleDataService {
     if (!context?.is_super_admin && !canAccessTemplatesChannel(context?.permissions ?? [], dto.channel, 'read')) {
       throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
     }
-    const storeId = context?.store_id;
-    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    // Same answer as every other templates endpoint without a store (403).
+    const { storeId } = requireTemplatesStoreScope();
 
     assertRealSampleDataAccess(dto);
 
