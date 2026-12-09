@@ -108,6 +108,29 @@ describe('PrintCustomTemplatePanelComponent (QUI-1199 E-P1/E-P4)', () => {
     expect(buttons.length).toBe(2);
   });
 
+  // QUI-1199 r7 H23: the list closes on focus, not on a timer.
+  it('las sugerencias siguen abiertas al pasar el foco a la lista y se cierran al salir de ambos', async () => {
+    setTemplate('<p>{{');
+    await fixture.whenStable();
+    textarea().setSelectionRange(5, 5);
+    component.onKeyUp();
+    fixture.detectChanges();
+    const first = fixture.nativeElement.querySelector('button code').parentElement as HTMLButtonElement;
+
+    const down = new MouseEvent('mousedown', { cancelable: true });
+    first.dispatchEvent(down);
+    expect(down.defaultPrevented).withContext('a click keeps the editor focused').toBeTrue();
+
+    textarea().dispatchEvent(new FocusEvent('blur', { relatedTarget: first }));
+    expect(component.showSuggestions()).toBeTrue();
+
+    first.dispatchEvent(new FocusEvent('focusout', { relatedTarget: textarea(), bubbles: true }));
+    expect(component.showSuggestions()).toBeTrue();
+
+    textarea().dispatchEvent(new FocusEvent('blur', { relatedTarget: null }));
+    expect(component.showSuggestions()).toBeFalse();
+  });
+
   it('findOpenTokenStart ignora variables ya cerradas', () => {
     expect(findOpenTokenStart('{{store.name}} y {{doc', 22)).toBe(17);
     expect(findOpenTokenStart('{{store.name}} y ', 17)).toBeNull();

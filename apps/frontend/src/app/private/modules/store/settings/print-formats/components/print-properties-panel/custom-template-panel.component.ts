@@ -44,7 +44,9 @@ import {
         <!-- Token autocomplete -->
         @if (showSuggestions()) {
           <div
+            #suggestions
             class="rounded-lg border border-primary-500/40 bg-surface shadow-sm p-1.5 max-h-40 overflow-y-auto"
+            (focusout)="closeSuggestions($event)"
           >
             @if (filteredTokens().length === 0) {
               <p class="text-[11px] text-text-tertiary py-2 text-center">
@@ -55,6 +57,7 @@ import {
                 <button
                   type="button"
                   class="block w-full text-left px-2 py-1 rounded hover:bg-surface-hover transition"
+                  (mousedown)="$event.preventDefault()"
                   (click)="insertToken(t)"
                 >
                   <code class="text-[11px] font-mono text-primary-500">{{ t.token }}</code>
@@ -74,7 +77,7 @@ import {
           [ngModel]="template()"
           (ngModelChange)="onInput($event)"
           (keyup)="onKeyUp()"
-          (blur)="closeSuggestions()"
+          (blur)="closeSuggestions($event)"
           placeholder="{{ '{{path.to.field}}' }}"
           class="w-full p-3 font-mono text-xs bg-surface-secondary text-text-primary border border-border rounded-lg focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 leading-relaxed"
         ></textarea>
@@ -121,6 +124,7 @@ export class PrintCustomTemplatePanelComponent {
 
   private readonly dialog = inject(DialogService);
   private readonly editorRef = viewChild<ElementRef<HTMLTextAreaElement>>('editor');
+  private readonly suggestionsRef = viewChild<ElementRef<HTMLElement>>('suggestions');
 
   readonly template = computed<string>(() => {
     return this.definition().custom_template ?? '';
@@ -157,9 +161,15 @@ export class PrintCustomTemplatePanelComponent {
     this.updateSuggestionState();
   }
 
-  closeSuggestions(): void {
-    // Slight delay so click handlers on the suggestion list still fire.
-    setTimeout(() => this.suggestionPrefix.set(null), 120);
+  /**
+   * Closes the list when focus leaves both the editor and the list (r7 H23:
+   * no timer). Moving into the list (click or Tab) keeps it open, so a
+   * suggestion can be picked with the mouse or the keyboard.
+   */
+  closeSuggestions(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null;
+    if (next && (next === this.editorRef()?.nativeElement || this.suggestionsRef()?.nativeElement.contains(next))) return;
+    this.suggestionPrefix.set(null);
   }
 
   /**
