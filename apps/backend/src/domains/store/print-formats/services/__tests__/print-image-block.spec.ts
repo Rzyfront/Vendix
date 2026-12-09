@@ -79,6 +79,14 @@ function contentWidth(paper: Paper): number {
   return resolvePrintGeometry({ format: paper, is_roll: paper.startsWith('thermal') }).content_width_mm;
 }
 
+/** r2 N7 — on a sheet the image is capped to the printable height of one page. */
+function pageCap(paper: Paper): string {
+  if (paper.startsWith('thermal')) return '';
+  const geometry = resolvePrintGeometry({ format: paper, is_roll: false });
+  const height = Number.parseFloat(geometry.page_size.split(' ')[1]) - geometry.margins.top - geometry.margins.bottom;
+  return ` max-height: ${Math.round(height * 100) / 100}mm; object-fit: contain;`;
+}
+
 function imageBlock(html: string, sectionId: string): string {
   const match = html.match(new RegExp(`<div class="print-section vx-image[^"]*" data-section-id="${sectionId}"[^>]*>.*?</div>`));
   expect(match).not.toBeNull();
@@ -100,7 +108,7 @@ describe('QUI-1200 P5 · bloque «Imagen» (compositor)', () => {
         );
         const expected = Math.round(Math.min(width, contentWidth(paper)) * 100) / 100;
         expect(imageBlock(html, 'img_firma')).toContain(
-          `<img src="${SIGNATURE_URL}" alt="" style="width: ${expected}mm; height: auto; max-width: 100%; opacity: 1;" />`,
+          `<img src="${SIGNATURE_URL}" alt="" style="width: ${expected}mm; height: auto; max-width: 100%;${pageCap(paper)} opacity: 1;" />`,
         );
       }
     });
@@ -128,7 +136,7 @@ describe('QUI-1200 P5 · bloque «Imagen» (compositor)', () => {
         undefined,
         resolved,
       );
-      expect(imageBlock(html, 'img_full')).toContain('style="width: 100%; height: auto; max-width: 100%; opacity: 1;"');
+      expect(imageBlock(html, 'img_full')).toContain(`style="width: 100%; height: auto; max-width: 100%;${pageCap(paper)} opacity: 1;"`);
     });
 
     it('la opacidad se imprime y se acota a 5..100 %', () => {

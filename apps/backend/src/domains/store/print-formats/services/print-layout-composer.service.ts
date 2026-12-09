@@ -548,10 +548,16 @@ export class PrintLayoutComposerService {
     // QUI-1200 (D10) — en fiscales la imagen no pasa de 60 mm de alto en hoja
     // ni de 40 mm en rollo (conserva proporción dentro de esa caja), así el
     // bloque fiscal no salta de página por una imagen.
-    const fiscalCap = images?.fiscal
-      ? `; max-height: ${definition.paper.is_roll ? PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM.roll : PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM.sheet}mm; object-fit: contain`
-      : '';
-    const imgStyle = `width: ${width}; height: auto; max-width: 100%${fiscalCap}; opacity: ${resolvePrintImageOpacity(block)}`;
+    // r2 N7 — on any sheet the image never outgrows one page (its printable
+    // area), the same cap the pdfkit PDF applies; a roll has no page.
+    const sheetArea = definition.paper.is_roll ? null : this.sheetAreaHeightMm(definition);
+    const heightCap = images?.fiscal
+      ? definition.paper.is_roll
+        ? PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM.roll
+        : PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM.sheet
+      : sheetArea;
+    const capCss = heightCap === null ? '' : `; max-height: ${heightCap}mm; object-fit: contain`;
+    const imgStyle = `width: ${width}; height: auto; max-width: 100%${capCss}; opacity: ${resolvePrintImageOpacity(block)}`;
     return `<div class="print-section vx-image" data-section-id="${sectionId}" style="text-align: ${align};"><img src="${this.compiler.escapeHtml(url)}" alt="${alt}" style="${imgStyle};" /></div>`;
   }
 
@@ -653,10 +659,7 @@ export class PrintLayoutComposerService {
         '.vx-watermark-layer .vx-watermark { filter: grayscale(1); }',
       );
     } else {
-      const pageHeight = Number.parseFloat(geometry.page_size.split(' ')[1] ?? '');
-      const areaHeight = Number.isFinite(pageHeight)
-        ? Math.round((pageHeight - geometry.margins.top - geometry.margins.bottom) * 100) / 100
-        : null;
+      const areaHeight = this.sheetAreaHeightMm(definition);
       const size = `width: ${geometry.content_width_mm}mm; height: ${areaHeight === null ? '100%' : `${areaHeight}mm`};`;
       rules.push(
         `.vx-watermark-layer { position: absolute; top: 0; left: 0; ${size} }`,
@@ -674,6 +677,15 @@ export class PrintLayoutComposerService {
       );
     }
     return `\n    ${rules.join('\n    ')}`;
+  }
+
+  /** Height (mm) of a sheet's printable area (page minus top and bottom margins); `null` if unknown. */
+  private sheetAreaHeightMm(definition: PrintFormatDefinition): number | null {
+    const geometry = this.resolveDocumentGeometry(definition.paper);
+    const pageHeight = Number.parseFloat(geometry.page_size.split(' ')[1] ?? '');
+    return Number.isFinite(pageHeight)
+      ? Math.round((pageHeight - geometry.margins.top - geometry.margins.bottom) * 100) / 100
+      : null;
   }
 
   /** Signed URL of the block's image, only from what the gateway resolved for this store (D4). */

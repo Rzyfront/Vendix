@@ -118,6 +118,14 @@ function sectionIdsInOrder(html: string, ids: readonly string[]): string[] {
     .filter((id, index, all) => ids.includes(id) && all.indexOf(id) === index);
 }
 
+/** r2 N7 — the height cap of an inline image on a sheet: the printable height of one page. */
+function sheetPageCap(definition: PrintFormatDefinition): string {
+  const geometry = resolvePrintGeometry(definition.paper);
+  if (geometry.is_roll) return '';
+  const height = Number.parseFloat(geometry.page_size.split(' ')[1]) - geometry.margins.top - geometry.margins.bottom;
+  return ` max-height: ${Math.round(height * 100) / 100}mm; object-fit: contain;`;
+}
+
 const FORMATS = FACTORY_FORMAT_TYPES.map((formatType) => {
   const definition = factoryDefinition(formatType);
   return {
@@ -173,10 +181,11 @@ describe('QUI-1200 P11 · matriz de los 17 formatos de fábrica', () => {
 
       const blocks = [...printed.matchAll(IMAGE_BLOCK_RE)];
       expect(blocks.map((match) => match[1])).toEqual(['img_firma']);
-      // A fiscal format also caps the height so the fiscal block never jumps page (D10).
+      // A fiscal format also caps the height so the fiscal block never jumps
+      // page (D10); any other sheet caps it to one page (r2 N7).
       const fiscalCap = format.fiscal
         ? ` max-height: ${PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM[format.roll ? 'roll' : 'sheet']}mm; object-fit: contain;`
-        : '';
+        : sheetPageCap(format.definition);
       expect(blocks[0][0]).toContain(
         `<img src="${SIGNATURE_URL}" alt="" style="width: ${Math.round(width * 100) / 100}mm; height: auto; max-width: 100%;${fiscalCap} opacity: 1;" />`,
       );
@@ -263,7 +272,9 @@ describe('QUI-1200 P11 · matriz de los 17 formatos de fábrica', () => {
 
       const blocks = [...printed.matchAll(IMAGE_BLOCK_RE)];
       expect(blocks.map((match) => match[1])).toEqual(['img_medio']);
-      expect(blocks[0][0]).not.toContain('max-height');
+      // No fiscal cap: at most one page on a sheet (r2 N7), none on a roll.
+      if (format.roll) expect(blocks[0][0]).not.toContain('max-height');
+      else expect(blocks[0][0]).toContain(sheetPageCap(format.definition));
       const ids = [first.id, 'img_medio', second.id];
       expect(sectionIdsInOrder(printed, ids)).toEqual(ids);
       expect(content(withoutImageBlocks(printed))).toEqual(content(before));

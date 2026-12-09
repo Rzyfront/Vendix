@@ -177,10 +177,13 @@ describe('QUI-1200 P7 · protección fiscal en el compositor', () => {
     expect(imgTag(html, 'img_despues')).toContain(`max-width: 100%; max-height: ${cap}mm; object-fit: contain; opacity: 1;`);
   });
 
-  it('formato no fiscal: la misma imagen en medio se dibuja y sin tope de alto', () => {
+  it('formato no fiscal: la misma imagen en medio se dibuja, sin tope fiscal (solo el de una página, r2 N7)', () => {
     const html = composer.compose(invoice('letter', [signature('img_medio', 25)]), data, 'dummy', undefined, plainContext);
     expect(printedOrder(html)).toContain('img_medio');
-    expect(imgTag(html, 'img_medio')).toContain('style="width: 60mm; height: auto; max-width: 100%; opacity: 1;"');
+    // Letter 279.4 mm minus the 10 mm top and bottom margins.
+    expect(imgTag(html, 'img_medio')).toContain(
+      'style="width: 60mm; height: auto; max-width: 100%; max-height: 259.4mm; object-fit: contain; opacity: 1;"',
+    );
   });
 
   it.each<[number | undefined, string]>([
