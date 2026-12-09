@@ -310,6 +310,9 @@ describe('whatsapp-templates shared contract', () => {
     it('translates known Meta codes and keeps unknown ones', () => {
       expect(waTemplateRejectionLabel('INVALID_FORMAT')).toContain('formato no es válido');
       expect(waTemplateRejectionLabel('NEW_CODE')).toBe('NEW_CODE');
+      // QUI-1199 r7 H23: Meta's generic code is explained, not shown raw.
+      expect(waTemplateRejectionLabel('OTHER')).toBe('Meta no detalló el motivo; revisa el contenido contra sus políticas.');
+      expect(waTemplateRejectionLabel('none')).toBe('Meta no detalló el motivo; revisa el contenido contra sus políticas.');
       expect(waTemplateRejectionLabel(null)).toBe('');
     });
   });

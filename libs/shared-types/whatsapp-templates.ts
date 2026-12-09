@@ -1319,6 +1319,9 @@ const WA_TEMPLATE_REJECTION_LABEL: Record<string, string> = {
   SCAM: 'Meta lo consideró un posible fraude.',
   TAG_CONTENT_MISMATCH: 'El contenido no corresponde a la categoría o al idioma elegidos.',
   PROMOTIONAL: 'Tiene contenido promocional en una categoría que no lo admite.',
+  // Meta's generic codes carry no detail: say so instead of showing the code.
+  OTHER: 'Meta no detalló el motivo; revisa el contenido contra sus políticas.',
+  NONE: 'Meta no detalló el motivo; revisa el contenido contra sus políticas.',
 };
 
 export function waTemplateRejectionLabel(reason: string | null | undefined): string {
