@@ -1,4 +1,5 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   OnInit,
   effect,
@@ -160,6 +161,7 @@ const SUBSCRIPTION_META: Readonly<Record<string, SubscriptionMeta>> = {
   ],
   templateUrl: './notifications-settings-form.component.html',
   styleUrls: ['./notifications-settings-form.component.scss'],
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class NotificationsSettingsForm implements OnInit {
   private destroyRef = inject(DestroyRef);
@@ -258,41 +260,40 @@ export class NotificationsSettingsForm implements OnInit {
    * cada aviso y los que ya no se muestran, como SMS) viaja intacto en
    * `onFieldChange`: el guardado reemplaza la sección entera.
    */
-  form: FormGroup = new FormGroup({
-    email_enabled: new FormControl(true),
-    sound_muted: new FormControl(false),
+  readonly form = new FormGroup({
+    email_enabled: new FormControl(true, { nonNullable: true }),
+    sound_muted: new FormControl(false, { nonNullable: true }),
     sound_id: new FormControl<string | null>(null),
-    sound_volume: new FormControl<number>(70, [
-      Validators.min(0),
-      Validators.max(100),
-    ]),
+    sound_volume: new FormControl(70, {
+      nonNullable: true,
+      validators: [Validators.min(0), Validators.max(100)],
+    }),
   });
 
-  // Typed getters for FormControls
   get emailEnabledControl(): FormControl<boolean> {
-    return this.form.get('email_enabled') as FormControl<boolean>;
+    return this.form.controls.email_enabled;
   }
 
   get soundMutedControl(): FormControl<boolean> {
-    return this.form.get('sound_muted') as FormControl<boolean>;
+    return this.form.controls.sound_muted;
   }
 
   get soundIdControl(): FormControl<string | null> {
-    return this.form.get('sound_id') as FormControl<string | null>;
+    return this.form.controls.sound_id;
   }
 
   get soundVolumeControl(): FormControl<number> {
-    return this.form.get('sound_volume') as FormControl<number>;
+    return this.form.controls.sound_volume;
   }
 
   get isSoundMuted(): boolean {
-    return this.form.get('sound_muted')?.value ?? false;
+    return this.form.controls.sound_muted.value;
   }
 
   playPreview(): void {
-    const soundId = this.form.get('sound_id')?.value;
-    const muted = this.form.get('sound_muted')?.value;
-    const volume = this.form.get('sound_volume')?.value ?? 0;
+    const soundId = this.form.controls.sound_id.value;
+    const muted = this.form.controls.sound_muted.value;
+    const volume = this.form.controls.sound_volume.value;
     if (!soundId || muted) return;
 
     const sound = this.catalog().find((s) => s.id === soundId);
@@ -347,8 +348,8 @@ export class NotificationsSettingsForm implements OnInit {
       .getSubscriptions()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (response: any) => {
-          const subs = response?.data || [];
+        next: (response: { data?: { type: string; in_app: boolean }[] } | null) => {
+          const subs = response?.data ?? [];
           this.subscriptions.update((current) => {
             const next = { ...current };
             for (const sub of subs) {
