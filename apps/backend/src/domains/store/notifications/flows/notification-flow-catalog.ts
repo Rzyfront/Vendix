@@ -997,7 +997,6 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     {
       keywords: ['dian', 'resolución', 'numeración', 'vencimiento', 'vence', 'fecha'],
       match: [{ type: 'resolution_range_low_fiscal', variant: 'expiring' }],
-      user_preference: { group: 'fiscal', kind: 'broadcast' },
       new_notice: true,
     },
   ),

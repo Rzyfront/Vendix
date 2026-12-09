@@ -1018,6 +1018,22 @@ describe('notification flow catalog', () => {
     });
   });
 
+  describe('personal preferences', () => {
+    it('no variant flow carries a personal preference (the preference is per type)', () => {
+      const withVariant = NOTIFICATION_FLOWS.filter(
+        (flow) => flow.user_preference && flow.match.some((match) => match.variant),
+      ).map((flow) => flow.key);
+      expect(withVariant).toEqual([]);
+    });
+
+    it('each notification type carries at most one personal preference', () => {
+      const types = NOTIFICATION_FLOWS.filter((flow) => flow.user_preference).map(
+        (flow) => flow.match[0]?.type,
+      );
+      expect(new Set(types).size).toBe(types.length);
+    });
+  });
+
   describe('lookups', () => {
     it('resolves an emission by exact variant, otherwise by its base flow', () => {
       expect(findNotificationFlowByEmission('payment_received', 'late_payment')?.key).toBe('payment_late');

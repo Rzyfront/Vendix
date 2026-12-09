@@ -108,7 +108,9 @@ export const NOTIFICATION_CATALOG: readonly NotificationCatalogEntry[] =
   NOTIFICATION_FLOWS.flatMap((flow) => {
     const preference = flow.user_preference;
     const type = flow.match[0]?.type;
-    if (!preference || !type) return [];
+    // The personal preference is per type: a variant flow shares its type
+    // with the base flow, which already carries the row.
+    if (!preference || !type || flow.match[0]?.variant) return [];
     return [
       {
         type,
