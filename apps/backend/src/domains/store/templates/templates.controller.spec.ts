@@ -129,16 +129,19 @@ describe('Controladores de cada canal aceptan también el permiso nuevo (D3)', (
  * correo y WhatsApp piden el de clientes u órdenes.
  */
 describe('r7 H11 · la vista previa de impresión con un documento real exige el permiso de esos datos', () => {
-  const controller = () => {
-    const instance = Object.create(PrintFormatsController.prototype) as PrintFormatsController & Record<string, unknown>;
-    instance.gatewayService = { preview: jest.fn().mockResolvedValue({ html: '<p/>' }) };
-    instance.documentIndexService = { listRecent: jest.fn().mockResolvedValue([]) };
-    instance.responseService = { success: (data: unknown) => ({ success: true, data }) };
-    return instance as PrintFormatsController & {
-      gatewayService: { preview: jest.Mock };
-      documentIndexService: { listRecent: jest.Mock };
-    };
-  };
+  /** The two endpoints under test plus the doubles they call (private deps of the real class). */
+  interface PreviewApi {
+    previewFormat: PrintFormatsController['previewFormat'];
+    getRecentDocuments: PrintFormatsController['getRecentDocuments'];
+    gatewayService: { preview: jest.Mock };
+    documentIndexService: { listRecent: jest.Mock };
+  }
+  const controller = (): PreviewApi =>
+    Object.assign(Object.create(PrintFormatsController.prototype) as PrintFormatsController, {
+      gatewayService: { preview: jest.fn().mockResolvedValue({ html: '<p/>' }) },
+      documentIndexService: { listRecent: jest.fn().mockResolvedValue([]) },
+      responseService: { success: (data: unknown) => ({ success: true, data }) },
+    }) as PreviewApi;
   const as = (permissions: string[]) =>
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 2, permissions } as never);
   afterEach(() => jest.restoreAllMocks());
