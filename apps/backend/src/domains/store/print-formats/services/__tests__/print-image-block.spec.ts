@@ -364,6 +364,18 @@ describe('QUI-1200 P5 · bloque «Imagen» (gateway: tienda y vista previa = imp
     expect(html!.lastIndexOf('data-section-id=')).toBe(html!.indexOf('data-section-id="img_barras"'));
   });
 
+  it('r1 H8: tickets seguidos reciben la misma URL firmada (el navegador reutiliza la imagen) y la fila se busca cada vez', async () => {
+    const { service, findMany, s3 } = await gatewayFor(definition('thermal_80', [signature]));
+    const format = 'pos_sale_ticket' as print_format_type_enum;
+    const first = (await service.renderDocument(STORE_ID, format, DOCUMENT_ID)).html!;
+    const second = (await service.renderDocument(STORE_ID, format, DOCUMENT_ID)).html!;
+
+    expect(imageBlock(second, 'img_firma')).toBe(imageBlock(first, 'img_firma'));
+    expect(s3.signUrl).toHaveBeenCalledTimes(1);
+    // The store scope is checked on every print: only the signature is reused.
+    expect(findMany).toHaveBeenCalledTimes(2);
+  });
+
   it('un formato sin bloques de imagen no consulta la galería ni firma nada', async () => {
     const { service, findMany, s3 } = await gatewayFor(definition('thermal_80', []));
     await service.renderDocument(STORE_ID, 'pos_sale_ticket' as print_format_type_enum, DOCUMENT_ID);

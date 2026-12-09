@@ -115,9 +115,21 @@ export interface PreviewResult {
   sample_fallback?: true;
 }
 
+/** `S3Service.signUrl` signs for 24 h: a cached URL is handed out for 12 h at most. */
+const PRINT_IMAGE_URL_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const PRINT_IMAGE_URL_CACHE_MAX = 500;
+
 @Injectable()
 export class PrintGatewayService implements PdfPrintDesignResolver {
   private readonly logger = new Logger(PrintGatewayService.name);
+  /**
+   * QUI-1200 r1 H8 — signed URL of each gallery object, reused while it has
+   * plenty of validity left: the same URL on every ticket lets the browser
+   * keep the image it already downloaded instead of fetching it per print.
+   * The row is still looked up per render (store scope, D4); only the
+   * signature of an object key the store owns is reused.
+   */
+  private readonly signedImageUrls = new Map<string, { url: string; until: number }>();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -207,7 +219,7 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
         await Promise.all(
           rows.map(async (row) => {
             try {
-              const url = await this.s3Service!.signUrl(row.s3_key);
+              const url = await this.signPrintImage(row.s3_key);
               if (url) media.set(row.id, { url, width: row.width, height: row.height });
             } catch (error) {
               this.logger.warn(`PrintGateway: no se pudo firmar la imagen ${row.id} de la tienda ${storeId}: ${(error as Error)?.message}`);
@@ -219,6 +231,23 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
       }
     }
     return { media, ...(preview ? { preview: true } : {}), ...(fiscal ? { fiscal: true } : {}) };
+  }
+
+  /** Signed URL of a gallery object, cached half its 24 h validity (see `signedImageUrls`). */
+  private async signPrintImage(key: string): Promise<string | undefined> {
+    const now = Date.now();
+    const cached = this.signedImageUrls.get(key);
+    if (cached && cached.until > now) return cached.url;
+    const url = await this.s3Service!.signUrl(key);
+    if (!url) return undefined;
+    if (this.signedImageUrls.size >= PRINT_IMAGE_URL_CACHE_MAX) {
+      // Oldest insertion first (Map keeps insertion order).
+      const oldest = this.signedImageUrls.keys().next().value;
+      if (oldest !== undefined) this.signedImageUrls.delete(oldest);
+    }
+    this.signedImageUrls.delete(key);
+    this.signedImageUrls.set(key, { url, until: now + PRINT_IMAGE_URL_CACHE_TTL_MS });
+    return url;
   }
 
   /**
