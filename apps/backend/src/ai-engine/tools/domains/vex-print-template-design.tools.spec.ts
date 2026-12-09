@@ -76,6 +76,13 @@ describe('vex_print_template_* tools (editor de impresión)', () => {
     const empty = await call('vex_print_template_list_images');
     expect(empty.data.note).toContain('suba la imagen');
 
+    // r2 H3 — an organization template takes only the store logo, and says why.
+    design.listImages.mockResolvedValueOnce({ ok: true, images: [], organization_template: true });
+    const organization = await call('vex_print_template_list_images');
+    expect(organization.data.images).toEqual([]);
+    expect(organization.data.note).toContain('plantilla de la organización');
+    expect(organization.data.note).toContain('store_logo');
+
     design.listImages.mockResolvedValueOnce({ ok: false, error: 'No hay un borrador abierto para esta conversación.' });
     const missing = await call('vex_print_template_list_images');
     expect(missing.error).toContain('No hay un borrador');

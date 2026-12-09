@@ -271,9 +271,11 @@ export function createVexPrintTemplateDesignTools({
         return JSON.stringify(
           buildToolSuccessEnvelope('vex_print_template_list_images', {
             images: result.images,
-            note: result.images.length
-              ? 'Usa el id como image.media_id con source "media". Nunca pongas URL.'
-              : 'La tienda no tiene imágenes en su galería: pide a la persona que suba la imagen desde el panel del bloque Imagen del editor. Puedes usar source "store_logo" para el logo de la tienda.',
+            note: result.organization_template
+              ? 'Esta es una plantilla de la organización: solo admite el logo de la tienda (source "store_logo"). Las imágenes de la galería se ponen en la plantilla o el formato de una tienda.'
+              : result.images.length
+                ? 'Usa el id como image.media_id con source "media". Nunca pongas URL.'
+                : 'La tienda no tiene imágenes en su galería: pide a la persona que suba la imagen desde el panel del bloque Imagen del editor. Puedes usar source "store_logo" para el logo de la tienda.',
           }),
         );
       },

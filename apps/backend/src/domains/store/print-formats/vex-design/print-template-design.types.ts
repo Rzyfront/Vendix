@@ -85,6 +85,13 @@ export interface PrintTemplateDesignSession {
    * Absent in sessions created before it existed (`initial_document` is used).
    */
   baseline_definition?: Record<string, unknown> | null;
+  /**
+   * QUI-1200 (D8, r2 H3) — the open template is an ORGANIZATION template
+   * (`store_id` null, seen by every store): it only takes the store logo, so
+   * Vex is offered no gallery image and a proposal with one is rejected
+   * before the person sees it. Absent = store format or store template.
+   */
+  organization_template?: boolean;
   initial_document: PrintTemplateDraftDocument;
   current_document: PrintTemplateDraftDocument;
   history: PrintTemplateDesignChange[];
@@ -111,7 +118,7 @@ export interface PrintTemplateDesignImage {
 }
 
 export type PrintTemplateDesignImagesResult =
-  | { ok: true; images: PrintTemplateDesignImage[] }
+  | { ok: true; images: PrintTemplateDesignImage[]; organization_template?: boolean }
   | { ok: false; error: string };
 
 export type PrintTemplateDesignResult =

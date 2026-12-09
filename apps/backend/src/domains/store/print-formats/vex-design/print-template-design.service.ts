@@ -145,7 +145,7 @@ export class PrintTemplateDesignService {
     templateId?: number | null;
   }): Promise<{
     incoming: NonNullable<ReturnType<typeof coercePrintTemplateDocument>>;
-    storedTemplate: { format_type: print_format_type_enum; definition: unknown } | null;
+    storedTemplate: { format_type: print_format_type_enum; definition: unknown; store_id: number | null } | null;
   }> {
     const incoming = coercePrintTemplateDocument(params.draft);
     if (!incoming) {
@@ -155,7 +155,8 @@ export class PrintTemplateDesignService {
       throw new Error(PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE);
     }
     const templateId = params.templateId ?? null;
-    let storedTemplate: { format_type: print_format_type_enum; definition: unknown } | null = null;
+    let storedTemplate: { format_type: print_format_type_enum; definition: unknown; store_id: number | null } | null =
+      null;
     if (templateId) {
       try {
         storedTemplate = await this.printFormats.getEditableLibraryTemplate(
@@ -235,6 +236,7 @@ export class PrintTemplateDesignService {
       baseline_definition: storedTemplate
         ? ((storedTemplate.definition ?? null) as Record<string, unknown> | null)
         : await this.printFormats.storedFormatBaseline(params.storeId, params.formatType),
+      ...(storedTemplate && storedTemplate.store_id === null ? { organization_template: true } : {}),
       initial_document: clone(incoming),
       current_document: incoming,
       history: [],
@@ -342,6 +344,8 @@ export class PrintTemplateDesignService {
   async listImages(storeId: number, conversationId: number): Promise<PrintTemplateDesignImagesResult> {
     const session = await this.loadSession(storeId, conversationId);
     if (!session) return { ok: false, error: NO_SESSION };
+    // D8 (r2 H3): an organization template only takes the store logo.
+    if (session.organization_template) return { ok: true, images: [], organization_template: true };
     const placed = collectPrintImageMediaIds(session.current_document.definition);
     const rows = await listStoreGalleryImages(this.prisma, storeId, {
       includeIds: placed,
@@ -384,6 +388,14 @@ export class PrintTemplateDesignService {
         });
       }
       if (image?.source !== 'media') return;
+      if (session.organization_template) {
+        issues.push({
+          field: `sections[${index}].image.source`,
+          message:
+            'En plantillas de la organización solo se admite el logo de la tienda: usa source "store_logo" (una imagen de la galería es de una sola tienda).',
+        });
+        return;
+      }
       const mediaId = image.media_id;
       if (typeof mediaId !== 'number' || !Number.isInteger(mediaId) || mediaId < 1) return; // the schema reports it
       byId.set(mediaId, [...(byId.get(mediaId) ?? []), index]);
@@ -541,6 +553,11 @@ export class PrintTemplateDesignService {
       `- En línea (mode "inline" o sin mode): align left | center | right | full (full = todo el ancho), opacity ${PRINT_IMAGE_MIN_OPACITY}-${PRINT_IMAGE_MAX_OPACITY} (sin valor 100).`,
       `- Contramarca (mode "watermark"): va detrás del contenido; una sola por formato; watermark_position center | top | bottom | top_left | top_right | bottom_left | bottom_right | custom (custom usa watermark_x_pct y watermark_y_pct, 0-100); opacity ${PRINT_IMAGE_MIN_OPACITY}-${PRINT_WATERMARK_MAX_OPACITY} (sin valor ${PRINT_WATERMARK_DEFAULT_OPACITY}) para que el texto siga legible.`,
       '- alt: descripción corta de la imagen (máximo 120 caracteres).',
+      ...(session.organization_template
+        ? [
+            '- ESTA ES UNA PLANTILLA DE LA ORGANIZACIÓN (la usan todas sus tiendas): solo admite source "store_logo". No uses source "media" ni ofrezcas imágenes de la galería; si la persona pide una firma o un sello, explícale que se agrega en la plantilla o el formato de su tienda.',
+          ]
+        : []),
       '',
       'IDS ACTUALES DEL BORRADOR (consérvalos al proponer)',
       `- sections: ${sectionIds.length ? sectionIds.join(', ') : '(ninguna)'}`,

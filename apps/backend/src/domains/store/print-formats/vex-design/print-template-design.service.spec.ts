@@ -713,6 +713,44 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
       expect(kept.ok).toBe(true);
     });
 
+    it('r2 H3 · en una plantilla de la organización no ofrece la galería y rechaza una imagen de ella antes de proponerla', async () => {
+      jest
+        .spyOn(printFormats, 'getLibraryTemplate')
+        .mockResolvedValue({ id: 40, format_type: 'pos_sale_ticket', is_system: false, store_id: null, definition: posTicket() } as never);
+      jest.spyOn(printFormats, 'canManageOrganizationTemplates').mockReturnValue(true);
+      const session = await open({ templateId: 40 });
+      expect(session.organization_template).toBe(true);
+
+      expect(await service.listImages(22, 1)).toEqual({ ok: true, images: [], organization_template: true });
+      expect(galleryFindMany).not.toHaveBeenCalled();
+
+      const rejected = await service.apply(22, 1, withImages(posTicket(), signature()), 'Firma al pie');
+      expect(rejected.ok).toBe(false);
+      expect(!rejected.ok && rejected.issues).toEqual([
+        expect.objectContaining({
+          field: `sections[${posTicket().sections.length}].image.source`,
+          message: expect.stringContaining('solo se admite el logo de la tienda'),
+        }),
+      ]);
+      expect((await service.getState(22, 1))?.history_depth).toBe(0);
+
+      const logo = await service.apply(22, 1, withImages(posTicket(), signature({ source: 'store_logo', media_id: undefined })), 'Logo al pie');
+      expect(logo.ok).toBe(true);
+
+      const context = (await service.buildPromptContext(22, 1))!;
+      expect(context).toContain('PLANTILLA DE LA ORGANIZACIÓN');
+    });
+
+    it('r2 H3 · en una plantilla de la tienda y en el formato la galería sigue disponible', async () => {
+      jest
+        .spyOn(printFormats, 'getLibraryTemplate')
+        .mockResolvedValue({ id: 9, format_type: 'pos_sale_ticket', is_system: false, store_id: 22, definition: posTicket() } as never);
+      const session = await open({ templateId: 9 });
+      expect(session.organization_template).toBeUndefined();
+      expect((await service.listImages(22, 1)).ok && (await service.listImages(22, 1) as { images: unknown[] }).images.length).toBe(2);
+      expect((await service.buildPromptContext(22, 1))!).not.toContain('PLANTILLA DE LA ORGANIZACIÓN');
+    });
+
     it('el contexto del turno explica el bloque Imagen y la herramienta de la galería, sin listar imágenes', async () => {
       await open();
       const context = (await service.buildPromptContext(22, 1))!;
