@@ -22,6 +22,11 @@
 #                                         seguidas con MARKETING_PAGES en 200 y la ruta inexistente en 404
 #                                         (solo el PoP del runner, sobre VERIFY_HOST=vendix.online).
 #   ./apply-spa-rewrite.sh restore        republica el respaldo LIVE de prepare (o CODE=<archivo>) sin pruebas.
+#   ./apply-spa-rewrite.sh drill          ensayo de la vuelta atrás sin riesgo (.github/workflows/spa-rewrite-drill.yml):
+#                                         respalda LIVE, corre verify-pages con una página inexistente inyectada
+#                                         (DRILL_PAGE) que DEBE fallar, y entonces restore republica el MISMO código
+#                                         LIVE. El tráfico no cambia: la función queda idéntica. Falla si el fallo
+#                                         inyectado no se detecta o si LIVE no queda igual al respaldo.
 set -euo pipefail
 shopt -s inherit_errexit 2>/dev/null || true
 
@@ -86,6 +91,10 @@ verify_pages() {
   local host="${VERIFY_HOST:-vendix.online}" initial="${VERIFY_INITIAL_SLEEP:-60}" pause="${VERIFY_SLEEP:-30}"
   local need="${VERIFY_PASSES:-3}" deadline="${VERIFY_DEADLINE:-600}" pages i=0 passes=0 start bad code p
   pages=$(marketing_pages "$CODE")
+  # Ensayo (drill): páginas extra que deben responder 200; una inexistente fuerza el fallo inyectado.
+  if [ -n "${VERIFY_EXTRA_PAGES:-}" ]; then
+    pages="$pages"$'\n'"$(printf '%s\n' $VERIFY_EXTRA_PAGES)"
+  fi
   fetch_live "$STATE_DIR/live-now.js"
   if ! cmp -s "$STATE_DIR/live-now.js" "$CODE"; then
     echo "✘ El código LIVE de $FN_NAME no es el que se publicó ($CODE)."
@@ -367,6 +376,26 @@ PY
     fetch_live "$STATE_DIR/live-now.js"
     cmp -s "$STATE_DIR/live-now.js" "$CODE" || die "Se publicó $CODE pero LIVE no coincide; revisa la función a mano."
     echo "✔ Versión anterior publicada desde $CODE."
+    ;;
+
+  drill)
+    function_exists || die "La función $FN_NAME no existe; no hay nada que ensayar."
+    fetch_live "$LIVE_BACKUP"
+    echo "→ Ensayo: respaldo LIVE en $LIVE_BACKUP ($(wc -c < "$LIVE_BACKUP") bytes)."
+    drill_page="${DRILL_PAGE:-/ensayo-vuelta-atras-tech15}"
+    echo "→ Fallo inyectado: se exige 200 en $drill_page, que no existe."
+    if CODE="$LIVE_BACKUP" VERIFY_EXTRA_PAGES="$drill_page" VERIFY_INITIAL_SLEEP=0 VERIFY_PASSES=1 \
+      VERIFY_SLEEP=5 VERIFY_DEADLINE=20 verify_pages; then
+      die "El fallo inyectado NO se detectó: verify-pages pasó con $drill_page. La vuelta atrás no se ensayó."
+    fi
+    echo "✔ verify-pages detectó el fallo inyectado. Ejecutando la vuelta atrás (restore del mismo código LIVE)…"
+    CODE="$LIVE_BACKUP" "$0" restore
+    fetch_live "$STATE_DIR/live-after-drill.js"
+    cmp -s "$STATE_DIR/live-after-drill.js" "$LIVE_BACKUP" || die "Tras el ensayo LIVE no coincide con el respaldo; revisa la función a mano."
+    echo "→ Comprobando que las páginas reales siguen bien tras el ensayo…"
+    CODE="$LIVE_BACKUP" VERIFY_INITIAL_SLEEP=0 VERIFY_PASSES=1 verify_pages \
+      || die "Tras el ensayo las páginas comerciales no responden como antes."
+    echo "✔ Ensayo completo: fallo detectado, vuelta atrás ejecutada y LIVE idéntico al de antes."
     ;;
 
   *) echo "Uso: $0 {test|baseline|apply|verify|rollback|prepare|publish|verify-pages|restore}"; exit 1 ;;
