@@ -53,6 +53,15 @@ function WA_FLOW_TOKEN(): string {
   return getNotificationFlowVariables(WA_FLOW).find((v) => v.token !== 'customer.first_name')!.token;
 }
 
+/** Every flow of a group, as the screen sends the ones it shows (`flow_keys` is required). */
+function wholeGroup(audience: 'admin' | 'customer', module: string) {
+  return {
+    audience,
+    module,
+    flow_keys: NOTIFICATION_FLOWS.filter((f) => f.audience === audience && f.module === module).map((f) => f.key),
+  } as { audience: 'admin' | 'customer'; module: NotificationFlowDefinition['module']; flow_keys: string[] };
+}
+
 function reject(code: string) {
   return expect.objectContaining({ errorCode: code });
 }
@@ -757,7 +766,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         it('la acción por grupo también marca los que no pueden enviar', async () => {
           storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
           storePrisma.crm_message_templates.findFirst.mockResolvedValue({ ...APPROVED_WA, status: 'PAUSED' });
-          await service.bulk({ audience: 'customer', module: WA_FLOW.module, patch: { enabled: true } });
+          await service.bulk({ ...wholeGroup('customer', WA_FLOW.module), patch: { enabled: true } });
           const call = storePrisma.store_notification_flows.upsert.mock.calls.find(
             ([args]: [{ where: { store_id_flow_key: { flow_key: string } } }]) =>
               args.where.store_id_flow_key.flow_key === WA_FLOW.key,
@@ -767,7 +776,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
 
         it('la acción por grupo lee una vez para todo el grupo, no por aviso', async () => {
           storePrisma.template_assignments.findFirst.mockResolvedValue({ template_id: 30, enabled: true });
-          await service.bulk({ audience: 'customer', module: WA_FLOW.module, patch: { enabled: true } });
+          await service.bulk({ ...wholeGroup('customer', WA_FLOW.module), patch: { enabled: true } });
           const attentionReads = storePrisma.template_assignments.findMany.mock.calls.filter(
             ([args]: [{ where?: { OR?: unknown } }]) => args?.where?.OR,
           );
@@ -1211,7 +1220,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
 
   describe('POST /bulk (acciones por grupo, S1.12)', () => {
     it('changes only the flows of that module and audience', async () => {
-      const result = await service.bulk({ audience: 'admin', module: 'sales', patch: { enabled: false } });
+      const result = await service.bulk({ ...wholeGroup('admin', 'sales'), patch: { enabled: false } });
       const sales = NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin' && f.module === 'sales');
       expect([...result.updated, ...result.skipped].sort()).toEqual(sales.map((f) => f.key).sort());
       const written = storePrisma.store_notification_flows.upsert.mock.calls.map((c) => c[0].create.flow_key);
@@ -1236,16 +1245,16 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
     });
 
     it('never switches off a locked flow (skips it) but can still apply its sound', async () => {
-      const off = await service.bulk({ audience: 'admin', module: CRITICAL.module, patch: { enabled: false } });
+      const off = await service.bulk({ ...wholeGroup('admin', CRITICAL.module), patch: { enabled: false } });
       expect(off.skipped).toContain(CRITICAL.key);
       expect(off.updated).not.toContain(CRITICAL.key);
 
-      const sound = await service.bulk({ audience: 'admin', module: CRITICAL.module, patch: { sound: 'none' } });
+      const sound = await service.bulk({ ...wholeGroup('admin', CRITICAL.module), patch: { sound: 'none' } });
       expect(sound.updated).toContain(CRITICAL.key);
     });
 
     it('writes a bound flow of the group to its setting', async () => {
-      await service.bulk({ audience: 'admin', module: LOW_STOCK.module, patch: { enabled: false } });
+      await service.bulk({ ...wholeGroup('admin', LOW_STOCK.module), patch: { enabled: false } });
       expect(storePrisma.store_settings.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
           update: expect.objectContaining({
@@ -1260,8 +1269,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
     it('switches WhatsApp off in every flow of the group that has it, and clears «Requiere atención» (S8.8)', async () => {
       const group = NOTIFICATION_FLOWS.filter((f) => f.audience === 'customer' && f.module === WA_FLOW.module);
       const result = await service.bulk({
-        audience: 'customer',
-        module: WA_FLOW.module,
+        ...wholeGroup('customer', WA_FLOW.module),
         patch: { whatsapp_enabled: false },
       });
       expect(result.updated.sort()).toEqual(group.filter((f) => f.channels.whatsapp).map((f) => f.key).sort());
@@ -1280,17 +1288,17 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       const changed = storePrisma.store_notification_flows.upsert.mock.calls.map((c) => c[0].update);
       expect(changed.every((u: Record<string, unknown>) => !('enabled' in u) && !('email_enabled' in u))).toBe(true);
 
-      const staff = await service.bulk({ audience: 'admin', module: 'sales', patch: { whatsapp_enabled: false } });
+      const staff = await service.bulk({ ...wholeGroup('admin', 'sales'), patch: { whatsapp_enabled: false } });
       expect(staff.updated).toEqual([]);
     });
 
     it('rejects an empty patch and an unknown sound before writing', async () => {
-      await expect(service.bulk({ audience: 'admin', module: 'sales', patch: {} })).rejects.toEqual(
+      await expect(service.bulk({ ...wholeGroup('admin', 'sales'), patch: {} })).rejects.toEqual(
         reject('NOTIFICATION_FLOW_BULK_EMPTY'),
       );
       globalPrisma.notification_sounds.findFirst.mockResolvedValue(null);
       await expect(
-        service.bulk({ audience: 'admin', module: 'sales', patch: { sound: SOUND } }),
+        service.bulk({ ...wholeGroup('admin', 'sales'), patch: { sound: SOUND } }),
       ).rejects.toEqual(reject('NOTIFICATION_FLOW_SOUND_INVALID'));
       expect(storePrisma.store_notification_flows.upsert).not.toHaveBeenCalled();
     });

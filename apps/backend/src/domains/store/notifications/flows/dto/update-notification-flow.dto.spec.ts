@@ -107,6 +107,7 @@ describe('Notification flow DTOs (QUI-1196)', () => {
         await properties(BulkUpdateNotificationFlowsDto, {
           audience: 'admin',
           module: 'sales',
+          flow_keys: ['new_order'],
           patch: { enabled: false, in_app: true, sound: 'none', email_enabled: true },
         }),
       ).toEqual([]);
@@ -117,13 +118,14 @@ describe('Notification flow DTOs (QUI-1196)', () => {
         await properties(BulkUpdateNotificationFlowsDto, {
           audience: 'admin',
           module: 'sales',
+          flow_keys: ['new_order'],
           patch: { enabled: null, in_app: null, sound: null, email_enabled: null, whatsapp_enabled: null },
         }),
       ).toEqual(['patch']);
     });
 
     it('a group action only switches WhatsApp off, never on (S8.8)', async () => {
-      const group = { audience: 'customer', module: 'sales' };
+      const group = { audience: 'customer', module: 'sales', flow_keys: ['order_shipped'] };
       expect(
         await properties(BulkUpdateNotificationFlowsDto, { ...group, patch: { whatsapp_enabled: false } }),
       ).toEqual([]);
@@ -134,12 +136,13 @@ describe('Notification flow DTOs (QUI-1196)', () => {
 
     it('rejects an unknown module and fields a group action cannot change', async () => {
       expect(
-        await properties(BulkUpdateNotificationFlowsDto, { audience: 'admin', module: 'otro', patch: {} }),
+        await properties(BulkUpdateNotificationFlowsDto, { audience: 'admin', module: 'otro', flow_keys: ['new_order'], patch: {} }),
       ).toEqual(['module']);
       expect(
         await properties(BulkUpdateNotificationFlowsDto, {
           audience: 'admin',
           module: 'sales',
+          flow_keys: ['new_order'],
           patch: { whatsapp_enabled: true },
         }),
       ).toEqual(['patch']);
@@ -155,6 +158,12 @@ describe('Notification flow DTOs (QUI-1196)', () => {
       expect(await properties(BulkUpdateNotificationFlowsDto, { ...base, flow_keys: ['x'.repeat(101)] })).toEqual([
         'flow_keys',
       ]);
+    });
+
+    it('is required and never empty: a direct call cannot reach the flows of hidden modules', async () => {
+      const base = { audience: 'admin', module: 'sales', patch: { enabled: false } };
+      expect(await properties(BulkUpdateNotificationFlowsDto, base)).toEqual(['flow_keys']);
+      expect(await properties(BulkUpdateNotificationFlowsDto, { ...base, flow_keys: [] })).toEqual(['flow_keys']);
     });
   });
 

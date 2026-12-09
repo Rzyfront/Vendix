@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayNotEmpty,
   IsArray,
   IsBoolean,
   IsIn,
@@ -151,15 +152,16 @@ export class BulkUpdateNotificationFlowsDto {
   patch!: BulkNotificationFlowPatchDto;
 
   /**
-   * The flows of the group the screen shows: flows of modules not
-   * active in the store stay as they are. Absent = every flow of the group.
+   * The flows of the group the screen shows, required: flows of modules not
+   * active in the store (hidden on the screen) are never touched by a group
+   * action, also through a direct call to the API.
    */
-  @IsOptional()
   @IsArray()
+  @ArrayNotEmpty()
   @ArrayMaxSize(200)
   @IsString({ each: true })
   @MaxLength(100, { each: true })
-  flow_keys?: string[];
+  flow_keys!: string[];
 }
 
 export const NOTIFICATION_FLOW_TEST_CHANNELS = ['email', 'whatsapp'] as const;

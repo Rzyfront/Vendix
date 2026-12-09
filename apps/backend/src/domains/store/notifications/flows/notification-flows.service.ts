@@ -803,13 +803,10 @@ export class NotificationFlowsService {
     const result: NotificationFlowsBulkResult = { updated: [], skipped: [] };
     const settings: SettingWrites = {};
     const pending: { flow_key: string; changes: OverrideChanges }[] = [];
-    const only = dto.flow_keys ? new Set(dto.flow_keys) : null;
+    // The screen sends the flows it shows: hidden modules keep their config.
+    const only = new Set(dto.flow_keys);
     const group = NOTIFICATION_FLOWS.filter(
-      (flow) =>
-        flow.audience === dto.audience &&
-        flow.module === dto.module &&
-        // The screen sends the flows it shows: hidden modules keep their config.
-        (!only || only.has(flow.key)),
+      (flow) => flow.audience === dto.audience && flow.module === dto.module && only.has(flow.key),
     );
     const attention = patch.enabled ? await this.attentionChecker(store_id, group) : () => ({});
     for (const flow of group) {
