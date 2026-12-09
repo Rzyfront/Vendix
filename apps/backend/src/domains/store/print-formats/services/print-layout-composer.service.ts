@@ -695,6 +695,10 @@ export class PrintLayoutComposerService {
       '    .vx-image img { display: inline-block; vertical-align: top; }',
       '    .is-roll .vx-image img { filter: grayscale(1); }',
       '    .vx-image-placeholder { border: 1px dashed #9ca3af; color: #6b7280; padding: 10px 6px; text-align: center; font-size: 8pt; }',
+      // QUI-1200 (r2 H6) — the editor's test print sends the preview HTML:
+      // the help box of an empty block is for the screen only, a real print
+      // draws nothing there.
+      '    @media print { .vx-image-missing { display: none; } }',
     ].join('\n');
   }
 

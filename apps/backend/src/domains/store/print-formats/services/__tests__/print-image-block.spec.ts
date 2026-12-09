@@ -231,6 +231,9 @@ describe('QUI-1200 P5 · bloque «Imagen» (compositor)', () => {
     expect(imageBlock(html, 'img_x')).toContain('Imagen no disponible');
     expect(imageBlock(html, 'img_new')).toContain('Elige una imagen para este bloque');
     expect(html).toContain('.vx-image-placeholder {');
+    // r2 H6 — the editor's test print uses this preview HTML: the help box
+    // stays on screen and never reaches the paper.
+    expect(html).toContain('@media print { .vx-image-missing { display: none; } }');
   });
 
   it('un bloque deshabilitado no imprime ni agrega CSS', () => {
