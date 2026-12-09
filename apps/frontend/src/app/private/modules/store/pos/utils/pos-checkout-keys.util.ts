@@ -1,18 +1,12 @@
 /**
  * Keyboard helpers of the POS checkout panel (S11).
  *
- * Pure and framework-free so they can be unit tested with an injectable clock:
+ * Pure and framework-free so they can be unit tested in isolation:
  * the shell only feeds them key presses and acts on their answer.
  */
 
 /** Keys that mean "accept the preselected option and move on". */
 export const ADVANCE_KEYS: ReadonlySet<string> = new Set(['Enter', 'ArrowRight']);
-
-/** Window within which three consecutive presses count as the quick-sale shortcut. */
-export const TRIPLE_PRESS_WINDOW_MS = 1500;
-
-/** Presses needed (inside the window) to fire the quick sale. */
-export const TRIPLE_PRESS_COUNT = 3;
 
 /** True when the focused element is a text-entry control (keys must stay with it). */
 export function isTextEntryTarget(target: EventTarget | null): boolean {
@@ -22,37 +16,18 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
 }
 
 /**
- * Counts consecutive advance presses inside a sliding window.
- *
- * `press()` returns the running count (1, 2, 3). On the third press inside the
- * window it returns {@link TRIPLE_PRESS_COUNT} and resets, so one burst fires
- * once. A press older than the window starts a new burst; `reset()` drops it
- * (any other key, focus in a text field, a closed panel).
+ * R7 — targets on the POS screen where Enter means «open the charge panel»:
+ * nothing focused (`body`), a non-interactive element, or the product search
+ * while empty. Text being typed, other fields and focused controls (buttons,
+ * links, product cards) keep their own Enter.
  */
-export class TriplePressDetector {
-  private count = 0;
-  private lastAt = 0;
-
-  constructor(
-    private readonly now: () => number = () => Date.now(),
-    private readonly windowMs: number = TRIPLE_PRESS_WINDOW_MS,
-  ) {}
-
-  press(): number {
-    const t = this.now();
-    this.count = this.count > 0 && t - this.lastAt <= this.windowMs ? this.count + 1 : 1;
-    this.lastAt = t;
-    if (this.count >= TRIPLE_PRESS_COUNT) {
-      this.count = 0;
-      return TRIPLE_PRESS_COUNT;
-    }
-    return this.count;
+export function isCheckoutShortcutTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement) || target === document.body) return true;
+  if (target instanceof HTMLInputElement) {
+    return !target.value.trim() && !!target.closest('app-pos-product-selection app-inputsearch');
   }
-
-  reset(): void {
-    this.count = 0;
-    this.lastAt = 0;
-  }
+  if (isTextEntryTarget(target)) return false;
+  return !target.closest('button, a[href], [role="button"], [tabindex]:not([tabindex="-1"])');
 }
 
 /** What the sale carries that forbids the zero-decision quick sale. */
@@ -67,7 +42,7 @@ export interface QuickSaleFacts {
   canChargeDefault: boolean;
 }
 
-/** The triple press only fires the plain default sale; every other case just advances. */
+/** The Enter quick sale only charges the plain default sale; every other case just advances. */
 export function canFireQuickSale(f: QuickSaleFacts): boolean {
   return (
     !f.hasReservation &&

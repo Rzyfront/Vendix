@@ -1901,10 +1901,12 @@ export class PosProductSelectionComponent {
    * E.1 (F-053) — fast path teclado: Enter en el buscador agrega el rank-1
    * actual (o abre el selector si tiene variantes). Si el input trae texto
    * más nuevo que lo cargado (debounce pendiente), primero dispara la
-   * búsqueda inmediata en vez de agregar un rank-1 stale.
+   * búsqueda inmediata en vez de agregar un rank-1 stale. Con el buscador
+   * vacío Enter no agrega nada: en el POS ese Enter abre el cobro (R7).
    */
   onSearchEnter(): void {
     const current = this.searchQuery().trim();
+    if (!current) return;
     if (current !== this.lastLoadedQuery) {
       this.searchSubject$.next(current);
       return;

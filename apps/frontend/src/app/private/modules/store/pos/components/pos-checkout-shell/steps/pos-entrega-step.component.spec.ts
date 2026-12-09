@@ -72,18 +72,63 @@ describe('PosEntregaStepComponent', () => {
       expect(component.openTablePicker()).toBeTrue();
     });
 
-    it('seleccionar para llevar o enviar no requiere mesa y avanza en re-click', () => {
-      let advanced = false;
-      component.advanceRequested.subscribe(() => {
-        advanced = true;
-      });
+    it('R2: un solo clic en Para llevar o Domicilio elige y pide avanzar', () => {
+      component.choice.set('enviar');
+      const advanced = jasmine.createSpy('advanced');
+      component.advanceRequested.subscribe(advanced);
 
       component.onOptionClick('llevar');
       expect(component.choice()).toBe('llevar');
-      expect(component.needsTable()).toBeFalse();
+      expect(advanced).toHaveBeenCalledTimes(1);
 
-      component.onOptionClick('llevar');
-      expect(advanced).toBeTrue();
+      component.onOptionClick('enviar');
+      expect(component.choice()).toBe('enviar');
+      expect(advanced).toHaveBeenCalledTimes(2);
+    });
+
+    it('R2: Mesa espera la mesa; con mesa elegida en el picker avanza', () => {
+      isRestaurant.set(true);
+      fixture.detectChanges();
+      const advanced = jasmine.createSpy('advanced');
+      component.advanceRequested.subscribe(advanced);
+
+      component.onOptionClick('mesa');
+      expect(advanced).not.toHaveBeenCalled();
+      expect(component.openTablePicker()).toBeFalse();
+
+      component.onTableSelected({ id: 4, name: 'Mesa 4' } as never);
+      expect(advanced).toHaveBeenCalledTimes(1);
+    });
+
+    it('R2: Mesa con mesa ya asignada avanza en el primer clic', () => {
+      isRestaurant.set(true);
+      fixture.componentRef.setInput('tableId', 7);
+      fixture.detectChanges();
+      const advanced = jasmine.createSpy('advanced');
+      component.advanceRequested.subscribe(advanced);
+
+      component.onOptionClick('mesa');
+
+      expect(advanced).toHaveBeenCalledTimes(1);
+    });
+
+    it('las flechas cambian la opción sin avanzar', () => {
+      const advanced = jasmine.createSpy('advanced');
+      component.advanceRequested.subscribe(advanced);
+
+      component.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+
+      expect(component.choice()).toBe('enviar');
+      expect(advanced).not.toHaveBeenCalled();
+    });
+
+    it('R1: mientras se programa no ofrece Mesa', () => {
+      isRestaurant.set(true);
+      fixture.componentRef.setInput('allowTable', false);
+      fixture.detectChanges();
+
+      expect(component.availableChoices()).toEqual(['llevar', 'enviar']);
+      expect(fixture.debugElement.queryAll(By.css('.option-row')).length).toBe(2);
     });
   });
 });

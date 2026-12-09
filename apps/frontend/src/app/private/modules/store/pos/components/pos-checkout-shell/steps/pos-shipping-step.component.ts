@@ -328,6 +328,11 @@ export class PosShippingStepComponent {
 
   // ── Outputs ───────────────────────────────────────────────────────────────
   readonly shippingCompleted = output<any>();
+  /**
+   * R3 — the cashier tapped a delivery choice (method, saved address or rate).
+   * The shell moves on when that tap left the open section complete.
+   */
+  readonly selectionMade = output<void>();
 
   private readonly router = inject(Router);
   private readonly paymentService = inject(PosPaymentService);
@@ -672,6 +677,12 @@ export class PosShippingStepComponent {
     if (opts?.advance !== false) this.goToShipSubStep(1);
   }
 
+  /** Tap on a shipping method card (programmatic selections do not emit). */
+  onMethodTap(method: PosShippingMethod, opts?: { advance?: boolean }): void {
+    this.selectShippingMethod(method, opts);
+    this.selectionMade.emit();
+  }
+
   private hydrateShipping(): void {
     this.invalidateQuote();
     this.shippingEdited.set(false);
@@ -839,6 +850,12 @@ export class PosShippingStepComponent {
     this.addressEditing.set(!this.addressValid());
   }
 
+  /** Tap on a saved address of the customer (programmatic selections do not emit). */
+  onSavedAddressTap(id: number): void {
+    this.selectSavedAddress(id);
+    this.selectionMade.emit();
+  }
+
   /** Opens a saved-address editor without persisting a change just by opening it. */
   editSavedAddress(id: number): void {
     const customer = this.cartState()?.customer;
@@ -903,19 +920,37 @@ export class PosShippingStepComponent {
     this.addressValid.set(valid);
   }
 
-  /** Gate the delivery details while the cashier is still beside Cliente. */
-  validateDetailsForCliente(): boolean {
+  /**
+   * First delivery detail still missing beside Cliente, or null when the
+   * method (and, for delivery, a complete address) is answered.
+   */
+  private missingDeliveryDetail(): 'shipping-method' | 'address' | null {
     // Historical orders keep their original destination when nothing was
     // edited, even if that snapshot cannot be hydrated into today's form.
     if (this.originalShipping() && !this.hasShippingChanges() && !this.customerChanged()) {
-      return true;
+      return null;
     }
-    if (!this.selectedShippingMethod()) {
+    if (!this.selectedShippingMethod()) return 'shipping-method';
+    if (this.requiresAddress() && (!this.addressValid() ||
+      !this.address()?.address_line1 || !this.address()?.city)) {
+      return 'address';
+    }
+    return null;
+  }
+
+  /** R3 — silent check: the delivery details beside Cliente are complete. */
+  deliveryDetailsComplete(): boolean {
+    return this.missingDeliveryDetail() === null;
+  }
+
+  /** Gate the delivery details while the cashier is still beside Cliente. */
+  validateDetailsForCliente(): boolean {
+    const missing = this.missingDeliveryDetail();
+    if (missing === 'shipping-method') {
       this.flashDeliveryDetail('shipping-method', 'Selecciona cómo llegará el pedido');
       return false;
     }
-    if (this.requiresAddress() && (!this.addressValid() ||
-      !this.address()?.address_line1 || !this.address()?.city)) {
+    if (missing === 'address') {
       this.showAddressErrors.set(true);
       this.flashDeliveryDetail('address', 'Completa la dirección de entrega');
       return false;
@@ -1102,7 +1137,9 @@ export class PosShippingStepComponent {
     const option = this.rateOptions().find(
       (o) => (o.rate_id ?? o.id) === Number(rateId),
     );
-    if (option) this.applyRateSelection(option);
+    if (!option) return;
+    this.applyRateSelection(option);
+    this.selectionMade.emit();
   }
 
   /** Explicitly enables a no-rate override; it is never selected by default. */

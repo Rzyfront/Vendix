@@ -8,6 +8,7 @@ import {
   DestroyRef,
   viewChild,
   viewChildren,
+  afterNextRender,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type {
@@ -165,6 +166,7 @@ import {
 import { PriceTierCacheService } from '../price-tiers/services/price-tier-cache.service';
 import type { PriceTier } from '../price-tiers/interfaces';
 import { formatPosDateTime } from './utils/pos-date-time.util';
+import { isCheckoutShortcutTarget } from './utils/pos-checkout-keys.util';
 import { extractApiError } from '../../../../shared/utils/http-error.util';
 
 const DEFAULT_CART_SUMMARY: CartSummary = {
@@ -1233,13 +1235,16 @@ export class PosComponent {
   );
 
   /**
-   * CP-pos-checkout-enter-focus — el auto-focus del buscador ya no es automático
-   * al cerrar modales ni al iniciar la vista; se activa justo cuando el usuario
-   * intenta escribir una letra o número en la vista principal del POS.
+   * R7/R8 — al entrar al POS y al cerrar sus modales el foco vuelve al buscador
+   * (escáner) para que el teclado funcione sin clic previo. Solo con puntero
+   * fino (escritorio): en tablet táctil enfocar un input abriría el teclado
+   * virtual, así que ahí sigue el foco bajo demanda de `handleTypeToSearch`.
    */
   private focusSearchSoon(): void {
-    // Intencionalmente no-op: el auto-focus del buscador no es automático al cerrar
-    // modales ni al iniciar la vista; el foco se activa bajo demanda al teclear.
+    if (typeof window === 'undefined' || !window.matchMedia?.('(pointer: fine)').matches) return;
+    setTimeout(() => {
+      if (!this.hasAnyModalOpen()) this.visibleProductSelection()?.focusSearch();
+    }, 50);
   }
   private customerService = inject(PosCustomerService);
   private priceTierCache = inject(PriceTierCacheService);
@@ -1358,6 +1363,8 @@ export class PosComponent {
   }
 
   constructor() {
+    afterNextRender(() => this.focusSearchSoon());
+
     // Vexi reaches the POS through this handle while the screen is mounted.
     // Registering here rather than letting the command service query the URL
     // means "is the POS open" is answered by the component's own lifetime —
@@ -1507,6 +1514,22 @@ export class PosComponent {
   @HostListener('window:keydown', ['$event'])
   onWindowKeydown(event: KeyboardEvent): void {
     this.handleTypeToSearch(event);
+    this.handleCheckoutShortcut(event);
+  }
+
+  /**
+   * R7 — Enter 1 de la venta rápida: con productos en el carrito y sin modales,
+   * Enter sobre la vista del POS (buscador vacío o nada enfocado) abre el cobro.
+   * El Enter del escáner (ya atendido), una tecla sostenida, el texto que se
+   * está escribiendo y los botones enfocados conservan su propio significado.
+   */
+  private handleCheckoutShortcut(event: KeyboardEvent): void {
+    if (event.key !== 'Enter' || event.repeat || event.defaultPrevented) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (this.isEmpty || this.hasAnyModalOpen()) return;
+    if (!isCheckoutShortcutTarget(event.target)) return;
+    event.preventDefault();
+    this.onCheckout();
   }
 
   /**

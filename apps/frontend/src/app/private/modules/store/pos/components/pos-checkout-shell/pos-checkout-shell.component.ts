@@ -4,6 +4,8 @@ import {
   DestroyRef,
   ElementRef,
   HostListener,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -25,8 +27,6 @@ import type { StepsLineItem, PaymentSubmit } from '../../../../../../shared/comp
 import { consumableDepositOffCounterBlocker, stationChargeOf } from '../../utils/pos-station-deposit.util';
 import {
   ADVANCE_KEYS,
-  TriplePressDetector,
-  TRIPLE_PRESS_COUNT,
   canFireQuickSale,
   isTextEntryTarget,
 } from '../../utils/pos-checkout-keys.util';
@@ -209,6 +209,7 @@ export class PosCheckoutShellComponent {
   private readonly withholdingCertificate = inject(PosWithholdingCertificateService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject(ElementRef<HTMLElement>);
+  private readonly injector = inject(Injector);
 
   // ── Child references ────────────────────────────────────────────────────
   protected readonly entregaStep = viewChild(PosEntregaStepComponent);
@@ -283,10 +284,11 @@ export class PosCheckoutShellComponent {
   );
 
   /**
-   * Pedido programado activo (paso Pedido). Con él, la entrega se decide en el
-   * paso Envío con los métodos de envío de la tienda (domicilio o recogida),
-   * la fecha/franja en Cliente, el cliente es obligatorio y el paso Envío
-   * aparece siempre. Nunca en borradores: el agendamiento viaja en el pago.
+   * Pedido programado activo (paso Pedido). R1: es un dato más del paso; el
+   * tipo de pedido (para llevar o domicilio) se sigue eligiendo ahí y decide
+   * los pasos como en una venta inmediata. Con domicilio, el paso Envío captura
+   * Método → Dirección → Costo; el cliente es obligatorio. Nunca en borradores:
+   * el agendamiento viaja en el pago.
    */
   readonly scheduledActive = computed<boolean>(
     () => this.effectiveMode() !== 'create-draft' && this.scheduledOrders.active(),
@@ -449,14 +451,6 @@ export class PosCheckoutShellComponent {
    * Si entregaChoice es 'enviar', se inserta dinámicamente el paso 'Envío'.
    */
   readonly steps = computed<StepsLineItem[]>(() => {
-    if (this.scheduledActive()) {
-      return [
-        { label: 'Pedido' },
-        { label: 'Cliente' },
-        { label: 'Entrega' },
-        { label: 'Cobro' },
-      ];
-    }
     if (this.effectiveMode() === 'create-draft') {
       if (this.entregaChoice() === 'enviar') {
         return [{ label: 'Pedido' }, { label: 'Cliente' }, { label: 'Envío' }];
@@ -477,7 +471,6 @@ export class PosCheckoutShellComponent {
   /** Parallel key array (same order/length as {@link steps}) used to render the
    *  active body and gate which step components mount. */
   readonly stepKeys = computed<string[]>(() => {
-    if (this.scheduledActive()) return ['entrega', 'cliente', 'envio', 'cobro'];
     if (this.effectiveMode() === 'create-draft') {
       if (this.entregaChoice() === 'enviar') {
         return ['entrega', 'cliente', 'envio'];
@@ -842,10 +835,19 @@ export class PosCheckoutShellComponent {
   readonly cobroExpanded = signal<boolean>(false);
   /** Primary action published by the payment step (`ctaChange`). */
   readonly paymentCta = signal<PosPaymentCta | null>(null);
-  /** Quick-sale burst detector (S11); replaceable in tests with a fake clock. */
-  protected triple = new TriplePressDetector();
-  /** Live-region text for the quick-sale burst. */
-  readonly quickSaleProgress = signal<string>('');
+  /**
+   * R7 — quick sale in three Enter presses: the first opened this panel (POS),
+   * the second accepts the defaults (arms it), the third charges. Disarmed by
+   * any other key, a pointer interaction or a new sale.
+   */
+  readonly quickSaleArmed = signal<boolean>(false);
+  /** Visible confirmation of what the next Enter charges (only while armed). */
+  readonly quickSaleHint = computed<string | null>(() => {
+    if (!this.quickSaleArmed() || !this.quickSaleEligible()) return null;
+    const method = this.paymentStep()?.selectedMethodName() ?? 'Efectivo';
+    const total = this.currencyService.format(this.totalToCollect());
+    return `Para llevar · Consumidor final · ${method} ${total}. Pulsa Enter para cobrar.`;
+  });
 
   onPaymentCta(cta: PosPaymentCta): void {
     this.paymentCta.set(cta);
@@ -963,17 +965,53 @@ export class PosCheckoutShellComponent {
       case 'entrega':
         if (this.scheduledActive() && !this.scheduledOrders.hasSlot()) return false;
         return !(this.entregaStep()?.needsTable?.() ?? false);
-      case 'cliente': {
+      case 'cliente':
         if (this.addressInCliente()) return false; // the address is confirmed by the cashier
-        if (this.isAnonymousSale()) return true;
-        if (this.saleMode() === 'alias') return !!this.customerAlias().trim();
-        return !!this.cartState()?.customer;
-      }
+        return this.clienteIdentityComplete();
       case 'envio':
         return this.shippingStep()?.canConfirm?.() ?? false;
       default:
         return false;
     }
+  }
+
+  /** Who buys is answered: consumidor final, a typed alias or a registered customer. */
+  private clienteIdentityComplete(): boolean {
+    if (this.isAnonymousSale()) return true;
+    if (this.saleMode() === 'alias') return !!this.customerAlias().trim();
+    return !!this.cartState()?.customer;
+  }
+
+  /**
+   * R3 — the open section is answered by the tap that just happened. Unlike
+   * {@link isSectionComplete} (defaults on opening), here the delivery details
+   * beside Cliente count once the cashier picked them.
+   */
+  private sectionAnsweredByTap(key: string): boolean {
+    if (key === 'cliente' && this.addressInCliente()) {
+      return this.clienteIdentityComplete() && (this.shippingStep()?.deliveryDetailsComplete() ?? false);
+    }
+    return this.isSectionComplete(key);
+  }
+
+  /**
+   * R3 · regla general — único auto-avance del panel: un clic que deja completa
+   * la sección abierta pasa solo a la siguiente que todavía necesita al cajero.
+   * Solo responde a interacciones dentro de esa sección (nunca al entrar ni al
+   * volver a ella), nunca pasa de Cobro y nunca cobra: el cobro sigue siendo
+   * una acción explícita. Si falta un dato, la sección se queda y lo muestra.
+   */
+  onSectionInteraction(key: string): void {
+    if (this.currentStepKey() !== key) return;
+    if (!this.sectionAnsweredByTap(key)) {
+      if (key === 'entrega' && this.scheduledActive()) this.scheduledOrders.showValidation.set(true);
+      return;
+    }
+    const keys = this.stepKeys();
+    let target = this.currentStep() + 1;
+    while (target < keys.length - 1 && this.isSectionComplete(keys[target])) target++;
+    this.goToStep(target);
+    this.focusActiveStepSoon();
   }
 
   private firstIncompleteIndex(): number {
@@ -1060,7 +1098,7 @@ export class PosCheckoutShellComponent {
   });
 
   readonly footerHint = computed<string | null>(
-    () => this.primaryCta().hint ?? this.secondaryCta()?.hint ?? null,
+    () => this.quickSaleHint() ?? this.primaryCta().hint ?? this.secondaryCta()?.hint ?? null,
   );
 
   /** «Guardar borrador» stays where it exists today, except where the primary already saves. */
@@ -1305,33 +1343,6 @@ export class PosCheckoutShellComponent {
     // dirección (S4). La elección se limpia solo al cobrar, al vaciar el carrito
     // (ver el efecto de apertura) o con "Quitar programación".
 
-    // Pedido programado: la entrega usa los métodos de envío de la tienda (el
-    // paso Envío ofrece domicilio y, si existe, recogida), así que el carril es
-    // siempre 'enviar' y pago, envío y dirección siguen la lógica de domicilio.
-    effect(() => {
-      if (!this.scheduledActive()) return;
-      untracked(() => {
-        if (this.entregaChoice() !== 'enviar') {
-          // «Quitar» must give back the lane that was forced here (S9).
-          this.scheduledOrders.rememberDelivery(this.entregaChoice());
-          this.entregaChoice.set('enviar');
-        }
-      });
-    });
-
-    // «Quitar programación»: the service hands back the lane it had forced.
-    effect(() => {
-      const back = this.scheduledOrders.revertDelivery();
-      if (back == null) return;
-      untracked(() => {
-        this.scheduledOrders.revertDelivery.set(null);
-        if (back === 'mesa' || back === 'llevar' || back === 'enviar') {
-          this.seededEntrega = back;
-          this.entregaChoice.set(back);
-        }
-      });
-    });
-
     // S4: a reservation decides its own lane (home → domicilio, shop → local).
     effect(() => {
       const loc = this.isReservation() ? this.reservationLocation() : null;
@@ -1569,6 +1580,7 @@ export class PosCheckoutShellComponent {
     this.lastReservationLocation = null;
     this.cobroExpanded.set(false);
     this.autoAdvancePending.set(true);
+    this.quickSaleArmed.set(false);
     this.currentStep.set(0);
     this.clienteSubStep.set(0);
     this.seededEntrega = 'llevar';
@@ -2231,10 +2243,8 @@ export class PosCheckoutShellComponent {
 
   /**
    * Tipo de venta (sub-paso Tipo) — TRI-STATE (QUI-737 B.4):
-   *  - "Venta Anónima" estando YA anónima → avanza el wizard TOP-LEVEL
-   *    (`nextStep()`): anónima solo tiene [Tipo], así que el segundo clic salta
-   *    de paso (p.ej. Cliente → Envío en delivery). Si aún no era anónima, la
-   *    fija y se queda en [Tipo] listo (un segundo clic avanza top-level).
+   *  - "Venta Anónima" (clic) → la fija y avanza por {@link onSectionInteraction}
+   *    (R3: un clic basta). Con flechas solo la selecciona.
    *  - "Venta con nombre o referencia" (alias) estando YA en alias → avanza.
    *    De otro modo fija alias y va al sub-paso "Alias" (captura del texto).
    *  - "Con Cliente" → contrae Tipo y avanza al sub-paso Cliente (Buscar).
@@ -2245,7 +2255,10 @@ export class PosCheckoutShellComponent {
    *  {@link canBeAnonymous}, but defending here keeps the invariant under any
    *  caller — including keyboard shortcuts or tests).
    */
-  onSelectSaleMode(mode: 'anonymous' | 'alias' | 'customer'): void {
+  onSelectSaleMode(
+    mode: 'anonymous' | 'alias' | 'customer',
+    source: 'click' | 'arrows' = 'click',
+  ): void {
     this.autoAdvancePending.set(false);
     if (mode === 'anonymous') {
       // Round 8 — `pos.allow_anonymous_sales=true` is the POS-side escape
@@ -2259,12 +2272,13 @@ export class PosCheckoutShellComponent {
         this.goToClienteSubStep(1);
         return;
       }
-      if (this.isAnonymousSale()) {
-        this.nextStep();
-        return;
+      if (!this.isAnonymousSale()) {
+        this.toggleAnonymousSale(true);
+        this.goToClienteSubStep(0);
       }
-      this.toggleAnonymousSale(true);
-      this.goToClienteSubStep(0);
+      // R3: el clic en «Consumidor final» deja el Cliente resuelto; con
+      // flechas solo se mueve la selección.
+      if (source === 'click') this.onSectionInteraction('cliente');
       return;
     }
 
@@ -2313,7 +2327,7 @@ export class PosCheckoutShellComponent {
       event.key === 'ArrowRight'
         ? (idx + 1) % modes.length
         : (idx - 1 + modes.length) % modes.length;
-    this.onSelectSaleMode(modes[next]);
+    this.onSelectSaleMode(modes[next], 'arrows');
   }
 
   /**
@@ -2327,10 +2341,14 @@ export class PosCheckoutShellComponent {
    *   `onPrimaryConfirm`, que destellan lo que falta.
    * - Enter en el buscador de Cliente solo busca (ADR-2): avanzar exige elegir
    *   persona; un default de cliente sería cobrar al equivocado.
+   * - R7: escucha en `document` para que una tecla con el foco perdido en
+   *   `body` (panel recién ocultado) siga llegando al panel abierto. Un Enter
+   *   sostenido (`repeat`) nunca avanza ni cobra dos veces.
    */
-  @HostListener('keydown', ['$event'])
+  @HostListener('document:keydown', ['$event'])
   onShellKeydown(event: KeyboardEvent): void {
     if (!this.isOpen() || event.defaultPrevented) return;
+    if (isOutsideShell(event.target, this.host.nativeElement)) return;
     // El selector de habitación vive dentro del checkout: sus teclas (Enter en
     // la búsqueda) no deben disparar el cobro de la venta por detrás.
     if (
@@ -2341,44 +2359,43 @@ export class PosCheckoutShellComponent {
     }
     // Stitch 11b (5): corrección de la trampa de Tab ANTES del guard de
     // procesamiento — el foco debe envolverse aunque el footer esté
-    // deshabilitado. Corre en el host (burbuja) antes del listener de
-    // document del modal, así que el wrap visible gana siempre.
+    // deshabilitado. Corre antes del listener de document del modal (se
+    // registra al crear el shell), así que el wrap visible gana siempre.
     if (event.key === 'Tab') {
       this.trapTabToVisible(event);
       return;
     }
-    if (this.footerProcessing()) return;
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName;
+    if (event.repeat && event.key === 'Enter' && tag !== 'TEXTAREA') {
+      event.preventDefault();
+      return;
+    }
+    if (this.footerProcessing()) return;
     const editable = isTextEntryTarget(target);
 
-    // S11 — three advance presses inside ~1.5 s charge the default quick sale.
-    // Only the plain default sale qualifies; in every other case the burst is
-    // ignored and Enter / → keep their normal «accept and advance» meaning.
+    // R7 — venta rápida: el Enter que abrió el panel fue el 1; este (2) acepta
+    // los valores por defecto y muestra qué se cobrará; el siguiente (3) cobra.
+    // Solo la venta por defecto califica; en cualquier otro caso Enter / →
+    // conservan su significado normal de «aceptar y avanzar».
     const isAdvanceKey =
       ADVANCE_KEYS.has(event.key) &&
       !editable &&
       !(event.key === 'Enter' && target?.closest?.('button')) &&
       !(event.key === 'Enter' && target?.closest?.('app-pos-customer-selector app-inputsearch'));
     if (!isAdvanceKey) {
-      if (!['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
-        this.triple.reset();
-        this.quickSaleProgress.set('');
-      }
+      if (!['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) this.quickSaleArmed.set(false);
     } else if (this.quickSaleEligible()) {
       event.preventDefault();
-      const count = this.triple.press();
-      if (count === TRIPLE_PRESS_COUNT) {
-        this.quickSaleProgress.set('');
+      if (this.quickSaleArmed()) {
+        this.quickSaleArmed.set(false);
         this.onPrimaryConfirm();
       } else {
-        this.quickSaleProgress.set(
-          `Cobro rápido: ${count} de ${TRIPLE_PRESS_COUNT}. Pulsa ${TRIPLE_PRESS_COUNT - count} vez más para cobrar.`,
-        );
+        this.quickSaleArmed.set(true);
       }
       return;
     } else {
-      this.triple.reset();
+      this.quickSaleArmed.set(false);
     }
 
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
@@ -2387,7 +2404,7 @@ export class PosCheckoutShellComponent {
       event.preventDefault();
       // Fuera de la venta rápida por defecto, una flecha en la sección final no
       // cobra (B.2): solo avanza secciones. La venta rápida (tres Enter o →)
-      // se resuelve arriba con `TriplePressDetector`.
+      // se resuelve arriba con `quickSaleArmed`.
       if (!this.isLastStep() || this.cobroNeedsAdvance()) {
         this.attemptNextStep({ source: 'arrows' });
         this.focusActiveStepSoon();
@@ -2483,17 +2500,34 @@ export class PosCheckoutShellComponent {
   }
 
   /**
-   * Lleva el foco al panel del paso activo tras navegar con teclado (ADR-4).
-   * Diferido un tick: las clases `.step-hidden` se actualizan con el ciclo de
-   * detección posterior al set de la señal.
+   * Lleva el foco a la acción principal del paso abierto (ADR-4, R7/R8): la
+   * opción ya elegida (Enter la confirma y avanza) o, en Cobro, el panel (Enter
+   * lo atiende el shell). Corre tras el render, cuando `.step-hidden` ya
+   * refleja la sección abierta, y después del foco inicial que `app-modal`
+   * encola en un microtask al abrir; nunca roba el foco a un control del
+   * propio panel donde el cajero ya está trabajando.
    */
   private focusActiveStepSoon(): void {
-    setTimeout(() => {
-      const panel = this.host.nativeElement?.querySelector?.(
-        '.checkout-main .step-panel:not(.step-hidden)',
-      ) as HTMLElement | null;
-      panel?.focus({ preventScroll: true });
-    }, 0);
+    afterNextRender(() => queueMicrotask(() => this.focusActiveStep()), { injector: this.injector });
+  }
+
+  private focusActiveStep(): void {
+    const panel = this.host.nativeElement?.querySelector?.(
+      '.checkout-main .step-panel:not(.step-hidden)',
+    ) as HTMLElement | null;
+    if (!panel) return;
+    const active = document.activeElement;
+    if (active && active !== panel && panel.contains(active)) return;
+    const choice = this.currentStepKey() === 'cobro'
+      ? null
+      : panel.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not([disabled])');
+    (choice ?? panel).focus({ preventScroll: true });
+  }
+
+  /** A tap or click is a decision of its own: the quick-sale Enter starts over. */
+  @HostListener('pointerdown')
+  onShellPointerDown(): void {
+    this.quickSaleArmed.set(false);
   }
 
   /**
@@ -3211,6 +3245,7 @@ export class PosCheckoutShellComponent {
 
   // ── Close ────────────────────────────────────────────────────────────────
   onModalClosed(): void {
+    this.quickSaleArmed.set(false);
     this.customerSelector()?.reset();
     this.isOpenChange.emit(false);
     this.closed.emit();
@@ -3226,6 +3261,15 @@ function isRenderedVisible(el: HTMLElement): boolean {
   if (el.getClientRects().length === 0) return false;
   const style = getComputedStyle(el);
   return style.visibility !== 'hidden' && style.display !== 'none';
+}
+
+/**
+ * R7 — a key belongs to the checkout when it starts inside it or on `body`
+ * (focus lost after the open panel hid the focused control).
+ */
+function isOutsideShell(target: EventTarget | null, host: HTMLElement): boolean {
+  if (!(target instanceof Node)) return false;
+  return target !== document.body && !host.contains(target);
 }
 
 /** One stacked section of the single checkout panel. */

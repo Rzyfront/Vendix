@@ -44,14 +44,19 @@ export class PosEntregaStepComponent {
   readonly cartState = input<CartState | null>(null);
   readonly tableId = input<number | null>(null);
   readonly initialChoice = input<EntregaChoice>('llevar');
+  /** R1 — a scheduled order is picked up or delivered later: no table option. */
+  readonly allowTable = input<boolean>(true);
 
   // ── State ────────────────────────────────────────────────────────────────
   readonly isRestaurantMode = computed<boolean>(() =>
     this.integration.isRestaurantMode(),
   );
 
+  /** «Para consumir en mesa» is offered (restaurant, not while scheduling). */
+  readonly showTable = computed<boolean>(() => this.isRestaurantMode() && this.allowTable());
+
   readonly availableChoices = computed<EntregaChoice[]>(() =>
-    this.isRestaurantMode() ? ['mesa', 'llevar', 'enviar'] : ['llevar', 'enviar'],
+    this.showTable() ? ['mesa', 'llevar', 'enviar'] : ['llevar', 'enviar'],
   );
 
   readonly choice = model<EntregaChoice>('llevar');
@@ -100,12 +105,19 @@ export class PosEntregaStepComponent {
   readonly advanceRequested = output<void>();
 
   // ── Handlers ─────────────────────────────────────────────────────────────
+  /**
+   * R2 — one tap decides: «Para llevar» and «Domicilio» ask the shell to move
+   * on right away. «Para consumir en mesa» waits for its table: the first tap
+   * selects it, a second one opens the picker, and picking the table moves on.
+   */
   onOptionClick(next: EntregaChoice): void {
-    if (next === this.choice()) {
-      this.onOptionReselected(next);
+    const reselected = next === this.choice();
+    if (!reselected) this.onOptionChange(next);
+    if (next === 'mesa' && this.needsTable()) {
+      if (reselected) this.openTablePicker.set(true);
       return;
     }
-    this.onOptionChange(next);
+    this.advanceRequested.emit();
   }
 
   onOptionChange(next: EntregaChoice): void {
@@ -113,18 +125,6 @@ export class PosEntregaStepComponent {
     if (next !== 'mesa') {
       this.pickedTable.set(null);
     }
-  }
-
-  onOptionReselected(next: EntregaChoice): void {
-    if (next === 'mesa') {
-      if (this.needsTable()) {
-        this.openTablePicker.set(true);
-        return;
-      }
-      this.advanceRequested.emit();
-      return;
-    }
-    this.advanceRequested.emit();
   }
 
   onTableSelected(table: Table): void {

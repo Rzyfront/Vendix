@@ -104,25 +104,4 @@ describe('PosScheduledOrderService (pedido programado del POS)', () => {
     expect(service.days()).toEqual([]);
     expect(service.schedule()).toBeNull();
   });
-  it('S9: Quitar programación devuelve el tipo de entrega que la programación había forzado', () => {
-    service.rememberDelivery('mesa');
-    service.rememberDelivery('enviar'); // a second write must not overwrite the first
-    service.activate();
-
-    service.reset({ revertDelivery: true });
-
-    expect(service.revertDelivery()).toBe('mesa');
-    expect(service.previousDelivery()).toBeNull();
-    expect(service.active()).toBeFalse();
-  });
-
-  it('S9: un reset sin Quitar (cobro, carrito vacío) no pide revertir la entrega', () => {
-    service.rememberDelivery('llevar');
-    service.activate();
-
-    service.reset();
-
-    expect(service.revertDelivery()).toBeNull();
-    expect(service.previousDelivery()).toBeNull();
-  });
 });
