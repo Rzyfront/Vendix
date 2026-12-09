@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { FormBuilder, FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
+import { provideRouter } from '@angular/router';
 
 import {
   FormatoSectionPaths,
@@ -55,6 +56,8 @@ describe('InvoiceSectionFormatoComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [ReactiveFormsModule, InvoiceSectionFormatoComponent],
+      // The notice links to Configuración → Plantillas → Formatos de impresión.
+      providers: [provideRouter([])],
     }).compileComponents();
 
     fixture = TestBed.createComponent(InvoiceSectionFormatoComponent);
