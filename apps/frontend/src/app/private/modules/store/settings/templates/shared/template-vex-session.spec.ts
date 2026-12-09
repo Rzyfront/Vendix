@@ -1,6 +1,11 @@
 import { signal } from '@angular/core';
 import type { EmailTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
-import { TemplateVexSession, saveAppliedVexProposal, type TemplateVexLoadReason } from './template-vex-session';
+import {
+  TemplateVexSession,
+  VEX_APPLY_INCLUDES_UNSAVED,
+  saveAppliedVexProposal,
+  type TemplateVexLoadReason,
+} from './template-vex-session';
 
 /**
  * QUI-1199 (P13, D14) · Propuesta de Vex primero en la vista previa.
@@ -33,6 +38,27 @@ describe('TemplateVexSession (QUI-1199 P13)', () => {
     expect(session.previewing()).toBeTrue();
     expect(session.proposal()).toBe('Colores de marca');
     expect(session.draft()!.subject).toBe('Mío');
+  });
+
+  it('r11 H21 · el aviso de Aplicar dice que incluye los cambios sin guardar de antes de la propuesta', () => {
+    const current = signal<EmailTemplateDraftDocument | null>(doc('Mío'));
+    let dirty = true;
+    const session = new TemplateVexSession<EmailTemplateDraftDocument>({
+      read: () => current(),
+      load: (document) => current.set(document),
+      isDirty: () => dirty,
+    });
+    const hint = 'Al aplicarla se guarda como una versión nueva.';
+    expect(session.applyHint(hint)).toBe(hint);
+
+    session.preview({ document: doc('Vex'), summary: 'a', touchedBlockId: null });
+    expect(session.applyHint(hint)).toBe(`${hint} ${VEX_APPLY_INCLUDES_UNSAVED}`);
+    session.apply({ document: doc('Vex'), summary: 'a', touchedBlockId: null });
+    expect(session.applyHint(hint)).toBe(hint);
+
+    dirty = false;
+    session.preview({ document: doc('Otra'), summary: 'b', touchedBlockId: null });
+    expect(session.applyHint(hint)).toBe(hint);
   });
 
   it('r6 H12 · abrir otra plantilla suelta la propuesta de la anterior sin cargarla en el editor', () => {

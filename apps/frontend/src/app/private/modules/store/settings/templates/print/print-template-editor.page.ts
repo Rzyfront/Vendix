@@ -271,7 +271,7 @@ const NOT_EDITABLE_HERE_NOTE =
           <app-template-vex-proposal-bar
             [summary]="summary"
             [busy]="vexHost()?.streaming() ?? false"
-            applyHint="Al aplicarla se guarda como una versión nueva."
+            [applyHint]="vex.applyHint('Al aplicarla se guarda como una versión nueva.')"
             (apply)="vexHost()?.applyPendingProposal()"
             (discard)="vexHost()?.discardPendingProposal()"
           />
@@ -442,6 +442,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
         if (reason === 'preview') this.vex.preview(null);
       }
     },
+    isDirty: () => this.unsavedChanges(),
   });
   private vexRejected = false;
   /** Why the last Vex proposal was dropped, shown in the Vex panel; '' while there is none. */

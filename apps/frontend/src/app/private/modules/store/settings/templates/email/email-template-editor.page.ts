@@ -612,6 +612,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   protected readonly vex = new TemplateVexSession<EmailTemplateDraftDocument>({
     read: () => (this.hasDesign() ? { subject: this.subject(), mjml: this.mjml() } : null),
     load: (document, reason) => this.loadVexDocument(document, reason),
+    isDirty: () => this.dirty(),
   });
   protected readonly vexHost = viewChild(TemplateVexHostComponent);
   protected readonly vexChat = inject(EmailTemplateDesignChatService);
@@ -624,7 +625,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   /** «Aplicar» saves a version only once the template exists (D84). */
   protected readonly vexApplyHint = computed(() =>
     this.templateId()
-      ? 'Al aplicarla se guarda como una versión nueva.'
+      ? this.vex.applyHint('Al aplicarla se guarda como una versión nueva.')
       : 'Al aplicarla queda en el editor; guarda la plantilla para conservarla.',
   );
   protected readonly vexCopy = computed<VexDesignChatCopy>(() => ({

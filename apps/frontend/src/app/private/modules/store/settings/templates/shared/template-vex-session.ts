@@ -22,7 +22,12 @@ export interface TemplateVexEditorBinding<T extends VexDesignDocument> {
   read: () => T | null;
   /** Puts a document in the editor (and therefore in its preview). */
   load: (document: T, reason: TemplateVexLoadReason) => void;
+  /** Whether the editor has unsaved changes (read when a proposal arrives). */
+  isDirty?: () => boolean;
 }
+
+/** Added to the «Aplicar» hint when the proposal sits on unsaved manual changes. */
+export const VEX_APPLY_INCLUDES_UNSAVED = 'Incluye tus cambios sin guardar.';
 
 /**
  * QUI-1199 (S9, D14) · «Diseñar con Vex» state an editor shares with the
@@ -38,6 +43,8 @@ export interface TemplateVexEditorBinding<T extends VexDesignDocument> {
  */
 export class TemplateVexSession<T extends VexDesignDocument> {
   private readonly before = signal<T | null>(null);
+  /** The editor had unsaved changes when the proposal arrived: Aplicar saves them too. */
+  private readonly unsavedBefore = signal(false);
 
   /** Summary of the proposal on screen, or null. */
   readonly proposal = signal<string | null>(null);
@@ -51,6 +58,14 @@ export class TemplateVexSession<T extends VexDesignDocument> {
 
   constructor(private readonly editor: TemplateVexEditorBinding<T>) {}
 
+  /**
+   * The «Aplicar» hint of the editor, saying when it also saves the manual
+   * changes made before the proposal (they are labeled as the Vex version).
+   */
+  applyHint(base: string): string {
+    return this.unsavedBefore() ? `${base} ${VEX_APPLY_INCLUDES_UNSAVED}`.trim() : base;
+  }
+
   mount(): void {
     this.mounted.set(true);
   }
@@ -62,6 +77,7 @@ export class TemplateVexSession<T extends VexDesignDocument> {
    */
   reset(): void {
     this.before.set(null);
+    this.unsavedBefore.set(false);
     this.proposal.set(null);
   }
 
@@ -70,12 +86,16 @@ export class TemplateVexSession<T extends VexDesignDocument> {
     if (event) {
       const current = this.editor.read();
       if (!current) return;
-      if (!this.before()) this.before.set(cloneDesignDocument(current));
+      if (!this.before()) {
+        this.unsavedBefore.set(this.editor.isDirty?.() ?? false);
+        this.before.set(cloneDesignDocument(current));
+      }
       this.proposal.set(event.summary);
       this.editor.load(cloneDesignDocument(event.document), 'preview');
       return;
     }
     this.proposal.set(null);
+    this.unsavedBefore.set(false);
     const before = this.before();
     if (!before) return;
     this.before.set(null);
@@ -89,6 +109,7 @@ export class TemplateVexSession<T extends VexDesignDocument> {
   apply(event: VexDesignApplyEvent<T>): void {
     const shown = this.previewing();
     this.before.set(null);
+    this.unsavedBefore.set(false);
     this.proposal.set(null);
     if (!shown) this.editor.load(cloneDesignDocument(event.document), 'apply');
   }
@@ -96,6 +117,7 @@ export class TemplateVexSession<T extends VexDesignDocument> {
   /** Panel `discardDraft`: an applied change reverted, or «Descartar todo». */
   discard(event: VexDesignDiscardEvent<T>): void {
     this.before.set(null);
+    this.unsavedBefore.set(false);
     this.proposal.set(null);
     this.editor.load(cloneDesignDocument(event.document), 'revert');
   }

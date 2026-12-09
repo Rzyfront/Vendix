@@ -637,14 +637,17 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   /** Where «Aplicar» leaves the template: only a draft stays «borrador». */
   protected readonly vexApplyHint = computed(() => {
     const status = this.draft.template()?.status;
-    return !status || status === 'DRAFT'
-      ? 'Al aplicarla se guarda como borrador con su versión en el historial: envíala a Meta para aprobarla.'
-      : 'Al aplicarla se guarda con su versión en el historial y conserva su estado: envíala a Meta para que la revise de nuevo.';
+    return this.vex.applyHint(
+      !status || status === 'DRAFT'
+        ? 'Al aplicarla se guarda como borrador con su versión en el historial: envíala a Meta para aprobarla.'
+        : 'Al aplicarla se guarda con su versión en el historial y conserva su estado: envíala a Meta para que la revise de nuevo.',
+    );
   });
   /** The bubble shows a pending Vex proposal before the person decides (D14). */
   protected readonly vex = new TemplateVexSession<WaTemplateDraftDocument>({
     read: () => ({ design: this.draft.design(), variable_bindings: this.draft.bindingsPayload() }),
     load: (document) => this.draft.applyDocument(document),
+    isDirty: () => this.draft.dirty(),
   });
   /** S9: whatever Vex proposes goes through Meta's approval again before it can be sent. */
   protected readonly vexCopy = computed<VexDesignChatCopy>(() => ({
