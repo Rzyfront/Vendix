@@ -66,6 +66,7 @@ import type {
 import { FiscalBillingAdminService } from '../../../../subscriptions/services/fiscal-billing-admin.service';
 import { PlatformInvoiceNoteModalComponent } from '../platform-invoice-note-modal/platform-invoice-note-modal.component';
 import { PlatformInvoiceNotesSectionComponent } from '../platform-invoice-notes-section/platform-invoice-notes-section.component';
+import { PlatformRadianCardComponent } from '../platform-radian-card/platform-radian-card.component';
 import {
   transmissionStatusBadgeClasses,
   transmissionStatusLabel,
@@ -107,6 +108,7 @@ interface NormalizedWithholding {
     ResponsiveDataViewComponent,
     PlatformInvoiceNoteModalComponent,
     PlatformInvoiceNotesSectionComponent,
+    PlatformRadianCardComponent,
   ],
   template: `
     <app-modal
@@ -193,6 +195,11 @@ interface NormalizedWithholding {
               </p>
             </div>
           </div>
+
+          <!-- ── ACEPTACIÓN RADIAN (QUI-1188): solo factura aceptada con CUFE ── -->
+          @if (radianTransmissionId(); as radianId) {
+            <app-platform-radian-card [transmissionId]="radianId" />
+          }
 
           <!-- ── ESTADOS FISCALES CRUDOS (incluye contabilidad) ── -->
           @if (fiscalCells().length > 0) {
@@ -651,11 +658,17 @@ export class PlatformInvoiceDetailModalComponent {
     () => this.invoiceKind() === 'platform' && this.transmissionId() !== null,
   );
 
-  // Eventos RADIAN: no se ofrecen en este riel (QUI-913). `dian_document_events`
-  // cuelga de `invoices` y las facturas de plataforma viven en
-  // `fiscal_transmissions`, así que registrar o listar fallaba siempre. Se
-  // quitaron el botón, la tarjeta de aceptación y el historial; vuelven cuando
-  // exista un modelo de eventos ligado a la transmisión.
+  /**
+   * QUI-1188: la tarjeta «Aceptación RADIAN» se monta solo sobre un documento
+   * de plataforma aceptado con CUFE. Si resulta ser una nota o un documento
+   * soporte, el backend lo rechaza y la tarjeta no se pinta.
+   */
+  readonly radianTransmissionId = computed<number | null>(() => {
+    const t = this.transmission();
+    return this.canUsePlatformActions() && t?.dian_status === 'accepted' && !!t?.cufe
+      ? this.transmissionId()
+      : null;
+  });
 
   /**
    * AC1: credit/debit note actions exist only on an accepted sales invoice with
