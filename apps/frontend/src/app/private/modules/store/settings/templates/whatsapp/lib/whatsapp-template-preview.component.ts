@@ -30,7 +30,7 @@ interface PreviewCard {
   format: 'IMAGE' | 'VIDEO';
   url: string;
   text: string;
-  /** `text` with WhatsApp's formatting (r4 H8). */
+  /** `text` with WhatsApp's formatting. */
   segments: WaTextSegment[];
   buttons: PreviewButton[];
 }

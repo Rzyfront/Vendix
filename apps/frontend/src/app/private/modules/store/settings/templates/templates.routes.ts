@@ -51,7 +51,7 @@ export const TEMPLATES_TABS: ModuleTab[] = [
  * `email/new` and `whatsapp/new` are the `:id` route with the id `new`, not a
  * sibling route: the first save moves the URL to the new id with `replaceUrl`
  * and Angular reuses the editor (same route config), so the designer and the
- * Vex conversation survive while the title follows the id (H18, D100).
+ * Vex conversation survive while the title follows the id (D100).
  */
 const editorTitle =
   (whenNew: string, whenSaved: string): ResolveFn<string> =>
@@ -71,7 +71,7 @@ export const TEMPLATES_ROUTES: Routes = [
   // The editors paint their own sticky header: they are SIBLINGS of the
   // shell (inside it two sticky headers would stack, see invoicing.routes).
   // The tab guard still closes them to a role that cannot open the tab.
-  // r4 H19 · without an id, `library` is not a format type: back to the list.
+  // Without an id, `library` is not a format type: back to the list.
   { path: 'print/library', pathMatch: 'full', redirectTo: 'print' },
   {
     path: 'print/library/:id',

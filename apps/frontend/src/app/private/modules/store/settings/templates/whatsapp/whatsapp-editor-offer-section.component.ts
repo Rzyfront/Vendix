@@ -5,7 +5,7 @@ import { WA_TEMPLATE_SPECIAL_LIMITS } from '../../../../../../shared/constants/w
 import type { FieldErrorFn } from './whatsapp-editor.model';
 
 /**
- * QUI-1199 (H27) · «Oferta por tiempo limitado» card of the WhatsApp editor:
+ * QUI-1199 · «Oferta por tiempo limitado» card of the WhatsApp editor:
  * the offer title and its countdown. The page owns the values.
  */
 @Component({

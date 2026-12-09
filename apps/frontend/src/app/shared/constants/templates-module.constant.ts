@@ -11,7 +11,7 @@ export const TEMPLATES_CHANNELS: readonly TemplatesChannel[] = ['print', 'email'
 
 export const TEMPLATES_ROUTE = '/admin/settings/templates';
 
-/** Where the print formats are edited, as the menu names it (r6 H11: the old «Hub» no longer exists). */
+/** Where the print formats are edited, as the menu names it (the old «Hub» no longer exists). */
 export const PRINT_FORMATS_MENU_PATH = 'Configuración → Plantillas → Formatos de impresión';
 
 /** Absolute URL of a channel tab, or of one of its templates (`'new'` opens a blank one). */
@@ -57,9 +57,9 @@ export const TEMPLATES_MANAGE_PERMISSIONS: Readonly<Record<TemplatesChannel, rea
 
 /**
  * Read permission of each tab (D3, D42): the module permission or the old one
- * of the channel, the same pair its API accepts. H7: the old print API also
+ * of the channel, the same pair its API accepts. The old print API also
  * accepted `invoicing:read` and the WhatsApp one `store:crm_campaigns:send`, so
- * those open the tab for reading too (never for managing). r6 H10: managing a
+ * those open the tab for reading too (never for managing). Managing a
  * channel also reads it, as the API accepts.
  */
 export const TEMPLATES_READ_PERMISSIONS: Readonly<Record<TemplatesChannel, readonly string[]>> = {

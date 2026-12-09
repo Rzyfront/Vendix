@@ -207,7 +207,7 @@ function legacyMirror(
  * the paper of the POS ticket. Only those prints feed the dialog reading (QUI-951).
  */
 /**
- * QUI-1199 (r2 H11, D107) · Sandbox of the hidden print iframe: no scripts,
+ * QUI-1199 (D107) · Sandbox of the hidden print iframe: no scripts,
  * forms or popups. `allow-same-origin` lets the parent write the document and
  * call print(); `allow-modals` is what lets print() start (without it the
  * browser ignores the call). No printed document needs scripts.
@@ -708,7 +708,7 @@ export class DocumentPrintService {
   ): Promise<void> {
     const normalizedCopies = this.normalizeGatewayCopies(copies);
     const prepared = this.prepareGatewayHtml(documentHtml, normalizedCopies);
-    // `detectDialog: false` (QUI-1199 r3 H1): a print launched from the template
+    // `detectDialog: false`: a print launched from the template
     // editor (test print, «Guardar como PDF») is not a cashier's reading of how
     // this device prints, so it must not feed `printDialogDetector`.
     if (options.detectDialog === false) {
@@ -772,7 +772,7 @@ export class DocumentPrintService {
     options: { detectDialog?: boolean } = {},
   ): Promise<void> {
     const iframe = window.document.createElement('iframe');
-    // QUI-1199 (r2 H11, D107): print HTML can come from an organization or from
+    // QUI-1199 (D107): print HTML can come from an organization or from
     // Vex. No scripts, forms or popups run in it; `allow-same-origin` lets the
     // parent read the document and call print(), `allow-modals` allows the
     // print dialog. Set BEFORE the iframe is attached.

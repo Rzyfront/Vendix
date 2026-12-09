@@ -29,7 +29,7 @@ const MM_PER_PX = 25.4 / 96;
  * HTML of `POST :formatType/preview`, the same composer the render prints
  * (`preview-render-parity.spec.ts`); this component only frames it:
  *
- * - the paper at its real size (mm), with a millimetre ruler and zoom 50–200 %;
+ * - the paper at its real size (mm), with a millimetre ruler and zoom 25–200 %;
  * - the margins of the print geometry (`resolvePrintGeometry`, the same kernel
  *   as the backend) drawn as guides, and the non printable band of a roll;
  * - «Ver impresión / Ver variables» (dummy vs tokenized render);
@@ -333,7 +333,7 @@ export class PrintPaperPreviewComponent {
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly viewport = viewChild<ElementRef<HTMLElement>>('viewport');
-  /** `openToken` the zoom was last fitted for (r3 H15): once per editor that opens. */
+  /** `openToken` the zoom was last fitted for: once per editor that opens. */
   private fittedToken = 0;
 
   constructor() {
@@ -446,7 +446,7 @@ export class PrintPaperPreviewComponent {
     const doc = iframe.contentDocument;
     if (!doc?.documentElement) return;
 
-    // r7 H4 · the iframe is reused for every render: the root's scrollHeight
+    // The iframe is reused for every render: the root's scrollHeight
     // is never under the iframe's own height, so measuring it as it is would
     // only ever grow the roll. Collapse it first; the content sets the height.
     iframe.style.height = '0px';
@@ -459,7 +459,7 @@ export class PrintPaperPreviewComponent {
     if (height > 0) iframe.style.height = `${Math.ceil(height)}px`;
 
     // The iframe does not inherit the app's CSS variables: the hover outline
-    // takes the brand's primary color from the host (r4 H12).
+    // takes the brand's primary color from the host.
     const primary = getComputedStyle(this.host.nativeElement).getPropertyValue('--color-primary').trim() || 'currentColor';
     const style = doc.createElement('style');
     style.textContent = `

@@ -66,7 +66,7 @@ type PrintCard =
   | { kind: 'format'; ref: string; row: TemplatesPrintFormatRow }
   | { kind: 'template'; ref: string; row: TemplatesPrintTemplateRow };
 
-/** A switch-off that waits for confirmation (r2 H17). */
+/** A switch-off that waits for confirmation. */
 type PendingOff =
   | { kind: 'deactivate'; format: TemplatesPrintFormatRow }
   | { kind: 'gateway'; format: TemplatesPrintFormatRow }
@@ -365,7 +365,7 @@ export class PrintTemplatesListPage {
   protected readonly previewOpen = signal(false);
   protected readonly previewRequest = signal<TemplatePreviewRequest | null>(null);
   protected readonly assigning = signal<TemplatesPrintTemplateRow | null>(null);
-  /** A switch-off waiting for the person to confirm: it changes what the cash register prints (r2 H17). */
+  /** A switch-off waiting for the person to confirm: it changes what the cash register prints. */
   protected readonly pendingOff = signal<PendingOff | null>(null);
   protected readonly createOpen = signal(false);
   protected readonly createFormat = signal<PrintFormatType | null>(null);
@@ -543,7 +543,7 @@ export class PrintTemplatesListPage {
   protected async runBulkAction(action: string): Promise<void> {
     if ((action !== 'gateway-on' && action !== 'gateway-off') || this.bulkBusy()) return;
     if (action === 'gateway-off') {
-      // Turning it off changes what every listed format prints: confirm first (r2 H17).
+      // Turning it off changes what every listed format prints: confirm first.
       const formats = this.gatewayTargets().filter((format) => format.gateway_enabled);
       if (formats.length > 0) this.pendingOff.set({ kind: 'bulk-gateway', formats });
       return;
@@ -711,7 +711,7 @@ export class PrintTemplatesListPage {
    * Cache key of a thumbnail: the template's own version plus a fingerprint of
    * the store data every render prints (logo, fiscal data), so changing them
    * refreshes the thumbnails of the session and a null `updated_at` (a factory
-   * format) does not freeze them (QUI-1199 r3 H22).
+   * format) does not freeze them.
    */
   protected thumbnailKey(card: PrintCard): string {
     return `print:${card.ref}:${card.row.updated_at ?? 'sin-version'}:${this.printConfigVersion()}`;

@@ -31,7 +31,7 @@ const PRINTABLE_OPTIONS: Record<string, readonly { mm: number; label: string }[]
   ],
 };
 
-/** Sentence case, no abbreviations (QUI-1199 r1 H21). */
+/** Sentence case, no abbreviations. */
 const PAPER_FORMAT_OPTIONS: SelectorOption[] = [
   { value: 'thermal_80', label: 'Rollo térmico de 80 mm (POS estándar)' },
   { value: 'thermal_58', label: 'Rollo térmico de 58 mm (POS compacto)' },
@@ -430,7 +430,7 @@ export class PrintPaperPanelComponent {
     this.definitionChanged.emit(next);
   }
 
-  /** Typed bridge from the selector (r7 H23: no `$any`): only a listed paper is applied. */
+  /** Typed bridge from the selector (no `$any`): only a listed paper is applied. */
   onFormatChange(value: string | number | null): void {
     const option = this.paperFormatOptions.find((o) => o.value === value);
     if (option) this.setFormat(option.value as PrintPaperFormat);

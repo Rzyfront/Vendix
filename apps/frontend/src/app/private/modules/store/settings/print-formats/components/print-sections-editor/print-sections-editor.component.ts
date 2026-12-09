@@ -31,7 +31,7 @@ import {
         </div>
       </div>
 
-      <!-- QUI-1199 (r3 H4): the logo and the company data open their properties
+      <!-- QUI-1199: the logo and the company data open their properties
            from here too, so the keyboard reaches what a click on the paper opens. -->
       @if (hasLogo() || hasCompanyFields()) {
         <div class="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface p-3" data-testid="print-brand-blocks">
@@ -100,7 +100,7 @@ import {
                 >
                   <app-icon name="grip-vertical" [size]="14"></app-icon>
                 </button>
-                <!-- Move buttons: 24 px targets side by side (WCAG 2.5.8, r7 H19) -->
+                <!-- Move buttons: 24 px targets side by side (WCAG 2.5.8) -->
                 <div class="flex items-center gap-0.5 shrink-0">
                   <button
                     type="button"
@@ -366,14 +366,14 @@ export class PrintSectionsEditorComponent {
   readonly facade = inject(PrintFormatsFacade);
 
   /**
-   * QUI-1199 (r1 H5): a read-only template (no permission, or one the store
+   * QUI-1199: a read-only template (no permission, or one the store
    * may not edit) can be read but nothing here changes the draft.
    */
   readonly readOnly = input(false);
 
   /**
    * A block or field asked for its properties (the editor opens its Diseño tab,
-   * the same panels a click on the paper opens). QUI-1199 (r3 H4).
+   * the same panels a click on the paper opens). QUI-1199.
    */
   readonly propertiesRequested = output<void>();
 
@@ -463,7 +463,7 @@ export class PrintSectionsEditorComponent {
       return def;
     });
     // A rejected change (the POS legend cannot be hidden) leaves the draft as it
-    // was: the switch must not keep showing what did not happen (r3 H3).
+    // was: the switch must not keep showing what did not happen.
     if (!applied) {
       toggle?.isOn.set(this.sections().find((item) => item.id === sectionId)?.enabled ?? !enabled);
     }
@@ -605,7 +605,7 @@ export class PrintSectionsEditorComponent {
       } as any);
       return def;
     });
-    // Rejected (the legend of the POS ticket): the box goes back to checked (r3 H3).
+    // Rejected (the legend of the POS ticket): the box goes back to checked.
     if (!applied && event) (event.target as HTMLInputElement).checked = true;
   }
 

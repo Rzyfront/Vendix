@@ -110,7 +110,7 @@ export class TemplateAssignmentService {
           .pipe(
             map((res) =>
               (res.data ?? [])
-                // QUI-1199 (H3): a switched-off template resolves to nothing, so it is not offered.
+                // QUI-1199: a switched-off template resolves to nothing, so it is not offered.
                 .filter((row) => row.status === 'APPROVED' && !row.send_blocker && row.is_active !== false)
                 .filter(
                   (row) =>

@@ -21,7 +21,7 @@ import {
 const USE_ACTION = { id: 'use', label: 'Usar esta plantilla', icon: 'download' };
 
 /**
- * QUI-1199 (r5 H8) · «Usar otra plantilla» of the print editor: the templates
+ * QUI-1199 · «Usar otra plantilla» of the print editor: the templates
  * of the library for this format as cards (same pieces as the list). Picking
  * one rewrites what the store prints, so it asks first, with the words of the
  * list and a warning when the editor holds unsaved changes.

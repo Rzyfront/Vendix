@@ -162,7 +162,7 @@ export class PrintCustomTemplatePanelComponent {
   }
 
   /**
-   * Closes the list when focus leaves both the editor and the list (r7 H23:
+   * Closes the list when focus leaves both the editor and the list (
    * no timer). Moving into the list (click or Tab) keeps it open, so a
    * suggestion can be picked with the mouse or the keyboard.
    */
@@ -199,7 +199,7 @@ export class PrintCustomTemplatePanelComponent {
     }
   }
 
-  /** r5 H26: going back to blocks deletes what was written, so it asks first. */
+  /** Going back to blocks deletes what was written, so it asks first. */
   async clearTemplate(): Promise<void> {
     const confirmed = await this.dialog.confirm({
       title: 'Volver a modo estructurado',

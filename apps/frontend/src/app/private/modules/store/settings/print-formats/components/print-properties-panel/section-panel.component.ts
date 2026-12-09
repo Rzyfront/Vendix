@@ -116,7 +116,7 @@ const SECTION_TYPES: ReadonlyArray<string> = [
             </div>
           </div>
 
-          <!-- Font size / weight of this block only (r3 H4) -->
+          <!-- Font size / weight of this block only -->
           <div class="grid grid-cols-2 gap-2">
             <div>
               <label class="block text-[11px] font-medium text-text-secondary mb-1" for="print-section-font-size">
@@ -187,7 +187,7 @@ const SECTION_TYPES: ReadonlyArray<string> = [
             </button>
             @if (removal() === 'hide') {
               <!-- A store format keeps the sections of its base: a removed one comes
-                   back with the overrides merge, so it is hidden instead (r3 H16). -->
+                   back with the overrides merge, so it is hidden instead. -->
               <button
                 type="button"
                 (click)="hide()"
@@ -266,7 +266,7 @@ export class PrintSectionPanelComponent {
   /**
    * `hide` in a format of the store (its sections come from the base and a
    * removed one returns with the overrides merge, E-P11); `delete` in a
-   * library template, which really owns its list (r3 H16).
+   * library template, which really owns its list.
    */
   readonly removal = input<'hide' | 'delete'>('delete');
   protected readonly confirmingRemove = signal(false);
@@ -377,7 +377,7 @@ export class PrintSectionPanelComponent {
     const s = this.section();
     if (!s) return;
     const id = this.sectionId();
-    // Clones, so renumbering never mutates the objects of the draft signal (r3 H16).
+    // Clones, so renumbering never mutates the objects of the draft signal.
     const sections = this.cloneSections();
     const idx = sections.findIndex((sec) => sec.id === id);
     if (idx < 0) return;

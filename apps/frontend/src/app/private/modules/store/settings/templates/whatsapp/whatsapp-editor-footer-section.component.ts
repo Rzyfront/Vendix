@@ -4,7 +4,7 @@ import { InputComponent } from '../../../../../../shared/components/input/input.
 import { WA_TEMPLATE_LIMITS } from '../../../../../../shared/constants/whatsapp-templates';
 import type { FieldErrorFn } from './whatsapp-editor.model';
 
-/** QUI-1199 (H27) · Optional «Pie de mensaje» card of the standard WhatsApp format. */
+/** QUI-1199 · Optional «Pie de mensaje» card of the standard WhatsApp format. */
 @Component({
   selector: 'app-wa-footer-section',
   standalone: true,

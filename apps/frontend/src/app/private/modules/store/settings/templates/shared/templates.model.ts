@@ -81,7 +81,6 @@ export interface TemplatesListResponse {
   whatsapp?: TemplatesWhatsappRow[];
 }
 
-/** Same values as `template_versions.source` (D39). */
 /** What `POST :channel/:ref/duplicate` answers: the new template (its id opens its editor). */
 export interface TemplateDuplicate {
   id: number;
@@ -94,6 +93,7 @@ export interface TemplateEmailPreview {
   preheader?: string;
 }
 
+/** Same values as `template_versions.source` (D39). */
 export type TemplateVersionSource = 'original' | 'manual' | 'vex' | 'restore' | 'factory';
 
 export interface TemplateVersionSummary {

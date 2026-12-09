@@ -56,7 +56,7 @@ export class TemplateVexSession<T extends VexDesignDocument> {
   }
 
   /**
-   * Another template opens in the same editor (r6 H12): a proposal on screen
+   * Another template opens in the same editor: a proposal on screen
    * belonged to the previous one, so it is dropped without loading anything
    * back into the editor (the new template loads its own document).
    */

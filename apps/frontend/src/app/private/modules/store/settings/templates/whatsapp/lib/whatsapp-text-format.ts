@@ -1,5 +1,5 @@
 /**
- * QUI-1199 (r4 H8) · WhatsApp's text formatting, as the phone shows it:
+ * QUI-1199 · WhatsApp's text formatting, as the phone shows it:
  * `*negrita*`, `_cursiva_`, `~tachado~` and ```` ```monoespaciado``` ````.
  *
  * A pure parser into styled segments that the preview paints with `@for`

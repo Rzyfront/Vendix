@@ -68,7 +68,7 @@ export interface TemplateVariableIssue {
   column: number;
   message: string;
   /**
-   * H10 · true when the same invalid variable is already in the saved content
+   * True when the same invalid variable is already in the saved content
    * the editor opened (the baseline): shown as a warning, never blocks a save.
    */
   legacy?: boolean;
@@ -76,7 +76,7 @@ export interface TemplateVariableIssue {
 
 export interface TemplateVariableValidation {
   valid: boolean;
-  /** The first 50 issues, new ones first (r7 H1). */
+  /** The first 50 issues, new ones first. */
   issues: TemplateVariableIssue[];
   /** How many issues there are in total, shown or not. */
   issues_total?: number;
@@ -104,7 +104,7 @@ export interface TemplateVariableValidationRequest extends TemplateVariableCatal
   definition?: Record<string, unknown>;
   bindings?: { field: string; token: string }[];
   /**
-   * H10 · the saved content the editor opened. The backend flags the invalid
+   * The saved content the editor opened. The backend flags the invalid
    * variables that are already in it as `legacy`, so an old invalid variable
    * does not block saving something else.
    */

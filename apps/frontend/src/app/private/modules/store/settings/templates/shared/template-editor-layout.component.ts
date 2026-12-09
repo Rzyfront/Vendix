@@ -44,7 +44,7 @@ export type TemplateEditorMobileView = 'edit' | 'preview';
 export const TEMPLATE_EDITOR_SAVE_ACTION = 'save';
 
 /**
- * QUI-1199 r4 H2 · Why Guardar (and every action that saves first) waits while
+ * QUI-1199 · Why Guardar (and every action that saves first) waits while
  * a Vex proposal is on screen: saving it would skip «Aplicar o Descartar».
  */
 export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Vex primero.';
@@ -320,11 +320,11 @@ export class TemplateEditorLayoutComponent {
   readonly variableIssues = input<TemplateVariableIssue[]>([]);
   /** Side panel that lists the variables; «Ver variables» opens it. */
   readonly variablesPanelId = input('variables');
-  /** True while Vex has a proposal waiting for Aplicar / Descartar: Guardar waits (r4 H2). */
+  /** True while Vex has a proposal waiting for Aplicar / Descartar: Guardar waits. */
   readonly vexProposalPending = input(false);
 
   /**
-   * Open side panel id, or null. Controlled by the page (r5 H7): the layout
+   * Open side panel id, or null. Controlled by the page: the layout
    * never writes it, it asks through `sidePanelChange` and the page decides
    * (a paywalled «Diseñar con Vex» stays closed instead of leaving an empty
    * panel behind the plan notice).
@@ -387,7 +387,7 @@ export class TemplateEditorLayoutComponent {
   protected readonly blockingIssues = computed(() => this.variableIssues().filter((issue) => !issue.legacy));
   protected readonly blockingKeys = computed(() => uniqueKeys(this.blockingIssues()));
 
-  /** Variables the saved template already had: they never block (r5 H10), so they get a calm note. */
+  /** Variables the saved template already had: they never block, so they get a calm note. */
   protected readonly legacyIssues = computed(() => this.variableIssues().filter((issue) => issue.legacy));
   protected readonly legacyKeys = computed(() => uniqueKeys(this.legacyIssues()));
 

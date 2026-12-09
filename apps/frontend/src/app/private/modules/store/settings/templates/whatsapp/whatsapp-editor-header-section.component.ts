@@ -15,7 +15,7 @@ import {
 import type { FieldErrorFn, HeaderKind, MediaFormat } from './whatsapp-editor.model';
 
 /**
- * QUI-1199 (H27) · «Encabezado» card of the WhatsApp editor: kind (none, text
+ * QUI-1199 · «Encabezado» card of the WhatsApp editor: kind (none, text
  * or media), the text with its example and bound data, or the media file.
  * It keeps no state: the page owns the values and writes what this emits.
  */

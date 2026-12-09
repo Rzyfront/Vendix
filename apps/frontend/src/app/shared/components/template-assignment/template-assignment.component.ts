@@ -163,7 +163,7 @@ export class TemplateAssignmentComponent {
   /**
    * The link goes to the channel tab of Configuración → Plantillas, whose guard
    * sends a role without access to another tab in silence: the link is shown
-   * only when that tab opens (H21).
+   * only when that tab opens.
    */
   canOpenTab(channel: TemplateChannel): boolean {
     return canOpenModuleTab(

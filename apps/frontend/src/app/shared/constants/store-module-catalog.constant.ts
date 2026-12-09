@@ -437,7 +437,7 @@ export const ORG_MODULE_ROUTES: Record<string, string[]> = {
 };
 
 /**
- * QUI-1199 (r2 H26): modules whose screen moved into Configuración → Plantillas.
+ * QUI-1199: modules whose screen moved into Configuración → Plantillas.
  * Vexi and the catalog navigate straight to the new URL instead of bouncing
  * through the legacy redirect. `MODULE_ROUTES` keeps the legacy path on purpose:
  * it is also the route-to-key index of the URL guard (longest prefix wins), and

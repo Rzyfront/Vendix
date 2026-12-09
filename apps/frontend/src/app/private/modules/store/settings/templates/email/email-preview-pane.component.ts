@@ -31,7 +31,7 @@ const PREVIEW_FRAME_VIEWPORT_RATIO = 0.7;
 
 /**
  * Scale that makes a preview `width` px wide fit the `available` px of its
- * column (H4, D104): never enlarges, rounds down to whole percent so the
+ * column (D104): never enlarges, rounds down to whole percent so the
  * scaled frame never overflows by a fraction, and stays at 1 until the column
  * has been measured.
  */
@@ -48,7 +48,7 @@ export function emailPreviewScale(available: number, width: number): number {
  *
  * The page owns the render request; this pane only shows its result.
  *
- * r5 H14 · Every render replaces the `srcdoc`, which reloads the frame at the
+ * Every render replaces the `srcdoc`, which reloads the frame at the
  * top. The frame is sandboxed WITHOUT `allow-scripts` (nothing in the email
  * runs) and with `allow-same-origin` only so the pane can read and put back
  * the scroll of the email; a new render opens where the person was reading.
@@ -187,7 +187,7 @@ export class EmailPreviewPaneComponent {
     this.sanitizer.bypassSecurityTrustHtml(this.preview()?.body_html ?? ''),
   );
 
-  /** Scroll of the email in the frame (r5 H14); a new render starts there. */
+  /** Scroll of the email in the frame; a new render starts there. */
   private scrollY = 0;
 
   /** Puts the email back where it was and follows its scroll. */
@@ -199,7 +199,7 @@ export class EmailPreviewPaneComponent {
   }
 
   constructor() {
-    // H4 (D104): the preview scales to the width of its column; the observer
+    // D104: the preview scales to the width of its column; the observer
     // follows the box (it only exists once there is a preview) and is released
     // with it and with the pane.
     effect((onCleanup) => {

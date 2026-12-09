@@ -30,7 +30,7 @@ export class PrintTemplateDesignChatService extends VexDesignChatHttpTransport {
   }
 
   /**
-   * QUI-1199 (r2 H1, D101): with a library template open (`print/library/:id`)
+   * QUI-1199 (D101): with a library template open (`print/library/:id`)
    * the intent carries its `template_id`, so the backend treats the draft as
    * that template and not as overrides of the store format. A format of the
    * store sends no `template_id`.

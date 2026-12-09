@@ -399,7 +399,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly backRoute = BACK_ROUTE;
   protected readonly editTabs = EDIT_TABS;
   /**
-   * r6 H17 · Structured blocks have no text to click: a variable only goes in
+   * Structured blocks have no text to click: a variable only goes in
    * a «Texto personalizado» block or in the «Plantilla personalizada».
    */
   protected readonly printNoTargetHint =
@@ -431,7 +431,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
         if (reason === 'preview' || reason === 'apply') this.vexRejection.set('');
         return;
       }
-      // QUI-1199 (r3 H5): the draft refused the proposal (it hides the POS
+      // QUI-1199: the draft refused the proposal (it hides the POS
       // legend). It is not a proposal anymore: Aplicar would save a version
       // identical to the previous one.
       if (reason === 'preview' || reason === 'apply') {
@@ -501,8 +501,8 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     if (!this.canManage()) return false;
     const template = this.facade.editingTemplate();
     if (template) return template.editable;
-    // A format printed from its own module is not edited here, not even by URL (D17, r3 H17);
-    // and nothing is editable until it opened (r5 H20).
+    // A format printed from its own module is not edited here, not even by URL (D17);
+    // and nothing is editable until it opened.
     return !!this.facade.selectedFormatDetail() && !this.notEditableHere();
   });
 
@@ -530,7 +530,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     const formatType = this.facade.editorFormatType();
     const draft = this.facade.draftDefinition();
     if (!formatType || !draft) return null;
-    // What the editor opened (or last saved) is the baseline (r3 H10): a variable
+    // What the editor opened (or last saved) is the baseline: a variable
     // already in it only warns, so only what the person adds blocks the save.
     const baseline = this.facade.baselineDefinition();
     return {
@@ -552,7 +552,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly saveBlockedReason = computed(() => {
     if (!this.canManage()) return 'No tienes permiso para cambiar plantillas.';
     if (!this.canEdit()) return 'Esta plantilla es de solo lectura: duplícala para editarla.';
-    // r4 H2 · a proposal on screen is not the template yet: Aplicar or Descartar first.
+    // A proposal on screen is not the template yet: Aplicar or Descartar first.
     if (this.vex.previewing()) return VEX_PROPOSAL_PENDING_REASON;
     const blockers = this.facade.saveBlockers();
     if (blockers.length) return blockers[0];
@@ -561,7 +561,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   /**
    * Why the print actions are off, or '' when the paper shows the current
-   * draft (r2 H7): a print would otherwise send the previous render.
+   * draft: a print would otherwise send the previous render.
    */
   protected readonly printBlockedReason = computed(() => {
     if (!this.facade.previewHtml()) return 'Espera a que cargue la vista previa.';
@@ -571,7 +571,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     if (this.facade.previewConfigError()) {
       return 'La vista previa no se pudo actualizar: corrige el papel o la plantilla para imprimir lo que ves.';
     }
-    // r5 H4: any other failure (server, network): the paper is not the draft.
+    // Any other failure (server, network): the paper is not the draft.
     if (this.facade.previewError()) {
       return 'La vista previa no se pudo generar: usa «Reintentar» en el papel para imprimir lo que ves.';
     }
@@ -582,7 +582,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   });
 
   /**
-   * The lasting reasons the print actions are off, shown as text (r7 H19): a
+   * The lasting reasons the print actions are off, shown as text: a
    * `title` is never seen on a touch screen. The brief "wait for the preview"
    * states stay in the tooltip so the note does not flash while typing.
    */
@@ -594,7 +594,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     const reason = this.printBlockedReason();
     const blocked = reason !== '';
-    // In direct print the browser has no destination to pick: the PDF would go to the printer (r3 H1).
+    // In direct print the browser has no destination to pick: the PDF would go to the printer.
     const pdfOff = blocked || this.directPrint();
     return [
       {
@@ -625,10 +625,10 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly directPrintNote = DIRECT_PRINT_NOTE;
 
   protected readonly menuActions = computed<TemplateCardAction[]>(() => {
-    // r5 H19: without a template there is nothing to restore, copy or swap.
+    // Without a template there is nothing to restore, copy or swap.
     if (this.error()) return [{ id: 'back', label: 'Volver a plantillas', icon: 'arrow-left' }];
     const actions: TemplateCardAction[] = [{ id: 'history', label: 'Historial', icon: 'history' }];
-    // r5 H27: the same words as the confirmation. A format goes back to Vendix's standard; a
+    // The same words as the confirmation. A format goes back to Vendix's standard; a
     // template of the library has no factory, so it goes back to the first version it saved.
     if (this.canEdit()) {
       actions.push({
@@ -645,7 +645,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
           : { id: 'duplicate', label: 'Duplicar en la tienda', icon: 'copy' },
       );
     }
-    // r5 H8: swapping the template rewrites the format, so it needs edit rights here.
+    // Swapping the template rewrites the format, so it needs edit rights here.
     if (this.canEdit() && this.isFormat()) actions.push({ id: 'library', label: 'Usar otra plantilla', icon: 'book-open' });
     return actions;
   });
@@ -663,7 +663,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly vexKind = computed(() => this.facade.editorFormatType());
   /**
    * Conversation of the template on screen: two library templates of one format
-   * share the API kind but never a conversation (r6 H12).
+   * share the API kind but never a conversation.
    */
   protected readonly vexThread = computed(() => {
     const target = this.target();
@@ -743,7 +743,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   /**
    * Only a person who can save has something to lose: a read-only ticket the
-   * editor repaired on open is not «sin guardar» (r3 H14).
+   * editor repaired on open is not «sin guardar».
    */
   protected readonly unsavedChanges = computed(() => this.canEdit() && this.facade.isDirty());
 
@@ -753,10 +753,10 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   protected async open(target: EditorTarget): Promise<void> {
     this.facade.clearSelection();
-    // A proposal of the previous template must not stay over this one (r6 H12).
+    // A proposal of the previous template must not stay over this one.
     this.vex.reset();
     this.vexRejection.set('');
-    // r5 H19: «Reintentar» cannot fix an address that points to nothing: go back to the list.
+    // «Reintentar» cannot fix an address that points to nothing: go back to the list.
     if (target.kind === 'invalid') {
       this.toast.error('La dirección no corresponde a ninguna plantilla de impresión.');
       await this.router.navigateByUrl(BACK_ROUTE, { replaceUrl: true });
@@ -764,7 +764,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     }
     // An unknown format reaches the backend, whose 404 the editor shows.
     if (target.kind === 'format') {
-      // The list tells which formats are not edited here (D17): the facade loads it with the detail (r5 H20).
+      // The list tells which formats are not edited here (D17): the facade loads it with the detail.
       await this.facade.selectFormat(target.formatType as PrintFormatType);
     }
     else if (target.kind === 'template') await this.facade.openLibraryTemplate(target.id);
@@ -773,7 +773,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected async save(): Promise<void> {
     if (!this.canEdit()) return;
     // A pending variable check does not disable Guardar (it would flicker on
-    // every keystroke): wait for its answer and decide with it (r1 H22).
+    // every keystroke): wait for its answer and decide with it.
     await this.validation.settled();
     if (!this.canSave()) {
       const reason = this.saveBlockedReason();
@@ -832,7 +832,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     this.vexRejected = false;
     this.vex.apply(event);
     if (!this.canEdit()) return;
-    // The draft refused the proposal (r3 H5): there is nothing new to save.
+    // The draft refused the proposal: there is nothing new to save.
     if (this.vexRejected) return;
     await saveAppliedVexProposal({
       settled: () => this.validation.settled(),
@@ -853,7 +853,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   }
 
   protected onDefinitionChanged(definition: PrintFormatDefinition): void {
-    // A read-only template never becomes dirty (r1 H5).
+    // A read-only template never becomes dirty.
     if (!this.canEdit()) return;
     this.facade.updateDraftDefinition(() => definition);
   }
@@ -906,25 +906,25 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     }
   }
 
-  /** Same HTML as the paper (without its click bridge), to the browser dialog (D13, r1 H25). */
+  /** Same HTML as the paper (without its click bridge), to the browser dialog (D13). */
   private async printTest(): Promise<void> {
     if (this.printBlockedReason()) return;
     const html = this.facade.printableHtml();
     if (!html) return;
     try {
       // `detectDialog: false`: a print from the editor says nothing about how this
-      // device prints, so it must not feed the dialog reading the POS decides with (r3 H1).
+      // device prints, so it must not feed the dialog reading the POS decides with.
       await this.printService.printGatewayHtml(html, this.facade.draftDefinition()?.paper.copies ?? 1, {
         detectDialog: false,
       });
     } catch (error) {
-      // The print frame could not be prepared: say so instead of doing nothing (r6 H4).
+      // The print frame could not be prepared: say so instead of doing nothing.
       this.toast.error(parseApiError(error).userMessage);
     }
   }
 
   /**
-   * QUI-1199 (r2 H2, D102): the PDF is what gets printed. The same HTML goes
+   * QUI-1199 (D102): the PDF is what gets printed. The same HTML goes
    * through the same dialog as «Prueba de impresión», with `@page` at the paper
    * size; the person picks «Guardar como PDF» as the destination.
    */

@@ -26,7 +26,7 @@ const COLUMN_TEXT = (text: string) =>
 /**
  * Palette of the designer: MJML components labelled in Spanish. As the base
  * templates (`buildEmailBaseTemplates`), the button, the divider and the
- * footer take the store's primary color (r5 H18); without a valid one they
+ * footer take the store's primary color; without a valid one they
  * use the fallback green.
  */
 export function buildDesignerBlocks(brandColor?: string | null): readonly DesignerBlock[] {

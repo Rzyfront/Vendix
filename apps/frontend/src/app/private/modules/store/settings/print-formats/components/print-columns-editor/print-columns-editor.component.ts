@@ -210,7 +210,7 @@ import { enabledColumnsWidth } from '../../services/draft-save-blockers';
 export class PrintColumnsEditorComponent {
   readonly facade = inject(PrintFormatsFacade);
 
-  /** QUI-1199 (r1 H5): a read-only template can be read, never changed. */
+  /** QUI-1199: a read-only template can be read, never changed. */
   readonly readOnly = input(false);
 
   private update(updater: Parameters<PrintFormatsFacade['updateDraftDefinition']>[0]): void {

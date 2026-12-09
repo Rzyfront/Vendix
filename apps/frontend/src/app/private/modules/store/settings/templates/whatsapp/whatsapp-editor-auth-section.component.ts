@@ -5,7 +5,7 @@ import { WA_TEMPLATE_LIMITS } from '../../../../../../shared/constants/whatsapp-
 import type { FieldErrorFn } from './whatsapp-editor.model';
 
 /**
- * QUI-1199 (H27) · «Código de verificación» card of an authentication
+ * QUI-1199 · «Código de verificación» card of an authentication
  * template (Meta fixes its text). Its three settings are two-way models the
  * page binds to its own signals.
  */

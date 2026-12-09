@@ -809,7 +809,7 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   /**
    * The pending proposal travels to the editor to be seen in its preview (also
    * while Vex is building it); `null` once it can no longer be applied. Derived
-   * from the signal instead of emitted from an effect (QUI-1199 r6 H19); the
+   * from the signal instead of emitted from an effect; the
    * initial «nothing pending» is not an event.
    */
   readonly previewDraft = outputFromObservable<VexDesignPreviewEvent<T> | null>(
@@ -1482,7 +1482,7 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
     if (request !== this.poolRequest) return;
     const pool = report.ai_pool ?? null;
     this.aiPool.set(pool);
-    // A pause read from the pool sets the state; a later reading with the level back lifts it (H17).
+    // A pause read from the pool sets the state; a later reading with the level back lifts it.
     // A 429 from the backend wins over a reading that may lag: only «Recargar» or «Reintentar» lift that one.
     if (pool?.level === 'paused' && pool.source !== 'topup') {
       this.noBalance.set(pool.paused_message || 'Tu tienda alcanzó el tope de IA de su plan.');

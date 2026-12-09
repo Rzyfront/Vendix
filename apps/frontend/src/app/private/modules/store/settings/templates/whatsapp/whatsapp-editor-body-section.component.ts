@@ -10,7 +10,7 @@ import { WA_BINDING_OPTIONS } from './lib/whatsapp-template-drafts';
 import type { FieldErrorFn } from './whatsapp-editor.model';
 
 /**
- * QUI-1199 (H27) · «Cuerpo del mensaje» of the WhatsApp editor: the text with
+ * QUI-1199 · «Cuerpo del mensaje» of the WhatsApp editor: the text with
  * its counters and «Insertar variable», and one row per `{{n}}` with Meta's
  * example and the business data it receives. The page owns the values.
  */

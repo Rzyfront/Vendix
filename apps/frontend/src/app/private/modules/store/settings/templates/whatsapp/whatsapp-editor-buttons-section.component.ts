@@ -15,7 +15,7 @@ import type { FieldErrorFn } from './whatsapp-editor.model';
 export type ButtonTextKey = 'text' | 'url' | 'example' | 'phone_number';
 
 /**
- * QUI-1199 (H27) · «Botones» card of the WhatsApp editor (standard and
+ * QUI-1199 · «Botones» card of the WhatsApp editor (standard and
  * limited-time offer formats; the carousel keeps its own per card). It keeps
  * no state: the page owns the buttons and applies what this emits.
  */

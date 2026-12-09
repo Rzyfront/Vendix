@@ -188,7 +188,7 @@ export class PrintPropertiesPanelComponent {
   readonly availableTokens = input<PrintTokenDefinition[]>([]);
 
   /**
-   * QUI-1199 (r3 H16): a format of the store hides a block (its base brings a
+   * QUI-1199: a format of the store hides a block (its base brings a
    * removed one back); a library template deletes it.
    */
   readonly sectionRemoval = input<'hide' | 'delete'>('delete');
@@ -197,7 +197,7 @@ export class PrintPropertiesPanelComponent {
   readonly selectedRegion = input<CanvasRegion | null>(null);
 
   /**
-   * QUI-1199 (r1 H5): a read-only template shows its properties but nothing
+   * QUI-1199: a read-only template shows its properties but nothing
    * can be changed (its controls are disabled and no change is re-emitted).
    */
   readonly readOnly = input(false);

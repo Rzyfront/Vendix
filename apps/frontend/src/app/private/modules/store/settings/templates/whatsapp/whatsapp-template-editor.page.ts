@@ -115,7 +115,7 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
  * as the next `{{n}}` at the cursor and is bound to that data.
  *
  * The draft itself (form state, derived design, validation, save and submit)
- * lives in `WhatsappTemplateDraftStore`, provided per page (H14); this class is
+ * lives in `WhatsappTemplateDraftStore`, provided per page; this class is
  * the view and its wiring: layout, side panels, sample data, Vex and history.
  */
 @Component({
@@ -591,7 +591,7 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     if (this.draft.readOnly()) return [];
-    // r4 H2 · «Enviar a Meta» saves first: a Vex proposal on screen waits for Aplicar / Descartar.
+    // «Enviar a Meta» saves first: a Vex proposal on screen waits for Aplicar / Descartar.
     const reason = this.vex.previewing() ? VEX_PROPOSAL_PENDING_REASON : this.draft.submitBlockedReason();
     return [
       {
@@ -631,10 +631,10 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   ]);
   /**
    * Changes only when a template is loaded: the first save of a new one gives it
-   * an id without remounting the Vex panel (its chat and «Descartar» survive, H5).
+   * an id without remounting the Vex panel (its chat and «Descartar» survive).
    */
   protected readonly vexKind = signal(whatsappTemplateDesignKind(null));
-  /** Where «Aplicar» leaves the template: only a draft stays «borrador» (H24). */
+  /** Where «Aplicar» leaves the template: only a draft stays «borrador». */
   protected readonly vexApplyHint = computed(() => {
     const status = this.draft.template()?.status;
     return !status || status === 'DRAFT'
@@ -686,7 +686,7 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   async load(): Promise<void> {
     this.sidePanel.set(null);
     this.caret = null;
-    // r7 H5 · a Vex proposal belongs to the document it was made for: another
+    // A Vex proposal belongs to the document it was made for: another
     // template or a restore drops it, so Guardar is not left blocked by a
     // proposal the panel no longer offers and Descartar cannot undo a restore.
     this.vex.reset();
@@ -694,7 +694,7 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
     this.vexKind.set(whatsappTemplateDesignKind(this.draft.template()?.id));
   }
 
-  /** H30 · The field shows the normalized name that is saved, even when it equals the previous one. */
+  /** The field shows the normalized name that is saved, even when it equals the previous one. */
   protected onNameChange(value: string, field: InputComponent): void {
     const normalized = this.draft.setName(value);
     if (normalized === value) return;

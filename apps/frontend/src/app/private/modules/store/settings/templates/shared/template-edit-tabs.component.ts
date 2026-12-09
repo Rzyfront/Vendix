@@ -11,7 +11,7 @@ export interface TemplateEditTab<T extends string = string> {
 let nextTabsId = 0;
 
 /**
- * QUI-1199 (P15, r2 H18) · «Qué editar» card of the print and email editors:
+ * QUI-1199 (P15) · «Qué editar» card of the print and email editors:
  * the layer-4 tab strip (`app-scrollable-tabs`, `size="sm"`) in its WAI-ARIA
  * mode — one tab in the Tab order (roving tabindex), arrows / Inicio / Fin move
  * and select, and each tab is tied to the panel with `aria-controls` /

@@ -27,7 +27,7 @@ export const DEMO_SAMPLE_DATA: TemplateSampleData = { kind: 'demo' };
 
 /** Same permissions the API demands to preview with a real customer / order. */
 export const SAMPLE_CUSTOMER_PERMISSION = 'store:customers:read';
-/** Same list as the backend's `REAL_PRINT_DOCUMENT_PERMISSIONS` (r7 H11). */
+/** Same list as the backend's `REAL_PRINT_DOCUMENT_PERMISSIONS`. */
 export const REAL_PRINT_DOCUMENT_PERMISSIONS: readonly string[] = ['store:settings:read', 'store:settings:update', 'invoicing:read'];
 export const SAMPLE_ORDER_PERMISSION = 'store:orders:read';
 
@@ -135,7 +135,7 @@ export class TemplateSampleDataPickerComponent {
 
   private readonly auth = inject(AuthFacade);
   /**
-   * r4 H5 · real customers and orders are offered with the permission of that
+   * Real customers and orders are offered with the permission of that
    * data (the one `POST store/templates/variables/sample` demands), so the
    * picker never offers what the preview would answer with a 403.
    */
@@ -143,7 +143,7 @@ export class TemplateSampleDataPickerComponent {
     () => this.auth.isOwner() || this.auth.hasPermission(SAMPLE_CUSTOMER_PERMISSION),
   );
   /**
-   * r7 H11 · real documents of the print preview carry customer data: they are
+   * Real documents of the print preview carry customer data: they are
    * offered with the permissions the backend asks for them (`REAL_PRINT_DOCUMENT_PERMISSIONS`).
    */
   protected readonly canReadDocuments = computed(

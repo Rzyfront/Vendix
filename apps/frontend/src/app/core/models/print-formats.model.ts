@@ -136,7 +136,7 @@ export interface PrintSectionDefinition {
   show_item_discounts?: boolean;
   show_item_taxes?: boolean;
   /**
-   * QUI-1199 (r3 H4): tamano y peso de la letra de este bloque. Ausente = el
+   * QUI-1199: tamano y peso de la letra de este bloque. Ausente = el
    * bloque se imprime como siempre.
    */
   style?: PrintSectionStyle;
@@ -277,7 +277,7 @@ export interface PrintPreviewResponse {
    */
   template_source?: 'document_profile';
   template_name?: string | null;
-  /** The real document asked for could not be read: the preview shows sample data (r6 H6). */
+  /** The real document asked for could not be read: the preview shows sample data. */
   sample_fallback?: true;
 }
 

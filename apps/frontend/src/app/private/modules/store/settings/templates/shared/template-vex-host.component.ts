@@ -13,7 +13,7 @@ import type {
 import type { TemplateVexSession } from './template-vex-session';
 
 /**
- * QUI-1199 (S9, r2 H14) · «Diseñar con Vex» in the side column of a template
+ * QUI-1199 (S9) · «Diseñar con Vex» in the side column of a template
  * editor, the same for print, email and WhatsApp:
  *
  * - the chat panel exists once the session is mounted, and stays alive while
@@ -62,7 +62,7 @@ export class TemplateVexHostComponent<T extends VexDesignDocument> {
   readonly kind = input<string | null>(null);
   /**
    * Conversation of the template being edited when the API kind does not tell
-   * templates apart (two print templates of one format, r6 H12); defaults to
+   * templates apart (two print templates of one format); defaults to
    * the kind.
    */
   readonly threadKey = input<string | null>(null);

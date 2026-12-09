@@ -34,7 +34,7 @@ export function stripPreviewScripts(html: string): string {
 
 /**
  * Zoom range of the paper preview. The low end lets a letter or A4 sheet
- * (~816 px at 100 %) fit a 360 px phone column without horizontal scroll (r7 H14).
+ * (~816 px at 100 %) fit a 360 px phone column without horizontal scroll.
  */
 export const PRINT_PREVIEW_ZOOM_MIN = 25;
 export const PRINT_PREVIEW_ZOOM_MAX = 200;
@@ -62,7 +62,7 @@ export class PrintFormatsFacade {
   private readonly savedDefinition = signal<string | null>(null);
   readonly draftDefinition = signal<PrintFormatDefinition | null>(null);
   /**
-   * QUI-1199 (r3 H10): the definition as the editor opened it or last saved it.
+   * QUI-1199: the definition as the editor opened it or last saved it.
    * The variable check sends it as the baseline, so what was already saved
    * never blocks a save and only what the person adds does.
    */
@@ -74,7 +74,7 @@ export class PrintFormatsFacade {
   /**
    * The backend render without its legacy click bridge (`<script>`): what the
    * paper shows, and what «Prueba de impresión» sends to the browser dialog, so
-   * neither runs a script in this origin (QUI-1199 r1 H25).
+   * neither runs a script in this origin.
    */
   readonly printableHtml = computed<string>(() => stripPreviewScripts(this.previewHtml()));
   /** Trusted only because previewHtml is populated exclusively by the backend render response. */
@@ -91,7 +91,7 @@ export class PrintFormatsFacade {
   /** Mensaje del último preview rechazado por configuración de papel inválida; null si el último fue bueno. */
   readonly previewConfigError = signal<string | null>(null);
   /**
-   * QUI-1199 (r5 H4): why the last preview of the current draft failed for any
+   * QUI-1199: why the last preview of the current draft failed for any
    * other reason (500, network, other 4xx); null while it is fine. The paper
    * shows it with «Reintentar» and the print actions stay off, since the paper
    * would no longer be what the editor holds.
@@ -99,20 +99,20 @@ export class PrintFormatsFacade {
   readonly previewError = signal<string | null>(null);
   /**
    * Name of the template the real document is reprinted with, when its profile
-   * froze one and the preview shows it (D105, r2 H6); null otherwise.
+   * froze one and the preview shows it (D105); null otherwise.
    */
   readonly previewProfileTemplate = signal<{ name: string | null } | null>(null);
-  /** The document chosen for the preview could not be read: it shows sample data (r6 H6). */
+  /** The document chosen for the preview could not be read: it shows sample data. */
   readonly previewSampleFallback = signal(false);
   readonly isLoading = signal<boolean>(false);
   readonly isSaving = signal<boolean>(false);
   readonly isPreviewLoading = signal<boolean>(false);
-  /** A draft change waits out the 300 ms debounce: the paper still shows the previous render (r2 H7). */
+  /** A draft change waits out the 300 ms debounce: the paper still shows the previous render. */
   readonly isPreviewScheduled = signal<boolean>(false);
   readonly previewMode = signal<PrintPreviewMode>('dummy');
   readonly selectedRegionId = signal<string | null>(null);
   readonly libraryTemplates = signal<PrintTemplate[]>([]);
-  /** r5 H8: the library modal shows its own loading and error, apart from the editor's. */
+  /** The library modal shows its own loading and error, apart from the editor's. */
   readonly libraryLoading = signal<boolean>(false);
   readonly libraryError = signal<string | null>(null);
   readonly zoomLevel = signal<number>(100);
@@ -133,19 +133,19 @@ export class PrintFormatsFacade {
    */
   private previewGeneration = 0;
   /**
-   * QUI-1199 (r7 H18): cancels the preview request still in flight. A newer
+   * QUI-1199: cancels the preview request still in flight. A newer
    * draft makes it stale, so its HTTP call is dropped (the browser aborts it)
    * instead of letting renders pile up on the backend while someone types.
    */
   private cancelInFlightPreview: (() => void) | null = null;
   /**
-   * QUI-1199 (r3 H11): generation of the last open (`selectFormat`,
+   * QUI-1199: generation of the last open (`selectFormat`,
    * `openLibraryTemplate`, `clearSelection`). A response of an older open
    * arrives late and is ignored instead of stepping on the template shown now.
    */
   private openGeneration = 0;
   /**
-   * QUI-1199 (r3 H15): grows with every draft that opens, so the paper can fit
+   * QUI-1199: grows with every draft that opens, so the paper can fit
    * its zoom to the column once per open (and not on every render).
    */
   readonly openToken = signal<number>(0);
@@ -204,7 +204,7 @@ export class PrintFormatsFacade {
     this.editorError.set(null);
     this.editingTemplate.set(null);
     try {
-      // r5 H20: whether the format is edited here (`availability`) comes with the
+      // Whether the format is edited here (`availability`) comes with the
       // list; the editor opens only once it is known, so it is never editable
       // by mistake while the list loads (or for good when the list fails).
       const [detail] = await Promise.all([
@@ -266,7 +266,7 @@ export class PrintFormatsFacade {
     // Reset sample picker state on every format switch.
     this.previewDocumentId.set(null);
     this.recentDocuments.set([]);
-    // QUI-1199 (r3 H15): every editor opens in the normal mode (an inherited
+    // QUI-1199: every editor opens in the normal mode (an inherited
     // «Ver variables» would block its print) and refits the paper to its column.
     this.previewMode.set('dummy');
     this.zoomLevel.set(100);
@@ -303,8 +303,8 @@ export class PrintFormatsFacade {
   /**
    * Applies a change to the draft. Returns `false` when it was rejected (the
    * POS ticket cannot lose its non-fiscal legend, D22) or there is no draft:
-   * the caller then puts back whatever control showed the change (r3 H3) or
-   * drops the proposal it came from (r3 H5).
+   * the caller then puts back whatever control showed the change or
+   * drops the proposal it came from.
    */
   updateDraftDefinition(updater: (current: PrintFormatDefinition) => PrintFormatDefinition): boolean {
     const current = this.draftDefinition();
@@ -379,8 +379,8 @@ export class PrintFormatsFacade {
     } catch (err: unknown) {
       // Papel inválido (422 PRINT_CONFIG_VALIDATION_001) o sintaxis de la
       // plantilla (422 PRINT_TOKEN_SYNTAX_001): mensaje en línea y se conserva
-      // el último preview bueno. Cualquier otro error se guarda en `previewError`
-      // (r5 H4): el papel lo dice y no se imprime lo que ya no es el borrador.
+      // el último preview bueno. Cualquier otro error se guarda en `previewError`:
+      // el papel lo dice y no se imprime lo que ya no es el borrador.
       if (generation === this.previewGeneration) {
         const parsed = parseApiError(err);
         // QUI-1199 (E-P4): un `{{` sin cerrar en la plantilla personalizada
@@ -405,7 +405,7 @@ export class PrintFormatsFacade {
   }
 
   /**
-   * One cancellable preview request (r7 H18). Resolves `null` when it is
+   * One cancellable preview request. Resolves `null` when it is
    * cancelled, so whoever awaits `refreshPreview` never hangs.
    */
   private requestPreview(
@@ -445,7 +445,7 @@ export class PrintFormatsFacade {
     void this.refreshPreview(undefined, true);
   }
 
-  /** Zoom of the paper preview, 25–200 % (S6; r7 H14: a letter sheet fits a 360 px phone). */
+  /** Zoom of the paper preview, 25–200 % (S6; a letter sheet fits a 360 px phone). */
   setZoom(level: number): void {
     this.zoomLevel.set(Math.max(PRINT_PREVIEW_ZOOM_MIN, Math.min(PRINT_PREVIEW_ZOOM_MAX, Math.round(level))));
   }
@@ -514,7 +514,7 @@ export class PrintFormatsFacade {
   /** `versionSource: 'vex'` when «Aplicar» a Vex proposal saves it (QUI-1199 D14). */
   async saveCurrentFormat(options: TemplateSaveRequestOptions = {}): Promise<boolean> {
     // One save at a time: «Aplicar» of Vex, «Restaurar» and Guardar all land
-    // here, and two PUTs would race on what ends up saved (r6 H5).
+    // here, and two PUTs would race on what ends up saved.
     if (this.isSaving()) return false;
     const detail = this.selectedFormatDetail();
     const template = this.editingTemplate();

@@ -268,9 +268,9 @@ export class WhatsappTemplatesListPage {
   private readonly toast = inject(ToastService);
   private readonly shellActions = inject(ModuleShellActionsService);
   private readonly document = inject(DOCUMENT);
-  /** H28 · Dates in the store's timezone, like the email list. */
+  /** Dates in the store's timezone, like the email list. */
   private readonly timezone = injectTemplateTimezone();
-  /** False while the tab is in the background: the Meta polling pauses (H30). */
+  /** False while the tab is in the background: the Meta polling pauses. */
   private readonly pageVisible = signal(!this.document.hidden);
   private readonly removal = viewChild(TemplateRemovalComponent);
   private readonly defaultDialog = viewChild(TemplateDefaultDialogComponent);
@@ -397,7 +397,7 @@ export class WhatsappTemplatesListPage {
     // Poll Meta every minute while a template is under review and the tab is
     // visible (it pauses in the background and resumes on return); the effect
     // re-runs only when «has pending» or the manage permission flips and its
-    // cleanup stops the timer. Syncing is a manage action (QUI-1199 H29): a
+    // cleanup stops the timer. Syncing is a manage action: a
     // user who can only read never calls it.
     const onVisibility = () => this.pageVisible.set(!this.document.hidden);
     this.document.addEventListener('visibilitychange', onVisibility);

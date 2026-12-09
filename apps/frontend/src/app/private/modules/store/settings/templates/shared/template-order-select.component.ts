@@ -31,7 +31,7 @@ interface OrderResult extends TemplateSampleOrder {
 }
 
 /**
- * QUI-1199 (r1 H8, D93) · Search of the store's orders for «Datos reales»:
+ * QUI-1199 (D93) · Search of the store's orders for «Datos reales»:
  * the order brings its products and its customer to the preview. It reads the
  * same `GET store/orders?search=` the orders list uses (always scoped to the
  * store), so there is no endpoint of its own. Optional: `null` = no order.
@@ -154,7 +154,7 @@ export class TemplateOrderSelectComponent {
   protected readonly loading = signal(false);
   protected readonly failed = signal(false);
   protected readonly isOpen = signal(false);
-  /** r4 H7 · listbox of the combobox and the option the arrows point at (-1: none). */
+  /** Listbox of the combobox and the option the arrows point at (-1: none). */
   protected readonly listId = `${this.inputId}-list`;
   protected readonly activeIndex = signal(-1);
   protected readonly activeOptionId = computed(() => {

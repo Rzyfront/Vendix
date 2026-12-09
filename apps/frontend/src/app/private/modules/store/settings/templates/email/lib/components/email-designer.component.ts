@@ -194,7 +194,7 @@ export class EmailDesignerComponent {
 
   /** Initial MJML source (a full `<mjml>` document). */
   readonly mjml = input<string>('');
-  /** Primary color of the store: the blocks of the palette take it (r5 H18). */
+  /** Primary color of the store: the blocks of the palette take it. */
   readonly brandColor = input<string | null>(null);
   /** No edits: nothing can be dragged or typed and `changed` never fires (no permission, or a template that is not editable). */
   readonly readOnly = input<boolean>(false);
@@ -203,7 +203,7 @@ export class EmailDesignerComponent {
   readonly changed = output<EmailDesignerChange>();
   /** Emitted when MJML is loaded by code (initial load, `setMjml`). */
   readonly compiled = output<EmailDesignerChange>();
-  /** The cursor is in the canvas (a component was selected or text is being edited): the variables panel inserts here (r5 H6). */
+  /** The cursor is in the canvas (a component was selected or text is being edited): the variables panel inserts here. */
   readonly focused = output<void>();
 
   protected readonly device = signal<DesignerDevice>('desktop');
@@ -260,7 +260,7 @@ export class EmailDesignerComponent {
    * Loads a full MJML document, replacing the design. The undo history starts
    * over (the document is a new one) unless `keepHistory` is set: a Vex
    * proposal and its discard are steps of the same design, so Ctrl+Z still
-   * reaches what was edited by hand (r5 H31).
+   * reaches what was edited by hand.
    */
   setMjml(mjml: string, options: { keepHistory?: boolean } = {}): void {
     const editor = this.editor;
@@ -336,7 +336,7 @@ export class EmailDesignerComponent {
 
     this.registerBlocks();
 
-    // r5 H6 · the canvas is an iframe: its events do not reach the page, so the designer reports the focus.
+    // The canvas is an iframe: its events do not reach the page, so the designer reports the focus.
     const focused = () => this.focused.emit();
     editor.on('component:selected', focused);
     editor.on('rte:enable', focused);

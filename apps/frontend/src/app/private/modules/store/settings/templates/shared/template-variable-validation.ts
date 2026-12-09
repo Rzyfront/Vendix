@@ -20,11 +20,11 @@ export interface TemplateVariableValidationState {
   status: Signal<TemplateVariableValidationStatus>;
   /** Every issue the backend returned (legacy ones carry `legacy: true`). */
   issues: Signal<TemplateVariableIssue[]>;
-  /** H10 · Issues new in this edit: the only ones that block saving. */
+  /** Issues new in this edit: the only ones that block saving. */
   blockingIssues: Signal<TemplateVariableIssue[]>;
-  /** H10 · Invalid variables the saved content already had: a warning, never a block. */
+  /** Invalid variables the saved content already had: a warning, never a block. */
   legacyIssues: Signal<TemplateVariableIssue[]>;
-  /** r7 H1 · Issues found but not returned (the backend sends the first 50). */
+  /** Issues found but not returned (the backend sends the first 50). */
   hiddenIssueCount: Signal<number>;
   /**
    * True only with NEW invalid variables (legacy ones never block): the editor disables Guardar. A pending

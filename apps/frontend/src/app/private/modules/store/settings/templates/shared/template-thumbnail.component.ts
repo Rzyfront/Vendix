@@ -31,6 +31,9 @@ export interface TemplateThumbnailContent {
   widthPx: number;
 }
 
+/** Rendered thumbnails kept in memory; the oldest unused ones go first. */
+export const THUMBNAIL_CACHE_LIMIT = 50;
+
 /**
  * QUI-1199 (S5) · Rendered HTML of the card thumbnails, once per key for the
  * session (the last {@link THUMBNAIL_CACHE_LIMIT} used, least recently used
@@ -38,9 +41,6 @@ export interface TemplateThumbnailContent {
  * template changes (the pages use `ref` + `updated_at`). A failed render is
  * forgotten, so the next time the card shows it tries again.
  */
-/** Rendered thumbnails kept in memory; the oldest unused ones go first. */
-export const THUMBNAIL_CACHE_LIMIT = 50;
-
 @Injectable({ providedIn: 'root' })
 export class TemplateThumbnailsService {
   private readonly cache = new Map<string, Promise<TemplateThumbnailContent>>();

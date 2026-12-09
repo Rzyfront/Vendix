@@ -65,7 +65,7 @@ import {
 export type Busy = 'save' | 'submit' | null;
 
 /**
- * QUI-1199 (H14) · Draft of the WhatsApp editor: the form state, what is
+ * QUI-1199 · Draft of the WhatsApp editor: the form state, what is
  * derived from it (the design Meta receives, its bindings, Meta's rules and the
  * business-data check) and what saves or submits it. The page provides one per
  * editor and keeps only the view: layout, side panels, preview data, Vex and
@@ -268,7 +268,7 @@ export class WhatsappTemplateDraftStore {
   readonly issues = computed(() => [...validateWaTemplate(this.design()), ...this.offerIssues()]);
 
   /** Business data of each parameter against the single catalog (D11, S7). */
-  /** Bindings of the saved row the editor opened (H10); null for a new template. */
+  /** Bindings of the saved row the editor opened; null for a new template. */
   private readonly savedBindings = signal<WaTemplateBindings | null>(null);
 
   readonly validation = injectTemplateVariableValidation(() =>
@@ -370,7 +370,7 @@ export class WhatsappTemplateDraftStore {
     return this.bindings().body[index] ?? '';
   }
 
-  /** Returns the normalized name: the field shows what is saved (H30). */
+  /** Returns the normalized name: the field shows what is saved. */
   setName(value: string): string {
     const normalized = String(value ?? '')
       .toLowerCase()
@@ -539,10 +539,10 @@ export class WhatsappTemplateDraftStore {
     if (!this.canSave()) return false;
     this.busy.set('save');
     try {
-      // The live check does not block Guardar while it runs: wait for it and re-check (H22).
+      // The live check does not block Guardar while it runs: wait for it and re-check.
       if (!(await this.variablesSettled())) return false;
       const row = await this.persist(options);
-      // Only a draft becomes (or stays) a draft; a rejected or paused one keeps its status (H24).
+      // Only a draft becomes (or stays) a draft; a rejected or paused one keeps its status.
       const asDraft = row.status === 'DRAFT' ? ' como borrador' : '';
       this.toast.success(
         options.versionSource === 'vex'
@@ -590,7 +590,7 @@ export class WhatsappTemplateDraftStore {
   /**
    * Resolves once the effects scheduled by a change made a moment ago have run
    * (the variable check starts from one): the next render hook runs after them
-   * (H29; no manual `ApplicationRef.tick()`).
+   * (no manual `ApplicationRef.tick()`).
    */
   private pendingEffects(): Promise<void> {
     return new Promise((resolve) => afterNextRender({ read: () => resolve() }, { injector: this.injector }));
@@ -600,13 +600,13 @@ export class WhatsappTemplateDraftStore {
     this.saveError.set(null);
     this.serverIssues.set([]);
     // What travels is what becomes «saved»: a change typed while the request is
-    // in flight stays dirty (guard and `beforeunload` still warn, r6 H2).
+    // in flight stays dirty (guard and `beforeunload` still warn).
     const bindings = this.bindingsPayload();
     const sent = this.snapshot();
     const payload = { design: this.savedDesign(), variable_bindings: bindings };
     const id = this.template()?.id ?? null;
     // A manual save sends nothing extra; «Aplicar» of Vex tags the version as `vex` (D109).
-    // A new template is created with its starting content as the first version (H8).
+    // A new template is created with its starting content as the first version.
     const row = id
       ? await firstValueFrom(
           options.versionSource ? this.api.update(id, payload, options) : this.api.update(id, payload),
@@ -617,7 +617,7 @@ export class WhatsappTemplateDraftStore {
     this.savedBindings.set(bindings);
     // `whatsapp/new` and `whatsapp/:id` are one route: the editor is reused (no
     // recreation, the Vex conversation stays) while the URL, the title and the
-    // breadcrumb move to the saved template (D100, H18).
+    // breadcrumb move to the saved template (D100).
     if (!id) {
       this.routeId = String(row.id);
       void this.router.navigateByUrl(templatesUrl('whatsapp', row.id), { replaceUrl: true });

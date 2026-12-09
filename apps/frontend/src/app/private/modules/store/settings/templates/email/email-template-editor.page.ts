@@ -277,7 +277,7 @@ const BACK_ROUTE = templatesUrl('email');
             (selected)="setEditView($event)"
           >
             @if (hasDesign() && canEdit() && editView() === 'design') {
-              <!-- r5 H15 · GrapesJS drags with the mouse: with a finger these are the ways to edit. -->
+              <!-- GrapesJS drags with the mouse: with a finger these are the ways to edit. -->
               <p
                 class="flex items-start gap-2 border-b border-border bg-surface-secondary px-3 py-2 text-xs text-text-primary lg:hidden"
                 role="note"
@@ -484,7 +484,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   protected readonly duplicating = signal(false);
   protected readonly dirty = signal(false);
   /**
-   * r4 H6 · Counts the edits: a save clears `dirty` only when nothing changed
+   * Counts the edits: a save clears `dirty` only when nothing changed
    * after its payload was taken, so what is typed while it runs stays unsaved.
    */
   private edits = 0;
@@ -513,7 +513,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   /**
    * Vex works on the visual design (MJML). A template created with HTML, or a
    * new one before its starting point, gets the panel with the way in instead
-   * of losing it (r7 H16): rewriting legacy HTML is never done behind the
+   * of losing it: rewriting legacy HTML is never done behind the
    * merchant's back.
    */
   protected readonly canUseVex = computed(() => this.vexOffered() && this.hasDesign());
@@ -523,7 +523,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     ...(this.vexOffered() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
   ]);
 
-  /** Saved content the editor opened (H10): its already-legacy variables do not block saving. */
+  /** Saved content the editor opened: its already-legacy variables do not block saving. */
   private readonly savedTexts = signal<{ field: string; text: string }[] | null>(null);
 
   protected readonly validation = injectTemplateVariableValidation(() =>
@@ -555,7 +555,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
 
   protected readonly saveBlockedReason = computed(() => {
     if (!this.canManage()) return 'No tienes permiso para cambiar plantillas de correo.';
-    // r4 H2 · a proposal on screen is not the template yet: Aplicar or Descartar first.
+    // A proposal on screen is not the template yet: Aplicar or Descartar first.
     if (this.vex.previewing()) return VEX_PROPOSAL_PENDING_REASON;
     return this.missing() || this.validation.saveBlockedReason();
   });
@@ -701,11 +701,11 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     // The id the editor already has (the first save writes it to the URL) is
     // not a navigation to follow: reloading would recreate the designer.
     this.route.paramMap.pipe(takeUntilDestroyed()).subscribe((params) => {
-      // `email/new` is the `:id` route with the id `new` (H18).
+      // `email/new` is the `:id` route with the id `new`.
       const raw = params.get('id');
       const id = raw === 'new' ? null : raw;
       if (id !== null && id === this.routeId) return;
-      // r7 H3 · another template on the same route (the copy of «Duplicar»,
+      // Another template on the same route (the copy of «Duplicar»,
       // «Atrás» back to the original) reloads WITHOUT the loading frame: the
       // designer stays in the DOM and takes the new design with `setMjml`.
       const switching = this.templateId() !== null && id !== null;
@@ -730,7 +730,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   /**
    * After «Restaurar» in Historial (also «Volver a la primera versión»): reads the template again
    * WITHOUT the loading frame, which would take the designer out of the DOM, and puts the
-   * restored MJML in the canvas (r5 H1).
+   * restored MJML in the canvas.
    */
   protected reloadRestored(): Promise<void> {
     return this.load({ silent: true });
@@ -744,7 +744,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   async load(options: { silent?: boolean; navigation?: boolean } = {}): Promise<void> {
     const silent = !!options.silent;
     const id = this.routeId === null ? null : Number(this.routeId);
-    // r7 H5 · a Vex proposal belongs to the document it was made for: a restore
+    // A Vex proposal belongs to the document it was made for: a restore
     // or another template drops it (as print does), so Guardar is not left
     // blocked by a proposal the panel no longer offers.
     this.vex.reset();
@@ -754,7 +754,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.vexKind.set(emailTemplateDesignKind(null));
       this.savedTexts.set(null);
       if (!this.canManage()) {
-        // Same control and message as the WhatsApp editor (H19).
+        // Same control and message as the WhatsApp editor.
         this.error.set('No tienes permiso para crear plantillas de correo.');
         this.loading.set(false);
         return;
@@ -783,7 +783,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.mjml.set(mjml ?? '');
       this.initialMjml.set(mjml ?? '');
       // A designer that is already open (restore, or another template on the
-      // same route, r7 H3) takes the new design itself; it is not recreated.
+      // same route) takes the new design itself; it is not recreated.
       // One created now reads `initialMjml` when it starts.
       if (mjml) this.designer()?.setMjml(mjml);
       this.editView.set(mjml ? (silent ? this.editView() : 'design') : 'code');
@@ -912,7 +912,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
 
   /** The designer compiles what Vex sends (`compiled`), so the preview and the save use it. */
   private loadVexDocument(document: EmailTemplateDraftDocument, reason: TemplateVexLoadReason): void {
-    // Ctrl+Z keeps reaching what was edited by hand before the proposal (r5 H31).
+    // Ctrl+Z keeps reaching what was edited by hand before the proposal.
     this.designer()?.setMjml(document.mjml, { keepHistory: true });
     this.subject.set(document.subject);
     this.edits++;
@@ -946,7 +946,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
    * `survivesVexDiscard`: the name and the preheader stay as they are when a
    * proposal is discarded (the document of the proposal does not carry them),
    * so an edit made while it is on screen must still read «Sin guardar» after
-   * «Descartar» (r5 H9). The subject and the design do go back with it.
+   * «Descartar». The subject and the design do go back with it.
    */
   private markDirty(survivesVexDiscard = false): void {
     this.edits++;
@@ -988,7 +988,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
         this.routeId = String(response.data.id);
         // `email/new` and `email/:id` are one route: the editor is reused, so the
         // designer and the Vex conversation stay while the URL, the title and the
-        // breadcrumb move to the saved template (D100, H18).
+        // breadcrumb move to the saved template (D100).
         void this.router.navigateByUrl(templatesUrl('email', response.data.id), { replaceUrl: true });
       }
       this.savedTexts.set(this.textsOf(payload.subject, payload.preheader ?? '', payload.body_html));
@@ -1004,7 +1004,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   /** Sends the saved template to the current user; saves first when needed. */
   private async sendTest(): Promise<void> {
     if (this.testing()) return;
-    // r6 H20 · saving publishes the change in the flows that use the template:
+    // Saving publishes the change in the flows that use the template:
     // said in a confirmation, not only in a `title` a phone never shows.
     if (this.dirty() && this.templateId()) {
       const proceed = await this.dialog.confirm({

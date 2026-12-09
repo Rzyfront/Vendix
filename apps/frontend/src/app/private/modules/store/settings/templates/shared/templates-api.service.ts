@@ -84,7 +84,7 @@ export class TemplatesApiService {
   }
 
   /**
-   * H16 · A saved email rendered with sample data in ONE call (card thumbnail
+   * A saved email rendered with sample data in ONE call (card thumbnail
    * and quick preview): the backend reads what is stored, so the client does
    * not fetch the detail first.
    */

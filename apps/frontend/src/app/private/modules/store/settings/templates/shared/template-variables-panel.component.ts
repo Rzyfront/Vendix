@@ -248,18 +248,18 @@ export class TemplateVariablesPanelComponent {
   /** Issues reported by the validator (`injectTemplateVariableValidation`); legacy ones show as a warning. */
   readonly issues = input<TemplateVariableIssue[]>([]);
   /**
-   * r7 H1 · Issues the backend found but did not send (it sends the first 50,
+   * Issues the backend found but did not send (it sends the first 50,
    * new ones first). The ones not shown are legacy when any legacy one is shown.
    */
   readonly hiddenIssueCount = input(0);
   /**
-   * r7 H17 · True when the editor takes the person to the place of an issue
+   * True when the editor takes the person to the place of an issue
    * (`issueSelected`); otherwise the issues are plain text, not buttons that do nothing.
    */
   readonly issuesSelectable = input(false);
   /** Spanish name of each validated field (`subject` → «Asunto»); unknown fields show as sent. */
   readonly fieldLabels = input<Readonly<Record<string, string>>>({});
-  /** What to say when a variable is picked with no text field to receive it (r6 H17: print names its fields). */
+  /** What to say when a variable is picked with no text field to receive it (print names its fields). */
   readonly noTargetHint = input('Haz clic primero en el texto donde va la variable y vuelve a elegirla.');
 
   readonly selected = output<TemplateVariableSelection>();
@@ -290,7 +290,7 @@ export class TemplateVariablesPanelComponent {
 
   /** Issues new in this edit (they block saving). */
   protected readonly blockingIssues = computed(() => this.issues().filter((issue) => !issue.legacy));
-  /** H10 · invalid variables the saved content already had: warning only. */
+  /** Invalid variables the saved content already had: warning only. */
   protected readonly legacyIssues = computed(() => this.issues().filter((issue) => issue.legacy));
 
   /** The hidden issues may be new ones only when no legacy one made it into the list. */

@@ -23,7 +23,7 @@ export interface TemplateDefaultTarget {
 /** `<scope>:<scope_ref>` as the selector value. */
 type UseValue = `${TemplateAssignmentScope}:${string}`;
 
-/** What the chosen use has today (r7 H2): its template and whether it sends. */
+/** What the chosen use has today: its template and whether it sends. */
 interface CurrentUse {
   assignment: TemplateAssignment | null;
   /** Name of the template it uses today, when the channel lists it. */
@@ -37,7 +37,7 @@ interface CurrentUse {
  * that Configuración → Notificaciones and Ventas use. No second mechanism:
  * the uses come from those screens' own lists.
  *
- * r7 H2 · Choosing a use shows what it has today (its template and whether it
+ * Choosing a use shows what it has today (its template and whether it
  * sends) and the send switch starts as it is: marking a template never turns
  * on a send the store had off unless the person turns it on here.
  */

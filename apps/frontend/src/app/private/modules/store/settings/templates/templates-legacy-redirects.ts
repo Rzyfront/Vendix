@@ -24,7 +24,7 @@ export const LEGACY_PRINT_FORMATS_REDIRECTS: Routes = [
   { path: '**', redirectTo: toTemplates('print') },
 ];
 
-/** `:id` plus any sub-path after it (`42/edit`): the template id is the first segment (r6 H20). */
+/** `:id` plus any sub-path after it (`42/edit`): the template id is the first segment. */
 const templateIdWithAnySubPath: UrlMatcher = (segments) =>
   segments.length ? { consumed: segments, posParams: { id: segments[0] } } : null;
 

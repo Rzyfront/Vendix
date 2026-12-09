@@ -236,7 +236,7 @@ export class PrintStylesPanelComponent {
     this.emit({ ...this.definition(), styles: next });
   }
 
-  /** Typed bridge from the selector (r7 H23: no `$any`). */
+  /** Typed bridge from the selector (no `$any`). */
   onFontFamilyChange(value: string | number | null): void {
     if (typeof value === 'string') this.setFontFamilyPreset(value);
   }
