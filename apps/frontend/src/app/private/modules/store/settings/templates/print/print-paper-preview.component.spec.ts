@@ -32,7 +32,7 @@ function fakeFacade() {
     setPreviewMode: jasmine.createSpy('setPreviewMode'),
     selectElement: jasmine.createSpy('selectElement'),
   };
-  facade.setZoom.and.callFake((level: number) => facade.zoomLevel.set(Math.min(200, Math.max(50, level))));
+  facade.setZoom.and.callFake((level: number) => facade.zoomLevel.set(Math.min(200, Math.max(25, level))));
   return facade;
 }
 
@@ -94,6 +94,19 @@ describe('PrintPaperPreviewComponent (QUI-1199 P16)', () => {
     expect(facade.setZoom).toHaveBeenCalledTimes(1);
   });
 
+  it('r7 H14 · una hoja carta cabe en la columna de un celular de 360 px, sin scroll horizontal', async () => {
+    await usePaper({ format: 'letter', is_roll: false });
+    root().style.display = 'block';
+    root().style.width = '340px';
+    facade.openToken.set(1);
+    await settle();
+    const level = facade.setZoom.calls.mostRecent().args[0] as number;
+    expect(level).toBeLessThan(50);
+    expect(facade.zoomLevel()).toBe(level);
+    const viewport = root().querySelector('[data-testid="print-preview-viewport"]') as HTMLElement | null;
+    if (viewport) expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth + 1);
+  });
+
   for (const sample of cases) {
     it(`${sample.paper.format}: el papel va a su tamaño real, con sus márgenes y la franja no imprimible del rollo`, async () => {
       await usePaper(sample.paper);
@@ -119,7 +132,7 @@ describe('PrintPaperPreviewComponent (QUI-1199 P16)', () => {
     expect(paper().style.minHeight).toBe('216mm');
   });
 
-  it('el zoom va de 50 % a 200 %: botones, barra y volver al 100 %', async () => {
+  it('el zoom va de 25 % a 200 %: botones, barra y volver al 100 %', async () => {
     const zoomIn = byTestId('print-preview-zoom-in').querySelector('button') as HTMLButtonElement;
     const zoomOut = byTestId('print-preview-zoom-out').querySelector('button') as HTMLButtonElement;
 
@@ -136,9 +149,10 @@ describe('PrintPaperPreviewComponent (QUI-1199 P16)', () => {
     expect(facade.zoomLevel()).toBe(200);
     expect(zoomIn.disabled).toBeTrue();
 
-    facade.zoomLevel.set(50);
+    facade.zoomLevel.set(25);
     await settle();
     expect(zoomOut.disabled).toBeTrue();
+    expect(byTestId('print-preview-zoom-reset').getAttribute('aria-label')).toBe('Zoom al 25 %. Volver al 100 %');
 
     byTestId('print-preview-zoom-reset').click();
     await settle();
@@ -178,6 +192,32 @@ describe('PrintPaperPreviewComponent (QUI-1199 P16)', () => {
     (fixture.componentInstance as unknown as { onIframeLoad(event: Event): void }).onIframeLoad({ target: iframe } as unknown as Event);
     const injected = Array.from(iframe.contentDocument!.querySelectorAll('style')).map((style) => style.textContent).join('');
     expect(injected).toContain('outline: 1.5px dashed rgb(1, 2, 3)');
+  });
+
+  /**
+   * r7 H4 · Historia: en el Ticket POS de 80 mm oculto «Totales» y el rollo en
+   * pantalla se acorta al largo que se imprime, sin una cola en blanco.
+   */
+  it('r7 H4 · el rollo se encoge cuando el contenido se acorta, en el mismo iframe', async () => {
+    const sanitizer = TestBed.inject(DomSanitizer);
+    const render = async (lines: number): Promise<HTMLIFrameElement> => {
+      const html = `<html><body style="margin:0">${'<p style="margin:0;height:20px">línea</p>'.repeat(lines)}</body></html>`;
+      facade.safePreviewHtml.set(sanitizer.bypassSecurityTrustHtml(html));
+      await settle();
+      const iframe = byTestId('print-preview-iframe') as HTMLIFrameElement;
+      await new Promise<void>((resolve) => {
+        if (iframe.contentDocument?.body?.childElementCount === lines) resolve();
+        else iframe.addEventListener('load', () => resolve(), { once: true });
+      });
+      (fixture.componentInstance as unknown as { onIframeLoad(event: Event): void }).onIframeLoad({ target: iframe } as unknown as Event);
+      return iframe;
+    };
+
+    const long = await render(40);
+    expect(parseInt(long.style.height, 10)).toBe(800);
+    const short = await render(10);
+    expect(short).toBe(long); // reused, as in the editor
+    expect(parseInt(short.style.height, 10)).toBe(200);
   });
 
   it('un error de configuración se avisa y se mantiene el último estado válido', async () => {

@@ -16,10 +16,11 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import { PAPER_GEOMETRY } from '../../../../../../core/lib/page-geometry';
 import { resolvePrintGeometry } from '../../../../../../core/lib/print-geometry';
 import type { PrintPreviewMode } from '../../../../../../core/models/print-formats.model';
-import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
-
-export const PRINT_PREVIEW_ZOOM_MIN = 50;
-export const PRINT_PREVIEW_ZOOM_MAX = 200;
+import {
+  PRINT_PREVIEW_ZOOM_MAX,
+  PRINT_PREVIEW_ZOOM_MIN,
+  PrintFormatsFacade,
+} from '../../print-formats/services/print-formats.facade';
 const ZOOM_STEP = 10;
 const MM_PER_PX = 25.4 / 96;
 
@@ -84,7 +85,7 @@ const MM_PER_PX = 25.4 / 96;
             class="w-24 accent-primary"
             [min]="zoomMin"
             [max]="zoomMax"
-            [step]="zoomStep"
+            [step]="zoomSliderStep"
             [value]="zoom()"
             aria-label="Zoom de la vista previa"
             data-testid="print-preview-zoom"
@@ -104,6 +105,7 @@ const MM_PER_PX = 25.4 / 96;
             type="button"
             class="min-w-[3.25rem] rounded-lg px-2 py-1 text-xs font-semibold text-text-primary hover:bg-surface"
             title="Volver al 100 %"
+            [attr.aria-label]="'Zoom al ' + zoom() + ' %. Volver al 100 %'"
             data-testid="print-preview-zoom-reset"
             (click)="setZoom(100)"
           >
@@ -370,6 +372,8 @@ export class PrintPaperPreviewComponent {
   protected readonly zoomMin = PRINT_PREVIEW_ZOOM_MIN;
   protected readonly zoomMax = PRINT_PREVIEW_ZOOM_MAX;
   protected readonly zoomStep = ZOOM_STEP;
+  /** The slider moves in fives so it reaches both ends (25 % and 200 %). */
+  protected readonly zoomSliderStep = 5;
 
   protected readonly zoom = computed(() => this.facade.zoomLevel());
   protected readonly mode = computed(() => this.facade.previewMode());
@@ -442,6 +446,10 @@ export class PrintPaperPreviewComponent {
     const doc = iframe.contentDocument;
     if (!doc?.documentElement) return;
 
+    // r7 H4 · the iframe is reused for every render: the root's scrollHeight
+    // is never under the iframe's own height, so measuring it as it is would
+    // only ever grow the roll. Collapse it first; the content sets the height.
+    iframe.style.height = '0px';
     const contentHeight = doc.documentElement.scrollHeight;
     const geometry = this.geometry();
     const sheetContentHeight = geometry.is_roll

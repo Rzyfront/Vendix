@@ -31,6 +31,13 @@ export function stripPreviewScripts(html: string): string {
   return html.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
 }
 
+/**
+ * Zoom range of the paper preview. The low end lets a letter or A4 sheet
+ * (~816 px at 100 %) fit a 360 px phone column without horizontal scroll (r7 H14).
+ */
+export const PRINT_PREVIEW_ZOOM_MIN = 25;
+export const PRINT_PREVIEW_ZOOM_MAX = 200;
+
 @Injectable({
   providedIn: 'root',
 })
@@ -399,9 +406,9 @@ export class PrintFormatsFacade {
     void this.refreshPreview(undefined, true);
   }
 
-  /** Zoom of the paper preview, 50–200 % (S6). */
+  /** Zoom of the paper preview, 25–200 % (S6; r7 H14: a letter sheet fits a 360 px phone). */
   setZoom(level: number): void {
-    this.zoomLevel.set(Math.max(50, Math.min(200, Math.round(level))));
+    this.zoomLevel.set(Math.max(PRINT_PREVIEW_ZOOM_MIN, Math.min(PRINT_PREVIEW_ZOOM_MAX, Math.round(level))));
   }
 
   selectElement(el: PrintSelectedElement | null): void {
