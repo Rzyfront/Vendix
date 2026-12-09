@@ -2141,6 +2141,50 @@ export class ProductionOrdersService {
       rows.map((r) => r.product_id),
     );
 
+    // Hotfix G — "todas las notas llegan a producción": la tarjeta del día
+    // muestra también la nota de cada ítem de la venta, no solo al abrir el
+    // detalle. Mismo filtro de líneas que `getDetail` (no canceladas, destino
+    // producción); una sola consulta para toda la página.
+    const daySaleIds = [
+      ...new Set(rows.map((r) => r.order_id).filter((id): id is number => id != null)),
+    ];
+    const notedItems = daySaleIds.length
+      ? await this.prisma.order_items.findMany({
+          where: {
+            order_id: { in: daySaleIds },
+            cancelled_at: null,
+            fulfillment_destination: 'production',
+            notes: { not: null },
+          },
+          orderBy: { id: 'asc' },
+          select: { order_id: true, product_id: true, product_variant_id: true, notes: true },
+        })
+      : [];
+    const itemNotesFor = (r: Row, siblings: Row[]): string[] => {
+      if (r.order_id == null) return [];
+      const variantId =
+        (r as { product_variant_id?: number | null }).product_variant_id ?? null;
+      // Same rule as `servesAllVariants`: a base order with no variant sibling
+      // makes every variant of the product, so it carries all their notes.
+      const servesAll =
+        variantId == null &&
+        !siblings.some(
+          (o) =>
+            o.product_id === r.product_id &&
+            ((o as { product_variant_id?: number | null }).product_variant_id ?? null) != null &&
+            o.status !== 'cancelled',
+        );
+      return notedItems
+        .filter(
+          (it) =>
+            it.order_id === r.order_id &&
+            it.product_id === r.product_id &&
+            (servesAll || (it.product_variant_id ?? null) === variantId),
+        )
+        .map((it) => it.notes?.trim() ?? '')
+        .filter((note) => note.length > 0);
+    };
+
     const cards = [...groups.entries()].map(([key, list]) => {
       const first = list[0];
       const anchor = list.map(anchorOf).reduce((a, b) => (b < a ? b : a));
@@ -2197,6 +2241,7 @@ export class ProductionOrdersService {
           created_at: r.created_at.toISOString(),
           plant_id: r.plant_id ?? null,
           plant_name: r.plant?.name ?? null,
+          item_notes: itemNotesFor(r, list),
         })),
         _anchor: anchor.getTime(),
       };

@@ -120,4 +120,25 @@ describe('ProductionSaleLinesComponent — notas siempre visibles', () => {
     const el = render(null, '[BOOKING:{"booking_id":null}]');
     expect(el.querySelector('[data-testid="sale-line-note"]')).toBeNull();
   });
+
+  // Hotfix G — notas largas, sin espacios o con saltos dentro de su tarjeta.
+  it('formato (hotfix G): nota sin espacios contenida y saltos de línea conservados', () => {
+    const LONG = 'https://example.com/pedido/' + 'x'.repeat(260);
+    const MULTI = 'Dedicatoria: Feliz día\nVelas: 2\nSin nueces';
+    const el = render(LONG, MULTI);
+    el.style.display = 'block';
+    el.style.width = '260px';
+
+    const block = el.querySelector('[data-testid="sale-order-note"]')!;
+    const orderText = el.querySelector('[data-testid="sale-order-note-text"]') as HTMLElement;
+    expect(orderText.textContent).toBe(LONG);
+    expect(orderText.getBoundingClientRect().right).toBeLessThanOrEqual(
+      block.getBoundingClientRect().right + 1,
+    );
+
+    const lineNote = el.querySelector('[data-testid="sale-line-note"]') as HTMLElement;
+    expect(lineNote.textContent).toContain(MULTI);
+    expect(getComputedStyle(lineNote).whiteSpace).toBe('pre-line');
+    expect(getComputedStyle(lineNote).overflowWrap).toBe('anywhere');
+  });
 });

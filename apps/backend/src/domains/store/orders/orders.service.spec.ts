@@ -3912,6 +3912,67 @@ describe('OrdersService', () => {
       }
     });
 
+    // Hotfix G — el editor borra y recrea las líneas; la nota de cocina de
+    // cada ítem (KDS, comanda, producción) no puede perderse al guardar.
+    describe('hotfix G: nota por ítem al guardar desde el editor', () => {
+      const PREVIOUS_NOTE = 'Sin cebolla\nBien cocido\n' + 'x'.repeat(250);
+      const arrangeWithPreviousNote = () => {
+        arrangeEditableDraft();
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1,
+          name: 'Test product',
+          product_type: 'simple',
+          product_variants: [],
+        } as any);
+        mockPrismaService.order_items.findMany.mockResolvedValue([
+          {
+            id: 10,
+            order_id: 500,
+            product_id: 1,
+            product_variant_id: null,
+            product_name: 'Test product',
+            quantity: 3,
+            unit_price: 80,
+            total_price: 240,
+            notes: PREVIOUS_NOTE,
+            order_item_taxes: [],
+            order_item_options: [],
+          },
+        ] as any);
+      };
+      const createdNotes = () =>
+        mockPrismaService.order_items.create.mock.calls.map(
+          ([arg]: any[]) => arg.data.notes,
+        );
+
+      it('sin `notes` en la línea conserva la nota previa del mismo producto', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeWithPreviousNote();
+          await service.updateOrderFromEditor(500, fullDto);
+          expect(createdNotes()).toEqual([PREVIOUS_NOTE]);
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('con `notes` en la línea guarda la nueva nota', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeWithPreviousNote();
+          await service.updateOrderFromEditor(500, {
+            ...fullDto,
+            items: [{ ...fullDto.items[0], notes: ' Nueva\nnota ' }],
+          });
+          expect(createdNotes()).toEqual(['Nueva\nnota']);
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+    });
+
     it('orden creada (no borrador): reserva las líneas nuevas resolviendo la bodega con la tx del editor', async () => {
       setupContext();
       const contextSpy = spyContext();

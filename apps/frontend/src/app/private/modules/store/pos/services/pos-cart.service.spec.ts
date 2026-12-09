@@ -1068,6 +1068,30 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
       });
     });
 
+    // Hotfix G — la cocina (KDS, comanda, producción) lee `order_items.notes`:
+    // PUT /items manda la nota del producto en `notes`; sin nota no envía la
+    // clave y el servidor conserva la que la línea ya tenía.
+    it('hotfix G: PUT /items envía la nota del producto en `notes` (con saltos) y la omite si no hay', () => {
+      const line = (id: string, notes?: string) =>
+        ({
+          id,
+          itemType: 'product',
+          product: { id: 5, name: 'Limonada' },
+          quantity: 1,
+          unitPrice: 1000,
+          finalPrice: 1000,
+          ...(notes !== undefined ? { notes } : {}),
+        }) as any;
+      const payload = (service as any).serializeItemsForAdoptedOrder([
+        line('a', '  Sin hielo\nTodo junto  '),
+        line('b'),
+        line('c', '   '),
+      ]);
+      expect(payload[0].notes).toBe('Sin hielo\nTodo junto');
+      expect('notes' in payload[1]).toBeFalse();
+      expect('notes' in payload[2]).toBeFalse();
+    });
+
     describe('orden en curso: el booking viaja en PUT /items', () => {
       it('un servicio nuevo lleva `booking` (sin booking_id) y el ya reservado solo `booking_id`', (done) => {
         adoptedCart([serviceLine('old', 968, true, { ...block, booking_id: 41 })]);

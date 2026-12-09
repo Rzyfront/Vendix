@@ -59,7 +59,7 @@ import {
             <p class="text-xs font-semibold uppercase tracking-wide text-text-secondary">
               Nota de la orden
             </p>
-            <p class="whitespace-pre-wrap font-medium text-text-primary">{{ orderNote }}</p>
+            <p class="vx-note-text font-medium text-text-primary" data-testid="sale-order-note-text">{{ orderNote }}</p>
           </div>
         </div>
       }
@@ -73,7 +73,7 @@ import {
               {{ line.quantity }} × {{ productName() }}
             </p>
             @if (lineNote(line); as note) {
-              <p class="mt-1 italic text-text-secondary" data-testid="sale-line-note">Nota: {{ note }}</p>
+              <p class="vx-note-text mt-1 italic text-text-secondary" data-testid="sale-line-note">Nota: {{ note }}</p>
             }
             @for (addon of line.addons; track $index) {
               <div class="mt-2 flex gap-2 rounded-lg bg-muted p-2">
@@ -91,7 +91,7 @@ import {
                     <span class="text-xs text-text-secondary">({{ addon.group_name }})</span>
                   </p>
                   @if (addon.note) {
-                    <p class="italic text-text-secondary">Nota: {{ addon.note }}</p>
+                    <p class="vx-note-text italic text-text-secondary">Nota: {{ addon.note }}</p>
                   }
                   @if (addon.recipe?.components?.length) {
                     <!-- QUI-1000 R4: la adición descuenta el stock de su insumo;

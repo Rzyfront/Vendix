@@ -46,6 +46,8 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
 
   beforeEach(() => {
     prisma = {
+      // Hotfix G — findDay reads the sale lines' kitchen notes.
+      order_items: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {
         findMany: jest.fn().mockResolvedValue([]),
         groupBy: jest.fn().mockResolvedValue([]),
@@ -234,6 +236,45 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
     expect(prisma.production_orders.findMany.mock.calls[0][0].select.sale_order.select.notes).toBe(true);
   });
 
+  it('hotfix G: cada orden del día trae las notas de sus líneas de venta (largas, sin espacios y con saltos)', async () => {
+    const LONG = 'https://example.com/' + 'x'.repeat(200);
+    mockRows([
+      row({ id: 1, order_id: 77, product_id: 50 }),
+      row({ id: 2, order_id: 77, product_id: 60, product_variant_id: 8 }),
+      row({ id: 3, order_id: null, sale_order: null, source: 'manual' }),
+    ]);
+    prisma.order_items.findMany.mockResolvedValue([
+      { order_id: 77, product_id: 50, product_variant_id: null, notes: ' Sin azúcar\nVelas aparte ' },
+      { order_id: 77, product_id: 50, product_variant_id: 3, notes: LONG },
+      { order_id: 77, product_id: 60, product_variant_id: 8, notes: 'Escribir "Feliz día"' },
+      { order_id: 77, product_id: 60, product_variant_id: 9, notes: 'otra variante' },
+      { order_id: 77, product_id: 60, product_variant_id: 8, notes: '   ' },
+    ]);
+
+    const day = await service.findDay({ date: '2026-11-10' });
+
+    const sale = day.cards.find((c: any) => c.order_id === 77) as any;
+    const manual = day.cards.find((c: any) => c.order_id === null) as any;
+    const po = (id: number) => sale.production_orders.find((o: any) => o.id === id);
+    // Base order with no variant sibling of that product makes every variant.
+    expect(po(1).item_notes).toEqual(['Sin azúcar\nVelas aparte', LONG]);
+    expect(po(2).item_notes).toEqual(['Escribir "Feliz día"']);
+    expect(manual.production_orders[0].item_notes).toEqual([]);
+    const where = prisma.order_items.findMany.mock.calls[0][0].where;
+    expect(where).toEqual({
+      order_id: { in: [77] },
+      cancelled_at: null,
+      fulfillment_destination: 'production',
+      notes: { not: null },
+    });
+  });
+
+  it('hotfix G: sin ventas en el día no consulta líneas', async () => {
+    mockRows([row({ id: 3, order_id: null, sale_order: null, source: 'manual' })]);
+    await service.findDay({ date: '2026-11-10' });
+    expect(prisma.order_items.findMany).not.toHaveBeenCalled();
+  });
+
   it('S19: exposes the variant name of an order (null without variant) and selects it', async () => {
     mockRows([
       row({ id: 1, product_variant_id: 7, product_variant: { name: 'Chocolate' } }),
@@ -328,6 +369,7 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
       plant_name: null,
       product_variant_id: null,
       production_recipe_state: 'missing',
+      item_notes: [],
     });
   });
 

@@ -2003,6 +2003,11 @@ export class PosCartService {
         variant_sku: it.variant_sku ?? null,
         variant_attributes: it.variant_attributes ?? null,
         description: it.description ?? it.notes ?? null,
+        // Hotfix G — the KDS, comanda and production read `order_items.notes`;
+        // without it the backend keeps the line's previous note.
+        ...(typeof it.notes === 'string' && it.notes.trim()
+          ? { notes: it.notes.trim() }
+          : {}),
         // QUI-649 — PUT /items replaces the whole list: a station line must
         // carry its booking or the server rejects it (and a retained line
         // without it would cancel its booking).

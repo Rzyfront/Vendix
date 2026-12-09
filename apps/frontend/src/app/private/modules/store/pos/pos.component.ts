@@ -4725,6 +4725,11 @@ export class PosComponent {
         variant_sku: item?.variant_sku ?? null,
         variant_attributes: item?.variant_attributes ?? null,
         description: item?.description ?? item?.notes ?? null,
+        // Hotfix G — the KDS, comanda and production read `order_items.notes`;
+        // without it the backend keeps the line's previous note.
+        ...(typeof item?.notes === 'string' && item.notes.trim()
+          ? { notes: item.notes.trim() }
+          : {}),
         quantity: Number(item?.quantity ?? 0),
         unit_price: Number(item?.unitPrice ?? 0),
         // F-002-like (C.8, mismo defecto que `serializeItemsForAdoptedOrder`

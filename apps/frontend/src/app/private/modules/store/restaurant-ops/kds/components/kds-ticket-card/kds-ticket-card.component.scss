@@ -259,6 +259,13 @@
   display: flex;
   align-items: flex-start;
   gap: 0.375rem;
+  // Hotfix G — la nota nunca se sale de la tarjeta: el texto
+  // (`.vx-note-text`) se encoge y parte palabras largas.
+  min-width: 0;
+
+  > .vx-note-text {
+    flex: 1 1 auto;
+  }
 
   app-icon {
     color: var(--color-warning, #f59e0b);
@@ -292,14 +299,21 @@
   display: flex;
   align-items: flex-start;
   gap: 0.375rem;
-  // QUI-887 (rev 867) — conserva los saltos de línea (notas unidas con
-  // \n\n), igual que el modal con `whitespace-pre-wrap`.
-  white-space: pre-wrap;
+  // Hotfix G — los saltos de línea y el corte de textos largos sin espacios
+  // los aplica `.vx-note-text` (styles.scss) sobre el texto de la nota.
+  min-width: 0;
 
   app-icon {
     color: var(--color-info, #0284c7);
     flex-shrink: 0;
     margin-top: 0.125rem;
+  }
+
+  &-body {
+    // Hotfix G — sin `min-width: 0` el bloque crece con una palabra larga
+    // y se sale de la tarjeta (la columna del tablero la recorta).
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   &-label {
