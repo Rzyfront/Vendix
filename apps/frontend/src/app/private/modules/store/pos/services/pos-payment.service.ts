@@ -10,7 +10,12 @@ import {
 } from '../../../../../core/utils/parse-api-error';
 import { PaymentMethodsCatalogService } from '../../../../../shared/services/payment-methods-catalog.service';
 import { PosCashRegisterService } from './pos-cash-register.service';
-import { CartItem, CartState, fulfillmentModeForLine } from '../models/cart.model';
+import {
+  CartItem,
+  CartState,
+  fulfillmentModeForLine,
+  isServiceOnlySale,
+} from '../models/cart.model';
 import {
   findUnscheduledStationLine,
   findUnsavedScheduleOnLinkedOrder,
@@ -256,12 +261,18 @@ export class PosPaymentService {
   private transactions: Transaction[] = [];
 
   /**
-   * Pedido programado: agrega `schedule` solo cuando el cajero lo eligió (ajuste
-   * activo). Sin elección el payload queda idéntico al de hoy.
+   * Pedido programado: agrega `schedule` solo cuando el cajero lo eligió y el
+   * ajuste está activo en la tienda actual. Una reserva de servicio (venta sin
+   * nada que entregar) nunca es un pedido programado: no lo lleva aunque haya
+   * quedado una franja elegida. Sin elección el payload queda idéntico al de hoy.
    */
-  private withSchedule<T extends object>(body: T): T {
-    const schedule = this.scheduledOrders?.schedule() ?? null;
-    return schedule ? { ...body, schedule } : body;
+  private withSchedule<T extends object>(body: T, cartState: CartState): T {
+    const scheduled = this.scheduledOrders;
+    const schedule = scheduled?.schedule() ?? null;
+    if (!schedule || !scheduled?.enabled() || isServiceOnlySale(cartState)) {
+      return body;
+    }
+    return { ...body, schedule };
   }
 
   constructor(
@@ -772,7 +783,7 @@ export class PosPaymentService {
       sale_data.customer_alias = customerAlias;
     }
 
-    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data)).pipe(
+    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data, cartState)).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -1000,7 +1011,7 @@ export class PosPaymentService {
       }
     }
 
-    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data)).pipe(
+    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data, cartState)).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
