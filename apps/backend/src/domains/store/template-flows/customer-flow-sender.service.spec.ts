@@ -110,6 +110,20 @@ describe('CustomerFlowSenderService', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  describe('configuración ilegible (resolveFlow falla)', () => {
+    it('un flujo que Vendix ya enviaba conserva su correo de siempre', async () => {
+      const { sender } = build();
+      jest.spyOn(NotificationFlowPolicyService.prototype, 'resolveFlow').mockRejectedValue(new Error('redis down'));
+      expect((await send(sender, 'customer_updated')).send_default_email).toBe(true);
+    });
+
+    it('un flujo nuevo, que nace apagado, no envía su correo por defecto', async () => {
+      const { sender } = build();
+      jest.spyOn(NotificationFlowPolicyService.prototype, 'resolveFlow').mockRejectedValue(new Error('redis down'));
+      expect((await send(sender, 'booking_confirmed_customer')).send_default_email).toBe(false);
+    });
+  });
+
   describe('tienda sin configuración: sale lo mismo que hoy (S1.15)', () => {
     it('sin plantilla asignada sale el correo de siempre', async () => {
       const { sender, dispatch } = build();

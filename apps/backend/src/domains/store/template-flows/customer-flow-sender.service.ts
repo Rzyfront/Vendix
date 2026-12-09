@@ -160,9 +160,15 @@ export class CustomerFlowSenderService {
       effective = await this.policy.resolveFlow(request.storeId, flow.key);
     } catch (error) {
       this.logger.error(
-        `Flow ${flow.key} of store ${request.storeId} unresolved; the default email goes out: ${(error as Error)?.message}`,
+        `Flow ${flow.key} of store ${request.storeId} unresolved; only an email that is on by default goes out: ${(error as Error)?.message}`,
       );
-      return { ...result, send_default_email: flow.channels.email };
+      // Only a flow that is on without configuration (locked, or one Vendix
+      // already sent) falls back to its default email: a new flow starts off.
+      return {
+        ...result,
+        send_default_email:
+          flow.channels.email && flow.default_email && (flow.lock !== null || flow.defaults.enabled),
+      };
     }
     if (!effective.enabled && !request.manual) return result;
 
