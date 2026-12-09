@@ -458,8 +458,10 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     button('Prueba de impresión').click();
     await settle();
 
+    // r9 H7: only the editor's own prints ask for the sandboxed frame.
     expect(printer.printGatewayHtml).toHaveBeenCalledOnceWith('<html><body><p>cotización</p></body></html>', 2, {
       detectDialog: false,
+      sandbox: true,
     });
   });
 
@@ -494,7 +496,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
 
     expect(printer.printGatewayHtml).toHaveBeenCalledOnceWith(testHtml, testCopies, testOptions);
     // An editor print says nothing about how this device prints (r3 H1).
-    expect(testOptions).toEqual({ detectDialog: false });
+    expect(testOptions).toEqual({ detectDialog: false, sandbox: true });
     expect(toast.info).toHaveBeenCalledWith(
       'En el diálogo de impresión elige «Guardar como PDF» como destino.',
       undefined,
