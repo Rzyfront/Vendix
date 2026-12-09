@@ -71,7 +71,17 @@ function fakePrisma(rows: Row[] = []) {
       return row;
     }),
   };
-  return { prisma: { template_versions, withoutScope: () => ({ template_versions }) }, rows };
+  // `prune` reads sizes only: (store, channel, ref, limit) → newest first, size = stored JSON length.
+  const $queryRaw = jest.fn(async (query: { values: unknown[] }) => {
+    const [storeId, channel, ref, limit] = query.values as [number, string, string, number];
+    return sorted(
+      rows.filter((r) => r.store_id === storeId && r.channel === channel && r.template_ref === ref),
+      { version: 'desc' },
+    )
+      .slice(0, limit)
+      .map((r) => ({ version: r.version, size: JSON.stringify(r.snapshot ?? null).length }));
+  });
+  return { prisma: { template_versions, $queryRaw, withoutScope: () => ({ template_versions }) }, rows };
 }
 
 const CONTEXT = { store_id: 10, organization_id: 1, user_id: 7 } as never;
@@ -240,9 +250,9 @@ describe('TemplateVersionsService (QUI-1199 D9)', () => {
     });
 
     it('r7 H12 · una plantilla pesada conserva menos versiones (por tamaño, mínimo 10); una liviana, 50', async () => {
-      expect(templateVersionsKept(2_000)).toBe(TEMPLATE_VERSIONS_KEPT);
-      expect(templateVersionsKept(TEMPLATE_VERSIONS_BYTES_BUDGET / 20)).toBe(20);
-      expect(templateVersionsKept(1_500_000)).toBe(TEMPLATE_VERSIONS_MIN_KEPT);
+      expect(templateVersionsKept(Array(60).fill(2_000))).toBe(TEMPLATE_VERSIONS_KEPT);
+      expect(templateVersionsKept(Array(60).fill(TEMPLATE_VERSIONS_BYTES_BUDGET / 20))).toBe(20);
+      expect(templateVersionsKept(Array(60).fill(1_500_000))).toBe(TEMPLATE_VERSIONS_MIN_KEPT);
 
       const { prisma, rows } = fakePrisma();
       const service = new TemplateVersionsService(prisma as never);
@@ -363,6 +373,25 @@ describe('TemplateVersionsService (QUI-1199 D9)', () => {
 
     expect(await service.first('whatsapp', '9')).toMatchObject({ version: 1, source: 'original', snapshot: { v: 0 } });
     expect(await service.first('whatsapp', '10')).toBeNull();
+  });
+
+  it('r9 H22 · el presupuesto suma el tamaño real de las versiones, no el de la más nueva por 50', async () => {
+    // A light newest version over heavy older ones: sized by the newest, all 50
+    // would stay (~49 MB). Ten are always kept (9 MB), then six more fit in 16 MB.
+    const sizes = [1_000, ...Array(59).fill(1_000_000)];
+    expect(templateVersionsKept(sizes)).toBe(16);
+  });
+
+  it('r9 H22 · forget solo acepta la referencia de una plantilla (id o lib:<id>)', async () => {
+    const { prisma } = fakePrisma();
+    const service = new TemplateVersionsService(prisma as never);
+    for (const ref of ['', 'pos_sale_ticket', '1 OR 1=1', 'lib:', 'lib:0', '-3']) {
+      await service.forget('print', ref);
+    }
+    expect(prisma.template_versions.deleteMany).not.toHaveBeenCalled();
+    await service.forget('print', 'lib:4');
+    await service.forget('email', '12');
+    expect(prisma.template_versions.deleteMany).toHaveBeenCalledTimes(2);
   });
 
   it('r4 H17 · forget borra el historial de esa plantilla en todas las tiendas y nada más', async () => {

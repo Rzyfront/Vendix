@@ -43,20 +43,33 @@ const MAX_INSERT_ATTEMPTS = 3;
 export const TEMPLATE_VERSIONS_KEPT = 50;
 
 /**
- * Approximate storage one template's history may take. An email
- * version holds its HTML, its plain text and its MJML (up to ~1.5 MB): fifty
- * of them would be ~75 MB per template. Heavy templates keep fewer versions,
- * as many as fit in this budget at the size of the newest, never under
- * `TEMPLATE_VERSIONS_MIN_KEPT`. Small ones (every print format) keep 50.
+ * Storage one template's history may take. An email version holds its HTML,
+ * its plain text and its MJML (up to ~1.5 MB): fifty of them would be ~75 MB
+ * per template. The newest versions are kept while their stored sizes add up
+ * within this budget, never fewer than `TEMPLATE_VERSIONS_MIN_KEPT` nor more
+ * than `TEMPLATE_VERSIONS_KEPT`. Small templates (every print format) keep 50.
  */
 export const TEMPLATE_VERSIONS_BYTES_BUDGET = 16_000_000;
 export const TEMPLATE_VERSIONS_MIN_KEPT = 10;
 
-/** Versions kept for a template whose newest snapshot serializes to `size` characters. */
-export function templateVersionsKept(size: number): number {
-  const fit = Math.floor(TEMPLATE_VERSIONS_BYTES_BUDGET / Math.max(1, size));
-  return Math.max(TEMPLATE_VERSIONS_MIN_KEPT, Math.min(TEMPLATE_VERSIONS_KEPT, fit));
+/**
+ * How many of the newest versions stay, given their sizes newest first:
+ * at least the minimum, then while the running total fits the budget.
+ */
+export function templateVersionsKept(sizesNewestFirst: number[]): number {
+  let total = 0;
+  let kept = 0;
+  for (const size of sizesNewestFirst) {
+    if (kept >= TEMPLATE_VERSIONS_KEPT) break;
+    if (kept >= TEMPLATE_VERSIONS_MIN_KEPT && total + size > TEMPLATE_VERSIONS_BYTES_BUDGET) break;
+    total += size;
+    kept++;
+  }
+  return kept;
 }
+
+/** Refs `forget` accepts: a template id, or `lib:<id>` (print library). Formats are never forgotten. */
+const FORGETTABLE_REF = /^(?:lib:)?[1-9]\d{0,9}$/;
 
 /** Page size of `list`: the whole retained history fits in one page. */
 export const TEMPLATE_VERSIONS_PAGE_DEFAULT = 100;
@@ -175,7 +188,7 @@ export class TemplateVersionsService {
     for (let attempt = 1; attempt <= MAX_INSERT_ATTEMPTS; attempt++) {
       try {
         await this.insert(storeId, context?.user_id ?? null, input);
-        await this.prune(input.channel, input.ref, templateVersionsKept(JSON.stringify(input.after ?? null).length));
+        await this.prune(storeId, input.channel, input.ref);
         return;
       } catch (error) {
         // Two saves at the same time took the same number: read it again.
@@ -250,6 +263,11 @@ export class TemplateVersionsService {
    * delete succeeded; a failure only leaves rows nobody can reach (logged).
    */
   async forget(channel: TemplateChannelKey, ref: string): Promise<void> {
+    // Unscoped delete: only a ref a template can have, never a pattern or ''.
+    if (!FORGETTABLE_REF.test(ref)) {
+      this.logger.warn(`Template versions not removed: invalid ref (${channel} ${ref})`);
+      return;
+    }
     try {
       await this.prisma.withoutScope().template_versions.deleteMany({ where: { channel, template_ref: ref } });
     } catch (error) {
@@ -258,20 +276,24 @@ export class TemplateVersionsService {
   }
 
   /**
-   * D110: delete the versions beyond the last `TEMPLATE_VERSIONS_KEPT`, never
-   * the first one (the `original`, or the creation when it never had one: it
-   * is what «Volver a la primera versión» goes back to). Runs after every
-   * insert; a failure is logged and only leaves old rows.
+   * D110: delete the versions beyond the ones `templateVersionsKept` keeps
+   * (by their real stored sizes), never the first one (the `original`, or the
+   * creation when it never had one: it is what «Volver a la primera versión»
+   * goes back to). Runs after every insert; a failure is logged and only
+   * leaves old rows.
    */
-  private async prune(channel: TemplateChannelKey, ref: string, kept = TEMPLATE_VERSIONS_KEPT): Promise<void> {
+  private async prune(storeId: number, channel: TemplateChannelKey, ref: string): Promise<void> {
     try {
       const where = { channel, template_ref: ref };
-      const boundary = await this.prisma.template_versions.findFirst({
-        where,
-        orderBy: { version: 'desc' },
-        skip: kept,
-        select: { version: true },
-      });
+      // Sizes only (no snapshot travels), newest first; one past the cap is
+      // enough to find the boundary. Raw SQL is not scoped: name the store.
+      const newest = await this.prisma.$queryRaw<{ version: number; size: number }[]>(
+        Prisma.sql`SELECT version, pg_column_size(snapshot)::int AS size FROM template_versions
+          WHERE store_id = ${storeId} AND channel = ${channel} AND template_ref = ${ref}
+          ORDER BY version DESC LIMIT ${TEMPLATE_VERSIONS_KEPT + 1}`,
+      );
+      const kept = templateVersionsKept(newest.map((row) => Number(row.size)));
+      const boundary = newest[kept];
       if (!boundary) return;
       const first = await this.prisma.template_versions.findFirst({
         where,
