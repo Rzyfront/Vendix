@@ -1134,6 +1134,18 @@ input[type='range'].roi-range::-moz-range-thumb {
   transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
+/* Note text utility (order and item notes in KDS, production, POS).
+ * Keeps the line breaks the cashier typed and forces long unbroken text
+ * (URLs, pasted strings) to wrap inside its container instead of
+ * overflowing it. `min-width: 0` lets it shrink inside flex/grid rows. */
+.vx-note-text {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+  max-width: 100%;
+}
+
 /* Hide scrollbar utility - for horizontal scroll containers */
 .scrollbar-none::-webkit-scrollbar {
   display: none;

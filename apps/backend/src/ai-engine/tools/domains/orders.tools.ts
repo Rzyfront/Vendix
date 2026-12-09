@@ -264,6 +264,10 @@ function normalizeOrderItem(
     ...(raw.tax_rate !== undefined &&
       raw.tax_rate !== null && { tax_rate: Number(raw.tax_rate) }),
     ...(raw.description ? { description: String(raw.description) } : {}),
+    // Hotfix G — la nota del renglón llega al KDS, la comanda y producción.
+    ...(typeof raw.notes === 'string' && raw.notes.trim()
+      ? { notes: raw.notes.trim() }
+      : {}),
     ...(raw.variant_sku ? { variant_sku: String(raw.variant_sku) } : {}),
     ...(raw.variant_attributes
       ? { variant_attributes: String(raw.variant_attributes) }
@@ -1094,6 +1098,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                     'Tasa como FRACCIÓN: 0.19 es 19%. Opcional.',
                 },
                 description: { type: 'string' },
+                notes: {
+                  type: 'string',
+                  description:
+                    'Nota del renglón para cocina/producción (p. ej. "sin cebolla"). Opcional.',
+                },
                 variant_sku: { type: 'string' },
                 variant_attributes: { type: 'string' },
               },
@@ -1352,6 +1361,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
                 total_price: { type: 'number' },
                 tax_rate: { type: 'number' },
                 description: { type: 'string' },
+                notes: {
+                  type: 'string',
+                  description:
+                    'Nota del renglón para cocina/producción (p. ej. "sin cebolla"). Opcional.',
+                },
                 variant_sku: { type: 'string' },
                 variant_attributes: { type: 'string' },
               },

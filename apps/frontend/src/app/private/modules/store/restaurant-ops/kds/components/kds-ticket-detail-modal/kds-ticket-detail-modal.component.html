@@ -59,7 +59,7 @@
             <app-icon name="sticky-note" [size]="14" class="mt-0.5 shrink-0 text-[var(--color-info,#0284c7)]" />
             <div class="min-w-0">
               <p class="text-[10px] uppercase tracking-wide text-[var(--color-info,#0284c7)] font-semibold">Nota de la orden</p>
-              <p class="text-[13px] font-medium text-[var(--color-text-primary)] whitespace-pre-wrap">{{ t.order!.notes!.trim() }}</p>
+              <p class="text-[13px] font-medium text-[var(--color-text-primary)] vx-note-text" data-testid="kds-detail-order-note-text">{{ t.order!.notes!.trim() }}</p>
             </div>
           </div>
         }
@@ -162,7 +162,7 @@
                           + {{ addon.name }}@if (addonQuantityLabel(addon); as addonQty) { {{ addonQty }}}
                         </p>
                         @if (addon.note) {
-                          <p class="text-[12px] italic text-[var(--color-text-secondary)] break-words">
+                          <p class="text-[12px] italic text-[var(--color-text-secondary)] vx-note-text">
                             “{{ addon.note }}”
                           </p>
                         }
@@ -303,12 +303,12 @@
                   </p>
                   @let prepNotes = recipeStateFor(item).recipe?.preparation_notes;
                   @if (item.notes) {
-                    <p class="kds-detail-nota-text text-[15px] sm:text-base font-semibold leading-snug text-amber-900 break-words">
+                    <p class="kds-detail-nota-text vx-note-text text-[15px] sm:text-base font-semibold leading-snug text-amber-900">
                       “{{ item.notes }}”
                     </p>
                   }
                   @if (prepNotes) {
-                    <p class="kds-detail-nota-text text-[15px] sm:text-base font-semibold leading-snug text-amber-900 break-words">
+                    <p class="kds-detail-nota-text vx-note-text text-[15px] sm:text-base font-semibold leading-snug text-amber-900">
                       “{{ prepNotes }}”
                     </p>
                   }
