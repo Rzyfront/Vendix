@@ -6,7 +6,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 import { RequestMethod } from '@nestjs/common';
 import { GUARDS_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
-import { LodgingIndustryGuard } from '@common/guards/lodging-industry.guard';
+import { BookingArrivalIndustryGuard } from './booking-arrival-industry.guard';
 
 describe('ReservationsController — appointment redesign endpoints (smoke)', () => {
   function buildController() {
@@ -332,24 +332,26 @@ describe('ReservationsController — orden de rutas', () => {
 });
 
 /**
- * Hotfix agenda por industria: «Check-in» es de hotelería. El endpoint del
- * panel lo protege `LodgingIndustryGuard` (403 LODGING_INDUSTRY_001 sin
- * `hospitality`); las acciones del ciclo de la reserva que usan las tiendas de
- * servicios no llevan ese guard.
+ * Hotfix agenda por industria: registrar la llegada de una reserva (check-in
+ * de hotelería o llegada a la cola de servicios) exige `service` u
+ * `hospitality` (`BookingArrivalIndustryGuard`, 403
+ * BOOKING_ARRIVAL_INDUSTRY_001). El resto del ciclo de la reserva no lleva
+ * ese guard.
  */
 describe('ReservationsController — acciones de la agenda por industria', () => {
   const guardsOf = (handler: unknown): unknown[] =>
     Reflect.getMetadata(GUARDS_METADATA, handler as object) ?? [];
 
-  it('PATCH :id/check-in exige la industria de hotelería', () => {
-    expect(guardsOf(ReservationsController.prototype.checkIn)).toContain(LodgingIndustryGuard);
+  it('check-in y mark-arriving exigen servicios u hotelería', () => {
+    expect(guardsOf(ReservationsController.prototype.checkIn)).toContain(BookingArrivalIndustryGuard);
+    expect(guardsOf(ReservationsController.prototype.markArriving)).toContain(BookingArrivalIndustryGuard);
   });
 
-  it('confirmar, iniciar, completar, no asistió, reagendar, cancelar y llamar no dependen de hotelería', () => {
+  it('confirmar, iniciar, completar, no asistió, reagendar, cancelar y llamar no dependen de la industria', () => {
     const proto = ReservationsController.prototype as unknown as Record<string, unknown>;
-    for (const name of ['confirm', 'start', 'complete', 'noShow', 'reschedule', 'cancel', 'markAttending', 'markArriving']) {
+    for (const name of ['confirm', 'start', 'complete', 'noShow', 'reschedule', 'cancel', 'markAttending']) {
       expect(typeof proto[name]).toBe('function');
-      expect(guardsOf(proto[name])).not.toContain(LodgingIndustryGuard);
+      expect(guardsOf(proto[name])).not.toContain(BookingArrivalIndustryGuard);
     }
   });
 });

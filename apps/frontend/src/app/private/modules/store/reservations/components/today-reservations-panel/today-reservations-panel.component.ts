@@ -22,7 +22,7 @@ import {
 } from '../../utils/booking-order-cancelled.util';
 import { ReservationsService } from '../../services/reservations.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
-import { industryAllowsCheckIn } from '../../utils/booking-industry-actions.util';
+import { industryAllowsArrival } from '../../utils/booking-industry-actions.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 
 const SPANISH_MONTHS = [
@@ -41,9 +41,9 @@ export class TodayReservationsPanelComponent {
   private readonly reservations = inject(ReservationsService);
   private readonly toastService = inject(ToastService);
   private readonly auth = inject(AuthFacade);
-  /** «Registrar» (check-in) is a hospitality action: hidden without that industry. */
+  /** «Registrar» (arrival) needs the service or hospitality industry. */
   private readonly checkInAllowed = computed(() =>
-    industryAllowsCheckIn(this.auth.storeIndustries()),
+    industryAllowsArrival(this.auth.storeIndustries()),
   );
 
   /**
@@ -216,7 +216,7 @@ export class TodayReservationsPanelComponent {
         this.checkedIn.emit(updated);
       },
       error: (error) => {
-        // A coded rejection (e.g. 403 LODGING_INDUSTRY_001) says why; anything else keeps the generic text.
+        // A coded rejection (e.g. 403 BOOKING_ARRIVAL_INDUSTRY_001) says why; anything else keeps the generic text.
         this.toastService.error(error?.error?.error_code ? extractApiErrorMessage(error) : 'Error al registrar la llegada');
       },
     });
@@ -228,7 +228,7 @@ export class TodayReservationsPanelComponent {
 
   canStart(booking: Booking): boolean {
     if (booking.status === 'arriving' || booking.status === 'attending') return true;
-    // Without hospitality there is no check-in step: a confirmed booking starts
+    // Without service nor hospitality there is no arrival step: a confirmed booking starts
     // directly, as in the detail modal. Station, station-only and consultation
     // bookings start through their own flow, so they open the detail instead.
     return (
@@ -287,9 +287,9 @@ export class TodayReservationsPanelComponent {
         this.toastService.success('Servicio iniciado');
         this.started.emit(updated);
       },
-      error: () => {
+      error: (error) => {
         this.internalLoading.set(false);
-        this.toastService.error('Error al iniciar el servicio');
+        this.toastService.error(error?.error?.error_code ? extractApiErrorMessage(error) : 'Error al iniciar el servicio');
       },
     });
   }

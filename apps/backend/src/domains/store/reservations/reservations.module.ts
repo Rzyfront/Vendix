@@ -1,6 +1,6 @@
-import { LodgingIndustryGuard } from '@common/guards/lodging-industry.guard';
 import { Module, OnModuleInit, forwardRef } from '@nestjs/common';
 import { ReservationsService } from './reservations.service';
+import { BookingArrivalIndustryGuard } from './booking-arrival-industry.guard';
 import { ReservationsExportService } from './reservations-export.service';
 import { AvailabilityService } from './availability.service';
 // Vexi tool family owned by this domain (O-46..O-52). AIToolRegistry comes
@@ -76,7 +76,7 @@ import { ProductsService } from '../products/products.service';
     ServicePlansController,
   ],
   providers: [
-    LodgingIndustryGuard,
+    BookingArrivalIndustryGuard,
     ReservationsService,
     BookingChargesService,
     ReservationsExportService,

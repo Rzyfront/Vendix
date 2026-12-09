@@ -25,7 +25,7 @@ import { Product } from '../../../products/interfaces/product.interface';
 import { ServicePlansService, PlanBookingItinerary, PlanBookingTask } from '../../../products/services/service-plans.service';
 import { isPlanBooking } from '../../utils/plan-receipt.util';
 import { isHybridBooking } from '../../utils/service-duration.util';
-import { industryAllowsCheckIn } from '../../utils/booking-industry-actions.util';
+import { arrivalActionLabel, industryAllowsArrival } from '../../utils/booking-industry-actions.util';
 import {
   planTaskOwnerLabel,
   planTaskStatusClass,
@@ -283,13 +283,21 @@ export class BookingDetailModalComponent {
   /**
    * Check-in button is enabled for `confirmed` (will transition to arriving)
    * and for `arriving` (idempotent re-mark by staff), only in stores with the
-   * hospitality industry: check-in is a hospitality action.
+   * service (queue arrival) or hospitality (hotel check-in) industry.
    */
   canCheckIn = computed(() => {
     const status = this.booking()?.status;
     if (status !== 'confirmed' && status !== 'arriving') return false;
-    return industryAllowsCheckIn(this.injector.get(AuthFacade).storeIndustries());
+    return industryAllowsArrival(this.storeIndustries());
   });
+
+  /** «Check-in» with hospitality, «Registrar llegada» in a service store. */
+  checkInLabel = computed(() => arrivalActionLabel(this.storeIndustries()));
+
+  /** Resolved lazily (like the stations access) so specs without arrival never need the auth store. */
+  private storeIndustries(): string[] {
+    return this.injector.get(AuthFacade).storeIndustries();
+  }
 
   /**
    * Manual "mark attending" button for staff once the customer is on
@@ -874,10 +882,10 @@ export class BookingDetailModalComponent {
       .subscribe({
         next: (updated) => {
           this.checkedIn.emit(updated);
-          this.toastService.success('Check-in registrado. Cliente en cola.');
+          this.toastService.success(`${this.checkInLabel() === 'Check-in' ? 'Check-in registrado' : 'Llegada registrada'}. Cliente en cola.`);
         },
         error: (error) => {
-          // A coded rejection (e.g. 403 LODGING_INDUSTRY_001) says why; anything else keeps the generic text.
+          // A coded rejection (e.g. 403 BOOKING_ARRIVAL_INDUSTRY_001) says why; anything else keeps the generic text.
           this.toastService.error(error?.error?.error_code ? extractApiErrorMessage(error) : 'No se pudo registrar el check-in');
         },
       });

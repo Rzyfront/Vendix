@@ -734,7 +734,7 @@
               } @else {
                 <app-icon name="log-in" [size]="15"></app-icon>
               }
-              Check-in
+              {{ checkInLabel() }}
             </button>
           }
         } @else if (f.status === 'arriving' || f.status === 'attending') {
