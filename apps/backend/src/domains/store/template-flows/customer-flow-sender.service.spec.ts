@@ -323,6 +323,22 @@ describe('CustomerFlowSenderService', () => {
       },
     );
 
+    it('sin tienda (error de programación) falla cerrado: un flujo que se puede apagar no sale y se registra el error', async () => {
+      const { sender, dispatch } = build({});
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const result = await send(sender, 'account_welcome', 0);
+      expect(result).toEqual({ send_default_email: false, email: null, whatsapp: null });
+      expect(dispatch.resolve).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('account_welcome'));
+    });
+
+    it('sin tienda, un correo obligatorio (con candado) sale con su correo por defecto y se registra el error', async () => {
+      const { sender } = build({});
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      expect((await send(sender, 'account_password_reset', 0)).send_default_email).toBe(true);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('account_password_reset'));
+    });
+
     it('los candados con adjunto o sin tienda (factura, membresía, verificación) nunca buscan plantilla', async () => {
       const { sender, dispatch } = build({ emailAssignment: { template_id: 9 } });
       for (const flow_key of ['invoice_delivery', 'membership_access_credentials', 'account_email_verification']) {

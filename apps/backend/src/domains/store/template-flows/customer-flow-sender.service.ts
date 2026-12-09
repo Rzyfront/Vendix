@@ -131,7 +131,15 @@ export class CustomerFlowSenderService {
       this.logger.error(`"${request.flow_key}" is not a customer flow; nothing is sent.`);
       return result;
     }
-    if (!request.storeId) return { ...result, send_default_email: flow.channels.email };
+    if (!request.storeId) {
+      // A programming error (`storeId` is required and every caller checks
+      // it): there is no store flow to ask, so fail closed like an unknown
+      // key. Only a mandatory (locked) email still leaves with its default.
+      this.logger.error(
+        `Customer flow "${flow.key}" without store; ${flow.lock ? 'its mandatory default email goes out' : 'nothing is sent'}.`,
+      );
+      return { ...result, send_default_email: flow.lock !== null && flow.channels.email };
+    }
 
     let effective: EffectiveNotificationFlow;
     try {
