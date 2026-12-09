@@ -705,6 +705,19 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     expect(queueBroadcastEmail.mock.invocationCallOrder[1]).toBeLessThan(create.mock.invocationCallOrder[0]);
   });
 
+  it('rethrow: un fallo de escritura se lanza en vez de devolver null, para que el job libere su reserva', async () => {
+    const { service, create } = buildService({ rows: [] });
+    create.mockRejectedValueOnce(new Error('db down'));
+    const error = jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
+    await expect(
+      service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', {}, { rethrow: true }),
+    ).rejects.toThrow('db down');
+    // Without the option the caller keeps getting null.
+    create.mockRejectedValueOnce(new Error('db down'));
+    expect(await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', {})).toBeNull();
+    error.mockRestore();
+  });
+
   // A role left without people must not swallow the notice.
   it('destinatarios elegidos sin nadie activo: el aviso va a toda la tienda', async () => {
     const { service, create, sse, notify, userIdsByRoles } = buildService({

@@ -1,3 +1,4 @@
+import { INSTALLMENT_OVERDUE_STAFF_FAILED } from '../../../jobs/credit-installment-overdue.job';
 import { NotificationsEventsListener } from './notifications-events.listener';
 import { AppointmentQueueService } from '../reservations/appointment-queue/appointment-queue.service';
 
@@ -1234,5 +1235,48 @@ describe('NotificationsEventsListener — pago rechazado (QUI-1197)', () => {
     const { listener, notificationsService } = build({ customer_id: 42 });
     notificationsService.sendToUser.mockRejectedValue(new Error('push caído'));
     await expect(listener.handlePaymentRejected(event)).resolves.toBeUndefined();
+  });
+});
+
+describe('NotificationsEventsListener — cuota vencida', () => {
+  const overdue = (audiences?: { staff: boolean; customer: boolean }) => ({
+    store_id: 3,
+    credit_id: 41,
+    credit_number: 'ORD-41',
+    installment_id: 1,
+    installment_number: 1,
+    customer_id: 9,
+    amount: 1500.5,
+    due_date: new Date('2026-12-07T00:00:00Z'),
+    ...(audiences && { audiences }),
+  });
+  const build = (createAndBroadcast: jest.Mock) =>
+    new NotificationsEventsListener(
+      { createAndBroadcast } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+
+  it('desde el job: si la campana no se escribe, lo dice para que el job libere la reserva', async () => {
+    const createAndBroadcast = jest.fn().mockRejectedValue(new Error('db down'));
+    const result = await build(createAndBroadcast).handleInstallmentOverdue(overdue({ staff: true, customer: false }));
+    expect(result).toBe(INSTALLMENT_OVERDUE_STAFF_FAILED);
+    expect(createAndBroadcast.mock.calls[0][5]).toEqual({ rethrow: true });
+  });
+
+  it('desde el job: con el aviso escrito no devuelve nada', async () => {
+    const createAndBroadcast = jest.fn().mockResolvedValue(null);
+    const result = await build(createAndBroadcast).handleInstallmentOverdue(overdue({ staff: true, customer: false }));
+    expect(result).toBeUndefined();
+  });
+
+  it('sin el job (otro emisor): no pide relanzar, como antes', async () => {
+    const createAndBroadcast = jest.fn().mockResolvedValue({});
+    await build(createAndBroadcast).handleInstallmentOverdue(overdue());
+    expect(createAndBroadcast.mock.calls[0][5]).toEqual({ rethrow: false });
   });
 });

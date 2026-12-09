@@ -82,6 +82,9 @@ export class NotificationsService {
    *
    * `options.flow`: the flow the caller already resolved for this emission
    * (a job that checks it first), so it is not read again.
+   *
+   * `options.rethrow`: the failure is logged and thrown instead of returning
+   * `null`, for a caller that must undo a claim when nothing went out.
    */
   async createAndBroadcast(
     store_id: number,
@@ -89,7 +92,7 @@ export class NotificationsService {
     title: string,
     body: string,
     data?: any,
-    options: { dedupe_key?: string; flow?: EffectiveNotificationFlow } = {},
+    options: { dedupe_key?: string; flow?: EffectiveNotificationFlow; rethrow?: boolean } = {},
   ) {
     try {
       const flow = options.flow ?? (await this.flow_policy.resolveEmission(store_id, String(type), data));
@@ -161,6 +164,9 @@ export class NotificationsService {
     } catch (error) {
       // Log but don't throw - notifications should never break the main flow
       this.logger.error(`Failed to create notification: ${(error as Error)?.message}`, (error as Error)?.stack);
+      // A job that claimed the notice first needs the failure to give the
+      // claim back (`null` also means "bell off" and cannot tell them apart).
+      if (options.rethrow) throw error;
       return null;
     }
   }

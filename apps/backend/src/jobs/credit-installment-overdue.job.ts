@@ -21,6 +21,12 @@ export interface InstallmentOverdueAudiences {
   staff: boolean;
   customer: boolean;
 }
+/**
+ * What the staff listener of `installment.overdue` returns when the bell or
+ * the e-mail could not be written: the emitter swallows listener errors, so
+ * the job reads it from the results to give the staff claim back.
+ */
+export const INSTALLMENT_OVERDUE_STAFF_FAILED = 'installment_overdue_staff_failed';
 /** The flows that listen to `installment.overdue`: the staff notice and the customer message. */
 export const OVERDUE_FLOW_KEYS = ['installment_overdue', 'credit_installment_overdue_customer'] as const;
 
@@ -126,8 +132,9 @@ export class CreditInstallmentOverdueJob {
           };
           if (!audiences.staff && !audiences.customer) continue;
 
+          let results: unknown[];
           try {
-            await this.eventEmitter.emitAsync('installment.overdue', {
+            results = await this.eventEmitter.emitAsync('installment.overdue', {
               store_id: inst.orders.store_id,
               credit_id: inst.orders.id,
               credit_number: inst.orders.order_number,
@@ -151,6 +158,15 @@ export class CreditInstallmentOverdueJob {
               where: { installment_id: inst.id, rule_key: OVERDUE_RULE_KEY, channel: { in: channels } },
             });
             throw err;
+          }
+          if (audiences.staff && results.includes(INSTALLMENT_OVERDUE_STAFF_FAILED)) {
+            // The staff notice could not be written: give its claim back so
+            // the next run retries it. The customer claim stays (it went out
+            // or its listener keeps its own claim).
+            await client.credit_installment_reminder_logs.deleteMany({
+              where: { installment_id: inst.id, rule_key: OVERDUE_RULE_KEY, channel: { in: [OVERDUE_CHANNEL] } },
+            });
+            if (!audiences.customer) continue;
           }
           emitted++;
         } catch (err: any) {

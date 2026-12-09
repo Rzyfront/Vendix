@@ -44,6 +44,7 @@ import { InvoiceDeliveryService } from '../invoicing/delivery/invoice-delivery.s
 import { CustomerFlowSenderService } from '../template-flows/customer-flow-sender.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { SmsSpendLimitReachedEvent } from '../../../messaging/spend/sms-spend.service';
+import { INSTALLMENT_OVERDUE_STAFF_FAILED } from '../../../jobs/credit-installment-overdue.job';
 import type {
   PaymentRequestReceiptSubmittedEvent,
   PaymentRequestReviewReminderEvent,
@@ -840,17 +841,24 @@ export class NotificationsEventsListener {
     audiences?: { staff: boolean; customer: boolean };
   }) {
     if (event.audiences && !event.audiences.staff) return;
-    await this.notifications_service.createAndBroadcast(
-      event.store_id,
-      'installment_overdue',
-      'Cuota Vencida',
-      `Cuota #${event.installment_number} vencida - Crédito ${event.credit_number} ($${event.amount})`,
-      {
-        credit_id: event.credit_id,
-        installment_id: event.installment_id,
-        due_date: event.due_date,
-      },
-    );
+    try {
+      await this.notifications_service.createAndBroadcast(
+        event.store_id,
+        'installment_overdue',
+        'Cuota Vencida',
+        `Cuota #${event.installment_number} vencida - Crédito ${event.credit_number} ($${event.amount})`,
+        {
+          credit_id: event.credit_id,
+          installment_id: event.installment_id,
+          due_date: event.due_date,
+        },
+        // The overdue job claimed the notice: on failure it gives the claim back.
+        { rethrow: !!event.audiences },
+      );
+    } catch {
+      // Already logged by the service.
+      return INSTALLMENT_OVERDUE_STAFF_FAILED;
+    }
   }
 
   /**

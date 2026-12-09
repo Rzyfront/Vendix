@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { CreditInstallmentOverdueJob } from './credit-installment-overdue.job';
+import { CreditInstallmentOverdueJob, INSTALLMENT_OVERDUE_STAFF_FAILED } from './credit-installment-overdue.job';
 
 const NOW = new Date('2026-12-08T07:00:00Z');
 const DAY = 24 * 60 * 60 * 1000;
@@ -160,6 +160,32 @@ describe('CreditInstallmentOverdueJob', () => {
     const retry = make([installment(1)], claimed, { installment_overdue: true });
     expect(await retry.job.run(NOW)).toBe(1);
     expect(retry.emitter.emitAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('si la campana del personal no se pudo escribir, devuelve su reserva y la siguiente corrida lo reintenta', async () => {
+    const claimed = new Set<string>();
+    const failing = make([installment(1)], claimed, { installment_overdue: true });
+    failing.emitter.emitAsync.mockResolvedValueOnce([INSTALLMENT_OVERDUE_STAFF_FAILED, undefined]);
+    expect(await failing.job.run(NOW)).toBe(0);
+    expect(failing.deleteMany).toHaveBeenCalledWith({
+      where: { installment_id: 1, rule_key: 'overdue', channel: { in: ['bell'] } },
+    });
+    expect(claimed.size).toBe(0);
+
+    const retry = make([installment(1)], claimed, { installment_overdue: true });
+    expect(await retry.job.run(NOW)).toBe(1);
+    expect(retry.emitter.emitAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('si falla solo el aviso al personal, la reserva del cliente se queda', async () => {
+    const claimed = new Set<string>();
+    const both = make([installment(1)], claimed, {
+      installment_overdue: true,
+      credit_installment_overdue_customer: true,
+    });
+    both.emitter.emitAsync.mockResolvedValueOnce([INSTALLMENT_OVERDUE_STAFF_FAILED]);
+    expect(await both.job.run(NOW)).toBe(1);
+    expect([...claimed]).toEqual(['1:customer']);
   });
 
   it('staff flow on without bell nor email: no claim is spent, so it is announced once one is on', async () => {
