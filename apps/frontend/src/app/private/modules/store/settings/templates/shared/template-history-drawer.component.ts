@@ -132,7 +132,7 @@ function isPrintFormat(channel: TemplatesChannel, ref: string): boolean {
                   @if (version.label && version.label !== badgeOf(version).label) {
                     <p class="truncate text-xs text-text-secondary" [title]="version.label">{{ version.label }}</p>
                   }
-                  <p class="text-[11px] text-text-secondary">
+                  <p class="text-xs text-text-secondary">
                     {{ version.author?.name ?? 'Sistema' }} · {{ dateOf(version) }}
                   </p>
                 </div>

@@ -95,7 +95,7 @@ interface ChannelState {
               @if (canOpenTab(row.channel)) {
                 <a
                   class="inline-flex items-center gap-1 font-medium text-primary underline"
-                  [routerLink]="row.manageRoute"
+                  [routerLink]="[row.manageRoute, 'new']"
                   target="_blank"
                   rel="noopener"
                   data-testid="template-assignment-create"

@@ -17,12 +17,11 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
       class="mb-3 flex flex-col gap-2 rounded-xl border border-primary/40 bg-primary/5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
       role="region"
       aria-label="Propuesta de Vex"
-      aria-live="polite"
       data-testid="template-vex-proposal-bar"
     >
       <div class="flex min-w-0 items-start gap-2 text-sm text-text-primary">
         <app-icon name="sparkles" [size]="16" class="mt-0.5 shrink-0 text-primary" />
-        <p class="min-w-0">
+        <p class="min-w-0" aria-live="polite">
           <span class="font-semibold">Vista previa de la propuesta de Vex.</span>
           <span class="text-text-secondary"> {{ summary() }}</span>
           @if (applyHint()) {

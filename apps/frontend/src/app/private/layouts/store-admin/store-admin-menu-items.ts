@@ -887,7 +887,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // «Plantillas WhatsApp»; the key is opt-out and inherits from theirs
         // (D4), and any read permission of a tab opens it (D3).
         label: 'Plantillas',
-        icon: 'file-text',
+        icon: 'layout-template',
         route: TEMPLATES_ROUTE,
         panelUiKey: TEMPLATES_PANEL_KEY,
         permissionAnyOf: TEMPLATES_ANY_READ_PERMISSION,

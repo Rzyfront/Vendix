@@ -117,6 +117,21 @@ describe('TemplateAssignmentComponent (QUI-1131)', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="template-assignment-edit"]')).toBeNull();
   });
 
+  it('r9 H24: «Crear una plantilla» abre el editor nuevo en una pestaña nueva', async () => {
+    const original = emailSource.list;
+    emailSource.list = () => of([]);
+    try {
+      await setup(15);
+    } finally {
+      emailSource.list = original;
+    }
+    const link = fixture.nativeElement.querySelector('[data-testid="template-assignment-create"]') as HTMLAnchorElement | null;
+    expect(link).not.toBeNull();
+    expect(link!.getAttribute('href')).toBe('/admin/settings/templates/email/new');
+    expect(link!.getAttribute('target')).toBe('_blank');
+    expect(link!.getAttribute('rel')).toBe('noopener');
+  });
+
   it('QUI-1199: offers no «Editar plantilla» while no template is chosen', async () => {
     await setup(15);
     expect(fixture.nativeElement.querySelector('[data-testid="template-assignment-edit"]')).toBeNull();

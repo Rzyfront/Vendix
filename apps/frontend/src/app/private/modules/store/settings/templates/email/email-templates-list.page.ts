@@ -132,8 +132,8 @@ const FILTERS: FilterConfig[] = [
           [value]="stats().active"
           smallText="Disponibles para enviar"
           iconName="check-circle"
-          iconBgColor="bg-success/10"
-          iconColor="text-success"
+          iconBgColor="bg-primary/10"
+          iconColor="text-primary"
           [loading]="loading()"
         />
         <app-stats
@@ -141,8 +141,8 @@ const FILTERS: FilterConfig[] = [
           [value]="stats().inUse"
           smallText="Asignadas a un envío"
           iconName="send"
-          iconBgColor="bg-info/10"
-          iconColor="text-info"
+          iconBgColor="bg-primary/10"
+          iconColor="text-primary"
           [loading]="loading()"
         />
         <app-stats
@@ -150,8 +150,8 @@ const FILTERS: FilterConfig[] = [
           [value]="stats().inactive"
           smallText="No se envían"
           iconName="power"
-          iconBgColor="bg-surface-secondary"
-          iconColor="text-text-secondary"
+          iconBgColor="bg-primary/10"
+          iconColor="text-primary"
           [loading]="loading()"
         />
       </div>
