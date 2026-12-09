@@ -357,4 +357,20 @@ describe('FiscalDashboardComponent — prioridad: configuración y próximas obl
     expect(risk.querySelector('.text-warning, .text-error')).toBeNull();
     expect(risk.querySelectorAll('strong.text-error-700, strong.text-warning-700').length).toBe(2);
   });
+
+  it('un pendiente sin destino (plataforma) no es un botón; uno con destino sí', async () => {
+    const original = checklist.items[1];
+    checklist.items[1] = { key: 'iva', label: 'Impuestos', complete: false, detail: 'Sin tarifas', link_hint: 'taxes' };
+    try {
+      const el = await render('platform');
+      const rows = Array.from(el.querySelectorAll('[data-testid="fiscal-setup-missing"] li'));
+      expect(rows.length).toBe(2);
+      expect(rows[0].querySelector('button')!.textContent).toContain('Facturación DIAN');
+      expect(rows[1].querySelector('button')).toBeNull();
+      expect(rows[1].textContent).toContain('Impuestos');
+      expect(rows[1].textContent).not.toContain('Configurar');
+    } finally {
+      checklist.items[1] = original;
+    }
+  });
 });

@@ -11,6 +11,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
@@ -59,6 +60,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
     CardComponent,
     FiscalPendingListComponent,
     IconComponent,
+    NgTemplateOutlet,
     ResponsiveDataViewComponent,
     StatsComponent,
     TooltipComponent,
@@ -135,30 +137,38 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
               <ul class="mt-3 flex flex-col gap-2" data-testid="fiscal-setup-missing">
                 @for (item of missingItems(); track item.key) {
                   <li class="min-w-0">
-                    <button
-                      type="button"
-                      [class]="checklistItemClass(item)"
-                      (click)="goToChecklistItem(item)"
-                    >
-                      <app-icon name="alert-circle" [size]="18" class="shrink-0 text-warning" />
-                      <span class="min-w-0 flex-1">
-                        <span class="block text-xs font-semibold text-text-primary">
-                          <span class="sr-only">Pendiente: </span>
-                          {{ item.label }}
-                        </span>
-                        <span class="mt-0.5 block text-[11px] leading-snug text-text-secondary">
-                          {{ item.detail }}
-                        </span>
-                      </span>
-                      @if (checklistRoute(item)) {
+                    <!-- Only a piece with a destination is a button (platform has some without). -->
+                    @if (checklistRoute(item)) {
+                      <button
+                        type="button"
+                        [class]="checklistItemClass(true)"
+                        (click)="goToChecklistItem(item)"
+                      >
+                        <ng-container *ngTemplateOutlet="missingItemBody; context: { $implicit: item }" />
                         <span class="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-[var(--color-primary)]">
                           Configurar
                           <app-icon name="chevron-right" [size]="14" />
                         </span>
-                      }
-                    </button>
+                      </button>
+                    } @else {
+                      <div [class]="checklistItemClass(false)">
+                        <ng-container *ngTemplateOutlet="missingItemBody; context: { $implicit: item }" />
+                      </div>
+                    }
                   </li>
                 }
+                <ng-template #missingItemBody let-item>
+                  <app-icon name="alert-circle" [size]="18" class="shrink-0 text-warning" />
+                  <span class="min-w-0 flex-1">
+                    <span class="block text-xs font-semibold text-text-primary">
+                      <span class="sr-only">Pendiente: </span>
+                      {{ item.label }}
+                    </span>
+                    <span class="mt-0.5 block text-[11px] leading-snug text-text-secondary">
+                      {{ item.detail }}
+                    </span>
+                  </span>
+                </ng-template>
               </ul>
             } @else {
               <div
@@ -539,16 +549,11 @@ export class FiscalDashboardComponent {
     return 'bg-error';
   }
 
-  checklistItemClass(item: FiscalConfigChecklistItem): string {
+  /** A missing piece: warning tone; only the navigable ones look clickable. */
+  checklistItemClass(navigable: boolean): string {
     const base =
-      'flex w-full items-center gap-2.5 rounded-lg border p-3 text-left transition-colors';
-    const tone = item.complete
-      ? 'border-border bg-[var(--color-surface)]'
-      : 'border-warning bg-warning-light';
-    if (this.checklistRoute(item)) {
-      return `${base} ${tone} cursor-pointer hover:border-primary`;
-    }
-    return `${base} ${tone} cursor-default`;
+      'flex w-full items-center gap-2.5 rounded-lg border border-warning bg-warning-light p-3 text-left transition-colors';
+    return navigable ? `${base} cursor-pointer hover:border-primary` : base;
   }
 
   // ---------------------------------------------------------------------------
