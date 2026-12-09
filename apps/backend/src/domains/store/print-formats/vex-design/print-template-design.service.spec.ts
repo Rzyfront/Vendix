@@ -158,6 +158,36 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
     expect((await service.getState(22, 1))?.document.definition).toEqual(posTicket());
   });
 
+  /**
+   * r7 H7 · Historia: como dueño, mi ticket guardado tiene una variable vieja
+   * que ya no existe; le pido a Vex «logo centrado» y la propuesta se aplica
+   * sin que Vex tenga que «arreglar» algo que no le pedí. Una variable NUEVA
+   * inválida sigue rechazándose.
+   */
+  it('r7 H7 · lo heredado del documento inicial no rechaza la propuesta; lo nuevo sí', async () => {
+    const legacy = posTicket();
+    const footer = legacy.sections.findIndex((s: Definition) => s.type === 'footer');
+    legacy.sections[footer] = { ...legacy.sections[footer], custom_content: 'Gracias {{cliente.apodo}}' };
+    await open({ draft: { definition: legacy } });
+
+    const centered = { ...JSON.parse(JSON.stringify(legacy)), logo: { url: STORE_LOGO, position: 'center', size_mm: 30 } };
+    const applied = await service.apply(22, 1, centered, 'Logo centrado');
+    expect(applied.ok).toBe(true);
+
+    const worse = JSON.parse(JSON.stringify(centered));
+    worse.sections[footer].custom_content = 'Gracias {{cliente.apodo}} {{cliente.mote}}';
+    const rejected = await service.apply(22, 1, worse, 'x');
+    expect(rejected.ok).toBe(false);
+    expect(!rejected.ok && rejected.issues).toEqual([expect.objectContaining({ message: expect.stringContaining('cliente.mote') })]);
+
+    // A store template session (template_id) gets the same baseline.
+    jest.spyOn(printFormats, 'getLibraryTemplate').mockResolvedValue({ id: 40, format_type: 'pos_sale_ticket' } as never);
+    const template = jest.spyOn(printFormats, 'reviewTemplateDefinition');
+    await open({ conversationId: 2, templateId: 40, draft: { definition: legacy } });
+    expect((await service.apply(22, 2, centered, 'Logo centrado')).ok).toBe(true);
+    expect(template).toHaveBeenCalledWith('pos_sale_ticket', expect.anything(), { baselineDefinition: expect.objectContaining({ sections: expect.any(Array) }) });
+  });
+
   it('rechaza lo que no pasa el esquema (AJV) con la ruta de cada problema', async () => {
     await open();
     const noPaper = posTicket();
@@ -233,11 +263,17 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
     expect(invented.ok && invented.document.definition.logo).toEqual({ position: 'center' });
   });
 
-  it('read informa si el borrador pasaría el guardado', async () => {
+  it('read informa si el borrador pasaría el guardado y lista también lo heredado (r7 H7)', async () => {
     await open({ draft: { definition: withFooterDisclaimer(posTicket(), false) } });
     const read = await service.read(22, 1);
-    expect(read).toEqual(expect.objectContaining({ ok: true, format_type: 'pos_sale_ticket', valid: false }));
+    // Started without the legend: saving it as it is passes (legacy), and Vex still hears about it.
+    expect(read).toEqual(expect.objectContaining({ ok: true, format_type: 'pos_sale_ticket', valid: true }));
     expect(read.ok && read.issues[0].message).toContain('Leyenda No Fiscal');
+
+    await open({ conversationId: 3 });
+    await service.apply(22, 3, { ...posTicket(), styles: { compact_mode: true } }, 'Compacto');
+    const fresh = await service.read(22, 3);
+    expect(fresh).toEqual(expect.objectContaining({ ok: true, valid: true, issues: [] }));
     expect(await service.read(22, 99)).toEqual({ ok: false, error: expect.stringContaining('No hay un borrador') });
   });
 

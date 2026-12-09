@@ -196,13 +196,18 @@ export class PrintTemplateDesignService {
   > {
     const session = await this.loadSession(storeId, conversationId);
     if (!session) return { ok: false, error: NO_SESSION };
-    const review = await this.reviewDraft(session, clone(session.current_document.definition));
+    // `valid` is the save gate (what was there at the start never blocks, r7
+    // H7); `issues` still lists every problem, legacy ones included, so Vex
+    // can mention them without having to fix them.
+    const definition = session.current_document.definition;
+    const review = await this.reviewDraft(session, clone(definition));
+    const strict = review.ok ? await this.reviewDraft(session, clone(definition), { strict: true }) : review;
     return {
       ok: true,
       format_type: session.format_type,
       document: session.current_document,
       valid: review.ok,
-      issues: review.ok ? [] : review.issues,
+      issues: strict.ok ? [] : strict.issues,
     };
   }
 
@@ -260,11 +265,22 @@ export class PrintTemplateDesignService {
    * saved whole, so it is reviewed as it is; a store format is saved as
    * overrides over its base, so the draft is completed against that base and
    * the merged result is reviewed (r2 H1, D101).
+   *
+   * r7 H7 · the document the conversation started from is the baseline, as
+   * the save uses what is stored: a problem it already had (legacy content)
+   * never rejects a proposal, so Vex is not pushed to «fix» what nobody asked.
    */
-  private reviewDraft(session: PrintTemplateDesignSession, definition: Record<string, unknown>) {
+  private reviewDraft(
+    session: PrintTemplateDesignSession,
+    definition: Record<string, unknown>,
+    options: { strict?: boolean } = {},
+  ) {
+    const baselineDefinition = options.strict
+      ? null
+      : ((session.initial_document?.definition ?? null) as Record<string, any> | null);
     return session.template_id
-      ? Promise.resolve(this.printFormats.reviewTemplateDefinition(session.format_type, definition))
-      : this.printFormats.reviewStoreFormatDraft(session.store_id, session.format_type, definition);
+      ? Promise.resolve(this.printFormats.reviewTemplateDefinition(session.format_type, definition, { baselineDefinition }))
+      : this.printFormats.reviewStoreFormatDraft(session.store_id, session.format_type, definition, { baselineDefinition });
   }
 
   /** Deshace el último cambio que aplicó Vex en esta conversación. */
