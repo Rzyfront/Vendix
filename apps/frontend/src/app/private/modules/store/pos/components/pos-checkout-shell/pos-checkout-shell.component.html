@@ -135,8 +135,9 @@
             </div>
             <!-- S10/L7: «Programar para más tarde». Solo para llevar o domicilio;
                  no aplica a borradores ni a cobros de mesa. El día y la franja se
-                 eligen aquí mismo; quitarlo devuelve el tipo de entrega. -->
-            @if (scheduledOrdersAvailable() && effectiveMode() !== 'create-draft' && tableId() == null && entregaChoice() !== 'mesa') {
+                 eligen aquí mismo; quitarlo devuelve el tipo de entrega. Nunca
+                 en una reserva de servicio: no es un pedido programado. -->
+            @if (scheduledOrdersAvailable() && effectiveMode() !== 'create-draft' && tableId() == null && entregaChoice() !== 'mesa' && !serviceReservationSale()) {
               <div class="sched-zone">
                 <app-pos-scheduled-order-picker
                   section="inline"

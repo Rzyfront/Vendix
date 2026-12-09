@@ -45,7 +45,12 @@ import {
 } from '../../services/pos-restaurant-integration.service';
 import { PaymentMethod, PosPaymentService } from '../../services/pos-payment.service';
 import { PosCartService } from '../../services/pos-cart.service';
-import { CartState, CartItem, hasShipmentContext } from '../../models/cart.model';
+import {
+  CartState,
+  CartItem,
+  hasShipmentContext,
+  isServiceReservationSale,
+} from '../../models/cart.model';
 import { PosCustomer } from '../../models/customer.model';
 import { PosShippingSaleData } from '../../models/shipping.model';
 import { FulfillmentType } from '../pos-fulfillment-selector.component';
@@ -289,7 +294,19 @@ export class PosCheckoutShellComponent {
    * aparece siempre. Nunca en borradores: el agendamiento viaja en el pago.
    */
   readonly scheduledActive = computed<boolean>(
-    () => this.effectiveMode() !== 'create-draft' && this.scheduledOrders.active(),
+    () =>
+      this.effectiveMode() !== 'create-draft' &&
+      this.scheduledOrders.active() &&
+      !this.serviceReservationSale(),
+  );
+
+  /**
+   * Una reserva de servicio no es un pedido programado (regla de Rafael): con
+   * ella el selector no se ofrece y una programación que haya quedado activa
+   * se descarta (ver el efecto en el constructor).
+   */
+  readonly serviceReservationSale = computed<boolean>(() =>
+    isServiceReservationSale(this.cartState()),
   );
 
   /** Nombre del método de envío elegido en el paso Envío, para el resumen del pedido programado. */
@@ -1339,10 +1356,18 @@ export class PosCheckoutShellComponent {
         if (loc === this.lastReservationLocation) return;
         this.lastReservationLocation = loc;
         if (!loc) return;
-        const next: EntregaChoice =
-          loc === 'home' ? 'enviar' : this.entregaChoice() === 'enviar' ? 'llevar' : this.entregaChoice();
-        this.seededEntrega = next;
-        this.entregaChoice.set(next);
+        this.applyReservationLane(loc);
+      });
+    });
+
+    // Una reserva de servicio no es un pedido programado: si quedó una
+    // programación activa (p. ej. se quitó el producto de un carrito mixto ya
+    // programado), se descarta y la reserva vuelve a su propio carril.
+    effect(() => {
+      if (!this.serviceReservationSale() || !this.scheduledOrders.active()) return;
+      untracked(() => {
+        this.scheduledOrders.reset();
+        this.applyReservationLane(this.reservationLocation());
       });
     });
 
@@ -1612,6 +1637,14 @@ export class PosCheckoutShellComponent {
       return;
     }
     this.currentStep.set(index);
+  }
+
+  /** Lane of a reservation: home → domicilio, shop → keeps the lane unless it was domicilio. */
+  private applyReservationLane(loc: 'home' | 'shop'): void {
+    const next: EntregaChoice =
+      loc === 'home' ? 'enviar' : this.entregaChoice() === 'enviar' ? 'llevar' : this.entregaChoice();
+    this.seededEntrega = next;
+    this.entregaChoice.set(next);
   }
 
   /**
