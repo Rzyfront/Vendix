@@ -341,12 +341,6 @@ export class CustomerFlowSenderService {
   }
 
   /**
-   * Why WhatsApp cannot go out right now: number disconnected, the template
-   * is gone or no longer approved by Meta, or (flow turned on from the
-   * screen) a variable without data of the flow. An approved template that
-   * Vendix cannot send (`waTemplateSendBlocker`) is reported too.
-   */
-  /**
    * A flow not yet in «Requiere atención» always announces. Once marked, the
    * same store, flow, reason and template announce again only after
    * `DEGRADED_REANNOUNCE_MS` (the mark may have been cleared meanwhile).
@@ -399,6 +393,12 @@ export class CustomerFlowSenderService {
     this.announced.set(key, now);
   }
 
+  /**
+   * Why WhatsApp cannot go out right now: number disconnected, the template
+   * is gone or no longer approved by Meta, or (flow turned on from the
+   * screen) a variable without data of the flow. An approved template that
+   * Vendix cannot send (`waTemplateSendBlocker`) is reported too.
+   */
   private async whatsappProblem(
     store_id: number,
     template_id: number,
