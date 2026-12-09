@@ -346,7 +346,7 @@ export const APP_MODULES: {
         {
           key: 'customers_segments',
           label: 'Segmentos',
-          description: 'Grupos de clientes y campañas',
+          description: 'Grupos de clientes y campañas. Si lo apagas, también se oculta la pestaña de WhatsApp en Configuración → Plantillas.',
         },
         {
           key: 'customers_reviews',
