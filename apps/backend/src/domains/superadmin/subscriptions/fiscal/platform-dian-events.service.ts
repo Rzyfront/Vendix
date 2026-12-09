@@ -64,6 +64,33 @@ export const PLATFORM_DIAN_EVENT_SOURCE = {
 
 const PLATFORM_INVOICE_SOURCE = 'platform_invoice';
 
+/** DIAN `StatusCode` of an answered, successful query. */
+const DIAN_STATUS_OK = '00';
+
+/**
+ * A `pending` 034 older than this is an attempt that never finished (process
+ * died mid-flight); a retry may take it over. Younger ones are in flight.
+ */
+const STALE_PENDING_MS = 5 * 60 * 1000;
+
+/**
+ * `cbc:Note` of the 034 (Anexo técnico RADIAN, Res. 000085/2022): the issuer's
+ * sworn statement that the buyer neither accepted nor rejected the invoice within
+ * the legal term after the receipt (032).
+ */
+export function tacitAcceptanceNote(args: {
+  receipt_date: string;
+  buyer_name: string;
+  buyer_id: string;
+}): string {
+  return (
+    'Manifiesto bajo la gravedad de juramento que transcurridos 3 días hábiles ' +
+    `contados desde la creación del Recibo de bienes y servicios ${args.receipt_date} ` +
+    `el adquirente ${args.buyer_name} identificado con NIT ${args.buyer_id} ` +
+    'no manifestó expresamente la aceptación o rechazo de la referida factura en el término establecido.'
+  );
+}
+
 const EVENT_SELECT = {
   id: true,
   event_code: true,
@@ -172,8 +199,10 @@ export class PlatformDianEventsService {
     const invoice = await this.loadAcceptedInvoice(invoice_id);
 
     // The buyer may have claimed since the last sync: confirm with DIAN first.
+    // Only an answered query with DIAN's OK verdict counts as a confirmation; an
+    // error envelope (other StatusCode) says nothing about a fresh 031/033.
     const sync = await this.pullFromDian(invoice);
-    if (!sync.success) {
+    if (!sync.success || sync.status_code !== DIAN_STATUS_OK) {
       throw new VendixHttpException(
         ErrorCodes.DIAN_EVENT_006,
         `No se pudo confirmar en la DIAN el estado de la factura ${invoice.document_number} (${sync.message}); la aceptación tácita no se registra sin esa confirmación.`,
@@ -207,23 +236,26 @@ export class PlatformDianEventsService {
     // not leave a pending event behind.
     const customer = await this.loadCustomerParty(invoice.id);
     const referenced_date = await this.loadReferencedDate(invoice);
+    const receipt = events.find(
+      (e) =>
+        e.event_code === DIAN_EVENT_CODES.GOODS_RECEIVED &&
+        e.status === PLATFORM_DIAN_EVENT_STATUS.ACCEPTED,
+    );
+    const note = tacitAcceptanceNote({
+      receipt_date: receipt?.event_date ? receipt.event_date.toISOString().slice(0, 10) : '',
+      buyer_name: customer.legal_name,
+      buyer_id: customer.document_dv
+        ? `${customer.document_number}-${customer.document_dv}`
+        : customer.document_number,
+    });
 
     // Row BEFORE transmitting: its id is the event consecutive, and a retry of a
-    // failed attempt reuses it so the CUDE stays stable.
+    // failed attempt reuses it so the CUDE stays stable. Claiming the row is
+    // atomic so two simultaneous clicks never transmit twice.
     const previous = events.find((e) => e.event_code === event_code);
-    const row =
-      previous ??
-      (await this.prisma.withoutScope().platform_dian_events.create({
-        data: {
-          organization_id: invoice.organization_id,
-          fiscal_transmission_id: invoice.id,
-          event_code,
-          source: PLATFORM_DIAN_EVENT_SOURCE.VENDIX,
-          referenced_cufe: invoice.cufe,
-          status: PLATFORM_DIAN_EVENT_STATUS.PENDING,
-        },
-        select: EVENT_SELECT,
-      }));
+    const row = previous
+      ? await this.claimForRetry(previous, invoice, event_code)
+      : await this.createPending(invoice, event_code);
     const event_number = String(row.id);
 
     let result: Awaited<ReturnType<DianDirectProvider['sendDocumentEvent']>> | null = null;
@@ -240,6 +272,7 @@ export class PlatformDianEventsService {
           customer,
           issue_date: today,
           description: input.description,
+          note,
         }),
       );
     } catch (error) {
@@ -249,13 +282,16 @@ export class PlatformDianEventsService {
       );
     }
 
-    const status = result
-      ? result.success
-        ? PLATFORM_DIAN_EVENT_STATUS.ACCEPTED
-        : result.errors.length > 0
-          ? PLATFORM_DIAN_EVENT_STATUS.REJECTED
-          : PLATFORM_DIAN_EVENT_STATUS.ERROR
-      : PLATFORM_DIAN_EVENT_STATUS.ERROR;
+    // "Rejected" only when DIAN actually answered with a verdict. A timeout or
+    // transport failure comes back as success=false with a bare error message and
+    // no DIAN response: the outcome is unknown, so it is an `error` (a retry
+    // syncs first and picks up a 034 DIAN did register).
+    const dian_answered = Boolean(result?.status_code || result?.response_xml);
+    const status = result?.success
+      ? PLATFORM_DIAN_EVENT_STATUS.ACCEPTED
+      : result && dian_answered
+        ? PLATFORM_DIAN_EVENT_STATUS.REJECTED
+        : PLATFORM_DIAN_EVENT_STATUS.ERROR;
     const now = new Date();
 
     const persisted = await this.prisma.withoutScope().platform_dian_events.update({
@@ -284,6 +320,73 @@ export class PlatformDianEventsService {
   }
 
   // ─── Private helpers ────────────────────────────────────────────────────
+
+  /** New `pending` 034 row. A concurrent creation (unique key) is a 409. */
+  private async createPending(
+    invoice: AcceptedPlatformInvoice,
+    event_code: string,
+  ): Promise<PlatformDianEventRow> {
+    try {
+      return await this.prisma.withoutScope().platform_dian_events.create({
+        data: {
+          organization_id: invoice.organization_id,
+          fiscal_transmission_id: invoice.id,
+          event_code,
+          source: PLATFORM_DIAN_EVENT_SOURCE.VENDIX,
+          referenced_cufe: invoice.cufe,
+          status: PLATFORM_DIAN_EVENT_STATUS.PENDING,
+        },
+        select: EVENT_SELECT,
+      });
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'P2002') {
+        throw this.inFlightError(invoice, event_code);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Takes over a previous failed attempt (`rejected`/`error`, or a `pending`
+   * abandoned for longer than STALE_PENDING_MS) with a conditional update, so
+   * only one of two simultaneous retries wins; the other gets a 409.
+   */
+  private async claimForRetry(
+    previous: PlatformDianEventRow,
+    invoice: AcceptedPlatformInvoice,
+    event_code: string,
+  ): Promise<PlatformDianEventRow> {
+    const now = new Date();
+    const claimed = await this.prisma.withoutScope().platform_dian_events.updateMany({
+      where: {
+        id: previous.id,
+        OR: [
+          {
+            status: {
+              in: [PLATFORM_DIAN_EVENT_STATUS.REJECTED, PLATFORM_DIAN_EVENT_STATUS.ERROR],
+            },
+          },
+          {
+            status: PLATFORM_DIAN_EVENT_STATUS.PENDING,
+            updated_at: { lt: new Date(now.getTime() - STALE_PENDING_MS) },
+          },
+        ],
+      },
+      data: { status: PLATFORM_DIAN_EVENT_STATUS.PENDING, updated_at: now },
+    });
+    if (claimed.count !== 1) {
+      throw this.inFlightError(invoice, event_code);
+    }
+    return { ...previous, status: PLATFORM_DIAN_EVENT_STATUS.PENDING };
+  }
+
+  private inFlightError(invoice: AcceptedPlatformInvoice, event_code: string) {
+    return new VendixHttpException(
+      ErrorCodes.DIAN_EVENT_003,
+      `El evento ${event_code} de la factura ${invoice.document_number} ya se está registrando en este momento. Actualice desde la DIAN en unos minutos.`,
+      { invoice_id: invoice.id, event_code, in_flight: true },
+    );
+  }
 
   /**
    * Loads a platform SALES invoice accepted by DIAN with CUFE. Notes and
@@ -494,7 +597,12 @@ export class PlatformDianEventsService {
       );
     }
     const dv = acquirer['tax_id_dv'] ? String(acquirer['tax_id_dv']) : undefined;
-    const is_company = acquirer['person_type'] !== '1' || Boolean(dv);
+    // The snapshot records the DIAN identification type (NIT '31' in V1); older
+    // snapshots without it fall back to person type / DV.
+    const snapshot_type = acquirer['document_type'] ? String(acquirer['document_type']) : null;
+    const is_company = snapshot_type
+      ? snapshot_type === DIAN_ID_TYPES.NIT
+      : acquirer['person_type'] !== '1' || Boolean(dv);
     return {
       document_type: is_company ? DIAN_ID_TYPES.NIT : DIAN_ID_TYPES.CC,
       document_number,

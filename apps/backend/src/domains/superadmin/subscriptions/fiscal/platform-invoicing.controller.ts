@@ -759,7 +759,9 @@ export class PlatformInvoicingController {
       result,
       result.status === 'accepted'
         ? 'Aceptación tácita registrada en la DIAN'
-        : 'La DIAN no aceptó la aceptación tácita',
+        : result.status === 'rejected'
+          ? 'La DIAN no aceptó la aceptación tácita'
+          : 'No se pudo confirmar el envío a la DIAN; actualice desde la DIAN antes de reintentar',
     );
   }
 

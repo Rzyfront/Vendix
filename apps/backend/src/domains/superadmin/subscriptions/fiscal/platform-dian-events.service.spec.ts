@@ -58,6 +58,22 @@ function build(opts: {
       rows.push(row);
       return row;
     }),
+    // Mirrors the conditional claim of a retry: status IN (...) OR stale pending.
+    updateMany: jest.fn(async ({ where, data }: any) => {
+      const row = rows.find((r) => r.id === where.id);
+      const matches =
+        row &&
+        where.OR.some((c: any) =>
+          c.status?.in
+            ? c.status.in.includes(row.status)
+            : row.status === c.status &&
+              row.updated_at instanceof Date &&
+              row.updated_at < c.updated_at.lt,
+        );
+      if (!matches) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    }),
     update: jest.fn(async ({ where, data }: any) => {
       const row = rows.find((r) => r.id === where.id);
       Object.assign(row, data);
@@ -314,6 +330,101 @@ describe('PlatformDianEventsService (QUI-1188)', () => {
         dian_configuration_id: 3,
       });
       expect(rows.filter((r) => r.event_code === '034')).toHaveLength(1);
+    });
+
+    it('sends the sworn statement the annex requires as cbc:Note (032 date, buyer name and NIT-DV)', async () => {
+      const { svc, provider } = build({ query: dianEvents(['032', '2026-12-04']) });
+
+      await svc.registerEvent(7, { event_code: '034' });
+
+      expect(provider.sendDocumentEvent.mock.calls[0][0].note).toBe(
+        'Manifiesto bajo la gravedad de juramento que transcurridos 3 días hábiles contados desde la creación del Recibo de bienes y servicios 2026-12-04 el adquirente Comercio SAS identificado con NIT 900123456-7 no manifestó expresamente la aceptación o rechazo de la referida factura en el término establecido.',
+      );
+    });
+
+    it('refuses 034 when DIAN answers the query with a non-OK StatusCode', async () => {
+      const { svc, provider, prisma } = build({
+        query: { ...dianEvents(['032', '2026-12-04']), status_code: '66', message: 'Error de validación' },
+      });
+
+      await expect(svc.registerEvent(7, { event_code: '034' })).rejects.toMatchObject({
+        errorCode: 'DIAN_EVENT_006',
+      });
+      expect(provider.sendDocumentEvent).not.toHaveBeenCalled();
+      expect(prisma.platform_dian_events.create).not.toHaveBeenCalled();
+    });
+
+    it('stores a transport failure (no DIAN verdict) as error, not rejected', async () => {
+      const { svc } = build({
+        query: dianEvents(['032', '2026-12-04']),
+        send: {
+          success: false, event_code: '034', dian_configuration_id: 3, cude: 'cude-x',
+          message: 'timeout of 30000ms exceeded', request_xml: '<r/>',
+          errors: [{ message: 'timeout of 30000ms exceeded' }],
+        },
+      });
+
+      const event = await svc.registerEvent(7, { event_code: '034' });
+
+      expect(event).toMatchObject({ status: 'error', dian_status_message: 'timeout of 30000ms exceeded' });
+    });
+
+    it('answers 409 DIAN_EVENT_003 when a simultaneous 034 already created the row', async () => {
+      const { svc, provider, prisma } = build({ query: dianEvents(['032', '2026-12-04']) });
+      prisma.platform_dian_events.create.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+      );
+
+      await expect(svc.registerEvent(7, { event_code: '034' })).rejects.toMatchObject({
+        errorCode: 'DIAN_EVENT_003',
+      });
+      expect(provider.sendDocumentEvent).not.toHaveBeenCalled();
+    });
+
+    it('does not retransmit a 034 another request is sending right now (fresh pending)', async () => {
+      const { svc, provider } = build({
+        query: dianEvents(['032', '2026-12-04']),
+        rows: [{ id: 50, fiscal_transmission_id: 7, event_code: '034', status: 'pending', updated_at: new Date() }],
+      });
+
+      await expect(svc.registerEvent(7, { event_code: '034' })).rejects.toMatchObject({
+        errorCode: 'DIAN_EVENT_003',
+      });
+      expect(provider.sendDocumentEvent).not.toHaveBeenCalled();
+    });
+
+    it('only one of two simultaneous retries of a failed 034 transmits', async () => {
+      const { svc, provider } = build({
+        query: dianEvents(['032', '2026-12-04']),
+        rows: [{ id: 50, fiscal_transmission_id: 7, event_code: '034', status: 'rejected', updated_at: new Date() }],
+      });
+
+      const results = await Promise.allSettled([
+        svc.registerEvent(7, { event_code: '034' }),
+        svc.registerEvent(7, { event_code: '034' }),
+      ]);
+
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.find((r) => r.status === 'rejected')).toMatchObject({
+        reason: expect.objectContaining({ errorCode: 'DIAN_EVENT_003' }),
+      });
+      expect(provider.sendDocumentEvent).toHaveBeenCalledTimes(1);
+      expect(provider.sendDocumentEvent.mock.calls[0][0].event_number).toBe('50');
+    });
+
+    it('takes over a pending 034 abandoned for more than 5 minutes', async () => {
+      const { svc, provider } = build({
+        query: dianEvents(['032', '2026-12-04']),
+        rows: [{
+          id: 50, fiscal_transmission_id: 7, event_code: '034', status: 'pending',
+          updated_at: new Date(Date.now() - 10 * 60 * 1000),
+        }],
+      });
+
+      const event = await svc.registerEvent(7, { event_code: '034' });
+
+      expect(event).toMatchObject({ id: 50, status: 'accepted' });
+      expect(provider.sendDocumentEvent).toHaveBeenCalledTimes(1);
     });
 
     it('refuses 034 with DIAN_EVENT_006 when the buyer claimed (fresh from DIAN)', async () => {
