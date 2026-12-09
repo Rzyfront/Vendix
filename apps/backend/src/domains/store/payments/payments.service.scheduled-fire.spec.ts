@@ -660,6 +660,42 @@ describe('PaymentsService fire-to-kitchen vs pedidos programados (QUI-989)', () 
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('service reservation'));
     });
 
+    it('servicio SIN reserva con `schedule`: no es una reserva, sigue pasando por pedidos programados', async () => {
+      arrange(true);
+      arrangeOrder('pickup');
+      withProducts([{ id: 11657, product_type: 'service' }]);
+      const createForOrder = jest.fn().mockResolvedValue({});
+      (service as any).scheduledOrdersService = { createForOrder };
+      const { booking: _booking, ...plainServiceLine } = bookingLine;
+
+      await service.processPosPayment(
+        { ...dto(), customer_id: 77, items: [plainServiceLine], schedule: SLOT },
+        posUser,
+      );
+      expect(createForOrder).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ order_id: 10, schedule: SLOT }),
+      );
+    });
+
+    it('venta con una reserva guardada (`booking_ids`) solo de servicios: tampoco pasa por pedidos programados', async () => {
+      arrange(false);
+      arrangeOrder('direct_delivery');
+      withProducts([{ id: 11657, product_type: 'service' }]);
+      const createForOrder = schedDisabled();
+      (service as any).scheduledOrdersService = { createForOrder };
+      jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+      const { booking: _booking, ...savedServiceLine } = bookingLine;
+
+      await expect(
+        service.processPosPayment(
+          { ...dto(), customer_id: 77, items: [savedServiceLine], booking_ids: [55], schedule: SLOT },
+          posUser,
+        ),
+      ).resolves.toBeDefined();
+      expect(createForOrder).not.toHaveBeenCalled();
+    });
+
     it('venta de productos con `schedule` y ajuste apagado: sigue dando SCHED_DISABLED', async () => {
       arrange(true);
       arrangeOrder('pickup');

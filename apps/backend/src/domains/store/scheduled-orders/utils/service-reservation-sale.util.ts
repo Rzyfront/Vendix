@@ -1,14 +1,17 @@
 /**
  * A service reservation is not a scheduled order (Rafael's rule): a scheduled
  * order schedules the delivery of purchased goods, a reservation books a
- * service. A sale whose lines are all services has nothing to deliver, so it
- * never goes through scheduled orders (no slot, no `scheduled_orders` setting)
- * even when a client sends a stale `schedule`.
+ * service. A sale that books at least one service and whose lines are all
+ * services has nothing to deliver, so it never goes through scheduled orders
+ * (no slot, no `scheduled_orders` setting) even when a client sends a stale
+ * `schedule`. A service sold without a booking, or any sale with a product to
+ * deliver, keeps today's scheduled-order flow.
  *
  * Only reads `product_type` through the caller's (tenant-scoped) client; it
- * never reads reservation settings.
+ * never reads reservation settings. Mirrors the POS `isServiceReservationSale`
+ * (cart.model.ts).
  */
-export interface ServiceOnlySaleProductsClient {
+export interface ServiceReservationSaleProductsClient {
   products: {
     findMany(args: {
       where: { id: { in: number[] } };
@@ -17,11 +20,12 @@ export interface ServiceOnlySaleProductsClient {
   };
 }
 
-export async function isServiceOnlySale(
-  client: ServiceOnlySaleProductsClient,
+export async function isServiceReservationSale(
+  client: ServiceReservationSaleProductsClient,
   lines: ReadonlyArray<{ product_id?: number | null }> | null | undefined,
+  carriesReservation: boolean,
 ): Promise<boolean> {
-  if (!lines?.length) return false;
+  if (!carriesReservation || !lines?.length) return false;
   const ids = new Set<number>();
   for (const line of lines) {
     const id = Number(line?.product_id);

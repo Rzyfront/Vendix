@@ -29,7 +29,7 @@ import { CheckoutDto, CouponPreviewDto } from './dto/checkout.dto';
 import { WhatsappCheckoutDto } from './dto/whatsapp-checkout.dto';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ScheduledOrdersService } from '../../store/scheduled-orders/scheduled-orders.service';
-import { isServiceOnlySale } from '../../store/scheduled-orders/utils/service-only-sale.util';
+import { isServiceReservationSale } from '../../store/scheduled-orders/utils/service-reservation-sale.util';
 import {
   OptionPricingService,
   ResolvedOptions,
@@ -2015,14 +2015,15 @@ export class CheckoutService {
    * Same lines the checkout will sell: the customer's backend cart, or the
    * items sent by the client for a guest (or an unsynced cart).
    */
-  private async isServiceOnlyCheckout(dto: CheckoutDto, is_guest: boolean): Promise<boolean> {
+  private async isServiceReservationCheckout(dto: CheckoutDto, is_guest: boolean): Promise<boolean> {
+    if (!dto.bookings?.length) return false;
     const cart = is_guest
       ? null
       : await this.prisma.carts.findFirst({
           select: { cart_items: { select: { product_id: true } } },
         });
     const lines = cart?.cart_items?.length ? cart.cart_items : (dto.items ?? []);
-    return isServiceOnlySale(this.prisma, lines);
+    return isServiceReservationSale(this.prisma, lines, true);
   }
 
   private async runCheckout(dto: CheckoutDto, file?: Express.Multer.File) {
@@ -2044,10 +2045,11 @@ export class CheckoutService {
     }
 
     const store_id_ctx = RequestContextService.getStoreId();
-    // Una reserva de servicio no es un pedido programado: un carrito solo de
-    // servicios no pasa por pedidos programados ni valida ese ajuste, aunque
-    // llegue `schedule` (franja que quedó elegida). Se ignora y queda en el log.
-    if (dto.schedule && (await this.isServiceOnlyCheckout(dto, is_guest))) {
+    // Una reserva de servicio no es un pedido programado: un carrito que
+    // reserva servicios y no tiene nada más no pasa por pedidos programados
+    // ni valida ese ajuste, aunque llegue `schedule` (franja que quedó
+    // elegida). Se ignora y queda en el log.
+    if (dto.schedule && (await this.isServiceReservationCheckout(dto, is_guest))) {
       this.logger.warn(
         `Checkout in store ${store_id_ctx ?? 'unknown'} is a service reservation: ignoring the scheduled-order slot it carried`,
       );

@@ -1258,6 +1258,12 @@ describe('PosPaymentService.withSchedule — reserva de servicio y ajuste apagad
     expect(payload.schedule).toEqual(slot);
   });
 
+  it('un servicio SIN reserva con ajuste encendido sigue llevando `schedule` (no es una reserva)', async () => {
+    const plainService = line({ id: 's2', product: { id: '30', name: 'Lavado', product_type: 'service' } });
+    const payload = await sentPayload(build(true), [plainService]);
+    expect(payload.schedule).toEqual(slot);
+  });
+
   it('una venta mixta (servicio + producto a entregar) con ajuste encendido sigue llevando `schedule`', async () => {
     const payload = await sentPayload(build(true), [serviceBooking, physical]);
     expect(payload.schedule).toEqual(slot);

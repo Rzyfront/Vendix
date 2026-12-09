@@ -14,7 +14,7 @@ import {
   CartItem,
   CartState,
   fulfillmentModeForLine,
-  isServiceOnlySale,
+  isServiceReservationSale,
 } from '../models/cart.model';
 import {
   findUnscheduledStationLine,
@@ -269,7 +269,7 @@ export class PosPaymentService {
   private withSchedule<T extends object>(body: T, cartState: CartState): T {
     const scheduled = this.scheduledOrders;
     const schedule = scheduled?.schedule() ?? null;
-    if (!schedule || !scheduled?.enabled() || isServiceOnlySale(cartState)) {
+    if (!schedule || !scheduled?.enabled() || isServiceReservationSale(cartState)) {
       return body;
     }
     return { ...body, schedule };
