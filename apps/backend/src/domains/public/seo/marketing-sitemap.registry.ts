@@ -34,6 +34,7 @@ export const MARKETING_SITEMAP_PAGES: readonly MarketingSitemapPage[] = [
   { path: '/guias/cierre-de-caja', priority: '0.5', changefreq: 'monthly', editorialRevision: 1 },
   { path: '/guias/control-de-inventario', priority: '0.5', changefreq: 'monthly', editorialRevision: 1 },
   { path: '/guias/elegir-software-pos', priority: '0.5', changefreq: 'monthly', editorialRevision: 1 },
+  { path: '/guias/evitar-robos-en-tu-negocio', priority: '0.5', changefreq: 'monthly', editorialRevision: 1 },
 ];
 
 export function marketingSitemapVersion(
