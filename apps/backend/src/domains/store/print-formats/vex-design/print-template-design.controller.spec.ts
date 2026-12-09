@@ -3,6 +3,10 @@ jest.mock('../../ai-chat/ai-chat.service', () => ({
 }));
 
 import { firstValueFrom, toArray } from 'rxjs';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import { PrintTemplateDesignStreamIntentDto } from './print-template-design.dto';
+import { PRINT_DEFINITION_MAX_SERIALIZED_LENGTH } from '../dto/print-template.dto';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { PrintTemplateDesignController } from './print-template-design.controller';
@@ -240,5 +244,19 @@ describe('PrintTemplateDesignController (alcance y cobro del turno)', () => {
     await expect(inContext(() => controller.discardLast('quotation', 901))).rejects.toMatchObject({
       errorCode: 'TEMPLATE_DESIGN_INVALID_001',
     });
+  });
+});
+
+describe('PrintTemplateDesignStreamIntentDto (r11 H10)', () => {
+  const errorsOf = (definition: Record<string, unknown>) =>
+    validateSync(plainToInstance(PrintTemplateDesignStreamIntentDto, { content: 'Hazlo más claro', draft: { definition } }));
+
+  it('rejects a draft above the save cap before the service clones it', () => {
+    const errors = errorsOf({ v: 2, custom_template: 'x'.repeat(PRINT_DEFINITION_MAX_SERIALIZED_LENGTH) });
+    expect(JSON.stringify(errors)).toContain('maxSerializedLength');
+  });
+
+  it('accepts a draft within the cap', () => {
+    expect(errorsOf({ v: 2, custom_template: '<p>{{store.name}}</p>' })).toEqual([]);
   });
 });
