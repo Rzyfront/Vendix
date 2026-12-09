@@ -123,6 +123,25 @@ describe('PrintLayoutComposerService — notas en la comanda de cocina (hotfix G
     expect(html).toContain(`<div class="notes-body">${MULTILINE}</div>`);
   });
 
+  it('con `fields` propios en la sección de notas, la comanda los respeta y agrega la nota de la orden una sola vez', () => {
+    const html = service.compose(
+      kitchenDefinition([
+        itemsSection(),
+        notesSection({
+          fields: [
+            { id: 'f_ref', key: 'document.reference', label: 'Referencia', enabled: true },
+            { id: 'f_notes', key: 'document.notes', label: 'Notas', enabled: true },
+          ],
+        }),
+      ]),
+      kitchenData({ reference: 'MESA-7' }),
+      'dummy',
+    );
+    expect(html).toContain('Referencia:</span> <span class="field-val">MESA-7</span>');
+    expect(html).toContain(`<div class="notes-body">${MULTILINE}</div>`);
+    expect(html.split('Salsa aparte').length - 1).toBe(2); // order note + item note
+  });
+
   it('sin nota de la orden no agrega un bloque vacío', () => {
     const html = service.compose(
       kitchenDefinition([itemsSection()]),

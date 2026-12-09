@@ -2006,7 +2006,9 @@ export class PosCartService {
         product_variant_id: it.variant_id ?? null,
         variant_sku: it.variant_sku ?? null,
         variant_attributes: it.variant_attributes ?? null,
-        description: it.description ?? it.notes ?? null,
+        // Hotfix G — the note travels in `notes`; it is no longer copied into
+        // `description`, where it went stale once the note was edited.
+        description: it.description ?? null,
         // Hotfix G — the KDS, comanda and production read `order_items.notes`.
         // Always sent: '' clears it (the server keeps the schedule marker).
         notes: (it.notes ?? '').trim(),

@@ -2353,11 +2353,18 @@ export class PrintLayoutComposerService {
     // Hotfix G — en la comanda la nota de la orden y la de la mesa siempre
     // salen con su rótulo y sus saltos de línea, aunque la plantilla traiga
     // `fields` del editor (la ruta genérica podía omitirlas o aplanarlas).
+    // Los demás campos que la tienda configuró en la sección se respetan.
     const isKitchenPrint =
       mode !== 'tokenized' && data.document?.is_kitchen_ticket === true;
-    if ((section.fields || []).length > 0 && !isKitchenPrint) {
+    const configuredFields = (section.fields || []) as Array<{ key?: string }>;
+    if (configuredFields.length > 0 && !isKitchenPrint) {
       return this.renderGenericFieldsSection(section, data, mode);
     }
+    const ownedKeys = new Set(['document.notes', 'document.table_note', 'document.terms_and_conditions']);
+    const storeFields = configuredFields.filter((f) => !ownedKeys.has(String(f.key ?? '')));
+    const storeFieldsHtml = storeFields.length
+      ? this.renderGenericFieldsSection({ ...section, fields: storeFields }, data, mode)
+      : '';
 
     const doc = data.document || ({} as any);
     const notes = doc.notes;
@@ -2366,7 +2373,7 @@ export class PrintLayoutComposerService {
     const tableNote =
       mode !== 'tokenized' && doc.is_kitchen_ticket === true ? doc.table_note : undefined;
 
-    if (mode !== 'tokenized' && !notes && !terms && !tableNote) return '';
+    if (mode !== 'tokenized' && !notes && !terms && !tableNote) return storeFieldsHtml;
 
     const blocks: string[] = [];
     const notesLabel =
@@ -2398,14 +2405,14 @@ export class PrintLayoutComposerService {
       );
     }
 
-    if (blocks.length === 0) return '';
+    if (blocks.length === 0) return storeFieldsHtml;
 
     // El `section.title` de la plantilla NO se pinta aquí: la sembrada se
     // llama "Términos y Condiciones", que es exactamente la etiqueta del
     // segundo bloque, y usarla como encabezado dejaba el título repetido dos
     // veces y rotulaba la nota del cliente como si fuera la letra pequeña.
     // Cada bloque lleva su propia etiqueta, que es lo que el lector necesita.
-    return `<div class="print-section section-notes" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${blocks.join('')}</div>`;
+    return `${storeFieldsHtml}<div class="print-section section-notes" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${blocks.join('')}</div>`;
   }
 
   /**
