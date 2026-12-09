@@ -415,7 +415,9 @@ export class PrintFormatsService {
    * Obtiene la configuración detallada de un formato de impresión
    */
   async getStoreFormatDetail(storeId: number, formatType: print_format_type_enum) {
-    const effective = await this.gateway.resolveEffectiveConfig(storeId, formatType);
+    // r7 H23 (D108): reading a format never seeds its row; the first print
+    // or the first save creates it.
+    const effective = await this.gateway.resolveEffectiveConfig(storeId, formatType, undefined, { seed: false });
     const provider = this.registry.getProvider(formatType);
     const meta = FORMAT_TYPE_METADATA[formatType];
 
@@ -1090,7 +1092,8 @@ export class PrintFormatsService {
     formatType: print_format_type_enum,
     options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
   ) {
-    const effective = await this.gateway.resolveEffectiveConfig(storeId, formatType);
+    // Copying what the store prints creates the copy, not the store's row (D108).
+    const effective = await this.gateway.resolveEffectiveConfig(storeId, formatType, undefined, { seed: false });
     return this.createStoreTemplate(
       storeId,
       organizationId,

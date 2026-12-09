@@ -250,6 +250,9 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
 
       expect(detail.template_id).toBeNull();
       expect(detail.template_name).toBeNull();
+      // r7 H23 (D108): looking at the format does not seed its row.
+      const gateway = (service as unknown as { gateway: { resolveEffectiveConfig: jest.Mock } }).gateway;
+      expect(gateway.resolveEffectiveConfig).toHaveBeenCalledWith(10, 'quotation', undefined, { seed: false });
     });
   });
 
