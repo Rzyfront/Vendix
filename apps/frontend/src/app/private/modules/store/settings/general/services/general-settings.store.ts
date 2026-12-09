@@ -2,7 +2,7 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 import { persistedSettingPath, withPersistedSetting } from './persisted-setting';
-import { pageSaveBlocker } from '../components/notification-flows/notification-flow-state';
+import { pageSaveBlocker } from './page-save-blocker';
 
 import {
   StoreSettingsRequestOptions,

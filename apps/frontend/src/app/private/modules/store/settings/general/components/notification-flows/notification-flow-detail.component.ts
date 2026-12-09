@@ -28,6 +28,7 @@ import {
   flowRecipientsText,
   lockedFlowHint,
   NotificationFlowDraft,
+  flowAttentionText,
   pruneFlowDraft,
   savedParamsKey,
   savedRecipientsKey,
@@ -62,15 +63,6 @@ export interface FlowRoleOption {
 const DEFAULT_EMAIL = 0;
 /** «Sin plantilla» in the WhatsApp template selector. */
 const NO_TEMPLATE = 0;
-
-const ATTENTION_TEXT: Record<string, string> = {
-  whatsapp_disconnected: 'Se desconectó el número de WhatsApp de la tienda.',
-  template_not_approved: 'La plantilla de WhatsApp dejó de estar aprobada.',
-  template_not_sendable:
-    'La plantilla de WhatsApp está aprobada, pero le falta en Vendix el archivo del encabezado o de una tarjeta: ábrela y súbelo.',
-  template_variables_unassigned:
-    'A la plantilla de WhatsApp le faltan datos del aviso en sus variables (alguien las cambió).',
-};
 
 /**
  * QUI-1196 · Detailed configuration of one flow (ticket §2 and §4): bell,
@@ -308,6 +300,16 @@ export class NotificationFlowDetailComponent {
 
   readonly whatsappTemplateId = computed(() => this.flow().whatsapp_template?.template_id ?? null);
 
+  /**
+   * With WhatsApp on, a new template only saves when its variables already
+   * carry data of this notice (the server keeps WhatsApp on): say how to do it.
+   */
+  readonly whatsappTemplateHelp = computed(() =>
+    this.flow().whatsapp_enabled
+      ? 'Solo plantillas aprobadas. Con WhatsApp encendido, la nueva plantilla debe tener todas sus variables asignadas; si no, apaga WhatsApp, elige la plantilla, asigna sus variables y vuelve a encenderlo.'
+      : 'Solo plantillas aprobadas. Sin plantilla, WhatsApp no se puede activar.',
+  );
+
   readonly whatsappOptions = computed<SelectorOption[]>(() => {
     const saved = this.whatsappTemplateId();
     const current = this.unusableWhatsappTemplates().find((t) => t.id === saved);
@@ -402,8 +404,7 @@ export class NotificationFlowDetailComponent {
   );
 
   readonly attentionText = computed(() => {
-    const reason = this.flow().attention_reason;
-    return (reason && ATTENTION_TEXT[reason]) || 'WhatsApp dejó de cumplir los requisitos para enviar.';
+    return flowAttentionText(this.flow().attention_reason);
   });
 
   /** How a variable is written in a template: `{{account.reset_url}}`. */

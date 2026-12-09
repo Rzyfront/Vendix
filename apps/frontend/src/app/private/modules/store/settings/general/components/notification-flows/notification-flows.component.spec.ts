@@ -423,7 +423,7 @@ describe('NotificationFlowsComponent', () => {
         email_tooltip: 'Correo por defecto',
       }),
     );
-    expect(row.summary).toBe(component.indicatorsSummary(flow));
+    expect(row.attention_tooltip).toBe('WhatsApp dejó de cumplir los requisitos para enviar.');
 
     savedNotifications.set({ sound_id: 'chime', sound_muted: true });
     const muted = component.rowViews().get('new_order')!;
@@ -461,6 +461,61 @@ describe('NotificationFlowsComponent', () => {
     clear!.click();
     fixture.detectChanges();
     expect(component.criteria()).toEqual({});
+  });
+
+  it('«Requiere atención» on the row says the reason the detail shows', () => {
+    const flow = makeFlow({
+      key: 'order_paid',
+      channels: { in_app: false, email: true, whatsapp: true },
+      needs_attention: true,
+      attention_reason: 'template_variables_unassigned',
+    });
+    const { fixture, component } = setup(makeView([flow], { audience: 'customer', whatsapp_connected: true }));
+    expect(component.rowViews().get('order_paid')!.attention_tooltip).toBe(
+      'A la plantilla de WhatsApp le faltan datos del aviso en sus variables (alguien las cambió).',
+    );
+    component.expandAll();
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('A la plantilla de WhatsApp le faltan datos del aviso');
+    expect(text).not.toContain('WhatsApp dejó de enviarse');
+  });
+
+  it('the channel indicators and the lock take the keyboard focus and are read by their label', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales', email_enabled: true });
+    const { fixture, component } = setup(makeView([flow]));
+    component.expandAll();
+    fixture.detectChanges();
+    const labels = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('span[role="img"][tabindex="0"]'),
+    ).map((el) => el.getAttribute('aria-label'));
+    expect(labels).toContain('Campana con sonido');
+    expect(labels).toContain('Correo por defecto');
+  });
+
+  it('hiding the inactive modules again drops a module filter on one of them', () => {
+    const active = makeFlow({ key: 'new_order', module: 'sales', name: 'Nueva venta' });
+    const hidden = makeFlow({ key: 'payroll_ready', module: 'payroll', name: 'Nómina lista', module_keys: ['payroll'] });
+    const { component } = setup(
+      makeView([active, hidden], {
+        modules: [
+          { key: 'sales', label: 'Ventas', module_keys: [] },
+          { key: 'payroll', label: 'Nómina', module_keys: ['payroll'] },
+        ],
+      }),
+    );
+    component.setShowInactiveModules(true);
+    component.criteria.set({ module: 'payroll', search: 'lista' });
+    expect(component.resultCount()).toBe(1);
+
+    component.setShowInactiveModules(false);
+    expect(component.criteria()).toEqual({ search: 'lista' });
+
+    // A filter on an active module stays.
+    component.criteria.set({ module: 'sales' });
+    component.setShowInactiveModules(true);
+    component.setShowInactiveModules(false);
+    expect(component.criteria()).toEqual({ module: 'sales' });
   });
 
   it('the WhatsApp indicator says why it is off', () => {

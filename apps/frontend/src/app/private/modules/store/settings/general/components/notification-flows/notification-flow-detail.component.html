@@ -231,7 +231,7 @@
               [options]="whatsappOptions()"
               [value]="whatsappTemplateId() ?? 0"
               [disabled]="busy()"
-              helpText="Solo plantillas aprobadas. Sin plantilla, WhatsApp no se puede activar."
+              [helpText]="whatsappTemplateHelp()"
               (valueChange)="setWhatsappTemplate($event)"
             />
             @if (whatsappVariables().length) {

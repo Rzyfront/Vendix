@@ -1,7 +1,8 @@
 <div class="flex flex-col gap-3">
   <app-notification-flow-finder-bar
     [(criteria)]="criteria"
-    [(showInactive)]="showInactiveModules"
+    [showInactive]="showInactiveModules()"
+    (showInactiveChange)="setShowInactiveModules($event)"
     [audience]="audience()"
     [modules]="moduleOptions()"
     [attentionCount]="attentionCount()"
@@ -49,8 +50,10 @@
     } @else {
       <app-empty-state
         icon="bell-off"
-        title="No hay avisos para los módulos activos"
-        description="Enciende «Mostrar también módulos no activos» para verlos."
+        [title]="showInactiveModules() ? 'No hay avisos en esta sección' : 'No hay avisos para los módulos activos'"
+        [description]="
+          showInactiveModules() ? null : 'Enciende «Mostrar también módulos no activos» para verlos.'
+        "
         [showActionButton]="false"
       />
     }
@@ -238,21 +241,25 @@
     </app-tooltip>
   }
   @if (flow.needs_attention) {
-    <app-tooltip content="WhatsApp dejó de enviarse: revisa la plantilla o la conexión" position="top" color="warning">
-      <app-badge variant="warning" size="xs">
-        <app-icon name="alert-triangle" [size]="11" />
-        Requiere atención
-      </app-badge>
+    <app-tooltip [content]="row.attention_tooltip" position="top" color="warning">
+      <span tabindex="0" class="inline-flex rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-warning">
+        <app-badge variant="warning" size="xs">
+          <app-icon name="alert-triangle" [size]="11" />
+          Requiere atención
+        </app-badge>
+        <span class="sr-only">: {{ row.attention_tooltip }}</span>
+      </span>
     </app-tooltip>
   }
+  <!-- Each indicator takes the keyboard focus and is read by its label; its tooltip opens on focus too. -->
   <div class="flex items-center gap-1.5">
-    <!-- The icons are decorative: their summary is read as text. -->
-    <span class="sr-only">{{ row.summary }}</span>
     @if (flow.channels.in_app) {
       <app-tooltip [content]="row.in_app_tooltip" position="top" color="default">
         <span
-          aria-hidden="true"
-          class="inline-flex h-6 w-6 items-center justify-center rounded-md"
+          tabindex="0"
+          role="img"
+          [attr.aria-label]="row.in_app_tooltip"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           [class]="row.in_app_on ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
         >
           <app-icon [name]="row.bell_icon" [size]="13" />
@@ -262,8 +269,10 @@
     @if (flow.channels.email) {
       <app-tooltip [content]="row.email_tooltip" position="top" color="default">
         <span
-          aria-hidden="true"
-          class="inline-flex h-6 w-6 items-center justify-center rounded-md"
+          tabindex="0"
+          role="img"
+          [attr.aria-label]="row.email_tooltip"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           [class]="row.email_on ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
         >
           <app-icon name="mail" [size]="13" />
@@ -273,8 +282,10 @@
     @if (flow.channels.whatsapp) {
       <app-tooltip [content]="row.whatsapp_tooltip" position="top" color="default">
         <span
-          aria-hidden="true"
-          class="inline-flex h-6 w-6 items-center justify-center rounded-md"
+          tabindex="0"
+          role="img"
+          [attr.aria-label]="row.whatsapp_tooltip"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           [class]="row.whatsapp_on ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
         >
           <app-icon name="message-circle" [size]="13" />
@@ -283,7 +294,12 @@
     }
     @if (flow.lock) {
       <app-tooltip [content]="flow.lock.reason" position="left" color="default">
-        <span aria-hidden="true" class="inline-flex h-6 w-6 items-center justify-center rounded-md text-text-secondary">
+        <span
+          tabindex="0"
+          role="img"
+          [attr.aria-label]="row.lock_label"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md text-text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        >
           <app-icon name="lock" [size]="13" />
         </span>
       </app-tooltip>

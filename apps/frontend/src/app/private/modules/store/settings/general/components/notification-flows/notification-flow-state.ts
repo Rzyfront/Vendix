@@ -11,6 +11,20 @@ import {
  * from the components so they are tested without a browser.
  */
 
+const ATTENTION_TEXT: Record<string, string> = {
+  whatsapp_disconnected: 'Se desconectó el número de WhatsApp de la tienda.',
+  template_not_approved: 'La plantilla de WhatsApp dejó de estar aprobada.',
+  template_not_sendable:
+    'La plantilla de WhatsApp está aprobada, pero le falta en Vendix el archivo del encabezado o de una tarjeta: ábrela y súbelo.',
+  template_variables_unassigned:
+    'A la plantilla de WhatsApp le faltan datos del aviso en sus variables (alguien las cambió).',
+};
+
+/** Why a flow «Requiere atención», for its row and its detail. */
+export function flowAttentionText(reason: string | null | undefined): string {
+  return (reason && ATTENTION_TEXT[reason]) || 'WhatsApp dejó de cumplir los requisitos para enviar.';
+}
+
 /** The flow as it will look once `patch` is saved (switches, selectors, recipients, params). */
 export function optimisticFlow(flow: NotificationFlow, patch: NotificationFlowPatch): NotificationFlow {
   const next: NotificationFlow = { ...flow };
@@ -406,21 +420,6 @@ export function flowRecipientsText(
   }
   // A targeted notice belongs to one person: others only get a copy.
   return 'Le llega a la persona relacionada con el aviso (por ejemplo, el responsable de la tarea o quien atiende la mesa). Además, puedes enviar una copia a estos roles o personas:';
-}
-
-/**
- * Why «Guardar Cambios» of the page must wait, or `null`: a flow list that may
- * be old, or flow saves still on their way (the page would send an old value
- * of a setting the flow keeps).
- */
-export function pageSaveBlocker(flowsStale: boolean, flowSavesInFlight: number): string | null {
-  if (flowsStale) {
-    return 'Vuelve a cargar los avisos de Notificaciones antes de guardar: lo que se ve puede estar desactualizado.';
-  }
-  if (flowSavesInFlight > 0) {
-    return 'Espera a que termine de guardarse el aviso que acabas de cambiar y vuelve a pulsar «Guardar Cambios».';
-  }
-  return null;
 }
 
 /** Confirmation text for a group action (singular/plural; mentions hidden flows only when any are hidden). */

@@ -120,6 +120,24 @@ describe('NotificationFlowDetailComponent', () => {
     expect(el.textContent).toContain('Elige una plantilla aprobada para activar WhatsApp.');
   });
 
+  it('with WhatsApp on, the template selector says how to change the template', () => {
+    const on = TestBed.createComponent(NotificationFlowDetailComponent);
+    on.componentRef.setInput('flow', customerFlow({ whatsapp_enabled: true }));
+    on.componentRef.setInput('whatsappConnected', true);
+    on.detectChanges();
+    expect(on.componentInstance.whatsappTemplateHelp()).toContain(
+      'si no, apaga WhatsApp, elige la plantilla, asigna sus variables y vuelve a encenderlo',
+    );
+
+    const off = TestBed.createComponent(NotificationFlowDetailComponent);
+    off.componentRef.setInput('flow', customerFlow({ whatsapp_enabled: false }));
+    off.componentRef.setInput('whatsappConnected', true);
+    off.detectChanges();
+    expect(off.componentInstance.whatsappTemplateHelp()).toBe(
+      'Solo plantillas aprobadas. Sin plantilla, WhatsApp no se puede activar.',
+    );
+  });
+
   it('restores a lifted draft on mount and keeps dirty state for recipients and params', () => {
     const adminFlow = customerFlow({
       key: 'low_stock',

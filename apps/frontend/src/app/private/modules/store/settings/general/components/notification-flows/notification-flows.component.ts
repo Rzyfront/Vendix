@@ -56,6 +56,7 @@ import {
   bulkConfirmMessage,
   bulkFlowScope,
   bulkResultMessage,
+  flowAttentionText,
   hasFlowDraft,
   NotificationFlowBulkActionKey,
   NotificationFlowDraft,
@@ -157,7 +158,10 @@ export interface FlowRowView {
   in_app_tooltip: string;
   email_tooltip: string;
   whatsapp_tooltip: string;
-  summary: string;
+  /** Why the flow «Requiere atención» (same text as its detail). */
+  attention_tooltip: string;
+  /** The lock's reason, read when the lock icon gets the focus. */
+  lock_label: string;
 }
 
 /**
@@ -429,6 +433,17 @@ export class NotificationFlowsComponent implements OnInit {
     this.loadChoices(new Set(this.failedChoices()));
   }
 
+  /**
+   * «Mostrar también módulos no activos». Hiding them again drops a module
+   * filter on one of them: its option leaves the bar, and a filter nobody
+   * can see or clear would only show «Sin resultados».
+   */
+  setShowInactiveModules(show: boolean): void {
+    this.showInactiveModules.set(show);
+    const { module, ...rest } = this.criteria();
+    if (module && !this.moduleOptions().some((m) => m.key === module)) this.criteria.set(rest);
+  }
+
   /** «Limpiar filtros» of the empty result: same path as the bar's «Limpiar», so the search box is emptied too. */
   clearCriteria(): void {
     const bar = this.finderBar();
@@ -565,7 +580,8 @@ export class NotificationFlowsComponent implements OnInit {
               : 'Correo por defecto'
             : 'Correo apagado',
           whatsapp_tooltip: this.whatsappTooltip(flow),
-          summary: this.indicatorsSummary(flow),
+          attention_tooltip: flowAttentionText(flow.attention_reason),
+          lock_label: flow.lock ? `No se puede apagar: ${flow.lock.reason}` : '',
         });
       }
     }
@@ -589,16 +605,6 @@ export class NotificationFlowsComponent implements OnInit {
     if (this.channelOn(flow, 'whatsapp')) return 'WhatsApp activo';
     if (flow.enabled && flow.whatsapp_enabled && !this.whatsappConnected()) return 'WhatsApp no conectado';
     return 'WhatsApp apagado';
-  }
-
-  /** One summary of the row's channel indicators for assistive technology. */
-  indicatorsSummary(flow: NotificationFlow): string {
-    const parts: string[] = [];
-    if (flow.channels.in_app) parts.push(this.inAppTooltip(flow));
-    if (flow.channels.email) parts.push(this.channelOn(flow, 'email') ? 'Correo activo' : 'Correo apagado');
-    if (flow.channels.whatsapp) parts.push(this.whatsappTooltip(flow));
-    if (flow.lock) parts.push(`No se puede apagar: ${flow.lock.reason}`);
-    return parts.join('. ');
   }
 
   /** «Sin sonido» shown on the row only when the bell rings for this notice. */
