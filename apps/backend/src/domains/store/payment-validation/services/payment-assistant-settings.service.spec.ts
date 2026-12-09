@@ -136,7 +136,7 @@ describe('PaymentAssistantSettingsService', () => {
       settingsDb.findFirst
         .mockResolvedValueOnce(row({ ai_enabled: false })) // antes de guardar
         .mockResolvedValue(row({ ai_enabled: true })); // get() tras guardar
-      settingsDb.upsert.mockResolvedValue({ id: 3, ...row({ ai_enabled: true }) });
+      settingsDb.upsert.mockResolvedValue(row({ ai_enabled: true }));
       const out: any = await run(() => service.update({ ai_enabled: true }));
       expect(settingsDb.upsert).toHaveBeenCalledWith(
         expect.objectContaining({ update: expect.objectContaining({ ai_enabled: true }) }),

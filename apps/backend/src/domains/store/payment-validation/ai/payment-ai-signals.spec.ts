@@ -1,4 +1,4 @@
-import { ReceiptReading } from '../payment-validation.types';
+import { AiComparisonRow, ReceiptReading } from '../payment-validation.types';
 import {
   EMPTY_REUSE,
   buildReuseSummary,
@@ -239,7 +239,9 @@ describe('parseLocalDateTime y reutilización', () => {
 });
 
 describe('boundVerdict (H2 r2): las reglas acotan el veredicto del modelo', () => {
-  const row = (field: string, match: 'match' | 'diff' | 'unknown') => ({ field, label: field, receipt: null, payment: null, notice: null, match });
+  const row = (field: AiComparisonRow['field'], match: AiComparisonRow['match']): AiComparisonRow => ({
+    field, label: field, receipt: null, payment: null, notice: null, match,
+  });
   const clean = { rows: [row('amount', 'match')], reuse: EMPTY_REUSE, scheduled: false, edit_signals: 0 };
   const reused = { reused: true, reasons: ['same_image' as const], matches: [{ ref: 'order_payment:9', reason: 'same_image' as const }] };
 

@@ -375,7 +375,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
   it('el último intento fallido ya no es reintentable', async () => {
     const t = build();
     t.vision.read.mockResolvedValue(failed());
-    const results = [];
+    const results: Array<{ retryable: boolean }> = [];
     for (let i = 0; i < PAYMENT_AI_LIMITS.job_attempts + 1; i += 1) {
       results.push(await t.service.analyzePayment('order_payment:10'));
     }
