@@ -232,7 +232,7 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
     expect(ids).toContain(9000);
     expect(ids).not.toContain(501);
     expect(membershipsFindMany.mock.calls[2][0]).toMatchObject({ orderBy: { id: 'asc' }, take: 500 });
-    expect(membershipsFindMany.mock.calls[2][0].where.id.notIn).toHaveLength(500);
+    expect((membershipsFindMany.mock.calls[2][0].where.id as { notIn: number[] }).notIn).toHaveLength(500);
     expect(membershipsFindMany.mock.calls[2][0].where.OR).toEqual([
       { store_id: { in: [7, 8] }, period_end: { gte: inDays(2), lte: inDays(3) } },
     ]);

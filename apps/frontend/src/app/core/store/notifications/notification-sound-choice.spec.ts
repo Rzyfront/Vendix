@@ -60,8 +60,8 @@ describe('playNoticeSound', () => {
 
   function deps() {
     return {
-      loadCatalog: jest.fn(async () => catalog),
-      play: jest.fn(async () => undefined),
+      loadCatalog: jasmine.createSpy('loadCatalog').and.callFake(async () => catalog),
+      play: jasmine.createSpy('play').and.callFake(async () => undefined),
     };
   }
 
@@ -89,7 +89,9 @@ describe('playNoticeSound', () => {
 
   it('never throws when the catalog or the player fails', async () => {
     const d = deps();
-    d.play.mockRejectedValueOnce(new Error('autoplay blocked'));
-    await expect(playNoticeSound({ sound: { id: 'chime' } }, settings, d)).resolves.toBeUndefined();
+    d.play.and.callFake(async () => {
+      throw new Error('autoplay blocked');
+    });
+    await expectAsync(playNoticeSound({ sound: { id: 'chime' } }, settings, d)).toBeResolvedTo(undefined);
   });
 });

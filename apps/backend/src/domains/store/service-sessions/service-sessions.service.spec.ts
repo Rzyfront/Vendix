@@ -126,6 +126,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       {} as any,
       { emit: jest.fn() } as any,
       {} as any,
+      { send: jest.fn().mockResolvedValue(null) } as any,
     );
   });
 
@@ -1470,7 +1471,7 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       production_orders: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(),
     };
-    service = new ServiceSessionsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    service = new ServiceSessionsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, { send: jest.fn().mockResolvedValue(null) } as any);
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -1742,6 +1743,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
     service = new ServiceSessionsService(
       prisma, { push: jest.fn() } as any, { getStoreCurrency: jest.fn().mockResolvedValue('COP') } as any, {} as any, {} as any, {} as any, {} as any, {} as any,
       {} as any, {} as any, {} as any, shippingTax as any, deposits as any, orderFlow as any, events as any, moduleRef as any,
+      { send: jest.fn().mockResolvedValue(null) } as any,
     );
     jest.spyOn(service as any, 'emit').mockImplementation(() => undefined);
   });
