@@ -159,6 +159,12 @@ export interface PrintRequest {
   trigger?: PrintTrigger;
   /** Deliberate, reasoned exceptions to the stored configuration. */
   overrides?: PrintOverrides;
+  /**
+   * Prints inside the sandboxed iframe (`PRINT_IFRAME_SANDBOX`). Only the test
+   * prints of the Templates module set it; production prints keep the plain
+   * iframe they always had (QUI-1199 r9 H7).
+   */
+  sandbox?: boolean;
 }
 
 export interface PrintResult {
@@ -207,7 +213,8 @@ function legacyMirror(
  * the paper of the POS ticket. Only those prints feed the dialog reading (QUI-951).
  */
 /**
- * QUI-1199 (D107) · Sandbox of the hidden print iframe: no scripts,
+ * QUI-1199 (D107) · Sandbox of the hidden print iframe of the Templates module's
+ * test prints (opt-in with `sandbox: true`): no scripts,
  * forms or popups. `allow-same-origin` lets the parent write the document and
  * call print(); `allow-modals` is what lets print() start (without it the
  * browser ignores the call). No printed document needs scripts.
@@ -452,7 +459,7 @@ export class DocumentPrintService {
       { title: request.title, styles: request.styles },
     );
 
-    await this.sendToPrinter(documentHtml);
+    await this.sendToPrinter(documentHtml, { sandbox: request.sandbox });
 
     return {
       documents: bodies.length,
@@ -704,7 +711,7 @@ export class DocumentPrintService {
   async printGatewayHtml(
     documentHtml: string,
     copies = 1,
-    options: { detectDialog?: boolean } = {},
+    options: { detectDialog?: boolean; sandbox?: boolean } = {},
   ): Promise<void> {
     const normalizedCopies = this.normalizeGatewayCopies(copies);
     const prepared = this.prepareGatewayHtml(documentHtml, normalizedCopies);
@@ -712,10 +719,10 @@ export class DocumentPrintService {
     // editor (test print, «Guardar como PDF») is not a cashier's reading of how
     // this device prints, so it must not feed `printDialogDetector`.
     if (options.detectDialog === false) {
-      await this.sendToPrinter(prepared, { detectDialog: false });
+      await this.sendToPrinter(prepared, { detectDialog: false, sandbox: options.sandbox });
       return;
     }
-    await this.sendToPrinter(prepared);
+    await this.sendToPrinter(prepared, { sandbox: options.sandbox });
   }
 
   /**
@@ -769,14 +776,15 @@ export class DocumentPrintService {
    */
   private async sendToPrinter(
     documentHtml: string,
-    options: { detectDialog?: boolean } = {},
+    options: { detectDialog?: boolean; sandbox?: boolean } = {},
   ): Promise<void> {
     const iframe = window.document.createElement('iframe');
-    // QUI-1199 (D107): print HTML can come from an organization or from
-    // Vex. No scripts, forms or popups run in it; `allow-same-origin` lets the
-    // parent read the document and call print(), `allow-modals` allows the
-    // print dialog. Set BEFORE the iframe is attached.
-    iframe.setAttribute('sandbox', PRINT_IFRAME_SANDBOX);
+    // QUI-1199 (D107, r9 H7): a test print of a draft from the Templates
+    // editors runs sandboxed (no scripts, forms or popups; `allow-same-origin`
+    // lets the parent read the document and call print(), `allow-modals` allows
+    // the dialog). Production prints keep the plain iframe they always had.
+    // Set BEFORE the iframe is attached.
+    if (options.sandbox) iframe.setAttribute('sandbox', PRINT_IFRAME_SANDBOX);
     iframe.style.position = 'fixed';
     iframe.style.width = '0';
     iframe.style.height = '0';

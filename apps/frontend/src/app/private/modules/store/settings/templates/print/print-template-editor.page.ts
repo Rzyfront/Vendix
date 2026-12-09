@@ -924,6 +924,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
       // device prints, so it must not feed the dialog reading the POS decides with.
       await this.printService.printGatewayHtml(html, this.facade.draftDefinition()?.paper.copies ?? 1, {
         detectDialog: false,
+        sandbox: true,
       });
     } catch (error) {
       // The print frame could not be prepared: say so instead of doing nothing.

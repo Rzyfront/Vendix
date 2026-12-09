@@ -375,8 +375,16 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(detector.recordPrintDuration).toHaveBeenCalledTimes(1);
     });
 
-    it('prints inside a sandboxed iframe without scripts (r2 H11)', async () => {
+    it('a production print has no sandbox attribute, as before (r9 H7)', async () => {
       await service.printGatewayHtml(rollHtml, 1);
+
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      expect(created.hasAttribute('sandbox')).toBeFalse();
+      expect(view.print).toHaveBeenCalledTimes(1);
+    });
+
+    it('a Templates editor print runs in a sandboxed iframe without scripts (r2 H11, r9 H7)', async () => {
+      await service.printGatewayHtml(rollHtml, 1, { detectDialog: false, sandbox: true });
 
       const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
       const tokens = (created.getAttribute('sandbox') ?? '').split(/\s+/);
@@ -384,6 +392,18 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(tokens).toContain('allow-modals');
       expect(tokens).not.toContain('allow-scripts');
       expect(view.print).toHaveBeenCalledTimes(1);
+    });
+
+    it('print() with sandbox: true runs sandboxed (r9 H7)', async () => {
+      await service.print({ document: 'pos_ticket', body: '<p>A</p>', sandbox: true });
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      expect(created.hasAttribute('sandbox')).toBeTrue();
+    });
+
+    it('print() without sandbox keeps the plain iframe (r9 H7)', async () => {
+      await service.print({ document: 'pos_ticket', body: '<p>A</p>' });
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      expect(created.hasAttribute('sandbox')).toBeFalse();
     });
 
     it('prints even if the reading throws', async () => {

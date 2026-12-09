@@ -549,6 +549,7 @@ export class PrintPaperPanelComponent {
         body: buildCalibrationBodyHtml(format),
         title: 'Ticket de calibración',
         trigger: 'explicit',
+        sandbox: true,
         overrides: {
           format,
           printableWidthMm: CALIBRATION_MAX_PRINTABLE_MM[format],
