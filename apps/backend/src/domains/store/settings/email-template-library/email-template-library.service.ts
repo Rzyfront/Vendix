@@ -414,7 +414,8 @@ export class EmailTemplateLibraryService {
    * preheader rendered like the subject for the inbox line of the editor.
    */
   async preview(dto: PreviewEmailTemplateDto) {
-    assertRealSampleDataAccess({ customer_id: dto.customer_id, order_id: dto.order_id });
+    // Before the module this endpoint already previewed a real customer with `store:email_templates:read`.
+    assertRealSampleDataAccess({ customer_id: dto.customer_id, order_id: dto.order_id }, ['store:email_templates:read']);
     const preheader = normalizeEmailPreheader(dto.preheader);
     const html = await this.signImageKeys(
       withEmailPreheader(this.normalizeHtml(dto.body_html), preheader),
@@ -452,7 +453,8 @@ export class EmailTemplateLibraryService {
     if (!row.is_active) {
       throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_INACTIVE);
     }
-    assertRealSampleDataAccess({ customer_id: customerId, order_id: orderId });
+    // Before the module the test send already used a real customer with `store:email_templates:write`.
+    assertRealSampleDataAccess({ customer_id: customerId, order_id: orderId }, ['store:email_templates:write']);
     // 404 before the hourly quota is spent.
     if (orderId) await this.tokens.assertOrderOfStore(this.storeId(), orderId);
     const context = RequestContextService.getContext();

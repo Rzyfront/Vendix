@@ -572,6 +572,29 @@ describe('EmailTemplateLibraryService (QUI-1131)', () => {
       expect(email.sendEmail).not.toHaveBeenCalled();
     });
 
+    it('r8 H16 · como antes del módulo, store:email_templates:read previsualiza con un cliente real (no con una orden)', async () => {
+      withPermissions(['store:email_templates:read']);
+      tokens.resolve.mockResolvedValue({ customer: { first_name: 'Laura' } });
+      await expect(service.preview({ subject: 'Hola {{customer.first_name}}', body_html: '<p>x</p>', customer_id: 31 })).resolves.toMatchObject({
+        subject: 'Hola Laura',
+      });
+      await expect(
+        service.preview({ subject: 's', body_html: '<p>x</p>', order_id: 77 }),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      expect(tokens.assertOrderOfStore).not.toHaveBeenCalled();
+    });
+
+    it('r8 H16 · como antes del módulo, store:email_templates:write envía la prueba con un cliente real (no con una orden)', async () => {
+      withPermissions(['store:email_templates:write']);
+      tokens.resolve.mockResolvedValue({ customer: { first_name: 'Laura' } });
+      await expect(service.testSend(7, 31)).resolves.toEqual({ sent_to: 'yo@tienda.co' });
+      await expect(service.testSend(7, undefined, 77)).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      // The read permission alone never sent a test.
+      withPermissions(['store:email_templates:read']);
+      await expect(service.testSend(7, 31)).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+    });
+
     it('con datos de ejemplo no pide permisos de órdenes ni clientes', async () => {
       withPermissions(['store:templates:read']);
       await expect(service.preview({ subject: 's', body_html: '<p>x</p>' })).resolves.toBeDefined();

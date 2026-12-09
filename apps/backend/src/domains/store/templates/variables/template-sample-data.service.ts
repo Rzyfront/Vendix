@@ -25,20 +25,28 @@ export const SAMPLE_ORDER_PERMISSION = 'store:orders:read';
  * permission must not open every customer's contact data by id. Throws
  * `AUTH_PERM_001` before anything is read. Shared by the message sample, the
  * e-mail preview and the e-mail test send.
+ *
+ * `legacyCustomerPermissions`: the permissions that already previewed with a
+ * real customer before the templates module (the e-mail preview took
+ * `store:email_templates:read`, the test send `store:email_templates:write`),
+ * so no role loses what it had. A real order is new and always needs its own.
  */
-export function assertRealSampleDataAccess(ids: { customer_id?: number | null; order_id?: number | null }): void {
+export function assertRealSampleDataAccess(
+  ids: { customer_id?: number | null; order_id?: number | null },
+  legacyCustomerPermissions: readonly string[] = [],
+): void {
   if (!ids.customer_id && !ids.order_id) return;
   const context = RequestContextService.getContext();
   const granted = new Set(context?.permissions ?? []);
-  const requires = (permission: string, what: string) => {
-    if (!context?.is_super_admin && !granted.has(permission)) {
+  const requires = (permission: string, what: string, legacy: readonly string[] = []) => {
+    if (!context?.is_super_admin && !granted.has(permission) && !legacy.some((p) => granted.has(p))) {
       throw new VendixHttpException(
         ErrorCodes.AUTH_PERM_001,
         `Para ver la vista previa con ${what} reales necesitas el permiso de ver ${what}.`,
       );
     }
   };
-  if (ids.customer_id) requires(SAMPLE_CUSTOMER_PERMISSION, 'clientes');
+  if (ids.customer_id) requires(SAMPLE_CUSTOMER_PERMISSION, 'clientes', legacyCustomerPermissions);
   if (ids.order_id) requires(SAMPLE_ORDER_PERMISSION, 'órdenes');
 }
 
