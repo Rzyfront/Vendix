@@ -23,6 +23,7 @@ import {
   findInvalidPrintVariables,
   findInvalidWhatsappBindings,
   markLegacyIssues,
+  MAX_REPORTED_ISSUES,
   NESTED_EACH_MESSAGE,
   NESTED_IF_MESSAGE,
   outOfScopeVariableMessage,
@@ -32,6 +33,9 @@ import {
 } from './template-variables.validator';
 import { PrintTemplateCompilerService } from '../../print-formats/services/print-template-compiler.service';
 import type { TemplateVariable, TemplateVariableCatalog } from './template-variables.types';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import { TEMPLATE_VALIDATION_TEXTS_MAX_LENGTH, ValidateTemplateVariablesDto } from './template-variables.dto';
 
 const POS_TOKENS: PrintTokenDefinition[] = [
   { token: '{{document.number}}', path: 'document.number', description: 'Número de ticket u orden', example: 'POS-1002' },
@@ -541,6 +545,90 @@ describe('assertTemplateVariablesValid (D11: 422 con la lista)', () => {
   });
 });
 
+/**
+ * r7 H1 · Historia: como plataforma, cuando alguien manda a validar un texto
+ * enorme lleno de etiquetas, la respuesta llega en un tiempo acotado y con una
+ * lista corta, sin congelar el servidor para las demás tiendas.
+ */
+describe('r7 H1 · validación acotada en tiempo y en tamaño de respuesta', () => {
+  const catalog = buildPrintVariableCatalog('quotation');
+  const HUGE = '{{a}}'.repeat(512_000 / 5);
+
+  it('impresión: 512 KB de {{a}} se validan en tiempo lineal (antes ~8 s)', () => {
+    const started = Date.now();
+    const issues = findInvalidPrintVariables(catalog, 'custom_template', HUGE);
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(issues).toHaveLength(512_000 / 5);
+  });
+
+  it('correo: 512 KB de {{a}} y de «{{» sin cerrar se validan en tiempo lineal', () => {
+    const started = Date.now();
+    expect(findInvalidEmailVariables([{ field: 'body_html', text: HUGE }])).toHaveLength(512_000 / 5);
+    expect(findInvalidEmailVariables([{ field: 'body_html', text: '{{'.repeat(256_000) }]).length).toBeGreaterThan(0);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it('la línea y la columna siguen siendo exactas', () => {
+    const text = 'Hola\n\n  {{x.y}}\nfin {{z.w}}';
+    expect(findInvalidPrintVariables(catalog, 'custom_template', text).map(({ key, line, column }) => [key, line, column])).toEqual([
+      ['x.y', 3, 3],
+      ['z.w', 4, 5],
+    ]);
+    expect(findInvalidEmailVariables([{ field: 'subject', text }]).map(({ line, column }) => [line, column])).toEqual([
+      [3, 3],
+      [4, 5],
+    ]);
+  });
+
+  it(`validar devuelve como máximo ${MAX_REPORTED_ISSUES} problemas, primero los que bloquean, y el total`, () => {
+    const service = new TemplateVariablesCatalogService({ getVariableCatalog: () => catalog } as never);
+    const legacy = '{{viejo.dato}}'.repeat(80);
+    const result = service.validate({
+      channel: 'print',
+      format_type: 'quotation',
+      definition: { custom_template: `${legacy}{{nuevo.dato}}` },
+      baseline: { definition: { custom_template: legacy } },
+    });
+    expect(result.valid).toBe(false);
+    expect(result.issues_total).toBe(81);
+    expect(result.issues).toHaveLength(MAX_REPORTED_ISSUES);
+    expect(result.issues[0]).toMatchObject({ key: 'nuevo.dato' });
+    expect(result.issues[0].legacy).toBeUndefined();
+  });
+
+  it('el 422 nombra diez variables y resume el resto; su detalle viene recortado', () => {
+    const text = Array.from({ length: 70 }, (_, i) => `{{malo.v${i}}}`).join(' ');
+    let error: any;
+    try {
+      assertTemplateVariablesValid(findInvalidPrintVariables(catalog, 'custom_template', text));
+    } catch (caught) {
+      error = caught;
+    }
+    const names = Array.from({ length: 10 }, (_, i) => `malo.v${i}`).join(', ');
+    expect(error.getResponse().message).toBe(`Hay 70 variables que no existen: ${names} y 60 más. Corrígelas antes de guardar.`);
+    expect(error.getResponse().details.issues).toHaveLength(MAX_REPORTED_ISSUES);
+    expect(error.getResponse().details.issues_total).toBe(70);
+  });
+
+  it('el DTO rechaza textos que en conjunto superan el tope, aunque cada uno quepa', () => {
+    const big = 'x'.repeat(TEMPLATE_VALIDATION_TEXTS_MAX_LENGTH / 2);
+    const tooMuch = plainToInstance(ValidateTemplateVariablesDto, {
+      channel: 'email',
+      texts: [0, 1, 2].map((i) => ({ field: `f${i}`, text: big.slice(0, 500_000) })),
+    });
+    expect(validateSync(tooMuch).map((error) => error.property)).toEqual(['texts']);
+    const oneEmail = plainToInstance(ValidateTemplateVariablesDto, {
+      channel: 'email',
+      texts: [
+        { field: 'subject', text: 'Hola' },
+        { field: 'body_html', text: big.slice(0, 500_000) },
+        { field: 'body_text', text: big.slice(0, 500_000) },
+      ],
+    });
+    expect(validateSync(oneEmail)).toEqual([]);
+  });
+});
+
 describe('TemplateVariablesCatalogService y su controlador', () => {
   const printFormats = {
     getVariableCatalog: jest.fn((formatType: string) => buildPrintVariableCatalog(formatType, POS_TOKENS)),
@@ -566,6 +654,7 @@ describe('TemplateVariablesCatalogService y su controlador', () => {
     expect(service.validate({ channel: 'email', texts: [{ field: 'subject', text: '{{store.name}}' }] })).toEqual({
       valid: true,
       issues: [],
+      issues_total: 0,
     });
     expect(
       service.validate({ channel: 'whatsapp', bindings: [{ field: 'variable_bindings.header', token: 'x.y' }] }).valid,

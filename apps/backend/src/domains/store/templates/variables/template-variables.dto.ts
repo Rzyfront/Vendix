@@ -10,16 +10,47 @@ import {
   IsString,
   MaxLength,
   Min,
+  registerDecorator,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { print_format_type_enum } from '@prisma/client';
+import { MaxSerializedLength } from '@common/decorators/max-serialized-length.decorator';
+import { PRINT_DEFINITION_MAX_SERIALIZED_LENGTH } from '../../print-formats/dto/print-template.dto';
 import { EMAIL_TEMPLATE_HTML_MAX_LENGTH } from '../../settings/email-template-library/email-template-library.dto';
 import { MESSAGE_VARIABLE_SCOPES, type MessageVariableScope } from './message-variables.catalog';
 import { TEMPLATE_VARIABLE_CHANNELS, type TemplateVariableChannel } from './template-variables.types';
 
 const CHANNEL_MESSAGE = `El canal debe ser uno de: ${TEMPLATE_VARIABLE_CHANNELS.join(', ')}.`;
 const FORMAT_MESSAGE = 'Indica un formato de impresión válido.';
+/**
+ * r7 H1 · All the texts of one validation together: one email (subject, HTML
+ * and plain text at their own maximums) fits; fifty maximum-size texts do not.
+ */
+export const TEMPLATE_VALIDATION_TEXTS_MAX_LENGTH = 2 * EMAIL_TEMPLATE_HTML_MAX_LENGTH + 10_000;
+
+function MaxTotalTextLength(limit: number) {
+  return function (object: object, propertyName: string) {
+    registerDecorator({
+      name: 'maxTotalTextLength',
+      target: object.constructor,
+      propertyName,
+      constraints: [limit],
+      validator: {
+        validate(value: unknown): boolean {
+          if (!Array.isArray(value)) return true;
+          let total = 0;
+          for (const item of value) total += typeof item?.text === 'string' ? item.text.length : 0;
+          return total <= limit;
+        },
+        defaultMessage(): string {
+          return `Los textos a revisar suman más de ${limit.toLocaleString('es-CO')} caracteres.`;
+        },
+      },
+    });
+  };
+}
+
 const SCOPE_MESSAGE = `El uso debe ser uno de: ${MESSAGE_VARIABLE_SCOPES.join(', ')}.`;
 
 export class QueryTemplateVariablesDto {
@@ -65,10 +96,12 @@ export class TemplateVariablesBaselineDto {
   @ArrayMaxSize(50)
   @ValidateNested({ each: true })
   @Type(() => TemplateTextFieldDto)
+  @MaxTotalTextLength(TEMPLATE_VALIDATION_TEXTS_MAX_LENGTH)
   texts?: TemplateTextFieldDto[];
 
   @IsOptional()
   @IsObject()
+  @MaxSerializedLength(PRINT_DEFINITION_MAX_SERIALIZED_LENGTH)
   definition?: Record<string, unknown>;
 
   @IsOptional()
@@ -90,10 +123,12 @@ export class ValidateTemplateVariablesDto extends QueryTemplateVariablesDto {
   @ArrayMaxSize(50)
   @ValidateNested({ each: true })
   @Type(() => TemplateTextFieldDto)
+  @MaxTotalTextLength(TEMPLATE_VALIDATION_TEXTS_MAX_LENGTH)
   texts?: TemplateTextFieldDto[];
 
   @IsOptional()
   @IsObject()
+  @MaxSerializedLength(PRINT_DEFINITION_MAX_SERIALIZED_LENGTH)
   definition?: Record<string, unknown>;
 
   @IsOptional()

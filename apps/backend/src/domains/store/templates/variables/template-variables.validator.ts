@@ -65,10 +65,31 @@ export function unknownVariableMessage(channel: TemplateVariableChannel, key: st
   return `La variable «${key}» no existe para ${CHANNEL_NOUN[channel]}.`;
 }
 
+/**
+ * r7 H1 · Line starts of the text being validated, computed once per text and
+ * searched in O(log n) per issue. Slicing the text up to each issue made a
+ * 512 KB body full of `{{a}}` quadratic (seconds of blocked event loop).
+ */
+let lineStartsOf: { text: string; starts: number[] } | null = null;
+
+function lineStarts(text: string): number[] {
+  if (lineStartsOf?.text === text) return lineStartsOf.starts;
+  const starts = [0];
+  for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) starts.push(at + 1);
+  lineStartsOf = { text, starts };
+  return starts;
+}
+
 function position(text: string, index: number): { line: number; column: number } {
-  const before = text.slice(0, index);
-  const line = before.split('\n').length;
-  return { line, column: index - before.lastIndexOf('\n') };
+  const starts = lineStarts(text);
+  let low = 0;
+  let high = starts.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >> 1;
+    if (starts[middle] <= index) low = middle;
+    else high = middle - 1;
+  }
+  return { line: low + 1, column: index - starts[low] + 1 };
 }
 
 function issue(field: string, text: string, index: number, key: string, message: string): TemplateVariableIssue {
@@ -86,6 +107,8 @@ interface PrintIndex {
   values: Set<string>;
   lists: Set<string>;
   rows: Map<string, Set<string>>;
+  /** Every parent path of a value or list (`custom_variables.credit`): a valid `{{#if}}`. */
+  objects: Set<string>;
 }
 
 function indexPrintCatalog(catalog: TemplateVariableCatalog): PrintIndex {
@@ -93,7 +116,12 @@ function indexPrintCatalog(catalog: TemplateVariableCatalog): PrintIndex {
   const lists = new Set<string>();
   const rows = new Map<string, Set<string>>();
   const customRoots = new Set<string>();
+  const objects = new Set<string>();
   for (const variable of catalog.groups.flatMap((group) => group.variables)) {
+    if (!variable.collection) {
+      const parts = variable.key.split('.');
+      for (let size = 1; size < parts.length; size++) objects.add(parts.slice(0, size).join('.'));
+    }
     if (variable.key.startsWith(PRINT_FORMAT_DATA_PREFIX)) {
       customRoots.add(customRootOf(variable.key));
     }
@@ -107,7 +135,7 @@ function indexPrintCatalog(catalog: TemplateVariableCatalog): PrintIndex {
       values.add(variable.key);
     }
   }
-  return { customRoots, values, lists, rows };
+  return { customRoots, values, lists, rows, objects };
 }
 
 /** `custom_variables.stops[0].x` and `custom_variables.stops.length` -> `stops`. */
@@ -139,9 +167,7 @@ function isGlobalPrintPath(index: PrintIndex, path: string): boolean {
  * (does the ticket carry it?) but prints nothing useful as a value.
  */
 function isObjectNode(index: PrintIndex, path: string): boolean {
-  const prefix = `${path}.`;
-  for (const key of [...index.values, ...index.lists]) if (key.startsWith(prefix)) return true;
-  return false;
+  return index.objects.has(path);
 }
 
 function isPrintPathInScope(index: PrintIndex, scopes: PrintScope[], path: string): boolean {
@@ -205,6 +231,7 @@ export function findInvalidPrintVariables(
   // r4 H1 · every block must be closed in order, as `validateSyntax` demands at
   // print time: what saves here always compiles.
   const blocks: { kind: 'if' | 'each'; at: number; tag: string }[] = [];
+  let openEach = 0;
   const ifOpenInCurrentEach = (): boolean => {
     for (let i = blocks.length - 1; i >= 0; i--) {
       if (blocks[i].kind === 'each') return false;
@@ -238,7 +265,7 @@ export function findInvalidPrintVariables(
       continue;
     }
     if (body === '/each') {
-      if (!blocks.some((block) => block.kind === 'each')) {
+      if (openEach === 0) {
         issues.push(issue(field, text, at, match[0], strayCloseMessage('each')));
         continue;
       }
@@ -247,6 +274,7 @@ export function findInvalidPrintVariables(
       while (blocks[blocks.length - 1].kind === 'if') unclosed(blocks.pop()!);
       blocks.pop();
       scopes.pop();
+      openEach--;
       continue;
     }
     const each = /^#each\s+(\S+)$/.exec(body);
@@ -259,6 +287,7 @@ export function findInvalidPrintVariables(
       if (!valid) issues.push(issue(field, text, at, list, unknownVariableMessage('print', list)));
       scopes.push(eachScope(index, scopes, list));
       blocks.push({ kind: 'each', at, tag: match[0] });
+      openEach++;
       continue;
     }
     const condition = /^#if\s+!?\s*(\S+)$/.exec(body);
@@ -317,8 +346,11 @@ export function findInvalidPrintDefinitionVariables(
   return issues;
 }
 
-/** Same pattern as `renderEmailTemplateText` (`{{key}}` or `{{key|alternativo}}`). */
-const EMAIL_VARIABLE = /^\{\{\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\s*(?:\|[^{}]*)?\}\}/i;
+/**
+ * Same pattern as `renderEmailTemplateText` (`{{key}}` or `{{key|alternativo}}`).
+ * Sticky (r7 H1): it matches at `lastIndex` without copying the rest of the text.
+ */
+const EMAIL_VARIABLE = /\{\{\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\s*(?:\|[^{}]*)?\}\}/iy;
 
 /**
  * r4 H13 · A variable of the catalog that the use does not fill (an `order.*`
@@ -358,10 +390,13 @@ export function findInvalidEmailVariables(
   for (const { field, text } of fields) {
     if (!text) continue;
     let from = text.indexOf('{{');
+    // The next `}}` only moves forward: found once, reused until passed (r7 H1).
+    let close = -2;
     while (from !== -1) {
-      const match = EMAIL_VARIABLE.exec(text.slice(from));
+      EMAIL_VARIABLE.lastIndex = from;
+      const match = EMAIL_VARIABLE.exec(text);
       if (!match) {
-        const close = text.indexOf('}}', from);
+        if (close !== -1 && close < from) close = text.indexOf('}}', from);
         const tag = text.slice(from, close === -1 ? from + 20 : close + 2);
         issues.push(
           issue(field, text, from, tag, `La etiqueta «${tag}» está mal escrita: usa {{grupo.dato}} o {{grupo.dato|texto alternativo}}.`),
@@ -413,13 +448,36 @@ export function markLegacyIssues(
 }
 
 /**
- * 422 `TEMPLATE_VARIABLE_INVALID_001` with the full list when anything NEW is
- * invalid. Legacy issues (already in the saved content, H10) are only logged.
+ * r7 H1 · Most issues one answer carries. A text full of broken tags would
+ * otherwise return hundreds of thousands of them; `issues_total` tells how
+ * many there are, and the person fixes the first ones and validates again.
+ */
+export const MAX_REPORTED_ISSUES = 50;
+
+/** Variables named in the 422 message; the rest is «y N más». */
+const MAX_NAMED_KEYS = 10;
+
+/** The first `MAX_REPORTED_ISSUES`, blocking ones first, and how many there were. */
+export function capIssues(issues: TemplateVariableIssue[]): { issues: TemplateVariableIssue[]; issues_total: number } {
+  if (issues.length <= MAX_REPORTED_ISSUES) return { issues, issues_total: issues.length };
+  const ordered = [...issues.filter((item) => !item.legacy), ...issues.filter((item) => item.legacy)];
+  return { issues: ordered.slice(0, MAX_REPORTED_ISSUES), issues_total: issues.length };
+}
+
+function namedKeys(keys: string[]): string {
+  if (keys.length <= MAX_NAMED_KEYS) return keys.join(', ');
+  return `${keys.slice(0, MAX_NAMED_KEYS).join(', ')} y ${keys.length - MAX_NAMED_KEYS} más`;
+}
+
+/**
+ * 422 `TEMPLATE_VARIABLE_INVALID_001` with the list (capped, r7 H1) when
+ * anything NEW is invalid. Legacy issues (already in the saved content, H10)
+ * are only logged.
  */
 export function assertTemplateVariablesValid(allIssues: TemplateVariableIssue[]): void {
   const legacy = allIssues.filter((item) => item.legacy);
   if (legacy.length) {
-    logger.warn(`Saving with ${legacy.length} legacy invalid variable(s): ${[...new Set(legacy.map((item) => item.key))].join(', ')}`);
+    logger.warn(`Saving with ${legacy.length} legacy invalid variable(s): ${namedKeys([...new Set(legacy.map((item) => item.key))])}`);
   }
   const issues = allIssues.filter((item) => !item.legacy);
   if (!issues.length) return;
@@ -427,6 +485,6 @@ export function assertTemplateVariablesValid(allIssues: TemplateVariableIssue[])
   const message =
     issues.length === 1
       ? issues[0].message
-      : `Hay ${keys.length === 1 ? 'una variable que no existe' : `${keys.length} variables que no existen`}: ${keys.join(', ')}. Corrígelas antes de guardar.`;
-  throw new VendixHttpException(ErrorCodes.TEMPLATE_VARIABLE_INVALID_001, message, { issues });
+      : `Hay ${keys.length === 1 ? 'una variable que no existe' : `${keys.length} variables que no existen`}: ${namedKeys(keys)}. Corrígelas antes de guardar.`;
+  throw new VendixHttpException(ErrorCodes.TEMPLATE_VARIABLE_INVALID_001, message, capIssues(issues));
 }

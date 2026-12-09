@@ -7,6 +7,7 @@ import {
   type MessageVariableScope,
 } from './message-variables.catalog';
 import {
+  capIssues,
   findInvalidEmailVariables,
   findInvalidPrintDefinitionVariables,
   findInvalidPrintVariables,
@@ -49,10 +50,10 @@ export class TemplateVariablesCatalogService {
    * content the editor opened), invalid variables already there are returned
    * with `legacy: true` and do not count (H10).
    */
-  validate(dto: ValidateTemplateVariablesDto): { valid: boolean; issues: TemplateVariableIssue[] } {
+  validate(dto: ValidateTemplateVariablesDto): { valid: boolean; issues: TemplateVariableIssue[]; issues_total: number } {
     const found = this.findIssues(dto, dto);
     const issues = dto.baseline ? markLegacyIssues(found, this.findIssues(dto, dto.baseline)) : found;
-    return { valid: !issues.some((item) => !item.legacy), issues };
+    return { valid: !issues.some((item) => !item.legacy), ...capIssues(issues) };
   }
 
   private findIssues(
