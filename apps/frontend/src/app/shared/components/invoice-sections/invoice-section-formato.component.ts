@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { of, startWith, switchMap } from 'rxjs';
 
 import { IconComponent } from '../icon/icon.component';
 import { InputComponent } from '../input/input.component';
@@ -10,7 +12,7 @@ import { ToggleComponent } from '../toggle/toggle.component';
 import { optionalControl } from './invoice-section-controls';
 import type { InvoiceSectionContext } from './invoice-section-context';
 import { isInvoiceContext, isProfileContext } from './invoice-section-context';
-import { templatesUrl } from '../../constants/templates-module.constant';
+import { printTemplateEditorUrl } from '../../constants/templates-module.constant';
 
 const SECTION = 'Formato';
 
@@ -88,7 +90,7 @@ export interface FormatoSectionPaths {
           El diseño del documento —papel, secciones, columnas y estilos— se
           edita en
           <a
-            [routerLink]="printTemplatesRoute"
+            [routerLink]="editorRoute()"
             class="font-semibold text-[var(--color-primary)] underline underline-offset-2"
             >Configuración → Plantillas</a
           >, sobre el formato <strong>Factura Electrónica (DIAN)</strong>.
@@ -97,7 +99,7 @@ export interface FormatoSectionPaths {
         } @else {
           El diseño se edita en
           <a
-            [routerLink]="printTemplatesRoute"
+            [routerLink]="editorRoute()"
             class="font-semibold text-[var(--color-primary)] underline underline-offset-2"
             >Configuración → Plantillas</a
           >. La biblioteca es de la <strong>ORGANIZACIÓN</strong>: la comparten
@@ -193,9 +195,6 @@ export interface FormatoSectionPaths {
   `,
 })
 export class InvoiceSectionFormatoComponent {
-  /** Print tab of Configuración → Plantillas (QUI-1199). */
-  protected readonly printTemplatesRoute = templatesUrl('print');
-
   readonly context = input.required<InvoiceSectionContext>();
   readonly isInvoice = computed(() => isInvoiceContext(this.context()));
   readonly isProfile = computed(() => isProfileContext(this.context()));
@@ -245,4 +244,21 @@ export class InvoiceSectionFormatoComponent {
   readonly displayDecimalsControl = computed(
     () => optionalControl(this.form(), this.paths().display_decimals) as FormControl | null,
   );
+
+  /** Template the selector holds right now ('' = the active one of the store). */
+  private readonly selectedTemplate = toSignal(
+    toObservable(this.templateIdControl).pipe(
+      switchMap((control) =>
+        control ? control.valueChanges.pipe(startWith(control.value as unknown)) : of(''),
+      ),
+    ),
+    { initialValue: '' as unknown },
+  );
+
+  /** Editor of the chosen library template, or of the fiscal format when the store's active one rules (QUI-1199). */
+  protected readonly editorRoute = computed(() => {
+    const id = this.selectedTemplate();
+    const chosen = id === null || id === undefined ? '' : `${id}`.trim();
+    return printTemplateEditorUrl(chosen ? `lib:${chosen}` : FISCAL_INVOICE_FORMAT_TYPE);
+  });
 }
