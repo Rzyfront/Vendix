@@ -17,7 +17,11 @@ import {
   resolvePrintImageOpacity,
   resolvePrintImageWidthMm,
 } from '../lib/print-image';
-import { FISCAL_FORMATS } from './print-fiscal-validator.service';
+import {
+  PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM,
+  PRINT_FISCAL_WATERMARK_MAX_OPACITY,
+  fiscalMisplacedImageSections,
+} from '../lib/print-fiscal-images';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 
@@ -168,8 +172,16 @@ export class PrintLayoutComposerService {
       .sort((a, b) => (a.order || 0) - (b.order || 0));
 
     const rendered: Array<{ section: any; html: string }> = [];
+    // QUI-1200 (S5, D10) — en un formato fiscal una imagen en línea entre las
+    // secciones obligatorias desplazaría el CUFE o el QR: una definición vieja
+    // o fusionada que la traiga se imprime sin esa imagen (nunca se mueve el
+    // bloque fiscal). El guardado ya la rechaza.
+    const misplacedImages: ReadonlySet<unknown> = images?.fiscal
+      ? new Set(fiscalMisplacedImageSections(definition))
+      : new Set();
 
     for (const section of sortedSections) {
+      if (misplacedImages.has(section)) continue;
       const sectionHtml = this.renderSection(section, definition, data, mode, tz, images);
       if (sectionHtml) {
         rendered.push({ section, html: this.applySectionStyle(section, sectionHtml) });
@@ -284,7 +296,7 @@ export class PrintLayoutComposerService {
       </div>
     `;
 
-    return this.wrapInHtmlDocument(definition, bodyContent);
+    return this.wrapInHtmlDocument(definition, bodyContent, images?.fiscal === true);
   }
 
   /**
@@ -514,7 +526,13 @@ export class PrintLayoutComposerService {
     const align = block.align === 'left' || block.align === 'right' ? block.align : 'center';
     const width = widthMm === null ? '100%' : `${widthMm}mm`;
     const alt = typeof block.alt === 'string' ? this.compiler.escapeHtml(block.alt) : '';
-    const imgStyle = `width: ${width}; height: auto; max-width: 100%; opacity: ${resolvePrintImageOpacity(block)}`;
+    // QUI-1200 (D10) — en fiscales la imagen no pasa de 60 mm de alto en hoja
+    // ni de 40 mm en rollo (conserva proporción dentro de esa caja), así el
+    // bloque fiscal no salta de página por una imagen.
+    const fiscalCap = images?.fiscal
+      ? `; max-height: ${definition.paper.is_roll ? PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM.roll : PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM.sheet}mm; object-fit: contain`
+      : '';
+    const imgStyle = `width: ${width}; height: auto; max-width: 100%${fiscalCap}; opacity: ${resolvePrintImageOpacity(block)}`;
     return `<div class="print-section vx-image" data-section-id="${sectionId}" style="text-align: ${align};"><img src="${this.compiler.escapeHtml(url)}" alt="${alt}" style="${imgStyle};" /></div>`;
   }
 
@@ -551,11 +569,17 @@ export class PrintLayoutComposerService {
       `width: ${widthMm === null ? '100%' : `${widthMm}mm`}`,
       'height: auto',
       'max-width: 100%',
-      `opacity: ${resolvePrintImageOpacity(block)}`,
+      `opacity: ${this.watermarkOpacity(block, images)}`,
       ...position,
     ].join('; ');
     const sectionId = this.compiler.escapeHtml(typeof section.id === 'string' && section.id ? section.id : 'image');
     return `<div class="vx-watermark-layer" aria-hidden="true" data-section-id="${sectionId}"><img class="vx-watermark" src="${this.compiler.escapeHtml(url)}" alt="" style="${style};" /></div>`;
+  }
+
+  /** Watermark opacity in [0, 1]: 5..30 %, and at most 15 % in a fiscal format (D10). */
+  private watermarkOpacity(block: PrintImageBlock, images?: PrintImageRenderContext): number {
+    const opacity = resolvePrintImageOpacity(block);
+    return images?.fiscal ? Math.min(opacity, PRINT_FISCAL_WATERMARK_MAX_OPACITY / 100) : opacity;
   }
 
   /** Placement of the watermark inside its layer (the printable area). */
@@ -585,7 +609,7 @@ export class PrintLayoutComposerService {
    *   se repite en cada página; en pantalla (vista previa) ocupa el área
    *   imprimible de la primera página.
    */
-  private watermarkCss(definition: PrintFormatDefinition): string {
+  private watermarkCss(definition: PrintFormatDefinition, fiscal = false): string {
     if (!this.watermarkSectionOf(definition)) return '';
     const geometry = this.resolveDocumentGeometry(definition.paper);
     const rules = [
@@ -608,6 +632,16 @@ export class PrintLayoutComposerService {
       rules.push(
         `.vx-watermark-layer { position: absolute; top: 0; left: 0; ${size} }`,
         `@media print { .vx-watermark-layer { position: fixed; top: 0; left: 0; ${size} } }`,
+      );
+    }
+    if (fiscal) {
+      // QUI-1200 (S5, D10) — el CUFE, el QR, la tabla de impuestos y el
+      // encabezado (emisor y NIT, normal o fiscal) y los datos del documento
+      // van por encima de la contramarca y sobre fondo
+      // blanco opaco: la contramarca nunca pasa por encima ni detrás de ellos
+      // (el lector del QR lo lee limpio). Solo con contramarca (D13).
+      rules.push(
+        '.section-header, .section-doc-info, .section-cufe-box, .section-qr-fiscal, .section-taxes { position: relative; z-index: 2; background: #ffffff; }',
       );
     }
     return `\n    ${rules.join('\n    ')}`;
@@ -2691,6 +2725,7 @@ export class PrintLayoutComposerService {
   private wrapInHtmlDocument(
     definition: PrintFormatDefinition,
     bodyContent: string,
+    fiscal = false,
   ): string {
     const paper = definition.paper;
     const styles = definition.styles || {};
@@ -2732,7 +2767,7 @@ export class PrintLayoutComposerService {
         ? `\n    @media screen { .print-container { margin: 0 0 0 ${margins.left}mm; } }`
         : '';
     const sectionCss =
-      this.sectionStyleCss(definition) + this.imageSectionCss(definition) + this.watermarkCss(definition);
+      this.sectionStyleCss(definition) + this.imageSectionCss(definition) + this.watermarkCss(definition, fiscal);
 
     return `<!DOCTYPE html>
 <html lang="es">

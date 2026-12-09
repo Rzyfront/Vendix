@@ -115,6 +115,13 @@ export interface ResolvedPrintImage {
 export interface PrintImageRenderContext {
   media: ReadonlyMap<number, ResolvedPrintImage>;
   preview?: boolean;
+  /**
+   * The format is fiscal (`FISCAL_FORMATS`, S5/D10): inline images between the
+   * mandatory sections are not drawn, inline images are capped in height, the
+   * watermark is capped at 15 % and the CUFE/QR/taxes/header go above it on
+   * an opaque background.
+   */
+  fiscal?: boolean;
 }
 
 /** `image` sections of a definition (enabled or not), in definition order. */

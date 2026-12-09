@@ -262,4 +262,106 @@ describe('PrintFiscalValidatorService', () => {
       service.assertSaveCompliance('fiscal_electronic_invoice', invalidFiscalDef),
     ).toThrow(VendixHttpException);
   });
+
+  /**
+   * QUI-1200 (P7, S5, D10) · Como dueño de una tienda, en la factura
+   * electrónica en hoja agrego una imagen. Si la pongo antes de los datos
+   * fiscales o después de ellos, se guarda; si la pongo en medio (entre el
+   * CUFE y el QR, por ejemplo), el editor me dice «En documentos fiscales las
+   * imágenes van antes de los datos fiscales o después de ellos, nunca en
+   * medio» y no guarda. Una contramarca de más de 15 % tampoco se guarda.
+   */
+  describe('QUI-1200 · imágenes en formatos fiscales', () => {
+    const fiscalSections: PrintFormatDefinition['sections'] = [
+      { id: 'sec_header', type: 'fiscal_header', title: 'Emisor', enabled: true, order: 10 },
+      { id: 'sec_cufe', type: 'fiscal_cufe_box', title: 'CUFE', enabled: true, order: 20 },
+      { id: 'sec_items', type: 'items_table', title: 'Items', enabled: true, order: 30 },
+      { id: 'sec_totals', type: 'totals_summary', title: 'Totales', enabled: true, order: 40 },
+      { id: 'sec_qr', type: 'fiscal_qr_section', title: 'QR', enabled: true, order: 50 },
+      { id: 'sec_footer', type: 'footer', title: 'Pie', enabled: true, order: 60 },
+    ];
+    const withImage = (order: number, image: Record<string, unknown> = {}, enabled = true): PrintFormatDefinition => ({
+      paper: { format: 'letter', is_roll: false } as PrintFormatDefinition['paper'],
+      sections: [
+        ...fiscalSections,
+        { id: 'img_1', type: 'image', title: 'Imagen', enabled, order, image: { source: 'store_logo', ...image } },
+      ],
+    });
+    const BETWEEN = 'En documentos fiscales las imágenes van antes de los datos fiscales o después de ellos, nunca en medio.';
+
+    it.each([
+      ['antes del encabezado fiscal', 5],
+      ['después del QR (último dato obligatorio)', 55],
+      ['al final, después del pie', 99],
+    ])('acepta una imagen en línea %s', (_label, order) => {
+      expect(() => service.assertSaveCompliance('fiscal_electronic_invoice', withImage(order))).not.toThrow();
+      expect(service.saveComplianceViolations('fiscal_electronic_invoice', withImage(order))).toEqual([]);
+    });
+
+    it.each(['fiscal_electronic_invoice', 'fiscal_credit_note', 'pos_electronic_invoice'])(
+      'rechaza en %s una imagen en línea entre los datos fiscales, con el mensaje y el código fiscal',
+      (format) => {
+        for (const order of [15, 25, 45]) {
+          let error: unknown;
+          try {
+            service.assertSaveCompliance(format as 'fiscal_electronic_invoice', withImage(order));
+          } catch (caught) {
+            error = caught;
+          }
+          expect(error).toBeInstanceOf(VendixHttpException);
+          expect((error as VendixHttpException).message).toBe(BETWEEN);
+          expect((error as VendixHttpException).getStatus()).toBe(422);
+          expect(service.saveComplianceViolations(format as 'fiscal_electronic_invoice', withImage(order))).toEqual([
+            'image_between:img_1',
+          ]);
+        }
+      },
+    );
+
+    it('una imagen deshabilitada o en modo contramarca no desplaza nada', () => {
+      expect(() => service.assertSaveCompliance('fiscal_electronic_invoice', withImage(25, {}, false))).not.toThrow();
+      expect(() =>
+        service.assertSaveCompliance('fiscal_electronic_invoice', withImage(25, { mode: 'watermark', opacity: 10 })),
+      ).not.toThrow();
+    });
+
+    it('contramarca: hasta 15 % se guarda; más de 15 % se rechaza en fiscales', () => {
+      expect(() =>
+        service.assertSaveCompliance('fiscal_electronic_invoice', withImage(99, { mode: 'watermark', opacity: 15 })),
+      ).not.toThrow();
+      expect(() =>
+        service.assertSaveCompliance('fiscal_electronic_invoice', withImage(99, { mode: 'watermark', opacity: 16 })),
+      ).toThrow(
+        'En documentos fiscales la contramarca va con una opacidad máxima de 15 %, para que el CUFE, el QR y los datos obligatorios se lean.',
+      );
+      expect(
+        service.saveComplianceViolations('fiscal_electronic_invoice', withImage(99, { mode: 'watermark', opacity: 30 })),
+      ).toEqual(['watermark_opacity']);
+    });
+
+    it('los formatos no fiscales no tienen estas reglas (imagen en medio y contramarca al 30 %)', () => {
+      expect(() => service.assertSaveCompliance('quotation' as 'fiscal_electronic_invoice', withImage(25))).not.toThrow();
+      expect(() =>
+        service.assertSaveCompliance(
+          'quotation' as 'fiscal_electronic_invoice',
+          withImage(99, { mode: 'watermark', opacity: 30 }),
+        ),
+      ).not.toThrow();
+    });
+
+    it('al imprimir (assertFiscalCompliance) una definición vieja con la imagen en medio no bloquea: el compositor la omite', () => {
+      expect(() => service.assertFiscalCompliance('fiscal_electronic_invoice', withImage(25))).not.toThrow();
+    });
+
+    it('la regla de imágenes se informa aunque falten secciones guardadas antes de la regla DIAN', () => {
+      const legacy = withImage(25);
+      legacy.sections = legacy.sections.filter((section) => section.type !== 'totals_summary');
+      legacy.sections.push({ id: 'sec_doc', type: 'document_info', title: 'Doc', enabled: true, order: 48 });
+      expect(() => service.assertSaveCompliance('fiscal_electronic_invoice', legacy)).toThrow(BETWEEN);
+      expect(service.saveComplianceViolations('fiscal_electronic_invoice', legacy)).toEqual([
+        'sections:Resumen de Totales e Impuestos',
+        'image_between:img_1',
+      ]);
+    });
+  });
 });

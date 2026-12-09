@@ -5,7 +5,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { DocumentDataProviderRegistry } from '../providers/document-data-provider.registry';
 import { PrintLayoutComposerService } from './print-layout-composer.service';
-import { PrintFiscalValidatorService } from './print-fiscal-validator.service';
+import { FISCAL_FORMATS, PrintFiscalValidatorService } from './print-fiscal-validator.service';
 // ADR-15 §4 (unificación remisión-gateway) — el gateway ya no inyecta
 // `FiscalInvoicePdfRenderService` directo: consulta este registro, que
 // también sirve `dispatch_note` con un motor distinto sin que el gateway
@@ -165,11 +165,12 @@ export class PrintGatewayService {
     storeId: number,
     definition: PrintFormatDefinition,
     data: StandardPrintDataModel,
+    formatType: print_format_type_enum,
     mode: 'dummy' | 'tokenized' = 'dummy',
     preview = false,
   ): Promise<string> {
     const tz = await this.resolveGatewayTimezone(storeId);
-    const images = await this.resolvePrintImages(storeId, definition, preview);
+    const images = await this.resolvePrintImages(storeId, definition, preview, FISCAL_FORMATS.has(formatType as string));
     return images
       ? this.composer.compose(definition, data, mode, tz, images)
       : this.composer.compose(definition, data, mode, tz);
@@ -188,6 +189,7 @@ export class PrintGatewayService {
     storeId: number,
     definition: PrintFormatDefinition,
     preview: boolean,
+    fiscal: boolean,
   ): Promise<PrintImageRenderContext | null> {
     if (definition.custom_template?.trim() || imageSectionsOf(definition).length === 0) return null;
     const ids = collectPrintImageMediaIds(definition);
@@ -212,7 +214,7 @@ export class PrintGatewayService {
         this.logger.warn(`PrintGateway: no se pudieron resolver las imágenes de la tienda ${storeId}: ${(error as Error)?.message}`);
       }
     }
-    return { media, ...(preview ? { preview: true } : {}) };
+    return { media, ...(preview ? { preview: true } : {}), ...(fiscal ? { fiscal: true } : {}) };
   }
 
   /**
@@ -480,7 +482,7 @@ export class PrintGatewayService {
     const provider = this.registry.getProvider(formatType);
     const data = await provider.fetchDocumentData(storeId, documentId);
 
-    const html = await this.composeForStore(storeId, effective.definition, data);
+    const html = await this.composeForStore(storeId, effective.definition, data, formatType);
 
     const elapsed = Date.now() - start;
     this.logger.log(
@@ -918,6 +920,7 @@ export class PrintGatewayService {
       storeId,
       previewDef,
       data,
+      formatType,
       renderMode === 'tokenized' ? 'tokenized' : 'dummy',
       true,
     );
