@@ -11,6 +11,7 @@ import {
   EmailTemplatePayload,
   EmailTemplatePreview,
   EmailTemplatePreviewRequest,
+  EmailTemplateSummary,
   EmailTemplateTestSendDraft,
   EmailTemplateTestSendRequest,
   EmailTemplateTestSendResult,
@@ -21,6 +22,14 @@ import {
 export class EmailTemplatesService {
   private readonly http = inject(HttpClient);
   private readonly apiUrl = `${environment.apiUrl}/store/email-template-library`;
+
+  /** Plain list of the library (used by Notificaciones · QUI-1196 to pick a template per flow). */
+  list(search = '') {
+    const params: Record<string, string> = search ? { search } : {};
+    return this.http.get<ApiResponse<EmailTemplateSummary[]>>(this.apiUrl, {
+      params,
+    });
+  }
 
   get(id: number) {
     return this.http.get<ApiResponse<EmailTemplateDetail>>(

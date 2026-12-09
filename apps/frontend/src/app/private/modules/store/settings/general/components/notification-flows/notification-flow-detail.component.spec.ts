@@ -10,7 +10,7 @@ import { NotificationSoundPlayerService } from '../../../../../../../core/servic
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { NotificationFlow } from './notification-flows.interface';
 import { ButtonComponent, ToggleComponent } from '../../../../../../../shared/components/index';
-import { WaTemplateRow } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
+import { WaTemplateRow } from '../../../templates/whatsapp/lib/whatsapp-templates.interface';
 
 function waTemplate(overrides: Partial<WaTemplateRow>): WaTemplateRow {
   return {

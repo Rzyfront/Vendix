@@ -5,8 +5,8 @@ import { Observable, map, switchMap } from 'rxjs';
 
 import { IconComponent, ModalComponent } from '../../../../../../../shared/components/index';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
-import { EmailTemplatesService } from '../../../../marketing/email-templates/email-templates.service';
-import { EmailTemplatePreview } from '../../../../marketing/email-templates/email-templates.interface';
+import { EmailTemplatesService } from '../../../templates/email/lib/email-templates.service';
+import { EmailTemplatePreview } from '../../../templates/email/lib/email-templates.interface';
 import { NotificationFlowsService } from '../../services/notification-flows.service';
 import { NotificationFlowVariable } from './notification-flows.interface';
 import { withFlowSamples } from './notification-flow-state';

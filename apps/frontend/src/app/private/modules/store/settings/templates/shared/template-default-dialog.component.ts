@@ -12,8 +12,8 @@ import {
   type TemplateChannel,
 } from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
-import { AUTOMATIC_EMAILS } from '../../general/components/automatic-email-templates-settings/automatic-email-templates-settings.component';
-import { ORDER_EMAIL_EVENTS } from '../../general/components/order-email-templates-settings/order-email-templates-settings.component';
+import { AUTOMATIC_EMAILS } from './template-email-uses';
+import { ORDER_EMAIL_EVENTS } from './template-email-uses';
 
 export interface TemplateDefaultTarget {
   id: number;
