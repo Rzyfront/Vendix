@@ -796,6 +796,7 @@ model organizations {
   dian_document_events          dian_document_events[]
   invoice_delivery_events invoice_delivery_events[]
   fiscal_transmissions          fiscal_transmissions[]
+  platform_dian_events          platform_dian_events[]
   fiscal_evidences              fiscal_evidences[]
   fiscal_obligations            fiscal_obligations[]
   tax_declaration_drafts        tax_declaration_drafts[]
@@ -9933,6 +9934,8 @@ model fiscal_transmissions {
   /// Original document that a credit/debit note corrects (platform rail). NULL for every other document.
   related_transmission fiscal_transmissions?  @relation("fiscal_transmission_notes", fields: [related_transmission_id], references: [id], onDelete: Restrict)
   related_notes        fiscal_transmissions[] @relation("fiscal_transmission_notes")
+  /// QUI-1188: RADIAN events of a platform invoice (platform rail only).
+  platform_dian_events platform_dian_events[]
 
   @@unique([accounting_entity_id, document_type, idempotency_key])
   @@unique([accounting_entity_id, document_type, document_number])
@@ -9943,6 +9946,46 @@ model fiscal_transmissions {
   @@index([tracking_id])
   @@index([dian_status, transmission_status])
   @@index([created_at])
+}
+
+/// QUI-1188 · RADIAN events of a PLATFORM invoice (Vendix as issuer).
+/// Platform invoices live in `fiscal_transmissions`, not `invoices`, so they get
+/// their own table instead of bending `dian_document_events` (store rail, FK to
+/// `invoices`). `source='dian_sync'` rows were read from DIAN (GetStatusEvent):
+/// the buyer registered them (030-033). `source='vendix'` rows were issued by
+/// Vendix itself (034 aceptación tácita).
+model platform_dian_events {
+  id                     Int       @id @default(autoincrement())
+  organization_id        Int
+  fiscal_transmission_id Int
+  dian_configuration_id  Int?
+  event_code             String    @db.VarChar(3)
+  /// 'dian_sync' | 'vendix'
+  source                 String    @db.VarChar(20)
+  event_number           String?   @db.VarChar(50)
+  /// CUDE of the ApplicationResponse itself.
+  cude                   String?   @db.VarChar(255)
+  /// CUFE of the referenced invoice, denormalized so the event stays diagnosable.
+  referenced_cufe        String?   @db.VarChar(255)
+  /// 'pending' | 'accepted' | 'rejected' | 'error'
+  status                 String    @default("pending") @db.VarChar(20)
+  /// Effective date of the event as reported by DIAN (or issue date for 034).
+  event_date             DateTime? @db.Timestamp(6)
+  dian_status_code       String?   @db.VarChar(20)
+  dian_status_message    String?
+  request_xml            String?
+  response_xml           String?
+  issued_at              DateTime? @db.Timestamp(6)
+  synced_at              DateTime? @db.Timestamp(6)
+  created_at             DateTime? @default(now()) @db.Timestamp(6)
+  updated_at             DateTime? @default(now()) @db.Timestamp(6)
+
+  organization         organizations        @relation(fields: [organization_id], references: [id], onDelete: Restrict)
+  fiscal_transmission  fiscal_transmissions @relation(fields: [fiscal_transmission_id], references: [id], onDelete: Restrict)
+
+  @@unique([fiscal_transmission_id, event_code])
+  @@index([organization_id])
+  @@index([status, created_at])
 }
 
 model fiscal_evidences {
