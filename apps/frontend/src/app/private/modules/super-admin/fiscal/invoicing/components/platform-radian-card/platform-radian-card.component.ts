@@ -130,9 +130,9 @@ const EVENT_STATUS: Record<string, { label: string; classes: string }> = {
         } @else if (loadError(); as err) {
           <app-alert-banner variant="warning">
             {{ err }}
-            <button type="button" class="ml-1 underline font-medium" (click)="reload()">
+            <app-button variant="ghost" size="sm" customClasses="ml-1" (clicked)="reload()">
               Reintentar
-            </button>
+            </app-button>
           </app-alert-banner>
         } @else if (summary(); as s) {
           <p class="text-xs text-text-secondary">
@@ -189,7 +189,7 @@ const EVENT_STATUS: Record<string, { label: string; classes: string }> = {
       <app-confirmation-modal
         [(isOpen)]="confirmOpen"
         title="Registrar aceptación tácita"
-        message="Se enviará a la DIAN el evento 034: el comercio recibió el servicio y no reclamó en los 3 días hábiles siguientes. Antes de enviarlo se vuelve a consultar la DIAN. ¿Continuar?"
+        message="Se enviará a la DIAN el evento 034 con la manifestación bajo juramento de que el comercio recibió el bien o servicio y no aceptó ni reclamó en los 3 días hábiles siguientes. Antes de enviarlo se vuelve a consultar la DIAN. ¿Continuar?"
         confirmText="Registrar"
         (confirm)="onRegisterTacit()"
         (cancel)="confirmOpen.set(false)"
@@ -279,6 +279,12 @@ export class PlatformRadianCardComponent {
           this.registering.set(false);
           if (event?.status === 'accepted') {
             this.toast.success('Aceptación tácita registrada en la DIAN', 'RADIAN');
+          } else if (event?.status === 'error') {
+            // No DIAN verdict (timeout, network): the outcome is unknown.
+            this.toast.error(
+              'No se pudo confirmar el envío a la DIAN. Pulse «Actualizar desde la DIAN» antes de reintentar.',
+              'RADIAN',
+            );
           } else {
             this.toast.error(
               event?.dian_status_message ?? 'La DIAN no aceptó la aceptación tácita.',
