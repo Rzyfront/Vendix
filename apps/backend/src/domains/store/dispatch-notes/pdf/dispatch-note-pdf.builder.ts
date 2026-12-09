@@ -11,6 +11,12 @@ import {
   measureExactPdfLogo,
   PDF_LOGO_BESIDE_MAX_RATIO,
 } from '../../print-formats/lib/pdf-logo';
+import {
+  drawPdfInlineImage,
+  drawPdfWatermark,
+  PdfPrintDesign,
+  PdfPrintImage,
+} from '../../print-formats/lib/pdf-print-design';
 const PDFDocument: typeof import('pdfkit') =
   ((PDFKitNs as unknown as { default?: typeof import('pdfkit') }).default ??
     PDFKitNs) as typeof import('pdfkit');
@@ -91,6 +97,14 @@ export interface DispatchNotePdfData {
 
   // Observaciones
   notes?: string;
+
+  /**
+   * QUI-1200 P8 (D11) — imágenes y contramarca de la definición de impresión
+   * (`planPdfPrintDesign`): las de «antes» bajo el encabezado, las de
+   * «después» tras las firmas, la contramarca detrás de cada página.
+   * Ausente: las mismas llamadas de dibujo de siempre.
+   */
+  print_design?: PdfPrintDesign;
 }
 
 const COP = new Intl.NumberFormat('es-CO', {
@@ -131,7 +145,11 @@ export class DispatchNotePdfBuilder {
         doc.on('end', () => resolve(Buffer.concat(chunks)));
         doc.on('error', reject);
 
+        // QUI-1200 P8 — la contramarca va primero en cada página.
+        this.installWatermark(doc, data);
+
         this.drawHeader(doc, data);
+        this.drawDesignImages(doc, data, data.print_design?.images_before);
         this.drawTitle(doc, data);
         this.hr(doc);
 
@@ -164,6 +182,8 @@ export class DispatchNotePdfBuilder {
 
         this.drawSignatures(doc, data.courier_name);
 
+        this.drawDesignImages(doc, data, data.print_design?.images_after);
+
         this.drawFooter(doc);
 
         doc.end();
@@ -171,6 +191,45 @@ export class DispatchNotePdfBuilder {
         reject(err);
       }
     });
+  }
+
+  // ─── QUI-1200 P8 · print design ─────────────────────────────────
+
+  /** Watermark first on the current page and on every page added later. */
+  private static installWatermark(doc: PDFKit.PDFDocument, data: DispatchNotePdfData): void {
+    const watermark = data.print_design?.watermark;
+    const buffer = watermark ? (watermark.buffer ?? data.company_logo_buffer) : undefined;
+    if (!watermark || !buffer) return;
+    const draw = () =>
+      drawPdfWatermark(doc, watermark, buffer, {
+        left: MARGIN,
+        top: MARGIN,
+        width: CONTENT_WIDTH,
+        height: PAGE_HEIGHT - MARGIN * 2,
+      });
+    draw();
+    doc.on('pageAdded', draw);
+  }
+
+  /** Inline images at the cursor (`store_logo` uses the logo bytes). */
+  private static drawDesignImages(
+    doc: PDFKit.PDFDocument,
+    data: DispatchNotePdfData,
+    images: PdfPrintImage[] | undefined,
+  ): void {
+    if (!images?.length) return;
+    doc.moveDown(0.5);
+    for (const image of images) {
+      const buffer = image.buffer ?? data.company_logo_buffer;
+      if (!buffer) continue;
+      drawPdfInlineImage(
+        doc,
+        image,
+        buffer,
+        { left: MARGIN, top: MARGIN, width: CONTENT_WIDTH, bottom: PAGE_HEIGHT - MARGIN },
+        { roll: false },
+      );
+    }
   }
 
   // ─── Sections ───────────────────────────────────────────────────

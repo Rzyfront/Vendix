@@ -11,6 +11,12 @@ import {
   measureExactPdfLogo,
   PDF_LOGO_BESIDE_MAX_RATIO,
 } from '../../print-formats/lib/pdf-logo';
+import {
+  drawPdfInlineImage,
+  drawPdfWatermark,
+  PdfPrintDesign,
+  PdfPrintImage,
+} from '../../print-formats/lib/pdf-print-design';
 
 export interface InvoicePdfData {
   // Emisor
@@ -194,6 +200,14 @@ export interface InvoicePdfData {
   company_tax_responsibility_labels?: string[];
   /** Leyenda del pie; reemplaza la leyenda fija de «válida conforme a la DIAN». */
   validity_legend?: string;
+  /**
+   * QUI-1200 P8 (D11) — imágenes y contramarca de la definición de impresión
+   * (`planPdfPrintDesign`): las de «antes» van bajo el encabezado, las de
+   * «después» tras la verificación DIAN, y la contramarca detrás del
+   * contenido de cada página, con el CUFE y el QR sobre fondo blanco. Ausente:
+   * las mismas llamadas de dibujo de siempre.
+   */
+  print_design?: PdfPrintDesign;
 }
 
 export interface InvoicePdfItem {
@@ -463,8 +477,15 @@ export class InvoicePdfBuilder {
         );
         doc.on('error', reject);
 
+        // QUI-1200 P8 — la contramarca va primero en cada página, así todo el
+        // contenido se dibuja encima de ella.
+        this.installWatermark(doc, L, data);
+
         // --- Header: Logo + Company Info ---
         this.drawHeader(doc, L, data);
+
+        // QUI-1200 P8 — imágenes ordenadas antes del cuerpo del documento.
+        this.drawDesignImages(doc, L, data, data.print_design?.images_before);
 
         // --- Invoice Title & Type ---
         doc.moveDown(0.5);
@@ -527,7 +548,7 @@ export class InvoicePdfBuilder {
         // --- CUFE ---
         if (data.cufe) {
           doc.moveDown(0.8);
-          this.drawCufe(doc, L, data.cufe);
+          this.drawCufe(doc, L, data.cufe, this.hasWatermark(data));
         }
 
         // --- QR Code ---
@@ -537,9 +558,13 @@ export class InvoicePdfBuilder {
         let qr_page_index = -1;
         if (data.qr_code) {
           doc.moveDown(0.5);
-          this.drawQrSection(doc, L, data.qr_code, data.qr_code_buffer);
+          this.drawQrSection(doc, L, data.qr_code, data.qr_code_buffer, this.hasWatermark(data));
           qr_page_index = this.currentPageIndex(doc);
         }
+
+        // QUI-1200 P8 — imágenes ordenadas después del cuerpo (firma, sello,
+        // código de barras): tras el último bloque legal.
+        this.drawDesignImages(doc, L, data, data.print_design?.images_after);
 
         // --- Footer ---
         this.drawFooter(doc, L, data.tz, data.validity_legend);
@@ -655,6 +680,7 @@ export class InvoicePdfBuilder {
         });
 
       try {
+        if (this.hasWatermark(data)) this.fillOpaque(doc, x, band_top + 11, side, side);
         doc.image(qr_buffer, x, band_top + 11, { fit: [side, side] });
       } catch {
         // Un buffer corrupto no puede tumbar el documento: el resto de la
@@ -663,6 +689,63 @@ export class InvoicePdfBuilder {
 
       doc.fillColor('#000000');
       doc.page.margins.bottom = prev_bottom;
+    }
+  }
+
+  /** QUI-1200 P8 — the design carries a watermark with bytes to draw. */
+  private static hasWatermark(data: InvoicePdfData): boolean {
+    const watermark = data.print_design?.watermark;
+    return !!watermark && !!(watermark.buffer ?? data.company_logo_buffer);
+  }
+
+  /** White opaque box (D10): the watermark never shows through the CUFE or the QR. */
+  private static fillOpaque(doc: PDFKit.PDFDocument, x: number, y: number, width: number, height: number): void {
+    doc.save();
+    doc.rect(x, y, width, height).fill('#ffffff');
+    // `restore` brings back the fill color the caller was writing with.
+    doc.restore();
+  }
+
+  /**
+   * QUI-1200 P8 — draws the watermark on the current page and on every page
+   * PDFKit adds later, before anything else of that page, inside the printable
+   * area (the roll ticket is one page cut to the content, so the area is the
+   * whole ticket, like the HTML layer).
+   */
+  private static installWatermark(doc: PDFKit.PDFDocument, L: PdfLayout, data: InvoicePdfData): void {
+    const watermark = data.print_design?.watermark;
+    const buffer = watermark ? (watermark.buffer ?? data.company_logo_buffer) : undefined;
+    if (!watermark || !buffer) return;
+    const draw = () =>
+      drawPdfWatermark(doc, watermark, buffer, {
+        left: L.margin,
+        top: L.margin,
+        width: L.content,
+        height: L.height - L.margin * 2 - L.bottom_reserve,
+      });
+    draw();
+    doc.on('pageAdded', draw);
+  }
+
+  /** QUI-1200 P8 — inline images of the design at the cursor (`store_logo` uses the logo bytes). */
+  private static drawDesignImages(
+    doc: PDFKit.PDFDocument,
+    L: PdfLayout,
+    data: InvoicePdfData,
+    images: PdfPrintImage[] | undefined,
+  ): void {
+    if (!images?.length) return;
+    doc.moveDown(0.5);
+    for (const image of images) {
+      const buffer = image.buffer ?? data.company_logo_buffer;
+      if (!buffer) continue;
+      drawPdfInlineImage(
+        doc,
+        image,
+        buffer,
+        { left: L.margin, top: L.margin, width: L.content, bottom: this.bottomLimit(L) },
+        { roll: L.roll },
+      );
     }
   }
 
@@ -1493,12 +1576,17 @@ export class InvoicePdfBuilder {
     doc: PDFKit.PDFDocument,
     L: PdfLayout,
     cufe: string,
+    opaque = false,
   ): void {
     this.drawSectionTitle(doc, L, 'CUFE');
 
+    doc.font('Courier').fontSize(this.fs(L, 7));
+    if (opaque) {
+      // QUI-1200 D10 — con contramarca el CUFE va sobre blanco opaco.
+      const height = doc.heightOfString(cufe, { width: L.content, align: 'center' });
+      this.fillOpaque(doc, L.margin, doc.y - 1, L.content, height + 2);
+    }
     doc
-      .font('Courier')
-      .fontSize(this.fs(L, 7))
       .fillColor('#333333')
       .text(cufe, L.margin, doc.y, {
         width: L.content,
@@ -1527,6 +1615,7 @@ export class InvoicePdfBuilder {
     L: PdfLayout,
     qr_content: string,
     qr_buffer?: Buffer,
+    opaque = false,
   ): void {
     doc
       .font('Helvetica')
@@ -1546,6 +1635,8 @@ export class InvoicePdfBuilder {
       const x = L.margin + (L.content - side) / 2;
       const y = doc.y + 3;
       try {
+        // QUI-1200 D10 — con contramarca el QR va sobre blanco opaco.
+        if (opaque) this.fillOpaque(doc, x - 2, y - 2, side + 4, side + 4);
         doc.image(qr_buffer, x, y, { fit: [side, side] });
         // `doc.image` does not advance the cursor, and on roll formats the whole
         // page height is derived from where the cursor ends — so failing to

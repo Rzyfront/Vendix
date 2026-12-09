@@ -19,6 +19,7 @@ import {
 } from './fiscal-issuer-identity';
 import { PaperDefinition } from '../print-templates/paper-definitions';
 import { resolvePaperDefinition } from '../print-templates/paper-defaults';
+import { PdfPrintDesign, withPdfPrintDesign } from '../lib/pdf-print-design';
 import {
   DEFAULT_STORE_TIMEZONE,
   formatStoreDate,
@@ -311,6 +312,7 @@ export class FiscalInvoicePdfRenderService {
     storeId: number,
     documentId: number | string,
     formatType?: string,
+    design?: PdfPrintDesign,
   ): Promise<Buffer> {
     const id = Number(documentId);
     if (!Number.isInteger(id) || id <= 0) {
@@ -426,6 +428,8 @@ export class FiscalInvoicePdfRenderService {
     //     motor, no como esclavo»), y el territorio del builder pertenece a
     //     otro agente — slice 3 sólo cierra el cableado del consumer.
 
-    return InvoicePdfBuilder.generate(data);
+    // QUI-1200 P8 (D11) — logo exacto, imágenes y contramarca de la
+    // definición efectiva; en rollo, en escala de grises.
+    return InvoicePdfBuilder.generate(await withPdfPrintDesign(data, design, paper.is_roll));
   }
 }

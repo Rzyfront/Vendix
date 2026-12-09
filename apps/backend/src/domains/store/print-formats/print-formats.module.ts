@@ -21,6 +21,7 @@ import { AppMediaModule } from '../apps/media/app-media.module';
 // Services
 import { PrintFormatsService } from './services/print-formats.service';
 import { PrintGatewayService } from './services/print-gateway.service';
+import { PdfPrintDesignResolver } from './lib/pdf-print-design';
 import { PrintTemplateCompilerService } from './services/print-template-compiler.service';
 import { PrintLayoutComposerService } from './services/print-layout-composer.service';
 import { PrintFiscalValidatorService } from './services/print-fiscal-validator.service';
@@ -143,6 +144,9 @@ import { NotificationFlowsModule } from '../notifications/flows/notification-flo
     StoreTenantGuard,
     PrintFormatsService,
     PrintGatewayService,
+    // QUI-1200 P8 — `InvoicePdfService` busca este token (sin importar el
+    // módulo) para dibujar en el PDF persistido el diseño del formato.
+    { provide: PdfPrintDesignResolver, useExisting: PrintGatewayService },
     PrintImagesService,
     CashSessionBlindCloseEmailListener,
     PrintTemplateCompilerService,

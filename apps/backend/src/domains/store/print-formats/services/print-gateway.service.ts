@@ -30,6 +30,13 @@ import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { normalizeRollPaper, normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import {
+  PdfPrintDesign,
+  PdfPrintDesignResolver,
+  attachPdfPrintDesignMedia,
+  pdfPrintDesignMediaIds,
+  planPdfPrintDesign,
+} from '../lib/pdf-print-design';
+import {
   PrintImageRenderContext,
   ResolvedPrintImage,
   collectPrintImageMediaIds,
@@ -109,7 +116,7 @@ export interface PreviewResult {
 }
 
 @Injectable()
-export class PrintGatewayService {
+export class PrintGatewayService implements PdfPrintDesignResolver {
   private readonly logger = new Logger(PrintGatewayService.name);
 
   constructor(
@@ -196,10 +203,7 @@ export class PrintGatewayService {
     const media = new Map<number, ResolvedPrintImage>();
     if (ids.length > 0 && this.s3Service) {
       try {
-        const rows = await this.prisma.store_app_media.findMany({
-          where: { store_id: storeId, id: { in: ids }, kind: 'image' },
-          select: { id: true, s3_key: true, width: true, height: true },
-        });
+        const rows = await this.findStoreImageRows(storeId, ids);
         await Promise.all(
           rows.map(async (row) => {
             try {
@@ -215,6 +219,74 @@ export class PrintGatewayService {
       }
     }
     return { media, ...(preview ? { preview: true } : {}), ...(fiscal ? { fiscal: true } : {}) };
+  }
+
+  /**
+   * Gallery rows of THIS store only (`store_id` + the scoped client, D4),
+   * logically deleted ones included so what was saved keeps printing.
+   */
+  private findStoreImageRows(storeId: number, ids: number[]) {
+    return this.prisma.store_app_media.findMany({
+      where: { store_id: storeId, id: { in: ids }, kind: 'image' },
+      select: { id: true, s3_key: true, width: true, height: true },
+    });
+  }
+
+  /**
+   * QUI-1200 P8 (D11) — the design the pdfkit builders draw for this
+   * definition (`planPdfPrintDesign`), with the gallery bytes downloaded from
+   * this store's rows only. `undefined` when the definition has nothing for
+   * pdfkit (the PDF is then exactly the one of always). Never throws: an
+   * image that cannot be fetched is simply not drawn, the legal PDF prints.
+   */
+  private async loadPdfPrintDesign(
+    storeId: number,
+    formatType: print_format_type_enum,
+    definition: PrintFormatDefinition,
+  ): Promise<PdfPrintDesign | undefined> {
+    const plan = planPdfPrintDesign(definition, { fiscal: FISCAL_FORMATS.has(formatType as string) });
+    if (!plan) return undefined;
+    const media = new Map<number, Buffer>();
+    const ids = pdfPrintDesignMediaIds(plan);
+    if (ids.length > 0 && this.s3Service) {
+      try {
+        const rows = await this.findStoreImageRows(storeId, ids);
+        await Promise.all(
+          rows.map(async (row) => {
+            try {
+              media.set(row.id, await this.s3Service!.downloadImage(row.s3_key));
+            } catch (error) {
+              this.logger.warn(`PrintGateway: no se pudo descargar la imagen ${row.id} de la tienda ${storeId} para el PDF: ${(error as Error)?.message}`);
+            }
+          }),
+        );
+      } catch (error) {
+        this.logger.warn(`PrintGateway: no se pudieron resolver las imágenes del PDF de la tienda ${storeId}: ${(error as Error)?.message}`);
+      }
+    }
+    return attachPdfPrintDesignMedia(plan, media);
+  }
+
+  /**
+   * QUI-1200 P8 — design of the format that prints this document (the same
+   * effective definition `renderDocument` uses: the template frozen in the
+   * invoice profile, else the store's), for the PDF persisted outside the
+   * gateway (`InvoicePdfService.generatePdf`). Resolves without seeding a
+   * config row; any failure yields `undefined` and the PDF of always.
+   */
+  async resolveDocumentPdfPrintDesign(
+    storeId: number,
+    formatType: print_format_type_enum,
+    documentId: number,
+  ): Promise<PdfPrintDesign | undefined> {
+    try {
+      const profileTemplateId = await this.resolveProfileTemplateId(storeId, formatType, documentId);
+      const effective = await this.resolveEffectiveConfig(storeId, formatType, profileTemplateId, { seed: false });
+      return await this.loadPdfPrintDesign(storeId, formatType, effective.definition);
+    } catch (error) {
+      this.logger.warn(`PrintGateway: sin diseño para el PDF de ${formatType} ${documentId} (tienda ${storeId}): ${(error as Error)?.message}`);
+      return undefined;
+    }
   }
 
   /**
@@ -451,7 +523,12 @@ export class PrintGatewayService {
             `No hay renderizador PDF registrado para el formato ${formatType}.`,
           );
         }
-        pdf_buffer = await renderer.renderBuffer(storeId, documentId, formatType);
+        // QUI-1200 P8 — logo exacto, imágenes y contramarca de la misma
+        // definición efectiva; sin ellos la llamada es la de siempre.
+        const design = await this.loadPdfPrintDesign(storeId, formatType, effective.definition);
+        pdf_buffer = design
+          ? await renderer.renderBuffer(storeId, documentId, formatType, design)
+          : await renderer.renderBuffer(storeId, documentId, formatType);
         // TODO(integration-slice-4): thread `paper_definition` from caller
         //   - Cuando `RenderPrintDocumentDto` extienda `paper_format`
         //     (opción B del plan E.11), pasarlo aquí a `renderBuffer` por
