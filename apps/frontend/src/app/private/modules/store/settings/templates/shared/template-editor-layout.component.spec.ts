@@ -144,6 +144,30 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
     expect(host().actions).toEqual(['test-print', 'history']);
   });
 
+  it('r8 H6 · H21 · on a phone the state and the Editar / Vista previa switch stay in the fixed header', async () => {
+    await setup();
+    host().dirty.set(true);
+    await settle();
+    const header = root().querySelector('app-sticky-header') as HTMLElement;
+    expect(getComputedStyle(header).position).toBe('sticky');
+
+    // The badge is not hidden below 768 px (no bare `hidden` class).
+    const badge = header.querySelector('[data-testid="sticky-header-badge-legacy"]') as HTMLElement;
+    expect(badge.textContent).toContain('Sin guardar');
+    expect(badge.classList).not.toContain('hidden');
+    expect(badge.classList).toContain('flex');
+
+    // The view switch and the side panel buttons live inside the sticky header.
+    const toolbar = header.querySelector('[data-testid="template-editor-toolbar"]');
+    expect(toolbar?.querySelector('[data-testid="template-editor-view-edit"]')).not.toBeNull();
+    expect(toolbar?.querySelector('[data-testid="template-editor-view-preview"]')).not.toBeNull();
+    expect(toolbar?.querySelector('[data-testid="template-editor-panel-variables"]')).not.toBeNull();
+
+    host().loading.set(true);
+    await settle();
+    expect(root().querySelector('[data-testid="template-editor-toolbar"]')).toBeNull();
+  });
+
   it('projects edit and preview side by side and switches them on a phone', async () => {
     await setup();
     expect(pane('main')?.textContent).toContain('Edición');

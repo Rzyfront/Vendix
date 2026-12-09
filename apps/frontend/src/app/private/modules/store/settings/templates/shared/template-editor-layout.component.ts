@@ -54,9 +54,11 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
  *
  * - one `app-sticky-header` with title, state («Sin guardar» wins), the
  *   editor's own buttons, Guardar and a «Más» menu (Historial, Restaurar de
- *   fábrica, Duplicar…);
+ *   fábrica, Duplicar…); the state stays visible on a phone too;
  * - edit column (`[templateEditorMain]`) and preview (`[templateEditorPreview]`)
- *   side by side from 1024 px; on a phone, «Editar / Vista previa» tabs;
+ *   side by side from 1024 px; on a phone, «Editar / Vista previa» tabs. That
+ *   switch, the page toolbar and the side panel buttons are a second row of
+ *   the sticky header, so they stay in view while scrolling;
  * - an optional side panel (`[templateEditorSide]`), switched with the
  *   buttons of `sidePanels`: third column from 1280 px, a drawer over the
  *   preview between 1024 and 1280 px, full width on a phone;
@@ -84,6 +86,7 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
         [backRoute]="backRoute()"
         [badgeText]="badge().text"
         [badgeColor]="badge().color"
+        [badgeOnMobile]="true"
         [actions]="headerActions()"
         (actionClicked)="onHeaderAction($event)"
       >
@@ -113,27 +116,12 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
             </app-dropdown>
           </div>
         }
-      </app-sticky-header>
-
-      @if (loading()) {
-        <div class="grid gap-3 p-2 md:p-4 lg:grid-cols-2" role="status" aria-label="Cargando el editor">
-          <div class="h-[60vh] animate-pulse rounded-2xl bg-surface-secondary"></div>
-          <div class="hidden h-[60vh] animate-pulse rounded-2xl bg-surface-secondary lg:block"></div>
-        </div>
-      } @else if (error()) {
-        <div class="p-2 md:p-4">
-          <app-empty-state
-            mode="error"
-            icon="alert-triangle"
-            title="No pudimos abrir la plantilla"
-            [description]="error()"
-            [showActionButton]="false"
-            (retry)="retry.emit()"
-          />
-        </div>
-      } @else {
-        <div class="flex flex-col gap-3 p-2 md:p-4">
-          <div class="flex flex-wrap items-center justify-between gap-2">
+        @if (!loading() && !error()) {
+          <div
+            header-below
+            class="flex max-w-[1600px] mx-auto flex-wrap items-center justify-between gap-2 border-t border-border px-2 py-1.5 md:px-6"
+            data-testid="template-editor-toolbar"
+          >
             <div class="flex flex-wrap items-center gap-2">
               <div class="flex rounded-xl border border-border p-0.5 lg:hidden" role="group" aria-label="Vista del editor">
                 <app-button
@@ -176,7 +164,27 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
               </div>
             }
           </div>
+        }
+      </app-sticky-header>
 
+      @if (loading()) {
+        <div class="grid gap-3 p-2 md:p-4 lg:grid-cols-2" role="status" aria-label="Cargando el editor">
+          <div class="h-[60vh] animate-pulse rounded-2xl bg-surface-secondary"></div>
+          <div class="hidden h-[60vh] animate-pulse rounded-2xl bg-surface-secondary lg:block"></div>
+        </div>
+      } @else if (error()) {
+        <div class="p-2 md:p-4">
+          <app-empty-state
+            mode="error"
+            icon="alert-triangle"
+            title="No pudimos abrir la plantilla"
+            [description]="error()"
+            [showActionButton]="false"
+            (retry)="retry.emit()"
+          />
+        </div>
+      } @else {
+        <div class="flex flex-col gap-3 p-2 md:p-4">
           <div class="grid grid-cols-1 items-start gap-3 md:gap-4" [class]="gridClass()">
             <section [class]="mainClass()" aria-label="Edición" data-testid="template-editor-main">
               @if (blockingIssues().length; as count) {

@@ -94,6 +94,20 @@ describe('StickyHeaderComponent action identity and accessibility', () => {
     expect(legacy.textContent?.trim()).toBe('Activo');
     expect(legacy.parentElement?.className).toContain('bg-green-100');
   });
+
+  it('hides the badge below 768 px by default and shows it there with badgeOnMobile', async () => {
+    fixture.componentRef.setInput('badgeText', 'Sin guardar');
+    await render();
+    const badge = () =>
+      fixture.nativeElement.querySelector('[data-testid="sticky-header-badge-legacy"]') as HTMLElement;
+    expect(badge().classList).toContain('hidden');
+    expect(badge().classList).toContain('md:flex');
+
+    fixture.componentRef.setInput('badgeOnMobile', true);
+    await render();
+    expect(badge().classList).not.toContain('hidden');
+    expect(badge().classList).toContain('flex');
+  });
   describe('keyboard navigation of the main tabs (H20)', () => {
     const tabs = [
       { id: 'a', label: 'Uno' },
