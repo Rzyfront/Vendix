@@ -227,49 +227,95 @@ export function attachPdfPrintDesignMedia(
   return design;
 }
 
+/** PNG or JPEG signature: the only raster formats pdfkit opens. */
+function isPdfkitImage(buffer: Buffer): boolean {
+  const png = buffer.length >= 8 && buffer.readUInt32BE(0) === 0x89504e47 && buffer.readUInt32BE(4) === 0x0d0a1a0a;
+  const jpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  return png || jpeg;
+}
+
 /**
- * Roll paper prints in black (thermal head): the gallery bytes go to
- * grayscale, like the `filter: grayscale(1)` of the HTML. Sheet paper is
- * returned as is. A buffer sharp cannot read is kept (pdfkit then skips it).
+ * Bytes pdfkit can draw: PNG and JPEG pass untouched on sheet paper; any other
+ * format sharp reads (WebP: the store logo and every Apps gallery image are
+ * stored that way) becomes a PNG keeping its alpha. On roll paper the result
+ * is a grayscale PNG, like the `filter: grayscale(1)` of the HTML. `null` =
+ * unreadable bytes: nothing can be drawn for them.
+ */
+export async function toPdfImageBytes(buffer: Buffer, grayscale: boolean): Promise<Buffer | null> {
+  if (!grayscale && isPdfkitImage(buffer)) return buffer;
+  try {
+    const image = sharp(buffer, { failOn: 'error' });
+    return await (grayscale ? image.grayscale() : image).png().toBuffer();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Makes every gallery buffer of the design drawable by pdfkit (see
+ * `toPdfImageBytes`; grayscale on roll paper). A gallery image whose bytes
+ * cannot be read is dropped, so the builders never reserve room for it nor
+ * paint the white boxes of a watermark that would not be drawn. `store_logo`
+ * images (no buffer) are kept: `withPdfPrintDesign` checks the logo bytes.
  */
 export async function preparePdfPrintDesignForPaper(
   design: PdfPrintDesign | undefined,
   roll: boolean,
 ): Promise<PdfPrintDesign | undefined> {
-  if (!design || !roll) return design;
-  const gray = async <T extends { buffer?: Buffer }>(image: T): Promise<T> => {
+  if (!design) return design;
+  const prepare = async <T extends { buffer?: Buffer }>(image: T): Promise<T | null> => {
     if (!image.buffer) return image;
-    try {
-      return { ...image, buffer: await sharp(image.buffer).grayscale().png().toBuffer() };
-    } catch {
-      return image;
-    }
+    const buffer = await toPdfImageBytes(image.buffer, roll);
+    return buffer ? { ...image, buffer } : null;
   };
-  return {
+  const drawable = async <T extends { buffer?: Buffer }>(images: T[]): Promise<T[]> =>
+    (await Promise.all(images.map(prepare))).filter((image): image is T => !!image);
+  const prepared: PdfPrintDesign = {
     ...design,
-    images_before: await Promise.all(design.images_before.map(gray)),
-    images_after: await Promise.all(design.images_after.map(gray)),
-    ...(design.watermark ? { watermark: await gray(design.watermark) } : {}),
+    images_before: await drawable(design.images_before),
+    images_after: await drawable(design.images_after),
   };
+  const watermark = design.watermark ? await prepare(design.watermark) : null;
+  if (watermark) prepared.watermark = watermark;
+  else delete prepared.watermark;
+  return prepared;
+}
+
+/** The design draws the store logo bytes: exact logo, or a `store_logo` image or watermark. */
+function designUsesStoreLogo(design: PdfPrintDesign): boolean {
+  const images = [...design.images_before, ...design.images_after, ...(design.watermark ? [design.watermark] : [])];
+  return design.logo_width_mm !== undefined || images.some((image) => !image.buffer);
 }
 
 /**
  * Puts the design on a builder's data (`company_logo_width_mm` and
- * `print_design`), with the gallery bytes in grayscale on roll paper. Without
- * a design the same object comes back untouched, so the builder draws exactly
- * what it drew before.
+ * `print_design`) with every buffer pdfkit can draw (gallery bytes in
+ * grayscale on roll paper; a WebP store logo as PNG when the design draws it).
+ * `store_logo` images and watermarks are dropped when there is no readable
+ * logo. Without a design the same object comes back untouched, so the builder
+ * draws exactly what it drew before.
  */
-export async function withPdfPrintDesign<T extends { company_logo_width_mm?: number; print_design?: PdfPrintDesign }>(
-  data: T,
-  design: PdfPrintDesign | undefined,
-  roll: boolean,
-): Promise<T> {
+export async function withPdfPrintDesign<
+  T extends { company_logo_buffer?: Buffer; company_logo_width_mm?: number; print_design?: PdfPrintDesign },
+>(data: T, design: PdfPrintDesign | undefined, roll: boolean): Promise<T> {
   if (!design) return data;
-  const prepared = await preparePdfPrintDesignForPaper(design, roll);
+  const prepared = (await preparePdfPrintDesignForPaper(design, roll)) as PdfPrintDesign;
+  const logo =
+    data.company_logo_buffer && designUsesStoreLogo(prepared)
+      ? await toPdfImageBytes(data.company_logo_buffer, false)
+      : (data.company_logo_buffer ?? null);
+  const withLogo = (image: { buffer?: Buffer }) => !!image.buffer || !!logo;
+  const print_design: PdfPrintDesign = {
+    ...prepared,
+    images_before: prepared.images_before.filter(withLogo),
+    images_after: prepared.images_after.filter(withLogo),
+  };
+  if (prepared.watermark && !withLogo(prepared.watermark)) delete print_design.watermark;
   return {
     ...data,
-    ...(prepared?.logo_width_mm !== undefined ? { company_logo_width_mm: prepared.logo_width_mm } : {}),
-    print_design: prepared,
+    ...(logo && logo !== data.company_logo_buffer ? { company_logo_buffer: logo } : {}),
+    ...(prepared.logo_width_mm !== undefined ? { company_logo_width_mm: prepared.logo_width_mm } : {}),
+    print_design,
   };
 }
 

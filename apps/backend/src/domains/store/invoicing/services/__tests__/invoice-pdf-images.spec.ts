@@ -319,6 +319,89 @@ describe('QUI-1200 P8 · imágenes, contramarca y logo exacto en pdfkit', () => 
     });
   });
 
+  describe('WebP (formato en que Vendix guarda el logo y las imágenes de Apps)', () => {
+    let webpLogo: Buffer;
+    let webpSignature: Buffer;
+    const isPng = (buffer: Buffer | undefined) => !!buffer && buffer.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    beforeAll(async () => {
+      webpLogo = await sharp({ create: { width: 300, height: 150, channels: 3, background: '#1d4ed8' } }).webp().toBuffer();
+      webpSignature = await sharp({ create: { width: 400, height: 100, channels: 4, background: { r: 200, g: 20, b: 20, alpha: 0.5 } } })
+        .webp()
+        .toBuffer();
+    });
+
+    it('pdfkit no abre WebP por sí solo (por eso se convierte)', () => {
+      const doc = new PDFDocument();
+      expect(() => (doc as unknown as { openImage(b: Buffer): unknown }).openImage(webpLogo)).toThrow();
+    });
+
+    it.each([
+      ['hoja', 'letter', false],
+      ['rollo', 'thermal_80', true],
+    ] as const)('factura en %s: contramarca con logo WebP, firma WebP y logo exacto se dibujan', async (_label, format, roll) => {
+      const data = await withPdfPrintDesign(
+        invoice({ format, company_logo_buffer: webpLogo }),
+        design({
+          logo_width_mm: 30,
+          images_after: [inline({ buffer: webpSignature })],
+          watermark: watermark({ source: 'store_logo', buffer: undefined, media_id: undefined }),
+        }),
+        roll,
+      );
+      expect(isPng(data.company_logo_buffer)).toBe(true);
+      expect(isPng(data.print_design!.images_after[0].buffer)).toBe(true);
+      expect(data.print_design!.watermark).toBeDefined();
+      const { calls } = await record(() => InvoicePdfBuilder.generate(data));
+      const final = lastPass(calls);
+      const logoCalls = imageCalls(final, data.company_logo_buffer!);
+      // Watermark + header logo, the header one at the exact width.
+      expect(logoCalls).toHaveLength(2);
+      expect(logoCalls.some((c) => Math.abs((c.options.width as number) - 30 * PDF_PT_PER_MM) < 0.01)).toBe(true);
+      expect(imageCalls(final, data.print_design!.images_after[0].buffer!)).toHaveLength(1);
+      expect(final).toContainEqual({ op: 'opacity', value: 0.1 });
+    });
+
+    it('remisión: imagen WebP de la galería y contramarca del logo WebP se dibujan', async () => {
+      const data = await withPdfPrintDesign(
+        { company_logo_buffer: webpLogo, print_design: undefined } as { company_logo_buffer?: Buffer; print_design?: PdfPrintDesign },
+        design({ images_before: [inline({ buffer: webpSignature })], watermark: watermark({ source: 'store_logo', buffer: undefined }) }),
+        false,
+      );
+      expect(isPng(data.company_logo_buffer)).toBe(true);
+      expect(isPng(data.print_design!.images_before[0].buffer)).toBe(true);
+      expect(data.print_design!.watermark?.source).toBe('store_logo');
+    });
+
+    it('sin diseño el logo WebP no se toca (mismo objeto, mismo PDF de siempre)', async () => {
+      const data = invoice({ company_logo_buffer: webpLogo });
+      await expect(withPdfPrintDesign(data, undefined, false)).resolves.toBe(data);
+    });
+
+    it('bytes ilegibles: la imagen y la contramarca se descartan y no quedan cajas blancas', async () => {
+      const broken = Buffer.from('no es una imagen');
+      const data = await withPdfPrintDesign(
+        invoice({ format: 'letter' }),
+        design({ images_before: [inline({ buffer: broken })], watermark: watermark({ buffer: broken }) }),
+        false,
+      );
+      expect(data.print_design!.images_before).toHaveLength(0);
+      expect(data.print_design!.watermark).toBeUndefined();
+      const { calls } = await record(() => InvoicePdfBuilder.generate(data));
+      expect(calls.some((c) => c.op === 'fill' && c.color === '#ffffff')).toBe(false);
+    });
+
+    it('logo ilegible: las imágenes y la contramarca «Logo de la tienda» se descartan', async () => {
+      const data = await withPdfPrintDesign(
+        invoice({ format: 'letter', company_logo_buffer: Buffer.from('roto') }),
+        design({ images_after: [inline({ source: 'store_logo', buffer: undefined })], watermark: watermark({ source: 'store_logo', buffer: undefined }) }),
+        false,
+      );
+      expect(data.print_design!.images_after).toHaveLength(0);
+      expect(data.print_design!.watermark).toBeUndefined();
+    });
+  });
+
   it.each(['center', 'top', 'bottom', 'top_left', 'top_right', 'bottom_left', 'bottom_right', 'custom'] as const)(
     'contramarca en %s: misma colocación que la capa HTML',
     (position) => {
