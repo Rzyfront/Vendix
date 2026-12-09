@@ -720,6 +720,29 @@ describe('AIAgentService.runAgentStream', () => {
     expect(chat).not.toHaveBeenCalled();
   });
 
+  it('(QUI-1199 r8 H10) the AI balance running out mid-turn closes with done.execution.error_code AI_POOL_001', async () => {
+    chat.mockResolvedValue({
+      success: false,
+      content: '',
+      error: 'Tu tienda alcanzó el tope de IA de su plan.',
+      error_code: 'AI_POOL_001',
+    });
+
+    const { chunks, result } = await drain({});
+
+    // The browser never gets a bare `error` frame here: the honest terminal
+    // closes the turn with a `done` whose `execution.error_code` names the
+    // cause. The design panels read that code to offer a better plan.
+    expect(chunks.some((chunk: { type: string }) => chunk.type === 'error')).toBe(false);
+    expect(chunks).toContainEqual(
+      expect.objectContaining({
+        type: 'done',
+        execution: expect.objectContaining({ outcome: 'failed', error_code: 'AI_POOL_001' }),
+      }),
+    );
+    expect(result).toMatchObject({ success: false, error_code: 'AI_POOL_001' });
+  });
+
   it('(vex-i) vex catalog excludes denied ui tools, vexi keeps them', async () => {
     registry.getAgentDefinitions = jest.fn(
       (scopes: string[], agentScope: any) =>

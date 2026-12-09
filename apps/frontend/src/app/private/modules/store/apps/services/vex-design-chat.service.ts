@@ -86,7 +86,9 @@ export interface VexDesignStreamChunk {
   content?: string;
   error?: string;
   /** Error code of an `error` frame (e.g. `AI_POOL_001` when the AI balance ran out). */
-  code?: string;
+  error_code?: string;
+  /** Summary of a `done` frame: `error_code` says why a failed turn ended (e.g. `AI_POOL_001`). */
+  execution?: { outcome?: string; error_code?: string };
   tool?: {
     id?: string;
     name?: string;

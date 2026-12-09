@@ -1108,10 +1108,26 @@ describe('VexDesignChatPanelComponent · saldo de IA y vista previa (QUI-1199 P1
     expect(byTestId('vex-design-ai-balance')!.textContent).toContain('Usando tu recarga');
   });
 
+  it('r8 H10 · el saldo que se acaba a mitad de turno (frame real: done con execution.error_code) lleva al estado sin saldo', async () => {
+    await setup();
+    fixture.componentInstance.sendPrompt('Rediseña el correo');
+    stream$.next({
+      type: 'text',
+      content: 'No pude obtener respuesta del sistema en este momento. Pídemelo de nuevo en un momento y lo intento otra vez.',
+    });
+    stream$.next({ type: 'done', execution: { outcome: 'failed', error_code: 'AI_POOL_001' } });
+    await settle();
+
+    expect(byTestId('vex-design-no-balance')!.textContent).toContain(
+      'Tu tienda alcanzó el tope de IA de su plan mientras Vex trabajaba.',
+    );
+    expect(fixture.nativeElement.textContent).not.toContain('No pude obtener respuesta del sistema');
+  });
+
   it('un error AI_POOL_001 dentro del stream también lleva al estado sin saldo', async () => {
     await setup();
     fixture.componentInstance.sendPrompt('Rediseña el correo');
-    stream$.next({ type: 'error', code: 'AI_POOL_001', error: 'Se acabó el cupo de IA.' });
+    stream$.next({ type: 'error', error_code: 'AI_POOL_001', error: 'Se acabó el cupo de IA.' });
     await settle();
 
     expect(byTestId('vex-design-no-balance')!.textContent).toContain('Se acabó el cupo de IA.');

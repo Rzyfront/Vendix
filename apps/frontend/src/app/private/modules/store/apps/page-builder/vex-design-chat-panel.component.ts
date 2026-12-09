@@ -59,6 +59,8 @@ const DESIGN_TURN_PREFIX = 'vex-design-msg:';
 
 /** Code of the 429 the backend sends when the store's AI pool is exhausted. */
 export const AI_POOL_EXHAUSTED_CODE = 'AI_POOL_001';
+/** Shown when the AI balance runs out while Vex is working on a turn. */
+export const AI_POOL_MID_TURN_MESSAGE = 'Tu tienda alcanzó el tope de IA de su plan mientras Vex trabajaba.';
 export type { VexDesignAiBalance } from './vex-design-ai-balance.component';
 
 /** QUI-1091: propuesta de logo de la tienda en línea (cambio sensible, se confirma aparte). */
@@ -1056,7 +1058,7 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
           }
           if (chunk.type === 'error') {
             const errText = chunk.error || 'Vex no pudo completar el cambio.';
-            if (chunk.code === AI_POOL_EXHAUSTED_CODE) {
+            if (chunk.error_code === AI_POOL_EXHAUSTED_CODE) {
               this.finishWithoutBalance(assistantMsgId, errText);
               return;
             }
@@ -1064,6 +1066,14 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
             return;
           }
           if (chunk.type === 'done') {
+            // The balance ran out in the middle of the turn: the engine
+            // checks it on every call and the turn closes with this code
+            // (the text before it is the generic failure notice).
+            if (chunk.execution?.error_code === AI_POOL_EXHAUSTED_CODE) {
+              this.updateMessage(assistantMsgId, (msg) => ({ ...msg, content: '' }));
+              this.finishWithoutBalance(assistantMsgId, AI_POOL_MID_TURN_MESSAGE);
+              return;
+            }
             this.finalizeAssistantMessage(assistantMsgId, summaries);
           }
         },
