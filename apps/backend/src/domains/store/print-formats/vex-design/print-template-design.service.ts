@@ -13,6 +13,7 @@ import {
 import { FormatAdapterRegistryService } from '../services/format-adapter-registry.service';
 import { describeSaveComplianceRules } from '../services/print-fiscal-validator.service';
 import { regionKindToSectionType } from '../lib/format-adapter';
+import { PRINT_LOGO_DEFAULT_SIZE_MM } from '../lib/print-logo-size';
 import { catalogFieldsForSectionType } from '../lib/section-field-catalog';
 import {
   PRINT_IMAGE_DEFAULT_WIDTH_MM,
@@ -93,7 +94,10 @@ function keepStoreLogo(
   const currentLogo = isObj(current.logo) ? current.logo : {};
   const currentUrl = currentLogo.url;
   const { url: _ignored, ...logo } = next.logo;
-  const resized = logo.size_mm !== undefined && logo.size_mm !== currentLogo.size_mm;
+  // r2 N1 — compared with the size the logo prints at today (no `size_mm` =
+  // the 14 mm default), so repeating that default never changes the mode.
+  const currentSize = typeof currentLogo.size_mm === 'number' ? currentLogo.size_mm : PRINT_LOGO_DEFAULT_SIZE_MM;
+  const resized = logo.size_mm !== undefined && logo.size_mm !== currentSize;
   const widened = logo.position === 'full' && currentLogo.position !== 'full';
   if (resized || widened || currentLogo.sizing === 'exact') {
     logo.sizing = 'exact';
