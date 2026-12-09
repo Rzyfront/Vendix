@@ -13,6 +13,10 @@ import { StoreTenantGuard } from '@common/guards/store-tenant.guard';
 // Controllers
 import { PrintFormatsController } from './controllers/print-formats.controller';
 import { PrintTemplatesLibraryController } from './controllers/print-templates-library.controller';
+// QUI-1200 (S4) — image library of the print formats (store gallery).
+import { PrintImagesController } from './controllers/print-images.controller';
+import { PrintImagesService } from './services/print-images.service';
+import { AppMediaModule } from '../apps/media/app-media.module';
 
 // Services
 import { PrintFormatsService } from './services/print-formats.service';
@@ -113,6 +117,8 @@ import { NotificationFlowsModule } from '../notifications/flows/notification-flo
     // E.11 casilla 4 — el render PDF bajo demanda descarga el logo del emisor
     // desde S3 (best-effort), igual que hace `generatePdf` en invoicing.
     S3Module,
+    // QUI-1200 (D3) — the print images are the store gallery of Apps.
+    AppMediaModule,
     // [print-fiscal-gate] — ver import arriba. Aporta
     // `FiscalProductionReadinessService` al grafo de DI del módulo de impresión.
     InvoiceProviderModule,
@@ -130,13 +136,14 @@ import { NotificationFlowsModule } from '../notifications/flows/notification-flo
   // `GET /store/print-formats/library` respondía 500 (`PrismaClientValidation`:
   // «library» no es un valor de `print_format_type_enum`). La biblioteca del Hub
   // quedaba inalcanzable y el selector de plantilla del perfil, siempre vacío.
-  controllers: [PrintTemplatesLibraryController, PrintFormatsController],
+  controllers: [PrintTemplatesLibraryController, PrintFormatsController, PrintImagesController],
   providers: [
     ResponseService,
     QrService,
     StoreTenantGuard,
     PrintFormatsService,
     PrintGatewayService,
+    PrintImagesService,
     CashSessionBlindCloseEmailListener,
     PrintTemplateCompilerService,
     PrintLayoutComposerService,

@@ -677,6 +677,27 @@ export const ErrorCodes = {
     devMessage:
       'x-store-id does not belong to the JWT organization_id. Cross-tenant render blocked.',
   },
+  // QUI-1200 (S4) — print image library (store gallery used by print formats).
+  PRINT_IMAGE_NOT_FOUND_001: {
+    code: 'PRINT_IMAGE_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'No encontramos esa imagen en la galería de la tienda.',
+  },
+  PRINT_IMAGE_INVALID_001: {
+    code: 'PRINT_IMAGE_INVALID_001',
+    httpStatus: 415,
+    devMessage: 'Solo PNG, JPG o WebP de hasta 5 MB.',
+  },
+  PRINT_IMAGE_TOO_LARGE_001: {
+    code: 'PRINT_IMAGE_TOO_LARGE_001',
+    httpStatus: 413,
+    devMessage: 'La imagen supera los 5 MB. Solo PNG, JPG o WebP de hasta 5 MB.',
+  },
+  PRINT_IMAGE_IN_USE_001: {
+    code: 'PRINT_IMAGE_IN_USE_001',
+    httpStatus: 409,
+    devMessage: 'La imagen está en uso en formatos de impresión y no se puede eliminar. Revisa details.uses.',
+  },
 
   // Payments
   PAY_INVALID_ORDER_001: {
