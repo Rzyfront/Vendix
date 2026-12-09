@@ -72,7 +72,8 @@ export class NotificationsService {
    * QUI-1196: the store flow decides first (S6.2). Flow off = nothing. Bell
    * off = no row, SSE nor push. When the store chose recipients (roles or
    * people), the notice goes to them through the dispatcher instead of the
-   * whole store. When the store turned the flow email on, the dispatcher
+   * whole store; if they resolve to nobody, to its administrators (the whole
+   * store only without any). When the store turned the flow email on, the dispatcher
    * queues it for the recipients (S6.4). Without configuration the notice
    * goes out exactly as before.
    *
@@ -134,10 +135,28 @@ export class NotificationsService {
           return chosen.notification;
         }
         // Nobody holds the chosen roles any more (or the people left the
-        // store): the notice goes to the whole store instead of being lost
-        // (QUI-1196).
+        // store): the store limited who sees it, so it goes to its
+        // administrators, and to the whole store only when there is none,
+        // never lost (QUI-1196, D193).
+        const admins = await this.notifyPeople(
+          store_id,
+          await this.recipients.adminUserIds(store_id),
+          type,
+          title,
+          body,
+          data,
+          options.dedupe_key,
+          flow,
+        );
+        if (admins.delivered) {
+          this.logger.warn(
+            `[${String(type)}] store ${store_id}: the chosen recipients resolve to nobody; sent to the administrators.`,
+          );
+          pushFloorSignalInstead();
+          return admins.notification;
+        }
         this.logger.warn(
-          `[${String(type)}] store ${store_id}: the chosen recipients resolve to nobody; sent to the whole store.`,
+          `[${String(type)}] store ${store_id}: the chosen recipients and the administrators resolve to nobody; sent to the whole store.`,
         );
       }
 

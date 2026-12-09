@@ -719,7 +719,23 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
   });
 
   // A role left without people must not swallow the notice.
-  it('destinatarios elegidos sin nadie activo: el aviso va a toda la tienda', async () => {
+  it('destinatarios elegidos sin nadie activo: el aviso va a los administradores, no a toda la tienda', async () => {
+    const { service, create, notify, userIdsByRoles, adminUserIds } = buildService({
+      rows: [{ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [] } }],
+    });
+    userIdsByRoles.mockResolvedValue([]);
+    adminUserIds.mockResolvedValue([1]);
+    notify.mockResolvedValue([
+      { user_id: 1, status: 'delivered', notification: { id: 777 }, push: true, email: null },
+    ]);
+    const result = await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', { order_id: 1 });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ user_ids: [1], type: 'new_order' }));
+    expect(create).not.toHaveBeenCalled();
+    expect(result).toEqual({ id: 777 });
+  });
+
+  it('destinatarios elegidos y administradores sin nadie activo: el aviso va a toda la tienda', async () => {
     const { service, create, sse, notify, userIdsByRoles } = buildService({
       rows: [{ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [9] } }],
     });
