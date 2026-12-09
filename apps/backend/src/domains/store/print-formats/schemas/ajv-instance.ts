@@ -88,6 +88,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import Ajv, { ValidateFunction } from 'ajv';
+import {
+  PRINT_IMAGE_MAX_PER_FORMAT,
+  PRINT_IMAGE_SECTION_TYPE,
+  PRINT_WATERMARK_MAX_OPACITY,
+  PRINT_WATERMARK_MAX_PER_FORMAT,
+} from '../lib/print-image';
 
 const resolveSchemaPath = (): string => {
   const candidates = [
@@ -185,6 +191,63 @@ function checkPrintableWidthRange(definition: any): unknown | null {
 }
 
 /**
+ * Custom invariant #4 — QUI-1200 (S3, D5, D6) «Imagen» blocks: at most 8 per
+ * format and one watermark, a gallery image names its `media_id`, and a
+ * watermark stays between 5 % and 30 % opacity. Disabled blocks count too
+ * (enabling one must never break a saved format). Whether the `media_id`
+ * belongs to the store is checked by the service (it needs the database).
+ */
+function checkImageSections(definition: any): unknown[] {
+  const sections: any[] = Array.isArray(definition?.sections) ? definition.sections : [];
+  const errors: unknown[] = [];
+  const images = sections
+    .map((section, index) => ({ section, index }))
+    .filter(({ section }) => section && typeof section === 'object' && section.type === PRINT_IMAGE_SECTION_TYPE);
+  if (images.length > PRINT_IMAGE_MAX_PER_FORMAT) {
+    errors.push({
+      keyword: 'printImageLimit',
+      instancePath: '/sections',
+      schemaPath: '#/printImageLimit',
+      params: { count: images.length, limit: PRINT_IMAGE_MAX_PER_FORMAT },
+      message: `a format admits at most ${PRINT_IMAGE_MAX_PER_FORMAT} image sections (got ${images.length})`,
+    });
+  }
+  const watermarks = images.filter(({ section }) => section.image?.mode === 'watermark');
+  if (watermarks.length > PRINT_WATERMARK_MAX_PER_FORMAT) {
+    errors.push({
+      keyword: 'printWatermarkLimit',
+      instancePath: '/sections',
+      schemaPath: '#/printWatermarkLimit',
+      params: { count: watermarks.length, limit: PRINT_WATERMARK_MAX_PER_FORMAT },
+      message: `a format admits at most ${PRINT_WATERMARK_MAX_PER_FORMAT} watermark (got ${watermarks.length})`,
+    });
+  }
+  for (const { section, index } of images) {
+    const image = section.image;
+    if (!image || typeof image !== 'object') continue;
+    if (image.source === 'media' && !(Number.isInteger(image.media_id) && image.media_id > 0)) {
+      errors.push({
+        keyword: 'printImageMediaRequired',
+        instancePath: `/sections/${index}/image/media_id`,
+        schemaPath: '#/printImageMediaRequired',
+        params: {},
+        message: 'an image from the gallery needs its media_id',
+      });
+    }
+    if (image.mode === 'watermark' && typeof image.opacity === 'number' && image.opacity > PRINT_WATERMARK_MAX_OPACITY) {
+      errors.push({
+        keyword: 'printWatermarkOpacity',
+        instancePath: `/sections/${index}/image/opacity`,
+        schemaPath: '#/printWatermarkOpacity',
+        params: { opacity: image.opacity, max: PRINT_WATERMARK_MAX_OPACITY },
+        message: `a watermark opacity must be at most ${PRINT_WATERMARK_MAX_OPACITY} (got ${image.opacity})`,
+      });
+    }
+  }
+  return errors;
+}
+
+/**
  * Custom invariant #2 — balanced Handlebars braces in `custom_template`.
  *
  * Skips when `custom_template` is absent or not a string. Counts every `{{`
@@ -251,6 +314,7 @@ export function validatePrintFormatDefinition(definition: unknown): {
   if (e2) customErrors.push(e2);
   const e3 = checkPrintableWidthRange(def);
   if (e3) customErrors.push(e3);
+  customErrors.push(...checkImageSections(def));
 
   return {
     valid: schemaValid && customErrors.length === 0,

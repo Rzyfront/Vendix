@@ -2,6 +2,14 @@ import { Injectable, Logger } from '@nestjs/common';
 import { print_format_type_enum } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { PrintFormatDefinition } from '../interfaces/print-format.interface';
+import {
+  FISCAL_IMAGE_BETWEEN_MESSAGE,
+  FISCAL_WATERMARK_OPACITY_MESSAGE,
+  PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM,
+  PRINT_FISCAL_WATERMARK_MAX_OPACITY,
+  fiscalMisplacedImageSectionIds,
+  fiscalWatermarkTooOpaque,
+} from '../lib/print-fiscal-images';
 
 /**
  * CP-DTLP-20260827 (Phase B.6) — La lista de formatos FISCALES es explícita y
@@ -35,6 +43,7 @@ export function describeSaveComplianceRules(formatType: string): string[] {
     return [
       'Formato fiscal DIAN. Con secciones, deben estar habilitadas: cabecera del emisor (fiscal_header o header), bloque de CUFE/CUDE (fiscal_cufe_box o document_info), QR de validación (fiscal_qr_section), tabla de ítems (items_table) y resumen de totales e impuestos (totals_summary).',
       'Con plantilla personalizada (custom_template) debe incluir {{fiscal.cufe}} o {{fiscal.cude}}, {{fiscal.qr_code_png_base64}} o {{fiscal.qr_code_content}}, y {{store.tax_id}}.',
+      `Imágenes (secciones type "image"): en línea van antes de la primera sección fiscal obligatoria o después de la última, nunca en medio; miden como máximo ${PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM.sheet} mm de alto en hoja y ${PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM.roll} mm en rollo; la contramarca va con opacidad máxima de ${PRINT_FISCAL_WATERMARK_MAX_OPACITY} %.`,
     ];
   }
   if (formatType === 'pos_sale_ticket') {
@@ -158,9 +167,29 @@ export class PrintFiscalValidatorService {
       const missing = this.fiscalMissing(definition);
       if (missing?.kind === 'definition') violations.push('definition');
       else if (missing) violations.push(...missing.items.map((item) => `${missing.kind}:${item}`));
+      violations.push(...this.fiscalImageViolations(definition).map((violation) => violation.rule));
     }
     if ((formatType as string) === 'pos_sale_ticket' && definition && !this.hasTicketDisclaimer(definition)) {
       violations.push('ticket_disclaimer');
+    }
+    return violations;
+  }
+
+  /**
+   * QUI-1200 (S5, D10) · Image rules of a fiscal format, one rule id each:
+   * an inline image between the mandatory fiscal sections (it would move the
+   * CUFE or the QR) and a watermark above 15 % (it would cover them).
+   */
+  private fiscalImageViolations(
+    definition: PrintFormatDefinition | null | undefined,
+  ): Array<{ rule: string; message: string }> {
+    if (!definition) return [];
+    const violations = fiscalMisplacedImageSectionIds(definition).map((id) => ({
+      rule: `image_between:${id}`,
+      message: FISCAL_IMAGE_BETWEEN_MESSAGE,
+    }));
+    if (fiscalWatermarkTooOpaque(definition)) {
+      violations.push({ rule: 'watermark_opacity', message: FISCAL_WATERMARK_OPACITY_MESSAGE });
     }
     return violations;
   }
@@ -199,6 +228,15 @@ export class PrintFiscalValidatorService {
     formatType: print_format_type_enum,
     definition: PrintFormatDefinition,
   ): void {
+    // QUI-1200 (D10): images first, so a format whose stored sections predate
+    // a DIAN rule (accepted as "no worse") still reports a new image problem
+    // with its own message.
+    if (FISCAL_FORMATS.has(formatType as string)) {
+      const [imageViolation] = this.fiscalImageViolations(definition);
+      if (imageViolation) {
+        throw new VendixHttpException(ErrorCodes.PRINT_FISCAL_STRUCTURE_VIOLATION_001, imageViolation.message);
+      }
+    }
     this.assertFiscalCompliance(formatType, definition);
 
     // Tiquete POS: la leyenda no fiscal es obligatoria (espejo del requisito

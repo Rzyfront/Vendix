@@ -87,6 +87,8 @@ export enum PrintSectionTypeEnum {
   validity_banner = 'validity_banner',
   // Reporte de cierre de caja (formato cash_session_close).
   cash_session_report = 'cash_session_report',
+  // QUI-1200 (S3) — bloque «Imagen» (galería de la tienda o logo), repetible.
+  image = 'image',
 }
 
 export const PRINT_SECTION_TYPES = Object.values(PrintSectionTypeEnum);

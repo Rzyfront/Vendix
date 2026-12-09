@@ -266,6 +266,8 @@ describe('AIChatService — seguridad y alcance del chat de diseño con Vex', ()
     expect(h.streamIntents.create).toHaveBeenCalledWith(
       expect.objectContaining({ design_context: designContext }),
     );
+    // QUI-1200 (S6): the gallery read is part of the same charged turn.
+    expect(designContext.allowed_tools).toContain('vex_print_template_list_images');
 
     const empty = buildHarness({});
     empty.assertAvailable.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_POOL_001));

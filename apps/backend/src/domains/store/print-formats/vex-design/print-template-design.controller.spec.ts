@@ -112,6 +112,7 @@ describe('PrintTemplateDesignController (alcance y cobro del turno)', () => {
           'vex_print_template_read',
           'vex_print_template_apply',
           'vex_print_template_discard',
+          'vex_print_template_list_images',
           'finish_turn',
         ],
       },

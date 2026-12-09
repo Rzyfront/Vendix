@@ -67,4 +67,43 @@ describe('draft-save-blockers', () => {
     expect(blockers.length).toBe(1);
     expect(blockers[0]).toContain('{{document.non_fiscal_disclaimer}}');
   });
+
+  describe('QUI-1200 r2 H2: imágenes en formatos fiscales (espejo de fiscalImageViolations)', () => {
+    const sheet = { format: 'letter' as const, width_mm: 215.9, is_roll: false, copies: 1 };
+    const fiscal = (extra: PrintFormatDefinition['sections']): PrintFormatDefinition => ({
+      paper: sheet,
+      sections: [
+        { id: 'sec_header', type: 'fiscal_header', title: 'Emisor', enabled: true, order: 10 },
+        { id: 'sec_cufe', type: 'fiscal_cufe_box', title: 'CUFE', enabled: true, order: 20 },
+        { id: 'sec_qr', type: 'fiscal_qr_section', title: 'QR', enabled: true, order: 50 },
+        ...extra,
+      ],
+    });
+    const image = (id: string, title: string, order: number, mode?: 'watermark', opacity?: number) => ({
+      id, type: 'image', title, enabled: true, order,
+      image: { source: 'store_logo' as const, ...(mode ? { mode } : {}), ...(opacity === undefined ? {} : { opacity }) },
+    });
+
+    it('una imagen entre el CUFE y el QR bloquea Guardar con el mensaje del backend y el nombre del bloque', () => {
+      const blockers = collectDraftSaveBlockers('fiscal_electronic_invoice', fiscal([image('img_firma', 'Firma', 30)]));
+      expect(blockers).toEqual([
+        'En documentos fiscales las imágenes van antes de los datos fiscales o después de ellos, nunca en medio. Mueve «Firma» en la pestaña Bloques.',
+      ]);
+    });
+
+    it('antes o después de los datos fiscales, o como contramarca, no bloquea', () => {
+      expect(collectDraftSaveBlockers('pos_electronic_invoice', fiscal([image('a', 'Arriba', 5), image('b', 'Abajo', 60)]))).toEqual([]);
+      expect(collectDraftSaveBlockers('fiscal_credit_note', fiscal([image('wm', 'Contramarca', 30, 'watermark', 15)]))).toEqual([]);
+    });
+
+    it('la contramarca de un fiscal por encima de 15 % bloquea', () => {
+      const blockers = collectDraftSaveBlockers('fiscal_electronic_invoice', fiscal([image('wm', 'Contramarca', 99, 'watermark', 30)]));
+      expect(blockers.length).toBe(1);
+      expect(blockers[0]).toContain('opacidad máxima de 15 %');
+    });
+
+    it('un formato no fiscal admite la misma imagen en medio', () => {
+      expect(collectDraftSaveBlockers('quotation', fiscal([image('img_firma', 'Firma', 30), image('wm', 'C', 99, 'watermark', 30)]))).toEqual([]);
+    });
+  });
 });

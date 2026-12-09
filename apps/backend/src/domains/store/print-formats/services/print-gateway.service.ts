@@ -5,7 +5,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { DocumentDataProviderRegistry } from '../providers/document-data-provider.registry';
 import { PrintLayoutComposerService } from './print-layout-composer.service';
-import { PrintFiscalValidatorService } from './print-fiscal-validator.service';
+import { FISCAL_FORMATS, PrintFiscalValidatorService } from './print-fiscal-validator.service';
 // ADR-15 §4 (unificación remisión-gateway) — el gateway ya no inyecta
 // `FiscalInvoicePdfRenderService` directo: consulta este registro, que
 // también sirve `dispatch_note` con un motor distinto sin que el gateway
@@ -29,6 +29,19 @@ import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
 import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { normalizeRollPaper, normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
+import {
+  PdfPrintDesign,
+  PdfPrintDesignResolver,
+  attachPdfPrintDesignMedia,
+  pdfPrintDesignMediaIds,
+  planPdfPrintDesign,
+} from '../lib/pdf-print-design';
+import {
+  PrintImageRenderContext,
+  ResolvedPrintImage,
+  collectPrintImageMediaIds,
+  imageSectionsOf,
+} from '../lib/print-image';
 import {
   PrintColumnDefinition,
   PrintFormatDefinition,
@@ -102,9 +115,21 @@ export interface PreviewResult {
   sample_fallback?: true;
 }
 
+/** `S3Service.signUrl` signs for 24 h: a cached URL is handed out for 12 h at most. */
+const PRINT_IMAGE_URL_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const PRINT_IMAGE_URL_CACHE_MAX = 500;
+
 @Injectable()
-export class PrintGatewayService {
+export class PrintGatewayService implements PdfPrintDesignResolver {
   private readonly logger = new Logger(PrintGatewayService.name);
+  /**
+   * QUI-1200 r1 H8 — signed URL of each gallery object, reused while it has
+   * plenty of validity left: the same URL on every ticket lets the browser
+   * keep the image it already downloaded instead of fetching it per print.
+   * The row is still looked up per render (store scope, D4); only the
+   * signature of an object key the store owns is reused.
+   */
+  private readonly signedImageUrls = new Map<string, { url: string; until: number }>();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -159,10 +184,138 @@ export class PrintGatewayService {
     storeId: number,
     definition: PrintFormatDefinition,
     data: StandardPrintDataModel,
+    formatType: print_format_type_enum,
     mode: 'dummy' | 'tokenized' = 'dummy',
+    preview = false,
   ): Promise<string> {
     const tz = await this.resolveGatewayTimezone(storeId);
-    return this.composer.compose(definition, data, mode, tz);
+    const images = await this.resolvePrintImages(storeId, definition, preview, FISCAL_FORMATS.has(formatType as string));
+    return images
+      ? this.composer.compose(definition, data, mode, tz, images)
+      : this.composer.compose(definition, data, mode, tz);
+  }
+
+  /**
+   * QUI-1200 (S3, D4) — gallery images of the definition's `image` blocks,
+   * looked up ONLY among the printing store's rows (`store_id` + the scoped
+   * client) and signed for this render. Rows deleted logically still print
+   * what was saved. Another store's id, a missing row or a failed signature
+   * resolves to nothing (the composer then prints nothing for that block).
+   * `null` when the definition has no `image` block: the composer is then
+   * called exactly as before (D13).
+   */
+  private async resolvePrintImages(
+    storeId: number,
+    definition: PrintFormatDefinition,
+    preview: boolean,
+    fiscal: boolean,
+  ): Promise<PrintImageRenderContext | null> {
+    if (definition.custom_template?.trim() || imageSectionsOf(definition).length === 0) return null;
+    const ids = collectPrintImageMediaIds(definition);
+    const media = new Map<number, ResolvedPrintImage>();
+    if (ids.length > 0 && this.s3Service) {
+      try {
+        const rows = await this.findStoreImageRows(storeId, ids);
+        await Promise.all(
+          rows.map(async (row) => {
+            try {
+              const url = await this.signPrintImage(row.s3_key);
+              if (url) media.set(row.id, { url, width: row.width, height: row.height });
+            } catch (error) {
+              this.logger.warn(`PrintGateway: no se pudo firmar la imagen ${row.id} de la tienda ${storeId}: ${(error as Error)?.message}`);
+            }
+          }),
+        );
+      } catch (error) {
+        this.logger.warn(`PrintGateway: no se pudieron resolver las imágenes de la tienda ${storeId}: ${(error as Error)?.message}`);
+      }
+    }
+    return { media, ...(preview ? { preview: true } : {}), ...(fiscal ? { fiscal: true } : {}) };
+  }
+
+  /** Signed URL of a gallery object, cached half its 24 h validity (see `signedImageUrls`). */
+  private async signPrintImage(key: string): Promise<string | undefined> {
+    const now = Date.now();
+    const cached = this.signedImageUrls.get(key);
+    if (cached && cached.until > now) return cached.url;
+    const url = await this.s3Service!.signUrl(key);
+    if (!url) return undefined;
+    if (this.signedImageUrls.size >= PRINT_IMAGE_URL_CACHE_MAX) {
+      // Oldest insertion first (Map keeps insertion order).
+      const oldest = this.signedImageUrls.keys().next().value;
+      if (oldest !== undefined) this.signedImageUrls.delete(oldest);
+    }
+    this.signedImageUrls.delete(key);
+    this.signedImageUrls.set(key, { url, until: now + PRINT_IMAGE_URL_CACHE_TTL_MS });
+    return url;
+  }
+
+  /**
+   * Gallery rows of THIS store only (`store_id` + the scoped client, D4),
+   * logically deleted ones included so what was saved keeps printing.
+   */
+  private findStoreImageRows(storeId: number, ids: number[]) {
+    return this.prisma.store_app_media.findMany({
+      where: { store_id: storeId, id: { in: ids }, kind: 'image' },
+      select: { id: true, s3_key: true, width: true, height: true },
+    });
+  }
+
+  /**
+   * QUI-1200 P8 (D11) — the design the pdfkit builders draw for this
+   * definition (`planPdfPrintDesign`), with the gallery bytes downloaded from
+   * this store's rows only. `undefined` when the definition has nothing for
+   * pdfkit (the PDF is then exactly the one of always). Never throws: an
+   * image that cannot be fetched is simply not drawn, the legal PDF prints.
+   */
+  private async loadPdfPrintDesign(
+    storeId: number,
+    formatType: print_format_type_enum,
+    definition: PrintFormatDefinition,
+  ): Promise<PdfPrintDesign | undefined> {
+    const plan = planPdfPrintDesign(definition, { fiscal: FISCAL_FORMATS.has(formatType as string) });
+    if (!plan) return undefined;
+    const media = new Map<number, Buffer>();
+    const ids = pdfPrintDesignMediaIds(plan);
+    if (ids.length > 0 && this.s3Service) {
+      try {
+        const rows = await this.findStoreImageRows(storeId, ids);
+        await Promise.all(
+          rows.map(async (row) => {
+            try {
+              media.set(row.id, await this.s3Service!.downloadImage(row.s3_key));
+            } catch (error) {
+              this.logger.warn(`PrintGateway: no se pudo descargar la imagen ${row.id} de la tienda ${storeId} para el PDF: ${(error as Error)?.message}`);
+            }
+          }),
+        );
+      } catch (error) {
+        this.logger.warn(`PrintGateway: no se pudieron resolver las imágenes del PDF de la tienda ${storeId}: ${(error as Error)?.message}`);
+      }
+    }
+    return attachPdfPrintDesignMedia(plan, media);
+  }
+
+  /**
+   * QUI-1200 P8 — design of the format that prints this document (the same
+   * effective definition `renderDocument` uses: the template frozen in the
+   * invoice profile, else the store's), for the PDF persisted outside the
+   * gateway (`InvoicePdfService.generatePdf`). Resolves without seeding a
+   * config row; any failure yields `undefined` and the PDF of always.
+   */
+  async resolveDocumentPdfPrintDesign(
+    storeId: number,
+    formatType: print_format_type_enum,
+    documentId: number,
+  ): Promise<PdfPrintDesign | undefined> {
+    try {
+      const profileTemplateId = await this.resolveProfileTemplateId(storeId, formatType, documentId);
+      const effective = await this.resolveEffectiveConfig(storeId, formatType, profileTemplateId, { seed: false });
+      return await this.loadPdfPrintDesign(storeId, formatType, effective.definition);
+    } catch (error) {
+      this.logger.warn(`PrintGateway: sin diseño para el PDF de ${formatType} ${documentId} (tienda ${storeId}): ${(error as Error)?.message}`);
+      return undefined;
+    }
   }
 
   /**
@@ -399,7 +552,12 @@ export class PrintGatewayService {
             `No hay renderizador PDF registrado para el formato ${formatType}.`,
           );
         }
-        pdf_buffer = await renderer.renderBuffer(storeId, documentId, formatType);
+        // QUI-1200 P8 — logo exacto, imágenes y contramarca de la misma
+        // definición efectiva; sin ellos la llamada es la de siempre.
+        const design = await this.loadPdfPrintDesign(storeId, formatType, effective.definition);
+        pdf_buffer = design
+          ? await renderer.renderBuffer(storeId, documentId, formatType, design)
+          : await renderer.renderBuffer(storeId, documentId, formatType);
         // TODO(integration-slice-4): thread `paper_definition` from caller
         //   - Cuando `RenderPrintDocumentDto` extienda `paper_format`
         //     (opción B del plan E.11), pasarlo aquí a `renderBuffer` por
@@ -430,7 +588,7 @@ export class PrintGatewayService {
     const provider = this.registry.getProvider(formatType);
     const data = await provider.fetchDocumentData(storeId, documentId);
 
-    const html = await this.composeForStore(storeId, effective.definition, data);
+    const html = await this.composeForStore(storeId, effective.definition, data, formatType);
 
     const elapsed = Date.now() - start;
     this.logger.log(
@@ -868,7 +1026,9 @@ export class PrintGatewayService {
       storeId,
       previewDef,
       data,
+      formatType,
       renderMode === 'tokenized' ? 'tokenized' : 'dummy',
+      true,
     );
 
     const previewGeometry = resolvePrintGeometry(previewDef.paper);

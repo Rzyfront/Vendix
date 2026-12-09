@@ -1,3 +1,4 @@
+import type { PrintImageBlock } from '../lib/print-image';
 import { PrintFormatTypeEnum } from '../enums/print-format.enum';
 export * from '../enums/print-format.enum';
 
@@ -62,6 +63,12 @@ export interface PrintLogoBlock {
   position?: 'left' | 'center' | 'right' | 'full';
   size_mm?: number;
   opacity?: number;
+  /**
+   * QUI-1200 D1. `exact`: `size_mm` es el ancho impreso real (agranda y
+   * achica, acotado al ancho imprimible). Ausente: modo anterior (tope 64 px,
+   * defecto 14 mm), para que todo lo guardado imprima igual que antes.
+   */
+  sizing?: 'exact';
 }
 
 /** [print-editor-dsk P1.2] — v2 NEW. Tipos permitidos de campos del bloque de empresa. */
@@ -134,6 +141,11 @@ export interface PrintSectionDefinition {
    * ausente = el bloque se imprime exactamente como antes (byte-identico).
    */
   style?: PrintSectionStyle;
+  /**
+   * QUI-1200 (S3): solo secciones `type: 'image'` (bloque «Imagen»). Guarda
+   * `media_id` de la galería de la tienda, nunca una URL (D4).
+   */
+  image?: PrintImageBlock;
 }
 
 export interface PrintSectionStyle {

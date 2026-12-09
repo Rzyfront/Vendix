@@ -4,6 +4,11 @@ import {
   PrintFormatDefinition,
   PrintSectionDefinition,
 } from '../../../../../../../core/models/print-formats.model';
+import { PRINT_LOGO_DEFAULT_SIZE_MM } from '../../../../../../../core/lib/print-logo-size';
+import {
+  PRINT_IMAGE_DEFAULT_WIDTH_MM,
+  PRINT_IMAGE_SECTION_TYPE,
+} from '../../../../../../../core/lib/print-image';
 
 /**
  * [print-editor-dsk P4.2] Region model for the WYSIWYG canvas.
@@ -40,8 +45,8 @@ export function definitionToRegions(
       label: 'Logo de la Tienda',
       x_mm: 0,
       y_mm: 0,
-      width_mm: definition.logo.size_mm ?? 15,
-      height_mm: definition.logo.size_mm ?? 15,
+      width_mm: definition.logo.size_mm ?? PRINT_LOGO_DEFAULT_SIZE_MM,
+      height_mm: definition.logo.size_mm ?? PRINT_LOGO_DEFAULT_SIZE_MM,
       zIndex: 3,
     });
   }
@@ -65,14 +70,17 @@ export function definitionToRegions(
 
   const sections: PrintSectionDefinition[] = definition.sections ?? [];
   for (const sec of sections) {
+    // QUI-1200 (S7): an «Imagen» block opens its own panel; the region id is
+    // the same `sec-<id>` a click on the paper (`data-section-id`) selects.
+    const isImage = sec.type === PRINT_IMAGE_SECTION_TYPE;
     const secRegion: CanvasRegion = {
       id: `sec-${sec.id}`,
-      kind: 'section',
+      kind: isImage ? 'image' : 'section',
       anchorId: sec.id,
       label: sec.title,
       x_mm: 0,
       y_mm: cursorY,
-      width_mm: 0, // computed at render time
+      width_mm: isImage ? (sec.image?.width_mm ?? PRINT_IMAGE_DEFAULT_WIDTH_MM) : 0, // sections: computed at render time
       height_mm: SECTION_HEIGHT_MM,
       zIndex: 1,
     };

@@ -1573,6 +1573,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
   TEMPLATE_DESIGN_INVALID_001: 'No se pudo abrir «Diseñar con Vex» para esta plantilla.',
   PRINT_TEMPLATE_NOT_EDITABLE_001:
     'Esta plantilla es de la organización. Duplícala para editarla en tu tienda.',
+  // QUI-1200 (S4) · Galería de imágenes de impresión.
+  PRINT_IMAGE_NOT_FOUND_001: 'No encontramos esa imagen en la galería de la tienda.',
+  PRINT_IMAGE_INVALID_001: 'Solo PNG, JPG o WebP de hasta 5 MB.',
+  PRINT_IMAGE_TOO_LARGE_001: 'La imagen supera los 5 MB. Solo PNG, JPG o WebP de hasta 5 MB.',
+  PRINT_IMAGE_IN_USE_001:
+    'La imagen está en uso en tus formatos de impresión. Quítala de ellos antes de eliminarla.',
 
   // Vendix Platform · enlace CRM ↔ organización cliente (solo tienda plataforma).
   PLATFORM_CRM_001: 'Este cliente ya no está en el CRM de Vendix Platform.',

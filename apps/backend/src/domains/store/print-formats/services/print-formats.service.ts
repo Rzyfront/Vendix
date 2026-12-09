@@ -51,6 +51,7 @@ import {
 } from '../../templates/core/templates.types';
 import { PRINT_FORMAT_AVAILABILITY } from '../lib/print-format-availability';
 import { isPrintFormatCustomized } from '../lib/print-format-customization';
+import { collectPrintImageMediaIds } from '../lib/print-image';
 import type { PrintFormatDefinition } from '../interfaces/print-format.interface';
 
 /**
@@ -528,6 +529,8 @@ export class PrintFormatsService {
       if (!options.skipVariableValidation) {
         this.assertDefinitionVariables(formatType, normalizedOverrides, baseline);
       }
+
+      await this.assertPrintImagesOwned(storeId, normalizedOverrides);
     }
 
     // QUI-1199 (E-P14): la plantilla que se asigna debe ser del sistema o de
@@ -747,6 +750,7 @@ export class PrintFormatsService {
       dto.format_type as print_format_type_enum,
       dto.definition,
     );
+    assertNoGalleryImages(normalizedDefinition);
 
     return this.orgPrisma.print_templates.create({
       data: {
@@ -951,6 +955,32 @@ export class PrintFormatsService {
   // ============================================
 
   /**
+   * QUI-1200 (S3, D4) · every gallery image a definition places must be an
+   * image of THIS store (logically deleted ones included: what was saved
+   * keeps printing). An id of another store, or one that does not exist,
+   * never reaches the database: 422 with the ids, before anything is stored.
+   */
+  private async assertPrintImagesOwned(storeId: number, definition: unknown): Promise<void> {
+    const ids = collectPrintImageMediaIds(definition);
+    if (ids.length === 0) return;
+    const rows = await this.storePrisma.store_app_media.findMany({
+      where: { store_id: storeId, id: { in: ids }, kind: 'image' },
+      select: { id: true },
+    });
+    const owned = new Set(rows.map((row) => row.id));
+    const missing = ids.filter((id) => !owned.has(id));
+    if (missing.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.PRINT_CONFIG_VALIDATION_001,
+        missing.length === 1
+          ? 'Una imagen del formato no está en la galería de la tienda. Elige otra imagen.'
+          : 'Algunas imágenes del formato no están en la galería de la tienda. Elige otras imágenes.',
+        { media_ids: missing },
+      );
+    }
+  }
+
+  /**
    * Plantillas de organización que ve una tienda: las de la organización sin
    * dueño (biblioteca, como antes de QUI-1199) y las propias de la tienda.
    * Nunca las de otra tienda de la misma organización.
@@ -972,6 +1002,7 @@ export class PrintFormatsService {
   ) {
     const formatType = dto.format_type as print_format_type_enum;
     const definition = this.validateTemplateDefinition(formatType, dto.definition, options);
+    await this.assertPrintImagesOwned(storeId, definition);
     const created = await this.storePrisma.withoutScope().print_templates.create({
       data: {
         organization_id: organizationId,
@@ -1100,6 +1131,12 @@ export class PrintFormatsService {
             baselineDefinition: current.definition as Record<string, any> | null,
           })
         : undefined;
+    if (definition !== undefined) {
+      // QUI-1200 (D8): a gallery image belongs to one store; an organization
+      // template (seen by every store) only takes the store logo.
+      if (current.store_id === null) assertNoGalleryImages(definition);
+      else await this.assertPrintImagesOwned(storeId, definition);
+    }
     await this.versions.captureOriginal('print', printLibraryRef(current.id), printTemplateSnapshot(current));
     const updated = await this.storePrisma.withoutScope().print_templates.update({
       where: { id: current.id },
@@ -1219,4 +1256,17 @@ export function completeOmittedBaseBlocks(
 function copyName(name: string): string {
   const suffix = ' (copia)';
   return `${name.slice(0, PRINT_TEMPLATE_NAME_MAX - suffix.length)}${suffix}`;
+}
+
+/**
+ * QUI-1200 (D8) · an organization template is seen by every store of the
+ * organization, and a gallery image is one store's: it can only place the
+ * store logo (`source: store_logo`), which each store prints with its own.
+ */
+function assertNoGalleryImages(definition: unknown): void {
+  if (collectPrintImageMediaIds(definition).length === 0) return;
+  throw new VendixHttpException(
+    ErrorCodes.PRINT_CONFIG_VALIDATION_001,
+    'Las plantillas de la organización no pueden llevar imágenes de la galería de una tienda; usa el logo de la tienda o guárdala como plantilla de la tienda.',
+  );
 }
