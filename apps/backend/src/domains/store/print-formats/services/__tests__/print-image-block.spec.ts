@@ -253,7 +253,8 @@ describe('QUI-1200 P5 · bloque «Imagen» (compositor)', () => {
       undefined,
       resolved,
     );
-    expect(html).not.toContain('data-section-id="img_wm"');
+    // It is drawn as the background layer (print-watermark.spec.ts), never as an inline block.
+    expect(html).not.toContain('class="print-section vx-image');
     expect(html).not.toContain('.vx-image {');
   });
 

@@ -11,6 +11,7 @@ import { PRINT_LOGO_DEFAULT_SIZE_MM, resolveExactLogoWidthMm } from '../lib/prin
 import {
   PrintImageBlock,
   PrintImageRenderContext,
+  PrintWatermarkPosition,
   imageSectionsOf,
   isWatermarkImage,
   resolvePrintImageOpacity,
@@ -273,10 +274,13 @@ export class PrintLayoutComposerService {
     }
 
     const renderedSections: string[] = rendered.map((r) => r.html);
+    // QUI-1200 (S3, D5, D6) — la contramarca va detrás de todo, como primera
+    // hija del contenedor; sin ella el marcado es el de siempre (D13).
+    const watermarkLayer = this.renderWatermarkLayer(definition, data, images);
 
     const bodyContent = `
       <div class="print-container ${definition.paper.is_roll ? 'is-roll' : 'is-sheet'}">
-        ${renderedSections.join('\n')}
+        ${watermarkLayer ? `${watermarkLayer}\n        ` : ''}${renderedSections.join('\n')}
       </div>
     `;
 
@@ -512,6 +516,101 @@ export class PrintLayoutComposerService {
     const alt = typeof block.alt === 'string' ? this.compiler.escapeHtml(block.alt) : '';
     const imgStyle = `width: ${width}; height: auto; max-width: 100%; opacity: ${resolvePrintImageOpacity(block)}`;
     return `<div class="print-section vx-image" data-section-id="${sectionId}" style="text-align: ${align};"><img src="${this.compiler.escapeHtml(url)}" alt="${alt}" style="${imgStyle};" /></div>`;
+  }
+
+  /** First enabled watermark block of a section-composed definition (one per format, D5). */
+  private watermarkSectionOf(
+    definition: PrintFormatDefinition,
+  ): { id?: unknown; enabled?: unknown; image?: PrintImageBlock } | undefined {
+    if (definition.custom_template && definition.custom_template.trim().length > 0) return undefined;
+    return imageSectionsOf(definition).find((section) => section.enabled && isWatermarkImage(section.image));
+  }
+
+  /**
+   * QUI-1200 (S3, D5, D6) — contramarca: la imagen va detrás del contenido,
+   * sin ocupar lugar en el flujo, en la posición elegida (centro, arriba,
+   * abajo, esquinas o un punto personalizado que es el centro de la imagen en
+   * % del área imprimible), con su ancho y una opacidad de 5 a 30 %. Una
+   * imagen no resuelta no dibuja nada, tampoco en la vista previa (el bloque
+   * se elige desde la lista de bloques del editor).
+   */
+  private renderWatermarkLayer(
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    images?: PrintImageRenderContext,
+  ): string {
+    const section = this.watermarkSectionOf(definition);
+    if (!section?.image) return '';
+    const block = section.image;
+    const url = this.resolvePrintImageUrl(block, data, images);
+    if (!url) return '';
+    const contentWidth = this.resolveDocumentGeometry(definition.paper).content_width_mm;
+    const widthMm = resolvePrintImageWidthMm(block, contentWidth);
+    const position = this.watermarkPositionCss(block);
+    const style = [
+      `width: ${widthMm === null ? '100%' : `${widthMm}mm`}`,
+      'height: auto',
+      'max-width: 100%',
+      `opacity: ${resolvePrintImageOpacity(block)}`,
+      ...position,
+    ].join('; ');
+    const sectionId = this.compiler.escapeHtml(typeof section.id === 'string' && section.id ? section.id : 'image');
+    return `<div class="vx-watermark-layer" aria-hidden="true" data-section-id="${sectionId}"><img class="vx-watermark" src="${this.compiler.escapeHtml(url)}" alt="" style="${style};" /></div>`;
+  }
+
+  /** Placement of the watermark inside its layer (the printable area). */
+  private watermarkPositionCss(block: PrintImageBlock): string[] {
+    const known: Record<Exclude<PrintWatermarkPosition, 'custom'>, string[]> = {
+      center: ['left: 50%', 'top: 50%', 'transform: translate(-50%, -50%)'],
+      top: ['left: 50%', 'top: 0', 'transform: translateX(-50%)'],
+      bottom: ['left: 50%', 'bottom: 0', 'transform: translateX(-50%)'],
+      top_left: ['left: 0', 'top: 0'],
+      top_right: ['right: 0', 'top: 0'],
+      bottom_left: ['left: 0', 'bottom: 0'],
+      bottom_right: ['right: 0', 'bottom: 0'],
+    };
+    const position = block.watermark_position ?? 'center';
+    if (position !== 'custom') return known[position] ?? known.center;
+    const pct = (value: unknown) =>
+      typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.max(0, Math.min(100, value)) * 100) / 100 : 50;
+    return [`left: ${pct(block.watermark_x_pct)}%`, `top: ${pct(block.watermark_y_pct)}%`, 'transform: translate(-50%, -50%)'];
+  }
+
+  /**
+   * CSS de la contramarca (D13: solo cuando la definición la tiene). El
+   * contenido sube a `z-index: 1` y la capa queda en 0, sin recibir clics.
+   * - Rollo: la capa cubre todo el tiquete (`absolute` dentro del contenedor,
+   *   que pasa a `position: relative` solo aquí); escala de grises.
+   * - Hoja: al imprimir la capa es `fixed` del tamaño del área imprimible, así
+   *   se repite en cada página; en pantalla (vista previa) ocupa el área
+   *   imprimible de la primera página.
+   */
+  private watermarkCss(definition: PrintFormatDefinition): string {
+    if (!this.watermarkSectionOf(definition)) return '';
+    const geometry = this.resolveDocumentGeometry(definition.paper);
+    const rules = [
+      '.print-container { position: relative; }',
+      '.print-container > :not(.vx-watermark-layer) { position: relative; z-index: 1; }',
+      '.vx-watermark-layer { z-index: 0; pointer-events: none; overflow: hidden; }',
+      '.vx-watermark-layer .vx-watermark { position: absolute; }',
+    ];
+    if (geometry.is_roll) {
+      rules.push(
+        '.vx-watermark-layer { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }',
+        '.vx-watermark-layer .vx-watermark { filter: grayscale(1); }',
+      );
+    } else {
+      const pageHeight = Number.parseFloat(geometry.page_size.split(' ')[1] ?? '');
+      const areaHeight = Number.isFinite(pageHeight)
+        ? Math.round((pageHeight - geometry.margins.top - geometry.margins.bottom) * 100) / 100
+        : null;
+      const size = `width: ${geometry.content_width_mm}mm; height: ${areaHeight === null ? '100%' : `${areaHeight}mm`};`;
+      rules.push(
+        `.vx-watermark-layer { position: absolute; top: 0; left: 0; ${size} }`,
+        `@media print { .vx-watermark-layer { position: fixed; top: 0; left: 0; ${size} } }`,
+      );
+    }
+    return `\n    ${rules.join('\n    ')}`;
   }
 
   /** Signed URL of the block's image, only from what the gateway resolved for this store (D4). */
@@ -2632,7 +2731,8 @@ export class PrintLayoutComposerService {
       margins.left !== margins.right
         ? `\n    @media screen { .print-container { margin: 0 0 0 ${margins.left}mm; } }`
         : '';
-    const sectionCss = this.sectionStyleCss(definition) + this.imageSectionCss(definition);
+    const sectionCss =
+      this.sectionStyleCss(definition) + this.imageSectionCss(definition) + this.watermarkCss(definition);
 
     return `<!DOCTYPE html>
 <html lang="es">
