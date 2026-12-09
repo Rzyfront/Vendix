@@ -18,6 +18,7 @@ import { getNotificationFlow } from './flows/notification-flow-catalog';
 import {
   EffectiveNotificationFlow,
   NotificationFlowPolicyService,
+  liveSoundPayload,
 } from './flows/notification-flow-policy.service';
 import { NotificationQueryDto, UpdateSubscriptionDto } from './dto';
 
@@ -189,7 +190,7 @@ export class NotificationsService {
     title: string,
     body: string,
     data: any,
-    sound_id: string | null,
+    sound_id: string | null | undefined,
   ) {
     const notification = await this.global_prisma.notifications.create({
       data: {
@@ -208,7 +209,7 @@ export class NotificationsService {
       body: notification.body,
       data: notification.data,
       created_at: notification.created_at.toISOString(),
-      sound: { id: sound_id },
+      ...liveSoundPayload(sound_id),
     });
 
     // Fire-and-forget web push — non-blocking, non-throwing

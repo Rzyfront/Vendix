@@ -1,5 +1,5 @@
 import { NOTIFICATION_FLOWS } from './flows/notification-flow-catalog';
-import type { EffectiveNotificationFlow } from './flows/notification-flow-policy.service';
+import { type EffectiveNotificationFlow, liveSoundPayload } from './flows/notification-flow-policy.service';
 
 /**
  * Events the per-store SSE subject multiplexes that are NOT staff bell
@@ -60,7 +60,7 @@ export function liveBellFlowKey(payload: unknown): string | null {
 export async function gateLiveBellEvent<T extends object>(
   payload: T,
   resolveFlow: (flow_key: string) => Promise<EffectiveNotificationFlow>,
-): Promise<T | (T & { sound: { id: string | null } }) | null> {
+): Promise<T | (T & { sound?: { id: string | null } }) | null> {
   const flow_key = liveBellFlowKey(payload);
   if (!flow_key) return payload;
   let flow: EffectiveNotificationFlow;
@@ -69,7 +69,7 @@ export async function gateLiveBellEvent<T extends object>(
   } catch {
     return payload;
   }
-  return flow.in_app ? { ...payload, sound: { id: flow.sound_id } } : null;
+  return flow.in_app ? { ...payload, ...liveSoundPayload(flow.sound_id) } : null;
 }
 
 /** How long a live signal reuses the flow read for another open panel (ms). */

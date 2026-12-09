@@ -15,6 +15,7 @@ import {
   EffectiveNotificationFlow,
   NotificationFlowPolicyService,
   NotificationFlowRecipientsOverride,
+  liveSoundPayload,
 } from './flows/notification-flow-policy.service';
 
 /** How long the whole-staff list of a broadcast e-mail is reused. */
@@ -425,8 +426,8 @@ export class NotificationDispatcher {
     recipient: NotificationRecipient,
     channels: {
       in_app: boolean;
-      /** Sonido efectivo del flujo (S6.3); `null` = sin sonido. */
-      sound_id: string | null;
+      /** Sonido efectivo del flujo (S6.3); `null` = sin sonido, `undefined` = el de la tienda, desconocido. */
+      sound_id: string | null | undefined;
       push: boolean;
       email: boolean;
       emailCapable: boolean;
@@ -460,7 +461,7 @@ export class NotificationDispatcher {
         body: notification.body,
         data: notification.data,
         created_at: notification.created_at.toISOString(),
-        sound: { id: channels.sound_id },
+        ...liveSoundPayload(channels.sound_id),
       });
 
       if (channels.push) {

@@ -394,7 +394,7 @@ export class NotificationFlowsService {
       ),
       flows: flows.map((flow) => this.toView(flow, state)),
       whatsapp_connected: !!whatsapp,
-      default_sound_id: state.snapshot.sound_id,
+      default_sound_id: state.snapshot.sound_id ?? null,
     };
   }
 

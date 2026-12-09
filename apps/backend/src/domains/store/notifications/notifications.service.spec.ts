@@ -299,23 +299,24 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
   const OTHER_SOUND = '3f1b2c4d-0000-4000-8000-000000000002';
   const CREATED_AT = new Date('2026-12-08T15:00:00Z');
 
-  function buildService(opts: { rows?: Record<string, unknown>[]; settings?: unknown } = {}) {
+  function buildService(opts: { rows?: Record<string, unknown>[]; settings?: unknown; flowsError?: Error } = {}) {
     const create = jest
       .fn()
       .mockImplementation(({ data }) => Promise.resolve({ id: 501, ...data, created_at: CREATED_AT }));
     const globalPrisma = {
       notifications: { create },
       store_notification_flows: {
-        findMany: jest.fn().mockResolvedValue(
-          (opts.rows ?? []).map((r) => ({
+        findMany: jest.fn().mockImplementation(async () => {
+          if (opts.flowsError) throw opts.flowsError;
+          return (opts.rows ?? []).map((r) => ({
             enabled: null,
             in_app: null,
             sound: null,
             email_enabled: null,
             recipients: null,
             ...r,
-          })),
-        ),
+          }));
+        }),
       },
       store_settings: {
         findFirst: jest.fn().mockResolvedValue({
@@ -358,7 +359,7 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
   afterEach(() => jest.restoreAllMocks());
 
   // Tipos representativos: difundido simple, con setting enlazado, variantes,
-  // candado, con correo aparte y un tipo fuera del catálogo.
+  // candado y con correo aparte.
   const REPRESENTATIVE: Array<[string, Record<string, unknown> | undefined]> = [
     ['new_order', { order_id: 1, order_number: 'ORD-1' }],
     ['low_stock', { product_id: 3 }],
@@ -369,8 +370,23 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     ['auto_renew_charge_failed', { subscription_id: 8 }],
     ['fiscal_scope_changed', { organization_id: 2 }],
     ['table_call_waiter', undefined],
-    ['tipo_fuera_del_catalogo', { any: 1 }],
   ];
+
+  it('si la configuración nunca se pudo leer, el SSE va sin sonido del flujo y el navegador usa el de la tienda', async () => {
+    const { service, sse } = buildService({ flowsError: new Error('db down') });
+    await service.createAndBroadcast(9001, 'new_order', 'T', 'B', { order_id: 1 });
+    expect(sse.push).toHaveBeenCalledTimes(1);
+    expect(sse.push.mock.calls[0][1]).not.toHaveProperty('sound');
+  });
+
+  it('un tipo fuera del catálogo es un aviso nuevo: nace apagado y no sale (D149)', async () => {
+    const { service, create, sse, push, queueBroadcastEmail } = buildService();
+    expect(await service.createAndBroadcast(STORE_ID, 'tipo_fuera_del_catalogo', 'T', 'B', { any: 1 })).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    expect(sse.push).not.toHaveBeenCalled();
+    expect(push.sendToStore).not.toHaveBeenCalled();
+    expect(queueBroadcastEmail).not.toHaveBeenCalled();
+  });
 
   it.each(REPRESENTATIVE)(
     'sin configuración, %s sale idéntico a hoy: fila, SSE a la tienda y push, sin correo',

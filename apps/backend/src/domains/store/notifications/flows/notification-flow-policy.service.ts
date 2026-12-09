@@ -54,7 +54,8 @@ export interface NotificationFlowOverride {
 
 /** Store settings the gate needs: default sound and the legacy `enabled_binding`s. */
 export interface NotificationFlowSettingsSnapshot {
-  sound_id: string | null;
+  /** `undefined` = unknown (the settings could not be read): see `liveSoundPayload`. */
+  sound_id: string | null | undefined;
   /** `path → value`; `null` when the setting is missing or not a boolean. */
   bindings: Record<string, boolean | null>;
 }
@@ -96,8 +97,11 @@ export interface EffectiveNotificationFlow {
    * as before the flows).
    */
   whatsapp_switch: boolean | null;
-  /** Effective sound id, `null` = silent. */
-  sound_id: string | null;
+  /**
+   * Effective sound id, `null` = silent, `undefined` = the store default
+   * could not be read (the browser plays the default it knows).
+   */
+  sound_id: string | null | undefined;
   /** Only flows delivered to the whole store; `null` = today's recipients. */
   recipients: NotificationFlowRecipientsOverride | null;
   /**
@@ -108,10 +112,24 @@ export interface EffectiveNotificationFlow {
   copies: NotificationFlowRecipientsOverride | null;
 }
 
+/**
+ * Flows and settings never read and unreadable now: catalog defaults, and the
+ * store default sound unknown (`undefined`), so a live notice is not sent
+ * as silent when the store does have a sound.
+ */
 const EMPTY_SNAPSHOT: StoreNotificationFlowsSnapshot = {
   overrides: {},
-  settings: { sound_id: null, bindings: {} },
+  settings: { sound_id: undefined, bindings: {} },
 };
+
+/**
+ * `sound` of a live SSE event: `{ id }` the flow sound, `{ id: null }` a
+ * silent flow; nothing when the store default is unknown, so the browser
+ * plays the default sound it has, as an event without a flow does.
+ */
+export function liveSoundPayload(sound_id: string | null | undefined): { sound?: { id: string | null } } {
+  return sound_id === undefined ? {} : { sound: { id: sound_id } };
+}
 
 /** Every setting path a flow binds its `enabled` to (read once per store). */
 const BINDING_PATHS: readonly string[] = [
@@ -248,7 +266,10 @@ function uncataloguedFlow(): EffectiveNotificationFlow {
   };
 }
 
-function resolveSound(sound: string | null, store_default: string | null): string | null {
+function resolveSound(
+  sound: string | null,
+  store_default: string | null | undefined,
+): string | null | undefined {
   if (!sound || sound === NOTIFICATION_FLOW_SOUND_DEFAULT) return store_default;
   if (sound === NOTIFICATION_FLOW_SOUND_NONE) return null;
   return sound;
