@@ -17,6 +17,11 @@ import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { PrintGatewayService } from '../services/print-gateway.service';
 import { PrintLayoutComposerService } from '../services/print-layout-composer.service';
 import { PrintTemplateCompilerService } from '../services/print-template-compiler.service';
+import { PrintFormatsService } from '../services/print-formats.service';
+import { FormatAdapterRegistryService } from '../services/format-adapter-registry.service';
+import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
+import { TemplateVersionsService } from '../../templates/core/template-versions.service';
+import { TemplatesUsageService } from '../../templates/core/templates-usage.service';
 
 /**
  * QUI-1199 (P9, S6, D13) · What the editor previews is what prints.
@@ -322,6 +327,146 @@ describe('PrintGatewayService · preview = render (QUI-1199 P9)', () => {
       const seededConfig = await service.resolveEffectiveConfig(STORE_ID, formatType);
       expect(prisma.store_print_format_configs.create).toHaveBeenCalledTimes(1);
       expect(preview.definition).toEqual(seededConfig.definition);
+    });
+  });
+
+  /**
+   * r7 H21 · Historia: como dueño con una plantilla propia asignada al Ticket
+   * POS y cambios ya guardados encima, edito, miro la vista previa de un
+   * documento real y guardo: lo que imprime ese documento es exactamente lo
+   * que vi. Todo real (resolución, fusión, validación y guardado de
+   * `updateStoreFormat`, compositor); solo la base de datos está en memoria.
+   */
+  describe('end to end: preview -> updateStoreFormat -> renderDocument (r7 H21)', () => {
+    const formatType = 'pos_sale_ticket' as print_format_type_enum;
+    const STORE_TEMPLATE_ID = 55;
+
+    async function buildEndToEnd() {
+      const seed = SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === formatType)!;
+      const system = structuredClone(seed.definition) as unknown as PrintFormatDefinition;
+      const storeTemplate = structuredClone(system);
+      storeTemplate.styles = { ...(storeTemplate.styles ?? {}), font_size_base_pt: 10 };
+      storeTemplate.sections = storeTemplate.sections.map((section) =>
+        section.type === 'footer'
+          ? { ...section, custom_content: `${section.custom_content ?? ''}<p>Marca de la plantilla 55</p>` }
+          : section,
+      );
+      const templates = [
+        { id: 1, is_system: true, format_type: formatType, organization_id: null, store_id: null, name: 'Sistema', definition: system },
+        { id: STORE_TEMPLATE_ID, is_system: false, format_type: formatType, organization_id: 7, store_id: STORE_ID, name: 'Mi ticket', definition: storeTemplate },
+      ];
+      const configs: Array<Record<string, any>> = [
+        {
+          id: 1,
+          store_id: STORE_ID,
+          organization_id: 7,
+          format_type: formatType,
+          is_active: true,
+          gateway_enabled: false,
+          template_id: STORE_TEMPLATE_ID,
+          // Saved before: a smaller font over the assigned template.
+          overrides: { v: 2, styles: { ...(storeTemplate.styles ?? {}), font_size_base_pt: 9 } },
+        },
+      ];
+      const withTemplate = (row: Record<string, any> | undefined) =>
+        row ? { ...row, template: templates.find((t) => t.id === row.template_id) ?? null } : null;
+      const findConfig = ({ where }: { where: Record<string, any> }) =>
+        Promise.resolve(
+          withTemplate(
+            configs.find(
+              (row) =>
+                row.store_id === where.store_id &&
+                row.format_type === where.format_type &&
+                (where.template_id === undefined || row.template_id === where.template_id),
+            ),
+          ),
+        );
+      const data = documentData(formatType);
+      const provider = {
+        fetchDocumentData: jest.fn().mockImplementation(() => Promise.resolve(structuredClone(data))),
+        getSampleData: jest.fn().mockImplementation(() => Promise.resolve(structuredClone(data))),
+        getAvailableTokens: () => providers.get(formatType)?.getAvailableTokens() ?? [],
+      };
+      const prisma = {
+        stores: { findFirst: jest.fn().mockResolvedValue({ organization_id: 7, name: 'Tienda', addresses: [], organizations: {} }) },
+        store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+        invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+        print_templates: {
+          findFirst: jest.fn(({ where }: { where: Record<string, any> }) =>
+            Promise.resolve(
+              templates.find(
+                (t) =>
+                  t.format_type === where.format_type &&
+                  (where.id !== undefined ? t.id === where.id : where.is_system === true ? t.is_system : false),
+              ) ?? null,
+            ),
+          ),
+        },
+        store_print_format_configs: {
+          findFirst: jest.fn(findConfig),
+          create: jest.fn(),
+          update: jest.fn(({ where, data: patch }: { where: { id: number }; data: Record<string, any> }) => {
+            const row = configs.find((item) => item.id === where.id)!;
+            Object.assign(row, patch);
+            return Promise.resolve(withTemplate(row));
+          }),
+        },
+      };
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          PrintGatewayService,
+          PrintFormatsService,
+          PrintLayoutComposerService,
+          PrintTemplateCompilerService,
+          PrintFiscalValidatorService,
+          FormatAdapterRegistryService,
+          { provide: StorePrismaService, useValue: prisma },
+          { provide: OrganizationPrismaService, useValue: {} },
+          { provide: DocumentDataProviderRegistry, useValue: { getProvider: () => provider } },
+          { provide: FiscalInvoicePdfRenderService, useValue: { renderBuffer: jest.fn() } },
+          {
+            provide: TemplateVersionsService,
+            useValue: { record: jest.fn(), captureOriginal: jest.fn(), forget: jest.fn() },
+          },
+          { provide: TemplatesUsageService, useValue: {} },
+        ],
+      }).compile();
+      return { gateway: module.get(PrintGatewayService), formats: module.get(PrintFormatsService), configs, storeTemplate };
+    }
+
+    it('the previewed draft over the assigned template is what prints once saved', async () => {
+      const { gateway, formats, configs, storeTemplate } = await buildEndToEnd();
+      const before = (await gateway.renderDocument(STORE_ID, formatType, DOCUMENT_ID)).html;
+      expect(before).toContain('Marca de la plantilla 55');
+
+      // The editor always sends its whole draft (the definition it shows).
+      const draft: Record<string, unknown> = {
+        ...structuredClone(storeTemplate),
+        v: 2,
+        styles: { ...(storeTemplate.styles ?? {}), font_size_base_pt: 12 },
+        sections: storeTemplate.sections.map((section) =>
+          section.type === 'footer'
+            ? { ...section, custom_content: String(section.custom_content).replace('Marca de la plantilla 55', 'Marca editada') }
+            : section,
+        ),
+      };
+
+      const preview = await gateway.preview(STORE_ID, formatType, draft, DOCUMENT_ID);
+      await formats.updateStoreFormat(STORE_ID, 7, formatType, { overrides: draft });
+      const rendered = await gateway.renderDocument(STORE_ID, formatType, DOCUMENT_ID);
+
+      expect(configs[0].template_id).toBe(STORE_TEMPLATE_ID);
+      expect(preview.html).toBe(rendered.html);
+      expect(rendered.html).not.toBe(before);
+      expect(rendered.html).toContain('Marca editada');
+      expect(rendered.html).not.toContain('Marca de la plantilla 55');
+    });
+
+    it('a preview without a draft is what the saved format prints today', async () => {
+      const { gateway } = await buildEndToEnd();
+      const preview = await gateway.preview(STORE_ID, formatType, undefined, DOCUMENT_ID);
+      const rendered = await gateway.renderDocument(STORE_ID, formatType, DOCUMENT_ID);
+      expect(preview.html).toBe(rendered.html);
     });
   });
 });
