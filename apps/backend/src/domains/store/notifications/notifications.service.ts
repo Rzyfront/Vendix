@@ -381,7 +381,7 @@ export class NotificationsService {
     body: string,
     data?: any,
   ): Promise<NotifyRecipientResult | null> {
-    const [result] = await this.dispatcher.notify({
+    const results = await this.dispatcher.notify({
       store_id,
       user_ids: [user_id],
       type,
@@ -390,7 +390,9 @@ export class NotificationsService {
       data,
       allow_store_customers: true,
     });
-    return result ?? null;
+    // With copies (S8.4) the dispatcher also answers for them, in its own
+    // order: the outcome is the addressee's, never a copy's.
+    return results.find((result) => result.user_id === user_id) ?? null;
   }
 
   /**

@@ -284,6 +284,14 @@ describe('NotificationsService — sendToUser delega en NotificationDispatcher',
     ).resolves.toBeNull();
   });
 
+  it('con copias configuradas responde el resultado del destinatario, no el de una copia', async () => {
+    const copy = { user_id: 8, status: 'delivered', notification: { id: 1 }, push: true, email: null };
+    const owner = { user_id: 5, status: 'skipped', reason: 'flow_disabled', notification: null, push: false, email: null };
+    const { service } = buildService([copy, owner]);
+    await expect(service.sendToUserDetailed(42, 5, 'reminder_due', 't', 'b')).resolves.toEqual(owner);
+    await expect(service.sendToUser(42, 5, 'reminder_due' as notification_type_enum, 't', 'b')).resolves.toBeNull();
+  });
+
   it('sendToUserDetailed expone el motivo del descarte (no es miembro de la tienda)', async () => {
     const skipped = { user_id: 5, status: 'skipped', reason: 'not_store_member', notification: null, push: false, email: null };
     const { service } = buildService([skipped]);
