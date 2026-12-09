@@ -557,6 +557,44 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
     });
 
+    /**
+     * r7 H6 · Historia: como dueño, duplico un ticket que imprime bien hace
+     * años (un id de sección viejo, una sección que el formato ya no ofrece,
+     * una variable que ya no existe, sin la leyenda) y obtengo la copia en
+     * vez de un 422: la copia lleva lo mismo que su origen.
+     */
+    it('r7 H6 · duplicar una plantilla con contenido heredado crea la copia (el origen es la base)', async () => {
+      const { VendixHttpException, ErrorCodes } = jest.requireActual('../../../../common/errors');
+      const legacy = {
+        v: 2,
+        paper: { format: 'thermal_80', is_roll: true },
+        custom_template: '<p>{{viejo.dato}}</p>',
+        sections: [
+          { id: 'sec vieja', type: 'custom_text', title: 'Nota', enabled: true, order: 1 },
+          { id: 'sec-qr', type: 'qr_block', title: 'QR', enabled: true, order: 2 },
+        ],
+      };
+      const fiscal = new VendixHttpException(ErrorCodes.PRINT_CONFIG_VALIDATION_001, 'Falta la leyenda «Documento no fiscal».');
+      const prisma = {
+        ...buildStorePrismaStub({}),
+        withoutScope: () => ({
+          print_templates: {
+            findFirst: jest.fn().mockResolvedValue({ id: 70, format_type: 'pos_sale_ticket', name: 'Ticket viejo', description: null, definition: legacy }),
+            create: jest.fn(({ data }) => Promise.resolve({ id: 71, ...data })),
+          },
+        }),
+      };
+      const service = await build(prisma as never, {}, { assertSaveCompliance: jest.fn(() => { throw fiscal; }) });
+
+      const copy = await service.duplicateLibraryTemplate(10, 3, 5, 70);
+      expect(copy).toMatchObject({ id: 71 });
+
+      // A new template with the same content is still checked in full.
+      await expect(
+        service.createStoreTemplate(10, 3, 5, { format_type: 'pos_sale_ticket', name: 'Nueva', definition: legacy } as never),
+      ).rejects.toMatchObject({ errorCode: 'PRINT_CONFIG_VALIDATION_001' });
+    });
+
     it('activar o desactivar sin overrides no revisa variables', async () => {
       const { prisma, service } = await buildForSave();
       await service.updateStoreFormat(10, 3, 'quotation', { is_active: false });

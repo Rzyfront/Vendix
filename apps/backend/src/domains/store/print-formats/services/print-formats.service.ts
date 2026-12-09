@@ -51,6 +51,15 @@ import {
 import { PRINT_FORMAT_AVAILABILITY } from '../lib/print-format-availability';
 import type { PrintFormatDefinition } from '../interfaces/print-format.interface';
 
+/**
+ * How a definition is checked: `baselineDefinition` is what is stored (the
+ * template edited, the source of a copy, the document Vex started from):
+ * a problem it already had never blocks (H10, r7 H6/H7).
+ */
+export type DefinitionCheckOptions = Pick<TemplateSaveOptions, 'skipVariableValidation'> & {
+  baselineDefinition?: Record<string, any> | null;
+};
+
 /** One problem of a print definition, with where it is. */
 export interface PrintDefinitionIssue {
   field: string;
@@ -195,9 +204,17 @@ function assertSectionsWithinAdapterRegions(
   formatType: print_format_type_enum,
   payload: Record<string, any> | null | undefined,
   adapters: FormatAdapterRegistryService,
+  baseline?: Record<string, any> | null,
 ): void {
   if (!payload || !Array.isArray(payload.sections)) return;
   const allowed = new Set(adapters.availableRegions(formatType as string));
+  // QUI-1199 r7 H6 · a section the stored definition already had (same id and
+  // type) prints today: it never blocks a save or a copy, like the variables.
+  const stored = new Set(
+    (Array.isArray(baseline?.sections) ? baseline.sections : [])
+      .filter((section: unknown) => section && typeof section === 'object')
+      .map((section: Record<string, any>) => `${section.id}\u0000${section.type}`),
+  );
 
   const offending: Array<{ sectionId: string; type: string }> = [];
   for (const section of payload.sections as Array<Record<string, any>>) {
@@ -209,7 +226,7 @@ function assertSectionsWithinAdapterRegions(
     const regionKind = sectionTypeToRegionKind(sectionType);
     // Unknown section.type — leave it alone; see function header comment.
     if (regionKind === null) continue;
-    if (!allowed.has(regionKind)) {
+    if (!allowed.has(regionKind) && !stored.has(`${sectionId}\u0000${sectionType}`)) {
       offending.push({ sectionId, type: sectionType });
     }
   }
@@ -499,6 +516,7 @@ export class PrintFormatsService {
         formatType,
         normalizedOverrides,
         this.adapterRegistry,
+        baseline,
       );
 
       if (!options.skipVariableValidation) {
@@ -764,10 +782,7 @@ export class PrintFormatsService {
   private validateTemplateDefinition(
     formatType: print_format_type_enum,
     definition: Record<string, any>,
-    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> & {
-      /** H10: the stored definition (library edit): its legacy issues never block. */
-      baselineDefinition?: Record<string, any> | null;
-    } = {},
+    options: DefinitionCheckOptions = {},
   ): Record<string, any> {
     // [print-editor-dsk] — Normalización + validación INCONDICIONAL. Las
     // plantillas de biblioteca son SIEMPRE una `definition` completa (no un
@@ -796,6 +811,7 @@ export class PrintFormatsService {
       formatType,
       normalizedDefinition,
       this.adapterRegistry,
+      options.baselineDefinition,
     );
 
     if (!options.skipVariableValidation) {
@@ -833,7 +849,7 @@ export class PrintFormatsService {
   reviewTemplateDefinition(
     formatType: print_format_type_enum,
     definition: Record<string, any>,
-    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
+    options: DefinitionCheckOptions = {},
   ): PrintDefinitionReview {
     try {
       return { ok: true, definition: this.validateTemplateDefinition(formatType, definition, options) };
@@ -868,8 +884,9 @@ export class PrintFormatsService {
     storeId: number,
     formatType: print_format_type_enum,
     definition: Record<string, any>,
+    options: Pick<DefinitionCheckOptions, 'baselineDefinition'> = {},
   ): Promise<PrintDefinitionReview> {
-    const draft = this.reviewTemplateDefinition(formatType, definition);
+    const draft = this.reviewTemplateDefinition(formatType, definition, options);
     if (!draft.ok) return draft;
 
     let base: PrintFormatDefinition;
@@ -888,6 +905,9 @@ export class PrintFormatsService {
     const completed = completeOmittedBaseBlocks(base, draft.definition);
     const merged = this.reviewTemplateDefinition(formatType, this.gateway.mergeDefinition(base, completed), {
       skipVariableValidation: true,
+      baselineDefinition: options.baselineDefinition
+        ? (this.gateway.mergeDefinition(base, options.baselineDefinition) as Record<string, any>)
+        : null,
     });
     return merged.ok ? { ok: true, definition: completed } : merged;
   }
@@ -914,7 +934,7 @@ export class PrintFormatsService {
     organizationId: number,
     userId: number | null,
     dto: CreatePrintTemplateDto,
-    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
+    options: DefinitionCheckOptions = {},
   ) {
     const formatType = dto.format_type as print_format_type_enum;
     const definition = this.validateTemplateDefinition(formatType, dto.definition, options);
@@ -1055,7 +1075,9 @@ export class PrintFormatsService {
         description: source.description ?? undefined,
         definition: source.definition as Record<string, any>,
       },
-      options,
+      // r7 H6 · the copy is checked against its source: what the source
+      // already had (an old section id, a ticket without its legend) copies.
+      { ...options, baselineDefinition: source.definition as Record<string, any> },
     );
   }
 
@@ -1077,7 +1099,7 @@ export class PrintFormatsService {
         name: copyName(FORMAT_TYPE_METADATA[formatType].name),
         definition: effective.definition as Record<string, any>,
       },
-      options,
+      { ...options, baselineDefinition: effective.definition as Record<string, any> },
     );
   }
 }
