@@ -376,6 +376,17 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     },
   ),
 
+  admin(
+    'payment_receipt_suspicious',
+    'payments',
+    'Comprobante sospechoso',
+    'Cuando la IA del asistente de pagos ve que un comprobante parece falso, ya se usó en otro pago o es una transferencia programada.',
+    {
+      keywords: ['comprobante', 'sospechoso', 'falso', 'fraude', 'reutilizado', 'programada', 'ia'],
+      user_preference: { group: 'payments', kind: 'broadcast' },
+    },
+  ),
+
   admin('payment_failed', 'payments', 'Pago rechazado', 'Cuando la pasarela rechaza o no completa el pago en línea de un pedido.', {
     keywords: ['pago', 'rechazado', 'fallido', 'declinado', 'tarjeta', 'wompi', 'pasarela'],
     new_notice: true,

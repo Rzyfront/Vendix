@@ -262,7 +262,7 @@ describe('notification flow catalog', () => {
     it('reads the enum from the schema', () => {
       expect(enumTypes).toContain('new_order');
       expect(enumTypes).toContain('notification_flow_attention');
-      expect(enumTypes.length).toBe(111);
+      expect(enumTypes.length).toBe(112);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -418,12 +418,13 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 109 staff flows and 52 customer flows', () => {
+    it('keeps the inventory size of the plan: 110 staff flows and 52 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
-      // notices of the ticket minimum (S8.1) and the 3 live signals (S8.3);
+      // notices of the ticket minimum (S8.1), the 3 live signals (S8.3) and
+      // the suspicious payment receipt QUI-1197 F4 already sends;
       // 31 customer flows plus the 20 messages of the ticket minimum (S8.2)
       // and the rejected payment receipt QUI-1197 already sends.
-      expect(adminFlows).toHaveLength(109);
+      expect(adminFlows).toHaveLength(110);
       expect(customerFlows).toHaveLength(52);
     });
   });
@@ -610,7 +611,9 @@ describe('notification flow catalog', () => {
      */
     const STAFF_SENT_TODAY = [
       'new_order', 'order_status_change', 'order_awaiting_carrier', 'scheduled_order_reminder',
-      'payment_received', 'payment_receipt_submitted', 'payment_late', 'kitchen_ticket_ready',
+      'payment_received', 'payment_receipt_submitted', 'payment_late',
+      // QUI-1197 F4 already sends it from develop: not a new notice, it starts on.
+      'payment_receipt_suspicious', 'kitchen_ticket_ready',
       'table_call_waiter', 'table_request_bill', 'table_request_split', 'qr_table_scan',
       'table_payment_pending', 'table_payment_confirmed', 'table_item_added', 'table_guest_count',
       'customer_queue_new', 'customer_queue_selected', 'customer_queue_consumed',
