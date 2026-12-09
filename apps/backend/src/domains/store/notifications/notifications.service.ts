@@ -120,16 +120,28 @@ export class NotificationsService {
         return null;
       }
       if (flow.recipients) {
-        const chosen = await this.sendToChosenRecipients(
-          store_id,
-          type,
-          title,
-          body,
-          data,
-          flow.recipients,
-          options.dedupe_key,
-          flow,
-        );
+        // A failed read of the chosen roles or of the administrators follows
+        // the same chain as nobody to send to: never lost (r20 H3).
+        let chosen: { delivered: boolean; notification: notifications | null } = {
+          delivered: false,
+          notification: null,
+        };
+        try {
+          chosen = await this.sendToChosenRecipients(
+            store_id,
+            type,
+            title,
+            body,
+            data,
+            flow.recipients,
+            options.dedupe_key,
+            flow,
+          );
+        } catch (error) {
+          this.logger.warn(
+            `[${String(type)}] store ${store_id}: chosen recipients unresolved (${(error as Error)?.message}); sent to the administrators.`,
+          );
+        }
         if (chosen.delivered) {
           pushFloorSignalInstead();
           return chosen.notification;
@@ -138,9 +150,17 @@ export class NotificationsService {
         // store): the store limited who sees it, so it goes to its
         // administrators, and to the whole store only when there is none,
         // never lost (QUI-1196, D193).
+        let admin_ids: number[] = [];
+        try {
+          admin_ids = await this.recipients.adminUserIds(store_id);
+        } catch (error) {
+          this.logger.warn(
+            `[${String(type)}] store ${store_id}: administrators unresolved (${(error as Error)?.message}).`,
+          );
+        }
         const admins = await this.notifyPeople(
           store_id,
-          await this.recipients.adminUserIds(store_id),
+          admin_ids,
           type,
           title,
           body,

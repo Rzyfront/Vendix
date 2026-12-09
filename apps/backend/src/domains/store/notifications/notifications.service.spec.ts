@@ -752,6 +752,36 @@ describe('NotificationsService — createAndBroadcast respeta el flujo de la tie
     expect(result).toEqual(expect.objectContaining({ id: 501 }));
   });
 
+  it('r20 H3: si los roles elegidos no se pueden leer, el aviso va a los administradores', async () => {
+    const { service, create, notify, userIdsByRoles, adminUserIds } = buildService({
+      rows: [{ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [9] } }],
+    });
+    userIdsByRoles.mockRejectedValue(new Error('db down'));
+    adminUserIds.mockResolvedValue([1]);
+    notify.mockResolvedValue([
+      { user_id: 1, status: 'delivered', notification: { id: 778 }, push: true, email: null },
+    ]);
+    const result = await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', { order_id: 1 });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ user_ids: [1] }));
+    expect(create).not.toHaveBeenCalled();
+    expect(result).toEqual({ id: 778 });
+  });
+
+  it('r20 H3: si tampoco se leen los administradores, el aviso va a toda la tienda', async () => {
+    const { service, create, notify, userIdsByRoles, adminUserIds } = buildService({
+      rows: [{ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [] } }],
+    });
+    userIdsByRoles.mockRejectedValue(new Error('db down'));
+    adminUserIds.mockRejectedValue(new Error('db down'));
+    const result = await service.createAndBroadcast(STORE_ID, 'new_order', 'T', 'B', { order_id: 1 });
+    expect(notify).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledWith({
+      data: { store_id: STORE_ID, type: 'new_order', title: 'T', body: 'B', data: { order_id: 1 } },
+    });
+    expect(result).toEqual(expect.objectContaining({ id: 501 }));
+  });
+
   it('destinatarios elegidos que resuelven a una lista vacía: no llama al despachador y difunde', async () => {
     const { service, create, notify } = buildService({
       rows: [{ flow_key: 'new_order', recipients: { role_ids: [3], user_ids: [] } }],
