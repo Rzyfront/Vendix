@@ -29,6 +29,8 @@ export interface ItemNotePreviousRow {
   product_id: number | null;
   product_variant_id: number | null;
   notes?: string | null;
+  /** A cancelled line never lends its note to a new one. */
+  cancelled_at?: Date | string | null;
 }
 
 export function carryOverItemNotes(
@@ -57,7 +59,10 @@ export function carryOverItemNotes(
     if (kept) return kept;
     const key = keyOf(line.product_id, line.product_variant_id);
     const match = previous.find(
-      (row) => !used.has(row) && keyOf(row.product_id, row.product_variant_id) === key,
+      (row) =>
+        !used.has(row) &&
+        row.cancelled_at == null &&
+        keyOf(row.product_id, row.product_variant_id) === key,
     );
     if (match) used.add(match);
     return match;

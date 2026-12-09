@@ -58,6 +58,15 @@ describe('carryOverItemNotes (hotfix G)', () => {
     ).toEqual(['de la fila B', 'de la fila A']);
   });
 
+  it('a cancelled previous line never lends its note', () => {
+    expect(
+      carryOverItemNotes(
+        [{ product_id: 1 }],
+        [{ product_id: 1, product_variant_id: null, notes: 'sin azúcar', cancelled_at: new Date() }],
+      ),
+    ).toEqual([null]);
+  });
+
   it('a new product never inherits a note', () => {
     expect(carryOverItemNotes([{ product_id: 9 }], [prev(1, 'x')])).toEqual([null]);
   });
