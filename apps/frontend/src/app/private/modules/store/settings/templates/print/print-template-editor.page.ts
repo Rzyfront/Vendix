@@ -375,7 +375,7 @@ const NOT_EDITABLE_HERE_NOTE =
     }
 
     @if (isFormat()) {
-      <app-print-library-modal [(isOpen)]="libraryOpen" />
+      <app-print-library-modal [(isOpen)]="libraryOpen" (applied)="onLibraryApplied()" />
     }
 
     <app-print-annex-modal
@@ -751,6 +751,12 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   hasUnsavedChanges(): boolean {
     return this.unsavedChanges();
+  }
+
+  /** «Usar otra plantilla» replaced the draft: a Vex proposal made on the old one is stale. */
+  protected onLibraryApplied(): void {
+    this.vex.reset();
+    this.vexRejection.set('');
   }
 
   protected async open(target: EditorTarget): Promise<void> {

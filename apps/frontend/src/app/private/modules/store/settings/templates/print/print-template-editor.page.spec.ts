@@ -25,6 +25,7 @@ import { PrintGatewayClientService } from '../../../../../../shared/services/pri
 import { VexDesignChatPanelComponent } from '../../../apps/page-builder/vex-design-chat-panel.component';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
+import { PrintLibraryModalComponent } from '../../print-formats/components/print-library-modal/print-library-modal.component';
 import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
 import { TemplateEditorLayoutComponent } from '../shared/template-editor-layout.component';
 import { TemplateHistoryDrawerComponent } from '../shared/template-history-drawer.component';
@@ -559,6 +560,16 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     expect(picker).toBeTruthy();
     expect(picker!.closest('[data-testid="template-editor-preview"]')).toBeTruthy();
     expect(picker!.closest('[data-testid="template-editor-toolbar"]')).toBeNull();
+  });
+
+  it('r9 H17: «Usar otra plantilla» reinicia la sesión de Vex: no queda una propuesta del diseño anterior', async () => {
+    await setup({ formatType: 'quotation' });
+    page()['vex'].proposal.set('Cambio de Vex pendiente');
+    const modal = fixture.debugElement.query(By.directive(PrintLibraryModalComponent));
+    expect(modal).toBeTruthy();
+    (modal.componentInstance as PrintLibraryModalComponent).applied.emit();
+    await settle();
+    expect(page()['vex'].proposal()).toBeNull();
   });
 
   it('r6 H6: si el documento elegido no se pudo leer, la vista previa avisa que muestra datos de ejemplo', async () => {

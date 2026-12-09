@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, model, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, model, output, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
 import { EmptyStateComponent } from '../../../../../../../shared/components/empty-state/empty-state.component';
@@ -99,6 +99,8 @@ const USE_ACTION = { id: 'use', label: 'Usar esta plantilla', icon: 'download' }
   `,
 })
 export class PrintLibraryModalComponent {
+  /** The library template was applied: the editor's draft is another document now. */
+  readonly applied = output<void>();
   readonly isOpen = model<boolean>(false);
   protected readonly facade = inject(PrintFormatsFacade);
   private readonly dialog = inject(DialogService);
@@ -156,7 +158,10 @@ export class PrintLibraryModalComponent {
         cancelText: 'Cancelar',
       });
       if (!confirmed) return;
-      if (await this.facade.cloneTemplate(template.id)) this.isOpen.set(false);
+      if (await this.facade.cloneTemplate(template.id)) {
+        this.applied.emit();
+        this.isOpen.set(false);
+      }
     } finally {
       this.busy.set(false);
     }
