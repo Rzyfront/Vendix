@@ -580,14 +580,15 @@ export class PrintFormatsFacade {
       return;
     }
     try {
-      if (currentStatus) {
-        await firstValueFrom(this.client.deactivateGateway(formatType));
-        this.toast.info('Print Gateway desactivado. Modo estándar activo.');
-      } else {
-        await firstValueFrom(this.client.activateGateway(formatType));
-        this.toast.success('Print Gateway activado para este formato.');
-      }
-      await this.loadFormats();
+      // The response carries the new state: no second request for the list.
+      const result = currentStatus
+        ? await firstValueFrom(this.client.deactivateGateway(formatType))
+        : await firstValueFrom(this.client.activateGateway(formatType));
+      if (currentStatus) this.toast.info('Print Gateway desactivado. Modo estándar activo.');
+      else this.toast.success('Print Gateway activado para este formato.');
+      this.formats.update((rows) =>
+        rows.map((row) => (row.format_type === formatType ? { ...row, gateway_enabled: result.gateway_enabled } : row)),
+      );
       if (this.selectedFormatDetail()?.format_type === formatType) {
         await this.selectFormat(formatType);
       }

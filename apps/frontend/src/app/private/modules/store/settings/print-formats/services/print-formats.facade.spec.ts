@@ -174,6 +174,20 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
     expect(facade.previewConfigError()).toContain('Errores de sintaxis en plantilla');
   });
 
+  it('toggleGateway toma el estado de la respuesta y no vuelve a pedir la lista de formatos', async () => {
+    const row = { format_type: 'quotation', name: 'Cotizacion', category: 'Ventas', is_active: true,
+      gateway_enabled: false, always_active: false } as StorePrintFormatSummary;
+    facade.formats.set([row]);
+    client.activateGateway.and.returnValue(of({ format_type: 'quotation', gateway_enabled: true }));
+    client.listFormats.calls.reset();
+
+    await facade.toggleGateway('quotation', false);
+
+    expect(client.listFormats).not.toHaveBeenCalled();
+    expect(facade.formats()[0].gateway_enabled).toBeTrue();
+    expect(toast.success).toHaveBeenCalled();
+  });
+
   // QUI-1199 (P7): «Activar Print Gateway en la lista» of Configuración → Plantillas.
   it('cambia el Print Gateway solo de los formatos listados que lo necesitan, uno tras otro', async () => {
     const summary = (format_type: string, extra: Partial<StorePrintFormatSummary>) =>
