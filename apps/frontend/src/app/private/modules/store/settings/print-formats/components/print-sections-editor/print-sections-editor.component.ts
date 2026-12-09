@@ -94,20 +94,20 @@ import {
                   type="button"
                   cdkDragHandle
                   [disabled]="readOnly()"
-                  class="p-0.5 rounded text-text-tertiary hover:text-text-primary cursor-grab active:cursor-grabbing touch-none shrink-0"
+                  class="inline-flex items-center justify-center w-6 h-6 rounded text-text-tertiary hover:text-text-primary cursor-grab active:cursor-grabbing touch-none shrink-0"
                   [attr.aria-label]="'Arrastrar ' + (section.title || sectionName(section.type))"
                   title="Arrastra para cambiar el orden"
                 >
                   <app-icon name="grip-vertical" [size]="14"></app-icon>
                 </button>
-                <!-- Move buttons -->
-                <div class="flex flex-col gap-0.5 shrink-0">
+                <!-- Move buttons: 24 px targets side by side (WCAG 2.5.8, r7 H19) -->
+                <div class="flex items-center gap-0.5 shrink-0">
                   <button
                     type="button"
                     (click)="moveSection(idx, -1)"
                     [disabled]="readOnly() || idx === 0"
                     [attr.aria-label]="'Subir el bloque ' + (section.title || sectionName(section.type))"
-                    class="p-0.5 rounded text-text-secondary hover:text-text-primary hover:bg-surface-hover disabled:opacity-20 disabled:pointer-events-none transition cursor-pointer"
+                    class="inline-flex items-center justify-center w-6 h-6 rounded text-text-secondary hover:text-text-primary hover:bg-surface-hover disabled:opacity-20 disabled:pointer-events-none transition cursor-pointer"
                     title="Subir sección"
                   >
                     <app-icon name="chevron-up" [size]="12"></app-icon>
@@ -117,7 +117,7 @@ import {
                     (click)="moveSection(idx, 1)"
                     [disabled]="readOnly() || idx === sections().length - 1"
                     [attr.aria-label]="'Bajar el bloque ' + (section.title || sectionName(section.type))"
-                    class="p-0.5 rounded text-text-secondary hover:text-text-primary hover:bg-surface-hover disabled:opacity-20 disabled:pointer-events-none transition cursor-pointer"
+                    class="inline-flex items-center justify-center w-6 h-6 rounded text-text-secondary hover:text-text-primary hover:bg-surface-hover disabled:opacity-20 disabled:pointer-events-none transition cursor-pointer"
                     title="Bajar sección"
                   >
                     <app-icon name="chevron-down" [size]="12"></app-icon>

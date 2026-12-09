@@ -406,13 +406,14 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     expect(page()['mobileView']()).toBe('edit');
   });
 
-  it('el zoom va de 50 % a 200 %', async () => {
+  // r7 H14: the minimum is 25 % so a letter sheet fits a 360 px phone.
+  it('el zoom va de 25 % a 200 %', async () => {
     await setup({ formatType: 'quotation' });
     facade().setZoom(10);
-    expect(facade().zoomLevel()).toBe(50);
+    expect(facade().zoomLevel()).toBe(25);
     (root().querySelector('[data-testid="print-preview-zoom-in"] button') as HTMLButtonElement).click();
     await settle();
-    expect(facade().zoomLevel()).toBe(60);
+    expect(facade().zoomLevel()).toBe(35);
     facade().setZoom(500);
     expect(facade().zoomLevel()).toBe(200);
   });
@@ -487,6 +488,8 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       expect(isDisabled(label)).withContext(label).toBeTrue();
       expect(title(label)).toContain('Espera a que la vista previa se actualice');
     }
+    // r7 H19: the brief wait stays in the tooltip, it does not flash a note.
+    expect(root().querySelector('[data-testid="print-editor-print-blocked"]')).toBeNull();
     page()['onAction']('print-test');
     page()['onAction']('pdf');
     await settle();
@@ -501,7 +504,13 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       expect(isDisabled(label)).withContext(label).toBeTrue();
       expect(title(label)).toContain('La vista previa no se pudo actualizar');
     }
+    // r7 H19: a lasting reason is visible text, not only a tooltip.
+    expect(root().querySelector('[data-testid="print-editor-print-blocked"]')?.textContent).toContain(
+      'La vista previa no se pudo actualizar',
+    );
     facade().previewConfigError.set(null);
+    await settle();
+    expect(root().querySelector('[data-testid="print-editor-print-blocked"]')).toBeNull();
 
     // 3. Variables mode shows labels, not values.
     client.previewFormat.and.returnValue(of({ ...PREVIEW, html: '<html><body>{{customer.name}}</body></html>' }) as never);

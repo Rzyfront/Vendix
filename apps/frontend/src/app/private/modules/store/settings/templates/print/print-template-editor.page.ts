@@ -308,6 +308,16 @@ const NOT_EDITABLE_HERE_NOTE =
             </p>
           </div>
         }
+        @if (printBlockedNote(); as note) {
+          <div
+            class="mb-2 flex items-start gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
+            role="status"
+            data-testid="print-editor-print-blocked"
+          >
+            <app-icon name="info" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" />
+            <p class="min-w-0 flex-1">«Prueba de impresión» y «Guardar como PDF» están desactivados. {{ note }}</p>
+          </div>
+        }
         <app-print-paper-preview (blockSelected)="onBlockSelected()" />
       </div>
 
@@ -567,6 +577,16 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
       return 'Cambia la vista previa a datos de ejemplo o a un documento real: con variables se imprimirían las etiquetas.';
     }
     return '';
+  });
+
+  /**
+   * The lasting reasons the print actions are off, shown as text (r7 H19): a
+   * `title` is never seen on a touch screen. The brief "wait for the preview"
+   * states stay in the tooltip so the note does not flash while typing.
+   */
+  protected readonly printBlockedNote = computed(() => {
+    if (!this.facade.previewHtml() || this.facade.isPreviewScheduled() || this.facade.isPreviewLoading()) return '';
+    return this.printBlockedReason();
   });
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
