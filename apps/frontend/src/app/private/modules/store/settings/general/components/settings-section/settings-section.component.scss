@@ -21,6 +21,34 @@
   gap: 10px;
   padding: 16px;
   border-bottom: 1px solid var(--color-neutral-200);
+
+  &--toggle {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border-top: 0;
+    border-left: 0;
+    border-right: 0;
+    border-radius: 16px 16px 0 0;
+    cursor: pointer;
+
+    &:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: -2px;
+    }
+  }
+
+  &--collapsed {
+    border-bottom: 0;
+    border-radius: 16px;
+  }
+}
+
+.section-chevron {
+  margin-left: auto;
+  flex-shrink: 0;
+  align-self: center;
+  color: var(--color-text-secondary);
 }
 
 .section-icon {

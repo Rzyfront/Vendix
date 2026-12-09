@@ -230,6 +230,14 @@ export class NotificationsSettingsForm implements OnInit {
 
   /** Panel colapsable con el diagnóstico de «no me llegan las notificaciones». */
   readonly troubleshootOpen = signal(false);
+  /** «Mis preferencias personales»: folded, so it is not taken for the team switches. */
+  readonly personalOpen = signal(false);
+
+  /** Scrolls to the team notices, which hold the switch for everyone. */
+  protected goToTeamNotices(event: Event): void {
+    event.preventDefault();
+    document.getElementById('avisos-administrativos')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   /** Espejo en señal de `sound_muted` para las partes reactivas de la plantilla. */
   readonly soundMuted = signal(false);

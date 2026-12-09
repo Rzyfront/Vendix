@@ -63,22 +63,36 @@
         </app-alert-banner>
       }
 
-      <p class="section-hint mt-4">
-        Solo para tu usuario: elige qué eventos quieres ver en tu campana en
-        tiempo real. No cambia lo que recibe el resto del equipo; eso se configura
-        en cada aviso de «Notificaciones administrativas».
-      </p>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        @for (type of subscriptionTypes(); track type) {
-          <app-setting-toggle
-            [ngModel]="subscriptions()[type]"
-            [ngModelOptions]="{ standalone: true }"
-            [label]="subscriptionMeta[type].label"
-            [description]="subscriptionMeta[type].trigger"
-            (changed)="onSubscriptionToggle(type)"
-          ></app-setting-toggle>
-        }
-      </div>
+      <app-expandable-card [(expanded)]="personalOpen" class="mt-4">
+        <div slot="header" class="help-card-header">
+          <app-icon name="user" [size]="16"></app-icon>
+          <span>Mis preferencias personales</span>
+          <app-badge variant="info" size="xs" badgeStyle="outline">Solo tu campana</app-badge>
+        </div>
+        <p class="section-hint">
+          Solo para tu usuario: elige qué eventos quieres ver en tu campana en
+          tiempo real. No cambia lo que recibe el resto del equipo.
+        </p>
+        <p class="section-hint flex items-start gap-1.5">
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
+          <span>
+            Para apagar un aviso para todo el equipo, búscalo en
+            <a class="personal-link" href="#avisos-administrativos" (click)="goToTeamNotices($event)">Notificaciones administrativas</a>
+            y apágalo allí.
+          </span>
+        </p>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          @for (type of subscriptionTypes(); track type) {
+            <app-setting-toggle
+              [ngModel]="subscriptions()[type]"
+              [ngModelOptions]="{ standalone: true }"
+              [label]="subscriptionMeta[type].label"
+              [description]="subscriptionMeta[type].trigger"
+              (changed)="onSubscriptionToggle(type)"
+            ></app-setting-toggle>
+          }
+        </div>
+      </app-expandable-card>
 
       <app-expandable-card [(expanded)]="troubleshootOpen" class="mt-4">
         <div slot="header" class="help-card-header">

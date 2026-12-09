@@ -58,11 +58,14 @@ const TABS: ScrollableTab[] = [
       />
 
       <div [hidden]="active() !== 'admin'">
+        <!-- Folded by default: the search and filters of the notices stay at the top (ticket §1.2). -->
         <app-settings-section
           anchorId="section-notifications"
           icon="sliders-horizontal"
           iconTone="purple"
           title="Preferencias generales"
+          [collapsible]="true"
+          [expanded]="false"
           hint="Sonido por defecto, silencio y volumen, correo al personal y tus preferencias personales. Tus preferencias personales se guardan al instante; los ajustes de toda la tienda, con «Guardar Cambios».">
           <app-notifications-settings-form
             [settings]="store.settings().notifications"
