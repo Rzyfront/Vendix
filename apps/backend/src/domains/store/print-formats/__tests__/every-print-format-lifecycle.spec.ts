@@ -1,5 +1,5 @@
 import { Test } from '@nestjs/testing';
-import { print_format_type_enum } from '@prisma/client';
+import { Prisma, print_format_type_enum } from '@prisma/client';
 import { SYSTEM_PRINT_TEMPLATES } from '../../../../../prisma/seeds/print-templates.seed';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -179,7 +179,12 @@ describe('Cada plantilla de impresión de fábrica: crear, editar, guardar y res
 
     await expect(service.resetStoreFormatToDefault(STORE_ID, formatType)).resolves.toMatchObject({ success: true });
 
-    expect(storePrisma.store_print_format_configs.delete).toHaveBeenCalledWith({ where: { id: existing.id } });
+    // Only the design goes back to the system template: the switches stay.
+    expect(storePrisma.store_print_format_configs.delete).not.toHaveBeenCalled();
+    expect(storePrisma.store_print_format_configs.update).toHaveBeenCalledWith({
+      where: { id: existing.id },
+      data: { template_id: null, overrides: Prisma.DbNull },
+    });
     expect(versions.record).toHaveBeenCalledWith(
       expect.objectContaining({
         channel: 'print',

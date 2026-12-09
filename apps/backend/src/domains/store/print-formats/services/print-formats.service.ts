@@ -618,9 +618,15 @@ export class PrintFormatsService {
     });
 
     await this.versions.captureOriginal('print', formatType, printFormatSnapshot(existing));
+    // Only the design goes back to the system template. The row stays, with
+    // its switches: a format the store turned off (`is_active=false`) or sent
+    // through the gateway must not come back on because the design was reset,
+    // and the factory version only records the design (`template_id`,
+    // `overrides`), so restoring it could not bring those switches back.
     if (existing) {
-      await this.storePrisma.store_print_format_configs.delete({
+      await this.storePrisma.store_print_format_configs.update({
         where: { id: existing.id },
+        data: { template_id: null, overrides: Prisma.DbNull },
       });
     }
 

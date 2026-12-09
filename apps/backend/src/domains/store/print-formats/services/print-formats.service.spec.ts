@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrintFormatsService, ALL_FORMAT_TYPES } from './print-formats.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -684,14 +685,28 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       });
     });
 
-    it('restaurar de fábrica borra la configuración y guarda versión «factory» con lo anterior', async () => {
-      const previous = { id: 1, template_id: 9, overrides: { styles: { font_size: 11 } } };
+    it('restaurar de fábrica vuelve el diseño al de sistema, conserva los interruptores y guarda versión «factory» con lo anterior', async () => {
+      const previous = {
+        id: 1,
+        template_id: 9,
+        overrides: { styles: { font_size: 11 } },
+        is_active: false,
+        gateway_enabled: true,
+      };
       const prisma = buildStorePrismaStub({ findFirstConfig: previous });
       const service = await build(prisma);
 
       await service.resetStoreFormatToDefault(10, 'pos_sale_ticket');
 
-      expect(prisma.store_print_format_configs.delete).toHaveBeenCalledWith({ where: { id: 1 } });
+      // r8 H7 · a format the store turned off stays off: only the design is reset.
+      expect(prisma.store_print_format_configs.delete).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { template_id: null, overrides: Prisma.DbNull },
+      });
+      const data = prisma.store_print_format_configs.update.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('is_active');
+      expect(data).not.toHaveProperty('gateway_enabled');
       expect(versionsOf(service).record).toHaveBeenCalledWith({
         channel: 'print',
         ref: 'pos_sale_ticket',
