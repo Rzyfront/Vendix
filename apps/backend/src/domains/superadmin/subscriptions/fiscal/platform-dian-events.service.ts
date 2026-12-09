@@ -64,6 +64,14 @@ export const PLATFORM_DIAN_EVENT_SOURCE = {
 
 const PLATFORM_INVOICE_SOURCE = 'platform_invoice';
 
+/**
+ * Events this card tracks: the acceptance cycle 030-034. Each happens at most
+ * once per invoice, which is what the (transmission, event_code) unique key
+ * assumes. Repeatable RADIAN events (endorsements 037-039, limitations…) do not
+ * apply to platform invoices — they are not traded — and are not stored.
+ */
+const ACCEPTANCE_CYCLE_CODES = new Set(['030', '031', '032', '033', '034']);
+
 /** DIAN `StatusCode` of an answered, successful query. */
 const DIAN_STATUS_OK = '00';
 
@@ -549,6 +557,7 @@ export class PlatformDianEventsService {
 
     const now = new Date();
     for (const event of query.events) {
+      if (!ACCEPTANCE_CYCLE_CODES.has(event.event_code)) continue;
       const event_date = event.event_date ? new Date(`${event.event_date}T00:00:00.000Z`) : null;
       await this.prisma.withoutScope().platform_dian_events.upsert({
         where: {

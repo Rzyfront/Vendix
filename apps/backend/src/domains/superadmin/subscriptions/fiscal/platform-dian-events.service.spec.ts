@@ -267,6 +267,17 @@ describe('PlatformDianEventsService (QUI-1188)', () => {
       expect(result.last_synced_at).toEqual(new Date('2026-12-15T15:00:00Z'));
     });
 
+    it('stores only the acceptance-cycle events 030-034 (one row per code)', async () => {
+      const { svc, prisma, rows } = build({
+        query: dianEvents(['030', '2026-12-01'], ['037', '2026-12-02'], ['045', '2026-12-03']),
+      });
+
+      await svc.syncFromDian(7);
+
+      expect(prisma.platform_dian_events.upsert).toHaveBeenCalledTimes(1);
+      expect(rows.map((r) => r.event_code)).toEqual(['030']);
+    });
+
     it('a second sync updates instead of duplicating', async () => {
       const { svc, rows } = build({ query: dianEvents(['030', '2026-12-01']) });
 
