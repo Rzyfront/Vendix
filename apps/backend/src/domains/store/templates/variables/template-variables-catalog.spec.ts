@@ -124,6 +124,13 @@ describe('Validación de variables de impresión', () => {
     ).toEqual([]);
   });
 
+  it('r11 H1 · una condición de 100 000 espacios se revisa en tiempo lineal', () => {
+    const started = Date.now();
+    invalid('{{#if' + ' '.repeat(100_000) + 'x y}}A{{/if}}');
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(invalid('{{#if ! store.name}}A{{/if}}{{#if  !store.name }}B{{/if}}')).toEqual([]);
+  });
+
   it('r9 H3 · {{else}} fuera de un {{#if}} o repetido en el mismo {{#if}} se marca antes de guardar', () => {
     expect(invalid('{{#each items}}{{product_name}}{{else}}Sin productos{{/each}}').map((i) => i.message)).toEqual([
       STRAY_ELSE_MESSAGE,

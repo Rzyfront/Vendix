@@ -306,7 +306,9 @@ export function findInvalidPrintVariables(
       openEach++;
       continue;
     }
-    const condition = /^#if\s+!?\s*(\S+)$/.exec(body);
+    // `(?:!\s*)?`, not `!?\s*`: the spaces after `#if` must not be readable two
+    // ways, or a blank condition costs O(n^2) (QUI-1199).
+    const condition = /^#if\s+(?:!\s*)?(\S+)$/.exec(body);
     if (condition) {
       if (ifOpenInCurrentEach()) {
         issues.push(issue(field, text, at, match[0], NESTED_IF_MESSAGE));

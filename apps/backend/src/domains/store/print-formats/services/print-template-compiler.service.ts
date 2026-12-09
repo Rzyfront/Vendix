@@ -21,10 +21,15 @@ interface TagSyntax {
   listsAsText: boolean;
 }
 
-/** QUI-1199: tags may carry spaces inside the braces (`{{ #if x }}`). */
+/**
+ * QUI-1199: tags may carry spaces inside the braces (`{{ #if x }}`). No two
+ * adjacent quantifiers may match the same spaces (`\s+` then `!?\s*` did):
+ * the engine would retry every split and a tag of blank condition would cost
+ * O(n^2) on every compile, preview included.
+ */
 const SPACED_TAGS: TagSyntax = {
   each: /\{\{\s*#each\s+([a-zA-Z0-9_.]+)\s*\}\}([\s\S]*?)\{\{\s*\/each\s*\}\}/g,
-  if: /\{\{\s*#if\s+(!?\s*[a-zA-Z0-9_.]+)\s*\}\}([\s\S]*?)(?:\{\{\s*else\s*\}\}([\s\S]*?))?\{\{\s*\/if\s*\}\}/g,
+  if: /\{\{\s*#if\s+(!\s*[a-zA-Z0-9_.]+|[a-zA-Z0-9_.]+)\s*\}\}([\s\S]*?)(?:\{\{\s*else\s*\}\}([\s\S]*?))?\{\{\s*\/if\s*\}\}/g,
   raw: /\{\{\{\s*([@a-zA-Z0-9_.]+)\s*\}\}\}/g,
   helper: /\{\{\s*(money|date|upper|lower|raw)\s+([@a-zA-Z0-9_.]+)\s*\}\}/g,
   token: /\{\{\s*([@a-zA-Z0-9_.]+)\s*\}\}/g,
@@ -91,13 +96,13 @@ export class PrintTemplateCompilerService {
     }
 
     // Verificar bloques if / each no cerrados
-    const ifOpens = (template.match(/\{\{\s*#if\s+[^}]+\}\}/g) || []).length;
+    const ifOpens = (template.match(/\{\{\s*#if\s[^}]+\}\}/g) || []).length;
     const ifCloses = (template.match(/\{\{\s*\/if\s*\}\}/g) || []).length;
     if (ifOpens !== ifCloses) {
       errors.push(`Bloques {{#if}} abiertos (${ifOpens}) no coinciden con cierres {{/if}} (${ifCloses})`);
     }
 
-    const eachOpens = (template.match(/\{\{\s*#each\s+[^}]+\}\}/g) || []).length;
+    const eachOpens = (template.match(/\{\{\s*#each\s[^}]+\}\}/g) || []).length;
     const eachCloses = (template.match(/\{\{\s*\/each\s*\}\}/g) || []).length;
     if (eachOpens !== eachCloses) {
       errors.push(`Bloques {{#each}} abiertos (${eachOpens}) no coinciden con cierres {{/each}} (${eachCloses})`);
@@ -118,8 +123,8 @@ export class PrintTemplateCompilerService {
     if (this.hasUnclosedTag(template)) return false;
     const count = (pattern: RegExp) => (template.match(pattern) || []).length;
     return (
-      count(/\{\{#if\s+[^}]+\}\}/g) === count(/\{\{\/if\}\}/g) &&
-      count(/\{\{#each\s+[^}]+\}\}/g) === count(/\{\{\/each\}\}/g)
+      count(/\{\{#if\s[^}]+\}\}/g) === count(/\{\{\/if\}\}/g) &&
+      count(/\{\{#each\s[^}]+\}\}/g) === count(/\{\{\/each\}\}/g)
     );
   }
 
@@ -249,10 +254,15 @@ export class PrintTemplateCompilerService {
         );
       if (out === before) break;
     }
+    // `(?<!\s)` and `\b`: a match starts only at the first space of a run and
+    // at the start of a word. Without them every space (or every `on` of
+    // `onon…`) retried the whole run: O(n^2) on any long blank stretch, which
+    // any preview could send (QUI-1199). A handler is a whole attribute name,
+    // so `\bon` still finds every one (`<img/onerror=`, `"onload=`).
     out = out
-      .replace(/\s*\bsrcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/\s*on\w+\s*=\s*(['"]).*?\1/gi, '')
-      .replace(/\s*on\w+\s*=\s*[^>\s]+/gi, '')
+      .replace(/(?<!\s)\s*\bsrcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/(?<!\s)\s*\bon\w+\s*=\s*(['"]).*?\1/gi, '')
+      .replace(/(?<!\s)\s*\bon\w+\s*=\s*[^>\s]+/gi, '')
       .replace(
         /([\s/](?:href|src|action|formaction|xlink:href|data|poster|background|srcset)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
         (whole, _head: string, dq?: string, sq?: string, bare?: string) =>

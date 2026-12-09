@@ -128,6 +128,27 @@ describe('PrintTemplateCompilerService', () => {
       expect(res.compiled).toBe(tpl);
     });
 
+    it('r11 H1 · un «{{#if}}» de 100 000 espacios sin condición compila en menos de 200 ms y sale como texto', () => {
+      const tpl = '{{#if ' + ' '.repeat(100_000) + '}}x{{/if}}';
+      const started = Date.now();
+      const res = service.compile(tpl, data);
+      expect(Date.now() - started).toBeLessThan(200);
+      expect(res.compiled).toBe(tpl);
+    });
+
+    it('r11 H1 · validateSyntax cuenta en tiempo lineal las aperturas de 100 000 espacios sin cerrar', () => {
+      const started = Date.now();
+      const result = service.validateSyntax('{{#if ' + ' '.repeat(100_000) + '{{#each ' + ' '.repeat(100_000));
+      expect(Date.now() - started).toBeLessThan(200);
+      expect(result.valid).toBe(false);
+    });
+
+    it('r11 H1 · la condición se lee igual que antes: «!x», «! x» y «x» con espacios', () => {
+      expect(service.compile('{{#if ! show }}A{{else}}B{{/if}}|{{ #if  !show}}C{{/if}}|{{#if store.name }}D{{/if}}', data).compiled).toBe(
+        'B||D',
+      );
+    });
+
     it('r8 H8 · lo que ya fallaba antes sigue fallando: «{{#if}}» compacto sin cerrar', () => {
       expect(() => service.compile('<p>{{#if show}}Hola</p>', data)).toThrow(VendixHttpException);
     });
@@ -246,6 +267,24 @@ describe('PrintTemplateCompilerService', () => {
       expect(out).not.toMatch(/data:text\/html/i);
       expect(out).not.toMatch(/href\s*=|formaction\s*=/i);
       expect(out).toContain('x');
+    });
+
+    it.each([
+      ['after a space', '<img src="a.png" onerror="alert(1)">', '<img src="a.png">'],
+      ['after a slash', '<img/onerror=alert(1)>', '<img/>'],
+      ['after a quote', '<svg"onload=\'alert(1)\'>', '<svg">'],
+      ['srcdoc', '<p srcdoc="x">y</p>', '<p>y</p>'],
+    ])('r11 H1 · strips an inline handler %s as before', (_name, template, expected) => {
+      expect(compile(template)).toBe(expected);
+    });
+
+    it('r11 H1 · long blank stretches and «onon…» text sanitize in linear time', () => {
+      const blank = '<p>' + ' '.repeat(100_000) + 'x</p>';
+      const onon = '<p>' + 'on'.repeat(50_000) + '</p>';
+      const started = Date.now();
+      expect(compile(blank)).toBe(blank);
+      expect(compile(onon)).toBe(onon);
+      expect(Date.now() - started).toBeLessThan(200);
     });
 
     it('a template with an unclosed <embed> keeps the content that follows', () => {
