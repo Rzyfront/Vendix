@@ -7,6 +7,7 @@ import { EmailBrandingService } from '../../../email/services/email-branding.ser
 import { CustomerNoticeEmailService, type CustomerNotice } from './customer-notice-email.service';
 import type { TemplateContextRefs, TemplateRecipient } from './template-flows.types';
 import { NotificationFlowPolicyService } from '../notifications/flows/notification-flow-policy.service';
+import { getNotificationFlow } from '../notifications/flows/notification-flow-catalog';
 import {
   formatStoreDate,
   formatStoreTime,
@@ -14,6 +15,12 @@ import {
 } from '../../../common/utils/store-timezone.util';
 
 const CLAIM_TTL_SECONDS = 60 * 24 * 60 * 60;
+/**
+ * «Es tu turno» once per entry within this window: a turn reassigned to the
+ * same person does not repeat the (paid) WhatsApp, while an entry served
+ * again later still gets its notice.
+ */
+const QUEUE_TURN_CLAIM_TTL_SECONDS = 10 * 60;
 const LOCAL_CLAIMS_MAX = 10_000;
 
 interface StoreEvent {
@@ -128,13 +135,17 @@ export class CustomerNoticesListener {
           id: true,
           order_number: true,
           customer_id: true,
+          contact_email: true,
           delivery_type: true,
           shipping_method: { select: { type: true } },
         },
       });
-      if (!order?.customer_id) return;
+      // A guest order has no account but its contact email: the order
+      // templates (`template-flow-triggers.listener.ts`) already write there,
+      // and «Listo para recoger» replaces «Pedido enviado» for it too.
+      if (!order || (!order.customer_id && !order.contact_email?.trim())) return;
       const context = { order_id: order.id, customer_id: order.customer_id };
-      const recipient = { customer_id: order.customer_id };
+      const recipient = { customer_id: order.customer_id, email: order.contact_email };
 
       if (event.new_state === 'processing') {
         if (!(await this.claim(`order_processing:${event.store_id}:${order.id}`))) return;
@@ -520,6 +531,8 @@ export class CustomerNoticesListener {
         select: { id: true, position: true, first_name: true, last_name: true, email: true, phone: true, customer_id: true },
       });
       if (!entry || (!entry.email?.trim() && !entry.phone?.trim())) return;
+      const ttl = flow_key === NOTICE_FLOW.queue_your_turn ? QUEUE_TURN_CLAIM_TTL_SECONDS : CLAIM_TTL_SECONDS;
+      if (!(await this.claim(`${flow_key}:${event.store_id}:${entry.id}`, ttl))) return;
       await this.notify(
         event.store_id,
         flow_key,
@@ -581,14 +594,17 @@ export class CustomerNoticesListener {
 
   /**
    * The store has the flow off: nothing to read nor to claim. If the flow
-   * cannot be read the notice goes on, and the sender applies the gate again.
+   * cannot be read, its catalog default decides, the same rule the sender
+   * applies (`CustomerFlowSenderService.send`): a flow that starts off sends
+   * nothing, so it must not spend the claim of the case either.
    */
   private async flowOff(storeId: number, flow_key: string): Promise<boolean> {
     try {
       return !(await this.flowPolicy.resolveFlow(storeId, flow_key)).enabled;
     } catch (error) {
       this.logger.warn(`Flow ${flow_key} of store ${storeId} not resolved: ${(error as Error)?.message ?? error}`);
-      return false;
+      const flow = getNotificationFlow(flow_key);
+      return !flow || !(flow.lock !== null || flow.defaults.enabled);
     }
   }
 
@@ -602,9 +618,9 @@ export class CustomerNoticesListener {
   }
 
   /** First caller of a key wins (`SET NX`); in-process set when Redis does not answer. */
-  private async claim(key: string): Promise<boolean> {
+  private async claim(key: string, ttlSeconds = CLAIM_TTL_SECONDS): Promise<boolean> {
     try {
-      return (await this.redis.set(`customer-notice:${key}`, '1', 'EX', CLAIM_TTL_SECONDS, 'NX')) === 'OK';
+      return (await this.redis.set(`customer-notice:${key}`, '1', 'EX', ttlSeconds, 'NX')) === 'OK';
     } catch (error) {
       this.logger.warn(`Redis claim failed (${key}), using local fallback: ${(error as Error).message}`);
       if (this.localClaims.has(key)) return false;

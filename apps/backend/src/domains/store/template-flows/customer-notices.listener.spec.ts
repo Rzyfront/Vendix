@@ -131,6 +131,34 @@ describe('CustomerNoticesListener · pedidos y pagos', () => {
     expect(home.notices.notify).not.toHaveBeenCalled();
   });
 
+  it('un pedido de invitado para recoger avisa que está listo al correo de contacto del pedido', async () => {
+    const guest = build();
+    guest.prisma.orders.findFirst.mockResolvedValue({
+      id: 31, order_number: 'ORD-31', customer_id: null, contact_email: 'invitado@test.co', delivery_type: 'pickup', shipping_method: null,
+    });
+    await guest.listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'processing', new_state: 'shipped' });
+    expect(lastCall(guest.notices)).toMatchObject({
+      flow_key: 'order_ready_for_pickup',
+      recipient: { customer_id: null, email: 'invitado@test.co' },
+      context: { order_id: 31, customer_id: null },
+    });
+
+    const processing = build();
+    processing.prisma.orders.findFirst.mockResolvedValue({
+      id: 31, order_number: 'ORD-31', customer_id: null, contact_email: 'invitado@test.co', delivery_type: 'pickup', shipping_method: null,
+    });
+    await processing.listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'pending_payment', new_state: 'processing' });
+    expect(lastCall(processing.notices)).toMatchObject({ flow_key: 'order_processing', recipient: { email: 'invitado@test.co' } });
+
+    const nobody = build();
+    nobody.prisma.orders.findFirst.mockResolvedValue({
+      id: 31, order_number: 'ORD-31', customer_id: null, contact_email: '  ', delivery_type: 'pickup', shipping_method: null,
+    });
+    await nobody.listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'processing', new_state: 'shipped' });
+    expect(nobody.notices.notify).not.toHaveBeenCalled();
+    expect(nobody.redis.set).not.toHaveBeenCalled();
+  });
+
   it('un pedido entregado pide la reseña con el enlace del pedido público, y sin enlace no envía', async () => {
     const ok = build();
     ok.prisma.invoice_data_requests.findFirst.mockResolvedValue({ token: 'tok-abc' });
@@ -377,6 +405,15 @@ describe('CustomerNoticesListener · membresías, cola y factura', () => {
     expect(lastCall(next.notices)).toMatchObject({ flow_key: 'queue_your_turn' });
   });
 
+  it('«Es tu turno» no se repite si se vuelve a llamar la misma fila en poco tiempo', async () => {
+    const { listener, notices, redis } = build();
+    redis.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+    await listener.onQueueEntrySelected({ store_id: STORE, entry_id: 12 });
+    await listener.onQueueEntrySelected({ store_id: STORE, entry_id: 12 });
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+    expect(redis.set).toHaveBeenCalledWith('customer-notice:queue_your_turn:7:12', '1', 'EX', 600, 'NX');
+  });
+
   it('una fila de la cola sin correo ni teléfono no envía nada', async () => {
     const { listener, prisma, notices } = build();
     prisma.customer_queue.findFirst.mockResolvedValue({ id: 12, position: 1, first_name: 'A', last_name: 'B', email: null, phone: null, customer_id: null });
@@ -457,12 +494,15 @@ describe('CustomerNoticesListener · flujo apagado', () => {
     expect(notices.notify).not.toHaveBeenCalled();
   });
 
-  it('si el flujo no se puede leer, sigue y el remitente decide', async () => {
-    const { listener, notices, flowPolicy } = build();
+  it('si el flujo no se puede leer, decide su valor del catálogo: un aviso nuevo nace apagado y no gasta la clave', async () => {
+    const { listener, notices, flowPolicy, redis, prisma } = build();
     flowPolicy.resolveFlow.mockRejectedValue(new Error('redis down'));
     await listener.onPaymentFailed({
       store_id: STORE, order_id: 31, order_number: 'ORD-31', payment_id: 8, amount: 50000, reason: 'declined', customer_id: 5,
     });
-    expect(notices.notify).toHaveBeenCalledTimes(1);
+    await listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'pending_payment', new_state: 'processing' });
+    expect(prisma.orders.findFirst).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(notices.notify).not.toHaveBeenCalled();
   });
 });
