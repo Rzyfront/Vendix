@@ -281,6 +281,9 @@ export class CustomerFlowSenderService {
         context: request.context,
         source: `${binding.scope}:${binding.scope_ref}`,
         required_tokens: request.required_tokens,
+        // Only templates assigned from the flows screen; order and product
+        // assignments keep sending as before (§7.1).
+        strict_links: binding.scope === 'notification_flow',
       });
     } catch (error) {
       const reason = (error as Error)?.message ?? String(error);

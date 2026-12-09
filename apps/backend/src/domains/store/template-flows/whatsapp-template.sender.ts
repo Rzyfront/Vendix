@@ -150,12 +150,14 @@ export class WhatsappTemplateSender implements TemplateSender {
     if (fresh !== 'OK') return fail('duplicate');
 
     // A link button whose data this customer lacks would carry the fallback
-    // phrase in its URL: the message is not sent (the flow still sends its email).
+    // phrase in its URL: a template of the notification flows is not sent
+    // (the flow still sends its email). Assignments that existed before the
+    // flows keep sending as they did (§7.1).
     const params = buildWaTemplateSendParameters(
       template.components,
       template.variable_bindings,
       (token) => readTemplateToken(data, token),
-      { strict_links: true },
+      { strict_links: request.strict_links === true },
     );
     if (params.missing_link) {
       await this.redis.del(dedupeKey).catch(() => undefined);

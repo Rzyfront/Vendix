@@ -166,15 +166,33 @@ describe('WhatsappTemplateSender', () => {
       buttons: [{ type: 'URL', text: 'Ver', url: 'https://tienda.co/{{1}}', example: 'https://tienda.co/demo' }],
     });
     const bindings = { header: '', body: ['customer.first_name'], buttons: ['order.number'] };
+    const strict = { strict_links: true, source: 'notification_flow:account_welcome' };
     const missing = setup({ row: template({ components: withLink, variable_bindings: bindings }) });
     missing.tokens.resolve.mockResolvedValue({ customer: { first_name: 'María', phone: '300 123 4567' } });
-    expect(await missing.sender.send(request())).toMatchObject({ sent: false, reason: 'missing_link_value' });
+    expect(await missing.sender.send(request(strict))).toMatchObject({ sent: false, reason: 'missing_link_value' });
     expect(missing.created).toHaveLength(0);
     expect(missing.redis.del).toHaveBeenCalled();
 
     const present = setup({ row: template({ components: withLink, variable_bindings: bindings }) });
-    expect(await present.sender.send(request())).toMatchObject({ sent: true });
+    expect(await present.sender.send(request(strict))).toMatchObject({ sent: true });
     expect(present.created[0].template_variables.buttons).toEqual([{ index: 0, sub_type: 'url', value: 'ORD-77' }]);
+  });
+
+  it('§7.1: an assignment that existed before the flows still sends a link button without its data, as before', async () => {
+    const withLink = toWaTemplateComponents({
+      name: 'pedido',
+      language: 'es',
+      category: 'UTILITY',
+      header: null,
+      body: { text: 'Hola {{1}}.', examples: ['Ana'] },
+      footer: null,
+      buttons: [{ type: 'URL', text: 'Ver', url: 'https://tienda.co/{{1}}', example: 'https://tienda.co/demo' }],
+    });
+    const bindings = { header: '', body: ['customer.first_name'], buttons: ['order.number'] };
+    const legacy = setup({ row: template({ components: withLink, variable_bindings: bindings }) });
+    legacy.tokens.resolve.mockResolvedValue({ customer: { first_name: 'María', phone: '300 123 4567' } });
+    expect(await legacy.sender.send(request())).toMatchObject({ sent: true });
+    expect(legacy.created).toHaveLength(1);
   });
 
   it('skips a template that is not approved, or one Vendix cannot fill', async () => {

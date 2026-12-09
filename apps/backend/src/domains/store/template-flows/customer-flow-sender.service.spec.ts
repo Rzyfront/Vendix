@@ -433,6 +433,23 @@ describe('CustomerFlowSenderService', () => {
       expect((await send(normal.sender, 'account_welcome')).whatsapp).toEqual({ sent: true, channel: 'whatsapp' });
     });
 
+    it('§7.1: solo las plantillas de los flujos exigen el dato de un botón de enlace; las de pedido siguen como antes', async () => {
+      const flowTemplate = build({
+        flows: [{ flow_key: 'account_welcome', whatsapp_enabled: true }],
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+      });
+      await send(flowTemplate.sender, 'account_welcome');
+      expect(flowTemplate.dispatch.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'whatsapp', source: 'notification_flow:account_welcome', strict_links: true }),
+      );
+
+      const orderTemplate = build({ whatsappAssignment: { store_id: STORE, template_id: 21 } });
+      await send(orderTemplate.sender, 'order_shipped');
+      expect(orderTemplate.dispatch.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'whatsapp', strict_links: false }),
+      );
+    });
+
     it('plantilla aún en revisión (PENDING): se salta en silencio y vuelve a salir cuando Meta la aprueba', async () => {
       const pending = build({
         whatsappAssignment: { store_id: STORE, template_id: 21 },
