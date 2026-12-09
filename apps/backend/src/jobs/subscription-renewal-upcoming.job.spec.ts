@@ -25,18 +25,30 @@ describe('SubscriptionRenewalUpcomingJob', () => {
     storesOn: number[] | null = null,
   ) => {
     const findMany = jest.fn().mockResolvedValue(rows);
-    const findFirst = jest.fn(async ({ where }: any) =>
-      existing.has(where.AND[0].data.equals) ? { id: 1 } : null,
+    // Bell rows already written for the subscriptions in `existing`, as the job writes their data.
+    const noticesFindMany = jest.fn(async ({ where }: any) =>
+      rows
+        .filter((sub) => existing.has(sub.id) && where.store_id.in.includes(sub.store_id))
+        .map((sub) => ({
+          store_id: sub.store_id,
+          data: { subscription_id: sub.id, period_end: sub.current_period_end.toISOString() },
+        })),
     );
     const prisma: any = {
-      withoutScope: () => ({ store_subscriptions: { findMany }, notifications: { findFirst } }),
+      withoutScope: () => ({ store_subscriptions: { findMany }, notifications: { findMany: noticesFindMany } }),
     };
     const notifications: any = { createAndBroadcast: jest.fn().mockResolvedValue({ id: 1 }) };
     const policy: any = {
       resolveFlow: jest.fn(async (store_id: number) => ({ enabled: flows[store_id] ?? false })),
       storesWithFlowsOn: jest.fn(async () => storesOn),
     };
-    return { job: new SubscriptionRenewalUpcomingJob(prisma, notifications, policy), findMany, notifications, policy };
+    return {
+      job: new SubscriptionRenewalUpcomingJob(prisma, notifications, policy),
+      findMany,
+      noticesFindMany,
+      notifications,
+      policy,
+    };
   };
 
   it('notifies an active subscription whose period ends within 3 days, once per period', async () => {
@@ -71,6 +83,25 @@ describe('SubscriptionRenewalUpcomingJob', () => {
     expect(await job.run(NOW)).toBe(0);
     expect(findMany).not.toHaveBeenCalled();
     expect(policy.resolveFlow).not.toHaveBeenCalled();
+  });
+
+  it('reads what was already announced once per page, only in stores with the flow on', async () => {
+    const { job, noticesFindMany, policy } = make([sub(1, 7), sub(2, 7), sub(3, 8)], { 7: true, 8: false }, new Set([1]));
+    expect(await job.run(NOW)).toBe(1);
+    expect(noticesFindMany).toHaveBeenCalledTimes(1);
+    expect(noticesFindMany.mock.calls[0][0].where.store_id).toEqual({ in: [7] });
+    // The flow is resolved once per store of the page, not per subscription.
+    expect(policy.resolveFlow).toHaveBeenCalledTimes(2);
+  });
+
+  it('a store whose flow cannot be read announces nothing and the run goes on', async () => {
+    const { job, notifications, policy } = make([sub(1, 7), sub(2, 8)], { 7: true, 8: true });
+    policy.resolveFlow.mockImplementation(async (store_id: number) => {
+      if (store_id === 7) throw new Error('redis');
+      return { enabled: true };
+    });
+    expect(await job.run(NOW)).toBe(1);
+    expect(notifications.createAndBroadcast.mock.calls[0][0]).toBe(8);
   });
 
   it('skips stores that have the flow off', async () => {

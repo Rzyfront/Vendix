@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { notification_type_enum, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
+import { announcedNoticeKeys, noticeKey } from './flow-notice-dedupe';
 import { NotificationsService } from '../domains/store/notifications/notifications.service';
 import {
   EffectiveNotificationFlow,
@@ -88,6 +89,10 @@ export class BatchExpiryNotifierJob {
         ...(after !== undefined && { cursor: { id: after }, skip: 1 }),
       });
 
+      // One lookup per page of what was already announced: a notice for a
+      // batch is created at most BATCH_EXPIRING_DAYS before its expiration.
+      const announced = await this.announcedInPage(client, flows, batches);
+
       for (const batch of batches) {
         try {
           const store_id = batch.products?.store_id;
@@ -100,18 +105,7 @@ export class BatchExpiryNotifierJob {
           if (!flow) continue;
 
           const expiration = batch.expiration_date.toISOString();
-          const existing = await client.notifications.findFirst({
-            where: {
-              store_id,
-              type: FLOW_KEY as notification_type_enum,
-              AND: [
-                { data: { path: ['batch_id'], equals: batch.id } },
-                { data: { path: ['expiration_date'], equals: expiration } },
-              ],
-            },
-            select: { id: true },
-          });
-          if (existing) continue;
+          if (announced.has(noticeKey(store_id, batch.id, expiration))) continue;
 
           const result = await this.notifications.createAndBroadcast(
             store_id,
@@ -143,6 +137,25 @@ export class BatchExpiryNotifierJob {
       after = batches[batches.length - 1].id;
     }
     return notified;
+  }
+
+  /** Batches of the page already announced, in the stores whose flow sends something. */
+  private async announcedInPage(
+    client: ReturnType<GlobalPrismaService['withoutScope']>,
+    flows: Map<number, EffectiveNotificationFlow | null>,
+    batches: ReadonlyArray<{ expiration_date: Date | null; products: { store_id: number } | null }>,
+  ): Promise<Set<string>> {
+    const stores: number[] = [];
+    let earliest: number | null = null;
+    for (const batch of batches) {
+      const store_id = batch.products?.store_id;
+      if (!store_id || !batch.expiration_date) continue;
+      if (!stores.includes(store_id) && (await this.flowOf(flows, store_id))) stores.push(store_id);
+      earliest = Math.min(earliest ?? Infinity, batch.expiration_date.getTime());
+    }
+    if (!stores.length || earliest === null) return new Set();
+    const since = new Date(earliest - (BATCH_EXPIRING_DAYS + 1) * DAY_MS);
+    return announcedNoticeKeys(client, FLOW_KEY, stores, since, 'batch_id', 'expiration_date');
   }
 
   /** The flow of a store, read once per run; `null` when it would send nothing there. */

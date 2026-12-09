@@ -30,12 +30,17 @@ describe('BatchExpiryNotifierJob', () => {
     stores: number[] | null = null,
   ) => {
     const findMany = jest.fn().mockResolvedValue(rows);
-    const findFirst = jest.fn(async ({ where }: any) => {
-      const batch_id = where.AND[0].data.equals;
-      return existing.has(batch_id) ? { id: 1 } : null;
-    });
+    // Bell rows already written for the batches in `existing`, as the job writes their data.
+    const noticesFindMany = jest.fn(async ({ where }: any) =>
+      rows
+        .filter((b) => existing.has(b.id) && where.store_id.in.includes(b.products.store_id))
+        .map((b) => ({
+          store_id: b.products.store_id,
+          data: { batch_id: b.id, expiration_date: b.expiration_date.toISOString() },
+        })),
+    );
     const prisma: any = {
-      withoutScope: () => ({ inventory_batches: { findMany }, notifications: { findFirst } }),
+      withoutScope: () => ({ inventory_batches: { findMany }, notifications: { findMany: noticesFindMany } }),
     };
     const notifications: any = { createAndBroadcast: jest.fn().mockResolvedValue({ id: 1 }) };
     const policy: any = {
@@ -47,7 +52,13 @@ describe('BatchExpiryNotifierJob', () => {
           : { enabled: true, ...config, flow_key: 'batch_expiring' };
       }),
     };
-    return { job: new BatchExpiryNotifierJob(prisma, notifications, policy), findMany, findFirst, notifications, policy };
+    return {
+      job: new BatchExpiryNotifierJob(prisma, notifications, policy),
+      findMany,
+      noticesFindMany,
+      notifications,
+      policy,
+    };
   };
 
   it('notifies one batch expiring within 30 days with a stable dedupe key and the resolved flow', async () => {
@@ -94,12 +105,12 @@ describe('BatchExpiryNotifierJob', () => {
     expect(notifications.createAndBroadcast.mock.calls.map((c: any[]) => c[0])).toEqual([7, 7]);
   });
 
-  it('flow on without bell nor email: nothing to send, no lookup per batch', async () => {
-    const { job, notifications, findFirst } = make([batch(1, 7), batch(2, 7)], {
+  it('flow on without bell nor email: nothing to send, no lookup', async () => {
+    const { job, notifications, noticesFindMany } = make([batch(1, 7), batch(2, 7)], {
       7: { in_app: false, hub_email: false },
     });
     expect(await job.run(NOW)).toBe(0);
-    expect(findFirst).not.toHaveBeenCalled();
+    expect(noticesFindMany).not.toHaveBeenCalled();
     expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
   });
 
@@ -111,10 +122,25 @@ describe('BatchExpiryNotifierJob', () => {
 
   it('skips a batch used up entirely: it keeps no unit to expire', async () => {
     const used = { ...batch(1, 7), quantity: 12, quantity_used: 12 };
-    const { job, notifications, findFirst } = make([used, batch(2, 7)], { 7: true });
+    const { job, notifications } = make([used, batch(2, 7)], { 7: true });
     expect(await job.run(NOW)).toBe(1);
-    expect(findFirst).toHaveBeenCalledTimes(1);
     expect(notifications.createAndBroadcast.mock.calls[0][4]).toMatchObject({ batch_id: 2, quantity: 10 });
+  });
+
+  it('reads what was already announced once per page, only in stores whose flow sends something', async () => {
+    const { job, noticesFindMany, notifications } = make(
+      [batch(1, 7), batch(2, 7), batch(3, 8), batch(4, 9)],
+      { 7: true, 8: true, 9: false },
+      new Set([1]),
+    );
+    expect(await job.run(NOW)).toBe(2);
+    expect(noticesFindMany).toHaveBeenCalledTimes(1);
+    const { where } = noticesFindMany.mock.calls[0][0];
+    expect(where.store_id).toEqual({ in: [7, 8] });
+    expect(where.type).toBe('batch_expiring');
+    // A batch is announced at most 30 days before it expires: older rows are not read.
+    expect(where.created_at.gte.getTime()).toBeLessThanOrEqual(NOW.getTime() - 24 * 60 * 60 * 1000);
+    expect(notifications.createAndBroadcast.mock.calls.map((c: any[]) => c[4].batch_id)).toEqual([2, 3]);
   });
 
   it('keeps going when one batch fails', async () => {

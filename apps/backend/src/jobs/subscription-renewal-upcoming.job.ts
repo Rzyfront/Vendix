@@ -1,9 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { notification_type_enum, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
+import { announcedNoticeKeys, noticeKey } from './flow-notice-dedupe';
 import { NotificationsService } from '../domains/store/notifications/notifications.service';
-import { NotificationFlowPolicyService } from '../domains/store/notifications/flows/notification-flow-policy.service';
+import {
+  type EffectiveNotificationFlow,
+  NotificationFlowPolicyService,
+} from '../domains/store/notifications/flows/notification-flow-policy.service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Days ahead of the period end in which the renewal is announced. */
@@ -19,8 +23,9 @@ const FLOW_KEY = 'subscription_renewal_upcoming';
  * Dedupe per (subscription, period end): the bell row of the notice is the
  * marker, and the stable `dedupe_key` keeps the e-mail to one per person when
  * the bell is off. The next period has another end date, so it is announced
- * again. The flow is off by default: it is resolved once per subscription and
- * passed on, so stores that kept it off cost one cached read.
+ * again. The flow is off by default: it is resolved once per store and page
+ * and passed on, and what was already announced is read with one query per
+ * page.
  */
 @Injectable()
 export class SubscriptionRenewalUpcomingJob {
@@ -79,25 +84,39 @@ export class SubscriptionRenewalUpcomingJob {
         ...(after !== undefined && { cursor: { id: after }, skip: 1 }),
       });
 
+      // One lookup per page of what was already announced: a notice for a
+      // period is created at most RENEWAL_UPCOMING_DAYS before its end.
+      const flowOf = new Map<number, EffectiveNotificationFlow | null>();
+      for (const store_id of new Set(subs.map((sub) => sub.store_id))) {
+        let flow: EffectiveNotificationFlow | null = null;
+        try {
+          const resolved = await this.flow_policy.resolveFlow(store_id, FLOW_KEY);
+          flow = resolved.enabled ? resolved : null;
+        } catch (err: any) {
+          this.logger.error(`Flow ${FLOW_KEY} of store ${store_id} not resolved: ${err?.message ?? err}`);
+        }
+        flowOf.set(store_id, flow);
+      }
+      const ends = subs.flatMap((sub) => (sub.current_period_end ? [sub.current_period_end.getTime()] : []));
+      const announced = ends.length
+        ? await announcedNoticeKeys(
+            client,
+            FLOW_KEY,
+            [...flowOf].filter(([, flow]) => flow).map(([store_id]) => store_id),
+            new Date(Math.min(...ends) - (RENEWAL_UPCOMING_DAYS + 1) * DAY_MS),
+            'subscription_id',
+            'period_end',
+          )
+        : new Set<string>();
+
       for (const sub of subs) {
         try {
           if (!sub.current_period_end) continue;
-          const flow = await this.flow_policy.resolveFlow(sub.store_id, FLOW_KEY);
-          if (!flow.enabled) continue;
+          const flow = flowOf.get(sub.store_id);
+          if (!flow) continue;
 
           const period_end = sub.current_period_end.toISOString();
-          const existing = await client.notifications.findFirst({
-            where: {
-              store_id: sub.store_id,
-              type: FLOW_KEY as notification_type_enum,
-              AND: [
-                { data: { path: ['subscription_id'], equals: sub.id } },
-                { data: { path: ['period_end'], equals: period_end } },
-              ],
-            },
-            select: { id: true },
-          });
-          if (existing) continue;
+          if (announced.has(noticeKey(sub.store_id, sub.id, period_end))) continue;
 
           const plan = sub.plan?.name ? ` del plan ${sub.plan.name}` : '';
           const result = await this.notifications.createAndBroadcast(
