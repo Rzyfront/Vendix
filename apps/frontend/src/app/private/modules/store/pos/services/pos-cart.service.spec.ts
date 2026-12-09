@@ -1088,6 +1088,8 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
         line('c', '   '),
       ]);
       expect(payload[0].notes).toBe('Sin hielo\nTodo junto');
+      // The note is not duplicated into `description` (it went stale on edit).
+      expect(payload[0].description).toBeNull();
       // Always sent: '' means "no note" so a removed note stays removed.
       expect(payload[1].notes).toBe('');
       expect(payload[2].notes).toBe('');

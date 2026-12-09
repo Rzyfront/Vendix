@@ -979,12 +979,12 @@ import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
               (input)="onStaffNoteInput($event)"
               maxlength="500"
               rows="4"
-              placeholder="Instrucción interna para el equipo, no se envía al cliente"
+              placeholder="Instrucción para el equipo y la cocina (ej. alergias, servir todo junto)"
               class="w-full px-3 py-2 text-sm border border-border bg-surface rounded-md text-text-primary placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary resize-none"
             ></textarea>
             <div class="flex items-center justify-between">
               <span class="text-[11px] text-neutral-600">
-                Instrucción interna para el equipo, no se envía al cliente.
+                Llega a cocina (KDS, comanda y producción) y puede salir en la orden impresa.
               </span>
               <span class="text-[11px] text-neutral-600">
                 {{ (cartState()?.notes || '').length }}/500
