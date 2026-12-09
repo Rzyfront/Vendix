@@ -170,7 +170,7 @@ describe('hotfix STATION_012 — listas de proveedores coherentes con las estaci
     const allWeek = new Map(Array.from({ length: 7 }, (_, day) => [day, [{ start_time: '00:00', end_time: '23:59' }]]));
     const availability = new AvailabilityService(prisma, { loadStoreHours: jest.fn().mockResolvedValue(allWeek) } as any, {} as any);
     jest.spyOn(availability as any, 'providerFitsSlot').mockResolvedValue(true);
-    jest.spyOn(availability, 'isProviderAvailableForSlot').mockResolvedValue(true);
+    jest.spyOn(availability as any, 'isProviderAvailableForSlot').mockResolvedValue(true);
     return { prisma, availability };
   }
 
