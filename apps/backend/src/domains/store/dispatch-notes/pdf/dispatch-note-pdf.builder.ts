@@ -8,8 +8,10 @@
 import * as PDFKitNs from 'pdfkit';
 import { DispatchTransporter } from '../utils/dispatch-transporter.util';
 import {
+  exactPdfLogoX,
   measureExactPdfLogo,
   PDF_LOGO_BESIDE_MAX_RATIO,
+  type PdfLogoPosition,
 } from '../../print-formats/lib/pdf-logo';
 import {
   drawPdfInlineImage,
@@ -55,6 +57,8 @@ export interface DispatchNotePdfData {
    * definición de impresión). Ausente: logo 60×60 como siempre.
    */
   company_logo_width_mm?: number;
+  /** QUI-1200 (r2 H4) — `logo.position` of an exact logo, as the HTML preview places it. */
+  company_logo_position?: PdfLogoPosition;
 
   // Dirección de salida (origen físico del despacho)
   origin_location_name?: string;
@@ -243,11 +247,17 @@ export class DispatchNotePdfBuilder {
     const exact_logo = data.company_logo_buffer
       ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, CONTENT_WIDTH)
       : null;
-    // A wide exact logo leaves no room beside it: the issuer text goes below.
-    const logo_stacked = !!exact_logo && exact_logo.width > CONTENT_WIDTH * PDF_LOGO_BESIDE_MAX_RATIO;
+    // A wide exact logo leaves no room beside it, and a centred one has none
+    // at its sides: the issuer text goes below. A right logo leaves the text
+    // on its left, as the HTML preview lays it out (r2 H4).
+    const logo_position = exact_logo ? (data.company_logo_position ?? 'left') : 'left';
+    const logo_stacked =
+      !!exact_logo &&
+      (logo_position === 'center' || exact_logo.width > CONTENT_WIDTH * PDF_LOGO_BESIDE_MAX_RATIO);
+    const logo_right = !!exact_logo && !logo_stacked && logo_position === 'right';
     if (data.company_logo_buffer && exact_logo) {
       try {
-        doc.image(data.company_logo_buffer, MARGIN, header_y, {
+        doc.image(data.company_logo_buffer, exactPdfLogoX(logo_position, MARGIN, CONTENT_WIDTH, exact_logo.width, 'left'), header_y, {
           width: exact_logo.width,
           height: exact_logo.height,
         });
@@ -267,34 +277,38 @@ export class DispatchNotePdfBuilder {
     }
 
     const text_x = exact_logo
-      ? logo_stacked
+      ? logo_stacked || logo_right
         ? MARGIN
         : MARGIN + exact_logo.width + 10
       : data.company_logo_buffer
         ? MARGIN + 70
         : MARGIN;
     const text_y = exact_logo && logo_stacked ? header_y + exact_logo.height + 6 : header_y;
+    // Only a right logo bounds the issuer text, so it never runs under it;
+    // every other layout keeps its calls exactly as before.
+    const text_options: [] | [PDFKit.Mixins.TextOptions] =
+      logo_right && exact_logo ? [{ width: CONTENT_WIDTH - exact_logo.width - 10 }] : [];
 
     doc
       .font('Helvetica-Bold')
       .fontSize(14)
       .fillColor('#000000')
-      .text(data.company_name, text_x, text_y);
+      .text(data.company_name, text_x, text_y, ...text_options);
 
     doc
       .font('Helvetica')
       .fontSize(9)
-      .text(`NIT: ${data.company_nit}`, text_x, doc.y + 2);
+      .text(`NIT: ${data.company_nit}`, text_x, doc.y + 2, ...text_options);
 
     if (data.company_address) {
-      doc.text(data.company_address, text_x, doc.y + 1);
+      doc.text(data.company_address, text_x, doc.y + 1, ...text_options);
     }
 
     const contact_parts: string[] = [];
     if (data.company_phone) contact_parts.push(`Tel: ${data.company_phone}`);
     if (data.company_email) contact_parts.push(data.company_email);
     if (contact_parts.length > 0) {
-      doc.text(contact_parts.join('  |  '), text_x, doc.y + 1);
+      doc.text(contact_parts.join('  |  '), text_x, doc.y + 1, ...text_options);
     }
 
     // Ensure we clear the logo height before continuing.

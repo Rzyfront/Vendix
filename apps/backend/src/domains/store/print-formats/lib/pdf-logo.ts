@@ -54,3 +54,25 @@ export function measureExactPdfLogo(
     return null;
   }
 }
+
+/** Logo position of the definition (`logo.position`), as the HTML composer reads it. */
+export type PdfLogoPosition = 'left' | 'center' | 'right' | 'full';
+
+/**
+ * QUI-1200 (r2 H4) — `x` of an exact logo, following `logo.position` like the
+ * HTML composer (`text-align` of `.store-logo`): centre, right, or left
+ * (`full` already spans the content width). Without a position the composer
+ * centres on a roll and left-aligns on a sheet: `fallback` says which.
+ */
+export function exactPdfLogoX(
+  position: PdfLogoPosition | undefined,
+  left: number,
+  content_width: number,
+  logo_width: number,
+  fallback: 'left' | 'center',
+): number {
+  const resolved = position ?? fallback;
+  if (resolved === 'center') return left + (content_width - logo_width) / 2;
+  if (resolved === 'right') return left + content_width - logo_width;
+  return left;
+}

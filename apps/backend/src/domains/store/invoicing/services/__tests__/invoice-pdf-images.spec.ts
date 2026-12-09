@@ -50,7 +50,10 @@ async function record(draw: () => Promise<Buffer>): Promise<{ calls: Call[]; pdf
     const original = proto[name];
     spies.push(
       jest.spyOn(proto, name).mockImplementation(function (this: unknown, ...args: unknown[]) {
-        calls.push(toCall(args));
+        // A scratch page that only measures a block (r2 H4) has no output
+        // stream: what it draws never reaches the PDF, so it is not recorded.
+        const emitter = this as { listenerCount?: (event: string) => number };
+        if (emitter.listenerCount?.('data') !== 0) calls.push(toCall(args));
         return original.apply(this, args);
       }),
     );
@@ -192,6 +195,10 @@ describe('QUI-1200 P8 · imágenes, contramarca y logo exacto en pdfkit', () => 
       ).toBe(200);
       // Without `sizing: 'exact'` the logo keeps its legacy box (D1).
       expect(planPdfPrintDesign({ ...base, logo: { size_mm: 33 } } as PrintFormatDefinition, { fiscal: true })).toBeNull();
+      // r2 H4 — an exact logo carries its position to the builder.
+      expect(
+        planPdfPrintDesign({ ...base, logo: { size_mm: 33, position: 'right', sizing: 'exact' } } as PrintFormatDefinition, { fiscal: true }),
+      ).toEqual({ logo_width_mm: 33, logo_position: 'right', before: [], after: [] });
     });
 
     const fiscalDefinition = (extra: object[]) =>
@@ -561,6 +568,62 @@ describe('QUI-1200 P8 · imágenes, contramarca y logo exacto en pdfkit', () => 
       expect(final[cufe - 1]).toEqual({ op: 'fill', color: '#ffffff' });
     });
 
+    it('r2 H4 · el logo exacto respeta su posición (izquierda, centro, derecha) en hoja y en rollo, como la vista previa', async () => {
+      const w = 40 * PDF_PT_PER_MM;
+      const logoX = async (format: string, position?: 'left' | 'center' | 'right') => {
+        const { calls } = await record(() =>
+          InvoicePdfBuilder.generate(
+            invoice({ format, company_logo_width_mm: 40, ...(position ? { company_logo_position: position } : {}) } as Partial<InvoicePdfData>),
+          ),
+        );
+        return imageCalls(lastPass(calls), logo)[0].x;
+      };
+      // Letter: margin 40 pt, content 532 pt; without a position a sheet keeps the logo on the left.
+      expect(await logoX('letter')).toBeCloseTo(40, 1);
+      expect(await logoX('letter', 'left')).toBeCloseTo(40, 1);
+      expect(await logoX('letter', 'center')).toBeCloseTo(40 + (532 - w) / 2, 1);
+      expect(await logoX('letter', 'right')).toBeCloseTo(40 + 532 - w, 1);
+      // Roll: centred by default (as the composer), left and right when asked.
+      const rollCenter = await logoX('thermal_80');
+      expect(await logoX('thermal_80', 'center')).toBeCloseTo(rollCenter, 1);
+      expect(await logoX('thermal_80', 'left')).toBeLessThan(rollCenter);
+      expect(await logoX('thermal_80', 'right')).toBeGreaterThan(rollCenter);
+    });
+
+    it('r2 H4 · logo centrado en hoja: el emisor va debajo; a la derecha, a su izquierda sin pasar por debajo', async () => {
+      const { calls } = await record(() =>
+        InvoicePdfBuilder.generate(invoice({ format: 'letter', company_logo_width_mm: 40, company_logo_position: 'right' })),
+      );
+      const final = lastPass(calls);
+      const name = final.findIndex((c) => c.op === 'text' && c.text === 'Tienda de ejemplo S.A.S.');
+      expect(name).toBeGreaterThan(-1);
+      expect(imageCalls(final, logo)[0].x).toBeGreaterThan(300);
+    });
+
+    it('r2 H4 · con contramarca, el encabezado del emisor, los datos del documento y los impuestos van sobre blanco', async () => {
+      const taxes = [{ tax_name: 'IVA', tax_rate: 19, taxable_amount: 1000, tax_amount: 190 }] as InvoicePdfData['taxes'];
+      const { calls } = await record(() =>
+        InvoicePdfBuilder.generate(invoice({ format: 'letter', taxes, print_design: design({ watermark: watermark() }) })),
+      );
+      const final = lastPass(calls);
+      const whiteBefore = (index: number) => {
+        expect(final[index - 1]).toEqual({ op: 'fill', color: '#ffffff' });
+        const rect = final[index - 2] as Extract<Call, { op: 'rect' }>;
+        expect(rect.op).toBe('rect');
+        expect(rect.w).toBeCloseTo(532, 1);
+        expect(rect.h).toBeGreaterThan(10);
+        return rect;
+      };
+      // Header: the box goes right before the logo (first thing of the header) and covers it.
+      const header = whiteBefore(final.findIndex((c) => c.op === 'image' && c.src === logo));
+      expect(header.h).toBeGreaterThanOrEqual(60);
+      whiteBefore(final.findIndex((c) => c.op === 'text' && c.text === 'FACTURA ELECTRONICA DE VENTA'));
+      whiteBefore(final.findIndex((c) => c.op === 'text' && c.text === 'IMPUESTOS'));
+      // The scratch page that measures them never reaches the PDF: one logo, one title.
+      expect(imageCalls(final, logo)).toHaveLength(1);
+      expect(final.filter((c) => c.op === 'text' && c.text === 'FACTURA ELECTRONICA DE VENTA')).toHaveLength(1);
+    });
+
     it('sin contramarca: ni cajas blancas ni opacidad', async () => {
       const { calls } = await record(() => InvoicePdfBuilder.generate(invoice({ format: 'letter' })));
       expect(calls.some((c) => c.op === 'fill' && c.color === '#ffffff')).toBe(false);
@@ -636,6 +699,19 @@ describe('QUI-1200 P8 · imágenes, contramarca y logo exacto en pdfkit', () => 
       expect((calls[top] as Extract<Call, { op: 'image' }>).x).toBe(24);
       expect(sig).toBeGreaterThan(title);
       expect(sig).toBeLessThan(footer);
+    });
+
+    it('r2 H4 · el logo exacto va donde dice su posición (margen 24 pt, ancho útil 564 pt)', async () => {
+      const w = 40 * PDF_PT_PER_MM;
+      const logoX = async (position?: 'left' | 'center' | 'right') => {
+        const { calls } = await record(() =>
+          DispatchNotePdfBuilder.generate(note({ company_logo_width_mm: 40, ...(position ? { company_logo_position: position } : {}) })),
+        );
+        return imageCalls(calls, logo)[0].x;
+      };
+      expect(await logoX()).toBeCloseTo(24, 1);
+      expect(await logoX('center')).toBeCloseTo(24 + (564 - w) / 2, 1);
+      expect(await logoX('right')).toBeCloseTo(24 + 564 - w, 1);
     });
 
     it('sin diseño: las mismas llamadas', async () => {

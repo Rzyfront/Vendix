@@ -8,8 +8,10 @@ import { assertSafeTimezone } from '@common/utils/store-timezone.util';
 import { PrintFormat } from '../../settings/interfaces/store-settings.interface';
 import { resolvePrintGeometry } from '../../print-formats/lib/print-geometry';
 import {
+  exactPdfLogoX,
   measureExactPdfLogo,
   PDF_LOGO_BESIDE_MAX_RATIO,
+  type PdfLogoPosition,
 } from '../../print-formats/lib/pdf-logo';
 import {
   drawPdfInlineImage,
@@ -32,6 +34,11 @@ export interface InvoicePdfData {
    * (rollo 48 pt, hoja 60×60) para que los PDF de siempre no cambien.
    */
   company_logo_width_mm?: number;
+  /**
+   * QUI-1200 (r2 H4) — `logo.position` of an exact logo, as the HTML preview
+   * places it. Only read with `company_logo_width_mm`.
+   */
+  company_logo_position?: PdfLogoPosition;
   /** Commercial name when it differs from the legal one. */
   company_trade_name?: string;
   /**
@@ -482,19 +489,24 @@ export class InvoicePdfBuilder {
         this.installWatermark(doc, L, data);
 
         // --- Header: Logo + Company Info ---
-        this.drawHeader(doc, L, data);
+        // QUI-1200 (D10, r2 H4) — with a watermark the issuer header, the
+        // document data and the tax table go on opaque white, as in the HTML.
+        const opaque = this.hasWatermark(data);
+        this.withOpaqueBackground(doc, L, opaque, (target) => this.drawHeader(target, L, data));
 
         // QUI-1200 P8 — imágenes ordenadas antes del cuerpo del documento.
         this.drawDesignImages(doc, L, data, data.print_design?.images_before);
 
         // --- Invoice Title & Type ---
         doc.moveDown(0.5);
-        this.drawInvoiceTitle(doc, L, data);
+        this.withOpaqueBackground(doc, L, opaque, (target) => {
+          this.drawInvoiceTitle(target, L, data);
 
-        // --- Resolution Info ---
-        if (data.resolution_number) {
-          this.drawResolutionInfo(doc, L, data);
-        }
+          // --- Resolution Info ---
+          if (data.resolution_number) {
+            this.drawResolutionInfo(target, L, data);
+          }
+        });
 
         doc.moveDown(0.5);
         this.drawHorizontalLine(doc, L);
@@ -520,7 +532,7 @@ export class InvoicePdfBuilder {
         // --- Tax Breakdown ---
         if (data.taxes.length > 0) {
           doc.moveDown(0.5);
-          this.drawTaxBreakdown(doc, L, data.taxes);
+          this.withOpaqueBackground(doc, L, opaque, (target) => this.drawTaxBreakdown(target, L, data.taxes));
           doc.moveDown(0.3);
           this.drawHorizontalLine(doc, L);
         }
@@ -548,7 +560,7 @@ export class InvoicePdfBuilder {
         // --- CUFE ---
         if (data.cufe) {
           doc.moveDown(0.8);
-          this.drawCufe(doc, L, data.cufe, this.hasWatermark(data));
+          this.drawCufe(doc, L, data.cufe, opaque);
         }
 
         // --- QR Code ---
@@ -558,7 +570,7 @@ export class InvoicePdfBuilder {
         let qr_page_index = -1;
         if (data.qr_code) {
           doc.moveDown(0.5);
-          this.drawQrSection(doc, L, data.qr_code, data.qr_code_buffer, this.hasWatermark(data));
+          this.drawQrSection(doc, L, data.qr_code, data.qr_code_buffer, opaque);
           qr_page_index = this.currentPageIndex(doc);
         }
 
@@ -707,6 +719,38 @@ export class InvoicePdfBuilder {
   }
 
   /**
+   * QUI-1200 (D10, r2 H4) — draws a block over an opaque white box of its own
+   * height, like the HTML preview puts the issuer header, the document data
+   * and the tax table over white above the watermark. The height is measured
+   * by drawing the same block on a scratch page of the same width (wrapping
+   * depends only on the width and the fonts). Without a watermark the block is
+   * drawn exactly as before, with no extra call.
+   */
+  private static withOpaqueBackground(
+    doc: PDFKit.PDFDocument,
+    L: PdfLayout,
+    opaque: boolean,
+    draw: (target: PDFKit.PDFDocument) => void,
+  ): void {
+    if (opaque) {
+      const height = this.measureBlockHeight(L, draw);
+      if (height > 0) this.fillOpaque(doc, L.margin, doc.y - 1, L.content, height + 2);
+    }
+    draw(doc);
+  }
+
+  /** Height (pt) a block takes when drawn from the top of a tall scratch page. */
+  private static measureBlockHeight(L: PdfLayout, draw: (target: PDFKit.PDFDocument) => void): number {
+    const scratch = new PDFDocument({
+      size: [L.width, 14400],
+      margins: { top: L.margin, left: L.margin, right: L.margin, bottom: L.margin },
+    });
+    const start = scratch.y;
+    draw(scratch);
+    return Math.max(0, scratch.y - start);
+  }
+
+  /**
    * QUI-1200 P8 — draws the watermark on the current page and on every page
    * PDFKit adds later, before anything else of that page, inside the printable
    * area (the roll ticket is one page cut to the content, so the area is the
@@ -766,7 +810,7 @@ export class InvoicePdfBuilder {
         try {
           doc.image(
             data.company_logo_buffer,
-            L.margin + (L.content - exact_roll_logo.width) / 2,
+            exactPdfLogoX(data.company_logo_position, L.margin, L.content, exact_roll_logo.width, 'center'),
             header_y,
             { width: exact_roll_logo.width, height: exact_roll_logo.height },
           );
@@ -829,11 +873,17 @@ export class InvoicePdfBuilder {
     const exact_logo = data.company_logo_buffer
       ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, L.content)
       : null;
-    // A wide exact logo leaves no room beside it: the issuer text goes below.
-    const logo_stacked = !!exact_logo && exact_logo.width > L.content * PDF_LOGO_BESIDE_MAX_RATIO;
+    // A wide exact logo leaves no room beside it, and a centred one has none
+    // at its sides: the issuer text goes below. A right logo leaves the text
+    // on its left, as the HTML preview lays it out (r2 H4).
+    const logo_position = exact_logo ? (data.company_logo_position ?? 'left') : 'left';
+    const logo_stacked =
+      !!exact_logo &&
+      (logo_position === 'center' || exact_logo.width > L.content * PDF_LOGO_BESIDE_MAX_RATIO);
+    const logo_right = !!exact_logo && !logo_stacked && logo_position === 'right';
     if (data.company_logo_buffer && exact_logo) {
       try {
-        doc.image(data.company_logo_buffer, L.margin, header_y, {
+        doc.image(data.company_logo_buffer, exactPdfLogoX(logo_position, L.margin, L.content, exact_logo.width, 'left'), header_y, {
           width: exact_logo.width,
           height: exact_logo.height,
         });
@@ -853,13 +903,13 @@ export class InvoicePdfBuilder {
     }
 
     const text_x = exact_logo
-      ? logo_stacked
+      ? logo_stacked || logo_right
         ? L.margin
         : L.margin + exact_logo.width + 10
       : data.company_logo_buffer
         ? L.margin + 70
         : L.margin;
-    const text_width = L.margin + L.content - text_x;
+    const text_width = logo_right && exact_logo ? L.content - exact_logo.width - 10 : L.margin + L.content - text_x;
     const text_y = exact_logo && logo_stacked ? header_y + exact_logo.height + 6 : header_y;
 
     doc

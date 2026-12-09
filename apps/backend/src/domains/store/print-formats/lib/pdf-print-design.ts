@@ -21,7 +21,7 @@
  */
 import type { print_format_type_enum } from '@prisma/client';
 import type { PrintFormatDefinition } from '../interfaces/print-format.interface';
-import { PDF_PT_PER_MM } from './pdf-logo';
+import { PDF_PT_PER_MM, type PdfLogoPosition } from './pdf-logo';
 import {
   FISCAL_MANDATORY_SECTION_TYPES,
   PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM,
@@ -76,6 +76,8 @@ export interface PdfPrintWatermarkPlan {
 export interface PdfPrintDesignPlan {
   /** Exact logo width in mm (`logo.sizing: 'exact'`); absent = legacy logo box. */
   logo_width_mm?: number;
+  /** `logo.position` of an exact logo (r2 H4); absent = the paper's default. */
+  logo_position?: PdfLogoPosition;
   before: PdfPrintImagePlan[];
   after: PdfPrintImagePlan[];
   watermark?: PdfPrintWatermarkPlan;
@@ -88,6 +90,7 @@ export type PdfPrintWatermark = PdfPrintWatermarkPlan & { buffer?: Buffer };
 /** What a pdfkit builder receives (`InvoicePdfData.print_design`, `DispatchNotePdfData.print_design`). */
 export interface PdfPrintDesign {
   logo_width_mm?: number;
+  logo_position?: PdfLogoPosition;
   images_before: PdfPrintImage[];
   images_after: PdfPrintImage[];
   watermark?: PdfPrintWatermark;
@@ -113,7 +116,13 @@ export function planPdfPrintDesign(
   if (!definition) return null;
   const logo_width_mm = resolveExactLogoWidthMm(definition.logo, PRINT_IMAGE_MAX_WIDTH_MM) ?? undefined;
   const plan: PdfPrintDesignPlan = { before: [], after: [] };
-  if (logo_width_mm !== undefined) plan.logo_width_mm = logo_width_mm;
+  if (logo_width_mm !== undefined) {
+    plan.logo_width_mm = logo_width_mm;
+    const position = definition.logo?.position;
+    if (position === 'left' || position === 'center' || position === 'right' || position === 'full') {
+      plan.logo_position = position;
+    }
+  }
 
   const custom = typeof definition.custom_template === 'string' && definition.custom_template.trim().length > 0;
   const sections = custom || !Array.isArray(definition.sections) ? [] : (definition.sections as PlannableSection[]);
@@ -222,6 +231,7 @@ export function attachPdfPrintDesignMedia(
     images_after: plan.after.map(withBytes).filter((image): image is PdfPrintImage => !!image),
   };
   if (plan.logo_width_mm !== undefined) design.logo_width_mm = plan.logo_width_mm;
+  if (plan.logo_position !== undefined) design.logo_position = plan.logo_position;
   const watermark = plan.watermark ? withBytes(plan.watermark) : null;
   if (watermark) design.watermark = watermark;
   return design;
@@ -296,7 +306,12 @@ function designUsesStoreLogo(design: PdfPrintDesign): boolean {
  * draws exactly what it drew before.
  */
 export async function withPdfPrintDesign<
-  T extends { company_logo_buffer?: Buffer; company_logo_width_mm?: number; print_design?: PdfPrintDesign },
+  T extends {
+    company_logo_buffer?: Buffer;
+    company_logo_width_mm?: number;
+    company_logo_position?: PdfLogoPosition;
+    print_design?: PdfPrintDesign;
+  },
 >(data: T, design: PdfPrintDesign | undefined, roll: boolean): Promise<T> {
   if (!design) return data;
   const prepared = (await preparePdfPrintDesignForPaper(design, roll)) as PdfPrintDesign;
@@ -315,6 +330,7 @@ export async function withPdfPrintDesign<
     ...data,
     ...(logo && logo !== data.company_logo_buffer ? { company_logo_buffer: logo } : {}),
     ...(prepared.logo_width_mm !== undefined ? { company_logo_width_mm: prepared.logo_width_mm } : {}),
+    ...(prepared.logo_position !== undefined ? { company_logo_position: prepared.logo_position } : {}),
     print_design,
   };
 }
