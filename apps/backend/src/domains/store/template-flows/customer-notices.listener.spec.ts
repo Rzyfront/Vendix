@@ -232,6 +232,10 @@ describe('CustomerNoticesListener · reservas', () => {
     ['onBookingReminder', 'booking_reminder_customer', { channels: ['email', 'push'], time_before: '24h' }],
     ['onBookingCreated', 'booking_confirmed_customer', {}],
     ['onBookingRescheduled', 'booking_rescheduled_customer', { new_date: '2027-03-05', new_start_time: '15:30' }],
+    ['onBookingStarted', 'booking_started_customer', {}],
+    ['onBookingCompleted', 'booking_completed_customer', {}],
+    ['onBookingNoShow', 'booking_no_show_customer', {}],
+    ['onServiceDepositReceived', 'booking_deposit_paid_customer', { deposit_id: 44, amount: 40000 }],
   ])('%s envía %s con la reserva y los datos de la persona', async (method, flow_key, extra) => {
     const { listener, notices } = build();
     await (listener as any)[method]({ ...event, ...extra });
@@ -260,14 +264,74 @@ describe('CustomerNoticesListener · reservas', () => {
     expect(notices.notify).toHaveBeenCalledTimes(1);
   });
 
-  it('una reserva creada sin confirmar (pendiente) no avisa la confirmación', async () => {
+  it('una reserva creada sin confirmar (pendiente) avisa «Reserva recibida» y no la confirmación', async () => {
     const { listener, prisma, notices, redis } = build();
     prisma.bookings.findFirst.mockResolvedValue({
-      id: 90, booking_number: 'R', status: 'pending', date: new Date(), start_time: '10:00', customer_id: 5, customer: null, product: null,
+      id: 90, booking_number: 'R-1', status: 'pending', date: new Date('2027-03-05T00:00:00.000Z'), start_time: '10:00', customer_id: 5, customer: null, product: null,
     });
     await listener.onBookingCreated(event);
+    const call = lastCall(notices);
+    expect(call.flow_key).toBe('booking_created_customer');
+    expect(call.notice.title).toBe('Recibimos tu reserva');
+    expect(call.notice.lines.join(' ')).toContain('05/03/2027 a las 10:00');
+    expect(redis.set.mock.calls.map((c: unknown[]) => c[0])).toEqual(['customer-notice:booking_created:90']);
+  });
+
+  it('una reserva creada confirmada no avisa «Reserva recibida»: solo la confirmación', async () => {
+    const { listener, notices, redis } = build();
+    await listener.onBookingCreated(event);
+    expect(lastCall(notices).flow_key).toBe('booking_confirmed_customer');
+    expect(redis.set.mock.calls.map((c: unknown[]) => c[0])).toEqual(['customer-notice:booking_confirmed:90']);
+  });
+
+  it('«Reserva recibida» no se repite para la misma reserva', async () => {
+    const { listener, prisma, notices, redis } = build();
+    prisma.bookings.findFirst.mockResolvedValue({
+      id: 90, booking_number: 'R-1', status: 'pending', date: new Date(), start_time: '10:00', customer_id: 5, customer: null, product: null,
+    });
+    redis.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+    await listener.onBookingCreated(event);
+    await listener.onBookingCreated(event);
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['onBookingStarted', 'customer-notice:booking_started:90'],
+    ['onBookingCompleted', 'customer-notice:booking_completed:90'],
+    ['onBookingNoShow', 'customer-notice:booking_no_show:90'],
+  ])('%s avisa una sola vez por reserva', async (method, key) => {
+    const { listener, notices, redis } = build();
+    redis.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+    await (listener as any)[method](event);
+    await (listener as any)[method](event);
+    expect(redis.set.mock.calls.map((c: unknown[]) => c[0])).toEqual([key, key]);
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('el anticipo recibido avisa el valor, lo deja como deposit.amount y sale una vez por anticipo', async () => {
+    const { listener, notices, redis } = build();
+    redis.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null).mockResolvedValueOnce('OK');
+    await listener.onServiceDepositReceived({ store_id: STORE, booking_id: 90, deposit_id: 44, amount: 40000 });
+    await listener.onServiceDepositReceived({ store_id: STORE, booking_id: 90, deposit_id: 44, amount: 40000 });
+    await listener.onServiceDepositReceived({ store_id: STORE, booking_id: 90, deposit_id: 45, amount: 10000 });
+    expect(redis.set.mock.calls.map((c: unknown[]) => c[0])).toEqual([
+      'customer-notice:booking_deposit_paid:44',
+      'customer-notice:booking_deposit_paid:44',
+      'customer-notice:booking_deposit_paid:45',
+    ]);
+    expect(notices.notify).toHaveBeenCalledTimes(2);
+    const first = notices.notify.mock.calls[0][0];
+    expect(first.notice.title).toBe('Recibimos tu anticipo');
+    expect(first.notice.lines.join(' ')).toContain('$ 40.000');
+    expect(first.context).toEqual({ booking_id: 90, customer_id: 5, extra: { deposit: { amount: '$ 40.000' } } });
+  });
+
+  it('un anticipo sin reserva (sesión de estación) no avisa ni lee nada', async () => {
+    const { listener, prisma, notices, flowPolicy } = build();
+    await listener.onServiceDepositReceived({ store_id: STORE, booking_id: null, deposit_id: 46, amount: 5000 });
+    expect(flowPolicy.resolveFlow).not.toHaveBeenCalled();
+    expect(prisma.bookings.findFirst).not.toHaveBeenCalled();
     expect(notices.notify).not.toHaveBeenCalled();
-    expect(redis.set).not.toHaveBeenCalled();
   });
 
   it('la reserva creada confirmada y su confirmación posterior comparten la clave: una sola confirmación', async () => {
@@ -480,6 +544,20 @@ describe('CustomerNoticesListener · flujo apagado', () => {
     await listener.onOrderStatusChanged({ store_id: STORE, order_id: 31, order_number: 'ORD-31', old_state: 'pending_payment', new_state: 'processing' });
     expect(flowPolicy.resolveFlow).toHaveBeenCalledWith(STORE, 'order_processing');
     expect(prisma.orders.findFirst).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['onBookingStarted', 'booking_started_customer', {}],
+    ['onBookingCompleted', 'booking_completed_customer', {}],
+    ['onBookingNoShow', 'booking_no_show_customer', {}],
+    ['onServiceDepositReceived', 'booking_deposit_paid_customer', { deposit_id: 44, amount: 40000 }],
+  ])('reserva %s: con %s apagado no lee la reserva ni reclama la clave', async (method, flow_key, extra) => {
+    const { listener, notices, prisma, redis, flowPolicy } = build({ off: true });
+    await (listener as any)[method]({ store_id: STORE, booking_id: 90, ...extra });
+    expect(flowPolicy.resolveFlow).toHaveBeenCalledWith(STORE, flow_key);
+    expect(prisma.bookings.findFirst).not.toHaveBeenCalled();
     expect(redis.set).not.toHaveBeenCalled();
     expect(notices.notify).not.toHaveBeenCalled();
   });

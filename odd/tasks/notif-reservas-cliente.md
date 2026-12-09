@@ -1,0 +1,55 @@
+# Notificaciones al cliente por los estados de su reserva
+
+Objetivo: que el cliente pueda recibir (correo y WhatsApp) un aviso por cada estado relevante de su reserva, configurable en Configuración → Notificaciones → Clientes como los demás eventos y visible solo en tiendas cuya industria tiene reservas.
+Rama `feat/notif-reservas-cliente` desde `origin/develop` (dbdd3faa22). PR a `develop`. Entrega en un solo PR.
+Runner: `cd apps/backend && jest -c <config aislada con stub de nodemailer> --runInBand <spec>`, un spec por invocación con `heavy-lock.sh`.
+
+## Historia de usuario
+
+Como dueño de una tienda de servicios en el panel de Vendix, quiero activar avisos al cliente cuando su reserva se crea, se confirma, se cancela, se reagenda, empieza, se paga su anticipo, termina o no asiste, para que el cliente sepa en todo momento en qué va su cita sin que el equipo le escriba a mano.
+
+Pasos en pantalla:
+1. Entrar como `owner@techsolutions.co` a una tienda con industria «Servicios».
+2. Configuración → Notificaciones → pestaña Clientes → grupo «Reservas y citas».
+3. Ver los flujos «Reserva recibida», «Reserva confirmada», «Reserva cancelada», «Reserva reprogramada», «Atención iniciada», «Anticipo de la reserva recibido», «Reserva finalizada», «No asistió a la reserva» y «Recordatorio de la reserva»; todos los nuevos aparecen apagados.
+4. Encender «Atención iniciada» con correo. En la agenda, iniciar una reserva de un cliente con correo → el cliente recibe «Comenzó tu atención» con número, servicio y hora.
+5. Encender «Anticipo de la reserva recibido». Registrar un anticipo de $40.000 a una reserva → el cliente recibe «Recibimos tu anticipo» con el valor.
+6. En una tienda sin industria de servicios (solo retail), el grupo «Reservas y citas» no aparece (salvo «Mostrar también módulos no activos»).
+
+Criterios de aceptación observables:
+- Cada estado tiene su flujo de cliente en «Reservas y citas», apagado por defecto (los avisos nuevos nacen apagados, §7.2 de QUI-1196).
+- Una reserva que nace pendiente recibe «Reserva recibida»; una que nace confirmada recibe solo «Reserva confirmada» (nunca los dos al nacer).
+- Ningún aviso se repite para el mismo caso (una vez por reserva y estado; el anticipo una vez por anticipo).
+- Los avisos al equipo de reservas no cambian.
+
+## Specs
+
+- S1 «Debe haberlas, como mínimo: reserva creada, confirmada, cancelada, reagendada, iniciada y anticipo pagado, y los demás estados relevantes del ciclo de vida si aplican (no asistió, finalizada/completada, recordatorio, solicitud de confirmación, cancelación automática, etc.)».
+- S2 «Deben verse y configurarse en el módulo de Notificaciones como los demás eventos y respetar la industria activa de la tienda».
+- S3 Conexión con los eventos reales, «sin duplicar envíos existentes y respetando la configuración del cliente (correo/WhatsApp, consentimiento)».
+- S4 Tests: catálogo (existen, audiencia cliente, grupo, filtrado por industria), envío en cada evento (incluidos iniciada y anticipo pagado), sin doble envío y no regresión de los flujos admin.
+
+Decisiones (conservadoras, anotadas):
+- D1 Los flujos de cliente de reservas siguen en el grupo existente `bookings` («Reservas y citas»), que la pestaña Clientes ya muestra separado del equipo; no se crea `customer_bookings`. Mover los 4 existentes cambiaría su grupo sin beneficio (las acciones de grupo y los filtros ya separan por audiencia).
+- D2 Industria: el grupo `bookings` se ve con `orders_reservations`, que `MODULE_INDUSTRIES` reserva a `service` (misma fuente que la agenda). Sin cambio en frontend.
+- D3 «Reserva recibida» solo para reservas que nacen `pending`; las que nacen confirmadas ya reciben «Reserva confirmada» (misma clave que `booking.confirmed`).
+- D4 Anticipo pagado: se escucha `service_deposit.received` (un evento por anticipo completado, tras el commit, en panel, POS y pasarela) y no `booking.deposit_paid` (solo sale al cobrar un anticipo pendiente de pasarela o transferencia con el cupo aún retenido). Un anticipo de sesión de estación sin reserva no avisa.
+- D5 Cancelación automática: ya sale como «Reserva cancelada» (misma clave que la manual): se documenta, no se crea flujo aparte.
+- D6 Solicitud de confirmación: **no se agrega**. `sendConfirmationRequest` genera los tokens y dice «enviada al cliente», pero ningún canal se los envía y no existe página pública para el enlace (solo el endpoint JSON `GET store/reservations/confirm/:token`). Enviar ese enlace mostraría JSON al cliente. Queda como hallazgo para un ticket aparte (página pública + flujo).
+- D7 Todos los flujos nuevos: correo y WhatsApp (con plantilla), apagados, sin campana al cliente (igual que los 4 de reservas existentes).
+
+Archivos: BE `domains/store/notifications/flows/notification-flow-catalog.ts`, `domains/store/template-flows/customer-notices.listener.ts` y sus specs. Se reutiliza `CustomerNoticesListener.bookingNotice` (gate de flujo, claim Redis, destinatario) y `CustomerNoticeEmailService.notify` (plantillas, WhatsApp, correo por defecto).
+
+## Tasks
+
+| ID | Specs | Ruta | Estado |
+|----|-------|------|--------|
+| T1 | S1, S2 | inline | Hecho: 5 flujos `customer(...)` nuevos en el catálogo |
+| T2 | S1, S3 | inline | Hecho: handlers `booking.created` (pendiente), `booking.started`, `booking.completed`, `booking.no_show`, `service_deposit.received` |
+| T3 | S4 | inline | Hecho: specs de catálogo y listener |
+
+## Log
+
+- L1 (2026-12-09, Rafael, punto 4): «En el módulo nuevo de Notificaciones (QUI-1196) NO existen notificaciones al CLIENTE por los estados de su reserva. Debe haberlas, como mínimo: reserva creada, confirmada, cancelada, reagendada, iniciada y anticipo pagado, y los demás estados relevantes del ciclo de vida si aplican (no asistió, finalizada/completada, recordatorio, solicitud de confirmación, cancelación automática, etc.). Deben verse y configurarse en el módulo de Notificaciones como los demás eventos y respetar la industria activa de la tienda (misma regla que las acciones de la agenda: solo lo que aplica a las industrias activas).»
+- L2 Diagnóstico: todos los eventos existen (`booking.created/confirmed/cancelled/auto_cancelled/rescheduled/reminder/started/completed/no_show`, `service_deposit.received`). Ya existían 4 flujos de cliente (confirmada, recordatorio, reprogramada, cancelada) + 3 de solicitudes de reprogramación. Faltaban flujos y handlers para creada (pendiente), iniciada, anticipo, finalizada y no asistió.
+- L3 Verificación: `customer-notices.listener.spec.ts` 62/62, `notification-flow-catalog.spec.ts` 66/66, `notification-flows.service.spec.ts` 108/108, `notification-flow-policy.service.spec.ts` 187/187.
