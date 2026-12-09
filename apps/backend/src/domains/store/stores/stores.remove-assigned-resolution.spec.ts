@@ -8,9 +8,8 @@ import { createPrismaMock } from '../../../testing/prisma-mock';
 describe('Store StoresService.remove — resolución asignada (F8)', () => {
   const build = (assigned: number) => {
     const prisma = createPrismaMock({ orders: ['count'] });
-    // r4 H4 · every write runs on the transaction client (`tx`), not on the
-    // unscoped client itself: if one fails, all of them roll back.
-    const unscoped = createPrismaMock({});
+    // r4 H4 / r7 H9 · the checks read on the unscoped client; every write goes
+    // in ONE batch `$transaction([...])` with the store delete.
     const tx = createPrismaMock({
       invoice_resolution_establishments: ['count', 'deleteMany'],
       template_versions: ['deleteMany'],
@@ -19,7 +18,7 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
       login_attempts: ['deleteMany'],
       stores: ['delete'],
     });
-    unscoped.$transaction = jest.fn(async (fn: (client: typeof tx) => unknown) => fn(tx));
+    const unscoped = tx;
     prisma.withoutScope = jest.fn(() => unscoped);
     prisma.orders.count.mockResolvedValue(0);
     tx.invoice_resolution_establishments.count.mockResolvedValue(assigned);
@@ -99,8 +98,12 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
 
     await expect(service.remove(12)).rejects.toThrow('FK');
     expect(outer.$transaction).toHaveBeenCalledTimes(1);
-    // r6 H3 · a store with years of data outlives Prisma's 5 s default.
-    expect(outer.$transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 60_000, maxWait: 10_000 });
+    // r7 H9 · a batch (an array): atomic, and without the timeout of an
+    // interactive transaction, so a store with years of data deletes as before.
+    const [batch, options] = outer.$transaction.mock.calls[0];
+    expect(Array.isArray(batch)).toBe(true);
+    expect(batch).toHaveLength(5);
+    expect(options).toBeUndefined();
     expect(prisma.template_versions.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
     expect(prisma.login_attempts.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
   });

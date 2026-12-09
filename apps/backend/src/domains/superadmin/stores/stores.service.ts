@@ -2,8 +2,11 @@ import {
   Injectable,
   ConflictException,
 } from '@nestjs/common';
-import { prepareStoreDeletionResolutions } from '../../store/invoicing/utils/store-resolution-guard.util';
-import { prepareStoreDeletionTemplates, STORE_DELETION_TRANSACTION_OPTIONS } from '../../store/templates/core/store-deletion.util';
+import {
+  assertStoreHasNoAssignedResolution,
+  releaseArchivedResolutions,
+} from '../../store/invoicing/utils/store-resolution-guard.util';
+import { assertStoreTemplatesDeletable, storeTemplatesCleanup } from '../../store/templates/core/store-deletion.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -582,20 +585,24 @@ export class StoresService {
       );
     }
 
-    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
-    // las asignaciones a resoluciones archivadas se sueltan (P2-3).
     // GlobalPrismaService has no getter for these models: the helpers run on
-    // the unscoped client, as in the store-side deletion. QUI-1199 r4 H4 · in
-    // one transaction with the delete: if it fails, nothing prepared is lost.
-    return this.prisma.withoutScope().$transaction(async (tx) => {
-      await prepareStoreDeletionResolutions(tx, id);
-      // D99: its template versions and private print templates go explicitly.
-      await prepareStoreDeletionTemplates(tx, id);
+    // the unscoped client, as in the store-side deletion.
+    const client = this.prisma.withoutScope();
+    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT).
+    await assertStoreHasNoAssignedResolution(client, id);
+    // D99 · una plantilla privada que congeló un perfil de facturación también.
+    await assertStoreTemplatesDeletable(client, id);
 
-      return tx.stores.delete({
-        where: { id },
-      });
-    }, STORE_DELETION_TRANSACTION_OPTIONS);
+    // QUI-1199 r4 H4 / r7 H9 · one batch transaction with the delete: if it
+    // fails nothing prepared is lost, and no interactive-transaction timeout.
+    const deleted = await client.$transaction([
+      // P2-3 · las asignaciones a resoluciones archivadas se sueltan.
+      releaseArchivedResolutions(client, id),
+      // D99 · its template versions and private print templates.
+      ...storeTemplatesCleanup(client, id),
+      client.stores.delete({ where: { id } }),
+    ]);
+    return deleted[deleted.length - 1];
   }
 
   async getDashboardStats() {

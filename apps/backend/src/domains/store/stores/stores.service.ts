@@ -14,8 +14,11 @@ import {
   StoreDashboardDto,
 } from './dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { prepareStoreDeletionResolutions } from '../invoicing/utils/store-resolution-guard.util';
-import { prepareStoreDeletionTemplates, STORE_DELETION_TRANSACTION_OPTIONS } from '../templates/core/store-deletion.util';
+import {
+  assertStoreHasNoAssignedResolution,
+  releaseArchivedResolutions,
+} from '../invoicing/utils/store-resolution-guard.util';
+import { assertStoreTemplatesDeletable, storeTemplatesCleanup } from '../templates/core/store-deletion.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -345,22 +348,25 @@ export class StoresService {
       throw new BadRequestException('Cannot delete store with active orders');
     }
 
-    // QUI-1199 r4 H4 · todo en una transacción: si `stores.delete` falla por
-    // otra FK RESTRICT, nada de lo preparado se pierde.
-    return this.prisma.withoutScope().$transaction(async (tx) => {
-      // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
-      // las asignaciones a resoluciones archivadas se sueltan (P2-3).
-      await prepareStoreDeletionResolutions(tx, id);
-      // D99: its template versions and private print templates go explicitly.
-      await prepareStoreDeletionTemplates(tx, id);
+    const client = this.prisma.withoutScope();
+    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT).
+    await assertStoreHasNoAssignedResolution(client, id);
+    // D99 · una plantilla privada que congeló un perfil de facturación también.
+    await assertStoreTemplatesDeletable(client, id);
 
+    // QUI-1199 r4 H4 / r7 H9 · una transacción por lotes: si `stores.delete`
+    // falla por otra FK RESTRICT, nada de lo preparado se pierde, y sin el
+    // tope de una transacción interactiva (una tienda grande borra como antes).
+    const deleted = await client.$transaction([
+      // P2-3 · las asignaciones a resoluciones archivadas se sueltan.
+      releaseArchivedResolutions(client, id),
+      // D99 · sus versiones de plantilla y sus plantillas privadas de impresión.
+      ...storeTemplatesCleanup(client, id),
       // Eliminar registros relacionados que podrían causar violación de FK
-      await tx.login_attempts.deleteMany({
-        where: { store_id: id },
-      });
-
-      return tx.stores.delete({ where: { id } });
-    }, STORE_DELETION_TRANSACTION_OPTIONS);
+      client.login_attempts.deleteMany({ where: { store_id: id } }),
+      client.stores.delete({ where: { id } }),
+    ]);
+    return deleted[deleted.length - 1];
   }
 
   async updateStoreSettings(

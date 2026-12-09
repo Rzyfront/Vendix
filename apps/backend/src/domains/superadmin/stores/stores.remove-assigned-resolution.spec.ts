@@ -6,8 +6,8 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
   // Like the real GlobalPrismaService: `stores` has a getter, the models the
   // deletion helpers clean up are only reachable through `withoutScope()`.
   const build = (assigned: number) => {
-    // r4 H4 · the deletion runs in `$transaction` on the unscoped client; the
-    // mock hands the callback the same client as `tx`.
+    // r4 H4 / r7 H9 · the deletion runs in one batch `$transaction([...])` on
+    // the unscoped client.
     const base = createPrismaMock({
       invoice_resolution_establishments: ['count', 'deleteMany'],
       template_versions: ['deleteMany'],
@@ -89,8 +89,11 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
 
     await expect(service.remove(12)).rejects.toThrow('FK');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    // r6 H3 · a store with years of data outlives Prisma's 5 s default.
-    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 60_000, maxWait: 10_000 });
+    // r7 H9 · a batch: atomic and without an interactive-transaction timeout.
+    const [batch, options] = prisma.$transaction.mock.calls[0];
+    expect(Array.isArray(batch)).toBe(true);
+    expect(batch).toHaveLength(4);
+    expect(options).toBeUndefined();
   });
 
   it('r4 H4 · una plantilla privada que usa un perfil de facturación bloquea con 409', async () => {

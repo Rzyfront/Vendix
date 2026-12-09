@@ -41,7 +41,16 @@ export async function prepareStoreDeletionResolutions(
   store_id: number,
 ): Promise<void> {
   await assertStoreHasNoAssignedResolution(client, store_id);
-  await client.invoice_resolution_establishments.deleteMany({
+  await releaseArchivedResolutions(client, store_id);
+}
+
+/**
+ * The release of the archived assignments, as a query not yet run: the store
+ * deletion puts it in the same batch transaction as `stores.delete`
+ * (QUI-1199 r7 H9), after {@link assertStoreHasNoAssignedResolution}.
+ */
+export function releaseArchivedResolutions(client: any, store_id: number) {
+  return client.invoice_resolution_establishments.deleteMany({
     where: { store_id, invoice_resolution: { archived_at: { not: null } } },
   });
 }
