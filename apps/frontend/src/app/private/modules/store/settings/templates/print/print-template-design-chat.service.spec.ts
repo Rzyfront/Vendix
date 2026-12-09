@@ -4,7 +4,10 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
-import { PrintTemplateDesignChatService } from './print-template-design-chat.service';
+import {
+  PRINT_TEMPLATE_DESIGN_CHAT_COPY,
+  PrintTemplateDesignChatService,
+} from './print-template-design-chat.service';
 
 describe('PrintTemplateDesignChatService (QUI-1199 r2 H1)', () => {
   let service: PrintTemplateDesignChatService;
@@ -44,5 +47,13 @@ describe('PrintTemplateDesignChatService (QUI-1199 r2 H1)', () => {
     const body = intentBody();
     expect(body).toEqual({ content: 'hazlo más grande', draft, conversation_id: 4 });
     expect('template_id' in body).toBeFalse();
+  });
+
+  it('QUI-1200 · labels the gallery tool and suggests image prompts', () => {
+    expect(PRINT_TEMPLATE_DESIGN_CHAT_COPY.toolLabels?.['vex_print_template_list_images']).toBe(
+      'Revisando las imágenes de la tienda…',
+    );
+    expect(PRINT_TEMPLATE_DESIGN_CHAT_COPY.ideas).toContain('Pon la firma al pie');
+    expect(PRINT_TEMPLATE_DESIGN_CHAT_COPY.ideas).toContain('Agrega una contramarca con el logo al 10 %');
   });
 });

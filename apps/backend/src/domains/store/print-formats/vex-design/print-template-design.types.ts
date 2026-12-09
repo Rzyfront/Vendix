@@ -20,7 +20,12 @@ export const PRINT_TEMPLATE_DESIGN_TOOL_NAMES = [
   'vex_print_template_read',
   'vex_print_template_apply',
   'vex_print_template_discard',
+  // QUI-1200 (S6): solo lectura, las imágenes de la galería que Vex puede poner.
+  'vex_print_template_list_images',
 ] as const;
+
+/** QUI-1200 (S6) · Imágenes de la galería que ve Vex por consulta (más las del borrador). */
+export const PRINT_TEMPLATE_DESIGN_MAX_GALLERY_IMAGES = 30;
 
 /** Máximo de cambios que se pueden deshacer en una conversación. */
 export const PRINT_TEMPLATE_DESIGN_MAX_HISTORY = 20;
@@ -94,6 +99,20 @@ export interface PrintTemplateDesignState {
   history_depth: number;
   can_discard: boolean;
 }
+
+/** QUI-1200 (S6) · Una imagen de la galería tal como la ve Vex: nunca la URL ni el archivo. */
+export interface PrintTemplateDesignImage {
+  id: number;
+  alt: string | null;
+  width: number | null;
+  height: number | null;
+  /** El borrador ya la pone en un bloque Imagen. */
+  in_draft: boolean;
+}
+
+export type PrintTemplateDesignImagesResult =
+  | { ok: true; images: PrintTemplateDesignImage[] }
+  | { ok: false; error: string };
 
 export type PrintTemplateDesignResult =
   | ({ ok: true } & PrintTemplateDesignState)

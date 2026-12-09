@@ -41,6 +41,57 @@ function posTicket(): Definition {
   return { ...systemDefinition('pos_sale_ticket'), logo: { url: STORE_LOGO, position: 'left', size_mm: 20 } };
 }
 
+/**
+ * QUI-1200 (S6) · The store gallery seen through the scoped client: store 22
+ * has a signature (7), a logo for the watermark (11) and a deleted stamp (8);
+ * image 9 belongs to store 33.
+ */
+interface GalleryRow {
+  id: number;
+  store_id: number;
+  kind: 'image';
+  alt: string | null;
+  app_kind: string | null;
+  width: number | null;
+  height: number | null;
+  deleted_at: Date | null;
+}
+const GALLERY: GalleryRow[] = [
+  { id: 7, store_id: 22, kind: 'image', alt: 'Firma del gerente', app_kind: null, width: 600, height: 200, deleted_at: null },
+  { id: 8, store_id: 22, kind: 'image', alt: 'Sello viejo', app_kind: null, width: 400, height: 400, deleted_at: new Date('2026-11-01') },
+  { id: 9, store_id: 33, kind: 'image', alt: 'Firma de otra tienda', app_kind: null, width: 600, height: 200, deleted_at: null },
+  { id: 11, store_id: 22, kind: 'image', alt: 'Logo grande', app_kind: 'product_page', width: 1200, height: 1200, deleted_at: null },
+];
+const galleryFindMany = jest.fn(
+  ({ where, take, orderBy, select }: { where: Record<string, any>; take?: number; orderBy?: unknown; select: Record<string, boolean> }) => {
+    let rows = GALLERY.filter(
+      (row) =>
+        row.store_id === where.store_id &&
+        row.kind === where.kind &&
+        (where.id?.in ? where.id.in.includes(row.id) : true) &&
+        ('deleted_at' in where ? row.deleted_at === where.deleted_at : true),
+    );
+    if (orderBy) rows = [...rows].sort((a, b) => b.id - a.id);
+    if (take) rows = rows.slice(0, take);
+    return Promise.resolve(
+      rows.map((row) => Object.fromEntries(Object.keys(select).map((key) => [key, row[key as keyof GalleryRow]]))),
+    );
+  },
+);
+
+function withImages(definition: Definition, ...images: Definition[]): Definition {
+  return { ...definition, sections: [...definition.sections, ...images] };
+}
+
+const signature = (image: Definition = {}): Definition => ({
+  id: 'img_firma',
+  type: 'image',
+  title: 'Firma',
+  enabled: true,
+  order: 95,
+  image: { source: 'media', media_id: 7, width_mm: 40, align: 'center', ...image },
+});
+
 function withFooterDisclaimer(definition: Definition, enabled: boolean): Definition {
   return {
     ...definition,
@@ -82,6 +133,7 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
             stores: { findFirst: jest.fn().mockResolvedValue({ organization_id: 1 }) },
             store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
             store_print_format_configs: { findFirst: storedConfig },
+            store_app_media: { findMany: galleryFindMany },
             print_templates: {
               findFirst: jest.fn(({ where }: { where: { format_type: string } }) => {
                 const found = SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === where.format_type);
@@ -109,7 +161,12 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
     }).compile();
     printFormats = module.get(PrintFormatsService);
     gateway = module.get(PrintGatewayService);
-    service = new PrintTemplateDesignService(printFormats, module.get(FormatAdapterRegistryService));
+    galleryFindMany.mockClear();
+    service = new PrintTemplateDesignService(
+      printFormats,
+      module.get(FormatAdapterRegistryService),
+      module.get(StorePrismaService),
+    );
   });
 
   const open = (over: Partial<Parameters<PrintTemplateDesignService['initOrSyncSession']>[0]> = {}) =>
@@ -525,6 +582,122 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
       expect(context).not.toContain('kebab-case');
       expect(context).toContain('- sections: sec_header, sec_doc_info, sec_customer, sec_items, sec_totals, sec_footer');
       expect(context).toContain('- columns: col_desc, col_qty, col_tot');
+    });
+  });
+  /**
+   * QUI-1200 (S6) · Historia: como dueño, en «Diseñar con Vex» del Ticket POS
+   * pido «pon la firma al pie» y «agrega una contramarca con el logo al 10 %»:
+   * Vex solo ve y usa imágenes de MI galería; una imagen de otra tienda, una
+   * borrada o una URL se le devuelven sin aplicar nada.
+   */
+  describe('QUI-1200 · Vex con imágenes de la galería de la tienda', () => {
+    it('lista solo las imágenes activas de la tienda, sin URL, y marca las que el borrador ya usa', async () => {
+      await open({ draft: { definition: withImages(posTicket(), signature()) } });
+
+      const listed = await service.listImages(22, 1);
+
+      expect(listed).toEqual({
+        ok: true,
+        images: [
+          { id: 11, alt: 'Logo grande', width: 1200, height: 1200, in_draft: false },
+          { id: 7, alt: 'Firma del gerente', width: 600, height: 200, in_draft: true },
+        ],
+      });
+      for (const [args] of galleryFindMany.mock.calls) {
+        expect(args.where.store_id).toBe(22);
+        expect(args.select).not.toHaveProperty('s3_key');
+      }
+      expect(galleryFindMany.mock.calls[0][0].take).toBe(30);
+      expect(await service.listImages(33, 1)).toEqual({ ok: false, error: expect.any(String) });
+    });
+
+    it('acepta la firma al pie y la contramarca del logo al 10 %; se puede deshacer', async () => {
+      await open();
+      const watermark: Definition = {
+        id: 'img_contramarca',
+        type: 'image',
+        title: 'Contramarca',
+        enabled: true,
+        order: 96,
+        image: { source: 'media', media_id: 11, mode: 'watermark', watermark_position: 'center', opacity: 10, width_mm: 50 },
+      };
+
+      const applied = await service.apply(22, 1, withImages(posTicket(), signature(), watermark), 'Firma al pie y contramarca');
+
+      expect(applied.ok).toBe(true);
+      const sections = applied.ok ? (applied.document.definition.sections as Definition[]) : [];
+      expect(sections.find((s) => s.id === 'img_firma')?.image).toEqual(
+        expect.objectContaining({ source: 'media', media_id: 7, width_mm: 40 }),
+      );
+      expect(sections.find((s) => s.id === 'img_contramarca')?.image).toEqual(
+        expect.objectContaining({ mode: 'watermark', opacity: 10, media_id: 11 }),
+      );
+
+      // Move, resize and remove are edits of the whole definition too.
+      const moved = await service.apply(22, 1, withImages(posTicket(), signature({ width_mm: 25 })), 'Firma más pequeña');
+      expect(moved.ok && (moved.document.definition.sections as Definition[]).some((s) => s.id === 'img_contramarca')).toBe(false);
+      expect(moved.ok && moved.history_depth).toBe(2);
+      const undone = await service.discardLast(22, 1);
+      expect(undone.ok && (undone.document.definition.sections as Definition[]).some((s) => s.id === 'img_contramarca')).toBe(true);
+    });
+
+    it('rechaza una imagen de otra tienda o inexistente sin aplicar nada', async () => {
+      await open();
+      for (const mediaId of [9, 404]) {
+        const result = await service.apply(22, 1, withImages(posTicket(), signature({ media_id: mediaId })), 'x');
+        expect(result.ok).toBe(false);
+        if (result.ok) continue;
+        expect(result.error).toContain('no se aplicó ningún cambio');
+        expect(result.issues).toEqual([
+          expect.objectContaining({
+            field: `sections[${posTicket().sections.length}].image.media_id`,
+            message: expect.stringContaining(`La imagen ${mediaId} no está en la galería`),
+          }),
+        ]);
+      }
+      expect((await service.getState(22, 1))?.history_depth).toBe(0);
+      expect((await service.getState(22, 1))?.document.definition).toEqual(posTicket());
+    });
+
+    it('rechaza una URL en el bloque Imagen', async () => {
+      await open();
+      const result = await service.apply(
+        22,
+        1,
+        withImages(posTicket(), signature({ url: 'https://evil.example/firma.png' })),
+        'x',
+      );
+      expect(result.ok).toBe(false);
+      expect(!result.ok && result.issues).toEqual([
+        expect.objectContaining({ field: `sections[${posTicket().sections.length}].image`, message: expect.stringContaining('no lleva URL') }),
+      ]);
+    });
+
+    it('una imagen borrada solo vale si el borrador ya la ponía (sigue imprimiendo)', async () => {
+      await open();
+      const fresh = await service.apply(22, 1, withImages(posTicket(), signature({ media_id: 8 })), 'Sello');
+      expect(fresh.ok).toBe(false);
+
+      await open({ conversationId: 2, draft: { definition: withImages(posTicket(), signature({ media_id: 8 })) } });
+      const kept = await service.apply(
+        22,
+        2,
+        withImages({ ...posTicket(), logo: { url: STORE_LOGO, position: 'center', size_mm: 20 } }, signature({ media_id: 8 })),
+        'Logo centrado',
+      );
+      expect(kept.ok).toBe(true);
+    });
+
+    it('el contexto del turno explica el bloque Imagen y la herramienta de la galería, sin listar imágenes', async () => {
+      await open();
+      const context = (await service.buildPromptContext(22, 1))!;
+      expect(context).toContain('vex_print_template_list_images');
+      expect(context).toContain('type: "image"');
+      expect(context).toContain('Contramarca (mode "watermark")');
+      expect(context).toContain('opacity 5-30');
+      expect(context).toContain('nunca pongas URL');
+      expect(context).not.toContain('Firma del gerente');
+      expect(galleryFindMany).not.toHaveBeenCalled();
     });
   });
 });
