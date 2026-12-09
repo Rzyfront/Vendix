@@ -539,17 +539,20 @@ export function cartOptionLines(
 export type LineFulfillmentMode = 'choose' | 'production' | null;
 
 /**
- * A service reservation sale: every line is a service (with or without its
- * booking) and nothing is delivered. Such a sale is never a scheduled order
- * (Rafael's rule: a service reservation is not a scheduled delivery), so the
- * POS never attaches the scheduled-order slot to it.
+ * A service reservation sale: it books at least one service (a line with its
+ * `booking`) and every line is a service, so nothing is delivered. Rafael's
+ * rule: a service reservation is not a scheduled order, so the POS never
+ * offers, keeps or sends the scheduled-order slot for it. Same criterion as
+ * the backend guard (`isServiceReservationSale`): all lines are services and
+ * the sale carries a reservation. A service sold without a booking keeps the
+ * scheduled-order flow it has today.
  */
-export function isServiceOnlySale(
+export function isServiceReservationSale(
   cartState: Pick<CartState, 'items'> | null | undefined,
 ): boolean {
   const items = cartState?.items ?? [];
   return (
-    items.length > 0 &&
+    items.some((item) => !!item.booking) &&
     items.every(
       (item) =>
         item.itemType !== 'custom' &&

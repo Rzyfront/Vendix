@@ -18,7 +18,7 @@ import {
 } from '../reservations/order-line-bookings.service';
 import { isPlanSale, planLineName, planResolutionAtEditedPrice } from '../reservations/service-plans/service-plan-pricing.util';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
-import { isServiceOnlySale } from '../scheduled-orders/utils/service-only-sale.util';
+import { isServiceReservationSale } from '../scheduled-orders/utils/service-reservation-sale.util';
 import {
   OptionPricingService,
   ResolvedOptions,
@@ -1143,13 +1143,20 @@ export class PaymentsService {
         throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
       }
 
-      // Una reserva de servicio no es un pedido programado: una venta cuyas
+      // Una reserva de servicio no es un pedido programado: una venta que
+      // reserva servicios (línea con `booking` o reservas guardadas) y cuyas
       // líneas son todas servicios no pasa por pedidos programados ni valida
       // ese ajuste, aunque el POS mande `schedule` (franja vieja de otra
-      // tienda o venta). Se ignora y queda en el log.
+      // tienda o venta). Se ignora y queda en el log. Se borra del DTO porque
+      // todo lo de abajo (entrega, adiciones, cocina) lee `dto.schedule`.
       if (
         createPosPaymentDto.schedule &&
-        (await isServiceOnlySale(this.prisma, createPosPaymentDto.items))
+        (await isServiceReservationSale(
+          this.prisma,
+          createPosPaymentDto.items,
+          (createPosPaymentDto.items ?? []).some((item) => !!item.booking) ||
+            (createPosPaymentDto.booking_ids?.length ?? 0) > 0,
+        ))
       ) {
         this.logger.warn(
           `POS sale in store ${ctxStoreId} by user ${user?.id ?? 'unknown'} is a service reservation: ignoring the scheduled-order slot it carried`,
