@@ -322,8 +322,33 @@ describe('CustomerNoticesListener · reservas', () => {
     expect(notices.notify).toHaveBeenCalledTimes(2);
     const first = notices.notify.mock.calls[0][0];
     expect(first.notice.title).toBe('Recibimos tu anticipo');
-    expect(first.notice.lines.join(' ')).toContain('$ 40.000');
-    expect(first.context).toEqual({ booking_id: 90, customer_id: 5, extra: { deposit: { amount: '$ 40.000' } } });
+    expect(first.notice.lines).toEqual([
+      'Registramos tu anticipo de $40.000 para la reserva RES-90 de Corte de cabello.',
+      'Te esperamos el 05/03/2027 a las 15:30.',
+    ]);
+    expect(first.context).toEqual({ booking_id: 90, customer_id: 5, extra: { deposit: { amount: '$40.000' } } });
+  });
+
+  it('el anticipo usa la moneda de la tienda y, con la atención ya iniciada, no dice «Te esperamos»', async () => {
+    const { listener, prisma, notices } = build();
+    prisma.bookings.findFirst.mockResolvedValue({
+      id: 90, booking_number: 'RES-90', status: 'in_progress', date: new Date('2027-03-05T00:00:00.000Z'), start_time: '15:30',
+      customer_id: 5, customer: null, product: { name: 'Lavado' },
+      store: { store_settings: { settings: { general: { currency: 'USD' } } } },
+    });
+    await listener.onServiceDepositReceived({ store_id: STORE, booking_id: 90, deposit_id: 47, amount: 25.5 });
+    const call = lastCall(notices);
+    expect(call.notice.lines).toEqual(['Registramos tu anticipo de USD 25,5 para la reserva RES-90 de Lavado.']);
+    expect(call.context.extra).toEqual({ deposit: { amount: 'USD 25,5' } });
+  });
+
+  it('un anticipo con la reserva de otra tienda no envía nada: la reserva se busca con la tienda del evento', async () => {
+    const { listener, prisma, notices, redis } = build();
+    prisma.bookings.findFirst.mockResolvedValue(null);
+    await listener.onServiceDepositReceived({ store_id: STORE, booking_id: 999, deposit_id: 48, amount: 1000 });
+    expect(prisma.bookings.findFirst.mock.calls[0][0].where).toEqual({ id: 999, store_id: STORE });
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(notices.notify).not.toHaveBeenCalled();
   });
 
   it('un anticipo sin reserva (sesión de estación) no avisa ni lee nada', async () => {

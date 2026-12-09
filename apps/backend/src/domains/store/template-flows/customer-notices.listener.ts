@@ -13,6 +13,7 @@ import {
   formatStoreTime,
   resolveTimezoneCascade,
 } from '../../../common/utils/store-timezone.util';
+import { formatMoney } from '../documents/templates/template-tokens';
 
 const CLAIM_TTL_SECONDS = 60 * 24 * 60 * 60;
 /**
@@ -71,6 +72,9 @@ const day = (value: unknown): string => {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   return match ? `${match[3]}/${match[2]}/${match[1]}` : '';
 };
+
+/** The booking has not started yet: the customer is still expected. */
+const BOOKING_AHEAD_STATES: readonly string[] = ['pending', 'confirmed'];
 
 const fullName = (first?: string | null, last?: string | null): string | null =>
   [first, last].filter((part) => part && part.trim()).join(' ') || null;
@@ -353,7 +357,6 @@ export class CustomerNoticesListener {
   @OnEvent('service_deposit.received', { async: true })
   async onServiceDepositReceived(event: StoreEvent & { deposit_id: number; booking_id?: number | null; amount: number }) {
     if (!event.booking_id || !event.deposit_id) return;
-    const amount = money(event.amount);
     await this.bookingNotice(
       { store_id: event.store_id, booking_id: event.booking_id },
       'service_deposit.received',
@@ -362,12 +365,13 @@ export class CustomerNoticesListener {
       (b) => ({
         title: 'Recibimos tu anticipo',
         lines: [
-          `Registramos tu anticipo de ${amount} para la reserva ${b.number} de ${b.service}.`,
-          `Te esperamos el ${b.date} a las ${b.time}.`,
+          `Registramos tu anticipo de ${formatMoney(Number(event.amount), b.currency)} para la reserva ${b.number} de ${b.service}.`,
+          // A deposit taken when the attention starts (station session) reaches a customer already there.
+          ...(BOOKING_AHEAD_STATES.includes(b.status) ? [`Te esperamos el ${b.date} a las ${b.time}.`] : []),
         ],
       }),
       undefined,
-      { deposit: { amount } },
+      (b) => ({ deposit: { amount: formatMoney(Number(event.amount), b.currency) } }),
     );
   }
 
@@ -376,11 +380,11 @@ export class CustomerNoticesListener {
     name: string,
     flow_key: string,
     claimKey: string,
-    build: (booking: { number: string; service: string; date: string; time: string }) => CustomerNotice,
+    build: (booking: BookingNoticeData) => CustomerNotice,
     /** Only a booking in this status is notified. */
     status?: string,
     /** Values of the flow's own template variables (`extra_variables`). */
-    extra?: TemplateContextRefs['extra'],
+    extra?: (booking: BookingNoticeData) => TemplateContextRefs['extra'],
   ) {
     await this.guard(name, async () => {
       if (!event.store_id || !event.booking_id) return;
@@ -396,16 +400,20 @@ export class CustomerNoticesListener {
           customer_id: true,
           customer: { select: { email: true, phone: true, first_name: true, last_name: true } },
           product: { select: { name: true } },
+          store: { select: { store_settings: { select: { settings: true } } } },
         },
       });
       if (!booking?.customer_id) return;
       if (status && booking.status !== status) return;
       if (!(await this.claim(claimKey))) return;
-      const data = {
+      const settings = booking.store?.store_settings?.settings as { general?: { currency?: string } } | null | undefined;
+      const data: BookingNoticeData = {
         number: booking.booking_number,
         service: booking.product?.name ?? 'tu servicio',
         date: day(booking.date),
         time: booking.start_time,
+        status: booking.status,
+        currency: settings?.general?.currency || 'COP',
       };
       await this.notify(
         event.store_id,
@@ -416,7 +424,7 @@ export class CustomerNoticesListener {
           phone: booking.customer?.phone,
           name: fullName(booking.customer?.first_name, booking.customer?.last_name),
         },
-        { booking_id: booking.id, customer_id: booking.customer_id, ...(extra ? { extra } : {}) },
+        { booking_id: booking.id, customer_id: booking.customer_id, ...(extra ? { extra: extra(data) } : {}) },
         build(data),
       );
     });
@@ -705,6 +713,16 @@ export class CustomerNoticesListener {
       return true;
     }
   }
+}
+
+interface BookingNoticeData {
+  number: string;
+  service: string;
+  date: string;
+  time: string;
+  status: string;
+  /** Store currency (`settings.general.currency`), as the template tokens use it. */
+  currency: string;
 }
 
 interface LayawayEvent extends CustomerEvent {
