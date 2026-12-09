@@ -25,7 +25,7 @@ export interface FlowGroup {
   flows: NotificationFlow[];
   /** Flows of the group shown on the screen (before search and filters). */
   total: number;
-  /** Of `total`, the ones switched on. */
+  /** Of `total`, the ones switched on in a module the store has (the others send nothing). */
   active: number;
   /** The module is not active in the store: its flows are shown disabled. */
   inactive: boolean;
@@ -136,7 +136,8 @@ export function groupFlows(
         label: module.label,
         flows: own.filter((flow) => flowMatchesCriteria(flow, criteria, whatsappConnected)),
         total: own.length,
-        active: own.filter((flow) => flow.enabled).length,
+        // A flow of a module the store does not have sends nothing: it never counts as active.
+        active: own.filter((flow) => flow.enabled && isFlowActiveInStore(flow)).length,
         inactive: own.length > 0 && !own.some(isFlowActiveInStore),
       };
     })

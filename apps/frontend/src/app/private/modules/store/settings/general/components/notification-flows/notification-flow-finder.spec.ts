@@ -158,6 +158,8 @@ describe('notification-flow-finder (QUI-1196 §6)', () => {
     expect(all.map((g) => g.key)).toEqual(['sales', 'purchasing', 'restaurant']);
     expect(flowGroupCounter(all[1])).toBe('0 de 1 activa');
     expect(all.find((g) => g.key === 'restaurant')?.inactive).toBe(true);
+    // Shown with «Mostrar también módulos no activos»: switched on, but it sends nothing.
+    expect(flowGroupCounter(all.find((g) => g.key === 'restaurant')!)).toBe('0 de 1 activa');
     expect(all.find((g) => g.key === 'sales')?.inactive).toBe(false);
   });
 
