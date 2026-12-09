@@ -268,8 +268,8 @@ export async function preparePdfPrintDesignForPaper(
     const buffer = await toPdfImageBytes(image.buffer, roll);
     return buffer ? { ...image, buffer } : null;
   };
-  const drawable = async <T extends { buffer?: Buffer }>(images: T[]): Promise<T[]> =>
-    (await Promise.all(images.map(prepare))).filter((image): image is T => !!image);
+  const drawable = async (images: PdfPrintImage[]): Promise<PdfPrintImage[]> =>
+    (await Promise.all(images.map((image) => prepare(image)))).filter((image): image is PdfPrintImage => image !== null);
   const prepared: PdfPrintDesign = {
     ...design,
     images_before: await drawable(design.images_before),
