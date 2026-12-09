@@ -75,6 +75,7 @@ import {
   LATEST_TABLE_SESSION_NOTE_SELECT,
   tableNoteFrom,
 } from '../kitchen-fire/kitchen-table-note.util';
+import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import {
   CreateProductionOrderDto,
   UpdateProductionOrderDto,
@@ -2181,7 +2182,8 @@ export class ProductionOrdersService {
             it.product_id === r.product_id &&
             (servesAll || (it.product_variant_id ?? null) === variantId),
         )
-        .map((it) => it.notes?.trim() ?? '')
+        // Without the internal schedule marker, like the detail view.
+        .map((it) => stripBookingMarker(it.notes) ?? '')
         .filter((note) => note.length > 0);
     };
 

@@ -66,7 +66,7 @@ describe('PrintLayoutComposerService — notas en la comanda de cocina (hotfix G
     expect(html).toContain('Nota de la orden');
     expect(html).toContain(`<div class="notes-body">${MULTILINE}</div>`);
     expect(html).toContain(
-      `<small class="item-note">Nota: ${MULTILINE}\n${LONG_UNBROKEN}</small>`,
+      `<small class="item-note item-note--kitchen">Nota: ${MULTILINE}\n${LONG_UNBROKEN}</small>`,
     );
   });
 
@@ -79,8 +79,9 @@ describe('PrintLayoutComposerService — notas en la comanda de cocina (hotfix G
     const rule = html.match(/\.item-note \{[^}]*\}/)?.[0] ?? '';
     expect(rule).toContain('white-space: pre-line');
     expect(rule).toContain('overflow-wrap: anywhere');
-    expect(rule).toContain('font-size: 11pt');
-    expect(html).toMatch(/body\.print-roll \.item-note,[\s\S]*?font-weight: 700 !important/);
+    const kitchenRule = html.match(/\.item-note--kitchen \{[^}]*\}/)?.[0] ?? '';
+    expect(kitchenRule).toContain('font-size: 11pt');
+    expect(html).toMatch(/body\.print-roll \.item-note--kitchen,[\s\S]*?font-weight: 700 !important/);
     // The note body keeps the breaks too.
     expect(html).toMatch(/\.notes-body \{[^}]*white-space: pre-wrap/);
   });
@@ -91,7 +92,7 @@ describe('PrintLayoutComposerService — notas en la comanda de cocina (hotfix G
       kitchenData(),
       'dummy',
     );
-    expect(html).toContain('<small class="item-note">Nota: Sin cebolla');
+    expect(html).toContain('<small class="item-note item-note--kitchen">Nota: Sin cebolla');
   });
 
   it('sin sección de notas en la plantilla, la nota de la orden se agrega al final', () => {
@@ -137,8 +138,18 @@ describe('PrintLayoutComposerService — notas en la comanda de cocina (hotfix G
       kitchenData({ is_kitchen_ticket: false }),
       'dummy',
     );
-    expect(html).not.toContain('<small class="item-note">');
+    expect(html).not.toContain('<small class="item-note');
     expect(html).not.toContain('Nota de la orden');
+  });
+
+  it('en un recibo de cliente la nota del ítem conserva saltos pero no cambia de tamaño ni peso', () => {
+    const html = service.compose(
+      kitchenDefinition([itemsSection()]),
+      kitchenData({ is_kitchen_ticket: false }),
+      'dummy',
+    );
+    expect(html).toContain(`<small class="item-note">Nota: ${MULTILINE}`);
+    expect(html).not.toContain('item-note--kitchen">');
   });
 
   it('escapa el HTML que venga dentro de una nota', () => {

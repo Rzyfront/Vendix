@@ -1129,7 +1129,9 @@ export class PrintLayoutComposerService {
                     if (showNotes && item.notes) {
                       const cleanNote = stripBookingMarker(item.notes);
                       if (cleanNote) {
-                        sublines += `<br><small class="item-note">Nota: ${this.compiler.escapeHtml(cleanNote)}</small>`;
+                        // Hotfix G — en la comanda la nota se lee grande y en negrita.
+                        const noteClass = isKitchen ? 'item-note item-note--kitchen' : 'item-note';
+                        sublines += `<br><small class="${noteClass}">Nota: ${this.compiler.escapeHtml(cleanNote)}</small>`;
                       }
                     }
                     if (showItemDiscounts && item.discount_amount && Number(item.discount_amount) > 0) {
@@ -2766,6 +2768,8 @@ export class PrintLayoutComposerService {
     .item-note {
       white-space: pre-line;
       overflow-wrap: anywhere;
+    }
+    .item-note--kitchen {
       font-size: ${fontSize}pt;
       font-weight: 700;
     }
@@ -2997,7 +3001,7 @@ export class PrintLayoutComposerService {
     body.print-roll .section-label,
     body.print-roll .party-title,
     body.print-roll .dt-section-label,
-    body.print-roll .item-note,
+    body.print-roll .item-note--kitchen,
     body.print-roll th {
       font-weight: 700 !important;
     }
