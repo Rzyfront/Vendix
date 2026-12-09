@@ -108,9 +108,22 @@ export interface CustomerFlowSendResult {
 /** Meta statuses of a template that was never approved yet: skipped without warning (D70). */
 const WA_TEMPLATE_IN_REVIEW = new Set(['PENDING', 'IN_APPEAL']);
 
+/** How long a degradation already marked is not announced again from sends. */
+const DEGRADED_REANNOUNCE_MS = 10 * 60 * 1000;
+/** Bound of the in-memory memo of announced degradations. */
+const DEGRADED_MEMO_MAX = 1000;
+
 @Injectable()
 export class CustomerFlowSenderService {
   private readonly logger = new Logger(CustomerFlowSenderService.name);
+
+  /**
+   * Degradations announced lately, by store, flow, reason and template: while
+   * the flow stays in «Requiere atención» a broken product template would
+   * otherwise announce it on every sale, and each event costs the listener
+   * several queries that change nothing.
+   */
+  private readonly announced = new Map<string, number>();
 
   constructor(
     private readonly policy: NotificationFlowPolicyService,
@@ -271,7 +284,7 @@ export class CustomerFlowSenderService {
         flow,
         effective,
       );
-      if (problem && announce) {
+      if (problem && announce && this.shouldAnnounce(request.storeId, flow.key, problem, assignment.template_id, effective)) {
         this.events.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
           store_id: request.storeId,
           reason: problem,
@@ -306,6 +319,30 @@ export class CustomerFlowSenderService {
    * screen) a variable without data of the flow. An approved template that
    * Vendix cannot send (`waTemplateSendBlocker`) is reported too.
    */
+  /**
+   * A flow not yet in «Requiere atención» always announces. Once marked, the
+   * same store, flow, reason and template announce again only after
+   * `DEGRADED_REANNOUNCE_MS` (the mark may have been cleared meanwhile).
+   */
+  private shouldAnnounce(
+    store_id: number,
+    flow_key: string,
+    reason: NotificationFlowAttentionReason,
+    template_id: number,
+    effective: EffectiveNotificationFlow,
+    now: number = Date.now(),
+  ): boolean {
+    const key = `${store_id}:${flow_key}:${reason}:${template_id}`;
+    const last = this.announced.get(key);
+    if (effective.needs_attention && last !== undefined && now - last < DEGRADED_REANNOUNCE_MS) return false;
+    if (this.announced.size >= DEGRADED_MEMO_MAX) {
+      for (const [k, at] of this.announced) if (now - at >= DEGRADED_REANNOUNCE_MS) this.announced.delete(k);
+      if (this.announced.size >= DEGRADED_MEMO_MAX) this.announced.clear();
+    }
+    this.announced.set(key, now);
+    return true;
+  }
+
   private async whatsappProblem(
     store_id: number,
     template_id: number,

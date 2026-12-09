@@ -626,6 +626,23 @@ describe('CustomerFlowSenderService', () => {
         );
       });
 
+      it('ya en «Requiere atención», una plantilla rota avisa una vez y no en cada venta; sin la marca vuelve a avisar', async () => {
+        const marked = build({
+          flows: [{ flow_key: 'product_acquired', needs_attention: true }],
+          whatsappAssignment: { store_id: STORE, template_id: 21 },
+          templateStatus: 'PAUSED',
+        });
+        for (let sale = 0; sale < 3; sale++) {
+          expect((await product(marked.sender)).whatsapp).toMatchObject({ sent: false, reason: 'template_not_approved' });
+        }
+        expect(marked.events.emit).toHaveBeenCalledTimes(1);
+
+        const unmarked = build({ whatsappAssignment: { store_id: STORE, template_id: 21 }, templateStatus: 'PAUSED' });
+        await product(unmarked.sender);
+        await product(unmarked.sender);
+        expect(unmarked.events.emit).toHaveBeenCalledTimes(2);
+      });
+
       it('con «Requiere atención» los demás productos siguen enviando su WhatsApp', async () => {
         const { sender, dispatch } = build({
           flows: [{ flow_key: 'product_acquired', needs_attention: true }],
