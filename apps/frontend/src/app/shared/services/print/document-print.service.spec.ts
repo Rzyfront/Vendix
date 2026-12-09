@@ -7,7 +7,7 @@ import {
   StorePrintFormatDetail,
 } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
-import { DocumentPrintService } from './document-print.service';
+import { DocumentPrintService, PRINT_IFRAME_SANDBOX } from './document-print.service';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { MmToPxService } from './mm-to-px.service';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
@@ -547,5 +547,37 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(result).toBeNull();
       expect((service as any).sendToPrinter).not.toHaveBeenCalled();
     });
+  });
+});
+
+/**
+ * QUI-1199 r8 H18 · The sandbox of the print iframe, in the real browser of the
+ * test run: print() still starts (`beforeprint`), and the parent can still read
+ * the document. Without `allow-modals` the browser ignores print().
+ */
+describe('print iframe sandbox in a real browser', () => {
+  async function printWith(sandbox: string): Promise<{ started: boolean; readable: boolean }> {
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('sandbox', sandbox);
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    doc.open();
+    doc.write('<html><body><p>Ticket de venta</p></body></html>');
+    doc.close();
+    let started = false;
+    iframe.contentWindow!.addEventListener('beforeprint', () => (started = true));
+    iframe.contentWindow!.print();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const readable = iframe.contentDocument?.body?.textContent === 'Ticket de venta';
+    iframe.remove();
+    return { started, readable };
+  }
+
+  it('lets print() start and the parent read the document', async () => {
+    expect(await printWith(PRINT_IFRAME_SANDBOX)).toEqual({ started: true, readable: true });
+  });
+
+  it('without allow-modals the browser ignores print() (why the keyword is there)', async () => {
+    expect((await printWith('allow-same-origin')).started).toBeFalse();
   });
 });

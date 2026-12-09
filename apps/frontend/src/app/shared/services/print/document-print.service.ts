@@ -206,6 +206,14 @@ function legacyMirror(
  * True when the document prints on a continuous roll (`@page { size: <w>mm auto }`),
  * the paper of the POS ticket. Only those prints feed the dialog reading (QUI-951).
  */
+/**
+ * QUI-1199 (r2 H11, D107) · Sandbox of the hidden print iframe: no scripts,
+ * forms or popups. `allow-same-origin` lets the parent write the document and
+ * call print(); `allow-modals` is what lets print() start (without it the
+ * browser ignores the call). No printed document needs scripts.
+ */
+export const PRINT_IFRAME_SANDBOX = 'allow-same-origin allow-modals';
+
 export function isRollDocument(documentHtml: string): boolean {
   return /@page\s*\{[^}]*size\s*:\s*[\d.]+mm\s+auto\b/i.test(documentHtml);
 }
@@ -768,7 +776,7 @@ export class DocumentPrintService {
     // Vex. No scripts, forms or popups run in it; `allow-same-origin` lets the
     // parent read the document and call print(), `allow-modals` allows the
     // print dialog. Set BEFORE the iframe is attached.
-    iframe.setAttribute('sandbox', 'allow-same-origin allow-modals');
+    iframe.setAttribute('sandbox', PRINT_IFRAME_SANDBOX);
     iframe.style.position = 'fixed';
     iframe.style.width = '0';
     iframe.style.height = '0';
