@@ -4,8 +4,10 @@
  * service. A sale that books at least one service and whose lines are all
  * services has nothing to deliver, so it never goes through scheduled orders
  * (no slot, no `scheduled_orders` setting) even when a client sends a stale
- * `schedule`. A service sold without a booking, or any sale with a product to
- * deliver, keeps today's scheduled-order flow.
+ * `schedule`. A sale with no reservation at all (e.g. a service sold without a
+ * booking), or any sale with a product to deliver, keeps today's
+ * scheduled-order flow. Services without a booking that travel in the same
+ * sale as a reservation follow the reservation (nothing is delivered).
  *
  * Only reads `product_type` through the caller's (tenant-scoped) client; it
  * never reads reservation settings. Mirrors the POS `isServiceReservationSale`

@@ -1264,6 +1264,20 @@ describe('PosPaymentService.withSchedule — reserva de servicio y ajuste apagad
     expect(payload.schedule).toEqual(slot);
   });
 
+  it('servicio con una reserva guardada (`pendingBookings` → `booking_ids`) no lleva `schedule` (mismo criterio que el backend)', async () => {
+    const savedService = line({ id: 's3', product: { id: '11657', name: 'Cava Lux 11', product_type: 'service' } });
+    await firstValueFrom(
+      build(true).processSaleWithPayment(
+        { ...cart([savedService]), pendingBookings: [{ id: 55, product_id: 11657 }] } as unknown as CartState,
+        request,
+        'current_user',
+      ),
+    );
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.booking_ids).toEqual([55]);
+    expect(payload.schedule).toBeUndefined();
+  });
+
   it('una venta mixta (servicio + producto a entregar) con ajuste encendido sigue llevando `schedule`', async () => {
     const payload = await sentPayload(build(true), [serviceBooking, physical]);
     expect(payload.schedule).toEqual(slot);

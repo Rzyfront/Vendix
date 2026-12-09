@@ -540,19 +540,23 @@ export type LineFulfillmentMode = 'choose' | 'production' | null;
 
 /**
  * A service reservation sale: it books at least one service (a line with its
- * `booking`) and every line is a service, so nothing is delivered. Rafael's
- * rule: a service reservation is not a scheduled order, so the POS never
- * offers, keeps or sends the scheduled-order slot for it. Same criterion as
- * the backend guard (`isServiceReservationSale`): all lines are services and
- * the sale carries a reservation. A service sold without a booking keeps the
+ * `booking`, or a saved booking in `pendingBookings`, which the sale sends as
+ * `booking_ids`) and every line is a service, so nothing is delivered.
+ * Rafael's rule: a service reservation is not a scheduled order, so the POS
+ * never offers, keeps or sends the scheduled-order slot for it. Same criterion
+ * as the backend guard (`isServiceReservationSale`). A sale with no
+ * reservation at all (e.g. a service sold without a booking) keeps the
  * scheduled-order flow it has today.
  */
 export function isServiceReservationSale(
-  cartState: Pick<CartState, 'items'> | null | undefined,
+  cartState: (Pick<CartState, 'items'> & Partial<Pick<CartState, 'pendingBookings'>>) | null | undefined,
 ): boolean {
   const items = cartState?.items ?? [];
+  const carriesReservation =
+    items.some((item) => !!item.booking) ||
+    (cartState?.pendingBookings ?? []).some((b) => Number(b?.id ?? 0) > 0);
   return (
-    items.some((item) => !!item.booking) &&
+    carriesReservation &&
     items.every(
       (item) =>
         item.itemType !== 'custom' &&
