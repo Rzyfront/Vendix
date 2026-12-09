@@ -74,7 +74,7 @@ export interface TemplateCardAction {
                   [class.text-error]="action.danger"
                   [class.text-text-primary]="!action.danger"
                   [attr.data-testid]="'template-action-' + action.id"
-                  (click)="actionClicked.emit(action.id); menu.close()"
+                  (click)="actionClicked.emit(action.id); menu.close(true)"
                 >
                   <app-icon [name]="action.icon" [size]="15" />
                   {{ action.label }}

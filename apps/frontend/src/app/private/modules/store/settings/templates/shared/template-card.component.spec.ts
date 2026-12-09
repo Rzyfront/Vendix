@@ -35,4 +35,22 @@ describe('TemplateCardComponent (QUI-1199 r1 H26)', () => {
     expect(classes).toContain('hover:shadow-sm');
     expect(allClasses(fixture.nativeElement as HTMLElement)).not.toMatch(/text-\[11px\]|\/40/);
   });
+
+  it('choosing a menu option closes the menu and leaves the focus on its trigger, so a modal it opens gives it back', async () => {
+    const root = fixture.nativeElement as HTMLElement;
+    document.body.appendChild(root);
+    const emitted: string[] = [];
+    fixture.componentInstance.actionClicked.subscribe((id) => emitted.push(id));
+    const trigger = root.querySelector('app-dropdown button') as HTMLButtonElement;
+    trigger.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    (root.querySelector('[data-testid="template-action-duplicate"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(emitted).toEqual(['duplicate']);
+    expect(root.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    root.remove();
+  });
 });

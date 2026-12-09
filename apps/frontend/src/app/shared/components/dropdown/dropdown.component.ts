@@ -68,11 +68,13 @@ export class DropdownComponent {
     if (next) afterNextRender(() => this.focusItem(0), { injector: this.injector });
   }
 
-  close() {
+  /** `restoreFocus` puts the focus back on the trigger (an option was chosen or Escape was pressed). */
+  close(restoreFocus = false) {
     if (this.open()) {
       this.open.set(false);
       this.isOpenChange.emit(false);
     }
+    if (restoreFocus) this.triggerRef().nativeElement.focus();
   }
 
   /** Escape closes and gives the focus back to the trigger; arrows, Home and End walk the items; Tab leaves. */
@@ -83,8 +85,7 @@ export class DropdownComponent {
     switch (event.key) {
       case 'Escape':
         event.preventDefault();
-        this.close();
-        this.triggerRef().nativeElement.focus();
+        this.close(true);
         return;
       case 'ArrowDown':
         event.preventDefault();

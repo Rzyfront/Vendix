@@ -87,4 +87,20 @@ describe('DropdownComponent (teclado y ARIA)', () => {
     await settle();
     expect(root.querySelector('[role="menu"]')).toBeNull();
   });
+
+  it('close(true) gives the focus back to the trigger; a plain close() does not move it', async () => {
+    const dropdown = fixture.debugElement.children[0].componentInstance as DropdownComponent;
+    trigger().click();
+    await settle();
+    dropdown.close(true);
+    await settle();
+    expect(document.activeElement).toBe(trigger());
+
+    trigger().click();
+    await settle();
+    item('second').focus();
+    dropdown.close();
+    await settle();
+    expect(document.activeElement).not.toBe(trigger());
+  });
 });
