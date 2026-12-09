@@ -238,7 +238,6 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
                 [cardConfig]="obligationCardConfig"
                 [loading]="overviewLoading()"
                 emptyTitle="Sin obligaciones próximas"
-                emptyMessage="Sin obligaciones próximas"
                 emptyDescription="Cuando se acerque una fecha para declarar o pagar, aparecerá aquí."
                 emptyIcon="calendar-clock"
                 [showEmptyAction]="false"
