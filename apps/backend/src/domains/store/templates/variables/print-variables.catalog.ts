@@ -295,7 +295,7 @@ function blockOf(key: string): DataBlock | null {
 }
 
 /**
- * QUI-1199 (r6 H1, D131) · What the REAL print of each format fills of the
+ * QUI-1199 (r6 H1, D139) · What the REAL print of each format fills of the
  * shared model, read from its provider's `fetchDocumentData` (and the fiscal
  * mapper it calls). The preview's made-up sample fills more (and gets the
  * store's identity), so a variable offered from the model alone could show in
@@ -530,7 +530,7 @@ const cvRow = (list: string, key: string, label: string, sample: string): Entry 
   });
 
 /**
- * QUI-1199 (r6 H7, D132) · The real paths of the nested bags, so the panel
+ * QUI-1199 (r6 H7, D140) · The real paths of the nested bags, so the panel
  * lists them and the save checks the whole path (a typo below a known root is
  * marked too). Read from the providers that fill them.
  */

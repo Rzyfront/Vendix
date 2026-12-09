@@ -117,7 +117,7 @@ function customRootOf(path: string): string {
 
 /**
  * Roots of `custom_variables` whose inner paths are not catalogued one by one:
- * the cash close report is an aggregate its own section draws (D132), so a
+ * the cash close report is an aggregate its own section draws (D140), so a
  * path below it is accepted as before. Every other root is checked whole
  * (r6 H7): `custom_variables.refunds.totals.typo` prints empty and is marked.
  */

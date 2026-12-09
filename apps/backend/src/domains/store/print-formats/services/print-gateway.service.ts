@@ -855,7 +855,7 @@ export class PrintGatewayService {
     // QUI-1199 (P9, D13): a real document is previewed with exactly the data
     // the render prints (painting the store row over it made the preview lie).
     // Only the made-up sample takes the store's real logo and business data.
-    // r6 H1 (D131): shaped like the format's real print, so a field its
+    // r6 H1 (D139): shaped like the format's real print, so a field its
     // provider never fills (a kitchen ticket's store name) is empty here too.
     if (!data) {
       data = projectPrintSampleToFormat(

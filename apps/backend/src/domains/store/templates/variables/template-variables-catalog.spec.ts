@@ -223,7 +223,7 @@ describe('Validación de variables de impresión', () => {
     expect(invalid('{{custom_variables.courier_name}} {{custom_variables.refunds.totals.refunded_amount_formatted}}')).toEqual([]);
   });
 
-  it('r6 H7 (D132): custom_variables se valida por la ruta completa y el panel lista las rutas reales', () => {
+  it('r6 H7 (D140): custom_variables se valida por la ruta completa y el panel lista las rutas reales', () => {
     // A typo below a known root prints empty: it is marked before saving.
     expect(invalid('{{custom_variables.refunds.totals.refunded_amount_formateddd}}').map((issue) => issue.key)).toEqual([
       'custom_variables.refunds.totals.refunded_amount_formateddd',
@@ -283,7 +283,7 @@ describe('Validación de variables de impresión', () => {
     ]);
   });
 
-  it('r6 H1 (D131): cada formato ofrece solo los datos de tienda, documento, totales y filas que su impresión real llena', () => {
+  it('r6 H1 (D139): cada formato ofrece solo los datos de tienda, documento, totales y filas que su impresión real llena', () => {
     const keys = (formatType: string) =>
       new Set(
         buildPrintVariableCatalog(formatType)
@@ -313,7 +313,7 @@ describe('Validación de variables de impresión', () => {
     ).toEqual(['store.name']);
   });
 
-  it('r6 H1 (D131): la muestra de la vista previa tiene la forma de la impresión real', () => {
+  it('r6 H1 (D139): la muestra de la vista previa tiene la forma de la impresión real', () => {
     const sample = {
       store: { name: 'Tienda Demo', tax_id: '900', logo_url: 'https://logo', state_province: 'Cundinamarca' },
       document: { id: 1, number: 'K-1', cashier_name: 'Ana', table_number: '4', is_kitchen_ticket: true },
