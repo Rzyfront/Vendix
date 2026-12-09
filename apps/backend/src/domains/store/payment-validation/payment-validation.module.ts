@@ -7,6 +7,9 @@ import { DecisionsChoiceClient } from '../../../ai-engine/decisions/decisions-ch
 import { NotificationsModule } from '../notifications/notifications.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
+import { OrderHistoryModule } from '../orders/order-history/order-history.module';
+import { PaymentReceiptUploadController } from './controllers/payment-receipt-upload.controller';
+import { PaymentReceiptUploadService } from './services/payment-receipt-upload.service';
 import { PaymentRequestsModule } from '../payment-requests/payment-requests.module';
 import { EncryptionService } from '../../../common/services/encryption.service';
 import { PAYMENT_NOTICE_RECEIVER } from './inbound/payment-notice.types';
@@ -68,6 +71,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentRequestsModule,
     AiIngestModule,
     NotificationsModule,
+    OrderHistoryModule,
     // El root BullMQ (Redis) es @Global vía QueueModule: aquí solo la cola local.
     BullModule.registerQueue({ name: PAYMENT_AI_QUEUE }),
   ],
@@ -78,6 +82,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentCenterLookupController,
     PaymentAssistantTestController,
     PaymentAiController,
+    PaymentReceiptUploadController,
   ],
   providers: [
     EncryptionService,
@@ -93,6 +98,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentNoticesQueryService,
     PaymentNoticeRawService,
     PaymentAssistantSettingsService,
+    PaymentReceiptUploadService,
     // QUI-1197 F4: IA opcional.
     DecisionsChoiceClient,
     ReceiptVisionAdapter,
