@@ -61,8 +61,12 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
   let printFormats: PrintFormatsService;
   let gateway: PrintGatewayService;
   let service: PrintTemplateDesignService;
+  // The store format row: none by default (the system template is the base).
+  const storedConfig = jest.fn();
 
   beforeEach(async () => {
+    storedConfig.mockReset();
+    storedConfig.mockResolvedValue(null);
     const module = await Test.createTestingModule({
       providers: [
         PrintFormatsService,
@@ -77,7 +81,7 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
           useValue: {
             stores: { findFirst: jest.fn().mockResolvedValue({ organization_id: 1 }) },
             store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
-            store_print_format_configs: { findFirst: jest.fn().mockResolvedValue(null) },
+            store_print_format_configs: { findFirst: storedConfig },
             print_templates: {
               findFirst: jest.fn(({ where }: { where: { format_type: string } }) => {
                 const found = SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === where.format_type);
@@ -164,10 +168,11 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
    * sin que Vex tenga que «arreglar» algo que no le pedí. Una variable NUEVA
    * inválida sigue rechazándose.
    */
-  it('r7 H7 · lo heredado del documento inicial no rechaza la propuesta; lo nuevo sí', async () => {
+  it('r7 H7 · lo heredado de lo guardado no rechaza la propuesta; lo nuevo sí', async () => {
     const legacy = posTicket();
     const footer = legacy.sections.findIndex((s: Definition) => s.type === 'footer');
     legacy.sections[footer] = { ...legacy.sections[footer], custom_content: 'Gracias {{cliente.apodo}}' };
+    storedConfig.mockResolvedValue({ template_id: null, overrides: legacy });
     await open({ draft: { definition: legacy } });
 
     const centered = { ...JSON.parse(JSON.stringify(legacy)), logo: { url: STORE_LOGO, position: 'center', size_mm: 30 } };
@@ -180,8 +185,10 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
     expect(rejected.ok).toBe(false);
     expect(!rejected.ok && rejected.issues).toEqual([expect.objectContaining({ message: expect.stringContaining('cliente.mote') })]);
 
-    // A store template session (template_id) gets the same baseline.
-    jest.spyOn(printFormats, 'getLibraryTemplate').mockResolvedValue({ id: 40, format_type: 'pos_sale_ticket' } as never);
+    // A store template session (template_id) gets the stored template as baseline.
+    jest
+      .spyOn(printFormats, 'getLibraryTemplate')
+      .mockResolvedValue({ id: 40, format_type: 'pos_sale_ticket', is_system: false, store_id: 22, definition: legacy } as never);
     const template = jest.spyOn(printFormats, 'reviewTemplateDefinition');
     await open({ conversationId: 2, templateId: 40, draft: { definition: legacy } });
     expect((await service.apply(22, 2, centered, 'Logo centrado')).ok).toBe(true);
@@ -264,9 +271,10 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
   });
 
   it('read informa si el borrador pasaría el guardado y lista también lo heredado (r7 H7)', async () => {
+    storedConfig.mockResolvedValue({ template_id: null, overrides: withFooterDisclaimer(posTicket(), false) });
     await open({ draft: { definition: withFooterDisclaimer(posTicket(), false) } });
     const read = await service.read(22, 1);
-    // Started without the legend: saving it as it is passes (legacy), and Vex still hears about it.
+    // Stored without the legend: saving it as it is passes (legacy), and Vex still hears about it.
     expect(read).toEqual(expect.objectContaining({ ok: true, format_type: 'pos_sale_ticket', valid: true }));
     expect(read.ok && read.issues[0].message).toContain('Leyenda No Fiscal');
 
@@ -428,15 +436,48 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
       lookup.mockRejectedValueOnce(new Error('not found'));
       await expect(open({ templateId: 77 })).rejects.toThrow('no existe o no está disponible');
       expect(lookup).toHaveBeenCalledWith(22, 5, 77);
-      lookup.mockResolvedValueOnce({ id: 78, format_type: 'quotation' } as never);
+      lookup.mockResolvedValueOnce({ id: 78, format_type: 'quotation', is_system: false, store_id: 22 } as never);
       await expect(open({ templateId: 78 })).rejects.toThrow('es de otro formato');
       lookup.mockRestore();
+    });
+
+    it('r8 H11 · a template the store cannot save (system, another store, organization without its permission) opens no session', async () => {
+      const lookup = jest.spyOn(printFormats, 'getLibraryTemplate');
+      lookup.mockResolvedValueOnce({ id: 1, format_type: 'pos_sale_ticket', is_system: true, store_id: null } as never);
+      await expect(open({ templateId: 1 })).rejects.toThrow('no se puede cambiar desde la tienda');
+      lookup.mockResolvedValueOnce({ id: 2, format_type: 'pos_sale_ticket', is_system: false, store_id: null } as never);
+      await expect(open({ templateId: 2 })).rejects.toThrow('no se puede cambiar desde la tienda');
+      expect(await service.getState(22, 1)).toBeNull();
+      lookup.mockRestore();
+    });
+
+    it('r8 H11 · the baseline is what is stored, not the draft the client sends', async () => {
+      const smuggled = posTicket();
+      const footer = smuggled.sections.findIndex((s: Definition) => s.type === 'footer');
+      smuggled.sections[footer] = { ...smuggled.sections[footer], custom_content: 'Gracias {{cliente.apodo}}' };
+      // Nothing stored has that variable: claiming it as «the starting point» must not let it through.
+      await open({ draft: { definition: smuggled } });
+
+      const result = await service.apply(22, 1, smuggled, 'x');
+
+      expect(result.ok).toBe(false);
+      expect(!result.ok && result.issues).toEqual([expect.objectContaining({ message: expect.stringContaining('cliente.apodo') })]);
+    });
+
+    it('r8 H11 · a thread stays bound to the template it was opened on', async () => {
+      jest
+        .spyOn(printFormats, 'getLibraryTemplate')
+        .mockResolvedValue({ id: 9, format_type: 'pos_sale_ticket', is_system: false, store_id: 22, definition: posTicket() } as never);
+      await open({ templateId: 9 });
+      await expect(open({ templateId: 10 })).rejects.toThrow('pertenece a otra plantilla');
+      await expect(open({ templateId: null })).rejects.toThrow('pertenece a otra plantilla');
+      expect((await open({ templateId: 9 })).template_id).toBe(9);
     });
 
     it('a template (library or store) is saved whole: no base block is added to it', async () => {
       jest
         .spyOn(printFormats, 'getLibraryTemplate')
-        .mockResolvedValue({ id: 9, format_type: 'pos_sale_ticket' } as never);
+        .mockResolvedValue({ id: 9, format_type: 'pos_sale_ticket', is_system: false, store_id: 22, definition: posTicket() } as never);
       await open({ templateId: 9 });
       const applied = await service.apply(22, 1, renamedRedesign(), 'Rediseño completo');
       const definition = applied.ok ? (applied.document.definition as Definition) : {};

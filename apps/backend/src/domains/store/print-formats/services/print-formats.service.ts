@@ -492,15 +492,7 @@ export class PrintFormatsService {
       // The editor marks as inherited what comes from that merged
       // definition, so comparing against the raw overrides turned the
       // template's own variables into «new» ones.
-      let baseline: Record<string, any> | null = (existing?.overrides ?? null) as Record<string, any> | null;
-      if (existing) {
-        try {
-          const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
-          baseline = this.gateway.mergeDefinition(previousBase, (existing.overrides ?? {}) as Record<string, any>) as Record<string, any>;
-        } catch {
-          // Without a resolvable base the raw overrides stay as the reference.
-        }
-      }
+      const baseline = await this.storedFormatBaseline(storeId, formatType, existing);
 
       const result = validatePrintFormatDefinition(normalizedOverrides);
       // r6 H16 · a pattern the stored definition already broke never blocks.
@@ -998,6 +990,34 @@ export class PrintFormatsService {
    * organización, solo quien tiene permiso de organización (r5 H22: haber sido
    * su autor con un permiso de tienda ya no basta, porque afecta a otras tiendas).
    */
+  /**
+   * r5 H3 · What a store-format save is compared against: what the store
+   * printed before it, the assigned (or system) template merged with its
+   * overrides. `null` without a saved row. Vex reviews its proposals against
+   * the same reference (r8 H11).
+   */
+  async storedFormatBaseline(
+    storeId: number,
+    formatType: print_format_type_enum,
+    existing?: { template_id: number | null; overrides: unknown } | null,
+  ): Promise<Record<string, any> | null> {
+    const row =
+      existing === undefined
+        ? await this.storePrisma.store_print_format_configs.findFirst({
+            where: { store_id: storeId, format_type: formatType },
+            select: { template_id: true, overrides: true },
+          })
+        : existing;
+    if (!row) return null;
+    try {
+      const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, row.template_id ?? null);
+      return this.gateway.mergeDefinition(previousBase, (row.overrides ?? {}) as Record<string, any>) as Record<string, any>;
+    } catch {
+      // Without a resolvable base the raw overrides stay as the reference.
+      return (row.overrides ?? null) as Record<string, any> | null;
+    }
+  }
+
   canEditLibraryTemplate(
     template: { is_system: boolean; store_id: number | null; created_by: number | null },
     storeId: number | null,
@@ -1007,7 +1027,8 @@ export class PrintFormatsService {
     return this.canManageOrganizationTemplates();
   }
 
-  private async getEditableLibraryTemplate(storeId: number | null, organizationId: number, templateId: number) {
+  /** A library template this store may change (D5); throws otherwise. Saving and Vex use it. */
+  async getEditableLibraryTemplate(storeId: number | null, organizationId: number, templateId: number) {
     const template = await this.getLibraryTemplate(storeId, organizationId, templateId);
     if (template.is_system) {
       throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_SYSTEM_PROTECTED_001);

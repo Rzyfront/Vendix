@@ -73,6 +73,13 @@ export interface PrintTemplateDesignSession {
    * overrides of the store format (merged over their base when printed).
    */
   template_id?: number | null;
+  /**
+   * What Guardar compares a proposal against, read from the database when the
+   * session starts (the stored template, or the store format's stored design):
+   * a problem it already had never rejects a proposal, the same as saving.
+   * Absent in sessions created before it existed (`initial_document` is used).
+   */
+  baseline_definition?: Record<string, unknown> | null;
   initial_document: PrintTemplateDraftDocument;
   current_document: PrintTemplateDraftDocument;
   history: PrintTemplateDesignChange[];

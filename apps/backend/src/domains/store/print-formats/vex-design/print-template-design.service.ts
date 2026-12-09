@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type Redis from 'ioredis';
 import type { print_format_type_enum } from '@prisma/client';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
+import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import {
   FORMAT_TYPE_METADATA,
   PrintFormatsService,
@@ -126,24 +127,7 @@ export class PrintTemplateDesignService {
     if (JSON.stringify(incoming.definition).length > PRINT_TEMPLATE_DESIGN_MAX_DRAFT_CHARS) {
       throw new Error(PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE);
     }
-    // H13: the `template_id` comes from the client and decides how the draft is
-    // reviewed (whole template or merged over the base): it must be visible to
-    // this store and of this format.
-    if (params.templateId) {
-      let template: { format_type: print_format_type_enum };
-      try {
-        template = await this.printFormats.getLibraryTemplate(
-          params.storeId,
-          params.organizationId,
-          params.templateId,
-        );
-      } catch {
-        throw new Error('La plantilla que tienes abierta no existe o no está disponible para esta tienda.');
-      }
-      if (template.format_type !== params.formatType) {
-        throw new Error('La plantilla que tienes abierta es de otro formato de impresión.');
-      }
-    }
+    const templateId = params.templateId ?? null;
     const existing = await this.loadSession(params.storeId, params.conversationId);
     if (existing) {
       if (existing.format_type !== params.formatType) {
@@ -152,11 +136,42 @@ export class PrintTemplateDesignService {
       if (existing.user_id !== params.userId) {
         throw new Error('Esta conversación pertenece a otro usuario de la tienda.');
       }
+      // The thread is bound to what it was opened on: the review rule and its
+      // baseline come from that target, so another template needs another thread.
+      if ((existing.template_id ?? null) !== templateId) {
+        throw new Error('Esta conversación pertenece a otra plantilla. Abre «Diseñar con Vex» de nuevo.');
+      }
+    }
+    // H13 / r8 H11 · the `template_id` comes from the client and decides how
+    // the draft is reviewed (whole template or merged over the base): it must
+    // be a template THIS store may change (the rule of Guardar, not just
+    // visible) and of this format. No AI balance is spent on a template the
+    // store could not save.
+    let storedTemplate: { format_type: print_format_type_enum; definition: unknown } | null = null;
+    if (templateId) {
+      try {
+        storedTemplate = await this.printFormats.getEditableLibraryTemplate(
+          params.storeId,
+          params.organizationId,
+          templateId,
+        );
+      } catch (error) {
+        const code = error instanceof VendixHttpException ? error.errorCode : null;
+        throw new Error(
+          code === 'PRINT_TEMPLATE_SYSTEM_PROTECTED_001' || code === 'PRINT_TEMPLATE_NOT_EDITABLE_001'
+            ? 'Esta plantilla no se puede cambiar desde la tienda: duplícala para diseñar sobre tu copia.'
+            : 'La plantilla que tienes abierta no existe o no está disponible para esta tienda.',
+        );
+      }
+      if (storedTemplate.format_type !== params.formatType) {
+        throw new Error('La plantilla que tienes abierta es de otro formato de impresión.');
+      }
+    }
+    if (existing) {
       const unchanged =
         JSON.stringify(existing.current_document) === JSON.stringify(incoming);
       const next: PrintTemplateDesignSession = {
         ...existing,
-        template_id: params.templateId ?? null,
         current_document: incoming,
         history: unchanged ? existing.history : [],
         updated_at: new Date().toISOString(),
@@ -169,7 +184,12 @@ export class PrintTemplateDesignService {
       user_id: params.userId,
       conversation_id: params.conversationId,
       format_type: params.formatType,
-      template_id: params.templateId ?? null,
+      template_id: templateId,
+      // r8 H11 · the baseline is what is stored, as Guardar uses it, never the
+      // draft the client sent: a proposal Vex calls valid must save.
+      baseline_definition: storedTemplate
+        ? ((storedTemplate.definition ?? null) as Record<string, unknown> | null)
+        : await this.printFormats.storedFormatBaseline(params.storeId, params.formatType),
       initial_document: clone(incoming),
       current_document: incoming,
       history: [],
@@ -266,9 +286,10 @@ export class PrintTemplateDesignService {
    * overrides over its base, so the draft is completed against that base and
    * the merged result is reviewed (r2 H1, D101).
    *
-   * r7 H7 · the document the conversation started from is the baseline, as
-   * the save uses what is stored: a problem it already had (legacy content)
-   * never rejects a proposal, so Vex is not pushed to «fix» what nobody asked.
+   * r7 H7 / r8 H11 · what is stored is the baseline, as the save uses it: a
+   * problem it already had (legacy content) never rejects a proposal, so Vex
+   * is not pushed to «fix» what nobody asked, and a proposal it calls valid
+   * is one Guardar accepts.
    */
   private reviewDraft(
     session: PrintTemplateDesignSession,
@@ -277,7 +298,9 @@ export class PrintTemplateDesignService {
   ) {
     const baselineDefinition = options.strict
       ? null
-      : ((session.initial_document?.definition ?? null) as Record<string, any> | null);
+      : (((session.baseline_definition !== undefined
+          ? session.baseline_definition
+          : session.initial_document?.definition) ?? null) as Record<string, any> | null);
     return session.template_id
       ? Promise.resolve(this.printFormats.reviewTemplateDefinition(session.format_type, definition, { baselineDefinition }))
       : this.printFormats.reviewStoreFormatDraft(session.store_id, session.format_type, definition, { baselineDefinition });
