@@ -748,6 +748,8 @@ export class OrderLineBookingsService {
     // reservation's order. A sale that also sells something keeps its own money apart: the advance would lower the
     // balance its credit/abono receivable is born with and block refunding its products from Órdenes. There the
     // deposit stays in the ledger (`on_order`) and becomes a payment of the attention account at «Iniciar».
+    // Business decision (option A, 9-dic, Quickss specialist on Rafael's instruction): mixed sales keep this
+    // behavior; a dedicated RSV- order for the advance (option C) is a follow-up task, not part of this hotfix.
     const sale = await tx.orders.findFirst({ where: { id: input.orderId, store_id: input.storeId }, select: { grand_total: true } });
     if (!sale || toCents(sale.grand_total) > 0) return;
     const { ServiceDepositsService } = await import('../service-deposits/service-deposits.service');
