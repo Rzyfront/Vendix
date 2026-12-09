@@ -204,13 +204,14 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
           [overflow]="'auto'"
           data-testid="fiscal-next-obligations"
         >
-          <div class="flex items-center gap-2 px-4 py-3 md:px-6 md:py-4 md:border-b md:border-border">
+          <!-- Wraps on narrow phones: the counter drops whole to a second line. -->
+          <div class="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3 md:px-6 md:py-4 md:border-b md:border-border">
             <app-icon name="calendar-clock" [size]="18" class="text-[var(--color-primary)]" />
             <h2 class="text-sm font-semibold text-text-primary md:text-base">
               Próximas obligaciones
             </h2>
             @if (overview(); as ov) {
-              <span class="ml-auto text-xs text-text-secondary">
+              <span class="ml-auto whitespace-nowrap text-xs text-text-secondary" data-testid="obligations-count">
                 {{ ov.stats.upcoming || 0 }} por vencer
                 @if (ov.stats.overdue) {
                   · <strong class="text-error">{{ ov.stats.overdue }} vencidas</strong>

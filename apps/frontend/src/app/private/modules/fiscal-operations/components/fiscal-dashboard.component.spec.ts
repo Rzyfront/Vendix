@@ -222,6 +222,40 @@ describe('FiscalDashboardComponent — prioridad: configuración y próximas obl
       '2026-11 · Tienda Centro · Sede Norte',
     );
   });
+  it('en un celular de 320 px el título y el contador de «Próximas obligaciones» no se parten', async () => {
+    service['getOverview'].and.returnValue(
+      of({ data: { ...overview, stats: { ...overview.stats, upcoming: 12, overdue: 3 } } }),
+    );
+    const fixture = TestBed.createComponent(FiscalDashboardComponent);
+    const host = fixture.nativeElement as HTMLElement;
+    host.style.display = 'block';
+    host.style.width = '320px';
+    document.body.appendChild(host);
+    try {
+      fixture.componentRef.setInput('scope', 'store');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const card = host.querySelector('[data-testid="fiscal-next-obligations"]') as HTMLElement;
+      const oneLine = (el: HTMLElement) =>
+        el.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).lineHeight) + 1;
+      const title = card.querySelector('h2') as HTMLElement;
+      const count = card.querySelector('[data-testid="obligations-count"]') as HTMLElement;
+      expect(count.textContent!.replace(/\s+/g, ' ').trim()).toBe('12 por vencer · 3 vencidas');
+      expect(oneLine(title)).withContext('title on one line').toBe(true);
+      expect(oneLine(count)).withContext('counter on one line').toBe(true);
+      // The heading stays left-aligned like the other card headers.
+      const row = title.parentElement!;
+      const icon = row.querySelector('app-icon') as HTMLElement;
+      expect(icon.getBoundingClientRect().left - row.getBoundingClientRect().left)
+        .withContext('icon at the row start')
+        .toBe(parseFloat(getComputedStyle(row).paddingLeft));
+      expect(row.scrollWidth).withContext('nothing overflows the row').toBeLessThanOrEqual(row.clientWidth);
+    } finally {
+      host.remove();
+    }
+  });
+
   it('«Próximas obligaciones» no se desborda a media pantalla con nombres largos: periodo y entidad envuelven', async () => {
     service['getOverview'].and.returnValue(
       of({
