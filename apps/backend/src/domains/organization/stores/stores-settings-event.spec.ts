@@ -12,6 +12,7 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
       store_settings: {
         findUnique: jest.fn().mockResolvedValue(stored === undefined ? null : { settings: stored }),
         upsert: jest.fn().mockResolvedValue({ store_id: 9 }),
+        delete: jest.fn().mockResolvedValue({ store_id: 9 }),
       },
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
@@ -82,5 +83,16 @@ describe('Organization StoresService · updateStoreSettings avisa del cambio', (
     const { service, prisma } = build();
     await service.updateStoreSettings(9, { settings: {} } as any);
     expect(prisma.store_settings.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('restablecer borra los ajustes y emite store_settings.updated con la tienda', async () => {
+    const emit = jest.fn();
+    const { service, prisma } = build({ emit });
+    const defaults = jest.spyOn(service, 'getStoreSettings').mockResolvedValue({} as any);
+    await service.resetStoreSettings(9);
+    expect(prisma.store_settings.delete).toHaveBeenCalledWith({ where: { store_id: 9 } });
+    expect(emit).toHaveBeenCalledWith('store_settings.updated', { store_id: 9 });
+    expect(prisma.store_settings.delete.mock.invocationCallOrder[0]).toBeLessThan(emit.mock.invocationCallOrder[0]);
+    expect(emit.mock.invocationCallOrder[0]).toBeLessThan(defaults.mock.invocationCallOrder[0]);
   });
 });

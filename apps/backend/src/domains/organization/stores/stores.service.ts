@@ -609,10 +609,10 @@ export class StoresService {
     // value back. The row is locked like the notice flows do
     // (`NotificationFlowsService.writeSettings`), so two writers never merge
     // over the same stale copy.
-    // Known asymmetry (declared in the PR): the store's own settings PATCH
-    // (`store/stores/stores.service.ts`) and the super-admin one still replace
-    // a whole section, so a section sent without a flow-bound key takes that
-    // flow back to its default.
+    // The store's own settings PATCH (`store/stores/stores.service.ts`) and
+    // the super-admin one still replace what they receive, but keep the
+    // flow-bound keys the request leaves out
+    // (`keepNotificationFlowSettingsNotSent`); this one merges every key.
     const saved = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${storeId} FOR UPDATE`;
       const current = await tx.store_settings.findUnique({
@@ -728,6 +728,11 @@ export class StoresService {
       .catch(() => {
         // Ignore if settings don't exist
       });
+    // The notice flows cache the switches bound to these settings: drop that
+    // copy so the defaults apply now, not after its TTL (QUI-1196).
+    this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+      store_id: storeId,
+    } satisfies StoreSettingsUpdatedEvent);
 
     // Return default settings with store data and branding
     return this.getStoreSettings(storeId);
