@@ -51,6 +51,12 @@ export interface CustomerFlowSendRequest {
    */
   manual?: boolean;
   /**
+   * Only the email goes out, never the WhatsApp of the flow: a resend any
+   * visitor can trigger (the welcome of «Reenviar verificación») must not
+   * send a billed WhatsApp on each call.
+   */
+  email_only?: boolean;
+  /**
    * Product whose own templates go out (`product:<id>`), for the flow whose
    * templates each product assigns (`template_source: 'product'`).
    */
@@ -159,7 +165,7 @@ export class CustomerFlowSenderService {
           // send checks its own template below; «Requiere atención» only warns.
           flow.channels.whatsapp && effective.whatsapp_switch !== false
         : effective.whatsapp_enabled;
-    if (binding && whatsapp) {
+    if (binding && whatsapp && !request.email_only) {
       result.whatsapp = await this.sendWhatsapp(templated, binding, flow, effective);
     }
     return result;

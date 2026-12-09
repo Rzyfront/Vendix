@@ -407,6 +407,32 @@ describe('CustomerFlowSenderService', () => {
       });
     });
 
+    it('`email_only` (reenvío de la bienvenida): sale el correo del flujo y nunca su WhatsApp', async () => {
+      const { sender, dispatch } = build({
+        flows: [{ flow_key: 'account_welcome', whatsapp_enabled: true }],
+        emailAssignment: { template_id: 9 },
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+      });
+      const result = await sender.send({
+        storeId: STORE,
+        flow_key: 'account_welcome',
+        recipient: { customer_id: 3, email: 'ana@shop.co' },
+        context: { customer_id: 3 },
+        email_only: true,
+      });
+      expect(result).toEqual({ send_default_email: false, email: { sent: true, channel: 'email' }, whatsapp: null });
+      expect(dispatch.dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ channel: 'whatsapp' }));
+
+      // Without the option the same flow also sends its WhatsApp.
+      const normal = build({
+        flows: [{ flow_key: 'account_welcome', whatsapp_enabled: true }],
+        emailAssignment: { template_id: 9 },
+        whatsappAssignment: { store_id: STORE, template_id: 21 },
+      });
+      expect((await send(normal.sender, 'account_welcome')).whatsapp).toEqual({ sent: true, channel: 'whatsapp' });
+    });
+
     it('plantilla aún en revisión (PENDING): se salta en silencio y vuelve a salir cuando Meta la aprueba', async () => {
       const pending = build({
         whatsappAssignment: { store_id: STORE, template_id: 21 },

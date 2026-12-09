@@ -2929,7 +2929,8 @@ export class AuthService {
    * store where the customer registered (its first store membership; the
    * main store when it has none). Any other account keeps today's welcome,
    * and so does a customer whose store cannot be read: the verification
-   * email already went out, so the resend never fails here (S8.7).
+   * email already went out, so the resend never fails here (S8.7). Only the
+   * email of the flow goes out again, never its WhatsApp.
    */
   private async welcomeDefaultOnResend(user: {
     id: number;
@@ -2954,6 +2955,9 @@ export class AuthService {
         flow_key: 'account_welcome',
         recipient: { customer_id: user.id, email: user.email },
         context: { customer_id: user.id },
+        // Anyone who knows the address can ask for a resend: the welcome
+        // WhatsApp already went out at registration and is never repeated.
+        email_only: true,
       });
       return welcome.send_default_email;
     } catch (error) {

@@ -1440,6 +1440,13 @@ describe('AuthService Login Flow', () => {
       );
     });
 
+    it('the resend asks only for the email of «Bienvenida», never its WhatsApp', async () => {
+      mockPrismaService.user_roles.findFirst.mockResolvedValueOnce({ id: 1 });
+      const send = flows(true);
+      await expect((service as any).welcomeDefaultOnResend(user)).resolves.toBe(true);
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ flow_key: 'account_welcome', email_only: true }));
+    });
+
     it('an account that is not a store customer keeps the welcome of today', async () => {
       mockPrismaService.user_roles.findFirst.mockResolvedValueOnce(null);
       const send = flows(false);
