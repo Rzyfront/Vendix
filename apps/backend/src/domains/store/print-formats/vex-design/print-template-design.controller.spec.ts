@@ -43,6 +43,7 @@ const state = (over: Partial<PrintTemplateDesignState> = {}): PrintTemplateDesig
 
 function build() {
   const design = {
+    assertCanDesign: jest.fn().mockResolvedValue({ incoming: { definition: DEFINITION }, storedTemplate: null }),
     initOrSyncSession: jest.fn().mockResolvedValue({
       current_document: { definition: DEFINITION },
       history: [],
@@ -136,6 +137,21 @@ describe('PrintTemplateDesignController (alcance y cobro del turno)', () => {
       inContext(() => controller.createStreamIntent('pos_sale_ticket', intent() as any)),
     ).rejects.toMatchObject({ errorCode: 'AI_POOL_001', status: 429 });
     expect(chatService.createConversation).not.toHaveBeenCalled();
+  });
+
+  it('r9 H14 · un borrador que la sesión rechazaría (plantilla no editable) responde 400 sin abrir hilo', async () => {
+    const { controller, chatService, design } = build();
+    design.assertCanDesign.mockRejectedValue(
+      new Error('Esta plantilla no se puede cambiar desde la tienda: duplícala para diseñar sobre tu copia.'),
+    );
+    await expect(
+      inContext(() => controller.createStreamIntent('pos_sale_ticket', intent() as any)),
+    ).rejects.toMatchObject({
+      errorCode: 'TEMPLATE_DESIGN_INVALID_001',
+      message: 'Esta plantilla no se puede cambiar desde la tienda: duplícala para diseñar sobre tu copia.',
+    });
+    expect(chatService.createConversation).not.toHaveBeenCalled();
+    expect(chatService.assertAiPoolAvailable).not.toHaveBeenCalled();
   });
 
   it('sin el switch de plan responde el 403 del plan antes de crear hilo o cobrar', async () => {

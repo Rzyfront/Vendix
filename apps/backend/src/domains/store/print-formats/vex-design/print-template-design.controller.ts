@@ -111,8 +111,20 @@ export class PrintTemplateDesignController {
       );
       conversationId = dto.conversation_id;
     } else {
-      // Without balance no thread is opened: the stream intent would
-      // refuse the turn after leaving an empty conversation behind.
+      // Without balance, or with a draft the session would refuse (too large,
+      // a template this store cannot change), no thread is opened: the turn
+      // would be refused after leaving an empty conversation behind (r9 H14).
+      try {
+        await this.design.assertCanDesign({
+          storeId,
+          organizationId,
+          formatType,
+          draft: dto.draft,
+          templateId: dto.template_id,
+        });
+      } catch (err) {
+        throw designError((err as Error).message);
+      }
       await this.chatService.assertAiPoolAvailable();
       const conversation = await this.chatService.createConversation(
         { agent_key: 'vex', title: 'Diseño de plantilla de impresión' },

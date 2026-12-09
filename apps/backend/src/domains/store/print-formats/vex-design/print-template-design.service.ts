@@ -103,23 +103,22 @@ export class PrintTemplateDesignService {
   ) {}
 
   /**
-   * Crea o sincroniza la sesión con la definición que el editor tiene en
-   * pantalla. El borrador del editor manda: si la persona editó a mano entre
-   * turnos, Vex parte de lo que ella ve y la pila de deshacer se vacía.
+   * What does not depend on the conversation: the draft is readable and within
+   * its cap, and the open template is one THIS store may change (the rule of
+   * Guardar, not just visible) and of this format. The controller runs it
+   * before opening a thread (r9 H14), so a refused attempt leaves no empty
+   * conversation behind and spends no AI balance.
    */
-  async initOrSyncSession(params: {
+  async assertCanDesign(params: {
     storeId: number;
     organizationId: number;
-    userId: number;
-    conversationId: number;
     formatType: print_format_type_enum;
     draft?: unknown;
-    /**
-     * Library or store template the editor has open. Absent = the draft is the
-     * overrides of the STORE format, which print merged over their base (D101).
-     */
     templateId?: number | null;
-  }): Promise<PrintTemplateDesignSession> {
+  }): Promise<{
+    incoming: NonNullable<ReturnType<typeof coercePrintTemplateDocument>>;
+    storedTemplate: { format_type: print_format_type_enum; definition: unknown } | null;
+  }> {
     const incoming = coercePrintTemplateDocument(params.draft);
     if (!incoming) {
       throw new Error('Falta la definición de la plantilla que tienes en el editor.');
@@ -128,25 +127,6 @@ export class PrintTemplateDesignService {
       throw new Error(PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE);
     }
     const templateId = params.templateId ?? null;
-    const existing = await this.loadSession(params.storeId, params.conversationId);
-    if (existing) {
-      if (existing.format_type !== params.formatType) {
-        throw new Error('Esta conversación pertenece a otro formato de impresión.');
-      }
-      if (existing.user_id !== params.userId) {
-        throw new Error('Esta conversación pertenece a otro usuario de la tienda.');
-      }
-      // The thread is bound to what it was opened on: the review rule and its
-      // baseline come from that target, so another template needs another thread.
-      if ((existing.template_id ?? null) !== templateId) {
-        throw new Error('Esta conversación pertenece a otra plantilla. Abre «Diseñar con Vex» de nuevo.');
-      }
-    }
-    // The `template_id` comes from the client and decides how
-    // the draft is reviewed (whole template or merged over the base): it must
-    // be a template THIS store may change (the rule of Guardar, not just
-    // visible) and of this format. No AI balance is spent on a template the
-    // store could not save.
     let storedTemplate: { format_type: print_format_type_enum; definition: unknown } | null = null;
     if (templateId) {
       try {
@@ -165,6 +145,43 @@ export class PrintTemplateDesignService {
       }
       if (storedTemplate.format_type !== params.formatType) {
         throw new Error('La plantilla que tienes abierta es de otro formato de impresión.');
+      }
+    }
+    return { incoming, storedTemplate };
+  }
+
+  /**
+   * Crea o sincroniza la sesión con la definición que el editor tiene en
+   * pantalla. El borrador del editor manda: si la persona editó a mano entre
+   * turnos, Vex parte de lo que ella ve y la pila de deshacer se vacía.
+   */
+  async initOrSyncSession(params: {
+    storeId: number;
+    organizationId: number;
+    userId: number;
+    conversationId: number;
+    formatType: print_format_type_enum;
+    draft?: unknown;
+    /**
+     * Library or store template the editor has open. Absent = the draft is the
+     * overrides of the STORE format, which print merged over their base (D101).
+     */
+    templateId?: number | null;
+  }): Promise<PrintTemplateDesignSession> {
+    const { incoming, storedTemplate } = await this.assertCanDesign(params);
+    const templateId = params.templateId ?? null;
+    const existing = await this.loadSession(params.storeId, params.conversationId);
+    if (existing) {
+      if (existing.format_type !== params.formatType) {
+        throw new Error('Esta conversación pertenece a otro formato de impresión.');
+      }
+      if (existing.user_id !== params.userId) {
+        throw new Error('Esta conversación pertenece a otro usuario de la tienda.');
+      }
+      // The thread is bound to what it was opened on: the review rule and its
+      // baseline come from that target, so another template needs another thread.
+      if ((existing.template_id ?? null) !== templateId) {
+        throw new Error('Esta conversación pertenece a otra plantilla. Abre «Diseñar con Vex» de nuevo.');
       }
     }
     if (existing) {
