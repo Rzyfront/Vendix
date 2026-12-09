@@ -357,6 +357,31 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
     });
   });
 
+  it('QUI-1200 r1 H4 · un logo exacto no vuelve al modo anterior si la propuesta omite sizing', async () => {
+    await open({
+      draft: { definition: { ...posTicket(), logo: { url: STORE_LOGO, position: 'center', size_mm: 60, sizing: 'exact' } } },
+    });
+    // «Agrega el número de mesa»: the proposal repeats the logo without `sizing`.
+    const next = await service.apply(
+      22,
+      1,
+      { ...posTicket(), logo: { url: STORE_LOGO, position: 'center', size_mm: 60 } },
+      'Número de mesa',
+    );
+    expect(next.ok && next.document.definition.logo).toEqual({
+      url: STORE_LOGO,
+      position: 'center',
+      size_mm: 60,
+      sizing: 'exact',
+    });
+  });
+
+  it('QUI-1200 r1 H3 · pasar el logo a «Ancho» lo deja en tamaño exacto (como el panel)', async () => {
+    await open();
+    const wide = await service.apply(22, 1, { ...posTicket(), logo: { url: STORE_LOGO, position: 'full' } }, 'Logo a todo el ancho');
+    expect(wide.ok && wide.document.definition.logo).toEqual({ url: STORE_LOGO, position: 'full', sizing: 'exact' });
+  });
+
   it('read informa si el borrador pasaría el guardado y lista también lo heredado (r7 H7)', async () => {
     storedConfig.mockResolvedValue({ template_id: null, overrides: withFooterDisclaimer(posTicket(), false) });
     await open({ draft: { definition: withFooterDisclaimer(posTicket(), false) } });

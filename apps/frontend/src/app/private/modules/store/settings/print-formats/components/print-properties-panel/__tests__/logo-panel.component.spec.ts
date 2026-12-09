@@ -103,6 +103,27 @@ describe('PrintLogoPanelComponent (QUI-1200 P3)', () => {
     expect(byTestId('logo-size-value')!.textContent!.trim()).toBe('Ancho completo');
   });
 
+  it('elegir «Ancho» pasa el logo al modo exacto (ocupa todo el ancho de verdad)', async () => {
+    await setup(definition({ position: 'left', size_mm: 20 }));
+    const full = Array.from(root().querySelectorAll<HTMLButtonElement>('button[aria-pressed]')).find((b) =>
+      b.textContent!.includes('Ancho'),
+    )!;
+    full.click();
+    expect(emitted.at(-1)!.logo).toEqual({ position: 'full', size_mm: 20, sizing: 'exact' });
+    // Left, center or right keep the mode the format already had.
+    fixture.componentInstance.updatePosition('center');
+    expect(emitted.at(-1)!.logo!.sizing).toBeUndefined();
+  });
+
+  it('«Ancho» en el modo anterior dice lo que imprime y no promete el tope de 17 mm', async () => {
+    await setup(definition({ position: 'full' }));
+    expect(byTestId('logo-legacy-full-note')!.textContent).toContain('tamaño original');
+    expect(byTestId('logo-full-width-note')).toBeNull();
+    expect(byTestId('logo-legacy-sizing-note')).toBeNull();
+    fixture.componentInstance.updatePosition('full');
+    expect(emitted.at(-1)!.logo).toEqual({ position: 'full', sizing: 'exact' });
+  });
+
   it('marca la alineación activa con aria-pressed', async () => {
     await setup(definition({ position: 'right' }));
     const pressed = Array.from(root().querySelectorAll('button[aria-pressed="true"]'));

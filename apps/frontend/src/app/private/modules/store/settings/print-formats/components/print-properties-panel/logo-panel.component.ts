@@ -111,7 +111,18 @@ import {
           <span>{{ defaultSize }} mm (predeterminado)</span>
           <span>{{ maxSize }} mm</span>
         </div>
-        @if (isFullWidth()) {
+        @if (isFullWidth() && isLegacySizing()) {
+          <div
+            class="mt-2 p-2 rounded-lg bg-surface-secondary border border-border flex items-start gap-2"
+            data-testid="logo-legacy-full-note"
+          >
+            <app-icon name="info" [size]="14" class="text-primary-500 shrink-0 mt-0.5"></app-icon>
+            <p class="text-[11px] text-text-secondary leading-relaxed">
+              Este logo usa el modo anterior: imprime a su tamaño original, sin pasar del ancho del papel.
+              Pulsa «Ancho» para que ocupe todo el ancho imprimible.
+            </p>
+          </div>
+        } @else if (isFullWidth()) {
           <p class="mt-1.5 text-[11px] text-text-secondary leading-relaxed" data-testid="logo-full-width-note">
             Con «Ancho» el logo ocupa todo el ancho imprimible del papel.
           </p>
@@ -120,7 +131,7 @@ import {
             En este papel el logo imprime como máximo a {{ paperMaxMm() }} mm de ancho.
           </p>
         }
-        @if (isLegacySizing()) {
+        @if (isLegacySizing() && !isFullWidth()) {
           <div
             class="mt-2 p-2 rounded-lg bg-surface-secondary border border-border flex items-start gap-2"
             data-testid="logo-legacy-sizing-note"
@@ -230,8 +241,13 @@ export class PrintLogoPanelComponent {
     this.withLogo({ url: url.trim() || undefined });
   }
 
+  /**
+   * «Ancho» is an explicit choice of the whole printable width, which only
+   * the exact mode prints (the previous mode keeps the file's natural size),
+   * so choosing it, again included, moves the logo to `sizing: 'exact'`.
+   */
   updatePosition(position: 'left' | 'center' | 'right' | 'full'): void {
-    this.withLogo({ position });
+    this.withLogo(position === 'full' ? { position, sizing: 'exact' } : { position });
   }
 
   /** Mover el control pasa el logo al tamaño exacto (QUI-1200 D1). */
