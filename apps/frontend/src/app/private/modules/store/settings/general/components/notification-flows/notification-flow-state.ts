@@ -1,4 +1,7 @@
+import { CatalogSound, catalogSoundFor } from '../../../../../../../core/store/notifications/notification-sound-choice';
 import {
+  FLOW_SOUND_DEFAULT,
+  FLOW_SOUND_NONE,
   NotificationFlow,
   NotificationFlowBulkPatch,
   NotificationFlowPatch,
@@ -341,18 +344,51 @@ export function lockedFlowHint(
 }
 
 /**
- * Flows a group action changes: those of the group whose module is
- * active in the store. Flows of modules not active stay as they are (their
- * row is disabled and could not be switched back), counted for the message.
+ * Whether a group action changes this flow, with the rules the server applies
+ * to each flow of the group: a lock is never switched off, and a channel or
+ * a sound the flow does not have is left as it is.
+ */
+export function bulkActionApplies(
+  flow: Pick<NotificationFlow, 'audience' | 'lock' | 'channels' | 'takes_sound'>,
+  action: NotificationFlowBulkActionKey,
+): boolean {
+  switch (action) {
+    case 'enable':
+      return true;
+    case 'disable':
+      return !flow.lock;
+    case 'in_app_on':
+      return flow.channels.in_app;
+    case 'in_app_off':
+      return flow.channels.in_app && !flow.lock;
+    case 'email_on':
+      return flow.channels.email;
+    case 'email_off':
+      return flow.channels.email && !(flow.lock && flow.audience === 'customer');
+    case 'whatsapp_off':
+      return flow.channels.whatsapp;
+    case 'sound':
+      return flow.takes_sound;
+  }
+}
+
+/**
+ * Flows a group action changes: those of the group whose module is active in
+ * the store and that the action applies to (`bulkActionApplies`; without an
+ * action, every active one). Flows of modules not active stay as they are
+ * (their row is disabled and could not be switched back), counted for the
+ * message, as are the active ones the action does not change.
  */
 export function bulkFlowScope(
   flows: readonly NotificationFlow[],
   module: string,
   isFlowActiveInStore: (flow: NotificationFlow) => boolean,
-): { flow_keys: string[]; inactive: number } {
+  action?: NotificationFlowBulkActionKey,
+): { flow_keys: string[]; inactive: number; unaffected: number } {
   const group = flows.filter((flow) => flow.module === module);
-  const flow_keys = group.filter(isFlowActiveInStore).map((flow) => flow.key);
-  return { flow_keys, inactive: group.length - flow_keys.length };
+  const active = group.filter(isFlowActiveInStore);
+  const flow_keys = active.filter((flow) => !action || bulkActionApplies(flow, action)).map((flow) => flow.key);
+  return { flow_keys, inactive: group.length - active.length, unaffected: active.length - flow_keys.length };
 }
 
 /** Where a template list stands: on its way, failed to load, or in memory. */
@@ -427,28 +463,34 @@ export function bulkConfirmMessage(opts: {
   actionLabel: string;
   soundLabel?: string;
   groupLabel: string;
+  /** Flows the action really changes. */
   activeCount: number;
   hiddenActiveCount: number;
   inactiveCount: number;
+  /** Active flows of the group the action does not change (lock, no such channel or sound). */
+  unaffectedCount?: number;
 }): string {
   const action = `${opts.actionLabel}${opts.soundLabel ? `: ${opts.soundLabel}` : ''}`;
   const target =
     opts.activeCount === 1
-      ? `al único aviso de «${opts.groupLabel}»`
-      : `a los ${opts.activeCount} avisos de «${opts.groupLabel}»`;
+      ? `al único aviso de «${opts.groupLabel}» que cambia`
+      : `a los ${opts.activeCount} avisos de «${opts.groupLabel}» que cambian`;
   const hidden =
     opts.hiddenActiveCount > 0 ? ', también a los que no se ven por la búsqueda o los filtros' : '';
+  const unaffectedCount = opts.unaffectedCount ?? 0;
+  const unaffected =
+    unaffectedCount === 1
+      ? ' Un aviso del grupo no cambia: tiene candado o no tiene ese canal.'
+      : unaffectedCount > 1
+        ? ` ${unaffectedCount} avisos del grupo no cambian: tienen candado o no tienen ese canal.`
+        : '';
   const inactive =
     opts.inactiveCount === 1
       ? ' El aviso de un módulo no activo en la tienda no cambia.'
       : opts.inactiveCount > 1
         ? ` Los ${opts.inactiveCount} avisos de módulos no activos en la tienda no cambian.`
         : '';
-  return (
-    `Se aplicará «${action}» ${target}${hidden}. ` +
-    'Los avisos con candado no se apagan y los que no tienen ese canal no cambian.' +
-    inactive
-  );
+  return `Se aplicará «${action}» ${target}${hidden}.${unaffected}${inactive}`;
 }
 
 /** Toast summary after a group action (singular/plural). */
@@ -457,4 +499,21 @@ export function bulkResultMessage(updatedCount: number, skippedCount: number): s
   return skippedCount > 0
     ? `${updated}; ${skippedCount} sin cambio (candado o sin ese canal)`
     : updated;
+}
+
+/**
+ * The catalog sound the bell plays for a flow sound, as the live bell picks it
+ * (`catalogSoundFor`): «Sin sonido» plays none, «Por defecto» the store
+ * sound, and a sound gone from the catalog falls back to the store sound.
+ * `null` when nothing plays. The screen shows what is really heard (S1.4).
+ */
+export function flowPlayedSound<T extends CatalogSound>(
+  flowSound: string,
+  defaultSoundId: string | null,
+  catalog: readonly T[],
+): T | null {
+  if (flowSound === FLOW_SOUND_NONE) return null;
+  const id = flowSound === FLOW_SOUND_DEFAULT ? defaultSoundId : flowSound;
+  if (!id) return null;
+  return catalogSoundFor(catalog, id, { sound_id: defaultSoundId });
 }

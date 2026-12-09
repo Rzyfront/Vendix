@@ -290,7 +290,7 @@ describe('NotificationFlowsComponent', () => {
     expect(pending).toBeTruthy();
     expect(pending!.flow_keys).toEqual(['new_order', 'order_cancelled']);
     expect(pending!.danger).toBe(true);
-    expect(pending!.message).toContain('a los 2 avisos de «Ventas».');
+    expect(pending!.message).toContain('a los 2 avisos de «Ventas» que cambian.');
     expect(pending!.message).not.toContain('también a los que no se ven');
     expect(pending!.message).toContain('El aviso de un módulo no activo en la tienda no cambia.');
 
@@ -398,6 +398,19 @@ describe('NotificationFlowsComponent', () => {
     expect(component.flowDraft(flow.key)).toBeNull();
   });
 
+  it('a sound gone from the catalog shows what the bell plays: the default, or silence without one', () => {
+    const flow = makeFlow({ key: 'new_order', module: 'sales', sound: 'gone' });
+    const { component } = setup(makeView([flow]));
+    savedNotifications.set({ sound_id: 'chime', sound_muted: false });
+    expect(component.silent(flow)).toBeFalse();
+    expect(component.inAppTooltip(flow)).toBe('Campana con sonido');
+
+    // The store default is gone too: nothing plays.
+    savedNotifications.set({ sound_id: 'also-gone', sound_muted: false });
+    expect(component.silent(flow)).toBeTrue();
+    expect(component.inAppTooltip(flow)).toBe('Campana, sin sonido');
+  });
+
   it('«Sin sonido» follows the saved mute, not an unsaved switch of the page', () => {
     const flow = makeFlow({ key: 'new_order', module: 'sales' });
     const { component } = setup(makeView([flow]));
@@ -481,16 +494,21 @@ describe('NotificationFlowsComponent', () => {
     expect(text).not.toContain('WhatsApp dejó de enviarse');
   });
 
-  it('the channel indicators and the lock take the keyboard focus and are read by their label', () => {
+  it('each row has one keyboard stop that reads every indicator; the icons themselves take no focus', () => {
     const flow = makeFlow({ key: 'new_order', module: 'sales', email_enabled: true });
     const { fixture, component } = setup(makeView([flow]));
     component.expandAll();
     fixture.detectChanges();
-    const labels = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll('span[role="img"][tabindex="0"]'),
-    ).map((el) => el.getAttribute('aria-label'));
-    expect(labels).toContain('Campana con sonido');
-    expect(labels).toContain('Correo por defecto');
+    const root = fixture.nativeElement as HTMLElement;
+    // The row renders its indicators twice (beside the name from sm: up, under
+    // it below; CSS shows one): one stop in each, never one per icon.
+    const stops = Array.from(root.querySelectorAll('[role="img"][tabindex="0"]'));
+    expect(stops.length).toBe(2);
+    expect(new Set(stops.map((el) => el.getAttribute('aria-label'))).size).toBe(1);
+    const label = stops[0].getAttribute('aria-label') ?? '';
+    expect(label).toContain('Campana con sonido');
+    expect(label).toContain('Correo por defecto');
+    expect(root.querySelectorAll('span[aria-hidden="true"][tabindex]').length).toBe(0);
   });
 
   it('hiding the inactive modules again drops a module filter on one of them', () => {

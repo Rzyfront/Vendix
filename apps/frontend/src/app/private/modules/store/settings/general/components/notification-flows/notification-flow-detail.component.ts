@@ -24,6 +24,7 @@ import { notificationFlowParamError } from './notification-flow-params';
 import { emailTestNote } from './notification-flow-test';
 import {
   flowCanChooseRecipients,
+  flowPlayedSound,
   flowRecipientsResetLabel,
   flowRecipientsText,
   lockedFlowHint,
@@ -182,25 +183,33 @@ export class NotificationFlowDetailComponent {
       },
       { value: FLOW_SOUND_NONE, label: 'Sin sonido' },
       ...this.sounds().map((s) => ({ value: s.id, label: s.name })),
-      // A saved sound no longer in the catalog shows as such, not as an empty selector.
-      ...(this.missingSound() ? [{ value: this.missingSound()!, label: '(ya no existe)' }] : []),
+      // A saved sound not in the list shows as such, not as an empty selector:
+      // while the catalog loads, and when it is gone (the bell plays the default).
+      ...(this.unlistedSound()
+        ? [{ value: this.unlistedSound()!, label: this.sounds().length ? this.missingSoundLabel() : 'Cargando sonidos…' }]
+        : []),
     ];
   });
 
-  /** The saved sound of the notice when the catalog no longer has it. */
-  private readonly missingSound = computed<string | null>(() => {
+  /** The saved sound of the notice when the list does not hold it (loading, or gone). */
+  private readonly unlistedSound = computed<string | null>(() => {
     const sound = this.flow().sound;
-    if (sound === FLOW_SOUND_DEFAULT || sound === FLOW_SOUND_NONE || !this.sounds().length) return null;
+    if (sound === FLOW_SOUND_DEFAULT || sound === FLOW_SOUND_NONE) return null;
     return this.sounds().some((s) => s.id === sound) ? null : sound;
   });
 
-  /** Catalog sound that would play, or `null` when the notice is silent. */
-  readonly effectiveSound = computed<NotificationSoundCatalogItem | null>(() => {
-    const sound = this.flow().sound;
-    if (sound === FLOW_SOUND_NONE) return null;
-    const id = sound === FLOW_SOUND_DEFAULT ? this.defaultSoundId() : sound;
-    return this.sounds().find((s) => s.id === id) ?? null;
+  /** A sound gone from the catalog: the bell plays the store default instead. */
+  private readonly missingSoundLabel = computed(() => {
+    const fallback = this.sounds().find((s) => s.id === this.defaultSoundId());
+    return fallback
+      ? `Ya no existe; suena el sonido por defecto (${fallback.name})`
+      : 'Ya no existe; no suena (la tienda no tiene sonido)';
   });
+
+  /** Catalog sound the bell plays, as the live bell picks it, or `null` when silent. */
+  readonly effectiveSound = computed<NotificationSoundCatalogItem | null>(() =>
+    flowPlayedSound(this.flow().sound, this.defaultSoundId(), this.sounds()),
+  );
 
   // ── Email ──
   readonly emailTemplateValue = computed<number>(() => {

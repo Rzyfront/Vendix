@@ -1,10 +1,12 @@
 import {
   applyReloadedFlows,
   boundSettingWrites,
+  bulkActionApplies,
   bulkConfirmMessage,
   bulkFlowScope,
   bulkResultMessage,
   flowCanChooseRecipients,
+  flowPlayedSound,
   flowRecipientsResetLabel,
   flowRecipientsText,
   hasFlowDraft,
@@ -369,14 +371,39 @@ describe('bulkFlowScope', () => {
       flow({ key: 'c', module: 'inventory' }),
     ];
     const scope = bulkFlowScope(flows, 'sales', (f) => f.key !== 'b');
-    expect(scope).toEqual({ flow_keys: ['a'], inactive: 1 });
+    expect(scope).toEqual({ flow_keys: ['a'], inactive: 1, unaffected: 0 });
   });
 
   it('an empty group sends no key', () => {
     expect(bulkFlowScope([flow({ key: 'a', module: 'sales' })], 'other', () => true)).toEqual({
       flow_keys: [],
       inactive: 0,
+      unaffected: 0,
     });
+  });
+
+  it('with an action, counts only the flows it changes: no lock when switching off, the channel, the sound', () => {
+    const flows = [
+      flow({ key: 'a', module: 'sales', takes_sound: true }),
+      flow({ key: 'locked', module: 'sales', lock: { kind: 'mandatory', reason: 'x' }, takes_sound: false }),
+      flow({ key: 'no_bell', module: 'sales', channels: { in_app: false, email: true, whatsapp: false }, takes_sound: false }),
+    ];
+    expect(bulkFlowScope(flows, 'sales', () => true, 'disable')).toEqual({
+      flow_keys: ['a', 'no_bell'],
+      inactive: 0,
+      unaffected: 1,
+    });
+    expect(bulkFlowScope(flows, 'sales', () => true, 'sound').flow_keys).toEqual(['a']);
+    expect(bulkFlowScope(flows, 'sales', () => true, 'in_app_on').flow_keys).toEqual(['a', 'locked']);
+    expect(bulkFlowScope(flows, 'sales', () => true, 'whatsapp_off').flow_keys).toEqual([]);
+    expect(bulkFlowScope(flows, 'sales', () => true, 'enable').flow_keys).toEqual(['a', 'locked', 'no_bell']);
+  });
+
+  it('a customer lock keeps its email on; a staff lock lets its email go off', () => {
+    const customer = flow({ key: 'c', module: 'm', audience: 'customer', lock: { kind: 'mandatory', reason: 'x' } });
+    const staff = flow({ key: 's', module: 'm', audience: 'admin', lock: { kind: 'critical', reason: 'x' } });
+    expect(bulkActionApplies(customer, 'email_off')).toBe(false);
+    expect(bulkActionApplies(staff, 'email_off')).toBe(true);
   });
 
   describe('template lists while loading', () => {
@@ -512,7 +539,7 @@ describe('bulkFlowScope', () => {
         hiddenActiveCount: 0,
         inactiveCount: 0,
       });
-      expect(msg).toContain('al único aviso de «Ventas».');
+      expect(msg).toContain('al único aviso de «Ventas» que cambia.');
       expect(msg).not.toContain('también a los que no se ven');
     });
 
@@ -524,8 +551,15 @@ describe('bulkFlowScope', () => {
         hiddenActiveCount: 2,
         inactiveCount: 1,
       });
-      expect(msg).toContain('a los 4 avisos de «Ventas», también a los que no se ven por la búsqueda o los filtros.');
+      expect(msg).toContain('a los 4 avisos de «Ventas» que cambian, también a los que no se ven por la búsqueda o los filtros.');
       expect(msg).toContain('El aviso de un módulo no activo en la tienda no cambia.');
+    });
+
+    it('names the flows of the group the action does not change, and nothing when all change', () => {
+      const base = { actionLabel: 'Desactivar todos', groupLabel: 'Ventas', activeCount: 2, hiddenActiveCount: 0, inactiveCount: 0 };
+      expect(bulkConfirmMessage({ ...base, unaffectedCount: 1 })).toContain('Un aviso del grupo no cambia: tiene candado o no tiene ese canal.');
+      expect(bulkConfirmMessage({ ...base, unaffectedCount: 3 })).toContain('3 avisos del grupo no cambian');
+      expect(bulkConfirmMessage(base)).toBe('Se aplicará «Desactivar todos» a los 2 avisos de «Ventas» que cambian.');
     });
 
     it('formats updated counts in singular and plural', () => {
@@ -533,5 +567,24 @@ describe('bulkFlowScope', () => {
       expect(bulkResultMessage(3, 0)).toBe('3 avisos actualizados');
       expect(bulkResultMessage(1, 2)).toBe('1 aviso actualizado; 2 sin cambio (candado o sin ese canal)');
     });
+  });
+});
+
+describe('flowPlayedSound (S1.4: the screen shows what the bell plays)', () => {
+  const catalog = [
+    { id: 'chime', url: '/chime.mp3', name: 'Campanilla' },
+    { id: 'ding', url: '/ding.mp3', name: 'Ding' },
+  ];
+
+  it('plays the flow sound, the store default for «Por defecto» and none for «Sin sonido»', () => {
+    expect(flowPlayedSound('ding', 'chime', catalog)?.id).toBe('ding');
+    expect(flowPlayedSound('default', 'chime', catalog)?.id).toBe('chime');
+    expect(flowPlayedSound('none', 'chime', catalog)).toBeNull();
+    expect(flowPlayedSound('default', null, catalog)).toBeNull();
+  });
+
+  it('a sound gone from the catalog falls back to the store default, as the bell does', () => {
+    expect(flowPlayedSound('gone', 'chime', catalog)?.id).toBe('chime');
+    expect(flowPlayedSound('gone', null, catalog)).toBeNull();
   });
 });

@@ -88,14 +88,14 @@
 
         @if (isGroupOpen(group.key)) {
           <div [id]="'flow-group-' + audience() + '-' + group.key">
-            <!-- Group actions -->
-            @if (!group.inactive) {
+            <!-- Group actions: only those that change some flow of the group -->
+            @if (!group.inactive && bulkActionOptions(group.key).length) {
               <div class="flex flex-wrap items-end gap-2 border-b border-border px-3 py-2 md:px-4">
                 <div class="w-full sm:w-64">
                   <app-selector
                     size="sm"
                     placeholder="Acción para todo el grupo"
-                    [options]="bulkActionOptions()"
+                    [options]="bulkActionOptions(group.key)"
                     [value]="bulkDraft(group.key).action || null"
                     [disabled]="busyGroup() === group.key"
                     (valueChange)="setBulkAction(group.key, $event)"
@@ -251,15 +251,18 @@
       </span>
     </app-tooltip>
   }
-  <!-- Each indicator takes the keyboard focus and is read by its label; its tooltip opens on focus too. -->
-  <div class="flex items-center gap-1.5">
+  <!-- One keyboard stop per row: the summary reads every channel; each icon keeps its tooltip on hover. -->
+  <div
+    tabindex="0"
+    role="img"
+    [attr.aria-label]="row.channels_summary"
+    class="flex items-center gap-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+  >
     @if (flow.channels.in_app) {
       <app-tooltip [content]="row.in_app_tooltip" position="top" color="default">
         <span
-          tabindex="0"
-          role="img"
-          [attr.aria-label]="row.in_app_tooltip"
-          class="inline-flex h-6 w-6 items-center justify-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          aria-hidden="true"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md"
           [class]="row.in_app_on ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
         >
           <app-icon [name]="row.bell_icon" [size]="13" />
@@ -269,10 +272,8 @@
     @if (flow.channels.email) {
       <app-tooltip [content]="row.email_tooltip" position="top" color="default">
         <span
-          tabindex="0"
-          role="img"
-          [attr.aria-label]="row.email_tooltip"
-          class="inline-flex h-6 w-6 items-center justify-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          aria-hidden="true"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md"
           [class]="row.email_on ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
         >
           <app-icon name="mail" [size]="13" />
@@ -282,10 +283,8 @@
     @if (flow.channels.whatsapp) {
       <app-tooltip [content]="row.whatsapp_tooltip" position="top" color="default">
         <span
-          tabindex="0"
-          role="img"
-          [attr.aria-label]="row.whatsapp_tooltip"
-          class="inline-flex h-6 w-6 items-center justify-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          aria-hidden="true"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md"
           [class]="row.whatsapp_on ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
         >
           <app-icon name="message-circle" [size]="13" />
@@ -295,10 +294,8 @@
     @if (flow.lock) {
       <app-tooltip [content]="flow.lock.reason" position="left" color="default">
         <span
-          tabindex="0"
-          role="img"
-          [attr.aria-label]="row.lock_label"
-          class="inline-flex h-6 w-6 items-center justify-center rounded-md text-text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          aria-hidden="true"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md text-text-secondary"
         >
           <app-icon name="lock" [size]="13" />
         </span>

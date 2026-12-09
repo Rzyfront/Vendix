@@ -53,7 +53,9 @@ import {
   applyReloadedFlows,
   BoundSettingWrite,
   boundSettingWrites,
+  bulkActionApplies,
   bulkConfirmMessage,
+  flowPlayedSound,
   bulkFlowScope,
   bulkResultMessage,
   flowAttentionText,
@@ -112,7 +114,7 @@ interface BulkDraft {
 interface PendingBulk {
   module: string;
   patch: NotificationFlowBulkPatch;
-  /** Flows of the group whose module is active. */
+  /** Flows of the group whose module is active and that the action changes. */
   flow_keys: string[];
   message: string;
   /** Switching notices off is confirmed with the danger button. */
@@ -160,8 +162,10 @@ export interface FlowRowView {
   whatsapp_tooltip: string;
   /** Why the flow «Requiere atención» (same text as its detail). */
   attention_tooltip: string;
-  /** The lock's reason, read when the lock icon gets the focus. */
+  /** The lock's reason, part of `channels_summary`. */
   lock_label: string;
+  /** What the row's indicators say, read at its single keyboard stop. */
+  channels_summary: string;
 }
 
 /**
@@ -249,10 +253,7 @@ export class NotificationFlowsComponent implements OnInit {
   /** Lists already read once: until then the detail says «Cargando plantillas…». */
   private readonly loadedChoices = signal<ReadonlySet<ChoiceList>>(new Set());
 
-  // ── Preferencias generales (store settings being edited on this page) ──
-  private readonly notificationSettings = computed(
-    () => this.settingsStore.settings().notifications,
-  );
+  // ── Preferencias generales: what the bell uses is the SAVED store settings ──
   /**
    * Sound «Sonido por defecto» plays: the SAVED store sound, not a choice of
    * Preferencias generales still unsaved.
@@ -260,7 +261,8 @@ export class NotificationFlowsComponent implements OnInit {
   readonly defaultSoundId = computed(
     () => this.storeSettings.notifications()?.sound_id ?? this.view()?.default_sound_id ?? null,
   );
-  readonly soundVolume = computed(() => this.notificationSettings()?.sound_volume ?? 70);
+  /** «Escuchar» plays at the SAVED volume, the one the bell uses (as the sound and the mute). */
+  readonly soundVolume = computed(() => this.storeSettings.notifications()?.sound_volume ?? 70);
   /**
    * «Silenciar» as SAVED: the row says «Sin sonido» only when the bell
    * really stays silent, not for an unsaved switch of Preferencias generales.
@@ -304,9 +306,29 @@ export class NotificationFlowsComponent implements OnInit {
   readonly bulkActions = computed(() =>
     BULK_ACTIONS.filter((action) => action.audiences.includes(this.audience())),
   );
-  readonly bulkActionOptions = computed<SelectorOption[]>(() =>
-    this.bulkActions().map((action) => ({ value: action.key, label: action.label })),
-  );
+  /**
+   * Group actions by module: only those that change at least one active flow
+   * of the group (a group without sounds is never offered «Poner el mismo
+   * sonido», for example).
+   */
+  private readonly bulkOptionsByModule = computed(() => {
+    const flows = this.view()?.flows ?? [];
+    const modules = new Set(flows.map((flow) => flow.module));
+    const options = new Map<string, SelectorOption[]>();
+    for (const module of modules) {
+      options.set(
+        module,
+        this.bulkActions()
+          .filter((action) => bulkFlowScope(flows, module, this.isFlowActiveInStore, action.key).flow_keys.length > 0)
+          .map((action) => ({ value: action.key, label: action.label })),
+      );
+    }
+    return options;
+  });
+
+  bulkActionOptions(module: string): SelectorOption[] {
+    return this.bulkOptionsByModule().get(module) ?? [];
+  }
   readonly bulkSoundOptions = computed<SelectorOption[]>(() => [
     { value: FLOW_SOUND_DEFAULT, label: 'Sonido por defecto' },
     { value: FLOW_SOUND_NONE, label: 'Sin sonido' },
@@ -565,6 +587,14 @@ export class NotificationFlowsComponent implements OnInit {
       for (const flow of group.flows) {
         const in_app_on = this.channelOn(flow, 'in_app');
         const email_on = this.channelOn(flow, 'email');
+        const in_app_tooltip = this.inAppTooltip(flow);
+        const email_tooltip = email_on
+          ? flow.email_template?.enabled
+            ? 'Correo con plantilla de la tienda'
+            : 'Correo por defecto'
+          : 'Correo apagado';
+        const whatsapp_tooltip = this.whatsappTooltip(flow);
+        const lock_label = flow.lock ? `No se puede apagar: ${flow.lock.reason}` : '';
         rows.set(flow.key, {
           active: this.isFlowActiveInStore(flow),
           unsaved: this.hasUnsavedDraft(flow),
@@ -573,15 +603,19 @@ export class NotificationFlowsComponent implements OnInit {
           email_on,
           whatsapp_on: this.channelOn(flow, 'whatsapp'),
           bell_icon: in_app_on && admin && this.silent(flow) ? 'bell-off' : 'bell',
-          in_app_tooltip: this.inAppTooltip(flow),
-          email_tooltip: email_on
-            ? flow.email_template?.enabled
-              ? 'Correo con plantilla de la tienda'
-              : 'Correo por defecto'
-            : 'Correo apagado',
-          whatsapp_tooltip: this.whatsappTooltip(flow),
+          in_app_tooltip,
+          email_tooltip,
+          whatsapp_tooltip,
           attention_tooltip: flowAttentionText(flow.attention_reason),
-          lock_label: flow.lock ? `No se puede apagar: ${flow.lock.reason}` : '',
+          lock_label,
+          channels_summary: [
+            flow.channels.in_app ? in_app_tooltip : '',
+            flow.channels.email ? email_tooltip : '',
+            flow.channels.whatsapp ? whatsapp_tooltip : '',
+            lock_label,
+          ]
+            .filter(Boolean)
+            .join('. '),
         });
       }
     }
@@ -609,7 +643,11 @@ export class NotificationFlowsComponent implements OnInit {
 
   /** «Sin sonido» shown on the row only when the bell rings for this notice. */
   silent(flow: NotificationFlow): boolean {
-    return this.soundsMuted() || flow.sound === FLOW_SOUND_NONE || (flow.sound === FLOW_SOUND_DEFAULT && !this.defaultSoundId());
+    if (this.soundsMuted() || flow.sound === FLOW_SOUND_NONE) return true;
+    if (flow.sound === FLOW_SOUND_DEFAULT && !this.defaultSoundId()) return true;
+    // With the catalog in memory, what the bell really plays (a sound gone
+    // from the catalog falls back to the default, as in the bell).
+    return this.sounds().length > 0 && !flowPlayedSound(flow.sound, this.defaultSoundId(), this.sounds());
   }
 
   // ── Saving one flow ──
@@ -771,13 +809,15 @@ export class NotificationFlowsComponent implements OnInit {
     const draft = this.bulkDraft(group.key);
     const action = this.bulkActions().find((a) => a.key === draft.action);
     if (!action) return;
-    const scope = bulkFlowScope(this.view()?.flows ?? [], group.key, this.isFlowActiveInStore);
+    const scope = bulkFlowScope(this.view()?.flows ?? [], group.key, this.isFlowActiveInStore, action.key);
     if (!scope.flow_keys.length) return;
     const sound =
       action.key === 'sound'
         ? this.bulkSoundOptions().find((o) => o.value === draft.sound)?.label ?? ''
         : '';
-    const visibleActiveCount = group.flows.filter(this.isFlowActiveInStore).length;
+    const visibleActiveCount = group.flows.filter(
+      (flow) => this.isFlowActiveInStore(flow) && bulkActionApplies(flow, action.key),
+    ).length;
     const hiddenActiveCount = Math.max(0, scope.flow_keys.length - visibleActiveCount);
     this.pendingBulk.set({
       module: group.key,
@@ -794,6 +834,7 @@ export class NotificationFlowsComponent implements OnInit {
         activeCount: scope.flow_keys.length,
         hiddenActiveCount,
         inactiveCount: scope.inactive,
+        unaffectedCount: scope.unaffected,
       }),
     });
   }
