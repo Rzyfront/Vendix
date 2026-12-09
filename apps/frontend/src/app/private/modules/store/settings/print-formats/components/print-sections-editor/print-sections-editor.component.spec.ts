@@ -176,10 +176,106 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
     expect(selectElement).toHaveBeenCalledWith({ elementId: 'f_logo' });
   });
 
+  /**
+   * QUI-1200 P9 (S7) · Historia: como dueño, en «Bloques» toco «Agregar
+   * bloque → Imagen»; aparece al final del documento, se abre su panel, lo
+   * puedo mover como cualquier bloque y, con plantilla HTML, el editor me
+   * explica por qué no hay imágenes.
+   */
+  describe('bloque Imagen (QUI-1200 P9)', () => {
+    const openAddMenu = async () => {
+      byTestId<HTMLButtonElement>('print-add-block-button').click();
+      await settle();
+    };
+
+    it('«Agregar bloque → Imagen» crea un bloque vacío al final, lo selecciona y abre sus propiedades', async () => {
+      const requested = jasmine.createSpy('requested');
+      fixture.componentInstance.propertiesRequested.subscribe(requested);
+      const button = byTestId<HTMLButtonElement>('print-add-block-button');
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      await openAddMenu();
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+      expect(root().querySelector('[role="menu"]')!.textContent).toContain('Imagen');
+
+      byTestId<HTMLButtonElement>('print-add-image').click();
+      await settle();
+
+      const added = draft()!.sections[draft()!.sections.length - 1];
+      expect(added.id).toMatch(/^img_[a-z0-9]+$/);
+      expect(added).toEqual(
+        jasmine.objectContaining({ type: 'image', title: 'Imagen', enabled: true, order: 4, image: {} }),
+      );
+      expect(selectElement).toHaveBeenCalledWith({ sectionId: added.id });
+      expect(requested).toHaveBeenCalledTimes(1);
+      expect(root().querySelector('[role="menu"]')).toBeNull();
+      expect(byTestId(`print-image-summary-${added.id}`).textContent).toContain('Sin imagen elegida');
+      expect(byTestId(`print-section-${added.id}`).textContent).toContain('Imagen');
+    });
+
+    it('una segunda imagen se numera y el bloque se reordena como cualquier otro', async () => {
+      await openAddMenu();
+      byTestId<HTMLButtonElement>('print-add-image').click();
+      await settle();
+      await openAddMenu();
+      byTestId<HTMLButtonElement>('print-add-image').click();
+      await settle();
+      const images = draft()!.sections.filter((item) => item.type === 'image');
+      expect(images.map((item) => item.title)).toEqual(['Imagen', 'Imagen 2']);
+
+      fixture.componentInstance.moveSectionTo(4, 0);
+      await settle();
+      expect(draft()!.sections[0].id).toBe(images[1].id);
+      expect(draft()!.sections.map((item) => item.order)).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    it('con 8 imágenes la opción se deshabilita y explica el máximo', async () => {
+      const full = definition();
+      for (let i = 0; i < 8; i++) {
+        full.sections.push({ id: `img_${i}`, type: 'image', title: `Imagen ${i}`, enabled: true, order: 4 + i, image: {} });
+      }
+      draft.set(full);
+      await settle();
+      await openAddMenu();
+      const option = byTestId<HTMLButtonElement>('print-add-image');
+      expect(option.disabled).toBeTrue();
+      expect(option.textContent).toContain('Ya tienes 8 imágenes, el máximo por formato.');
+      fixture.componentInstance.addImageBlock();
+      expect(draft()!.sections.length).toBe(11);
+    });
+
+    it('con plantilla personalizada no ofrece Imagen y explica por qué', async () => {
+      draft.set({ ...definition(), custom_template: '<p>{{store.name}}</p>' } as PrintFormatDefinition);
+      await settle();
+      await openAddMenu();
+      expect(byTestId('print-add-image')).toBeNull();
+      expect(byTestId('print-add-image-custom-template').textContent).toContain('plantilla personalizada (HTML)');
+    });
+
+    it('el resumen dice si es contramarca y de dónde sale la imagen', () => {
+      const editor = fixture.componentInstance;
+      const base = { id: 'i', type: 'image', title: 'Imagen', enabled: true, order: 1 };
+      expect(editor.imageSummary({ ...base, image: { source: 'media', media_id: 3 } })).toBe('Imagen de la galería');
+      expect(editor.imageSummary({ ...base, image: { source: 'store_logo', mode: 'watermark' } })).toBe(
+        'Contramarca · Logo de la tienda',
+      );
+    });
+
+    it('un clic fuera del menú lo cierra', async () => {
+      await openAddMenu();
+      document.body.click();
+      await settle();
+      expect(root().querySelector('[role="menu"]')).toBeNull();
+    });
+  });
+
   describe('solo lectura (r1 H5)', () => {
     beforeEach(async () => {
       fixture.componentRef.setInput('readOnly', true);
       await settle();
+    });
+
+    it('no ofrece «Agregar bloque»', () => {
+      expect(byTestId('print-add-block')).toBeNull();
     });
 
     it('los controles quedan deshabilitados y el cuerpo del bloque abierto es un fieldset deshabilitado', () => {
@@ -196,6 +292,7 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
       editor.updateFieldAlign('header', 'f_name', 'center');
       editor.addField('header', 'f_doc_number');
       editor.moveSectionTo(1, 0);
+      editor.addImageBlock();
       await settle();
 
       expect(updates).toBe(0);

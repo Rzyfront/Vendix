@@ -149,3 +149,29 @@ describe('canvas-region — logo (QUI-1200 P3)', () => {
     expect(regions.find((r) => r.kind === 'logo')).toEqual(jasmine.objectContaining({ width_mm: 40 }));
   });
 });
+
+/**
+ * QUI-1200 P9 (S7) · Un bloque «Imagen» es su propia región: al tocarlo en el
+ * papel (`data-section-id`) o en la lista se abre su panel, no el de sección.
+ */
+describe('canvas-region — imagen (QUI-1200 P9)', () => {
+  const paper = { format: 'letter', width_mm: 216, is_roll: false, copies: 1 } as PrintFormatDefinition['paper'];
+
+  it('una sección image es una región image con el id sec-<id> y su ancho en mm', () => {
+    const regions = definitionToRegions({
+      paper,
+      sections: [
+        { id: 'sec_header', type: 'header', title: 'Encabezado', enabled: true, order: 1 },
+        { id: 'img_a', type: 'image', title: 'Firma', enabled: true, order: 2, image: { source: 'media', media_id: 3, width_mm: 55 } },
+        { id: 'img_b', type: 'image', title: 'Sello', enabled: true, order: 3, image: {} },
+      ],
+    });
+    expect(regions.map((r) => [r.id, r.kind])).toEqual([
+      ['sec-sec_header', 'section'],
+      ['sec-img_a', 'image'],
+      ['sec-img_b', 'image'],
+    ]);
+    expect(regions[1]).toEqual(jasmine.objectContaining({ anchorId: 'img_a', label: 'Firma', width_mm: 55 }));
+    expect(regions[2].width_mm).toBe(40);
+  });
+});

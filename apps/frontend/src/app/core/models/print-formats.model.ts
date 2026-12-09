@@ -146,6 +146,42 @@ export interface PrintSectionDefinition {
    * bloque se imprime como siempre.
    */
   style?: PrintSectionStyle;
+  /** QUI-1200 (S3): only in sections with `type: "image"`. */
+  image?: PrintImageBlock;
+}
+
+/** QUI-1200 (S3) — origin of an «Imagen» block. */
+export type PrintImageSource = 'media' | 'store_logo';
+export type PrintImageAlign = 'left' | 'center' | 'right' | 'full';
+export type PrintImageMode = 'inline' | 'watermark';
+export type PrintWatermarkPosition =
+  | 'center'
+  | 'top'
+  | 'bottom'
+  | 'top_left'
+  | 'top_right'
+  | 'bottom_left'
+  | 'bottom_right'
+  | 'custom';
+
+/**
+ * QUI-1200 (S3, D4) — `sections[].image`. Mirror of `PrintImageBlock` of the
+ * backend: the definition keeps the gallery `media_id`, never a URL.
+ */
+export interface PrintImageBlock {
+  /** Absent while no image was picked (nothing prints). */
+  source?: PrintImageSource;
+  media_id?: number;
+  /** Printed width in mm keeping the proportion (D2). */
+  width_mm?: number;
+  align?: PrintImageAlign;
+  /** 5..100 (watermark 5..30, fiscal 5..15). */
+  opacity?: number;
+  mode?: PrintImageMode;
+  watermark_position?: PrintWatermarkPosition;
+  watermark_x_pct?: number;
+  watermark_y_pct?: number;
+  alt?: string;
 }
 
 export interface PrintSectionStyle {
@@ -358,6 +394,7 @@ export type CanvasRegionKind =
   | 'section'
   | 'column'
   | 'logo'
+  | 'image'
   | 'company-field'
   | 'field'
   | 'header'

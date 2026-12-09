@@ -1,4 +1,4 @@
-import { Component, inject, computed, input, output, signal } from '@angular/core';
+import { Component, ElementRef, inject, computed, input, output, signal, viewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList } from '@angular/cdk/drag-drop';
@@ -15,11 +15,16 @@ import {
   PrintFieldDefinition,
   PrintFormatDefinition,
 } from '../../../../../../../core/models/print-formats.model';
+import {
+  PRINT_IMAGE_MAX_PER_FORMAT,
+  PRINT_IMAGE_SECTION_TYPE,
+} from '../../../../../../../core/lib/print-image';
 
 @Component({
   selector: 'app-print-sections-editor',
   standalone: true,
   imports: [CommonModule, FormsModule, IconComponent, ToggleComponent, CdkDropList, CdkDrag, CdkDragHandle],
+  host: { '(document:click)': 'closeAddMenuOutside($event)' },
   template: `
     <div class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-border">
@@ -30,6 +35,62 @@ import {
           </p>
         </div>
       </div>
+
+      <!-- QUI-1200 (S7): add a block; «Imagen» is the first kind. -->
+      @if (!readOnly()) {
+        <div #addBlock class="relative" data-testid="print-add-block">
+          <button
+            type="button"
+            class="inline-flex h-10 items-center gap-1.5 rounded-lg border border-dashed border-primary-500/60 bg-primary-500/5 px-3 text-xs font-semibold text-primary-600 hover:bg-primary-500/10 cursor-pointer"
+            aria-haspopup="menu"
+            [attr.aria-expanded]="addMenuOpen()"
+            aria-controls="print-add-block-menu"
+            data-testid="print-add-block-button"
+            (click)="addMenuOpen.set(!addMenuOpen())"
+            (keydown.escape)="addMenuOpen.set(false)"
+          >
+            <app-icon name="plus" [size]="14"></app-icon>
+            Agregar bloque
+          </button>
+          @if (addMenuOpen()) {
+            <div
+              id="print-add-block-menu"
+              role="menu"
+              aria-label="Tipos de bloque"
+              class="absolute left-0 z-20 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-1 shadow-lg"
+              (keydown.escape)="addMenuOpen.set(false)"
+            >
+              @if (hasCustomTemplate()) {
+                <p class="flex items-start gap-2 p-2 text-xs text-text-secondary" data-testid="print-add-image-custom-template">
+                  <app-icon name="info" [size]="14" class="mt-0.5 shrink-0 text-primary-500"></app-icon>
+                  Este formato usa una plantilla personalizada (HTML), que no tiene bloques. Para agregar imágenes, quita la plantilla personalizada en la pestaña Diseño.
+                </p>
+              } @else {
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="flex w-full items-start gap-2.5 rounded-lg p-2 text-left hover:bg-surface-hover disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
+                  [disabled]="imageLimitReached()"
+                  data-testid="print-add-image"
+                  (click)="addImageBlock()"
+                >
+                  <app-icon name="image-plus" [size]="16" class="mt-0.5 shrink-0 text-primary-500"></app-icon>
+                  <span class="min-w-0">
+                    <span class="block text-xs font-semibold text-text-primary">Imagen</span>
+                    <span class="block text-[11px] text-text-secondary">
+                      @if (imageLimitReached()) {
+                        Ya tienes {{ imageLimit }} imágenes, el máximo por formato.
+                      } @else {
+                        Firma, sello, código fijo, foto o contramarca de fondo.
+                      }
+                    </span>
+                  </span>
+                </button>
+              }
+            </div>
+          }
+        </div>
+      }
 
       <!-- QUI-1199: the logo and the company data open their properties
            from here too, so the keyboard reaches what a click on the paper opens. -->
@@ -192,6 +253,20 @@ import {
                     class="w-full px-2.5 py-1.5 bg-surface-secondary border border-border rounded text-xs text-text-primary focus:border-primary-500 focus:outline-none"
                   />
                 </div>
+
+                @if (section.type === imageType) {
+                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-secondary/40 p-2.5" [attr.data-testid]="'print-image-summary-' + section.id">
+                    <span class="text-xs text-text-secondary">{{ imageSummary(section) }}</span>
+                    <button
+                      type="button"
+                      class="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
+                      (click)="openSectionProperties(section.id)"
+                    >
+                      <app-icon name="sliders" [size]="12"></app-icon>
+                      Configurar imagen
+                    </button>
+                  </div>
+                }
 
                 <!-- Fields list -->
                 @if (section.fields && section.fields.length > 0) {
@@ -398,6 +473,68 @@ export class PrintSectionsEditorComponent {
 
   readonly hasLogo = computed<boolean>(() => !!this.facade.draftDefinition()?.logo);
 
+  readonly imageType = PRINT_IMAGE_SECTION_TYPE;
+  readonly imageLimit = PRINT_IMAGE_MAX_PER_FORMAT;
+  readonly addMenuOpen = signal(false);
+  private readonly addBlock = viewChild<ElementRef<HTMLElement>>('addBlock');
+
+  /** A click anywhere outside «Agregar bloque» closes its menu. */
+  closeAddMenuOutside(event: Event): void {
+    if (!this.addMenuOpen()) return;
+    const host = this.addBlock()?.nativeElement;
+    if (host && event.target instanceof Node && host.contains(event.target)) return;
+    this.addMenuOpen.set(false);
+  }
+
+  /** A custom HTML template has no blocks, so it gets no «Imagen» (D9). */
+  readonly hasCustomTemplate = computed<boolean>(
+    () => !!this.facade.draftDefinition()?.custom_template?.trim(),
+  );
+
+  /** At most 8 «Imagen» blocks per format (D5). */
+  readonly imageLimitReached = computed<boolean>(
+    () => this.sections().filter((s) => s.type === PRINT_IMAGE_SECTION_TYPE).length >= PRINT_IMAGE_MAX_PER_FORMAT,
+  );
+
+  /**
+   * Adds an empty «Imagen» block at the end and opens its properties (it
+   * prints nothing until an image is picked, D22).
+   */
+  addImageBlock(): void {
+    this.addMenuOpen.set(false);
+    if (this.hasCustomTemplate() || this.imageLimitReached()) return;
+    const id = `img_${Math.random().toString(36).slice(2, 8)}`;
+    const count = this.sections().filter((s) => s.type === PRINT_IMAGE_SECTION_TYPE).length;
+    const applied = this.update((def) => {
+      // After the last block, whatever numbering the document uses.
+      const last = def.sections.reduce((max, s) => Math.max(max, s.order ?? 0), 0);
+      def.sections.push({
+        id,
+        type: PRINT_IMAGE_SECTION_TYPE,
+        title: count === 0 ? 'Imagen' : `Imagen ${count + 1}`,
+        enabled: true,
+        order: last + 1,
+        image: {},
+      });
+      return def;
+    });
+    if (!applied) return;
+    this.expandedSections.update((set) => new Set(set).add(id));
+    this.openSectionProperties(id);
+  }
+
+  /** One line about an «Imagen» block for the list. */
+  imageSummary(section: PrintSectionDefinition): string {
+    const image = section.image ?? {};
+    const origin =
+      image.source === 'store_logo'
+        ? 'Logo de la tienda'
+        : typeof image.media_id === 'number'
+          ? 'Imagen de la galería'
+          : 'Sin imagen elegida';
+    return image.mode === 'watermark' ? `Contramarca · ${origin}` : origin;
+  }
+
   readonly hasCompanyFields = computed<boolean>(() =>
     (this.facade.draftDefinition()?.company_block?.fields ?? []).some((field) => field.enabled),
   );
@@ -451,6 +588,8 @@ export class PrintSectionsEditorComponent {
         return 'Código QR Validación DIAN';
       case 'footer':
         return 'Pie de Página & Mensaje Legal';
+      case PRINT_IMAGE_SECTION_TYPE:
+        return 'Imagen';
       default:
         return type;
     }
