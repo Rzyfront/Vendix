@@ -1,4 +1,5 @@
-import { TemplatesUsageService } from './templates-usage.service';
+import { RequestContextService } from '@common/context/request-context.service';
+import { INVOICE_PROFILES_READ, TemplatesUsageService } from './templates-usage.service';
 
 /**
  * QUI-1199 P5 (D7, E-C3) · «En uso».
@@ -155,6 +156,31 @@ describe('TemplatesUsageService (QUI-1199 D7)', () => {
   });
 
   describe('impresión', () => {
+    const viewerWith = (permissions: string[]) =>
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ permissions, is_owner: false, is_super_admin: false } as never);
+    beforeEach(() => viewerWith([INVOICE_PROFILES_READ]));
+    afterEach(() => jest.restoreAllMocks());
+
+    it('r11 H13 · quien no puede listar perfiles de facturación (cajero) ve el uso sin nombre ni id', async () => {
+      viewerWith(['store:settings:read', 'invoicing:read']);
+      const { service } = build({
+        profileVersions: [
+          { template_id: 3, profile: { id: 4, name: 'Centro', store_id: 10 } },
+          { template_id: 3, profile: { id: 6, name: 'Organización', store_id: null } },
+          { template_id: 3, profile: { id: 2, name: 'Sede Norte', store_id: 11 } },
+        ],
+      });
+      const fromCentro = (await service.printTemplateUses(1, [3], 10)).get(3) ?? [];
+      expect(fromCentro.map((use) => [use.kind, use.ref, use.label, use.active])).toEqual([
+        ['invoice_profile', 'profile-1', 'Un perfil de facturación', true],
+        ['invoice_profile', 'profile-2', 'Un perfil de facturación', true],
+        ['invoice_profile', 'profile-3', 'Un perfil de facturación de otra tienda de la organización', true],
+      ]);
+      expect(JSON.stringify(fromCentro)).not.toMatch(/Centro|Organización"|Sede Norte/);
+    });
+
     it('una plantilla de biblioteca está en uso por formatos de cualquier tienda y por perfiles de facturación', async () => {
       const { service, unscoped } = build({
         configs: [

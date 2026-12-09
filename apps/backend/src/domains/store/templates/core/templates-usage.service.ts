@@ -3,6 +3,16 @@ import type { PrismaClient } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { TemplateUse, TemplateUseKind } from './templates.types';
+import { RequestContextService } from '@common/context/request-context.service';
+
+/** The permission that lists invoice profiles (`profiles.controller.ts`). */
+export const INVOICE_PROFILES_READ = 'invoicing:profiles:read';
+
+/** Whether the caller may see invoice profile names (a cashier with `invoicing:read` may not). */
+function canListInvoiceProfiles(): boolean {
+  const context = RequestContextService.getContext();
+  return !!context?.is_super_admin || (context?.permissions ?? []).includes(INVOICE_PROFILES_READ);
+}
 
 /** Campaigns that may still send: their template is still in use (D7). */
 const LIVE_CAMPAIGN_STATUSES = ['draft', 'scheduled', 'sending'] as const;
@@ -39,13 +49,16 @@ const ORDER_EVENT_LABELS: Record<string, string> = {
  *
  * With `viewerStoreId`, a profile of a sister store is named generically and
  * its id is not exposed (D152); organization profiles (no store) are shared
- * by every store and keep their name.
+ * by every store and keep their name. With `revealProfileNames` false (the
+ * viewer cannot list invoice profiles), no profile is named and no id leaks:
+ * the use still shows, so the template is never deleted by surprise.
  */
 export async function invoiceProfileTemplateUses(
   client: Pick<PrismaClient, 'invoice_profile_versions'>,
   templateIds: number[],
   organizationId?: number,
   viewerStoreId: number | null = null,
+  revealProfileNames = true,
 ): Promise<Map<number, TemplateUse[]>> {
   const uses = new Map<number, TemplateUse[]>();
   if (!templateIds.length) return uses;
@@ -89,13 +102,21 @@ export async function invoiceProfileTemplateUses(
       templateId,
       [...profiles].map(([profileId, holder]) => {
         const foreign = viewerStoreId !== null && holder.storeId !== null && holder.storeId !== viewerStoreId;
-        const name = foreign ? 'de otra tienda de la organización' : holder.name;
+        const issued = holder.issued ? ' (facturas emitidas)' : '';
+        if (!revealProfileNames) {
+          return {
+            kind: 'invoice_profile' as const,
+            ref: `profile-${++others}`,
+            label: `Un perfil de facturación${foreign ? ' de otra tienda de la organización' : ''}${issued}`,
+            active: true,
+          };
+        }
         return {
           kind: 'invoice_profile' as const,
           ref: foreign ? `other-store-${++others}` : String(profileId),
           label: foreign
-            ? `Perfil de facturación ${name}${holder.issued ? ' (facturas emitidas)' : ''}`
-            : `Perfil de facturación: ${name}${holder.issued ? ' (facturas emitidas)' : ''}`,
+            ? `Perfil de facturación de otra tienda de la organización${issued}`
+            : `Perfil de facturación: ${holder.name}${issued}`,
           active: true,
         };
       }),
@@ -225,6 +246,7 @@ export class TemplatesUsageService {
       templateIds,
       organizationId,
       viewerStoreId,
+      viewerStoreId === null || canListInvoiceProfiles(),
     )) {
       profileUses.forEach((use) => push(templateId, use));
     }
