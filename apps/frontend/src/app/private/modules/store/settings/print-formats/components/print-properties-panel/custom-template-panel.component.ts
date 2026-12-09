@@ -188,14 +188,15 @@ export class PrintCustomTemplatePanelComponent {
     const next = current.slice(0, from) + snippet + current.slice(end);
     this.emit({ ...this.definition(), custom_template: next });
     this.suggestionPrefix.set(null);
-    // Restore caret just after the inserted token.
-    queueMicrotask(() => {
-      const el = this.editorRef()?.nativeElement;
-      if (!el) return;
+    // Write the new text and the caret to the field right now. The model binding
+    // writes the same value on the next render, which leaves the caret alone
+    // (the browser only moves it when the value changes).
+    if (editor) {
       const caret = from + snippet.length;
-      el.focus();
-      el.setSelectionRange(caret, caret);
-    });
+      editor.value = next;
+      editor.focus();
+      editor.setSelectionRange(caret, caret);
+    }
   }
 
   /** r5 H26: going back to blocks deletes what was written, so it asks first. */

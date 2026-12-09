@@ -68,6 +68,25 @@ describe('PrintCustomTemplatePanelComponent (QUI-1199 E-P1/E-P4)', () => {
     expect(emitted.at(-1)?.custom_template).toBe('<p>Hola {{store.name}}</p>');
   });
 
+  it('tras insertar una variable en medio del texto el cursor queda justo después de ella, no al final', async () => {
+    setTemplate('<p>N.º </p><p>fin</p>');
+    await fixture.whenStable();
+    const caret = '<p>N.º '.length;
+    textarea().setSelectionRange(caret, caret);
+
+    component.insertToken(tokens[1]);
+    // The parent hands the new definition back, as the editor does.
+    setTemplate(emitted.at(-1)!.custom_template!);
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+
+    const expected = caret + '{{document.number}}'.length;
+    expect(textarea().value).toBe('<p>N.º {{document.number}}</p><p>fin</p>');
+    expect(textarea().selectionStart).toBe(expected);
+    expect(textarea().selectionEnd).toBe(expected);
+  });
+
   it('sin `{{` previo inserta la variable compacta en el cursor', async () => {
     setTemplate('<p>N.º </p>');
     await fixture.whenStable();
