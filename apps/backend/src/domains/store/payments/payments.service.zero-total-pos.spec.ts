@@ -286,6 +286,58 @@ describe('PaymentsService POS sale with nothing to charge (QUI-1160)', () => {
     expect(updateStatus).not.toHaveBeenCalled();
   });
 
+  describe('hotfix prod 9-dic: «Reservar y cobrar $0» de una reserva con anticipo de estación', () => {
+    const depositEvent = { store_id: 1, deposit_id: 64, amount: 500000, payment_method_type: 'cash', customer_id: 9, booking_id: 273, session_id: null, user_id: 1 };
+    const arrangeBookingSale = (events: unknown[]) => {
+      const mocks = arrange(freeOrder, { lineBookingIds: [273] });
+      (service as any).createOrUpdateOrderFromPos.mockImplementation(
+        async (_tx: unknown, _dto: unknown, _user: unknown, lineDepositEvents: unknown[]) => {
+          lineDepositEvents.push(...events);
+          return {
+            order: freeOrder, hasSerialized: false, promotionsSnapshot: [], appliedPromotions: [],
+            couponInfo: { coupon_id: null, coupon_code: null, discount_amount: 0 },
+            kitchenFire: null, closedSessionId: null, tableSessionOrderId: null, lineBookingIds: [273],
+          };
+        },
+      );
+      const lineBookings = {
+        attachSaleDepositsInTx: jest.fn().mockResolvedValue(undefined),
+        announceCreated: jest.fn().mockResolvedValue(undefined),
+        announceDeposits: jest.fn().mockResolvedValue(undefined),
+      };
+      (service as any).orderLineBookings = lineBookings;
+      return { ...mocks, lineBookings };
+    };
+
+    it('the deposit received with the sale becomes a payment of the sale order, after the sale is settled', async () => {
+      const { updateStatus, lineBookings } = arrangeBookingSale([depositEvent]);
+
+      const result: any = await service.processPosPayment(buildDto(), posUser);
+
+      expect(result.success).toBe(true);
+      expect(lineBookings.attachSaleDepositsInTx).toHaveBeenCalledTimes(1);
+      expect(lineBookings.attachSaleDepositsInTx).toHaveBeenCalledWith(expect.anything(), {
+        storeId: 1,
+        orderId: freeOrder.id,
+        events: [depositEvent],
+        userId: posUser.id,
+      });
+      // The sale's own state path runs first: the deposit never changes what the sale charges.
+      expect(lineBookings.attachSaleDepositsInTx.mock.invocationCallOrder[0]).toBeGreaterThan(
+        updateStatus.mock.invocationCallOrder[0],
+      );
+      expect(lineBookings.announceDeposits).toHaveBeenCalledWith([depositEvent]);
+    });
+
+    it('regression: a booking sale without a station deposit attaches nothing', async () => {
+      const { lineBookings } = arrangeBookingSale([]);
+
+      await service.processPosPayment(buildDto(), posUser);
+
+      expect(lineBookings.attachSaleDepositsInTx).not.toHaveBeenCalled();
+    });
+  });
+
   it('a $0 sale with a chosen method keeps the method path (previous behavior)', async () => {
     arrange(freeOrder);
     const route = jest

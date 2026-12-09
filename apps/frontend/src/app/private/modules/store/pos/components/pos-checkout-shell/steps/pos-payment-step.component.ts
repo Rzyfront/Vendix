@@ -413,6 +413,12 @@ export class PosPaymentStepComponent implements OnInit {
   private gateStationDeposit(submit: PaymentSubmit): boolean {
     const cart = this.cartState();
     if (!cart || cart.linkedOrderId != null || this.editingOrderId() != null) return false;
+    // Hotfix (anticipo obligatorio): a station schedule whose quote was never read (the read failed)
+    // would skip the deposit. Read it again first; the sale is sent only once every quote is known.
+    if (linesMissingStationCharge(cart).length > 0) {
+      this.refreshStationQuotesThenResume(submit);
+      return true;
+    }
     const rentalMinimum = rentalMinimumTotal(cart);
     if (rentalMinimum > 0) {
       const blocker = rentalMinimumBlocker(rentalMinimum, salePaidNow(submit), this.formatMoney);
@@ -443,6 +449,35 @@ export class PosPaymentStepComponent implements OnInit {
     this.depositJustConfirmed = false;
     this.depositModalOpen.set(true);
     return true;
+  }
+
+  /** True while the missing station quotes are being read again (one read at a time). */
+  private stationQuotesRefreshing = false;
+
+  /**
+   * Reads again the station quotes that are missing and resumes the sale; when a quote still cannot
+   * be read the sale is not sent (the deposit rule of that station is unknown).
+   */
+  private refreshStationQuotesThenResume(submit: PaymentSubmit): void {
+    if (this.stationQuotesRefreshing) return;
+    this.stationQuotesRefreshing = true;
+    this.cartService
+      .refreshMissingStationCharges()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (stillMissing) => {
+          this.stationQuotesRefreshing = false;
+          if (stillMissing > 0) {
+            this.toastService.error(STATION_QUOTE_RETRY_MESSAGE);
+            return;
+          }
+          this.onCollectorSubmit(submit);
+        },
+        error: () => {
+          this.stationQuotesRefreshing = false;
+          this.toastService.error(STATION_QUOTE_RETRY_MESSAGE);
+        },
+      });
   }
 
   /**
