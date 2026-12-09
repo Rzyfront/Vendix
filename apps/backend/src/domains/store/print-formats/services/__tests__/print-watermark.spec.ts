@@ -92,6 +92,13 @@ describe('QUI-1200 P6 · contramarca (compositor)', () => {
     expect(layer(html)).toContain(`opacity: 0.1; ${css};"`);
   });
 
+  it('una contramarca que conserva `align: full` obedece su ancho en mm (no se estira)', () => {
+    const html = compose(
+      definition('letter', [watermark({ source: 'store_logo', align: 'full', width_mm: 60, opacity: 10 })]),
+    );
+    expect(layer(html)).toContain('style="width: 60mm; height: auto; max-width: 100%;');
+  });
+
   it('posición personalizada: el centro de la imagen en el punto elegido (acotado a 0..100 %)', () => {
     const at = (x: number, y: number) =>
       layer(

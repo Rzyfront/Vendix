@@ -265,6 +265,14 @@ describe('QUI-1200 P8 · imágenes, contramarca y logo exacto en pdfkit', () => 
       expect(plan.watermark?.opacity).toBe(0.3);
     });
 
+    it('contramarca con `align: full` heredado: conserva su ancho en mm', () => {
+      const plan = planPdfPrintDesign(
+        { paper: { format: 'letter' }, sections: [{ id: 'wm', type: 'image', enabled: true, order: 1, image: { source: 'store_logo', mode: 'watermark', align: 'full', width_mm: 60 } }] } as unknown as PrintFormatDefinition,
+        { fiscal: false },
+      );
+      expect(plan!.watermark!.width_mm).toBe(60);
+    });
+
     it('plantilla personalizada: solo el logo exacto', () => {
       expect(
         planPdfPrintDesign(

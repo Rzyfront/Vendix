@@ -207,10 +207,10 @@ describe('PrintImagePanelComponent (QUI-1200 P9)', () => {
     await setup(definition([imageSection('img_a', { source: 'media', media_id: 7, opacity: 80, align: 'left' })]));
     byTestId('print-image-watermark-toggle')!.querySelector('button')!.click();
     await settle();
+    // The inline alignment is dropped: a watermark is placed by its position.
     expect(lastImage()).toEqual({
       source: 'media',
       media_id: 7,
-      align: 'left',
       mode: 'watermark',
       watermark_position: 'center',
       opacity: 10,
@@ -221,6 +221,16 @@ describe('PrintImagePanelComponent (QUI-1200 P9)', () => {
 
     fixture.componentInstance.setOpacity(90);
     expect(lastImage().opacity).toBe(30);
+  });
+
+  it('una imagen con «Ancho» vuelta contramarca obedece el ancho en mm', async () => {
+    await setup(definition([imageSection('img_a', { source: 'media', media_id: 7, align: 'full' })]));
+    fixture.componentInstance.setWatermark(true);
+    await settle();
+    expect(lastImage().align).toBeUndefined();
+    expect(byTestId<HTMLInputElement>('print-image-width-range')!.disabled).toBe(false);
+    fixture.componentInstance.setWidth(60);
+    expect(lastImage().width_mm).toBe(60);
   });
 
   it('la contramarca toma cualquiera de las 7 posiciones o una personalizada en %', async () => {

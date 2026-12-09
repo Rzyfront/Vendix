@@ -456,9 +456,12 @@ export function watermarkOrigin(
   }
 }
 
-/** Requested width: `null` for `full`, else the block width (default 40 mm) clamped to [5, 200]. */
+/**
+ * Requested width: `null` for `full` (inline images only: a watermark has no
+ * alignment), else the block width (default 40 mm) clamped to [5, 200].
+ */
 function requestedWidthMm(block: PrintImageBlock): number | null {
-  if (block.align === 'full') return null;
+  if (block.align === 'full' && !isWatermarkImage(block)) return null;
   const raw =
     typeof block.width_mm === 'number' && Number.isFinite(block.width_mm) ? block.width_mm : PRINT_IMAGE_DEFAULT_WIDTH_MM;
   return Math.max(PRINT_IMAGE_MIN_WIDTH_MM, Math.min(raw, PRINT_IMAGE_MAX_WIDTH_MM));

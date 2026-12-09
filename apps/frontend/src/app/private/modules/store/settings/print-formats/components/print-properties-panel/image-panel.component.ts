@@ -623,11 +623,17 @@ export class PrintImagePanelComponent {
       });
   }
 
-  /** Turning the watermark on starts centred at 10 %; off goes back to a full-opacity inline image. */
+  /**
+   * Turning the watermark on starts centred at 10 % and drops the inline
+   * alignment (a watermark is placed by its position; a leftover «Ancho»
+   * would ignore the width control). Off goes back to a full-opacity inline
+   * image.
+   */
   setWatermark(on: boolean): void {
     if (on === this.isWatermark()) return;
     const {
       mode: _mode,
+      align: _align,
       opacity: _opacity,
       watermark_position: _position,
       watermark_x_pct: _x,

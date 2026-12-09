@@ -157,9 +157,11 @@ export function resolvePrintImageOpacity(block: PrintImageBlock): number {
 /**
  * Printed width in mm (D2): the requested width (default 40 mm) clamped to
  * [5, content width]; `null` for `align: full` (the whole content width).
+ * A watermark has no alignment (it is placed by `watermark_position`), so a
+ * leftover `align: full` never overrides its width.
  */
 export function resolvePrintImageWidthMm(block: PrintImageBlock, contentWidthMm: number): number | null {
-  if (block.align === 'full') return null;
+  if (block.align === 'full' && !isWatermarkImage(block)) return null;
   const raw =
     typeof block.width_mm === 'number' && Number.isFinite(block.width_mm) ? block.width_mm : PRINT_IMAGE_DEFAULT_WIDTH_MM;
   const width = Math.max(PRINT_IMAGE_MIN_WIDTH_MM, Math.min(raw, contentWidthMm));
