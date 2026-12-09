@@ -192,6 +192,18 @@
       font-weight: 600;
       color: #0f766e;
     }
+    /* Hotfix G — nota del ítem para cocina (comanda y tickets): conserva los
+       saltos de línea que escribió el mesero, parte textos largos sin
+       espacios al ancho del papel (la regla global de overflow-wrap) y se lee
+       al tamaño de la base, no como letra menuda de <small>. */
+    .item-note {
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+    }
+    .item-note--kitchen {
+      font-size: 9.5pt;
+      font-weight: 700;
+    }
     /* [tirilla-80mm-negro] — color de las sublíneas de ítem y del placeholder
        de tabla vacía: antes vivían pegados al atributo style del elemento,
        lo que le habría exigido !important al bloque de negro de rollo (ver
