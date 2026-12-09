@@ -508,6 +508,21 @@ describe('NotificationFlowAttentionListener', () => {
       expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
     });
 
+    it('r20 H5: la plantilla volvió a revisión mientras el número estaba desconectado: al reconectar pasa a plantilla no aprobada, no se borra', async () => {
+      const { listener, policy, notifications, rows } = build({
+        rows: [marked('order_created', 'whatsapp_disconnected')],
+        assignments: [ORDER],
+        templates: [{ id: 21, ...APPROVED, status: 'PENDING' }],
+      });
+      await listener.restore({ store_id: STORE, reason: 'whatsapp_disconnected' });
+      expect(rows.get('order_created')).toMatchObject({
+        needs_attention: true,
+        attention_reason: 'template_not_approved',
+      });
+      expect(policy.invalidate).toHaveBeenCalledWith(STORE);
+      expect(notifications.createForStoreAdmins).not.toHaveBeenCalled();
+    });
+
     it('un cambio en la plantilla revisa también los avisos que esperaban su archivo', async () => {
       const { listener, notifications, rows } = build({
         rows: [marked('order_created', 'template_not_sendable')],

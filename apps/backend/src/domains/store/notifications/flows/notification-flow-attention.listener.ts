@@ -145,7 +145,11 @@ export class NotificationFlowAttentionListener {
       });
       if (!rows.length) return;
 
-      const remaining = await this.currentProblems(event.store_id, rows);
+      // These flows are already marked: they were sending before. A template
+      // that went back to review meanwhile (while the number was
+      // disconnected) still keeps WhatsApp from going out, so the mark moves
+      // to `template_not_approved` instead of being cleared (r20 H5).
+      const remaining = await this.currentProblems(event.store_id, rows, 'all');
       let changed = false;
       // A flow that now waits for another cause is the same incident: only
       // its reason changes, keeping `attention_since`, and nobody is told again.
@@ -183,8 +187,11 @@ export class NotificationFlowAttentionListener {
   private async currentProblems(
     store_id: number,
     rows: AttentionRow[],
-    /** Templates that were approved just before: back in review is a problem too. */
-    was_approved: ReadonlySet<number> = new Set(),
+    /**
+     * Templates that were approved just before: back in review is a problem
+     * too. `'all'`: every template (flows already marked).
+     */
+    was_approved: ReadonlySet<number> | 'all' = new Set(),
     /** Filled with the templates that cause each problem found. */
     culprits?: Map<string, number[]>,
   ): Promise<Map<string, NotificationFlowAttentionReason | null>> {
@@ -235,7 +242,7 @@ export class NotificationFlowAttentionListener {
       const check_variables = flow.template_source === 'flow' && row.whatsapp_enabled === true;
       const found = template_ids.map((id) => ({
         id,
-        problem: (was_approved.has(id) ? waFlowProblem : waAttentionProblem)(
+        problem: (was_approved === 'all' || was_approved.has(id) ? waFlowProblem : waAttentionProblem)(
           flow,
           connected,
           byId.get(id) ?? null,
