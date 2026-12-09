@@ -20,6 +20,7 @@ import { TenantFacade } from '../../../../core/store/tenant/tenant.facade';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 import { computeNitDv } from '../../../../shared/utils/nit.util';
 import { FiscalCalendarChangePreview } from '../interfaces/fiscal-operations.interface';
+import { RutScanResult } from '../../../../shared/components/fiscal-activation-wizard/interfaces/rut-scan-result.interface';
 
 const PREVIEW_WITH_PENDING: FiscalCalendarChangePreview = {
   current_periodicity: 'bimonthly',
@@ -522,6 +523,44 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(button('Descartar').disabled).toBe(true);
     expect(button('Guardar cambios').disabled).toBe(false);
     expect(saveState()).toBe('Guarda para unificar el CIIU');
+  });
+
+  it('escanear el RUT llena el CIIU en los dos campos (ciiu y ciiu_code), en el formulario y al guardar', async () => {
+    configure('store', () =>
+      of({ success: true, data: { fiscal_data: { ...SAVED, ciiu: '4711', ciiu_code: '4719' } } }),
+    );
+    const { fixture, panel, form } = await mount();
+    const scan: RutScanResult = {
+      nit: SAVED.nit,
+      nit_dv: SAVED.nit_dv,
+      nit_type: 'NIT',
+      legal_name: SAVED.legal_name,
+      person_type: 'JURIDICA',
+      tax_regime: 'COMUN',
+      ciiu: '5611',
+      fiscal_address: SAVED.fiscal_address,
+      country: '',
+      department: '',
+      city: '',
+      tax_responsibilities: [],
+      tax_scheme: '',
+      confidence: 0.9,
+    };
+
+    panel.onScanConfirmed(scan);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(form!.form.controls.ciiu.value).toBe('5611');
+    expect(form!.form.controls.ciiu_code.value).toBe('5611');
+    expect(panel.legalValid()).withContext(form!.describeProblems().join(' | ')).toBe(true);
+    panel.save();
+    await fixture.whenStable();
+
+    const body = patchSpy.calls.mostRecent().args[1] as { ciiu: string; ciiu_code: string };
+    expect(body.ciiu).toBe('5611');
+    expect(body.ciiu_code).toBe('5611');
   });
 
   it('sin identidad guardada muestra el estado vacío con «Escanear RUT»', async () => {
