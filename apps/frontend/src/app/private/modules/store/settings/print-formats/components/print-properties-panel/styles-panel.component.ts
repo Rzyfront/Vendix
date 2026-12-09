@@ -43,7 +43,7 @@ const FONT_FAMILIES: ReadonlyArray<{ value: string; label: string }> = [
             [value]="fontFamilyPreset()"
             [disabled]="isThermalRoll()"
             size="sm"
-            (valueChange)="setFontFamilyPreset($any($event))"
+            (valueChange)="onFontFamilyChange($event)"
           />
           @if (isCustomFont()) {
             <app-input
@@ -234,6 +234,11 @@ export class PrintStylesPanelComponent {
   private withStyles(patch: Partial<PrintStylesDefinition>): void {
     const next: PrintStylesDefinition = { ...this.styles(), ...patch };
     this.emit({ ...this.definition(), styles: next });
+  }
+
+  /** Typed bridge from the selector (r7 H23: no `$any`). */
+  onFontFamilyChange(value: string | number | null): void {
+    if (typeof value === 'string') this.setFontFamilyPreset(value);
   }
 
   setFontFamilyPreset(value: string): void {

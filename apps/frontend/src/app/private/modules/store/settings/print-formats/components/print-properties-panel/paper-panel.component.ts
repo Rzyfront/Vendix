@@ -74,7 +74,7 @@ function lookupGeometry(format: PrintPaperFormat) {
             [options]="paperFormatOptions"
             [value]="paper().format"
             size="sm"
-            (valueChange)="setFormat($any($event))"
+            (valueChange)="onFormatChange($event)"
           />
           <p class="text-xs text-text-tertiary mt-1">
             {{ geometryHint() }}
@@ -118,7 +118,7 @@ function lookupGeometry(format: PrintPaperFormat) {
               [options]="printableSelectOptions()"
               [value]="selectedPrintableMm()"
               size="sm"
-              (valueChange)="setPrintableWidth(+$any($event))"
+              (valueChange)="onPrintableWidthChange($event)"
             />
             <p class="text-xs text-text-tertiary mt-1">
               Es lo que el cabezal imprime de verdad; el papel de {{ geometry().paper_width_mm }} mm
@@ -428,6 +428,17 @@ export class PrintPaperPanelComponent {
 
   emit(next: PrintFormatDefinition): void {
     this.definitionChanged.emit(next);
+  }
+
+  /** Typed bridge from the selector (r7 H23: no `$any`): only a listed paper is applied. */
+  onFormatChange(value: string | number | null): void {
+    const option = this.paperFormatOptions.find((o) => o.value === value);
+    if (option) this.setFormat(option.value as PrintPaperFormat);
+  }
+
+  onPrintableWidthChange(value: string | number | null): void {
+    if (value === null || value === '') return;
+    this.setPrintableWidth(Number(value));
   }
 
   setFormat(format: PrintPaperFormat): void {

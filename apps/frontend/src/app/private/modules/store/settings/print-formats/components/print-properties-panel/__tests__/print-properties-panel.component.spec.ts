@@ -9,6 +9,7 @@ import { PrintPropertiesPanelComponent } from '../print-properties-panel.compone
 import { PrintCustomTemplatePanelComponent } from '../custom-template-panel.component';
 import { PrintColumnPanelComponent } from '../column-panel.component';
 import { PrintPaperPanelComponent } from '../paper-panel.component';
+import { PrintStylesPanelComponent } from '../styles-panel.component';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency/currency.pipe';
 import { DocumentPrintService } from '../../../../../../../../shared/services/print/document-print.service';
 
@@ -212,5 +213,26 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
       .componentInstance as PrintPaperPanelComponent;
     paper.setCopies(3);
     expect(host.lastEmitted?.paper.copies).toBe(3);
+  });
+
+  // QUI-1199 r7 H23: the selectors reach the panels through typed bridges, not `$any`.
+  it('los selectores de papel, ancho imprimible y fuente aplican solo valores válidos', () => {
+    const paper = fixture.debugElement.query((el) => el.componentInstance instanceof PrintPaperPanelComponent)
+      .componentInstance as PrintPaperPanelComponent;
+    paper.onFormatChange('no-existe');
+    paper.onPrintableWidthChange(null);
+    expect(host.lastEmitted).toBeNull();
+
+    paper.onPrintableWidthChange('64');
+    expect(host.lastEmitted?.paper.printable_width_mm).toBe(64);
+
+    paper.onFormatChange('thermal_58');
+    expect(host.lastEmitted?.paper.format).toBe('thermal_58');
+
+    const styles = fixture.debugElement.query((el) => el.componentInstance instanceof PrintStylesPanelComponent)
+      .componentInstance as PrintStylesPanelComponent;
+    const before = host.lastEmitted;
+    styles.onFontFamilyChange(3);
+    expect(host.lastEmitted).toBe(before);
   });
 });

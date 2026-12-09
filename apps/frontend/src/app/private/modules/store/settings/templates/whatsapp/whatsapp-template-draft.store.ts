@@ -39,6 +39,7 @@ import {
   emptyCard,
   fromWaButton,
   toWaButton,
+  withAt,
 } from './lib/whatsapp-template-drafts';
 import {
   WaTemplateRow,
@@ -406,12 +407,12 @@ export class WhatsappTemplateDraftStore {
   }
 
   setExample(index: number, value: string): void {
-    this.bodyExamples.update((list) => this.withAt(list, index, value ?? ''));
+    this.bodyExamples.update((list) => withAt(list, index, value ?? ''));
     this.touch(`body.examples.${index}`);
   }
 
   setBinding(index: number, value: string): void {
-    this.bindings.update((b) => ({ ...b, body: this.withAt(b.body, index, value) }));
+    this.bindings.update((b) => ({ ...b, body: withAt(b.body, index, value) }));
   }
 
   setHeaderBinding(value: string): void {
@@ -419,7 +420,7 @@ export class WhatsappTemplateDraftStore {
   }
 
   setButtonBinding(index: number, value: string): void {
-    this.bindings.update((b) => ({ ...b, buttons: this.withAt(b.buttons, index, value) }));
+    this.bindings.update((b) => ({ ...b, buttons: withAt(b.buttons, index, value) }));
   }
 
   setHeaderKind(value: string | number | null): void {
@@ -679,13 +680,6 @@ export class WhatsappTemplateDraftStore {
     const map = new Map<string, string>();
     for (const issue of list) if (!map.has(issue.field)) map.set(issue.field, issue.message);
     return map;
-  }
-
-  private withAt(list: string[], index: number, value: string): string[] {
-    const next = [...list];
-    while (next.length <= index) next.push('');
-    next[index] = value;
-    return next;
   }
 
   /** Loads a saved row (or a blank template) into the form; it becomes the saved state. */
