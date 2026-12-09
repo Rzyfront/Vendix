@@ -25,7 +25,7 @@ import { Product } from '../../../products/interfaces/product.interface';
 import { ServicePlansService, PlanBookingItinerary, PlanBookingTask } from '../../../products/services/service-plans.service';
 import { isPlanBooking } from '../../utils/plan-receipt.util';
 import { isHybridBooking } from '../../utils/service-duration.util';
-import { arrivalActionLabel, industryAllowsArrival } from '../../utils/booking-industry-actions.util';
+import { arrivalActionLabel, industryAllowsArrival, industryAllowsCheckIn, industryAllowsQueueCall } from '../../utils/booking-industry-actions.util';
 import {
   planTaskOwnerLabel,
   planTaskStatusClass,
@@ -293,6 +293,7 @@ export class BookingDetailModalComponent {
 
   /** «Check-in» with hospitality, «Registrar llegada» in a service store. */
   checkInLabel = computed(() => arrivalActionLabel(this.storeIndustries()));
+  private isHotelCheckIn = computed(() => industryAllowsCheckIn(this.storeIndustries()));
 
   /** Resolved lazily (like the stations access) so specs without arrival never need the auth store. */
   private storeIndustries(): string[] {
@@ -306,7 +307,8 @@ export class BookingDetailModalComponent {
    */
   canMarkAttending = computed(() => {
     const status = this.booking()?.status;
-    return status === 'arriving';
+    // The chair call belongs to the attention queue of service stores.
+    return status === 'arriving' && industryAllowsQueueCall(this.storeIndustries());
   });
 
   /// True while a check-in PATCH is in flight (button shows spinner).
@@ -882,11 +884,11 @@ export class BookingDetailModalComponent {
       .subscribe({
         next: (updated) => {
           this.checkedIn.emit(updated);
-          this.toastService.success(`${this.checkInLabel() === 'Check-in' ? 'Check-in registrado' : 'Llegada registrada'}. Cliente en cola.`);
+          this.toastService.success(`${this.isHotelCheckIn() ? 'Check-in registrado' : 'Llegada registrada'}. Cliente en cola.`);
         },
         error: (error) => {
           // A coded rejection (e.g. 403 BOOKING_ARRIVAL_INDUSTRY_001) says why; anything else keeps the generic text.
-          this.toastService.error(error?.error?.error_code ? extractApiErrorMessage(error) : 'No se pudo registrar el check-in');
+          this.toastService.error(error?.error?.error_code ? extractApiErrorMessage(error) : this.isHotelCheckIn() ? 'No se pudo registrar el check-in' : 'No se pudo registrar la llegada');
         },
       });
   }

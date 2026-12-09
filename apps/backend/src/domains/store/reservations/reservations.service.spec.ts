@@ -61,6 +61,8 @@ describe('ReservationsService — state machine (appointments redesign)', () => 
         findUniqueOrThrow: jest.fn(({ where }: any) => Promise.resolve({ ...bookings.find((b) => b.id === where.id) })),
         create: jest.fn(),
       },
+      // Staff arrival needs the service or hospitality industry (hotfix agenda por industria).
+      stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['service'] }) },
       products: {
         findFirst: jest.fn().mockResolvedValue(null),
       },

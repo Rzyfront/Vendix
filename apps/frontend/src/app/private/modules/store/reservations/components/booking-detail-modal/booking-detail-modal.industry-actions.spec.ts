@@ -134,6 +134,12 @@ describe('BookingDetailModalComponent — acciones según la industria de la tie
     expect(text).toContain('Iniciar');
   });
 
+  it('una tienda de solo hotelería no ofrece «Llamar a la silla» (es de la cola de servicios)', () => {
+    const { c, text } = render(['hospitality'], 'arriving');
+    expect(c.canMarkAttending()).toBeFalse();
+    expect(text).not.toContain('Llamar a la silla');
+  });
+
   it('una tienda de servicios conserva Completar con la reserva en curso', () => {
     const { text } = render(['service'], 'in_progress');
     expect(text).toContain('Completar');
