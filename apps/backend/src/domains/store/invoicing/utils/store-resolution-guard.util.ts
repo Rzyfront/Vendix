@@ -9,8 +9,8 @@ import { ErrorCodes, VendixHttpException } from 'src/common/errors';
  * Solo cuentan las resoluciones vigentes (no archivadas): esas se le quitan a
  * la tienda editándolas en Organización → Facturación → Resoluciones. Una
  * resolución archivada es de solo lectura y ya no numera, así que su
- * asignación no bloquea (P2-3): {@link prepareStoreDeletionResolutions} la
- * suelta justo antes de borrar la tienda.
+ * asignación no bloquea (P2-3): {@link releaseArchivedResolutions} la suelta
+ * en el mismo lote transaccional que borra la tienda.
  *
  * `client` = un cliente sin scope (`withoutScope()` o `GlobalPrismaService`).
  */
@@ -29,20 +29,6 @@ export async function assertStoreHasNoAssignedResolution(
       { assigned_resolutions: assigned },
     );
   }
-}
-
-/**
- * Antes de borrar una tienda: 409 si tiene una resolución vigente asignada; si
- * no, borra sus asignaciones a resoluciones ARCHIVADAS (lo único que queda y
- * que la FK RESTRICT impediría). No toca resoluciones ni documentos: las
- * facturas guardan su propia `resolution_id`.
- */
-export async function prepareStoreDeletionResolutions(
-  client: any,
-  store_id: number,
-): Promise<void> {
-  await assertStoreHasNoAssignedResolution(client, store_id);
-  await releaseArchivedResolutions(client, store_id);
 }
 
 /**
