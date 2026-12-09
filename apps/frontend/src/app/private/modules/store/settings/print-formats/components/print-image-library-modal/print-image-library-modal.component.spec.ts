@@ -35,6 +35,8 @@ describe('PrintImageLibraryModalComponent (QUI-1200 P9)', () => {
   let listCalls: Array<{ search?: string | null; page?: number }>;
   let uploadResult: () => Observable<PrintImageItem>;
   let removeResult: () => Observable<void>;
+  let altResult: (id: number, alt: string | null) => Observable<PrintImageItem>;
+  let altCalls: Array<[number, string | null]>;
   let picked: PrintImageItem[];
   let closed: number;
 
@@ -45,6 +47,8 @@ describe('PrintImageLibraryModalComponent (QUI-1200 P9)', () => {
     closed = 0;
     uploadResult = () => of(item(99));
     removeResult = () => of(undefined);
+    altCalls = [];
+    altResult = (id, alt) => of(item(id, { alt }));
     const images: Partial<PrintImagesService> = {
       list: (params = {}) => {
         listCalls.push(params);
@@ -53,6 +57,10 @@ describe('PrintImageLibraryModalComponent (QUI-1200 P9)', () => {
       },
       uploadChecked: () => uploadResult(),
       remove: () => removeResult(),
+      updateAlt: (id: number, alt: string | null) => {
+        altCalls.push([id, alt]);
+        return altResult(id, alt);
+      },
     };
     await TestBed.configureTestingModule({
       imports: [PrintImageLibraryModalComponent],
@@ -96,6 +104,39 @@ describe('PrintImageLibraryModalComponent (QUI-1200 P9)', () => {
     await settle();
     expect(byTestId('print-image-skeleton')).toBeNull();
     expect(byTestId('print-image-item-1')).not.toBeNull();
+  });
+
+  it('edita el texto alternativo de una imagen (con el que se busca) y lo muestra al guardar (r2 N4)', async () => {
+    listResponses.push(() => of({ data: [item(1)], total: 1, page: 1, limit: 24 }));
+    await open();
+    byTestId<HTMLButtonElement>('print-image-alt-edit-1')!.click();
+    await settle();
+    const input = byTestId<HTMLInputElement>('print-image-alt-input-1')!;
+    expect(input.value).toBe('Imagen 1');
+    expect(input.maxLength).toBe(120);
+    input.value = '  Firma del gerente  ';
+    input.dispatchEvent(new Event('input'));
+    byTestId<HTMLButtonElement>('print-image-alt-save-1')!.click();
+    await settle();
+
+    expect(altCalls).toEqual([[1, 'Firma del gerente']]);
+    expect(byTestId('print-image-alt-form-1')).toBeNull();
+    expect(byTestId('print-image-item-1')!.textContent).toContain('Firma del gerente');
+  });
+
+  it('si no se puede guardar el texto alternativo lo dice y deja el formulario abierto; vacío lo quita', async () => {
+    listResponses.push(() => of({ data: [item(1)], total: 1, page: 1, limit: 24 }));
+    await open();
+    altResult = () => throwError(() => new HttpErrorResponse({ status: 500, error: {} }));
+    byTestId<HTMLButtonElement>('print-image-alt-edit-1')!.click();
+    await settle();
+    const input = byTestId<HTMLInputElement>('print-image-alt-input-1')!;
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    byTestId<HTMLButtonElement>('print-image-alt-save-1')!.click();
+    await settle();
+    expect(altCalls).toEqual([[1, null]]);
+    expect(byTestId('print-image-alt-form-1')!.querySelector('[role="alert"]')).not.toBeNull();
   });
 
   it('sin imágenes muestra el estado vacío', async () => {

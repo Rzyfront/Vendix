@@ -19,6 +19,7 @@ import { ConfirmationModalComponent } from '../../../../../../../shared/componen
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import {
   PRINT_IMAGE_ACCEPT,
+  PRINT_IMAGE_ALT_MAX_LENGTH,
   PRINT_IMAGE_FILE_RULE_MESSAGE,
 } from '../../../../../../../core/lib/print-image';
 import {
@@ -188,27 +189,80 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
                     <app-icon name="image-off" [size]="22" class="text-text-tertiary"></app-icon>
                   }
                 </button>
-                <div class="flex items-center gap-1 border-t border-border px-2 py-1.5">
-                  <div class="min-w-0 flex-1">
-                    <p class="truncate text-xs font-medium text-text-primary">{{ item.alt || 'Sin texto alternativo' }}</p>
-                    <p class="text-xs text-text-tertiary">
-                      {{ item.size_bytes / 1024 | number: '1.0-0' }} KB
-                      @if (item.in_use.length > 0) {
-                        · En uso
-                      }
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-error/15 hover:text-error cursor-pointer"
-                    [attr.aria-label]="'Eliminar ' + (item.alt || 'imagen ' + item.id)"
-                    title="Eliminar de la galería"
-                    (click)="askRemove(item)"
-                    [attr.data-testid]="'print-image-remove-' + item.id"
+                @if (editingAltId() === item.id) {
+                  <form
+                    class="space-y-1.5 border-t border-border p-2"
+                    (submit)="$event.preventDefault(); saveAlt(item)"
+                    [attr.data-testid]="'print-image-alt-form-' + item.id"
                   >
-                    <app-icon name="trash-2" [size]="14"></app-icon>
-                  </button>
-                </div>
+                    <label [attr.for]="'print-image-alt-' + item.id" class="block text-xs font-medium text-text-secondary">Texto alternativo</label>
+                    <input
+                      [id]="'print-image-alt-' + item.id"
+                      type="text"
+                      [attr.maxlength]="altMax"
+                      [value]="altDraft()"
+                      (input)="altDraft.set($any($event.target).value)"
+                      (keydown.escape)="cancelAlt()"
+                      placeholder="Ej.: Firma del gerente"
+                      [attr.data-testid]="'print-image-alt-input-' + item.id"
+                      class="h-10 w-full rounded-xl border border-border bg-surface-secondary px-2.5 text-xs text-text-primary placeholder:text-text-tertiary focus:border-primary focus:outline-none"
+                    />
+                    @if (altError(); as message) {
+                      <p class="text-xs text-error" role="alert">{{ message }}</p>
+                    }
+                    <div class="flex gap-1">
+                      <button
+                        type="submit"
+                        class="inline-flex h-10 flex-1 items-center justify-center gap-1 rounded-xl bg-primary px-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                        [disabled]="savingAlt()"
+                        [attr.data-testid]="'print-image-alt-save-' + item.id"
+                      >
+                        <app-icon name="check" [size]="12"></app-icon>
+                        {{ savingAlt() ? 'Guardando…' : 'Guardar' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border text-text-secondary hover:bg-surface-hover cursor-pointer"
+                        aria-label="Cancelar"
+                        (click)="cancelAlt()"
+                      >
+                        <app-icon name="x" [size]="14"></app-icon>
+                      </button>
+                    </div>
+                  </form>
+                } @else {
+                  <div class="flex items-center gap-1 border-t border-border px-2 py-1.5">
+                    <div class="min-w-0 flex-1">
+                      <p class="truncate text-xs font-medium text-text-primary">{{ item.alt || 'Sin texto alternativo' }}</p>
+                      <p class="text-xs text-text-tertiary">
+                        {{ item.size_bytes / 1024 | number: '1.0-0' }} KB
+                        @if (item.in_use.length > 0) {
+                          · En uso
+                        }
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-surface-hover hover:text-text-primary cursor-pointer"
+                      [attr.aria-label]="'Editar el texto alternativo de ' + (item.alt || 'imagen ' + item.id)"
+                      title="Editar texto alternativo"
+                      (click)="editAlt(item)"
+                      [attr.data-testid]="'print-image-alt-edit-' + item.id"
+                    >
+                      <app-icon name="pencil" [size]="14"></app-icon>
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-error/15 hover:text-error cursor-pointer"
+                      [attr.aria-label]="'Eliminar ' + (item.alt || 'imagen ' + item.id)"
+                      title="Eliminar de la galería"
+                      (click)="askRemove(item)"
+                      [attr.data-testid]="'print-image-remove-' + item.id"
+                    >
+                      <app-icon name="trash-2" [size]="14"></app-icon>
+                    </button>
+                  </div>
+                }
               </li>
             }
           </ul>
@@ -270,6 +324,12 @@ export class PrintImageLibraryModalComponent {
   readonly removing = signal<PrintImageItem | null>(null);
   readonly search = signal('');
   readonly dragging = signal(false);
+  /** r2 N4 — gallery image whose alternative text is being edited (search finds by it). */
+  readonly editingAltId = signal<number | null>(null);
+  readonly altDraft = signal('');
+  readonly savingAlt = signal(false);
+  readonly altError = signal<string | null>(null);
+  readonly altMax = PRINT_IMAGE_ALT_MAX_LENGTH;
 
   readonly hasMore = computed(() => this.items().length < this.total());
 
@@ -406,6 +466,42 @@ export class PrintImageLibraryModalComponent {
             return;
           }
           this.uploadError.set(parsed.userMessage);
+        },
+      });
+  }
+
+  editAlt(item: PrintImageItem): void {
+    this.altError.set(null);
+    this.altDraft.set(item.alt ?? '');
+    this.editingAltId.set(item.id);
+  }
+
+  cancelAlt(): void {
+    this.editingAltId.set(null);
+    this.altError.set(null);
+  }
+
+  /** Saves the trimmed text (empty clears it) and updates the tile in place. */
+  saveAlt(item: PrintImageItem): void {
+    if (this.savingAlt()) return;
+    const alt = this.altDraft().trim().slice(0, PRINT_IMAGE_ALT_MAX_LENGTH) || null;
+    if (alt === (item.alt ?? null)) {
+      this.cancelAlt();
+      return;
+    }
+    this.savingAlt.set(true);
+    this.images
+      .updateAlt(item.id, alt)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (saved) => {
+          this.savingAlt.set(false);
+          this.items.set(this.items().map((row) => (row.id === saved.id ? saved : row)));
+          this.cancelAlt();
+        },
+        error: (error: unknown) => {
+          this.savingAlt.set(false);
+          this.altError.set(parseApiError(error).userMessage);
         },
       });
   }
