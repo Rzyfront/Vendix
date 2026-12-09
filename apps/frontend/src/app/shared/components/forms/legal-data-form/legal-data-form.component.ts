@@ -324,12 +324,36 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         </div>
       }
 
+      <!--
+        Identidad fiscal (sectioned) shows ONE CIIU field: this one. It also
+        feeds ciiu_code (the column ICA reads), see getValue(). The wizards
+        keep both fields as before.
+      -->
       <app-input
-        label="Código CIIU (Actividad económica)"
+        [label]="sectioned() ? 'Código CIIU' : 'Código CIIU (Actividad económica)'"
         formControlName="ciiu"
+        [control]="ciiuTooLong() ? form.controls.ciiu : null"
         placeholder="Ej: 4711"
-        helperText="Clasificación Industrial Internacional Uniforme"
+        [maxlength]="sectioned() ? ciiuCodeMaxLength : null"
+        [helperText]="
+          sectioned()
+            ? '4 dígitos; con él se calcula la tarifa de ICA.'
+            : 'Clasificación Industrial Internacional Uniforme'
+        "
       ></app-input>
+      @if (sectioned() && ciiuConflict(); as conflict) {
+        <p
+          class="-mt-2 flex items-start gap-1.5 text-xs text-text-primary"
+          role="status"
+          data-testid="ciiu-conflict-notice"
+        >
+          <app-icon name="alert-triangle" [size]="14" class="mt-px shrink-0 text-warning"></app-icon>
+          <span>
+            Tu RUT tenía el CIIU {{ conflict.rut }} y el ICA usaba {{ conflict.ica }}.
+            Al guardar, los dos quedarán con el código de este campo.
+          </span>
+        </p>
+      }
 
       @if (sectioned()) {
         <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-location" data-testid="legal-section-location">
@@ -398,11 +422,13 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
       </div>
 
       <!--
-        "Ubicación DIAN": códigos DANE del municipio (Divipola 5 dígitos) y
-        CIIU dedicado. El backend persiste estos valores en columnas reales
-        (stores.municipality_code, stores.ciiu_code) que consume
-        calculateIca al generar declaraciones. El catálogo api-colombia es
-        solo referencia (devuelve IDs no-DANE; el código oficial lo captura
+        "Ubicación DIAN": código DANE del municipio (Divipola 5 dígitos) y, solo
+        en modo compacto (asistentes), el CIIU dedicado. En modo por secciones
+        (Identidad fiscal) ciiu_code viaja desde el campo de «Actividad
+        económica» (ver getValue()). El backend persiste estos valores en
+        columnas reales (stores.municipality_code, stores.ciiu_code) que
+        consume calculateIca al generar declaraciones. El catálogo api-colombia
+        es solo referencia (devuelve IDs no-DANE; el código oficial lo captura
         el usuario).
       -->
       @if (showLocationHelpers()) {
@@ -413,11 +439,21 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
             Ubicación DIAN
           </legend>
           <p class="text-xs text-text-secondary -mt-1">
-            Códigos oficiales que viajan en tus documentos electrónicos y
-            determinan la tarifa de ICA.
+            @if (sectioned()) {
+              Código oficial de tu municipio: viaja en tus documentos
+              electrónicos y determina la tarifa de ICA.
+            } @else {
+              Códigos oficiales que viajan en tus documentos electrónicos y
+              determinan la tarifa de ICA.
+            }
           </p>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <!-- Sectioned mode has a single field here: one column, no empty half. -->
+          <div
+            class="grid grid-cols-1 gap-4"
+            [class.md:grid-cols-2]="!sectioned()"
+            data-testid="dian-location-grid"
+          >
             <div>
               <app-input
                 label="Código DANE del municipio"
@@ -428,57 +464,69 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                 helperText="Código Divipola de 5 dígitos de tu municipio (ej. 11001 Bogotá)."
               ></app-input>
             </div>
-            <div>
-              <app-input
-                label="Código CIIU (DIAN)"
-                formControlName="ciiu_code"
-                placeholder="Ej: 4711 (Comercio al por menor)"
-                [maxlength]="10"
-                helperText="4 dígitos; con él se calcula la tarifa de ICA."
-              ></app-input>
-            </div>
+            @if (!sectioned()) {
+              <div>
+                <app-input
+                  label="Código CIIU (DIAN)"
+                  formControlName="ciiu_code"
+                  placeholder="Ej: 4711 (Comercio al por menor)"
+                  [maxlength]="10"
+                  helperText="4 dígitos; con él se calcula la tarifa de ICA."
+                ></app-input>
+              </div>
+            }
           </div>
 
-          <div>
-            <div
-              class="flex items-center gap-1.5 text-sm font-medium text-text-primary mb-2"
-            >
-              <span>Referencia geográfica (api-colombia)</span>
-              <app-tooltip
-                content="Selector auxiliar para confirmar departamento/municipio antes de capturar el código DANE."
-                position="bottom"
-                size="sm"
+          <!--
+            Sectioned mode (Identidad fiscal): the department/city selectors
+            right above already write these same controls, so the auxiliary
+            reference pair is not repeated there.
+          -->
+          @if (!sectioned()) {
+            <div>
+              <div
+                class="flex items-center gap-1.5 text-sm font-medium text-text-primary mb-2"
               >
-                <span
-                  class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                <span>Referencia geográfica (api-colombia)</span>
+                <app-tooltip
+                  content="Selector auxiliar para confirmar departamento/municipio antes de capturar el código DANE."
+                  position="bottom"
+                  size="sm"
                 >
-                  <app-icon name="help-circle" [size]="12"></app-icon>
-                </span>
-              </app-tooltip>
+                  <span
+                    class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                    tabindex="0"
+                    role="img"
+                    aria-label="Más información"
+                  >
+                    <app-icon name="help-circle" [size]="12"></app-icon>
+                  </span>
+                </app-tooltip>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <app-selector
+                  [options]="departmentOptions()"
+                  [value]="referenceDepartment()"
+                  [disabled]="disabled()"
+                  [placeholder]="
+                    loadingDepartments() ? 'Cargando...' : 'Departamento'
+                  "
+                  (valueChange)="onReferenceDepartmentChange($event)"
+                ></app-selector>
+                <app-selector
+                  [options]="cityOptions()"
+                  [value]="referenceCity()"
+                  [disabled]="disabled()"
+                  [placeholder]="cityPlaceholder()"
+                  (valueChange)="onReferenceCityChange($event)"
+                ></app-selector>
+              </div>
+              <p class="text-[11px] text-text-secondary mt-2">
+                La api-colombia devuelve IDs no-DANE; usa los selectores como
+                referencia y captura el código DANE manualmente arriba.
+              </p>
             </div>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <app-selector
-                [options]="departmentOptions()"
-                [value]="referenceDepartment()"
-                [disabled]="disabled()"
-                [placeholder]="
-                  loadingDepartments() ? 'Cargando...' : 'Departamento'
-                "
-                (valueChange)="onReferenceDepartmentChange($event)"
-              ></app-selector>
-              <app-selector
-                [options]="cityOptions()"
-                [value]="referenceCity()"
-                [disabled]="disabled()"
-                [placeholder]="cityPlaceholder()"
-                (valueChange)="onReferenceCityChange($event)"
-              ></app-selector>
-            </div>
-            <p class="text-[11px] text-text-secondary mt-2">
-              La api-colombia devuelve IDs no-DANE; usa los selectores como
-              referencia y captura el código DANE manualmente arriba.
-            </p>
-          </div>
+          }
         </fieldset>
       }
 
@@ -489,17 +537,17 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         selector de periodicidad de IVA debajo del toggle.
       -->
       @if (showResponsibilities()) {
-      @if (sectioned()) {
-        <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-responsibilities" data-testid="legal-section-responsibilities">
-          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
-            <app-icon name="list-checks" [size]="16"></app-icon>
-          </span>
-          <div class="min-w-0">
-            <h3 class="text-sm font-semibold text-text-primary">Responsabilidades y tributos</h3>
-            <p class="text-xs text-text-secondary">Casilla 53 del RUT: lo que declaras y cómo facturas.</p>
+        @if (sectioned()) {
+          <div class="legal-section-heading flex items-start gap-2.5 border-t border-border pt-4 first:border-t-0 first:pt-0" id="legal-section-responsibilities" data-testid="legal-section-responsibilities">
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-light)] text-[var(--color-primary)]">
+              <app-icon name="list-checks" [size]="16"></app-icon>
+            </span>
+            <div class="min-w-0">
+              <h3 class="text-sm font-semibold text-text-primary">Responsabilidades y tributos</h3>
+              <p class="text-xs text-text-secondary">Casilla 53 del RUT: lo que declaras y cómo facturas.</p>
+            </div>
           </div>
-        </div>
-      }
+        }
         <fieldset
           class="space-y-3 rounded-lg border border-border p-3 md:p-4"
         >
@@ -536,7 +584,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
           <div class="space-y-2">
             @for (entry of frequentResponsibilityEntries(); track entry.code) {
               <div
-                class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-gray-50"
+                class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-[var(--color-surface-secondary)]"
               >
                 <div class="flex items-start justify-between gap-3">
                   <div class="min-w-0 flex-1">
@@ -557,6 +605,9 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                         >
                           <span
                             class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                            tabindex="0"
+                            role="img"
+                            aria-label="Más información"
                           >
                             <app-icon name="help-circle" [size]="12"></app-icon>
                           </span>
@@ -596,6 +647,9 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                       >
                         <span
                           class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                          tabindex="0"
+                          role="img"
+                          aria-label="Más información"
                         >
                           <app-icon name="help-circle" [size]="12"></app-icon>
                         </span>
@@ -640,28 +694,41 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
             </div>
 
             @if (selectedSecondaryCodes().length > 0) {
-              <div class="flex flex-wrap gap-2 pt-1">
+              <!-- Compact cards: the whole description is always visible
+                   (touch screens have no hover, so nothing is clipped). -->
+              <ul class="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
                 @for (code of selectedSecondaryCodes(); track code) {
-                  <span
+                  <li
                     data-testid="secondary-responsibility-chip"
                     [attr.data-code]="code"
-                    [attr.title]="getResponsibilityDescription(code) || null"
-                    class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--color-surface-secondary)] border border-border text-xs text-text-primary"
+                    class="flex min-w-0 items-start gap-2 rounded-lg border border-border bg-[var(--color-surface-secondary)] px-2.5 py-1.5 text-xs text-text-primary"
                   >
-                    <span class="font-semibold text-[var(--color-primary)]">{{ code }}</span>
-                    <span>{{ getResponsibilityLabel(code) }}</span>
+                    <span class="min-w-0 flex-1">
+                      <span class="block leading-5">
+                        <span class="font-semibold text-[var(--color-primary)]">{{ code }}</span>
+                        <span class="ml-1">{{ getResponsibilityLabel(code) }}</span>
+                      </span>
+                      @if (getResponsibilityDescription(code); as description) {
+                        <span
+                          class="mt-0.5 block text-[11px] leading-snug text-text-secondary"
+                          data-testid="secondary-responsibility-description"
+                        >
+                          {{ description }}
+                        </span>
+                      }
+                    </span>
                     <button
                       type="button"
-                      class="text-text-secondary hover:text-[var(--color-destructive)] p-0.5 rounded-full transition-colors cursor-pointer"
+                      class="-my-1 -mr-1 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-text-secondary transition-colors hover:text-[var(--color-destructive)]"
                       [disabled]="disabled()"
                       (click)="removeSecondaryResponsibility(code)"
-                      aria-label="Remover responsabilidad"
+                      [attr.aria-label]="'Quitar ' + code"
                     >
-                      <app-icon name="x" [size]="12"></app-icon>
+                      <app-icon name="x" [size]="14"></app-icon>
                     </button>
-                  </span>
+                  </li>
                 }
-              </div>
+              </ul>
             }
           </div>
         </fieldset>
@@ -694,7 +761,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         </p>
 
         <div
-          class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-gray-50"
+          class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-[var(--color-surface-secondary)]"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0 flex-1">
@@ -709,6 +776,9 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                 >
                   <span
                     class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                    tabindex="0"
+                    role="img"
+                    aria-label="Más información"
                   >
                     <app-icon name="help-circle" [size]="12"></app-icon>
                   </span>
@@ -729,7 +799,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         </div>
 
         <div
-          class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-gray-50"
+          class="flex flex-col gap-1 rounded border border-border px-3 py-2 hover:bg-[var(--color-surface-secondary)]"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0 flex-1">
@@ -744,6 +814,9 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
                 >
                   <span
                     class="inline-flex h-4 w-4 cursor-help items-center justify-center text-text-secondary hover:text-text-primary"
+                    tabindex="0"
+                    role="img"
+                    aria-label="Más información"
                   >
                     <app-icon name="help-circle" [size]="12"></app-icon>
                   </span>
@@ -806,6 +879,11 @@ export class LegalDataFormComponent implements OnInit {
    * activation wizards keep the compact layout.
    */
   readonly sectioned = input<boolean>(false);
+  /**
+   * CIIU pair stored on the server. A re-seed that is not saved (a RUT scan)
+   * unifies the field, but the stored conflict is still there until a save.
+   */
+  readonly savedCiiu = input<{ ciiu?: string | null; ciiu_code?: string | null } | null>(null);
 
   /**
    * Hace que `municipality_code` sea obligatorio (aparece como `required` en
@@ -1053,6 +1131,12 @@ export class LegalDataFormComponent implements OnInit {
   );
 
   /**
+   * Sectioned mode saves the single CIIU in `ciiu_code` too, whose column
+   * (and DTO `@MaxLength`) is 10 characters, while the RUT `ciiu` allows 16.
+   */
+  private static readonly CIIU_CODE_MAX_LENGTH = 10;
+
+  /**
    * Etiquetas de los controles obligatorios, para poder nombrar en el error
    * exactamente lo que falta. Sin esto el usuario solo ve "hay campos
    * incompletos" sobre un formulario que a simple vista está lleno, y no tiene
@@ -1097,6 +1181,10 @@ export class LegalDataFormComponent implements OnInit {
       if (muni && !muni.disabled && !muni.value.trim()) {
         problems.push('Código DANE del municipio');
       }
+    }
+
+    if (this.ciiuTooLong()) {
+      problems.push(`Código CIIU (máximo ${LegalDataFormComponent.CIIU_CODE_MAX_LENGTH} caracteres)`);
     }
 
     if (this.form.errors?.['nitDv']) {
@@ -1161,6 +1249,22 @@ export class LegalDataFormComponent implements OnInit {
       ),
   );
 
+  /**
+   * Sectioned mode edits one CIIU for both columns. When the saved RUT `ciiu`
+   * and the ICA `ciiu_code` differ, the screen says so (and the parent counts
+   * it as an unsaved change) instead of unifying them silently on the next save.
+   * With `savedCiiu` the conflict follows what the server holds; otherwise it
+   * follows the last seed.
+   */
+  private readonly seedCiiuConflict = signal<{ rut: string; ica: string } | null>(null);
+  readonly ciiuConflict = computed(() => {
+    const saved = this.savedCiiu();
+    return saved
+      ? this.ciiuConflictOf(saved.ciiu, saved.ciiu_code)
+      : this.seedCiiuConflict();
+  });
+  protected readonly ciiuCodeMaxLength = LegalDataFormComponent.CIIU_CODE_MAX_LENGTH;
+
   /** The stored periodicity was the legacy «mensual», no longer valid. */
   readonly legacyMonthlyVatPeriodicity = signal(false);
   readonly showLegacyMonthlyNotice = computed(
@@ -1194,15 +1298,28 @@ export class LegalDataFormComponent implements OnInit {
       this.legacyMonthlyVatPeriodicity.set(
         (v.vat_periodicity as string | null | undefined) === 'monthly',
       );
+      // Sectioned mode shows one CIIU field: the dedicated ciiu_code (the one
+      // ICA reads) wins, falling back to the RUT ciiu so nothing is lost.
+      const rutCiiu = v.ciiu?.trim() || '';
+      const icaCiiu = v.ciiu_code?.trim() || '';
+      const unifiedCiiu = this.sectioned() ? icaCiiu || rutCiiu : '';
+      this.seedCiiuConflict.set(this.ciiuConflictOf(rutCiiu, icaCiiu));
+      this.syncCiiuValidators();
       this.form.patchValue(
         {
           ...v,
+          ...(unifiedCiiu ? { ciiu: unifiedCiiu, ciiu_code: unifiedCiiu } : {}),
           ...(responsibilities ? { tax_responsibilities: responsibilities } : {}),
           tax_regime: patchedRegime,
           vat_periodicity: this.normalizeVatPeriodicity(v.vat_periodicity),
         },
         { emitEvent: false },
       );
+      // A saved code longer than `ciiu_code` allows shows its error on the
+      // field right away (maxlength only limits typing, not a loaded value).
+      if (this.ciiuTooLong()) {
+        this.form.controls.ciiu.markAsTouched();
+      }
       // The patch is silent: refresh the mirror so the checked toggles, the
       // «Otras responsabilidades» chips and the search options match it.
       this.syncResponsibilities();
@@ -1225,6 +1342,8 @@ export class LegalDataFormComponent implements OnInit {
       }
       this.emitCurrent();
     });
+
+    effect(() => this.syncCiiuValidators());
 
     // Disabled state
     effect(() => {
@@ -1328,6 +1447,8 @@ export class LegalDataFormComponent implements OnInit {
     const raw = this.form.getRawValue();
     return {
       ...raw,
+      // Sectioned mode edits a single CIIU: it is saved in both fields.
+      ...(this.sectioned() ? { ciiu_code: raw.ciiu } : {}),
       vat_periodicity: this.normalizeVatPeriodicity(raw.vat_periodicity),
     };
   }
@@ -1419,7 +1540,7 @@ export class LegalDataFormComponent implements OnInit {
     return label.startsWith(prefix) ? label.slice(prefix.length) : label;
   }
 
-  /** Catalog description of a code (chip tooltip), empty when unknown. */
+  /** Catalog description of a code (shown under its card), empty when unknown. */
   getResponsibilityDescription(code: string): string {
     const normalized = normalizeFiscalResponsibilityCode(code) || code;
     return (
@@ -1540,6 +1661,38 @@ export class LegalDataFormComponent implements OnInit {
     } finally {
       this.loadingCities.set(false);
     }
+  }
+
+  /**
+   * The CIIU field only hands its control to `app-input` while it is too long,
+   * so it shows that error (red border + message) without painting the green
+   * «valid» state the sibling fields of this form never show.
+   */
+  ciiuTooLong(): boolean {
+    return this.form.controls.ciiu.hasError('maxlength');
+  }
+
+  /** Sectioned mode only: both CIIU present and different. */
+  private ciiuConflictOf(
+    rut?: string | null,
+    ica?: string | null,
+  ): { rut: string; ica: string } | null {
+    const rutCiiu = rut?.trim() || '';
+    const icaCiiu = ica?.trim() || '';
+    return this.sectioned() && rutCiiu && icaCiiu && rutCiiu !== icaCiiu
+      ? { rut: rutCiiu, ica: icaCiiu }
+      : null;
+  }
+
+  /** Only sectioned mode limits `ciiu`: there it is also saved as `ciiu_code`. */
+  private syncCiiuValidators(): void {
+    const control = this.form.controls.ciiu;
+    control.setValidators(
+      this.sectioned()
+        ? [Validators.maxLength(LegalDataFormComponent.CIIU_CODE_MAX_LENGTH)]
+        : null,
+    );
+    control.updateValueAndValidity({ emitEvent: false });
   }
 
   private emitCurrent(): void {

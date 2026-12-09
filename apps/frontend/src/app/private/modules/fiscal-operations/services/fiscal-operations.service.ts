@@ -344,7 +344,6 @@ export class FiscalOperationsService {
   // Centro Fiscal — append-only
   // -------------------------------------------------------------------------
 
-
   /** Checklist de configuración fiscal con % de completitud. */
   getConfigChecklist(
     scope: FiscalApiScope,

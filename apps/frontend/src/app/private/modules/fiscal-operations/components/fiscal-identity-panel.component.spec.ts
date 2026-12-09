@@ -4,11 +4,12 @@ import { By } from '@angular/platform-browser';
 import { ActivatedRoute } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { of, throwError } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
 
 import { FiscalIdentityPanelComponent } from './fiscal-identity-panel.component';
 import {
   LegalDataFormComponent,
+  LegalDataValue,
 } from '../../../../shared/components/forms/legal-data-form/legal-data-form.component';
 import { FiscalOperationsService } from '../services/fiscal-operations.service';
 import { FiscalOperationsHeaderActionsService } from '../services/fiscal-operations-header-actions.service';
@@ -19,6 +20,7 @@ import { TenantFacade } from '../../../../core/store/tenant/tenant.facade';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 import { computeNitDv } from '../../../../shared/utils/nit.util';
 import { FiscalCalendarChangePreview } from '../interfaces/fiscal-operations.interface';
+import { RutScanResult } from '../../../../shared/components/fiscal-activation-wizard/interfaces/rut-scan-result.interface';
 
 const PREVIEW_WITH_PENDING: FiscalCalendarChangePreview = {
   current_periodicity: 'bimonthly',
@@ -169,10 +171,11 @@ describe('FiscalIdentityPanelComponent — periodicidad de IVA y calendario', ()
     return { fixture, panel, form };
   }
 
-  function choosePeriodicity(form: LegalDataFormComponent, value: string): void {
-    form.form.controls.vat_periodicity.setValue(
-      value as never,
-    );
+  function choosePeriodicity(
+    form: LegalDataFormComponent,
+    value: LegalDataValue['vat_periodicity'],
+  ): void {
+    form.form.controls.vat_periodicity.setValue(value);
   }
 
   afterEach(() => TestBed.resetTestingModule());
@@ -371,6 +374,7 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     const summary = el.querySelector('[data-testid="fiscal-identity-summary"]')!.textContent!;
     expect(summary).toContain('Persona jurídica');
     expect(summary).toContain('3 responsabilidades');
+    expect(summary).toContain('Volver a escanear RUT');
     for (const id of [
       'legal-section-identification',
       'legal-section-activity',
@@ -406,7 +410,7 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
       'Tienes cambios sin guardar',
     );
 
-    panel.legalValid.set(true);
+    expect(panel.legalValid()).withContext(form!.describeProblems().join(' | ')).toBe(true);
     panel.save();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -440,12 +444,186 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(panel.dirty()).toBe(false);
   });
 
+  it('muestra un solo «Código CIIU» con lo guardado y al guardar lo envía en ciiu y ciiu_code', async () => {
+    configure('store', () =>
+      of({ success: true, data: { fiscal_data: { ...SAVED, ciiu: '4711', ciiu_code: '4719' } } }),
+    );
+    const { fixture, panel, el, form } = await mount();
+    const ciiuInputs = Array.from(el.querySelectorAll('app-input')).filter((i) =>
+      /CIIU/.test(i.textContent ?? ''),
+    );
+    expect(ciiuInputs.length).toBe(1);
+    expect(form!.form.controls.ciiu.value).toBe('4719');
+
+    form!.form.controls.ciiu.setValue('5611');
+    fixture.detectChanges();
+    expect(panel.legalValid()).withContext(form!.describeProblems().join(' | ')).toBe(true);
+    panel.save();
+    await fixture.whenStable();
+
+    const body = patchSpy.calls.mostRecent().args[1] as { ciiu: string; ciiu_code: string };
+    expect(body.ciiu).toBe('5611');
+    expect(body.ciiu_code).toBe('5611');
+  });
+
+  it('si el CIIU del RUT y el del ICA difieren, lo avisa y cuenta como cambio sin guardar hasta unificarlos', async () => {
+    let stored: Record<string, unknown> = { ...SAVED, ciiu: '4711', ciiu_code: '4719' };
+    configure('store', () => of({ success: true, data: { fiscal_data: { ...stored } } }));
+    patchSpy.and.callFake((_scope: string, body: Record<string, unknown>) => {
+      stored = { ...stored, ...body };
+      return of({ success: true, data: { fiscal_data: stored } });
+    });
+    const { fixture, panel, el, form } = await mount();
+    const saveState = () =>
+      el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent;
+    expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).not.toBeNull();
+    expect(panel.dirty()).toBe(true);
+    expect(saveState()).toContain('Guarda para unificar el CIIU');
+
+    expect(panel.legalValid()).withContext(form!.describeProblems().join(' | ')).toBe(true);
+    panel.save();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const body = patchSpy.calls.mostRecent().args[1] as { ciiu: string; ciiu_code: string };
+    expect(body.ciiu).toBe('4719');
+    expect(body.ciiu_code).toBe('4719');
+    expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).toBeNull();
+    expect(panel.dirty()).toBe(false);
+    expect(saveState()).toContain('Todo está guardado');
+  });
+
+  it('con los CIIU en conflicto y sin ediciones, «Descartar» está deshabilitado y «Guardar» habilitado', async () => {
+    configure('store', () =>
+      of({ success: true, data: { fiscal_data: { ...SAVED, ciiu: '4711', ciiu_code: '4719' } } }),
+    );
+    const { fixture, el, form } = await mount();
+    const button = (label: string) =>
+      Array.from(el.querySelectorAll('[data-testid="fiscal-identity-savebar"] button')).find((b) =>
+        (b.textContent ?? '').includes(label),
+      ) as HTMLButtonElement;
+    const saveState = () =>
+      el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent!.trim();
+
+    expect(button('Descartar').disabled).toBe(true);
+    expect(button('Guardar cambios').disabled).toBe(false);
+    expect(saveState()).toBe('Guarda para unificar el CIIU');
+
+    // A real edit can be discarded; afterwards only the CIIU unification remains.
+    form!.form.controls.legal_name.setValue('Otro nombre');
+    fixture.detectChanges();
+    expect(button('Descartar').disabled).toBe(false);
+    expect(saveState()).toBe('Tienes cambios sin guardar');
+
+    button('Descartar').click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(form!.getValue().legal_name).toBe(SAVED.legal_name);
+    expect(button('Descartar').disabled).toBe(true);
+    expect(button('Guardar cambios').disabled).toBe(false);
+    expect(saveState()).toBe('Guarda para unificar el CIIU');
+  });
+
+  it('escanear el RUT llena el CIIU en los dos campos (ciiu y ciiu_code), en el formulario y al guardar', async () => {
+    configure('store', () =>
+      of({ success: true, data: { fiscal_data: { ...SAVED, ciiu: '4711', ciiu_code: '4719' } } }),
+    );
+    const { fixture, panel, form } = await mount();
+    const scan: RutScanResult = {
+      nit: SAVED.nit,
+      nit_dv: SAVED.nit_dv,
+      nit_type: 'NIT',
+      legal_name: SAVED.legal_name,
+      person_type: 'JURIDICA',
+      tax_regime: 'COMUN',
+      ciiu: '5611',
+      fiscal_address: SAVED.fiscal_address,
+      country: '',
+      department: '',
+      city: '',
+      tax_responsibilities: [],
+      tax_scheme: '',
+      confidence: 0.9,
+    };
+
+    panel.onScanConfirmed(scan);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(form!.form.controls.ciiu.value).toBe('5611');
+    expect(form!.form.controls.ciiu_code.value).toBe('5611');
+    expect(panel.legalValid()).withContext(form!.describeProblems().join(' | ')).toBe(true);
+    panel.save();
+    await fixture.whenStable();
+
+    const body = patchSpy.calls.mostRecent().args[1] as { ciiu: string; ciiu_code: string };
+    expect(body.ciiu).toBe('5611');
+    expect(body.ciiu_code).toBe('5611');
+  });
+
+  it('escanear un RUT con el mismo CIIU del ICA no esconde el conflicto guardado: el aviso y «Guardar» siguen', async () => {
+    configure('store', () =>
+      of({ success: true, data: { fiscal_data: { ...SAVED, ciiu: '4711', ciiu_code: '4719' } } }),
+    );
+    const { fixture, panel, el, form } = await mount();
+    const button = (label: string) =>
+      Array.from(el.querySelectorAll('[data-testid="fiscal-identity-savebar"] button')).find((b) =>
+        (b.textContent ?? '').includes(label),
+      ) as HTMLButtonElement;
+    expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).not.toBeNull();
+
+    // The scanned RUT brings the same CIIU the ICA already uses: nothing is saved yet.
+    panel.onScanConfirmed({
+      nit: SAVED.nit,
+      nit_dv: SAVED.nit_dv,
+      nit_type: 'NIT',
+      legal_name: SAVED.legal_name,
+      person_type: 'JURIDICA',
+      tax_regime: 'COMUN',
+      ciiu: '4719',
+      fiscal_address: SAVED.fiscal_address,
+      country: '',
+      department: '',
+      city: '',
+      tax_responsibilities: [],
+      tax_scheme: '',
+      confidence: 0.9,
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(form!.form.controls.ciiu.value).toBe('4719');
+    expect(el.querySelector('[data-testid="ciiu-conflict-notice"]')).not.toBeNull();
+    expect(panel.dirty()).toBe(true);
+    expect(button('Guardar cambios').disabled).toBe(false);
+    expect(el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent).not.toContain(
+      'Todo está guardado',
+    );
+  });
+
+  it('mientras carga, el lector de pantalla oye «Cargando»', async () => {
+    configure('store', () => NEVER);
+    const fixture = TestBed.createComponent(FiscalIdentityPanelComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="fiscal-identity-loading"]')).not.toBeNull();
+    const status = el.querySelector('[role="status"]');
+    expect(status).not.toBeNull();
+    expect(status!.closest('[aria-hidden="true"]')).toBeNull();
+    expect(status!.textContent).toContain('Cargando');
+  });
+
   it('sin identidad guardada muestra el estado vacío con «Escanear RUT»', async () => {
     configure('store', () => of({ success: true, data: { fiscal_data: null } }));
     const { el } = await mount();
     expect(el.querySelector('[data-testid="fiscal-identity-empty"]')).not.toBeNull();
     expect(el.textContent).toContain('Escanear RUT');
-    expect(el.textContent).not.toContain('Re-escanear RUT');
+    expect(el.textContent).not.toContain('Volver a escanear RUT');
   });
 
   it('si la carga falla muestra el error con «Reintentar» y reintenta', async () => {
