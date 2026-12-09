@@ -289,6 +289,19 @@ describe('TemplateVersionsService (QUI-1199 D9)', () => {
   });
 
   describe('H18 · la «Original» se captura antes del primer guardado', () => {
+    it('r8 H35 · existing content is «Original»; the content of a new template is «Creada»', async () => {
+      const { prisma, rows } = fakePrisma();
+      const service = new TemplateVersionsService(prisma as never);
+
+      await service.captureOriginal('email', '5', { subject: 'antes' });
+      await service.captureOriginal('whatsapp', '9', { design: {} }, 'Creada');
+
+      expect(rows.map((r) => [r.channel, r.version, r.source, r.label])).toEqual([
+        ['email', 1, 'original', 'Original'],
+        ['whatsapp', 1, 'original', 'Creada'],
+      ]);
+    });
+
     it('guarda lo que había como versión 1 y es idempotente', async () => {
       const { prisma, rows } = fakePrisma();
       const service = new TemplateVersionsService(prisma as never);

@@ -168,7 +168,7 @@ describe('Cada plantilla de impresión de fábrica: crear, editar, guardar y res
       name: expect.stringMatching(/\(copia\)$/),
     });
     expect(versions.record).toHaveBeenCalledWith(
-      expect.objectContaining({ channel: 'print', ref: 'lib:900', label: 'Creada' }),
+      expect.objectContaining({ channel: 'print', ref: 'lib:900', source: 'original', label: 'Creada' }),
     );
   });
 

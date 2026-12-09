@@ -171,6 +171,7 @@ describe('WhatsappTemplatesService', () => {
         'whatsapp',
         expect.any(String),
         expect.objectContaining({ design: expect.objectContaining({ name: 'promo_verano' }) }),
+        'Creada',
       );
       expect(versions.record).not.toHaveBeenCalled();
 

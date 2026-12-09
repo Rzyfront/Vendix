@@ -210,7 +210,7 @@ export class WhatsappTemplatesService {
     // with. A failure here is not fatal: the first edit captures the original
     // again from the stored row (`update`).
     try {
-      await this.versions.captureOriginal('whatsapp', String(row.id), this.snapshotOf(row));
+      await this.versions.captureOriginal('whatsapp', String(row.id), this.snapshotOf(row), 'Creada');
     } catch (error) {
       this.logger.warn(
         `WhatsApp template ${row.id}: starting version not stored (${(error as Error)?.message})`,

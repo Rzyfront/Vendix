@@ -982,6 +982,8 @@ export class PrintFormatsService {
       channel: 'print',
       ref: printLibraryRef(created.id),
       after: printTemplateSnapshot(created),
+      // r8 H35 · same first version as e-mail and WhatsApp: `original` «Creada».
+      source: 'original',
       label: 'Creada',
     });
     return created;

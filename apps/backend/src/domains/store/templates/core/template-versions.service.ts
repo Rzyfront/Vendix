@@ -116,8 +116,16 @@ export class TemplateVersionsService {
    * Stores what the template holds NOW as its `original` when it has no
    * history yet. Call it before the first update; errors propagate on
    * purpose (a failed capture must stop the edit that would overwrite it).
+   * `label`: «Original» for content that existed before the history, «Creada»
+   * when it is the content a template was just created with (r8 H35: the same
+   * first-version names in every channel).
    */
-  async captureOriginal(channel: TemplateChannelKey, ref: string, before: unknown): Promise<void> {
+  async captureOriginal(
+    channel: TemplateChannelKey,
+    ref: string,
+    before: unknown,
+    label: 'Original' | 'Creada' = 'Original',
+  ): Promise<void> {
     if (before === undefined || before === null) return;
     const storeId = RequestContextService.getContext()?.store_id;
     if (!storeId) return;
@@ -135,7 +143,7 @@ export class TemplateVersionsService {
           version: 1,
           snapshot: before as Prisma.InputJsonValue,
           source: 'original',
-          label: 'Original',
+          label,
           created_by: RequestContextService.getContext()?.user_id ?? null,
         },
       });
