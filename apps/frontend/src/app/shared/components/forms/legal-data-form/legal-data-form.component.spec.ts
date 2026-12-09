@@ -523,6 +523,32 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
       expect(component.getValue().ciiu_code).toBe('4711');
     });
 
+    it('un CIIU del RUT de más de 10 caracteres ya guardado se marca en el campo en vez de fallar al guardar', () => {
+      fixture.componentRef.setInput('sectioned', true);
+      fixture.componentRef.setInput('initialValue', {
+        ciiu: '47111234567890',
+      } satisfies Partial<LegalDataValue>);
+      fixture.detectChanges();
+      const control = component.form.controls.ciiu;
+      expect(control.hasError('maxlength')).toBe(true);
+      expect(component.valid()).toBe(false);
+      expect(component.describeProblems()).toContain('Código CIIU (máximo 10 caracteres)');
+      const field = ciiuInputs()[0];
+      expect(field.textContent).toContain('No puede superar 10 caracteres.');
+
+      control.setValue('4711');
+      expect(control.valid).toBe(true);
+      expect(component.describeProblems()).not.toContain('Código CIIU (máximo 10 caracteres)');
+    });
+
+    it('el asistente no limita el CIIU del RUT (su columna admite hasta 16)', () => {
+      fixture.componentRef.setInput('initialValue', {
+        ciiu: '47111234567890',
+      } satisfies Partial<LegalDataValue>);
+      fixture.detectChanges();
+      expect(component.form.controls.ciiu.valid).toBe(true);
+    });
+
     it('«Ubicación DIAN» usa una sola columna con su único campo; el asistente conserva las dos', () => {
       const grid = () =>
         (fixture.nativeElement as HTMLElement).querySelector(

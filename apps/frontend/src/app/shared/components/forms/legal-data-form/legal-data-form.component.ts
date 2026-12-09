@@ -332,8 +332,9 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
       <app-input
         [label]="sectioned() ? 'Código CIIU' : 'Código CIIU (Actividad económica)'"
         formControlName="ciiu"
+        [control]="ciiuTooLong() ? form.controls.ciiu : null"
         placeholder="Ej: 4711"
-        [maxlength]="sectioned() ? 10 : null"
+        [maxlength]="sectioned() ? ciiuCodeMaxLength : null"
         [helperText]="
           sectioned()
             ? '4 dígitos (ej. 4711, comercio al por menor); con él se calcula la tarifa de ICA.'
@@ -1131,6 +1132,12 @@ export class LegalDataFormComponent implements OnInit {
    * forma de saber cuál falla — sobre todo con `department`/`city`, que son
    * selectores en cascada y quedan vacíos si el catálogo no cargó.
    */
+  /**
+   * Sectioned mode saves the single CIIU in `ciiu_code` too, whose column
+   * (and DTO `@MaxLength`) is 10 characters, while the RUT `ciiu` allows 16.
+   */
+  private static readonly CIIU_CODE_MAX_LENGTH = 10;
+
   private static readonly REQUIRED_LABELS: Record<string, string> = {
     nit: 'Número de documento',
     nit_dv: 'Dígito de verificación',
@@ -1169,6 +1176,10 @@ export class LegalDataFormComponent implements OnInit {
       if (muni && !muni.disabled && !muni.value.trim()) {
         problems.push('Código DANE del municipio');
       }
+    }
+
+    if (this.ciiuTooLong()) {
+      problems.push(`Código CIIU (máximo ${LegalDataFormComponent.CIIU_CODE_MAX_LENGTH} caracteres)`);
     }
 
     if (this.form.errors?.['nitDv']) {
@@ -1239,6 +1250,7 @@ export class LegalDataFormComponent implements OnInit {
    * it as an unsaved change) instead of unifying them silently on the next save.
    */
   readonly ciiuConflict = signal<{ rut: string; ica: string } | null>(null);
+  protected readonly ciiuCodeMaxLength = LegalDataFormComponent.CIIU_CODE_MAX_LENGTH;
 
   /** The stored periodicity was the legacy «mensual», no longer valid. */
   readonly legacyMonthlyVatPeriodicity = signal(false);
@@ -1283,6 +1295,7 @@ export class LegalDataFormComponent implements OnInit {
           ? { rut: rutCiiu, ica: icaCiiu }
           : null,
       );
+      this.syncCiiuValidators();
       this.form.patchValue(
         {
           ...v,
@@ -1293,6 +1306,11 @@ export class LegalDataFormComponent implements OnInit {
         },
         { emitEvent: false },
       );
+      // A saved code longer than `ciiu_code` allows shows its error on the
+      // field right away (maxlength only limits typing, not a loaded value).
+      if (this.ciiuTooLong()) {
+        this.form.controls.ciiu.markAsTouched();
+      }
       // The patch is silent: refresh the mirror so the checked toggles, the
       // «Otras responsabilidades» chips and the search options match it.
       this.syncResponsibilities();
@@ -1315,6 +1333,8 @@ export class LegalDataFormComponent implements OnInit {
       }
       this.emitCurrent();
     });
+
+    effect(() => this.syncCiiuValidators());
 
     // Disabled state
     effect(() => {
@@ -1632,6 +1652,26 @@ export class LegalDataFormComponent implements OnInit {
     } finally {
       this.loadingCities.set(false);
     }
+  }
+
+  /**
+   * The CIIU field only hands its control to `app-input` while it is too long,
+   * so it shows that error (red border + message) without painting the green
+   * «valid» state the sibling fields of this form never show.
+   */
+  ciiuTooLong(): boolean {
+    return this.form.controls.ciiu.hasError('maxlength');
+  }
+
+  /** Only sectioned mode limits `ciiu`: there it is also saved as `ciiu_code`. */
+  private syncCiiuValidators(): void {
+    const control = this.form.controls.ciiu;
+    control.setValidators(
+      this.sectioned()
+        ? [Validators.maxLength(LegalDataFormComponent.CIIU_CODE_MAX_LENGTH)]
+        : null,
+    );
+    control.updateValueAndValidity({ emitEvent: false });
   }
 
   private emitCurrent(): void {
