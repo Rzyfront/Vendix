@@ -56,10 +56,18 @@ export class SubscriptionRenewalUpcomingJob {
     const until = new Date(now.getTime() + RENEWAL_UPCOMING_DAYS * DAY_MS);
     let notified = 0;
     let after: number | undefined;
+    // The flow starts off: only the stores that turned it on are read, so
+    // the flow is never resolved once per subscription of every store.
+    const stores = await this.flow_policy.storesWithFlowsOn([FLOW_KEY]);
+    if (stores?.length === 0) return 0;
 
     for (let page = 0; page < MAX_PAGES; page++) {
       const subs = await client.store_subscriptions.findMany({
-        where: { state: 'active', current_period_end: { gte: now, lte: until } },
+        where: {
+          state: 'active',
+          current_period_end: { gte: now, lte: until },
+          ...(stores && { store_id: { in: stores } }),
+        },
         select: {
           id: true,
           store_id: true,

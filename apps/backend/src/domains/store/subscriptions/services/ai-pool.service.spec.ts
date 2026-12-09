@@ -207,6 +207,22 @@ describe('AiPoolService', () => {
       expect(events.emit).toHaveBeenCalledWith('ai_pool.threshold_reached', expect.objectContaining({ threshold: 80 }));
     });
 
+    it('once the month notice went out, later consumes neither read the flow nor try the mark again', async () => {
+      const flowPolicy = { resolveFlow: jest.fn(async () => ({ enabled: true })) };
+      const service = new AiPoolService(resolver as never, redis as never, events as never, undefined, flowPolicy as never);
+      store[monthKey] = '41000000';
+      await service.consume(STORE, 1_000, 'req-1', now);
+      await flush();
+      await service.consume(STORE, 1_000, 'req-2', now);
+      await flush();
+      await service.consume(STORE, 1_000, 'req-3', now);
+      await flush();
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(flowPolicy.resolveFlow).toHaveBeenCalledTimes(1);
+      const marks = redis.set.mock.calls.filter((c: unknown[]) => String(c[0]).startsWith('ai:pool:alert:'));
+      expect(marks).toHaveLength(1);
+    });
+
     it('does not emit below 80 %, for a deduplicated consumption, or when the notice cannot be claimed', async () => {
       store[monthKey] = '1000';
       await build().consume(STORE, 1_000, 'req-1', now);

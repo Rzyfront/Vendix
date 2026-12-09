@@ -34,6 +34,8 @@ const PERIOD_GRACE_SECONDS = 7 * 24 * 60 * 60;
 
 /** Share of the monthly plan pool that raises the first balance notice (80 %). */
 const BALANCE_NOTICE_WARNING_RATIO = 0.8;
+/** Balance notices this process already saw claimed, kept in memory. */
+const ANNOUNCED_NOTICES_MAX = 1000;
 
 /**
  * Atomic dedup + increment of the three windows.
@@ -128,6 +130,12 @@ export interface AiPoolDecision {
 @Injectable()
 export class AiPoolService {
   private readonly logger = new Logger(AiPoolService.name);
+  /**
+   * Balance-notice marks this process already found claimed (key → expiry
+   * ms): above 80 % every consume would otherwise read the flow and try the
+   * Redis SET NX again for a notice that already went out this month.
+   */
+  private readonly announcedNotices = new Map<string, number>();
 
   constructor(
     private readonly resolver: SubscriptionResolverService,
@@ -321,6 +329,19 @@ export class AiPoolService {
    * `ai_pool.threshold_reached` per store, threshold and month (Redis SET NX).
    * Fire-and-forget: it never slows or breaks `consume`.
    */
+  private alreadyAnnounced(key: string, now: Date): boolean {
+    const expires = this.announcedNotices.get(key);
+    if (expires === undefined) return false;
+    if (expires > now.getTime()) return true;
+    this.announcedNotices.delete(key);
+    return false;
+  }
+
+  private rememberAnnounced(key: string, expires: number): void {
+    if (this.announcedNotices.size >= ANNOUNCED_NOTICES_MAX) this.announcedNotices.clear();
+    this.announcedNotices.set(key, expires);
+  }
+
   private async announceBalanceThreshold(
     storeId: number,
     month: AiPoolWindowStatus,
@@ -335,14 +356,17 @@ export class AiPoolService {
       const threshold =
         ratio >= 1 ? 100 : ratio >= BALANCE_NOTICE_WARNING_RATIO ? 80 : 0;
       if (threshold === 0) return;
+      const key = `ai:pool:alert:${storeId}:month:${monthEndsAt.getTime()}:${threshold}`;
+      if (this.alreadyAnnounced(key, now)) return;
       // The notice starts off: while the store keeps it off the mark is not
       // spent, so a store that turns it on later this month still gets it.
       if (this.flowPolicy && !(await this.flowPolicy.resolveFlow(storeId, 'ai_balance_low')).enabled) return;
-      const key = `ai:pool:alert:${storeId}:month:${monthEndsAt.getTime()}:${threshold}`;
       const ttl =
         Math.max(Math.ceil((monthEndsAt.getTime() - now.getTime()) / 1000), 0) +
         PERIOD_GRACE_SECONDS;
       const claimed = await this.redis.set(key, '1', 'EX', ttl, 'NX');
+      // Claimed now or by another process: either way this month's notice is out.
+      this.rememberAnnounced(key, now.getTime() + ttl * 1000);
       if (claimed !== 'OK') return;
       this.events.emit('ai_pool.threshold_reached', {
         store_id: storeId,
