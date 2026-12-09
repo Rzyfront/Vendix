@@ -37,7 +37,11 @@ describe('CreditInstallmentOverdueJob', () => {
       }),
     };
     const emitter: any = { emitAsync: jest.fn().mockResolvedValue([]) };
-    const resolveFlow = jest.fn(async (_store: number, key: string) => ({ enabled: enabled[key] ?? false }));
+    const resolveFlow = jest.fn(async (_store: number, key: string) => ({
+      enabled: enabled[key] ?? false,
+      in_app: true,
+      hub_email: false,
+    }));
     const storesWithFlowsOn = jest.fn().mockResolvedValue(stores);
     const job = new CreditInstallmentOverdueJob(prisma, emitter, { resolveFlow, storesWithFlowsOn } as any);
     return { job, findMany, createMany, deleteMany, emitter, resolveFlow, storesWithFlowsOn, claimed };
@@ -156,6 +160,27 @@ describe('CreditInstallmentOverdueJob', () => {
     const retry = make([installment(1)], claimed, { installment_overdue: true });
     expect(await retry.job.run(NOW)).toBe(1);
     expect(retry.emitter.emitAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('staff flow on without bell nor email: no claim is spent, so it is announced once one is on', async () => {
+    const { job, emitter, createMany, resolveFlow } = make([installment(1)], new Set(), { installment_overdue: true });
+    resolveFlow.mockImplementation(async (_store: number, key: string) => ({
+      enabled: key === 'installment_overdue',
+      in_app: false,
+      hub_email: false,
+    }));
+    expect(await job.run(NOW)).toBe(0);
+    expect(createMany).not.toHaveBeenCalled();
+    expect(emitter.emitAsync).not.toHaveBeenCalled();
+
+    // The store turns the email on: the same installment is announced.
+    resolveFlow.mockImplementation(async (_store: number, key: string) => ({
+      enabled: key === 'installment_overdue',
+      in_app: false,
+      hub_email: true,
+    }));
+    expect(await job.run(NOW)).toBe(1);
+    expect(emitter.emitAsync.mock.calls[0][1].audiences).toEqual({ staff: true, customer: false });
   });
 
   it('if the flows cannot be read, the installment is announced as before', async () => {

@@ -200,7 +200,9 @@ export class CreditInstallmentOverdueJob {
       const [staff, customer] = await Promise.all(
         OVERDUE_FLOW_KEYS.map((key) => this.flowPolicy.resolveFlow(store_id, key)),
       );
-      on = { staff: staff.enabled, customer: customer.enabled };
+      // Staff without bell nor email would get nothing: its claim is not spent,
+      // so the installment is still announced once the store turns one on.
+      on = { staff: staff.enabled && (staff.in_app || staff.hub_email), customer: customer.enabled };
     } catch (err: any) {
       this.logger.warn(`Overdue flows of store ${store_id} not resolved: ${err?.message ?? err}`);
     }
