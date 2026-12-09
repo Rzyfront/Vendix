@@ -663,3 +663,43 @@ describe('PosTicketService — sección Crédito legacy (QUI-979)', () => {
     expect(html).toContain('>$6.000</td>');
   });
 });
+
+describe('PosTicketService — S7 abono: ABONO / SALDO / ABONADA en el tiquete', () => {
+  const render = async (extra: Partial<TicketData> = {}): Promise<string> => {
+    const service = Object.create(PosTicketService.prototype) as any;
+    service.authFacade = { printsVatBreakdown: () => false };
+    service.currencyService = { format: (n: number) => `$${n}` };
+    service.storeConfig = { name: 'Tienda', address: '', phone: '', email: '', taxId: '', id: 1 };
+    const data = {
+      id: '1',
+      date: new Date('2026-12-08T12:00:00'),
+      items: [],
+      subtotal: 100,
+      tax: 0,
+      discount: 0,
+      total: 1000,
+      paymentMethod: 'Efectivo',
+      ...extra,
+    } as TicketData;
+    const printer = { name: 'x', type: 'thermal', paperWidth: 80, printHeader: false, printFooter: false, printBarcode: false, copies: 1, autoPrint: false, format: 'thermal_80' };
+    return service.renderTicketBody(data, printer, {});
+  };
+
+  it('prints ABONO, SALDO and the ABONADA status under the total of an abonada order', async () => {
+    const html = await render({ isPartial: true, amountPaid: 400, balanceDue: 600 });
+    expect(html).toContain('ABONO:');
+    expect(html).toContain('$400');
+    expect(html).toContain('SALDO:');
+    expect(html).toContain('$600');
+    expect(html).toContain('ABONADA');
+    expect(html.indexOf('TOTAL:')).toBeLessThan(html.indexOf('ABONO:'));
+  });
+
+  it('prints the identical ticket (no ABONO/SALDO/ABONADA) when the paid fields are absent', async () => {
+    const html = await render();
+    expect(html).not.toContain('ABONO:');
+    expect(html).not.toContain('SALDO:');
+    expect(html).not.toContain('ABONADA');
+    expect(html).toContain('TOTAL:');
+  });
+});

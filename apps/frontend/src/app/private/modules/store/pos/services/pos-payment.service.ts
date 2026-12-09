@@ -650,8 +650,14 @@ export class PosPaymentService {
     const multiPayments = (
       paymentRequest as { payments?: PosPaymentLeg[] }
     ).payments;
+    // Abono (`is_partial_payment`): contado below the total. `payments[]` then
+    // carries the legs that add up to what is collected now, even with one leg.
+    const isPartialPayment =
+      (paymentRequest as { is_partial_payment?: boolean }).is_partial_payment === true &&
+      Array.isArray(multiPayments) &&
+      multiPayments.length >= 1;
     const hasMultiPayments =
-      Array.isArray(multiPayments) && multiPayments.length >= 2;
+      Array.isArray(multiPayments) && (multiPayments.length >= 2 || isPartialPayment);
     const sale_data: any = {
       store_id: this.getStoreId(),
       ...(usePosOrderTransaction && cartState.linkedOrderId != null
@@ -689,7 +695,10 @@ export class PosPaymentService {
       collect_net_of_withholding: true,
       // QUI-1160: a $0 sale with nothing of value sends no method at all.
       ...(hasMultiPayments
-        ? { payments: multiPayments }
+        ? {
+            payments: multiPayments,
+            ...(isPartialPayment ? { is_partial_payment: true } : {}),
+          }
         : paymentRequest.noCharge === true
         ? {}
         : {
@@ -818,6 +827,8 @@ export class PosPaymentService {
       initial_payment_method_id?: number;
       /** QUI-1159 — cuenta de destino de un abono por transferencia. */
       initial_payment_bank_account_id?: number;
+      /** Optional reference of a non-cash initial payment. */
+      initial_payment_reference?: string;
     },
     editingOrderId?: number | null,
   ): Observable<any> {
@@ -939,6 +950,9 @@ export class PosPaymentService {
         initial_payment_method_id: creditConfig.initial_payment_method_id,
         initial_payment_bank_account_id:
           creditConfig.initial_payment_bank_account_id,
+        ...(creditConfig.initial_payment_reference
+          ? { initial_payment_reference: creditConfig.initial_payment_reference }
+          : {}),
       };
     } else if (paymentRequest) {
       // Pago del método elegido. Incluye contra entrega: el backend usa el
@@ -956,10 +970,17 @@ export class PosPaymentService {
       const multiPayments = (
         paymentRequest as { payments?: PosPaymentLeg[] }
       ).payments;
+      // S5/S7 — abono with shipping (home reservation deposit): same rule as
+      // `processSaleWithPayment`, legs even with one, plus the flag.
+      const isPartialPayment =
+        (paymentRequest as { is_partial_payment?: boolean }).is_partial_payment === true &&
+        Array.isArray(multiPayments) &&
+        multiPayments.length >= 1;
       const hasMultiPayments =
-        Array.isArray(multiPayments) && multiPayments.length >= 2;
+        Array.isArray(multiPayments) && (multiPayments.length >= 2 || isPartialPayment);
       if (hasMultiPayments) {
         sale_data['payments'] = multiPayments;
+        if (isPartialPayment) sale_data['is_partial_payment'] = true;
       } else {
         sale_data['store_payment_method_id'] = parseInt(
           paymentRequest.paymentMethod.id,
@@ -1112,6 +1133,8 @@ export class PosPaymentService {
       initial_payment_method_id?: number;
       /** QUI-1159 — cuenta de destino de un abono por transferencia. */
       initial_payment_bank_account_id?: number;
+      /** Optional reference of a non-cash initial payment. */
+      initial_payment_reference?: string;
     },
     createdBy: string,
     creditType: 'installments' | 'free' = 'installments',
@@ -1179,6 +1202,9 @@ export class PosPaymentService {
         initial_payment_method_id: creditConfig.initial_payment_method_id,
         initial_payment_bank_account_id:
           creditConfig.initial_payment_bank_account_id,
+        ...(creditConfig.initial_payment_reference
+          ? { initial_payment_reference: creditConfig.initial_payment_reference }
+          : {}),
       },
     };
 

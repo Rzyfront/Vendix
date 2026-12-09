@@ -1,5 +1,223 @@
-<div class="pc-root" [class.pc-stepped]="layout() === 'stepped'">
-  @if (layout() === 'stepped') {
+<div class="pc-root" [class.pc-stepped]="layout() === 'stepped'" [class.pf-root]="isPosFlat()">
+  @if (isPosFlat()) {
+    <!-- POS FLAT (single section). Only rendered for variant="pos-flat" (POS).
+         Every other context keeps the stepped / flat markup below, untouched. -->
+    <div class="pf">
+      <div class="pf-head">
+        <div class="pf-modes">
+          @if (config().allowCredit && !noChargeActive()) {
+            <div class="pf-seg" role="tablist" aria-label="Forma de pago">
+              <button type="button" role="tab" class="pf-seg-btn" [class.is-on]="mode() === 'contado'"
+                [attr.aria-selected]="mode() === 'contado'" (click)="setMode('contado')">Contado</button>
+              <button type="button" role="tab" class="pf-seg-btn" [class.is-on]="mode() === 'credito'"
+                [attr.aria-selected]="mode() === 'credito'" (click)="setMode('credito')">Crédito</button>
+            </div>
+          }
+          @if (config().allowMultiTender && mode() === 'contado' && !noChargeActive()) {
+            <div class="pf-seg" role="tablist" aria-label="Tipo de pago">
+              <button type="button" role="tab" class="pf-seg-btn" [class.is-on]="!multiEnabled()"
+                [attr.aria-selected]="!multiEnabled()" (click)="setMultiEnabled(false)">Pago único</button>
+              <button type="button" role="tab" class="pf-seg-btn" [class.is-on]="multiEnabled()"
+                [attr.aria-selected]="multiEnabled()" (click)="setMultiEnabled(true)">Multimétodo</button>
+            </div>
+          }
+        </div>
+        @if (tipsOn() && mode() === 'contado') {
+          <button type="button" class="pf-tip" [class.is-on]="tipAmount() > 0 || tipPanelOpen()"
+            [attr.aria-pressed]="tipAmount() > 0 || tipPanelOpen()" (click)="toggleTipChip()">
+            <app-icon name="hand-coins" [size]="16" />
+            <span>Propina@if (tipAmount() > 0) { · {{ tipAmount() | currency }}}</span>
+          </button>
+        }
+      </div>
+
+      @if (tipsOn() && mode() === 'contado' && (tipPanelOpen() || tipPolicy()?.suggested)) {
+        <ng-container *ngTemplateOutlet="tipBlock; context: { sfx: 'flat' }" />
+      }
+
+      @if (noChargeActive()) {
+        <div class="pf-status pf-status--ok"><app-icon name="check" [size]="16" /><span>Sin costo: no hay nada que cobrar.</span></div>
+      } @else if (mode() === 'credito') {
+        <div class="pf-credit" [class.pc-flash-target]="flashSection() === 'credit'">
+          @if (!customer()) {
+            <div class="pc-warn">
+              <app-icon name="alert-triangle" [size]="18" />
+              <span>Selecciona un cliente para vender a crédito.</span>
+            </div>
+          }
+          <app-payment-credit-fields
+            [(terms)]="creditTerms"
+            [initialCreditType]="preferredCreditType()"
+            [financeBase]="effectiveBase()"
+            [paymentMethods]="creditInitialMethods()"
+            [bankAccountsByMethod]="creditBankAccountsByMethod()"
+            [allowInitialReference]="context() === 'pos'"
+            [currencyDecimals]="currencyDecimals()"
+          />
+        </div>
+      } @else {
+        <!-- Every enabled method in ONE full-width row, equal parts, no "Más". -->
+        @if (allCards().length > 0) {
+          <div class="pf-mets" role="group" aria-label="Método de pago" [class.pc-flash-target]="flashSection() === 'method'">
+            @for (m of allCards(); track m.id) {
+              <button type="button" class="pf-met" [class.is-on]="isFlatMethodOn(m)"
+                [disabled]="isFlatMethodDisabled(m)" [attr.aria-pressed]="isFlatMethodOn(m)"
+                [attr.title]="m.name" (click)="onFlatMethodTap(m)">
+                <app-icon [name]="iconFor(m)" [size]="22" />
+                <span class="pf-met-long">{{ m.name }}</span>
+                <span class="pf-met-short">{{ shortLabel(m) }}</span>
+              </button>
+            }
+          </div>
+        } @else {
+          <div class="no-methods"><app-icon name="credit-card" [size]="24" /><p>No hay métodos de pago disponibles</p></div>
+        }
+
+        @if (multiEnabled()) {
+          <div class="pf-legs">
+            @for (leg of legs(); track $index; let i = $index) {
+              @if (legGroup(i); as g) {
+                <div class="pf-leg" [formGroup]="g">
+                  <span class="pf-leg-name">{{ leg.method?.label }}</span>
+                  <input appCurrencyInput [selectOnFocus]="true" [currencyDecimals]="currencyDecimals()"
+                    formControlName="amount" class="pf-money pf-money--sm"
+                    [class.error]="!(leg.amount > 0)" inputmode="decimal"
+                    [attr.aria-label]="'Monto del tramo ' + (i + 1)"
+                    (keydown.enter)="handleEnter($event); $event.stopPropagation()" />
+                  @if (legs().length > 1) {
+                    <button type="button" class="pf-del" [attr.aria-label]="'Quitar método ' + (i + 1)" (click)="removeLeg(i)">
+                      <app-icon name="trash-2" [size]="16" />
+                    </button>
+                  } @else {
+                    <span class="pf-del-spacer"></span>
+                  }
+                  <div class="pf-leg-extra">
+                    @if (leg.methodType === PaymentMethodType.CASH) {
+                      <span class="pf-muted">Recibido en caja</span>
+                    }
+                    @if (leg.methodType === PaymentMethodType.WALLET) {
+                      @if (walletInfo(); as wallet) {
+                        <span class="pf-muted">Saldo Wallet: {{ wallet.balance | currency }}</span>
+                        @if (!multiWalletSufficient()) {
+                          <span class="pf-error">El saldo Wallet no cubre los tramos asignados.</span>
+                        }
+                      } @else {
+                        <span class="pf-muted">Consultando saldo Wallet…</span>
+                      }
+                    }
+                    @if (leg.methodType === PaymentMethodType.BANK_TRANSFER) {
+                      @if (legBankAccounts(i).length > 0) {
+                        <select class="pf-input" [class.is-required]="leg.bankAccountId == null"
+                          [class.pc-flash-target]="flashSection() === 'reference'"
+                          aria-label="Cuenta bancaria de destino del tramo"
+                          (change)="setLegBankAccount(i, $any($event.target).value)">
+                          <option value="" [selected]="leg.bankAccountId == null">Cuenta de destino</option>
+                          @for (acc of legBankAccounts(i); track acc.key) {
+                            <option [value]="acc.key" [selected]="acc.id === leg.bankAccountId">{{ bankAccountLabel(acc) }}</option>
+                          }
+                        </select>
+                      } @else {
+                        <span class="pf-error">Sin cuentas configuradas. Contacta al administrador.</span>
+                      }
+                    }
+                    @if (legNeedsReference(leg) && leg.methodType !== PaymentMethodType.WALLET) {
+                      <input type="text" formControlName="reference" class="pf-input"
+                        placeholder="Referencia (opcional)" aria-label="Referencia (opcional)"
+                        (keydown.enter)="handleEnter($event); $event.stopPropagation()" />
+                    }
+                  </div>
+                </div>
+              }
+            }
+          </div>
+          <div class="pf-foot">
+            <span class="pf-muted">Toca un método para agregarlo o quitarlo · máximo {{ maxMultiLegs }}</span>
+            @if (remaining() > 0) {
+              <span class="pf-pill pf-pill--warn"><app-icon name="alert-triangle" [size]="14" />Falta {{ remaining() | currency }}</span>
+            } @else if (remaining() < 0) {
+              <span class="pf-pill pf-pill--err"><app-icon name="alert-triangle" [size]="14" />Sobra {{ 0 - remaining() | currency }}</span>
+            } @else {
+              <span class="pf-pill pf-pill--ok"><app-icon name="check" [size]="14" />Cubre el total · falta {{ 0 | currency }}</span>
+            }
+          </div>
+        } @else if (selectedMethod()) {
+          @if (amountEditable()) {
+            <div class="pf-pay">
+              <label class="pf-field">
+                <span class="pf-label">{{ isCashSelected() ? 'Recibido' : 'Monto' }}</span>
+                <input appCurrencyInput [selectOnFocus]="true" [currencyDecimals]="currencyDecimals()"
+                  [formControl]="cashReceivedControl" class="pf-money" inputmode="decimal"
+                  [class.error]="nonCashOverTotal() || !(cashReceived() > 0)"
+                  (keydown.enter)="handleEnter($event); $event.stopPropagation()" />
+              </label>
+              @if (isCashSelected()) {
+                <div class="pf-change"><small>Cambio a entregar</small><b>{{ change() | currency }}</b></div>
+              } @else {
+                <div class="pf-side">
+                  @if (isBankTransferSelected()) {
+                    @if (bankTransferConfigured()) {
+                      <select class="pf-input" [class.is-required]="selectedBankAccountKey() == null"
+                        [class.pc-flash-target]="flashSection() === 'reference'"
+                        aria-label="Cuenta bancaria de destino" [value]="selectedBankAccountKey() ?? ''"
+                        (change)="onBankAccountSelect($event)">
+                        <option value="" disabled>Cuenta de destino</option>
+                        @for (acc of selectedBankAccounts(); track acc.key) {
+                          <option [value]="acc.key">{{ bankAccountLabel(acc) }}</option>
+                        }
+                      </select>
+                    } @else {
+                      <span class="pf-error">Sin cuentas configuradas. Contacta al administrador.</span>
+                    }
+                  }
+                  @if (needsReference()) {
+                    <input type="text" [formControl]="referenceControl" class="pf-input"
+                      placeholder="Referencia (opcional)" aria-label="Referencia (opcional)"
+                      (keydown.enter)="handleEnter($event); $event.stopPropagation()" />
+                  }
+                </div>
+              }
+            </div>
+            @if (config().showKeypad && isCashSelected()) {
+              <div class="keypad pf-keypad">
+                @for (n of [1, 2, 3, 4, 5, 6, 7, 8, 9]; track n) {
+                  <button type="button" class="keypad-btn" (click)="appendDigit(n)">{{ n }}</button>
+                }
+                <button type="button" class="keypad-btn clear" (click)="clearCash()">C</button>
+                <button type="button" class="keypad-btn" (click)="appendDigit(0)">0</button>
+                <button type="button" class="keypad-btn" (click)="backspace()"><app-icon name="delete" [size]="18" /></button>
+              </div>
+            }
+            @if (nonCashOverTotal()) {
+              <div class="pf-status pf-status--err"><app-icon name="alert-triangle" [size]="16" /><span>Solo el efectivo puede superar el total</span></div>
+            } @else if (isPartialPayment()) {
+              <div class="pf-status pf-status--warn">
+                <app-icon name="info" [size]="16" />
+                <span>Abono {{ paidAmount() | currency }} · saldo pendiente <b>{{ effectiveTotal() - paidAmount() | currency }}</b></span>
+              </div>
+            }
+          } @else if (isWalletSelected()) {
+            <div class="pf-status" [class.pf-status--ok]="walletSufficient()" [class.pf-status--err]="!!walletInfo() && !walletSufficient()">
+              @if (walletInfo(); as info) {
+                <span>Saldo disponible {{ info.balance | currency }}</span>
+                @if (!walletSufficient()) { <b>Saldo insuficiente para cubrir el total.</b> }
+              } @else {
+                <span>Consultando saldo…</span>
+              }
+            </div>
+          } @else if (isWompiSelected()) {
+            <app-payment-wompi-fields [(slice)]="wompiSlice" />
+          }
+        }
+      }
+
+      @if (flashMessage()) {
+        <div class="pc-warn pc-flash-banner" role="alert">
+          <app-icon name="alert-triangle" [size]="18" />
+          <span>{{ flashMessage() }}</span>
+        </div>
+      }
+    </div>
+  } @else if (layout() === 'stepped') {
     <!-- ══════════════════════════════ STEPPED ══════════════════════════════
          Opt-in vertical sub-wizard: mode → method → amount. Collapse-on-select
          panels on the left, touch keypad docked to the right (cash + montoIndex
@@ -539,6 +757,7 @@
                 [financeBase]="effectiveBase()"
                 [paymentMethods]="creditInitialMethods()"
                 [bankAccountsByMethod]="creditBankAccountsByMethod()"
+            [allowInitialReference]="context() === 'pos'"
                 [currencyDecimals]="currencyDecimals()"
               />
             </section>
@@ -1036,6 +1255,7 @@
           [financeBase]="effectiveBase()"
           [paymentMethods]="creditInitialMethods()"
           [bankAccountsByMethod]="creditBankAccountsByMethod()"
+            [allowInitialReference]="context() === 'pos'"
           [currencyDecimals]="currencyDecimals()"
         />
       </section>

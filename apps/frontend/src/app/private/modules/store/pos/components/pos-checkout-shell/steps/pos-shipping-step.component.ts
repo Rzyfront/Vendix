@@ -98,6 +98,8 @@ type ShippingCreditConfig = {
   initial_payment_method_id?: number;
   /** QUI-1159 — destination account of a transferred initial payment. */
   initial_payment_bank_account_id?: number;
+  /** Optional reference of a non-cash initial payment. */
+  initial_payment_reference?: string;
 };
 
 /**
@@ -1340,7 +1342,11 @@ export class PosShippingStepComponent {
       // ningún tramo aquí puede ser ON_DELIVERY. Con 2+ tramos se adjunta
       // `payments[]`; `processShippingSale` decide si lo envía en vez del
       // escalar (mismo patrón que `processSaleWithPayment`).
-      if (paymentSubmit.legs && paymentSubmit.legs.length >= 2) {
+      // S5/S7 — a home reservation deposit (abono) travels as legs plus
+      // `is_partial_payment`, even with one leg, like the counter sale.
+      const isPartial = paymentSubmit.partial === true && !!paymentSubmit.legs?.length;
+      if (isPartial) paymentRequest.is_partial_payment = true;
+      if (paymentSubmit.legs && (paymentSubmit.legs.length >= 2 || isPartial)) {
         (paymentRequest as PaymentRequest & { payments?: PosPaymentLeg[] }).payments =
           toPosPaymentLegs(paymentSubmit.legs);
         if (paymentSubmit.legs.some((leg) => leg.methodType === 'wallet')) {
@@ -1370,6 +1376,7 @@ export class PosShippingStepComponent {
             initial_payment: credit.initialPayment,
             initial_payment_method_id: credit.initialPaymentMethodId,
             initial_payment_bank_account_id: credit.initialPaymentBankAccountId,
+            initial_payment_reference: credit.initialPaymentReference,
           }
         : undefined;
     }
