@@ -131,6 +131,8 @@ export class ReceiptVisionAdapter implements ReceiptVisionPort {
         schema: PAYMENT_RECEIPT_VISION_SCHEMA,
         messages: [{ role: 'user', content }],
         poolDedupId: dedup_id,
+        // H3 r4: solo este lector pide el respaldo cuando el primario no cargó.
+        allowMissingPrimary: true,
         onResponse: (response) =>
           calls.push(...tracesFromResponse(PAYMENT_AI_APP_KEYS.receipt_vision, response, models)),
       });

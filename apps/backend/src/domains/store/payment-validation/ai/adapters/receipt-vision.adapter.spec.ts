@@ -96,6 +96,8 @@ describe('ReceiptVisionAdapter', () => {
     expect(extraction.extract.mock.calls[0][0]).toMatchObject({
       appKey: 'payment_receipt_vision',
       poolDedupId: 'read:1',
+      // H3 r4: only this reader opts into «fallback when the primary did not load».
+      allowMissingPrimary: true,
     });
     expect(pages.prepareForAi.mock.calls[0][1]).toMatchObject({ maxPages: 2 });
     expect(res).toMatchObject({

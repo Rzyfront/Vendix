@@ -93,6 +93,13 @@ export interface AIRequestOptions {
    */
   poolDedupId?: string;
   /**
+   * Server-only opt-in (QUI-1197 F4, H3 r4). When the app's linked primary
+   * config is inactive or failed to load and a loaded fallback exists, the
+   * fallback serves alone instead of failing with `AI_CONFIG_001`. Absent:
+   * `run()` fails exactly as before. Never serialized to a provider.
+   */
+  allowMissingPrimary?: boolean;
+  /**
    * Server-only annotations for the `ai_engine_logs` row of this `run()`;
    * stripped before the provider sees the options. Never changes the call.
    */

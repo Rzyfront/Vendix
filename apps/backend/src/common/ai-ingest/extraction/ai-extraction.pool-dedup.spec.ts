@@ -53,11 +53,24 @@ describe('AiExtractionService pool dedup + response observer (QUI-1197 F4)', () 
     expect(seen).toHaveLength(1);
   });
 
-  it('without the options sends no poolDedupId (unchanged behavior)', async () => {
+  it('without the options sends no poolDedupId nor allowMissingPrimary (unchanged behavior)', async () => {
     const { run, service } = engineWith([{ success: true, content: '{"n":1}' }]);
 
     await service.extract({ appKey: 'a', schema: SCHEMA, messages: [] });
 
     expect((run.mock.calls[0] as any[])[3]).not.toHaveProperty('poolDedupId');
+    expect((run.mock.calls[0] as any[])[3]).not.toHaveProperty('allowMissingPrimary');
+  });
+
+  it('H3 r4: allowMissingPrimary travels to the first call and the repair', async () => {
+    const { run, service } = engineWith([
+      { success: true, content: 'not json' },
+      { success: true, content: '{"n":2}' },
+    ]);
+
+    await service.extract({ appKey: 'a', schema: SCHEMA, messages: [], allowMissingPrimary: true });
+
+    expect((run.mock.calls[0] as any[])[3].allowMissingPrimary).toBe(true);
+    expect((run.mock.calls[1] as any[])[3].allowMissingPrimary).toBe(true);
   });
 });

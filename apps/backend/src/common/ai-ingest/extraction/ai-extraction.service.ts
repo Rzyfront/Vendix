@@ -97,6 +97,12 @@ export interface ExtractOptions {
    */
   poolDedupId?: string;
   /**
+   * QUI-1197 F4 (H3 r4): `AIRequestOptions.allowMissingPrimary` for every call
+   * of this `extract`. Default: the engine fails as before when the linked
+   * primary did not load.
+   */
+  allowMissingPrimary?: boolean;
+  /**
    * Observes every provider response of this `extract` (first and repair),
    * successful or not, e.g. to record model, tokens and cost. Never changes
    * the call; if it throws, the error is ignored.
@@ -255,6 +261,7 @@ export class AiExtractionService {
       attempt,
       options.poolDedupId,
       options.onResponse,
+      options.allowMissingPrimary,
     );
     const firstCheck =
       first.check ?? this.check<T>(first.content ?? '', validate);
@@ -289,6 +296,7 @@ export class AiExtractionService {
       attempt + 1,
       options.poolDedupId ? `${options.poolDedupId}:repair` : undefined,
       options.onResponse,
+      options.allowMissingPrimary,
     );
     const secondCheck =
       second.check ?? this.check<T>(second.content ?? '', validate);
@@ -392,6 +400,7 @@ export class AiExtractionService {
     attempt: number,
     poolDedupId?: string,
     onResponse?: (response: AIResponse) => void,
+    allowMissingPrimary?: boolean,
   ): Promise<{
     content: string | undefined;
     response: AIResponse;
@@ -408,6 +417,7 @@ export class AiExtractionService {
         responseSchema,
         quotaKey,
         ...(poolDedupId ? { poolDedupId } : {}),
+        ...(allowMissingPrimary ? { allowMissingPrimary } : {}),
         logContext: {
           attempt,
           validate: (content) => {

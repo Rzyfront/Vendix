@@ -804,7 +804,7 @@ export class AIEngineService implements OnModuleInit {
     let logResponse: AIResponse = { success: false, error: 'No attempt made' };
     let resolvedConfigId: number | null = null;
     // Log-only annotations never travel to the provider.
-    const { logContext, poolDedupId, ...providerOverride } =
+    const { logContext, poolDedupId, allowMissingPrimary, ...providerOverride } =
       optionsOverride ?? {};
 
     try {
@@ -832,9 +832,11 @@ export class AIEngineService implements OnModuleInit {
         ? this.providers.get(app.config_id)
         : this.getDefaultProvider();
       const fallbackTarget = this.resolveFallbackTarget(app, resolvedConfigId);
-      // A linked primary that is inactive or failed to load is a failed
-      // primary: the configured fallback serves alone (no retries).
-      const primaryMissing = !provider && !!app.config_id && !!fallbackTarget;
+      // Opt-in only (H3 r4): a linked primary that is inactive or failed to
+      // load is a failed primary and the configured fallback serves alone (no
+      // retries). Without the opt-in every app fails as before.
+      const primaryMissing =
+        !!allowMissingPrimary && !provider && !!app.config_id && !!fallbackTarget;
 
       if (!provider && !primaryMissing) {
         throw new VendixHttpException(
