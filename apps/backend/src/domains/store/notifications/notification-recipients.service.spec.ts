@@ -147,6 +147,21 @@ describe('NotificationRecipientsService.userIdsByRoles (QUI-1196)', () => {
     });
   });
 
+  it('r20 H4: reutiliza la respuesta por tienda y roles durante un momento; una lectura fallida no se reutiliza', async () => {
+    const { service, userRolesFindMany } = buildRoles([{ user_id: 4 }]);
+    expect(await service.userIdsByRoles(STORE_ID, [5, 3])).toEqual([4]);
+    expect(await service.userIdsByRoles(STORE_ID, [3, 5])).toEqual([4]);
+    expect(userRolesFindMany).toHaveBeenCalledTimes(1);
+    await service.userIdsByRoles(STORE_ID + 1, [3, 5]);
+    expect(userRolesFindMany).toHaveBeenCalledTimes(2);
+
+    userRolesFindMany.mockReset();
+    userRolesFindMany.mockRejectedValueOnce(new Error('db down')).mockResolvedValueOnce([{ user_id: 9 }]);
+    await expect(service.userIdsByRoles(STORE_ID, [7])).rejects.toThrow('db down');
+    expect(await service.userIdsByRoles(STORE_ID, [7])).toEqual([9]);
+    expect(userRolesFindMany).toHaveBeenCalledTimes(2);
+  });
+
   it('sin roles válidos no consulta', async () => {
     const { service, userRolesFindMany } = buildRoles([]);
     expect(await service.userIdsByRoles(STORE_ID, [0, -2])).toEqual([]);

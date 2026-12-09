@@ -53,8 +53,14 @@ export const STORE_ADMIN_ROLE_NAMES: readonly string[] = [
   'ORG_ADMIN',
 ];
 
+/** How long the people of a store's chosen roles are reused (ms). */
+export const ROLE_USERS_TTL_MS = 10_000;
+
 @Injectable()
 export class NotificationRecipientsService {
+  /** People holding the chosen roles, per store and role set, for a short burst. */
+  private readonly roleUsers = new Map<string, { at: number; ids: Promise<number[]> }>();
+
   constructor(private readonly global_prisma: GlobalPrismaService) {}
 
   /**
@@ -74,11 +80,29 @@ export class NotificationRecipientsService {
    * Users linked to the store that hold one of `role_ids` in it: assigned to
    * the store or to its whole organization (`user_roles.store_id` null), same
    * rule as `classify`. Only candidates: `classify` still drops anyone who is
-   * not active staff of the store.
+   * not active staff of the store. The answer is reused for
+   * {@link ROLE_USERS_TTL_MS} (an emitter that loops, such as a bulk stock
+   * adjustment, reads it once); a failed read is not reused.
    */
   async userIdsByRoles(store_id: number, role_ids: number[]): Promise<number[]> {
-    const ids = [...new Set(role_ids.filter((id) => Number.isInteger(id) && id > 0))];
+    const ids = [...new Set(role_ids.filter((id) => Number.isInteger(id) && id > 0))].sort((a, b) => a - b);
     if (ids.length === 0) return [];
+    const key = `${store_id}|${ids.join(',')}`;
+    const now = Date.now();
+    const kept = this.roleUsers.get(key);
+    if (kept && now - kept.at < ROLE_USERS_TTL_MS) return kept.ids;
+    for (const [id, entry] of this.roleUsers) {
+      if (now - entry.at >= ROLE_USERS_TTL_MS) this.roleUsers.delete(id);
+    }
+    const read = this.readRoleUsers(store_id, ids);
+    read.catch(() => {
+      if (this.roleUsers.get(key)?.ids === read) this.roleUsers.delete(key);
+    });
+    this.roleUsers.set(key, { at: now, ids: read });
+    return read;
+  }
+
+  private async readRoleUsers(store_id: number, ids: number[]): Promise<number[]> {
     const assignments = await this.global_prisma.user_roles.findMany({
       where: {
         role_id: { in: ids },

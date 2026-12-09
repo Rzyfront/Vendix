@@ -65,6 +65,9 @@ const EXPIRING_MAX_PAGES = 40;
  * swallowed by `createAndBroadcast` (returns null) and per-row errors are logged
  * and skipped so one bad membership cannot abort the batch.
  */
+/** Stores whose flows a run reads at once. */
+const STORE_FLOW_READS_IN_PARALLEL = 10;
+
 @Injectable()
 export class MembershipExpiryNotifierJob {
   private readonly logger = new Logger(MembershipExpiryNotifierJob.name);
@@ -269,7 +272,7 @@ export class MembershipExpiryNotifierJob {
     customerKey: string,
   ): Promise<Map<number, StoreFlows>> {
     const flows = new Map<number, StoreFlows>();
-    for (const store_id of store_ids) {
+    const readStore = async (store_id: number) => {
       // Both flows of the store in parallel (one snapshot read per store).
       const [staffRead, customerRead] = await Promise.allSettled([
         this.flowPolicy.resolveFlow(store_id, staffKey),
@@ -288,6 +291,10 @@ export class MembershipExpiryNotifierJob {
         this.logger.error(`Membership flows of store ${store_id} unresolved: ${err?.message ?? failed.reason}`);
       }
       flows.set(store_id, { staff, staffOn: staff ? staff.enabled : true, customerOn });
+    };
+    // A few stores at a time: one run may cover many stores.
+    for (let i = 0; i < store_ids.length; i += STORE_FLOW_READS_IN_PARALLEL) {
+      await Promise.all(store_ids.slice(i, i + STORE_FLOW_READS_IN_PARALLEL).map(readStore));
     }
     return flows;
   }

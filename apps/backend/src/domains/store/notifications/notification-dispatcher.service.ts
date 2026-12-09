@@ -22,6 +22,8 @@ import { getNotificationFlow } from './flows/notification-flow-catalog';
 
 /** How long the whole-staff list of a broadcast e-mail is reused. */
 export const BROADCAST_TARGETS_TTL_MS = 10_000;
+/** Recipients of one notice delivered at once. */
+export const DELIVERIES_IN_PARALLEL = 10;
 
 export interface NotifyInput {
   store_id: number;
@@ -236,18 +238,25 @@ export class NotificationDispatcher {
       const definition = flow.flow_key ? getNotificationFlow(flow.flow_key) : undefined;
       const rowOnly = definition !== undefined && offersNoSound(definition);
 
+      // A few people at a time (each delivery never throws): a notice to many
+      // chosen recipients does not write its rows one after another.
       const delivered: NotifyRecipientResult[] = [];
-      for (const recipient of eligible.values()) {
+      const people = [...eligible.values()];
+      for (let i = 0; i < people.length; i += DELIVERIES_IN_PARALLEL) {
         delivered.push(
-          await this.deliverTo(input, type, flow.flow_key, recipient, {
-            in_app: flow.in_app,
-            row_only: rowOnly,
-            sound_id: flow.sound_id,
-            push: !rowOnly && (prefs.get(recipient.user_id)?.push ?? true),
-            email: wantsEmail(recipient.user_id),
-            emailCapable,
-            storeEmail,
-          }),
+          ...(await Promise.all(
+            people.slice(i, i + DELIVERIES_IN_PARALLEL).map((recipient) =>
+              this.deliverTo(input, type, flow.flow_key, recipient, {
+                in_app: flow.in_app,
+                row_only: rowOnly,
+                sound_id: flow.sound_id,
+                push: !rowOnly && (prefs.get(recipient.user_id)?.push ?? true),
+                email: wantsEmail(recipient.user_id),
+                emailCapable,
+                storeEmail,
+              }),
+            ),
+          )),
         );
       }
       return [...skipped, ...delivered];
