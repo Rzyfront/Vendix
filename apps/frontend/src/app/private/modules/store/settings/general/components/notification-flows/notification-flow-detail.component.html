@@ -131,8 +131,9 @@
             <app-button
               variant="outline"
               size="sm"
-              [disabled]="emailTemplateValue() === 0 && !f.default_email"
-              [ariaLabel]="emailTemplateValue() === 0 ? 'Vista previa del correo por defecto con datos de ejemplo' : 'Vista previa de la plantilla con datos de ejemplo'"
+              [disabled]="(emailTemplateValue() === 0 && !f.default_email) || emailPreviewForbidden()"
+              [ariaLabel]="emailPreviewLabel()"
+              [title]="emailPreviewLabel()"
               (clicked)="previewOpen.set(true)"
             >
               <app-icon name="eye" [size]="14" slot="icon" />

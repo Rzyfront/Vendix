@@ -233,6 +233,21 @@ export class NotificationFlowDetailComponent {
     return template?.enabled ? template.template_id : DEFAULT_EMAIL;
   });
 
+  /**
+   * A saved store template is previewed from the template library, which
+   * needs `store:email_templates:read`: without it the button stays off
+   * instead of ending in a 403. The default email needs no permission.
+   */
+  readonly emailPreviewForbidden = computed(
+    () => this.emailTemplateValue() !== DEFAULT_EMAIL && this.forbiddenLists().email,
+  );
+  readonly emailPreviewLabel = computed(() => {
+    if (this.emailPreviewForbidden()) return 'Vista previa no disponible: no tienes permiso para ver las plantillas de correo';
+    return this.emailTemplateValue() === DEFAULT_EMAIL
+      ? 'Vista previa del correo por defecto con datos de ejemplo'
+      : 'Vista previa de la plantilla con datos de ejemplo';
+  });
+
   readonly emailListState = computed(() =>
     templateListState(this.emailTemplatesLoaded(), this.emailTemplatesFailed()),
   );

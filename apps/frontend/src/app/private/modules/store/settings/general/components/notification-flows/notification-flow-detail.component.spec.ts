@@ -335,6 +335,20 @@ describe('NotificationFlowDetailComponent', () => {
     expect(button(withDefault, 'Vista previa').disabled()).toBeFalse();
   });
 
+  it('a saved store template without permission to read templates disables «Vista previa» and says why', () => {
+    const saved = customerFlow({ email_template: { template_id: 44, enabled: true } as NotificationFlow['email_template'] });
+    const forbidden = render(saved, { whatsappConnected: true, forbiddenLists: { email: true, whatsapp: false, roles: false } });
+    const preview = button(forbidden, 'Vista previa');
+    expect(preview.disabled()).toBeTrue();
+    expect(preview.ariaLabel()).toContain('no tienes permiso para ver las plantillas de correo');
+
+    const allowed = render(saved, { whatsappConnected: true });
+    expect(button(allowed, 'Vista previa').disabled()).toBeFalse();
+
+    const defaultEmail = render(customerFlow(), { whatsappConnected: true, forbiddenLists: { email: true, whatsapp: false, roles: false } });
+    expect(button(defaultEmail, 'Vista previa').disabled()).toBeFalse();
+  });
+
   it('a list without permission shows its own banner without «Reintentar»; a failed one keeps the retry', () => {
     const fixture = TestBed.createComponent(NotificationFlowDetailComponent);
     fixture.componentRef.setInput('flow', customerFlow());
