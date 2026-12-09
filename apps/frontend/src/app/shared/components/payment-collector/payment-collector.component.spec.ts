@@ -1512,6 +1512,32 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
       expect(component.effectiveTotal()).toBe(110000);
     });
 
+    it('aceptar la sugerida no despliega «Otro monto»', () => {
+      mount({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+      component.onSuggestedTipToggle(true);
+      fixture.detectChanges();
+
+      expect(component.tipExpanded()).toBeFalse();
+      expect(component.manualTipLabel()).toBe('Otro monto');
+      expect(fixture.nativeElement.querySelector('[aria-label="Monto o porcentaje de propina"]')).toBeNull();
+    });
+
+    it('con otro monto la casilla «Pago incluye propina» se desmarca', () => {
+      mount({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+      component.onSuggestedTipToggle(true);
+      fixture.detectChanges();
+      const check = () =>
+        (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>('.pc-tip-check-input')!;
+      expect(check().checked).toBeTrue();
+
+      component.tipType.set('fixed');
+      component.tipControl.setValue(7000);
+      fixture.detectChanges();
+
+      expect(check().checked).toBeFalse();
+      expect(component.tipFromSuggested()).toBeFalse();
+    });
+
     it('sin sugerida la tarjeta solo ofrece «Agregar propina» compacto', () => {
       mount({ tipPolicy: { manualEnabled: true, suggested: null } });
       component.toggleTipChip();
@@ -1556,7 +1582,7 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
       expect((emitted as unknown as PaymentSubmit).reference).toBe('123456');
     });
 
-    it('fuera del POS la referencia de Datáfono tampoco es obligatoria', () => {
+    it('fuera del POS la referencia de Datáfono tampoco es obligatoria y su rótulo lo dice', () => {
       fixture.componentRef.setInput('context', 'order');
       fixture.componentRef.setInput('paymentMethods', [datafono]);
       fixture.detectChanges();
@@ -1565,6 +1591,40 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
 
       expect(component.needsReference()).toBeTrue();
       expect(component.referenceRequired()).toBeFalse();
+      expect(component.referenceLabel()).toContain('(opcional)');
+    });
+
+    it('fuera del POS una referencia obligatoria (tarjeta) no se rotula opcional', () => {
+      fixture.componentRef.setInput('context', 'order');
+      fixture.componentRef.setInput('paymentMethods', [posCard]);
+      fixture.detectChanges();
+      component.selectMethod(posCard, { advance: false });
+      fixture.detectChanges();
+
+      expect(component.referenceRequired()).toBeTrue();
+      expect(component.referenceLabel()).not.toContain('(opcional)');
+    });
+
+    it('multipago: el tramo de Datáfono pide la referencia opcional y cobra sin ella', () => {
+      fixture.componentRef.setInput('context', 'order');
+      fixture.componentRef.setInput('amount', 100000);
+      fixture.componentRef.setInput('allowMultiTender', true);
+      fixture.componentRef.setInput('paymentMethods', [multiCashMethod, datafono]);
+      fixture.detectChanges();
+      component.setMultiEnabled(true);
+      component.setLegAmount(0, 40000);
+      component.addLeg();
+      component.setLegMethod(1, datafono);
+      component.setLegAmount(1, 60000);
+      fixture.detectChanges();
+
+      expect(component.legs().length).toBe(2);
+      const leg = component.legs()[1];
+      expect(leg.methodType).toBe(PaymentMethodType.VOUCHER);
+      expect(component.legNeedsReference(leg)).toBeTrue();
+      expect(component.legReferenceLabel(leg)).toContain('(opcional)');
+      // The empty Datáfono reference never blocks its leg.
+      expect(component['isLegValid'](leg)).toBeTrue();
     });
   });
 

@@ -1293,7 +1293,7 @@
           <input
             type="checkbox"
             class="pc-tip-check-input"
-            [checked]="suggestedTipAccepted()"
+            [checked]="tipFromSuggested()"
             (change)="onSuggestedTipToggle($any($event.target).checked)"
           />
           <span class="pc-tip-check-body">
