@@ -5577,6 +5577,12 @@ enum notification_type_enum {
   certificate_expiry_fiscal
   resolution_range_low_fiscal
   onboarding_stale_fiscal
+  /// QUI-1197 F4 — la IA del asistente de pagos marcó un comprobante como
+  /// sospechoso, reutilizado o programado (H11).
+  payment_receipt_suspicious
+  /// QUI-1197 — la tienda rechazó el comprobante de un pago (cliente).
+  payment_rejected
+  // QUI-1196: same order as in the database (its migrations run after QUI-1197).
   /// QUI-1196: un flujo dejó de enviar por WhatsApp (plantilla no aprobada o canal desconectado).
   notification_flow_attention
   /// QUI-1196: avisos del catálogo mínimo del ticket que no se emitían. Sus
@@ -5596,11 +5602,6 @@ enum notification_type_enum {
   /// QUI-1196 — nueva comanda enviada a cocina o producción (`kitchen.fired`).
   /// Su flujo nace apagado en todas las tiendas.
   kitchen_ticket_fired
-  /// QUI-1197 F4 — la IA del asistente de pagos marcó un comprobante como
-  /// sospechoso, reutilizado o programado (H11).
-  payment_receipt_suspicious
-  /// QUI-1197 — la tienda rechazó el comprobante de un pago (cliente).
-  payment_rejected
 }
 
 model notifications {

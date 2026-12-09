@@ -100,7 +100,7 @@ export class TemplateAssignmentsService {
     if (!scopeRef || scopeRef.length > 100 || !isValidScopeRef(input.scope, scopeRef)) {
       throw new VendixHttpException(ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID);
     }
-    // `tx` comes from the unscoped base client: the store is always named
+    // `tx` is the store-scoped transaction client; the store is also named
     // explicitly, so a save never reads or touches another store's row.
     const key = { store_id: storeId, scope: input.scope, scope_ref: scopeRef, channel: input.channel };
     const current = await db.template_assignments.findFirst({ where: key });
