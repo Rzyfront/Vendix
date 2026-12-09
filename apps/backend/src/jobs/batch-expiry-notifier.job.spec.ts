@@ -109,6 +109,14 @@ describe('BatchExpiryNotifierJob', () => {
     expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
   });
 
+  it('skips a batch used up entirely: it keeps no unit to expire', async () => {
+    const used = { ...batch(1, 7), quantity: 12, quantity_used: 12 };
+    const { job, notifications, findFirst } = make([used, batch(2, 7)], { 7: true });
+    expect(await job.run(NOW)).toBe(1);
+    expect(findFirst).toHaveBeenCalledTimes(1);
+    expect(notifications.createAndBroadcast.mock.calls[0][4]).toMatchObject({ batch_id: 2, quantity: 10 });
+  });
+
   it('keeps going when one batch fails', async () => {
     const { job, notifications } = make([batch(1, 7), batch(2, 7)], { 7: true });
     notifications.createAndBroadcast.mockRejectedValueOnce(new Error('boom'));

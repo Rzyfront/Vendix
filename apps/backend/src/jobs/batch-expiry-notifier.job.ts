@@ -92,6 +92,10 @@ export class BatchExpiryNotifierJob {
         try {
           const store_id = batch.products?.store_id;
           if (!store_id || !batch.expiration_date) continue;
+          // A batch used up entirely keeps `quantity` but has nothing left to
+          // expire (same rule as `org-batches.service`): no notice.
+          const units = batch.quantity - (batch.quantity_used ?? 0);
+          if (units <= 0) continue;
           const flow = await this.flowOf(flows, store_id);
           if (!flow) continue;
 
@@ -109,7 +113,6 @@ export class BatchExpiryNotifierJob {
           });
           if (existing) continue;
 
-          const units = batch.quantity - (batch.quantity_used ?? 0);
           const result = await this.notifications.createAndBroadcast(
             store_id,
             FLOW_KEY,
