@@ -1309,6 +1309,9 @@ export type OrderEventType =
   | 'state_changed'
   | 'payment_registered'
   | 'payment_cancelled'
+  // QUI-1197 — la tienda subió o reemplazó el comprobante de un pago.
+  | 'payment_receipt_uploaded'
+  | 'payment_receipt_replaced'
   | 'refund_created'
   | 'refund_resolved'
   // QUI-1127 — saldo reducido sin pago (entrega parcial, solo lo entregado).

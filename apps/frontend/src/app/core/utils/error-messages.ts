@@ -408,6 +408,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   QUOTE_CONVERT_CUSTOMER_001:
     'Asigna un cliente a esta cotización antes de convertirla en orden.',
 
+  // Llegada de una reserva (check-in / registrar llegada): el backend responde
+  // 403 cuando la tienda no tiene `service` ni `hospitality`.
+  BOOKING_ARRIVAL_INDUSTRY_001:
+    'No disponible en tu industria. Registrar la llegada aplica solo a tiendas de servicios u hotelería.',
+
   // Estaciones de servicio: el backend responde 403 cuando la tienda no tiene
   // la industria `service` (el menú ya lo oculta; esto cubre llamadas directas).
   STATION_INDUSTRY_001:

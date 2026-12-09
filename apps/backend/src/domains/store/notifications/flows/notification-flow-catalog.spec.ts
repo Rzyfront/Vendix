@@ -473,16 +473,17 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 120 staff flows and 54 customer flows', () => {
+    it('keeps the inventory size of the plan: 120 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
       // and refunded orders split from the status change and the new orders
       // of the online store, WhatsApp and Vexi split from «Nuevas órdenes» (D168);
       // 31 customer flows plus the 20 messages of the ticket minimum (S8.2)
-      // and the rejected payment receipt QUI-1197 already sends.
+      // and the rejected payment receipt QUI-1197 already sends; plus the 5
+      // booking states of the customer (feat notif-reservas-cliente).
       expect(adminFlows).toHaveLength(120);
-      expect(customerFlows).toHaveLength(54);
+      expect(customerFlows).toHaveLength(59);
     });
   });
 
@@ -949,7 +950,7 @@ describe('notification flow catalog', () => {
         expect.arrayContaining(['pqr.ticket_number', 'pqr.status', 'pqr.resolution_summary']),
       );
       expect(flow.required_variables.map((v) => v.token)).toEqual(['pqr.ticket_number']);
-      expect(NOTIFICATION_FLOWS.filter((f) => f.extra_variables).map((f) => f.key)).toEqual(['pqr_status']);
+      expect(NOTIFICATION_FLOWS.filter((f) => f.extra_variables).map((f) => f.key)).toEqual(['booking_deposit_paid_customer', 'pqr_status']);
     });
 
     it('required variables are offered to the template editor with a label and a sample', () => {
@@ -1075,6 +1076,75 @@ describe('notification flow catalog', () => {
       const order = getNotificationFlowVariables(getNotificationFlow('order_created')!);
       expect(order.map((v) => v.token)).toEqual(expect.arrayContaining(['customer.first_name', 'order.number']));
       expect(order.every((v) => v.sample.length > 0)).toBe(true);
+    });
+  });
+
+  describe('customer booking states (feat notif-reservas-cliente)', () => {
+    const BOOKING_STATE_FLOWS = [
+      'booking_created_customer',
+      'booking_confirmed_customer',
+      'booking_cancelled_customer',
+      'booking_rescheduled_customer',
+      'booking_started_customer',
+      'booking_deposit_paid_customer',
+      'booking_completed_customer',
+      'booking_no_show_customer',
+      'booking_reminder_customer',
+    ];
+    const flowOf = (key: string) => NOTIFICATION_FLOWS.find((f) => f.key === key);
+
+    it('every state of the booking has a customer flow in «Reservas y citas»', () => {
+      for (const key of BOOKING_STATE_FLOWS) {
+        const flow = flowOf(key);
+        expect({ key, audience: flow?.audience, module: flow?.module, recipients: flow?.default_recipients }).toEqual({
+          key,
+          audience: 'customer',
+          module: 'bookings',
+          recipients: 'customer',
+        });
+      }
+    });
+
+    it('the new booking flows start off, by email and WhatsApp, with templates and the booking variables', () => {
+      for (const key of [
+        'booking_created_customer',
+        'booking_started_customer',
+        'booking_deposit_paid_customer',
+        'booking_completed_customer',
+        'booking_no_show_customer',
+      ]) {
+        const flow = flowOf(key)!;
+        expect({ key, ...flow.defaults }).toEqual({ key, enabled: false, in_app: false, email: true, whatsapp: false });
+        expect({ key, ...flow.channels }).toEqual({ key, in_app: false, email: true, whatsapp: true });
+        expect([key, flow.templates, flow.lock]).toEqual([key, true, null]);
+        expect(flow.variable_groups).toEqual(['customer', 'booking', 'store', 'extra']);
+        expect(flow.match).toEqual([]);
+      }
+      expect(flowOf('booking_deposit_paid_customer')!.extra_variables?.map((v) => v.token)).toEqual(['deposit.amount']);
+      // The template editor offers it next to the booking variables.
+      const offered = getNotificationFlowVariables(flowOf('booking_deposit_paid_customer')!);
+      expect(offered).toContainEqual({ token: 'deposit.amount', label: 'Valor de este anticipo', sample: '$40.000' });
+      expect(offered.map((v) => v.token)).toEqual(expect.arrayContaining(['booking.number', 'booking.date', 'booking.time', 'booking.deposit_paid']));
+    });
+
+    it('they are shown only to stores whose industry has bookings (orders_reservations)', () => {
+      const bookings = NOTIFICATION_FLOW_MODULES.find((m) => m.key === 'bookings')!;
+      expect(bookings.module_keys).toEqual(['orders_reservations']);
+      expect(MODULE_INDUSTRIES.orders_reservations).toEqual(['service']);
+      for (const key of BOOKING_STATE_FLOWS) {
+        const flow = flowOf(key)!;
+        expect([key, flow.module_keys ?? bookings.module_keys]).toEqual([key, ['orders_reservations']]);
+      }
+    });
+
+    it('the staff booking flows keep their keys, audience and defaults', () => {
+      for (const key of [
+        'booking_created', 'booking_confirmed', 'booking_cancelled', 'booking_no_show', 'booking_reminder',
+        'booking_rescheduled', 'booking_completed', 'booking_confirmation_request', 'booking_auto_cancelled',
+      ]) {
+        const flow = flowOf(key)!;
+        expect([key, flow.audience, flow.module, flow.defaults.enabled, flow.defaults.in_app]).toEqual([key, 'admin', 'bookings', true, true]);
+      }
     });
   });
 });

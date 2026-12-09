@@ -633,11 +633,18 @@ export class PaymentCenterQueryService {
     history.sort((a, b) => a.at.localeCompare(b.at));
 
     let url: string | null = null;
+    let downloadUrl: string | null = null;
     if (row.receipt_s3_key) {
       try {
         url = await this.s3.getPresignedUrl(row.receipt_s3_key, RECEIPT_URL_TTL_SECONDS);
+        // QUI-1197: «Descargar» guarda el archivo (Content-Disposition: attachment).
+        const extension = (/\.([a-z0-9]+)$/i.exec(row.receipt_s3_key)?.[1] ?? 'pdf').toLowerCase();
+        downloadUrl = await this.s3.getPresignedUrl(row.receipt_s3_key, RECEIPT_URL_TTL_SECONDS, {
+          downloadName: `comprobante-pago-${ref.source_id}.${extension}`,
+        });
       } catch {
-        url = null;
+        // Sin firma no hay enlace: el detalle muestra «no se pudo generar».
+        downloadUrl = null;
       }
     }
 
@@ -649,6 +656,7 @@ export class PaymentCenterQueryService {
       receipt: {
         available: !!row.receipt_s3_key,
         url,
+        download_url: downloadUrl,
         expires_in_seconds: url ? RECEIPT_URL_TTL_SECONDS : null,
         uploaded_at: toIso(row.receipt_uploaded_at),
       },

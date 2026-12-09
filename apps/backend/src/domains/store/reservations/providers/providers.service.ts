@@ -11,6 +11,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { CreateProviderDto } from './dto/create-provider.dto';
 import { UpdateProviderDto } from './dto/update-provider.dto';
 import { BusinessHoursService } from '../business-hours/business-hours.service';
+import { providersAtServingStationWhere } from '../station-coverage.util';
 
 @Injectable()
 export class ProvidersService {
@@ -373,16 +374,19 @@ export class ProvidersService {
    * Providers assigned to a service. Booking flows only see active ones; the
    * product form passes `includeInactive` so an assigned provider that was
    * later deactivated stays visible (labelled) and can be removed.
+   * `bookableOnly` (booking flows) also drops, for a service that requires a
+   * station, the providers that serve in no station offering it.
    */
   async getProvidersForService(
     productId: number,
-    options: { includeInactive?: boolean } = {},
+    options: { includeInactive?: boolean; bookableOnly?: boolean } = {},
   ) {
     return this.prisma.service_providers.findMany({
       where: {
         store_id: this.storeId,
         ...(options.includeInactive ? {} : { is_active: true }),
         services: { some: { product_id: productId } },
+        ...(options.bookableOnly ? await this.stationCoverageWhere(productId) : {}),
       },
       include: {
         employee: {
@@ -392,6 +396,19 @@ export class ProvidersService {
       },
       orderBy: [{ sort_order: 'asc' }, { display_name: 'asc' }],
     });
+  }
+
+  /**
+   * Hotfix STATION_012: for a service that requires a station, only the providers
+   * linked to a station that offers it can be booked (see `providersAtServingStationWhere`).
+   * Services without a station: no extra filter.
+   */
+  private async stationCoverageWhere(productId: number): Promise<Prisma.service_providersWhereInput> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: productId, store_id: this.storeId },
+      select: { requires_station: true },
+    });
+    return product?.requires_station ? providersAtServingStationWhere(this.storeId, productId) : {};
   }
 
   /**

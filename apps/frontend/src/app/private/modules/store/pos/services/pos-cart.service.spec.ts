@@ -1068,6 +1068,52 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
       });
     });
 
+    // Hotfix G — la cocina (KDS, comanda, producción) lee `order_items.notes`:
+    // PUT /items manda la nota del producto en `notes`; sin nota no envía la
+    // clave y el servidor conserva la que la línea ya tenía.
+    it('hotfix G: PUT /items envía siempre la nota del producto en `notes` (con saltos; vacía si no hay)', () => {
+      const line = (id: string, notes?: string) =>
+        ({
+          id,
+          itemType: 'product',
+          product: { id: 5, name: 'Limonada' },
+          quantity: 1,
+          unitPrice: 1000,
+          finalPrice: 1000,
+          ...(notes !== undefined ? { notes } : {}),
+        }) as any;
+      const payload = (service as any).serializeItemsForAdoptedOrder([
+        line('a', '  Sin hielo\nTodo junto  '),
+        line('b'),
+        line('c', '   '),
+      ]);
+      expect(payload[0].notes).toBe('Sin hielo\nTodo junto');
+      // The note is not duplicated into `description` (it went stale on edit).
+      expect(payload[0].description).toBeNull();
+      // Always sent: '' means "no note" so a removed note stays removed.
+      expect(payload[1].notes).toBe('');
+      expect(payload[2].notes).toBe('');
+    });
+
+    it('hotfix G: al cargar una orden, cada línea trae su nota (sin el marcador de reserva) para editarla o quitarla', () => {
+      const cartItem = (service as any).mapOrderItemToCartItem(
+        {
+          product_id: 5,
+          product_name: 'Limonada',
+          quantity: 1,
+          unit_price: 1000,
+          notes: 'Sin hielo\nTodo junto [BOOKING:{"booking_id":7}]',
+        },
+        null,
+      );
+      expect(cartItem.notes).toBe('Sin hielo\nTodo junto');
+      const empty = (service as any).mapOrderItemToCartItem(
+        { product_id: 5, product_name: 'Limonada', quantity: 1, unit_price: 1000, notes: null },
+        null,
+      );
+      expect(empty.notes).toBeUndefined();
+    });
+
     describe('orden en curso: el booking viaja en PUT /items', () => {
       it('un servicio nuevo lleva `booking` (sin booking_id) y el ya reservado solo `booking_id`', (done) => {
         adoptedCart([serviceLine('old', 968, true, { ...block, booking_id: 41 })]);

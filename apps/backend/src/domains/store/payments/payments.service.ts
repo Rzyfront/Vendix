@@ -18,6 +18,7 @@ import {
 } from '../reservations/order-line-bookings.service';
 import { isPlanSale, planLineName, planResolutionAtEditedPrice } from '../reservations/service-plans/service-plan-pricing.util';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
+import { isServiceReservationSale } from '../scheduled-orders/utils/service-reservation-sale.util';
 import {
   OptionPricingService,
   ResolvedOptions,
@@ -150,6 +151,7 @@ import {
   type ShippingTaxSnapshot,
 } from '../shipping/utils/shipping-tax.util';
 import { buildOrderSaleTaxPayload } from './utils/order-sale-tax-payload.util';
+import { mergeOrderNote, resolvePosOrderNote } from './utils/pos-order-note.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
 import {
   loadCategoryIdsByProduct,
@@ -1140,6 +1142,27 @@ export class PaymentsService {
 
       if (!ctxStoreId) {
         throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+      }
+
+      // Una reserva de servicio no es un pedido programado: una venta que
+      // reserva servicios (línea con `booking` o reservas guardadas) y cuyas
+      // líneas son todas servicios no pasa por pedidos programados ni valida
+      // ese ajuste, aunque el POS mande `schedule` (franja vieja de otra
+      // tienda o venta). Se ignora y queda en el log. Se borra del DTO porque
+      // todo lo de abajo (entrega, adiciones, cocina) lee `dto.schedule`.
+      if (
+        createPosPaymentDto.schedule &&
+        (await isServiceReservationSale(
+          this.prisma,
+          createPosPaymentDto.items,
+          (createPosPaymentDto.items ?? []).some((item) => !!item.booking) ||
+            (createPosPaymentDto.booking_ids?.length ?? 0) > 0,
+        ))
+      ) {
+        this.logger.warn(
+          `POS sale in store ${ctxStoreId} by user ${user?.id ?? 'unknown'} is a service reservation: ignoring the scheduled-order slot it carried`,
+        );
+        delete createPosPaymentDto.schedule;
       }
 
       // Pedido programado: la entrega es en la franja, nunca en el acto. Una
@@ -2864,6 +2887,24 @@ export class PaymentsService {
               );
             }
           }
+        }
+
+        // Hotfix (reserva cobrada en el POS): the station deposit received
+        // with a $0 reservation sale is a payment of this order, added after
+        // the sale's own charge so it never changes what the sale charges.
+        if (lineDepositEvents.length > 0 && !createPosPaymentDto.is_draft) {
+          if (!this.orderLineBookings) {
+            throw new VendixHttpException(
+              ErrorCodes.POS_BOOKING_INVALID,
+              'No se pudo registrar el anticipo de la estación como pago de la venta. Intenta de nuevo.',
+            );
+          }
+          await this.orderLineBookings.attachSaleDepositsInTx(tx, {
+            storeId: order.store_id,
+            orderId: order.id,
+            events: lineDepositEvents,
+            userId: user?.id ?? null,
+          });
         }
 
         // Plan KDS fire-flows (B5): refresh the in-memory `order`
@@ -6110,6 +6151,11 @@ export class PaymentsService {
       ? (Number(dto.seller_user_id) || null)
       : (user?.id ?? null);
 
+    const tableOrderNote = mergeOrderNote(
+      session.order?.notes,
+      resolvePosOrderNote(dto),
+    );
+
     // Persist new items + totals on the session's order. Customer is
     // updated here (in case the picker was changed) but only when one is
     // provided; an anonymous sale keeps the existing customer_id.
@@ -6146,6 +6192,9 @@ export class PaymentsService {
         tip_type: resolvedTipType,
         tip_value: resolvedTipValue,
         tip_waiter_id: dto.tip_waiter_id ?? null,
+        // Hotfix G — the cart note typed at checkout reaches the KDS and the
+        // comanda (`orders.notes`) without erasing the table order's note.
+        ...(tableOrderNote !== undefined ? { notes: tableOrderNote } : {}),
         updated_at: new Date(),
         // The table's own order already carries `channel=pos` from the
         // session creation; we keep that and just refresh totals.
@@ -7390,7 +7439,9 @@ export class PaymentsService {
           billing_address_id: dto.billing_address_id,
           shipping_address_id: dto.shipping_address_id,
           internal_notes: dto.internal_notes,
-          notes: dto.notes,
+          // Hotfix G — the kitchen reads `orders.notes`; the POS cart note
+          // may only come as `internal_notes` (direct sale, credit).
+          notes: resolvePosOrderNote(dto),
           // Shipping fields (for delivery orders)
           // E.1: preserve the operator's delivery intent. Serialized takeaway
           // is direct_delivery only after strict preflight + transactional

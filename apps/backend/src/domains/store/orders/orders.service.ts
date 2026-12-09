@@ -127,6 +127,10 @@ import { hasLiveDepositAdvance } from './order-flow/utils/deposit-advance-guard.
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { resolveLineDestinations } from './utils/line-destination.loader';
 import { lineConsumesOwnStock } from './utils/resolve-line-destination.util';
+import {
+  carryOverItemNotes,
+  type ItemNotePreviousRow,
+} from './utils/carry-over-item-notes.util';
 import { PromotionEngineService } from '../promotions/promotion-engine/promotion-engine.service';
 import { CouponsService } from '../coupons/coupons.service';
 import {
@@ -3095,7 +3099,13 @@ export class OrdersService {
   async getPaymentReceiptUrl(
     orderId: number,
     paymentId: number,
-  ): Promise<{ url: string; expires_at: string; content_type: string | null }> {
+  ): Promise<{
+    url: string;
+    download_url: string;
+    expires_at: string;
+    content_type: string | null;
+    uploaded_at: string | null;
+  }> {
     const payment = await this.prisma.payments.findFirst({
       where: { id: paymentId, order_id: orderId },
       select: {
@@ -3115,8 +3125,14 @@ export class OrdersService {
     }
 
     const TTL_SECONDS = 300;
-    const [url, head] = await Promise.all([
+    // QUI-1197: `download_url` firma con `Content-Disposition: attachment`
+    // para que «Descargar» guarde el archivo en vez de abrirlo.
+    const extension = /\.([a-z0-9]+)$/i.exec(payment.receipt_s3_key)?.[1] ?? 'pdf';
+    const [url, download_url, head] = await Promise.all([
       this.s3Service.getPresignedUrl(payment.receipt_s3_key, TTL_SECONDS),
+      this.s3Service.getPresignedUrl(payment.receipt_s3_key, TTL_SECONDS, {
+        downloadName: `comprobante-pago-${payment.id}.${extension.toLowerCase()}`,
+      }),
       this.s3Service.headObject(payment.receipt_s3_key),
     ]);
     const expires_at = new Date(
@@ -3127,7 +3143,13 @@ export class OrdersService {
     // (`<img>`) o incrusta como PDF (`<iframe>`/`<embed>`). Se obtiene del HEAD
     // del objeto S3 — no se persiste en BD para no añadir migración. Si el HEAD
     // falla (objeto borrado, red) devolvemos `null` y el frontend cae al PDF.
-    return { url, expires_at, content_type: head?.contentType ?? null };
+    return {
+      url,
+      download_url,
+      expires_at,
+      content_type: head?.contentType ?? null,
+      uploaded_at: payment.receipt_uploaded_at?.toISOString() ?? null,
+    };
   }
 
   async update(id: number, updateOrderDto: UpdateOrderDto) {
@@ -4670,6 +4692,14 @@ export class OrdersService {
         }
       }
 
+      // Hotfix G — the recreated lines keep their kitchen note (KDS,
+      // comanda, production) unless the request sends a new one.
+      const itemNotes = carryOverItemNotes(
+        dto.items,
+        (existingOrder?.order_items ?? []) as ItemNotePreviousRow[],
+        keptByIndex,
+      );
+
       // Create new items — una por una para anidar su `order_item_taxes`
       // (createMany no admite relaciones anidadas).
       for (const [index, item] of dto.items.entries()) {
@@ -4705,6 +4735,7 @@ export class OrdersService {
               : null,
             product_name: item.product_name,
             description: item.description,
+            notes: itemNotes[index],
             variant_sku: item.variant_sku,
             variant_attributes: item.variant_attributes,
             variant_image_url,
@@ -6166,6 +6197,14 @@ export class OrdersService {
         { previous: previousByKey },
       );
 
+      // Hotfix G — the recreated lines keep their kitchen note (KDS,
+      // comanda, production) unless the editor sends a new one.
+      const editorItemNotes = carryOverItemNotes(
+        dto.items,
+        previousItems as ItemNotePreviousRow[],
+        keptByIndex,
+      );
+
       for (const [index, item] of dto.items.entries()) {
         const planned = plannedEditorLines[index];
         const itemData = (() => {
@@ -6233,6 +6272,7 @@ export class OrdersService {
               : null,
             product_name: item.product_name,
             description: item.description,
+            notes: editorItemNotes[index],
             variant_sku: item.variant_sku,
             variant_attributes: item.variant_attributes,
             variant_image_url,

@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
@@ -6,6 +6,7 @@ import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { selectStoreSettings } from '../../../../../core/store/auth/auth.selectors';
+import { registerStoreSwitchReset } from '../../../../../core/utils/store-scoped-cache';
 
 export type SlotBlockedReason =
   | 'lead_time'
@@ -70,9 +71,10 @@ function toLocalDateString(d: Date): string {
  * Pedido, day/slot in Cliente, summary in Envío, where the store's shipping
  * methods are chosen), so the picker state lives here and every section reads
  * the same signals. The state survives closing the checkout modal: it is only
- * dropped by `reset()` (toggle off, charge completed or cart emptied). With the
- * setting off (default) `enabled()` is false, the UI never renders and
- * `schedule()` stays null, so payloads are unchanged.
+ * dropped by `reset()` (toggle off, charge completed, cart emptied or store
+ * switch). With the setting off (default) `enabled()` is false, the UI never
+ * renders and the sale payload never carries `schedule` (see
+ * `PosPaymentService.withSchedule`).
  */
 @Injectable({ providedIn: 'root' })
 export class PosScheduledOrderService {
@@ -118,6 +120,10 @@ export class PosScheduledOrderService {
     this.store.select(selectStoreSettings).pipe(takeUntilDestroyed()).subscribe((s) => {
       this.settings.set((s as StoreSettingsView | null)?.scheduled_orders ?? null);
     });
+    // The choice belongs to the store where it was made: switching store
+    // (in-page, no reload) drops it so it never travels with another store's sale.
+    const unregister = registerStoreSwitchReset(() => this.reset());
+    inject(DestroyRef).onDestroy(unregister);
   }
 
   getAvailability(from: string, to: string): Observable<FulfillmentDay[]> {

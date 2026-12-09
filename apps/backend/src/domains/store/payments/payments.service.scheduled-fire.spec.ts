@@ -600,6 +600,155 @@ describe('PaymentsService fire-to-kitchen vs pedidos programados (QUI-989)', () 
     });
   });
 
+  // Hotfix SCHED_DISABLED (prod, tienda 106): una reserva de servicio no es un
+  // pedido programado. Con la tienda sin pedidos programados, el servicio real
+  // (`createForOrder` → `getEnabledConfig`) rechaza con SCHED_DISABLED.
+  describe('reserva de servicio vs pedidos programados (hotfix SCHED_DISABLED)', () => {
+    const SLOT = { start: '2026-12-09T15:00:00.000Z', end: '2026-12-09T16:00:00.000Z' };
+    const schedDisabled = () =>
+      jest.fn().mockRejectedValue(new VendixHttpException(ErrorCodes.SCHED_DISABLED));
+    const withProducts = (rows: Array<{ id: number; product_type: string }>) => {
+      (prisma as any).products = {
+        findMany: jest.fn(async (args: any) =>
+          // `assertSaleNatureLines` asks for never-sellable rows: none here.
+          args?.select?.product_type ? rows.filter((r) => args.where.id.in.includes(r.id)) : [],
+        ),
+      };
+    };
+    const arrangeOrder = (deliveryType: string) => {
+      jest.spyOn(service as any, 'createOrUpdateOrderFromPos').mockResolvedValue({
+        order: { ...restaurantOrder, customer_id: 77, delivery_type: deliveryType, order_items: [] },
+        hasSerialized: false,
+        promotionsSnapshot: [],
+        appliedPromotions: [],
+        couponInfo: { coupon_id: null, coupon_code: null, discount_amount: 0 },
+        kitchenFire: null,
+        closedSessionId: null,
+      });
+    };
+    const bookingLine = {
+      product_id: 11657,
+      quantity: 1,
+      unit_price: 0,
+      total_price: 0,
+      booking: {
+        station_id: 3,
+        provider_id: 7,
+        date: '2026-12-09',
+        start_time: '10:00',
+        end_time: '11:00',
+        service_location_type: 'shop',
+      },
+    };
+    const productLine = { product_id: 20, quantity: 1, unit_price: 1000, total_price: 1000 };
+
+    it('venta de una reserva con `schedule` y ajuste apagado: se crea sin SCHED_DISABLED ni pedido programado', async () => {
+      arrange(false);
+      arrangeOrder('direct_delivery');
+      withProducts([{ id: 11657, product_type: 'service' }]);
+      const createForOrder = schedDisabled();
+      (service as any).scheduledOrdersService = { createForOrder };
+      const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+      const sale: any = { ...dto(), customer_id: 77, items: [bookingLine], schedule: SLOT };
+
+      await expect(service.processPosPayment(sale, posUser)).resolves.toBeDefined();
+
+      expect(createForOrder).not.toHaveBeenCalled();
+      expect(sale.schedule).toBeUndefined();
+      // The reservation keeps its own delivery: not forced to `pickup`.
+      expect(sale.delivery_type).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('service reservation'));
+    });
+
+    it('servicio SIN reserva con `schedule`: no es una reserva, sigue pasando por pedidos programados', async () => {
+      arrange(true);
+      arrangeOrder('pickup');
+      withProducts([{ id: 11657, product_type: 'service' }]);
+      const createForOrder = jest.fn().mockResolvedValue({});
+      (service as any).scheduledOrdersService = { createForOrder };
+      const { booking: _booking, ...plainServiceLine } = bookingLine;
+
+      await service.processPosPayment(
+        { ...dto(), customer_id: 77, items: [plainServiceLine], schedule: SLOT },
+        posUser,
+      );
+      expect(createForOrder).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ order_id: 10, schedule: SLOT }),
+      );
+    });
+
+    it('venta con una reserva guardada (`booking_ids`) solo de servicios: tampoco pasa por pedidos programados', async () => {
+      arrange(false);
+      arrangeOrder('direct_delivery');
+      withProducts([{ id: 11657, product_type: 'service' }]);
+      const createForOrder = schedDisabled();
+      (service as any).scheduledOrdersService = { createForOrder };
+      jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+      const { booking: _booking, ...savedServiceLine } = bookingLine;
+
+      await expect(
+        service.processPosPayment(
+          { ...dto(), customer_id: 77, items: [savedServiceLine], booking_ids: [55], schedule: SLOT },
+          posUser,
+        ),
+      ).resolves.toBeDefined();
+      expect(createForOrder).not.toHaveBeenCalled();
+    });
+
+    it('venta de productos con `schedule` y ajuste apagado: sigue dando SCHED_DISABLED', async () => {
+      arrange(true);
+      arrangeOrder('pickup');
+      withProducts([{ id: 20, product_type: 'physical' }]);
+      const createForOrder = schedDisabled();
+      (service as any).scheduledOrdersService = { createForOrder };
+
+      await expect(
+        service.processPosPayment(
+          { ...dto(), customer_id: 77, items: [productLine], schedule: SLOT },
+          posUser,
+        ),
+      ).rejects.toMatchObject({ errorCode: 'SCHED_DISABLED' });
+      expect(createForOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it('venta mixta (servicio + producto) con `schedule`: pasa por pedidos programados igual que hoy', async () => {
+      arrange(true);
+      arrangeOrder('pickup');
+      withProducts([
+        { id: 11657, product_type: 'service' },
+        { id: 20, product_type: 'physical' },
+      ]);
+      const createForOrder = jest.fn().mockResolvedValue({});
+      (service as any).scheduledOrdersService = { createForOrder };
+
+      await service.processPosPayment(
+        { ...dto(), customer_id: 77, items: [bookingLine, productLine], schedule: SLOT },
+        posUser,
+      );
+      expect(createForOrder).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ order_id: 10, schedule: SLOT, delivery_type: 'pickup' }),
+      );
+    });
+
+    it('ajuste encendido + productos: agenda con el delivery_type de la orden igual que hoy', async () => {
+      arrange(true);
+      arrangeOrder('pickup');
+      withProducts([{ id: 20, product_type: 'physical' }]);
+      const createForOrder = jest.fn().mockResolvedValue({});
+      (service as any).scheduledOrdersService = { createForOrder };
+      const sale: any = { ...dto(), customer_id: 77, items: [productLine], schedule: SLOT };
+
+      await service.processPosPayment(sale, posUser);
+      expect(sale.delivery_type).toBe('pickup');
+      expect(createForOrder).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ order_id: 10, schedule: SLOT, delivery_type: 'pickup' }),
+      );
+    });
+  });
+
   it('cobrar un pedido programado NO lo manda a cocina', async () => {
     arrange(true);
     await service.processPosPayment(dto(), posUser);

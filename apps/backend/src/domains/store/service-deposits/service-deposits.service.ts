@@ -53,6 +53,13 @@ export interface ServiceDepositReceivedEvent {
   user_id: number | null;
   /** QUI-1159/1195: destination bank account of a transfer deposit (received only); additive. */
   bank_account_id?: number | null;
+  /**
+   * `prepay_reclassification`: a payment the customer already made on the
+   * booking order, taken back as a deposit on a late cancel or a no-show.
+   * Accounting books it like any receipt; the customer is not told about a
+   * new payment. Absent on a real receipt; additive.
+   */
+  origin?: 'prepay_reclassification';
 }
 
 /** Payload of `service_deposit.refunded` (booked DR 2805, CR cash/bank). */
@@ -882,9 +889,10 @@ export class ServiceDepositsService {
     }
     if (order_id == null) return null;
     // A booking scheduled on a sale line (`cart-<line>`: POS sale or order editor, with or without a cash register)
-    // hangs from the SALE order. A consumable deposit is the customer's credit for the attention, never a payment
-    // of that sale (it would show the sale paid twice): it stays in the ledger and becomes a payment of the
-    // attention's account when the station session opens (`moveToOrderInTx`).
+    // hangs from the SALE order. A later deposit never attaches to that sale on its own: the POS sale itself
+    // attaches the deposit it received when it is only the $0 reservation (`attachSaleDepositsInTx`); otherwise it
+    // stays in the ledger and becomes a payment of the attention's account when the station session opens
+    // (`moveToOrderInTx`).
     if (onSaleLine) return null;
     const order = await tx.orders.findFirst({ where: { id: order_id, store_id }, select: { state: true } });
     if (!order || !ACCOUNT_ORDER_STATES.includes(order.state)) return null;

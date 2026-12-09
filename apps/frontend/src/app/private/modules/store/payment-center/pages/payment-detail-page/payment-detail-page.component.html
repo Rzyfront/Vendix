@@ -125,12 +125,24 @@
               }
             </h3>
             @if (d.receipt.url) {
-              <app-receipt-viewer [url]="d.receipt.url" [alt]="'Comprobante · ' + origin(d)" />
+              <app-receipt-viewer [url]="d.receipt.url" [downloadUrl]="d.receipt.download_url ?? null" [alt]="'Comprobante · ' + origin(d)" />
               <p class="mt-2 text-xs text-text-secondary">El comprobante ayuda a encontrar el movimiento, pero no prueba el pago: confírmalo con el aviso o la app de tu banco.</p>
             } @else if (d.receipt.available) {
               <p class="text-sm text-text-secondary">No pudimos generar el enlace del comprobante. Recarga la página para intentarlo de nuevo.</p>
             } @else {
               <p class="text-sm text-text-secondary">Este pago no tiene comprobante.</p>
+            }
+            <!-- QUI-1197: la tienda sube o reemplaza el comprobante (solo pagos de orden) -->
+            @if (canUploadReceipt()) {
+              <div class="mt-3 pt-3 border-t border-border">
+                <app-payment-receipt-upload
+                  [target]="{ kind: 'ref', ref: d.ref }"
+                  [hasReceipt]="d.receipt.available"
+                  (uploaded)="load()"
+                />
+              </div>
+            } @else if (d.source_type === 'payment_request' && !d.receipt.available) {
+              <p class="mt-2 text-xs text-text-secondary">El cliente sube el comprobante de este cobro desde su enlace de pago.</p>
             }
           </app-card>
 

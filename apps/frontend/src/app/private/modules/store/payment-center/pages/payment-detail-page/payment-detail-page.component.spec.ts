@@ -229,4 +229,39 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     const fixture = setup(detail({ order_state: 'created' }));
     expect(fixture.nativeElement.textContent as string).toContain('Creada');
   });
+
+  describe('QUI-1197: subir el comprobante desde Pagos', () => {
+    const uploader = (fixture: ReturnType<typeof setup>) =>
+      (fixture.nativeElement as HTMLElement).querySelector('app-payment-receipt-upload');
+
+    it('pago de orden con permiso de validar: muestra subir/reemplazar', () => {
+      const fixture = setup(detail());
+      expect(uploader(fixture)).not.toBeNull();
+      expect(fixture.componentInstance.canUploadReceipt()).toBeTrue();
+    });
+
+    it('sin permiso de validar: no se puede subir', () => {
+      permissions = ['store:payments:view'];
+      const fixture = setup(detail());
+      expect(uploader(fixture)).toBeNull();
+    });
+
+    it('cobro por enlace: no se sube desde la tienda y lo explica', () => {
+      const fixture = setup(
+        detail({
+          ref: 'payment_request:4',
+          source_type: 'payment_request',
+          source_id: 4,
+          receipt: { available: false, url: null, expires_in_seconds: null, uploaded_at: null },
+        }),
+      );
+      expect(uploader(fixture)).toBeNull();
+      expect(fixture.nativeElement.textContent).toContain('El cliente sube el comprobante de este cobro desde su enlace de pago.');
+    });
+
+    it('pago anulado: no recibe comprobante', () => {
+      const fixture = setup(detail({ state: 'cancelled' }));
+      expect(uploader(fixture)).toBeNull();
+    });
+  });
 });

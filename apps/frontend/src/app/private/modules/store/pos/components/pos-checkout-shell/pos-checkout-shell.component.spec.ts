@@ -1336,6 +1336,30 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(payStub().reservationContext()).toEqual({ hasBooking: true });
       });
 
+      // Hotfix SCHED_DISABLED: una reserva de servicio no es un pedido programado.
+      it('con pedidos programados encendidos, una reserva no ofrece «Programar para más tarde»', () => {
+        scheduledMock.enabled.set(true);
+        withBooking({ service_location_type: 'shop' });
+        fixture.detectChanges();
+
+        expect(component.serviceReservationSale()).toBeTrue();
+        expect(fixture.nativeElement.querySelector('.sched-zone')).toBeNull();
+      });
+
+      it('una programación que quedó activa se descarta y la reserva vuelve a su carril', () => {
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        const before = scheduledMock.resetCalls;
+        withBooking({ service_location_type: 'shop' });
+        fixture.detectChanges();
+
+        expect(scheduledMock.resetCalls).toBeGreaterThan(before);
+        expect(scheduledMock.active()).toBeFalse();
+        expect(component.scheduledActive()).toBeFalse();
+        expect(component.entregaChoice()).toBe('llevar');
+        expect(component.primaryCta().label).not.toBe('Programar pedido');
+      });
+
       it('la modalidad la define el servicio: a domicilio → envío, en el local → sin envío', () => {
         withBooking({ service_location_type: 'home' });
         expect(component.entregaChoice()).toBe('enviar');
@@ -2177,6 +2201,30 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       shippingAddressId: 1, shippingCost: 100, shippingRateId: 2 });
     return { state, update, error, ship };
   };
+
+  // Hotfix G — «Cobrar» en modo edición guarda por el editor: la nota de cada
+  // línea viaja en `notes` (vacía la borra) y no se copia a `description`.
+  it('hotfix G: el editor recibe la nota editada de cada línea en `notes`, sin duplicarla en `description`', () => {
+    const { state, update } = prepareShippingEdit();
+    fixture.componentRef.setInput('cartState', {
+      ...state,
+      items: [
+        { itemType: 'product', product: { id: '7', name: 'Hamburguesa' }, notes: ' con cebolla\nsin tomate ',
+          quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 },
+        { itemType: 'product', product: { id: '8', name: 'Papas' },
+          quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 },
+      ],
+    });
+    fixture.detectChanges();
+
+    component.onPrimaryConfirm();
+
+    expect(update).toHaveBeenCalledTimes(1);
+    const items = update.calls.mostRecent().args[1].items;
+    expect(items[0].notes).toBe('con cebolla\nsin tomate');
+    expect(items[0].description).toBeNull();
+    expect(items[1].notes).toBe('');
+  });
 
   it('omits synthetic custom cart ids from the editor request for a reopened shipping draft', () => {
     const { state, update } = prepareShippingEdit();

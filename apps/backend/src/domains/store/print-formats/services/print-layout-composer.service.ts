@@ -165,6 +165,20 @@ export class PrintLayoutComposerService {
       }
     }
 
+    // Hotfix G — "todas las notas llegan a cocina": si la plantilla de la
+    // comanda no tiene (o tiene apagada) la sección de notas, la nota de la
+    // orden y la de la mesa se agregan al final igual. Sin nota no se pinta
+    // nada.
+    if (
+      mode !== 'tokenized' &&
+      data.document?.is_kitchen_ticket === true &&
+      !rendered.some((r) => r.section?.type === 'custom_notes')
+    ) {
+      const fallbackSection = { id: 'sec_kitchen_notes', type: 'custom_notes' };
+      const notesHtml = this.renderNotesSection(fallbackSection, data, mode);
+      if (notesHtml) rendered.push({ section: fallbackSection, html: notesHtml });
+    }
+
     // CP-REFUND-FLOW-REDESIGN paso 9b — sección Reembolsos ADITIVA en la
     // reimpresión. Solo `pos-sale-ticket` y `sales-order-invoice` publican
     // `custom_variables.refunds` (paso 9), así que la presencia del dato ES el
@@ -1034,11 +1048,14 @@ export class PrintLayoutComposerService {
 
     const showSku = section.show_sku !== false;
     const showVariantAttr = section.show_variant_attributes !== false;
-    const showNotes = section.show_notes !== false;
-    const showItemDiscounts = section.show_item_discounts !== false;
-    const showItemTaxes = section.show_item_taxes !== false;
     // Solo la comanda de cocina pinta el empaque por plato.
     const isKitchen = data.document?.is_kitchen_ticket === true;
+    // Hotfix G — en la comanda la nota del plato SIEMPRE sale: apagar
+    // «mostrar notas» en la plantilla no puede ocultarle al cocinero lo que
+    // pidió el cliente.
+    const showNotes = isKitchen || section.show_notes !== false;
+    const showItemDiscounts = section.show_item_discounts !== false;
+    const showItemTaxes = section.show_item_taxes !== false;
 
     let tbodyRows = '';
     if (mode === 'tokenized') {
@@ -1112,7 +1129,9 @@ export class PrintLayoutComposerService {
                     if (showNotes && item.notes) {
                       const cleanNote = stripBookingMarker(item.notes);
                       if (cleanNote) {
-                        sublines += `<br><small class="item-note">Nota: ${this.compiler.escapeHtml(cleanNote)}</small>`;
+                        // Hotfix G — en la comanda la nota se lee grande y en negrita.
+                        const noteClass = isKitchen ? 'item-note item-note--kitchen' : 'item-note';
+                        sublines += `<br><small class="${noteClass}">Nota: ${this.compiler.escapeHtml(cleanNote)}</small>`;
                       }
                     }
                     if (showItemDiscounts && item.discount_amount && Number(item.discount_amount) > 0) {
@@ -2331,9 +2350,21 @@ export class PrintLayoutComposerService {
    * sin nota no saque un recuadro vacío.
    */
   private renderNotesSection(section: any, data: StandardPrintDataModel, mode: 'dummy' | 'tokenized' = 'dummy'): string {
-    if ((section.fields || []).length > 0) {
+    // Hotfix G — en la comanda la nota de la orden y la de la mesa siempre
+    // salen con su rótulo y sus saltos de línea, aunque la plantilla traiga
+    // `fields` del editor (la ruta genérica podía omitirlas o aplanarlas).
+    // Los demás campos que la tienda configuró en la sección se respetan.
+    const isKitchenPrint =
+      mode !== 'tokenized' && data.document?.is_kitchen_ticket === true;
+    const configuredFields = (section.fields || []) as Array<{ key?: string }>;
+    if (configuredFields.length > 0 && !isKitchenPrint) {
       return this.renderGenericFieldsSection(section, data, mode);
     }
+    const ownedKeys = new Set(['document.notes', 'document.table_note', 'document.terms_and_conditions']);
+    const storeFields = configuredFields.filter((f) => !ownedKeys.has(String(f.key ?? '')));
+    const storeFieldsHtml = storeFields.length
+      ? this.renderGenericFieldsSection({ ...section, fields: storeFields }, data, mode)
+      : '';
 
     const doc = data.document || ({} as any);
     const notes = doc.notes;
@@ -2342,7 +2373,7 @@ export class PrintLayoutComposerService {
     const tableNote =
       mode !== 'tokenized' && doc.is_kitchen_ticket === true ? doc.table_note : undefined;
 
-    if (mode !== 'tokenized' && !notes && !terms && !tableNote) return '';
+    if (mode !== 'tokenized' && !notes && !terms && !tableNote) return storeFieldsHtml;
 
     const blocks: string[] = [];
     const notesLabel =
@@ -2374,14 +2405,14 @@ export class PrintLayoutComposerService {
       );
     }
 
-    if (blocks.length === 0) return '';
+    if (blocks.length === 0) return storeFieldsHtml;
 
     // El `section.title` de la plantilla NO se pinta aquí: la sembrada se
     // llama "Términos y Condiciones", que es exactamente la etiqueta del
     // segundo bloque, y usarla como encabezado dejaba el título repetido dos
     // veces y rotulaba la nota del cliente como si fuera la letra pequeña.
     // Cada bloque lleva su propia etiqueta, que es lo que el lector necesita.
-    return `<div class="print-section section-notes" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${blocks.join('')}</div>`;
+    return `${storeFieldsHtml}<div class="print-section section-notes" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${blocks.join('')}</div>`;
   }
 
   /**
@@ -2737,6 +2768,18 @@ export class PrintLayoutComposerService {
       font-weight: 600;
       color: ${primaryColor};
     }
+    /* Hotfix G — nota del ítem para cocina (comanda y tickets): conserva los
+       saltos de línea que escribió el mesero, parte textos largos sin
+       espacios al ancho del papel (la regla global de overflow-wrap) y se lee
+       al tamaño de la base, no como letra menuda de <small>. */
+    .item-note {
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+    }
+    .item-note--kitchen {
+      font-size: ${fontSize}pt;
+      font-weight: 700;
+    }
     /* [tirilla-80mm-negro] — color de las sublíneas de ítem y del placeholder
        de tabla vacía: antes vivían pegados al atributo style del elemento,
        lo que le habría exigido !important al bloque de negro de rollo (ver
@@ -2965,6 +3008,7 @@ export class PrintLayoutComposerService {
     body.print-roll .section-label,
     body.print-roll .party-title,
     body.print-roll .dt-section-label,
+    body.print-roll .item-note--kitchen,
     body.print-roll th {
       font-weight: 700 !important;
     }

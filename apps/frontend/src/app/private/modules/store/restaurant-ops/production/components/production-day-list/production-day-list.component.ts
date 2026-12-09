@@ -298,7 +298,7 @@ const NO_TIME_KEY = 'no-time';
                             data-testid="day-card-order-note"
                           >
                             <app-icon name="sticky-note" [size]="14" class="mt-0.5 shrink-0 text-warning" />
-                            <p class="min-w-0 whitespace-pre-wrap text-text-primary">
+                            <p class="vx-note-text text-text-primary">
                               <span class="font-semibold">Nota de la orden:</span> {{ orderNote }}
                             </p>
                           </div>
@@ -323,6 +323,13 @@ const NO_TIME_KEY = 'no-time';
                                         · {{ po.plant_name }}
                                       }
                                     </span>
+                                    <!-- Hotfix G: each line note of the sale, always visible. -->
+                                    @for (itemNote of po.item_notes ?? []; track $index) {
+                                      <span
+                                        class="vx-note-text mt-1 block rounded-md border-l-[3px] border-warning bg-warning/10 px-2 py-1 text-xs font-medium text-text-primary"
+                                        data-testid="day-card-item-note"
+                                      >Nota: {{ itemNote }}</span>
+                                    }
                                   </button>
                                   <app-badge [variant]="orderBadgeVariant(po.status)" size="xs">
                                     {{ orderStatusLabel(po.status) }}
