@@ -25,7 +25,7 @@ import {
  */
 const MIGRATION = resolve(
   __dirname,
-  '../../../../prisma/migrations/20270303090100_templates_unified/migration.sql',
+  '../../../../prisma/migrations/20270305090100_templates_unified/migration.sql',
 );
 const sql = readFileSync(MIGRATION, 'utf8');
 const executable = sql.replace(/--[^\n]*/g, '');
@@ -106,7 +106,7 @@ describe('QUI-1199 · templatesPermissionsImpliedBy (D90)', () => {
   });
 });
 
-describe('migration 20270303090100_templates_unified', () => {
+describe('migration 20270305090100_templates_unified', () => {
   it('declares its data impact and never deletes, updates, drops, truncates or cascades', () => {
     expect(sql).toContain('-- DATA IMPACT:');
     // FK actions and quoted permission names are not statements.
