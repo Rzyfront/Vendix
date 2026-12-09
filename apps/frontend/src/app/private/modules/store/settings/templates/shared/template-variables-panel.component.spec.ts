@@ -65,7 +65,7 @@ const EMAIL_CATALOG: TemplateVariableCatalog = {
       [issues]="issues()"
       [hiddenIssueCount]="hidden()"
       [issuesSelectable]="selectable()"
-      [fieldLabels]="{ subject: 'Asunto' }"
+      [fieldLabels]="{ subject: 'Asunto', body_html: 'Contenido del correo' }"
       [noTargetHint]="noTargetHint()"
       (selected)="selected.push($event)"
       (issueSelected)="picked.push($event)"
@@ -219,6 +219,22 @@ describe('TemplateVariablesPanelComponent (QUI-1199 P8)', () => {
 
     (root().querySelector('[data-testid="template-variable-issue-orden.numero_malo"]') as HTMLButtonElement).click();
     expect(host().picked[0].key).toBe('orden.numero_malo');
+  });
+
+  it('en el contenido compilado del correo nombra la variable en un texto seleccionable y no cita línea ni columna', async () => {
+    await setup();
+    host().channel.set('email');
+    host().issues.set([
+      { key: 'orden.numero_malo', field: 'body_html', index: 0, line: 34, column: 7, message: 'La variable «orden.numero_malo» no existe para este formato.' },
+    ]);
+    await settle();
+
+    const place = root().querySelector('[data-testid="template-variables-issues"]')!;
+    expect(place.textContent).toContain('Contenido del correo');
+    expect(place.textContent).not.toContain('línea');
+    const token = place.querySelector('[data-testid="template-variable-issue-token"]') as HTMLElement;
+    expect(token.textContent?.trim()).toBe('{{orden.numero_malo}}');
+    expect(token.className).toContain('select-all');
   });
 
   it('H10 · una variable heredada se muestra como aviso, no como error', async () => {

@@ -73,12 +73,18 @@ import { TemplateVariablesService } from './template-variables.service';
                     (click)="issueSelected.emit(issue)"
                   >
                     {{ issue.message }}
-                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
+                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}
+                    @if (issueToken(issue); as token) {
+                      <code class="select-all rounded bg-surface px-1 font-mono" data-testid="template-variable-issue-token">{{ token }}</code>
+                    }</span>
                   </button>
                 } @else {
                   <p class="px-2 py-1 text-xs text-text-primary" [attr.data-testid]="'template-variable-issue-' + issue.key">
                     {{ issue.message }}
-                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
+                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}
+                    @if (issueToken(issue); as token) {
+                      <code class="select-all rounded bg-surface px-1 font-mono" data-testid="template-variable-issue-token">{{ token }}</code>
+                    }</span>
                   </p>
                 }
               </li>
@@ -108,12 +114,18 @@ import { TemplateVariablesService } from './template-variables.service';
                     (click)="issueSelected.emit(issue)"
                   >
                     {{ issue.message }}
-                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
+                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}
+                    @if (issueToken(issue); as token) {
+                      <code class="select-all rounded bg-surface px-1 font-mono" data-testid="template-variable-issue-token">{{ token }}</code>
+                    }</span>
                   </button>
                 } @else {
                   <p class="px-2 py-1 text-xs text-text-primary" [attr.data-testid]="'template-variable-legacy-' + issue.key">
                     {{ issue.message }}
-                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
+                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}
+                    @if (issueToken(issue); as token) {
+                      <code class="select-all rounded bg-surface px-1 font-mono" data-testid="template-variable-issue-token">{{ token }}</code>
+                    }</span>
                   </p>
                 }
               </li>
@@ -354,7 +366,14 @@ export class TemplateVariablesPanelComponent {
     const field = this.fieldLabels()[issue.field] ?? issue.field;
     // WhatsApp binds data to numbered parameters: there is no text position.
     if (this.channel() === 'whatsapp') return field;
+    // The email body is checked as compiled HTML: its line and column mean nothing to the person.
+    if (this.issueToken(issue)) return field;
     return `${field} · línea ${issue.line}, columna ${issue.column}`;
+  }
+
+  /** The variable as typed, selectable so it can be found in the design; only where there is no usable position. */
+  protected issueToken(issue: TemplateVariableIssue): string {
+    return this.channel() === 'email' && issue.field === 'body_html' ? `{{${issue.key}}}` : '';
   }
 
   protected pick(variable: TemplateVariable): void {
