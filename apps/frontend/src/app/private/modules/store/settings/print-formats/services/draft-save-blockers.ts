@@ -2,6 +2,13 @@ import {
   PrintFormatDefinition,
   PrintFormatType,
 } from '../../../../../../core/models/print-formats.model';
+import {
+  fiscalMisplacedImageSectionIds,
+  isFiscalPrintFormat,
+  PRINT_FISCAL_IMAGE_BETWEEN_MESSAGE,
+  PRINT_FISCAL_WATERMARK_MAX_OPACITY,
+  PRINT_IMAGE_SECTION_TYPE,
+} from '../../../../../../core/lib/print-image';
 
 /**
  * QUI-1199 (E-P6, E-P8): reglas que el backend exige al guardar un formato y
@@ -9,7 +16,8 @@ import {
  * no se puede guardar en lugar de devolver un 422 genérico. Espejo de
  * `PF/schemas/ajv-instance.ts` (columnas suman 100) y de
  * `PF/services/print-fiscal-validator.service.ts#assertSaveCompliance`
- * (leyenda no fiscal del ticket POS).
+ * (leyenda no fiscal del ticket POS). QUI-1200 (D10): también las reglas de
+ * imágenes de los formatos fiscales (`fiscalImageViolations`).
  */
 
 export const POS_DISCLAIMER_REQUIRED_MESSAGE =
@@ -60,6 +68,39 @@ export function collectDraftSaveBlockers(
       usesCustomTemplate(definition)
         ? `${POS_DISCLAIMER_REQUIRED_MESSAGE} Incluye {{document.non_fiscal_disclaimer}} en tu plantilla personalizada.`
         : POS_DISCLAIMER_REQUIRED_MESSAGE,
+    );
+  }
+  if (isFiscalPrintFormat(formatType)) blockers.push(...fiscalImageBlockers(definition));
+  return blockers;
+}
+
+/**
+ * QUI-1200 (D10, r2 H2) — mirror of the backend `fiscalImageViolations`: an
+ * inline image between the mandatory fiscal data (it would move the CUFE or
+ * the QR, so it is not printed and the save answers 422) and a watermark above
+ * 15 % (Vex or an old definition can bring one; the slider already stops at 15).
+ */
+function fiscalImageBlockers(definition: PrintFormatDefinition): string[] {
+  const blockers: string[] = [];
+  const misplaced = new Set(fiscalMisplacedImageSectionIds(definition));
+  if (misplaced.size > 0) {
+    const names = (definition.sections ?? [])
+      .filter((section) => misplaced.has(section.id))
+      .map((section) => `«${section.title?.trim() || 'Imagen'}»`)
+      .join(', ');
+    blockers.push(`${PRINT_FISCAL_IMAGE_BETWEEN_MESSAGE} Mueve ${names} en la pestaña Bloques.`);
+  }
+  const tooOpaque = (definition.sections ?? []).some(
+    (section) =>
+      section.enabled &&
+      section.type === PRINT_IMAGE_SECTION_TYPE &&
+      section.image?.mode === 'watermark' &&
+      typeof section.image.opacity === 'number' &&
+      section.image.opacity > PRINT_FISCAL_WATERMARK_MAX_OPACITY,
+  );
+  if (tooOpaque) {
+    blockers.push(
+      `En documentos fiscales la contramarca va con una opacidad máxima de ${PRINT_FISCAL_WATERMARK_MAX_OPACITY} %, para que el CUFE, el QR y los datos obligatorios se lean.`,
     );
   }
   return blockers;

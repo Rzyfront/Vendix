@@ -181,7 +181,12 @@ export class PrintLayoutComposerService {
       : new Set();
 
     for (const section of sortedSections) {
-      if (misplacedImages.has(section)) continue;
+      if (misplacedImages.has(section)) {
+        // r2 H2 — the editor's preview says why the image is not drawn (the
+        // box is hidden on paper), so it never looks like it was deleted.
+        if (images?.preview) rendered.push({ section, html: this.renderMisplacedImagePlaceholder(section) });
+        continue;
+      }
       const sectionHtml = this.renderSection(section, definition, data, mode, tz, images);
       if (sectionHtml) {
         rendered.push({ section, html: this.applySectionStyle(section, sectionHtml) });
@@ -548,6 +553,16 @@ export class PrintLayoutComposerService {
       : '';
     const imgStyle = `width: ${width}; height: auto; max-width: 100%${fiscalCap}; opacity: ${resolvePrintImageOpacity(block)}`;
     return `<div class="print-section vx-image" data-section-id="${sectionId}" style="text-align: ${align};"><img src="${this.compiler.escapeHtml(url)}" alt="${alt}" style="${imgStyle};" /></div>`;
+  }
+
+  /**
+   * QUI-1200 (r2 H2) — preview-only box of an inline image placed between the
+   * mandatory fiscal sections: it is not printed (D10) and the editor blocks
+   * saving it; the box keeps the block visible and selectable meanwhile.
+   */
+  private renderMisplacedImagePlaceholder(section: { id?: string }): string {
+    const sectionId = this.compiler.escapeHtml(section.id || 'image');
+    return `<div class="print-section vx-image vx-image-missing vx-image-misplaced" data-section-id="${sectionId}"><div class="vx-image-placeholder">Fuera de lugar en documento fiscal: muévela antes o después de los datos fiscales</div></div>`;
   }
 
   /** First enabled watermark block of a section-composed definition (one per format, D5). */

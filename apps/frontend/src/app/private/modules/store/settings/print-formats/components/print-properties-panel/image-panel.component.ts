@@ -36,6 +36,7 @@ import {
   PRINT_WATERMARK_DEFAULT_OPACITY,
   PRINT_WATERMARK_MAX_OPACITY,
   isFiscalPrintFormat,
+  fiscalMisplacedImageSectionIds,
   renumberPrintSections,
 } from '../../../../../../../core/lib/print-image';
 import { PrintImageItem, PrintImagesService } from '../../services/print-images.service';
@@ -439,6 +440,8 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
             <p class="text-xs leading-relaxed text-text-secondary">
               @if (isWatermark()) {
                 Documento fiscal: la contramarca va como máximo al {{ fiscalWatermarkMax }} % y el CUFE, el QR y los datos obligatorios quedan sobre fondo blanco.
+              } @else if (misplacedInFiscal()) {
+                <span class="font-medium text-error" role="alert" data-testid="print-image-misplaced">Esta imagen está entre los datos fiscales: no se imprime y no podrás guardar hasta moverla antes o después de ellos desde la pestaña Bloques.</span>
               } @else {
                 Documento fiscal: la imagen va antes de los datos fiscales o después de ellos, nunca en medio. Ordénala desde la pestaña Bloques.
               }
@@ -557,6 +560,11 @@ export class PrintImagePanelComponent {
 
   readonly isWatermark = computed(() => this.image().mode === 'watermark');
   readonly isFiscal = computed(() => isFiscalPrintFormat(this.formatType()));
+
+  /** QUI-1200 (D10, r2 H2) — this inline image sits between the mandatory fiscal data. */
+  readonly misplacedInFiscal = computed(
+    () => this.isFiscal() && fiscalMisplacedImageSectionIds(this.definition()).includes(this.sectionId()),
+  );
   readonly isRoll = computed(() => !!this.definition().paper?.is_roll);
 
   /**

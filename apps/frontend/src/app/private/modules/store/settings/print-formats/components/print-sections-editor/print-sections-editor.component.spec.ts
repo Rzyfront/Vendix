@@ -31,6 +31,7 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
   let rejectNext: boolean;
   let selectElement: jasmine.Spy;
   let galleryAllowed: WritableSignal<boolean>;
+  let misplaced: WritableSignal<ReadonlySet<string>>;
 
   beforeEach(async () => {
     draft = signal<PrintFormatDefinition | null>(definition());
@@ -38,10 +39,12 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
     rejectNext = false;
     selectElement = jasmine.createSpy('selectElement');
     galleryAllowed = signal(true);
+    misplaced = signal<ReadonlySet<string>>(new Set());
     // Same contract as the facade: the updater gets a copy, the result replaces the draft.
     const facade = {
       draftDefinition: draft,
       galleryImagesAllowed: galleryAllowed,
+      fiscalMisplacedImageIds: misplaced,
       selectElement,
       updateDraftDefinition: (updater: (current: PrintFormatDefinition) => PrintFormatDefinition): boolean => {
         // A refusal (the POS legend) leaves the draft untouched and tells the caller.
@@ -213,6 +216,19 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
       expect(root().querySelector('[role="menu"]')).toBeNull();
       expect(byTestId(`print-image-summary-${added.id}`).textContent).toContain('Sin imagen elegida');
       expect(byTestId(`print-section-${added.id}`).textContent).toContain('Imagen');
+    });
+
+    it('marca el bloque Imagen que quedó entre los datos fiscales (r2 H2)', async () => {
+      fixture.componentInstance.addImageBlock();
+      await settle();
+      const added = draft()!.sections[draft()!.sections.length - 1];
+      expect(byTestId(`print-image-misplaced-${added.id}`)).toBeNull();
+
+      misplaced.set(new Set([added.id]));
+      await settle();
+      const mark = byTestId(`print-image-misplaced-${added.id}`);
+      expect(mark.getAttribute('role')).toBe('alert');
+      expect(mark.textContent).toContain('Está entre los datos fiscales');
     });
 
     it('en una plantilla de la organización la imagen nueva arranca con el logo de la tienda (D8)', async () => {

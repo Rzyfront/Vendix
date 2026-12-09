@@ -57,3 +57,61 @@ export function printImageFileProblem(file: Pick<File, 'type' | 'size'>): string
 export function renumberPrintSections<T extends { order?: number }>(sections: readonly T[]): T[] {
   return sections.map((section, index) => ({ ...section, order: index + 1 }));
 }
+
+/** Section types that hold the mandatory DIAN data (backend `FISCAL_MANDATORY_SECTION_TYPES`). */
+export const PRINT_FISCAL_MANDATORY_SECTION_TYPES: ReadonlySet<string> = new Set([
+  'fiscal_header',
+  'header',
+  'fiscal_cufe_box',
+  'document_info',
+  'fiscal_qr_section',
+  'items_table',
+  'totals_summary',
+]);
+
+/** Same text the backend answers on save (`FISCAL_IMAGE_BETWEEN_MESSAGE`). */
+export const PRINT_FISCAL_IMAGE_BETWEEN_MESSAGE =
+  'En documentos fiscales las imágenes van antes de los datos fiscales o después de ellos, nunca en medio.';
+
+interface FiscalOrderedSection {
+  id?: unknown;
+  type?: unknown;
+  enabled?: unknown;
+  order?: unknown;
+  image?: { mode?: unknown } | null;
+}
+
+/**
+ * QUI-1200 (D10, r2 H2) — ids of the enabled inline «Imagen» blocks that
+ * would print between the first and the last enabled mandatory fiscal
+ * section. Mirror of the backend `fiscalMisplacedImageSectionIds` (same
+ * order: enabled sections, stable sort by `order`): the backend rejects them
+ * on save and does not print them, so the editor flags them first. Apply it
+ * only to fiscal formats (`isFiscalPrintFormat`).
+ */
+export function fiscalMisplacedImageSectionIds(
+  definition: { custom_template?: unknown; sections?: unknown } | null | undefined,
+): string[] {
+  if (!definition) return [];
+  const { custom_template, sections } = definition;
+  if (typeof custom_template === 'string' && custom_template.trim().length > 0) return [];
+  if (!Array.isArray(sections)) return [];
+  const ordered = (sections as FiscalOrderedSection[])
+    .filter((section) => !!section && typeof section === 'object' && section.enabled)
+    .sort((a, b) => ((a.order as number) || 0) - ((b.order as number) || 0));
+  const mandatory = ordered
+    .map((section, index) => (PRINT_FISCAL_MANDATORY_SECTION_TYPES.has(section.type as string) ? index : -1))
+    .filter((index) => index >= 0);
+  if (mandatory.length < 2) return [];
+  const first = mandatory[0];
+  const last = mandatory[mandatory.length - 1];
+  return ordered
+    .filter(
+      (section, index) =>
+        index > first &&
+        index < last &&
+        section.type === PRINT_IMAGE_SECTION_TYPE &&
+        section.image?.mode !== 'watermark',
+    )
+    .map((section, index) => (typeof section.id === 'string' && section.id ? section.id : `image_${index + 1}`));
+}

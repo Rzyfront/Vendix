@@ -310,6 +310,19 @@ describe('PrintImagePanelComponent (QUI-1200 P9)', () => {
     expect(byTestId('print-image-fiscal-note')!.textContent).toContain('nunca en medio');
   });
 
+  it('en un documento fiscal, la imagen puesta entre los datos fiscales dice que no se imprime ni deja guardar (r2 H2)', async () => {
+    const between = definition([
+      { id: 'sec_items', type: 'items_table', title: 'Ítems', enabled: true, order: 10 } as PrintSectionDefinition,
+      imageSection('img_a', { source: 'media', media_id: 7 }, 1),
+    ]);
+    await setup(between, 'img_a', 'fiscal_electronic_invoice');
+    expect(byTestId('print-image-misplaced')!.textContent).toContain('no se imprime y no podrás guardar');
+
+    fixture.componentRef.setInput('formatType', 'quotation');
+    await settle();
+    expect(byTestId('print-image-misplaced')).toBeNull();
+  });
+
   it('un documento no fiscal no muestra avisos fiscales', async () => {
     await setup(definition([imageSection('img_a', { source: 'media', media_id: 7 })]), 'img_a', 'pos_sale_ticket');
     expect(byTestId('print-image-fiscal-note')).toBeNull();

@@ -154,10 +154,17 @@ describe('QUI-1200 P7 · protección fiscal en el compositor', () => {
     },
   );
 
-  it('la vista previa tampoco muestra la imagen en medio (vista previa = impresión)', () => {
+  it('la vista previa no dibuja la imagen en medio: deja un recuadro que dice por qué y no sale en papel (r2 H2)', () => {
     const def = invoice('letter', [signature('img_medio', 25)]);
     const preview = composer.compose(def, data, 'dummy', undefined, { ...fiscalContext, preview: true });
-    expect(preview).not.toContain('data-section-id="img_medio"');
+    const box = preview.match(/<div class="print-section vx-image vx-image-missing vx-image-misplaced" data-section-id="img_medio">[\s\S]*?<\/div><\/div>/);
+    expect(box).not.toBeNull();
+    expect(box![0]).toContain('Fuera de lugar en documento fiscal');
+    expect(box![0]).not.toContain('<img');
+    expect(preview).not.toContain(SIGNATURE_URL);
+    expect(preview).toContain('@media print { .vx-image-missing { display: none; } }');
+    // The fiscal block keeps its order around the box.
+    expect(printedOrder(preview)).toEqual(['sec_header', 'sec_cufe', 'img_medio', 'sec_items', 'sec_taxes', 'sec_totals', 'sec_qr', 'sec_footer']);
   });
 
   it.each<[Paper, number]>([
@@ -279,7 +286,7 @@ describe('QUI-1200 P7 · protección fiscal en el gateway (impresión = vista pr
       expect(printed).toMatch(/<img class="vx-watermark"[^>]*opacity: 0\.15;/);
       expect(printed).toContain(OPAQUE_RULE);
       const preview = (await service.preview(STORE_ID, format as print_format_type_enum, undefined, DOCUMENT_ID)).html;
-      expect(preview).not.toContain('data-section-id="img_medio"');
+      expect(preview).toContain('vx-image-misplaced" data-section-id="img_medio"');
       expect(preview).toContain(OPAQUE_RULE);
     },
   );

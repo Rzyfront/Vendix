@@ -20,6 +20,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { TemplateSaveRequestOptions } from '../../../../../../shared/constants/templates-module.constant';
 import { PrintAnnexValidatorService } from './print-annex-validator.service';
+import { fiscalMisplacedImageSectionIds, isFiscalPrintFormat } from '../../../../../../core/lib/print-image';
 import { preparePosSaleTicketDraft, sortSectionsByOrder } from './section-field-catalog';
 import {
   POS_DISCLAIMER_REQUIRED_MESSAGE,
@@ -188,6 +189,17 @@ export class PrintFormatsFacade {
     const draft = this.draftDefinition();
     if (!formatType || !draft) return [];
     return collectDraftSaveBlockers(formatType, draft);
+  });
+
+  /**
+   * QUI-1200 (D10, r2 H2) — ids of the «Imagen» blocks of a fiscal draft that
+   * sit between the mandatory fiscal data: not printed, and saving is blocked
+   * (`saveBlockers`) until they move. Bloques marks them.
+   */
+  readonly fiscalMisplacedImageIds = computed<ReadonlySet<string>>(() => {
+    const draft = this.draftDefinition();
+    if (!draft || !isFiscalPrintFormat(this.editorFormatType())) return new Set();
+    return new Set(fiscalMisplacedImageSectionIds(draft));
   });
 
   readonly annexValidation = computed<PrintAnnexValidationSummary | null>(() => {

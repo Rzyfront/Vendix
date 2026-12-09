@@ -272,6 +272,12 @@ import {
                 @if (section.type === imageType) {
                   <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-secondary/40 p-2.5" [attr.data-testid]="'print-image-summary-' + section.id">
                     <span class="text-xs text-text-secondary">{{ imageSummary(section) }}</span>
+                    @if (facade.fiscalMisplacedImageIds().has(section.id)) {
+                      <p class="flex w-full items-start gap-1.5 text-xs text-error" role="alert" [attr.data-testid]="'print-image-misplaced-' + section.id">
+                        <app-icon name="alert-triangle" [size]="12" class="mt-0.5 shrink-0"></app-icon>
+                        Está entre los datos fiscales: no se imprime ni deja guardar. Muévela antes o después de ellos.
+                      </p>
+                    }
                     <button
                       type="button"
                       class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-border bg-surface px-3 text-xs font-medium text-text-primary hover:bg-surface-hover cursor-pointer"
