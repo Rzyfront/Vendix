@@ -208,6 +208,9 @@ describe('Configuración → Plantillas — rutas (QUI-1199)', () => {
       ['/admin/marketing/email-templates/new', '/admin/settings/templates/email/new'],
       ['/admin/marketing/email-templates/42', '/admin/settings/templates/email/42'],
       ['/admin/marketing/email-templates/42?vista=codigo#asunto', '/admin/settings/templates/email/42?vista=codigo#asunto'],
+      // r6 H20 · a sub-path of an old template link no longer ends in 404.
+      ['/admin/marketing/email-templates/42/edit', '/admin/settings/templates/email/42'],
+      ['/admin/marketing/email-templates/42/preview?x=1', '/admin/settings/templates/email/42?x=1'],
       ['/admin/customers/whatsapp-templates', '/admin/settings/templates/whatsapp'],
       ['/admin/customers/whatsapp-templates?estado=PENDING', '/admin/settings/templates/whatsapp?estado=PENDING'],
     ];
