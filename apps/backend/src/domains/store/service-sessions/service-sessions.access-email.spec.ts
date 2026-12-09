@@ -17,6 +17,9 @@ function build(templated: { sent: boolean; provider_message_id?: string } | null
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       findFirst: jest.fn().mockResolvedValue({ id: 9, recipient: 'ana@shop.co' }),
     },
+    service_sessions: {
+      findFirst: jest.fn().mockResolvedValue({ booking_id: 31, booking: { customer_id: 12 } }),
+    },
     domain_settings: { findFirst: jest.fn().mockResolvedValue({ hostname: 'tienda.test' }) },
     stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Taller Sol' }) },
   };
@@ -56,7 +59,7 @@ function build(templated: { sent: boolean; provider_message_id?: string } | null
       sendAccessEmailAttempt(storeId: number, issued: typeof ISSUED): Promise<string>;
     }).sendAccessEmailAttempt(STORE, ISSUED);
   const finalUpdate = () => prisma.service_session_email_deliveries.updateMany.mock.calls.at(-1)?.[0];
-  return { attempt, email, customerFlows, finalUpdate };
+  return { attempt, email, customerFlows, finalUpdate, prisma };
 }
 
 describe('ServiceSessionsService — access email with the store template (QUI-1196 §4.5)', () => {
@@ -69,7 +72,8 @@ describe('ServiceSessionsService — access email with the store template (QUI-1
       storeId: STORE,
       flow_key: 'service_session_link',
       recipient: { email: 'ana@shop.co' },
-      context: { extra: { service_session: { url: URL_SENT } } },
+      // The booking of the session and its customer fill the tokens the flow offers.
+      context: { customer_id: 12, booking_id: 31, extra: { service_session: { url: URL_SENT } } },
       // QUI-1198: recorded in the inbox without the private link.
       outbound_log: { origin: 'notification', origin_key: 'service_session_link', protected_content: true },
     });
@@ -78,6 +82,23 @@ describe('ServiceSessionsService — access email with the store template (QUI-1
       where: { id: 9, store_id: STORE, status: 'sending' },
       data: { status: 'sent', provider_message_id: 'tpl-1', last_error: null },
     });
+  });
+
+  it('a session without a booking sends only the link and the store data', async () => {
+    const { attempt, customerFlows, prisma } = build({ sent: true, provider_message_id: 'tpl-2' });
+    prisma.service_sessions.findFirst.mockResolvedValueOnce({ booking_id: null, booking: null });
+
+    await expect(attempt()).resolves.toBe('sent');
+
+    expect(prisma.service_sessions.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: ISSUED.id, store_id: STORE } }),
+    );
+    expect(customerFlows!.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recipient: { email: 'ana@shop.co' },
+        context: { customer_id: null, booking_id: null, extra: { service_session: { url: URL_SENT } } },
+      }),
+    );
   });
 
   it.each([
