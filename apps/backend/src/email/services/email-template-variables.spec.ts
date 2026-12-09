@@ -17,6 +17,8 @@ const EMPTY_BY_DESIGN = [
   'stay.number', 'stay.room_type', 'stay.room', 'stay.arrival_date', 'stay.departure_date',
   'stay.nights', 'stay.guests', 'stay.precheckin_url', 'stay.review_url',
   'product.duration', 'product.short_description',
+  // QUI-1199 r8 H17: rendered '' before it was in the catalog; it still is.
+  'product.quantity',
 ];
 
 describe('email template variables (QUI-1131)', () => {
