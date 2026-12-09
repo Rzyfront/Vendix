@@ -146,6 +146,17 @@ describe('PrintImagesController — HTTP (QUI-1200 P4)', () => {
       expect(JSON.stringify(res.body)).toContain('PRINT_IMAGE_TOO_LARGE_001');
       expect(harness.appMedia.uploadPreparedImage).not.toHaveBeenCalled();
     });
+
+    it('un archivo muy grande (más de 10 MB) responde 413 con el mismo mensaje legible, no el de Multer (r2 N6)', async () => {
+      const huge = Buffer.concat([await pngBytes(), Buffer.alloc(PRINT_IMAGE_MAX_BYTES * 2 + 1024)]);
+      const res = await request(app.getHttpServer())
+        .post(BASE)
+        .attach('file', huge, { filename: 'enorme.png', contentType: 'image/png' })
+        .expect(413);
+      expect(JSON.stringify(res.body)).toContain('PRINT_IMAGE_TOO_LARGE_001');
+      expect(JSON.stringify(res.body)).not.toContain('File too large');
+      expect(harness.appMedia.uploadPreparedImage).not.toHaveBeenCalled();
+    });
   });
 
   describe('renombrar y borrar', () => {
