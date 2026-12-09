@@ -20,29 +20,18 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { Test, TestingModule } from '@nestjs/testing';
 import { print_format_type_enum } from '@prisma/client';
 import { SYSTEM_PRINT_TEMPLATES } from '../../../../../../prisma/seeds/print-templates.seed';
-import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
-import { allPrintFormatProviders } from '../../../../../testing/print-format-providers';
-import {
-  buildPrintSampleData,
-  buildPrintVariableCatalog,
-} from '../../../templates/variables/print-variables.catalog';
 import type { PrintFormatDefinition, PrintPaperConfig } from '../../interfaces/print-format.interface';
-import type { StandardPrintDataModel } from '../../interfaces/standard-print-data.model';
-import { DocumentDataProviderRegistry } from '../../providers/document-data-provider.registry';
-import { FiscalInvoicePdfRenderService } from '../fiscal-invoice-pdf-render.service';
-import { PrintFiscalValidatorService } from '../print-fiscal-validator.service';
-import { PrintGatewayService } from '../print-gateway.service';
-import { PrintLayoutComposerService } from '../print-layout-composer.service';
-import { PrintTemplateCompilerService } from '../print-template-compiler.service';
+import {
+  PARITY_FIXTURES_DIR as FIXTURES_DIR,
+  STORE_LOGO,
+  factoryDefinition as factory,
+  printFormatProviderTypes,
+  printHtml,
+} from './print-output.harness';
 
-const FIXTURES_DIR = path.join(__dirname, '__fixtures__', 'print-output-parity');
 const UPDATE = process.env.PRINT_PARITY_UPDATE === '1';
-const STORE_ID = 10;
-const DOCUMENT_ID = 501;
-const STORE_LOGO = 'https://s3.test/stores/10/logo.png?X-Amz-Signature=fixed';
 
 type Paper = PrintPaperConfig;
 
@@ -61,12 +50,6 @@ interface ParityCase {
   storeLogo: string | null;
   /** `render` = reprint of a document; `preview` = editor preview with sample data. */
   path: 'render' | 'preview';
-}
-
-function factory(formatType: string): PrintFormatDefinition {
-  const seed = SYSTEM_PRINT_TEMPLATES.find((t) => t.format_type === formatType);
-  if (!seed) throw new Error(`No factory template for ${formatType}`);
-  return structuredClone(seed.definition) as unknown as PrintFormatDefinition;
 }
 
 function withPaper(def: PrintFormatDefinition, paper: Paper): PrintFormatDefinition {
@@ -142,7 +125,6 @@ function buildCases(): ParityCase[] {
 }
 
 describe('Print output parity before/after QUI-1200 (P2)', () => {
-  const providers = allPrintFormatProviders();
   const previousFrontendUrl = process.env.FRONTEND_URL;
 
   beforeAll(() => {
@@ -155,77 +137,14 @@ describe('Print output parity before/after QUI-1200 (P2)', () => {
     else process.env.FRONTEND_URL = previousFrontendUrl;
   });
 
-  function sampleData(formatType: print_format_type_enum, storeLogo: string | null): StandardPrintDataModel {
-    const catalog = buildPrintVariableCatalog(formatType, providers.get(formatType)?.getAvailableTokens() ?? []);
-    const data = buildPrintSampleData(catalog) as unknown as StandardPrintDataModel;
-    const store = { ...data.store };
-    if (storeLogo === null) delete store.logo_url;
-    else store.logo_url = storeLogo;
-    data.store = store;
-    return data;
-  }
-
-  async function gatewayFor(c: ParityCase): Promise<PrintGatewayService> {
-    const data = sampleData(c.formatType, c.storeLogo);
-    const provider = {
-      fetchDocumentData: jest.fn().mockImplementation(() => Promise.resolve(structuredClone(data))),
-      getSampleData: jest.fn().mockImplementation(() => Promise.resolve(structuredClone(data))),
-    };
-    const prisma = {
-      stores: {
-        findFirst: jest.fn().mockResolvedValue({
-          organization_id: 7,
-          name: 'Tienda de ejemplo',
-          tax_id: '900123456-7',
-          logo_url: null,
-          addresses: [{ address_line1: 'Calle 1 # 2-3', city: 'Bogotá' }],
-          organizations: { name: 'Org', legal_name: 'Org S.A.S.', logo_url: null },
-        }),
-      },
-      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
-      store_print_format_configs: { findFirst: jest.fn().mockResolvedValue(null) },
-      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
-      print_templates: { findFirst: jest.fn().mockResolvedValue(null) },
-    };
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        PrintGatewayService,
-        PrintLayoutComposerService,
-        PrintTemplateCompilerService,
-        { provide: StorePrismaService, useValue: prisma },
-        { provide: DocumentDataProviderRegistry, useValue: { getProvider: () => provider } },
-        { provide: PrintFiscalValidatorService, useValue: { assertFiscalCompliance: jest.fn() } },
-        { provide: FiscalInvoicePdfRenderService, useValue: { renderBuffer: jest.fn() } },
-      ],
-    }).compile();
-    const service = module.get(PrintGatewayService);
-    const definition = structuredClone(c.definition);
-    jest.spyOn(service, 'resolveEffectiveConfig').mockImplementation(async () => ({
-      definition: structuredClone(definition),
-      is_active: true,
-      gateway_enabled: false,
-      is_customized: false,
-    }));
-    jest.spyOn(service, 'resolveBaseDefinition').mockResolvedValue(structuredClone(definition));
-    return service;
-  }
-
-  async function htmlFor(c: ParityCase): Promise<string> {
-    const service = await gatewayFor(c);
-    if (c.path === 'preview') {
-      return (await service.preview(STORE_ID, c.formatType)).html;
-    }
-    const { html } = await service.renderDocument(STORE_ID, c.formatType, DOCUMENT_ID);
-    if (html === undefined) throw new Error(`renderDocument returned no HTML for ${c.name}`);
-    return html;
-  }
+  const htmlFor = (c: ParityCase) => printHtml(c.formatType, c.definition, c.path, c.storeLogo);
 
   const cases = buildCases();
 
   it('covers the 17 factory formats', () => {
     const factoryCases = cases.filter((c) => c.name.startsWith('factory-'));
     expect(factoryCases).toHaveLength(17);
-    expect(new Set(factoryCases.map((c) => c.formatType))).toEqual(new Set(providers.keys()));
+    expect(new Set(factoryCases.map((c) => c.formatType))).toEqual(printFormatProviderTypes());
   });
 
   it.each(cases.map((c) => [c.name, c] as const))('%s prints byte-identical HTML', async (name, c) => {
