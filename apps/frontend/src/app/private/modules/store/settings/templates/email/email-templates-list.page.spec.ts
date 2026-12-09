@@ -58,8 +58,12 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
     api.setActive.and.returnValue(of({}) as never);
     api.remove.and.returnValue(of({}) as never);
     api.emailPreview.and.returnValue(of({ subject: 'Hola Ana', body_html: '<p>Ana</p>' }) as never);
-    assignments = jasmine.createSpyObj<TemplateAssignmentService>('TemplateAssignmentService', ['upsert']);
+    assignments = jasmine.createSpyObj<TemplateAssignmentService>('TemplateAssignmentService', ['upsert', 'list', 'source']);
     assignments.upsert.and.returnValue(of({}) as never);
+    assignments.list.and.returnValue(
+      of([{ id: 1, scope: 'order_event', scope_ref: 'shipped', channel: 'email', template_id: 3, enabled: true }]) as never,
+    );
+    assignments.source.and.returnValue(undefined);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info']);
 
     await TestBed.configureTestingModule({
@@ -268,7 +272,7 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
     expect(toast.success).toHaveBeenCalledWith('Plantilla activada.');
   });
 
-  it('«Marcar como predeterminada» asigna la plantilla al envío elegido con template-assignments', async () => {
+  it('«Marcar como predeterminada» asigna la plantilla al envío elegido con template-assignments, sin cambiar si envía (r7 H2)', async () => {
     await setup();
     await menuAction('6', 'default');
     expect(document.body.textContent).toContain('Marcar como predeterminada');
@@ -276,6 +280,7 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
       (element) => element.name === 'app-template-default-dialog',
     ).componentInstance;
     dialog.onSelect('order_event:shipped');
+    await settle();
     await dialog.save();
     expect(assignments.upsert).toHaveBeenCalledWith('order_event', 'shipped', {
       channel: 'email',

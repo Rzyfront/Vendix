@@ -108,7 +108,7 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
         provideRouter([{ path: '**', children: [] }]),
         { provide: TemplatesApiService, useValue: api },
         { provide: WhatsappTemplatesService, useValue: whatsapp },
-        { provide: TemplateAssignmentService, useValue: jasmine.createSpyObj('TemplateAssignmentService', ['upsert']) },
+        { provide: TemplateAssignmentService, useValue: jasmine.createSpyObj('TemplateAssignmentService', ['upsert', 'list', 'source']) },
         { provide: ToastService, useValue: toast },
         { provide: StoreSettingsFacade, useValue: { timezone: () => timezone } },
         {
@@ -324,11 +324,16 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
     await setup();
     const assignments = TestBed.inject(TemplateAssignmentService) as jasmine.SpyObj<TemplateAssignmentService>;
     assignments.upsert.and.returnValue(of({}) as never);
+    assignments.list.and.returnValue(
+      of([{ id: 1, scope: 'order_event', scope_ref: 'shipped', channel: 'whatsapp', template_id: 3, enabled: true }]) as never,
+    );
+    assignments.source.and.returnValue(undefined);
     await menuAction('9', 'default');
     expect(document.body.textContent).toContain('Marcar como predeterminada');
     const dialog = fixture.debugElement.query((element) => element.name === 'app-template-default-dialog')
       .componentInstance;
     dialog.onSelect('order_event:shipped');
+    await settle();
     await dialog.save();
     expect(assignments.upsert).toHaveBeenCalledWith('order_event', 'shipped', {
       channel: 'whatsapp',
