@@ -137,4 +137,33 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
     expect(published[published.length - 1].label).toContain('Cobrar');
     expect(published[published.length - 1].label).toContain('25.000');
   });
+
+  it('con una reserva de servicio en el carrito abre el Cobro sin NG0950 y publica «Reservar y cobrar»', () => {
+    const fixture = TestBed.createComponent(PosPaymentStepComponent);
+    const published: { label: string; kind: string }[] = [];
+    fixture.componentInstance.ctaChange.subscribe((cta) => published.push(cta));
+    fixture.componentRef.setInput('paymentMethods', [cash]);
+    fixture.componentRef.setInput('isAnonymous', true);
+    fixture.componentRef.setInput('reservationContext', { hasBooking: true });
+    fixture.componentRef.setInput('cartState', {
+      items: [
+        {
+          itemType: 'service',
+          product: { id: 1, name: 'Corte de Cabello Clásico' },
+          quantity: 1,
+          bookingDraft: { date: '2026-12-09', start_time: '10:00' },
+        },
+      ],
+      summary: { subtotal: 25000, taxAmount: 0, discountAmount: 0, total: 25000 },
+      customer: null,
+    } as never);
+
+    expect(() => fixture.detectChanges()).not.toThrow();
+    fixture.detectChanges();
+
+    const last = published[published.length - 1];
+    expect(last.kind).toBe('reserve');
+    expect(last.label).toContain('Reservar y cobrar');
+    expect(last.label).toContain('25.000');
+  });
 });
