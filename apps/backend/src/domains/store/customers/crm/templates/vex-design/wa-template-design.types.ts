@@ -62,6 +62,11 @@ export interface WaTemplateDesignSession {
   conversation_id: number;
   /** `new` o el id de la plantilla abierta. */
   template_ref: string;
+  /**
+   * Invalid data (not in the catalog) the STORED template already had, read
+   * server-side when the session was created. Absent in older sessions.
+   */
+  baseline_invalid_bindings?: string[];
   initial_document: WaTemplateDraftDocument;
   current_document: WaTemplateDraftDocument;
   history: WaTemplateDesignChange[];

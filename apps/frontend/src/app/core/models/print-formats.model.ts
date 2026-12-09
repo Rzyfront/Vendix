@@ -135,6 +135,16 @@ export interface PrintSectionDefinition {
   show_notes?: boolean;
   show_item_discounts?: boolean;
   show_item_taxes?: boolean;
+  /**
+   * QUI-1199: tamano y peso de la letra de este bloque. Ausente = el
+   * bloque se imprime como siempre.
+   */
+  style?: PrintSectionStyle;
+}
+
+export interface PrintSectionStyle {
+  font_size_pt?: number;
+  font_weight?: 'normal' | 'bold';
 }
 
 export interface PrintColumnDefinition {
@@ -162,6 +172,8 @@ export interface PrintTokenDefinition {
   path: string;
   description: string;
   example: string;
+  /** Snippet to insert when `path` is a row field (`items[].sku`); absent: `{{path}}`. */
+  insert?: string;
 }
 
 /**
@@ -203,6 +215,8 @@ export interface StorePrintFormatSummary {
   gateway_enabled: boolean;
   template_name: string;
   updated_at: string | null;
+  /** D17: `not_editable_here` formats are printed from their own module. */
+  availability?: 'editable' | 'not_editable_here' | 'no_current_use';
 }
 
 export interface StorePrintFormatDetail {
@@ -230,6 +244,8 @@ export interface PrintTemplate {
   definition: PrintFormatDefinition;
   is_system: boolean;
   is_shared: boolean;
+  /** The store that owns it; null for system and organization templates (QUI-1199). */
+  store_id?: number | null;
   created_at: string;
   updated_at: string;
   author?: {
@@ -238,6 +254,13 @@ export interface PrintTemplate {
     last_name?: string;
     email: string;
   };
+}
+
+/** QUI-1199 (P9): a library template opened in its editor (`GET library/:id`). */
+export interface PrintLibraryTemplateDetail extends PrintTemplate {
+  store_id: number | null;
+  /** False for system templates and organization ones the store may only use or duplicate (D44). */
+  editable: boolean;
 }
 
 export interface PrintPreviewResponse {
@@ -249,6 +272,15 @@ export interface PrintPreviewResponse {
   content_width_mm?: number;
   is_roll: boolean;
   definition: PrintFormatDefinition;
+  /**
+   * Only when previewing a real document without a draft whose profile froze a
+   * template (D105): the preview shows that template, the one the document is
+   * reprinted with.
+   */
+  template_source?: 'document_profile';
+  template_name?: string | null;
+  /** The real document asked for could not be read: the preview shows sample data. */
+  sample_fallback?: true;
 }
 
 export interface RenderPrintDocumentResponse {

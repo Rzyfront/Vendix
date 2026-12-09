@@ -10,6 +10,7 @@ import { PromotionsSettingsForm } from '../components/promotions-settings-form/p
 import { SettingsSectionComponent } from '../components/settings-section/settings-section.component';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { GeneralSettingsStore } from '../services/general-settings.store';
+import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 
 /**
  * Pestaña «Venta»: cómo se cobra y qué documento sale impreso.
@@ -141,26 +142,26 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
         </div>
       </app-settings-section>
 
-      <!-- Formatos de Impresión — Centralizados en el Hub -->
+      <!-- Formatos de impresión: se editan en Configuración → Plantillas -->
       <app-settings-section
         anchorId="section-printing"
         icon="printer"
         iconTone="indigo"
-        title="Formatos de Impresión"
-        hint="Diseño, márgenes, papel y auto-impresión de los 16 tipos de documentos de la tienda.">
+        title="Formatos de impresión"
+        hint="Diseño, márgenes, papel y auto-impresión de los 17 tipos de documentos de la tienda.">
         <div class="p-4 rounded-xl bg-surface-secondary border border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div class="space-y-1">
-            <p class="text-xs font-semibold text-text-primary">Hub de Formatos Centralizado</p>
+            <p class="text-xs font-semibold text-text-primary">Configuración → Plantillas → Formatos de impresión</p>
             <p class="text-xs text-text-secondary">
               Personaliza el diseño visual, papel térmico/hojas, copias y flags de auto-impresión para tiquetes POS, facturas electrónicas y guías desde un solo lugar.
             </p>
           </div>
           <a
-            routerLink="/admin/settings/print-formats"
+            [routerLink]="printTemplatesRoute"
             class="px-4 py-2 rounded-xl bg-primary-600 hover:bg-primary-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap shadow-sm"
           >
             <app-icon name="printer" [size]="14"></app-icon>
-            Ir al Hub de Formatos
+            Abrir plantillas de impresión
           </a>
         </div>
       </app-settings-section>
@@ -169,6 +170,9 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
   styleUrls: ['./_settings-page.scss'],
 })
 export class SalesSettingsPage {
+  /** Print tab of Configuración → Plantillas (QUI-1199). */
+  protected readonly printTemplatesRoute = templatesUrl('print');
+
   protected readonly store = inject(GeneralSettingsStore);
   private readonly menuFilter = inject(MenuFilterService);
   /**

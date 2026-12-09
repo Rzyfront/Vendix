@@ -4,12 +4,18 @@ import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { environment } from '../../../../environments/environment';
 import {
+  templateSaveParams,
+  type TemplateSaveRequestOptions,
+} from '../../constants/templates-module.constant';
+import {
   PrintFormatType,
   StorePrintFormatSummary,
   StorePrintFormatDetail,
   PrintPreviewResponse,
   RenderPrintDocumentResponse,
   PrintTemplate,
+  PrintFormatDefinition,
+  PrintLibraryTemplateDetail,
   PrintRecentDocument,
   ResolvedPrintDocument,
   ResolveDocumentType,
@@ -44,11 +50,13 @@ export class PrintGatewayClientService {
       template_id?: number | null;
       overrides?: Record<string, any>;
     },
+    options: TemplateSaveRequestOptions = {},
   ): Observable<StorePrintFormatDetail> {
     return this.http
       .put<{ success: boolean; data: StorePrintFormatDetail }>(
         `${this.baseUrl}/${formatType}`,
         dto,
+        { params: templateSaveParams(options) },
       )
       .pipe(map((res) => res.data));
   }
@@ -85,6 +93,8 @@ export class PrintGatewayClientService {
     overrides?: Record<string, any>,
     sampleDocumentId?: number,
     renderMode?: 'dummy' | 'tokenized' | 'real',
+    /** QUI-1199: previews a library or store template as the format would print it. */
+    templateId?: number,
   ): Observable<PrintPreviewResponse> {
     return this.http
       .post<{ success: boolean; data: PrintPreviewResponse }>(
@@ -93,6 +103,7 @@ export class PrintGatewayClientService {
           overrides,
           sample_document_id: sampleDocumentId,
           render_mode: renderMode,
+          ...(templateId ? { template_id: templateId } : {}),
         },
       )
       .pipe(map((res) => res.data));
@@ -181,6 +192,26 @@ export class PrintGatewayClientService {
         `${this.baseUrl}/library`,
         dto,
       )
+      .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1199 (P9): one template for its editor, with whether the store may edit it (D44). */
+  getLibraryTemplate(templateId: number): Observable<PrintLibraryTemplateDetail> {
+    return this.http
+      .get<{ success: boolean; data: PrintLibraryTemplateDetail }>(`${this.baseUrl}/library/${templateId}`)
+      .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1199 (P9): saves the whole definition of a store or organization template. */
+  updateLibraryTemplate(
+    templateId: number,
+    dto: { name?: string; description?: string; definition?: PrintFormatDefinition },
+    options: TemplateSaveRequestOptions = {},
+  ): Observable<PrintTemplate> {
+    return this.http
+      .patch<{ success: boolean; data: PrintTemplate }>(`${this.baseUrl}/library/${templateId}`, dto, {
+        params: templateSaveParams(options),
+      })
       .pipe(map((res) => res.data));
   }
 

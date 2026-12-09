@@ -56,6 +56,9 @@ function setup(template: Record<string, unknown> | null, rows = [assignment()]) 
     email_templates: { findFirst: jest.fn() },
   };
   const prisma = {
+    // r9 H11: the locked write runs on the same client (template row found).
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 9 }]),
+    $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
     template_assignments: {
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn(),

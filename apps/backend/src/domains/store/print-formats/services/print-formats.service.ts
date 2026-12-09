@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { isAlwaysActiveFormat } from '../lib/always-active-formats';
-import { print_format_type_enum } from '@prisma/client';
+import { Prisma, print_format_type_enum } from '@prisma/client';
+import { lockTemplateRow } from '../../templates/core/template-row-lock';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -13,24 +14,137 @@ import { DocumentDataProviderRegistry } from '../providers/document-data-provide
 // `availableRegions` allowlist. Keeps AJV (structural) and the adapter
 // (per-format capability) as separate concerns.
 import { FormatAdapterRegistryService } from './format-adapter-registry.service';
-import { sectionTypeToRegionKind } from '../lib/format-adapter';
+import { regionKindToSectionType, sectionTypeToRegionKind } from '../lib/format-adapter';
 import {
   UpdatePrintFormatConfigDto,
 } from '../dto/print-format-config.dto';
 import {
   CreatePrintTemplateDto,
+  PRINT_TEMPLATE_NAME_MAX,
   UpdatePrintTemplateDto,
 } from '../dto/print-template.dto';
 // [print-editor-dsk P1.1] — AJV runtime validation against definition-v2.schema.json.
 // Runs UNCONDITIONALLY now (see `shouldValidateV2Payload` below for why the
 // old gate was removed from the call sites) — every non-empty payload is
 // normalized with `normalizeDefinition()` first, then validated here.
-import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
+import { validatePrintFormatDefinition, withoutStoredLegacyErrors } from '../schemas/ajv-instance';
 // [print-editor-dsk] — Reescribe los 8 alias camelCase legados
 // (`heightMm`, `marginTopMm`, ..., `customLabel`, `companyBlock`) a su
 // forma snake_case canónica ANTES de validar, y estampa `v: 2` cuando falta.
 // Ver doc del módulo para la razón de cada alias y del estampado.
 import { normalizeDefinition } from '../schemas/definition-normalizer';
+import { normalizeRollPaper, normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
+import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
+import { buildPrintVariableCatalog } from '../../templates/variables/print-variables.catalog';
+import {
+  assertTemplateVariablesValid,
+  findInvalidPrintDefinitionVariables,
+  markLegacyIssues,
+} from '../../templates/variables/template-variables.validator';
+import type { TemplateVariableCatalog } from '../../templates/variables/template-variables.types';
+import { RequestContextService } from '@common/context/request-context.service';
+import { TemplateVersionsService } from '../../templates/core/template-versions.service';
+import { TemplatesUsageService } from '../../templates/core/templates-usage.service';
+import {
+  printLibraryRef,
+  type TemplateSaveOptions,
+} from '../../templates/core/templates.types';
+import { PRINT_FORMAT_AVAILABILITY } from '../lib/print-format-availability';
+import { isPrintFormatCustomized } from '../lib/print-format-customization';
+import type { PrintFormatDefinition } from '../interfaces/print-format.interface';
+
+/**
+ * How a definition is checked: `baselineDefinition` is what is stored (the
+ * template edited, the source of a copy, the document Vex started from):
+ * a problem it already had never blocks.
+ */
+export type DefinitionCheckOptions = Pick<TemplateSaveOptions, 'skipVariableValidation'> & {
+  baselineDefinition?: Record<string, any> | null;
+};
+
+/** One problem of a print definition, with where it is. */
+export interface PrintDefinitionIssue {
+  field: string;
+  message: string;
+}
+
+/** Verdict of `reviewTemplateDefinition`: the normalized definition or why not. */
+export type PrintDefinitionReview =
+  | { ok: true; definition: Record<string, any> }
+  | { ok: false; error_code: string; message: string; issues: PrintDefinitionIssue[] };
+
+const MAX_REVIEW_ISSUES = 25;
+
+/**
+ * Issues of a rejected definition: each AJV error with its path, each invalid
+ * variable or each section outside the adapter's regions; otherwise the
+ * message itself (fiscal and disclaimer rules).
+ */
+function definitionReviewIssues(
+  message: string,
+  details: { errors?: unknown; issues?: unknown; offending?: unknown } | undefined,
+): PrintDefinitionIssue[] {
+  const list = (value: unknown): Record<string, unknown>[] =>
+    Array.isArray(value)
+      ? value.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+      : [];
+  const text = (value: unknown, fallback: string): string =>
+    typeof value === 'string' && value.trim() ? value : fallback;
+
+  const issues: PrintDefinitionIssue[] = [
+    ...list(details?.errors).map((err) => ({
+      field: text(err.instancePath, '/'),
+      message: [text(err.message, 'valor no válido'), err.params ? JSON.stringify(err.params) : '']
+        .filter(Boolean)
+        .join(' '),
+    })),
+    ...list(details?.issues).map((item) => ({
+      field: text(item.field, ''),
+      message: text(item.message, message),
+    })),
+    ...list(details?.offending).map((item) => ({
+      field: `sections[id=${text(item.sectionId, '?')}]`,
+      message: `El formato no admite la sección «${text(item.type, '?')}».`,
+    })),
+  ];
+  return (issues.length ? issues : [{ field: '', message }]).slice(0, MAX_REVIEW_ISSUES);
+}
+
+/** What a store format prints: the template it points at plus its overrides. */
+export interface PrintFormatSnapshot {
+  template_id: number | null;
+  overrides: Record<string, any> | null;
+}
+
+/** Content of a library or store template, as stored in its versions. */
+export interface PrintTemplateSnapshot {
+  name: string;
+  description: string | null;
+  definition: Record<string, any>;
+}
+
+/** `{}` and `null` overrides print the same (no customization): both are `null`. */
+export function printFormatSnapshot(
+  config: { template_id: number | null; overrides: unknown } | null | undefined,
+): PrintFormatSnapshot {
+  const overrides = config?.overrides as Record<string, any> | null | undefined;
+  return {
+    template_id: config?.template_id ?? null,
+    overrides: overrides && Object.keys(overrides).length ? overrides : null,
+  };
+}
+
+export function printTemplateSnapshot(template: {
+  name: string;
+  description: string | null;
+  definition: unknown;
+}): PrintTemplateSnapshot {
+  return {
+    name: template.name,
+    description: template.description,
+    definition: (template.definition ?? {}) as Record<string, any>,
+  };
+}
 
 /**
  * @deprecated [print-editor-dsk] — La validación pasó a ser INCONDICIONAL:
@@ -88,37 +202,21 @@ function isEmptyDefinitionPayload(payload: unknown): boolean {
  * newer compositor may add a section kind the adapter hasn't been taught
  * about yet, and persisting it should not block.
  */
-/**
- * Normaliza el papel de rollo/hoja antes de validar y guardar: un formato
- * `thermal_*` es SIEMPRE rollo (sin orientación); una hoja conocida NUNCA es
- * rollo. No toca filas existentes en BD: sólo lo que entra por guardado.
- * Opera sobre el payload (parche parcial o definición completa).
- */
-function normalizeRollPaper<T extends Record<string, any> | null | undefined>(
-  payload: T,
-): T {
-  const paper = payload?.paper;
-  if (!paper || typeof paper !== 'object') return payload;
-  const format = paper.format;
-  if (typeof format !== 'string') return payload;
-  if (format.startsWith('thermal_')) {
-    const { orientation: _orientation, ...rest } = paper;
-    return { ...payload, paper: { ...rest, is_roll: true } } as T;
-  }
-  if (format === 'letter' || format === 'a4' || format === 'half_letter') {
-    return { ...payload, paper: { ...paper, is_roll: false } } as T;
-  }
-  return payload;
-}
-
 function assertSectionsWithinAdapterRegions(
   formatType: print_format_type_enum,
   payload: Record<string, any> | null | undefined,
   adapters: FormatAdapterRegistryService,
-  context: 'store override' | 'library template',
+  baseline?: Record<string, any> | null,
 ): void {
   if (!payload || !Array.isArray(payload.sections)) return;
   const allowed = new Set(adapters.availableRegions(formatType as string));
+  // QUI-1199 · a section the stored definition already had (same id and
+  // type) prints today: it never blocks a save or a copy, like the variables.
+  const stored = new Set(
+    (Array.isArray(baseline?.sections) ? baseline.sections : [])
+      .filter((section: unknown) => section && typeof section === 'object')
+      .map((section: Record<string, any>) => `${section.id}\u0000${section.type}`),
+  );
 
   const offending: Array<{ sectionId: string; type: string }> = [];
   for (const section of payload.sections as Array<Record<string, any>>) {
@@ -130,7 +228,7 @@ function assertSectionsWithinAdapterRegions(
     const regionKind = sectionTypeToRegionKind(sectionType);
     // Unknown section.type — leave it alone; see function header comment.
     if (regionKind === null) continue;
-    if (!allowed.has(regionKind)) {
+    if (!allowed.has(regionKind) && !stored.has(`${sectionId}\u0000${sectionType}`)) {
       offending.push({ sectionId, type: sectionType });
     }
   }
@@ -138,7 +236,13 @@ function assertSectionsWithinAdapterRegions(
   if (offending.length > 0) {
     throw new VendixHttpException(
       ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-      `v2 ${context} for "${formatType as string}" references sections outside the adapter's availableRegions`,
+      // QUI-1199 (S9): en español y con los tipos admitidos, porque llega a la
+      // persona (422) y a Vex, que corrige su propuesta con este texto.
+      `Este formato no admite ${offending.length === 1 ? 'la sección' : 'las secciones'} ${offending
+        .map((item) => `«${item.type}» (${item.sectionId})`)
+        .join(', ')}. Tipos de sección con región propia que admite: ${[...allowed]
+        .map(regionKindToSectionType)
+        .join(', ')}.`,
       { offending, allowedRegions: [...allowed] },
     );
   }
@@ -200,7 +304,87 @@ export class PrintFormatsService {
     // [print-editor-dsk P7] — DI for the adapter registry, used to enforce
     // `availableRegions` allowlist on overrides / template definitions.
     private readonly adapterRegistry: FormatAdapterRegistryService,
+    private readonly versions: TemplateVersionsService,
+    private readonly usage: TemplatesUsageService,
   ) {}
+
+  /**
+   * QUI-1199 (S7, D12) — Catálogo de variables del formato: las rutas reales
+   * del modelo de impresión más las que declara su provider. Es la misma
+   * lista que publica `GET store/templates/variables` y con la que se valida
+   * el guardado.
+   */
+  getVariableCatalog(formatType: print_format_type_enum): TemplateVariableCatalog {
+    return buildPrintVariableCatalog(
+      formatType,
+      this.registry.getProvider(formatType).getAvailableTokens(),
+    );
+  }
+
+  /**
+   * QUI-1199 (D11) — 422 `TEMPLATE_VARIABLE_INVALID_001` si la plantilla
+   * personalizada o el contenido libre de una sección usa una variable que el
+   * formato no tiene. Solo al guardar: lo ya guardado se sigue imprimiendo
+   * igual que antes.
+   */
+  private assertDefinitionVariables(
+    formatType: print_format_type_enum,
+    definition: Record<string, any> | null | undefined,
+    baseline?: Record<string, any> | null,
+  ): void {
+    const catalog = this.getVariableCatalog(formatType);
+    const found = findInvalidPrintDefinitionVariables(catalog, definition);
+    // Invalid variables already in what is stored never block another save.
+    assertTemplateVariablesValid(
+      baseline ? markLegacyIssues(found, findInvalidPrintDefinitionVariables(catalog, baseline)) : found,
+    );
+  }
+
+  /**
+   * Fiscal rules at save time reject only what the stored definition did
+   * not already break: every rule the draft breaks must already be broken by
+   * what is stored. A store whose saved format predates a rule can still
+   * change its font size, or fix one of two missing sections (the message
+   * changes, the format got better).
+   */
+  /**
+   * True when every fiscal rule `next` breaks was already broken by `before`
+   * (compared rule by rule, never by message): fixing one of two legacy
+   * problems is an improvement and saves.
+   */
+  private breaksOnlyStoredFiscalRules(
+    formatType: print_format_type_enum,
+    next: PrintFormatDefinition,
+    before: PrintFormatDefinition,
+  ): boolean {
+    const broken = new Set(this.fiscalValidator.saveComplianceViolations(formatType, before));
+    const now = this.fiscalValidator.saveComplianceViolations(formatType, next);
+    if (now.length === 0 || !now.every((rule) => broken.has(rule))) return false;
+    this.logger.warn(`Saving ${formatType} with legacy fiscal rule(s): ${now.join(', ')}`);
+    return true;
+  }
+
+  private assertSaveComplianceNoWorse(
+    formatType: print_format_type_enum,
+    next: PrintFormatDefinition,
+    previous: () => Promise<PrintFormatDefinition | null> | PrintFormatDefinition | null,
+  ): Promise<void> {
+    return (async () => {
+      try {
+        this.fiscalValidator.assertSaveCompliance(formatType, next);
+      } catch (error) {
+        if (!(error instanceof VendixHttpException)) throw error;
+        let before: PrintFormatDefinition | null = null;
+        try {
+          before = await previous();
+        } catch {
+          before = null;
+        }
+        if (before && this.breaksOnlyStoredFiscalRules(formatType, next, before)) return;
+        throw error;
+      }
+    })();
+  }
 
   /**
    * Lista el catálogo de los 10 formatos con el estado actual para la tienda
@@ -230,6 +414,10 @@ export class PrintFormatsService {
         always_active: isAlwaysActiveFormat(type),
         gateway_enabled: cfg?.gateway_enabled ?? false,
         template_name: cfg?.template?.name || (cfg?.overrides ? 'Personalizado (Overrides)' : 'Por defecto del sistema'),
+        template_id: cfg?.template_id ?? null,
+        is_customized: isPrintFormatCustomized(cfg),
+        /** QUI-1199 D17: `editable`, `not_editable_here` or `no_current_use`. */
+        availability: PRINT_FORMAT_AVAILABILITY[type] ?? 'editable',
         updated_at: cfg?.updated_at || null,
       };
     });
@@ -239,7 +427,9 @@ export class PrintFormatsService {
    * Obtiene la configuración detallada de un formato de impresión
    */
   async getStoreFormatDetail(storeId: number, formatType: print_format_type_enum) {
-    const effective = await this.gateway.resolveEffectiveConfig(storeId, formatType);
+    // D108: reading a format never seeds its row; the first print
+    // or the first save creates it.
+    const effective = await this.gateway.resolveEffectiveConfig(storeId, formatType, undefined, { seed: false });
     const provider = this.registry.getProvider(formatType);
     const meta = FORMAT_TYPE_METADATA[formatType];
 
@@ -272,6 +462,7 @@ export class PrintFormatsService {
     organizationId: number,
     formatType: print_format_type_enum,
     dto: UpdatePrintFormatConfigDto,
+    options: TemplateSaveOptions = {},
   ) {
     // Formato siempre activo (p. ej. `cash_session_close`): desactivarlo se
     // rechaza de forma explícita; cualquier otro payload persiste `true`.
@@ -291,6 +482,9 @@ export class PrintFormatsService {
     // falta) y LO NORMALIZADO es lo que se valida, se usa en el chequeo de
     // regiones del adapter, se funde para el chequeo fiscal, y finalmente
     // se persiste — nunca el payload crudo.
+    const existing = await this.storePrisma.store_print_format_configs.findFirst({
+      where: { store_id: storeId, format_type: formatType },
+    });
     const rawOverrides = dto.overrides;
     const overridesIsNoop = isEmptyDefinitionPayload(rawOverrides);
     let normalizedOverrides: Record<string, any> | null | undefined = rawOverrides as
@@ -303,12 +497,22 @@ export class PrintFormatsService {
         normalizeDefinition(rawOverrides) as Record<string, any>,
       );
 
+      // The reference of what was already saved is what the store
+      // printed before this save: the assigned (or system) template merged
+      // with its overrides, the same `previous` of the fiscal rule below.
+      // The editor marks as inherited what comes from that merged
+      // definition, so comparing against the raw overrides turned the
+      // template's own variables into «new» ones.
+      const baseline = await this.storedFormatBaseline(storeId, formatType, existing);
+
       const result = validatePrintFormatDefinition(normalizedOverrides);
-      if (!result.valid) {
+      // A pattern the stored definition already broke never blocks.
+      const errors = withoutStoredLegacyErrors(result.errors, normalizedOverrides, baseline);
+      if (errors.length) {
         throw new VendixHttpException(
           ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-          'schema validation failed for store format overrides',
-          { errors: result.errors },
+          describeDefinitionErrors(errors),
+          { errors },
         );
       }
 
@@ -318,20 +522,53 @@ export class PrintFormatsService {
         formatType,
         normalizedOverrides,
         this.adapterRegistry,
-        'store override',
+        baseline,
       );
+
+      if (!options.skipVariableValidation) {
+        this.assertDefinitionVariables(formatType, normalizedOverrides, baseline);
+      }
     }
 
-    // Si se están enviando overrides con definición estructurada o custom, validar fiscalmente
+    // QUI-1199 (E-P14): la plantilla que se asigna debe ser del sistema o de
+    // la organización de la tienda y del mismo formato. Sin esto, cualquier id
+    // ajeno quedaba guardado y se imprimía (y el detalle lo devolvía). Solo se
+    // comprueba cuando cambia: el editor reenvía el `template_id` vigente en
+    // cada guardado y una asignación previa nunca debe impedir guardar.
+    if (typeof dto.template_id === 'number' && dto.template_id !== existing?.template_id) {
+      const assignable = await this.gateway.isTemplateAssignable(storeId, formatType, dto.template_id);
+      if (!assignable) {
+        throw new VendixHttpException(
+          ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001,
+          'La plantilla elegida no existe o no está disponible para este formato.',
+        );
+      }
+    }
+
+    // Si se están enviando overrides con definición estructurada o custom,
+    // validar fiscalmente lo que de verdad se imprimirá: la base vigente tras
+    // guardar (plantilla asignada o del sistema) fundida con los overrides
+    // nuevos mediante el mismo `mergeDefinition` del render (QUI-1199, E-P10).
+    // Antes se fundía en superficial sobre la definición con los overrides
+    // VIEJOS, y podía aceptar o rechazar algo distinto de lo impreso.
     if (normalizedOverrides) {
-      const current = await this.gateway.resolveEffectiveConfig(storeId, formatType);
-      const merged = { ...current.definition, ...normalizedOverrides };
-      this.fiscalValidator.assertSaveCompliance(formatType, merged as any);
+      const templateId = dto.template_id !== undefined ? dto.template_id : existing?.template_id ?? null;
+      const base = await this.gateway.resolveBaseDefinition(storeId, formatType, templateId);
+      const merged = this.gateway.mergeDefinition(base, normalizedOverrides);
+      await this.assertSaveComplianceNoWorse(formatType, merged, async () => {
+        if (!existing?.overrides) return null;
+        const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
+        return this.gateway.mergeDefinition(previousBase, existing.overrides as Record<string, any>);
+      });
     }
 
-    const existing = await this.storePrisma.store_print_format_configs.findFirst({
-      where: { store_id: storeId, format_type: formatType },
-    });
+    // The original is stored BEFORE the first overwrite (a failure stops
+    // the save instead of losing what the format printed). Only when
+    // the request carries content: the on/off and gateway switches change
+    // nothing a version holds, so they never depend on writing one.
+    if (rawOverrides !== undefined || dto.template_id !== undefined) {
+      await this.versions.captureOriginal('print', formatType, printFormatSnapshot(existing));
+    }
 
     let result;
     if (existing) {
@@ -361,6 +598,17 @@ export class PrintFormatsService {
       });
     }
 
+    // QUI-1199 (D9): every change of what the format prints is a version.
+    // Switching the gateway or the format on and off is not (same content).
+    await this.versions.record({
+      channel: 'print',
+      ref: formatType,
+      before: printFormatSnapshot(existing),
+      after: printFormatSnapshot(result),
+      source: options.source,
+      label: options.label,
+    });
+
     return this.getStoreFormatDetail(storeId, formatType);
   }
 
@@ -372,11 +620,29 @@ export class PrintFormatsService {
       where: { store_id: storeId, format_type: formatType },
     });
 
+    await this.versions.captureOriginal('print', formatType, printFormatSnapshot(existing));
+    // Only the design goes back to the system template. The row stays, with
+    // its switches: a format the store turned off (`is_active=false`) or sent
+    // through the gateway must not come back on because the design was reset,
+    // and the factory version only records the design (`template_id`,
+    // `overrides`), so restoring it could not bring those switches back.
     if (existing) {
-      await this.storePrisma.store_print_format_configs.delete({
+      await this.storePrisma.store_print_format_configs.update({
         where: { id: existing.id },
+        data: { template_id: null, overrides: Prisma.DbNull },
       });
     }
+
+    // QUI-1199 (D10): restoring to factory keeps what the store had as a
+    // version, so it can be restored back.
+    await this.versions.record({
+      channel: 'print',
+      ref: formatType,
+      before: printFormatSnapshot(existing),
+      after: printFormatSnapshot(null),
+      source: 'factory',
+      label: 'Restaurado de fábrica',
+    });
 
     return { success: true, message: 'Configuración restablecida a los valores por defecto del sistema.' };
   }
@@ -401,13 +667,13 @@ export class PrintFormatsService {
   // BIBLIOTECA DE ORGANIZACIÓN (TEMPLATES COMPARTIDOS)
   // ============================================
 
-  async listLibraryTemplates(organizationId: number, formatType?: print_format_type_enum) {
-    const where: any = {
-      OR: [
-        { is_system: true },
-        { organization_id: organizationId, is_shared: true },
-        { organization_id: organizationId },
-      ],
+  async listLibraryTemplates(
+    organizationId: number,
+    formatType?: print_format_type_enum,
+    storeId?: number,
+  ) {
+    const where: Prisma.print_templatesWhereInput = {
+      OR: [{ is_system: true }, this.visibleToStore(organizationId, storeId)],
     };
 
     if (formatType) {
@@ -446,51 +712,40 @@ export class PrintFormatsService {
     });
   }
 
+  /**
+   * The store's and organization's own templates for the module
+   * listing, without `definition`: system templates are the formats
+   * themselves there, so they are not read at all. Same visibility and
+   * `withoutScope()` reason as {@link listLibraryTemplates}.
+   */
+  listOwnLibraryTemplateSummaries(organizationId: number, storeId: number) {
+    return this.orgPrisma.withoutScope().print_templates.findMany({
+      where: { is_system: false, ...this.visibleToStore(organizationId, storeId) },
+      select: {
+        id: true,
+        format_type: true,
+        name: true,
+        description: true,
+        is_system: true,
+        store_id: true,
+        created_by: true,
+        is_shared: true,
+        created_at: true,
+        updated_at: true,
+        author: { select: { first_name: true, last_name: true } },
+      },
+      orderBy: { created_at: 'desc' },
+    });
+  }
+
   async createLibraryTemplate(
     organizationId: number,
     userId: number,
     dto: CreatePrintTemplateDto,
   ) {
-    // [print-editor-dsk] — Normalización + validación INCONDICIONAL. Las
-    // plantillas de biblioteca son SIEMPRE una `definition` completa (no un
-    // parche parcial como `overrides`), así que no hay caso "no-op vacío"
-    // equivalente al de `updateStoreFormat`: un `definition` sin `paper`
-    // debe fallar, no pasarse en silencio.
-    const normalizedDefinition = normalizeRollPaper(
-      normalizeDefinition(dto.definition) as Record<string, any>,
-    );
-
-    const result = validatePrintFormatDefinition(normalizedDefinition);
-    if (!result.valid) {
-      throw new VendixHttpException(
-        ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-        'schema validation failed for library template definition',
-        { errors: result.errors },
-      );
-    }
-
-    // [print-editor-dsk P7] — Per-format region allowlist, same gate as
-    // `updateStoreFormat`. Templates are scoped to a single
-    // `format_type`, so a wrong region means a future render will fall
-    // back to the default for that region (silent regression). Better
-    // to reject at create time.
-    assertSectionsWithinAdapterRegions(
+    const normalizedDefinition = this.validateTemplateDefinition(
       dto.format_type as print_format_type_enum,
-      normalizedDefinition,
-      this.adapterRegistry,
-      'library template',
-    );
-
-    // `CreatePrintTemplateDto.format_type` está tipado con el enum TS local
-    // `PrintFormatTypeEnum` (validado por `@IsEnum` en el DTO); el validador
-    // fiscal espera el tipo unión de Prisma `print_format_type_enum`. Ambos
-    // comparten exactamente los mismos 15 valores de string, pero un enum TS
-    // no es estructuralmente idéntico a la unión de literales que genera
-    // Prisma, así que sigue haciendo falta un cast en la frontera — un solo
-    // cast, sin pasar por `unknown`.
-    this.fiscalValidator.assertSaveCompliance(
-      dto.format_type as print_format_type_enum,
-      normalizedDefinition as any,
+      dto.definition,
     );
 
     return this.orgPrisma.print_templates.create({
@@ -500,33 +755,25 @@ export class PrintFormatsService {
         format_type: dto.format_type,
         name: dto.name,
         description: dto.description || null,
-        definition: normalizedDefinition as any,
+        definition: normalizedDefinition as Prisma.InputJsonValue,
         is_system: false,
         is_shared: dto.is_shared ?? true,
       },
     });
   }
 
+  /**
+   * Applies a library template to the store's format. Scoped like every other
+   * library read (`getLibraryTemplate`): a system template, one of the
+   * organization or one of THIS store; a template private to another store is
+   * a 404 even inside the same organization.
+   */
   async cloneTemplateToStore(
     storeId: number,
     organizationId: number,
     templateId: number,
   ) {
-    // Mismo motivo que en `listLibraryTemplates`: el `OR` que admite plantillas
-    // de sistema (`organization_id = NULL`) quedaría ANDado con la igualdad de
-    // alcance que `this.orgPrisma.print_templates` inyecta sola, y ninguna
-    // plantilla de sistema pasaría el filtro. `withoutScope()` con el `OR`
-    // manual de abajo (que ya acota a `organizationId`) es el filtro correcto.
-    const template = await this.orgPrisma.withoutScope().print_templates.findFirst({
-      where: {
-        id: templateId,
-        OR: [{ is_system: true }, { organization_id: organizationId }],
-      },
-    });
-
-    if (!template) {
-      throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
-    }
+    const template = await this.getLibraryTemplate(storeId, organizationId, templateId);
 
     await this.updateStoreFormat(storeId, organizationId, template.format_type, {
       template_id: template.id,
@@ -538,26 +785,438 @@ export class PrintFormatsService {
     return this.getStoreFormatDetail(storeId, template.format_type);
   }
 
+  /**
+   * Shares an ORGANIZATION template with the stores of the organization.
+   * Same scope and edit rules as editing it: a template
+   * private to another store is a 404, a system one is protected, and one that
+   * belongs to a store is never shared (it is private by design, D5).
+   */
   async updateTemplateShareState(
+    storeId: number | null,
     organizationId: number,
     templateId: number,
     isShared: boolean,
   ) {
-    const template = await this.orgPrisma.print_templates.findFirst({
-      where: { id: templateId, organization_id: organizationId },
-    });
+    const template = await this.getEditableLibraryTemplate(storeId, organizationId, templateId);
 
-    if (!template) {
-      throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
-    }
-
-    if (template.is_system) {
-      throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_SYSTEM_PROTECTED_001);
+    if (template.store_id !== null) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_VALIDATION_001,
+        'Una plantilla de la tienda es privada y no se puede compartir. Duplícala como plantilla de la organización para compartirla.',
+      );
     }
 
     return this.orgPrisma.print_templates.update({
-      where: { id: templateId },
+      where: { id: template.id },
       data: { is_shared: isShared, updated_at: new Date() },
     });
   }
+
+  /**
+   * Normaliza y valida una `definition` COMPLETA de plantilla (biblioteca o
+   * tienda): AJV, regiones del adapter, variables del catálogo y reglas
+   * fiscales. Devuelve lo normalizado, que es lo único que se persiste.
+   */
+  private validateTemplateDefinition(
+    formatType: print_format_type_enum,
+    definition: Record<string, any>,
+    options: DefinitionCheckOptions = {},
+  ): Record<string, any> {
+    // [print-editor-dsk] — Normalización + validación INCONDICIONAL. Las
+    // plantillas de biblioteca son SIEMPRE una `definition` completa (no un
+    // parche parcial como `overrides`), así que no hay caso "no-op vacío"
+    // equivalente al de `updateStoreFormat`: un `definition` sin `paper`
+    // debe fallar, no pasarse en silencio.
+    const normalizedDefinition = normalizeTemplateDefinition(definition);
+
+    const result = validatePrintFormatDefinition(normalizedDefinition);
+    // On a library edit, a pattern the stored definition already broke never blocks.
+    const errors = withoutStoredLegacyErrors(result.errors, normalizedDefinition, options.baselineDefinition);
+    if (errors.length) {
+      throw new VendixHttpException(
+        ErrorCodes.PRINT_CONFIG_VALIDATION_001,
+        describeDefinitionErrors(errors),
+        { errors },
+      );
+    }
+
+    // [print-editor-dsk P7] — Per-format region allowlist, same gate as
+    // `updateStoreFormat`. Templates are scoped to a single
+    // `format_type`, so a wrong region means a future render will fall
+    // back to the default for that region (silent regression). Better
+    // to reject at create time.
+    assertSectionsWithinAdapterRegions(
+      formatType,
+      normalizedDefinition,
+      this.adapterRegistry,
+      options.baselineDefinition,
+    );
+
+    if (!options.skipVariableValidation) {
+      this.assertDefinitionVariables(formatType, normalizedDefinition, options.baselineDefinition);
+    }
+
+    const baseline = options.baselineDefinition;
+    try {
+      this.fiscalValidator.assertSaveCompliance(
+        formatType,
+        normalizedDefinition as PrintFormatDefinition,
+      );
+    } catch (error) {
+      // A library template saved before a fiscal rule can still be edited, with
+      // the same "no worse than what is stored" rule as a store format.
+      if (!baseline || !(error instanceof VendixHttpException)) throw error;
+      const next = normalizedDefinition as PrintFormatDefinition;
+      if (!this.breaksOnlyStoredFiscalRules(formatType, next, baseline as PrintFormatDefinition)) throw error;
+      return normalizedDefinition;
+    }
+
+    return normalizedDefinition;
+  }
+
+  /**
+   * QUI-1199 (S9) — the same save gate as `validateTemplateDefinition` (AJV,
+   * adapter regions, variable catalog, fiscal rules), reported instead of
+   * thrown. «Diseñar con Vex» runs every proposal through it, so Vex can only
+   * hand the editor a definition that saving would accept.
+   */
+  reviewTemplateDefinition(
+    formatType: print_format_type_enum,
+    definition: Record<string, any>,
+    options: DefinitionCheckOptions = {},
+  ): PrintDefinitionReview {
+    try {
+      return { ok: true, definition: this.validateTemplateDefinition(formatType, definition, options) };
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      const body = error.getResponse() as {
+        message?: string;
+        details?: { errors?: unknown; issues?: unknown; offending?: unknown };
+      };
+      const message = typeof body.message === 'string' ? body.message : 'La definición no es válida.';
+      return {
+        ok: false,
+        error_code: error.errorCode,
+        message,
+        issues: definitionReviewIssues(message, body.details),
+      };
+    }
+  }
+
+  /**
+   * QUI-1199 (D101) — the save gate for a draft of a STORE format, which
+   * is stored as `overrides` and printed as `mergeDefinition(base, overrides)`:
+   * that merge keeps every base section or column whose `id` the draft omits,
+   * so a redesign that renames or drops blocks would print them twice. The
+   * draft is validated as a template (AJV, regions, variables, fiscal rules),
+   * the base blocks it omits are completed with `enabled: false` (what the
+   * person would do by hand), and the MERGED result must pass AJV (columns sum
+   * 100) and the fiscal rules too. Returns the completed definition, which is
+   * what Vex proposes and the editor saves.
+   */
+  async reviewStoreFormatDraft(
+    storeId: number,
+    formatType: print_format_type_enum,
+    definition: Record<string, any>,
+    options: Pick<DefinitionCheckOptions, 'baselineDefinition'> = {},
+  ): Promise<PrintDefinitionReview> {
+    const draft = this.reviewTemplateDefinition(formatType, definition, options);
+    if (!draft.ok) return draft;
+
+    let base: PrintFormatDefinition;
+    try {
+      const config = await this.storePrisma.store_print_format_configs.findFirst({
+        where: { store_id: storeId, format_type: formatType },
+        select: { template_id: true },
+      });
+      base = await this.gateway.resolveBaseDefinition(storeId, formatType, config?.template_id);
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      const message = 'No se pudo resolver la plantilla base del formato para validar el diseño.';
+      return { ok: false, error_code: error.errorCode, message, issues: [{ field: '', message }] };
+    }
+
+    const completed = completeOmittedBaseBlocks(base, draft.definition);
+    const merged = this.reviewTemplateDefinition(formatType, this.gateway.mergeDefinition(base, completed), {
+      skipVariableValidation: true,
+      baselineDefinition: options.baselineDefinition
+        ? (this.gateway.mergeDefinition(base, options.baselineDefinition) as Record<string, any>)
+        : null,
+    });
+    return merged.ok ? { ok: true, definition: completed } : merged;
+  }
+
+  // ============================================
+  // QUI-1199 · PLANTILLAS DE LA TIENDA (D5) Y EDICIÓN DE BIBLIOTECA (E-P16)
+  // ============================================
+
+  /**
+   * Plantillas de organización que ve una tienda: las de la organización sin
+   * dueño (biblioteca, como antes de QUI-1199) y las propias de la tienda.
+   * Nunca las de otra tienda de la misma organización.
+   */
+  private visibleToStore(organizationId: number, storeId?: number): Prisma.print_templatesWhereInput {
+    return {
+      organization_id: organizationId,
+      OR: [{ store_id: null }, ...(storeId ? [{ store_id: storeId }] : [])],
+    };
+  }
+
+  /** Plantilla de tienda nueva (D5): de la tienda, no compartida. */
+  async createStoreTemplate(
+    storeId: number,
+    organizationId: number,
+    userId: number | null,
+    dto: CreatePrintTemplateDto,
+    options: DefinitionCheckOptions = {},
+  ) {
+    const formatType = dto.format_type as print_format_type_enum;
+    const definition = this.validateTemplateDefinition(formatType, dto.definition, options);
+    const created = await this.storePrisma.withoutScope().print_templates.create({
+      data: {
+        organization_id: organizationId,
+        store_id: storeId,
+        created_by: userId,
+        format_type: formatType,
+        name: dto.name.trim(),
+        description: dto.description?.trim() || null,
+        definition: definition as Prisma.InputJsonValue,
+        is_system: false,
+        is_shared: false,
+      },
+    });
+    await this.versions.record({
+      channel: 'print',
+      ref: printLibraryRef(created.id),
+      after: printTemplateSnapshot(created),
+      // Same first version as e-mail and WhatsApp: `original` «Creada».
+      source: 'original',
+      label: 'Creada',
+    });
+    return created;
+  }
+
+  /** 404 unless the template is visible to the store, like `getLibraryTemplate`; reads only its id. */
+  async assertLibraryTemplateVisible(storeId: number, organizationId: number, templateId: number): Promise<void> {
+    const template = await this.storePrisma.withoutScope().print_templates.findFirst({
+      where: { id: templateId, OR: [{ is_system: true }, this.visibleToStore(organizationId, storeId)] },
+      select: { id: true },
+    });
+    if (!template) throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
+  }
+
+  /**
+   * Plantilla de biblioteca o de tienda visible para la tienda, o 404.
+   * `storeId` null (organization console): only system and organization templates are visible.
+   */
+  async getLibraryTemplate(storeId: number | null, organizationId: number, templateId: number) {
+    const template = await this.storePrisma.withoutScope().print_templates.findFirst({
+      where: {
+        id: templateId,
+        OR: [{ is_system: true }, this.visibleToStore(organizationId, storeId ?? undefined)],
+      },
+    });
+    if (!template) throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
+    return template;
+  }
+
+  /**
+   * Quien gestiona plantillas de la ORGANIZACIÓN (las ven y las
+   * imprimen todas las tiendas): permiso de organización o superadministrador.
+   * El permiso de tienda (`store:templates:manage`) solo alcanza a la tienda.
+   */
+  canManageOrganizationTemplates(): boolean {
+    const context = RequestContextService.getContext();
+    return !!context?.is_super_admin || (context?.permissions ?? []).includes('organization:settings:update');
+  }
+
+  /**
+   * What a store-format save is compared against: what the store
+   * printed before it, the assigned (or system) template merged with its
+   * overrides. `null` without a saved row. Vex reviews its proposals against
+   * the same reference.
+   */
+  async storedFormatBaseline(
+    storeId: number,
+    formatType: print_format_type_enum,
+    existing?: { template_id: number | null; overrides: unknown } | null,
+  ): Promise<Record<string, any> | null> {
+    const row =
+      existing === undefined
+        ? await this.storePrisma.store_print_format_configs.findFirst({
+            where: { store_id: storeId, format_type: formatType },
+            select: { template_id: true, overrides: true },
+          })
+        : existing;
+    if (!row) return null;
+    try {
+      const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, row.template_id ?? null);
+      return this.gateway.mergeDefinition(previousBase, (row.overrides ?? {}) as Record<string, any>) as Record<string, any>;
+    } catch {
+      // Without a resolvable base the raw overrides stay as the reference.
+      return (row.overrides ?? null) as Record<string, any> | null;
+    }
+  }
+
+  /**
+   * Quién puede editar o borrar una plantilla (D5): nunca las de sistema; las
+   * de la tienda, quien gestiona plantillas de la tienda; las de la
+   * organización, solo quien tiene permiso de organización (haber sido
+   * su autor con un permiso de tienda ya no basta, porque afecta a otras tiendas).
+   */
+  canEditLibraryTemplate(
+    template: { is_system: boolean; store_id: number | null; created_by: number | null },
+    storeId: number | null,
+  ): boolean {
+    if (template.is_system) return false;
+    if (template.store_id !== null) return template.store_id === storeId;
+    return this.canManageOrganizationTemplates();
+  }
+
+  /** A library template this store may change (D5); throws otherwise. Saving and Vex use it. */
+  async getEditableLibraryTemplate(storeId: number | null, organizationId: number, templateId: number) {
+    const template = await this.getLibraryTemplate(storeId, organizationId, templateId);
+    if (template.is_system) {
+      throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_SYSTEM_PROTECTED_001);
+    }
+    if (!this.canEditLibraryTemplate(template, storeId)) {
+      throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_EDITABLE_001);
+    }
+    return template;
+  }
+
+  async updateLibraryTemplate(
+    storeId: number,
+    organizationId: number,
+    templateId: number,
+    dto: UpdatePrintTemplateDto,
+    options: TemplateSaveOptions = {},
+  ) {
+    const current = await this.getEditableLibraryTemplate(storeId, organizationId, templateId);
+    const definition =
+      dto.definition !== undefined
+        ? this.validateTemplateDefinition(current.format_type, dto.definition, {
+            ...options,
+            baselineDefinition: current.definition as Record<string, any> | null,
+          })
+        : undefined;
+    await this.versions.captureOriginal('print', printLibraryRef(current.id), printTemplateSnapshot(current));
+    const updated = await this.storePrisma.withoutScope().print_templates.update({
+      where: { id: current.id },
+      data: {
+        ...(dto.name !== undefined && { name: dto.name.trim() }),
+        ...(dto.description !== undefined && { description: dto.description.trim() || null }),
+        ...(definition !== undefined && { definition: definition as Prisma.InputJsonValue }),
+        // Compartir solo aplica a plantillas de la organización (sin dueño).
+        ...(dto.is_shared !== undefined && current.store_id === null && { is_shared: dto.is_shared }),
+        updated_at: new Date(),
+      },
+    });
+    await this.versions.record({
+      channel: 'print',
+      ref: printLibraryRef(current.id),
+      before: printTemplateSnapshot(current),
+      after: printTemplateSnapshot(updated),
+      source: options.source,
+      label: options.label,
+    });
+    return updated;
+  }
+
+  /** Borra una plantilla que nada usa (D7); si algo la usa, 409 con la lista. */
+  async deleteLibraryTemplate(storeId: number, organizationId: number, templateId: number) {
+    const current = await this.getEditableLibraryTemplate(storeId, organizationId, templateId);
+    // r9 H11: the uses are counted with the row locked; a format assigned
+    // meanwhile waits on it through its FK and then fails instead of falling
+    // back to the system template in silence.
+    await this.storePrisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      if (!(await lockTemplateRow(tx, 'print_templates', current.id, 'update'))) return;
+      const uses = await this.usage.printTemplateUses(organizationId, [current.id], storeId);
+      this.usage.assertNotInUse(uses.get(current.id));
+      await tx.print_templates.delete({ where: { id: current.id } });
+    });
+    await this.versions.forget('print', printLibraryRef(current.id));
+    return { id: current.id };
+  }
+
+  /** Copia como plantilla de la tienda (D5): sirve también para las de sistema. */
+  async duplicateLibraryTemplate(
+    storeId: number,
+    organizationId: number,
+    userId: number | null,
+    templateId: number,
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
+  ) {
+    const source = await this.getLibraryTemplate(storeId, organizationId, templateId);
+    return this.createStoreTemplate(
+      storeId,
+      organizationId,
+      userId,
+      {
+        format_type: source.format_type as CreatePrintTemplateDto['format_type'],
+        name: copyName(source.name),
+        description: source.description ?? undefined,
+        definition: source.definition as Record<string, any>,
+      },
+      // The copy is checked against its source: what the source
+      // already had (an old section id, a ticket without its legend) copies.
+      { ...options, baselineDefinition: source.definition as Record<string, any> },
+    );
+  }
+
+  /** Lo que la tienda imprime hoy en ese formato, copiado a una plantilla propia. */
+  async duplicateStoreFormat(
+    storeId: number,
+    organizationId: number,
+    userId: number | null,
+    formatType: print_format_type_enum,
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> = {},
+  ) {
+    // Copying what the store prints creates the copy, not the store's row (D108).
+    const effective = await this.gateway.resolveEffectiveConfig(storeId, formatType, undefined, { seed: false });
+    return this.createStoreTemplate(
+      storeId,
+      organizationId,
+      userId,
+      {
+        format_type: formatType as CreatePrintTemplateDto['format_type'],
+        name: copyName(FORMAT_TYPE_METADATA[formatType].name),
+        definition: effective.definition as Record<string, any>,
+      },
+      { ...options, baselineDefinition: effective.definition as Record<string, any> },
+    );
+  }
+}
+
+/**
+ * QUI-1199 (D101) · The base sections and columns a store-format draft
+ * omits, added to it hidden (`enabled: false`) so `mergeDefinition` has nothing
+ * left to bring back. Ids the draft already has are never touched.
+ */
+export function completeOmittedBaseBlocks(
+  base: PrintFormatDefinition,
+  draft: Record<string, any>,
+): Record<string, any> {
+  const completeById = <T extends { id: string; enabled: boolean }>(
+    baseItems: T[] | undefined,
+    draftItems: unknown,
+  ): T[] | undefined => {
+    if (!Array.isArray(draftItems)) return undefined;
+    const present = new Set(draftItems.map((item) => (item as { id?: unknown })?.id));
+    const omitted = (baseItems ?? []).filter((item) => !present.has(item.id));
+    return [...(draftItems as T[]), ...omitted.map((item) => ({ ...item, enabled: false }))];
+  };
+  const sections = completeById(base.sections, draft.sections);
+  const columns = completeById(base.columns, draft.columns);
+  return {
+    ...draft,
+    ...(sections ? { sections } : {}),
+    ...(columns ? { columns } : {}),
+  };
+}
+
+/** `<nombre> (copia)` dentro del tope de la columna. */
+function copyName(name: string): string {
+  const suffix = ' (copia)';
+  return `${name.slice(0, PRINT_TEMPLATE_NAME_MAX - suffix.length)}${suffix}`;
 }

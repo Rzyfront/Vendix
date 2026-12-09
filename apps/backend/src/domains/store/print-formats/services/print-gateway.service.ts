@@ -27,6 +27,7 @@ import { S3Service } from '../../../../common/services/s3.service';
 import { resolvePrintGeometry } from '../lib/print-geometry';
 import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
 import { normalizeDefinition } from '../schemas/definition-normalizer';
+import { normalizeRollPaper, normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import {
   PrintColumnDefinition,
@@ -39,6 +40,9 @@ import {
   DEFAULT_STORE_TIMEZONE,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
+import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
+import { isPrintFormatCustomized } from '../lib/print-format-customization';
+import { projectPrintSampleToFormat } from '../../templates/variables/print-variables.catalog';
 
 export interface RenderResult {
   format_type: print_format_type_enum;
@@ -82,6 +86,20 @@ export interface PreviewResult {
   content_width_mm: number;
   is_roll: boolean;
   definition: PrintFormatDefinition;
+  /**
+   * QUI-1199 (D105) · Additive. Present only when the preview of a real
+   * document is drawn with the template that document reprints with (the one
+   * its invoice profile froze), not with the store's current one.
+   */
+  template_source?: 'document_profile';
+  /** Name of that template, when known. */
+  template_name?: string | null;
+  /**
+   * QUI-1199 · Additive. Present (true) only when a real document was
+   * asked for and could not be read (deleted, not of this store): the preview
+   * shows the sample data instead, and the editor says so.
+   */
+  sample_fallback?: true;
 }
 
 @Injectable()
@@ -132,12 +150,29 @@ export class PrintGatewayService {
   }
 
   /**
+   * QUI-1199 (P9, D13) · The one place a document becomes HTML, for the
+   * render and for the editor preview alike: same composer, same store time
+   * zone (Step 8). Lo que se imprime coincide con la vista previa because
+   * there is no second path.
+   */
+  private async composeForStore(
+    storeId: number,
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    mode: 'dummy' | 'tokenized' = 'dummy',
+  ): Promise<string> {
+    const tz = await this.resolveGatewayTimezone(storeId);
+    return this.composer.compose(definition, data, mode, tz);
+  }
+
+  /**
    * Resuelve la configuración efectiva de un formato para una tienda
    */
   async resolveEffectiveConfig(
     storeId: number,
     formatType: print_format_type_enum,
     templateIdOverride?: number | null,
+    options: { seed?: boolean } = {},
   ): Promise<{
     configId?: number;
     definition: PrintFormatDefinition;
@@ -168,12 +203,15 @@ export class PrintGatewayService {
     //     `templateIdOverride` BYPASA la auto-siembra: si el caller pasó una
     //     plantilla específica, esa fila debe existir primero (la crea el Hub),
     //     y sembrar una por defecto competiría con la elección explícita.
-    if (!storeConfig && !templateIdOverride) {
+    //
+    // QUI-1199 (D108): `options.seed === false` resolves the same
+    //     effective config in memory without that insert. The editor preview
+    //     and its list thumbnails pass it: looking must not write.
+    if (!storeConfig && !templateIdOverride && options.seed !== false) {
       storeConfig = await this.ensureStorePrintConfig(storeId, formatType);
     }
 
     let baseDefinition: PrintFormatDefinition | null = null;
-    let templateFound = false;
 
     // 0. Plantilla EXPLÍCITA (la que congeló el perfil de facturación).
     //
@@ -195,7 +233,6 @@ export class PrintGatewayService {
       const owned = await this.resolveOwnedTemplate(storeId, formatType, templateIdOverride);
       if (owned) {
         baseDefinition = owned as unknown as PrintFormatDefinition;
-        templateFound = true;
       } else {
         this.logger.warn(
           `PrintGateway: la plantilla ${templateIdOverride} no existe para ${formatType} en la tienda ${storeId}; se usa la plantilla activa de la tienda.`,
@@ -218,7 +255,6 @@ export class PrintGatewayService {
 
     if (storeConfig?.template?.definition) {
       baseDefinition = storeConfig.template.definition as unknown as PrintFormatDefinition;
-      templateFound = true;
     } else {
       // 2. Buscar plantilla del sistema para este tipo
       const systemTemplate = await this.prisma.print_templates.findFirst({
@@ -249,7 +285,7 @@ export class PrintGatewayService {
       definition: effectiveDefinition,
       is_active: isAlwaysActiveFormat(formatType) || (storeConfig?.is_active ?? true),
       gateway_enabled: storeConfig?.gateway_enabled ?? false,
-      is_customized: Boolean(storeConfig?.overrides || templateFound),
+      is_customized: isPrintFormatCustomized(storeConfig),
     };
   }
 
@@ -317,8 +353,8 @@ export class PrintGatewayService {
     // El riel que este endpoint reemplaza (`DispatchNotePdfService.generatePdf`
     // llamado directo desde el controller) NUNCA consultó este flag; en
     // cambio, `is_active` SÍ es un toggle real y alcanzable por el comerciante
-    // hoy (`print-formats-hub.component.ts` — "Activar todos / Desactivar
-    // todos" opera sobre el mismo campo). Una tienda que hubiera desactivado
+    // hoy (Configuración → Plantillas, `print-templates-list.page.ts` —
+    // «Activar / Desactivar» opera sobre el mismo campo). Una tienda que hubiera desactivado
     // "Remisión" en el Hub (por la razón que fuera: nunca usó el render HTML
     // de ese formato, o lo apagó en un "Desactivar todos" masivo) descargaba
     // su PDF de remisión sin problema hasta hoy porque ese riel nunca miraba
@@ -394,9 +430,7 @@ export class PrintGatewayService {
     const provider = this.registry.getProvider(formatType);
     const data = await provider.fetchDocumentData(storeId, documentId);
 
-    // Componer HTML — Step 8: fecha del compositor en la zona de la tienda.
-    const gateway_tz = await this.resolveGatewayTimezone(storeId);
-    const html = this.composer.compose(effective.definition, data, undefined, gateway_tz);
+    const html = await this.composeForStore(storeId, effective.definition, data);
 
     const elapsed = Date.now() - start;
     this.logger.log(
@@ -473,6 +507,75 @@ export class PrintGatewayService {
   }
 
   /**
+   * QUI-1199 (E-P10, E-P14): definición base sobre la que se aplican los
+   * `overrides` de la tienda — la plantilla asignada (solo si es del sistema o
+   * de la organización de la tienda) o, si no hay, la plantilla del sistema —.
+   * El guardado la funde con `mergeDefinition`, el mismo merge que usa el
+   * render, para validar exactamente lo que después se imprime.
+   */
+  async resolveBaseDefinition(
+    storeId: number,
+    formatType: print_format_type_enum,
+    templateId?: number | null,
+  ): Promise<PrintFormatDefinition> {
+    if (templateId) {
+      const owned = await this.resolveOwnedTemplate(storeId, formatType, templateId);
+      if (owned) return owned as PrintFormatDefinition;
+      // The render prints the template the store row points at with
+      // no owner or format filter (rows older than E-P14 may hold a foreign
+      // one). The preview and the save take that same base so they say what
+      // prints today; nothing the store prints changes. Without a definition
+      // the render falls to the system one, and so does this.
+      const stored = await this.prisma.store_print_format_configs.findFirst({
+        where: { store_id: storeId, format_type: formatType, template_id: templateId },
+        select: { template: { select: { definition: true } } },
+      });
+      if (stored?.template?.definition) {
+        this.logger.warn(
+          `PrintGateway: la plantilla ${templateId} asignada a ${formatType} en la tienda ${storeId} no es del sistema ni de su organización o es de otro formato; la tienda la imprime así y la vista previa y el guardado usan la misma base.`,
+        );
+        return stored.template.definition as unknown as PrintFormatDefinition;
+      }
+      this.logger.warn(
+        `PrintGateway: la plantilla ${templateId} de ${formatType} en la tienda ${storeId} no existe; se usa la plantilla del sistema.`,
+      );
+    }
+    const systemTemplate = await this.prisma.print_templates.findFirst({
+      where: { is_system: true, format_type: formatType },
+      select: { definition: true },
+    });
+    if (!systemTemplate?.definition) {
+      throw new VendixHttpException(
+        ErrorCodes.PRINT_FORMAT_NOT_FOUND_001,
+        `No se encontró plantilla base para el formato: ${formatType}`,
+      );
+    }
+    return systemTemplate.definition as unknown as PrintFormatDefinition;
+  }
+
+  private async assignableTemplateDefinition(
+    storeId: number,
+    formatType: print_format_type_enum,
+    templateId: number,
+  ): Promise<PrintFormatDefinition> {
+    const definition = await this.resolveOwnedTemplate(storeId, formatType, templateId);
+    if (!definition) throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
+    return definition as PrintFormatDefinition;
+  }
+
+  /**
+   * QUI-1199 (E-P14): una plantilla solo se puede asignar a la tienda si es
+   * del sistema o de su organización, y del mismo tipo de formato.
+   */
+  async isTemplateAssignable(
+    storeId: number,
+    formatType: print_format_type_enum,
+    templateId: number,
+  ): Promise<boolean> {
+    return (await this.resolveOwnedTemplate(storeId, formatType, templateId)) !== null;
+  }
+
+  /**
    * Plantilla del Hub verificada contra el tipo de formato y el dueño.
    *
    * `print_templates` es un modelo de ORGANIZACIÓN y el cliente de esta clase
@@ -486,6 +589,14 @@ export class PrintGatewayService {
     formatType: print_format_type_enum,
     templateId: number,
   ): Promise<unknown | null> {
+    return (await this.findOwnedTemplate(storeId, formatType, templateId))?.definition ?? null;
+  }
+
+  private async findOwnedTemplate(
+    storeId: number,
+    formatType: print_format_type_enum,
+    templateId: number,
+  ): Promise<{ definition: unknown; name: string | null } | null> {
     const store = await this.prisma.stores.findFirst({
       where: { id: storeId },
       select: { organization_id: true },
@@ -496,12 +607,21 @@ export class PrintGatewayService {
       where: {
         id: templateId,
         format_type: formatType,
-        OR: [{ is_system: true }, { organization_id: store.organization_id }],
+        // QUI-1199 (D5): a store template is only assignable by its store.
+        OR: [
+          { is_system: true },
+          {
+            organization_id: store.organization_id,
+            OR: [{ store_id: null }, { store_id: storeId }],
+          },
+        ],
       },
-      select: { definition: true },
+      select: { definition: true, name: true },
     });
 
-    return template?.definition ?? null;
+    return template?.definition
+      ? { definition: template.definition, name: template.name ?? null }
+      : null;
   }
 
   /**
@@ -638,52 +758,117 @@ export class PrintGatewayService {
     overrides?: Record<string, any>,
     sampleDocId?: number,
     renderMode?: 'dummy' | 'tokenized' | 'real',
+    templateId?: number,
   ): Promise<PreviewResult> {
-    const effective = await this.resolveEffectiveConfig(storeId, formatType);
-    const previewDef = overrides ? this.mergeDefinition(effective.definition, overrides) : effective.definition;
+    // QUI-1199 (P7): with `templateId` the base is that template, exactly what
+    // the format would print once it is assigned; it must be assignable by
+    // this store (system, its organization or its own) and of this format.
+    // With `templateId` AND `overrides` (P9, the template editor) the
+    // overrides are the whole draft of that template: it is what PATCH
+    // `library/:id` stores, so it is previewed as it will be saved, not merged.
+    // QUI-1199: with a saved format and a draft, the draft is previewed
+    // exactly as saving it prints: the SAME base the render starts from (the
+    // assigned template or the system one, WITHOUT the stored overrides, which
+    // the save replaces) merged with the draft normalized as the save does.
+    // Merging onto the already customized definition kept showing what the
+    // draft removed (e.g. `custom_template`) and skipped the roll-paper rules.
+    //
+    // QUI-1199 (D105): a real document is previewed with the template it
+    // REPRINTS with. When its invoice profile froze another template (same
+    // `resolveProfileTemplateId` + `resolveEffectiveConfig` as `renderDocument`),
+    // that template is drawn instead of the draft and the response says so: the
+    // editor always sends its draft, and showing it would preview a paper this
+    // document never prints. Editing that very template keeps its draft.
+    const provider = this.registry.getProvider(formatType);
+    let data: StandardPrintDataModel | null = null;
+    let sampleFallback = false;
+    if (sampleDocId) {
+      try {
+        data = await provider.fetchDocumentData(storeId, sampleDocId);
+      } catch (error) {
+        // The preview still draws (with the sample) but says it is not that document.
+        this.logger.warn(
+          `PrintGateway preview: document ${sampleDocId} (${formatType}, store ${storeId}) unavailable, using sample data: ${(error as Error)?.message}`,
+        );
+        data = null;
+        sampleFallback = true;
+      }
+    }
+    let templateSource: PreviewResult['template_source'];
+    let templateName: string | null | undefined;
+    let previewDef: PrintFormatDefinition | undefined;
+    if (data && sampleDocId) {
+      const profileTemplateId = await this.resolveProfileTemplateId(storeId, formatType, sampleDocId);
+      const frozen =
+        profileTemplateId && profileTemplateId !== templateId
+          ? await this.findOwnedTemplate(storeId, formatType, profileTemplateId)
+          : null;
+      if (profileTemplateId && frozen) {
+        previewDef = (await this.resolveEffectiveConfig(storeId, formatType, profileTemplateId, { seed: false }))
+          .definition;
+        templateSource = 'document_profile';
+        templateName = frozen.name;
+      }
+    }
+    if (previewDef) {
+      // Resolved above: the reprint's own template.
+    } else if (templateId) {
+      const base = await this.assignableTemplateDefinition(storeId, formatType, templateId);
+      previewDef =
+        !overrides || Object.keys(overrides).length === 0
+          ? base
+          : (normalizeTemplateDefinition(overrides) as unknown as PrintFormatDefinition);
+    } else if (overrides) {
+      const saved = await this.prisma.store_print_format_configs.findFirst({
+        where: { store_id: storeId, format_type: formatType },
+        select: { template_id: true },
+      });
+      const base = await this.resolveBaseDefinition(storeId, formatType, saved?.template_id);
+      previewDef = this.mergeDefinition(
+        base,
+        normalizeRollPaper(normalizeDefinition(overrides) as Record<string, any>),
+      );
+    } else {
+      previewDef = (await this.resolveEffectiveConfig(storeId, formatType, undefined, { seed: false })).definition;
+    }
 
     // El borrador fusionado pasa por el mismo normalize + AJV que el guardado,
-    // pero sólo bloquea errores del papel (geometría): un borrador a medio
-    // editar (columnas que aún no suman 100, token incompleto) debe seguir
-    // previsualizándose; el guardado aplica la validación completa.
-    if (overrides && Object.keys(overrides).length > 0) {
+    // pero sólo bloquea lo que impide dibujarlo: el papel (geometría, también
+    // cuando falta) y los textos por encima del tope del esquema (un borrador
+    // que no se puede guardar tampoco se compila: el costo del compilador
+    // crece con el largo del texto). Un borrador a medio editar (columnas que
+    // aún no suman 100, token incompleto) sigue previsualizándose; el guardado
+    // aplica la validación completa.
+    if (!templateSource && overrides && Object.keys(overrides).length > 0) {
       const normalized = normalizeDefinition(previewDef) as Record<string, any>;
       const validation = validatePrintFormatDefinition(normalized);
-      const paperErrors = (validation.errors ?? []).filter((e: any) =>
-        String(e?.instancePath ?? '').startsWith('/paper'),
-      );
-      if (paperErrors.length > 0) {
+      const blocking = (validation.errors ?? []).filter(isPreviewBlockingError);
+      if (blocking.length > 0) {
         throw new VendixHttpException(
           ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-          'schema validation failed for print preview draft',
+          describeDefinitionErrors(blocking, 'No se puede previsualizar el borrador'),
           { errors: validation.errors },
         );
       }
     }
 
-    const provider = this.registry.getProvider(formatType);
-    let data: StandardPrintDataModel;
-
-    if (sampleDocId) {
-      try {
-        data = await provider.fetchDocumentData(storeId, sampleDocId);
-      } catch (e) {
-        data = await provider.getSampleData(storeId);
-      }
-    } else {
-      data = await provider.getSampleData(storeId);
+    // QUI-1199 (P9, D13): a real document is previewed with exactly the data
+    // the render prints (painting the store row over it made the preview lie).
+    // Only the made-up sample takes the store's real logo and business data.
+    // D139: shaped like the format's real print, so a field its
+    // provider never fills (a kitchen ticket's store name) is empty here too.
+    if (!data) {
+      data = projectPrintSampleToFormat(
+        formatType,
+        await this.enrichDataWithStoreIdentity(storeId, await provider.getSampleData(storeId)),
+      );
     }
 
-    // Always enrich sample preview with the real store logo and business data if available
-    data = await this.enrichDataWithStoreIdentity(storeId, data);
-
-    // Step 8 — fecha del compositor en la zona de la tienda.
-    const preview_tz = await this.resolveGatewayTimezone(storeId);
-    const html = this.composer.compose(
+    const html = await this.composeForStore(
+      storeId,
       previewDef,
       data,
       renderMode === 'tokenized' ? 'tokenized' : 'dummy',
-      preview_tz,
     );
 
     const previewGeometry = resolvePrintGeometry(previewDef.paper);
@@ -697,6 +882,8 @@ export class PrintGatewayService {
       content_width_mm: previewGeometry.content_width_mm,
       is_roll: previewDef.paper.is_roll,
       definition: previewDef,
+      ...(templateSource ? { template_source: templateSource, template_name: templateName ?? null } : {}),
+      ...(sampleFallback ? { sample_fallback: true as const } : {}),
     };
   }
 
@@ -804,7 +991,11 @@ export class PrintGatewayService {
     return paper as PrintFormatDefinition['paper'];
   }
 
-  private mergeDefinition(
+  /**
+   * Fusión base + overrides de la tienda. Pública para que el guardado valide
+   * con la misma regla que el render (QUI-1199, E-P10).
+   */
+  mergeDefinition(
     base: PrintFormatDefinition,
     overrides: Record<string, any>,
   ): PrintFormatDefinition {
@@ -866,4 +1057,18 @@ export class PrintGatewayService {
 
     return merged;
   }
+}
+
+/** A draft error that keeps the preview from drawing at all (see `preview`). */
+function isPreviewBlockingError(error: {
+  instancePath?: string;
+  keyword?: string;
+  params?: Record<string, unknown>;
+}): boolean {
+  const path = String(error?.instancePath ?? '');
+  return (
+    path.startsWith('/paper') ||
+    (error?.keyword === 'required' && error?.params?.missingProperty === 'paper') ||
+    error?.keyword === 'maxLength'
+  );
 }

@@ -45,6 +45,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   meta_template_id: null,
   submitted_at: null,
   synced_at: null,
+  edited_at: null,
   created_at: new Date(),
   updated_at: new Date(),
   ...over,
@@ -71,6 +72,9 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
     }),
   };
   const prisma = {
+    // r9 H11: the locked write runs on the same client (template row found).
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 9 }]),
+    $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
     crm_message_templates: templates,
     crm_messages: { groupBy: jest.fn().mockResolvedValue([]) },
     withoutScope: () => ({ stores }),
@@ -105,6 +109,15 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
     buildStorePath: (org: { slug: string; id: number }, store: { slug: string; id: number }) =>
       `organizations/${org.slug}-${org.id}/stores/${store.slug}-${store.id}`,
   };
+  const versions = {
+    record: jest.fn().mockResolvedValue(undefined),
+    captureOriginal: jest.fn().mockResolvedValue(undefined),
+    forget: jest.fn().mockResolvedValue(undefined),
+  };
+  const usage = {
+    whatsappUses: jest.fn().mockResolvedValue(new Map()),
+    assertNotInUse: jest.fn(),
+  };
   const eventEmitter = { emit: jest.fn() };
   const service = new WhatsappTemplatesService(
     prisma as never,
@@ -112,9 +125,11 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
     graph as unknown as WhatsappTemplatesGraphClient,
     s3 as never,
     s3Path as never,
+    versions as never,
+    usage as never,
     eventEmitter as never,
   );
-  return { service, templates, prisma, graph, messaging, s3, eventEmitter };
+  return { service, templates, prisma, graph, messaging, s3, versions, usage, eventEmitter };
 }
 
 const asStore = <T>(fn: () => Promise<T>) =>
@@ -152,6 +167,26 @@ describe('WhatsappTemplatesService', () => {
       expect(result.design.name).toBe('promo_verano');
     });
 
+    // QUI-1199 (H8 · D106): the starting content is version 1 `original`.
+    it('H8 · stores the starting content as the original version, and still creates if that fails', async () => {
+      const { service, templates, versions } = setup();
+      templates.findFirst.mockResolvedValueOnce(null);
+      await asStore(() => service.create({ design: design(), variable_bindings: ['{first_name}'] }));
+      expect(versions.captureOriginal).toHaveBeenCalledWith(
+        'whatsapp',
+        expect.any(String),
+        expect.objectContaining({ design: expect.objectContaining({ name: 'promo_verano' }) }),
+        'Creada',
+      );
+      expect(versions.record).not.toHaveBeenCalled();
+
+      templates.findFirst.mockResolvedValueOnce(null);
+      versions.captureOriginal.mockRejectedValueOnce(new Error('db down'));
+      await expect(
+        asStore(() => service.create({ design: design(), variable_bindings: ['{first_name}'] })),
+      ).resolves.toMatchObject({ name: 'promo_verano' });
+    });
+
     it('saves which business data fills the header, each variable and each button', async () => {
       const { service, templates } = setup();
       templates.findFirst.mockResolvedValueOnce(null);
@@ -166,6 +201,36 @@ describe('WhatsappTemplatesService', () => {
         ),
       );
       expect(bad.errorCode).toBe('CRM_WA_TEMPLATE_007');
+    });
+
+    it('D91 · restoring bindings saved before the catalog is not rejected; editing them still is', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValue(row({ status: 'DRAFT' }));
+      const old = { header: '', body: ['order.order_number'], buttons: [] };
+
+      const rejected = await failure(asStore(() => service.update(1, { design: design(), variable_bindings: old })));
+      expect(rejected.errorCode).toBe('CRM_WA_TEMPLATE_007');
+      expect(templates.update).not.toHaveBeenCalled();
+
+      await asStore(() =>
+        service.update(1, { design: design(), variable_bindings: old }, { source: 'restore', skipVariableValidation: true }),
+      );
+      expect(templates.update.mock.calls[0][0].data.variable_bindings).toEqual(old);
+    });
+
+    it('H18 · captures the original before the first overwrite; a failed capture stops the save', async () => {
+      const { service, templates, versions } = setup();
+      templates.findFirst.mockResolvedValue(row({ status: 'DRAFT' }));
+      await asStore(() => service.update(1, { design: design(), variable_bindings: [] }));
+      expect(versions.captureOriginal).toHaveBeenCalledWith('whatsapp', '1', expect.anything());
+      expect(versions.captureOriginal.mock.invocationCallOrder[0]).toBeLessThan(
+        templates.update.mock.invocationCallOrder[0],
+      );
+
+      templates.update.mockClear();
+      versions.captureOriginal.mockRejectedValueOnce(new Error('db down'));
+      await expect(asStore(() => service.update(1, { design: design(), variable_bindings: [] }))).rejects.toThrow('db down');
+      expect(templates.update).not.toHaveBeenCalled();
     });
 
     it('keeps the file of a media header only when Vendix gave it to this store', async () => {
@@ -238,6 +303,27 @@ describe('WhatsappTemplatesService', () => {
       ).toBe('CRM_WA_TEMPLATE_007');
     });
 
+    it('QUI-1199: an unknown binding names the variable and where it is', async () => {
+      const { service } = setup();
+      const error = await failure(
+        asStore(() =>
+          service.create({ design: design(), variable_bindings: { header: '', body: ['customer.first_name', 'customer.password'], buttons: [] } }),
+        ),
+      );
+      expect(error.errorCode).toBe('CRM_WA_TEMPLATE_007');
+      expect(error.getResponse()).toMatchObject({
+        message: 'La variable «customer.password» no existe para las plantillas de WhatsApp.',
+        details: {
+          issues: [
+            {
+              field: 'variable_bindings.body.1',
+              message: 'La variable «customer.password» no existe para las plantillas de WhatsApp.',
+            },
+          ],
+        },
+      });
+    });
+
     it('rejects a duplicated name and language on the channel', async () => {
       const { service, templates } = setup();
       templates.findFirst.mockResolvedValue({ id: 2 });
@@ -245,6 +331,28 @@ describe('WhatsappTemplatesService', () => {
         asStore(() => service.create({ design: design() })),
       );
       expect(error.errorCode).toBe('CRM_WA_TEMPLATE_003');
+    });
+  });
+
+  describe('QUI-1199 · E-W4 · tope de variables del cuerpo', () => {
+    const body = (n: number) =>
+      `Hola ${Array.from({ length: n }, (_, i) => `dato {{${i + 1}}}`).join(', ')} fin.`;
+    const save = (n: number) => ({
+      design: design({ body: { text: body(n), examples: Array.from({ length: n }, () => 'x') } }),
+      variable_bindings: { body: Array.from({ length: n }, () => '') },
+    });
+
+    it('guarda un borrador con 10 variables', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValueOnce(null); // no name clash
+      await expect(asStore(() => service.create(save(10) as never))).resolves.toBeDefined();
+    });
+
+    it('rechaza un borrador con 11 variables con un mensaje claro', async () => {
+      const { service, templates } = setup();
+      const error = await failure(asStore(() => service.create(save(11) as never)));
+      expect(error.message).toBe('El cuerpo admite hasta 10 variables; tiene 11.');
+      expect(templates.create).not.toHaveBeenCalled();
     });
   });
 
@@ -458,6 +566,14 @@ describe('WhatsappTemplatesService', () => {
       );
     });
 
+    it('r5 NIT · la primera versión de la copia es su «original», como en correo', async () => {
+      const { service, versions } = setup();
+      await asStore(() => service.duplicate(1));
+      expect(versions.record).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'whatsapp', source: 'original', label: 'Duplicada' }),
+      );
+    });
+
     it('uses _copia when free', async () => {
       const { service, templates } = setup();
       await asStore(() => service.duplicate(1));
@@ -612,6 +728,99 @@ describe('WhatsappTemplatesService', () => {
         variable_bindings: [],
         social_channel_id: 5,
       });
+    });
+  });
+
+  describe('QUI-1199 · E-W3 · sync no pisa una edición local sin reenviar', () => {
+    const remote = (status: string) => ({
+      id: 'm1',
+      name: 'promo_verano',
+      language: 'es',
+      category: 'MARKETING',
+      status,
+      rejected_reason: 'INVALID_FORMAT',
+      components: [{ type: 'BODY', text: 'Texto que Meta rechazó' }],
+    });
+    const local = (editedAt: string | null, syncedAt: string | null, updatedAt = '2026-12-08T12:00:00Z') => ({
+      id: 1,
+      name: 'promo_verano',
+      language: 'es',
+      status: 'REJECTED',
+      meta_template_id: 'm1',
+      edited_at: editedAt ? new Date(editedAt) : null,
+      updated_at: new Date(updatedAt),
+      synced_at: syncedAt ? new Date(syncedAt) : null,
+      submitted_at: new Date('2026-12-08T08:00:00Z'),
+    });
+
+    it('una rechazada editada después del último sync conserva sus componentes y categoría; el estado sí se actualiza', async () => {
+      const { service, templates, graph } = setup();
+      templates.findMany.mockResolvedValue([local('2026-12-08T10:00:00Z', '2026-12-08T09:00:00Z')]);
+      graph.list.mockResolvedValue([remote('PAUSED')]);
+      const result = await asStore(() => service.sync());
+      expect(result.updated).toBe(1);
+      const data = templates.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ status: 'PAUSED', meta_template_id: 'm1' });
+      expect(data).not.toHaveProperty('components');
+      expect(data).not.toHaveProperty('category');
+      // The edit stays newer than the sync, so the next sync keeps it too.
+      expect(data).not.toHaveProperty('synced_at');
+    });
+
+    it('sin edición local posterior, Meta manda como antes y la marca de edición se reinicia', async () => {
+      const { service, templates, graph } = setup();
+      templates.findMany.mockResolvedValue([local('2026-12-08T09:00:00Z', '2026-12-08T09:00:00Z')]);
+      graph.list.mockResolvedValue([remote('REJECTED')]);
+      await asStore(() => service.sync());
+      const data = templates.update.mock.calls[0][0].data;
+      expect(data.components).toEqual([{ type: 'BODY', text: 'Texto que Meta rechazó' }]);
+      expect(data.synced_at).toBeInstanceOf(Date);
+    });
+
+    it('D98 · una fila ya sincronizada con updated_at del servidor posterior pero sin edición del editor sigue bajando el contenido', async () => {
+      const { service, templates, graph } = setup();
+      // A synced REJECTED row: the server bumped `updated_at` after `synced_at`
+      // (status-only syncs, activation) but nobody edited it in the editor.
+      templates.findMany.mockResolvedValue([
+        local(null, '2026-12-08T09:00:00Z', '2026-12-08T11:00:00Z'),
+        { ...local('2026-12-08T08:30:00Z', '2026-12-08T09:00:00Z', '2026-12-08T11:00:00Z'), id: 2, name: 'otra' },
+      ]);
+      graph.list.mockResolvedValue([remote('REJECTED')]);
+      await asStore(() => service.sync());
+      const data = templates.update.mock.calls[0][0].data;
+      expect(data.components).toEqual([{ type: 'BODY', text: 'Texto que Meta rechazó' }]);
+      expect(data.synced_at).toBeInstanceOf(Date);
+    });
+
+    it('D98 · el editor marca edited_at al guardar y la sincronización nunca la escribe', async () => {
+      const { service, templates, graph } = setup();
+      templates.findFirst.mockResolvedValue(row({ status: 'REJECTED', meta_template_id: 'meta-1' }));
+      await asStore(() => service.update(1, { design: design(), variable_bindings: [] }));
+      expect(templates.update.mock.calls[0][0].data.edited_at).toBeInstanceOf(Date);
+
+      templates.update.mockClear();
+      templates.findMany.mockResolvedValue([local('2026-12-08T10:00:00Z', '2026-12-08T09:00:00Z')]);
+      graph.list.mockResolvedValue([remote('REJECTED')]);
+      await asStore(() => service.sync());
+      expect(templates.update.mock.calls[0][0].data).not.toHaveProperty('edited_at');
+    });
+
+    it('una enviada desde Vendix y nunca sincronizada usa la fecha de envío como referencia', async () => {
+      const { service, templates, graph } = setup();
+      templates.findMany.mockResolvedValue([local('2026-12-08T10:00:00Z', null)]);
+      graph.list.mockResolvedValue([remote('REJECTED')]);
+      await asStore(() => service.sync());
+      expect(templates.update.mock.calls[0][0].data).not.toHaveProperty('components');
+    });
+
+    it('si Meta ya la aprobó (reenviada desde otro lado), Meta manda aunque haya edición local', async () => {
+      const { service, templates, graph } = setup();
+      templates.findMany.mockResolvedValue([local('2026-12-08T10:00:00Z', '2026-12-08T09:00:00Z')]);
+      graph.list.mockResolvedValue([remote('APPROVED')]);
+      await asStore(() => service.sync());
+      const data = templates.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ status: 'APPROVED' });
+      expect(data.components).toEqual([{ type: 'BODY', text: 'Texto que Meta rechazó' }]);
     });
   });
 
@@ -805,9 +1014,11 @@ describe('WhatsappTemplatesService', () => {
 
   describe('remove', () => {
     it('deletes a never-sent DRAFT', async () => {
-      const { service, templates } = setup();
+      const { service, templates, versions } = setup();
       await asStore(() => service.remove(1));
       expect(templates.delete).toHaveBeenCalledWith({ where: { id: 1 } });
+      // r4 H17 · its history goes with it.
+      expect(versions.forget).toHaveBeenCalledWith('whatsapp', '1');
     });
 
     it.each([
@@ -819,6 +1030,87 @@ describe('WhatsappTemplatesService', () => {
       const error = await failure(asStore(() => service.remove(1)));
       expect(error.errorCode).toBe('CRM_WA_TEMPLATE_004');
       expect(templates.delete).not.toHaveBeenCalled();
+    });
+
+    // QUI-1199 P5 (D7): a draft a flow or campaign points at is not deleted.
+    it('QUI-1199 · refuses to delete a draft a flow or a campaign still uses', async () => {
+      const { service, templates, usage } = setup();
+      const uses = [{ kind: 'campaign', ref: '4', label: 'Campaña: Verano', active: true }];
+      usage.whatsappUses.mockResolvedValue(new Map([[1, uses]]));
+      usage.assertNotInUse.mockImplementation(() => {
+        throw new Error('TEMPLATE_IN_USE_001');
+      });
+
+      await expect(asStore(() => service.remove(1))).rejects.toThrow('TEMPLATE_IN_USE_001');
+      expect(usage.whatsappUses).toHaveBeenCalledWith([expect.objectContaining({ id: 1, name: 'promo_verano', language: 'es' })]);
+      expect(usage.assertNotInUse).toHaveBeenCalledWith(uses);
+      expect(templates.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1199 P5 (D8) · Como dueño, quiero desactivar una plantilla de WhatsApp
+  // (aunque esté aprobada) para que deje de usarse en flujos y campañas sin
+  // borrarla ni volver a pasar por Meta.
+  describe('QUI-1199 · setActive', () => {
+    it.each(['DRAFT', 'PENDING', 'APPROVED', 'REJECTED', 'PAUSED', 'DISABLED'])(
+      'switches a %s template off and on without touching its content',
+      async (status) => {
+        const { service, templates, graph, versions } = setup();
+        templates.findFirst.mockResolvedValue(row({ status, meta_template_id: status === 'DRAFT' ? null : 'm' }));
+
+        const result = await asStore(() => service.setActive(1, false));
+
+        expect(templates.update).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 1 }, data: { is_active: false } }),
+        );
+        expect(result).toMatchObject({ is_active: false });
+        expect(graph.edit).not.toHaveBeenCalled();
+        expect(versions.record).not.toHaveBeenCalled();
+      },
+    );
+
+    it('404 when the template is not of the store', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValue(null);
+      const error = await failure(asStore(() => service.setActive(1, false)));
+      expect(error.errorCode).toBe('CRM_WA_TEMPLATE_001');
+      expect(templates.update).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1199 P5 (D9) · every save is a version; restore sends it back.
+  describe('QUI-1199 · versions', () => {
+    it('a save records the design before and after', async () => {
+      const { service, versions } = setup();
+      await asStore(() =>
+        service.update(1, { design: design(), variable_bindings: ['{first_name}'] }, { source: 'restore', label: 'Restaurada la versión 1' }),
+      );
+      expect(versions.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: 'whatsapp',
+          ref: '1',
+          before: expect.objectContaining({ design: expect.objectContaining({ name: 'promo_verano' }) }),
+          after: expect.objectContaining({ design: expect.objectContaining({ name: 'promo_verano' }) }),
+          source: 'restore',
+          label: 'Restaurada la versión 1',
+        }),
+      );
+    });
+
+    it('the snapshot keeps the stored header file key, never a signed URL', async () => {
+      const { service, templates } = setup();
+      const key = 'organizations/org-2/stores/tienda-10/whatsapp-templates/a.png';
+      templates.findFirst.mockResolvedValue(
+        row({
+          components: toWaTemplateComponents(design({ header: { format: 'IMAGE' } } as Partial<WaTemplateDesign>)),
+          header_media: { format: 'IMAGE', s3_key: key, filename: 'a.png' },
+        }),
+      );
+
+      const snapshot = await asStore(() => service.snapshot(1));
+
+      expect(snapshot.design.header).toMatchObject({ media_key: key, filename: 'a.png' });
+      expect(JSON.stringify(snapshot)).not.toContain('https://');
     });
   });
 });

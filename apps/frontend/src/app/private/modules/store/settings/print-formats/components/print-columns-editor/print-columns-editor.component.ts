@@ -1,19 +1,24 @@
-import { Component, inject, computed } from '@angular/core';
+import { Component, inject, computed, input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { PrintFormatsFacade } from '../../services/print-formats.facade';
 import { PrintColumnDefinition } from '../../../../../../../core/models/print-formats.model';
+import { enabledColumnsWidth } from '../../services/draft-save-blockers';
 
 @Component({
   selector: 'app-print-columns-editor',
   standalone: true,
   imports: [CommonModule, FormsModule, IconComponent],
   template: `
-    <div class="space-y-4">
+    <fieldset
+      class="m-0 min-w-0 space-y-4 border-0 p-0"
+      [disabled]="readOnly()"
+      data-testid="print-columns-editor"
+    >
       <div class="flex items-center justify-between pb-2 border-b border-border">
         <div>
-          <h3 class="text-sm font-bold text-text-primary">Columnas de la Tabla de Productos</h3>
+          <h3 class="text-sm font-bold text-text-primary">Columnas de la tabla de productos</h3>
           <p class="text-xs text-text-secondary">
             Ajusta los anchos porcentuales, alineaciones y nombres de encabezado de cada columna.
           </p>
@@ -25,7 +30,7 @@ import { PrintColumnDefinition } from '../../../../../../../core/models/print-fo
           [class.bg-amber-500/10]="totalWidth() !== 100"
           [class.text-amber-500]="totalWidth() !== 100"
         >
-          Ancho Total: {{ totalWidth() }}%
+          Ancho total: {{ totalWidth() }}%
         </div>
       </div>
 
@@ -189,10 +194,10 @@ import { PrintColumnDefinition } from '../../../../../../../core/models/print-fo
           class="w-full py-2 px-3 rounded-lg border border-primary-500/30 bg-primary-500/10 text-primary-500 hover:bg-primary-500/20 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
         >
           <app-icon name="scale" [size]="13"></app-icon>
-          <span>Balancear anchos automáticamente al 100%</span>
+          <span>Balancear anchos automáticamente</span>
         </button>
       }
-    </div>
+    </fieldset>
   `,
   styles: [
     `
@@ -205,6 +210,14 @@ import { PrintColumnDefinition } from '../../../../../../../core/models/print-fo
 export class PrintColumnsEditorComponent {
   readonly facade = inject(PrintFormatsFacade);
 
+  /** QUI-1199: a read-only template can be read, never changed. */
+  readonly readOnly = input(false);
+
+  private update(updater: Parameters<PrintFormatsFacade['updateDraftDefinition']>[0]): void {
+    if (this.readOnly()) return;
+    this.facade.updateDraftDefinition(updater);
+  }
+
   readonly columns = computed<PrintColumnDefinition[]>(() => {
     const draft = this.facade.draftDefinition();
     return draft?.columns || [];
@@ -215,15 +228,15 @@ export class PrintColumnsEditorComponent {
     return draft?.sections?.find((s) => s.type === 'items_table' || s.type === 'kitchen_items') || null;
   });
 
+  /** Misma regla que el backend y que el bloqueo de guardado (QUI-1199, E-P6). */
   readonly totalWidth = computed<number>(() => {
-    return this.columns()
-      .filter((c) => c.enabled)
-      .reduce((sum, c) => sum + (c.width_percent || 0), 0);
+    const draft = this.facade.draftDefinition();
+    return draft ? enabledColumnsWidth(draft) ?? 100 : 100;
   });
 
   toggleColumn(columnId: string, event: Event): void {
     const enabled = (event.target as HTMLInputElement).checked;
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const col = def.columns?.find((c) => c.id === columnId);
       if (col) col.enabled = enabled;
       return def;
@@ -231,7 +244,7 @@ export class PrintColumnsEditorComponent {
   }
 
   updateLabel(columnId: string, label: string): void {
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const col = def.columns?.find((c) => c.id === columnId);
       if (col) col.label = label;
       return def;
@@ -239,7 +252,7 @@ export class PrintColumnsEditorComponent {
   }
 
   updateWidth(columnId: string, width_percent: number): void {
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const col = def.columns?.find((c) => c.id === columnId);
       if (col) col.width_percent = Math.max(5, Math.min(100, Number(width_percent) || 10));
       return def;
@@ -247,7 +260,7 @@ export class PrintColumnsEditorComponent {
   }
 
   updateAlign(columnId: string, align: 'left' | 'center' | 'right'): void {
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const col = def.columns?.find((c) => c.id === columnId);
       if (col) col.align = align;
       return def;
@@ -256,7 +269,7 @@ export class PrintColumnsEditorComponent {
 
   toggleItemDetail(key: 'show_sku' | 'show_variant_attributes' | 'show_notes' | 'show_item_discounts' | 'show_item_taxes', event: Event): void {
     const checked = (event.target as HTMLInputElement).checked;
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       const sec = def.sections?.find((s) => s.type === 'items_table' || s.type === 'kitchen_items');
       if (sec) {
         (sec as any)[key] = checked;
@@ -266,9 +279,9 @@ export class PrintColumnsEditorComponent {
   }
 
   autoBalanceColumns(): void {
-    this.facade.updateDraftDefinition((def) => {
+    this.update((def) => {
       if (!def.columns || def.columns.length === 0) return def;
-      const active = def.columns.filter((c) => c.enabled);
+      const active = def.columns.filter((c) => c.enabled !== false);
       if (active.length === 0) return def;
       const baseWidth = Math.floor(100 / active.length);
       const remainder = 100 - baseWidth * active.length;

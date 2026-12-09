@@ -222,6 +222,8 @@ export const MODULE_ROUTES: Record<string, string> = {
   settings_general: '/admin/settings/general',
   settings_payments: '/admin/settings/payments',
   settings_print_formats: '/admin/settings/print-formats',
+  // QUI-1199: Configuración → Plantillas (print, email and WhatsApp tabs).
+  settings_templates: '/admin/settings/templates',
   settings_appearance: '/admin/settings/appearance',
   settings_security: '/admin/settings/security',
   settings_domains: '/admin/settings/domains',
@@ -434,13 +436,27 @@ export const ORG_MODULE_ROUTES: Record<string, string[]> = {
   settings: ['/admin/fiscal/wizard', '/admin/fiscal/activation'],
 };
 
+/**
+ * QUI-1199: modules whose screen moved into Configuración → Plantillas.
+ * Vexi and the catalog navigate straight to the new URL instead of bouncing
+ * through the legacy redirect. `MODULE_ROUTES` keeps the legacy path on purpose:
+ * it is also the route-to-key index of the URL guard (longest prefix wins), and
+ * pointing it under `/admin/settings/templates` would make the old
+ * `settings_print_formats` / `marketing_email_templates` keys govern the new
+ * screens instead of `settings_templates`.
+ */
+export const MODULE_CATALOG_ROUTE_OVERRIDES: Readonly<Record<string, string>> = {
+  settings_print_formats: '/admin/settings/templates/print',
+  marketing_email_templates: '/admin/settings/templates/email',
+};
+
 function flatten(
   modules: AppModule[],
   parentKey: string | undefined,
   into: StoreModuleCatalogEntry[],
 ): void {
   for (const module of modules) {
-    const route = MODULE_ROUTES[module.key];
+    const route = MODULE_CATALOG_ROUTE_OVERRIDES[module.key] ?? MODULE_ROUTES[module.key];
     // A module with no route is not addressable, so it cannot be offered as a
     // destination. It is skipped rather than emitted with an empty route: the
     // spec asserts the catalog has no orphans, and a silent `''` would let a

@@ -9,6 +9,7 @@ import {
   ApiCatalogService,
   type CatalogMethod,
   type CatalogField,
+  holdsRoutePermission,
 } from './api-catalog.service';
 import { IRREVERSIBLE_DOMAINS } from './capability-registry.service';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
@@ -412,7 +413,7 @@ export function createApiBridgeTools({
     if (!getEntry) return null;
 
     const scopes = callerScopes();
-    if (!getEntry.requiredPermissions.every((p) => scopes.includes(p))) {
+    if (!holdsRoutePermission(getEntry.requiredPermissions, scopes)) {
       return null;
     }
 
@@ -707,12 +708,9 @@ export function createApiBridgeTools({
         // the guards of the internal request below; this one only exists to
         // give the model an explanatory answer instead of a bare 403.
         const scopes = callerScopes();
-        const missing = entry.requiredPermissions.filter(
-          (p) => !scopes.includes(p),
-        );
-        if (missing.length) {
+        if (!holdsRoutePermission(entry.requiredPermissions, scopes)) {
           return JSON.stringify({
-            error: `El usuario no tiene los permisos necesarios (${missing.join(', ')}) para consultar "${entry.path}".`,
+            error: `El usuario no tiene ninguno de los permisos que admite "${entry.path}" (${entry.requiredPermissions.join(', ')}).`,
           });
         }
 
@@ -849,13 +847,10 @@ export function createApiBridgeTools({
         }
 
         const scopes = callerScopes();
-        const missing = entry.requiredPermissions.filter(
-          (p) => !scopes.includes(p),
-        );
-        if (missing.length) {
+        if (!holdsRoutePermission(entry.requiredPermissions, scopes)) {
           return {
             status: 'error' as const,
-            message: `Esta persona no tiene permiso para hacer ese cambio. Le falta: ${missing.join(', ')}.`,
+            message: `Esta persona no tiene permiso para hacer ese cambio. Necesita uno de: ${entry.requiredPermissions.join(', ')}.`,
           };
         }
 

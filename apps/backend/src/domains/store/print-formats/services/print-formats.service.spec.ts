@@ -1,9 +1,12 @@
+import { Prisma } from '@prisma/client';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrintFormatsService, ALL_FORMAT_TYPES } from './print-formats.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { PrintGatewayService } from './print-gateway.service';
 import { PrintFiscalValidatorService } from './print-fiscal-validator.service';
+import { TemplateVersionsService } from '../../templates/core/template-versions.service';
+import { TemplatesUsageService } from '../../templates/core/templates-usage.service';
 import { DocumentDataProviderRegistry } from '../providers/document-data-provider.registry';
 import { FormatAdapterRegistryService } from './format-adapter-registry.service';
 import { PrintFormatDefinition } from '../interfaces/print-format.interface';
@@ -50,12 +53,23 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
 
   async function build(
     storePrismaStub: ReturnType<typeof buildStorePrismaStub>,
+    gatewayExtras: Partial<Record<'isTemplateAssignable' | 'resolveBaseDefinition' | 'mergeDefinition', jest.Mock>> = {},
+    fiscalValidator: unknown = { assertFiscalCompliance: jest.fn() },
   ): Promise<PrintFormatsService> {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PrintFormatsService,
         { provide: StorePrismaService, useValue: storePrismaStub },
         { provide: OrganizationPrismaService, useValue: {} },
+        { provide: TemplateVersionsService, useValue: {
+            record: jest.fn().mockResolvedValue(undefined),
+            captureOriginal: jest.fn().mockResolvedValue(undefined),
+            forget: jest.fn().mockResolvedValue(undefined),
+          } },
+        {
+          provide: TemplatesUsageService,
+          useValue: { printTemplateUses: jest.fn().mockResolvedValue(new Map()), assertNotInUse: jest.fn() },
+        },
         {
           provide: PrintGatewayService,
           useValue: {
@@ -65,9 +79,11 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
               gateway_enabled: false,
               is_customized: false,
             }),
+            isTemplateAssignable: jest.fn().mockResolvedValue(true),
+            ...gatewayExtras,
           },
         },
-        { provide: PrintFiscalValidatorService, useValue: { assertFiscalCompliance: jest.fn() } },
+        { provide: PrintFiscalValidatorService, useValue: fiscalValidator },
         {
           provide: DocumentDataProviderRegistry,
           useValue: { getProvider: jest.fn().mockReturnValue({ getAvailableTokens: jest.fn().mockReturnValue([]) }) },
@@ -108,6 +124,23 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       expect(formats.find((f) => f.format_type === 'quotation')).toMatchObject({
         always_active: false,
       });
+    });
+
+    it('r4 H10 · los interruptores (activo, gateway) no escriben la «Original»; un cambio de contenido sí', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: null, overrides: null },
+      });
+      const service = await build(prisma);
+      const versions = (service as unknown as { versions: { captureOriginal: jest.Mock } }).versions;
+      versions.captureOriginal.mockRejectedValue(new Error('lock_timeout'));
+
+      await service.updateStoreFormat(10, 3, 'quotation', { is_active: false });
+      await service.activateGateway(10, 3, 'quotation');
+      expect(versions.captureOriginal).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(2);
+
+      await expect(service.updateStoreFormat(10, 3, 'quotation', { template_id: null })).rejects.toThrow('lock_timeout');
+      expect(versions.captureOriginal).toHaveBeenCalledTimes(1);
     });
 
     it('updateStoreFormat con is_active:false se rechaza con PRINT_CONFIG_VALIDATION_001', async () => {
@@ -189,6 +222,49 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       const quotation = formats.find((f) => f.format_type === 'quotation');
 
       expect(quotation?.template_name).toBe('Personalizado (Overrides)');
+      expect(quotation?.is_customized).toBe(true);
+    });
+
+    it('la fila que siembra la primera impresión (plantilla de sistema, sin overrides) sigue siendo de fábrica', async () => {
+      const prisma = buildStorePrismaStub({
+        configs: [
+          {
+            format_type: 'pos_sale_ticket',
+            is_active: true,
+            gateway_enabled: false,
+            template_id: 7,
+            template: { name: 'Ticket POS', is_system: true },
+            overrides: null,
+            updated_at: new Date('2026-08-20'),
+          },
+          {
+            format_type: 'quotation',
+            is_active: true,
+            gateway_enabled: false,
+            template_id: null,
+            template: null,
+            overrides: {},
+            updated_at: new Date('2026-08-20'),
+          },
+          {
+            format_type: 'fiscal_electronic_invoice',
+            is_active: true,
+            gateway_enabled: true,
+            template_id: 55,
+            template: { name: 'Factura de mi tienda', is_system: false },
+            overrides: null,
+            updated_at: new Date('2026-08-20'),
+          },
+        ],
+      });
+      const service = await build(prisma);
+
+      const formats = await service.listStoreFormats(10, 3);
+      const byType = (type: string) => formats.find((f) => f.format_type === type);
+
+      expect(byType('pos_sale_ticket')?.is_customized).toBe(false);
+      expect(byType('quotation')?.is_customized).toBe(false);
+      expect(byType('fiscal_electronic_invoice')?.is_customized).toBe(true);
     });
   });
 
@@ -218,6 +294,9 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
 
       expect(detail.template_id).toBeNull();
       expect(detail.template_name).toBeNull();
+      // r7 H23 (D108): looking at the format does not seed its row.
+      const gateway = (service as unknown as { gateway: { resolveEffectiveConfig: jest.Mock } }).gateway;
+      expect(gateway.resolveEffectiveConfig).toHaveBeenCalledWith(10, 'quotation', undefined, { seed: false });
     });
   });
 
@@ -269,6 +348,514 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
           data: expect.objectContaining({ template_id: 9, is_active: false }),
         }),
       );
+    });
+  });
+
+  describe('QUI-1199 — validación del guardado', () => {
+    it('E-P14: rechaza un template_id ajeno (otra organización o formato) sin persistir nada', async () => {
+      const prisma = buildStorePrismaStub({ findFirstConfig: null });
+      const isTemplateAssignable = jest.fn().mockResolvedValue(false);
+      const service = await build(prisma, { isTemplateAssignable });
+
+      await expect(
+        service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', { template_id: 999 }),
+      ).rejects.toMatchObject({ errorCode: 'PRINT_TEMPLATE_NOT_FOUND_001' });
+      expect(isTemplateAssignable).toHaveBeenCalledWith(10, 'fiscal_electronic_invoice', 999);
+      expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('E-P14: reenviar el template_id ya asignado no vuelve a exigir pertenencia', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: 9, overrides: null },
+      });
+      const isTemplateAssignable = jest.fn().mockResolvedValue(false);
+      const service = await build(prisma, { isTemplateAssignable });
+
+      await service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', { template_id: 9, is_active: true });
+
+      expect(isTemplateAssignable).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalled();
+    });
+
+    it('E-P14: template_id null (volver a la del sistema) no consulta pertenencia y se persiste', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: 9, overrides: null },
+      });
+      const isTemplateAssignable = jest.fn();
+      const service = await build(prisma, { isTemplateAssignable });
+
+      await service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', { template_id: null });
+
+      expect(isTemplateAssignable).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ template_id: null }) }),
+      );
+    });
+
+    it('E-P10: valida la fusión por id del render (mergeDefinition), no una fusión superficial', async () => {
+      // Base del ticket POS con el pie y su leyenda no fiscal. El override
+      // solo cambia la sección de ítems: con la fusión superficial de antes
+      // `sections` del override reemplazaba TODAS las secciones, el pie
+      // desaparecía y el guardado fallaba aunque lo impreso sí la lleva.
+      const posBase: PrintFormatDefinition = {
+        paper: { format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 0, copies: 1 },
+        sections: [
+          { id: 'sec_items', type: 'items_table', title: 'Ítems', enabled: true, order: 1 },
+          {
+            id: 'sec_footer', type: 'footer', title: 'Pie', enabled: true, order: 2,
+            fields: [{ id: 'f_disclaimer', key: 'document.non_fiscal_disclaimer', label: 'Leyenda', enabled: true }],
+          },
+        ],
+      };
+      const prisma = buildStorePrismaStub({ findFirstConfig: null });
+      const resolveBaseDefinition = jest.fn().mockResolvedValue(posBase);
+      // Fusión real del gateway (método de instancia sin dependencias).
+      const realGateway = Object.create(PrintGatewayService.prototype) as PrintGatewayService;
+      const mergeDefinition = jest.fn((b, o) => realGateway.mergeDefinition(b, o));
+      const service = await build(
+        prisma,
+        { resolveBaseDefinition, mergeDefinition },
+        new PrintFiscalValidatorService(),
+      );
+
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_sale_ticket', {
+          overrides: {
+            v: 2,
+            paper: { format: 'thermal_80', width_mm: 80 },
+            sections: [{ id: 'sec_items', type: 'items_table', title: 'Productos', enabled: true, order: 1 }],
+          },
+        }),
+      ).resolves.toBeDefined();
+      expect(resolveBaseDefinition).toHaveBeenCalledWith(10, 'pos_sale_ticket', null);
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalled();
+    });
+
+    it('E-P10: la base validada es la de la plantilla que quedará asignada tras guardar', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: 9, overrides: null },
+      });
+      const resolveBaseDefinition = jest.fn().mockResolvedValue(baseDefinition);
+      const mergeDefinition = jest.fn((b) => b);
+      const assertSaveCompliance = jest.fn();
+      const service = await build(
+        prisma,
+        { resolveBaseDefinition, mergeDefinition },
+        { assertSaveCompliance },
+      );
+
+      await service.updateStoreFormat(10, 3, 'quotation', { overrides: { v: 2, paper: { format: 'letter' }, styles: { font_size_base_pt: 11 } } });
+
+      expect(resolveBaseDefinition).toHaveBeenCalledWith(10, 'quotation', 9);
+      expect(assertSaveCompliance).toHaveBeenCalledWith('quotation', baseDefinition);
+    });
+  });
+
+  describe('r9 H5 · regla fiscal heredada: «no empeorar» compara reglas, no el texto', () => {
+    const paper = { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 10, copies: 1 };
+    const section = (type: string, enabled = true) => ({ id: `sec_${type}`, type, title: type, enabled, order: 1 });
+    const invoiceBase = {
+      v: 2,
+      paper,
+      sections: [
+        section('fiscal_header'),
+        section('fiscal_cufe_box'),
+        section('fiscal_qr_section'),
+        section('items_table'),
+        section('totals_summary'),
+      ],
+    } as unknown as PrintFormatDefinition;
+    // Stored before the rule: no QR and no totals.
+    const storedOverrides = { v: 2, paper, sections: [section('fiscal_qr_section', false), section('totals_summary', false)] };
+
+    async function buildInvoice() {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: null, overrides: storedOverrides },
+      });
+      const realGateway = Object.create(PrintGatewayService.prototype) as PrintGatewayService;
+      const service = await build(
+        prisma,
+        {
+          resolveBaseDefinition: jest.fn().mockResolvedValue(invoiceBase),
+          mergeDefinition: jest.fn((b, o) => realGateway.mergeDefinition(b, o)),
+        },
+        new PrintFiscalValidatorService(),
+      );
+      return { prisma, service };
+    }
+
+    it('arreglar una de las dos secciones que faltaban se guarda (el mensaje cambió, el formato mejoró)', async () => {
+      const { prisma, service } = await buildInvoice();
+      await expect(
+        service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', {
+          overrides: { v: 2, paper, sections: [section('fiscal_qr_section'), section('totals_summary', false)] },
+        }),
+      ).resolves.toBeDefined();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalled();
+    });
+
+    it('cambiar solo el tamaño de letra conserva lo heredado y se guarda', async () => {
+      const { service } = await buildInvoice();
+      await expect(
+        service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', {
+          overrides: { ...storedOverrides, styles: { font_size_base_pt: 11 } },
+        }),
+      ).resolves.toBeDefined();
+    });
+
+    it('quitar otra sección obligatoria sí responde 422 aunque ya faltaran otras', async () => {
+      const { prisma, service } = await buildInvoice();
+      await expect(
+        service.updateStoreFormat(10, 3, 'fiscal_electronic_invoice', {
+          overrides: { v: 2, paper, sections: [...storedOverrides.sections, section('items_table', false)] },
+        }),
+      ).rejects.toMatchObject({ errorCode: 'PRINT_FISCAL_STRUCTURE_VIOLATION_001' });
+      expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('r11 H4 · plantilla de biblioteca: «no empeorar» compara reglas, como un formato de tienda', () => {
+    const paper = { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 10, copies: 1 };
+    const section = (type: string, enabled = true, order = 1) => ({ id: `sec_${type}`, type, title: type, enabled, order });
+    const definition = (qr: boolean, totals: boolean, items = true) => ({
+      v: 2,
+      paper,
+      sections: [
+        section('fiscal_header', true, 1),
+        section('fiscal_cufe_box', true, 2),
+        section('fiscal_qr_section', qr, 3),
+        section('items_table', items, 4),
+        section('totals_summary', totals, 5),
+      ],
+    });
+    // Saved before the rule: no QR and no totals.
+    const stored = definition(false, false);
+
+    async function buildLibrary() {
+      return build(buildStorePrismaStub({ findFirstConfig: null }), {}, new PrintFiscalValidatorService());
+    }
+
+    it('arreglar una de las dos reglas que ya faltaban se acepta (el mensaje cambió, la plantilla mejoró)', async () => {
+      const service = await buildLibrary();
+      const review = service.reviewTemplateDefinition('fiscal_electronic_invoice', definition(true, false), {
+        baselineDefinition: stored,
+      });
+      expect(review).toMatchObject({ ok: true });
+    });
+
+    it('romper una regla nueva se rechaza aunque ya faltaran otras', async () => {
+      const service = await buildLibrary();
+      const review = service.reviewTemplateDefinition('fiscal_electronic_invoice', definition(false, false, false), {
+        baselineDefinition: stored,
+      });
+      expect(review).toMatchObject({ ok: false, error_code: 'PRINT_FISCAL_STRUCTURE_VIOLATION_001' });
+    });
+
+    it('sin versión guardada, la regla fiscal se exige completa', async () => {
+      const service = await buildLibrary();
+      expect(service.reviewTemplateDefinition('fiscal_electronic_invoice', definition(true, false))).toMatchObject({ ok: false });
+    });
+  });
+
+  describe('QUI-1199 (P3, D11) — variables del catálogo único al guardar', () => {
+    const quotationOverrides = (custom_template: string, sections: unknown[] = []) => ({
+      overrides: { v: 2, paper: { format: 'letter' }, sections, custom_template },
+    });
+
+    async function buildForSave() {
+      const prisma = buildStorePrismaStub({ findFirstConfig: null });
+      const service = await build(
+        prisma,
+        { resolveBaseDefinition: jest.fn().mockResolvedValue(baseDefinition), mergeDefinition: jest.fn((b) => b) },
+        { assertSaveCompliance: jest.fn() },
+      );
+      return { prisma, service };
+    }
+
+    it('una plantilla personalizada con una variable que no existe responde 422 con la lista y no guarda', async () => {
+      const { prisma, service } = await buildForSave();
+
+      await expect(
+        service.updateStoreFormat(10, 3, 'quotation', quotationOverrides('<p>{{document.number}} {{orden.numero_malo}}</p>')),
+      ).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+        response: {
+          message: 'La variable «orden.numero_malo» no existe para este formato.',
+          details: { issues: [expect.objectContaining({ key: 'orden.numero_malo', field: 'custom_template', index: 23 })] },
+        },
+      });
+      expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('D91 · restaurar una versión guardada con una variable fuera del catálogo la escribe; editarla sigue dando 422', async () => {
+      const { prisma, service } = await buildForSave();
+      const old = quotationOverrides('<p>{{document.number}} {{orden.numero_viejo}}</p>');
+
+      await expect(service.updateStoreFormat(10, 3, 'quotation', old)).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+      });
+      expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
+
+      await service.updateStoreFormat(10, 3, 'quotation', old, { source: 'restore', skipVariableValidation: true });
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('r4 H1 · un {{#if}} sin cerrar responde 422 al guardar; el CSS con }} de un <style> guarda', async () => {
+      const { prisma, service } = await buildForSave();
+      await expect(
+        service.updateStoreFormat(10, 3, 'quotation', quotationOverrides('<p>{{#if document.number}}N.{{document.number}}</p>')),
+      ).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+        response: { details: { issues: [expect.objectContaining({ field: 'custom_template', key: '{{#if document.number}}', index: 3 })] } },
+      });
+      expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
+
+      await service.updateStoreFormat(
+        10,
+        3,
+        'quotation',
+        quotationOverrides('<style>@media print{body{margin:0}}</style><p>{{document.number}}</p>'),
+      );
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('también revisa el contenido libre de una sección', async () => {
+      const { service } = await buildForSave();
+      await expect(
+        service.updateStoreFormat(
+          10,
+          3,
+          'quotation',
+          quotationOverrides('', [{ id: 'sec_notes', type: 'notes', title: 'Notas', enabled: true, order: 1, custom_content: '{{cliente.nombre}}' }]),
+        ),
+      ).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+        response: { details: { issues: [expect.objectContaining({ field: 'sections[0].custom_content', key: 'cliente.nombre' })] } },
+      });
+    });
+
+    it('guarda una plantilla que usa variables del catálogo, con espacios, ayudantes y filas', async () => {
+      const { prisma, service } = await buildForSave();
+      await service.updateStoreFormat(
+        10,
+        3,
+        'quotation',
+        quotationOverrides('{{ document.number }} {{money totals.grand_total}} {{#each items}}{{product_name}}{{/each}}'),
+      );
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalled();
+    });
+
+    it('r5 H3 · con plantilla asignada, una variable heredada de ella no bloquea el guardado aunque los overrides guardados sean {}', async () => {
+      const inheritedBase: PrintFormatDefinition = {
+        ...baseDefinition,
+        sections: [
+          { id: 'sec_notes', type: 'notes', title: 'Notas', enabled: true, order: 1, custom_content: '{{orden.numero_viejo}}' },
+        ],
+      } as PrintFormatDefinition;
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: 9, overrides: {} },
+      });
+      const realGateway = Object.create(PrintGatewayService.prototype) as PrintGatewayService;
+      const resolveBaseDefinition = jest.fn().mockResolvedValue(inheritedBase);
+      const service = await build(
+        prisma,
+        { resolveBaseDefinition, mergeDefinition: jest.fn((b, o) => realGateway.mergeDefinition(b, o)) },
+        { assertSaveCompliance: jest.fn() },
+      );
+      const section = (custom_content: string) => ({
+        id: 'sec_notes', type: 'notes', title: 'Notas', enabled: true, order: 1, custom_content,
+      });
+      const save = (content: string) =>
+        service.updateStoreFormat(10, 3, 'quotation', {
+          overrides: { v: 2, paper: { format: 'letter' }, sections: [section(content)], styles: { font_size_base_pt: 11 } },
+        });
+
+      await expect(save('{{orden.numero_viejo}}')).resolves.toBeDefined();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
+
+      // A variable the template did not have is still new and still blocks.
+      await expect(save('{{orden.numero_viejo}} {{cliente.nombre}}')).rejects.toMatchObject({
+        errorCode: 'TEMPLATE_VARIABLE_INVALID_001',
+      });
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('r6 H16 · un id o una fuente que el formato ya tenía guardados no bloquean el guardado; uno nuevo sí', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: {
+          id: 1, is_active: true, gateway_enabled: false, template_id: null,
+          overrides: { v: 2, paper: { format: 'letter' }, styles: { font_family: 'Gótica, serif' } },
+        },
+      });
+      const realGateway = Object.create(PrintGatewayService.prototype) as PrintGatewayService;
+      const service = await build(
+        prisma,
+        {
+          resolveBaseDefinition: jest.fn().mockResolvedValue(baseDefinition),
+          mergeDefinition: jest.fn((b, o) => realGateway.mergeDefinition(b, o)),
+        },
+        { assertSaveCompliance: jest.fn() },
+      );
+      const save = (font_family: string) =>
+        service.updateStoreFormat(10, 3, 'quotation', {
+          overrides: { v: 2, paper: { format: 'letter' }, styles: { font_family, font_size_base_pt: 11 } },
+        });
+
+      await expect(save('Gótica, serif')).resolves.toBeDefined();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
+
+      await expect(save('Arial; color: red')).rejects.toMatchObject({ errorCode: 'PRINT_CONFIG_VALIDATION_001' });
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
+    });
+
+    /**
+     * r7 H6 · Historia: como dueño, duplico un ticket que imprime bien hace
+     * años (un id de sección viejo, una sección que el formato ya no ofrece,
+     * una variable que ya no existe, sin la leyenda) y obtengo la copia en
+     * vez de un 422: la copia lleva lo mismo que su origen.
+     */
+    it('r7 H6 · duplicar una plantilla con contenido heredado crea la copia (el origen es la base)', async () => {
+      const { VendixHttpException, ErrorCodes } = jest.requireActual('../../../../common/errors');
+      const legacy = {
+        v: 2,
+        paper: { format: 'thermal_80', is_roll: true },
+        custom_template: '<p>{{viejo.dato}}</p>',
+        sections: [
+          { id: 'sec vieja', type: 'custom_text', title: 'Nota', enabled: true, order: 1 },
+          { id: 'sec-qr', type: 'qr_block', title: 'QR', enabled: true, order: 2 },
+        ],
+      };
+      const fiscal = new VendixHttpException(ErrorCodes.PRINT_CONFIG_VALIDATION_001, 'Falta la leyenda «Documento no fiscal».');
+      const prisma = {
+        ...buildStorePrismaStub({}),
+        withoutScope: () => ({
+          print_templates: {
+            findFirst: jest.fn().mockResolvedValue({ id: 70, format_type: 'pos_sale_ticket', name: 'Ticket viejo', description: null, definition: legacy }),
+            create: jest.fn(({ data }) => Promise.resolve({ id: 71, ...data })),
+          },
+        }),
+      };
+      const service = await build(prisma as never, {}, {
+        assertSaveCompliance: jest.fn(() => { throw fiscal; }),
+        saveComplianceViolations: jest.fn(() => ['ticket_disclaimer']),
+      });
+
+      const copy = await service.duplicateLibraryTemplate(10, 3, 5, 70);
+      expect(copy).toMatchObject({ id: 71 });
+
+      // A new template with the same content is still checked in full.
+      await expect(
+        service.createStoreTemplate(10, 3, 5, { format_type: 'pos_sale_ticket', name: 'Nueva', definition: legacy } as never),
+      ).rejects.toMatchObject({ errorCode: 'PRINT_CONFIG_VALIDATION_001' });
+    });
+
+    it('activar o desactivar sin overrides no revisa variables', async () => {
+      const { prisma, service } = await buildForSave();
+      await service.updateStoreFormat(10, 3, 'quotation', { is_active: false });
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalled();
+    });
+
+    it('el catálogo del formato es el modelo más las variables de su provider', async () => {
+      const { service } = await buildForSave();
+      const catalog = service.getVariableCatalog('quotation');
+      const keys = catalog.groups.flatMap((group) => group.variables.map((variable) => variable.key));
+      expect(catalog.format_type).toBe('quotation');
+      expect(keys).toEqual(expect.arrayContaining(['document.number', 'customer.name', 'totals.grand_total_formatted']));
+    });
+  });
+
+  // QUI-1199 P5 (D9, D10) · Como dueño, quiero que cada guardado del formato
+  // quede en su Historial y que «Restaurar de fábrica» guarde antes lo que
+  // tenía, para poder deshacer cualquiera de los dos.
+  describe('QUI-1199 (P5) — versiones del formato', () => {
+    const versionsOf = (service: PrintFormatsService) =>
+      (service as unknown as { versions: { record: jest.Mock } }).versions;
+
+    it('guardar escribe versión con lo que había y lo que queda (la primera vez queda como «Original»)', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: { id: 1, is_active: true, gateway_enabled: false, template_id: 9, overrides: {} },
+      });
+      prisma.store_print_format_configs.update.mockImplementation(async ({ data }) => ({ id: 1, ...data }));
+      const service = await build(prisma, { resolveBaseDefinition: jest.fn().mockResolvedValue(baseDefinition), mergeDefinition: jest.fn((b) => b) }, { assertSaveCompliance: jest.fn() });
+      const overrides = { paper: baseDefinition.paper, sections: [] };
+
+      await service.updateStoreFormat(10, 3, 'quotation', { overrides }, { source: 'vex', label: 'Propuesta de Vex' });
+
+      expect(versionsOf(service).record).toHaveBeenCalledWith({
+        channel: 'print',
+        ref: 'quotation',
+        // `{}` overrides print the same as none: both are stored as null.
+        before: { template_id: 9, overrides: null },
+        after: { template_id: 9, overrides: expect.objectContaining({ paper: expect.any(Object) }) },
+        source: 'vex',
+        label: 'Propuesta de Vex',
+      });
+    });
+
+    it('restaurar de fábrica vuelve el diseño al de sistema, conserva los interruptores y guarda versión «factory» con lo anterior', async () => {
+      const previous = {
+        id: 1,
+        template_id: 9,
+        overrides: { styles: { font_size: 11 } },
+        is_active: false,
+        gateway_enabled: true,
+      };
+      const prisma = buildStorePrismaStub({ findFirstConfig: previous });
+      const service = await build(prisma);
+
+      await service.resetStoreFormatToDefault(10, 'pos_sale_ticket');
+
+      // r8 H7 · a format the store turned off stays off: only the design is reset.
+      expect(prisma.store_print_format_configs.delete).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { template_id: null, overrides: Prisma.DbNull },
+      });
+      const data = prisma.store_print_format_configs.update.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('is_active');
+      expect(data).not.toHaveProperty('gateway_enabled');
+      expect(versionsOf(service).record).toHaveBeenCalledWith({
+        channel: 'print',
+        ref: 'pos_sale_ticket',
+        before: { template_id: 9, overrides: { styles: { font_size: 11 } } },
+        after: { template_id: null, overrides: null },
+        source: 'factory',
+        label: 'Restaurado de fábrica',
+      });
+    });
+
+    it('el listado marca D17: certificados y planilla «no editable aquí», formatos sin consumidor «sin uso actual»', async () => {
+      const service = await build(buildStorePrismaStub({}));
+      const list = await service.listStoreFormats(10, 3);
+      const availability = Object.fromEntries(list.map((f) => [f.format_type, f.availability]));
+      expect(availability).toMatchObject({
+        pos_sale_ticket: 'editable',
+        dispatch_route: 'not_editable_here',
+        withholding_practiced: 'not_editable_here',
+        sales_order_invoice: 'no_current_use',
+        credit_note: 'no_current_use',
+        transfer_note: 'no_current_use',
+      });
+      expect(list.every((f) => f.is_customized === false && f.template_id === null)).toBe(true);
+    });
+  });
+
+  describe('r8 H34 · module listing of own templates', () => {
+    it('reads only non-system templates visible to the store, without their definition', async () => {
+      const service = await build(buildStorePrismaStub({}));
+      const findMany = jest.fn().mockResolvedValue([]);
+      (service as unknown as { orgPrisma: unknown }).orgPrisma = {
+        withoutScope: () => ({ print_templates: { findMany } }),
+      };
+
+      await service.listOwnLibraryTemplateSummaries(3, 10);
+
+      const args = findMany.mock.calls[0][0];
+      expect(args.where).toEqual({ is_system: false, organization_id: 3, OR: [{ store_id: null }, { store_id: 10 }] });
+      expect(args.select.definition).toBeUndefined();
+      expect(args.select).toMatchObject({ id: true, store_id: true, is_shared: true, created_by: true });
     });
   });
 });

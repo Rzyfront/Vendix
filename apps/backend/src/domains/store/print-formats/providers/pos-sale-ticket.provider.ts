@@ -1024,12 +1024,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     return [
       { token: '{{store.name}}', path: 'store.name', description: 'Nombre comercial de la tienda', example: 'Mi Tienda' },
       { token: '{{store.tax_id}}', path: 'store.tax_id', description: 'NIT o documento de la tienda', example: '900.123.456-7' },
-      { token: '{{order.order_number}}', path: 'document.number', description: 'Número de ticket u orden', example: 'POS-1002' },
-      { token: '{{order.cashier_name}}', path: 'document.cashier_name', description: 'Nombre del cajero', example: 'Ana Torres' },
+      { token: '{{document.number}}', path: 'document.number', description: 'Número de ticket u orden', example: 'POS-1002' },
       { token: '{{customer.name}}', path: 'customer.name', description: 'Nombre del cliente', example: 'Consumidor Final' },
       { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección del cliente', example: 'Carrera 15 # 88-64, Bogotá D.C.' },
-      { token: '{{order.grand_total}}', path: 'totals.grand_total_formatted', description: 'Total a pagar con formato', example: '$87.500' },
-      { token: '{{order.change_due}}', path: 'document.change_due_formatted', description: 'Cambio o vuelto entregado', example: '$12.500' },
+      { token: '{{totals.grand_total_formatted}}', path: 'totals.grand_total_formatted', description: 'Total a pagar con formato', example: '$87.500' },
+      { token: '{{document.change_due_formatted}}', path: 'document.change_due_formatted', description: 'Cambio o vuelto entregado', example: '$12.500' },
       { token: '{{document.non_fiscal_disclaimer}}', path: 'document.non_fiscal_disclaimer', description: 'Leyenda fija: no es factura electrónica', example: 'Este documento no es factura electrónica de venta.' },
     ];
   }

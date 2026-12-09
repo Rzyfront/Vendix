@@ -19,9 +19,9 @@ import {
   normalizeWaTemplateBindings,
   waTemplateBodyVariableCount,
 } from '../../../../../../shared/constants/whatsapp-templates';
-import { WaTemplateRow } from '../whatsapp-templates/whatsapp-templates.interface';
-import { WhatsappTemplatesService } from '../whatsapp-templates/whatsapp-templates.service';
-import { WhatsappTemplatePreviewComponent } from '../whatsapp-templates/whatsapp-template-preview.component';
+import { WaTemplateRow } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.interface';
+import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
+import { WhatsappTemplatePreviewComponent } from '../../../settings/templates/whatsapp/lib/whatsapp-template-preview.component';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
   CampaignChannel,
@@ -44,6 +44,7 @@ import {
   CAMPAIGN_PLACEHOLDERS,
   formatUsd,
 } from './segments.utils';
+import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 
 type WizardStep = 'content' | 'review';
 
@@ -153,12 +154,12 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                       <p>Aún no tienes plantillas de marketing aprobadas por Meta que se puedan usar en campañas.</p>
                       @if (!canSyncTemplates()) {
                         <p class="mt-1 text-xs text-[var(--color-text-secondary)]">
-                          Si ya las tienes en Meta, pide a quien administra las ventas sociales que pulse «Actualizar estados» en Plantillas WhatsApp.
+                          Si ya las tienes en Meta, pide a quien administra las ventas sociales que pulse «Actualizar estados» en Configuración → Plantillas → WhatsApp.
                         </p>
                       }
                       <a
                         class="mt-1 inline-block font-medium text-primary underline"
-                        routerLink="/admin/customers/whatsapp-templates"
+                        [routerLink]="whatsappTemplatesRoute"
                         (click)="isOpen.set(false)"
                       >
                         Crear o revisar tus plantillas
@@ -286,7 +287,7 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                       @if (templateId(); as id) {
                         <a
                           class="inline-flex items-center gap-1 text-sm text-primary underline"
-                          [routerLink]="['/admin/marketing/email-templates', id]"
+                          [routerLink]="[emailTemplatesRoute, id]"
                           target="_blank"
                         >
                           <app-icon name="external-link" [size]="14"></app-icon>
@@ -488,6 +489,9 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
   `,
 })
 export class CampaignWizardModalComponent {
+  /** Configuración → Plantillas (QUI-1199). */
+  protected readonly whatsappTemplatesRoute = templatesUrl('whatsapp');
+  protected readonly emailTemplatesRoute = templatesUrl('email');
   private readonly api = inject(CrmSegmentsService);
   private readonly templatesApi = inject(WhatsappTemplatesService);
   private readonly auth = inject(AuthFacade);
@@ -677,8 +681,10 @@ export class CampaignWizardModalComponent {
         }
       }
       const blockerOf = (row: WaTemplateRow) => row.send_blocker ?? row.campaign_blocker ?? null;
-      this.waTemplates.set(rows.filter((row) => !blockerOf(row)));
-      this.waBlockedTemplates.set(rows.filter((row) => !!blockerOf(row)));
+      // QUI-1199: a template switched off in Plantillas sends nothing, so it is not offered.
+      const offered = rows.filter((row) => row.is_active !== false);
+      this.waTemplates.set(offered.filter((row) => !blockerOf(row)));
+      this.waBlockedTemplates.set(offered.filter((row) => !!blockerOf(row)));
     } catch (error) {
       this.waTemplatesLoaded = false;
       this.waTemplatesError.set(parseApiError(error).userMessage);

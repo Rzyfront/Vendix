@@ -403,13 +403,13 @@ export class QuotationDataProvider implements IDocumentDataProvider {
   getAvailableTokens(): PrintTokenDefinition[] {
     return [
       { token: '{{document.number}}', path: 'document.number', description: 'Número de cotización', example: 'COT-2026-001' },
-      { token: '{{document.valid_until}}', path: 'document.valid_until_formatted', description: 'Fecha límite de validez de la oferta', example: '30/09/2026' },
+      { token: '{{document.valid_until_formatted}}', path: 'document.valid_until_formatted', description: 'Fecha límite de validez de la oferta', example: '30/09/2026' },
       { token: '{{customer.name}}', path: 'customer.name', description: 'Nombre del prospecto o cliente', example: 'Constructora XYZ' },
       { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección del cliente', example: 'Calle 127 # 15-46, Bogotá D.C.' },
-      { token: '{{totals.grand_total}}', path: 'totals.grand_total_formatted', description: 'Monto total cotizado', example: '$16.500.000' },
-      { token: '{{document.state}}', path: 'document.state_label', description: 'Estado de la cotización en español', example: 'Enviada' },
+      { token: '{{totals.grand_total_formatted}}', path: 'totals.grand_total_formatted', description: 'Monto total cotizado', example: '$16.500.000' },
+      { token: '{{document.state_label}}', path: 'document.state_label', description: 'Estado de la cotización en español', example: 'Enviada' },
       { token: '{{document.notes}}', path: 'document.notes', description: 'Nota de la cotización dirigida al cliente', example: 'Incluye entrega en obra' },
-      { token: '{{document.terms}}', path: 'document.terms_and_conditions', description: 'Términos y condiciones de la oferta', example: 'Pago 50% anticipado' },
+      { token: '{{document.terms_and_conditions}}', path: 'document.terms_and_conditions', description: 'Términos y condiciones de la oferta', example: 'Pago 50% anticipado' },
     ];
   }
 

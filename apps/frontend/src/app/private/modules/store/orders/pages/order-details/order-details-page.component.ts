@@ -1350,6 +1350,7 @@ export interface InvoiceCardView {
 import { RecordDocumentsComponent } from '../../../../../../shared/components/record-documents/record-documents.component';
 import { OrderWithholdingCertificateComponent } from '../../components/order-withholding-certificate/order-withholding-certificate.component';
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
+import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 
 @Component({
   selector: 'app-order-details-page',
@@ -9363,7 +9364,7 @@ export class OrderDetailsPageComponent {
         this.printBusyId.set(null);
         if (!result) {
           this.toastService.error(
-            'No se pudo imprimir: revisa el formato «Factura Electrónica (DIAN)» en el Hub de formatos de impresión.',
+            `No se pudo imprimir: revisa el formato «Factura Electrónica (DIAN)» en ${PRINT_FORMATS_MENU_PATH}.`,
           );
         }
       })

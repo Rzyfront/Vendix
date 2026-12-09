@@ -18,7 +18,7 @@ import { StoreUserMultiSelectComponent } from '../../../../../../../shared/compo
 import { NotificationSoundCatalogItem } from '../../../../../../../core/services/notification-sounds-catalog.service';
 import { NotificationSoundPlayerService } from '../../../../../../../core/services/notification-sound-player.service';
 import { WA_TEMPLATE_STATUS_LABEL } from '../../../../../../../shared/constants/whatsapp-templates';
-import { WaTemplateRow } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
+import { WaTemplateRow } from '../../../templates/whatsapp/lib/whatsapp-templates.interface';
 import { NotificationFlowEmailPreviewComponent } from './notification-flow-email-preview.component';
 import { notificationFlowParamError } from './notification-flow-params';
 import { emailTestNote } from './notification-flow-test';

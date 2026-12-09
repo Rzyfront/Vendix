@@ -17,7 +17,7 @@ const ctx = {
   organization_id: 5,
   user_id: 88,
   roles: ['owner'],
-  permissions: ['store:social_sales:manage'],
+  permissions: ['store:social_sales:manage', 'store:templates:manage'],
 } as any;
 
 function validDesign(overrides: Partial<WaTemplateDesign> = {}): WaTemplateDesign {
@@ -360,7 +360,7 @@ describe('vex_wa_template_* tools', () => {
   it('registra las tres herramientas con el permiso de gestión y la lista cerrada de nombres', () => {
     const tools = createVexWaTemplateDesignTools({ design: new WaTemplateDesignService() });
     expect(tools.map((t) => t.name)).toEqual([...WA_TEMPLATE_DESIGN_TOOL_NAMES]);
-    for (const t of tools) expect(t.requiredPermissions).toEqual(['store:social_sales:manage']);
+    for (const t of tools) expect(t.requiredPermissions).toEqual(['store:templates:manage']);
   });
 
   it('apply con un diseño inválido falla con los problemas y no emite borrador; uno válido sí', async () => {

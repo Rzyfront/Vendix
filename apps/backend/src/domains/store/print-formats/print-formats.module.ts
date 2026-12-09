@@ -1,5 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { TemplatesCoreModule } from '../templates/core/templates-core.module';
 import { ResponseService } from '@common/responses/response.service';
 import { QrService } from '../../../common/services/qr.service';
 import { S3Module } from '../../../common/services/s3.module';
@@ -108,6 +109,7 @@ import { NotificationFlowsModule } from '../notifications/flows/notification-flo
 @Module({
   imports: [
     PrismaModule,
+    TemplatesCoreModule,
     // E.11 casilla 4 — el render PDF bajo demanda descarga el logo del emisor
     // desde S3 (best-effort), igual que hace `generatePdf` en invoicing.
     S3Module,
@@ -198,6 +200,8 @@ import { NotificationFlowsModule } from '../notifications/flows/notification-flo
   exports: [
     PrintGatewayService,
     PrintFormatsService,
+    // QUI-1199 (S9): «Diseñar con Vex» describe las secciones de cada formato.
+    FormatAdapterRegistryService,
     FiscalInvoicePdfRenderService,
   ],
 })

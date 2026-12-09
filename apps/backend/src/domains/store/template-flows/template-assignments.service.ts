@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, template_assignments } from '@prisma/client';
+import { lockTemplateRow } from '../templates/core/template-row-lock';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -111,32 +112,47 @@ export class TemplateAssignmentsService {
     }
 
     await this.assertTemplateOwned(storeId, input.channel, input.template_id);
+    // QUI-1199: choosing a switched-off WhatsApp template would send nothing
+    // without warning. Keeping the one already assigned stays allowed.
+    if (input.channel === 'whatsapp' && current?.template_id !== input.template_id) {
+      await this.assertWhatsappTemplateActive(storeId, input.template_id);
+    }
     const enabled = input.enabled ?? current?.enabled ?? false;
+    const templateId = input.template_id;
+    const where = { store_id: storeId, scope: input.scope, scope_ref: scopeRef, channel: input.channel };
 
-    const update = (id: number) =>
-      db.template_assignments.update({
-        where: { id, store_id: storeId },
-        data: { template_id: input.template_id!, enabled, updated_at: new Date() },
-      });
-    if (current) return update(current.id);
+    // r9 H11: the write happens with the template row locked FOR SHARE. A
+    // delete of that template locks it FOR UPDATE and counts its uses after
+    // the lock, so one of the two waits: never an assignment switched on
+    // towards a template that no longer exists (no FK stops it).
+    // QUI-1196: with the caller's `tx` the lock and the write join that
+    // transaction (the notice flow and its assignment save together).
+    const body = async (client: Prisma.TransactionClient) => {
+      const table = input.channel === 'whatsapp' ? 'crm_message_templates' : 'email_templates';
+      if (!(await lockTemplateRow(client, table, templateId, 'share'))) {
+        throw new VendixHttpException(
+          input.channel === 'whatsapp' ? ErrorCodes.CRM_WA_TEMPLATE_001 : ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND,
+        );
+      }
+      // Inside a transaction the client is not store-scoped: name the store.
+      const row = await client.template_assignments.findFirst({ where, select: { id: true } });
+      if (row) {
+        return client.template_assignments.update({
+          where: { id: row.id, store_id: storeId },
+          data: { template_id: templateId, enabled, updated_at: new Date() },
+        });
+      }
+      return client.template_assignments.create({ data: { ...where, template_id: templateId, enabled } });
+    };
+    const write = () => (tx ? body(tx) : this.prisma.$transaction((inner: Prisma.TransactionClient) => body(inner)));
     try {
-      return await db.template_assignments.create({
-        data: {
-          store_id: storeId,
-          scope: input.scope,
-          scope_ref: scopeRef,
-          channel: input.channel,
-          template_id: input.template_id,
-          enabled,
-        },
-      });
+      return await write();
     } catch (error) {
       // Two saves at once (double click): the unique index keeps one row and
-      // the loser updates it instead of answering 500.
+      // the loser, run again, updates it instead of answering 500. Inside the
+      // caller's `tx` a lost race aborts the whole save so the person retries.
       if (tx || (error as { code?: string })?.code !== 'P2002') throw error;
-      const winner = await this.prisma.template_assignments.findFirst({ where: key });
-      if (!winner) throw error;
-      return update(winner.id);
+      return write();
     }
   }
 
@@ -199,6 +215,19 @@ export class TemplateAssignmentsService {
     }
   }
 
+  private async assertWhatsappTemplateActive(storeId: number, templateId: number): Promise<void> {
+    const row = await this.globalPrisma.crm_message_templates.findFirst({
+      where: { id: templateId, store_id: storeId },
+      select: { is_active: true },
+    });
+    if (row?.is_active === false) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_WA_TEMPLATE_004,
+        'La plantilla de WhatsApp está desactivada. Actívala en Configuración → Plantillas para usarla.',
+      );
+    }
+  }
+
   private templateUsable(storeId: number, channel: TemplateChannel, templateId: number) {
     return this.templateExists(storeId, channel, templateId, true);
   }
@@ -227,11 +256,14 @@ export class TemplateAssignmentsService {
       // one that Vendix knows how to send (`waTemplateSendBlocker`) resolves.
       const row = await this.globalPrisma.crm_message_templates.findFirst({
         where: { id: templateId, store_id: storeId },
-        select: { status: true, components: true, header_media: true },
+        select: { status: true, components: true, header_media: true, is_active: true },
       });
       if (!row) return false;
       if (!activeOnly) return true;
+      // QUI-1199 (D8): switched off in Plantillas = not resolved, like an
+      // inactive email template. Every template is active by default.
       return (
+        row.is_active !== false &&
         row.status === 'APPROVED' &&
         waTemplateSendBlocker(row.components, waTemplateStoredFiles(row.header_media)) === null
       );

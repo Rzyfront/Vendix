@@ -187,13 +187,25 @@ function checkPrintableWidthRange(definition: any): unknown | null {
 /**
  * Custom invariant #2 — balanced Handlebars braces in `custom_template`.
  *
- * Skips when `custom_template` is absent or not a string. Counts `{{` and
- * `}}` literal occurrences.
+ * Skips when `custom_template` is absent or not a string. Counts every `{{`
+ * and only the `}}` that close an open one, like the print compiler's
+ * `validateSyntax`: a lone `}}` is text (the CSS `@media print{body{margin:0}}`
+ * of a `<style>`) and prints as is.
  */
 function checkCustomTemplateBalanced(definition: any): unknown | null {
   if (typeof definition?.custom_template !== 'string') return null;
-  const opens = (definition.custom_template.match(/\{\{/g) || []).length;
-  const closes = (definition.custom_template.match(/\}\}/g) || []).length;
+  const template: string = definition.custom_template;
+  let opens = 0;
+  let closes = 0;
+  for (let i = 0; i < template.length - 1; i++) {
+    if (template[i] === '{' && template[i + 1] === '{') {
+      opens++;
+      i++;
+    } else if (opens > closes && template[i] === '}' && template[i + 1] === '}') {
+      closes++;
+      i++;
+    }
+  }
   if (opens === closes) return null;
   return {
     keyword: 'customTemplateBalanced',
@@ -244,6 +256,73 @@ export function validatePrintFormatDefinition(definition: unknown): {
     valid: schemaValid && customErrors.length === 0,
     errors: [...schemaErrors, ...customErrors],
   };
+}
+
+/**
+ * QUI-1199 · The `pattern` rules of ids and `styles.font_family`, and the
+ * `maxItems` / `maxLength` caps, came after stores had saved definitions.
+ * What the stored definition already had at the same place (array indexes
+ * ignored, since sections and columns move) never blocks a save, the same
+ * tolerance the variables have:
+ * - `pattern`: the same value was already stored there;
+ * - `maxItems` / `maxLength`: a stored list or text there was already at
+ *   least as long (it may shrink, never grow past what was saved).
+ * A new value still has to follow the rule. Every other error stays.
+ */
+export function withoutStoredLegacyErrors(
+  errors: unknown[],
+  definition: unknown,
+  baseline: unknown,
+): unknown[] {
+  if (!baseline || typeof baseline !== 'object') return errors;
+  return errors.filter((error) => {
+    const { keyword, instancePath } = (error ?? {}) as { keyword?: string; instancePath?: string };
+    if (typeof instancePath !== 'string') return true;
+    if (keyword !== 'pattern' && keyword !== 'maxItems' && keyword !== 'maxLength') return true;
+    const segments = pointerSegments(instancePath);
+    const value = valueAt(definition, segments);
+    const stored = valuesAtShape(baseline, segments);
+    if (keyword === 'pattern') return !stored.some((previous) => previous === value);
+    const size = sizeOf(value);
+    return size === null || !stored.some((previous) => (sizeOf(previous) ?? -1) >= size);
+  });
+}
+
+/** Length of a text or a list (`maxLength` / `maxItems`); `null` otherwise. */
+function sizeOf(value: unknown): number | null {
+  if (Array.isArray(value)) return value.length;
+  if (typeof value === 'string') return [...value].length;
+  return null;
+}
+
+function pointerSegments(pointer: string): string[] {
+  return pointer
+    .split('/')
+    .slice(1)
+    .map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
+}
+
+function valueAt(root: unknown, segments: string[]): unknown {
+  let node: unknown = root;
+  for (const segment of segments) {
+    if (node === null || typeof node !== 'object') return undefined;
+    node = (node as Record<string, unknown>)[segment];
+  }
+  return node;
+}
+
+/** Every value at the same path in `root`, with any index of each array. */
+function valuesAtShape(root: unknown, segments: string[]): unknown[] {
+  let nodes: unknown[] = [root];
+  for (const segment of segments) {
+    const isIndex = /^\d+$/.test(segment);
+    nodes = nodes.flatMap((node) => {
+      if (node === null || typeof node !== 'object') return [];
+      if (isIndex) return Array.isArray(node) ? node : [];
+      return [(node as Record<string, unknown>)[segment]];
+    });
+  }
+  return nodes;
 }
 
 export { ajv, validateDefinitionV2 };

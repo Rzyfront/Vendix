@@ -6,6 +6,7 @@ import { StreamTicketService } from '../../../../../core/services/stream-ticket.
 import type { CrmLandingDocument } from '../../../../../public/dynamic-landing/blocks/landing-blocks.types';
 import type { AppPageDocument, PageAppKind } from '../templates';
 import type { WaTemplateBindings, WaTemplateDesign } from '../../../../../shared/constants/whatsapp-templates';
+import type { PrintFormatDefinition } from '../../../../../core/models/print-formats.model';
 
 /** Every app the configurator knows, whether or not Vex can design it. */
 export type DesignableAppKind = PageAppKind | 'landing' | 'ecommerce';
@@ -22,8 +23,27 @@ export interface WaTemplateDraftDocument {
   variable_bindings: WaTemplateBindings;
 }
 
-/** The draft Vex edits: a page document, the landing document or a WhatsApp template. */
-export type VexDesignDocument = AppPageDocument | CrmLandingDocument | WaTemplateDraftDocument;
+/** QUI-1199 (S9): the draft Vex edits in the print template editor. */
+export interface PrintTemplateDraftDocument {
+  definition: PrintFormatDefinition;
+}
+
+/** QUI-1199 (S9): the draft Vex edits in the email template designer. */
+export interface EmailTemplateDraftDocument {
+  subject: string;
+  mjml: string;
+}
+
+/**
+ * The draft Vex edits: a page document, the landing document or a print,
+ * email or WhatsApp template.
+ */
+export type VexDesignDocument =
+  | AppPageDocument
+  | CrmLandingDocument
+  | WaTemplateDraftDocument
+  | PrintTemplateDraftDocument
+  | EmailTemplateDraftDocument;
 
 export function supportsVexDesignChat(kind: DesignableAppKind): kind is DesignChatAppKind {
   return (['product_page', 'service_page', 'booking', 'store_home', 'landing'] as readonly string[]).includes(kind);
@@ -65,6 +85,10 @@ export interface VexDesignStreamChunk {
   type: string;
   content?: string;
   error?: string;
+  /** Error code of an `error` frame (e.g. `AI_POOL_001` when the AI balance ran out). */
+  error_code?: string;
+  /** Summary of a `done` frame: `error_code` says why a failed turn ended (e.g. `AI_POOL_001`). */
+  execution?: { outcome?: string; error_code?: string };
   tool?: {
     id?: string;
     name?: string;
@@ -122,8 +146,9 @@ export interface VexDesignChatTransport {
     streamId: string,
     createSource?: (url: string) => EventSource,
   ): Observable<VexDesignStreamChunk>;
-  discardLast(kind: string, conversationId: number): Observable<VexDesignDiscardResponse>;
-  resetConversation(kind: string, conversationId: number): Observable<VexDesignResetResponse>;
+  /** The panel keeps its own state: it only needs to know whether the call failed. */
+  discardLast(kind: string, conversationId: number): Observable<unknown>;
+  resetConversation(kind: string, conversationId: number): Observable<unknown>;
   /** Only the Apps backend proposes the online-store logo. */
   confirmStoreLogo?(
     kind: string,

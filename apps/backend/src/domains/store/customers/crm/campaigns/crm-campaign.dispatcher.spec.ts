@@ -86,6 +86,11 @@ function setup(options: {
     },
     crm_message_templates: {
       findFirst: jest.fn().mockResolvedValue(options.template ?? null),
+      // H29: the by-name lookup lists candidates and picks like the campaign validation.
+      findMany: jest.fn().mockResolvedValue(options.template ? [options.template] : []),
+    },
+    crm_segments: {
+      findFirst: jest.fn().mockResolvedValue(null),
     },
   };
   const assignments = {
@@ -93,6 +98,7 @@ function setup(options: {
   };
   const realCampaigns = new CrmCampaignsService(
     {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
+    {} as never,
   );
   const evaluate = jest.fn().mockResolvedValue({
     store_name: 'Tienda Sol',
@@ -122,6 +128,7 @@ function setup(options: {
       store: { name: 'Tienda Sol', phone: '605 111 2233' },
       extra: { current_year: '2026' },
     }),
+    customerTokens: jest.fn().mockResolvedValue(new Map()),
   };
   const s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://s3/promo.png') };
   const dispatcher = new CrmCampaignDispatcher(
@@ -261,6 +268,74 @@ describe('CrmCampaignDispatcher', () => {
     ]);
   });
 
+  describe('QUI-1199 · E-W2 · variables de cliente por destinatario en WhatsApp', () => {
+    const waCampaign = (overrides: Record<string, unknown> = {}) =>
+      campaign({
+        channel: 'whatsapp',
+        body: null,
+        template_name: 'promo',
+        template_language: 'es',
+        segment_ids: [4],
+        template_variables: [
+          '{customer.first_name}',
+          '{customer.document_number}',
+          '{customer.balance}',
+          '{customer.email}',
+          '{customer.segment}',
+        ],
+        ...overrides,
+      });
+
+    it('llena documento, saldo, correo y segmento con los datos de cada cliente, no con el respaldo', async () => {
+      const wa = setup({ row: waCampaign(), recipients: [eligible[0], eligible[1]] });
+      wa.tokens.customerTokens.mockResolvedValue(
+        new Map([
+          [1, { 'customer.document_number': '1020', 'customer.balance': '$ 25.000', 'customer.email': 'ana@x.co' }],
+          [2, { 'customer.document_number': '', 'customer.balance': '', 'customer.email': '' }],
+        ]),
+      );
+      wa.prisma.crm_segments.findFirst.mockResolvedValue({ name: 'Frecuentes' });
+      await wa.dispatcher.dispatch(30, NOW);
+      expect(wa.tokens.customerTokens).toHaveBeenCalledWith(1, [1, 2]);
+      expect(wa.prisma.crm_segments.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 4, store_id: 1 } }),
+      );
+      const sent = wa.prisma.crm_messages.create.mock.calls.map(([args]) => args.data.template_variables);
+      expect(sent[0]).toEqual(['Ana', '1020', '$ 25.000', 'ana@x.co', 'Frecuentes']);
+      // Without the data, the catalog fallback as before (never empty).
+      expect(sent[1]).toEqual(['Luis', 'tu documento', 'tu saldo', 'tu correo', 'Frecuentes']);
+    });
+
+    it('H8 · con varios segmentos no manda el nombre del primero a todos: queda el respaldo', async () => {
+      const wa = setup({ row: waCampaign({ segment_ids: [4, 5] }), recipients: [eligible[0]] });
+      wa.tokens.customerTokens.mockResolvedValue(new Map([[1, { 'customer.email': 'ana@x.co' }]]));
+      wa.prisma.crm_segments.findFirst.mockResolvedValue({ name: 'Frecuentes' });
+      await wa.dispatcher.dispatch(30, NOW);
+      expect(wa.prisma.crm_segments.findFirst).not.toHaveBeenCalled();
+      expect(wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables[4]).toBe('nuestros clientes');
+    });
+
+    it('si los datos del cliente no se pueden leer, envía con los respaldos de antes', async () => {
+      const wa = setup({ row: waCampaign(), recipients: [eligible[0]] });
+      wa.tokens.customerTokens.mockRejectedValue(new Error('db down'));
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+      expect(wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables).toEqual([
+        'Ana',
+        'tu documento',
+        'tu saldo',
+        'tu correo',
+        'nuestros clientes',
+      ]);
+    });
+
+    it('SMS no cambia: no lee datos extra del cliente', async () => {
+      const sms = setup({ row: campaign({ body: 'Hola {first_name} {customer.balance}' }), recipients: [eligible[0]] });
+      await sms.dispatcher.dispatch(30, NOW);
+      expect(sms.tokens.customerTokens).not.toHaveBeenCalled();
+      expect(sms.prisma.crm_messages.create.mock.calls[0][0].data.body).toBe('Hola Ana tu saldo');
+    });
+  });
+
   it('does not start a campaign whose header file cannot be signed', async () => {
     const wa = setup({
       row: campaign({ channel: 'whatsapp', body: null, template_name: 'promo', template_language: 'es', template_variables: ['x'] }),
@@ -333,8 +408,43 @@ describe('CrmCampaignDispatcher', () => {
       const wa = setup({ row: waCampaign(), recipients: [eligible[0]], template });
       expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
       expect(wa.assignments.resolve).not.toHaveBeenCalled();
-      expect(wa.prisma.crm_message_templates.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { store_id: 1, name: 'promo', language: 'es', status: 'APPROVED' } }),
+      expect(wa.prisma.crm_message_templates.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { store_id: 1, name: 'promo', language: 'es', status: 'APPROVED' },
+          orderBy: { id: 'asc' },
+        }),
+      );
+    });
+
+    it('H29 · sin asignación y con varias candidatas: usa la de marketing activa, no la primera por nombre', async () => {
+      const wa = setup({ row: waCampaign(), recipients: [eligible[0]], template });
+      wa.prisma.crm_message_templates.findMany.mockResolvedValue([
+        { ...template, id: 1, status: 'APPROVED', category: 'MARKETING', is_active: false },
+        { ...template, id: 2, status: 'APPROVED', category: 'MARKETING', is_active: true },
+      ]);
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+    });
+
+    it('H29 · sin candidata de marketing la aprobada de siempre sigue enviando', async () => {
+      const wa = setup({ row: waCampaign(), recipients: [eligible[0]], template });
+      wa.prisma.crm_message_templates.findMany.mockResolvedValue([
+        { ...template, id: 1, status: 'APPROVED', category: 'UTILITY', is_active: true },
+      ]);
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+    });
+
+    // QUI-1199 (D8) · regla de oro: an active template (every existing one)
+    // keeps sending by name; one switched off in Plantillas fails the campaign
+    // without sending, never by name behind the owner's back.
+    it('QUI-1199 · sin asignación: activa envía como antes; desactivada falla sin enviar', async () => {
+      const active = setup({ row: waCampaign(), recipients: [eligible[0]], template: { ...template, is_active: true } });
+      expect(await active.dispatcher.dispatch(30, NOW)).toBe(1);
+
+      const inactive = setup({ row: waCampaign(), recipients: [eligible[0]], template: { ...template, is_active: false } });
+      expect(await inactive.dispatcher.dispatch(30, NOW)).toBe(0);
+      expect(inactive.prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(inactive.audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_template_unavailable' }) }),
       );
     });
   });

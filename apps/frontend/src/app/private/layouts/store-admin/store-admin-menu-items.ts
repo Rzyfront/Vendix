@@ -1,5 +1,10 @@
 import { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
 import { fiscalSetupPermissionsFor } from '../../../core/models/fiscal-status.model';
+import {
+  TEMPLATES_ANY_READ_PERMISSION,
+  TEMPLATES_PANEL_KEY,
+  TEMPLATES_ROUTE,
+} from '../../../shared/constants/templates-module.constant';
 
 /**
  * Every possible entry of the STORE_ADMIN sidebar, in render order. A plain
@@ -307,7 +312,9 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'documents_retention',
       },
       {
-        label: 'Plantillas',
+        // QUI-1199 (D1): renamed so it does not clash with Configuración →
+        // Plantillas (print, email and WhatsApp).
+        label: 'Plantillas de documentos',
         icon: 'file-text',
         route: '/admin/documents/templates',
         panelUiKey: 'documents_templates',
@@ -504,12 +511,6 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'customers_segments',
       },
       {
-        label: 'Plantillas WhatsApp',
-        icon: 'message-circle',
-        route: '/admin/customers/whatsapp-templates',
-        panelUiKey: 'customers_segments',
-      },
-      {
         label: 'Reseñas',
         icon: 'star',
         route: '/admin/customers/reviews',
@@ -554,11 +555,6 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         label: 'Anuncios',
         icon: 'image',
         route: '/admin/marketing/anuncios',
-      },
-      {
-        label: 'Plantillas de correo',
-        icon: 'mail',
-        route: '/admin/marketing/email-templates',
       },
     ],
   },
@@ -886,9 +882,15 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/settings/payments',
       },
       {
-        label: 'Formatos de Impresión',
-        icon: 'circle',
-        route: '/admin/settings/print-formats',
+        // QUI-1199: one module for print, email and WhatsApp templates. It
+        // replaces «Formatos de Impresión», «Plantillas de correo» and
+        // «Plantillas WhatsApp»; the key is opt-out and inherits from theirs
+        // (D4), and any read permission of a tab opens it (D3).
+        label: 'Plantillas',
+        icon: 'layout-template',
+        route: TEMPLATES_ROUTE,
+        panelUiKey: TEMPLATES_PANEL_KEY,
+        permissionAnyOf: TEMPLATES_ANY_READ_PERMISSION,
       },
       {
         // Moved from the former "Integraciones" group (one child): configured
@@ -907,7 +909,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       {
         // QUI-1004: a leaf without a panel key is dropped by the filter's
         // defensive fallback (only groups with children survive), so it
-        // reuses the general-settings key like Formatos de Impresión.
+        // reuses the general-settings key.
         label: 'Historial de cargas',
         icon: 'circle',
         route: '/admin/settings/bulk-uploads',

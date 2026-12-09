@@ -1,4 +1,5 @@
 import { TemplateAssignmentsController } from './template-assignments.controller';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 
 // QUI-1131 · A campaign's template and switch are saved with the campaign:
 // the generic endpoint never changes them (a queued templated email could
@@ -40,5 +41,24 @@ describe('TemplateAssignmentsController (QUI-1131)', () => {
     expect(assignments.upsert).toHaveBeenCalledWith(
       expect.objectContaining({ scope: 'workflow_node', scope_ref: '31:n_ab12' }),
     );
+  });
+
+  // QUI-1199 r8 H3 · «Marcar como predeterminada» from Configuración →
+  // Plantillas works with the module permissions; the old ones keep working.
+  it('accepts the module permissions in OR with the old ones of each channel', () => {
+    const held = (method: 'list' | 'upsert') =>
+      Reflect.getMetadata(PERMISSIONS_KEY, TemplateAssignmentsController.prototype[method]) as string[];
+
+    expect(held('list')).toEqual([
+      'store:email_templates:read',
+      'store:social_sales:read',
+      'store:crm_campaigns:send',
+      'store:templates:read',
+    ]);
+    expect(held('upsert')).toEqual([
+      'store:email_templates:write',
+      'store:social_sales:manage',
+      'store:templates:manage',
+    ]);
   });
 });

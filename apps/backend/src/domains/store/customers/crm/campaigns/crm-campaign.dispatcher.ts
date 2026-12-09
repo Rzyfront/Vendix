@@ -30,7 +30,9 @@ import {
   CampaignContent,
   CrmCampaignsService,
 } from './crm-campaigns.service';
+import { campaignCustomerTokens, campaignStoreTokens } from './campaign-recipient-tokens';
 import { CrmUnsubscribeService } from './crm-unsubscribe.service';
+import { pickCampaignTemplate } from './campaign-template-pick';
 
 /** Messages per second one store's campaign hands to the outbound queue. */
 export const DEFAULT_CAMPAIGN_RATE_PER_STORE = 10;
@@ -305,9 +307,14 @@ export class CrmCampaignDispatcher {
         emailTemplate = usable;
       }
     }
+    const recipientTokens =
+      channel === 'whatsapp'
+        ? await this.recipientTokens(campaign, audience.eligible)
+        : new Map<number, Record<string, string>>();
     for (const recipient of audience.eligible) {
+      const own = recipientTokens.get(recipient.customer_id);
       await this.messageFor(campaign, content, channel, recipient, store_name, now, {
-        storeTokens,
+        storeTokens: own ? { ...storeTokens, ...own } : storeTokens,
         parts,
         emailTemplate,
       });
@@ -528,27 +535,54 @@ export class CrmCampaignDispatcher {
     } as Prisma.InputJsonValue;
   }
 
-  /**
-   * Store data, send date and (QUI-1132) the campaign coupon of the catalog
-   * (`{store.phone}`, `{promotion.code}`), once per campaign.
-   */
+  /** Store data, send date and the campaign coupon, once per campaign. */
   private async storeTokens(
     storeId: number,
     couponId?: number | null,
   ): Promise<Record<string, string>> {
     try {
-      const data = await this.tokens.resolve(storeId, couponId ? { coupon_id: couponId } : {});
-      const flat: Record<string, string> = {};
-      for (const group of ['store', 'promotion', 'extra'] as const) {
-        const values = (data[group] ?? {}) as Record<string, unknown>;
-        for (const [key, value] of Object.entries(values)) {
-          if (typeof value === 'string' && value) flat[`${group}.${key}`] = value;
-        }
-      }
-      return flat;
+      return await campaignStoreTokens(this.tokens, storeId, couponId);
     } catch (error) {
       this.logger.warn(`Store tokens unavailable for store ${storeId}: ${(error as Error)?.message}`);
       return {};
+    }
+  }
+
+  /**
+   * QUI-1199 · E-W2 · `customer.*` of each WhatsApp recipient, read like an
+   * email campaign reads them (`CrmCampaignEmailService`), so a variable is
+   * never the fallback when the customer has the data. Only WhatsApp: SMS and
+   * plain email keep their rendering (an SMS estimate is priced on that
+   * length). Unavailable data falls back as before.
+   */
+  private async recipientTokens(
+    campaign: { id: number; store_id: number; segment_id?: number | null; segment_ids?: number[] | null },
+    recipients: CampaignRecipient[],
+  ): Promise<Map<number, Record<string, string>>> {
+    try {
+      const segmentIds = campaign.segment_ids?.length
+        ? campaign.segment_ids
+        : campaign.segment_id
+          ? [campaign.segment_id]
+          : [];
+      return await campaignCustomerTokens(
+        this.tokens,
+        campaign.store_id,
+        recipients.map((recipient) => recipient.customer_id),
+        segmentIds,
+        async (id) =>
+          (
+            await this.prisma.crm_segments.findFirst({
+              where: { id, store_id: campaign.store_id },
+              select: { name: true },
+            })
+          )?.name ?? null,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Recipient tokens unavailable for campaign ${campaign.id}: ${(error as Error)?.message}`,
+      );
+      return new Map();
     }
   }
 
@@ -590,16 +624,28 @@ export class CrmCampaignDispatcher {
       });
       if (!row) return 'template_unavailable';
     } else {
-      row = await this.prisma.crm_message_templates.findFirst({
+      // The same pick the campaign validation makes (approved marketing, active
+      // first). Without a marketing candidate the oldest approved one keeps sending
+      // exactly as before (golden rule).
+      const candidates = await this.prisma.crm_message_templates.findMany({
         where: {
           store_id: storeId,
           name: content.template_name as string,
           language: content.template_language as string,
           status: 'APPROVED',
         },
-        select,
+        orderBy: { id: 'asc' },
+        select: { ...select, id: true, status: true, category: true, is_active: true },
       });
-      if (!row) return null;
+      const named =
+        pickCampaignTemplate(candidates) ??
+        candidates.find((candidate) => candidate.is_active !== false) ??
+        candidates[0] ??
+        null;
+      if (!named) return null;
+      // QUI-1199 (D8): the owner switched the template off in Plantillas.
+      if (named.is_active === false) return 'template_unavailable';
+      row = named;
     }
     const media = (row.header_media ?? null) as { s3_key?: string; filename?: string } | null;
     if (

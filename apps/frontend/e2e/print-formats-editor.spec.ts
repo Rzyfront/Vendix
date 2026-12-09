@@ -2,7 +2,8 @@ import { test, expect, type Page, type Request } from '@playwright/test';
 import { DEMO_ACCOUNT, HAS_DEMO_CREDENTIALS, BASE_URL } from './fixtures/demo-account';
 
 const FORMAT_TYPE = 'pos_sale_ticket';
-const HUB_URL = `${BASE_URL}/admin/settings/print-formats`;
+// QUI-1199: the print tab of Configuración → Plantillas (the old hub URL redirects here).
+const HUB_URL = `${BASE_URL}/admin/settings/templates/print`;
 const DETAIL_PATH = `/store/print-formats/${FORMAT_TYPE}`;
 
 type FormatSnapshot = {
@@ -46,20 +47,20 @@ async function login(page: Page): Promise<void> {
 }
 
 async function openPosSaleTicketFromHub(page: Page): Promise<void> {
-  const title = page.getByRole('heading', { name: 'Ticket de Venta POS', exact: true });
-  await expect(title).toBeVisible();
+  const edit = page.getByRole('button', { name: 'Editar: Ticket de Venta POS', exact: true });
+  await expect(edit).toBeVisible();
   const welcomeClose = page.getByRole('button', { name: 'Cerrar Tu semana en Vendix', exact: true });
   if (await welcomeClose.isVisible().catch(() => false)) {
     await welcomeClose.click();
   }
-  await title.click();
+  await edit.click();
 }
 
 async function openEditor(page: Page): Promise<Request> {
   const detailRequestPromise = page.waitForRequest(isFormatDetailRequest, { timeout: 20000 });
   await page.goto(HUB_URL);
-  // The editor is an in-page hub state, not a :formatType route. Clicking the
-  // real card heading invokes the hub's openFormat() handler.
+  // The editor is an in-page state of the list, not a :formatType route (P9
+  // gives it one). «Editar» on the card opens it.
   await openPosSaleTicketFromHub(page);
   const detailRequest = await detailRequestPromise;
   await expect(page.locator('#vendix-preview-iframe')).toBeVisible();

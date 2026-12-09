@@ -107,8 +107,9 @@
         <h4 class="block-title">Formato de impresión</h4>
         <p class="block-subtitle">
           Acá se <strong>ve</strong> el formato que quedó configurado y se puede
-          generar una muestra. El formato se cambia en
-          <strong>Formatos de Impresión</strong>.
+          generar una muestra. El formato se cambia en el
+          <a class="font-semibold text-primary underline" [routerLink]="posTicketEditorRoute">formato Tiquete POS</a>
+          (Configuración → Plantillas → Formatos de impresión).
         </p>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -122,7 +123,7 @@
                   Sólo lectura
                 </app-badge>
                 <app-tooltip
-                  content="Se edita en Formatos de Impresión, donde cada uno de los 12 documentos imprimibles tiene su propia fila con formato, margen y copias. Tenerlo en dos lugares hacía que ganara el último formulario guardado."
+                  content="Se edita en Configuración → Plantillas → Formatos de impresión, donde cada uno de los 17 documentos imprimibles tiene su propio formato, margen y copias. Tenerlo en dos lugares hacía que ganara el último formulario guardado."
                   position="top"
                   size="sm"
                   color="default"
@@ -164,7 +165,7 @@
                 Sólo lectura
               </app-badge>
               <app-tooltip
-                content="Se edita en Formatos de Impresión, fila Tiquete POS. Un rollo de 58 mm cabe unos 32 caracteres por línea y uno de 80 mm unos 48: el encabezado que escribas más abajo se corta según ese ancho."
+                content="Se edita en Configuración → Plantillas → Formatos de impresión, formato Tiquete POS. Un rollo de 58 mm cabe unos 32 caracteres por línea y uno de 80 mm unos 48: el encabezado que escribas más abajo se corta según ese ancho."
                 position="top"
                 size="sm"
                 color="default"
@@ -204,8 +205,8 @@
         <app-icon name="printer" size="14"></app-icon>
         <span>
           El formato, el margen y las copias de cada documento se configuran en
-          <strong>Formatos de Impresión</strong>, donde cada tipo de documento tiene
-          su propia fila.
+          <a class="font-semibold text-primary underline" [routerLink]="printTemplatesRoute">Configuración → Plantillas → Formatos de impresión</a>,
+          donde cada tipo de documento tiene su propio formato.
         </span>
       </p>
     </div>
@@ -214,14 +215,14 @@
       <app-icon name="printer" size="16"></app-icon>
       <span>
         La activación y la impresión automática de cada documento se configuran en
-        <strong>Formatos de impresión</strong>. Desactivar la automática no impide
+        <strong>Configuración → Plantillas</strong>. Desactivar la automática no impide
         imprimir manualmente.
       </span>
       <a
-        routerLink="/admin/settings/print-formats"
+        [routerLink]="printTemplatesRoute"
         class="text-[var(--color-primary)] underline underline-offset-2 font-medium inline-flex items-center gap-1 hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
       >
-        Abrir Formatos de impresión
+        Abrir plantillas de impresión
         <app-icon name="external-link" size="14"></app-icon>
       </a>
     </div>
@@ -312,7 +313,7 @@
         <p class="block-subtitle">
           Define si los pedidos para mostrador y para llevar también entregan un
           tiquete para reclamar. La impresión automática se configura por documento
-          en Formatos de impresión.
+          en Configuración → Plantillas → Formatos de impresión.
         </p>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">

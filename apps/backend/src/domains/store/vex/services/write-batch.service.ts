@@ -5,6 +5,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import {
   AIToolRegistry,
+  holdsToolPermissions,
   toolPreviewHash,
 } from '../../../../ai-engine/tools/ai-tool-registry';
 import type { RegisteredTool } from '../../../../ai-engine/tools/interfaces/tool.interface';
@@ -432,7 +433,9 @@ export class WriteBatchService {
     const missing =
       tool.access === 'public'
         ? []
-        : (tool.requiredPermissions ?? []).filter((p) => !granted.includes(p));
+        : holdsToolPermissions(tool, granted)
+          ? []
+          : missingToolPermissions(tool.requiredPermissions ?? [], granted);
     if (missing.length > 0) {
       return refuse(
         'permission_denied',
@@ -690,4 +693,14 @@ export function toWriteBatchView(
     undo_until: anyUndo && undoUntil ? undoUntil.toISOString() : null,
     created_at: new Date(row.created_at).toISOString(),
   };
+}
+
+/**
+ * Permissions to name when a role cannot use a tool. A tool with its own
+ * `permissionCheck` can be refused while holding every listed permission;
+ * then the first listed one names the area.
+ */
+function missingToolPermissions(required: readonly string[], granted: readonly string[]): string[] {
+  const missing = required.filter((p) => !granted.includes(p));
+  return missing.length > 0 ? missing : required.slice(0, 1);
 }

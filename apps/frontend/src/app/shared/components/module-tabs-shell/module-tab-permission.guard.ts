@@ -1,9 +1,25 @@
-import { inject } from '@angular/core';
+import { Injector, inject } from '@angular/core';
 import { CanActivateChildFn, Router } from '@angular/router';
 
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
-import { PANEL_UI_NO_ACCESS_ROUTE } from '../../../core/services/menu-filter.service';
-import { ModuleTab, canOpenModuleTab } from './module-tab.model';
+import {
+  MenuFilterService,
+  PANEL_UI_NO_ACCESS_ROUTE,
+} from '../../../core/services/menu-filter.service';
+import { ModuleTab, ModuleTabAccess, canOpenModuleTab } from './module-tab.model';
+
+/**
+ * What `canOpenModuleTab` reads, for the shell and the guard. The menu filter
+ * is resolved only when a tab declares `panelUiPath`.
+ */
+export function moduleTabAccess(injector: Injector): ModuleTabAccess {
+  const authFacade = injector.get(AuthFacade);
+  return {
+    isOwner: () => authFacade.isOwner(),
+    hasPermission: (permission) => authFacade.hasPermission(permission),
+    isPanelPathVisible: (path) => injector.get(MenuFilterService).isPanelPathVisible(path),
+  };
+}
 
 /**
  * S8.3 (F3-R5): a tab of a `ModuleTabsShellComponent` that declares
@@ -13,7 +29,7 @@ import { ModuleTab, canOpenModuleTab } from './module-tab.model';
  * `canActivateChild`, next to its `moduleTabs` data.
  */
 export const moduleTabPermissionGuard: CanActivateChildFn = (childRoute, state) => {
-  const authFacade = inject(AuthFacade);
+  const access = moduleTabAccess(inject(Injector));
   const router = inject(Router);
   const shellData = childRoute.parent?.data ?? {};
   const tabs = (shellData['moduleTabs'] as ModuleTab[] | undefined) ?? [];
@@ -22,10 +38,10 @@ export const moduleTabPermissionGuard: CanActivateChildFn = (childRoute, state) 
     const route = typeof candidate.route === 'string' ? candidate.route : '';
     return route && (path === route || path.startsWith(`${route}/`));
   });
-  if (!tab || canOpenModuleTab(tab, authFacade)) return true;
+  if (!tab || canOpenModuleTab(tab, access)) return true;
 
   const fallback = tabs.find(
-    (candidate) => typeof candidate.route === 'string' && canOpenModuleTab(candidate, authFacade),
+    (candidate) => typeof candidate.route === 'string' && canOpenModuleTab(candidate, access),
   );
   if (fallback && typeof fallback.route === 'string') {
     return router.createUrlTree([fallback.route]);

@@ -1,11 +1,14 @@
-import { Component, computed, input, output } from '@angular/core';
+import { Component, computed, input, output, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { TemplateVariableTargetDirective } from '../../../templates/shared/template-variable-target';
 import {
   PrintFormatDefinition,
   PrintSectionDefinition,
+  PrintSectionStyle,
 } from '../../../../../../../core/models/print-formats.model';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import { ConfirmationModalComponent } from '../../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
 
 /**
  * [print-editor-dsk P5.3] — Section panel.
@@ -32,7 +35,7 @@ const SECTION_TYPES: ReadonlyArray<string> = [
 @Component({
   selector: 'app-print-section-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule, IconComponent],
+  imports: [CommonModule, FormsModule, IconComponent, ConfirmationModalComponent, TemplateVariableTargetDirective],
   template: `
     <section class="vendix-subpanel">
       @if (section(); as s) {
@@ -113,6 +116,46 @@ const SECTION_TYPES: ReadonlyArray<string> = [
             </div>
           </div>
 
+          <!-- Font size / weight of this block only -->
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[11px] font-medium text-text-secondary mb-1" for="print-section-font-size">
+                Tamaño de letra (pt)
+              </label>
+              <input
+                id="print-section-font-size"
+                type="number"
+                min="6"
+                max="24"
+                step="0.5"
+                [value]="s.style?.font_size_pt ?? ''"
+                (change)="updateFontSize($event)"
+                placeholder="Automático"
+                data-testid="print-section-font-size"
+                class="w-full px-2 py-1 bg-surface-secondary border border-border rounded text-xs text-text-primary focus:border-primary-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label class="block text-[11px] font-medium text-text-secondary mb-1" for="print-section-font-weight">
+                Peso de letra
+              </label>
+              <select
+                id="print-section-font-weight"
+                [value]="s.style?.font_weight ?? ''"
+                (change)="updateFontWeight($event)"
+                data-testid="print-section-font-weight"
+                class="w-full px-2 py-1 bg-surface-secondary border border-border rounded text-xs text-text-primary focus:border-primary-500 focus:outline-none"
+              >
+                <option value="">Automático</option>
+                <option value="normal">Normal</option>
+                <option value="bold">Negrita</option>
+              </select>
+            </div>
+            <p class="col-span-2 text-[10px] text-text-tertiary">
+              Vacío = como el resto del documento. Aplica a todo el texto de este bloque.
+            </p>
+          </div>
+
           <!-- Custom content -->
           @if (s.type === 'custom_text') {
             <div>
@@ -120,11 +163,13 @@ const SECTION_TYPES: ReadonlyArray<string> = [
                 Contenido personalizado
               </label>
               <textarea
+                appTemplateVariableTarget
+                aria-label="Contenido personalizado"
                 rows="4"
                 [ngModel]="s.custom_content ?? ''"
                 (ngModelChange)="updateCustomContent($event)"
                 class="w-full px-2 py-1 bg-surface-secondary border border-border rounded text-xs font-mono text-text-primary focus:border-primary-500 focus:outline-none"
-                placeholder="path.to.field"
+                placeholder="Texto del bloque; agrega datos desde Variables"
               ></textarea>
             </div>
           }
@@ -140,15 +185,32 @@ const SECTION_TYPES: ReadonlyArray<string> = [
               <app-icon name="copy" [size]="12"></app-icon>
               Duplicar
             </button>
-            <button
-              type="button"
-              (click)="remove()"
-              class="flex items-center gap-1.5 px-2 py-1 text-xs text-red-500 bg-surface-secondary hover:bg-red-500/10 border border-border rounded transition"
-              title="Eliminar"
-            >
-              <app-icon name="trash-2" [size]="12"></app-icon>
-              Eliminar
-            </button>
+            @if (removal() === 'hide') {
+              <!-- A store format keeps the sections of its base: a removed one comes
+                   back with the overrides merge, so it is hidden instead. -->
+              <button
+                type="button"
+                (click)="hide()"
+                [disabled]="!s.enabled"
+                class="flex items-center gap-1.5 px-2 py-1 text-xs text-text-primary bg-surface-secondary hover:bg-surface-hover border border-border rounded transition disabled:opacity-40 disabled:pointer-events-none"
+                title="Oculta el bloque del documento; puedes volver a mostrarlo cuando quieras"
+                data-testid="print-section-hide"
+              >
+                <app-icon name="eye-off" [size]="12"></app-icon>
+                Ocultar
+              </button>
+            } @else {
+              <button
+                type="button"
+                (click)="confirmingRemove.set(true)"
+                class="flex items-center gap-1.5 px-2 py-1 text-xs text-red-500 bg-surface-secondary hover:bg-red-500/10 border border-border rounded transition"
+                title="Eliminar"
+                data-testid="print-section-remove"
+              >
+                <app-icon name="trash-2" [size]="12"></app-icon>
+                Eliminar
+              </button>
+            }
 
             <div class="ml-auto flex items-center gap-1.5">
               <span class="text-[10px] text-text-tertiary">Añadir:</span>
@@ -169,6 +231,16 @@ const SECTION_TYPES: ReadonlyArray<string> = [
         <p class="text-xs text-text-tertiary">Sección no encontrada.</p>
       }
     </section>
+
+    <app-confirmation-modal
+      [isOpen]="confirmingRemove()"
+      (isOpenChange)="confirmingRemove.set($event)"
+      title="Eliminar bloque"
+      message="El bloque se quita de esta plantilla. Esta acción no se puede deshacer al guardar."
+      confirmText="Eliminar"
+      confirmVariant="danger"
+      (confirm)="remove()"
+    />
   `,
   styles: [
     `
@@ -190,6 +262,14 @@ export class PrintSectionPanelComponent {
   readonly definitionChanged = output<PrintFormatDefinition>();
 
   readonly sectionTypes = SECTION_TYPES;
+
+  /**
+   * `hide` in a format of the store (its sections come from the base and a
+   * removed one returns with the overrides merge, E-P11); `delete` in a
+   * library template, which really owns its list.
+   */
+  readonly removal = input<'hide' | 'delete'>('delete');
+  protected readonly confirmingRemove = signal(false);
 
   readonly section = computed<PrintSectionDefinition | undefined>(() => {
     const def = this.definition();
@@ -257,7 +337,7 @@ export class PrintSectionPanelComponent {
   }
 
   private reorder(targetId: string, newOrder: number): void {
-    const sections = [...this.definition().sections];
+    const sections = this.cloneSections();
     const idx = sections.findIndex((s) => s.id === targetId);
     if (idx < 0) return;
     const target = sections[idx];
@@ -297,32 +377,83 @@ export class PrintSectionPanelComponent {
     const s = this.section();
     if (!s) return;
     const id = this.sectionId();
-    const sections = [...this.definition().sections];
+    // Clones, so renumbering never mutates the objects of the draft signal.
+    const sections = this.cloneSections();
     const idx = sections.findIndex((sec) => sec.id === id);
     if (idx < 0) return;
     const clone: PrintSectionDefinition = {
-      ...s,
+      ...(JSON.parse(JSON.stringify(s)) as PrintSectionDefinition),
       id: `${s.id}_copy_${Date.now()}`,
       title: `${s.title} (copia)`,
     };
     sections.splice(idx + 1, 0, clone);
-    sections.forEach((sec, i) => (sec.order = i));
+    this.renumber(sections);
     this.emit({ ...this.definition(), sections });
+  }
+
+  /** Hides the block (`enabled: false`): the same switch as «Sección activa». */
+  hide(): void {
+    const id = this.sectionId();
+    this.emit({
+      ...this.definition(),
+      sections: this.definition().sections.map((s) => (s.id === id ? { ...s, enabled: false } : s)),
+    });
   }
 
   remove(): void {
     const id = this.sectionId();
-    const sections = this.definition().sections
-      .filter((s) => s.id !== id)
-      .map((s, i) => ({ ...s, order: i }));
+    const sections = this.cloneSections().filter((s) => s.id !== id);
+    this.renumber(sections);
     this.emit({ ...this.definition(), sections });
+  }
+
+  updateFontSize(event: Event): void {
+    const raw = (event.target as HTMLInputElement).value.trim();
+    const parsed = raw === '' ? undefined : Number(raw);
+    const size =
+      parsed !== undefined && Number.isFinite(parsed) ? Math.min(24, Math.max(6, parsed)) : undefined;
+    this.patchStyle({ font_size_pt: size });
+    // Shows the value that was kept (clamped, or cleared when it was not a number).
+    (event.target as HTMLInputElement).value = size === undefined ? '' : String(size);
+  }
+
+  updateFontWeight(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value;
+    this.patchStyle({ font_weight: value === 'normal' || value === 'bold' ? value : undefined });
+  }
+
+  /** Sets or clears one style key; an empty style is dropped so the block prints as before. */
+  private patchStyle(patch: PrintSectionStyle): void {
+    const id = this.sectionId();
+    this.emit({
+      ...this.definition(),
+      sections: this.definition().sections.map((s) => {
+        if (s.id !== id) return s;
+        const style: PrintSectionStyle = { ...s.style, ...patch };
+        (Object.keys(style) as Array<keyof PrintSectionStyle>).forEach((key) => {
+          if (style[key] === undefined) delete style[key];
+        });
+        const { style: _previous, ...rest } = s;
+        return Object.keys(style).length > 0 ? { ...rest, style } : rest;
+      }),
+    });
+  }
+
+  private cloneSections(): PrintSectionDefinition[] {
+    return JSON.parse(JSON.stringify(this.definition().sections)) as PrintSectionDefinition[];
+  }
+
+  /** Renumbers in list order, from the base the document already used (0 or 1). */
+  private renumber(sections: PrintSectionDefinition[]): void {
+    const base = this.definition().sections.some((s) => s.order === 0) ? 0 : 1;
+    sections.forEach((sec, i) => (sec.order = base + i));
   }
 
   addAfter(type: string): void {
     if (!type) return;
     const s = this.section();
     const baseOrder = s ? (s.order ?? 0) + 1 : this.definition().sections.length;
-    const sections = [...this.definition().sections];
+    const sections = this.cloneSections();
     const newSection: PrintSectionDefinition = {
       id: `sec_new_${Date.now()}`,
       type,
@@ -332,7 +463,7 @@ export class PrintSectionPanelComponent {
     };
     sections.push(newSection);
     sections.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    sections.forEach((sec, i) => (sec.order = i));
+    this.renumber(sections);
     this.emit({ ...this.definition(), sections });
   }
 }

@@ -221,7 +221,7 @@ export class FiscalCreditNoteDataProvider implements IDocumentDataProvider {
       { token: '{{fiscal.cude}}', path: 'fiscal.cude', description: 'Código Único de Documento Electrónico (CUDE)', example: 'c1d2e3f4...' },
       { token: '{{document.reference_document_number}}', path: 'document.reference_document_number', description: 'Factura electrónica afectada', example: 'SETP-990001' },
       { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección del adquirente', example: 'Avenida Colombia # 1-50, Cali' },
-      { token: '{{totals.grand_total}}', path: 'totals.grand_total_formatted', description: 'Monto total acreditado', example: '$595.000' },
+      { token: '{{totals.grand_total_formatted}}', path: 'totals.grand_total_formatted', description: 'Monto total acreditado', example: '$595.000' },
     ];
   }
 

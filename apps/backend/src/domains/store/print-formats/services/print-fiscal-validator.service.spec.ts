@@ -219,13 +219,18 @@ describe('PrintFiscalValidatorService', () => {
     ).not.toThrow();
   });
 
-  it('should reject whitespace around the token path and a bare path, while accepting the exact token', () => {
+  it('accepts the disclaimer token with or without inner whitespace and rejects a bare path (E-P2)', () => {
     const base: PrintFormatDefinition = {
       paper: { format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 0, copies: 1 },
       sections: [],
     };
+    // QUI-1199 E-P2: el compilador resuelve `{{ ruta }}` igual que `{{ruta}}`
+    // (D12), así que el validador acepta ambas formas.
     expect(() => service.assertSaveCompliance('pos_sale_ticket', {
       ...base, custom_template: '<p>{{  document.non_fiscal_disclaimer  }}</p>',
+    })).not.toThrow();
+    expect(() => service.assertSaveCompliance('pos_sale_ticket', {
+      ...base, custom_template: '<p>{{document.non_fiscal_disclaimer_x}}</p>',
     })).toThrow(VendixHttpException);
     expect(() => service.assertSaveCompliance('pos_sale_ticket', {
       ...base, custom_template: '<p>document.non_fiscal_disclaimer</p>',

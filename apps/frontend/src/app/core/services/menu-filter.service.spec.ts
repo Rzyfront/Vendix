@@ -15,7 +15,7 @@ import {
 } from '../../shared/constants/store-module-catalog.constant';
 import { APP_MODULES } from '../../shared/constants/app-modules.constant';
 import { getModulesHiddenByIndustries } from '../../shared/constants/industry-modules.constant';
-import { BehaviorSubject, firstValueFrom, of, take } from 'rxjs';
+import { BehaviorSubject, firstValueFrom, map, of, take } from 'rxjs';
 import { AccessGateService } from './access-gate.service';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
@@ -1438,7 +1438,7 @@ describe('MenuFilterService — hijos de Flujos y Documentos (P5.7)', () => {
       { label: 'Carpetas', route: '/admin/documents/folders', key: 'documents_folders' },
       { label: 'Por vencer', route: '/admin/documents/expiring', key: 'documents_expiring' },
       { label: 'Retención', route: '/admin/documents/retention', key: 'documents_retention' },
-      { label: 'Plantillas', route: '/admin/documents/templates', key: 'documents_templates' },
+      { label: 'Plantillas de documentos', route: '/admin/documents/templates', key: 'documents_templates' },
     ],
   };
   const ALL_CHILDREN = [...EXPECTED['Flujos'], ...EXPECTED['Documentos']];
@@ -1536,18 +1536,6 @@ describe('MenuFilterService — hijos de Flujos y Documentos (P5.7)', () => {
       expect(service.administrationPermissionBlockForUrl(`${child.route}?tab=1`)).toBeNull();
     });
   }
-
-  it('QUI-1131: «Plantillas de correo» exige store:email_templates:read', () => {
-    owner = false;
-    permissions = [];
-    const route = '/admin/marketing/email-templates';
-    expect(service.administrationPermissionBlockForUrl(route)?.blockedBy).toBe('permission');
-    permissions = ['store:email_templates:read'];
-    expect(service.administrationPermissionBlockForUrl(route)).toBeNull();
-    owner = true;
-    permissions = [];
-    expect(service.administrationPermissionBlockForUrl(route)).toBeNull();
-  });
 
   it('un rol con solo tareas ve «Mis tareas» y «Ayuda» (P7.7) y abre por URL la solicitud de una tarea', async () => {
     owner = false;
@@ -1773,3 +1761,215 @@ describe('MenuFilterService — Órdenes: Agenda (agenda-unificada F1)', () => {
   });
 });
 
+
+describe('MenuFilterService — Configuración → Plantillas (QUI-1199)', () => {
+  let service: MenuFilterService;
+  let userPanel: WritableSignal<Record<string, boolean>>;
+  let userPanel$: BehaviorSubject<Record<string, boolean>>;
+  let settingsState: WritableSignal<Record<string, any>>;
+  let settings$: BehaviorSubject<Record<string, any>>;
+  let permissions: string[];
+  let owner: boolean;
+
+  const PRIVILEGED: Record<string, boolean> = {
+    settings: true,
+    settings_print_formats: true,
+    marketing: true,
+    customers: true,
+  };
+  const OLD_ROUTES = [
+    '/admin/settings/print-formats',
+    '/admin/marketing/email-templates',
+    '/admin/customers/whatsapp-templates',
+  ];
+  const settingsGroup = (): MenuItem => {
+    const group = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Configuración')!;
+    return { ...group, children: group.children?.map((child) => ({ ...child })) };
+  };
+  const templatesItem = (): MenuItem =>
+    settingsGroup().children!.find((child) => child.route === '/admin/settings/templates')!;
+  const entryVisible = async (): Promise<boolean> => {
+    const tree = await firstValueFrom(
+      service.filterMenuItems([{ ...settingsGroup(), children: [templatesItem()] }]).pipe(take(1)),
+    );
+    return (tree[0]?.children ?? []).some((child) => child.route === '/admin/settings/templates');
+  };
+  const setUserPanel = (value: Record<string, boolean>) => {
+    userPanel$.next(value);
+    userPanel.set(value);
+  };
+  const setStorePanel = (value: Record<string, boolean>) => {
+    const next = { general: { store_type: 'hybrid' }, panel_ui: { STORE_ADMIN: value } };
+    settings$.next(next);
+    settingsState.set(next);
+  };
+
+  beforeEach(() => {
+    // A privileged user: the backend fills the defaults (groups and the old
+    // entries) in their map.
+    userPanel = signal<Record<string, boolean>>(PRIVILEGED);
+    userPanel$ = new BehaviorSubject<Record<string, boolean>>(userPanel());
+    settingsState = signal<Record<string, any>>({ general: { store_type: 'hybrid' } });
+    settings$ = new BehaviorSubject<Record<string, any>>(settingsState());
+    permissions = [];
+    owner = false;
+    const authFacade = {
+      getVisibleModules$: () =>
+        userPanel$.pipe(map((panel) => Object.keys(panel).filter((key) => panel[key] === true))),
+      userStoreType$: of('hybrid'), userIndustries$: of(['retail']), storeSettings$: settings$.asObservable(),
+      userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }), activeFiscalAreas$: of([]),
+      currentAppPanelUi$: userPanel$.asObservable(),
+      userPermissions$: of([]).pipe(map(() => permissions)),
+      fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
+      storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('hybrid'),
+      currentAppPanelUi: userPanel,
+      isModuleVisible: (key: string) => userPanel()[key] === true,
+      hasPermission: (permission: string) => permissions.includes(permission),
+      hasAnyRole: () => false, hasAnyPermission: () => false,
+      isOwner: () => owner, isAdmin: () => false,
+    };
+    TestBed.configureTestingModule({ providers: [
+      MenuFilterService,
+      { provide: AuthFacade, useValue: authFacade },
+      { provide: AccessGateService, useValue: accessGateStub() },
+      { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
+    ] });
+    service = TestBed.inject(MenuFilterService);
+  });
+
+  it('el Sidebar real tiene una sola entrada «Plantillas» en Configuración y ya no las tres viejas', () => {
+    const item = templatesItem();
+    expect(item.label).toBe('Plantillas');
+    expect(item.icon).toBe('layout-template');
+    expect(item.panelUiKey).toBe('settings_templates');
+    // Read of any tab opens the entry: module or channel read, the extra reads
+    // the old APIs accepted (r1 H7) and managing, which also reads (r6 H10).
+    expect([...(item.permissionAnyOf ?? [])].sort()).toEqual([
+      'invoicing:read',
+      'store:crm_campaigns:send',
+      'store:email_templates:read',
+      'store:email_templates:write',
+      'store:settings:read',
+      'store:settings:update',
+      'store:social_sales:manage',
+      'store:social_sales:read',
+      'store:templates:manage',
+      'store:templates:read',
+    ]);
+    const routes: string[] = [];
+    const walk = (items: readonly MenuItem[]) =>
+      items.forEach((entry) => {
+        if (entry.route) routes.push(entry.route);
+        walk(entry.children ?? []);
+      });
+    walk(STORE_ADMIN_MENU_ITEMS);
+    for (const route of OLD_ROUTES) expect(routes).withContext(route).not.toContain(route);
+    const documents = STORE_ADMIN_MENU_ITEMS.find((entry) => entry.label === 'Documentos')!;
+    expect(documents.children?.find((c) => c.route === '/admin/documents/templates')?.label).toBe(
+      'Plantillas de documentos',
+    );
+  });
+
+  it('la key es opt-out, está en APP_MODULES, tiene ruta e industria «all»', () => {
+    expect(DEFAULT_ON_PANEL_KEYS).toContain('settings_templates');
+    expect(allStoreAdminKeys()).toContain('settings_templates');
+    expect(MODULE_ROUTES['settings_templates']).toBe('/admin/settings/templates');
+    expect(MODULE_INDUSTRIES['settings_templates']).toBe('all');
+    expect(service.resolveKeysForRoute('/admin/settings/templates/email/4')).toEqual(['settings_templates']);
+  });
+
+  it('el owner ve la entrada y las tres pestañas', async () => {
+    owner = true;
+    setUserPanel({});
+    expect(service.openTemplatesChannels()).toEqual(['print', 'email', 'whatsapp']);
+    expect(await entryVisible()).toBe(true);
+  });
+
+  it('cada pestaña exige el permiso del módulo o el viejo de su canal', async () => {
+    permissions = ['store:email_templates:read'];
+    expect(service.openTemplatesChannels()).toEqual(['email']);
+    expect(await entryVisible()).toBe(true);
+
+    permissions = ['store:social_sales:read'];
+    expect(service.openTemplatesChannels()).toEqual(['whatsapp']);
+
+    permissions = ['store:settings:read'];
+    expect(service.openTemplatesChannels()).toEqual(['print']);
+
+    permissions = ['store:templates:read'];
+    expect(service.openTemplatesChannels()).toEqual(['print', 'email', 'whatsapp']);
+  });
+
+  it('sin ningún permiso de plantillas la entrada no aparece y diagnose lo explica', async () => {
+    permissions = ['store:orders:read'];
+    expect(service.openTemplatesChannels()).toEqual([]);
+    expect(await entryVisible()).toBe(false);
+    const verdict = service.diagnose(templatesItem());
+    expect(verdict.visible).toBe(false);
+    expect(verdict.blockedBy).toBe('permission');
+  });
+
+  it('D4: la pestaña de impresión conserva la regla vieja (opt-in por cualquiera de sus tres keys)', () => {
+    permissions = ['store:templates:read'];
+    setUserPanel({ marketing: true, customers: true });
+    expect(service.openTemplatesChannels()).toEqual(['email', 'whatsapp']);
+    setUserPanel({ marketing: true, customers: true, settings_general: true });
+    expect(service.openTemplatesChannels()).toEqual(['print', 'email', 'whatsapp']);
+  });
+
+  it('D4: correo y WhatsApp exigen además su grupo viejo (Marketing, Clientes), como en el sidebar', () => {
+    permissions = ['store:templates:read'];
+    setUserPanel({ settings_print_formats: true, customers: true });
+    expect(service.openTemplatesChannels()).toEqual(['print', 'whatsapp']);
+    setUserPanel({ settings_print_formats: true, marketing: true });
+    expect(service.openTemplatesChannels()).toEqual(['print', 'email']);
+  });
+
+  it('D4: una entrada vieja oculta en la tienda o en el usuario oculta su pestaña', () => {
+    permissions = ['store:templates:read'];
+    setStorePanel({ marketing_email_templates: false });
+    expect(service.openTemplatesChannels()).toEqual(['print', 'whatsapp']);
+    setStorePanel({});
+    setUserPanel({ ...PRIVILEGED, customers_segments: false });
+    expect(service.openTemplatesChannels()).toEqual(['print', 'email']);
+  });
+
+  it('un usuario sin módulos visibles no recibe la entrada aunque tenga los permisos', async () => {
+    permissions = ['store:templates:read'];
+    setUserPanel({});
+    expect(service.openTemplatesChannels()).toEqual([]);
+    expect(await entryVisible()).toBe(false);
+  });
+
+  it('D4: si la tienda ocultó las tres entradas viejas, el módulo tampoco aparece', async () => {
+    permissions = ['store:templates:read'];
+    setStorePanel({
+      settings_print_formats: false,
+      settings_general: false,
+      settings: false,
+      marketing_email_templates: false,
+      customers_segments: false,
+    });
+    expect(service.openTemplatesChannels()).toEqual([]);
+    expect(await entryVisible()).toBe(false);
+  });
+
+  it('la tienda o el usuario pueden ocultar el módulo con su propia key', async () => {
+    permissions = ['store:templates:read'];
+    expect(await entryVisible()).toBe(true);
+    setUserPanel({ ...PRIVILEGED, settings_templates: false });
+    expect(await entryVisible()).toBe(false);
+    setUserPanel(PRIVILEGED);
+    setStorePanel({ settings_templates: false });
+    expect(await entryVisible()).toBe(false);
+  });
+
+  it('isPanelPathVisible exige cada nivel de la ruta del sidebar', () => {
+    setUserPanel({ marketing: true });
+    expect(service.isPanelPathVisible([['settings_print_formats', 'settings_general', 'settings']])).toBe(false);
+    expect(service.isPanelPathVisible([['marketing'], ['marketing_email_templates']])).toBe(true);
+    expect(service.isPanelPathVisible([['customers'], ['customers_segments']])).toBe(false);
+    setStorePanel({ marketing_email_templates: false });
+    expect(service.isPanelPathVisible([['marketing'], ['marketing_email_templates']])).toBe(false);
+  });
+});

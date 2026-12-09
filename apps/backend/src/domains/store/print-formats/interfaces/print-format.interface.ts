@@ -129,6 +129,16 @@ export interface PrintSectionDefinition {
   show_notes?: boolean;
   show_item_discounts?: boolean;
   show_item_taxes?: boolean;
+  /**
+   * QUI-1199: tamano y peso de la letra de ESTE bloque. Opcional:
+   * ausente = el bloque se imprime exactamente como antes (byte-identico).
+   */
+  style?: PrintSectionStyle;
+}
+
+export interface PrintSectionStyle {
+  font_size_pt?: number;
+  font_weight?: 'normal' | 'bold';
 }
 
 export interface PrintColumnDefinition {
@@ -156,6 +166,12 @@ export interface PrintTokenDefinition {
   path: string;
   description: string;
   example: string;
+  /**
+   * What the editor inserts when the path is a row field
+   * (`items[].sku`): the field only means something inside its list, so the
+   * whole `{{#each …}}` block is published. Absent: `{{path}}`.
+   */
+  insert?: string;
 }
 
 /**

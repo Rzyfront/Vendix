@@ -47,11 +47,23 @@ export interface VexEmailDesignChange {
   at: string;
 }
 
+/** An invalid variable the stored template already had (same key and message). */
+export interface VexVariableIssueRef {
+  key: string;
+  message: string;
+}
+
 export interface VexEmailDesignSession {
   store_id: number;
   user_id: number;
   conversation_id: number;
   template_key: string;
+  /**
+   * Variable problems of the STORED template, read server-side when the
+   * session is created. Absent in sessions created before this field existed
+   * (no tolerance, as before).
+   */
+  baseline_variable_issues?: VexVariableIssueRef[];
   current: EmailDraft;
   history: VexEmailDesignChange[];
   last_summary: string | null;

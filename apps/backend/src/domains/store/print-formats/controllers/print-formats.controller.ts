@@ -38,6 +38,10 @@ import {
   ResolveDocumentTypeEnum,
 } from '../dto/print-resolve.dto';
 import { PrintFiscalGateService } from '../services/print-fiscal-gate.service';
+import { assertRealPrintDocumentAccess } from '../../templates/variables/template-sample-data.service';
+import { ParsePrintFormatTypePipe } from '../lib/parse-print-format-type.pipe';
+import { TEMPLATES_PERMISSIONS } from '../../templates/templates-permissions.constant';
+import { TemplateSaveQueryDto, templateSaveOptions } from '../../templates/core/template-save-query.dto';
 
 @ApiTags('Store Print Formats Hub')
 @Controller('store/print-formats')
@@ -59,7 +63,7 @@ export class PrintFormatsController {
   ) {}
 
   @Get()
-  @Permissions('store:settings:read', 'invoicing:read')
+  @Permissions('store:settings:read', 'invoicing:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   // `invoicing:read` se suma el 2026-08-24: medido que un usuario con SOLO ese
   // permiso (quien factura, no quien administra ajustes de tienda) recibía
   // 403 al abrir el selector de formato en la pantalla de factura, que
@@ -81,10 +85,10 @@ export class PrintFormatsController {
   }
 
   @Get(':formatType')
-  @Permissions('store:settings:read', 'invoicing:read', 'store:pos:access', 'store:orders:read')
+  @Permissions('store:settings:read', 'invoicing:read', 'store:pos:access', 'store:orders:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   // Quien imprime también debe poder leer la política automática vigente.
   @ApiOperation({ summary: 'Get print format configuration and template detail' })
-  async getFormatDetail(@Param('formatType') formatType: print_format_type_enum) {
+  async getFormatDetail(@Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
 
@@ -97,11 +101,12 @@ export class PrintFormatsController {
   }
 
   @Put(':formatType')
-  @Permissions('store:settings:update')
+  @Permissions('store:settings:update', TEMPLATES_PERMISSIONS.MANAGE)
   @ApiOperation({ summary: 'Update print format configuration and overrides for store' })
   async updateFormat(
-    @Param('formatType') formatType: print_format_type_enum,
+    @Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum,
     @Body() dto: UpdatePrintFormatConfigDto,
+    @Query() query: TemplateSaveQueryDto = {},
   ) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
@@ -116,14 +121,15 @@ export class PrintFormatsController {
       orgId,
       formatType,
       dto,
+      templateSaveOptions(query),
     );
     return this.responseService.success(updated, 'Formato de impresión actualizado correctamente.');
   }
 
   @Delete(':formatType')
-  @Permissions('store:settings:update')
+  @Permissions('store:settings:update', TEMPLATES_PERMISSIONS.MANAGE)
   @ApiOperation({ summary: 'Reset print format to system defaults' })
-  async resetFormat(@Param('formatType') formatType: print_format_type_enum) {
+  async resetFormat(@Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
 
@@ -136,13 +142,13 @@ export class PrintFormatsController {
   }
 
   @Post(':formatType/preview')
-  @Permissions('store:settings:read', 'invoicing:read')
+  @Permissions('store:settings:read', 'invoicing:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   // Ampliado para E.2: la previsualización «cómo saldrá» se abre desde la
   // pantalla de creación de factura, que corre bajo `invoicing:read`. Sigue
   // siendo de sólo lectura: no persiste ni toma consecutivo.
   @ApiOperation({ summary: 'Generate live preview of print format with draft overrides' })
   async previewFormat(
-    @Param('formatType') formatType: print_format_type_enum,
+    @Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum,
     @Body() dto: PrintPreviewRequestDto,
   ) {
     const context = RequestContextService.getContext();
@@ -152,20 +158,24 @@ export class PrintFormatsController {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
     }
 
+    // A real document carries customer data: read it with the permission of that data.
+    if (dto.sample_document_id) assertRealPrintDocumentAccess();
+
     const preview = await this.gatewayService.preview(
       storeId,
       formatType,
       dto.overrides,
       dto.sample_document_id,
       dto.render_mode,
+      dto.template_id,
     );
     return this.responseService.success(preview);
   }
 
   @Post(':formatType/activate')
-  @Permissions('store:settings:update')
+  @Permissions('store:settings:update', TEMPLATES_PERMISSIONS.MANAGE)
   @ApiOperation({ summary: 'Activate print gateway for format type' })
-  async activateGateway(@Param('formatType') formatType: print_format_type_enum) {
+  async activateGateway(@Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
     const orgId = context?.organization_id;
@@ -179,9 +189,9 @@ export class PrintFormatsController {
   }
 
   @Post(':formatType/deactivate')
-  @Permissions('store:settings:update')
+  @Permissions('store:settings:update', TEMPLATES_PERMISSIONS.MANAGE)
   @ApiOperation({ summary: 'Deactivate print gateway for format type (fallback to legacy)' })
-  async deactivateGateway(@Param('formatType') formatType: print_format_type_enum) {
+  async deactivateGateway(@Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum) {
     const context = RequestContextService.getContext();
     const storeId = context?.store_id;
     const orgId = context?.organization_id;
@@ -286,10 +296,10 @@ export class PrintFormatsController {
    * arregló para `render`: el picker nunca ve tiendas de otra org.
    */
   @Get(':formatType/documents')
-  @Permissions('store:settings:read')
+  @Permissions('store:settings:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
   @ApiOperation({ summary: 'List recent documents of a print format for the current store' })
   async getRecentDocuments(
-    @Param('formatType') formatType: string,
+    @Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum,
     @Query('limit') limit?: string,
   ) {
     const context = RequestContextService.getContext();
@@ -298,6 +308,8 @@ export class PrintFormatsController {
     if (!storeId) {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
     }
+
+    assertRealPrintDocumentAccess();
 
     const requested = limit ? Number(limit) : 20;
     // Cap defensivo en el controller: si llega `?limit=99999`, el servicio

@@ -299,6 +299,9 @@ export const WA_TEMPLATE_LIMITS = {
   HEADER_TEXT_MAX: 60,
   HEADER_VARIABLES_MAX: 1,
   BODY_MAX: 1024,
+  // Body variables one template may have: one limit for the editor, the API
+  // and campaigns (QUI-1199 · E-W4).
+  BODY_VARIABLES_MAX: 10,
   FOOTER_MAX: 60,
   BUTTONS_MAX: 10,
   BUTTON_TEXT_MAX: 25,
@@ -574,6 +577,12 @@ export function validateWaTemplate(design: WaTemplateDesign): WaTemplateIssue[] 
     issues.push({ field: 'body.text', message: 'Separa las variables con texto entre ellas.' });
   }
   const count = waTemplateBodyVariableCount(body);
+  if (count > L.BODY_VARIABLES_MAX) {
+    issues.push({
+      field: 'body.variables',
+      message: `El cuerpo admite hasta ${L.BODY_VARIABLES_MAX} variables; tiene ${count}.`,
+    });
+  }
   const examples = design?.body?.examples ?? [];
   for (let i = 0; i < count; i++) {
     if (!String(examples[i] ?? '').trim()) {
@@ -1175,14 +1184,6 @@ export function waTemplateSendBlocker(
   return null;
 }
 
-/** Kept for campaigns: same rule as any automatic send. */
-export function waTemplateCampaignBlocker(
-  components: unknown,
-  options: { hasMediaFile?: boolean } = {},
-): string | null {
-  return waTemplateSendBlocker(components, options);
-}
-
 /** Parameters of one send, in Graph API `components` order. */
 export interface WaTemplateSendParameters {
   header_text: string | null;
@@ -1331,6 +1332,9 @@ const WA_TEMPLATE_REJECTION_LABEL: Record<string, string> = {
   SCAM: 'Meta lo consideró un posible fraude.',
   TAG_CONTENT_MISMATCH: 'El contenido no corresponde a la categoría o al idioma elegidos.',
   PROMOTIONAL: 'Tiene contenido promocional en una categoría que no lo admite.',
+  // Meta's generic codes carry no detail: say so instead of showing the code.
+  OTHER: 'Meta no detalló el motivo; revisa el contenido contra sus políticas.',
+  NONE: 'Meta no detalló el motivo; revisa el contenido contra sus políticas.',
 };
 
 export function waTemplateRejectionLabel(reason: string | null | undefined): string {

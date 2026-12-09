@@ -259,13 +259,13 @@ export class CashSessionCloseDataProvider implements IDocumentDataProvider {
 
   getAvailableTokens(): PrintTokenDefinition[] {
     return [
-      { token: '{{ document.number }}', path: 'document.number', description: 'Número de la sesión de caja', example: 'Sesión #128' },
-      { token: '{{ register_name }}', path: 'custom_variables.cash_report.session.register.name', description: 'Nombre de la caja', example: 'Caja Principal' },
-      { token: '{{ opened_by }}', path: 'custom_variables.cash_report.session.opened_by.name', description: 'Quién abrió la caja', example: 'Ana Torres' },
-      { token: '{{ closed_by }}', path: 'custom_variables.cash_report.session.closed_by.name', description: 'Quién cerró la caja', example: 'Ana Torres' },
-      { token: '{{ cash_expected }}', path: 'custom_variables.cash_report.cash.expected', description: 'Efectivo esperado', example: '900.000' },
-      { token: '{{ cash_declared }}', path: 'custom_variables.cash_report.cash.declared', description: 'Efectivo declarado', example: '895.000' },
-      { token: '{{ cash_difference }}', path: 'custom_variables.cash_report.cash.difference', description: 'Diferencia (sobrante / faltante)', example: '-5.000' },
+      { token: '{{document.number}}', path: 'document.number', description: 'Número de la sesión de caja', example: 'Sesión #128' },
+      { token: '{{custom_variables.cash_report.session.register.name}}', path: 'custom_variables.cash_report.session.register.name', description: 'Nombre de la caja', example: 'Caja Principal' },
+      { token: '{{custom_variables.cash_report.session.opened_by.name}}', path: 'custom_variables.cash_report.session.opened_by.name', description: 'Quién abrió la caja', example: 'Ana Torres' },
+      { token: '{{custom_variables.cash_report.session.closed_by.name}}', path: 'custom_variables.cash_report.session.closed_by.name', description: 'Quién cerró la caja', example: 'Ana Torres' },
+      { token: '{{custom_variables.cash_report.cash.expected}}', path: 'custom_variables.cash_report.cash.expected', description: 'Efectivo esperado', example: '900.000' },
+      { token: '{{custom_variables.cash_report.cash.declared}}', path: 'custom_variables.cash_report.cash.declared', description: 'Efectivo declarado', example: '895.000' },
+      { token: '{{custom_variables.cash_report.cash.difference}}', path: 'custom_variables.cash_report.cash.difference', description: 'Diferencia (sobrante / faltante)', example: '-5.000' },
     ];
   }
 

@@ -48,6 +48,7 @@ const TEMPLATE_SKIP_REASONS = new Set(['duplicate', 'opted_out', 'no_marketing_c
 const TEMPLATE_PERMANENT_REASONS: Record<string, string> = {
   template_not_found: 'La plantilla de WhatsApp asignada ya no existe.',
   template_not_sendable: 'La plantilla de WhatsApp asignada no está aprobada o Vendix no puede llenarla.',
+  template_inactive: 'La plantilla de WhatsApp asignada está desactivada en Configuración → Plantillas.',
   no_address: 'El cliente no tiene un teléfono para WhatsApp.',
   channel_unavailable: 'WhatsApp no está disponible para enviar plantillas.',
 };

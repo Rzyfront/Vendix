@@ -43,6 +43,14 @@ import {
 import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
+import {
+  TEMPLATES_CHANNELS,
+  TEMPLATES_LEGACY_PANEL_PATHS,
+  TEMPLATES_PANEL_KEY,
+  TEMPLATES_READ_PERMISSIONS,
+  TEMPLATES_ROUTE,
+  type TemplatesChannel,
+} from '../../shared/constants/templates-module.constant';
 import type {
   OrganizationOperatingScope,
   OrganizationFiscalScope,
@@ -123,8 +131,12 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
   'documents_expiring',
   'documents_retention',
   'documents_templates',
-  // QUI-1131: Marketing → Plantillas de correo, visible unless a map says false.
+  // QUI-1131: the email templates key, visible unless a map says false. Since
+  // QUI-1199 it governs the Correo tab of Configuración → Plantillas (D4).
   'marketing_email_templates',
+  // QUI-1199 (D4): Configuración → Plantillas, opt-out. Each tab also keeps
+  // the verdict of the entry it replaces (`openTemplatesChannels`).
+  TEMPLATES_PANEL_KEY,
 ];
 
 /**
@@ -161,8 +173,6 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/reservations/payment-requests': ['store:payment_requests:read'],
   // QUI-1197: módulo Pagos; su API exige `store:payments:view`.
   '/admin/payments': ['store:payments:view'],
-  // QUI-1131: Marketing → Plantillas de correo; its API needs this permission.
-  '/admin/marketing/email-templates': ['store:email_templates:read'],
 };
 
 /** Route of the Apps catalog page (apps-module T6). */
@@ -172,7 +182,6 @@ const CRM_PERMISSION_ROUTES = new Set([
   '/admin/customers/pipeline',
   '/admin/customers/tasks',
   '/admin/customers/segments',
-  '/admin/customers/whatsapp-templates',
 ]);
 
 export const APPS_CATALOG_ROUTE = '/admin/apps';
@@ -387,7 +396,6 @@ export class MenuFilterService {
     Promociones: 'marketing_promotions',
     Cupones: 'marketing_coupons',
     Anuncios: 'marketing_anuncios',
-    'Plantillas de correo': 'marketing_email_templates',
 
     // STORE_ADMIN - Analíticas (padre + submódulos)
     // Solo mapear los que NO conflictuan con otros módulos
@@ -497,11 +505,6 @@ export class MenuFilterService {
       'settings',
     ],
     'Precios y Tarifas': 'settings_price_tiers',
-    'Formatos de Impresión': [
-      'settings_print_formats',
-      'settings_general',
-      'settings',
-    ],
     Apariencia: 'settings_appearance',
     Seguridad: 'settings_security',
     // 'Dominios' supports both ORG_ADMIN (domains) and STORE_ADMIN (settings_domains)
@@ -1563,6 +1566,15 @@ export class MenuFilterService {
         fixPath: null,
       };
     }
+    if (menuItem.route === TEMPLATES_ROUTE && !this.openTemplatesChannels().length) {
+      return {
+        visible: false,
+        blockedBy: 'permission',
+        detail:
+          'No tienes abierta ninguna sección de plantillas (impresión, correo o WhatsApp): tu rol no tiene el permiso «Ver plantillas» o esas secciones están ocultas en la configuración del panel.',
+        fixPath: null,
+      };
+    }
     // The CRM entries left `alwaysVisible` (apps-module T0), so their
     // permission prefilter must also reach diagnose; otherwise the redirect
     // chain could land on an entry the sidebar does not show. Scoped to those
@@ -1648,10 +1660,10 @@ export class MenuFilterService {
     if (item.route === '/admin/customers/segments' && !this.canUseCrm('store:customers:read')) {
       return false;
     }
-    if (item.route === '/admin/customers/whatsapp-templates' && !this.canUseCrm('store:social_sales:read')) {
+    if (item.route === APPS_CATALOG_ROUTE && !this.canOpenAppsCatalog()) {
       return false;
     }
-    if (item.route === APPS_CATALOG_ROUTE && !this.canOpenAppsCatalog()) {
+    if (item.route === TEMPLATES_ROUTE && !this.openTemplatesChannels().length) {
       return false;
     }
     if (item.route && !this.canOpenAdministrationRoute(item.route)) {
@@ -2250,6 +2262,38 @@ export class MenuFilterService {
       this.appsCatalogEnabled() &&
       (this.authFacade.hasPermission('store:apps:read') ||
         this.authFacade.isOwner())
+    );
+  }
+
+  /**
+   * QUI-1199 (D3, D4): tabs of Configuración → Plantillas the user can open.
+   * Each tab keeps the sidebar verdict of the entry it replaced (industry,
+   * store and user panel_ui, store type) and needs the module permission or
+   * the old one of its channel, so nobody gains or loses a channel. With none
+   * open the entry hides: a store that hid the three old entries keeps the
+   * module hidden.
+   */
+  openTemplatesChannels(): TemplatesChannel[] {
+    return TEMPLATES_CHANNELS.filter(
+      (channel) =>
+        this.isPanelPathVisible(TEMPLATES_LEGACY_PANEL_PATHS[channel]) &&
+        this.diagnose({
+          label: '',
+          icon: '',
+          permissionAnyOf: TEMPLATES_READ_PERMISSIONS[channel],
+        }).visible,
+    );
+  }
+
+  /**
+   * Sidebar verdict of an entry at this path: every level (group, entry)
+   * passes with any of its panel_ui keys, as `diagnose()` reads them
+   * (industry, store and user panel_ui, store type). Module tabs with
+   * `panelUiPath` use it (QUI-1199).
+   */
+  isPanelPathVisible(path: readonly (readonly string[])[]): boolean {
+    return path.every(
+      (keys) => this.diagnose({ label: '', icon: '', panelUiAnyOf: [...keys] }).visible,
     );
   }
 

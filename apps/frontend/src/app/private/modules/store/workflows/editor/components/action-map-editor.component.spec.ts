@@ -39,7 +39,7 @@ describe('ActionMapEditorComponent', () => {
     TestBed.inject(TemplateAssignmentService).registerSource('email', {
       toggleLabel: 'Enviar este correo',
       selectorLabel: 'Plantilla de correo',
-      manageRoute: '/admin/marketing/email-templates',
+      manageRoute: '/admin/settings/templates/email',
       list: () => of([{ id: 12, name: 'Bienvenida' }]),
     });
 

@@ -24,6 +24,7 @@ import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-h
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ContractsService } from '../../../contracts/services/contracts.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
+import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 
 const STATUS_LABELS: Record<QuotationStatus, string> = {
   draft: 'Borrador',
@@ -807,7 +808,7 @@ export class QuotationDetailComponent {
       await this.orderPrintService.printOrder(order);
     } catch {
       this.toastService.error(
-        'No se pudo imprimir la orden de venta: reintenta; si persiste, revisa el Hub de formatos de impresión.',
+        `No se pudo imprimir la orden de venta: reintenta; si persiste, revisa ${PRINT_FORMATS_MENU_PATH}.`,
       );
     }
   }

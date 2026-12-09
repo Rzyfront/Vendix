@@ -13,7 +13,7 @@ import {
   PLAYBOOK_VERIFIERS,
   verifyPlaybook,
 } from '../playbooks/playbook-verifiers';
-import { AIToolRegistry } from '../tools/ai-tool-registry';
+import { AIToolRegistry, holdsToolPermissions } from '../tools/ai-tool-registry';
 import type { ToolExecutionResult } from '../tools/interfaces/tool.interface';
 import { isHistoricalObjectiveArtifact } from './agent-artifact-safety';
 import { agentDeadlineContext } from './agent-deadline';
@@ -968,10 +968,10 @@ export class AgentVerifierService {
       this.registry.getToolVersion(name) !== contract.version ||
       tool.clientSide ||
       (readOnly && (tool.readOnly !== true || tool.requiresConfirmation)) ||
-      !(tool.requiredPermissions ?? []).every(
-        (p) =>
-          permissions.includes(p) &&
-          session.objective.authority_snapshot.includes(p),
+      // Held now AND when the objective was authorized (same rule as the registry).
+      !holdsToolPermissions(
+        tool,
+        permissions.filter((p) => session.objective.authority_snapshot.includes(p)),
       ) ||
       !(await options.assertToolAllowed(name, args))
     )

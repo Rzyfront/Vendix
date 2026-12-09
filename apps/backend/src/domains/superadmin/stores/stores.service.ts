@@ -8,7 +8,11 @@ import {
   Optional,
   ConflictException,
 } from '@nestjs/common';
-import { prepareStoreDeletionResolutions } from '../../store/invoicing/utils/store-resolution-guard.util';
+import {
+  assertStoreHasNoAssignedResolution,
+  releaseArchivedResolutions,
+} from '../../store/invoicing/utils/store-resolution-guard.util';
+import { assertStoreTemplatesDeletable, storeTemplatesCleanup } from '../../store/templates/core/store-deletion.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -602,13 +606,24 @@ export class StoresService {
       );
     }
 
-    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
-    // las asignaciones a resoluciones archivadas se sueltan (P2-3).
-    await prepareStoreDeletionResolutions(this.prisma, id);
+    // GlobalPrismaService has no getter for these models: the helpers run on
+    // the unscoped client, as in the store-side deletion.
+    const client = this.prisma.withoutScope();
+    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT).
+    await assertStoreHasNoAssignedResolution(client, id);
+    // D99 · una plantilla privada que congeló un perfil de facturación también.
+    await assertStoreTemplatesDeletable(client, id);
 
-    return this.prisma.stores.delete({
-      where: { id },
-    });
+    // QUI-1199 · one batch transaction with the delete: if it
+    // fails nothing prepared is lost, and no interactive-transaction timeout.
+    const deleted = await client.$transaction([
+      // P2-3 · las asignaciones a resoluciones archivadas se sueltan.
+      releaseArchivedResolutions(client, id),
+      // D99 · its template versions and private print templates.
+      ...storeTemplatesCleanup(client, id),
+      client.stores.delete({ where: { id } }),
+    ]);
+    return deleted[deleted.length - 1];
   }
 
   async getDashboardStats() {

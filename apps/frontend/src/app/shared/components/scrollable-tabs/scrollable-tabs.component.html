@@ -11,18 +11,28 @@
   }
 
   <!-- Scrollable nav -->
+  <!-- With panelId it is a WAI-ARIA tablist: roving tabindex, arrows / Home / End. -->
   <nav
     #scroll_container
     class="scrollable-tabs-nav"
+    [attr.role]="panelId() ? 'tablist' : null"
     [attr.aria-label]="ariaLabel()"
+    (keydown)="onKeydown($event)"
     (scroll)="onScroll()">
     @for (tab of tabs(); track tab.id) {
       <button
+        #tab_button
         type="button"
         class="scrollable-tab"
         [class.scrollable-tab--active]="activeTab() === tab.id"
         [class.scrollable-tab--inactive]="activeTab() !== tab.id"
         [attr.data-tab-id]="tab.id"
+        [attr.data-testid]="tabTestIdPrefix() ? tabTestIdPrefix() + tab.id : null"
+        [attr.id]="panelId() ? tabElementId(tab.id) : null"
+        [attr.role]="panelId() ? 'tab' : null"
+        [attr.aria-selected]="panelId() ? activeTab() === tab.id : null"
+        [attr.aria-controls]="panelId()"
+        [attr.tabindex]="panelId() ? (activeTab() === tab.id ? 0 : -1) : null"
         (click)="onTabClick(tab.id)">
         @if (tab.icon) {
           <app-icon [name]="tab.icon" [size]="tab_icon_size()"></app-icon>

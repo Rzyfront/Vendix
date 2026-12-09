@@ -20,7 +20,11 @@ import {
   StoreDashboardDto,
 } from './dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { prepareStoreDeletionResolutions } from '../invoicing/utils/store-resolution-guard.util';
+import {
+  assertStoreHasNoAssignedResolution,
+  releaseArchivedResolutions,
+} from '../invoicing/utils/store-resolution-guard.util';
+import { assertStoreTemplatesDeletable, storeTemplatesCleanup } from '../templates/core/store-deletion.util';
 import { Prisma } from '@prisma/client';
 import {
   NOTIFICATION_FLOW_BOUND_SETTING_PATHS,
@@ -357,16 +361,25 @@ export class StoresService {
       throw new BadRequestException('Cannot delete store with active orders');
     }
 
-    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
-    // las asignaciones a resoluciones archivadas se sueltan (P2-3).
-    await prepareStoreDeletionResolutions(this.prisma.withoutScope(), id);
+    const client = this.prisma.withoutScope();
+    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT).
+    await assertStoreHasNoAssignedResolution(client, id);
+    // D99 · una plantilla privada que congeló un perfil de facturación también.
+    await assertStoreTemplatesDeletable(client, id);
 
-    // Eliminar registros relacionados que podrían causar violación de FK
-    await this.prisma.login_attempts.deleteMany({
-      where: { store_id: id },
-    });
-
-    return this.prisma.stores.delete({ where: { id } });
+    // QUI-1199 · una transacción por lotes: si `stores.delete`
+    // falla por otra FK RESTRICT, nada de lo preparado se pierde, y sin el
+    // tope de una transacción interactiva (una tienda grande borra como antes).
+    const deleted = await client.$transaction([
+      // P2-3 · las asignaciones a resoluciones archivadas se sueltan.
+      releaseArchivedResolutions(client, id),
+      // D99 · sus versiones de plantilla y sus plantillas privadas de impresión.
+      ...storeTemplatesCleanup(client, id),
+      // Eliminar registros relacionados que podrían causar violación de FK
+      client.login_attempts.deleteMany({ where: { store_id: id } }),
+      client.stores.delete({ where: { id } }),
+    ]);
+    return deleted[deleted.length - 1];
   }
 
   async updateStoreSettings(

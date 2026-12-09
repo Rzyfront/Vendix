@@ -14,8 +14,8 @@ import { MenuFilterService } from '../../../../../../../core/services/menu-filte
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../../shared/components/index';
 import { NotificationSoundsCatalogService } from '../../../../../../../core/services/notification-sounds-catalog.service';
-import { EmailTemplatesService } from '../../../../marketing/email-templates/email-templates.service';
-import { WhatsappTemplatesService } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
+import { EmailTemplatesService } from '../../../templates/email/lib/email-templates.service';
+import { WhatsappTemplatesService } from '../../../templates/whatsapp/lib/whatsapp-templates.service';
 import { ToggleComponent } from '../../../../../../../shared/components/toggle/toggle.component';
 import { StoreRolesService } from '../../../roles/services/store-roles.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';

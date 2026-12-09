@@ -867,6 +867,23 @@ export class PrintDocumentConfigDto implements PrintDocumentConfig {
   @Max(50)
   margin_mm?: number;
 
+  // QUI-1199 (E-P15): el frontend lee y tipa este campo
+  // (`document-print.service.ts` → `resolvePrintGeometry`) pero el DTO no lo
+  // declaraba y el `ValidationPipe` (`forbidNonWhitelisted`) rechazaba guardar
+  // las preferencias que lo incluían. Rango del cabezal de rollo: 58 mm → 42..54,
+  // 80 mm → 64..76 (el kernel lo acota a [papel-16, papel-4]).
+  @ApiProperty({
+    example: 72,
+    required: false,
+    description:
+      'Ancho imprimible del cabezal en mm (solo rollo). Si falta se usa el del papel (80 → 72, 58 → 48).',
+  })
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(42)
+  @Max(76)
+  printable_width_mm?: number;
+
   @ApiProperty({
     example: 1,
     required: false,

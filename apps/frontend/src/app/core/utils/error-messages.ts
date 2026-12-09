@@ -1551,6 +1551,24 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PRINT_TOKEN_SYNTAX_001:
     'La venta quedó registrada, pero el formato de impresión tiene un error en su plantilla y el documento no se puede generar. Reintentar no lo resuelve: avisa al administrador para que corrija la plantilla.',
 
+  // QUI-1199 · Catálogo único de variables: el backend devuelve la lista
+  // exacta en `details.issues` y el editor la marca en el texto.
+  TEMPLATE_VARIABLE_INVALID_001:
+    'La plantilla usa variables que no existen. Corrige las variables marcadas y vuelve a guardar.',
+  // QUI-1199 (D48) · Configuración → Plantillas.
+  TEMPLATE_NOT_FOUND_001: 'No encontramos esa plantilla. Puede que se haya eliminado.',
+  TEMPLATE_IN_USE_001:
+    'La plantilla está en uso y no se puede eliminar. Cambia o apaga sus usos, o desactívala.',
+  TEMPLATE_VERSION_NOT_FOUND_001: 'No encontramos esa versión de la plantilla.',
+  TEMPLATE_FACTORY_UNAVAILABLE_001:
+    'Esta plantilla todavía no se ha editado: lo que ves ya es su versión original.',
+  TEMPLATE_VERSION_CAPTURE_001:
+    'No pudimos guardar el historial, así que no se aplicó el cambio. Intenta de nuevo.',
+  TEMPLATE_ACTION_UNSUPPORTED_001: 'Esta acción no aplica a este tipo de plantilla.',
+  TEMPLATE_DESIGN_INVALID_001: 'No se pudo abrir «Diseñar con Vex» para esta plantilla.',
+  PRINT_TEMPLATE_NOT_EDITABLE_001:
+    'Esta plantilla es de la organización. Duplícala para editarla en tu tienda.',
+
   // Vendix Platform · enlace CRM ↔ organización cliente (solo tienda plataforma).
   PLATFORM_CRM_001: 'Este cliente ya no está en el CRM de Vendix Platform.',
   PLATFORM_CRM_002: 'La organización no existe o no se puede enlazar.',

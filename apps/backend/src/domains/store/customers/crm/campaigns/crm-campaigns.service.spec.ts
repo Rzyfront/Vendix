@@ -147,6 +147,12 @@ function setup(options: {
     upsert: jest.fn().mockResolvedValue({ id: 1 }),
     resolve: jest.fn().mockResolvedValue({ template_id: 31, enabled: true }),
   };
+  const tokens = {
+    resolve: jest.fn().mockResolvedValue({ store: { phone: '6011234' }, promotion: { code: 'NAVIDAD' } }),
+    customerTokens: jest.fn(async (_store: number, ids: number[]) =>
+      new Map(ids.map((id) => [id, { 'customer.document_number': `10${id}` }])),
+    ),
+  };
   const service = new CrmCampaignsService(
     prisma as never,
     segments as never,
@@ -157,8 +163,9 @@ function setup(options: {
     events as never,
     prices,
     assignments as never,
+    tokens as never,
   );
-  return { service, prisma, assignments, segments, audit, events, smsSpend };
+  return { service, prisma, assignments, segments, audit, events, smsSpend, tokens };
 }
 
 const asStore = <T>(fn: () => Promise<T>) =>
@@ -289,6 +296,49 @@ describe('CrmCampaignsService', () => {
       expect(ok.template_verified).toBe(true);
     });
 
+    // QUI-1199 (D8): the dispatcher would not send a switched-off template, so
+    // the campaign is refused up front with the reason; an active one is as before.
+    it('QUI-1199 · refuses a template switched off in Plantillas and accepts it once active', async () => {
+      const body = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const template = { name: 'promo', language: 'es', variables: ['{first_name}'] };
+      const off = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components: body, is_active: false }] });
+      await expect(
+        errorCode(asStore(() => off.service.estimate({ segment_id: 4, channel: 'whatsapp', template }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+
+      const on = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components: body, is_active: true }] });
+      const ok = await asStore(() => on.service.estimate({ segment_id: 4, channel: 'whatsapp', template }));
+      expect(ok.template_verified).toBe(true);
+    });
+
+    // QUI-1199 (H28): two templates of the store share name and language; the
+    // campaign validates and links the one it will send, not the first row.
+    it('QUI-1199 · with two templates sharing name and language it validates and links the active one', async () => {
+      const body = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const switchedOff = { id: 40, status: 'APPROVED', category: 'MARKETING', components: body, is_active: false };
+      const active = { id: 41, status: 'APPROVED', category: 'MARKETING', components: body, is_active: true };
+      const template = { name: 'promo', language: 'es', variables: ['{first_name}'] };
+
+      const both = setup({ templates: [switchedOff, active] });
+      const ok = await asStore(() => both.service.estimate({ segment_id: 4, channel: 'whatsapp', template }));
+      expect(ok.template_verified).toBe(true);
+      await asStore(() =>
+        both.service.create({
+          name: 'Promo',
+          segment_id: 4,
+          channel: 'whatsapp',
+          template,
+          whatsapp_template_enabled: true,
+        }),
+      );
+      expect(both.assignments.upsert).toHaveBeenCalledWith(expect.objectContaining({ template_id: 41 }));
+
+      const onlyOff = setup({ templates: [switchedOff, { ...active, id: 42, status: 'PENDING' }] });
+      await expect(
+        errorCode(asStore(() => onlyOff.service.estimate({ segment_id: 4, channel: 'whatsapp', template }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+    });
+
     it.each([
       ['a header variable', [{ type: 'HEADER', format: 'TEXT', text: 'Hola {{1}}' }]],
       ['a dynamic link', [{ type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Ver', url: 'https://x.co/{{1}}' }] }]],
@@ -315,6 +365,39 @@ describe('CrmCampaignsService', () => {
         withFile.service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }),
       );
       expect(ok.template_verified).toBe(true);
+    });
+
+    it('QUI-1199 · E-W1 · acepta un carrusel con el archivo de cada tarjeta y rechaza el que tiene una sin archivo', async () => {
+      const card = (n: number) => ({
+        components: [
+          { type: 'HEADER', format: 'IMAGE', example: { header_handle: [`h${n}`] } },
+          { type: 'BODY', text: `Tarjeta ${n}` },
+          { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: 'Lo quiero' }] },
+        ],
+      });
+      const components = [
+        { type: 'BODY', text: 'Hola {{1}}, mira esto' },
+        { type: 'CAROUSEL', cards: [card(1), card(2)] },
+      ];
+      const carousel = (keys: string[]) =>
+        setup({
+          templates: [
+            {
+              status: 'APPROVED',
+              category: 'MARKETING',
+              components,
+              header_media: { format: 'IMAGE', cards: keys.map((s3_key) => ({ s3_key, filename: null })) },
+            },
+          ],
+        });
+      const estimate = (service: ReturnType<typeof setup>['service']) =>
+        service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'catalogo', language: 'es', variables: ['{first_name}'] } });
+
+      const complete = carousel(['c1.jpg', 'c2.jpg']);
+      await expect(asStore(() => estimate(complete.service))).resolves.toMatchObject({ template_verified: true });
+
+      const missing = carousel(['c1.jpg', '']);
+      await expect(errorCode(asStore(() => estimate(missing.service)))).resolves.toBe('CRM_CAMPAIGN_004');
     });
 
     it('accepts catalog tokens of the customer and the store, not data a campaign lacks', async () => {
@@ -805,6 +888,29 @@ describe('CrmCampaignsService', () => {
         body: 'En Tienda Sol te esperamos',
         template_variables: [],
       });
+    });
+
+    it('r9 H8 · the WhatsApp sample carries the same store, coupon and customer data the real send uses', async () => {
+      const body = [{ type: 'BODY', text: 'Hola {{1}}, doc {{2}}, llama al {{3}} con {{4}} en {{5}}' }];
+      const { service, prisma, tokens } = setup({
+        templates: [{ status: 'APPROVED', category: 'MARKETING', components: body }],
+      });
+      (prisma.crm_segments as Record<string, jest.Mock>).findFirst = jest.fn().mockResolvedValue({ name: 'VIP' });
+      const estimate = await asStore(() =>
+        service.estimate({
+          segment_id: 4,
+          channel: 'whatsapp',
+          coupon_id: 77,
+          template: {
+            name: 'promo',
+            language: 'es',
+            variables: ['{first_name}', '{customer.document_number}', '{store.phone}', '{promotion.code}', '{customer.segment}'],
+          },
+        }),
+      );
+      expect(estimate.sample?.template_variables).toEqual(['C1', '101', '6011234', 'NAVIDAD', 'VIP']);
+      expect(tokens.resolve).toHaveBeenCalledWith(STORE, { coupon_id: 77 });
+      expect(tokens.customerTokens).toHaveBeenCalledWith(STORE, [1]);
     });
 
     it('refuses an estimate without segments', async () => {

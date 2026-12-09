@@ -1,10 +1,14 @@
 import { Component, input, model, output, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
-import { provideHttpClient } from '@angular/common/http';
+import { Router, provideRouter } from '@angular/router';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { Subject, of, throwError } from 'rxjs';
 
 import { VexiRealtimeService } from '../../../../../core/services/vexi-realtime.service';
+import {
+  SubscriptionAccessService,
+  type AiPoolStatusView,
+} from '../../../../../core/services/subscription-access.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { VexApiService } from '../../vex/services/vex-api.service';
 import { AppMediaService } from '../services/app-media.service';
@@ -29,6 +33,7 @@ import {
   VexDesignApplyEvent,
   VexDesignChatPanelComponent,
   VexDesignDiscardEvent,
+  VexDesignPreviewEvent,
 } from './vex-design-chat-panel.component';
 
 function baseDraft(): AppPageDocument {
@@ -914,4 +919,313 @@ describe('AppPageBuilderPageComponent · integración chat Vex (F4)', () => {
     expect(panelAfter.messages()[1].proposal?.status).toBe('pending');
   });
 
+});
+
+/**
+ * QUI-1199 (P13) · Diseñar con Vex en las plantillas: saldo de IA y propuesta
+ * primero en la vista previa.
+ *
+ * Como dueño de una tienda en Configuración → Plantillas, quiero ver el cupo
+ * de IA en el panel de Vex, saber qué hacer cuando se acaba y ver cada
+ * propuesta en la vista previa antes de aplicarla, para no perder trabajo ni
+ * quedarme bloqueado.
+ */
+describe('VexDesignChatPanelComponent · saldo de IA y vista previa (QUI-1199 P13)', () => {
+  let fixture: ComponentFixture<VexDesignChatPanelComponent>;
+  let transport: jasmine.SpyObj<VexDesignChatService>;
+  let stream$: Subject<VexDesignStreamChunk>;
+  let usage: jasmine.Spy;
+  let navigate: jasmine.Spy;
+  let previews: (VexDesignPreviewEvent | null)[];
+  let applied: VexDesignApplyEvent[];
+
+  const pool = (overrides: Partial<AiPoolStatusView> = {}): AiPoolStatusView => ({
+    tier: 'esencial',
+    tier_label: 'Esencial',
+    tier_icon: null,
+    windows: [
+      { key: 'window', tokens_used: 10, tokens_cap: 100, approx_messages_used: 1, approx_messages_cap: 10, percent: 10, level: 'ok', resets_at: null },
+      { key: 'month', tokens_used: 42, tokens_cap: 100, approx_messages_used: 4, approx_messages_cap: 10, percent: 42, level: 'ok', resets_at: null },
+    ],
+    level: 'ok',
+    paused_by: null,
+    paused_until: null,
+    warning: null,
+    ...overrides,
+  });
+
+  async function setup(initialPool: AiPoolStatusView | null = pool()): Promise<void> {
+    stream$ = new Subject<VexDesignStreamChunk>();
+    previews = [];
+    applied = [];
+    transport = jasmine.createSpyObj('VexDesignChatService', ['createStreamIntent', 'streamDesign', 'discardLast', 'resetConversation']);
+    transport.createStreamIntent.and.returnValue(
+      of({ conversation_id: 9, stream_id: 's-1', draft: baseDraft(), history_depth: 0, can_discard: false }),
+    );
+    transport.streamDesign.and.returnValue(stream$.asObservable());
+    transport.discardLast.and.returnValue(of({}) as never);
+    usage = jasmine.createSpy('getAiUsageReport').and.resolveTo(initialPool ? { ai_pool: initialPool } : {});
+
+    await TestBed.configureTestingModule({
+      imports: [VexDesignChatPanelComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: VexDesignChatService, useValue: transport },
+        { provide: SubscriptionAccessService, useValue: { getAiUsageReport: usage } },
+        { provide: VexiVoicePipelineService, useValue: createPipelineStub() },
+        { provide: VexiRealtimeService, useValue: { voiceConsentEnabled: () => Promise.resolve(false) } },
+        { provide: VexApiService, useValue: { synthesizeSpeech: jasmine.createSpy('synthesizeSpeech') } },
+        { provide: AppMediaService, useValue: { upload: jasmine.createSpy('upload') } },
+      ],
+    }).compileComponents();
+
+    navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+    fixture = TestBed.createComponent(VexDesignChatPanelComponent) as ComponentFixture<VexDesignChatPanelComponent>;
+    fixture.componentRef.setInput('kind', 'quotation');
+    fixture.componentRef.setInput('draft', baseDraft());
+    fixture.componentRef.setInput('open', true);
+    fixture.componentInstance.previewDraft.subscribe((event) => previews.push(event));
+    fixture.componentInstance.applyDraft.subscribe((event) => applied.push(event));
+    fixture.detectChanges();
+    await settle();
+  }
+
+  async function settle(): Promise<void> {
+    await tick();
+    fixture.detectChanges();
+    await tick();
+    fixture.detectChanges();
+  }
+
+  const el = () => fixture.nativeElement as HTMLElement;
+  const byTestId = (id: string) => el().querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+
+  function proposeDarkHero(): void {
+    fixture.componentInstance.sendPrompt('Pon la portada oscura');
+    stream$.next({
+      type: 'design_draft',
+      app_kind: 'product_page',
+      op: 'set_theme',
+      document: darkHeroDraft(),
+      summary: 'Portada: fondo oscuro',
+      touched_block_id: 'hero',
+      history_depth: 1,
+      can_discard: true,
+    });
+    stream$.next({ type: 'done' });
+    fixture.detectChanges();
+  }
+
+  it('muestra el saldo de IA disponible de la tienda en la cabecera (la ventana más usada)', async () => {
+    await setup();
+
+    expect(usage).toHaveBeenCalled();
+    const balance = byTestId('vex-design-ai-balance')!;
+    expect(balance.textContent).toContain('Saldo de IA');
+    expect(balance.textContent).toContain('58 % disponible');
+    expect(balance.textContent).not.toContain('usado');
+    const bar = balance.querySelector('[role="progressbar"]')!;
+    expect(bar.getAttribute('aria-valuenow')).toBe('58');
+    expect(bar.getAttribute('aria-label')).toBe('Saldo de IA disponible');
+  });
+
+  it('un plan sin IA no muestra medidor y el panel sigue funcionando', async () => {
+    await setup(null);
+    expect(byTestId('vex-design-ai-balance')).toBeNull();
+    expect((byTestId('vex-design-input') as HTMLTextAreaElement).disabled).toBeFalse();
+  });
+
+  it('sin saldo (429 AI_POOL_001): explica, ofrece Mejorar plan y Recargar, y bloquea solo el envío a Vex', async () => {
+    await setup();
+    usage.and.resolveTo({ ai_pool: pool({ level: 'paused', paused_message: 'Llegaste al tope de este mes.' }) });
+    transport.createStreamIntent.and.returnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 429,
+            error: { error_code: 'AI_POOL_001', message: 'Tu tienda alcanzó el tope de IA de su plan.' },
+          }),
+      ),
+    );
+
+    fixture.componentInstance.sendPrompt('Hazme un ticket minimalista');
+    await settle();
+
+    const card = byTestId('vex-design-no-balance')!;
+    expect(card).toBeTruthy();
+    expect(card.textContent).toContain('Puedes seguir editando a mano');
+    expect(byTestId('vex-design-error')).toBeNull();
+    expect(byTestId('vex-design-upgrade')).toBeTruthy();
+    expect(byTestId('vex-design-topup')).toBeTruthy();
+    expect((byTestId('vex-design-input') as HTMLTextAreaElement).disabled).toBeTrue();
+    expect(applied).toEqual([]);
+
+    fixture.componentInstance.upgradePlan();
+    expect(navigate).toHaveBeenCalledWith('/admin/subscription/plans?from=vex_editor');
+  });
+
+  it('un cupo en pausa al abrir ya muestra el estado sin saldo; una recarga lo levanta', async () => {
+    await setup(pool({ level: 'paused', paused_message: 'La IA de tu tienda está en pausa.' }));
+    expect(byTestId('vex-design-no-balance')!.textContent).toContain('La IA de tu tienda está en pausa.');
+
+    usage.and.resolveTo({ ai_pool: pool() });
+    fixture.componentInstance.onTopupPurchased();
+    await settle();
+
+    expect(byTestId('vex-design-no-balance')).toBeNull();
+    expect((byTestId('vex-design-input') as HTMLTextAreaElement).disabled).toBeFalse();
+  });
+
+  it('H17 · una pausa al abrir se levanta con Reintentar cuando el saldo volvio, y una lectura sin pausa tambien', async () => {
+    await setup(pool({ level: 'paused', paused_message: 'La IA de tu tienda está en pausa.' }));
+    expect(byTestId('vex-design-no-balance-retry')).toBeTruthy();
+
+    // Todavia en pausa: Reintentar vuelve a leer y el estado sigue.
+    fixture.componentInstance.retryWithoutBalance();
+    await settle();
+    expect(byTestId('vex-design-no-balance')).toBeTruthy();
+
+    // El saldo volvio: la siguiente lectura levanta el estado sin recargar ni pulsar nada.
+    usage.and.resolveTo({ ai_pool: pool() });
+    await fixture.componentInstance.refreshAiPool();
+    await settle();
+    expect(byTestId('vex-design-no-balance')).toBeNull();
+    expect((byTestId('vex-design-input') as HTMLTextAreaElement).disabled).toBeFalse();
+  });
+
+  it('H17 · Reintentar sin pedido previo lee el cupo y levanta la pausa si ya paso', async () => {
+    await setup(pool({ level: 'paused', paused_message: 'La IA de tu tienda está en pausa.' }));
+    usage.and.resolveTo({ ai_pool: pool() });
+    (byTestId('vex-design-no-balance-retry')!.querySelector('button') ?? byTestId('vex-design-no-balance-retry')!).click();
+    await settle();
+    expect(byTestId('vex-design-no-balance')).toBeNull();
+  });
+
+  it('con la recarga pagando, no hay estado sin saldo y la cabecera lo dice', async () => {
+    await setup(pool({ level: 'paused', source: 'topup', topup_tokens: 5000 }));
+    expect(byTestId('vex-design-no-balance')).toBeNull();
+    expect(byTestId('vex-design-ai-balance')!.textContent).toContain('Usando tu recarga');
+  });
+
+  it('r8 H10 · el saldo que se acaba a mitad de turno (frame real: done con execution.error_code) lleva al estado sin saldo', async () => {
+    await setup();
+    fixture.componentInstance.sendPrompt('Rediseña el correo');
+    stream$.next({
+      type: 'text',
+      content: 'No pude obtener respuesta del sistema en este momento. Pídemelo de nuevo en un momento y lo intento otra vez.',
+    });
+    stream$.next({ type: 'done', execution: { outcome: 'failed', error_code: 'AI_POOL_001' } });
+    await settle();
+
+    expect(byTestId('vex-design-no-balance')!.textContent).toContain(
+      'Tu tienda alcanzó el tope de IA de su plan mientras Vex trabajaba.',
+    );
+    expect(fixture.nativeElement.textContent).not.toContain('No pude obtener respuesta del sistema');
+  });
+
+  it('r9 H14 · con una propuesta pendiente, el saldo agotado a mitad de turno no dice que no hubo cambios', async () => {
+    await setup();
+    fixture.componentInstance.sendPrompt('Rediseña el correo');
+    stream$.next({
+      type: 'design_draft',
+      app_kind: 'quotation',
+      op: 'set_theme',
+      document: baseDraft(),
+      summary: 'Encabezado nuevo',
+      history_depth: 1,
+      can_discard: true,
+    } as VexDesignStreamChunk);
+    stream$.next({ type: 'done', execution: { outcome: 'failed', error_code: 'AI_POOL_001' } });
+    await settle();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Dejé una propuesta lista, pero se agotó el cupo de IA antes de terminar.');
+    expect(text).not.toContain('No hice cambios');
+    expect(byTestId('vex-design-apply')).toBeTruthy();
+  });
+
+  it('r9 H14 · en un editor de plantillas, revertir lo aplicado se rotula como volver al diseño anterior sin guardar', async () => {
+    await setup();
+    fixture.componentRef.setInput('copy', { appliedDiscardTitle: 'Volver al diseño anterior (sin guardar; usa Historial para restaurar)' });
+    fixture.componentInstance.sendPrompt('Rediseña el correo');
+    stream$.next({
+      type: 'design_draft',
+      app_kind: 'quotation',
+      op: 'set_theme',
+      document: baseDraft(),
+      summary: 'Encabezado nuevo',
+      history_depth: 1,
+      can_discard: true,
+    } as VexDesignStreamChunk);
+    stream$.next({ type: 'done' });
+    await settle();
+    (byTestId('vex-design-apply') as HTMLButtonElement).click();
+    await settle();
+
+    expect((byTestId('vex-design-discard') as HTMLButtonElement).title).toBe(
+      'Volver al diseño anterior (sin guardar; usa Historial para restaurar)',
+    );
+  });
+
+  it('un error AI_POOL_001 dentro del stream también lleva al estado sin saldo', async () => {
+    await setup();
+    fixture.componentInstance.sendPrompt('Rediseña el correo');
+    stream$.next({ type: 'error', error_code: 'AI_POOL_001', error: 'Se acabó el cupo de IA.' });
+    await settle();
+
+    expect(byTestId('vex-design-no-balance')!.textContent).toContain('Se acabó el cupo de IA.');
+
+    // «Reintentar» vuelve a enviar el último pedido.
+    transport.createStreamIntent.calls.reset();
+    fixture.componentInstance.retryWithoutBalance();
+    await settle();
+    expect(transport.createStreamIntent).toHaveBeenCalledWith('quotation', jasmine.objectContaining({ content: 'Rediseña el correo' }));
+    expect(byTestId('vex-design-no-balance')).toBeNull();
+  });
+
+  it('cada turno vuelve a leer el cupo cuando termina', async () => {
+    await setup();
+    const before = usage.calls.count();
+    proposeDarkHero();
+    await settle();
+    expect(usage.calls.count()).toBeGreaterThan(before);
+  });
+
+  it('la propuesta pendiente viaja a la vista previa del editor y se va al descartarla', async () => {
+    await setup();
+    proposeDarkHero();
+    await settle();
+
+    expect(previews.length).toBe(1);
+    expect(previews[0]!.summary).toBe('Portada: fondo oscuro');
+    expect((previews[0]!.document as AppPageDocument).theme?.surface_color).toBe('#0F172A');
+
+    fixture.componentInstance.discardPendingProposal();
+    await settle();
+
+    expect(previews[previews.length - 1]).toBeNull();
+    expect(transport.discardLast).toHaveBeenCalledWith('quotation', 9);
+    expect(applied).toEqual([]);
+  });
+
+  it('«Aplicar» desde la barra de la vista previa aplica la misma propuesta y cierra la vista previa', async () => {
+    await setup();
+    proposeDarkHero();
+    await settle();
+
+    fixture.componentInstance.applyPendingProposal();
+    await settle();
+
+    expect(applied.length).toBe(1);
+    expect((applied[0].document as AppPageDocument).theme?.surface_color).toBe('#0F172A');
+    expect(previews[previews.length - 1]).toBeNull();
+  });
+
+  it('muestra el aviso fijo del editor (qué hace Aplicar o la regla del canal)', async () => {
+    await setup();
+    fixture.componentRef.setInput('copy', { notice: 'Esta plantilla deberá pasar de nuevo por la aprobación de Meta.' });
+    fixture.detectChanges();
+    expect(byTestId('vex-design-notice')!.textContent).toContain('aprobación de Meta');
+  });
 });

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import {
   PrintFormatDefinition,
   PrintCompanyField,
+  PrintSectionDefinition,
 } from '../interfaces/print-format.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
@@ -101,6 +102,36 @@ interface ComposerCreditSection {
   pending_installments: ComposerCreditPending[];
 }
 
+/**
+ * Characters a CSS font stack needs (`-apple-system, 'Segoe UI', Roboto,
+ * sans-serif`). `styles.font_family` goes inside the document `<style>`, so
+ * anything else (`;`, `{`, `<`) would let a definition write its own CSS or
+ * close the tag: such a value is printed as quoted CSS
+ * strings instead, never as raw CSS.
+ * Same pattern as `definition-v2.schema.json`.
+ */
+export const FONT_FAMILY_PATTERN = /^[A-Za-z0-9 ,'"._-]*$/;
+
+export function safeFontFamily(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  if (FONT_FAMILY_PATTERN.test(value)) return value;
+  // A value saved before the pattern (an accent, a parenthesis) keeps
+  // printing with its font: a family that follows the pattern stays as it is
+  // (so `sans-serif` is still the generic family) and any other becomes a CSS
+  // string, where `;`, `{` and `}` are plain text. Escaping `\`, `"` and `<`
+  // and dropping line breaks keeps the string closed and the `<style>` intact.
+  const families = value
+    .split(',')
+    .map((family) => family.trim())
+    .filter(Boolean)
+    .map((family) => {
+      if (FONT_FAMILY_PATTERN.test(family)) return family;
+      const name = family.replace(/^(['"])(.*)\1$/, '$2').trim();
+      return `"${name.replace(/[\r\n\f]/g, ' ').replace(/[\\"]/g, '\\$&').replace(/</g, '\\3c ')}"`;
+    });
+  return families.length ? families.join(', ') : null;
+}
+
 @Injectable()
 export class PrintLayoutComposerService {
   constructor(private readonly compiler: PrintTemplateCompilerService) {}
@@ -130,7 +161,7 @@ export class PrintLayoutComposerService {
     for (const section of sortedSections) {
       const sectionHtml = this.renderSection(section, definition, data, mode, tz);
       if (sectionHtml) {
-        rendered.push({ section, html: sectionHtml });
+        rendered.push({ section, html: this.applySectionStyle(section, sectionHtml) });
       }
     }
 
@@ -242,6 +273,67 @@ export class PrintLayoutComposerService {
     return this.wrapInHtmlDocument(definition, bodyContent);
   }
 
+  /**
+   * QUI-1199: tamano y peso de la letra propios de un bloque
+   * (`section.style`). Sin `style` valido devuelve el HTML tal cual (salida
+   * byte-identica a la de siempre); con el, envuelve el bloque en un `div`
+   * cuyo estilo se hereda hacia todo su contenido (ver `sectionStyleCss`).
+   */
+  private applySectionStyle(section: Pick<PrintSectionDefinition, 'style'>, html: string): string {
+    const style = this.resolveSectionStyle(section);
+    if (!style) return html;
+    const classes = [
+      style.fontSize !== undefined ? 'vx-sec-size' : '',
+      style.fontWeight !== undefined ? 'vx-sec-weight' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const inline = [
+      style.fontSize !== undefined ? `font-size: ${style.fontSize}pt` : '',
+      style.fontWeight !== undefined ? `font-weight: ${style.fontWeight}` : '',
+    ]
+      .filter(Boolean)
+      .join('; ');
+    return `<div class="${classes}" style="${inline}">${html}</div>`;
+  }
+
+  /** Only a finite size in range and a known weight count; anything else is ignored. */
+  private resolveSectionStyle(
+    section: Pick<PrintSectionDefinition, 'style'>,
+  ): { fontSize?: number; fontWeight?: 'normal' | 'bold' } | null {
+    const raw = section?.style;
+    if (!raw || typeof raw !== 'object') return null;
+    const size = raw.font_size_pt;
+    const fontSize =
+      typeof size === 'number' && Number.isFinite(size) && size >= 6 && size <= 24
+        ? Math.round(size * 10) / 10
+        : undefined;
+    const fontWeight =
+      raw.font_weight === 'normal' || raw.font_weight === 'bold' ? raw.font_weight : undefined;
+    if (fontSize === undefined && fontWeight === undefined) return null;
+    return { fontSize, fontWeight };
+  }
+
+  /**
+   * CSS of the styled blocks: the block's size / weight wins over the explicit
+   * sizes of its inner pieces (only when a block asked for it).
+   */
+  private sectionStyleCss(definition: PrintFormatDefinition): string {
+    if (definition.custom_template && definition.custom_template.trim().length > 0) return '';
+    const styles = (definition.sections || [])
+      .filter((s) => s.enabled)
+      .map((s) => this.resolveSectionStyle(s))
+      .filter((s): s is NonNullable<typeof s> => s !== null);
+    const rules: string[] = [];
+    if (styles.some((s) => s.fontSize !== undefined)) {
+      rules.push('.vx-sec-size * { font-size: inherit !important; }');
+    }
+    if (styles.some((s) => s.fontWeight !== undefined)) {
+      rules.push('.vx-sec-weight * { font-weight: inherit !important; }');
+    }
+    return rules.length ? `\n    ${rules.join('\n    ')}` : '';
+  }
+
   private renderSection(
     section: any,
     definition: PrintFormatDefinition,
@@ -250,7 +342,7 @@ export class PrintLayoutComposerService {
     tz?: string,
   ): string {
     if (section.custom_content) {
-      return `<div class="print-section section-${section.type}" data-section-id="${section.id || section.type}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
+      return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
     }
 
     switch (section.type) {
@@ -398,8 +490,8 @@ export class PrintLayoutComposerService {
     const isAddrActive = this.isFieldActive(section, 'store_address') && this.isFieldActive(section, 'f_addr');
     const isPhoneActive = this.isFieldActive(section, 'store_phone') && this.isFieldActive(section, 'f_phone');
 
-    const nitLabel = this.getFieldCustomLabel(section, 'f_nit', this.getFieldCustomLabel(section, 'store_tax_id', 'NIT'));
-    const phoneLabel = this.getFieldCustomLabel(section, 'f_phone', this.getFieldCustomLabel(section, 'store_phone', 'Tel'));
+    const nitLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_nit', this.getFieldCustomLabel(section, 'store_tax_id', 'NIT')));
+    const phoneLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_phone', this.getFieldCustomLabel(section, 'store_phone', 'Tel')));
 
     const nameVal = mode === 'tokenized' ? '<span class="vendix-token-pill" data-token="store.name">&#123;&#123; store.name &#125;&#125;</span>' : this.compiler.escapeHtml(store.name || '');
     const name = isNameActive ? `<h1 class="store-name" data-element-id="f_name" data-section-id="sec_header" data-token="store.name">${nameVal}</h1>` : '';
@@ -502,8 +594,8 @@ export class PrintLayoutComposerService {
     const isAddrActive = this.isFieldActive(section, 'store_address') && this.isFieldActive(section, 'f_addr');
     const isPhoneActive = this.isFieldActive(section, 'store_phone') && this.isFieldActive(section, 'f_phone');
 
-    const nitLabel = this.getFieldCustomLabel(section, 'f_nit', this.getFieldCustomLabel(section, 'store_tax_id', 'NIT'));
-    const phoneLabel = this.getFieldCustomLabel(section, 'f_phone', this.getFieldCustomLabel(section, 'store_phone', 'Tel'));
+    const nitLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_nit', this.getFieldCustomLabel(section, 'store_tax_id', 'NIT')));
+    const phoneLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_phone', this.getFieldCustomLabel(section, 'store_phone', 'Tel')));
 
     const nameVal = mode === 'tokenized' ? '<span class="vendix-token-pill" data-token="store.name">&#123;&#123; store.name &#125;&#125;</span>' : this.compiler.escapeHtml(store.name || '');
     const name = isNameActive ? `<h1 class="store-name" data-element-id="f_name" data-section-id="sec_header" data-token="store.name">${nameVal}</h1>` : '';
@@ -593,7 +685,7 @@ export class PrintLayoutComposerService {
 
     if (isRoll) {
       return `
-        <div class="print-section section-header" data-section-id="${section.id || 'sec_header'}">
+        <div class="print-section section-header" data-section-id="${this.compiler.escapeHtml(section.id || 'sec_header')}">
           ${logo}
           ${name}
           ${legalName}
@@ -614,7 +706,7 @@ export class PrintLayoutComposerService {
     }
 
     return `
-      <div class="print-section section-header fiscal-header-container" data-section-id="${section.id || 'sec_header'}">
+      <div class="print-section section-header fiscal-header-container" data-section-id="${this.compiler.escapeHtml(section.id || 'sec_header')}">
         <div class="fiscal-header-emitter">
           ${logo}
           ${name}
@@ -644,6 +736,7 @@ export class PrintLayoutComposerService {
     return f ? f.enabled !== false : true;
   }
 
+  /** Raw text: escape it wherever it is interpolated into HTML (r9 H13). */
   private getFieldCustomLabel(section: any, keyOrId: string, defaultLabel: string): string {
     if (!section?.fields || !Array.isArray(section.fields)) return defaultLabel;
     const f = section.fields.find((field: any) => field.id === keyOrId || field.key === keyOrId);
@@ -676,9 +769,9 @@ export class PrintLayoutComposerService {
         const label = (f.custom_label && String(f.custom_label).trim()) || f.label || f.key;
         const valHtml =
           mode === 'tokenized'
-            ? `<span class="vendix-token-pill" data-token="${f.key}">&#123;&#123; ${f.key} &#125;&#125;</span>`
+            ? `<span class="vendix-token-pill" data-token="${this.compiler.escapeHtml(f.key)}">&#123;&#123; ${this.compiler.escapeHtml(f.key)} &#125;&#125;</span>`
             : this.compiler.escapeHtml(val);
-        return `<div class="field-row" data-element-id="${f.id || f.key}" data-token="${f.key}"><span class="field-label">${this.compiler.escapeHtml(label)}:</span> <span class="field-val">${valHtml}</span></div>`;
+        return `<div class="field-row" data-element-id="${this.compiler.escapeHtml(f.id || f.key)}" data-token="${this.compiler.escapeHtml(f.key)}"><span class="field-label">${this.compiler.escapeHtml(label)}:</span> <span class="field-val">${valHtml}</span></div>`;
       })
       .filter((s: string) => s.length > 0)
       .join('');
@@ -788,8 +881,8 @@ export class PrintLayoutComposerService {
     const isCashierActive = this.isFieldActive(section, 'order_cashier') && this.isFieldActive(section, 'f_cashier');
     const isTerminalActive = this.isFieldActive(section, 'order_terminal') && this.isFieldActive(section, 'f_terminal');
 
-    const cashierLabel = this.getFieldCustomLabel(section, 'f_cashier', this.getFieldCustomLabel(section, 'order_cashier', 'Cajero'));
-    const terminalLabel = this.getFieldCustomLabel(section, 'f_terminal', this.getFieldCustomLabel(section, 'order_terminal', 'Caja'));
+    const cashierLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_cashier', this.getFieldCustomLabel(section, 'order_cashier', 'Cajero')));
+    const terminalLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_terminal', this.getFieldCustomLabel(section, 'order_terminal', 'Caja')));
 
     const numVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="order.order_number">&#123;&#123; order.order_number &#125;&#125;</span>'
@@ -838,9 +931,9 @@ export class PrintLayoutComposerService {
     const isPhoneActive = this.isFieldActive(section, 'customer_phone') && this.isFieldActive(section, 'f_cphone');
     const isEmailActive = this.isFieldActive(section, 'customer_email') && this.isFieldActive(section, 'f_cemail');
 
-    const nitLabel = this.getFieldCustomLabel(section, 'f_cnit', this.getFieldCustomLabel(section, 'customer_tax_id', 'Doc / NIT'));
-    const phoneLabel = this.getFieldCustomLabel(section, 'f_cphone', this.getFieldCustomLabel(section, 'customer_phone', 'Tel'));
-    const emailLabel = this.getFieldCustomLabel(section, 'f_cemail', this.getFieldCustomLabel(section, 'customer_email', 'Email'));
+    const nitLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_cnit', this.getFieldCustomLabel(section, 'customer_tax_id', 'Doc / NIT')));
+    const phoneLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_cphone', this.getFieldCustomLabel(section, 'customer_phone', 'Tel')));
+    const emailLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_cemail', this.getFieldCustomLabel(section, 'customer_email', 'Email')));
 
     const nameVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="customer.name">&#123;&#123; customer.name &#125;&#125;</span>'
@@ -935,7 +1028,7 @@ export class PrintLayoutComposerService {
     const theadThs = columns
       .map(
         (col) =>
-          `<th data-column-id="${col.id}" data-element-id="col_${col.id}" style="width: ${col.width_percent}%; text-align: ${col.align}; cursor: pointer;">${this.compiler.escapeHtml(col.label)}</th>`,
+          `<th data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="width: ${col.width_percent}%; text-align: ${col.align}; cursor: pointer;">${this.compiler.escapeHtml(col.label)}</th>`,
       )
       .join('');
 
@@ -972,9 +1065,9 @@ export class PrintLayoutComposerService {
               tokenPill = '<span class="vendix-token-pill" data-token="item.tax_rate">&#123;&#123; item.tax_rate &#125;&#125;%</span>';
               break;
             default:
-              tokenPill = `<span class="vendix-token-pill" data-token="item.${col.key}">&#123;&#123; item.${col.key} &#125;&#125;</span>`;
+              tokenPill = `<span class="vendix-token-pill" data-token="item.${this.compiler.escapeHtml(col.key)}">&#123;&#123; item.${this.compiler.escapeHtml(col.key)} &#125;&#125;</span>`;
           }
-          return `<td data-column-id="${col.id}" data-element-id="col_${col.id}" style="text-align: ${col.align};">${tokenPill}</td>`;
+          return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${tokenPill}</td>`;
         })
         .join('');
       tbodyRows = `<tr>${tds}</tr>`;
@@ -1029,7 +1122,7 @@ export class PrintLayoutComposerService {
                       sublines += `<br><small class="item-sub item-tax">${this.resolveTaxCode(item.tax_type)}: ${item.tax_rate}%</small>`;
                     }
                     val = `${this.compiler.escapeHtml(item.product_name)}${sublines}`;
-                    return `<td data-column-id="${col.id}" data-element-id="col_${col.id}" style="text-align: ${col.align};">${val}</td>`;
+                    return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${val}</td>`;
                   }
                   case 'variant_sku':
                     val = item.variant_sku || '';
@@ -1055,7 +1148,7 @@ export class PrintLayoutComposerService {
                     // celda vacía (`|| ''` lo borraba y parecía "dato faltante").
                     val = (item as any)[col.key] ?? '';
                 }
-                return `<td data-column-id="${col.id}" data-element-id="col_${col.id}" style="text-align: ${col.align};">${this.compiler.escapeHtml(val)}</td>`;
+                return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${this.compiler.escapeHtml(val)}</td>`;
               })
               .join('');
 
@@ -2180,17 +2273,17 @@ export class PrintLayoutComposerService {
 
     const rows = [
       tableNumber || mode === 'tokenized'
-        ? `<div class="field-row" data-element-id="f_table" data-section-id="${section.id || section.type}" data-token="document.table_number"><span class="field-label">Mesa:</span> <span class="field-val">${tableVal}</span></div>`
+        ? `<div class="field-row" data-element-id="f_table" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}" data-token="document.table_number"><span class="field-label">Mesa:</span> <span class="field-val">${tableVal}</span></div>`
         : '',
       waiterName || mode === 'tokenized'
-        ? `<div class="field-row" data-element-id="f_waiter" data-section-id="${section.id || section.type}" data-token="document.waiter_name"><span class="field-label">Mesero:</span> <span class="field-val">${waiterVal}</span></div>`
+        ? `<div class="field-row" data-element-id="f_waiter" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}" data-token="document.waiter_name"><span class="field-label">Mesero:</span> <span class="field-val">${waiterVal}</span></div>`
         : '',
     ]
       .filter((s) => s.length > 0)
       .join('');
 
     if (rows.length === 0) return '';
-    return `<div class="print-section section-table-info" data-section-id="${section.id || section.type}">${rows}</div>`;
+    return `<div class="print-section section-table-info" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${rows}</div>`;
   }
 
   /**
@@ -2198,7 +2291,7 @@ export class PrintLayoutComposerService {
    * cliente y mesero. Solo pinta las líneas con valor.
    */
   private renderKitchenTableInfo(section: any, doc: any): string {
-    const sid = section.id || section.type;
+    const sid = this.compiler.escapeHtml(section.id || section.type);
     const line = (id: string, label: string, val: unknown): string => {
       const text = val === undefined || val === null ? '' : String(val).trim();
       if (!text || text === '0') return '';
@@ -2288,7 +2381,7 @@ export class PrintLayoutComposerService {
     // segundo bloque, y usarla como encabezado dejaba el título repetido dos
     // veces y rotulaba la nota del cliente como si fuera la letra pequeña.
     // Cada bloque lleva su propia etiqueta, que es lo que el lector necesita.
-    return `<div class="print-section section-notes" data-section-id="${section.id || section.type}">${blocks.join('')}</div>`;
+    return `<div class="print-section section-notes" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${blocks.join('')}</div>`;
   }
 
   /**
@@ -2332,7 +2425,7 @@ export class PrintLayoutComposerService {
     }
 
     if (rows.length === 0) return '';
-    return `<div class="print-section section-validity" data-section-id="${section.id || section.type}">${rows.join('')}</div>`;
+    return `<div class="print-section section-validity" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${rows.join('')}</div>`;
   }
 
   private renderGenericFieldsSection(section: any, data: StandardPrintDataModel, mode: 'dummy' | 'tokenized' = 'dummy'): string {
@@ -2344,13 +2437,13 @@ export class PrintLayoutComposerService {
         const val = this.compiler.resolvePath(data, f.key);
         if (mode !== 'tokenized' && (val === undefined || val === null)) return '';
         const valHtml = mode === 'tokenized'
-          ? `<span class="vendix-token-pill" data-token="${f.key}">&#123;&#123; ${f.key} &#125;&#125;</span>`
+          ? `<span class="vendix-token-pill" data-token="${this.compiler.escapeHtml(f.key)}">&#123;&#123; ${this.compiler.escapeHtml(f.key)} &#125;&#125;</span>`
           : this.compiler.escapeHtml(val);
-        return `<div class="field-row" data-element-id="${f.id || f.key}" data-token="${f.key}"><span class="field-label">${this.compiler.escapeHtml(f.label)}:</span> <span class="field-val">${valHtml}</span></div>`;
+        return `<div class="field-row" data-element-id="${this.compiler.escapeHtml(f.id || f.key)}" data-token="${this.compiler.escapeHtml(f.key)}"><span class="field-label">${this.compiler.escapeHtml(f.label)}:</span> <span class="field-val">${valHtml}</span></div>`;
       })
       .join('');
 
-    return `<div class="print-section section-generic" data-section-id="${section.id || section.type}">${fieldsHtml}</div>`;
+    return `<div class="print-section section-generic" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${fieldsHtml}</div>`;
   }
 
   /**
@@ -2425,7 +2518,7 @@ export class PrintLayoutComposerService {
     // mismo fallback de siempre.
     const font = isRoll
       ? 'Arial, Helvetica, sans-serif'
-      : (styles.font_family || "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif");
+      : (safeFontFamily(styles.font_family) || "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif");
     const fontSize = styles.font_size_base_pt || (isRoll ? 9 : 10);
 
     // Geometría única (kernel puro): márgenes efectivos, @page size y ancho de
@@ -2434,6 +2527,16 @@ export class PrintLayoutComposerService {
     const { margins } = geometry;
     const contentWidth = geometry.content_width_mm;
     const pageSize = geometry.page_size;
+    // QUI-1199: with asymmetric side margins the print box already
+    // starts at the left margin (the container is as wide as the page content),
+    // but a screen preview has no @page margins and `margin: 0 auto` would
+    // centre it by (left - right) / 2 mm. Screen only; symmetric margins keep
+    // the exact output of before.
+    const screenMarginCss =
+      margins.left !== margins.right
+        ? `\n    @media screen { .print-container { margin: 0 0 0 ${margins.left}mm; } }`
+        : '';
+    const sectionCss = this.sectionStyleCss(definition);
 
     return `<!DOCTYPE html>
 <html lang="es">
@@ -2471,11 +2574,11 @@ export class PrintLayoutComposerService {
       box-sizing: border-box;
       margin: 0 auto;
       padding: 0;
-    }
+    }${screenMarginCss}
     @media print {
       body { padding: 0; }
       .print-container { padding: 0; }
-    }
+    }${sectionCss}
     .company-block {
       margin-top: 4px;
       font-size: ${fontSize - 1}pt;

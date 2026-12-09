@@ -7,7 +7,7 @@ import {
   StorePrintFormatDetail,
 } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
-import { DocumentPrintService } from './document-print.service';
+import { DocumentPrintService, PRINT_IFRAME_SANDBOX } from './document-print.service';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { MmToPxService } from './mm-to-px.service';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
@@ -375,6 +375,37 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(detector.recordPrintDuration).toHaveBeenCalledTimes(1);
     });
 
+    it('a production print has no sandbox attribute, as before (r9 H7)', async () => {
+      await service.printGatewayHtml(rollHtml, 1);
+
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      expect(created.hasAttribute('sandbox')).toBeFalse();
+      expect(view.print).toHaveBeenCalledTimes(1);
+    });
+
+    it('a Templates editor print runs in a sandboxed iframe without scripts (r2 H11, r9 H7)', async () => {
+      await service.printGatewayHtml(rollHtml, 1, { detectDialog: false, sandbox: true });
+
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      const tokens = (created.getAttribute('sandbox') ?? '').split(/\s+/);
+      expect(tokens).toContain('allow-same-origin');
+      expect(tokens).toContain('allow-modals');
+      expect(tokens).not.toContain('allow-scripts');
+      expect(view.print).toHaveBeenCalledTimes(1);
+    });
+
+    it('print() with sandbox: true runs sandboxed (r9 H7)', async () => {
+      await service.print({ document: 'pos_ticket', body: '<p>A</p>', sandbox: true });
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      expect(created.hasAttribute('sandbox')).toBeTrue();
+    });
+
+    it('print() without sandbox keeps the plain iframe (r9 H7)', async () => {
+      await service.print({ document: 'pos_ticket', body: '<p>A</p>' });
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      expect(created.hasAttribute('sandbox')).toBeFalse();
+    });
+
     it('prints even if the reading throws', async () => {
       spyOn(detector, 'recordPrintDuration').and.throwError('storage');
 
@@ -386,6 +417,15 @@ describe('DocumentPrintService Print Formats gates', () => {
       spyOn(detector, 'recordPrintDuration');
 
       await (service as any).sendToPrinter('<html><body>lote</body></html>', { detectDialog: false });
+
+      expect(view.print).toHaveBeenCalledTimes(1);
+      expect(detector.recordPrintDuration).not.toHaveBeenCalled();
+    });
+
+    it('does not feed the reading when the caller asks for detectDialog: false (editor prints, r3 H1)', async () => {
+      spyOn(detector, 'recordPrintDuration');
+
+      await service.printGatewayHtml(rollHtml, 1, { detectDialog: false });
 
       expect(view.print).toHaveBeenCalledTimes(1);
       expect(detector.recordPrintDuration).not.toHaveBeenCalled();
@@ -527,5 +567,37 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(result).toBeNull();
       expect((service as any).sendToPrinter).not.toHaveBeenCalled();
     });
+  });
+});
+
+/**
+ * QUI-1199 r8 H18 · The sandbox of the print iframe, in the real browser of the
+ * test run: print() still starts (`beforeprint`), and the parent can still read
+ * the document. Without `allow-modals` the browser ignores print().
+ */
+describe('print iframe sandbox in a real browser', () => {
+  async function printWith(sandbox: string): Promise<{ started: boolean; readable: boolean }> {
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('sandbox', sandbox);
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    doc.open();
+    doc.write('<html><body><p>Ticket de venta</p></body></html>');
+    doc.close();
+    let started = false;
+    iframe.contentWindow!.addEventListener('beforeprint', () => (started = true));
+    iframe.contentWindow!.print();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const readable = iframe.contentDocument?.body?.textContent === 'Ticket de venta';
+    iframe.remove();
+    return { started, readable };
+  }
+
+  it('lets print() start and the parent read the document', async () => {
+    expect(await printWith(PRINT_IFRAME_SANDBOX)).toEqual({ started: true, readable: true });
+  });
+
+  it('without allow-modals the browser ignores print() (why the keyword is there)', async () => {
+    expect((await printWith('allow-same-origin')).started).toBeFalse();
   });
 });
