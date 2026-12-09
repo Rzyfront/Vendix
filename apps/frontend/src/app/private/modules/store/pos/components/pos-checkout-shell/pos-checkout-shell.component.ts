@@ -1040,10 +1040,16 @@ export class PosCheckoutShellComponent {
    * volver a ella), nunca pasa de Cobro y nunca cobra: el cobro sigue siendo
    * una acción explícita. Si falta un dato, la sección se queda y lo muestra.
    */
-  onSectionInteraction(key: string, opts: { flashMissing?: boolean } = {}): void {
+  onSectionInteraction(key: string, opts: { flashMissing?: boolean; deferred?: boolean } = {}): void {
     if (this.currentStepKey() !== key) return;
     if (!this.sectionAnsweredByTap(key)) {
-      if (opts.flashMissing !== false) this.flashMissingInSection(key);
+      if (this.sectionAwaiting(key)) {
+        // The tap did answer the section; only the shipping quote it relaunched
+        // is still on its way. Advance once it lands (see the deferred effect).
+        this.tapAdvancePending.set(key);
+      } else if (opts.flashMissing !== false) {
+        this.flashMissingInSection(key);
+      }
       return;
     }
     this.tapAdvancePending.set(null);
@@ -1052,32 +1058,62 @@ export class PosCheckoutShellComponent {
     while (target < keys.length - 1 && this.isSectionComplete(keys[target])) target++;
     this.goToStep(target);
     // H3 — the second click of a double click must not land on the section
-    // that this advance just opened (see `guardClickAfterAutoAdvance`).
-    this.autoAdvancedAt = performance.now();
+    // that this advance just opened (see `guardClickAfterAutoAdvance`). Only a
+    // pointer can double click: keyboard and deferred advances do not arm it.
+    this.autoAdvancedAt = !opts.deferred && this.lastInputWasPointer ? performance.now() : 0;
+    // The section this tap opened may itself be waiting for the quote the tap
+    // relaunched (address/method beside Cliente → Envío «Calculando…»): it
+    // moves on by itself when the quote completes it.
+    const landed = keys[target];
+    if (target < keys.length - 1 && this.sectionAwaiting(landed)) this.tapAdvancePending.set(landed);
     this.focusActiveStepSoon();
   }
 
-  /** R3 — a tap that leaves its section incomplete names what is missing. */
+  /**
+   * R3 — the section is incomplete only because an asynchronous answer is on
+   * its way (the shipping quote): it is waiting, not missing anything, so it
+   * shows no error and moves on when the answer arrives.
+   */
+  private sectionAwaiting(key: string): boolean {
+    if (key !== 'envio') return false;
+    return this.shippingStep()?.isCalculatingShipping() ?? false;
+  }
+
+  /** R3 — a delivery tap inside the open section (method, saved address or rate). */
+  onShippingSelection(): void {
+    const key = this.currentStepKey();
+    if (key === 'cliente' || key === 'envio') this.onSectionInteraction(key);
+  }
+
+  /**
+   * R3 — a tap that leaves its section incomplete points at what is missing,
+   * without painting errors on fields the cashier did not reach yet (those
+   * stay for «Continuar» / Enter).
+   */
   private flashMissingInSection(key: string): void {
     if (key === 'entrega' && this.scheduledActive()) {
       this.scheduledOrders.showValidation.set(true);
     } else if (key === 'cliente' && this.addressInCliente() && this.clienteIdentityComplete()) {
-      this.shippingStep()?.validateDetailsForCliente();
+      this.shippingStep()?.revealMissingDetail();
     } else if (key === 'envio') {
-      this.shippingStep()?.flashValidation();
+      this.shippingStep()?.revealMissingDetail();
     }
   }
 
   /**
-   * R3 — the cashier picked a customer for a delivery: the shipping method is
-   * preselected and the customer's saved address (and the shipping quote)
-   * arrive asynchronously. The section advances as soon as they complete it,
-   * as long as the cashier has not moved on (another key, tap or section).
+   * R3 — a tap answered the open section but part of the answer is still on
+   * its way: the saved address of a just-picked delivery customer, or the
+   * shipping quote that a method/address tap relaunched. The section advances
+   * as soon as that answer completes it, as long as the cashier has not moved
+   * on (another key, tap or section).
    */
   private readonly tapAdvancePending = signal<string | null>(null);
 
   /** H3 — `performance.now()` of the last auto-advance (0 = none). */
   private autoAdvancedAt = 0;
+
+  /** H6 — the last decision came from a pointer (mouse/touch), not the keyboard. */
+  private lastInputWasPointer = false;
 
   /**
    * H3 — clicks this soon after an auto-advance are the tail of a double
@@ -1362,9 +1398,10 @@ export class PosCheckoutShellComponent {
     shellHost.addEventListener('click', onClickCapture, true);
     this.destroyRef.onDestroy(() => shellHost.removeEventListener('click', onClickCapture, true));
 
-    // R3 — deferred advance after picking a delivery customer: fires once the
-    // asynchronous address / quote complete the section, unless the cashier
-    // already moved on (another section, key or tap clears it).
+    // R3 — deferred advance: fires once the asynchronous customer address or
+    // shipping quote completes the section, unless the cashier already moved
+    // on (another section, key or tap clears it). A quote that lands without
+    // completing the section (error, no rate) leaves it to the cashier.
     effect(() => {
       const key = this.tapAdvancePending();
       if (!key) return;
@@ -1372,8 +1409,13 @@ export class PosCheckoutShellComponent {
         untracked(() => this.tapAdvancePending.set(null));
         return;
       }
-      if (!this.sectionAnsweredByTap(key)) return;
-      untracked(() => this.onSectionInteraction(key, { flashMissing: false }));
+      if (!this.sectionAnsweredByTap(key)) {
+        if (key === 'envio' && !this.sectionAwaiting(key)) {
+          untracked(() => this.tapAdvancePending.set(null));
+        }
+        return;
+      }
+      untracked(() => this.onSectionInteraction(key, { flashMissing: false, deferred: true }));
     });
 
     // Reactive sync: derive the anonymous flag from settings unless the user
@@ -2452,6 +2494,13 @@ export class PosCheckoutShellComponent {
         ? (idx + 1) % modes.length
         : (idx - 1 + modes.length) % modes.length;
     this.onSelectSaleMode(modes[next], 'arrows');
+    // H2 — roving focus: the checked radio takes the focus (when it is still
+    // on screen), so the next Enter acts on the option just chosen.
+    const group = (event.currentTarget as HTMLElement | null)?.closest('[role="radiogroup"]');
+    afterNextRender(
+      () => group?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus(),
+      { injector: this.injector },
+    );
   }
 
   /**
@@ -2501,7 +2550,10 @@ export class PosCheckoutShellComponent {
     // Cualquier tecla del cajero (salvo modificadores) es una decisión propia:
     // el auto-avance diferido de R3 ya no aplica.
     const isModifier = ['Shift', 'Control', 'Alt', 'Meta'].includes(event.key);
-    if (!isModifier) this.tapAdvancePending.set(null);
+    if (!isModifier) {
+      this.tapAdvancePending.set(null);
+      this.lastInputWasPointer = false;
+    }
 
     // R7 — venta rápida: el Enter que abrió el panel fue el 1; este (2) acepta
     // los valores por defecto y muestra qué se cobrará; el siguiente (3) cobra.
@@ -2674,6 +2726,7 @@ export class PosCheckoutShellComponent {
   onShellPointerDown(): void {
     this.quickSaleArmed.set(false);
     this.tapAdvancePending.set(null);
+    this.lastInputWasPointer = true;
   }
 
   /**
@@ -3428,12 +3481,17 @@ function isRenderedVisible(el: HTMLElement): boolean {
 }
 
 /**
- * R7 — a key belongs to the checkout when it starts inside it or on `body`
- * (focus lost after the open panel hid the focused control).
+ * R7 — a key belongs to the checkout when it starts inside it, or on `body`
+ * (focus lost after the open panel hid the focused control) while the
+ * checkout is the top modal: a dialog stacked above it (POS customer modal)
+ * owns its own keys even when its focus fell to `body`.
  */
 function isOutsideShell(target: EventTarget | null, host: HTMLElement): boolean {
   if (!(target instanceof Node)) return false;
-  return target !== document.body && !host.contains(target);
+  if (target !== document.body) return !host.contains(target);
+  const wrappers = document.querySelectorAll('[data-vendix-modal-wrapper]');
+  const top = wrappers[wrappers.length - 1];
+  return !!top && !host.contains(top);
 }
 
 /** One stacked section of the single checkout panel. */

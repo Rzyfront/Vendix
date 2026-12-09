@@ -122,6 +122,27 @@ describe('PosEntregaStepComponent', () => {
       expect(advanced).not.toHaveBeenCalled();
     });
 
+    it('H2: ↓ mueve el foco a la opción marcada y el Enter siguiente avanza con ella', async () => {
+      fixture.detectChanges();
+      const advanced = jasmine.createSpy('advanced');
+      component.advanceRequested.subscribe(advanced);
+      const radios = (): HTMLButtonElement[] =>
+        Array.from(fixture.nativeElement.querySelectorAll('[role="radio"]'));
+      const llevar = radios().find((b) => b.getAttribute('aria-checked') === 'true')!;
+      llevar.focus();
+
+      llevar.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      const focused = document.activeElement as HTMLButtonElement;
+      expect(focused.getAttribute('aria-checked')).toBe('true');
+      expect(component.choice()).toBe('enviar');
+      focused.click(); // what Enter does on the focused radio
+      expect(component.choice()).toBe('enviar');
+      expect(advanced).toHaveBeenCalledTimes(1);
+    });
+
     it('R1: mientras se programa no ofrece Mesa', () => {
       isRestaurant.set(true);
       fixture.componentRef.setInput('allowTable', false);

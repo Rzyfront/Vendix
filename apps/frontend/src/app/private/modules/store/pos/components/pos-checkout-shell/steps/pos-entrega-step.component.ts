@@ -1,8 +1,10 @@
 import {
+  afterNextRender,
   ChangeDetectionStrategy,
   Component,
   computed,
   inject,
+  Injector,
   input,
   model,
   output,
@@ -39,6 +41,7 @@ export type EntregaChoice = 'mesa' | 'llevar' | 'enviar';
 })
 export class PosEntregaStepComponent {
   private readonly integration = inject(PosRestaurantIntegrationService);
+  private readonly injector = inject(Injector);
 
   // ── Inputs ───────────────────────────────────────────────────────────────
   readonly cartState = input<CartState | null>(null);
@@ -138,18 +141,20 @@ export class PosEntregaStepComponent {
     const choices = this.availableChoices();
     if (choices.length <= 1) return;
 
-    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-      event.preventDefault();
-      event.stopPropagation();
-      const curIdx = choices.indexOf(this.choice());
-      const nextIdx = (curIdx + 1) % choices.length;
-      this.onOptionChange(choices[nextIdx]);
-    } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-      event.preventDefault();
-      event.stopPropagation();
-      const curIdx = choices.indexOf(this.choice());
-      const prevIdx = (curIdx - 1 + choices.length) % choices.length;
-      this.onOptionChange(choices[prevIdx]);
-    }
+    let step = 0;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') step = 1;
+    else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') step = -1;
+    if (!step) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const curIdx = choices.indexOf(this.choice());
+    this.onOptionChange(choices[(curIdx + step + choices.length) % choices.length]);
+    // H2 — roving focus: the checked radio takes the focus, so the next Enter
+    // (native click on the focused button) confirms the option just chosen.
+    const group = event.currentTarget as HTMLElement | null;
+    afterNextRender(
+      () => group?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus(),
+      { injector: this.injector },
+    );
   }
 }

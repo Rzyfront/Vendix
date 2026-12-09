@@ -1,7 +1,7 @@
 <!-- A single shipping-state owner: the shell projects this view beside Cliente. -->
 <ng-template #clientDeliveryDetails>
   <div class="shipping-step client-delivery-details">
-    @if (flashSection()) {
+    @if (flashSection() && flashMessage()) {
       <div class="flash-banner" role="alert">
         <app-icon name="alert-triangle" [size]="16"></app-icon>
         <span>{{ flashMessage() }}</span>
@@ -140,7 +140,7 @@
 
 <div class="shipping-step">
   <!-- Validation flash banner -->
-  @if (flashSection()) {
+  @if (flashSection() && flashMessage()) {
     <div class="flash-banner">
       <app-icon name="alert-triangle" [size]="16"></app-icon>
       <span>{{ flashMessage() }}</span>

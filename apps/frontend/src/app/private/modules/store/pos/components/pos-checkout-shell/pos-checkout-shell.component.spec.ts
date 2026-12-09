@@ -165,6 +165,8 @@ class ShippingStub {
   readonly shipSubStep = signal(0);
   readonly shipSubSteps = signal<any[]>([]);
   readonly canConfirm = signal(true);
+  /** The shipping quote relaunched by a tap is still on its way. */
+  readonly isCalculatingShipping = signal(false);
   readonly shipIsProcessing = signal(false);
   readonly isProcessing = this.shipIsProcessing;
   readonly hasShippingChanges = signal(false);
@@ -180,6 +182,7 @@ class ShippingStub {
   }
   flashValidation(): void {}
   validateDetailsForCliente(): boolean { return true; }
+  revealMissingDetail(): void {}
   /** Signal-backed so the shell's reactive (deferred) advance sees changes. */
   readonly detailsCompleteSig = signal(true);
   get detailsComplete(): boolean { return this.detailsCompleteSig(); }
@@ -1518,6 +1521,35 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(pedido?.summary).toMatch(/^Para llevar · Programado · .*10.* · 08:00–09:00$/);
       });
 
+      it('H1: en Envío, un toque con la cotización en curso no pinta error y avanza a Cobro al llegar el costo', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        component.goToStep(component.stepKeys().indexOf('envio'));
+        fixture.detectChanges();
+        const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        const flash = spyOn(ship, 'flashValidation');
+        const reveal = spyOn(ship, 'revealMissingDetail');
+
+        component.onShellPointerDown();
+        ship.isCalculatingShipping.set(true);
+        ship.canConfirm.set(false);
+        (ship.selectionMade as unknown as { emit: () => void }).emit();
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('envio');
+        expect(flash).not.toHaveBeenCalled();
+        expect(reveal).not.toHaveBeenCalled();
+
+        ship.isCalculatingShipping.set(false);
+        ship.canConfirm.set(true);
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
       it('programar primero y luego Domicilio agrega el paso Envío', () => {
         open({ customer: null });
         component.editSection(0);
@@ -1734,6 +1766,22 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(charge).toHaveBeenCalledTimes(1);
       });
 
+      it('H7: con otro modal encima del cobro, un Enter con el foco en body no arma ni cobra', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+        const above = document.createElement('div');
+        above.setAttribute('data-vendix-modal-wrapper', '');
+        document.body.appendChild(above);
+        try {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        } finally {
+          above.remove();
+        }
+        expect(component.quickSaleArmed()).toBeFalse();
+        expect(charge).not.toHaveBeenCalled();
+      });
+
       it('nunca es elegible con reserva, mesa, crédito, pedido programado o un dato pendiente', () => {
         readyQuickSale();
         expect(component.quickSaleEligible()).toBeTrue();
@@ -1873,6 +1921,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         let now = 10_000;
         spyOn(performance, 'now').and.callFake(() => now);
         openOnPedido();
+        component.onShellPointerDown(); // the tap that chose «Para llevar»
         component.onSectionInteraction('entrega');
         fixture.detectChanges();
         expect(component.currentStepKey()).toBe('cobro');
@@ -1963,13 +2012,133 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         component.goToStep(1);
         fixture.detectChanges();
         const ship = shipStub();
-        const flash = spyOn(ship, 'validateDetailsForCliente').and.returnValue(false);
+        const errors = spyOn(ship, 'validateDetailsForCliente').and.returnValue(false);
+        const reveal = spyOn(ship, 'revealMissingDetail');
         ship.detailsComplete = false;
 
         (ship.selectionMade as unknown as { emit: () => void }).emit();
 
         expect(component.currentStepKey()).toBe('cliente');
-        expect(flash).toHaveBeenCalledTimes(1);
+        expect(reveal).toHaveBeenCalledTimes(1);
+        // H5 — the tap points at the missing part; red errors wait for «Continuar».
+        expect(errors).not.toHaveBeenCalled();
+      });
+
+      describe('H1 · cotización asíncrona del envío (domicilio inmediato)', () => {
+        const onClienteWithDelivery = (): ShippingStub => {
+          open({ customer: { id: 99, first_name: 'Ana' } });
+          component.entregaChoice.set('enviar');
+          fixture.detectChanges();
+          wireStubs();
+          component.goToStep(1);
+          fixture.detectChanges();
+          return shipStub();
+        };
+        /** The tap relaunches the quote synchronously, as the real step does. */
+        const tapRelaunchingQuote = (ship: ShippingStub): void => {
+          component.onShellPointerDown();
+          ship.isCalculatingShipping.set(true);
+          ship.canConfirm.set(false);
+          (ship.selectionMade as unknown as { emit: () => void }).emit();
+        };
+        const quoteArrives = (ship: ShippingStub, ok = true): void => {
+          ship.isCalculatingShipping.set(false);
+          ship.canConfirm.set(ok);
+          fixture.detectChanges();
+        };
+
+        it('método/dirección con la cotización en curso: espera en Envío y sigue a Cobro al llegar el costo', () => {
+          const ship = onClienteWithDelivery();
+          const flash = spyOn(ship, 'flashValidation');
+
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('envio');
+
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('cobro');
+          expect(flash).not.toHaveBeenCalled();
+        });
+
+        it('si la cotización llega sin completar Envío (error), se queda y no avanza después solo', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+
+          quoteArrives(ship, false);
+          expect(component.currentStepKey()).toBe('envio');
+
+          ship.canConfirm.set(true);
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('envio');
+        });
+
+        it('si el cajero hace otra cosa mientras cotiza, no avanza solo', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          component.onShellPointerDown();
+
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('envio');
+        });
+
+        it('elegir la tarifa en Envío completa la sección y pasa a Cobro', () => {
+          const ship = onClienteWithDelivery();
+          ship.canConfirm.set(false);
+          component.goToStep(2);
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('envio');
+
+          ship.canConfirm.set(true); // rate applied
+          (ship.selectionMade as unknown as { emit: () => void }).emit();
+          expect(component.currentStepKey()).toBe('cobro');
+        });
+
+        it('H6: un avance diferido no se come el clic siguiente en Cobro', () => {
+          let now = 10_000;
+          spyOn(performance, 'now').and.callFake(() => now);
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          now += 2_000;
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('cobro');
+
+          const panel = fixture.nativeElement.querySelector(
+            'section.cs[data-section="cobro"] .step-panel',
+          ) as HTMLElement;
+          const option = document.createElement('button');
+          const picked = jasmine.createSpy('picked');
+          option.addEventListener('click', picked);
+          panel.appendChild(option);
+          now += 100;
+          option.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+          expect(picked).toHaveBeenCalledTimes(1);
+          option.remove();
+        });
+      });
+
+      it('H6: un avance por teclado no arma la guarda de doble clic', () => {
+        let now = 10_000;
+        spyOn(performance, 'now').and.callFake(() => now);
+        openOnPedido();
+        component.onShellKeydown(new KeyboardEvent('keydown', { key: 'x' }));
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cobro');
+
+        const panel = fixture.nativeElement.querySelector(
+          'section.cs[data-section="cobro"] .step-panel',
+        ) as HTMLElement;
+        const option = document.createElement('button');
+        const picked = jasmine.createSpy('picked');
+        option.addEventListener('click', picked);
+        panel.appendChild(option);
+        now += 100;
+        option.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        expect(picked).toHaveBeenCalledTimes(1);
+        option.remove();
       });
 
       it('volver a una sección completa no rebota hacia adelante', async () => {

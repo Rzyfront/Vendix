@@ -958,6 +958,19 @@ export class PosShippingStepComponent {
     return true;
   }
 
+  /**
+   * R3 · H5 — a tap left the delivery details incomplete: highlight the part
+   * that is missing (no error text, no red fields). Errors stay for an explicit
+   * «Continuar» / Enter ({@link validateDetailsForCliente}, {@link flashValidation}).
+   */
+  revealMissingDetail(): void {
+    const section = this.detailsInCliente()
+      ? this.missingDeliveryDetail()
+      : this.getFirstValidationError()?.section ?? null;
+    if (!section) return;
+    this.flashDeliveryDetail(section, '');
+  }
+
   /** A new destination must not mutate the customer's selected saved address. */
   beginNewAddress(): void {
     this.invalidateQuote();
