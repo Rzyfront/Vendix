@@ -1518,7 +1518,7 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       new_notice: true,
     },
   ),
-  customer('booking_confirmed_customer', 'bookings', 'Reserva confirmada', 'Cuando la reserva o cita del cliente queda confirmada.', {
+  customer('booking_confirmed_customer', 'bookings', 'Reserva confirmada', 'Cuando la reserva o cita del cliente queda confirmada, también cuando el pago en línea del anticipo la confirma.', {
     keywords: ['reserva', 'cita', 'confirmada', 'confirmación'],
     channels: { email: true, whatsapp: true },
     variable_groups: BOOKING_VARS,
@@ -1557,7 +1557,7 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       keywords: ['reserva', 'cita', 'anticipo', 'abono', 'depósito', 'pago'],
       channels: { email: true, whatsapp: true },
       variable_groups: BOOKING_VARS,
-      extra_variables: [{ token: 'deposit.amount', label: 'Valor de este anticipo', sample: '$ 40.000' }],
+      extra_variables: [{ token: 'deposit.amount', label: 'Valor de este anticipo', sample: '$40.000' }],
       new_notice: true,
     },
   ),

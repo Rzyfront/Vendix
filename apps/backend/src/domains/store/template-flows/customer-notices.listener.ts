@@ -275,6 +275,27 @@ export class CustomerNoticesListener {
   }
 
   /**
+   * The online deposit of a pending booking was paid and confirmed it
+   * (`pending` → `confirmed` without `booking.confirmed`): «Reserva confirmada»
+   * keeps the promise of «Reserva recibida». Same claim as the other
+   * confirmations, so it goes out once per booking.
+   */
+  @OnEvent('booking.deposit_paid', { async: true })
+  async onBookingDepositPaid(event: StoreEvent & { booking_id: number }) {
+    await this.bookingNotice(
+      event,
+      'booking.deposit_paid',
+      NOTICE_FLOW.booking_confirmed,
+      `booking_confirmed:${event.booking_id}`,
+      (b) => ({
+        title: 'Tu reserva está confirmada',
+        lines: [`Tu reserva ${b.number} de ${b.service} quedó confirmada.`, `Te esperamos el ${b.date} a las ${b.time}.`],
+      }),
+      'confirmed',
+    );
+  }
+
+  /**
    * The date or time of the booking changed. A request the store approved
    * already sends «Reprogramación aprobada» (`via_request`), so it is skipped.
    * Once per booking and new slot.
@@ -340,7 +361,7 @@ export class CustomerNoticesListener {
   @OnEvent('booking.no_show', { async: true })
   async onBookingNoShow(event: StoreEvent & { booking_id: number }) {
     await this.bookingNotice(event, 'booking.no_show', NOTICE_FLOW.booking_no_show, `booking_no_show:${event.booking_id}`, (b) => ({
-      title: 'Te esperamos en tu reserva',
+      title: 'No pudimos atenderte',
       lines: [
         `Registramos que no asististe a tu reserva ${b.number} de ${b.service} del ${b.date} a las ${b.time}.`,
         'Si quieres, puedes hacer una nueva reserva o comunicarte con la tienda.',
@@ -355,8 +376,11 @@ export class CustomerNoticesListener {
    * Once per deposit.
    */
   @OnEvent('service_deposit.received', { async: true })
-  async onServiceDepositReceived(event: StoreEvent & { deposit_id: number; booking_id?: number | null; amount: number }) {
-    if (!event.booking_id || !event.deposit_id) return;
+  async onServiceDepositReceived(
+    event: StoreEvent & { deposit_id: number; booking_id?: number | null; amount: number; origin?: string },
+  ) {
+    // A prepaid booking cancelled late or missed: its order payment becomes a deposit, no new money.
+    if (!event.booking_id || !event.deposit_id || event.origin === 'prepay_reclassification') return;
     await this.bookingNotice(
       { store_id: event.store_id, booking_id: event.booking_id },
       'service_deposit.received',

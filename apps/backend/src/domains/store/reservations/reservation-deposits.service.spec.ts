@@ -903,6 +903,11 @@ describe('ReservationDepositsService', () => {
         amount: 25000, method: 'bank_transfer', store_payment_method_id: 4, bank_account_id: 8, skip_bank_account_check: true, request_id: 'cancel-prepay:77:received:502',
       }));
       expect(deposits.releaseInTx).toHaveBeenCalled();
+      // The order payment taken back as a deposit is no new payment: the customer notice skips it.
+      expect(deposits.announceReceived).toHaveBeenCalledTimes(2);
+      for (const [event] of deposits.announceReceived.mock.calls) {
+        expect(event).toEqual({ deposit_id: 1, amount: 400000, origin: 'prepay_reclassification' });
+      }
     });
 
     it('B4: reintento tras cancelar la orden con saldo a favor retoma el ingreso (fuera de ventana incluso) y cierra la reserva', async () => {

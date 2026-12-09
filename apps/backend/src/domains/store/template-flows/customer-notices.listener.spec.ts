@@ -236,6 +236,7 @@ describe('CustomerNoticesListener · reservas', () => {
     ['onBookingCompleted', 'booking_completed_customer', {}],
     ['onBookingNoShow', 'booking_no_show_customer', {}],
     ['onServiceDepositReceived', 'booking_deposit_paid_customer', { deposit_id: 44, amount: 40000 }],
+    ['onBookingDepositPaid', 'booking_confirmed_customer', {}],
   ])('%s envía %s con la reserva y los datos de la persona', async (method, flow_key, extra) => {
     const { listener, notices } = build();
     await (listener as any)[method]({ ...event, ...extra });
@@ -347,6 +348,40 @@ describe('CustomerNoticesListener · reservas', () => {
     prisma.bookings.findFirst.mockResolvedValue(null);
     await listener.onServiceDepositReceived({ store_id: STORE, booking_id: 999, deposit_id: 48, amount: 1000 });
     expect(prisma.bookings.findFirst.mock.calls[0][0].where).toEqual({ id: 999, store_id: STORE });
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('el pago del pedido que se vuelve anticipo al cancelar tarde o no asistir no avisa «Recibimos tu anticipo»', async () => {
+    const { listener, prisma, notices, redis } = build();
+    await listener.onServiceDepositReceived({
+      store_id: STORE, booking_id: 90, deposit_id: 49, amount: 40000, origin: 'prepay_reclassification',
+    });
+    expect(prisma.bookings.findFirst).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(notices.notify).not.toHaveBeenCalled();
+  });
+
+  it('el anticipo en línea que confirma una reserva pendiente avisa «Reserva confirmada» una sola vez', async () => {
+    const { listener, notices, redis } = build();
+    redis.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+    await listener.onBookingDepositPaid(event);
+    await listener.onBookingConfirmed(event);
+    expect(redis.set.mock.calls.map((c: unknown[]) => c[0])).toEqual([
+      'customer-notice:booking_confirmed:90',
+      'customer-notice:booking_confirmed:90',
+    ]);
+    const call = lastCall(notices);
+    expect(call.flow_key).toBe('booking_confirmed_customer');
+    expect(call.notice.title).toBe('Tu reserva está confirmada');
+  });
+
+  it('el anticipo pagado de una reserva que no quedó confirmada no avisa la confirmación', async () => {
+    const { listener, prisma, notices, redis } = build();
+    prisma.bookings.findFirst.mockResolvedValue({
+      id: 90, booking_number: 'R', status: 'cancelled', date: new Date(), start_time: '10:00', customer_id: 5, customer: null, product: null,
+    });
+    await listener.onBookingDepositPaid(event);
     expect(redis.set).not.toHaveBeenCalled();
     expect(notices.notify).not.toHaveBeenCalled();
   });
