@@ -498,9 +498,10 @@ function isFilledByFormat(fields: FilledFields | undefined, item: Pick<Entry, 'k
  * sets (the POS ticket has no cashier). Keys outside the catalog (`id`, flags
  * the composer reads) and every other block stay as they are.
  */
-export function projectPrintSampleToFormat<
-  T extends { store: { name: string; tax_id: string }; document: object },
->(formatType: string, data: T): T {
+export function projectPrintSampleToFormat<T extends { store?: object; document?: object }>(
+  formatType: string,
+  data: T,
+): T {
   const fields = FORMAT_FILLED_FIELDS[formatType];
   if (!fields) return data;
   const store: Record<string, unknown> = { name: '', tax_id: '' };
