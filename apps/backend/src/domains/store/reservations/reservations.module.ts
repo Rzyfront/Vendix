@@ -1,3 +1,4 @@
+import { LodgingIndustryGuard } from '@common/guards/lodging-industry.guard';
 import { Module, OnModuleInit, forwardRef } from '@nestjs/common';
 import { ReservationsService } from './reservations.service';
 import { ReservationsExportService } from './reservations-export.service';
@@ -75,6 +76,7 @@ import { ProductsService } from '../products/products.service';
     ServicePlansController,
   ],
   providers: [
+    LodgingIndustryGuard,
     ReservationsService,
     BookingChargesService,
     ReservationsExportService,

@@ -5,7 +5,8 @@ import { AppointmentQueueService } from './appointment-queue/appointment-queue.s
 import { RequestContextService } from '@common/context/request-context.service';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 import { RequestMethod } from '@nestjs/common';
-import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
+import { GUARDS_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
+import { LodgingIndustryGuard } from '@common/guards/lodging-industry.guard';
 
 describe('ReservationsController — appointment redesign endpoints (smoke)', () => {
   function buildController() {
@@ -327,5 +328,28 @@ describe('ReservationsController — orden de rutas', () => {
       .map((r) => r.segments.join('/'));
     expect(names.indexOf('queue')).toBeGreaterThanOrEqual(0);
     expect(names.indexOf('queue')).toBeLessThan(names.indexOf(':id'));
+  });
+});
+
+/**
+ * Hotfix agenda por industria: «Check-in» es de hotelería. El endpoint del
+ * panel lo protege `LodgingIndustryGuard` (403 LODGING_INDUSTRY_001 sin
+ * `hospitality`); las acciones del ciclo de la reserva que usan las tiendas de
+ * servicios no llevan ese guard.
+ */
+describe('ReservationsController — acciones de la agenda por industria', () => {
+  const guardsOf = (handler: unknown): unknown[] =>
+    Reflect.getMetadata(GUARDS_METADATA, handler as object) ?? [];
+
+  it('PATCH :id/check-in exige la industria de hotelería', () => {
+    expect(guardsOf(ReservationsController.prototype.checkIn)).toContain(LodgingIndustryGuard);
+  });
+
+  it('confirmar, iniciar, completar, no asistió, reagendar, cancelar y llamar no dependen de hotelería', () => {
+    const proto = ReservationsController.prototype as unknown as Record<string, unknown>;
+    for (const name of ['confirm', 'start', 'complete', 'noShow', 'reschedule', 'cancel', 'markAttending', 'markArriving']) {
+      expect(typeof proto[name]).toBe('function');
+      expect(guardsOf(proto[name])).not.toContain(LodgingIndustryGuard);
+    }
   });
 });
