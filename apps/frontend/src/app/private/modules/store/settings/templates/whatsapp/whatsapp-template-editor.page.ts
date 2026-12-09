@@ -14,6 +14,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
 import { SelectorComponent } from '../../../../../../shared/components/selector/selector.component';
@@ -122,6 +123,7 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
   standalone: true,
   imports: [
     FormsModule,
+    ButtonComponent,
     IconComponent,
     InputComponent,
     SelectorComponent,
@@ -424,6 +426,24 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
             (selected)="onVariablePicked($event)"
           />
         }
+        @if (sidePanel() === 'vex' && vexCopyOffer()) {
+          <div class="flex flex-col gap-3 p-3" data-testid="wa-vex-copy-offer">
+            <p class="text-sm text-text-primary">
+              Meta ya aprobó esta plantilla y no se puede cambiar. Vex diseña sobre una copia en borrador, que
+              deberá pasar de nuevo por la aprobación de Meta.
+            </p>
+            <app-button
+              variant="primary"
+              size="sm"
+              data-testid="wa-vex-copy"
+              [loading]="duplicating()"
+              (clicked)="duplicate()"
+            >
+              <app-icon slot="icon" name="copy" [size]="14" />
+              Crear copia en borrador
+            </app-button>
+          </div>
+        }
         @if (canUseVex()) {
           <app-template-vex-host
             [session]="vex"
@@ -600,9 +620,14 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   /** Vex designs only for whoever can change the template (S9), on an editable one. */
   private readonly canDesignWithVex = injectCanDesignWithVex(this.draft.canManage);
   protected readonly canUseVex = computed(() => this.canDesignWithVex() && !this.draft.readOnly());
+  /** An approved template cannot change: Vex works on a draft copy of it, offered from its panel. */
+  protected readonly vexCopyOffer = computed(() => {
+    const row = this.draft.template();
+    return this.canDesignWithVex() && !this.canUseVex() && row?.status === 'APPROVED' && row.editable_in_vendix !== false;
+  });
   protected readonly sidePanels = computed<TemplateEditorSidePanel[]>(() => [
     { id: 'variables', label: 'Variables', icon: 'tags' },
-    ...(this.canUseVex() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
+    ...(this.canUseVex() || this.vexCopyOffer() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
   ]);
   /**
    * Changes only when a template is loaded: the first save of a new one gives it
@@ -735,7 +760,7 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   protected onSidePanel(id: string | null): void {
     if (id === 'vex') {
       if (!this.paywall.requireFeature('vex_editor')) return;
-      this.vex.mount();
+      if (this.canUseVex()) this.vex.mount();
     }
     this.sidePanel.set(id);
   }
@@ -781,7 +806,7 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   }
 
   /** Copies what is SAVED and opens the copy (a draft); unsaved changes stay behind (the leave guard asks). */
-  private async duplicate(): Promise<void> {
+  protected async duplicate(): Promise<void> {
     const id = this.draft.template()?.id;
     if (!id || this.duplicating()) return;
     this.duplicating.set(true);

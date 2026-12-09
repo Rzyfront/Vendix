@@ -448,6 +448,23 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       expect(page().readOnly()).toBeFalse();
     });
 
+    it('una aprobada ofrece «Crear copia en borrador» en el panel de Vex y abre la copia', async () => {
+      permissions = ['store:social_sales:manage'];
+      vexEnabled = true;
+      await setup({ id: '7' }, row({ status: 'APPROVED', meta_template_id: 'm1' }));
+      expect(page().sidePanels().map((p: { id: string }) => p.id)).toEqual(['variables', 'vex']);
+      expect(root().querySelector('app-vex-design-chat-panel')).toBeNull();
+
+      page().onSidePanel('vex');
+      await settle();
+      expect(byTestId('wa-vex-copy-offer')?.textContent).toContain('Meta ya aprobó esta plantilla');
+      (byTestId('wa-vex-copy') as HTMLElement).querySelector('button')!.click();
+      await settle();
+
+      expect(templatesApi.duplicate).toHaveBeenCalledWith('whatsapp', '7');
+      expect(navigate).toHaveBeenCalledWith('/admin/settings/templates/whatsapp/30');
+    });
+
     it('«Duplicar» abre la copia', async () => {
       await setup();
       page().onAction('duplicate');
