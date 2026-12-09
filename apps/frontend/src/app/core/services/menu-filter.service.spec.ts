@@ -1840,7 +1840,7 @@ describe('MenuFilterService — Configuración → Plantillas (QUI-1199)', () =>
   it('el Sidebar real tiene una sola entrada «Plantillas» en Configuración y ya no las tres viejas', () => {
     const item = templatesItem();
     expect(item.label).toBe('Plantillas');
-    expect(item.icon).toBe('file-text');
+    expect(item.icon).toBe('layout-template');
     expect(item.panelUiKey).toBe('settings_templates');
     // Read of any tab opens the entry: module or channel read, the extra reads
     // the old APIs accepted (r1 H7) and managing, which also reads (r6 H10).
