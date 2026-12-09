@@ -990,6 +990,16 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       expect(request.baseline?.definition).toEqual(definition());
     });
 
+    it('r11 H16: sin permiso de gestión no se muestran bloqueos de guardado', async () => {
+      permissions = ['store:templates:read'];
+      await setup({ formatType: 'pos_sale_ticket' }, () => client.getFormatDetail.and.callFake(() => of(posDetail())));
+      facade().draftDefinition.update((draft) => ({ ...draft!, columns: [{ id: 'c', key: 'a', label: 'A', enabled: true, width_percent: 50, align: 'left' }] }));
+      await settle();
+
+      expect(facade().saveBlockers().length).toBeGreaterThan(0);
+      expect(text()).not.toContain('Corrige esto para poder guardar');
+    });
+
     it('guardar con un bloqueo avisa del primer motivo y no guarda', async () => {
       await setup({ formatType: 'pos_sale_ticket' }, () => client.getFormatDetail.and.callFake(() => of(posDetail())));
       facade().draftDefinition.update((draft) => ({ ...draft!, columns: [{ id: 'c', key: 'a', label: 'A', enabled: true, width_percent: 50, align: 'left' }] }));

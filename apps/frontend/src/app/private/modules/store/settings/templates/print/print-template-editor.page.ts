@@ -217,7 +217,7 @@ const NOT_EDITABLE_HERE_NOTE =
           </div>
         }
 
-        @if (facade.saveBlockers().length > 0) {
+        @if (canEdit() && facade.saveBlockers().length > 0) {
           <div
             class="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text-primary"
             role="status"
