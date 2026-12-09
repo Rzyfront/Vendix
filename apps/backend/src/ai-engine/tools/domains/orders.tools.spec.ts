@@ -1080,7 +1080,7 @@ describe('orders.tools · contrato T4', () => {
       expect(user).toEqual({ id: 9 });
     });
 
-    it('hotfix G: la nota de cada renglón llega a la orden (cocina/producción); sin nota no viaja', async () => {
+    it('hotfix G: la nota de cada renglón llega a la orden (cocina/producción); en blanco viaja vacía', async () => {
       const { deps, tools } = buildTools();
       deps.stockValidatorService.findInsufficientLines.mockResolvedValue([]);
       deps.ordersService.create.mockResolvedValue({
@@ -1102,7 +1102,8 @@ describe('orders.tools · contrato T4', () => {
       const [dto] = deps.ordersService.create.mock.calls[0];
       expect(dto.notes).toBe('Entregar en portería\nTimbre dañado');
       expect(dto.items[0].notes).toBe('Bien fría\n' + LONG);
-      expect(dto.items[1]).not.toHaveProperty('notes');
+      // Blank clears on update; on create it stores nothing visible.
+      expect(dto.items[1].notes).toBe('');
     });
 
     it('hotfix G: el esquema de renglón publica `notes` para el agente', () => {

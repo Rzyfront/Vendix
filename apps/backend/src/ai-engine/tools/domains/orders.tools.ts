@@ -265,9 +265,8 @@ function normalizeOrderItem(
       raw.tax_rate !== null && { tax_rate: Number(raw.tax_rate) }),
     ...(raw.description ? { description: String(raw.description) } : {}),
     // Hotfix G — la nota del renglón llega al KDS, la comanda y producción.
-    ...(typeof raw.notes === 'string' && raw.notes.trim()
-      ? { notes: raw.notes.trim() }
-      : {}),
+    // A blank string clears the line's note on update; omitted keeps it.
+    ...(typeof raw.notes === 'string' ? { notes: raw.notes.trim() } : {}),
     ...(raw.variant_sku ? { variant_sku: String(raw.variant_sku) } : {}),
     ...(raw.variant_attributes
       ? { variant_attributes: String(raw.variant_attributes) }

@@ -249,6 +249,8 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
       { order_id: 77, product_id: 60, product_variant_id: 8, notes: 'Escribir "Feliz día"' },
       { order_id: 77, product_id: 60, product_variant_id: 9, notes: 'otra variante' },
       { order_id: 77, product_id: 60, product_variant_id: 8, notes: '   ' },
+      { order_id: 77, product_id: 60, product_variant_id: 8, notes: 'Velas [BOOKING:{"booking_id":4}]' },
+      { order_id: 77, product_id: 60, product_variant_id: 8, notes: '[BOOKING:{"booking_id":5}]' },
     ]);
 
     const day = await service.findDay({ date: '2026-11-10' });
@@ -258,7 +260,8 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
     const po = (id: number) => sale.production_orders.find((o: any) => o.id === id);
     // Base order with no variant sibling of that product makes every variant.
     expect(po(1).item_notes).toEqual(['Sin azúcar\nVelas aparte', LONG]);
-    expect(po(2).item_notes).toEqual(['Escribir "Feliz día"']);
+    // The internal schedule marker never shows; a marker-only note is dropped.
+    expect(po(2).item_notes).toEqual(['Escribir "Feliz día"', 'Velas']);
     expect(manual.production_orders[0].item_notes).toEqual([]);
     const where = prisma.order_items.findMany.mock.calls[0][0].where;
     expect(where).toEqual({
