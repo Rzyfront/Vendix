@@ -732,4 +732,21 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       expect(list.every((f) => f.is_customized === false && f.template_id === null)).toBe(true);
     });
   });
+
+  describe('r8 H34 · module listing of own templates', () => {
+    it('reads only non-system templates visible to the store, without their definition', async () => {
+      const service = await build(buildStorePrismaStub({}));
+      const findMany = jest.fn().mockResolvedValue([]);
+      (service as unknown as { orgPrisma: unknown }).orgPrisma = {
+        withoutScope: () => ({ print_templates: { findMany } }),
+      };
+
+      await service.listOwnLibraryTemplateSummaries(3, 10);
+
+      const args = findMany.mock.calls[0][0];
+      expect(args.where).toEqual({ is_system: false, organization_id: 3, OR: [{ store_id: null }, { store_id: 10 }] });
+      expect(args.select.definition).toBeUndefined();
+      expect(args.select).toMatchObject({ id: true, store_id: true, is_shared: true, created_by: true });
+    });
+  });
 });

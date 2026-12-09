@@ -701,6 +701,32 @@ export class PrintFormatsService {
     });
   }
 
+  /**
+   * r8 H34 · The store's and organization's own templates for the module
+   * listing, without `definition`: system templates are the formats
+   * themselves there, so they are not read at all. Same visibility and
+   * `withoutScope()` reason as {@link listLibraryTemplates}.
+   */
+  listOwnLibraryTemplateSummaries(organizationId: number, storeId: number) {
+    return this.orgPrisma.withoutScope().print_templates.findMany({
+      where: { is_system: false, ...this.visibleToStore(organizationId, storeId) },
+      select: {
+        id: true,
+        format_type: true,
+        name: true,
+        description: true,
+        is_system: true,
+        store_id: true,
+        created_by: true,
+        is_shared: true,
+        created_at: true,
+        updated_at: true,
+        author: { select: { first_name: true, last_name: true } },
+      },
+      orderBy: { created_at: 'desc' },
+    });
+  }
+
   async createLibraryTemplate(
     organizationId: number,
     userId: number,
@@ -985,12 +1011,6 @@ export class PrintFormatsService {
   }
 
   /**
-   * Quién puede editar o borrar una plantilla (D5): nunca las de sistema; las
-   * de la tienda, quien gestiona plantillas de la tienda; las de la
-   * organización, solo quien tiene permiso de organización (r5 H22: haber sido
-   * su autor con un permiso de tienda ya no basta, porque afecta a otras tiendas).
-   */
-  /**
    * r5 H3 · What a store-format save is compared against: what the store
    * printed before it, the assigned (or system) template merged with its
    * overrides. `null` without a saved row. Vex reviews its proposals against
@@ -1018,6 +1038,12 @@ export class PrintFormatsService {
     }
   }
 
+  /**
+   * Quién puede editar o borrar una plantilla (D5): nunca las de sistema; las
+   * de la tienda, quien gestiona plantillas de la tienda; las de la
+   * organización, solo quien tiene permiso de organización (r5 H22: haber sido
+   * su autor con un permiso de tienda ya no basta, porque afecta a otras tiendas).
+   */
   canEditLibraryTemplate(
     template: { is_system: boolean; store_id: number | null; created_by: number | null },
     storeId: number | null,

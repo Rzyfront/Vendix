@@ -212,9 +212,9 @@ export class TemplatesService {
     const { storeId, organizationId } = requireTemplatesStoreScope();
     const [formats, library] = await Promise.all([
       this.print.listStoreFormats(storeId, organizationId),
-      this.print.listLibraryTemplates(organizationId, undefined, storeId),
+      this.print.listOwnLibraryTemplateSummaries(organizationId, storeId),
     ]);
-    const own = library.filter((template) => !template.is_system && matches(search, template.name, template.description));
+    const own = library.filter((template) => matches(search, template.name, template.description));
     const uses = await this.usage.printTemplateUses(
       organizationId,
       own.map((template) => template.id),

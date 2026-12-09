@@ -36,8 +36,7 @@ function build() {
       { format_type: 'pos_sale_ticket', name: 'Ticket de Venta POS', category: 'Ventas POS', template_name: 'Por defecto del sistema', is_active: true },
       { format_type: 'quotation', name: 'Cotización Comercial', category: 'Comercial', template_name: 'Por defecto del sistema', is_active: true },
     ]),
-    listLibraryTemplates: jest.fn().mockResolvedValue([
-      { id: 1, is_system: true, store_id: null, name: 'Sistema', format_type: 'pos_sale_ticket' },
+    listOwnLibraryTemplateSummaries: jest.fn().mockResolvedValue([
       {
         id: 3,
         is_system: false,
@@ -148,7 +147,7 @@ describe('TemplatesService (QUI-1199 P5)', () => {
       // r5 NIT · the uses of the e-mail templates are read once, not again after the listing.
       expect(usage.emailUses).toHaveBeenCalledTimes(1);
       expect(result.channels).toEqual(['print', 'email', 'whatsapp']);
-      expect(print.listLibraryTemplates).toHaveBeenCalledWith(ORG, undefined, STORE);
+      expect(print.listOwnLibraryTemplateSummaries).toHaveBeenCalledWith(ORG, STORE);
       expect(result.print?.formats.map((f) => f.ref)).toEqual(['pos_sale_ticket', 'quotation']);
       // System templates are the formats themselves, not a second card.
       expect(result.print?.templates.map((t) => [t.ref, t.origin, t.editable, t.in_use, t.format_name])).toEqual([
