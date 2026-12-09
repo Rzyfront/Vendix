@@ -295,7 +295,12 @@ export class WorkflowInsightsService {
         'workflow_task',
         INSIGHTS_NOTIFICATION_TITLE,
         summary.content?.headline ?? '',
-        { kind: 'workflow_insights', summary_id: summary.id, url: INSIGHTS_URL },
+        {
+          kind: 'workflow_insights',
+          flow_variant: 'usage_alert',
+          summary_id: summary.id,
+          url: INSIGHTS_URL,
+        },
       );
     } catch (e) {
       this.logger.warn(`Weekly insights notification of store ${storeId} failed: ${(e as Error)?.message}`);

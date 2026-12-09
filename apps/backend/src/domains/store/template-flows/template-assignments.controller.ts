@@ -4,6 +4,7 @@ import { VendixHttpException } from '../../../common/errors/vendix-http.exceptio
 import { ErrorCodes } from '../../../common/errors/error-codes';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { findCustomerFlowByTemplateScope } from '../notifications/flows/notification-flow-catalog';
 import { TemplateAssignmentsService } from './template-assignments.service';
 import {
   QueryTemplateAssignmentsDto,
@@ -39,6 +40,17 @@ export class TemplateAssignmentsController {
       throw new VendixHttpException(
         ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID,
         'La plantilla de una campaña se elige al crear la campaña.',
+      );
+    }
+    // QUI-1196: the template of a notice flow is chosen in Configuración
+    // → Notificaciones, which checks the number, the approval and the
+    // variables (S1.8) under `store:settings:update`. Saved here it would skip
+    // those rules. Product templates stay in each product sheet.
+    const flow = findCustomerFlowByTemplateScope(dto.scope, String(dto.scope_ref ?? '').trim());
+    if (dto.scope === 'notification_flow' || flow?.template_source === 'flow') {
+      throw new VendixHttpException(
+        ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID,
+        'La plantilla de este aviso se elige en Configuración, Notificaciones.',
       );
     }
     return this.responseService.success(

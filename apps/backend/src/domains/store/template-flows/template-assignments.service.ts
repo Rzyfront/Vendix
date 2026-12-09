@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { template_assignments } from '@prisma/client';
+import { Prisma, template_assignments } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -13,6 +13,10 @@ import {
 } from './template-flows.types';
 import { waTemplateSendBlocker } from '../customers/crm/templates/whatsapp-templates';
 import { waTemplateStoredFiles } from './carousel-media';
+import {
+  getNotificationFlow,
+  notificationFlowTemplateScope,
+} from '../notifications/flows/notification-flow-catalog';
 
 /** `scope_ref` of a workflow node: `<definition_id>:<node_key>`. */
 export const WORKFLOW_NODE_REF = /^\d{1,10}:[A-Za-z0-9_-]{1,60}$/;
@@ -29,6 +33,12 @@ export function isValidScopeRef(scope: TemplateAssignmentScope, scopeRef: string
       return (AUTOMATIC_EMAIL_KEYS as readonly string[]).includes(scopeRef);
     case 'workflow_node':
       return WORKFLOW_NODE_REF.test(scopeRef);
+    case 'notification_flow': {
+      // QUI-1196: only flows that keep their template here (not the ones
+      // still under `order_event` / `automatic_email`).
+      const flow = getNotificationFlow(scopeRef);
+      return !!flow && notificationFlowTemplateScope(flow)?.scope === 'notification_flow';
+    }
     default:
       return false;
   }
@@ -75,20 +85,28 @@ export class TemplateAssignmentsService {
     });
   }
 
-  async upsert(input: UpsertTemplateAssignmentInput): Promise<template_assignments | null> {
+  /**
+   * `tx`: the caller's transaction (the notice flows save the assignment and
+   * the flow row together). Inside it a lost double-click race aborts the
+   * whole save instead of recovering, so the person retries.
+   */
+  async upsert(
+    input: UpsertTemplateAssignmentInput,
+    tx?: Prisma.TransactionClient,
+  ): Promise<template_assignments | null> {
+    const db = tx ?? this.prisma;
     const storeId = this.storeId();
     const scopeRef = String(input.scope_ref ?? '').trim();
     if (!scopeRef || scopeRef.length > 100 || !isValidScopeRef(input.scope, scopeRef)) {
       throw new VendixHttpException(ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID);
     }
-    const current = await this.prisma.template_assignments.findFirst({
-      where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
-    });
+    // `tx` is the store-scoped transaction client; the store is also named
+    // explicitly, so a save never reads or touches another store's row.
+    const key = { store_id: storeId, scope: input.scope, scope_ref: scopeRef, channel: input.channel };
+    const current = await db.template_assignments.findFirst({ where: key });
 
     if (input.template_id === null) {
-      if (current) {
-        await this.prisma.template_assignments.delete({ where: { id: current.id } });
-      }
+      if (current) await db.template_assignments.deleteMany({ where: key });
       return null;
     }
 
@@ -96,13 +114,13 @@ export class TemplateAssignmentsService {
     const enabled = input.enabled ?? current?.enabled ?? false;
 
     const update = (id: number) =>
-      this.prisma.template_assignments.update({
-        where: { id },
+      db.template_assignments.update({
+        where: { id, store_id: storeId },
         data: { template_id: input.template_id!, enabled, updated_at: new Date() },
       });
     if (current) return update(current.id);
     try {
-      return await this.prisma.template_assignments.create({
+      return await db.template_assignments.create({
         data: {
           store_id: storeId,
           scope: input.scope,
@@ -115,10 +133,8 @@ export class TemplateAssignmentsService {
     } catch (error) {
       // Two saves at once (double click): the unique index keeps one row and
       // the loser updates it instead of answering 500.
-      if ((error as { code?: string })?.code !== 'P2002') throw error;
-      const winner = await this.prisma.template_assignments.findFirst({
-        where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
-      });
+      if (tx || (error as { code?: string })?.code !== 'P2002') throw error;
+      const winner = await this.prisma.template_assignments.findFirst({ where: key });
       if (!winner) throw error;
       return update(winner.id);
     }

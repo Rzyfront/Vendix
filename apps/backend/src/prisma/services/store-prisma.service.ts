@@ -179,6 +179,7 @@ export class StorePrismaService extends BasePrismaService {
     'store_business_hours',
     'email_templates',
     'template_assignments',
+    'store_notification_flows',
     'messaging_channels',
     'social_channels',
     'social_webhook_events',
@@ -2256,6 +2257,10 @@ export class StorePrismaService extends BasePrismaService {
   // QUI-1131 · Template assignments to business flows (per channel)
   get template_assignments() {
     return this.scoped_client.template_assignments;
+  }
+
+  get store_notification_flows() {
+    return this.scoped_client.store_notification_flows;
   }
 
   // Messaging Channels

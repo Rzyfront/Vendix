@@ -1,5 +1,11 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  StoreSettingsUpdatedEvent,
+} from '../../../common/constants/store-settings-events';
 import {
   Injectable,
+  Optional,
   NotFoundException,
   ConflictException,
   BadRequestException,
@@ -16,6 +22,10 @@ import {
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { prepareStoreDeletionResolutions } from '../invoicing/utils/store-resolution-guard.util';
 import { Prisma } from '@prisma/client';
+import {
+  NOTIFICATION_FLOW_BOUND_SETTING_PATHS,
+  keepNotificationFlowSettingsNotSent,
+} from '../notifications/flows/notification-flow-catalog';
 import slugify from 'slugify';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
@@ -35,6 +45,8 @@ export class StoresService {
     private s3Service: S3Service,
     private subscriptionTrialService: SubscriptionTrialService,
     private settingsService: SettingsService,
+    // QUI-1196: caches of the store settings (notice flows) drop their copy.
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async create(createStoreDto: CreateStoreDto) {
@@ -284,6 +296,7 @@ export class StoresService {
         update: { settings },
         create: { store_id: id, settings },
       });
+      this.emitSettingsUpdated(id);
     }
 
     const updated = await this.prisma.stores.update({
@@ -361,11 +374,36 @@ export class StoresService {
     settingsDto: UpdateStoreSettingsDto,
   ) {
     await this.findOne(storeId);
-    return this.prisma.store_settings.upsert({
-      where: { store_id: storeId },
-      update: { settings: settingsDto.settings, updated_at: new Date() },
-      create: { store_id: storeId, settings: settingsDto.settings },
+    // The request replaces the settings, as before, except the settings a
+    // notice flow is bound to (`NOTIFICATION_FLOW_BOUND_SETTING_PATHS`): one
+    // the request does not carry keeps what is stored, so a section sent
+    // from an older copy does not drop what Notificaciones saved. The row is
+    // locked like the notice flows do (`NotificationFlowsService.writeSettings`),
+    // so two writers never work over the same stale copy (QUI-1196).
+    const saved = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${storeId} FOR UPDATE`;
+      const current = await tx.store_settings.findUnique({
+        where: { store_id: storeId },
+        select: { settings: true },
+      });
+      const sent = (settingsDto.settings ?? {}) as Record<string, unknown>;
+      const next: Record<string, unknown> = { ...sent };
+      keepNotificationFlowSettingsNotSent(next, current?.settings, sent, NOTIFICATION_FLOW_BOUND_SETTING_PATHS);
+      const settings = next as Prisma.InputJsonValue;
+      return tx.store_settings.upsert({
+        where: { store_id: storeId },
+        update: { settings, updated_at: new Date() },
+        create: { store_id: storeId, settings },
+      });
     });
+    this.emitSettingsUpdated(storeId);
+    return saved;
+  }
+
+  private emitSettingsUpdated(store_id: number): void {
+    this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+      store_id,
+    } satisfies StoreSettingsUpdatedEvent);
   }
 
   async getDashboardStats() {

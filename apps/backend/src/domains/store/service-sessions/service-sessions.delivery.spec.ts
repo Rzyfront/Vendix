@@ -46,6 +46,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
     service = new ServiceSessionsService(
       prisma, { push: jest.fn() } as any, { getStoreCurrency: jest.fn().mockResolvedValue('COP') } as any, {} as any, {} as any, {} as any, {} as any, {} as any,
       {} as any, {} as any, {} as any, {} as any, {} as any, orderFlow as any, emitter as any, {} as any,
+      { send: jest.fn().mockResolvedValue(null) } as any,
     );
     jest.spyOn(service as any, 'emit').mockImplementation(() => undefined);
     jest.spyOn(service, 'findOne').mockResolvedValue({ id: 30, order: { id: 200 } } as any);

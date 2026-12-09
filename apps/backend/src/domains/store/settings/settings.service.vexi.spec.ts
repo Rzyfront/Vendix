@@ -48,6 +48,11 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
         }),
       },
       default_templates: { findFirst: jest.fn() },
+      // The JSON is written under the row lock, inside a transaction.
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $transaction: jest.fn(function (this: unknown, fn: (tx: unknown) => unknown) {
+        return fn(this);
+      }),
       stores: { findUnique: jest.fn(), update: jest.fn() },
     };
     auditService = { logUpdate: jest.fn().mockResolvedValue(undefined) };

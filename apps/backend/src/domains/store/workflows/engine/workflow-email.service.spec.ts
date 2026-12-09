@@ -5,6 +5,7 @@ describe('WorkflowEmailService', () => {
   let db: FakeWorkflowDb;
   let svc: WorkflowEmailService;
   const email = { sendEmail: jest.fn() };
+  const flowPolicy = { resolveEmission: jest.fn() };
   const input = { storeId: 1, userId: 4, instanceId: 9, subject: 'FLU-000009 · Aprobación', message: 'Tienes una tarea <pendiente>' };
 
   beforeEach(() => {
@@ -13,7 +14,8 @@ describe('WorkflowEmailService', () => {
     db.insert('domain_settings', { id: 1, store_id: 1, app_type: 'STORE_ECOMMERCE', status: 'active', hostname: 'tienda.com', is_primary: true });
     db.insert('domain_settings', { id: 2, store_id: 1, app_type: 'STORE_ADMIN', status: 'active', hostname: 'admin.tienda.com', is_primary: false });
     email.sendEmail.mockReset().mockResolvedValue({ success: true });
-    svc = new WorkflowEmailService(db.asStorePrisma(), email as any);
+    flowPolicy.resolveEmission.mockReset().mockResolvedValue({ email_enabled: true });
+    svc = new WorkflowEmailService(db.asStorePrisma(), email as any, flowPolicy as any);
   });
 
   it('envía asunto, texto corto y enlace al panel de la tienda', async () => {
@@ -47,5 +49,12 @@ describe('WorkflowEmailService', () => {
   it('si el proveedor falla devuelve failed (el outbox reintenta)', async () => {
     email.sendEmail.mockResolvedValue({ success: false, error: 'smtp' });
     expect(await svc.send(input)).toBe('failed');
+  });
+
+  it('QUI-1196: con el correo del flujo apagado en la tienda se omite para todos', async () => {
+    flowPolicy.resolveEmission.mockResolvedValue({ email_enabled: false });
+    expect(await svc.send(input)).toBe('skipped');
+    expect(flowPolicy.resolveEmission).toHaveBeenCalledWith(1, 'workflow_task');
+    expect(email.sendEmail).not.toHaveBeenCalled();
   });
 });

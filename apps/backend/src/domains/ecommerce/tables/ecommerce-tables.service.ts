@@ -2066,16 +2066,15 @@ export class EcommerceTablesService {
       );
       return;
     }
-    for (const uid of waiterIds) {
-      await this.notificationsService.sendToUser(
-        store_id,
-        uid,
-        type,
-        title,
-        body,
-        enrichedData,
-      );
-    }
+    // One notice for every waiter: the flow copies get it once (S8.4).
+    await this.notificationsService.sendToUsers(
+      store_id,
+      waiterIds,
+      type,
+      title,
+      body,
+      enrichedData,
+    );
   }
 
   // ------------------------------------------------------- notify staff

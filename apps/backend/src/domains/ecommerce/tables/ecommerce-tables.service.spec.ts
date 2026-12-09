@@ -91,9 +91,9 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     };
 
     // Step 3 (QR-mesa): staff notifications now route per-user via
-    // sendToUser (assigned waiters) with a createAndBroadcast fallback.
+    // sendToUsers (assigned waiters) with a createAndBroadcast fallback.
     notificationsService = {
-      sendToUser: jest.fn().mockResolvedValue(undefined),
+      sendToUsers: jest.fn().mockResolvedValue([]),
       createAndBroadcast: jest.fn().mockResolvedValue(undefined),
     };
 
@@ -235,20 +235,21 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
           public_token: TOKEN,
         }),
       );
-      expect(notificationsService.sendToUser).not.toHaveBeenCalled();
+      expect(notificationsService.sendToUsers).not.toHaveBeenCalled();
     });
 
-    it('routes per-user via sendToUser when the table has assigned waiters', async () => {
+    it('sends one notice to every assigned waiter via sendToUsers', async () => {
       mockTableFound();
       setBehavior('require_staff');
-      tablesService.getAssignedWaiterUserIds.mockResolvedValue([42]);
+      tablesService.getAssignedWaiterUserIds.mockResolvedValue([42, 43]);
 
       await service.resolveByToken(TOKEN);
       await new Promise((resolve) => setImmediate(resolve));
 
-      expect(notificationsService.sendToUser).toHaveBeenCalledWith(
+      expect(notificationsService.sendToUsers).toHaveBeenCalledTimes(1);
+      expect(notificationsService.sendToUsers).toHaveBeenCalledWith(
         STORE_ID,
-        42,
+        [42, 43],
         'qr_table_scan',
         expect.any(String),
         expect.any(String),

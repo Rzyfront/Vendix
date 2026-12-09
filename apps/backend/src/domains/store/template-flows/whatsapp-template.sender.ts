@@ -27,6 +27,9 @@ const DEDUPE_TTL_SECONDS = 24 * 60 * 60;
 /** The queue sends within minutes; a week covers retries and backoff. */
 const MEDIA_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
 
+/** `crm_messages.origin_key` of a WhatsApp «Enviar prueba» of a notification flow. */
+export const NOTIFICATION_FLOW_TEST_ORIGIN_KEY = 'notification_flow_test';
+
 interface HeaderMedia {
   format?: string;
   s3_key?: string;
@@ -125,6 +128,8 @@ export class WhatsappTemplateSender implements TemplateSender {
         })
       : null;
     if (consent?.whatsapp_consent === 'opted_out') return fail('opted_out');
+    // A test goes to an unverified profile phone: a MARKETING template needs
+    // the explicit opt-in there too, so a test is never a marketing send.
     if (template.category === 'MARKETING' && consent?.whatsapp_consent !== 'opted_in') {
       return fail('no_marketing_consent');
     }
@@ -144,11 +149,20 @@ export class WhatsappTemplateSender implements TemplateSender {
     const fresh = await this.redis.set(dedupeKey, '1', 'EX', DEDUPE_TTL_SECONDS, 'NX');
     if (fresh !== 'OK') return fail('duplicate');
 
+    // A link button whose data this customer lacks would carry the fallback
+    // phrase in its URL: a template of the notification flows is not sent
+    // (the flow still sends its email). Assignments that existed before the
+    // flows keep sending as they did (§7.1).
     const params = buildWaTemplateSendParameters(
       template.components,
       template.variable_bindings,
       (token) => readTemplateToken(data, token),
+      { strict_links: request.strict_links === true },
     );
+    if (params.missing_link) {
+      await this.redis.del(dedupeKey).catch(() => undefined);
+      return fail('missing_link_value');
+    }
     let headerMedia: { type: string; url: string; filename?: string } | undefined;
     if (params.header_media) {
       const url = await this.s3
@@ -187,7 +201,8 @@ export class WhatsappTemplateSender implements TemplateSender {
       // the inbox; the customer's reply reopens it.
       create: {
         store_id: storeId,
-        customer_id: resolvedCustomerId,
+        // A test goes to the phone of the staff member asking: never tie it to a customer.
+        customer_id: request.test ? null : resolvedCustomerId,
         channel: 'whatsapp',
         contact_address: phone,
         status: 'closed',
@@ -215,6 +230,17 @@ export class WhatsappTemplateSender implements TemplateSender {
           ...(params.limited_time_offer ? { limited_time_offer: params.limited_time_offer } : {}),
         } as Prisma.InputJsonValue,
         provider: 'meta_cloud',
+        // «Enviar prueba» of a notification flow: a system message, labelled as
+        // a test, so an agent reading the thread of that number never takes it
+        // for a message to a customer.
+        ...(request.test
+          ? {
+              is_automatic: true,
+              origin: 'notification' as const,
+              origin_key: NOTIFICATION_FLOW_TEST_ORIGIN_KEY,
+              origin_name: 'Prueba de un aviso de la tienda',
+            }
+          : {}),
       },
       select: { id: true },
     });

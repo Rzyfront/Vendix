@@ -925,6 +925,84 @@ describe('StockLevelManager', () => {
         );
       });
 
+      it('emits stock.out only when the available stock goes from positive to zero', async () => {
+        eventEmitter.emit.mockClear();
+        prismaService.stock_levels.update.mockResolvedValue({
+          ...mockStockLevel,
+          quantity_on_hand: 0,
+          quantity_available: 0,
+        });
+        prismaService.products.findUnique.mockResolvedValue({
+          track_inventory: true,
+          store_id: 11,
+          name: 'Cable HDMI',
+          cost_price: 0,
+          reorder_point: 5,
+        } as any);
+
+        await service.updateStock({
+          ...updateStockParams,
+          quantity_change: -mockStockLevel.quantity_on_hand,
+          movement_type: 'consumption',
+          validate_availability: false,
+        });
+
+        expect(eventEmitter.emit).toHaveBeenCalledWith('stock.out', {
+          store_id: 11,
+          location_id: updateStockParams.location_id,
+          product_id: updateStockParams.product_id,
+          variant_id: null,
+          product_name: 'Cable HDMI',
+        });
+      });
+
+      it('emits stock.out when an allowed negative movement takes the stock below zero', async () => {
+        eventEmitter.emit.mockClear();
+        prismaService.stock_levels.update.mockResolvedValue({
+          ...mockStockLevel,
+          quantity_on_hand: -2,
+          quantity_available: -2,
+        });
+        prismaService.products.findUnique.mockResolvedValue({
+          track_inventory: true,
+          store_id: 11,
+          name: 'Cable HDMI',
+          cost_price: 0,
+          reorder_point: 5,
+        } as any);
+        await service.updateStock({
+          ...updateStockParams,
+          quantity_change: -(mockStockLevel.quantity_on_hand + 2),
+          movement_type: 'consumption',
+          validate_availability: false,
+          allow_negative: true,
+        });
+        expect(eventEmitter.emit).toHaveBeenCalledWith('stock.out', expect.objectContaining({ store_id: 11 }));
+      });
+
+      it('does not emit stock.out when the stock was already at zero or stays above it', async () => {
+        eventEmitter.emit.mockClear();
+        prismaService.stock_levels.update.mockResolvedValue({
+          ...mockStockLevel,
+          quantity_on_hand: 80,
+          quantity_available: 80,
+        });
+        prismaService.products.findUnique.mockResolvedValue({
+          track_inventory: true,
+          store_id: 11,
+          name: 'Cable HDMI',
+          cost_price: 0,
+          reorder_point: 5,
+        } as any);
+        await service.updateStock({
+          ...updateStockParams,
+          quantity_change: -10,
+          movement_type: 'consumption',
+          validate_availability: false,
+        });
+        expect(eventEmitter.emit).not.toHaveBeenCalledWith('stock.out', expect.anything());
+      });
+
       it('Flujos P1.1: no stock.low while the available stock stays above the threshold', async () => {
         (recordTriggerEvent as jest.Mock).mockClear();
         prismaService.stock_levels.update.mockResolvedValue({

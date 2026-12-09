@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { EmailService } from '../../../../email/email.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 
 export type WorkflowEmailResult = 'sent' | 'skipped' | 'failed';
 
@@ -22,6 +23,8 @@ const escapeHtml = (s: string) =>
  * Transactional e-mail of Flujos (task assigned, `notify` action, reminders).
  * Preference: a `notification_subscriptions` row for the type `workflow_task`
  * with `email = false` opts the user out; without a row the e-mail is sent.
+ * QUI-1196: the store flow of the notice (`workflow_step_notice`) goes first:
+ * flow or its e-mail off = no e-mail for anyone in the store.
  * The caller (outbox) tracks per-recipient delivery so a retry never repeats it.
  */
 @Injectable()
@@ -31,6 +34,7 @@ export class WorkflowEmailService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly email: EmailService,
+    private readonly flow_policy: NotificationFlowPolicyService,
   ) {}
 
   /** Admin link of the instance, or `null` when the store has no admin domain. */
@@ -50,6 +54,8 @@ export class WorkflowEmailService {
   }
 
   async send(input: WorkflowEmailInput): Promise<WorkflowEmailResult> {
+    const flow = await this.flow_policy.resolveEmission(input.storeId, NOTIFICATION_TYPE);
+    if (!flow.email_enabled) return 'skipped';
     const db = this.prisma.withoutScope();
     const user = await db.users.findFirst({
       where: { id: input.userId },

@@ -93,14 +93,16 @@ function setup(payloadName: string, overrides: { eventStatus?: string } = {}) {
       .mockImplementation((_buf, key) => Promise.resolve(key)),
   } as unknown as S3Service;
   const events = { publish: jest.fn().mockResolvedValue(undefined) };
+  const eventEmitter = { emit: jest.fn() };
   const service = new MetaWhatsappInboundService(
     prisma as never,
     messaging,
     s3,
     new S3PathHelper(),
     events as never,
+    eventEmitter as never,
   );
-  return { service, prisma, messaging, s3, events };
+  return { service, prisma, messaging, s3, events, eventEmitter };
 }
 
 const defaults = { isLastAttempt: false, allowStatusRetry: true };
@@ -972,6 +974,23 @@ describe('MetaWhatsappInboundService', () => {
         });
       });
 
+      it('QUI-1196: each disconnected store sends its WhatsApp flows to «Requiere atención»', async () => {
+        const { service, prisma, eventEmitter } = setupWith(
+          fixture('account-update-partner-removed'),
+        );
+        prisma.social_channels.findMany.mockResolvedValue([
+          connectedRow,
+          { ...connectedRow, id: 6, store_id: 11, metadata: null },
+        ]);
+
+        await service.processEvent(99, defaults);
+
+        expect(eventEmitter.emit.mock.calls).toEqual([
+          ['notification_flows.whatsapp_degraded', { store_id: 10, reason: 'whatsapp_disconnected' }],
+          ['notification_flows.whatsapp_degraded', { store_id: 11, reason: 'whatsapp_disconnected' }],
+        ]);
+      });
+
       it('uses the inactivity text for PRIMARY_INACTIVITY', async () => {
         const payload = withValue('account-update-partner-removed', (value) => {
           value.disconnection_info = {
@@ -1147,8 +1166,12 @@ describe('MetaWhatsappInboundService', () => {
         ]);
         prisma.crm_message_templates = {
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          findMany: jest.fn().mockResolvedValue([{ id: 31 }]),
         };
-        return { ...ctx, templates: prisma.crm_message_templates };
+        // The previous status is read under a row lock, in the update's transaction.
+        prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: 31, status: 'APPROVED' }]);
+        prisma.$transaction = jest.fn((work: (tx: unknown) => Promise<unknown>) => work(prisma));
+        return { ...ctx, templates: prisma.crm_message_templates, locked: prisma.$queryRaw as jest.Mock };
       }
 
       it('stores REJECTED and the reason on the template matched by Meta id', async () => {
@@ -1233,6 +1256,72 @@ describe('MetaWhatsappInboundService', () => {
         const outcome = await service.processEvent(99, defaults);
 
         expect(outcome.status).toBe('processed');
+      });
+
+      it('QUI-1196: a template no longer approved sends its flows to «Requiere atención»', async () => {
+        const { service, templates, eventEmitter, locked } = withTemplates(rejected);
+
+        await service.processEvent(99, defaults);
+
+        expect(templates.findMany).toHaveBeenCalledWith({
+          where: { store_id: 10, social_channel_id: 5, meta_template_id: '1234567890' },
+          select: { id: true },
+        });
+        // Two webhooks out of order never read the same old status.
+        const [sql, ...ids] = locked.mock.calls[0];
+        expect((sql as string[]).join('?')).toContain('FOR UPDATE');
+        expect(ids).toEqual([expect.objectContaining({ values: [31] })]);
+        expect(locked.mock.invocationCallOrder[0]).toBeLessThan(templates.updateMany.mock.invocationCallOrder[0]);
+        expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+          store_id: 10,
+          reason: 'template_not_approved',
+          template_ids: [31],
+          was_approved: true,
+        });
+      });
+
+      // QUI-1196 (D70): only a template that WAS approved degrades.
+      it('QUI-1196: a template that was never approved (still in review) does not touch the flows', async () => {
+        const { service, templates, eventEmitter, locked } = withTemplates({ ...rejected, event: 'PENDING', reason: 'NONE' });
+        locked.mockResolvedValue([{ id: 31, status: 'PENDING' }]);
+
+        await service.processEvent(99, defaults);
+
+        expect(templates.updateMany).toHaveBeenCalledTimes(1);
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+      });
+
+      it('QUI-1196: a template approved again brings its flows back on their own', async () => {
+        const { service, eventEmitter, locked } = withTemplates({ ...rejected, event: 'APPROVED', reason: 'NONE' });
+        locked.mockResolvedValue([{ id: 31, status: 'PAUSED' }]);
+
+        await service.processEvent(99, defaults);
+
+        expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_restored', {
+          store_id: 10,
+          reason: 'template_not_approved',
+          template_ids: [31],
+        });
+        expect(eventEmitter.emit).not.toHaveBeenCalledWith('notification_flows.whatsapp_degraded', expect.anything());
+      });
+
+      it('QUI-1196: an approval of an already approved template changes nothing', async () => {
+        const { service, eventEmitter } = withTemplates({ ...rejected, event: 'APPROVED', reason: 'NONE' });
+
+        await service.processEvent(99, defaults);
+
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+      });
+
+      it('QUI-1196: the status update stands even if the flows cannot be flagged', async () => {
+        const { service, templates, eventEmitter } = withTemplates(rejected);
+        templates.findMany.mockRejectedValue(new Error('db down'));
+
+        const outcome = await service.processEvent(99, defaults);
+
+        expect(outcome.status).toBe('processed');
+        expect(templates.updateMany).toHaveBeenCalledTimes(1);
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
       });
 
       it('ignores the event when no channel owns the WABA', async () => {

@@ -68,6 +68,7 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
         update: prisma.stores.update,
       },
       store_settings: prisma.store_settings,
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     prisma.$transaction = jest.fn((fn: (t: any) => unknown) => fn(tx));
 
@@ -285,12 +286,17 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
       expect(slugWrite).toBeLessThan(jsonWrite);
     });
 
-    it('sin cambio de slug no se abre ninguna transacción', async () => {
+    // The JSON is always written under the row lock (QUI-1196); without a
+    // slug change the store row is not touched.
+    it('sin cambio de slug no se escribe el slug', async () => {
       await service.updateSettings({
         general: { slug: 'tienda-vieja', timezone: 'America/Bogota' },
       });
 
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+      for (const [args] of prisma.stores.update.mock.calls) {
+        expect(args.data.slug).toBeUndefined();
+      }
+      expect(scopeless.stores.findFirst).not.toHaveBeenCalled();
       expect(prisma.store_settings.upsert).toHaveBeenCalled();
     });
 
@@ -373,7 +379,6 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
         ).resolves.toBeDefined();
 
         expect(scopeless.stores.findFirst).not.toHaveBeenCalled();
-        expect(prisma.$transaction).not.toHaveBeenCalled();
         for (const [args] of prisma.stores.update.mock.calls) {
           expect(args.data.slug).toBeUndefined();
         }

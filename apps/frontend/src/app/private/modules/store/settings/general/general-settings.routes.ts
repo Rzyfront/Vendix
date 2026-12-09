@@ -1,3 +1,4 @@
+import { inject } from '@angular/core';
 import type { Routes } from '@angular/router';
 
 import { GeneralSettingsStore } from './services/general-settings.store';
@@ -189,6 +190,8 @@ export const GENERAL_SETTINGS_ROUTES: Routes = [
       {
         path: 'notificaciones',
         title: 'Notificaciones - Configuración General',
+        // Flow drafts are saved per flow: leaving asks before dropping them.
+        canDeactivate: [() => inject(GeneralSettingsStore).confirmDiscardFlowDrafts()],
         loadComponent: () =>
           import('./pages/notifications-settings.page').then(
             (c) => c.NotificationsSettingsPage,

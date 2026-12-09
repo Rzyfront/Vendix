@@ -95,6 +95,22 @@ export interface TemplateDispatchRequest {
    */
   required_tokens?: readonly string[];
   /**
+   * «Enviar prueba» of the notification flows: the person asking gets it on
+   * their own (unverified) phone. Consent rules still apply: a MARKETING
+   * template needs the explicit opt-in of that number. The WhatsApp message
+   * is recorded as an automatic test (`origin_key: notification_flow_test`),
+   * never tied to a customer.
+   */
+  test?: boolean;
+  /**
+   * WhatsApp: a link button bound to data the recipient lacks is not sent
+   * (`reason: 'missing_link_value'`) instead of carrying the fallback phrase
+   * in its URL. Only for templates assigned from the notification flows
+   * (`notification_flow` scope, new with QUI-1196): an assignment that
+   * existed before keeps sending as it did (§7.1).
+   */
+  strict_links?: boolean;
+  /**
    * QUI-1198: overrides of the inbox record of an email send (a flow node
    * sets `origin: 'flow'` and the flow name). The store is always `storeId`.
    * `false`: internal email (store staff), not recorded.

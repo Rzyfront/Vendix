@@ -495,11 +495,12 @@ export class WorkflowOutboxDispatcher {
         data: { payload: { ...row.payload, delivered } },
       });
 
-    for (const userId of users) {
-      if (delivered.in_app.includes(userId)) continue;
-      await this.notifications.sendToUser(
+    // One notice for everyone still pending: the flow copies get it once (S8.4).
+    const pending = users.filter((userId) => !delivered.in_app.includes(userId));
+    if (pending.length > 0) {
+      await this.notifications.sendToUsers(
         row.store_id,
-        userId,
+        pending,
         NOTIFICATION_TYPE,
         payload.title,
         payload.message,
@@ -509,7 +510,7 @@ export class WorkflowOutboxDispatcher {
           url: `/admin/workflows/instances/${instance.id}`,
         },
       );
-      delivered.in_app.push(userId);
+      delivered.in_app.push(...pending);
     }
     await save();
 

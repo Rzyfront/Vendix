@@ -1,4 +1,4 @@
-import { NotificationRecipientsService } from './notification-recipients.service';
+import { NotificationRecipientsService, STORE_ADMIN_ROLE_NAMES } from './notification-recipients.service';
 
 const STORE_ID = 10;
 const ORG_ID = 1;
@@ -109,5 +109,82 @@ describe('NotificationRecipientsService.classify', () => {
     const { service, storeUsersFindMany } = build([user(1)]);
     expect((await service.classify(STORE_ID, [])).size).toBe(0);
     expect(storeUsersFindMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('NotificationRecipientsService.userIdsByRoles (QUI-1196)', () => {
+  function buildRoles(assignments: { user_id: number | null }[]) {
+    const userRolesFindMany = jest.fn().mockResolvedValue(assignments);
+    const prisma = { user_roles: { findMany: userRolesFindMany } } as any;
+    return { service: new NotificationRecipientsService(prisma), userRolesFindMany };
+  }
+
+  // r20 H2: a role of the whole organization (`store_id` null) only counts
+  // for a user of the store's organization, same rule as `classify`.
+  const scope = {
+    OR: [
+      { store_id: STORE_ID },
+      { store_id: null, users: { organizations: { stores: { some: { id: STORE_ID } } } } },
+    ],
+    users: { store_users: { some: { store_id: STORE_ID } } },
+  };
+
+  it('busca solo asignaciones de esos roles que aplican a ESA tienda y con vínculo a ella', async () => {
+    const { service, userRolesFindMany } = buildRoles([{ user_id: 4 }, { user_id: 4 }, { user_id: 9 }, { user_id: null }]);
+    expect(await service.userIdsByRoles(STORE_ID, [3, 3, 5])).toEqual([4, 9]);
+    expect(userRolesFindMany).toHaveBeenCalledWith({
+      where: { role_id: { in: [3, 5] }, ...scope },
+      select: { user_id: true },
+    });
+  });
+
+  it('r20 H2: los administradores siguen la misma regla de tienda y organización', async () => {
+    const { service, userRolesFindMany } = buildRoles([{ user_id: 7 }]);
+    expect(await service.adminUserIds(STORE_ID)).toEqual([7]);
+    expect(userRolesFindMany).toHaveBeenCalledWith({
+      where: { roles: { name: { in: [...STORE_ADMIN_ROLE_NAMES] } }, ...scope },
+      select: { user_id: true },
+    });
+  });
+
+  it('r20 H4: reutiliza la respuesta por tienda y roles durante un momento; una lectura fallida no se reutiliza', async () => {
+    const { service, userRolesFindMany } = buildRoles([{ user_id: 4 }]);
+    expect(await service.userIdsByRoles(STORE_ID, [5, 3])).toEqual([4]);
+    expect(await service.userIdsByRoles(STORE_ID, [3, 5])).toEqual([4]);
+    expect(userRolesFindMany).toHaveBeenCalledTimes(1);
+    await service.userIdsByRoles(STORE_ID + 1, [3, 5]);
+    expect(userRolesFindMany).toHaveBeenCalledTimes(2);
+
+    userRolesFindMany.mockReset();
+    userRolesFindMany.mockRejectedValueOnce(new Error('db down')).mockResolvedValueOnce([{ user_id: 9 }]);
+    await expect(service.userIdsByRoles(STORE_ID, [7])).rejects.toThrow('db down');
+    expect(await service.userIdsByRoles(STORE_ID, [7])).toEqual([9]);
+    expect(userRolesFindMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('sin roles válidos no consulta', async () => {
+    const { service, userRolesFindMany } = buildRoles([]);
+    expect(await service.userIdsByRoles(STORE_ID, [0, -2])).toEqual([]);
+    expect(userRolesFindMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('NotificationRecipientsService.staffUserIds (QUI-1196)', () => {
+  it('busca solo vínculos de ESA tienda con algún rol que no sea cliente, sin repetidos', async () => {
+    const storeUsersFindMany = jest
+      .fn()
+      .mockResolvedValue([{ user_id: 4 }, { user_id: 4 }, { user_id: 9 }]);
+    const service = new NotificationRecipientsService({
+      store_users: { findMany: storeUsersFindMany },
+    } as any);
+
+    expect(await service.staffUserIds(STORE_ID)).toEqual([4, 9]);
+    expect(storeUsersFindMany).toHaveBeenCalledWith({
+      where: {
+        store_id: STORE_ID,
+        user: { user_roles: { some: { roles: { name: { not: 'customer' } } } } },
+      },
+      select: { user_id: true },
+    });
   });
 });

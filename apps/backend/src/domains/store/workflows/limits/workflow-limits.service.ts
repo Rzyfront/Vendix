@@ -225,7 +225,13 @@ export class WorkflowLimitsService {
         intake
           ? 'Los formularios públicos y las entradas externas no reciben solicitudes hasta el próximo mes. Mejora tu plan para retomarlas.'
           : 'Las solicitudes que se inician solas (por evento, horario, correo o fecha) no arrancan hasta el próximo mes. Mejora tu plan para retomarlas.',
-        { kind: 'workflow_plan_limit', metric: use.metric, period: use.period, url: WORKFLOW_USAGE_URL },
+        {
+          kind: 'workflow_plan_limit',
+          flow_variant: 'usage_alert',
+          metric: use.metric,
+          period: use.period,
+          url: WORKFLOW_USAGE_URL,
+        },
       );
     } catch (e) {
       this.logger.warn(`Plan limit notice of store ${storeId} failed: ${(e as Error)?.message}`);

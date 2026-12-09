@@ -1,3 +1,4 @@
+import { INSTALLMENT_OVERDUE_STAFF_FAILED } from '../../../jobs/credit-installment-overdue.job';
 import { NotificationsEventsListener } from './notifications-events.listener';
 import { AppointmentQueueService } from '../reservations/appointment-queue/appointment-queue.service';
 
@@ -5,6 +6,7 @@ describe('NotificationsEventsListener — appointment redesign handlers', () => 
   function buildListener() {
     const notificationsService = {
       createAndBroadcast: jest.fn().mockResolvedValue({}),
+      sendToUser: jest.fn().mockResolvedValue({}),
     } as any;
     const globalPrisma = {} as any;
     const emailService = {} as any;
@@ -39,6 +41,31 @@ describe('NotificationsEventsListener — appointment redesign handlers', () => 
       eventEmitter,
     };
   }
+
+  it('the customer withdrawing a reschedule request tells the team under its own staff flow (variant staff)', async () => {
+    const { listener, notificationsService } = buildListener();
+    const event = { store_id: 1, booking_id: 42, booking_number: 'BKG-1', request_id: 7, customer_id: 30 };
+    await listener.handleBookingRescheduleCancelled({ ...event, cancelled_by_user_id: null });
+    await listener.handleBookingRescheduleCancelled({ ...event, cancelled_by_user_id: 30 });
+    expect(notificationsService.sendToUser).toHaveBeenCalledTimes(2);
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledTimes(2);
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+      1,
+      'booking_reschedule_cancelled',
+      'Solicitud de reprogramación retirada',
+      expect.stringContaining('BKG-1'),
+      expect.objectContaining({ booking_id: 42, request_id: 7, flow_variant: 'staff', route: '/admin/reservations' }),
+    );
+  });
+
+  it('a reschedule request withdrawn by the team itself does not tell the team', async () => {
+    const { listener, notificationsService } = buildListener();
+    await listener.handleBookingRescheduleCancelled({
+      store_id: 1, booking_id: 42, booking_number: 'BKG-1', request_id: 7, customer_id: 30, cancelled_by_user_id: 99,
+    });
+    expect(notificationsService.sendToUser).toHaveBeenCalledTimes(1);
+    expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+  });
 
   it('handleAppointmentUpcoming emits appointment_upcoming with the right payload', async () => {
     const { listener, notificationsService } = buildListener();
@@ -483,6 +510,7 @@ describe('NotificationsEventsListener — comprobante de transferencia por confi
         amount: 400000,
         purpose: 'service_deposit',
         route: '/admin/reservations/payment-requests',
+        flow_variant: 'receipt_submitted',
       },
     );
   });
@@ -524,7 +552,11 @@ describe('NotificationsEventsListener — comprobante de reserva sin revisar (QU
         review_reminder_day: 2,
         submitted_at: '2026-12-03T10:00:00.000Z',
         route: '/admin/reservations/payment-requests',
+        flow_variant: 'receipt_submitted',
       },
+      // QUI-1196: the job runs every hour and dedupes by the bell row;
+      // with the bell off the stable key keeps the e-mail to one per day.
+      { dedupe_key: 'payment_review_reminder:70:2026-12-03T10:00:00.000Z:2' },
     );
   });
 });
@@ -667,6 +699,57 @@ describe('NotificationsEventsListener.handleBookingStarted — proveedor como us
   });
 });
 
+describe('NotificationsEventsListener.handleOrderCreated', () => {
+  function build() {
+    const notificationsService = {
+      createAndBroadcast: jest.fn().mockResolvedValue({}),
+    } as any;
+    const listener = new NotificationsEventsListener(
+      notificationsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      { deliver: jest.fn() } as any,
+    );
+    return { listener, notificationsService };
+  }
+
+  const event = { store_id: 1, order_id: 10, order_number: 'ORD-1', grand_total: 5000, currency: 'COP' };
+
+  it.each([
+    ['ecommerce', 'ecommerce'],
+    ['whatsapp', 'whatsapp'],
+    ['agent', 'agent'],
+  ])('QUI-1196: an order from %s goes through its channel flow, with the same text as before', async (channel, variant) => {
+    const { listener, notificationsService } = build();
+    await listener.handleOrderCreated({ ...event, channel } as any);
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+      1,
+      'new_order',
+      'Nueva Orden',
+      'Orden #ORD-1 por $5000 COP',
+      { order_id: 10, order_number: 'ORD-1', flow_variant: variant },
+    );
+  });
+
+  it.each([['pos'], ['marketplace'], [undefined]])(
+    'an order from %s keeps the base flow «Nuevas órdenes», as before',
+    async (channel) => {
+      const { listener, notificationsService } = build();
+      await listener.handleOrderCreated({ ...event, customer_name: 'Ana', channel } as any);
+      expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+        1,
+        'new_order',
+        'Nueva Orden',
+        'Orden #ORD-1 de Ana por $5000 COP',
+        { order_id: 10, order_number: 'ORD-1' },
+      );
+    },
+  );
+});
+
 describe('NotificationsEventsListener.handleOrderStatusChanged', () => {
   function build() {
     const notificationsService = {
@@ -711,6 +794,27 @@ describe('NotificationsEventsListener.handleOrderStatusChanged', () => {
       'Estado de Orden Actualizado',
       'Orden #SVC-1: created → finished',
       { order_id: 10, order_number: 'SVC-1' },
+    );
+  });
+
+  it.each([
+    ['cancelled', 'cancelled'],
+    ['refunded', 'refunded'],
+  ])('QUI-1196: a %s order goes through its own flow, with the same text as before', async (new_state, variant) => {
+    const { listener, notificationsService } = build();
+    await listener.handleOrderStatusChanged({
+      store_id: 1,
+      order_id: 10,
+      order_number: 'SVC-1',
+      old_state: 'processing',
+      new_state,
+    } as any);
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+      1,
+      'order_status_change',
+      'Estado de Orden Actualizado',
+      `Orden #SVC-1: processing → ${new_state}`,
+      { order_id: 10, order_number: 'SVC-1', flow_variant: variant },
     );
   });
 });
@@ -766,6 +870,7 @@ describe('NotificationsEventsListener — customer order notifications (QUI-854)
         order_number: 'ORD-77',
         new_state: 'shipped',
         audience: 'customer',
+        flow_variant: 'customer',
         route: '/account/orders/77',
       },
     );
@@ -843,6 +948,7 @@ describe('NotificationsEventsListener — customer order notifications (QUI-854)
         order_id: 77,
         order_number: 'ORD-77',
         audience: 'customer',
+        flow_variant: 'customer',
         route: '/account/orders/77',
       },
     );
@@ -902,7 +1008,7 @@ describe('NotificationsEventsListener — pago tardío sin cupo («el pago gana 
       'payment_received',
       'Pago recibido sin cupo',
       'Pago recibido de Ana Ruiz para Tour Cocora (2026-12-20 08:00), pero el cupo ya se ocupó: re-agéndalo o devuelve el dinero. Pedido ORD-300.',
-      { order_id: 300, order_number: 'ORD-300', booking_id: 12, booking_number: 'RSV-12', reason: 'late_payment_booking_unavailable' },
+      { order_id: 300, order_number: 'ORD-300', booking_id: 12, booking_number: 'RSV-12', reason: 'late_payment_booking_unavailable', flow_variant: 'late_payment' },
     );
 
     // A booking the team cancelled on purpose gets its own wording (#1512 r2 P1-1).
@@ -924,8 +1030,160 @@ describe('NotificationsEventsListener — pago tardío sin cupo («el pago gana 
       'payment_received',
       'Pago recibido de cita cancelada',
       'Pago recibido de Ana Ruiz para Tour Cocora (2026-12-20 08:00), pero la cita fue cancelada por el equipo: re-agéndala o devuelve el dinero. Pedido ORD-300.',
-      { order_id: 300, order_number: 'ORD-300', booking_id: 12, booking_number: 'RSV-12', reason: 'late_payment_booking_cancelled_by_team' },
+      { order_id: 300, order_number: 'ORD-300', booking_id: 12, booking_number: 'RSV-12', reason: 'late_payment_booking_cancelled_by_team', flow_variant: 'late_payment' },
     );
+  });
+});
+
+describe('NotificationsEventsListener — correos a clientes con su flujo (QUI-1196)', () => {
+  function build(sendDefault: boolean | null) {
+    const globalPrisma = {
+      users: {
+        findUnique: jest.fn().mockResolvedValue({ email: 'ana@shop.co', first_name: 'Ana', last_name: 'Ruiz' }),
+      },
+      stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) },
+    } as any;
+    const emailService = { sendEmail: jest.fn().mockResolvedValue({ success: true }) } as any;
+    const customerFlows =
+      sendDefault === null
+        ? undefined
+        : ({
+            send: jest.fn().mockResolvedValue({
+              send_default_email: sendDefault,
+              email: null,
+              whatsapp: null,
+            }),
+          } as any);
+    const listener = new NotificationsEventsListener(
+      {
+        createAndBroadcast: jest.fn().mockResolvedValue({}),
+        sendToUser: jest.fn().mockResolvedValue({}),
+      } as any,
+      globalPrisma,
+      emailService,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+      customerFlows,
+    );
+    jest.spyOn(listener as any, 'resolveFromForAction').mockResolvedValue(null);
+    jest.spyOn(listener as any, 'buildPublicFormUrl').mockResolvedValue('https://tienda.test/form/tok');
+    return { listener, emailService, customerFlows };
+  }
+
+  const approved = {
+    store_id: 7,
+    booking_id: 3,
+    booking_number: 'RES-3',
+    request_id: 1,
+    new_date: '2026-12-20',
+    new_start_time: '10:00',
+    new_end_time: '11:00',
+    customer_id: 9,
+    decision_reason: null,
+    decided_by_user_id: 2,
+  };
+  const rejected = { ...approved, decision_reason: 'Sin cupo' };
+  const submission = { store_id: 7, submission_id: 5, token: 'tok', booking_id: 3, customer_id: 9 };
+
+  it('reprogramación aprobada: pregunta a su flujo con la reserva y manda el correo de siempre', async () => {
+    const { listener, emailService, customerFlows } = build(true);
+    await listener.handleBookingRescheduleApproved(approved);
+    expect(customerFlows.send).toHaveBeenCalledWith({
+      storeId: 7,
+      flow_key: 'booking_reschedule_approved',
+      recipient: { customer_id: 9, email: 'ana@shop.co' },
+      context: { customer_id: 9, booking_id: 3 },
+    });
+    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('flujo apagado o plantilla enviada: sin el correo de siempre', async () => {
+    const off = build(false);
+    await off.listener.handleBookingRescheduleApproved(approved);
+    await off.listener.handleBookingRescheduleRejected(rejected);
+    await off.listener.handleSubmissionCreated(submission);
+    expect(off.customerFlows.send.mock.calls.map(([call]: any[]) => call.flow_key)).toEqual([
+      'booking_reschedule_approved',
+      'booking_reschedule_rejected',
+      'data_collection_form',
+    ]);
+    expect(off.emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('formulario de preconsulta encendido: sale el correo con el enlace', async () => {
+    const { listener, emailService } = build(true);
+    await listener.handleSubmissionCreated(submission);
+    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+    expect(emailService.sendEmail.mock.calls[0][2]).toContain('https://tienda.test/form/tok');
+  });
+
+  it('formulario de preconsulta: el enlace viaja como variable obligatoria del flujo', async () => {
+    const { listener, customerFlows } = build(true);
+    await listener.handleSubmissionCreated(submission);
+    expect(customerFlows.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flow_key: 'data_collection_form',
+        context: expect.objectContaining({
+          extra: { data_collection: { form_url: 'https://tienda.test/form/tok' } },
+        }),
+      }),
+    );
+  });
+
+  it('r20 H10: cliente sin correo: el formulario pasa igual por su remitente (WhatsApp), sin el correo de siempre', async () => {
+    const { listener, emailService, customerFlows } = build(true);
+    (listener as any).global_prisma.users.findUnique.mockResolvedValue({ email: null, first_name: 'Ana', last_name: 'Ruiz' });
+    await listener.handleSubmissionCreated(submission);
+    expect(customerFlows.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flow_key: 'data_collection_form',
+        recipient: { customer_id: 9, email: null },
+      }),
+    );
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('sin el módulo de flujos (cableado antiguo) los correos salen como antes', async () => {
+    const { listener, emailService } = build(null);
+    await listener.handleBookingRescheduleRejected(rejected);
+    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
+  });
+});
+
+// QUI-1196 (S8.4): the copies the store chose for the flow get one notice per
+// order, not one per carrier.
+describe('NotificationsEventsListener.handleOrderAwaitingCarrier', () => {
+  it('avisa a todos los repartidores en una sola llamada', async () => {
+    const notificationsService = {
+      sendToUsers: jest.fn().mockResolvedValue([]),
+      createAndBroadcast: jest.fn().mockResolvedValue({}),
+    } as any;
+    const globalPrisma = {
+      store_users: { findMany: jest.fn().mockResolvedValue([{ user_id: 11 }, { user_id: 12 }]) },
+      orders: { findUnique: jest.fn().mockResolvedValue({ order_number: 'ORD-7' }) },
+    } as any;
+    const listener = new NotificationsEventsListener(
+      notificationsService,
+      globalPrisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      { deliver: jest.fn() } as any,
+    );
+    await listener.handleOrderAwaitingCarrier({ order_id: 7, store_id: 1 });
+    expect(notificationsService.sendToUsers).toHaveBeenCalledTimes(1);
+    expect(notificationsService.sendToUsers).toHaveBeenCalledWith(
+      1,
+      [11, 12],
+      'order_awaiting_carrier',
+      'Pedido disponible para reparto',
+      'El pedido #ORD-7 está disponible para tomar',
+      expect.objectContaining({ order_id: 7 }),
+    );
+    expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
   });
 });
 
@@ -993,48 +1251,45 @@ describe('NotificationsEventsListener — pago rechazado (QUI-1197)', () => {
   });
 });
 
-describe('NotificationsEventsListener.handleSubmissionCreated — preconsulta (QUI-1198 r8 H2)', () => {
-  it('records the email in the inbox without its body: the form link carries the access token', async () => {
-    const globalPrisma = {
-      users: {
-        findUnique: jest.fn().mockResolvedValue({ email: 'cliente@example.com', first_name: 'Ana', last_name: '' }),
-      },
-      stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Clínica Sol' }) },
-      domain_settings: { findFirst: jest.fn().mockResolvedValue({ hostname: 'sol.example.com' }) },
-    } as any;
-    const emailService = { sendEmail: jest.fn().mockResolvedValue({ success: true }) } as any;
-    const listener = new NotificationsEventsListener(
-      { createAndBroadcast: jest.fn().mockResolvedValue({}) } as any,
-      globalPrisma,
-      emailService,
+describe('NotificationsEventsListener — cuota vencida', () => {
+  const overdue = (audiences?: { staff: boolean; customer: boolean }) => ({
+    store_id: 3,
+    credit_id: 41,
+    credit_number: 'ORD-41',
+    installment_id: 1,
+    installment_number: 1,
+    customer_id: 9,
+    amount: 1500.5,
+    due_date: new Date('2026-12-07T00:00:00Z'),
+    ...(audiences && { audiences }),
+  });
+  const build = (createAndBroadcast: jest.Mock) =>
+    new NotificationsEventsListener(
+      { createAndBroadcast } as any,
+      {} as any,
+      {} as any,
       {} as any,
       {} as any,
       { emit: jest.fn() } as any,
       {} as any,
     );
-    jest.spyOn(listener as any, 'resolveFromForAction').mockResolvedValue(null);
 
-    await listener.handleSubmissionCreated({
-      store_id: 4,
-      submission_id: 9,
-      token: 'tok-secreto',
-      booking_id: 12,
-      customer_id: 33,
-    });
+  it('desde el job: si la campana no se escribe, lo dice para que el job libere la reserva', async () => {
+    const createAndBroadcast = jest.fn().mockRejectedValue(new Error('db down'));
+    const result = await build(createAndBroadcast).handleInstallmentOverdue(overdue({ staff: true, customer: false }));
+    expect(result).toBe(INSTALLMENT_OVERDUE_STAFF_FAILED);
+    expect(createAndBroadcast.mock.calls[0][5]).toEqual({ rethrow: true });
+  });
 
-    expect(emailService.sendEmail).toHaveBeenCalledTimes(1);
-    const [to, , html, , , options] = emailService.sendEmail.mock.calls[0];
-    expect(to).toBe('cliente@example.com');
-    expect(html).toContain('https://sol.example.com/preconsulta/tok-secreto');
-    expect(options).toEqual({
-      outbound_log: {
-        store_id: 4,
-        origin: 'notification',
-        origin_key: 'data_collection_form',
-        customer_id: 33,
-        protected_content: true,
-        business_ref: { type: 'booking', id: 12 },
-      },
-    });
+  it('desde el job: con el aviso escrito no devuelve nada', async () => {
+    const createAndBroadcast = jest.fn().mockResolvedValue(null);
+    const result = await build(createAndBroadcast).handleInstallmentOverdue(overdue({ staff: true, customer: false }));
+    expect(result).toBeUndefined();
+  });
+
+  it('sin el job (otro emisor): no pide relanzar, como antes', async () => {
+    const createAndBroadcast = jest.fn().mockResolvedValue({});
+    await build(createAndBroadcast).handleInstallmentOverdue(overdue());
+    expect(createAndBroadcast.mock.calls[0][5]).toEqual({ rethrow: false });
   });
 });

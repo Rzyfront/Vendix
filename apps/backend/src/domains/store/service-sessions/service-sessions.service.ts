@@ -38,6 +38,7 @@ import {
   writeDepositBudget,
 } from './utils/session-deposit.util';
 import { ModuleRef } from '@nestjs/core';
+import { CustomerFlowSenderService } from '../template-flows/customer-flow-sender.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { ServiceDepositsService, isDepositAdvancePayment } from '../service-deposits/service-deposits.service';
 import type { ServiceDepositPaymentReceived, ServiceDepositReceivedEvent, ServiceDepositRefundedEvent } from '../service-deposits/service-deposits.service';
@@ -225,6 +226,16 @@ function walkInPlannedEnd(plannedEndAt: string | undefined, durationMinutes: num
 /** Account order figures the settlement plan reads. */
 type SettlementOrderInput = { grand_total: Prisma.Decimal; tip_amount: Prisma.Decimal | null; total_paid?: Prisma.Decimal | null; order_items: Array<{ service_line_kind: string | null; cancelled_at: Date | null; final_unit_price: Prisma.Decimal; quantity: number }> };
 
+/** QUI-1198: the private access link is not stored (protected content). */
+function serviceSessionLinkOutboundLog(storeId: number) {
+  return {
+    store_id: storeId,
+    origin: 'notification' as const,
+    origin_key: 'service_session_link',
+    protected_content: true,
+  };
+}
+
 @Injectable()
 export class ServiceSessionsService {
   private readonly logger = new Logger(ServiceSessionsService.name);
@@ -247,6 +258,8 @@ export class ServiceSessionsService {
     private readonly orderFlow: OrderFlowService,
     private readonly eventEmitter: EventEmitter2,
     private readonly moduleRef: ModuleRef,
+    // QUI-1196: the store may send the access link with its own template.
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   /**
@@ -1241,33 +1254,40 @@ export class ServiceSessionsService {
       await this.prisma.service_session_email_deliveries.updateMany({ where: { id: delivery.id, store_id: storeId }, data: { status: 'failed', last_error: 'No active ecommerce domain', updated_at: new Date() } });
       return 'failed';
     }
-    const store = await this.prisma.stores.findFirst({ where: { id: storeId }, select: { name: true } });
-    const name = store?.name || 'el servicio técnico';
-    const ordersUrl = `${new URL(url).origin}/account/orders`;
-    const safeName = name.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
-    let result: Awaited<ReturnType<EmailService['sendEmail']>>;
+    // QUI-1196 (D39): a store template of «Acceso a la sesión de servicio»
+    // that carries {{service_session.url}} replaces the default email; any
+    // other template, or none, keeps it. The booking of the session and its
+    // customer fill the `booking.*` and `customer.*` tokens the flow offers.
+    // If the template path cannot be read, the default email still goes out:
+    // the delivery never stays in `sending` waiting for the reconciliation.
+    let templated: Awaited<ReturnType<CustomerFlowSenderService['send']>> | null = null;
     try {
-      result = await this.email.sendEmail(
-      delivery.recipient,
-      `Seguimiento de tu servicio en ${name}`,
-      `<p>Tu atención en <strong>${safeName}</strong> ya está en curso.</p><p><a href="${url}">Consultar progreso y aprobar cambios</a></p><p>Si tienes cuenta en la tienda, también la ves en <a href="${ordersUrl}">Mis pedidos</a> al iniciar sesión.</p><p>Este enlace es privado y temporal. No lo compartas con otras personas.</p>`,
-      `Tu atención en ${name} ya está en curso. Consulta el progreso y aprueba cambios en: ${url}\nSi tienes cuenta, también la ves en Mis pedidos: ${ordersUrl}\nEste enlace es privado y temporal.`,
-      undefined,
-      {
-        // QUI-1198: the private access link is not stored (protected content).
-        outbound_log: {
-          store_id: storeId,
-          origin: 'notification',
-          origin_key: 'service_session_link',
-          protected_content: true,
+      const session = await this.prisma.service_sessions.findFirst({
+        where: { id: issued.id, store_id: storeId },
+        select: { booking_id: true, booking: { select: { customer_id: true } } },
+      });
+      templated = await this.customerFlows.send({
+        storeId,
+        flow_key: 'service_session_link',
+        recipient: { email: delivery.recipient },
+        context: {
+          customer_id: session?.booking?.customer_id ?? null,
+          booking_id: session?.booking_id ?? null,
+          extra: { service_session: { url } },
         },
-      },
-      );
+        outbound_log: { origin: 'notification', origin_key: 'service_session_link', protected_content: true },
+      });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Email provider failed';
-      this.logger.warn(`Service-session email delivery failed (store ${storeId}, session ${issued.id}); token and recipient omitted.`);
-      await this.prisma.service_session_email_deliveries.updateMany({ where: { id: delivery.id, store_id: storeId, status: 'sending' }, data: { status: 'failed', last_error: message.slice(0, 500), updated_at: new Date() } });
-      return 'failed';
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Service-session template lookup failed (store ${storeId}, session ${issued.id}): ${message}; default email sent.`);
+    }
+    let result: Awaited<ReturnType<EmailService['sendEmail']>>;
+    if (templated?.email?.sent) {
+      result = { success: true, messageId: templated.email.provider_message_id };
+    } else {
+      const sent = await this.sendDefaultAccessEmail(storeId, issued.id, delivery, url);
+      if (!sent) return 'failed';
+      result = sent;
     }
     if (!result.success) this.logger.warn(`Service-session email provider returned failure (store ${storeId}, session ${issued.id}); token and recipient omitted.`);
     await this.prisma.service_session_email_deliveries.updateMany({
@@ -1275,6 +1295,37 @@ export class ServiceSessionsService {
       data: { status: result.success ? 'sent' : 'failed', provider_message_id: result.messageId ?? null, last_error: result.success ? null : (result.error || 'Email provider failed').slice(0, 500), sent_at: result.success ? new Date() : null, updated_at: new Date() },
     });
     return result.success ? 'sent' : 'failed';
+  }
+
+  /**
+   * Default access email of the session. `null` when the provider threw: the
+   * delivery is already marked failed.
+   */
+  private async sendDefaultAccessEmail(
+    storeId: number,
+    sessionId: number,
+    delivery: { id: number; recipient: string },
+    url: string,
+  ): Promise<Awaited<ReturnType<EmailService['sendEmail']>> | null> {
+    const store = await this.prisma.stores.findFirst({ where: { id: storeId }, select: { name: true } });
+    const name = store?.name || 'el servicio técnico';
+    const ordersUrl = `${new URL(url).origin}/account/orders`;
+    const safeName = name.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
+    try {
+      return await this.email.sendEmail(
+      delivery.recipient,
+      `Seguimiento de tu servicio en ${name}`,
+      `<p>Tu atención en <strong>${safeName}</strong> ya está en curso.</p><p><a href="${url}">Consultar progreso y aprobar cambios</a></p><p>Si tienes cuenta en la tienda, también la ves en <a href="${ordersUrl}">Mis pedidos</a> al iniciar sesión.</p><p>Este enlace es privado y temporal. No lo compartas con otras personas.</p>`,
+      `Tu atención en ${name} ya está en curso. Consulta el progreso y aprueba cambios en: ${url}\nSi tienes cuenta, también la ves en Mis pedidos: ${ordersUrl}\nEste enlace es privado y temporal.`,
+      undefined,
+      { outbound_log: serviceSessionLinkOutboundLog(storeId) },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Email provider failed';
+      this.logger.warn(`Service-session email delivery failed (store ${storeId}, session ${sessionId}); token and recipient omitted.`);
+      await this.prisma.service_session_email_deliveries.updateMany({ where: { id: delivery.id, store_id: storeId, status: 'sending' }, data: { status: 'failed', last_error: message.slice(0, 500), updated_at: new Date() } });
+      return null;
+    }
   }
 
   async reissueAccessLink(id: number, dto: ReissueServiceSessionLinkDto) {

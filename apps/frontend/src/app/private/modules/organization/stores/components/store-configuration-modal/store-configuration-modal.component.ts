@@ -1,5 +1,6 @@
 import {Component, inject, OnInit, OnChanges, SimpleChanges, input, output, model, signal, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { changedSettingKeys } from './changed-settings';
 import { CommonModule } from '@angular/common';
 import { ReactiveFormsModule } from '@angular/forms';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -236,8 +237,28 @@ import { OrganizationStoreSettingsService } from '../../services/organization-st
                   </h3>
                   <app-notifications-settings-form
                     [settings]="settings().notifications"
+                    [teamNoticesOnPage]="false"
                     (settingsChange)="onSectionChange('notifications', $event)"
                   />
+                  <div
+                    class="mt-6 flex flex-col gap-3 rounded-lg border border-border bg-surface-secondary p-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <p class="text-sm text-text-secondary">
+                      Los avisos uno por uno (stock bajo, cuentas por pagar,
+                      tareas y el resto) se encienden, se apagan y se dirigen
+                      desde el panel de la tienda, en Configuración,
+                      Notificaciones.
+                    </p>
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      (clicked)="goToStoreNotifications()"
+                      [disabled]="isSaving()"
+                    >
+                      <app-icon slot="icon" name="external-link" size="16" class="mr-2"></app-icon>
+                      Ir al panel de la tienda
+                    </app-button>
+                  </div>
                 </div>
               </div>
             }
@@ -386,6 +407,8 @@ export class StoreConfigurationModalComponent
   readonly storeName = model<string>('');
   readonly isOpenChange = output<boolean>();
   readonly settingsSaved = output<SettingsSavedEvent>();
+  /** Asks the parent to open the store panel, where per-flow notices live. */
+  readonly openStoreNotifications = output<() => void>();
 
   private settings_service = inject(OrganizationStoreSettingsService);
   private toast_service = inject(ToastService);
@@ -396,6 +419,17 @@ export class StoreConfigurationModalComponent
   readonly isLoading = signal(false);
   readonly isSaving = signal(false);
   readonly hasUnsavedChanges = signal(false);
+  /**
+   * Sections changed in this modal: only those are sent, so a setting a
+   * notice flow saved meanwhile (`notifications.low_stock_alerts`) is not
+   * reverted by a copy read before (QUI-1196).
+   */
+  private readonly dirtySections = new Set<keyof StoreSettings>();
+  /**
+   * Settings as last read or saved: inside a changed section only the keys
+   * that differ from it are sent.
+   */
+  private readSettings: StoreSettings = {} as StoreSettings;
   readonly lastSaved = signal<Date | null>(null);
 
   // Tabs del modal
@@ -509,6 +543,8 @@ export class StoreConfigurationModalComponent
           } else {
             this.settings.set({ ...this.defaultSettings });
           }
+          this.readSettings = this.settings();
+          this.dirtySections.clear();
           this.isLoading.set(false);
           this.hasUnsavedChanges.set(false);
         },
@@ -516,6 +552,7 @@ export class StoreConfigurationModalComponent
           console.error('Error loading settings:', error);
           this.toast_service.error('Error cargando configuración');
           this.settings.set({ ...this.defaultSettings });
+          this.readSettings = this.settings();
           this.isLoading.set(false);
         },
       });
@@ -526,6 +563,7 @@ export class StoreConfigurationModalComponent
       ...s,
       [section]: { ...newSettings },
     }));
+    this.dirtySections.add(section);
     this.hasUnsavedChanges.set(true);
     this.lastSaved.set(null);
   }
@@ -539,8 +577,13 @@ export class StoreConfigurationModalComponent
     if (!storeId) return;
 
     this.isSaving.set(true);
+    const changed = changedSettingKeys(
+      this.readSettings as unknown as Record<string, unknown>,
+      this.settings() as unknown as Record<string, unknown>,
+      this.dirtySections,
+    ) as Partial<StoreSettings>;
     this.settings_service
-      .saveSettingsNow(storeId, this.settings())
+      .saveSettingsNow(storeId, changed)
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (response: ApiResponse<StoreSettings>) => {
           if (response.data) {
@@ -549,6 +592,8 @@ export class StoreConfigurationModalComponent
               this.storeName.set(response.data.app.name);
             }
           }
+          this.readSettings = this.settings();
+          this.dirtySections.clear();
           this.isSaving.set(false);
           this.hasUnsavedChanges.set(false);
           this.lastSaved.set(new Date());
@@ -625,12 +670,14 @@ export class StoreConfigurationModalComponent
         .resetToDefault(storeId)
         .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
           next: (response: ApiResponse<StoreSettings>) => {
+            this.dirtySections.clear();
             if (response.data) {
               this.settings.set(response.data);
               if (response.data.app?.name) {
                 this.storeName.set(response.data.app.name);
               }
             }
+            this.readSettings = this.settings();
             this.isLoading.set(false);
             this.hasUnsavedChanges.set(false);
             this.lastSaved.set(new Date());
@@ -713,6 +760,29 @@ export class StoreConfigurationModalComponent
     this.activeTabId.set('general');
     this.hasUnsavedChanges.set(false);
     this.lastSaved.set(null);
+  }
+
+  /** Closes the modal (same unsaved-changes guard as Cancel) and hands off to the store panel. */
+  async goToStoreNotifications(): Promise<void> {
+    if (this.hasUnsavedChanges()) {
+      const confirmed = await this.dialog_service.confirm(
+        {
+          title: 'Cambios Sin Guardar',
+          message:
+            'Tienes cambios sin guardar. ¿Deseas ir al panel de la tienda sin guardarlos?',
+          confirmText: 'Ir sin guardar',
+          cancelText: 'Seguir editando',
+          confirmVariant: 'danger',
+        },
+        { size: 'md' },
+      );
+      if (!confirmed) return;
+    }
+    this.openStoreNotifications.emit(() => {
+      this.activeTabId.set('general');
+      this.hasUnsavedChanges.set(false);
+      this.lastSaved.set(null);
+    });
   }
 
 }

@@ -3,7 +3,8 @@ import { OnEvent } from '@nestjs/event-emitter';
 import type Redis from 'ioredis';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
-import { TemplateDispatchService } from '../template-dispatch.service';
+import { CustomerFlowSenderService } from '../customer-flow-sender.service';
+import { PRODUCT_TEMPLATES_FLOW } from '../../notifications/flows/notification-flow-catalog';
 
 const IDEMPOTENCY_TTL_SECONDS = 30 * 24 * 60 * 60;
 
@@ -25,7 +26,7 @@ export class TemplateFlowBookingListener {
 
   constructor(
     private readonly prisma: GlobalPrismaService,
-    private readonly dispatch: TemplateDispatchService,
+    private readonly customerFlows: CustomerFlowSenderService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
   ) {}
 
@@ -49,10 +50,11 @@ export class TemplateFlowBookingListener {
       });
       if (!enabled) return;
       if (!(await this.claim(`tpl-flow:${storeId}:booking:${event.booking_id}`))) return;
-      await this.dispatch.dispatchAssigned({
+      // Through the flow «Producto o servicio adquirido».
+      await this.customerFlows.send({
         storeId,
-        scope: 'product',
-        scopeRef: booking.product_id,
+        flow_key: PRODUCT_TEMPLATES_FLOW.key,
+        product_id: booking.product_id,
         recipient: { customer_id: booking.customer_id },
         context: {
           booking_id: event.booking_id,

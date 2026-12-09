@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
+import { CustomerFlowSenderService } from '../store/template-flows/customer-flow-sender.service';
 import { GlobalPrismaService as PrismaService } from '../../prisma/services/global-prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -185,6 +186,13 @@ describe('AuthService.login — aliado API (S14)', () => {
         {
           provide: ConcurrentSessionsService,
           useValue: mockConcurrentSessions,
+        },
+        // The customer welcome asks its flow first; as a store without configuration.
+        {
+          provide: CustomerFlowSenderService,
+          useValue: {
+            send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }),
+          },
         },
       ],
     }).compile();

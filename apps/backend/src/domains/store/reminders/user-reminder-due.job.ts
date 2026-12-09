@@ -10,6 +10,7 @@ import {
   resolveStoreTimezone,
 } from '../../../common/utils/store-timezone.util';
 import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationFlowPolicyService } from '../notifications/flows/notification-flow-policy.service';
 import { ReminderLinkType } from './dto/reminders.dto';
 import {
   canOpenLink,
@@ -63,6 +64,9 @@ interface NoticeTarget {
  *
  * The notice opens the linked record when it still exists in the store and
  * the owner may read its module; otherwise it opens the Bitácora.
+ *
+ * QUI-1196: the store flow `reminder_due` decides both channels. Flow off =
+ * nothing (the claim stays, nothing to retry); its e-mail off = bell only.
  */
 @Injectable()
 export class UserReminderDueJob {
@@ -73,6 +77,7 @@ export class UserReminderDueJob {
     private readonly prisma: GlobalPrismaService,
     private readonly notifications: NotificationsService,
     private readonly email: EmailService,
+    private readonly flow_policy: NotificationFlowPolicyService,
   ) {}
 
   @Cron('* * * * *')
@@ -135,14 +140,15 @@ export class UserReminderDueJob {
         { kind: 'user_reminder', reminder_id: reminder.id, url: target.url },
       );
       if (result?.status === 'skipped') {
-        // The owner is no longer a member of the store: nothing to retry.
-        // Keep the claim so the reminder is not picked up again every minute.
+        // The owner is no longer a member of the store, or the store turned
+        // the flow off: nothing to retry. Keep the claim so the reminder is
+        // not picked up again every minute.
         this.logger.debug(
-          `Reminder ${reminder.id} skipped: user ${reminder.user_id} is not a member of store ${reminder.store_id}`,
+          `Reminder ${reminder.id} skipped for user ${reminder.user_id} in store ${reminder.store_id}: ${result.reason}`,
         );
         continue;
       }
-      if (!result?.notification) {
+      if (!result || result.status === 'failed') {
         // The dispatcher swallows its errors (failed/null): release this
         // run's claim (only if still ours) so the next run retries it.
         await this.prisma.user_reminders.updateMany({
@@ -199,6 +205,8 @@ export class UserReminderDueJob {
   /** E-mail to the owner, at most once (the row is already claimed). Never throws. */
   private async sendEmail(reminder: DueReminder, target: NoticeTarget): Promise<void> {
     try {
+      const flow = await this.flow_policy.resolveFlow(reminder.store_id, 'reminder_due');
+      if (!flow.email_enabled) return;
       const [user, store, adminDomain] = await Promise.all([
         this.prisma.users.findUnique({
           where: { id: reminder.user_id },

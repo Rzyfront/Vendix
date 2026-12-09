@@ -10,9 +10,9 @@ import {
 import { NotificationsPushService } from './notifications-push.service';
 import { NotificationEmailService } from './notification-email.service';
 import { NotificationRecipientsService } from './notification-recipients.service';
+import { acquireNotificationTestSlot } from './notification-test-cooldown';
 
-/** Entre dos pruebas del mismo usuario en la misma tienda. */
-export const NOTIFICATION_TEST_COOLDOWN_MS = 30_000;
+export { NOTIFICATION_TEST_COOLDOWN_MS } from './notification-test-cooldown';
 export const MY_NOTIFICATIONS_ROUTE = '/admin/my-notifications';
 
 export interface MyNotificationsView {
@@ -151,28 +151,13 @@ export class MyNotificationsService {
     }
   }
 
-  /**
-   * One test per store and user every 30 s, shared by every API replica
-   * through Redis (`SET NX PX`). If Redis is unreachable, falls back to this
-   * process' memory so the button keeps working.
-   */
-  private async acquireTestSlot(store_id: number, user_id: number, now: number): Promise<boolean> {
-    const key = `${store_id}:${user_id}`;
-    try {
-      const ok = await this.redis.set(
-        `notifications:test:${key}`,
-        String(now),
-        'PX',
-        NOTIFICATION_TEST_COOLDOWN_MS,
-        'NX',
-      );
-      return ok === 'OK';
-    } catch (error) {
-      this.logger.warn(`Test cooldown falls back to memory: ${(error as Error)?.message}`);
-      const last = this.lastTest.get(key);
-      if (last !== undefined && now - last < NOTIFICATION_TEST_COOLDOWN_MS) return false;
-      this.lastTest.set(key, now);
-      return true;
-    }
+  private acquireTestSlot(store_id: number, user_id: number, now: number): Promise<boolean> {
+    return acquireNotificationTestSlot(
+      this.redis,
+      this.lastTest,
+      this.logger,
+      `notifications:test:${store_id}:${user_id}`,
+      now,
+    );
   }
 }
