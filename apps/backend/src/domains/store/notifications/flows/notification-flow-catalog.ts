@@ -1506,7 +1506,19 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
       variable_groups: BOOKING_VARS,
     },
   ),
-  customer('booking_confirmed_customer', 'bookings', 'Reserva confirmada', 'Cuando la reserva o cita del cliente queda confirmada.', {
+  customer(
+    'booking_created_customer',
+    'bookings',
+    'Reserva recibida',
+    'Cuando el cliente hace una reserva o cita que queda pendiente de confirmar. Si nace confirmada, sale «Reserva confirmada».',
+    {
+      keywords: ['reserva', 'cita', 'nueva', 'creada', 'recibida', 'pendiente'],
+      channels: { email: true, whatsapp: true },
+      variable_groups: BOOKING_VARS,
+      new_notice: true,
+    },
+  ),
+  customer('booking_confirmed_customer', 'bookings', 'Reserva confirmada', 'Cuando la reserva o cita del cliente queda confirmada, también cuando el pago en línea del anticipo la confirma.', {
     keywords: ['reserva', 'cita', 'confirmada', 'confirmación'],
     channels: { email: true, whatsapp: true },
     variable_groups: BOOKING_VARS,
@@ -1536,6 +1548,55 @@ const CUSTOMER_FLOWS: readonly NotificationFlowDefinition[] = [
     variable_groups: BOOKING_VARS,
     new_notice: true,
   }),
+  customer(
+    'booking_deposit_paid_customer',
+    'bookings',
+    'Anticipo de la reserva recibido',
+    'Cuando se registra el pago del anticipo de la reserva o cita del cliente, en la tienda o en línea.',
+    {
+      keywords: ['reserva', 'cita', 'anticipo', 'abono', 'depósito', 'pago'],
+      channels: { email: true, whatsapp: true },
+      variable_groups: BOOKING_VARS,
+      extra_variables: [{ token: 'deposit.amount', label: 'Valor de este anticipo', sample: '$40.000' }],
+      new_notice: true,
+    },
+  ),
+  customer(
+    'booking_started_customer',
+    'bookings',
+    'Atención iniciada',
+    'Cuando el equipo inicia la atención de la reserva o cita del cliente.',
+    {
+      keywords: ['reserva', 'cita', 'iniciada', 'inicio', 'atención', 'en curso'],
+      channels: { email: true, whatsapp: true },
+      variable_groups: BOOKING_VARS,
+      new_notice: true,
+    },
+  ),
+  customer(
+    'booking_completed_customer',
+    'bookings',
+    'Reserva finalizada',
+    'Cuando la reserva o cita del cliente se marca como completada.',
+    {
+      keywords: ['reserva', 'cita', 'finalizada', 'completada', 'gracias'],
+      channels: { email: true, whatsapp: true },
+      variable_groups: BOOKING_VARS,
+      new_notice: true,
+    },
+  ),
+  customer(
+    'booking_no_show_customer',
+    'bookings',
+    'No asistió a la reserva',
+    'Cuando la reserva o cita del cliente se marca como no asistida.',
+    {
+      keywords: ['reserva', 'cita', 'no asistió', 'inasistencia', 'ausencia'],
+      channels: { email: true, whatsapp: true },
+      variable_groups: BOOKING_VARS,
+      new_notice: true,
+    },
+  ),
   customer(
     'booking_reschedule_approved',
     'bookings',
