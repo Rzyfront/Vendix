@@ -627,5 +627,14 @@ describe('NotificationFlowPolicyService', () => {
       expect(effective).toMatchObject({ flow_key: 'new_order', enabled: true, in_app: true });
       expect(redis.set).not.toHaveBeenCalled();
     });
+
+    // A store that switched low stock off must not start getting it while
+    // the database is down: without its setting, a bound flow stays off.
+    it('r20 H8: base ilegible sin copia previa: un flujo ligado a un ajuste queda apagado', async () => {
+      const { service } = build({ rowsError: new Error('db down') });
+      const bound = NOTIFICATION_FLOWS.find((f) => f.enabled_binding && f.lock === null)!;
+      const effective = await service.resolveFlow(STORE_ID, bound.key);
+      expect(effective).toMatchObject({ flow_key: bound.key, enabled: false, in_app: false });
+    });
   });
 });

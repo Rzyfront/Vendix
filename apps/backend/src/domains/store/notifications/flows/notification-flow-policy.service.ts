@@ -65,6 +65,12 @@ export interface NotificationFlowSettingsSnapshot {
   sound_id: string | null | undefined;
   /** `path → value`; `null` when the setting is missing or not a boolean. */
   bindings: Record<string, boolean | null>;
+  /**
+   * The settings were never read and cannot be read now: a flow switched by
+   * a setting (`enabled_binding`) stays off, as its emitter did before the
+   * module when it could not read that setting (r20 H8).
+   */
+  unknown?: true;
 }
 
 export interface StoreNotificationFlowsSnapshot {
@@ -120,13 +126,14 @@ export interface EffectiveNotificationFlow {
 }
 
 /**
- * Flows and settings never read and unreadable now: catalog defaults, and the
+ * Flows and settings never read and unreadable now: catalog defaults, except
+ * the flows switched by a setting, which stay off (`unknown`), and the
  * store default sound unknown (`undefined`), so a live notice is not sent
  * as silent when the store does have a sound.
  */
 const EMPTY_SNAPSHOT: StoreNotificationFlowsSnapshot = {
   overrides: {},
-  settings: { sound_id: undefined, bindings: {} },
+  settings: { sound_id: undefined, bindings: {}, unknown: true },
 };
 
 /**
@@ -184,7 +191,7 @@ export function computeEffectiveNotificationFlow(
   } else if (flow.enabled_binding) {
     enabled =
       settings.bindings[flow.enabled_binding.path] ??
-      flow.enabled_binding.missing_value;
+      (settings.unknown ? false : flow.enabled_binding.missing_value);
   } else {
     enabled = override?.enabled ?? flow.defaults.enabled;
   }
