@@ -418,14 +418,15 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 112 staff flows and 52 customer flows', () => {
+    it('keeps the inventory size of the plan: 115 staff flows and 52 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
-      // suspicious payment receipt QUI-1197 F4 already sends and the
-      // cancelled and refunded orders split from the status change (D168);
+      // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
+      // and refunded orders split from the status change and the new orders
+      // of the online store, WhatsApp and Vexi split from «Nuevas órdenes» (D168);
       // 31 customer flows plus the 20 messages of the ticket minimum (S8.2)
       // and the rejected payment receipt QUI-1197 already sends.
-      expect(adminFlows).toHaveLength(112);
+      expect(adminFlows).toHaveLength(115);
       expect(customerFlows).toHaveLength(52);
     });
   });
@@ -611,7 +612,8 @@ describe('notification flow catalog', () => {
      * A staff flow added later fails here until it is listed or starts off.
      */
     const STAFF_SENT_TODAY = [
-      'new_order', 'order_status_change', 'order_cancelled_staff', 'order_refunded_staff',
+      'new_order', 'new_order_ecommerce', 'new_order_whatsapp', 'new_order_agent',
+      'order_status_change', 'order_cancelled_staff', 'order_refunded_staff',
       'order_awaiting_carrier', 'scheduled_order_reminder',
       'payment_received', 'payment_receipt_submitted', 'payment_late',
       // QUI-1197 F4 already sends it from develop: not a new notice, it starts on.

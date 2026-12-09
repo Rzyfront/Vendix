@@ -672,6 +672,57 @@ describe('NotificationsEventsListener.handleBookingStarted — proveedor como us
   });
 });
 
+describe('NotificationsEventsListener.handleOrderCreated', () => {
+  function build() {
+    const notificationsService = {
+      createAndBroadcast: jest.fn().mockResolvedValue({}),
+    } as any;
+    const listener = new NotificationsEventsListener(
+      notificationsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      { deliver: jest.fn() } as any,
+    );
+    return { listener, notificationsService };
+  }
+
+  const event = { store_id: 1, order_id: 10, order_number: 'ORD-1', grand_total: 5000, currency: 'COP' };
+
+  it.each([
+    ['ecommerce', 'ecommerce'],
+    ['whatsapp', 'whatsapp'],
+    ['agent', 'agent'],
+  ])('QUI-1196: an order from %s goes through its channel flow, with the same text as before', async (channel, variant) => {
+    const { listener, notificationsService } = build();
+    await listener.handleOrderCreated({ ...event, channel } as any);
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+      1,
+      'new_order',
+      'Nueva Orden',
+      'Orden #ORD-1 por $5000 COP',
+      { order_id: 10, order_number: 'ORD-1', flow_variant: variant },
+    );
+  });
+
+  it.each([['pos'], ['marketplace'], [undefined]])(
+    'an order from %s keeps the base flow «Nuevas órdenes», as before',
+    async (channel) => {
+      const { listener, notificationsService } = build();
+      await listener.handleOrderCreated({ ...event, customer_name: 'Ana', channel } as any);
+      expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+        1,
+        'new_order',
+        'Nueva Orden',
+        'Orden #ORD-1 de Ana por $5000 COP',
+        { order_id: 10, order_number: 'ORD-1' },
+      );
+    },
+  );
+});
+
 describe('NotificationsEventsListener.handleOrderStatusChanged', () => {
   function build() {
     const notificationsService = {

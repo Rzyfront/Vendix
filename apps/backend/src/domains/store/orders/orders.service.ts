@@ -1300,6 +1300,7 @@ export class OrdersService {
           order_number: order.order_number,
           grand_total: order.grand_total,
           currency: order.currency,
+          channel: order.channel,
         });
 
         // QUI-995: one production order per `production` product of the sale.

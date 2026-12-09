@@ -1,3 +1,5 @@
+import type { order_channel_enum } from '@prisma/client';
+
 export interface OrderCreatedEvent {
   store_id: number;
   order_id: number;
@@ -5,6 +7,8 @@ export interface OrderCreatedEvent {
   customer_name?: string;
   grand_total: number;
   currency: string;
+  /** Sales channel of the order (QUI-1196: picks the «Nueva orden» flow of that channel). */
+  channel?: order_channel_enum | null;
 }
 
 export interface OrderStatusChangedEvent {

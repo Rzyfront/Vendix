@@ -2335,6 +2335,7 @@ export class PaymentsService {
             order_number: order.order_number,
             grand_total: Number(order.grand_total),
             currency: order.currency || createPosPaymentDto.currency,
+            channel: order.channel,
           });
 
           // 5. Emit payment event (with tax/subtotal for IVA accounting)

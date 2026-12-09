@@ -76,6 +76,17 @@ export interface PaymentRejectedEvent {
   reason: string;
 }
 
+/**
+ * QUI-1196: «Nueva orden» separable por canal. The online store, WhatsApp and
+ * Vexi have their own staff flow; POS and any other channel keep the base
+ * flow «Nuevas órdenes». Same text and recipients as before in every case.
+ */
+const NEW_ORDER_CHANNEL_VARIANTS: Partial<Record<string, { flow_variant: string }>> = {
+  ecommerce: { flow_variant: 'ecommerce' },
+  whatsapp: { flow_variant: 'whatsapp' },
+  agent: { flow_variant: 'agent' },
+};
+
 @Injectable()
 export class NotificationsEventsListener {
   private readonly logger = new Logger(NotificationsEventsListener.name);
@@ -202,7 +213,11 @@ export class NotificationsEventsListener {
       'new_order',
       'Nueva Orden',
       `Orden #${event.order_number}${customer_text} por $${event.grand_total} ${event.currency}`,
-      { order_id: event.order_id, order_number: event.order_number },
+      {
+        order_id: event.order_id,
+        order_number: event.order_number,
+        ...(event.channel ? NEW_ORDER_CHANNEL_VARIANTS[event.channel] : undefined),
+      },
     );
   }
 

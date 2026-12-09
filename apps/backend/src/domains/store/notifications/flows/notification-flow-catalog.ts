@@ -321,9 +321,27 @@ export const MEMBERSHIP_EXPIRING_DAYS_PARAM: NotificationFlowParam = {
 /** Staff notices (S3.1). */
 const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   // ── Ventas y órdenes ──────────────────────────────────────────────────────
-  admin('new_order', 'sales', 'Nuevas órdenes', 'Cuando entra un pedido nuevo, venga del POS o de la tienda.', {
-    keywords: ['venta', 'pedido', 'orden', 'pos', 'compra'],
-    user_preference: { group: 'sales', kind: 'broadcast' },
+  admin(
+    'new_order',
+    'sales',
+    'Nuevas órdenes',
+    'Cuando entra un pedido nuevo del POS o de otro canal sin aviso propio. Los de la tienda en línea, WhatsApp y Vexi tienen su propio aviso.',
+    {
+      keywords: ['venta', 'pedido', 'orden', 'pos', 'compra', 'caja'],
+      user_preference: { group: 'sales', kind: 'broadcast' },
+    },
+  ),
+  admin('new_order_ecommerce', 'sales', 'Nueva orden de la tienda en línea', 'Cuando un cliente hace un pedido en la tienda en línea.', {
+    keywords: ['venta', 'pedido', 'orden', 'tienda en línea', 'ecommerce', 'web', 'checkout'],
+    match: [{ type: 'new_order', variant: 'ecommerce' }],
+  }),
+  admin('new_order_whatsapp', 'sales', 'Nueva orden por WhatsApp', 'Cuando entra un pedido hecho por WhatsApp.', {
+    keywords: ['venta', 'pedido', 'orden', 'whatsapp', 'chat'],
+    match: [{ type: 'new_order', variant: 'whatsapp' }],
+  }),
+  admin('new_order_agent', 'sales', 'Nueva orden de Vexi', 'Cuando el asistente Vexi crea un pedido.', {
+    keywords: ['venta', 'pedido', 'orden', 'vexi', 'asistente', 'ia', 'agente'],
+    match: [{ type: 'new_order', variant: 'agent' }],
   }),
   admin(
     'order_status_change',
