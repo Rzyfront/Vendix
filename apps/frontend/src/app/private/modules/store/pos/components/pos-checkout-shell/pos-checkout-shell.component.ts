@@ -1834,19 +1834,6 @@ export class PosCheckoutShellComponent {
     this.goToStep(this.currentStep() - 1);
   }
 
-  /**
-   * Botón "Atrás" del footer móvil (estilo Pencil): retrocede un paso, o cierra
-   * el modal cuando ya está en el primero (equivale a Cancelar). En desktop el
-   * footer conserva Cancelar/Anterior por separado.
-   */
-  onBackMobile(): void {
-    if (this.isFirstStep()) {
-      this.onModalClosed();
-    } else {
-      this.prevStep();
-    }
-  }
-
   /** Navigate by step key; no-op when the key is not part of the current flow. */
   private goToStepKey(key: string): void {
     const index = this.stepKeys().indexOf(key);
@@ -2398,9 +2385,9 @@ export class PosCheckoutShellComponent {
       // En campos editables las flechas mueven el caret, no navegan.
       if (editable) return;
       event.preventDefault();
-      // En el CTA terminal las flechas no avanzan ni cobran (B.2). En modo
-      // crédito el guard vive en `attemptNextStep` (source arrows nunca hace
-      // submit), así Forma→Plan sí avanza con flechas.
+      // Fuera de la venta rápida por defecto, una flecha en la sección final no
+      // cobra (B.2): solo avanza secciones. La venta rápida (tres Enter o →)
+      // se resuelve arriba con `TriplePressDetector`.
       if (!this.isLastStep() || this.cobroNeedsAdvance()) {
         this.attemptNextStep({ source: 'arrows' });
         this.focusActiveStepSoon();

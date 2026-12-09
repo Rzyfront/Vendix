@@ -459,7 +459,7 @@ export class StoreConfigurationModalComponent
         sunday: { open: 'closed', close: 'closed' },
       },
       enable_schedule_validation: false,
-      show_onscreen_keypad: true,
+      show_onscreen_keypad: false,
       auto_print_receipt: true,
       allow_price_edit: true,
       allow_discount: true,

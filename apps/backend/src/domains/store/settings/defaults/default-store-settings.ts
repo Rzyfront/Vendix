@@ -198,7 +198,8 @@ export function getDefaultStoreSettings(): StoreSettings {
         require_email: false,
       },
       default_payment_form: 'contado',
-      show_onscreen_keypad: true,
+      // L14: the on-screen keypad is opt-in (off unless the store enables it).
+      show_onscreen_keypad: false,
     },
     receipts: {
       print_receipt: true,
