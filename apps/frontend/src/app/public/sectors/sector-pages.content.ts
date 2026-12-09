@@ -63,7 +63,9 @@ const DEMO_13_OCT = 'Demo 13-oct-2026 (seguimiento: evidencias/restaurante-mesa6
 const RESTAURANTES: SectorPageContent = {
   path: 'sectores/restaurantes',
   metadata: {
-    title: 'Software para restaurantes en Colombia | Vendix',
+    // OPS-09 (9-dic): «sistema POS» se busca 7× más que «software POS»; el autocompletado
+    // sugiere «sistema pos restaurante colombia».
+    title: 'Sistema POS para restaurantes en Colombia | Vendix',
     description:
       'Abre mesas, envía comandas a la pantalla de cocina y controla cada cuenta. Mira el recorrido de Vendix con datos de prueba y agenda una demostración.',
     robots: 'index, follow',
@@ -215,9 +217,10 @@ const DEMO_13_OCT_POS = 'Demos 13 y 14-oct-2026 (seguimiento: evidencias/cupon-v
 const SOFTWARE_POS: SectorPageContent = {
   path: 'soluciones/software-pos',
   metadata: {
-    title: 'Software POS para comercios en Colombia | Vendix',
+    // OPS-09 (9-dic): «sistema POS» se busca 7× más que «software POS» (Google Trends CO, 12 meses).
+    title: 'Sistema POS para comercios en Colombia | Vendix',
     description:
-      'Vende desde el navegador, aplica cupones y precios especiales, y cuadra tu caja al cerrar el turno. Mira cómo funciona el POS de Vendix y sus límites.',
+      'Sistema POS en la nube: vende desde el navegador, aplica cupones y precios especiales y cuadra tu caja al cerrar. Mira cómo funciona y sus límites.',
     robots: 'index, follow',
     canonicalPath: '/soluciones/software-pos',
   },

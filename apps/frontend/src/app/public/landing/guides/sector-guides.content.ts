@@ -237,7 +237,7 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
     ],
   },
   'control-de-inventario': {
-    title: 'Cómo controlar el inventario de tu negocio',
+    title: 'Control de inventario: cómo llevarlo en tu negocio',
     description:
       'Cuenta, ajusta con motivo, define un stock mínimo y traslada mercancía con registro. Incluye cómo se hace en Vendix y un checklist semanal.',
     category: 'Inventario',
