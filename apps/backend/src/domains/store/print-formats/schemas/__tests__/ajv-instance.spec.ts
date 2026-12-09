@@ -24,6 +24,7 @@ import {
   validatePrintFormatDefinition,
   ajv,
   validateDefinitionV2,
+  withoutStoredPatternErrors,
 } from '../ajv-instance';
 
 describe('AJV instance — PrintFormatDefinition v2', () => {
@@ -256,5 +257,53 @@ describe('AJV instance — PrintFormatDefinition v2', () => {
     expect(validateDefinitionV2({ v: 99, paper: { format: 'x' } })).toBe(
       false,
     );
+  });
+});
+/**
+ * QUI-1199 r6 H16 · Como dueño de tienda con un formato guardado antes de las
+ * reglas de ids y fuentes, quiero volver a guardarlo sin que me lo rechacen
+ * por un valor que ya tenía; un valor nuevo sí tiene que cumplirlas.
+ */
+describe('withoutStoredPatternErrors (r6 H16)', () => {
+  const stored = {
+    v: 2,
+    paper: { format: 'letter' },
+    styles: { font_family: 'Gótica, serif' },
+    sections: [
+      { id: 'header', type: 'header', title: '', enabled: true, order: 0 },
+      { id: 'notas.v1', type: 'custom_text', title: '', enabled: true, order: 1 },
+    ],
+  };
+  const patternErrors = (definition: unknown) =>
+    validatePrintFormatDefinition(definition).errors.filter((e: any) => e.keyword === 'pattern');
+
+  it('the stored definition does break the newer patterns', () => {
+    expect(patternErrors(stored).map((e: any) => e.instancePath).sort()).toEqual([
+      '/sections/1/id',
+      '/styles/font_family',
+    ]);
+  });
+
+  it('values the stored definition already had do not block, even if the sections moved', () => {
+    const edited = { ...stored, sections: [stored.sections[1], { ...stored.sections[0], title: 'Hola' }] };
+    const result = validatePrintFormatDefinition(edited);
+    expect(withoutStoredPatternErrors(result.errors, edited, stored)).toEqual([]);
+  });
+
+  it('a new value that breaks a pattern still blocks', () => {
+    const edited = { ...stored, styles: { font_family: 'Arial; color: red' } };
+    const result = validatePrintFormatDefinition(edited);
+    expect(withoutStoredPatternErrors(result.errors, edited, stored)).toEqual([
+      expect.objectContaining({ keyword: 'pattern', instancePath: '/styles/font_family' }),
+    ]);
+  });
+
+  it('without a stored definition, or for other errors, nothing is dropped', () => {
+    const edited = { ...stored, paper: { format: 'letter', margin_top_mm: 60 } };
+    const result = validatePrintFormatDefinition(edited);
+    expect(withoutStoredPatternErrors(result.errors, edited, null)).toEqual(result.errors);
+    expect(withoutStoredPatternErrors(result.errors, edited, stored)).toEqual([
+      expect.objectContaining({ keyword: 'maximum', instancePath: '/paper/margin_top_mm' }),
+    ]);
   });
 });

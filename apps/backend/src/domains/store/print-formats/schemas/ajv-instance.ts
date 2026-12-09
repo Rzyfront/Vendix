@@ -258,4 +258,56 @@ export function validatePrintFormatDefinition(definition: unknown): {
   };
 }
 
+/**
+ * QUI-1199 r6 H16 · The `pattern` rules of ids and `styles.font_family` came
+ * after stores had saved definitions. A value the stored definition already
+ * had at the same place (array indexes ignored, since sections and columns
+ * move) never blocks a save, the same tolerance the variables have; a new
+ * value still has to follow the pattern. Every other error stays.
+ */
+export function withoutStoredPatternErrors(
+  errors: unknown[],
+  definition: unknown,
+  baseline: unknown,
+): unknown[] {
+  if (!baseline || typeof baseline !== 'object') return errors;
+  return errors.filter((error) => {
+    const { keyword, instancePath } = (error ?? {}) as { keyword?: string; instancePath?: string };
+    if (keyword !== 'pattern' || typeof instancePath !== 'string') return true;
+    const segments = pointerSegments(instancePath);
+    const value = valueAt(definition, segments);
+    return !valuesAtShape(baseline, segments).some((stored) => stored === value);
+  });
+}
+
+function pointerSegments(pointer: string): string[] {
+  return pointer
+    .split('/')
+    .slice(1)
+    .map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
+}
+
+function valueAt(root: unknown, segments: string[]): unknown {
+  let node: unknown = root;
+  for (const segment of segments) {
+    if (node === null || typeof node !== 'object') return undefined;
+    node = (node as Record<string, unknown>)[segment];
+  }
+  return node;
+}
+
+/** Every value at the same path in `root`, with any index of each array. */
+function valuesAtShape(root: unknown, segments: string[]): unknown[] {
+  let nodes: unknown[] = [root];
+  for (const segment of segments) {
+    const isIndex = /^\d+$/.test(segment);
+    nodes = nodes.flatMap((node) => {
+      if (node === null || typeof node !== 'object') return [];
+      if (isIndex) return Array.isArray(node) ? node : [];
+      return [(node as Record<string, unknown>)[segment]];
+    });
+  }
+  return nodes;
+}
+
 export { ajv, validateDefinitionV2 };

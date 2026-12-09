@@ -106,14 +106,30 @@ interface ComposerCreditSection {
  * Characters a CSS font stack needs (`-apple-system, 'Segoe UI', Roboto,
  * sans-serif`). `styles.font_family` goes inside the document `<style>`, so
  * anything else (`;`, `{`, `<`) would let a definition write its own CSS or
- * close the tag (QUI-1199 r4 H14): such a value falls back to the default.
+ * close the tag (QUI-1199 r4 H14): such a value is printed as quoted CSS
+ * strings instead (r6 H16), never as raw CSS.
  * Same pattern as `definition-v2.schema.json`.
  */
 export const FONT_FAMILY_PATTERN = /^[A-Za-z0-9 ,'"._-]*$/;
 
 export function safeFontFamily(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
-  return FONT_FAMILY_PATTERN.test(value) ? value : null;
+  if (FONT_FAMILY_PATTERN.test(value)) return value;
+  // r6 H16 · a value saved before the pattern (an accent, a parenthesis) keeps
+  // printing with its font: a family that follows the pattern stays as it is
+  // (so `sans-serif` is still the generic family) and any other becomes a CSS
+  // string, where `;`, `{` and `}` are plain text. Escaping `\`, `"` and `<`
+  // and dropping line breaks keeps the string closed and the `<style>` intact.
+  const families = value
+    .split(',')
+    .map((family) => family.trim())
+    .filter(Boolean)
+    .map((family) => {
+      if (FONT_FAMILY_PATTERN.test(family)) return family;
+      const name = family.replace(/^(['"])(.*)\1$/, '$2').trim();
+      return `"${name.replace(/[\r\n\f]/g, ' ').replace(/[\\"]/g, '\\$&').replace(/</g, '\\3c ')}"`;
+    });
+  return families.length ? families.join(', ') : null;
 }
 
 @Injectable()

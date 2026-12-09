@@ -571,7 +571,7 @@ describe('PrintLayoutComposerService — valores de la definición escapados (QU
   const service = new PrintLayoutComposerService(compiler);
   const data: any = { store: {}, document: {}, totals: {}, items: [] };
 
-  it('el id de una sección sale escapado en el atributo y una fuente con CSS cae al valor por defecto', () => {
+  it('el id de una sección sale escapado en el atributo y una fuente con CSS queda como texto entre comillas', () => {
     const html = service.compose(
       {
         v: 2,
@@ -587,13 +587,33 @@ describe('PrintLayoutComposerService — valores de la definición escapados (QU
     );
     expect(html).toContain('data-section-id="a&quot;&gt;&lt;i&gt;"');
     expect(html).not.toContain('</style><b>');
-    expect(html).toContain("-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif");
+    expect(html).toContain('font-family: "Arial;}\\3c /style>\\3c b>x"');
   });
 
-  it('safeFontFamily acepta pilas CSS reales y rechaza lo demás', () => {
+  it('safeFontFamily acepta pilas CSS reales y vuelve texto lo demás', () => {
     expect(safeFontFamily("'Courier New', Courier, monospace")).toBe("'Courier New', Courier, monospace");
-    expect(safeFontFamily('Arial; color: red')).toBeNull();
+    expect(safeFontFamily('Arial; color: red')).toBe('"Arial; color: red"');
+    expect(safeFontFamily('a"b\\c\nd')).toBe('"a\\"b\\\\c d"');
     expect(safeFontFamily('')).toBeNull();
+  });
+
+  it('r6 H16 · una fuente guardada antes del patrón (tilde, paréntesis) se sigue imprimiendo con su nombre', () => {
+    expect(safeFontFamily("'Montserrat (Bold)', Avenir Próxima, sans-serif")).toBe(
+      '"Montserrat (Bold)", "Avenir Próxima", sans-serif',
+    );
+    const html = service.compose(
+      {
+        v: 2,
+        paper: { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 12 },
+        styles: { font_family: 'Gótica, serif' },
+        sections: [],
+        columns: [],
+      } as any,
+      data,
+      'dummy',
+    );
+    expect(html).toContain('font-family: "Gótica", serif');
+    expect(html).not.toContain("-apple-system, BlinkMacSystemFont");
   });
 });
 

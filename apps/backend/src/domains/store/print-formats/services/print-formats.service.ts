@@ -26,7 +26,7 @@ import {
 // Runs UNCONDITIONALLY now (see `shouldValidateV2Payload` below for why the
 // old gate was removed from the call sites) — every non-empty payload is
 // normalized with `normalizeDefinition()` first, then validated here.
-import { validatePrintFormatDefinition } from '../schemas/ajv-instance';
+import { validatePrintFormatDefinition, withoutStoredPatternErrors } from '../schemas/ajv-instance';
 // [print-editor-dsk] — Reescribe los 8 alias camelCase legados
 // (`heightMm`, `marginTopMm`, ..., `customLabel`, `companyBlock`) a su
 // forma snake_case canónica ANTES de validar, y estampa `v: 2` cuando falta.
@@ -466,12 +466,30 @@ export class PrintFormatsService {
         normalizeDefinition(rawOverrides) as Record<string, any>,
       );
 
+      // r5 H3 · the reference of what was already saved is what the store
+      // printed before this save: the assigned (or system) template merged
+      // with its overrides, the same `previous` of the fiscal rule below.
+      // The editor marks as inherited what comes from that merged
+      // definition, so comparing against the raw overrides turned the
+      // template's own variables into «new» ones.
+      let baseline: Record<string, any> | null = (existing?.overrides ?? null) as Record<string, any> | null;
+      if (existing) {
+        try {
+          const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
+          baseline = this.gateway.mergeDefinition(previousBase, (existing.overrides ?? {}) as Record<string, any>) as Record<string, any>;
+        } catch {
+          // Without a resolvable base the raw overrides stay as the reference.
+        }
+      }
+
       const result = validatePrintFormatDefinition(normalizedOverrides);
-      if (!result.valid) {
+      // r6 H16 · a pattern the stored definition already broke never blocks.
+      const errors = withoutStoredPatternErrors(result.errors, normalizedOverrides, baseline);
+      if (errors.length) {
         throw new VendixHttpException(
           ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-          describeDefinitionErrors(result.errors),
-          { errors: result.errors },
+          describeDefinitionErrors(errors),
+          { errors },
         );
       }
 
@@ -484,21 +502,6 @@ export class PrintFormatsService {
       );
 
       if (!options.skipVariableValidation) {
-        // r5 H3 · the reference of inherited variables is what the store
-        // printed before this save: the assigned (or system) template merged
-        // with its overrides, the same `previous` of the fiscal rule below.
-        // The editor marks as inherited what comes from that merged
-        // definition, so comparing against the raw overrides turned the
-        // template's own variables into «new» ones.
-        let baseline: Record<string, any> | null = (existing?.overrides ?? null) as Record<string, any> | null;
-        if (existing) {
-          try {
-            const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
-            baseline = this.gateway.mergeDefinition(previousBase, (existing.overrides ?? {}) as Record<string, any>) as Record<string, any>;
-          } catch {
-            // Without a resolvable base the raw overrides stay as the reference.
-          }
-        }
         this.assertDefinitionVariables(formatType, normalizedOverrides, baseline);
       }
     }
@@ -774,11 +777,13 @@ export class PrintFormatsService {
     const normalizedDefinition = normalizeTemplateDefinition(definition);
 
     const result = validatePrintFormatDefinition(normalizedDefinition);
-    if (!result.valid) {
+    // r6 H16 · on a library edit, a pattern the stored definition already broke never blocks.
+    const errors = withoutStoredPatternErrors(result.errors, normalizedDefinition, options.baselineDefinition);
+    if (errors.length) {
       throw new VendixHttpException(
         ErrorCodes.PRINT_CONFIG_VALIDATION_001,
-        describeDefinitionErrors(result.errors),
-        { errors: result.errors },
+        describeDefinitionErrors(errors),
+        { errors },
       );
     }
 

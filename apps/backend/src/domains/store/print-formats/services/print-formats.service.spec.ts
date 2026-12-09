@@ -529,6 +529,34 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
     });
 
+    it('r6 H16 · un id o una fuente que el formato ya tenía guardados no bloquean el guardado; uno nuevo sí', async () => {
+      const prisma = buildStorePrismaStub({
+        findFirstConfig: {
+          id: 1, is_active: true, gateway_enabled: false, template_id: null,
+          overrides: { v: 2, paper: { format: 'letter' }, styles: { font_family: 'Gótica, serif' } },
+        },
+      });
+      const realGateway = Object.create(PrintGatewayService.prototype) as PrintGatewayService;
+      const service = await build(
+        prisma,
+        {
+          resolveBaseDefinition: jest.fn().mockResolvedValue(baseDefinition),
+          mergeDefinition: jest.fn((b, o) => realGateway.mergeDefinition(b, o)),
+        },
+        { assertSaveCompliance: jest.fn() },
+      );
+      const save = (font_family: string) =>
+        service.updateStoreFormat(10, 3, 'quotation', {
+          overrides: { v: 2, paper: { format: 'letter' }, styles: { font_family, font_size_base_pt: 11 } },
+        });
+
+      await expect(save('Gótica, serif')).resolves.toBeDefined();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
+
+      await expect(save('Arial; color: red')).rejects.toMatchObject({ errorCode: 'PRINT_CONFIG_VALIDATION_001' });
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalledTimes(1);
+    });
+
     it('activar o desactivar sin overrides no revisa variables', async () => {
       const { prisma, service } = await buildForSave();
       await service.updateStoreFormat(10, 3, 'quotation', { is_active: false });
