@@ -28,6 +28,7 @@ import { errorSafetyInterceptor } from './core/interceptors/error-safety.interce
 import { cacheBustingInterceptor } from './core/interceptors/cache-busting.interceptor';
 import { tenantStoreIdInterceptor } from './core/interceptors/tenant-store-id.interceptor';
 import { RouteManagerService } from './core/services/route-manager.service';
+import { captureSignupAttribution } from './core/utils/signup-attribution';
 import { tenantReducer, TenantEffects } from './core/store/tenant';
 import { authReducer, AuthEffects } from './core/store/auth';
 import { configReducer } from './core/store/config/config.reducer';
@@ -60,6 +61,14 @@ export function initializeApp(
     // SSR: routes are already configured by the server APP_INITIALIZER — skip
     if (typeof window === 'undefined') {
       return Promise.resolve(true);
+    }
+
+    // OPS-37: remember where the visit came from (commercial host only), so
+    // a later signup can send it. Never blocks the boot.
+    try {
+      captureSignupAttribution(window);
+    } catch {
+      /* attribution is best-effort */
     }
 
     store.dispatch(ConfigActions.initializeApp());
