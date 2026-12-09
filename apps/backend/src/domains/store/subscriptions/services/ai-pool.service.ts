@@ -36,6 +36,8 @@ const PERIOD_GRACE_SECONDS = 7 * 24 * 60 * 60;
 const BALANCE_NOTICE_WARNING_RATIO = 0.8;
 /** Balance notices this process already saw claimed, kept in memory. */
 const ANNOUNCED_NOTICES_MAX = 1000;
+/** How long a store's balance notice read as off is not read again (the flow snapshot lives 60 s). */
+const BALANCE_FLOW_OFF_MEMO_MS = 60 * 1000;
 
 /**
  * Atomic dedup + increment of the three windows.
@@ -136,6 +138,12 @@ export class AiPoolService {
    * Redis SET NX again for a notice that already went out this month.
    */
   private readonly announcedNotices = new Map<string, number>();
+  /**
+   * Stores whose balance notice was read off (store → expiry ms): above 80 %
+   * with the notice off (its default), every consume would otherwise read
+   * the flow again.
+   */
+  private readonly balanceFlowOff = new Map<number, number>();
 
   constructor(
     private readonly resolver: SubscriptionResolverService,
@@ -342,6 +350,20 @@ export class AiPoolService {
     this.announcedNotices.set(key, expires);
   }
 
+  /** The store's `ai_balance_low` flow is on; an «off» answer is remembered for a minute. */
+  private async balanceNoticeOn(storeId: number, now: Date): Promise<boolean> {
+    const offUntil = this.balanceFlowOff.get(storeId);
+    if (offUntil !== undefined && offUntil > now.getTime()) return false;
+    const on = (await this.flowPolicy!.resolveFlow(storeId, 'ai_balance_low')).enabled;
+    if (on) {
+      this.balanceFlowOff.delete(storeId);
+    } else {
+      if (this.balanceFlowOff.size >= ANNOUNCED_NOTICES_MAX) this.balanceFlowOff.clear();
+      this.balanceFlowOff.set(storeId, now.getTime() + BALANCE_FLOW_OFF_MEMO_MS);
+    }
+    return on;
+  }
+
   private async announceBalanceThreshold(
     storeId: number,
     month: AiPoolWindowStatus,
@@ -360,7 +382,7 @@ export class AiPoolService {
       if (this.alreadyAnnounced(key, now)) return;
       // The notice starts off: while the store keeps it off the mark is not
       // spent, so a store that turns it on later this month still gets it.
-      if (this.flowPolicy && !(await this.flowPolicy.resolveFlow(storeId, 'ai_balance_low')).enabled) return;
+      if (this.flowPolicy && !(await this.balanceNoticeOn(storeId, now))) return;
       const ttl =
         Math.max(Math.ceil((monthEndsAt.getTime() - now.getTime()) / 1000), 0) +
         PERIOD_GRACE_SECONDS;

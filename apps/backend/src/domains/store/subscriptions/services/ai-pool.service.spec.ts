@@ -207,6 +207,26 @@ describe('AiPoolService', () => {
       expect(events.emit).toHaveBeenCalledWith('ai_pool.threshold_reached', expect.objectContaining({ threshold: 80 }));
     });
 
+    it('with the notice off, the flow is read once a minute, not on every consume', async () => {
+      let on = false;
+      const flowPolicy = { resolveFlow: jest.fn(async () => ({ enabled: on })) };
+      const service = new AiPoolService(resolver as never, redis as never, events as never, undefined, flowPolicy as never);
+      store[monthKey] = '41000000';
+      await service.consume(STORE, 1_000, 'req-1', now);
+      await service.consume(STORE, 1_000, 'req-2', now);
+      await service.consume(STORE, 1_000, 'req-3', new Date(now.getTime() + 59_000));
+      await flush();
+      expect(flowPolicy.resolveFlow).toHaveBeenCalledTimes(1);
+      expect(events.emit).not.toHaveBeenCalled();
+
+      // A minute later it is read again: the store turned it on meanwhile.
+      on = true;
+      await service.consume(STORE, 1_000, 'req-4', new Date(now.getTime() + 61_000));
+      await flush();
+      expect(flowPolicy.resolveFlow).toHaveBeenCalledTimes(2);
+      expect(events.emit).toHaveBeenCalledWith('ai_pool.threshold_reached', expect.objectContaining({ threshold: 80 }));
+    });
+
     it('once the month notice went out, later consumes neither read the flow nor try the mark again', async () => {
       const flowPolicy = { resolveFlow: jest.fn(async () => ({ enabled: true })) };
       const service = new AiPoolService(resolver as never, redis as never, events as never, undefined, flowPolicy as never);
