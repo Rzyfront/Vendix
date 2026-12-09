@@ -28,6 +28,7 @@ import {
   PrintImagesService,
   printImageUsesOf,
 } from '../../services/print-images.service';
+import { PrintUploadProgressComponent } from '../print-upload-progress/print-upload-progress.component';
 
 const PAGE_SIZE = 24;
 const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -43,7 +44,7 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
 @Component({
   selector: 'app-print-image-library-modal',
   standalone: true,
-  imports: [DecimalPipe, IconComponent, ModalComponent, ConfirmationModalComponent],
+  imports: [DecimalPipe, IconComponent, ModalComponent, ConfirmationModalComponent, PrintUploadProgressComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-modal
@@ -103,9 +104,7 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
         </div>
 
         @if (uploading()) {
-          <div class="h-1 w-full overflow-hidden rounded-full bg-surface-secondary" role="progressbar" aria-label="Subiendo imagen" data-testid="print-image-upload-progress">
-            <div class="vx-upload-bar h-full w-1/3 rounded-full bg-primary"></div>
-          </div>
+          <app-print-upload-progress></app-print-upload-progress>
         }
 
         @if (uploadError(); as message) {
@@ -243,23 +242,6 @@ const SKELETON_TILES = [1, 2, 3, 4, 5, 6, 7, 8];
     `
       :host {
         display: contents;
-      }
-      .vx-upload-bar {
-        animation: vx-upload-slide 1.1s ease-in-out infinite;
-      }
-      @keyframes vx-upload-slide {
-        from {
-          transform: translateX(-100%);
-        }
-        to {
-          transform: translateX(300%);
-        }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        .vx-upload-bar {
-          animation: none;
-          width: 100%;
-        }
       }
     `,
   ],

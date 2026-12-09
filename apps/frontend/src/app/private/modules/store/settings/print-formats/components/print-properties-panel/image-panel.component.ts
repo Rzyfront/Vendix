@@ -41,6 +41,7 @@ import {
 } from '../../../../../../../core/lib/print-image';
 import { PrintImageItem, PrintImagesService } from '../../services/print-images.service';
 import { PrintImageLibraryModalComponent } from '../print-image-library-modal/print-image-library-modal.component';
+import { PrintUploadProgressComponent } from '../print-upload-progress/print-upload-progress.component';
 
 /** Formats whose stored PDF is drawn by pdfkit with the print design (D26). */
 const PDFKIT_DESIGN_FORMATS: ReadonlySet<PrintFormatType> = new Set<PrintFormatType>([
@@ -79,7 +80,13 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
 @Component({
   selector: 'app-print-image-panel',
   standalone: true,
-  imports: [IconComponent, ToggleComponent, ConfirmationModalComponent, PrintImageLibraryModalComponent],
+  imports: [
+    IconComponent,
+    ToggleComponent,
+    ConfirmationModalComponent,
+    PrintImageLibraryModalComponent,
+    PrintUploadProgressComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="space-y-4 rounded-2xl border border-border bg-surface p-3" data-testid="print-image-panel">
@@ -222,9 +229,7 @@ const WATERMARK_GRID: readonly WatermarkCell[] = [
             </div>
             <p class="text-xs text-text-tertiary">{{ fileRule }}</p>
             @if (uploading()) {
-              <div class="h-1 w-full overflow-hidden rounded-full bg-surface-secondary" role="progressbar" aria-label="Subiendo imagen">
-                <div class="h-full w-full animate-pulse rounded-full bg-primary"></div>
-              </div>
+              <app-print-upload-progress></app-print-upload-progress>
             }
             @if (uploadError(); as message) {
               <p class="flex items-start gap-1.5 text-xs text-error" role="alert" data-testid="print-image-upload-error">

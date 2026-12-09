@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Observable, of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 import type {
   PrintFormatDefinition,
   PrintFormatType,
@@ -140,6 +140,22 @@ describe('PrintImagePanelComponent (QUI-1200 P9)', () => {
     await settle();
     expect(uploads).toEqual([file]);
     expect(lastImage().media_id).toBe(7);
+  });
+
+  it('mientras sube muestra la misma barra de progreso que la galería (r2 N3)', async () => {
+    await setup(definition([imageSection('img_a', {})]));
+    const pending = new Subject<PrintImageItem>();
+    uploadResult = () => pending;
+    const input = byTestId<HTMLInputElement>('print-image-upload-input')!;
+    Object.defineProperty(input, 'files', { value: [new File(['png'], 'firma.png', { type: 'image/png' })], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    await settle();
+    const bar = byTestId('print-image-upload-progress')!;
+    expect(bar.getAttribute('role')).toBe('progressbar');
+    expect(bar.querySelector('.vx-upload-bar')).not.toBeNull();
+    pending.error(new Error('x'));
+    await settle();
+    expect(byTestId('print-image-upload-progress')).toBeNull();
   });
 
   it('una subida rechazada muestra el motivo y no cambia el bloque', async () => {
