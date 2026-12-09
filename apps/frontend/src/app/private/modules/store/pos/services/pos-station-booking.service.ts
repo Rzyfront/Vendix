@@ -22,8 +22,9 @@ export class PosStationBookingService {
 
   /**
    * QUI-1193 — what the station asks to reserve this schedule (the same server quote the agenda
-   * uses, `GET store/service-stations/:id/rental-quote`). `null` when it asks nothing or the quote
-   * cannot be read: the sale then goes as before and the backend rule answers with its message.
+   * uses, `GET store/service-stations/:id/rental-quote`). `{ mode: 'none' }` when it asks nothing;
+   * `null` only when the quote cannot be read: the payment step then reads it again before the sale
+   * is sent, so a station deposit is never skipped because its quote failed.
    */
   stationCharge(query: {
     stationId: number;
@@ -47,11 +48,11 @@ export class PosStationBookingService {
       }),
     )
       .pipe(
-        map((quote) =>
+        map((quote): StationLineCharge =>
           (quote.charge.mode === 'rental' || quote.charge.mode === 'consumable') &&
           quote.charge.min_amount > 0
             ? { mode: quote.charge.mode, min_amount: quote.charge.min_amount }
-            : null,
+            : { mode: 'none', min_amount: 0 },
         ),
         catchError(() => of(null)),
       );

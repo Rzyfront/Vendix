@@ -731,6 +731,37 @@ export class OrderLineBookingsService {
     }
   }
 
+  /**
+   * Hotfix (reserva cobrada en el POS): the station deposits a POS sale received become payments of that sale
+   * order when the sale is only the $0 reservation (rule: the deposit is always a payment of the reservation's
+   * order), in the sale's transaction and AFTER the sale's own payment, so the sale charges what it sells and its
+   * state machine is untouched. Same advance payments
+   * (`RSV-<booking>-ADVANCE-n`) the agenda uses; «Iniciar» moves them to the attention account (`moveToOrderInTx`).
+   */
+  async attachSaleDepositsInTx(
+    tx: Prisma.TransactionClient,
+    input: { storeId: number; orderId: number; events: ServiceDepositReceivedEvent[]; userId: number | null },
+  ): Promise<void> {
+    const bookingIds = [...new Set(input.events.map((event) => event.booking_id).filter((id): id is number => id != null))];
+    if (bookingIds.length === 0) return;
+    // Only a sale with no money of its own (it sells the $0 booked service: «Reservar y cobrar $0») is the
+    // reservation's order. A sale that also sells something keeps its own money apart: the advance would lower the
+    // balance its credit/abono receivable is born with and block refunding its products from Órdenes. There the
+    // deposit stays in the ledger (`on_order`) and becomes a payment of the attention account at «Iniciar».
+    // Business decision (option A, 9-dic, Quickss specialist on Rafael's instruction): mixed sales keep this
+    // behavior; a dedicated RSV- order for the advance (option C) is a follow-up task, not part of this hotfix.
+    const sale = await tx.orders.findFirst({ where: { id: input.orderId, store_id: input.storeId }, select: { grand_total: true } });
+    if (!sale || toCents(sale.grand_total) > 0) return;
+    const { ServiceDepositsService } = await import('../service-deposits/service-deposits.service');
+    const deposits = this.resolveOptional(ServiceDepositsService);
+    if (!deposits) {
+      throw new VendixHttpException(ErrorCodes.POS_BOOKING_INVALID, 'No se pudo registrar el anticipo de la estación como pago de la venta. Intenta de nuevo.', { stage: 'booking_validation' });
+    }
+    for (const bookingId of bookingIds) {
+      await deposits.moveToOrderInTx(tx, { store_id: input.storeId, booking_id: bookingId, order_id: input.orderId, user_id: input.userId });
+    }
+  }
+
   /** QUI-1193: announces the deposits a POS sale received, after the sale committed. */
   async announceDeposits(events: ServiceDepositReceivedEvent[]): Promise<void> {
     if (events.length === 0) return;

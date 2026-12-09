@@ -183,7 +183,8 @@ export interface CartItemBooking {
 }
 
 export interface StationLineCharge {
-  mode: 'rental' | 'consumable';
+  /** `none`: the quote was read and the station asks nothing (tells it apart from a quote never read). */
+  mode: 'rental' | 'consumable' | 'none';
   min_amount: number;
 }
 

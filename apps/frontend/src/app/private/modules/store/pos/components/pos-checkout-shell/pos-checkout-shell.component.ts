@@ -22,7 +22,12 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import type { StepsLineItem, PaymentSubmit } from '../../../../../../shared/components';
-import { consumableDepositOffCounterBlocker, stationChargeOf } from '../../utils/pos-station-deposit.util';
+import {
+  consumableDepositOffCounterBlocker,
+  linesMissingStationCharge,
+  STATION_QUOTE_RETRY_MESSAGE,
+  stationChargeOf,
+} from '../../utils/pos-station-deposit.util';
 import {
   ADVANCE_KEYS,
   TriplePressDetector,
@@ -2655,6 +2660,17 @@ export class PosCheckoutShellComponent {
     const state = this.cartState();
     if (!state || !(state.items?.length ?? 0)) return;
 
+    // A station schedule whose deposit quote was never read: read it again, then save (or say why not).
+    if (state.linkedOrderId == null && linesMissingStationCharge(state).length > 0) {
+      this.cartService
+        .refreshMissingStationCharges()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (stillMissing) => (stillMissing > 0 ? this.toastService.error(STATION_QUOTE_RETRY_MESSAGE) : this.onSaveDraft()),
+          error: () => this.toastService.error(STATION_QUOTE_RETRY_MESSAGE),
+        });
+      return;
+    }
     const depositBlocker = consumableDepositOffCounterBlocker(state, (n) => this.currencyService.format(n));
     if (depositBlocker) {
       this.toastService.error(depositBlocker);
