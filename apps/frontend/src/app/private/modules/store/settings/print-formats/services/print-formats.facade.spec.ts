@@ -251,6 +251,45 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
     expect(facade.isPreviewLoading()).toBeFalse();
   });
 
+  // QUI-1199 r7 H18: a stale preview is cancelled, not just ignored when it lands.
+  it('una vista previa nueva cancela la que sigue en vuelo y solo pinta la última', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    const stale = new Subject<{ html: string; width_mm: number; is_roll: boolean; definition: unknown }>();
+    const fresh = new Subject<{ html: string; width_mm: number; is_roll: boolean; definition: unknown }>();
+    client.previewFormat.and.returnValues(stale.asObservable() as never, fresh.asObservable() as never);
+
+    const first = facade.refreshPreview(undefined, true);
+    expect(stale.observed).toBeTrue();
+    const second = facade.refreshPreview(undefined, true);
+
+    expect(stale.observed).withContext('the stale HTTP request is unsubscribed (aborted)').toBeFalse();
+    await first;
+    fresh.next({ html: '<p>nuevo</p>', width_mm: 80, is_roll: true, definition: {} });
+    fresh.complete();
+    await second;
+
+    expect(String(facade.previewHtml())).toContain('nuevo');
+    expect(facade.isPreviewLoading()).toBeFalse();
+  });
+
+  it('un cambio del borrador cancela la vista previa en vuelo aunque la nueva espere su pausa', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    const stale = new Subject<{ html: string; width_mm: number; is_roll: boolean; definition: unknown }>();
+    client.previewFormat.and.returnValue(stale.asObservable() as never);
+
+    const pending = facade.refreshPreview(undefined, true);
+    jasmine.clock().install();
+    try {
+      facade.updateDraftDefinition((d) => ({ ...d, styles: { ...d.styles, font_family: 'Arial' } }));
+      expect(stale.observed).toBeFalse();
+      await pending;
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
   // QUI-1199 r3 H15: nothing of the previous editor stays on the next one.
   it('abrir un editor reinicia el modo «Ver variables» y el zoom del anterior', async () => {
     client.getFormatDetail.and.returnValue(of(detail()));

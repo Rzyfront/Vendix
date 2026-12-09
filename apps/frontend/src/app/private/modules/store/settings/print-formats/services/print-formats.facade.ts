@@ -13,6 +13,7 @@ import {
   PrintPreviewMode,
   PrintSelectedElement,
   PrintAnnexValidationSummary,
+  PrintPreviewResponse,
 } from '../../../../../../core/models/print-formats.model';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -131,6 +132,12 @@ export class PrintFormatsFacade {
    * settles. The latest `refreshPreviewNow` always wins.
    */
   private previewGeneration = 0;
+  /**
+   * QUI-1199 (r7 H18): cancels the preview request still in flight. A newer
+   * draft makes it stale, so its HTTP call is dropped (the browser aborts it)
+   * instead of letting renders pile up on the backend while someone types.
+   */
+  private cancelInFlightPreview: (() => void) | null = null;
   /**
    * QUI-1199 (r3 H11): generation of the last open (`selectFormat`,
    * `openLibraryTemplate`, `clearSelection`). A response of an older open
@@ -269,6 +276,7 @@ export class PrintFormatsFacade {
     // A late open or preview of what was shown before must not land after this.
     this.openGeneration++;
     this.previewGeneration++;
+    this.cancelPreviewRequest();
     this.isLoading.set(false);
     this.isPreviewLoading.set(false);
     this.selectedFormatDetail.set(null);
@@ -322,6 +330,8 @@ export class PrintFormatsFacade {
    *   guarantees the latest call wins even if a stale request is in flight.
    */
   async refreshPreview(sampleDocId?: number, immediate = false): Promise<void> {
+    // The draft changed: whatever is still rendering no longer matches it.
+    this.cancelPreviewRequest();
     if (this.previewDebounceTimer) {
       clearTimeout(this.previewDebounceTimer);
       this.previewDebounceTimer = null;
@@ -352,17 +362,9 @@ export class PrintFormatsFacade {
     const generation = ++this.previewGeneration;
     this.isPreviewLoading.set(true);
     try {
-      const preview = await firstValueFrom(
-        this.client.previewFormat(
-          formatType,
-          draft,
-          docId,
-          this.previewMode(),
-          this.editingTemplate()?.id,
-        ),
-      );
-      // Drop the response if a newer call has started.
-      if (generation !== this.previewGeneration) return;
+      const preview = await this.requestPreview(formatType, draft, docId);
+      // Dropped (a newer draft cancelled it) or a newer call has started.
+      if (!preview || generation !== this.previewGeneration) return;
       this.previewHtml.set(preview.html);
       this.previewWidthMm.set(preview.width_mm);
       this.previewIsRoll.set(preview.is_roll);
@@ -399,6 +401,42 @@ export class PrintFormatsFacade {
         this.isPreviewLoading.set(false);
       }
     }
+  }
+
+  /**
+   * One cancellable preview request (r7 H18). Resolves `null` when it is
+   * cancelled, so whoever awaits `refreshPreview` never hangs.
+   */
+  private requestPreview(
+    formatType: PrintFormatType,
+    draft: PrintFormatDefinition,
+    docId: number | undefined,
+  ): Promise<PrintPreviewResponse | null> {
+    this.cancelPreviewRequest();
+    return new Promise<PrintPreviewResponse | null>((resolve, reject) => {
+      const subscription = this.client
+        .previewFormat(formatType, draft, docId, this.previewMode(), this.editingTemplate()?.id)
+        .subscribe({
+          next: (preview) => resolve(preview),
+          error: (err: unknown) => reject(err),
+          complete: () => resolve(null),
+        });
+      const cancel = () => {
+        subscription.unsubscribe();
+        resolve(null);
+      };
+      this.cancelInFlightPreview = cancel;
+      // Settled requests stop being the in-flight one.
+      subscription.add(() => {
+        if (this.cancelInFlightPreview === cancel) this.cancelInFlightPreview = null;
+      });
+    });
+  }
+
+  private cancelPreviewRequest(): void {
+    const cancel = this.cancelInFlightPreview;
+    this.cancelInFlightPreview = null;
+    cancel?.();
   }
 
   setPreviewMode(mode: PrintPreviewMode): void {
