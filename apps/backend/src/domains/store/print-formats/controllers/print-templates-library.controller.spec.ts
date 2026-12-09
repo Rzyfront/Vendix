@@ -370,6 +370,38 @@ describe('PrintTemplatesLibraryController (QUI-1199 P5)', () => {
       });
     });
 
+    it('r7 H10 · con permiso de organización se comparte sin tienda (consola de organización, como antes)', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        organization_id: ORG,
+        user_id: USER,
+        is_super_admin: false,
+        permissions: ['organization:settings:update'],
+      } as never);
+      const { controller, orgPrintTemplates } = await build(row({ store_id: null }), [], true);
+      await controller.updateShare(4, { is_shared: false });
+      expect(orgPrintTemplates.update).toHaveBeenCalledWith({
+        where: { id: 4 },
+        data: expect.objectContaining({ is_shared: false }),
+      });
+
+      // Without a store, a store template is not visible: 404, nothing written.
+      const other = await build(row({ store_id: STORE }), [], true);
+      expect((await failure(other.controller.updateShare(4, { is_shared: true }))).errorCode).toBe('PRINT_TEMPLATE_NOT_FOUND_001');
+      expect(other.orgPrintTemplates.update).not.toHaveBeenCalled();
+    });
+
+    it('r7 H10 · sin tienda y sin permiso de organización sigue pidiendo la tienda', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        organization_id: ORG,
+        user_id: USER,
+        is_super_admin: false,
+        permissions: ['store:templates:manage'],
+      } as never);
+      const { controller, orgPrintTemplates } = await build(row({ store_id: null }), [], true);
+      expect((await failure(controller.updateShare(4, { is_shared: true }))).errorCode).toBe('ROLE_SCOPE_003');
+      expect(orgPrintTemplates.update).not.toHaveBeenCalled();
+    });
+
     it('una de la organización que no creaste y sin permiso de organización → 403', async () => {
       const { controller, orgPrintTemplates } = await build(row({ store_id: null, created_by: 99 }), [], true);
       expect((await failure(controller.updateShare(4, { is_shared: true }))).errorCode).toBe(

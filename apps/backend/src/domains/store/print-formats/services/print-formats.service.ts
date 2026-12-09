@@ -754,7 +754,7 @@ export class PrintFormatsService {
    * belongs to a store is never shared (it is private by design, D5).
    */
   async updateTemplateShareState(
-    storeId: number,
+    storeId: number | null,
     organizationId: number,
     templateId: number,
     isShared: boolean,
@@ -961,11 +961,12 @@ export class PrintFormatsService {
   }
 
   /** Plantilla de biblioteca o de tienda visible para la tienda, o 404. */
-  async getLibraryTemplate(storeId: number, organizationId: number, templateId: number) {
+  /** `storeId` null (organization console, r7 H10): only system and organization templates are visible. */
+  async getLibraryTemplate(storeId: number | null, organizationId: number, templateId: number) {
     const template = await this.storePrisma.withoutScope().print_templates.findFirst({
       where: {
         id: templateId,
-        OR: [{ is_system: true }, this.visibleToStore(organizationId, storeId)],
+        OR: [{ is_system: true }, this.visibleToStore(organizationId, storeId ?? undefined)],
       },
     });
     if (!template) throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_NOT_FOUND_001);
@@ -990,14 +991,14 @@ export class PrintFormatsService {
    */
   canEditLibraryTemplate(
     template: { is_system: boolean; store_id: number | null; created_by: number | null },
-    storeId: number,
+    storeId: number | null,
   ): boolean {
     if (template.is_system) return false;
     if (template.store_id !== null) return template.store_id === storeId;
     return this.canManageOrganizationTemplates();
   }
 
-  private async getEditableLibraryTemplate(storeId: number, organizationId: number, templateId: number) {
+  private async getEditableLibraryTemplate(storeId: number | null, organizationId: number, templateId: number) {
     const template = await this.getLibraryTemplate(storeId, organizationId, templateId);
     if (template.is_system) {
       throw new VendixHttpException(ErrorCodes.PRINT_TEMPLATE_SYSTEM_PROTECTED_001);

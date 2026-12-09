@@ -133,12 +133,15 @@ export class PrintTemplatesLibraryController {
     if (!orgId) {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_002);
     }
-    if (!storeId) {
+    // r7 H10 · sharing is an organization decision: with the organization
+    // permission it works without a store (the organization console, as before
+    // QUI-1199); a store-only token still needs its store.
+    if (!storeId && !this.printFormatsService.canManageOrganizationTemplates()) {
       throw new VendixHttpException(ErrorCodes.ROLE_SCOPE_003);
     }
 
     const updated = await this.printFormatsService.updateTemplateShareState(
-      storeId,
+      storeId ?? null,
       orgId,
       templateId,
       dto.is_shared,
