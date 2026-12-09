@@ -198,4 +198,16 @@ describe('PlatformInvoicingController — notas crédito/débito', () => {
     }
     expect(await validate(plainToInstance(ListDto, { document_type: 'bogus' }))).not.toHaveLength(0);
   });
+
+  // QUI-1188: the RADIAN endpoints are super-admin fiscal only.
+  it.each([
+    ['listDianEvents', 'sales-invoices/:id/events', RequestMethod.GET],
+    ['registerDianEvent', 'sales-invoices/:id/events', RequestMethod.POST],
+    ['getRadianSummary', 'sales-invoices/:id/radian', RequestMethod.GET],
+    ['syncRadianEvents', 'sales-invoices/:id/radian/sync', RequestMethod.POST],
+  ])('RADIAN %s (%s) requires superadmin:fiscal:invoicing', (method, path, verb) => {
+    expect(pathOf(method)).toBe(path);
+    expect(methodOf(method)).toBe(verb);
+    expect(permsOf(method)).toEqual(['superadmin:fiscal:invoicing']);
+  });
 });

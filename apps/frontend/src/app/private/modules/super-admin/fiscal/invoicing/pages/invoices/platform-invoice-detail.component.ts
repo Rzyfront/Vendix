@@ -31,6 +31,7 @@ import type {
 import { FiscalBillingAdminService } from '../../../../subscriptions/services/fiscal-billing-admin.service';
 import { PlatformInvoiceNoteModalComponent } from '../../components/platform-invoice-note-modal/platform-invoice-note-modal.component';
 import { PlatformInvoiceNotesSectionComponent } from '../../components/platform-invoice-notes-section/platform-invoice-notes-section.component';
+import { PlatformRadianCardComponent } from '../../components/platform-radian-card/platform-radian-card.component';
 import {
   billingCycleLabel,
   collectionStatusBadgeClasses,
@@ -223,6 +224,7 @@ interface SubscriptionInvoiceDetail {
     PlatformInvoicePaymentModalComponent,
     PlatformInvoiceNoteModalComponent,
     PlatformInvoiceNotesSectionComponent,
+    PlatformRadianCardComponent,
   ],
   template: `
     <div class="p-6 max-w-5xl mx-auto">
@@ -600,6 +602,13 @@ interface SubscriptionInvoiceDetail {
             <app-platform-invoice-notes-section [info]="notes" />
           </section>
         }
+
+        <!-- Aceptación RADIAN (QUI-1188): solo factura aceptada con CUFE -->
+        @if (radianTransmissionId(); as radianId) {
+          <div class="mt-6">
+            <app-platform-radian-card [transmissionId]="radianId" />
+          </div>
+        }
         }
 
         <!-- Evidencias -->
@@ -917,6 +926,16 @@ export class PlatformInvoiceDetailComponent {
       this.notesInfo()?.can_create_notes === true &&
       d.transmissions.some((t) => t.dian_status === 'accepted' && !!t.cufe)
     );
+  });
+
+  /**
+   * QUI-1188: transmisión aceptada con CUFE sobre la que se monta la tarjeta
+   * «Aceptación RADIAN». Notas y documentos soporte los descarta el backend.
+   */
+  readonly radianTransmissionId = computed<number | null>(() => {
+    const d = this.data();
+    if (!d || !this.isPlatformRail()) return null;
+    return d.transmissions.find((t) => t.dian_status === 'accepted' && !!t.cufe)?.id ?? null;
   });
 
   openNoteModal(type: PlatformNoteDocumentType): void {
@@ -1348,9 +1367,7 @@ export class PlatformInvoiceDetailComponent {
    * - deliver: reenvío por correo (C.3.5 ya real en P1.2)
    * - preview-pdf / regenerate: PDF pipeline (C.5.5 ya real en P1.4)
    *
-   * RADIAN no se ofrece en este riel (QUI-913): `dian_document_events` cuelga
-   * de `invoices` y las facturas de plataforma viven en `fiscal_transmissions`,
-   * así que el registro fallaba siempre. Queda para un ticket propio.
+   * RADIAN vive en su propia tarjeta (`app-platform-radian-card`, QUI-1188).
    *
    * El path de la plataforma es /sales-invoices/:id/deliver y
    * /invoices/:id/{preview-pdf,pdf,pdf/regenerate} — el backend mantiene
