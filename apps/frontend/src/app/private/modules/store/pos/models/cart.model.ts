@@ -538,6 +538,26 @@ export function cartOptionLines(
  */
 export type LineFulfillmentMode = 'choose' | 'production' | null;
 
+/**
+ * A service reservation sale: every line is a service (with or without its
+ * booking) and nothing is delivered. Such a sale is never a scheduled order
+ * (Rafael's rule: a service reservation is not a scheduled delivery), so the
+ * POS never attaches the scheduled-order slot to it.
+ */
+export function isServiceOnlySale(
+  cartState: Pick<CartState, 'items'> | null | undefined,
+): boolean {
+  const items = cartState?.items ?? [];
+  return (
+    items.length > 0 &&
+    items.every(
+      (item) =>
+        item.itemType !== 'custom' &&
+        (!!item.booking || item.product?.product_type === 'service'),
+    )
+  );
+}
+
 export function isProducibleProduct(product: Product | undefined | null): boolean {
   return product?.is_producible === true;
 }

@@ -18,6 +18,7 @@ import {
 } from '../reservations/order-line-bookings.service';
 import { isPlanSale, planLineName, planResolutionAtEditedPrice } from '../reservations/service-plans/service-plan-pricing.util';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
+import { isServiceOnlySale } from '../scheduled-orders/utils/service-only-sale.util';
 import {
   OptionPricingService,
   ResolvedOptions,
@@ -1140,6 +1141,20 @@ export class PaymentsService {
 
       if (!ctxStoreId) {
         throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+      }
+
+      // Una reserva de servicio no es un pedido programado: una venta cuyas
+      // líneas son todas servicios no pasa por pedidos programados ni valida
+      // ese ajuste, aunque el POS mande `schedule` (franja vieja de otra
+      // tienda o venta). Se ignora y queda en el log.
+      if (
+        createPosPaymentDto.schedule &&
+        (await isServiceOnlySale(this.prisma, createPosPaymentDto.items))
+      ) {
+        this.logger.warn(
+          `POS sale in store ${ctxStoreId} by user ${user?.id ?? 'unknown'} is a service reservation: ignoring the scheduled-order slot it carried`,
+        );
+        delete createPosPaymentDto.schedule;
       }
 
       // Pedido programado: la entrega es en la franja, nunca en el acto. Una

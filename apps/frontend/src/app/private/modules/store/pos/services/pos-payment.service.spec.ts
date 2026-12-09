@@ -1185,3 +1185,81 @@ describe('PosPaymentService — QUI-1159 abono inicial a crédito', () => {
     }));
   });
 });
+
+// Hotfix SCHED_DISABLED: a service reservation is never a scheduled order, and
+// a slot chosen while the setting is off (e.g. in another store) never travels.
+describe('PosPaymentService.withSchedule — reserva de servicio y ajuste apagado', () => {
+  let post: jasmine.Spy;
+  const slot = { start: '2026-12-09T15:00:00.000Z', end: '2026-12-09T16:00:00.000Z' };
+
+  const line = (over: Record<string, any>) => ({
+    id: String(over['id'] ?? 'l1'),
+    itemType: 'product',
+    quantity: 1,
+    unitPrice: 0,
+    finalPrice: 0,
+    totalPrice: 0,
+    taxAmount: 0,
+    ...over,
+  });
+  const serviceBooking = line({
+    id: 's1',
+    product: { id: '11657', name: 'Cava Lux 11', product_type: 'service', requires_station: true },
+    booking: {
+      station_id: 3, provider_id: 7, date: '2026-12-09',
+      start_time: '10:00', end_time: '11:00', service_location_type: 'shop',
+    },
+  });
+  const physical = line({ id: 'p1', product: { id: '20', name: 'Hamburguesa', product_type: 'physical' } });
+  const cart = (items: any[]) =>
+    ({
+      items,
+      customer: { id: 9, first_name: 'Cliente', last_name: 'POS', email: 'c@x.co' },
+      summary: { subtotal: 0, taxAmount: 0, total: 0 },
+      appliedDiscounts: [],
+      pendingBookings: [],
+      linkedOrderId: null,
+    }) as unknown as CartState;
+  const request = { paymentMethod: { id: '1', type: 'cash' }, isAnonymousSale: false } as any;
+
+  const build = (enabled: boolean) =>
+    new PosPaymentService(
+      { post } as any,
+      { getUserId: () => 1, getStoreIdOrThrow: () => 106 } as any,
+      { isEnabled: false, getRegisterId: () => null } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { schedule: () => slot, enabled: () => enabled, reset: () => undefined } as any,
+    );
+
+  const sentPayload = async (service: PosPaymentService, items: any[]) => {
+    await firstValueFrom(service.processSaleWithPayment(cart(items), request, 'current_user'));
+    return post.calls.mostRecent().args[1];
+  };
+
+  beforeEach(() => {
+    post = jasmine.createSpy('post').and.returnValue(of({ data: { success: true, order: { id: 1 } } }));
+  });
+
+  it('una reserva de servicio no lleva `schedule` aunque quede una franja elegida y el ajuste esté encendido', async () => {
+    const payload = await sentPayload(build(true), [serviceBooking]);
+    expect(payload.schedule).toBeUndefined();
+    expect(payload.items[0].booking).toBeDefined();
+  });
+
+  it('con el ajuste apagado en la tienda actual una venta de productos no lleva `schedule`', async () => {
+    const payload = await sentPayload(build(false), [physical]);
+    expect(payload.schedule).toBeUndefined();
+  });
+
+  it('con el ajuste encendido una venta de productos lleva `schedule` igual que hoy', async () => {
+    const payload = await sentPayload(build(true), [physical]);
+    expect(payload.schedule).toEqual(slot);
+  });
+
+  it('una venta mixta (servicio + producto a entregar) con ajuste encendido sigue llevando `schedule`', async () => {
+    const payload = await sentPayload(build(true), [serviceBooking, physical]);
+    expect(payload.schedule).toEqual(slot);
+  });
+});
