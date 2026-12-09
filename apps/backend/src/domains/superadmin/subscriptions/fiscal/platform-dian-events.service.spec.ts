@@ -1,68 +1,391 @@
 import { PlatformDianEventsService } from './platform-dian-events.service';
 
 /**
- * QUI-913: platform invoices live in `fiscal_transmissions`, not in `invoices`,
- * so RADIAN events cannot be registered or listed for them yet. The endpoints
- * must say so explicitly instead of blaming the organization.
+ * QUI-1188: platform invoices live in `fiscal_transmissions`; their RADIAN
+ * events go to `platform_dian_events`. Vendix (issuer) reads the buyer events
+ * from DIAN and only registers 034. Every DIAN call here is a mock.
  */
-describe('PlatformDianEventsService — platform rail without RADIAN support', () => {
-  function build(opts: { invoice: unknown; transmission: unknown }) {
-    const prisma: any = {
-      invoices: { findFirst: jest.fn().mockResolvedValue(opts.invoice) },
-      fiscal_transmissions: {
-        findFirst: jest.fn().mockResolvedValue(opts.transmission),
+
+const PLATFORM_ORG = 1;
+
+const acceptedInvoice = {
+  id: 7,
+  organization_id: PLATFORM_ORG,
+  source_type: 'platform_invoice',
+  document_type: 'sales_invoice',
+  document_number: 'FEV-10',
+  dian_status: 'accepted',
+  cufe: 'cufe-7',
+  sent_at: new Date('2026-11-20T15:00:00Z'),
+  created_at: new Date('2026-11-20T15:00:00Z'),
+};
+
+const snapshots = [
+  {
+    metadata: {
+      kind: 'platform_invoice_snapshot',
+      issue_date: '2026-11-20',
+    },
+  },
+  {
+    metadata: {
+      kind: 'platform_acquirer_snapshot',
+      legal_name: 'Comercio SAS',
+      tax_id: '900.123.456',
+      tax_id_dv: '7',
+      person_type: '2',
+    },
+  },
+];
+
+function build(opts: {
+  transmission?: unknown;
+  rows?: any[];
+  query?: any;
+  queryThrows?: boolean;
+  send?: any;
+} = {}) {
+  const rows: any[] = opts.rows ?? [];
+  let nextId = 100;
+  const platform_dian_events = {
+    findMany: jest.fn(async ({ where }: any) =>
+      rows
+        .filter((r) => r.fiscal_transmission_id === where.fiscal_transmission_id)
+        .sort((a, b) => b.id - a.id),
+    ),
+    create: jest.fn(async ({ data }: any) => {
+      const row = { id: nextId++, synced_at: null, event_date: null, cude: null, ...data };
+      rows.push(row);
+      return row;
+    }),
+    update: jest.fn(async ({ where, data }: any) => {
+      const row = rows.find((r) => r.id === where.id);
+      Object.assign(row, data);
+      return row;
+    }),
+    upsert: jest.fn(async ({ where, create, update }: any) => {
+      const key = where.fiscal_transmission_id_event_code;
+      const row = rows.find(
+        (r) => r.fiscal_transmission_id === key.fiscal_transmission_id && r.event_code === key.event_code,
+      );
+      if (row) return Object.assign(row, update);
+      const created = { id: nextId++, ...create };
+      rows.push(created);
+      return created;
+    }),
+  };
+  const prisma: any = {
+    fiscal_transmissions: {
+      findFirst: jest.fn().mockResolvedValue(
+        opts.transmission === undefined ? acceptedInvoice : opts.transmission,
+      ),
+    },
+    fiscal_evidences: { findMany: jest.fn().mockResolvedValue(snapshots) },
+    platform_dian_events,
+  };
+  const provider = {
+    queryDocumentEvents: opts.queryThrows
+      ? jest.fn().mockRejectedValue(new Error('no config'))
+      : jest.fn().mockResolvedValue(
+          opts.query ?? {
+            success: true,
+            dian_configuration_id: 3,
+            status_code: '00',
+            message: 'ok',
+            events: [],
+            response_xml: '<x/>',
+          },
+        ),
+    sendDocumentEvent: jest.fn().mockResolvedValue(
+      opts.send ?? {
+        success: true,
+        event_code: '034',
+        dian_configuration_id: 3,
+        cude: 'cude-034',
+        status_code: '00',
+        message: 'Evento 034 registrado en RADIAN',
+        request_xml: '<req/>',
+        response_xml: '<res/>',
+        errors: [],
       },
-      dian_document_events: { findMany: jest.fn().mockResolvedValue([]) },
-    };
-    const svc = new PlatformDianEventsService(
-      { withoutScope: () => prisma } as any,
-      {
-        requirePlatformContext: jest
-          .fn()
-          .mockResolvedValue({ organization_id: 1 }),
-      } as any,
-      {} as any,
+    ),
+  };
+  const svc = new PlatformDianEventsService(
+    { withoutScope: () => prisma } as any,
+    { requirePlatformContext: jest.fn().mockResolvedValue({ organization_id: PLATFORM_ORG }) } as any,
+    provider as any,
+  );
+  return { svc, prisma, provider, rows };
+}
+
+const dianEvents = (...events: Array<[string, string]>) => ({
+  success: true,
+  dian_configuration_id: 3,
+  status_code: '00',
+  message: 'ok',
+  events: events.map(([event_code, event_date]) => ({
+    event_code,
+    event_date,
+    cude: `cude-${event_code}`,
+    description: null,
+  })),
+  response_xml: '<x/>',
+});
+
+describe('PlatformDianEventsService (QUI-1188)', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    // 15:00 UTC = 10:00 in Bogotá.
+    jest.setSystemTime(new Date('2026-12-15T15:00:00Z'));
+  });
+  afterEach(() => jest.useRealTimers());
+
+  describe('which documents admit events', () => {
+    it('reads the platform invoice from fiscal_transmissions of the platform org (not invoices)', async () => {
+      const { svc, prisma } = build({ rows: [{ id: 1, fiscal_transmission_id: 7, event_code: '030', status: 'accepted' }] });
+
+      const events = await svc.listEvents(7);
+
+      expect(prisma.fiscal_transmissions.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 7, organization_id: PLATFORM_ORG } }),
+      );
+      expect(prisma.platform_dian_events.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { fiscal_transmission_id: 7 } }),
+      );
+      expect(events.map((e) => e.event_code)).toEqual(['030']);
+      expect(prisma.invoices).toBeUndefined();
+      expect(prisma.dian_document_events).toBeUndefined();
+    });
+
+    it.each([
+      ['credit note', { source_type: 'platform_credit_note', document_type: 'credit_note' }],
+      ['debit note', { source_type: 'platform_debit_note', document_type: 'debit_note' }],
+      ['support document', { source_type: 'platform_support_document', document_type: 'support_document' }],
+    ])('refuses a %s with FISCAL_DOCUMENT_UNSUPPORTED', async (_label, override) => {
+      const { svc, prisma } = build({ transmission: { ...acceptedInvoice, ...override } });
+
+      await expect(svc.getSummary(7)).rejects.toMatchObject({
+        errorCode: 'FISCAL_DOCUMENT_UNSUPPORTED',
+      });
+      expect(prisma.platform_dian_events.findMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['not accepted', { dian_status: 'rejected' }],
+      ['accepted without CUFE', { cufe: null }],
+    ])('refuses an invoice %s with DIAN_EVENT_001', async (_label, override) => {
+      const { svc, provider } = build({ transmission: { ...acceptedInvoice, ...override } });
+
+      await expect(svc.syncFromDian(7)).rejects.toMatchObject({ errorCode: 'DIAN_EVENT_001' });
+      expect(provider.queryDocumentEvents).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an unknown id', null],
+      ['a transmission that is not a platform document', { ...acceptedInvoice, source_type: 'invoice' }],
+    ])('answers INVOICING_FIND_001 for %s', async (_label, transmission) => {
+      const { svc } = build({ transmission });
+
+      await expect(svc.listEvents(99)).rejects.toMatchObject({ errorCode: 'INVOICING_FIND_001' });
+    });
+  });
+
+  describe('getSummary', () => {
+    it('returns status, history, last sync and the 034 eligibility', async () => {
+      const synced_at = new Date('2026-12-14T12:00:00Z');
+      const { svc } = build({
+        rows: [
+          { id: 1, fiscal_transmission_id: 7, event_code: '030', status: 'accepted', event_date: new Date('2026-12-01T00:00:00Z'), synced_at },
+          { id: 2, fiscal_transmission_id: 7, event_code: '032', status: 'accepted', event_date: new Date('2026-12-04T00:00:00Z'), synced_at },
+        ],
+      });
+
+      const summary = await svc.getSummary(7);
+
+      expect(summary).toMatchObject({
+        invoice_id: 7,
+        document_number: 'FEV-10',
+        cufe: 'cufe-7',
+        status: 'goods_received',
+        last_synced_at: synced_at,
+        tacit_acceptance: { allowed: true, available_from: '2026-12-11' },
+      });
+      expect(summary.events.map((e) => e.event_code)).toEqual(['032', '030']);
+    });
+  });
+
+  describe('syncFromDian', () => {
+    it('stores each event DIAN reports, tied to the transmission, as dian_sync', async () => {
+      const { svc, provider, prisma, rows } = build({
+        query: dianEvents(['030', '2026-12-01'], ['032', '2026-12-04']),
+      });
+
+      const result = await svc.syncFromDian(7);
+
+      expect(provider.queryDocumentEvents).toHaveBeenCalledWith('cufe-7');
+      expect(prisma.platform_dian_events.upsert).toHaveBeenCalledTimes(2);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            fiscal_transmission_id: 7,
+            organization_id: PLATFORM_ORG,
+            event_code: '032',
+            source: 'dian_sync',
+            status: 'accepted',
+            cude: 'cude-032',
+            referenced_cufe: 'cufe-7',
+            event_date: new Date('2026-12-04T00:00:00Z'),
+          }),
+        ]),
+      );
+      expect(result.sync).toEqual({ success: true, status_code: '00', message: 'ok' });
+      expect(result.status).toBe('goods_received');
+    });
+
+    it('a second sync updates instead of duplicating', async () => {
+      const { svc, rows } = build({ query: dianEvents(['030', '2026-12-01']) });
+
+      await svc.syncFromDian(7);
+      await svc.syncFromDian(7);
+
+      expect(rows.filter((r) => r.event_code === '030')).toHaveLength(1);
+    });
+
+    it('keeps the stored events and reports the failure when DIAN cannot be queried', async () => {
+      const { svc, prisma } = build({
+        queryThrows: true,
+        rows: [{ id: 1, fiscal_transmission_id: 7, event_code: '030', status: 'accepted' }],
+      });
+
+      const result = await svc.syncFromDian(7);
+
+      expect(result.sync).toEqual({ success: false, status_code: 'error', message: 'no config' });
+      expect(result.events).toHaveLength(1);
+      expect(prisma.platform_dian_events.upsert).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('registerEvent', () => {
+    it.each(['030', '031', '032', '033', '037', ''])(
+      'refuses %j with DIAN_EVENT_007 without touching DIAN or the DB',
+      async (code) => {
+        const { svc, provider, prisma } = build();
+
+        await expect(svc.registerEvent(7, { event_code: code })).rejects.toMatchObject({
+          errorCode: 'DIAN_EVENT_007',
+        });
+        expect(provider.queryDocumentEvents).not.toHaveBeenCalled();
+        expect(provider.sendDocumentEvent).not.toHaveBeenCalled();
+        expect(prisma.fiscal_transmissions.findFirst).not.toHaveBeenCalled();
+      },
     );
-    return { svc, prisma };
-  }
 
-  it('listEvents rejects a platform invoice (fiscal transmission) with FISCAL_DOCUMENT_UNSUPPORTED', async () => {
-    const { svc, prisma } = build({
-      invoice: null,
-      transmission: { id: 7 },
+    it('registers 034 after re-checking DIAN, as issuer, towards the buyer snapshot', async () => {
+      const { svc, provider, rows } = build({
+        query: dianEvents(['030', '2026-12-01'], ['032', '2026-12-04']),
+      });
+
+      const event = await svc.registerEvent(7, { event_code: '034' });
+
+      expect(provider.queryDocumentEvents).toHaveBeenCalledWith('cufe-7');
+      expect(provider.sendDocumentEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event_code: '034',
+          event_number: String(event.id),
+          generated_by: 'issuer',
+          referenced_document_number: 'FEV-10',
+          referenced_document_key: 'cufe-7',
+          referenced_document_date: '2026-11-20',
+          issue_date: '2026-12-15',
+          customer: {
+            document_type: '31',
+            document_number: '900123456',
+            document_dv: '7',
+            legal_name: 'Comercio SAS',
+          },
+        }),
+      );
+      expect(event).toMatchObject({
+        event_code: '034',
+        source: 'vendix',
+        status: 'accepted',
+        cude: 'cude-034',
+        fiscal_transmission_id: 7,
+        dian_configuration_id: 3,
+      });
+      expect(rows.filter((r) => r.event_code === '034')).toHaveLength(1);
     });
 
-    await expect(svc.listEvents(7)).rejects.toMatchObject({
-      errorCode: 'FISCAL_DOCUMENT_UNSUPPORTED',
+    it('refuses 034 with DIAN_EVENT_006 when the buyer claimed (fresh from DIAN)', async () => {
+      const { svc, provider } = build({
+        query: dianEvents(['032', '2026-12-04'], ['031', '2026-12-07']),
+      });
+
+      await expect(svc.registerEvent(7, { event_code: '034' })).rejects.toMatchObject({
+        errorCode: 'DIAN_EVENT_006',
+      });
+      expect(provider.sendDocumentEvent).not.toHaveBeenCalled();
     });
-    expect(prisma.fiscal_transmissions.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ id: 7, organization_id: 1 }),
-      }),
-    );
-    expect(prisma.dian_document_events.findMany).not.toHaveBeenCalled();
-  });
 
-  it('registerEvent rejects a platform invoice (fiscal transmission) with FISCAL_DOCUMENT_UNSUPPORTED', async () => {
-    const { svc } = build({ invoice: null, transmission: { id: 7 } });
+    it('refuses 034 before the 3 business days lapse', async () => {
+      jest.setSystemTime(new Date('2026-12-10T15:00:00Z'));
+      const { svc, provider, prisma } = build({ query: dianEvents(['032', '2026-12-04']) });
 
-    await expect(
-      svc.registerEvent(7, { event_code: '030' } as any),
-    ).rejects.toMatchObject({ errorCode: 'FISCAL_DOCUMENT_UNSUPPORTED' });
-  });
-
-  it('keeps INVOICING_FIND_001 when the id belongs to no platform document', async () => {
-    const { svc } = build({ invoice: null, transmission: null });
-
-    await expect(svc.listEvents(99)).rejects.toMatchObject({
-      errorCode: 'INVOICING_FIND_001',
+      await expect(svc.registerEvent(7, { event_code: '034' })).rejects.toMatchObject({
+        errorCode: 'DIAN_EVENT_006',
+      });
+      expect(provider.sendDocumentEvent).not.toHaveBeenCalled();
+      expect(prisma.platform_dian_events.create).not.toHaveBeenCalled();
     });
-  });
 
-  it('still lists events for an existing platform invoice row', async () => {
-    const { svc, prisma } = build({ invoice: { id: 5 }, transmission: null });
+    it('refuses 034 when DIAN cannot confirm the current state', async () => {
+      const { svc, provider } = build({
+        queryThrows: true,
+        rows: [{ id: 1, fiscal_transmission_id: 7, event_code: '032', status: 'accepted', event_date: new Date('2026-12-04T00:00:00Z') }],
+      });
 
-    await expect(svc.listEvents(5)).resolves.toEqual([]);
-    expect(prisma.fiscal_transmissions.findFirst).not.toHaveBeenCalled();
+      await expect(svc.registerEvent(7, { event_code: '034' })).rejects.toMatchObject({
+        errorCode: 'DIAN_EVENT_006',
+      });
+      expect(provider.sendDocumentEvent).not.toHaveBeenCalled();
+    });
+
+    it('refuses a second 034 with DIAN_EVENT_003', async () => {
+      const { svc, provider } = build({
+        query: dianEvents(['032', '2026-12-04'], ['034', '2026-12-11']),
+      });
+
+      await expect(svc.registerEvent(7, { event_code: '034' })).rejects.toMatchObject({
+        errorCode: 'DIAN_EVENT_003',
+      });
+      expect(provider.sendDocumentEvent).not.toHaveBeenCalled();
+    });
+
+    it('persists a DIAN rejection and reuses the same row (same consecutive) on retry', async () => {
+      const { svc, provider, rows } = build({
+        query: dianEvents(['032', '2026-12-04']),
+        send: {
+          success: false, event_code: '034', dian_configuration_id: 3, cude: 'cude-x',
+          status_code: '99', message: 'Rechazado', request_xml: '<r/>', errors: [{ code: 'R1', message: 'x' }],
+        },
+      });
+
+      const first = await svc.registerEvent(7, { event_code: '034' });
+      const second = await svc.registerEvent(7, { event_code: '034' });
+
+      expect(first.status).toBe('rejected');
+      expect(second.id).toBe(first.id);
+      expect(provider.sendDocumentEvent.mock.calls[1][0].event_number).toBe(String(first.id));
+      expect(rows.filter((r) => r.event_code === '034')).toHaveLength(1);
+    });
+
+    it('persists an error (not pending) when the provider throws before SOAP', async () => {
+      const { svc, provider } = build({ query: dianEvents(['032', '2026-12-04']) });
+      provider.sendDocumentEvent.mockRejectedValueOnce(new Error('sin certificado'));
+
+      const event = await svc.registerEvent(7, { event_code: '034' });
+
+      expect(event).toMatchObject({ status: 'error', dian_status_message: 'sin certificado', cude: null });
+    });
   });
 });

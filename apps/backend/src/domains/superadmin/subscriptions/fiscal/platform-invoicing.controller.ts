@@ -722,12 +722,12 @@ export class PlatformInvoicingController {
     );
   }
 
-  // ─── Eventos RADIAN plataforma (C.4 del CP-platform-invoicing-parity) ─
+  // ─── Eventos RADIAN plataforma (QUI-1188) ─
+  // `:id` es `fiscal_transmissions.id` de una factura de venta de plataforma
+  // aceptada con CUFE. Vendix es el emisor: consulta en la DIAN los eventos que
+  // registró el comercio y solo registra la aceptación tácita (034).
 
-  /**
-   * Lista los eventos RADIAN de una factura plataforma, ordenados por id
-   * descendente (más nuevo primero — mismo orden que el riel tienda).
-   */
+  /** Eventos RADIAN guardados de una factura plataforma, más nuevo primero. */
   @Get('sales-invoices/:id/events')
   @Permissions('superadmin:fiscal:invoicing')
   @ApiOperation({
@@ -741,24 +741,57 @@ export class PlatformInvoicingController {
   }
 
   /**
-   * Registra un evento RADIAN contra una factura plataforma. Persiste la
-   * fila con `status='pending'`; la pieza C.4.5 transmite al proveedor
-   * DIAN via SOAP y actualiza el estado (mismo patrón que el riel tienda).
+   * Registra la aceptación tácita (034) de una factura plataforma. Body:
+   * `{ event_code: '034' }`. Otros códigos responden DIAN_EVENT_007.
    */
   @Post('sales-invoices/:id/events')
   @HttpCode(HttpStatus.OK)
   @Permissions('superadmin:fiscal:invoicing')
   @ApiOperation({
-    summary: 'Registrar evento RADIAN contra una factura plataforma',
+    summary: 'Registrar la aceptación tácita (034) de una factura plataforma',
   })
   async registerDianEvent(
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: any,
+    @Body() body: { event_code?: string; description?: string },
   ): Promise<any> {
-    const result = await this.dianEvents.registerEvent(id, body);
+    const result = await this.dianEvents.registerEvent(id, body ?? {});
     return this.responseService.success(
       result,
-      'Evento RADIAN registrado (pending transmission)',
+      result.status === 'accepted'
+        ? 'Aceptación tácita registrada en la DIAN'
+        : 'La DIAN no aceptó la aceptación tácita',
+    );
+  }
+
+  /** Tarjeta «Aceptación RADIAN»: estado, historial y si procede el 034. */
+  @Get('sales-invoices/:id/radian')
+  @Permissions('superadmin:fiscal:invoicing')
+  @ApiOperation({
+    summary: 'Estado de aceptación RADIAN de una factura plataforma',
+  })
+  async getRadianSummary(
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<any> {
+    const summary = await this.dianEvents.getSummary(id);
+    return this.responseService.success(summary, 'Estado RADIAN');
+  }
+
+  /** «Actualizar desde la DIAN»: consulta y guarda los eventos del comercio. */
+  @Post('sales-invoices/:id/radian/sync')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('superadmin:fiscal:invoicing')
+  @ApiOperation({
+    summary: 'Actualizar desde la DIAN los eventos RADIAN de una factura plataforma',
+  })
+  async syncRadianEvents(
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<any> {
+    const result = await this.dianEvents.syncFromDian(id);
+    return this.responseService.success(
+      result,
+      result.sync.success
+        ? 'Eventos RADIAN actualizados desde la DIAN'
+        : 'No se pudo consultar la DIAN; se muestran los eventos guardados',
     );
   }
 
