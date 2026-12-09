@@ -65,18 +65,28 @@ import { TemplateVariablesService } from './template-variables.service';
           <ul class="mt-2 flex flex-col gap-1">
             @for (issue of blockingIssues(); track issue.field + ':' + issue.index) {
               <li>
-                <button
-                  type="button"
-                  class="w-full rounded-xl px-2 py-1 text-left text-xs text-text-primary hover:bg-error/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-error"
-                  [attr.data-testid]="'template-variable-issue-' + issue.key"
-                  (click)="issueSelected.emit(issue)"
-                >
-                  {{ issue.message }}
-                  <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
-                </button>
+                @if (issuesSelectable()) {
+                  <button
+                    type="button"
+                    class="w-full rounded-xl px-2 py-1 text-left text-xs text-text-primary hover:bg-error/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-error"
+                    [attr.data-testid]="'template-variable-issue-' + issue.key"
+                    (click)="issueSelected.emit(issue)"
+                  >
+                    {{ issue.message }}
+                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
+                  </button>
+                } @else {
+                  <p class="px-2 py-1 text-xs text-text-primary" [attr.data-testid]="'template-variable-issue-' + issue.key">
+                    {{ issue.message }}
+                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
+                  </p>
+                }
               </li>
             }
           </ul>
+          @if (hiddenIssueCount() && !legacyIssues().length) {
+            <p class="mt-2 px-2 text-xs text-text-secondary" data-testid="template-variables-hidden">{{ hiddenNote() }}</p>
+          }
         </div>
       }
 
@@ -90,18 +100,28 @@ import { TemplateVariablesService } from './template-variables.service';
           <ul class="mt-2 flex flex-col gap-1">
             @for (issue of legacyIssues(); track issue.field + ':' + issue.index) {
               <li>
-                <button
-                  type="button"
-                  class="w-full rounded-xl px-2 py-1 text-left text-xs text-text-primary hover:bg-warning/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warning"
-                  [attr.data-testid]="'template-variable-legacy-' + issue.key"
-                  (click)="issueSelected.emit(issue)"
-                >
-                  {{ issue.message }}
-                  <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
-                </button>
+                @if (issuesSelectable()) {
+                  <button
+                    type="button"
+                    class="w-full rounded-xl px-2 py-1 text-left text-xs text-text-primary hover:bg-warning/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warning"
+                    [attr.data-testid]="'template-variable-legacy-' + issue.key"
+                    (click)="issueSelected.emit(issue)"
+                  >
+                    {{ issue.message }}
+                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
+                  </button>
+                } @else {
+                  <p class="px-2 py-1 text-xs text-text-primary" [attr.data-testid]="'template-variable-legacy-' + issue.key">
+                    {{ issue.message }}
+                    <span class="block text-xs text-text-secondary">{{ issuePlace(issue) }}</span>
+                  </p>
+                }
               </li>
             }
           </ul>
+          @if (hiddenIssueCount()) {
+            <p class="mt-2 px-2 text-xs text-text-secondary" data-testid="template-variables-hidden">{{ hiddenNote() }}</p>
+          }
         </div>
       }
 
@@ -215,6 +235,16 @@ export class TemplateVariablesPanelComponent {
   readonly scope = input<TemplateVariableScope | null>(null);
   /** Issues reported by the validator (`injectTemplateVariableValidation`); legacy ones show as a warning. */
   readonly issues = input<TemplateVariableIssue[]>([]);
+  /**
+   * r7 H1 · Issues the backend found but did not send (it sends the first 50,
+   * new ones first). The ones not shown are legacy when any legacy one is shown.
+   */
+  readonly hiddenIssueCount = input(0);
+  /**
+   * r7 H17 · True when the editor takes the person to the place of an issue
+   * (`issueSelected`); otherwise the issues are plain text, not buttons that do nothing.
+   */
+  readonly issuesSelectable = input(false);
   /** Spanish name of each validated field (`subject` → «Asunto»); unknown fields show as sent. */
   readonly fieldLabels = input<Readonly<Record<string, string>>>({});
   /** What to say when a variable is picked with no text field to receive it (r6 H17: print names its fields). */
@@ -251,14 +281,23 @@ export class TemplateVariablesPanelComponent {
   /** H10 · invalid variables the saved content already had: warning only. */
   protected readonly legacyIssues = computed(() => this.issues().filter((issue) => issue.legacy));
 
+  /** The hidden issues may be new ones only when no legacy one made it into the list. */
+  private readonly hiddenMayBlock = computed(() => this.hiddenIssueCount() > 0 && !this.legacyIssues().length);
+
   protected readonly issuesTitle = computed(() => {
     const count = this.blockingIssues().length;
+    if (this.hiddenMayBlock()) return `Hay al menos ${count} variables que no existen`;
     return count === 1 ? 'Hay 1 variable que no existe' : `Hay ${count} variables que no existen`;
   });
 
   protected readonly legacyTitle = computed(() => {
-    const count = this.legacyIssues().length;
+    const count = this.legacyIssues().length + this.hiddenIssueCount();
     return count === 1 ? 'Hay 1 variable heredada' : `Hay ${count} variables heredadas`;
+  });
+
+  protected readonly hiddenNote = computed(() => {
+    const hidden = this.hiddenIssueCount();
+    return `Y ${hidden} más que no se muestran: corrige estas y aparecerán las siguientes.`;
   });
 
   constructor() {

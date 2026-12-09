@@ -362,6 +362,7 @@ const BACK_ROUTE = templatesUrl('email');
           <app-template-variables-panel
             channel="email"
             [issues]="validation.issues()"
+            [hiddenIssueCount]="validation.hiddenIssueCount()"
             [fieldLabels]="fieldLabels"
           />
         }

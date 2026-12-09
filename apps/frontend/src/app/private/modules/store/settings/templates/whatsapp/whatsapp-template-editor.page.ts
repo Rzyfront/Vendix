@@ -419,6 +419,7 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
           <app-template-variables-panel
             channel="whatsapp"
             [issues]="draft.validation.issues()"
+            [hiddenIssueCount]="draft.validation.hiddenIssueCount()"
             [fieldLabels]="draft.fieldLabels()"
             (selected)="onVariablePicked($event)"
           />

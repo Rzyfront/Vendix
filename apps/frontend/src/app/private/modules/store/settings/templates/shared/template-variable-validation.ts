@@ -24,6 +24,8 @@ export interface TemplateVariableValidationState {
   blockingIssues: Signal<TemplateVariableIssue[]>;
   /** H10 · Invalid variables the saved content already had: a warning, never a block. */
   legacyIssues: Signal<TemplateVariableIssue[]>;
+  /** r7 H1 · Issues found but not returned (the backend sends the first 50). */
+  hiddenIssueCount: Signal<number>;
   /**
    * True only with NEW invalid variables (legacy ones never block): the editor disables Guardar. A pending
    * check does not block (Guardar would flicker on every keystroke); the save
@@ -53,6 +55,7 @@ export function injectTemplateVariableValidation(
   const destroyRef = inject(DestroyRef);
   const status = signal<TemplateVariableValidationStatus>('idle');
   const issues = signal<TemplateVariableIssue[]>([]);
+  const total = signal(0);
 
   const keyed = computed(() => {
     const value = request();
@@ -68,14 +71,15 @@ export function injectTemplateVariableValidation(
         } else {
           status.set('idle');
           issues.set([]);
+          total.set(0);
         }
       }),
       debounceTime(debounceMs),
       switchMap((next) =>
         next
           ? service.validate(next.value).pipe(
-              map((result) => ({ ok: true as const, issues: result.issues })),
-              catchError(() => of({ ok: false as const, issues: [] as TemplateVariableIssue[] })),
+              map((result) => ({ ok: true as const, issues: result.issues, total: result.issues_total ?? result.issues.length })),
+              catchError(() => of({ ok: false as const, issues: [] as TemplateVariableIssue[], total: 0 })),
             )
           : of(null),
       ),
@@ -83,6 +87,7 @@ export function injectTemplateVariableValidation(
     .subscribe((result) => {
       if (!result) return;
       issues.set(result.issues);
+      total.set(result.total);
       status.set(
         !result.ok ? 'unavailable' : result.issues.some((item) => !item.legacy) ? 'invalid' : 'valid',
       );
@@ -92,10 +97,12 @@ export function injectTemplateVariableValidation(
 
   const blockingIssues = computed(() => issues().filter((item) => !item.legacy));
   const legacyIssues = computed(() => issues().filter((item) => item.legacy));
+  const hiddenIssueCount = computed(() => Math.max(0, total() - issues().length));
   const blocksSave = computed(() => status() === 'invalid');
   const saveBlockedReason = computed(() => {
     if (status() !== 'invalid') return '';
     const count = blockingIssues().length;
+    if (hiddenIssueCount() > 0 && !legacyIssues().length) return 'Corrige las variables que no existen antes de guardar.';
     return count === 1
       ? 'Corrige la variable que no existe antes de guardar.'
       : `Corrige las ${count} variables que no existen antes de guardar.`;
@@ -106,6 +113,7 @@ export function injectTemplateVariableValidation(
     issues: issues.asReadonly(),
     blockingIssues,
     legacyIssues,
+    hiddenIssueCount,
     blocksSave,
     saveBlockedReason,
     settled: () =>

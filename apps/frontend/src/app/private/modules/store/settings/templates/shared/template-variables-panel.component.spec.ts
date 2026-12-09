@@ -63,6 +63,8 @@ const EMAIL_CATALOG: TemplateVariableCatalog = {
       [channel]="channel()"
       [formatType]="formatType()"
       [issues]="issues()"
+      [hiddenIssueCount]="hidden()"
+      [issuesSelectable]="selectable()"
       [fieldLabels]="{ subject: 'Asunto' }"
       [noTargetHint]="noTargetHint()"
       (selected)="selected.push($event)"
@@ -74,6 +76,8 @@ class HostComponent {
   readonly channel = signal<TemplatesChannel>('print');
   readonly formatType = signal<PrintFormatType | null>('pos_sale_ticket');
   readonly issues = signal<TemplateVariableIssue[]>([]);
+  readonly hidden = signal(0);
+  readonly selectable = signal(true);
   readonly text = signal('Mesa: ');
   readonly noTargetHint = signal('Haz clic primero en el texto donde va la variable y vuelve a elegirla.');
   readonly selected: TemplateVariableSelection[] = [];
@@ -233,6 +237,43 @@ describe('TemplateVariablesPanelComponent (QUI-1199 P8)', () => {
 
     (root().querySelector('[data-testid="template-variable-legacy-orden.vieja"]') as HTMLButtonElement).click();
     expect(host().picked[0].key).toBe('orden.vieja');
+  });
+
+  it('r7 H17 · sin un editor que lleve al lugar, la variable inválida es texto, no un botón que no hace nada', async () => {
+    await setup();
+    host().selectable.set(false);
+    host().issues.set([
+      { key: 'orden.mala', field: 'subject', index: 0, line: 1, column: 1, message: 'La variable «orden.mala» no existe.' },
+      { key: 'orden.vieja', field: 'subject', index: 9, line: 1, column: 10, message: 'La variable «orden.vieja» no existe.', legacy: true },
+    ]);
+    await settle();
+
+    const blocking = root().querySelector('[data-testid="template-variable-issue-orden.mala"]') as HTMLElement;
+    const legacy = root().querySelector('[data-testid="template-variable-legacy-orden.vieja"]') as HTMLElement;
+    expect(blocking.tagName).toBe('P');
+    expect(legacy.tagName).toBe('P');
+    expect(blocking.textContent).toContain('Asunto · línea 1, columna 1');
+    expect(root().querySelector('[data-testid="template-variables-issues"] button')).toBeNull();
+  });
+
+  it('r7 H1 · con problemas sin mostrar dice cuántos faltan y no inventa el total', async () => {
+    await setup();
+    host().issues.set([
+      { key: 'a.b', field: 'subject', index: 0, line: 1, column: 1, message: 'La variable «a.b» no existe.' },
+      { key: 'c.d', field: 'subject', index: 6, line: 1, column: 7, message: 'La variable «c.d» no existe.' },
+    ]);
+    host().hidden.set(30);
+    await settle();
+
+    const issues = root().querySelector('[data-testid="template-variables-issues"]') as HTMLElement;
+    expect(issues.textContent).toContain('Hay al menos 2 variables que no existen');
+    expect(issues.textContent).toContain('Y 30 más que no se muestran');
+
+    // With a legacy one in the list, the hidden ones are legacy (new ones come first).
+    host().issues.update((list) => [...list, { key: 'v.x', field: 'subject', index: 12, line: 1, column: 13, message: 'v', legacy: true }]);
+    await settle();
+    expect(root().querySelector('[data-testid="template-variables-issues"]')?.textContent).toContain('Hay 2 variables que no existen');
+    expect(root().querySelector('[data-testid="template-variables-legacy"]')?.textContent).toContain('Hay 31 variables heredadas');
   });
 
   it('P11 · en WhatsApp la variable inválida se ubica por su dato, sin línea ni columna', async () => {

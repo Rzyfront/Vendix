@@ -76,7 +76,10 @@ export interface TemplateVariableIssue {
 
 export interface TemplateVariableValidation {
   valid: boolean;
+  /** The first 50 issues, new ones first (r7 H1). */
   issues: TemplateVariableIssue[];
+  /** How many issues there are in total, shown or not. */
+  issues_total?: number;
 }
 
 /** Which catalog to read: print needs its format, messages may narrow by use. */
