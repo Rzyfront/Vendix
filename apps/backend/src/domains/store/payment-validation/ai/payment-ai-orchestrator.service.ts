@@ -81,8 +81,8 @@ export interface AnalyzeOptions {
 }
 
 export interface AnalyzeResult {
-  /** `disabled` y `no_receipt` no escriben nada. */
-  status: 'disabled' | 'no_receipt' | 'done' | 'no_balance' | 'unread' | 'pending';
+  /** `disabled`, `no_receipt` y `skipped` no escriben nada. */
+  status: 'disabled' | 'no_receipt' | 'skipped' | 'done' | 'no_balance' | 'unread' | 'pending';
   classification: 'done' | 'failed' | 'no_balance' | 'skipped' | 'capped' | 'pending' | null;
   /** Un paso falló con intentos por gastar: el trabajo debe reintentarse. */
   retryable: boolean;
