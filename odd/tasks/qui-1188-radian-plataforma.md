@@ -43,11 +43,11 @@ Criterios de aceptación observables:
 
 | ID | Specs | Ruta | Estado | Commit |
 | --- | --- | --- | --- | --- |
-| P1 · Migración + modelo `platform_dian_events` | S2, S4 | inline | hecho | 808d2b941 |
+| P1 · Migración + modelo `platform_dian_events` | S2, S4 | inline | hecho | dbe0789b56 |
 | P2 · Parser GetStatusEvent + `DianDirectProvider.queryDocumentEvents` | S5, S7 | inline | hecho | fff81bb142 |
 | P3 · `PlatformDianEventsService` sobre `fiscal_transmissions` (resumen, sync, 034) + controlador + errores + specs | S1, S3, S5, S7 | inline | hecho | dfc7ecfe87 |
 | P4 · UI: tarjeta, historial, «Actualizar desde la DIAN», «Registrar aceptación tácita» (modal y página) | S6, S3 | inline | hecho | 361809d030 |
-| P5 · Verificación final por criterio + `tsc` acotado | S1–S7 | inline | hecho | (este commit) |
+| P5 · Verificación final por criterio + `tsc` acotado | S1–S7 | inline | hecho | b4835bcc7b |
 
 Ruta: todo inline (tareas dependientes en cadena; ninguna dispara el Writer trigger). Risk: item 1 (migración aditiva) — sin mutación de filas.
 
