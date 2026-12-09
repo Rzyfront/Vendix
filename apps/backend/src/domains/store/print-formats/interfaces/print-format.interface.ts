@@ -1,3 +1,4 @@
+import type { PrintImageBlock } from '../lib/print-image';
 import { PrintFormatTypeEnum } from '../enums/print-format.enum';
 export * from '../enums/print-format.enum';
 
@@ -140,6 +141,11 @@ export interface PrintSectionDefinition {
    * ausente = el bloque se imprime exactamente como antes (byte-identico).
    */
   style?: PrintSectionStyle;
+  /**
+   * QUI-1200 (S3): solo secciones `type: 'image'` (bloque «Imagen»). Guarda
+   * `media_id` de la galería de la tienda, nunca una URL (D4).
+   */
+  image?: PrintImageBlock;
 }
 
 export interface PrintSectionStyle {

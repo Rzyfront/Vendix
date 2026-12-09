@@ -30,6 +30,12 @@ import { normalizeDefinition } from '../schemas/definition-normalizer';
 import { normalizeRollPaper, normalizeTemplateDefinition } from '../lib/normalize-roll-paper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import {
+  PrintImageRenderContext,
+  ResolvedPrintImage,
+  collectPrintImageMediaIds,
+  imageSectionsOf,
+} from '../lib/print-image';
+import {
   PrintColumnDefinition,
   PrintFormatDefinition,
   PrintSectionDefinition,
@@ -160,9 +166,53 @@ export class PrintGatewayService {
     definition: PrintFormatDefinition,
     data: StandardPrintDataModel,
     mode: 'dummy' | 'tokenized' = 'dummy',
+    preview = false,
   ): Promise<string> {
     const tz = await this.resolveGatewayTimezone(storeId);
-    return this.composer.compose(definition, data, mode, tz);
+    const images = await this.resolvePrintImages(storeId, definition, preview);
+    return images
+      ? this.composer.compose(definition, data, mode, tz, images)
+      : this.composer.compose(definition, data, mode, tz);
+  }
+
+  /**
+   * QUI-1200 (S3, D4) — gallery images of the definition's `image` blocks,
+   * looked up ONLY among the printing store's rows (`store_id` + the scoped
+   * client) and signed for this render. Rows deleted logically still print
+   * what was saved. Another store's id, a missing row or a failed signature
+   * resolves to nothing (the composer then prints nothing for that block).
+   * `null` when the definition has no `image` block: the composer is then
+   * called exactly as before (D13).
+   */
+  private async resolvePrintImages(
+    storeId: number,
+    definition: PrintFormatDefinition,
+    preview: boolean,
+  ): Promise<PrintImageRenderContext | null> {
+    if (definition.custom_template?.trim() || imageSectionsOf(definition).length === 0) return null;
+    const ids = collectPrintImageMediaIds(definition);
+    const media = new Map<number, ResolvedPrintImage>();
+    if (ids.length > 0 && this.s3Service) {
+      try {
+        const rows = await this.prisma.store_app_media.findMany({
+          where: { store_id: storeId, id: { in: ids }, kind: 'image' },
+          select: { id: true, s3_key: true, width: true, height: true },
+        });
+        await Promise.all(
+          rows.map(async (row) => {
+            try {
+              const url = await this.s3Service!.signUrl(row.s3_key);
+              if (url) media.set(row.id, { url, width: row.width, height: row.height });
+            } catch (error) {
+              this.logger.warn(`PrintGateway: no se pudo firmar la imagen ${row.id} de la tienda ${storeId}: ${(error as Error)?.message}`);
+            }
+          }),
+        );
+      } catch (error) {
+        this.logger.warn(`PrintGateway: no se pudieron resolver las imágenes de la tienda ${storeId}: ${(error as Error)?.message}`);
+      }
+    }
+    return { media, ...(preview ? { preview: true } : {}) };
   }
 
   /**
@@ -869,6 +919,7 @@ export class PrintGatewayService {
       previewDef,
       data,
       renderMode === 'tokenized' ? 'tokenized' : 'dummy',
+      true,
     );
 
     const previewGeometry = resolvePrintGeometry(previewDef.paper);

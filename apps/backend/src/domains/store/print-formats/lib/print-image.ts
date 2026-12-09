@@ -53,3 +53,108 @@ export function collectPrintImageMediaIds(definition: unknown): number[] {
   }
   return [...ids];
 }
+
+// ---------------------------------------------------------------------------
+// «Imagen» block of the composer (S3, D2, D5, D6)
+// ---------------------------------------------------------------------------
+
+export type PrintImageSource = 'media' | 'store_logo';
+export type PrintImageAlign = 'left' | 'center' | 'right' | 'full';
+export type PrintImageMode = 'inline' | 'watermark';
+export type PrintWatermarkPosition =
+  | 'center'
+  | 'top'
+  | 'bottom'
+  | 'top_left'
+  | 'top_right'
+  | 'bottom_left'
+  | 'bottom_right'
+  | 'custom';
+
+/** `sections[].image` of a section with `type: "image"`. */
+export interface PrintImageBlock {
+  /** Absent while the person has not picked an image yet (nothing prints). */
+  source?: PrintImageSource;
+  /** Store gallery row (`store_app_media.id`), required with `source: media`. */
+  media_id?: number;
+  /** Printed width in mm, keeping the proportion (D2). */
+  width_mm?: number;
+  align?: PrintImageAlign;
+  /** 5..100 (watermark 5..30, D6). */
+  opacity?: number;
+  mode?: PrintImageMode;
+  watermark_position?: PrintWatermarkPosition;
+  watermark_x_pct?: number;
+  watermark_y_pct?: number;
+  alt?: string;
+}
+
+/** Limits of the block (D5, D6), shared by the schema checks and the composer. */
+export const PRINT_IMAGE_MIN_WIDTH_MM = 5;
+export const PRINT_IMAGE_MAX_WIDTH_MM = 200;
+export const PRINT_IMAGE_DEFAULT_WIDTH_MM = 40;
+export const PRINT_IMAGE_MIN_OPACITY = 5;
+export const PRINT_IMAGE_MAX_OPACITY = 100;
+export const PRINT_WATERMARK_MAX_OPACITY = 30;
+export const PRINT_WATERMARK_DEFAULT_OPACITY = 10;
+export const PRINT_IMAGE_MAX_PER_FORMAT = 8;
+export const PRINT_WATERMARK_MAX_PER_FORMAT = 1;
+
+/** A gallery image ready to print: URL signed for this render (D4). */
+export interface ResolvedPrintImage {
+  url: string;
+  width: number | null;
+  height: number | null;
+}
+
+/**
+ * What the gateway resolved for a render: gallery images by id (only the
+ * printing store's, D4) and whether the editor preview asked for it (a missing
+ * image is then drawn as a placeholder the person can select).
+ */
+export interface PrintImageRenderContext {
+  media: ReadonlyMap<number, ResolvedPrintImage>;
+  preview?: boolean;
+}
+
+/** `image` sections of a definition (enabled or not), in definition order. */
+export function imageSectionsOf(definition: unknown): Array<{ id?: unknown; enabled?: unknown; image?: PrintImageBlock }> {
+  if (!definition || typeof definition !== 'object') return [];
+  const sections = (definition as { sections?: unknown }).sections;
+  if (!Array.isArray(sections)) return [];
+  return sections.filter(
+    (section): section is { id?: unknown; enabled?: unknown; image?: PrintImageBlock } =>
+      !!section && typeof section === 'object' && (section as { type?: unknown }).type === PRINT_IMAGE_SECTION_TYPE,
+  );
+}
+
+/** Watermark mode of a block (anything else is inline). */
+export function isWatermarkImage(block: PrintImageBlock | null | undefined): boolean {
+  return block?.mode === 'watermark';
+}
+
+/**
+ * Opacity in [0, 1] the block prints with: inline 5..100 (default 100),
+ * watermark 5..30 (default 10, D6). Out-of-range values are clamped at
+ * render, never rejected, so an old or merged definition still prints.
+ */
+export function resolvePrintImageOpacity(block: PrintImageBlock): number {
+  const watermark = isWatermarkImage(block);
+  const max = watermark ? PRINT_WATERMARK_MAX_OPACITY : PRINT_IMAGE_MAX_OPACITY;
+  const fallback = watermark ? PRINT_WATERMARK_DEFAULT_OPACITY : PRINT_IMAGE_MAX_OPACITY;
+  const raw = typeof block.opacity === 'number' && Number.isFinite(block.opacity) ? block.opacity : fallback;
+  const pct = Math.max(PRINT_IMAGE_MIN_OPACITY, Math.min(max, raw));
+  return Math.round(pct) / 100;
+}
+
+/**
+ * Printed width in mm (D2): the requested width (default 40 mm) clamped to
+ * [5, content width]; `null` for `align: full` (the whole content width).
+ */
+export function resolvePrintImageWidthMm(block: PrintImageBlock, contentWidthMm: number): number | null {
+  if (block.align === 'full') return null;
+  const raw =
+    typeof block.width_mm === 'number' && Number.isFinite(block.width_mm) ? block.width_mm : PRINT_IMAGE_DEFAULT_WIDTH_MM;
+  const width = Math.max(PRINT_IMAGE_MIN_WIDTH_MM, Math.min(raw, contentWidthMm));
+  return Math.round(width * 100) / 100;
+}

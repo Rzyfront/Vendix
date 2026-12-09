@@ -8,6 +8,14 @@ import { StandardPrintDataModel } from '../interfaces/standard-print-data.model'
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
 import { PRINT_LOGO_DEFAULT_SIZE_MM, resolveExactLogoWidthMm } from '../lib/print-logo-size';
+import {
+  PrintImageBlock,
+  PrintImageRenderContext,
+  imageSectionsOf,
+  isWatermarkImage,
+  resolvePrintImageOpacity,
+  resolvePrintImageWidthMm,
+} from '../lib/print-image';
 import { FISCAL_FORMATS } from './print-fiscal-validator.service';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
@@ -145,6 +153,7 @@ export class PrintLayoutComposerService {
     data: StandardPrintDataModel,
     mode: 'dummy' | 'tokenized' = 'dummy',
     tz?: string,
+    images?: PrintImageRenderContext,
   ): string {
     // Si la definición incluye una plantilla custom completa, se compila directamente
     if (definition.custom_template && definition.custom_template.trim().length > 0) {
@@ -160,7 +169,7 @@ export class PrintLayoutComposerService {
     const rendered: Array<{ section: any; html: string }> = [];
 
     for (const section of sortedSections) {
-      const sectionHtml = this.renderSection(section, definition, data, mode, tz);
+      const sectionHtml = this.renderSection(section, definition, data, mode, tz, images);
       if (sectionHtml) {
         rendered.push({ section, html: this.applySectionStyle(section, sectionHtml) });
       }
@@ -341,6 +350,7 @@ export class PrintLayoutComposerService {
     data: StandardPrintDataModel,
     mode: 'dummy' | 'tokenized' = 'dummy',
     tz?: string,
+    images?: PrintImageRenderContext,
   ): string {
     if (section.custom_content) {
       return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
@@ -407,6 +417,9 @@ export class PrintLayoutComposerService {
       case 'locations_info':
       case 'shipping_info':
         return this.renderGenericFieldsSection(section, data, mode);
+      // QUI-1200 (S3) — bloque «Imagen» de la galería de la tienda o el logo.
+      case 'image':
+        return this.renderImageSection(section, definition, data, images);
       default:
         return this.renderGenericFieldsSection(section, data, mode);
     }
@@ -467,6 +480,75 @@ export class PrintLayoutComposerService {
     // S3, la prefiera. Sin este hint, las impresoras térmicas reescalan
     // el logo al límite de píxeles que el navegador decida y sale borroso.
     return `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><img src="${this.compiler.escapeHtml(logoUrl)}" alt="Logo" data-image-preset="logo-print" style="${styleParts.join('; ')}; object-fit: contain; image-rendering: -webkit-optimize-contrast;" /></div>`;
+  }
+
+  /**
+   * QUI-1200 (S3, D2, D4) — bloque «Imagen» en línea. El ancho impreso es
+   * `width_mm` (conserva proporción, agranda y achica) acotado al ancho de
+   * contenido del papel; `full` ocupa todo el ancho. La contramarca no ocupa
+   * lugar en el flujo: se dibuja aparte (P6). Una imagen que no se pudo
+   * resolver (de otra tienda, borrada del todo o sin elegir) no imprime nada;
+   * en la vista previa del editor queda un recuadro seleccionable que lo dice.
+   */
+  private renderImageSection(
+    section: { id?: string; image?: PrintImageBlock },
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    images?: PrintImageRenderContext,
+  ): string {
+    const block: PrintImageBlock = section.image && typeof section.image === 'object' ? section.image : {};
+    if (isWatermarkImage(block)) return '';
+    const sectionId = this.compiler.escapeHtml(section.id || 'image');
+    const url = this.resolvePrintImageUrl(block, data, images);
+    if (!url) {
+      if (!images?.preview) return '';
+      const message = block.source ? 'Imagen no disponible' : 'Elige una imagen para este bloque';
+      return `<div class="print-section vx-image vx-image-missing" data-section-id="${sectionId}"><div class="vx-image-placeholder">${message}</div></div>`;
+    }
+    const contentWidth = this.resolveDocumentGeometry(definition.paper).content_width_mm;
+    const widthMm = resolvePrintImageWidthMm(block, contentWidth);
+    const align = block.align === 'left' || block.align === 'right' ? block.align : 'center';
+    const width = widthMm === null ? '100%' : `${widthMm}mm`;
+    const alt = typeof block.alt === 'string' ? this.compiler.escapeHtml(block.alt) : '';
+    const imgStyle = `width: ${width}; height: auto; max-width: 100%; opacity: ${resolvePrintImageOpacity(block)}`;
+    return `<div class="print-section vx-image" data-section-id="${sectionId}" style="text-align: ${align};"><img src="${this.compiler.escapeHtml(url)}" alt="${alt}" style="${imgStyle};" /></div>`;
+  }
+
+  /** Signed URL of the block's image, only from what the gateway resolved for this store (D4). */
+  private resolvePrintImageUrl(
+    block: PrintImageBlock,
+    data: StandardPrintDataModel,
+    images?: PrintImageRenderContext,
+  ): string | undefined {
+    if (block.source === 'store_logo') {
+      const logo = data.store?.logo_url;
+      return typeof logo === 'string' && logo ? logo : undefined;
+    }
+    if (block.source === 'media' && typeof block.media_id === 'number') {
+      return images?.media.get(block.media_id)?.url || undefined;
+    }
+    return undefined;
+  }
+
+  /**
+   * CSS del bloque «Imagen» (D13): solo cuando la definición tiene una
+   * imagen en línea habilitada, así un formato sin imágenes sale byte a byte
+   * igual. En rollo la imagen va en escala de grises (el cabezal térmico
+   * imprime en negro); en hoja no se parte entre páginas.
+   */
+  private imageSectionCss(definition: PrintFormatDefinition): string {
+    if (definition.custom_template && definition.custom_template.trim().length > 0) return '';
+    const hasInline = imageSectionsOf(definition).some(
+      (section) => section.enabled && !isWatermarkImage(section.image),
+    );
+    if (!hasInline) return '';
+    return [
+      '',
+      '    .vx-image { break-inside: avoid; page-break-inside: avoid; }',
+      '    .vx-image img { display: inline-block; vertical-align: top; }',
+      '    .is-roll .vx-image img { filter: grayscale(1); }',
+      '    .vx-image-placeholder { border: 1px dashed #9ca3af; color: #6b7280; padding: 10px 6px; text-align: center; font-size: 8pt; }',
+    ].join('\n');
   }
 
   private renderHeaderSection(
@@ -2550,7 +2632,7 @@ export class PrintLayoutComposerService {
       margins.left !== margins.right
         ? `\n    @media screen { .print-container { margin: 0 0 0 ${margins.left}mm; } }`
         : '';
-    const sectionCss = this.sectionStyleCss(definition);
+    const sectionCss = this.sectionStyleCss(definition) + this.imageSectionCss(definition);
 
     return `<!DOCTYPE html>
 <html lang="es">
