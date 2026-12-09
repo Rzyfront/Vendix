@@ -162,14 +162,6 @@ const BACK_ROUTE = templatesUrl('email');
       (actionClicked)="onAction($event)"
       (retry)="load()"
     >
-      <div templateEditorToolbar class="flex flex-wrap items-center gap-2">
-        <app-template-sample-data-picker
-          channel="email"
-          [value]="sampleData()"
-          (valueChange)="sampleData.set($event)"
-        />
-      </div>
-
       <div templateEditorMain class="flex flex-col gap-3">
         @if (!canManage()) {
           <div
@@ -343,6 +335,11 @@ const BACK_ROUTE = templatesUrl('email');
             (discard)="vexHost()?.discardPendingProposal()"
           />
         }
+        <app-template-sample-data-picker
+          channel="email"
+          [value]="sampleData()"
+          (valueChange)="sampleData.set($event)"
+        />
         <app-email-preview-pane
           [preview]="preview()"
           [loading]="previewLoading()"

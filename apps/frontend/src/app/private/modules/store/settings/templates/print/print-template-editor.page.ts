@@ -172,12 +172,6 @@ const NOT_EDITABLE_HERE_NOTE =
       (retry)="open(target())"
     >
       <div templateEditorToolbar class="flex flex-wrap items-center gap-2">
-        <app-template-sample-data-picker
-          channel="print"
-          [formatType]="facade.editorFormatType()"
-          [value]="sampleData()"
-          (valueChange)="onSampleData($event)"
-        />
         @if (annex(); as summary) {
           <app-button
             size="sm"
@@ -318,6 +312,14 @@ const NOT_EDITABLE_HERE_NOTE =
             <p class="min-w-0 flex-1">«Prueba de impresión» y «Guardar como PDF» están desactivados. {{ note }}</p>
           </div>
         }
+        <div class="mb-2">
+          <app-template-sample-data-picker
+            channel="print"
+            [formatType]="facade.editorFormatType()"
+            [value]="sampleData()"
+            (valueChange)="onSampleData($event)"
+          />
+        </div>
         <app-print-paper-preview (blockSelected)="onBlockSelected()" />
       </div>
 

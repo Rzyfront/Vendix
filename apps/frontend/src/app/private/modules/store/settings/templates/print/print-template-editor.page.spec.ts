@@ -553,6 +553,14 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     expect(root().querySelector('[data-testid="print-editor-profile-template"]')).toBeNull();
   });
 
+  it('r9 H15: el selector de datos de ejemplo vive en la columna de la vista previa, no en el encabezado fijo', async () => {
+    await setup({ formatType: 'quotation' });
+    const picker = root().querySelector('[data-testid="template-sample-data-picker"]');
+    expect(picker).toBeTruthy();
+    expect(picker!.closest('[data-testid="template-editor-preview"]')).toBeTruthy();
+    expect(picker!.closest('[data-testid="template-editor-toolbar"]')).toBeNull();
+  });
+
   it('r6 H6: si el documento elegido no se pudo leer, la vista previa avisa que muestra datos de ejemplo', async () => {
     await setup({ formatType: 'quotation' });
     expect(root().querySelector('[data-testid="print-editor-sample-fallback"]')).toBeNull();

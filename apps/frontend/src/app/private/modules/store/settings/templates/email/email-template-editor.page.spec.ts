@@ -360,6 +360,14 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     });
   });
 
+  it('r9 H15: el selector de datos de ejemplo vive en la columna de la vista previa, no en el encabezado fijo', async () => {
+    await setup();
+    const picker = byTestId('template-sample-data-picker');
+    expect(picker).toBeTruthy();
+    expect(picker!.closest('[data-testid="template-editor-preview"]')).toBeTruthy();
+    expect(picker!.closest('[data-testid="template-editor-toolbar"]')).toBeNull();
+  });
+
   it('H12: los avisos de cliente y orden no encontrados usan texto legible, no el color de aviso', async () => {
     await setup();
     page().sampleData.set({ kind: 'real', customer: { id: 404, name: 'Otro' }, order: null });
