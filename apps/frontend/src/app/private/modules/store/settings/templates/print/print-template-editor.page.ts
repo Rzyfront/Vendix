@@ -21,7 +21,6 @@ import { PrintDialogDetectorService } from '../../../../../../shared/services/pr
 import { printTemplateEditorUrl, templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
-import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
   type VexDesignApplyEvent,
   type VexDesignDiscardEvent,
@@ -65,7 +64,7 @@ import {
 } from '../shared/template-sample-data-picker.component';
 import type { TemplateCardAction } from '../shared/template-card.component';
 import { TemplatesApiService } from '../shared/templates-api.service';
-import { injectCanManageTemplates } from '../shared/templates-ui';
+import { injectCanDesignWithVex, injectCanManageTemplates } from '../shared/templates-ui';
 import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-changes.guard';
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
 import { TemplateVexSession, saveAppliedVexProposal } from '../shared/template-vex-session';
@@ -391,7 +390,6 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   private readonly variables = inject(TemplateVariablesService);
   private readonly printService = inject(DocumentPrintService);
   private readonly toast = inject(ToastService);
-  private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly printDialogDetector = inject(PrintDialogDetectorService);
   private readonly paywall = inject(PlanPaywallService);
   protected readonly vexChat = inject(PrintTemplateDesignChatService);
@@ -651,7 +649,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly annex = computed(() => this.facade.annexValidation());
 
   /** Vex designs only for whoever can save this template, with Vex on in the store (S9). */
-  protected readonly canUseVex = computed(() => this.settingsFacade.vexEnabled() && this.canEdit());
+  protected readonly canUseVex = injectCanDesignWithVex(this.canEdit);
 
   protected readonly sidePanels = computed<TemplateEditorSidePanel[]>(() =>
     this.canUseVex() ? [VARIABLES_PANEL, VEX_PANEL] : [VARIABLES_PANEL],

@@ -100,6 +100,7 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
   let params: BehaviorSubject<ParamMap>;
   let permissions: string[];
   let vexEnabled: boolean;
+  let isAdmin: boolean;
 
   // Protected members are read through this view, as the old editor spec did.
   // The form state and its save logic live in the draft store the page provides
@@ -176,7 +177,11 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
         },
         {
           provide: AuthFacade,
-          useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
+          useValue: {
+            isOwner: () => false,
+            isAdmin: () => isAdmin,
+            hasPermission: (p: string) => permissions.includes(p),
+          },
         },
       ],
     })
@@ -195,6 +200,7 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
   beforeEach(() => {
     permissions = ['store:templates:manage'];
     vexEnabled = false;
+    isAdmin = true;
   });
 
   describe('estado de Meta', () => {
@@ -539,6 +545,14 @@ describe('WhatsappTemplateEditorPage (QUI-1199 P11)', () => {
       permissions = ['store:templates:read'];
       await setup({ id: 'new' });
       expect(text()).toContain('No tienes permiso para crear plantillas de WhatsApp.');
+    });
+
+    it('con permiso de escritura pero sin rol dueño o administrador Vex no aparece', async () => {
+      permissions = ['store:social_sales:manage'];
+      vexEnabled = true;
+      isAdmin = false;
+      await setup();
+      expect(page().sidePanels().map((p: { id: string }) => p.id)).toEqual(['variables']);
     });
 
     it('Vex aparece con Vex activo y permiso; abrirlo pasa por el plan, y su propuesta llega al formulario', async () => {

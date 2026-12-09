@@ -21,6 +21,21 @@ export function injectCanManageTemplates(channel: TemplatesChannel): Signal<bool
 }
 
 /**
+ * «Diseñar con Vex» on a template (D77): Vex on in the store, write access to
+ * the channel and the owner or admin role. Every Vex turn passes the backend
+ * role gate (`assertVexTurnAccess`: owner/admin only, the same rule as
+ * `/admin/vex`), so offering the panel to any other role would end every
+ * message in a 403. Call it in an injection context.
+ */
+export function injectCanDesignWithVex(canManage: Signal<boolean>): Signal<boolean> {
+  const auth = inject(AuthFacade);
+  const settings = inject(StoreSettingsFacade);
+  return computed(
+    () => settings.vexEnabled() && canManage() && (auth.isOwner() || auth.isAdmin()),
+  );
+}
+
+/**
  * IANA timezone of the store (`StoreSettingsFacade.timezone`, the single
  * source of the date formatters), for `formatTemplateDate`. Call it in an
  * injection context.

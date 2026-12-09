@@ -117,6 +117,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
   let params: BehaviorSubject<ParamMap>;
   let permissions: string[];
   let vexEnabled: boolean;
+  let isAdmin: boolean;
   let requireFeature: jasmine.Spy;
 
   async function setup(route: Record<string, string>, configure?: () => void): Promise<void> {
@@ -171,7 +172,11 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
         { provide: PlanPaywallService, useValue: { requireFeature } },
         {
           provide: AuthFacade,
-          useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
+          useValue: {
+            isOwner: () => false,
+            isAdmin: () => isAdmin,
+            hasPermission: (p: string) => permissions.includes(p),
+          },
         },
       ],
     })
@@ -239,6 +244,7 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
   beforeEach(() => {
     permissions = ['store:templates:read', 'store:templates:manage'];
     vexEnabled = true;
+    isAdmin = true;
   });
 
   afterEach(() => fixture?.destroy());
@@ -749,6 +755,12 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       client.getLibraryTemplate.and.returnValue(of(libraryTemplate({ is_system: true, store_id: null, editable: false })));
       params.next(convertToParamMap({ id: '7' }));
       await settle();
+      expect(vexPage().sidePanels().map((panel) => panel.id)).toEqual(['variables']);
+    });
+
+    it('con «Gestionar plantillas» pero sin rol dueño o administrador no se ofrece (Vex responde 403 a otros roles)', async () => {
+      isAdmin = false;
+      await setup({ formatType: 'quotation' });
       expect(vexPage().sidePanels().map((panel) => panel.id)).toEqual(['variables']);
     });
 

@@ -78,7 +78,7 @@ import {
 import { injectTemplateVariableValidation } from '../shared/template-variable-validation';
 import { TemplateVariablesPanelComponent } from '../shared/template-variables-panel.component';
 import { TemplatesApiService } from '../shared/templates-api.service';
-import { injectCanManageTemplates } from '../shared/templates-ui';
+import { injectCanDesignWithVex, injectCanManageTemplates } from '../shared/templates-ui';
 import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-changes.guard';
 import { EmailPreviewPaneComponent } from './email-preview-pane.component';
 
@@ -500,7 +500,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   ]);
 
   /** «Diseñar con Vex» is offered to whoever can save, with Vex on in the store (S9). */
-  protected readonly vexOffered = computed(() => this.canManage() && this.settingsFacade.vexEnabled());
+  protected readonly vexOffered = injectCanDesignWithVex(this.canManage);
 
   /**
    * Vex works on the visual design (MJML). A template created with HTML, or a

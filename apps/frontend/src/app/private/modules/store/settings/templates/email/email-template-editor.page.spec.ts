@@ -128,6 +128,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   let params: BehaviorSubject<ParamMap>;
   let permissions: string[];
   let vexEnabled: boolean;
+  let isAdmin: boolean;
   let requireFeature: jasmine.Spy;
   let branding: Record<string, unknown> | null;
 
@@ -205,7 +206,11 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
         { provide: PlanPaywallService, useValue: { requireFeature } },
         {
           provide: AuthFacade,
-          useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
+          useValue: {
+            isOwner: () => false,
+            isAdmin: () => isAdmin,
+            hasPermission: (p: string) => permissions.includes(p),
+          },
         },
       ],
     })
@@ -229,6 +234,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   beforeEach(() => {
     permissions = ['store:templates:read', 'store:templates:manage'];
     vexEnabled = true;
+    isAdmin = true;
     branding = null;
   });
 
@@ -822,6 +828,13 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       permissions = ['store:templates:read'];
       await setup();
       expect(byTestId('email-designer-touch-notice')).toBeNull();
+    });
+
+    it('con permiso de escritura pero sin rol dueño o administrador no se ofrece', async () => {
+      isAdmin = false;
+      await setup();
+      expect(byTestId('email-designer-touch-notice')!.textContent).not.toContain('Diseñar con Vex');
+      expect(page().sidePanels().map((panel: { id: string }) => panel.id)).toEqual(['variables']);
     });
   });
 

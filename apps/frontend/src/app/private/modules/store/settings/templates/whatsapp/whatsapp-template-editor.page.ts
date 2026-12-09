@@ -13,7 +13,6 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
-import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
@@ -50,6 +49,7 @@ import { FORMAT_OPTIONS, spaceBefore, type VariableField } from './whatsapp-edit
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
 import { TemplateVexSession, saveAppliedVexProposal } from '../shared/template-vex-session';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
+import { injectCanDesignWithVex } from '../shared/templates-ui';
 import type { WaTemplateDraftDocument } from '../../../apps/services/vex-design-chat.service';
 import { WhatsappTemplateCarouselEditorComponent } from './lib/whatsapp-template-carousel-editor.component';
 import {
@@ -459,7 +459,6 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   protected readonly draft = inject(WhatsappTemplateDraftStore);
   private readonly templatesApi = inject(TemplatesApiService);
   private readonly toast = inject(ToastService);
-  private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly paywall = inject(PlanPaywallService);
   private readonly variablesApi = inject(TemplateVariablesService);
 
@@ -599,9 +598,8 @@ export class WhatsappTemplateEditorPage implements UnsavedChangesAware {
   });
 
   /** Vex designs only for whoever can change the template (S9), on an editable one. */
-  protected readonly canUseVex = computed(
-    () => this.settingsFacade.vexEnabled() && this.draft.canManage() && !this.draft.readOnly(),
-  );
+  private readonly canDesignWithVex = injectCanDesignWithVex(this.draft.canManage);
+  protected readonly canUseVex = computed(() => this.canDesignWithVex() && !this.draft.readOnly());
   protected readonly sidePanels = computed<TemplateEditorSidePanel[]>(() => [
     { id: 'variables', label: 'Variables', icon: 'tags' },
     ...(this.canUseVex() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
