@@ -366,6 +366,22 @@ const BACK_ROUTE = templatesUrl('email');
             [fieldLabels]="fieldLabels"
           />
         }
+        @if (sidePanel() === 'vex' && vexOffered() && !hasDesign()) {
+          <div class="flex flex-col gap-3 p-4 text-sm text-text-secondary" role="note" data-testid="email-vex-needs-design">
+            <p>
+              Vex diseña sobre el diseño visual del correo.
+              @if (galleryOpen()) {
+                Elige un punto de partida y luego pídele los cambios a Vex.
+              } @else {
+                Esta plantilla se creó con HTML: empieza un diseño visual desde una plantilla base y luego pídele los
+                cambios a Vex. El HTML actual se sigue enviando hasta que guardes el diseño nuevo.
+              }
+            </p>
+            @if (!galleryOpen()) {
+              <app-button variant="outline" size="sm" (clicked)="galleryOpen.set(true)">Empezar un diseño visual</app-button>
+            }
+          </div>
+        }
         @if (canUseVex()) {
           <app-template-vex-host
             [session]="vex"
@@ -483,14 +499,20 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     { id: 'code', label: 'Código HTML', icon: 'code' },
   ]);
 
-  /** Vex designs the visual design, for whoever can save it, with Vex on in the store (S9). */
-  protected readonly canUseVex = computed(
-    () => this.hasDesign() && this.canManage() && this.settingsFacade.vexEnabled(),
-  );
+  /** «Diseñar con Vex» is offered to whoever can save, with Vex on in the store (S9). */
+  protected readonly vexOffered = computed(() => this.canManage() && this.settingsFacade.vexEnabled());
+
+  /**
+   * Vex works on the visual design (MJML). A template created with HTML, or a
+   * new one before its starting point, gets the panel with the way in instead
+   * of losing it (r7 H16): rewriting legacy HTML is never done behind the
+   * merchant's back.
+   */
+  protected readonly canUseVex = computed(() => this.vexOffered() && this.hasDesign());
 
   protected readonly sidePanels = computed<TemplateEditorSidePanel[]>(() => [
     { id: 'variables', label: 'Variables', icon: 'tags' },
-    ...(this.canUseVex() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
+    ...(this.vexOffered() ? [{ id: 'vex', label: 'Diseñar con Vex', icon: 'sparkles' }] : []),
   ]);
 
   /** Saved content the editor opened (H10): its already-legacy variables do not block saving. */

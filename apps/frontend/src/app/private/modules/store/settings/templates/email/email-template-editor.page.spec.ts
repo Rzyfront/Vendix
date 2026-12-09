@@ -904,6 +904,29 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       expect(page().sidePanels().map((panel: { id: string }) => panel.id)).toEqual(['variables']);
     });
 
+    // r7 H16: a template created with HTML still offers Vex, with the way in.
+    it('en una plantilla creada con HTML se ofrece y explica cómo empezar el diseño visual; al elegirlo Vex queda listo', async () => {
+      await setup({ id: '5' }, detail({ design_json: null }));
+      expect(page().sidePanels().map((panel: { id: string }) => panel.id)).toEqual(['variables', 'vex']);
+      page().onSidePanel('vex');
+      await settle();
+
+      const note = byTestId('email-vex-needs-design')!;
+      expect(note.textContent).toContain('Vex diseña sobre el diseño visual del correo.');
+      expect(note.textContent).toContain('El HTML actual se sigue enviando hasta que guardes el diseño nuevo.');
+      expect(root().querySelector('app-vex-design-chat-panel')).toBeNull();
+
+      (note.querySelector('app-button button') as HTMLButtonElement).click();
+      await settle();
+      expect(page().galleryOpen()).toBeTrue();
+      expect(byTestId('email-vex-needs-design')!.textContent).toContain('Elige un punto de partida');
+
+      await page().pickBase(EMAIL_BASE_TEMPLATES[1]);
+      await settle();
+      expect(byTestId('email-vex-needs-design')).toBeNull();
+      expect(root().querySelector('app-vex-design-chat-panel')).not.toBeNull();
+    });
+
     it('la propuesta se ve primero en el diseñador con la barra Aplicar/Descartar, y Descartar deja todo como estaba', async () => {
       await setup();
       page().onVexPreview(proposal('Nuevo asunto', '<mjml>vex</mjml>'));
