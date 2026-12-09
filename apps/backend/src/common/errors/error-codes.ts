@@ -7449,6 +7449,14 @@ export const ErrorCodes = {
     devMessage:
       'La suscripción de este comercio al plan Vendix Factura API venció. Renuévala para seguir emitiendo.',
   },
+  // Staff arrival of a booking (check-in / mark-arriving) needs the `service`
+  // or `hospitality` industry; enforced in ReservationsService.
+  BOOKING_ARRIVAL_INDUSTRY_001: {
+    code: 'BOOKING_ARRIVAL_INDUSTRY_001',
+    httpStatus: 403,
+    devMessage:
+      'La industria de la tienda no permite registrar la llegada de una reserva (requiere Servicios u Hotelería)',
+  },
   // A store without the `hospitality` industry gets 403 even through curl:
   // the menu is UX only, LodgingIndustryGuard is the real boundary.
   LODGING_INDUSTRY_001: {
