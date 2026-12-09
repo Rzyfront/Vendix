@@ -174,7 +174,7 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
         store_id: STORE,
         organization_id: ORG,
         user_id: USER,
-        permissions: ['store:settings:update', 'store:social_sales:manage'],
+        permissions: ['store:settings:update', 'store:social_sales:manage', 'store:email_templates:write'],
       } as never);
     events = { emit: jest.fn() };
     audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -603,6 +603,56 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
           create: expect.objectContaining({ recipients: Prisma.DbNull }),
           }),
         );
+      });
+    });
+
+    // Choosing a template here replaces PUT store/template-assignments: it keeps
+    // the template permissions that route asked on top of store:settings:update.
+    describe('template permissions', () => {
+      const only = (permissions: string[]) =>
+        jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: STORE,
+          organization_id: ORG,
+          user_id: USER,
+          permissions,
+        } as never);
+
+      it('elegir una plantilla de correo exige store:email_templates:write', async () => {
+        only(['store:settings:update', 'store:social_sales:manage']);
+        await expect(service.update(NEW_ORDER.key, { email_template_id: 12 })).rejects.toEqual(reject('AUTH_PERM_001'));
+        expect(assignments.upsert).not.toHaveBeenCalled();
+        expect(storePrisma.$transaction).not.toHaveBeenCalled();
+      });
+
+      it('volver al correo por defecto no exige el permiso de plantillas', async () => {
+        only(['store:settings:update']);
+        await service.update(NEW_ORDER.key, { email_template_id: null });
+        expect(assignments.upsert).toHaveBeenCalledWith(expect.objectContaining({ template_id: null }), tx);
+      });
+
+      it('elegir o activar una plantilla de WhatsApp exige store:social_sales:manage', async () => {
+        only(['store:settings:update', 'store:email_templates:write']);
+        await expect(service.update(WA_FLOW.key, { whatsapp_template_id: 30 })).rejects.toEqual(reject('AUTH_PERM_001'));
+        await expect(service.update(WA_FLOW.key, { whatsapp_enabled: true })).rejects.toEqual(reject('AUTH_PERM_001'));
+        expect(assignments.upsert).not.toHaveBeenCalled();
+        expect(storePrisma.$transaction).not.toHaveBeenCalled();
+      });
+
+      it('apagar WhatsApp no exige el permiso de plantillas', async () => {
+        only(['store:settings:update']);
+        await expect(service.update(WA_FLOW.key, { whatsapp_enabled: false })).resolves.toBeDefined();
+      });
+
+      it('el super admin no necesita los permisos de plantillas', async () => {
+        jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: STORE,
+          organization_id: ORG,
+          user_id: USER,
+          is_super_admin: true,
+          permissions: [],
+        } as never);
+        await service.update(NEW_ORDER.key, { email_template_id: 12 });
+        expect(assignments.upsert).toHaveBeenCalledWith(expect.objectContaining({ template_id: 12 }), tx);
       });
     });
 

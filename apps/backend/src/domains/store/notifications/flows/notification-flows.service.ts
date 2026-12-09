@@ -275,6 +275,8 @@ const OVERRIDE_SELECT = {
 
 /** Permission the CRM asks to edit WhatsApp templates (`whatsapp-templates.controller.ts`). */
 export const WHATSAPP_TEMPLATES_PERMISSION = 'store:social_sales:manage';
+/** What `PUT store/template-assignments` asked to assign an e-mail template before QUI-1196. */
+export const EMAIL_TEMPLATES_PERMISSION = 'store:email_templates:write';
 
 /** Scopes where flow templates live (`notificationFlowTemplateScope`). */
 const TEMPLATE_SCOPES = [
@@ -435,6 +437,16 @@ export class NotificationFlowsService {
     if (dto.params !== undefined) Object.assign(settings, this.validParams(flow, dto.params));
 
     const binding = notificationFlowTemplateScope(flow);
+    // Choosing a template here replaces `PUT store/template-assignments`, so it
+    // keeps the template permissions that route asked on top of
+    // `store:settings:update`. Going back to the default e-mail or switching
+    // WhatsApp off needs no template permission.
+    if (typeof dto.email_template_id === 'number') {
+      this.requirePermission(EMAIL_TEMPLATES_PERMISSION, 'Elegir la plantilla de correo de un aviso');
+    }
+    if (typeof dto.whatsapp_template_id === 'number' || dto.whatsapp_enabled === true) {
+      this.requirePermission(WHATSAPP_TEMPLATES_PERMISSION, 'Elegir o activar la plantilla de WhatsApp de un aviso');
+    }
     if (dto.email_template_id !== undefined) {
       if (!binding || !flow.channels.email) this.unavailable();
       if (dto.email_template_id !== null) await this.assertEmailTemplate(flow, dto.email_template_id);
@@ -1043,13 +1055,15 @@ export class NotificationFlowsService {
    * `store:settings:update`. Same pattern as `requireActionPermission`.
    */
   private requireTemplatePermission(): void {
+    this.requirePermission(WHATSAPP_TEMPLATES_PERMISSION, 'Asignar las variables de una plantilla de WhatsApp');
+  }
+
+  /** A permission on top of the route's; the super admin always has it. */
+  private requirePermission(permission: string, action: string): void {
     const context = RequestContextService.getContext();
     if (context?.is_super_admin) return;
-    if (!(context?.permissions ?? []).includes(WHATSAPP_TEMPLATES_PERMISSION)) {
-      throw new VendixHttpException(
-        ErrorCodes.AUTH_PERM_001,
-        `Asignar las variables de una plantilla de WhatsApp requiere el permiso ${WHATSAPP_TEMPLATES_PERMISSION}.`,
-      );
+    if (!(context?.permissions ?? []).includes(permission)) {
+      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, `${action} requiere el permiso ${permission}.`);
     }
   }
 
