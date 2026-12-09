@@ -254,6 +254,28 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
     expect(data.metadata.registration.status).toBe('failed');
   });
 
+  it('QUI-1196: reconnecting a working number whose registration fails tells the flows at once', async () => {
+    const updateMany = jest.fn();
+    const { service, eventEmitter } = createService({
+      updateMany,
+      findFirst: jest.fn().mockResolvedValue({ id: 5, status: 'connected', metadata: {} }),
+    });
+    mockGraph({
+      'oauth/access_token': tokenOk,
+      '/waba-1/subscribed_apps': subscribeOk,
+      '/phone-1/register': { status: 400, body: { error: { code: 133016, message: 'Too many register requests' } } },
+    });
+
+    await run(() => service.completeEmbeddedSignup(fullDto));
+
+    expect(updateMany.mock.calls[0][0].data.status).toBe('error');
+    expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+      store_id: expect.any(Number),
+      reason: 'whatsapp_disconnected',
+    });
+    expect(eventEmitter.emit).not.toHaveBeenCalledWith('notification_flows.whatsapp_restored', expect.anything());
+  });
+
   it('merges previous metadata and reuses the stored PIN on reconnect', async () => {
     const updateMany = jest.fn();
     const first = createService();

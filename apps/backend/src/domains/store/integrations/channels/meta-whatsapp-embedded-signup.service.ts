@@ -274,7 +274,16 @@ export class MetaWhatsappEmbeddedSignupService {
         },
       });
     }
-    if (data.status === 'connected') this.announceReconnected(store_id);
+    if (data.status === 'connected') {
+      this.announceReconnected(store_id);
+    } else if (existing?.status === 'connected') {
+      // Reconnecting a working number failed its registration: it is offline
+      // for the customer flows now, as with `disconnectWhatsapp`.
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+        store_id,
+        reason: 'whatsapp_disconnected',
+      } satisfies NotificationFlowWhatsappDegradedEvent);
+    }
 
     return this.getWhatsappChannel();
   }
