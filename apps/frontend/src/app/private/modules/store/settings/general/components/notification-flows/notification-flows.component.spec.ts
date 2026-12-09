@@ -317,16 +317,19 @@ describe('NotificationFlowsComponent', () => {
     expect(pending!.flow_keys).toEqual(['new_order', 'order_cancelled']);
     expect(pending!.danger).toBe(true);
     expect(pending!.message).toContain('a los 2 avisos de «Ventas» que cambian.');
-    expect(pending!.message).not.toContain('también a los que no se ven');
+    expect(pending!.message).not.toContain('ocultan la búsqueda');
     expect(pending!.message).toContain('El aviso de un módulo no activo en la tienda no cambia.');
 
-    // With a search hiding one active flow of the group, the confirmation mentions hidden flows.
+    // r20 H9: with a search hiding one active flow of the group, only the
+    // visible one changes and the confirmation says the hidden one does not.
     component.criteria.set({ search: 'cancelada' });
     const filteredSales = component.groups().find((g) => g.key === 'sales')!;
     component.askBulk(filteredSales);
-    expect(component.pendingBulk()!.message).toContain('también a los que no se ven por la búsqueda o los filtros');
+    expect(component.pendingBulk()!.flow_keys).toEqual(['order_cancelled']);
+    expect(component.pendingBulk()!.message).toContain('al único aviso de «Ventas» que cambia.');
+    expect(component.pendingBulk()!.message).toContain('Un aviso que ocultan la búsqueda o los filtros no cambia.');
 
-    // applyBulk sends only the group's active flow keys and keeps the in-flight counter until reload ends.
+    // applyBulk sends only the visible active flow keys of the group and keeps the in-flight counter until reload ends.
     const bulk$ = new Subject<NotificationFlowsBulkResult>();
     const reload$ = new Subject<NotificationFlowsView>();
     api.bulk.and.returnValue(bulk$);
@@ -337,7 +340,7 @@ describe('NotificationFlowsComponent', () => {
       'admin',
       'sales',
       { enabled: false },
-      ['new_order', 'order_cancelled'],
+      ['order_cancelled'],
     );
     expect(component.busyGroup()).toBe('sales');
     expect(settingsStore.beginFlowSave).toHaveBeenCalledTimes(1);

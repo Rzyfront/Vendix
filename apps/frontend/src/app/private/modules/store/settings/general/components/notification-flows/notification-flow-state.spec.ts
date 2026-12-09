@@ -559,7 +559,7 @@ describe('bulkFlowScope', () => {
         inactiveCount: 0,
       });
       expect(msg).toContain('al único aviso de «Ventas» que cambia.');
-      expect(msg).not.toContain('también a los que no se ven');
+      expect(msg).not.toContain('ocultan la búsqueda');
     });
 
     it('mentions hidden flows only when search or filters hide part of the group', () => {
@@ -570,7 +570,10 @@ describe('bulkFlowScope', () => {
         hiddenActiveCount: 2,
         inactiveCount: 1,
       });
-      expect(msg).toContain('a los 4 avisos de «Ventas» que cambian, también a los que no se ven por la búsqueda o los filtros.');
+      expect(msg).toContain('a los 4 avisos de «Ventas» que cambian. Los 2 avisos que ocultan la búsqueda o los filtros no cambian.');
+      expect(bulkConfirmMessage({ actionLabel: 'Desactivar todos', groupLabel: 'Ventas', activeCount: 1, hiddenActiveCount: 1, inactiveCount: 0 })).toBe(
+        'Se aplicará «Desactivar todos» al único aviso de «Ventas» que cambia. Un aviso que ocultan la búsqueda o los filtros no cambia.',
+      );
       expect(msg).toContain('El aviso de un módulo no activo en la tienda no cambia.');
     });
 

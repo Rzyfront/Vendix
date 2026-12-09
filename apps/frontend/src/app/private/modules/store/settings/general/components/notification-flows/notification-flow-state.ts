@@ -470,8 +470,9 @@ export function bulkConfirmMessage(opts: {
   actionLabel: string;
   soundLabel?: string;
   groupLabel: string;
-  /** Flows the action really changes. */
+  /** Flows the action really changes (the visible ones of the group). */
   activeCount: number;
+  /** Flows the action would change but the search or the filters hide: they do not change. */
   hiddenActiveCount: number;
   inactiveCount: number;
   /** Active flows of the group the action does not change (lock, no such channel or sound, already so). */
@@ -483,7 +484,11 @@ export function bulkConfirmMessage(opts: {
       ? `al único aviso de «${opts.groupLabel}» que cambia`
       : `a los ${opts.activeCount} avisos de «${opts.groupLabel}» que cambian`;
   const hidden =
-    opts.hiddenActiveCount > 0 ? ', también a los que no se ven por la búsqueda o los filtros' : '';
+    opts.hiddenActiveCount === 1
+      ? ' Un aviso que ocultan la búsqueda o los filtros no cambia.'
+      : opts.hiddenActiveCount > 1
+        ? ` Los ${opts.hiddenActiveCount} avisos que ocultan la búsqueda o los filtros no cambian.`
+        : '';
   const unaffectedCount = opts.unaffectedCount ?? 0;
   const unaffected =
     unaffectedCount === 1
@@ -497,7 +502,7 @@ export function bulkConfirmMessage(opts: {
       : opts.inactiveCount > 1
         ? ` Los ${opts.inactiveCount} avisos de módulos no activos en la tienda no cambian.`
         : '';
-  return `Se aplicará «${action}» ${target}${hidden}.${unaffected}${inactive}`;
+  return `Se aplicará «${action}» ${target}.${hidden}${unaffected}${inactive}`;
 }
 
 /** Toast summary after a group action (singular/plural). */

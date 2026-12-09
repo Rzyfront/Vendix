@@ -54,7 +54,6 @@ import {
   applyReloadedFlows,
   BoundSettingWrite,
   boundSettingWrites,
-  bulkActionApplies,
   bulkConfirmMessage,
   flowPlayedSound,
   bulkFlowScope,
@@ -886,19 +885,24 @@ export class NotificationFlowsComponent implements OnInit {
     const action = this.bulkActions().find((a) => a.key === draft.action);
     if (!action) return;
     const targetSound = action.key === 'sound' ? draft.sound : undefined;
-    const scope = bulkFlowScope(this.view()?.flows ?? [], group.key, this.isFlowActiveInStore, action.key, targetSound);
+    // The action changes what the person sees: the flows of the group that
+    // pass the search and filters. Without them, that is the whole module
+    // (S1.12); the hidden ones are named in the confirmation and do not change.
+    const whole = bulkFlowScope(this.view()?.flows ?? [], group.key, this.isFlowActiveInStore, action.key, targetSound);
+    const scope = bulkFlowScope(group.flows, group.key, this.isFlowActiveInStore, action.key, targetSound);
+    const hiddenActiveCount = Math.max(0, whole.flow_keys.length - scope.flow_keys.length);
     if (!scope.flow_keys.length) {
-      this.toast.info(`Ningún aviso de «${group.label}» cambia con esta acción: ya están así.`);
+      this.toast.info(
+        hiddenActiveCount > 0
+          ? `Ningún aviso visible de «${group.label}» cambia con esta acción. Limpia la búsqueda o los filtros para aplicarla al resto.`
+          : `Ningún aviso de «${group.label}» cambia con esta acción: ya están así.`,
+      );
       return;
     }
     const sound =
       action.key === 'sound'
         ? this.bulkSoundOptions().find((o) => o.value === draft.sound)?.label ?? ''
         : '';
-    const visibleActiveCount = group.flows.filter(
-      (flow) => this.isFlowActiveInStore(flow) && bulkActionApplies(flow, action.key, targetSound),
-    ).length;
-    const hiddenActiveCount = Math.max(0, scope.flow_keys.length - visibleActiveCount);
     this.pendingBulk.set({
       module: group.key,
       patch: notificationFlowBulkPatch(action.key, draft.sound),
@@ -913,7 +917,7 @@ export class NotificationFlowsComponent implements OnInit {
         groupLabel: group.label,
         activeCount: scope.flow_keys.length,
         hiddenActiveCount,
-        inactiveCount: scope.inactive,
+        inactiveCount: whole.inactive,
         unaffectedCount: scope.unaffected,
       }),
     });
