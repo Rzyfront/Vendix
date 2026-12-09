@@ -89,6 +89,7 @@ describe('EmailVexDesignController (alcance del turno)', () => {
   const build = () => {
     const service = new EmailVexDesignService();
     const chatService = {
+      assertAiPoolAvailable: jest.fn().mockResolvedValue(undefined),
       createConversation: jest.fn().mockResolvedValue({ id: 901 }),
       getConversation: jest.fn().mockResolvedValue({
         id: 901,
@@ -99,7 +100,14 @@ describe('EmailVexDesignController (alcance del turno)', () => {
     };
     const planFeatures = { assertIncludes: jest.fn().mockResolvedValue(undefined) };
     const responseService = { success: jest.fn((data: unknown) => ({ success: true, data })) };
-    const controller = new EmailVexDesignController(service, chatService as any, responseService as any, planFeatures as any);
+    const templates = { storedVariableBaseline: jest.fn().mockResolvedValue([]) };
+    const controller = new EmailVexDesignController(
+      service,
+      chatService as any,
+      responseService as any,
+      templates as any,
+      planFeatures as any,
+    );
     return { controller, chatService, planFeatures, service };
   };
   const draft = { subject: 'S', mjml: A };

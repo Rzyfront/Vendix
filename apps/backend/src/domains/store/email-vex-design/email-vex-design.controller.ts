@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Headers,
@@ -25,6 +24,12 @@ import {
 import { AIChatService } from '../ai-chat/ai-chat.service';
 import { FINISH_TURN_TOOL } from '../../../ai-engine/tools/domains/turn.tools';
 import { TEMPLATES_PERMISSIONS } from '../templates/templates-permissions.constant';
+import {
+  assertDesignConversation,
+  streamTemplateDesign,
+  templateDesignError,
+} from '../templates/vex-design/template-design.helpers';
+import { EmailTemplateLibraryService } from '../settings/email-template-library/email-template-library.service';
 import { EmailDesignSessionDto, EmailDesignStreamIntentDto } from './email-vex-design.dto';
 import { EmailVexDesignService } from './email-vex-design.service';
 import {
@@ -32,6 +37,7 @@ import {
   VEX_EMAIL_DESIGN_CONVERSATION_SURFACE,
   VEX_EMAIL_DESIGN_TOOL_NAMES,
   VexEmailDesignState,
+  VexVariableIssueRef,
   emailDesignKind,
 } from './email-vex-design.types';
 
@@ -57,6 +63,7 @@ export class EmailVexDesignController {
     private readonly design: EmailVexDesignService,
     private readonly chatService: AIChatService,
     private readonly responseService: ResponseService,
+    private readonly templates: EmailTemplateLibraryService,
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
   ) {
     warnIfPlanFeatureGateMissing(planFeatures, EmailVexDesignController.name);
@@ -76,23 +83,22 @@ export class EmailVexDesignController {
 
     const content = dto.content.trim();
     if (!content) {
-      throw new BadRequestException('Escribe qué quieres que Vex haga en la plantilla.');
+      throw templateDesignError('Escribe qué quieres que Vex haga en la plantilla.');
     }
+    // The baseline is what is STORED, resolved here (a template of this store),
+    // never the draft the editor sends. No AI balance is spent on a template
+    // the store cannot open.
+    const baselineVariableIssues = await this.storedBaseline(templateKey);
 
     const kind = emailDesignKind(templateKey);
     let conversationId: number;
     if (dto.conversationId) {
-      const existing = await this.chatService.getConversation(dto.conversationId);
-      const metadata = existing?.metadata as Record<string, unknown> | null | undefined;
-      if (
-        metadata?.agent_key !== 'vex' ||
-        metadata?.surface !== VEX_EMAIL_DESIGN_CONVERSATION_SURFACE ||
-        metadata?.app_kind !== kind
-      ) {
-        throw new BadRequestException(
-          'La conversación no pertenece a «Diseñar con Vex» de esta plantilla.',
-        );
-      }
+      await assertDesignConversation(
+        this.chatService,
+        dto.conversationId,
+        { surface: VEX_EMAIL_DESIGN_CONVERSATION_SURFACE, kind },
+        'La conversación no pertenece a «Diseñar con Vex» de esta plantilla.',
+      );
       conversationId = dto.conversationId;
     } else {
       // QUI-1199 r6 H15 · without balance no thread is opened: the stream
@@ -113,14 +119,15 @@ export class EmailVexDesignController {
         conversationId,
         templateKey: String(templateKey),
         draft: dto.draft,
+        baselineVariableIssues,
       });
     } catch (err) {
-      throw new BadRequestException((err as Error).message);
+      throw templateDesignError((err as Error).message);
     }
 
     const promptContext = await this.design.buildPromptContext(storeId, conversationId);
     if (!promptContext) {
-      throw new BadRequestException('No fue posible preparar el borrador de la plantilla para Vex.');
+      throw templateDesignError('No fue posible preparar el borrador de la plantilla para Vex.');
     }
 
     const streamId = await this.chatService.createDesignStreamIntent(conversationId, content, {
@@ -156,74 +163,19 @@ export class EmailVexDesignController {
     @Query('after_sequence') afterSequence?: string,
     @Headers('last-event-id') lastEventId?: string,
   ): Observable<MessageEvent> {
-    const templateKey = this.requireTemplateKey(rawTemplateId);
-    const conversationId = Number.parseInt(rawConversationId, 10);
-    const requestContext = RequestContextService.getContext();
-    const storeId = requestContext?.store_id;
-    const kind = emailDesignKind(templateKey);
-
-    return new Observable<MessageEvent>((subscriber) => {
-      const abort = new AbortController();
-      const heartbeat = setInterval(() => {
-        subscriber.next({ data: `: heartbeat ${Date.now()}` } as MessageEvent);
-      }, 15_000);
-      const emit = (frame: unknown, id?: string) =>
-        subscriber.next({
-          data: JSON.stringify(frame),
-          type: 'ai-chunk',
-          ...(id ? { id } : {}),
-        } as MessageEvent);
-
-      const run = async () => {
-        try {
-          if (!storeId || !Number.isInteger(conversationId) || conversationId < 1) {
-            emit({ type: 'error', error: 'Falta un conversation_id válido.' });
-            subscriber.complete();
-            return;
-          }
-          for await (const chunk of this.chatService.sendMessageStream(
-            conversationId,
-            streamId,
-            abort.signal,
-            {
-              ...((afterSequence ?? lastEventId) !== undefined
-                ? { after_sequence: Number(afterSequence ?? lastEventId) }
-                : {}),
-            },
-            { expectedDesignAppKind: kind },
-          )) {
-            emit(chunk, chunk.replay ? String(chunk.replay.sequence) : undefined);
-
-            if (
-              chunk.type === 'tool_result' &&
-              !chunk.tool?.failed &&
-              WRITE_TOOLS.has(chunk.tool?.name ?? '')
-            ) {
-              const state = await this.design.getState(storeId, conversationId);
-              if (state) emit(this.draftFrame(state));
-            }
-            if (chunk.type === 'done' || chunk.type === 'error') subscriber.complete();
-          }
-          subscriber.complete();
-        } catch (error: unknown) {
-          emit({
-            type: 'error',
-            error: (error as Error)?.message ?? 'Error en el stream de diseño de la plantilla.',
-          });
-          subscriber.complete();
-        }
-      };
-
-      if (requestContext) {
-        RequestContextService.run(requestContext, run);
-      } else {
-        void run();
-      }
-
-      return () => {
-        clearInterval(heartbeat);
-        abort.abort();
-      };
+    const kind = emailDesignKind(this.requireTemplateKey(rawTemplateId));
+    return streamTemplateDesign({
+      chatService: this.chatService,
+      kind,
+      streamId,
+      rawConversationId,
+      afterSequence,
+      lastEventId,
+      writeTools: WRITE_TOOLS,
+      draftFrame: async (_tool, storeId, conversationId) => {
+        const state = await this.design.getState(storeId, conversationId);
+        return state ? this.draftFrame(state) : null;
+      },
     });
   }
 
@@ -238,7 +190,7 @@ export class EmailVexDesignController {
     const { storeId } = this.requireActor();
     await this.chatService.getConversation(dto.conversationId);
     const result = await this.design.discardLast(storeId, dto.conversationId, dto.draft);
-    if (!result.ok) throw new BadRequestException(result.error);
+    if (!result.ok) throw templateDesignError(result.error);
     return this.responseService.success(result, 'Cambio descartado');
   }
 
@@ -267,11 +219,25 @@ export class EmailVexDesignController {
     };
   }
 
+  /** Variable problems the stored template already has; `undefined` for a new one. */
+  private async storedBaseline(
+    templateKey: EmailTemplateKey,
+  ): Promise<VexVariableIssueRef[] | undefined> {
+    if (templateKey === 'new') return undefined;
+    try {
+      return await this.templates.storedVariableBaseline(templateKey);
+    } catch {
+      throw templateDesignError(
+        'La plantilla que tienes abierta no existe o no está disponible para esta tienda.',
+      );
+    }
+  }
+
   private requireTemplateKey(raw: string): EmailTemplateKey {
     if (raw === 'new') return 'new';
     const id = Number(raw);
     if (!Number.isInteger(id) || id < 1) {
-      throw new BadRequestException('Plantilla de correo no válida.');
+      throw templateDesignError('Plantilla de correo no válida.');
     }
     return id;
   }

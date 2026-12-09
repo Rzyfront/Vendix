@@ -9,6 +9,7 @@ import {
   VexEmailDesignResult,
   VexEmailDesignSession,
   VexEmailDesignState,
+  VexVariableIssueRef,
 } from './email-vex-design.types';
 
 /** TTL de la sesión de borrador en Redis (2 horas), igual que los demás editores. */
@@ -48,6 +49,11 @@ export class EmailVexDesignService {
     conversationId: number;
     templateKey: string;
     draft: EmailDraft;
+    /**
+     * Variable problems of the stored template this session is for, resolved
+     * server-side (never from the draft). `undefined` = a new template.
+     */
+    baselineVariableIssues?: VexVariableIssueRef[];
   }): Promise<VexEmailDesignSession> {
     const incoming = clone({ subject: params.draft.subject, mjml: params.draft.mjml });
     const existing = await this.loadSession(params.storeId, params.conversationId);
@@ -60,6 +66,9 @@ export class EmailVexDesignService {
       }
       const next: VexEmailDesignSession = {
         ...existing,
+        ...(existing.baseline_variable_issues === undefined && params.baselineVariableIssues
+          ? { baseline_variable_issues: params.baselineVariableIssues }
+          : {}),
         current: incoming,
         history: sameDraft(existing.current, incoming) ? existing.history : [],
         updated_at: new Date().toISOString(),
@@ -72,6 +81,9 @@ export class EmailVexDesignService {
       user_id: params.userId,
       conversation_id: params.conversationId,
       template_key: params.templateKey,
+      ...(params.baselineVariableIssues
+        ? { baseline_variable_issues: params.baselineVariableIssues }
+        : {}),
       current: incoming,
       history: [],
       last_summary: null,
@@ -102,7 +114,11 @@ export class EmailVexDesignService {
     if (!session) return { ok: false, error: 'No hay un borrador abierto para esta conversación.' };
 
     const nextSubject = typeof subject === 'string' && subject.trim() ? subject.trim() : undefined;
-    const issues = validateEmailMjml(mjml, nextSubject ?? session.current.subject);
+    const issues = validateEmailMjml(
+      mjml,
+      nextSubject ?? session.current.subject,
+      session.baseline_variable_issues,
+    );
     if (issues.length) {
       return {
         ok: false,

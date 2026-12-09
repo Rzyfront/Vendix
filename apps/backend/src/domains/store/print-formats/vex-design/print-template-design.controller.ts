@@ -26,6 +26,11 @@ import {
 import { AIChatService } from '../../ai-chat/ai-chat.service';
 import { FINISH_TURN_TOOL } from '../../../../ai-engine/tools/domains/turn.tools';
 import { TEMPLATES_PERMISSIONS } from '../../templates/templates-permissions.constant';
+import {
+  assertDesignConversation,
+  streamTemplateDesign,
+  templateDesignError,
+} from '../../templates/vex-design/template-design.helpers';
 import { ParsePrintFormatTypePipe } from '../lib/parse-print-format-type.pipe';
 import { PRINT_FORMAT_AVAILABILITY } from '../lib/print-format-availability';
 import { PrintTemplateDesignService } from './print-template-design.service';
@@ -45,9 +50,7 @@ const WRITE_TOOLS = new Set<string>(['vex_print_template_apply', 'vex_print_temp
 /** Mismo permiso que guardar un formato o una plantilla de impresión. */
 const MANAGE_PERMISSIONS = ['store:settings:update', TEMPLATES_PERMISSIONS.MANAGE] as const;
 
-function designError(message: string): VendixHttpException {
-  return new VendixHttpException(ErrorCodes.TEMPLATE_DESIGN_INVALID_001, message);
-}
+const designError = templateDesignError;
 
 /**
  * QUI-1199 (S9) — «Diseñar con Vex» en el editor de plantillas de impresión.
@@ -100,15 +103,12 @@ export class PrintTemplateDesignController {
 
     let conversationId: number;
     if (dto.conversation_id) {
-      const existing = await this.chatService.getConversation(dto.conversation_id);
-      const metadata = existing?.metadata as Record<string, unknown> | null | undefined;
-      if (
-        metadata?.agent_key !== 'vex' ||
-        metadata?.surface !== PRINT_TEMPLATE_DESIGN_CONVERSATION_SURFACE ||
-        metadata?.app_kind !== kind
-      ) {
-        throw designError('La conversación no pertenece a «Diseñar con Vex» de este formato.');
-      }
+      await assertDesignConversation(
+        this.chatService,
+        dto.conversation_id,
+        { surface: PRINT_TEMPLATE_DESIGN_CONVERSATION_SURFACE, kind },
+        'La conversación no pertenece a «Diseñar con Vex» de este formato.',
+      );
       conversationId = dto.conversation_id;
     } else {
       // r5 NIT · without balance no thread is opened: the stream intent would
@@ -176,78 +176,20 @@ export class PrintTemplateDesignController {
     @Headers('last-event-id') lastEventId?: string,
   ): Observable<MessageEvent> {
     const kind = printTemplateDesignKind(formatType);
-    const conversationId = Number.parseInt(rawConversationId, 10);
-    const requestContext = RequestContextService.getContext();
-    const storeId = requestContext?.store_id;
-
-    return new Observable<MessageEvent>((subscriber) => {
-      const abort = new AbortController();
-      const heartbeat = setInterval(() => {
-        subscriber.next({ data: `: heartbeat ${Date.now()}` } as MessageEvent);
-      }, 15_000);
-      const emit = (frame: unknown, id?: string) =>
-        subscriber.next({
-          data: JSON.stringify(frame),
-          type: 'ai-chunk',
-          ...(id ? { id } : {}),
-        } as MessageEvent);
-
-      const run = async () => {
-        try {
-          if (!storeId || !Number.isInteger(conversationId) || conversationId < 1) {
-            emit({ type: 'error', error: 'Falta un conversation_id válido.' });
-            subscriber.complete();
-            return;
-          }
-
-          for await (const chunk of this.chatService.sendMessageStream(
-            conversationId,
-            streamId,
-            abort.signal,
-            {
-              ...((afterSequence ?? lastEventId) !== undefined
-                ? { after_sequence: Number(afterSequence ?? lastEventId) }
-                : {}),
-            },
-            { expectedDesignAppKind: kind },
-          )) {
-            emit(chunk, chunk.replay ? String(chunk.replay.sequence) : undefined);
-
-            if (
-              chunk.type === 'tool_result' &&
-              !chunk.tool?.failed &&
-              WRITE_TOOLS.has(chunk.tool?.name ?? '')
-            ) {
-              const state = await this.design.getState(storeId, conversationId);
-              if (state && state.format_type === formatType) {
-                emit(this.draftFrame(kind, state, chunk.tool?.name === 'vex_print_template_discard'));
-              }
-            }
-
-            if (chunk.type === 'done' || chunk.type === 'error') {
-              subscriber.complete();
-            }
-          }
-          subscriber.complete();
-        } catch (error: unknown) {
-          emit({
-            type: 'error',
-            error: (error as Error)?.message ?? 'Error en el stream de diseño de la plantilla.',
-          });
-          subscriber.complete();
-        }
-      };
-
-      if (requestContext) {
-        RequestContextService.run(requestContext, run);
-      } else {
-        void run();
-      }
-
-      return () => {
-        clearInterval(heartbeat);
-        abort.abort();
-      };
+    return streamTemplateDesign({
+      chatService: this.chatService,
+      kind,
+      streamId,
+      rawConversationId,
+      afterSequence,
+      lastEventId,
+      writeTools: WRITE_TOOLS,
+      draftFrame: async (toolName, storeId, conversationId) => {
+        const state = await this.design.getState(storeId, conversationId);
+        return state && state.format_type === formatType
+          ? this.draftFrame(kind, state, toolName === 'vex_print_template_discard')
+          : null;
+      },
     });
   }
 

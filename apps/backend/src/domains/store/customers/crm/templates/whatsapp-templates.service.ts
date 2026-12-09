@@ -44,6 +44,7 @@ import {
   waTemplateFormat,
   waTemplateHeaderFormat,
   waTemplateSendBlocker,
+  waTemplateToken,
   waTemplateUnsupportedFormat,
 } from './whatsapp-templates';
 import { findInvalidWhatsappBindings, markLegacyIssues } from '../../../templates/variables/template-variables.validator';
@@ -163,6 +164,23 @@ export class WhatsappTemplatesService {
     const row = await this.findOrFail(id);
     const metrics = await this.metricsFor([row]);
     return this.present(row, metrics.get(metricsKey(row)));
+  }
+
+  /**
+   * Invalid data (outside the variable catalog) already bound in the STORED
+   * template. «Diseñar con Vex» tolerates them as Guardar does; they are read
+   * here, never from the draft the editor sends. Throws CRM_WA_TEMPLATE_001.
+   */
+  async storedInvalidBindings(id: number): Promise<string[]> {
+    const row = await this.findOrFail(id);
+    const bindings = normalizeWaTemplateBindings(row.variable_bindings ?? {});
+    const tokens = [
+      bindings.header,
+      ...bindings.body,
+      ...bindings.buttons,
+      ...(bindings.cards ?? []).flatMap((card) => [...card.body, ...card.buttons]),
+    ];
+    return [...new Set(tokens.filter((token) => token && !waTemplateToken(token)))];
   }
 
   async create(dto: SaveWhatsappTemplateDto) {

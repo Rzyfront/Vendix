@@ -166,6 +166,20 @@ export function mergeOverSample(
   return merged;
 }
 
+function emailVariableFields(value: {
+  subject: string;
+  bodyHtml: string;
+  bodyText: string | null | undefined;
+  preheader: string | null;
+}) {
+  return [
+    { field: 'subject', text: value.subject },
+    { field: 'preheader', text: value.preheader },
+    { field: 'body_html', text: value.bodyHtml },
+    { field: 'body_text', text: value.bodyText },
+  ];
+}
+
 @Injectable()
 export class EmailTemplateLibraryService {
   constructor(
@@ -582,22 +596,32 @@ export class EmailTemplateLibraryService {
     preheader: string | null,
     baseline?: { subject: string; bodyHtml: string; bodyText: string | null | undefined; preheader: string | null },
   ): void {
-    const fieldsOf = (value: {
-      subject: string;
-      bodyHtml: string;
-      bodyText: string | null | undefined;
-      preheader: string | null;
-    }) => [
-      { field: 'subject', text: value.subject },
-      { field: 'preheader', text: value.preheader },
-      { field: 'body_html', text: value.bodyHtml },
-      { field: 'body_text', text: value.bodyText },
-    ];
+    const fieldsOf = emailVariableFields;
     const found = findInvalidEmailVariables(fieldsOf({ subject, bodyHtml, bodyText, preheader }));
     // H10: a variable already invalid in the saved template never blocks another edit.
     assertTemplateVariablesValid(
       baseline ? markLegacyIssues(found, findInvalidEmailVariables(fieldsOf(baseline))) : found,
     );
+  }
+
+  /**
+   * Invalid variables the STORED template already has (same rule as the save
+   * baseline). Vex uses it to tolerate them, read from the database and never
+   * from the draft the editor sends. Throws EMAIL_TEMPLATE_NOT_FOUND.
+   */
+  async storedVariableBaseline(id: number): Promise<{ key: string; message: string }[]> {
+    const row = await this.getOwned(id);
+    const mjml = (row.design_json as { mjml?: unknown } | null)?.mjml;
+    const issues = findInvalidEmailVariables([
+      ...emailVariableFields({
+        subject: row.subject,
+        bodyHtml: stripEmailPreheader(row.body_html),
+        bodyText: row.body_text,
+        preheader: storedEmailPreheader(row.design_json),
+      }),
+      ...(typeof mjml === 'string' ? [{ field: 'mjml', text: mjml }] : []),
+    ]);
+    return issues.map(({ key, message }) => ({ key, message }));
   }
 
   private usedVariables(subject: string, html: string): string[] {

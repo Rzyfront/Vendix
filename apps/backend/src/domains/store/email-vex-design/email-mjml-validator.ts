@@ -1,8 +1,9 @@
 import { buildEmailVariableCatalog, catalogKeys } from '../templates/variables/message-variables.catalog';
-import { findInvalidEmailVariables } from '../templates/variables/template-variables.validator';
+import { findInvalidEmailVariables, markLegacyIssues } from '../templates/variables/template-variables.validator';
 import {
   VEX_EMAIL_DESIGN_MAX_BYTES,
   VexEmailDesignIssue,
+  VexVariableIssueRef,
 } from './email-vex-design.types';
 
 /** Componentes MJML que Vex puede usar. */
@@ -66,10 +67,15 @@ function decodeEntities(text: string): string {
  * Valida el MJML que propone Vex. Devuelve la lista de problemas (vacía si el
  * documento es aceptable). Es deliberadamente más estricto que el editor
  * manual: la lista blanca de etiquetas y los esquemas de URL no se negocian.
+ *
+ * `baseline` are the variable problems the STORED template already had (read
+ * server-side, never from the client draft): like Guardar, the same variable
+ * with the same problem does not block, only new ones do.
  */
 export function validateEmailMjml(
   mjml: unknown,
   subject?: unknown,
+  baseline?: readonly VexVariableIssueRef[],
 ): VexEmailDesignIssue[] {
   const issues: VexEmailDesignIssue[] = [];
   const add = (code: string, message: string) => issues.push({ code, message });
@@ -125,10 +131,18 @@ export function validateEmailMjml(
   // QUI-1199 (S7): la misma regla de variables que el guardado de la
   // plantilla (`findInvalidEmailVariables`): lo que Vex propone siempre se
   // puede guardar.
-  const variableIssues = findInvalidEmailVariables([
+  const foundVariables = findInvalidEmailVariables([
     { field: 'mjml', text: doc },
     { field: 'subject', text: typeof subject === 'string' ? subject : '' },
   ]);
+  const variableIssues = (
+    baseline?.length
+      ? markLegacyIssues(
+          foundVariables,
+          baseline.map((item) => ({ ...item, field: '', index: 0, line: 1, column: 1 })),
+        )
+      : foundVariables
+  ).filter((item) => !item.legacy);
   if (variableIssues.length) {
     const invalid = [...new Set(variableIssues.map((item) => (item.key.startsWith('{{') ? item.key : `{{${item.key}}}`)))];
     const reasons = [...new Set(variableIssues.map((item) => item.message))];
