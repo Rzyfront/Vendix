@@ -189,8 +189,11 @@ describe('PrintImagesService — galería de imágenes de impresión (QUI-1200 P
     });
 
     it('lista vacío cuando la tienda no tiene imágenes', async () => {
-      const { service } = buildPrintImagesHarness({ media: [galleryRow({ id: 1, store_id: OTHER_STORE })] });
+      const { service, prisma } = buildPrintImagesHarness({ media: [galleryRow({ id: 1, store_id: OTHER_STORE })] });
       expect(await service.list({})).toEqual({ data: [], total: 0, page: 1, limit: 24 });
+      // r1 H10: an empty page does not scan the store's print definitions.
+      expect(prisma.store_print_format_configs.findMany).not.toHaveBeenCalled();
+      expect(prisma.print_templates.findMany).not.toHaveBeenCalled();
     });
   });
 

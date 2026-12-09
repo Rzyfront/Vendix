@@ -96,7 +96,7 @@ export class PrintImagesService {
       deleted_at: null,
       ...(search ? { alt: { contains: search, mode: 'insensitive' as const } } : {}),
     };
-    const [rows, total, uses] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.store_app_media.findMany({
         where,
         select: GALLERY_SELECT,
@@ -105,8 +105,10 @@ export class PrintImagesService {
         take: limit,
       }),
       this.prisma.store_app_media.count({ where }),
-      this.usesByMediaId(storeId),
     ]);
+    // The «in use» scan reads the store's print definitions: only when the
+    // page has images, and only for them (r1 H10).
+    const uses = rows.length > 0 ? await this.usesByMediaId(storeId, rows.map((row) => row.id)) : new Map();
     const data = await Promise.all(rows.map((row) => this.toItem(row, uses.get(row.id) ?? [])));
     return { data, total, page, limit };
   }
@@ -121,7 +123,7 @@ export class PrintImagesService {
     const storeId = this.requireStoreId();
     await this.findActiveImage(id);
     const row = await this.appMedia.updateAlt(id, alt);
-    const uses = await this.usesByMediaId(storeId);
+    const uses = await this.usesByMediaId(storeId, [id]);
     return this.toItem(row, uses.get(id) ?? []);
   }
 
@@ -129,7 +131,7 @@ export class PrintImagesService {
   async remove(id: number): Promise<{ deleted: true }> {
     const storeId = this.requireStoreId();
     await this.findActiveImage(id);
-    const uses = (await this.usesByMediaId(storeId)).get(id) ?? [];
+    const uses = (await this.usesByMediaId(storeId, [id])).get(id) ?? [];
     if (uses.length) {
       throw new VendixHttpException(ErrorCodes.PRINT_IMAGE_IN_USE_001, undefined, { uses });
     }
@@ -141,7 +143,7 @@ export class PrintImagesService {
    * store overrides of each format and the store's own templates. Library
    * templates of the organization never carry gallery images (D8).
    */
-  async usesByMediaId(storeId: number): Promise<Map<number, PrintImageUse[]>> {
+  async usesByMediaId(storeId: number, onlyIds?: readonly number[]): Promise<Map<number, PrintImageUse[]>> {
     const [configs, templates] = await Promise.all([
       this.prisma.store_print_format_configs.findMany({
         select: { format_type: true, overrides: true },
@@ -153,8 +155,11 @@ export class PrintImagesService {
       }),
     ]);
     const uses = new Map<number, PrintImageUse[]>();
+    const wanted = onlyIds ? new Set(onlyIds) : null;
     const push = (ids: number[], use: PrintImageUse) =>
-      ids.forEach((id) => uses.set(id, [...(uses.get(id) ?? []), use]));
+      ids
+        .filter((id) => !wanted || wanted.has(id))
+        .forEach((id) => uses.set(id, [...(uses.get(id) ?? []), use]));
 
     for (const config of configs) {
       push(collectPrintImageMediaIds(config.overrides), {
