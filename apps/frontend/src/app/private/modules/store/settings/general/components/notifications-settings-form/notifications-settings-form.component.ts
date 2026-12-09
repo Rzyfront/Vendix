@@ -183,12 +183,13 @@ export class NotificationsSettingsForm implements OnInit {
   );
 
   constructor() {
+    this.syncSoundSignals();
     effect(() => {
       const current = this.settings();
       if (current) {
         this.form.patchValue(current, { emitEvent: false });
         this.syncSoundIdDisabledState();
-        this.soundMuted.set(this.isSoundMuted);
+        this.syncSoundSignals();
       }
     });
 
@@ -241,6 +242,16 @@ export class NotificationsSettingsForm implements OnInit {
 
   /** Espejo en señal de `sound_muted` para las partes reactivas de la plantilla. */
   readonly soundMuted = signal(false);
+  /** Signal mirrors of `sound_id` and `sound_volume`: the OnPush template reads these, never `control.value`. */
+  readonly soundId = signal<string | null>(null);
+  readonly soundVolume = signal(0);
+
+  /** Copies the sound controls into their signals after any change to the form. */
+  private syncSoundSignals(): void {
+    this.soundMuted.set(this.isSoundMuted);
+    this.soundId.set(this.form.controls.sound_id.value);
+    this.soundVolume.set(this.form.controls.sound_volume.value);
+  }
 
   /**
    * Estado del canal de dispositivo, resumido en una insignia. Es la causa
@@ -326,7 +337,7 @@ export class NotificationsSettingsForm implements OnInit {
 
   onFieldChange() {
     this.syncSoundIdDisabledState();
-    this.soundMuted.set(this.isSoundMuted);
+    this.syncSoundSignals();
     if (this.form.valid) {
       // `getRawValue` keeps `sound_id` while it is disabled by the mute switch.
       this.settingsChange.emit({ ...this.settings(), ...this.form.getRawValue() });

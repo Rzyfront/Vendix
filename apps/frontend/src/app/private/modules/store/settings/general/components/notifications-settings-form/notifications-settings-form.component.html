@@ -180,7 +180,7 @@
             <app-button
               variant="primary"
               size="md"
-              [disabled]="soundMuted() || !soundIdControl.value"
+              [disabled]="soundMuted() || !soundId()"
               (clicked)="playPreview()"
               title="Escuchar previsualización"
             >
@@ -197,7 +197,7 @@
 
         <div class="space-y-2" [class.opacity-50]="soundMuted()">
           <label class="volume-label">
-            Volumen: {{ soundVolumeControl.value }}%
+            Volumen: {{ soundVolume() }}%
           </label>
           <input
             type="range"
