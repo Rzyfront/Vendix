@@ -24,6 +24,7 @@ import type {
 import { ModuleShellActionsService } from '../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import { templatesUrl } from '../../../../../../shared/constants/templates-module.constant';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { loadTemplateList } from '../shared/template-list-load';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import { hashText } from '../shared/template-cache-key';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
@@ -316,16 +317,17 @@ export class EmailTemplatesListPage {
   }
 
   async load(silent = false): Promise<void> {
-    if (!silent) this.loading.set(true);
-    this.error.set(null);
-    try {
-      const response = await firstValueFrom(this.api.list('email'));
-      this.rows.set(response.email ?? []);
-    } catch (error) {
-      this.error.set(parseApiError(error).userMessage);
-    } finally {
-      this.loading.set(false);
-    }
+    await loadTemplateList({
+      silent,
+      loading: this.loading,
+      error: this.error,
+      toast: this.toast,
+      hasData: () => this.rows().length > 0,
+      request: () => firstValueFrom(this.api.list('email')),
+      apply: (response) => {
+        this.rows.set(response.email ?? []);
+      },
+    });
   }
 
   protected clearFilters(): void {

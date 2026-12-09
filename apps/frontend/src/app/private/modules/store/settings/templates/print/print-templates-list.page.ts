@@ -36,6 +36,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { PrintFormatType } from '../../../../../../core/models/print-formats.model';
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
+import { loadTemplateList } from '../shared/template-list-load';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import { hashText } from '../shared/template-cache-key';
 import type { TemplatesPrintFormatRow, TemplatesPrintTemplateRow } from '../shared/templates.model';
@@ -521,17 +522,18 @@ export class PrintTemplatesListPage {
   }
 
   async load(silent = false): Promise<void> {
-    if (!silent) this.loading.set(true);
-    this.error.set(null);
-    try {
-      const response = await firstValueFrom(this.api.list('print'));
-      this.formats.set(response.print?.formats ?? []);
-      this.templates.set(response.print?.templates ?? []);
-    } catch (error) {
-      this.error.set(parseApiError(error).userMessage);
-    } finally {
-      this.loading.set(false);
-    }
+    await loadTemplateList({
+      silent,
+      loading: this.loading,
+      error: this.error,
+      toast: this.toast,
+      hasData: () => this.templates().length > 0 || this.formats().length > 0,
+      request: () => firstValueFrom(this.api.list('print')),
+      apply: (response) => {
+        this.formats.set(response.print?.formats ?? []);
+        this.templates.set(response.print?.templates ?? []);
+      },
+    });
   }
 
   protected clearFilters(): void {

@@ -38,6 +38,7 @@ import {
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { WhatsappTemplatesService } from './lib/whatsapp-templates.service';
 import { WhatsappTemplatePreviewComponent } from './lib/whatsapp-template-preview.component';
+import { loadTemplateList } from '../shared/template-list-load';
 import { TemplatesApiService } from '../shared/templates-api.service';
 import type { TemplatesWhatsappRow } from '../shared/templates.model';
 import {
@@ -413,16 +414,17 @@ export class WhatsappTemplatesListPage {
   }
 
   async load(silent = false): Promise<void> {
-    if (!silent) this.loading.set(true);
-    this.error.set(null);
-    try {
-      const response = await firstValueFrom(this.api.list('whatsapp'));
-      this.rows.set(response.whatsapp ?? []);
-    } catch (error) {
-      this.error.set(parseApiError(error).userMessage);
-    } finally {
-      this.loading.set(false);
-    }
+    await loadTemplateList({
+      silent,
+      loading: this.loading,
+      error: this.error,
+      toast: this.toast,
+      hasData: () => this.rows().length > 0,
+      request: () => firstValueFrom(this.api.list('whatsapp')),
+      apply: (response) => {
+        this.rows.set(response.whatsapp ?? []);
+      },
+    });
   }
 
   protected clearFilters(): void {

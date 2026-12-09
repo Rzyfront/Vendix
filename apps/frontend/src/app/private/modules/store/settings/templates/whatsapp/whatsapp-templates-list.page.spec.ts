@@ -261,6 +261,16 @@ describe('WhatsappTemplatesListPage (QUI-1199 P7)', () => {
     expect(cardRefs().length).toBe(3);
   });
 
+  it('r9 H16 · un refresco silencioso que falla conserva la lista y avisa con un toast', async () => {
+    await setup();
+    api.list.and.returnValue(throwError(() => ({ status: 0, error: { message: 'Sin red' } })));
+    await page().load(true);
+    await settle();
+    expect(cardRefs()).toEqual(['9', '10', '11']);
+    expect(text()).not.toContain('No pudimos cargar');
+    expect(toast.error).toHaveBeenCalled();
+  });
+
   it('P11 · «Editar» y «Ver» abren la página del editor de esa plantilla; una aprobada solo se ve', async () => {
     await setup();
     (fixture.nativeElement.querySelector('[aria-label="Editar: borrador_nuevo"]') as HTMLElement).click();
