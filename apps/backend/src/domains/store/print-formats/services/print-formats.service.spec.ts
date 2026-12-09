@@ -515,6 +515,49 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
     });
   });
 
+  describe('r11 H4 · plantilla de biblioteca: «no empeorar» compara reglas, como un formato de tienda', () => {
+    const paper = { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 10, copies: 1 };
+    const section = (type: string, enabled = true, order = 1) => ({ id: `sec_${type}`, type, title: type, enabled, order });
+    const definition = (qr: boolean, totals: boolean, items = true) => ({
+      v: 2,
+      paper,
+      sections: [
+        section('fiscal_header', true, 1),
+        section('fiscal_cufe_box', true, 2),
+        section('fiscal_qr_section', qr, 3),
+        section('items_table', items, 4),
+        section('totals_summary', totals, 5),
+      ],
+    });
+    // Saved before the rule: no QR and no totals.
+    const stored = definition(false, false);
+
+    async function buildLibrary() {
+      return build(buildStorePrismaStub({ findFirstConfig: null }), {}, new PrintFiscalValidatorService());
+    }
+
+    it('arreglar una de las dos reglas que ya faltaban se acepta (el mensaje cambió, la plantilla mejoró)', async () => {
+      const service = await buildLibrary();
+      const review = service.reviewTemplateDefinition('fiscal_electronic_invoice', definition(true, false), {
+        baselineDefinition: stored,
+      });
+      expect(review).toMatchObject({ ok: true });
+    });
+
+    it('romper una regla nueva se rechaza aunque ya faltaran otras', async () => {
+      const service = await buildLibrary();
+      const review = service.reviewTemplateDefinition('fiscal_electronic_invoice', definition(false, false, false), {
+        baselineDefinition: stored,
+      });
+      expect(review).toMatchObject({ ok: false, error_code: 'PRINT_FISCAL_STRUCTURE_VIOLATION_001' });
+    });
+
+    it('sin versión guardada, la regla fiscal se exige completa', async () => {
+      const service = await buildLibrary();
+      expect(service.reviewTemplateDefinition('fiscal_electronic_invoice', definition(true, false))).toMatchObject({ ok: false });
+    });
+  });
+
   describe('QUI-1199 (P3, D11) — variables del catálogo único al guardar', () => {
     const quotationOverrides = (custom_template: string, sections: unknown[] = []) => ({
       overrides: { v: 2, paper: { format: 'letter' }, sections, custom_template },
@@ -694,7 +737,10 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
           },
         }),
       };
-      const service = await build(prisma as never, {}, { assertSaveCompliance: jest.fn(() => { throw fiscal; }) });
+      const service = await build(prisma as never, {}, {
+        assertSaveCompliance: jest.fn(() => { throw fiscal; }),
+        saveComplianceViolations: jest.fn(() => ['ticket_disclaimer']),
+      });
 
       const copy = await service.duplicateLibraryTemplate(10, 3, 5, 70);
       expect(copy).toMatchObject({ id: 71 });

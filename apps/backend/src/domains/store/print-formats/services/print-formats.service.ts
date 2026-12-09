@@ -347,6 +347,23 @@ export class PrintFormatsService {
    * change its font size, or fix one of two missing sections (the message
    * changes, the format got better).
    */
+  /**
+   * True when every fiscal rule `next` breaks was already broken by `before`
+   * (compared rule by rule, never by message): fixing one of two legacy
+   * problems is an improvement and saves.
+   */
+  private breaksOnlyStoredFiscalRules(
+    formatType: print_format_type_enum,
+    next: PrintFormatDefinition,
+    before: PrintFormatDefinition,
+  ): boolean {
+    const broken = new Set(this.fiscalValidator.saveComplianceViolations(formatType, before));
+    const now = this.fiscalValidator.saveComplianceViolations(formatType, next);
+    if (now.length === 0 || !now.every((rule) => broken.has(rule))) return false;
+    this.logger.warn(`Saving ${formatType} with legacy fiscal rule(s): ${now.join(', ')}`);
+    return true;
+  }
+
   private assertSaveComplianceNoWorse(
     formatType: print_format_type_enum,
     next: PrintFormatDefinition,
@@ -363,14 +380,7 @@ export class PrintFormatsService {
         } catch {
           before = null;
         }
-        if (before) {
-          const broken = new Set(this.fiscalValidator.saveComplianceViolations(formatType, before));
-          const now = this.fiscalValidator.saveComplianceViolations(formatType, next);
-          if (now.length > 0 && now.every((rule) => broken.has(rule))) {
-            this.logger.warn(`Saving ${formatType} with legacy fiscal rule(s): ${now.join(', ')}`);
-            return;
-          }
-        }
+        if (before && this.breaksOnlyStoredFiscalRules(formatType, next, before)) return;
         throw error;
       }
     })();
@@ -853,16 +863,12 @@ export class PrintFormatsService {
         normalizedDefinition as PrintFormatDefinition,
       );
     } catch (error) {
-      // A library template saved before a fiscal rule can still be edited.
+      // A library template saved before a fiscal rule can still be edited, with
+      // the same "no worse than what is stored" rule as a store format.
       if (!baseline || !(error instanceof VendixHttpException)) throw error;
-      try {
-        this.fiscalValidator.assertSaveCompliance(formatType, baseline as PrintFormatDefinition);
-      } catch (previousError) {
-        if (!(previousError instanceof VendixHttpException) || previousError.message !== error.message) throw error;
-        this.logger.warn(`Saving a ${formatType} template with a legacy fiscal error: ${error.message}`);
-        return normalizedDefinition;
-      }
-      throw error;
+      const next = normalizedDefinition as PrintFormatDefinition;
+      if (!this.breaksOnlyStoredFiscalRules(formatType, next, baseline as PrintFormatDefinition)) throw error;
+      return normalizedDefinition;
     }
 
     return normalizedDefinition;
