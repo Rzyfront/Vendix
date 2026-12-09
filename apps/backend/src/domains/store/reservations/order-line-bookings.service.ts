@@ -731,6 +731,28 @@ export class OrderLineBookingsService {
     }
   }
 
+  /**
+   * Hotfix (reserva cobrada en el POS): the station deposits a POS sale received become payments of that sale
+   * order (rule: the deposit is always a payment of the order), in the sale's transaction and AFTER the sale's
+   * own payment, so the sale charges what it sells and its state machine is untouched. Same advance payments
+   * (`RSV-<booking>-ADVANCE-n`) the agenda uses; «Iniciar» moves them to the attention account (`moveToOrderInTx`).
+   */
+  async attachSaleDepositsInTx(
+    tx: Prisma.TransactionClient,
+    input: { storeId: number; orderId: number; events: ServiceDepositReceivedEvent[]; userId: number | null },
+  ): Promise<void> {
+    const bookingIds = [...new Set(input.events.map((event) => event.booking_id).filter((id): id is number => id != null))];
+    if (bookingIds.length === 0) return;
+    const { ServiceDepositsService } = await import('../service-deposits/service-deposits.service');
+    const deposits = this.resolveOptional(ServiceDepositsService);
+    if (!deposits) {
+      throw new VendixHttpException(ErrorCodes.POS_BOOKING_INVALID, 'No se pudo registrar el anticipo de la estación como pago de la venta. Intenta de nuevo.', { stage: 'booking_validation' });
+    }
+    for (const bookingId of bookingIds) {
+      await deposits.moveToOrderInTx(tx, { store_id: input.storeId, booking_id: bookingId, order_id: input.orderId, user_id: input.userId });
+    }
+  }
+
   /** QUI-1193: announces the deposits a POS sale received, after the sale committed. */
   async announceDeposits(events: ServiceDepositReceivedEvent[]): Promise<void> {
     if (events.length === 0) return;

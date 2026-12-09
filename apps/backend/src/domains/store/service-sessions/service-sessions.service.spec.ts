@@ -3305,6 +3305,66 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         });
       });
 
+      describe('hotfix prod 9-dic: «Iniciar» una reserva vendida en el POS (BKG-20261209-0002)', () => {
+        // Cava con anticipo consumible obligatorio de $400.000; servicio a $0; la venta POS (orden 55) ya está cerrada.
+        const CAVA = { ...STATION, deposit_policy: 'required', deposit_amount: 400000, deposit_exhausted_policy: 'overflow', leftover_policy: 'refund_or_credit' };
+        const SERVICE = { ...RENTAL_PRODUCT, rental_pricing_mode: null };
+        const SOLD_LINE = { id: 1, order_id: 55, product_id: 10, service_line_kind: null, cancelled_at: null };
+        const openSold = async (order: Record<string, unknown>, booking: Record<string, unknown> = {}, arrange?: () => void) => {
+          stub(CAVA, SERVICE);
+          arrange?.();
+          deposits.balanceOf.mockResolvedValue(balance(500000));
+          prisma.bookings.findFirst.mockResolvedValue(bookingRow({ order_id: 55, quoted_amount: '0.00', cart_item_id: 'cart-1', ...booking }));
+          prisma.service_allocations.findFirst.mockResolvedValue(allocationRow(115));
+          prisma.service_sessions.findFirst.mockResolvedValue(null);
+          tx.orders.findFirst.mockResolvedValueOnce(bookingOrder({ state: 'finished', grand_total: 0, ...order }));
+          orderLines([SOLD_LINE]);
+          return service.open({ booking_id: 7 } as any);
+        };
+        const touchedSale = () =>
+          tx.orders.updateMany.mock.calls.some((c: any) => c[0].where.id === 55) ||
+          tx.bookings.updateMany.mock.calls.some((c: any) => 'order_id' in (c[0].data ?? {}));
+
+        it('la venta cerrada ($0, finished) no bloquea: abre su propia cuenta y la cuenta arranca con el anticipo', async () => {
+          await expect(openSold({})).resolves.toMatchObject({ id: 30, order_id: 200, rental_order_id: null });
+          expect(orderCreate.mock.calls.map((c: any) => c[0].data.order_number)).toEqual(['SVC-30']);
+          // El anticipo (pagado en la venta o aún sin orden) pasa a ser pago de la cuenta de la atención.
+          expect(deposits.moveToOrderInTx).toHaveBeenCalledWith(tx, { store_id: 1, booking_id: 7, session_id: 30, order_id: 200, user_id: 9 });
+          // La venta no se reabre ni se re-enlaza, y el servicio vendido no se cobra otra vez en la cuenta.
+          expect(touchedSale()).toBe(false);
+          expect(itemsFor(200)).toEqual([]);
+          expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ order_id: null, booking_id: 7, deposit_policy: 'required', deposit_on_order: true });
+        });
+
+        it('una venta a crédito que agrupa otra reserva (created, no fusionable) también abre su propia cuenta', async () => {
+          const otherBooking = () => tx.bookings.findFirst.mockResolvedValue({ id: 8 });
+          await expect(openSold({ state: 'created', grand_total: 50000 }, {}, otherBooking)).resolves.toMatchObject({ order_id: 200 });
+          expect(touchedSale()).toBe(false);
+        });
+
+        it('regresión: una venta cancelada sigue rechazando con STATION_006', async () => {
+          await expect(openSold({ state: 'cancelled' })).rejects.toMatchObject({ errorCode: 'STATION_006' });
+          expect(orderCreate).not.toHaveBeenCalled();
+        });
+
+        it('regresión: una venta que ya es la cuenta de otra atención sigue rechazando con STATION_006', async () => {
+          await expect(openSold({ service_session_id: 99 })).rejects.toMatchObject({ errorCode: 'STATION_006' });
+          expect(orderCreate).not.toHaveBeenCalled();
+        });
+
+        it('regresión: una orden cerrada que no vendió la reserva como línea (agenda) sigue rechazando con STATION_006', async () => {
+          await expect(openSold({}, { cart_item_id: null })).rejects.toMatchObject({ errorCode: 'STATION_006' });
+          orderLines([]);
+          await expect(openSold({}, { cart_item_id: 'cart-2' })).rejects.toMatchObject({ errorCode: 'STATION_006' });
+        });
+
+        it('regresión: una venta POS abierta solo con la reserva (created) se sigue tomando como la cuenta', async () => {
+          await expect(openSold({ state: 'created', grand_total: 0 })).resolves.toMatchObject({ order_id: 55, rental_order_id: null });
+          expect(orderCreate).not.toHaveBeenCalled();
+          expect(deposits.moveToOrderInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ booking_id: 7, session_id: 30, order_id: 55 }));
+        });
+      });
+
       describe('QUI-1166: estación con alquiler y anticipo obligatorio ($400.000 / $200.000)', () => {
         const DEPOSIT_STATION = { ...STATION, deposit_policy: 'required', deposit_amount: 200000, deposit_exhausted_policy: 'overflow', leftover_policy: 'refund_or_credit' };
         const openWithPaid = async (paid: number) => {

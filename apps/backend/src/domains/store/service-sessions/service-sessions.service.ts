@@ -49,6 +49,7 @@ import { buildSessionCharge, paymentMethodLabel, type ChargePaymentSource } from
 import { STATION_CHARGE_SELECT, stationBookingCharge, stationDepositMinimumCents, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
 import { isPresentialPosSale } from '../invoicing/pos/presential-pos-sale';
 import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay.service';
+import { isOrderLineCartItemId } from '../reservations/order-line-cart-item.util';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { buildPaymentReceivedEvents } from '../payments/utils/payment-received-event.util';
 import { buildOrderSaleTaxPayload } from '../payments/utils/order-sale-tax-payload.util';
@@ -99,6 +100,11 @@ const OPEN_RENTAL_ORDER_STATES = ['draft', 'created', 'pending_payment'] as cons
  * flight (gateway, cash on delivery or a credit sale) and keeps the previous flow.
  */
 const MERGEABLE_BOOKING_ORDER_STATES = ['draft', 'created'] as const;
+/**
+ * Hotfix (reserva cobrada en el POS): states of a POS sale that sold the booked service and that «Iniciar» keeps
+ * as it is (the attention opens its own account): closed, or open on credit with lines of its own.
+ */
+const KEPT_POS_SALE_STATES: string[] = ['created', 'finished', 'delivered'];
 
 /**
  * QUI-1166: a line the booking brought to the order it gave the session (kept when the session is cancelled):
@@ -578,6 +584,8 @@ export class ServiceSessionsService {
       let orderId = booking?.order_id ?? null;
       let rentalOrderId: number | null = null;
       let bookingHoldsRental = false;
+      // Hotfix: a closed POS sale holding the booked service stays as is; the attention gets its own account.
+      let keepsSaleOrder = false;
       // QUI-1166: one order per reservation. A presential booking order that is still open (`draft`/`created`),
       // holds only this booking, has no live invoice and no charge in flight is taken by the session as ITS
       // order: the rental (and what was paid for it), the consumption and the balance live together. It goes back
@@ -634,6 +642,13 @@ export class ServiceSessionsService {
             await tx.order_items.updateMany({ where: { id: rentalLine!.id, order_id: orderId }, data: { service_line_kind: RENTAL_LINE_KIND } });
           }
           rentalOrderId = orderId;
+          orderId = null;
+        } else if (order && !takesBookingOrder && !chargeInFlight && (await this.isKeptPosSaleOrder(tx, order, booking!.cart_item_id))) {
+          // Hotfix (reserva cobrada en el POS): the booking was sold as a line of a POS sale that is already closed
+          // (or holds other lines): that sale stays as it is (never reopened) and the attention opens its own
+          // account. The sold service line is not added again and the booking keeps pointing at its sale; the
+          // deposit paid on the sale moves to the new account below (`moveToOrderInTx`).
+          keepsSaleOrder = true;
           orderId = null;
         } else if (!order || !(['draft', 'processing'].includes(order.state) || takesBookingOrder) || order.service_session_id) {
           throw new VendixHttpException(
@@ -706,10 +721,11 @@ export class ServiceSessionsService {
         orderId = order.id;
         await tx.service_sessions.updateMany({ where: { id: session.id, store_id: storeId }, data: { order_id: orderId } });
         // The booking keeps pointing at the order that holds its rental line.
-        if (booking && !bookingHoldsRental) await tx.bookings.updateMany({ where: { id: booking.id, store_id: storeId }, data: { order_id: orderId } });
+        if (booking && !bookingHoldsRental && !keepsSaleOrder) await tx.bookings.updateMany({ where: { id: booking.id, store_id: storeId }, data: { order_id: orderId } });
 
-        // The rental product line goes to the rental order (at_start) or is already on the booking's order.
-        if (product && !bookingHoldsRental && !(rentalOwnOrder && isRentalProduct)) {
+        // The rental product line goes to the rental order (at_start) or is already on the booking's order
+        // (or on the POS sale that sold it: `keepsSaleOrder`).
+        if (product && !bookingHoldsRental && !keepsSaleOrder && !(rentalOwnOrder && isRentalProduct)) {
           // El servicio entra con SU impuesto (incluido o sumado según se configuró).
           const pricing = await productLinePricing(tx);
           await tx.order_items.create({
@@ -1896,6 +1912,27 @@ export class ServiceSessionsService {
       tx.payment_links.findFirst({ where: { store_id: storeId, order_id: order.id, status: 'active' }, select: { id: true } }),
     ]);
     return openRequest || openLink ? 'charge_in_flight' : 'yes';
+  }
+
+  /**
+   * Hotfix (reserva cobrada en el POS): whether the booking order is a presential POS sale that sold the booked
+   * service as one of its lines (`cart_item_id = cart-<line>`, line still live) and that «Iniciar» cannot take as
+   * the account: closed (`finished`/`delivered`) or open on credit with other lines (`created`). That sale is
+   * never reopened nor re-linked: the attention opens its own account. A sale taken by another attention, voided,
+   * refunded or with its charge still pending (`pending_payment`) keeps STATION_006.
+   */
+  private async isKeptPosSaleOrder(
+    tx: Prisma.TransactionClient,
+    order: { id: number; state: string; service_session_id: number | null; channel: string | null; delivery_type: string | null },
+    cartItemId: string | null | undefined,
+  ): Promise<boolean> {
+    if (order.service_session_id || !KEPT_POS_SALE_STATES.includes(order.state) || !isPresentialPosSale(order)) return false;
+    if (!isOrderLineCartItemId(cartItemId)) return false;
+    const soldLine = await tx.order_items.findFirst({
+      where: { id: Number(cartItemId!.slice('cart-'.length)), order_id: order.id, cancelled_at: null },
+      select: { id: true },
+    });
+    return !!soldLine;
   }
 
   /** An invoice that is not cancelled, voided or rejected: the order is already billed and takes nothing else. */
