@@ -78,6 +78,10 @@ async function build(found: ReturnType<typeof row> | null, uses: unknown[] = [],
   const storePrisma = {
     withoutScope: jest.fn(() => ({ print_templates: printTemplates })),
     store_print_format_configs: { findFirst: jest.fn().mockResolvedValue(null) },
+    // r9 H11: deleting counts the uses with the row locked inside a transaction.
+    $transaction: jest.fn(async (run: (tx: unknown) => Promise<unknown>) =>
+      run({ $queryRaw: jest.fn().mockResolvedValue([{ id: found.id }]), print_templates: printTemplates }),
+    ),
   };
   const versions = {
     record: jest.fn().mockResolvedValue(undefined),
