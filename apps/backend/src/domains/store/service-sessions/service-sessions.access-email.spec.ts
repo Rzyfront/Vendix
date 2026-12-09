@@ -116,6 +116,17 @@ describe('ServiceSessionsService — access email with the store template (QUI-1
     expect(finalUpdate()).toMatchObject({ data: { status: 'sent', provider_message_id: 'default-1' } });
   });
 
+  it('a failed read of the session never leaves the delivery in «sending»: the default email goes out', async () => {
+    const { attempt, email, customerFlows, finalUpdate, prisma } = build(null);
+    prisma.service_sessions.findFirst.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(attempt()).resolves.toBe('sent');
+
+    expect(customerFlows!.send).not.toHaveBeenCalled();
+    expect(email.sendEmail).toHaveBeenCalledTimes(1);
+    expect(finalUpdate()).toMatchObject({ data: { status: 'sent', provider_message_id: 'default-1' } });
+  });
+
   it('a provider exception on the default email marks the delivery failed', async () => {
     const { attempt, email, finalUpdate } = build(null);
     email.sendEmail.mockRejectedValueOnce(new Error('smtp down'));

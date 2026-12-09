@@ -1258,21 +1258,29 @@ export class ServiceSessionsService {
     // that carries {{service_session.url}} replaces the default email; any
     // other template, or none, keeps it. The booking of the session and its
     // customer fill the `booking.*` and `customer.*` tokens the flow offers.
-    const session = await this.prisma.service_sessions.findFirst({
-      where: { id: issued.id, store_id: storeId },
-      select: { booking_id: true, booking: { select: { customer_id: true } } },
-    });
-    const templated = await this.customerFlows.send({
-      storeId,
-      flow_key: 'service_session_link',
-      recipient: { email: delivery.recipient },
-      context: {
-        customer_id: session?.booking?.customer_id ?? null,
-        booking_id: session?.booking_id ?? null,
-        extra: { service_session: { url } },
-      },
-      outbound_log: { origin: 'notification', origin_key: 'service_session_link', protected_content: true },
-    });
+    // If the template path cannot be read, the default email still goes out:
+    // the delivery never stays in `sending` waiting for the reconciliation.
+    let templated: Awaited<ReturnType<CustomerFlowSenderService['send']>> | null = null;
+    try {
+      const session = await this.prisma.service_sessions.findFirst({
+        where: { id: issued.id, store_id: storeId },
+        select: { booking_id: true, booking: { select: { customer_id: true } } },
+      });
+      templated = await this.customerFlows.send({
+        storeId,
+        flow_key: 'service_session_link',
+        recipient: { email: delivery.recipient },
+        context: {
+          customer_id: session?.booking?.customer_id ?? null,
+          booking_id: session?.booking_id ?? null,
+          extra: { service_session: { url } },
+        },
+        outbound_log: { origin: 'notification', origin_key: 'service_session_link', protected_content: true },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Service-session template lookup failed (store ${storeId}, session ${issued.id}): ${message}; default email sent.`);
+    }
     let result: Awaited<ReturnType<EmailService['sendEmail']>>;
     if (templated?.email?.sent) {
       result = { success: true, messageId: templated.email.provider_message_id };
