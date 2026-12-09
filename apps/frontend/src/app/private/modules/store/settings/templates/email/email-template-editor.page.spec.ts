@@ -420,6 +420,25 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(toast.success).toHaveBeenCalledWith('Plantilla guardada.');
   });
 
+  it('r11 H3 · el 422 de variables del guardado marca las variables en el editor', async () => {
+    await setup();
+    page().onSubject('Hola {{orden.numero_malo}}');
+    await afterDebounce();
+    const issue = { key: 'orden.numero_malo', field: 'subject', index: 5, line: 1, column: 6, message: 'No existe' };
+    service.update.and.returnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 422,
+            error: { error_code: 'TEMPLATE_VARIABLE_INVALID_001', message: 'No existe', details: { issues: [issue], issues_total: 1 } },
+          }),
+      ),
+    );
+    expect(await page().save()).toBeFalse();
+    expect(page()['validation'].blockingIssues()).toEqual([issue]);
+    expect(page().hasUnsavedChanges()).toBeTrue();
+  });
+
   it('r4 H6 · lo que se escribe mientras se guarda queda «Sin guardar»', async () => {
     await setup();
     page().onPreheader('Primera');

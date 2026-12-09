@@ -164,6 +164,8 @@ const LANGUAGE_LABEL = new Map(WA_TEMPLATE_LANGUAGES.map((language) => [language
       (sidePanelChange)="onSidePanel($event)"
       [keepSideMounted]="vex.mounted()"
       [variableIssues]="draft.validation.issues()"
+      [variableCheckUnavailable]="draft.validation.status() === 'unavailable'"
+      (retryVariableCheck)="draft.validation.retry()"
       [vexProposalPending]="vex.previewing()"
       [(mobileView)]="mobileView"
       (save)="draft.saveDraft()"

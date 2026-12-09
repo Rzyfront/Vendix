@@ -350,6 +350,41 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
   });
 
 
+  it('r11 H17: el guardado queda marcado antes de refrescar la lista, y un fallo del refresco no avisa error', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    client.updateFormat.and.returnValue(of(detail()));
+    const list = new Subject<never[]>();
+    client.listFormats.and.returnValue(list.asObservable());
+    facade.updateDraftDefinition((def) => {
+      def.sections[0].title = 'Editado';
+      return def;
+    });
+
+    expect(await facade.saveCurrentFormat()).toBeTrue();
+    expect(facade.isDirty()).toBeFalse();
+    expect(facade.isLoading()).toBeFalse();
+
+    list.error(new HttpErrorResponse({ status: 500 }));
+    await Promise.resolve();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(facade.lastSaveError()).toBeNull();
+  });
+
+  it('r11 H3: un guardado que falla deja su error para marcar las variables del 422', async () => {
+    client.getFormatDetail.and.returnValue(of(detail()));
+    await facade.selectFormat('pos_sale_ticket');
+    const error = new HttpErrorResponse({ status: 422, error: { error_code: 'TEMPLATE_VARIABLE_INVALID_001' } });
+    client.updateFormat.and.returnValue(throwError(() => error));
+    facade.updateDraftDefinition((def) => {
+      def.sections[0].title = 'Editado';
+      return def;
+    });
+
+    expect(await facade.saveCurrentFormat()).toBeFalse();
+    expect(facade.lastSaveError()).toBe(error);
+  });
+
   // QUI-1199 r6 H5: one save at a time, and a save that ends after leaving the editor writes nothing back.
   it('r6 H5: un segundo guardado mientras corre el primero no sale y uno que termina tras salir no restaura la selección', async () => {
     client.getFormatDetail.and.returnValue(of(detail()));

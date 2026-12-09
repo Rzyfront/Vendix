@@ -28,6 +28,8 @@ import {
       (sidePanelChange)="onSidePanel($event)"
       [keepSideMounted]="keepSide()"
       [variableIssues]="issues()"
+      [variableCheckUnavailable]="checkUnavailable()"
+      (retryVariableCheck)="checkRetries = checkRetries + 1"
       [vexProposalPending]="proposal()"
       [(mobileView)]="mobileView"
       (save)="saves = saves + 1"
@@ -49,6 +51,8 @@ class HostComponent {
   readonly sidePanel = signal<string | null>(null);
   readonly keepSide = signal(false);
   readonly issues = signal<TemplateVariableIssue[]>([]);
+  readonly checkUnavailable = signal(false);
+  checkRetries = 0;
   readonly proposal = signal(false);
   readonly mobileView = signal<TemplateEditorMobileView>('edit');
   readonly panels: TemplateEditorSidePanel[] = [
@@ -261,6 +265,25 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
     (notice.querySelector('[data-testid="template-editor-variable-issues-open"] button') as HTMLButtonElement).click();
     await settle();
     expect(host().sidePanel()).toBe('variables');
+  });
+
+  it('r11 H3 · says when the variable check could not answer and retries it', async () => {
+    await setup();
+    const notice = () => root().querySelector('[data-testid="template-editor-variable-check-unavailable"]') as HTMLElement | null;
+    expect(notice()).toBeNull();
+
+    host().checkUnavailable.set(true);
+    await settle();
+    expect(notice()?.textContent).toContain('No pudimos revisar las variables.');
+    (notice()!.querySelector('[data-testid="template-editor-variable-check-retry"] button') as HTMLButtonElement).click();
+    expect(host().checkRetries).toBe(1);
+
+    // Marked issues (a 422 of the save) take its place.
+    const issue: TemplateVariableIssue = { key: 'orden.numero', field: 'body', index: 0, line: 1, column: 1, message: 'No existe' };
+    host().issues.set([issue]);
+    await settle();
+    expect(notice()).toBeNull();
+    expect(root().querySelector('[data-testid="template-editor-variable-issues"]')).not.toBeNull();
   });
 
   it('shows inherited variables apart, as a calm status that does not ask to fix them to save (r5 H10)', async () => {

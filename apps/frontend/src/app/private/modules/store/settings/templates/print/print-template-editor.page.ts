@@ -157,6 +157,8 @@ const NOT_EDITABLE_HERE_NOTE =
       [canSave]="canSave()"
       [saveBlockedReason]="saveBlockedReason()"
       [variableIssues]="validation.issues()"
+      [variableCheckUnavailable]="validation.status() === 'unavailable'"
+      (retryVariableCheck)="validation.retry()"
       [vexProposalPending]="vex.previewing()"
       [loading]="loading()"
       [error]="error()"
@@ -789,7 +791,8 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
       if (reason) this.toast.warning(reason);
       return;
     }
-    await this.facade.saveCurrentFormat();
+    // A 422 of variables marks them in the editor, as its toast says.
+    if (!(await this.facade.saveCurrentFormat())) this.validation.reportServerIssues(this.facade.lastSaveError());
   }
 
   protected onAction(id: string): void {

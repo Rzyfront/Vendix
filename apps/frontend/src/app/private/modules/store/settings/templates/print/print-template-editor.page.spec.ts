@@ -284,6 +284,28 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
     expect(text()).not.toContain('Sin guardar');
   });
 
+  it('r11 H3 · el 422 de variables del guardado marca las variables en el editor', async () => {
+    await setup({ formatType: 'quotation' });
+    await changeFontSize();
+    await afterValidation();
+    const issue = { key: 'orden.numero_malo', field: 'custom_template', index: 3, line: 1, column: 4, message: 'No existe' };
+    client.updateFormat.and.returnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 422,
+            error: { error_code: 'TEMPLATE_VARIABLE_INVALID_001', message: 'No existe', details: { issues: [issue], issues_total: 1 } },
+          }),
+      ),
+    );
+    button('Guardar').click();
+    await settle();
+
+    expect(page()['validation'].blockingIssues()).toEqual([issue]);
+    expect(root().querySelector('[data-testid="template-editor-variable-issues"]')?.textContent).toContain('orden.numero_malo');
+    expect(page().hasUnsavedChanges()).toBeTrue();
+  });
+
   it('arrastrar un bloque cambia el orden que se imprime', async () => {
     await setup({ formatType: 'quotation' });
     const sections = fixture.debugElement.query(By.directive(PrintSectionsEditorComponent))

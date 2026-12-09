@@ -1,7 +1,11 @@
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Subject, of, throwError } from 'rxjs';
-import { injectTemplateVariableValidation } from './template-variable-validation';
+import {
+  TEMPLATE_VARIABLE_VALIDATION_TIMEOUT_MS,
+  injectTemplateVariableValidation,
+  readTemplateVariableIssues,
+} from './template-variable-validation';
 import type {
   TemplateVariableValidation,
   TemplateVariableValidationRequest,
@@ -161,5 +165,40 @@ describe('injectTemplateVariableValidation (QUI-1199 P8)', () => {
     type(null);
     expect(state().status()).toBe('idle');
     expect(state().issues()).toEqual([]);
+  });
+  it('r11 H3 · a check that does not answer becomes unavailable after the timeout, and settled() resolves', async () => {
+    service.validate.and.returnValue(new Subject<TemplateVariableValidation>().asObservable());
+    type('<p>{{store.name}}</p>');
+    const settled = state().settled();
+    jasmine.clock().tick(51 + TEMPLATE_VARIABLE_VALIDATION_TIMEOUT_MS);
+    expect(state().status()).toBe('unavailable');
+    expect(await settled).toBe('unavailable');
+    expect(state().blocksSave()).toBeFalse();
+  });
+
+  it('r11 H3 · retry() asks again with the same content', () => {
+    service.validate.and.returnValue(throwError(() => new Error('offline')));
+    type('<p>{{store.name}}</p>');
+    jasmine.clock().tick(51);
+    expect(state().status()).toBe('unavailable');
+
+    service.validate.and.returnValue(of({ valid: true, issues: [] }));
+    state().retry();
+    TestBed.flushEffects();
+    jasmine.clock().tick(51);
+    expect(service.validate).toHaveBeenCalledTimes(2);
+    expect(state().status()).toBe('valid');
+  });
+
+  it('r11 H3 · the issues of a save 422 are marked like the live check ones', () => {
+    const error = { status: 422, error: { error_code: 'TEMPLATE_VARIABLE_INVALID_001', details: { issues: [ISSUE], issues_total: 3 } } };
+    expect(state().reportServerIssues(error)).toBeTrue();
+    expect(state().status()).toBe('invalid');
+    expect(state().blockingIssues()).toEqual([ISSUE]);
+    expect(state().hiddenIssueCount()).toBe(2);
+    expect(state().blocksSave()).toBeTrue();
+
+    expect(state().reportServerIssues({ status: 500, error: { message: 'boom' } })).toBeFalse();
+    expect(readTemplateVariableIssues(null)).toBeNull();
   });
 });

@@ -106,6 +106,8 @@ export class PrintFormatsFacade {
   readonly previewSampleFallback = signal(false);
   readonly isLoading = signal<boolean>(false);
   readonly isSaving = signal<boolean>(false);
+  /** Error of the last failed save (a 422 carries the invalid variables to mark); null after a success. */
+  readonly lastSaveError = signal<unknown>(null);
   readonly isPreviewLoading = signal<boolean>(false);
   /** A draft change waits out the 300 ms debounce: the paper still shows the previous render. */
   readonly isPreviewScheduled = signal<boolean>(false);
@@ -195,6 +197,15 @@ export class PrintFormatsFacade {
       this.toast.error(parseApiError(err).userMessage);
     } finally {
       this.isLoading.set(false);
+    }
+  }
+
+  /** Refreshes the list (customized badge, template name) without a loading state or an error toast. */
+  private async refreshFormatsQuietly(): Promise<void> {
+    try {
+      this.formats.set(await firstValueFrom(this.client.listFormats()));
+    } catch {
+      // The list keeps what it showed; the save itself succeeded.
     }
   }
 
@@ -516,6 +527,7 @@ export class PrintFormatsFacade {
     // One save at a time: «Aplicar» of Vex, «Restaurar» and Guardar all land
     // here, and two PUTs would race on what ends up saved.
     if (this.isSaving()) return false;
+    this.lastSaveError.set(null);
     const detail = this.selectedFormatDetail();
     const template = this.editingTemplate();
     const draft = this.draftDefinition();
@@ -553,11 +565,15 @@ export class PrintFormatsFacade {
         );
         if (this.isCurrentTarget(detail, template)) this.selectedFormatDetail.set(updated);
         this.toast.success('Formato de impresión guardado exitosamente.');
-        await this.loadFormats();
       }
+      // Saved now: «Sin guardar» goes away before the list refresh, which
+      // runs in the background and never reports a failure after a good save.
       if (this.isCurrentTarget(detail, template)) this.savedDefinition.set(JSON.stringify(draft));
+      this.lastSaveError.set(null);
+      if (!template) void this.refreshFormatsQuietly();
       return true;
     } catch (err: unknown) {
+      this.lastSaveError.set(err);
       this.toast.error(parseApiError(err).userMessage);
       return false;
     } finally {

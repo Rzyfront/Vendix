@@ -1,6 +1,6 @@
 import { DestroyRef, computed, inject, signal, type Signal } from '@angular/core';
 import { toObservable } from '@angular/core/rxjs-interop';
-import { catchError, debounceTime, distinctUntilChanged, filter, firstValueFrom, map, of, switchMap, tap } from 'rxjs';
+import { catchError, debounceTime, distinctUntilChanged, filter, firstValueFrom, map, of, switchMap, tap, timeout } from 'rxjs';
 import type {
   TemplateVariableIssue,
   TemplateVariableValidationRequest,
@@ -11,8 +11,10 @@ import { TemplateVariablesService } from './template-variables.service';
  * - `idle`: nothing to check yet.
  * - `checking`: the text changed and the backend has not answered.
  * - `valid` / `invalid`: answer of the same validator the save uses.
- * - `unavailable`: the check failed (network); saving is not blocked because
- *   the save validates again and answers the 422 with the list.
+ * - `unavailable`: the check failed (network, 5xx) or took longer than
+ *   `TEMPLATE_VARIABLE_VALIDATION_TIMEOUT_MS`; saving is not blocked because
+ *   the save validates again, and its 422 marks the variables
+ *   (`reportServerIssues`). The editor says so with «Reintentar».
  */
 export type TemplateVariableValidationStatus = 'idle' | 'checking' | 'valid' | 'invalid' | 'unavailable';
 
@@ -34,11 +36,39 @@ export interface TemplateVariableValidationState {
   blocksSave: Signal<boolean>;
   /** Why Guardar is disabled, ready for a tooltip; empty when it is not. */
   saveBlockedReason: Signal<string>;
-  /** Resolves with the status once the pending check (if any) answers. */
+  /**
+   * Resolves with the status once the pending check (if any) answers, or
+   * with `unavailable` after the timeout: Guardar never waits forever.
+   */
   settled: () => Promise<TemplateVariableValidationStatus>;
+  /** Asks the backend again with the same content (after `unavailable`). */
+  retry: () => void;
+  /**
+   * The issues of a save's 422 (`TEMPLATE_VARIABLE_INVALID_001`), marked like
+   * the live check's: the toast says «corrige las variables marcadas» and they
+   * are. Returns false when the error carries none.
+   */
+  reportServerIssues: (error: unknown) => boolean;
 }
 
 export const TEMPLATE_VARIABLE_VALIDATION_DEBOUNCE_MS = 400;
+/** A check that has not answered by then counts as `unavailable`. */
+export const TEMPLATE_VARIABLE_VALIDATION_TIMEOUT_MS = 8000;
+
+/** The issue list of a 422 `TEMPLATE_VARIABLE_INVALID_001` (`details.issues`, `issues_total`). */
+export function readTemplateVariableIssues(error: unknown): { issues: TemplateVariableIssue[]; total: number } | null {
+  const body = (error as { error?: Record<string, unknown> } | null)?.error;
+  const details = (body?.['details'] ?? body) as Record<string, unknown> | undefined;
+  const raw = details?.['issues'];
+  if (!Array.isArray(raw)) return null;
+  const issues = raw.filter(
+    (item): item is TemplateVariableIssue =>
+      !!item && typeof item.key === 'string' && typeof item.field === 'string' && typeof item.message === 'string',
+  );
+  if (!issues.length) return null;
+  const total = typeof details?.['issues_total'] === 'number' ? (details['issues_total'] as number) : issues.length;
+  return { issues, total };
+}
 
 /**
  * QUI-1199 (S7, D11) · Live check of the variables of an editor. It asks
@@ -57,9 +87,11 @@ export function injectTemplateVariableValidation(
   const issues = signal<TemplateVariableIssue[]>([]);
   const total = signal(0);
 
+  const attempt = signal(0);
+
   const keyed = computed(() => {
     const value = request();
-    return value ? { value, key: JSON.stringify(value) } : null;
+    return value ? { value, key: `${attempt()}:${JSON.stringify(value)}` } : null;
   });
 
   const subscription = toObservable(keyed)
@@ -78,6 +110,7 @@ export function injectTemplateVariableValidation(
       switchMap((next) =>
         next
           ? service.validate(next.value).pipe(
+              timeout(TEMPLATE_VARIABLE_VALIDATION_TIMEOUT_MS),
               map((result) => ({ ok: true as const, issues: result.issues, total: result.issues_total ?? result.issues.length })),
               catchError(() => of({ ok: false as const, issues: [] as TemplateVariableIssue[], total: 0 })),
             )
@@ -118,7 +151,22 @@ export function injectTemplateVariableValidation(
     saveBlockedReason,
     settled: () =>
       status() === 'checking'
-        ? firstValueFrom(status$.pipe(filter((value) => value !== 'checking')))
+        ? firstValueFrom(
+            status$.pipe(
+              filter((value) => value !== 'checking'),
+              // Debounce plus the request's own timeout, so it always resolves.
+              timeout({ first: debounceMs + TEMPLATE_VARIABLE_VALIDATION_TIMEOUT_MS, with: () => of('unavailable' as const) }),
+            ),
+          )
         : Promise.resolve(status()),
+    retry: () => attempt.update((value) => value + 1),
+    reportServerIssues: (error: unknown) => {
+      const found = readTemplateVariableIssues(error);
+      if (!found) return false;
+      issues.set(found.issues);
+      total.set(found.total);
+      status.set('invalid');
+      return true;
+    },
   };
 }

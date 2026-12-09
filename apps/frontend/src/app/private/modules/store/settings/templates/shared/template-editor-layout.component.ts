@@ -187,6 +187,28 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
         <div class="flex flex-col gap-3 p-2 md:p-4">
           <div class="grid grid-cols-1 items-start gap-3 md:gap-4" [class]="gridClass()">
             <section [class]="mainClass()" aria-label="Edición" data-testid="template-editor-main">
+              @if (variableCheckUnavailable() && !blockingIssues().length) {
+                <div
+                  class="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-text-primary"
+                  role="status"
+                  data-testid="template-editor-variable-check-unavailable"
+                >
+                  <app-icon name="alert-triangle" [size]="16" class="shrink-0 text-warning" />
+                  <p class="min-w-0 flex-1">
+                    <span class="font-medium">No pudimos revisar las variables.</span>
+                    Al guardar se revisan de nuevo.
+                  </p>
+                  <app-button
+                    size="sm"
+                    variant="outline"
+                    data-testid="template-editor-variable-check-retry"
+                    (clicked)="retryVariableCheck.emit()"
+                  >
+                    <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                    Reintentar
+                  </app-button>
+                </div>
+              }
               @if (blockingIssues().length; as count) {
                 <div
                   class="mb-3 flex flex-wrap items-start gap-2 rounded-xl border border-error/25 bg-error/5 px-3 py-2 text-sm text-text-primary"
@@ -318,6 +340,11 @@ export class TemplateEditorLayoutComponent {
   readonly keepSideMounted = input(false);
   /** Invalid variables reported by the validator the save uses (S7, B9). */
   readonly variableIssues = input<TemplateVariableIssue[]>([]);
+  /**
+   * The variable check could not answer (network, 5xx, timeout): the editor
+   * says so with «Reintentar» instead of looking as if everything were valid.
+   */
+  readonly variableCheckUnavailable = input(false);
   /** Side panel that lists the variables; «Ver variables» opens it. */
   readonly variablesPanelId = input('variables');
   /** True while Vex has a proposal waiting for Aplicar / Descartar: Guardar waits. */
@@ -337,6 +364,8 @@ export class TemplateEditorLayoutComponent {
   /** Id of an editor button or a «Más» item. */
   readonly actionClicked = output<string>();
   readonly retry = output<void>();
+  /** «Reintentar» of the unavailable variable check. */
+  readonly retryVariableCheck = output<void>();
 
   /** True between 1024 and 1279 px, where the side panel floats over the preview. */
   protected readonly floating = signal(false);

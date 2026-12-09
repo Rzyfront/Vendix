@@ -148,6 +148,8 @@ const BACK_ROUTE = templatesUrl('email');
       [canSave]="canSave()"
       [saveBlockedReason]="saveBlockedReason()"
       [variableIssues]="validation.issues()"
+      [variableCheckUnavailable]="validation.status() === 'unavailable'"
+      (retryVariableCheck)="validation.retry()"
       [vexProposalPending]="vex.previewing()"
       [loading]="loading()"
       [error]="error()"
@@ -1006,6 +1008,8 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.savedTexts.set(this.textsOf(payload.subject, payload.preheader ?? '', payload.body_html));
       return true;
     } catch (error) {
+      // A 422 of variables marks them in the editor, as the toast says.
+      this.validation.reportServerIssues(error);
       this.toast.error(parseApiError(error).userMessage);
       return false;
     } finally {
