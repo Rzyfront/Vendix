@@ -14,6 +14,13 @@
     </app-alert-banner>
   }
 
+  @if (forbiddenListNames().length) {
+    <app-alert-banner variant="info" icon="lock">
+      No tienes permiso para ver {{ forbiddenListNames().join(' ni ') }}: lo que ya está guardado se
+      mantiene.
+    </app-alert-banner>
+  }
+
   @if (failedLists().length) {
     <app-alert-banner variant="warning" icon="alert-triangle">
       <div class="flex flex-wrap items-center gap-2">

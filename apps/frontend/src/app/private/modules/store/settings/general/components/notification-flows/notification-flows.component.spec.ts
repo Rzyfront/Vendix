@@ -1,9 +1,10 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { Subject, of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { NotificationFlowsComponent } from './notification-flows.component';
 import { NotificationFlowsService } from '../../services/notification-flows.service';
@@ -14,7 +15,9 @@ import { ToastService } from '../../../../../../../shared/components/index';
 import { NotificationSoundsCatalogService } from '../../../../../../../core/services/notification-sounds-catalog.service';
 import { EmailTemplatesService } from '../../../../marketing/email-templates/email-templates.service';
 import { WhatsappTemplatesService } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
+import { ToggleComponent } from '../../../../../../../shared/components/toggle/toggle.component';
 import { StoreRolesService } from '../../../roles/services/store-roles.service';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   NotificationFlow,
   NotificationFlowsBulkResult,
@@ -89,7 +92,22 @@ describe('NotificationFlowsComponent', () => {
   let activeKeys: Set<string>;
   let savedNotifications: ReturnType<typeof signal<{ sound_id: string | null; sound_muted?: boolean }>>;
 
-  function setup(initialView: NotificationFlowsView) {
+  interface SetupOptions {
+    /** Permissions the person holds; omitted means the store owner. */
+    permissions?: string[];
+    emailTemplates?: Observable<{ data: unknown[] }>;
+  }
+
+  let rolesApi: { listRoles: jasmine.Spy };
+  let emailTemplatesApi: { list: jasmine.Spy };
+
+  function setup(initialView: NotificationFlowsView, options: SetupOptions = {}) {
+    const owner = options.permissions === undefined;
+    const held = new Set(options.permissions ?? []);
+    rolesApi = { listRoles: jasmine.createSpy('listRoles').and.returnValue(of([])) };
+    emailTemplatesApi = {
+      list: jasmine.createSpy('list').and.returnValue(options.emailTemplates ?? of({ data: [] })),
+    };
     activeKeys = new Set(['sales', 'inventory']);
     savedNotifications = signal<{ sound_id: string | null; sound_muted?: boolean }>({ sound_id: 'chime' });
     api = jasmine.createSpyObj<NotificationFlowsService>('NotificationFlowsService', [
@@ -134,9 +152,16 @@ describe('NotificationFlowsComponent', () => {
           provide: NotificationSoundsCatalogService,
           useValue: { getCatalog: () => of([{ id: 'chime', name: 'Campana', url: '/chime.mp3' }]) },
         },
-        { provide: EmailTemplatesService, useValue: { list: () => of({ data: [] }) } },
+        { provide: EmailTemplatesService, useValue: emailTemplatesApi },
         { provide: WhatsappTemplatesService, useValue: { list: () => of([]) } },
-        { provide: StoreRolesService, useValue: { getRoles: () => of([]) } },
+        { provide: StoreRolesService, useValue: rolesApi },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isOwner: () => owner,
+            hasAnyPermission: (permissions: string[]) => permissions.some((p) => held.has(p)),
+          },
+        },
       ],
     });
 
@@ -554,5 +579,53 @@ describe('NotificationFlowsComponent', () => {
 
     const connected = setup(makeView([on], { audience: 'customer', whatsapp_connected: true }));
     expect(connected.component.whatsappTooltip(on)).toBe('WhatsApp activo');
+  });
+
+  it('a list the person cannot read is not requested and the detail says so without «Reintentar»', () => {
+    const { fixture, component } = setup(makeView([makeFlow()]), { permissions: ['store:settings:read'] });
+    fixture.detectChanges();
+
+    expect(rolesApi.listRoles).not.toHaveBeenCalled();
+    expect(emailTemplatesApi.list).toHaveBeenCalledTimes(1);
+    expect(component.forbiddenLists()).toEqual({ email: false, whatsapp: false, roles: true });
+    expect(component.choiceFailed('roles')).toBeTrue();
+
+    // «Reintentar» has nothing to read again: a missing permission does not change by retrying.
+    component.retryChoices();
+    expect(rolesApi.listRoles).not.toHaveBeenCalled();
+  });
+
+  it('a 403 marks the list as not readable instead of failed', () => {
+    const { component } = setup(makeView([makeFlow()]), {
+      emailTemplates: throwError(() => ({ status: 403 })),
+    });
+
+    expect(component.forbiddenLists().email).toBeTrue();
+    expect(component.choiceFailed('email')).toBeTrue();
+    component.retryChoices();
+    expect(emailTemplatesApi.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('the owner reads every list', () => {
+    setup(makeView([makeFlow()]));
+    expect(rolesApi.listRoles).toHaveBeenCalledTimes(1);
+    expect(emailTemplatesApi.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('a locked flow cannot be turned off from the row, but one that is off can be turned back on', () => {
+    const lock = { kind: 'critical' as const, reason: 'Aviso crítico.' };
+    const on = makeFlow({ key: 'on_locked', name: 'Encendido', module: 'sales', enabled: true, lock });
+    const off = makeFlow({ key: 'off_locked', name: 'Apagado', module: 'sales', enabled: false, lock });
+    const { fixture, component } = setup(makeView([on, off]));
+    component.toggleGroup('sales');
+    fixture.detectChanges();
+
+    const toggle = (label: string) =>
+      fixture.debugElement
+        .queryAll(By.directive(ToggleComponent))
+        .map((d) => d.componentInstance as ToggleComponent)
+        .find((t) => t.ariaLabel() === label)!;
+    expect(toggle('Desactivar Encendido').disabled()).toBeTrue();
+    expect(toggle('Activar Apagado').disabled()).toBeFalse();
   });
 });

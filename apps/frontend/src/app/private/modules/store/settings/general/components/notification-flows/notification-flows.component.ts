@@ -32,6 +32,7 @@ import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { MenuFilterService } from '../../../../../../../core/services/menu-filter.service';
 import { NotificationSoundsCatalogService } from '../../../../../../../core/services/notification-sounds-catalog.service';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { EmailTemplatesService } from '../../../../marketing/email-templates/email-templates.service';
 import { WhatsappTemplatesService } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.service';
 import { WaTemplateRow } from '../../../../customers/crm/whatsapp-templates/whatsapp-templates.interface';
@@ -71,6 +72,7 @@ import {
 import {
   FlowRoleOption,
   FlowTemplateOption,
+  ForbiddenChoiceLists,
   NotificationFlowDetailComponent,
 } from './notification-flow-detail.component';
 import {
@@ -88,6 +90,17 @@ import {
 
 type BulkActionKey = NotificationFlowBulkActionKey;
 type ChoiceList = 'email' | 'whatsapp' | 'roles';
+
+/**
+ * Permissions the API asks to read each list (any of them). Without one the
+ * list is not requested: the detail says the person cannot see it instead of
+ * an error with a «Reintentar» that would fail again.
+ */
+const CHOICE_PERMISSIONS: Record<ChoiceList, readonly string[]> = {
+  email: ['store:settings:read'],
+  whatsapp: ['store:social_sales:read', 'store:crm_campaigns:send'],
+  roles: ['store:users:read'],
+};
 
 interface BulkAction {
   key: BulkActionKey;
@@ -204,6 +217,7 @@ export class NotificationFlowsComponent implements OnInit {
   private readonly emailTemplatesApi = inject(EmailTemplatesService);
   private readonly whatsappTemplatesApi = inject(WhatsappTemplatesService);
   private readonly rolesApi = inject(StoreRolesService);
+  private readonly auth = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly audience = input.required<NotificationFlowAudience>();
@@ -252,6 +266,8 @@ export class NotificationFlowsComponent implements OnInit {
   private readonly failedChoices = signal<ReadonlySet<ChoiceList>>(new Set());
   /** Lists already read once: until then the detail says «Cargando plantillas…». */
   private readonly loadedChoices = signal<ReadonlySet<ChoiceList>>(new Set());
+  /** Lists the person has no permission to read (not requested, or answered 403). */
+  private readonly forbiddenChoices = signal<ReadonlySet<ChoiceList>>(new Set());
 
   // ── Preferencias generales: what the bell uses is the SAVED store settings ──
   /**
@@ -428,8 +444,7 @@ export class NotificationFlowsComponent implements OnInit {
   private loadChoices(only?: ReadonlySet<ChoiceList>): void {
     const wanted = (list: ChoiceList) => !only || only.has(list);
     if (wanted('email')) {
-      this.choice(
-        'email',
+      this.choice('email', () =>
         this.emailTemplatesApi.list().pipe(
           map((res) => (res.data ?? []).map(({ id, name, is_active }) => ({ id, name, active: is_active }))),
         ),
@@ -438,12 +453,11 @@ export class NotificationFlowsComponent implements OnInit {
     }
     if (this.audience() === 'customer') {
       if (wanted('whatsapp')) {
-        this.choice('whatsapp', this.whatsappTemplatesApi.list(), (rows) => this.whatsappTemplates.set(rows));
+        this.choice('whatsapp', () => this.whatsappTemplatesApi.list(), (rows) => this.whatsappTemplates.set(rows));
       }
     } else if (wanted('roles')) {
-      this.choice(
-        'roles',
-        this.rolesApi.getRoles().pipe(
+      this.choice('roles', () =>
+        this.rolesApi.listRoles().pipe(
           // Customers never receive staff notices (D44).
           map((rows) => rows.filter((r) => r.name !== 'customer').map(({ id, name }) => ({ id, name }))),
         ),
@@ -452,20 +466,45 @@ export class NotificationFlowsComponent implements OnInit {
     }
   }
 
-  private choice<T>(list: ChoiceList, source: Observable<T[]>, apply: (rows: T[]) => void): void {
-    source.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+  /** `read` builds the request only when the person may read the list. */
+  private choice<T>(list: ChoiceList, read: () => Observable<T[]>, apply: (rows: T[]) => void): void {
+    if (!this.canReadChoice(list)) {
+      this.forbiddenChoices.update((set) => withKey(set, list));
+      return;
+    }
+    read().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (rows) => {
         apply(rows);
         this.loadedChoices.update((set) => withKey(set, list));
         this.failedChoices.update((set) => withoutKey(set, list));
       },
-      error: () => this.failedChoices.update((set) => withKey(set, list)),
+      error: (error: unknown) => {
+        // A 403 will not change by retrying: the detail says so, without «Reintentar».
+        if ((error as { status?: number } | null)?.status === 403) {
+          this.forbiddenChoices.update((set) => withKey(set, list));
+          this.failedChoices.update((set) => withoutKey(set, list));
+        } else {
+          this.failedChoices.update((set) => withKey(set, list));
+        }
+      },
     });
   }
 
-  choiceFailed(list: ChoiceList): boolean {
-    return this.failedChoices().has(list);
+  /** The owner reads everything; anyone else needs one of the list's permissions. */
+  private canReadChoice(list: ChoiceList): boolean {
+    return this.auth.isOwner() || this.auth.hasAnyPermission([...CHOICE_PERMISSIONS[list]]);
   }
+
+  /** The list did not load (error or no permission): the detail does not trust it. */
+  choiceFailed(list: ChoiceList): boolean {
+    return this.failedChoices().has(list) || this.forbiddenChoices().has(list);
+  }
+
+  /** Lists the person cannot read, for the detail (one object, stable between reads). */
+  readonly forbiddenLists = computed<ForbiddenChoiceLists>(() => {
+    const forbidden = this.forbiddenChoices();
+    return { email: forbidden.has('email'), whatsapp: forbidden.has('whatsapp'), roles: forbidden.has('roles') };
+  });
 
   choiceLoaded(list: ChoiceList): boolean {
     return this.loadedChoices().has(list);
@@ -572,7 +611,6 @@ export class NotificationFlowsComponent implements OnInit {
     return this.testingFlows().has(flow.key);
   }
 
-  /** A flow of the group is still saving: the group action waits for it. */
   /** Modules with a flow saving on its own. */
   private readonly busyModules = computed<ReadonlySet<string>>(() => {
     const busy = this.busyFlows();

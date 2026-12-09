@@ -56,6 +56,15 @@ export interface FlowTemplateOption {
   active?: boolean;
 }
 
+/** Lists the person has no permission to read (they are not requested). */
+export interface ForbiddenChoiceLists {
+  email: boolean;
+  whatsapp: boolean;
+  roles: boolean;
+}
+
+const NO_FORBIDDEN_LISTS: ForbiddenChoiceLists = { email: false, whatsapp: false, roles: false };
+
 export interface FlowRoleOption {
   id: number;
   name: string;
@@ -111,6 +120,8 @@ export class NotificationFlowDetailComponent {
   readonly emailTemplatesFailed = input(false);
   readonly whatsappTemplatesFailed = input(false);
   readonly rolesFailed = input(false);
+  /** Of those, the ones the person has no permission to read: no «Reintentar». */
+  readonly forbiddenLists = input<ForbiddenChoiceLists>(NO_FORBIDDEN_LISTS);
   /** Lists already read: while one is on its way the detail says «Cargando plantillas…». */
   readonly emailTemplatesLoaded = input(true);
   readonly whatsappTemplatesLoaded = input(true);
@@ -350,15 +361,30 @@ export class NotificationFlowDetailComponent {
     ),
   );
 
-  /** Lists of this detail that did not load, named for the retry banner. */
-  readonly failedLists = computed(() => {
+  /** Lists this detail uses that did not load, with whether the person may read them. */
+  private readonly unreadLists = computed(() => {
     const flow = this.flow();
-    const names: string[] = [];
-    if (this.emailTemplatesFailed() && flow.channels.email && flow.templates) names.push('plantillas de correo');
-    if (this.whatsappTemplatesFailed() && flow.channels.whatsapp) names.push('plantillas de WhatsApp');
-    if (this.rolesFailed() && this.canChooseRecipients()) names.push('roles');
-    return names;
+    const forbidden = this.forbiddenLists();
+    const lists: Array<{ name: string; forbidden: boolean }> = [];
+    if (this.emailTemplatesFailed() && flow.channels.email && flow.templates) {
+      lists.push({ name: 'plantillas de correo', forbidden: forbidden.email });
+    }
+    if (this.whatsappTemplatesFailed() && flow.channels.whatsapp) {
+      lists.push({ name: 'plantillas de WhatsApp', forbidden: forbidden.whatsapp });
+    }
+    if (this.rolesFailed() && this.canChooseRecipients()) lists.push({ name: 'roles', forbidden: forbidden.roles });
+    return lists;
   });
+
+  /** Lists that failed to load, named for the retry banner. */
+  readonly failedLists = computed(() => this.unreadLists().filter((l) => !l.forbidden).map((l) => l.name));
+
+  /** Lists the person has no permission to see: a retry would fail again. */
+  readonly forbiddenListNames = computed(() =>
+    this.unreadLists()
+      .filter((l) => l.forbidden)
+      .map((l) => `${l.name === 'roles' ? 'los' : 'las'} ${l.name}`),
+  );
 
   /** Every data of the notice, for each variable of the template. */
   readonly variableOptions = computed<SelectorOption[]>(() =>

@@ -334,4 +334,25 @@ describe('NotificationFlowDetailComponent', () => {
     expect(withDefault.componentInstance.emailTemplateOptions()[0].label).toBe('Notificación por defecto de Vendix');
     expect(button(withDefault, 'Vista previa').disabled()).toBeFalse();
   });
+
+  it('a list without permission shows its own banner without «Reintentar»; a failed one keeps the retry', () => {
+    const fixture = TestBed.createComponent(NotificationFlowDetailComponent);
+    fixture.componentRef.setInput('flow', customerFlow());
+    fixture.componentRef.setInput('emailTemplatesFailed', true);
+    fixture.componentRef.setInput('whatsappTemplatesFailed', true);
+    fixture.componentRef.setInput('forbiddenLists', { email: true, whatsapp: false, roles: false });
+    fixture.detectChanges();
+
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('No tienes permiso para ver las plantillas de correo: lo que ya está guardado se');
+    expect(text).toContain('No se pudieron cargar las plantillas de WhatsApp');
+    expect(fixture.componentInstance.failedLists()).toEqual(['plantillas de WhatsApp']);
+
+    // Only forbidden: no retry banner at all.
+    fixture.componentRef.setInput('whatsappTemplatesFailed', false);
+    fixture.detectChanges();
+    const onlyForbidden = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(onlyForbidden).toContain('No tienes permiso para ver las plantillas de correo');
+    expect(onlyForbidden).not.toContain('Reintentar');
+  });
 });
