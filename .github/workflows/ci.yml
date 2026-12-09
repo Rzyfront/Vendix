@@ -318,6 +318,33 @@ jobs:
           src/domains/public/pwa/public-pwa.manifest-guard.spec.ts
           src/domains/public/pwa/public-pwa.service.spec.ts
 
+  # QUI-1196: un tipo de notification_type_enum sin flujo en el catálogo no se
+  # envía (D149). Este spec cruza el enum del schema con el catálogo y los
+  # emisores de src: corre en todo PR de backend, aunque solo cambie el enum
+  # o un emisor y no el spec, para que un aviso nuevo nunca se pierda en silencio.
+  notification-flow-catalog-guard:
+    name: Notification Flow Catalog Guard
+    runs-on: ubuntu-latest
+    needs: audits
+    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - run: npm ci
+      - name: Generar Prisma Client
+        working-directory: apps/backend
+        run: npx prisma generate
+      - name: Jest — cobertura del catálogo de flujos de notificaciones
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --config jest.isolated.config.js
+          --runTestsByPath
+          src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
+
   # Lo que un doble en memoria no prueba del motor de Flujos: concurrencia,
   # SKIP LOCKED, idempotencia, triggers de evidencia y outbox transaccional.
   # El esquema sale de `migrate diff` y no de `migrate deploy`: las migraciones

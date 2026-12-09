@@ -6,6 +6,12 @@ import { NotificationRecipientsService } from './notification-recipients.service
 import { NotificationPreferencesService } from './notification-preferences.service';
 import { NotificationEmailService } from './notification-email.service';
 import { NotificationDeliveryPayload } from './notification-dispatcher.service';
+import { getNotificationCatalogEntry } from './notification-catalog';
+import {
+  EffectiveNotificationFlow,
+  NotificationFlowPolicyService,
+} from './flows/notification-flow-policy.service';
+import { getNotificationFlow } from './flows/notification-flow-catalog';
 
 export const DELIVERY_BATCH = 20;
 export const DELIVERY_MAX_ATTEMPTS = 5;
@@ -29,6 +35,7 @@ export interface ClaimedDelivery {
   type: notification_type_enum;
   payload: Prisma.JsonValue;
   attempts: number;
+  created_at: Date;
 }
 
 export interface DeliverySummary {
@@ -52,8 +59,11 @@ type DeliveryOutcome = { status: 'sent' } | { status: 'skipped'; reason: string 
  *
  * Antes de enviar vuelve a comprobar todo, porque entre encolar y enviar pudo
  * cambiar: el destinatario sigue siendo personal activo de ESA tienda, tiene
- * correo, su preferencia de Correo sigue encendida y el maestro de tienda no
- * lo apagó. Si algo falla, la fila queda `skipped` con el motivo, sin enviar.
+ * correo, su preferencia de Correo sigue encendida (solo en los tipos que la
+ * tienen), el correo del flujo sigue encendido en la tienda (QUI-1196) y el
+ * maestro de tienda no lo apagó. Si algo falla, la fila queda `skipped` con
+ * el motivo, sin enviar. El correo sale con la plantilla que la tienda eligió
+ * para el flujo o, sin ella, con el correo por defecto.
  */
 @Injectable()
 export class NotificationDeliveriesJob {
@@ -65,6 +75,7 @@ export class NotificationDeliveriesJob {
     private readonly recipients: NotificationRecipientsService,
     private readonly preferences: NotificationPreferencesService,
     private readonly email_service: NotificationEmailService,
+    private readonly flow_policy: NotificationFlowPolicyService,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE)
@@ -111,9 +122,14 @@ export class NotificationDeliveriesJob {
       retried: 0,
       failed: buried,
     };
+    // The store master and each flow are read once per store and batch, not per row.
+    // The same goes for the e-mail template each flow uses.
+    const masters = new Map<number, Promise<boolean>>();
+    const flows = new Map<string, Promise<EffectiveNotificationFlow>>();
+    const templates = new Map<string, Promise<number | null>>();
     for (const row of rows) {
       try {
-        const outcome = await this.deliver(row);
+        const outcome = await this.deliver(row, masters, flows, templates);
         await this.finish(row, outcome);
         summary[outcome.status]++;
       } catch (error) {
@@ -161,11 +177,16 @@ export class NotificationDeliveriesJob {
           LIMIT ${limit}::int
           FOR UPDATE SKIP LOCKED
         )
-        RETURNING id, store_id, user_id, type, payload, attempts`,
+        RETURNING id, store_id, user_id, type, payload, attempts, created_at`,
     );
   }
 
-  private async deliver(row: ClaimedDelivery): Promise<DeliveryOutcome> {
+  private async deliver(
+    row: ClaimedDelivery,
+    masters: Map<number, Promise<boolean>>,
+    flows: Map<string, Promise<EffectiveNotificationFlow>> = new Map(),
+    templates: Map<string, Promise<number | null>> = new Map(),
+  ): Promise<DeliveryOutcome> {
     const recipient = (
       await this.recipients.classify(row.store_id, [row.user_id])
     ).get(row.user_id);
@@ -175,15 +196,50 @@ export class NotificationDeliveriesJob {
     if (!recipient.email) {
       return { status: 'skipped', reason: 'Recipient has no e-mail' };
     }
-    const prefs = await this.preferences.resolveForUsers(row.store_id, [row.user_id], row.type);
-    if (!prefs.get(row.user_id)?.email) {
-      return { status: 'skipped', reason: 'E-mail preference is off' };
+    if (getNotificationCatalogEntry(row.type)?.channels.email) {
+      const prefs = await this.preferences.resolveForUsers(row.store_id, [row.user_id], row.type);
+      if (!prefs.get(row.user_id)?.email) {
+        return { status: 'skipped', reason: 'E-mail preference is off' };
+      }
     }
-    if (!(await this.email_service.isStoreEmailEnabled(row.store_id))) {
+    const payload = parsePayload(row.payload);
+    const by_key = !!payload.flow_key && !!getNotificationFlow(payload.flow_key);
+    const flow_id = `${row.store_id}|${by_key ? `flow:${payload.flow_key}` : `type:${row.type}`}`;
+    let pending = flows.get(flow_id);
+    if (!pending) {
+      pending = by_key
+        ? this.flow_policy.resolveFlow(row.store_id, payload.flow_key!)
+        : this.flow_policy.resolveEmission(row.store_id, row.type);
+      // A failed read is not remembered: the next row of the batch tries again.
+      pending.catch(() => flows.delete(flow_id));
+      flows.set(flow_id, pending);
+    }
+    const flow = await pending;
+    if (!flow.hub_email) {
+      return { status: 'skipped', reason: 'Flow e-mail is off in the store' };
+    }
+    let master = masters.get(row.store_id);
+    if (!master) {
+      master = this.email_service.isStoreEmailEnabled(row.store_id);
+      masters.set(row.store_id, master);
+    }
+    if (!(await master)) {
       return { status: 'skipped', reason: 'Store e-mail notifications are disabled' };
     }
 
-    const payload = parsePayload(row.payload);
+    let template_id: number | null | undefined;
+    if (flow.flow_key) {
+      const template_key = `${row.store_id}|${flow.flow_key}`;
+      let template = templates.get(template_key);
+      if (!template) {
+        template = this.email_service.resolveFlowTemplateId(row.store_id, flow.flow_key);
+        // A failed read is not remembered: the row retries, the next one reads again.
+        template.catch(() => templates.delete(template_key));
+        templates.set(template_key, template);
+      }
+      template_id = await template;
+    }
+
     const result = await this.email_service.send({
       store_id: row.store_id,
       to: recipient.email,
@@ -191,6 +247,9 @@ export class NotificationDeliveriesJob {
       title: payload.title,
       body: payload.body,
       url: payload.url,
+      flow_key: flow.flow_key,
+      created_at: row.created_at,
+      template_id,
     });
     if (!result.success) {
       throw new Error(result.error || 'E-mail provider rejected the message');
@@ -252,5 +311,6 @@ function parsePayload(value: Prisma.JsonValue): NotificationDeliveryPayload {
     title: typeof raw.title === 'string' ? raw.title : 'Aviso',
     body: typeof raw.body === 'string' ? raw.body : '',
     url: typeof raw.url === 'string' ? raw.url : null,
+    flow_key: typeof raw.flow_key === 'string' && raw.flow_key ? raw.flow_key : null,
   };
 }

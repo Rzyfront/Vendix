@@ -1,5 +1,11 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  StoreSettingsUpdatedEvent,
+} from '../../../common/constants/store-settings-events';
 import {
   Injectable,
+  Optional,
   ConflictException,
 } from '@nestjs/common';
 import {
@@ -26,6 +32,10 @@ import { SubscriptionTrialService } from '../../store/subscriptions/services/sub
 import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
 import { vendixUserWhere } from '@common/utils/vendix-user.util';
 import { S3Service } from '../../../common/services/s3.service';
+import {
+  NOTIFICATION_FLOW_BOUND_SETTING_PATHS,
+  keepNotificationFlowSettingsNotSent,
+} from '../../store/notifications/flows/notification-flow-catalog';
 import type {
   StoreDetailContract,
   StoreOrganizationContract,
@@ -45,6 +55,8 @@ export class StoresService {
     private readonly subscriptionTrialService: SubscriptionTrialService,
     private readonly storeBootstrapHelper: StoreBootstrapHelper,
     private readonly s3Service: S3Service,
+    // QUI-1196: caches of the store settings (notice flows) drop their copy.
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async create(createStoreDto: CreateStoreDto) {
@@ -293,7 +305,7 @@ export class StoresService {
    * written.
    */
   async update(id: number, updateStoreDto: UpdateStoreDto) {
-    return this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       const existingStore = await tx.stores.findFirst({
         where: { id },
         select: {
@@ -492,6 +504,9 @@ export class StoresService {
       // ---- sub-step 3: JSONB merge into `store_settings.settings` ----------
       const jsonbPayload = this.pickJsonbPayload(updateStoreDto);
       if (jsonbPayload) {
+        // Locked like the notice flows do (QUI-1196): two writers never merge
+        // over the same stale copy.
+        await tx.$queryRaw`SELECT 1 FROM store_settings WHERE store_id = ${id} FOR UPDATE`;
         const existingSettings = await tx.store_settings.findFirst({
           where: { store_id: id },
           select: { settings: true },
@@ -553,6 +568,12 @@ export class StoresService {
 
       return this.normalizeStoreDetail(refreshed, tx);
     });
+    if (this.pickJsonbPayload(updateStoreDto)) {
+      this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+        store_id: id,
+      } satisfies StoreSettingsUpdatedEvent);
+    }
+    return updated;
   }
 
   async remove(id: number) {
@@ -810,6 +831,15 @@ export class StoresService {
     for (const [key, value] of Object.entries(topLevelPatch)) {
       base[key] = value;
     }
+
+    // A section sent whole replaces the stored one: the keys a notice flow
+    // is bound to that it omits keep what is stored (QUI-1196).
+    keepNotificationFlowSettingsNotSent(
+      base,
+      existing,
+      { ...(settingsPatch ?? {}), ...topLevelPatch },
+      NOTIFICATION_FLOW_BOUND_SETTING_PATHS,
+    );
 
     return base as Prisma.InputJsonValue;
   }

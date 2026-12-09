@@ -7,6 +7,7 @@ import { store_subscription_state_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { SubscriptionStateService } from '../domains/store/subscriptions/services/subscription-state.service';
 import { SubscriptionGateConfig } from '../domains/store/subscriptions/config/subscription-gate.config';
+import { NotificationsService } from '../domains/store/notifications/notifications.service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -78,6 +79,7 @@ export class SubscriptionStateEngineJob {
     private readonly gateConfig: SubscriptionGateConfig,
     @InjectQueue('email-notifications')
     private readonly emailQueue: Queue,
+    private readonly notifications: NotificationsService,
   ) {}
 
   @Cron('0 3 * * *')
@@ -219,6 +221,10 @@ export class SubscriptionStateEngineJob {
         },
       );
 
+      if (after.state === 'suspended') {
+        await this.notifySuspendedStoreTeam(subscriptionId, after.store_id, after.plan?.name ?? null, cycleKey);
+      }
+
       this.logger.log(
         `DUNNING_EMAIL_ENQUEUED sub=${subscriptionId} store=${after.store_id} ` +
           `job=${jobName} from=${fromState} to=${after.state} ` +
@@ -232,6 +238,32 @@ export class SubscriptionStateEngineJob {
         `DUNNING_EMAIL_ENQUEUE_FAILED sub=${subscriptionId} from=${fromState}: ${err?.message ?? err}`,
         err?.stack,
       );
+    }
+  }
+
+  /**
+   * Email of the store team about the suspension, besides the mail Vendix
+   * sends to the organization. The `subscription_suspended` flow has no bell
+   * and its email starts off, so by default nothing is sent, as before. Once
+   * per subscription and period. Never throws.
+   */
+  private async notifySuspendedStoreTeam(
+    subscriptionId: number,
+    storeId: number,
+    planName: string | null,
+    cycleKey: string,
+  ): Promise<void> {
+    try {
+      await this.notifications.createAndBroadcast(
+        storeId,
+        'subscription_suspended',
+        'Suscripción suspendida',
+        `La suscripción al plan ${planName ?? 'de la tienda'} se suspendió por falta de pago. Ponte al día para seguir operando.`,
+        { subscription_id: subscriptionId, route: '/admin/subscription' },
+        { dedupe_key: `subscription_suspended:${subscriptionId}:${cycleKey}` },
+      );
+    } catch (err: any) {
+      this.logger.error(`SUSPENDED_TEAM_NOTICE_FAILED sub=${subscriptionId}: ${err?.message ?? err}`);
     }
   }
 }

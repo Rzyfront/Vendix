@@ -1090,8 +1090,288 @@
 
   .footer-mobile {
     display: flex;
-    align-items: center;
-    gap: 12px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
     width: 100%;
   }
+
+  .btn-cta-mobile {
+    flex: none;
+    width: 100%;
+  }
+
+  /* Total fijo arriba mientras se recorren las secciones. */
+  .checkout-progress {
+    display: flex;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    justify-content: flex-end;
+    background: var(--color-surface);
+  }
+}
+
+
+/* ── Panel único (S1, S10): secciones apiladas que se ordenan solas ──────────
+   Solo tokens del tema: el color de marca sale de --color-primary(-rgb). */
+.checkout-main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cs {
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+  transition:
+    background 0.3s,
+    border-color 0.3s,
+    box-shadow 0.3s;
+  min-width: 0;
+}
+
+.cs[hidden] {
+  display: none;
+}
+
+.cs--open {
+  border: 1.5px solid var(--color-primary);
+  padding: 16px 18px;
+}
+
+.cs--done {
+  background: rgba(var(--color-primary-rgb), 0.08);
+  border-color: rgba(var(--color-primary-rgb), 0.35);
+  padding: 8px 14px;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  animation: cs-glow 1s ease-out;
+}
+
+.cs--todo,
+.cs--optional {
+  background: var(--color-surface-secondary);
+  color: var(--color-text-muted);
+  padding: 10px 14px;
+}
+
+.cs-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.cs-row--muted {
+  font-size: 14px;
+}
+
+.cs-check {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  color: var(--color-surface);
+  flex: none;
+}
+
+.cs-num {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  font-size: 12px;
+  flex: none;
+}
+
+.cs-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  flex: none;
+}
+
+.cs-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-primary);
+  font-size: 14.5px;
+}
+
+.cs-optional {
+  margin-left: auto;
+  font-size: 12.5px;
+}
+
+.cs-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-primary);
+  font-weight: 600;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.cs-edit:hover:not(:disabled) {
+  background: rgba(var(--color-primary-rgb), 0.1);
+}
+
+.cs-edit:focus-visible,
+.btn-secondary:focus-visible,
+.btn-secondary-mobile:focus-visible,
+.footer-link:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+@keyframes cs-glow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(var(--color-primary-rgb), 0.45);
+    background: rgba(var(--color-primary-rgb), 0.2);
+  }
+  100% {
+    box-shadow: 0 0 0 12px rgba(var(--color-primary-rgb), 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs--done {
+    animation: none;
+  }
+}
+
+/* Zona tenue «Programar para más tarde» (la dibuja el picker en modo inline). */
+.sched-zone {
+  margin-top: 12px;
+}
+
+/* Reserva: fila de solo lectura y chip de modalidad. */
+.reservation-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.reservation-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(var(--color-primary-rgb), 0.1);
+  color: var(--color-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.reservation-chip small {
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+
+.cs--reserva {
+  padding: 14px 16px;
+  border-color: rgba(var(--color-primary-rgb), 0.35);
+  display: grid;
+  gap: 8px;
+}
+
+.cs-open-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reserva-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.reserva-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.reserva-meta {
+  font-size: 13.5px;
+  color: var(--color-text-muted);
+}
+
+/* Footer: secundario, pista y enlaces pequeños (móvil). */
+.btn-secondary,
+.btn-secondary-mobile {
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1.5px solid var(--color-primary);
+  border-radius: 12px;
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-secondary:disabled,
+.btn-secondary-mobile:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-secondary-mobile {
+  width: 100%;
+}
+
+.footer-hint {
+  font-size: 13px;
+  color: var(--color-text-muted);
+  max-width: 260px;
+  text-align: right;
+}
+
+.footer-hint--mobile {
+  max-width: none;
+  text-align: center;
+}
+
+.footer-links {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.footer-link {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.footer-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

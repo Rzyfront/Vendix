@@ -104,6 +104,7 @@ import { InvoiceProviderModule } from '../invoicing/providers/invoice-provider.m
 // porque el ciclo es de carga, no de inyección. El porqué completo, con el
 // error medido, está en `dispatch-note-pdf.module.ts`.
 import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.module';
+import { NotificationFlowsModule } from '../notifications/flows/notification-flows.module';
 
 @Module({
   imports: [
@@ -119,6 +120,8 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
     // este módulo no vuelve acá. Ver el import arriba.
     DispatchNotePdfModule,
     EmailModule,
+    // QUI-1196: el correo del cierre ciego respeta su flujo de notificación.
+    NotificationFlowsModule,
   ],
   // ORDEN DELIBERADO. `PrintTemplatesLibraryController` sirve
   // `store/print-formats/library`; `PrintFormatsController` sirve

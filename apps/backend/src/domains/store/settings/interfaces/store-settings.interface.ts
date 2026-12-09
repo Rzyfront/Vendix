@@ -802,6 +802,12 @@ export interface NotificationsSettings {
    */
   ap_due_soon_days: number;
   /**
+   * Días antes del vencimiento de una membresía en que llega "Membresía por
+   * vencer" (1-30, default 3). `MembershipExpiryNotifierJob` lo lee por tienda;
+   * fuera de rango cae al default.
+   */
+  membership_expiring_days: number;
+  /**
    * Minutos antes del vencimiento de una tarea CRM en que llega "Tarea por
    * vencer" (5-1440, default 60). `ReminderScheduler` lo lee por tienda.
    */

@@ -39,6 +39,12 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Notificaciones por flujo (20270305090100, QUI-1196) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, la
+  // pestaña Notificaciones y guardar un flujo dan 500.
+  'store_notification_flows.flow_key',
+  'store_notification_flows.needs_attention',
+  'store_notification_flows.attention_reason',
   // --- Eventos RADIAN de plataforma (20270305090000, QUI-1188) ---
   // Tabla nueva: sin la migración, la tarjeta «Aceptación RADIAN» de las
   // facturas de plataforma da 500.

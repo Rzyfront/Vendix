@@ -1,4 +1,4 @@
-import { Component, computed, input } from '@angular/core';
+import { Component, computed, input, model } from '@angular/core';
 
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 
@@ -33,18 +33,44 @@ export type SettingsSectionTone =
   imports: [IconComponent],
   template: `
     <section class="settings-section" [attr.id]="anchorId() || null">
-      <div class="section-header">
-        <div [class]="iconClasses()">
-          <app-icon [name]="icon()" size="18"></app-icon>
+      @if (collapsible()) {
+        <!-- The heading holds the button: a heading or a paragraph inside a button is not valid HTML. -->
+        <h2 class="section-toggle-heading">
+          <button
+            type="button"
+            class="section-header section-header--toggle"
+            [class.section-header--collapsed]="!expanded()"
+            [attr.aria-expanded]="expanded()"
+            [attr.aria-controls]="bodyId()"
+            (click)="expanded.set(!expanded())"
+          >
+            <span [class]="iconClasses()">
+              <app-icon [name]="icon()" size="18"></app-icon>
+            </span>
+            <span class="section-heading">
+              <span class="section-title">{{ title() }}</span>
+              @if (hint()) {
+                <span class="section-hint">{{ hint() }}</span>
+              }
+            </span>
+            <app-icon class="section-chevron" [name]="expanded() ? 'chevron-up' : 'chevron-down'" size="18"></app-icon>
+          </button>
+        </h2>
+      } @else {
+        <div class="section-header">
+          <div [class]="iconClasses()">
+            <app-icon [name]="icon()" size="18"></app-icon>
+          </div>
+          <div class="section-heading">
+            <h2 class="section-title">{{ title() }}</h2>
+            @if (hint()) {
+              <p class="section-hint">{{ hint() }}</p>
+            }
+          </div>
         </div>
-        <div class="section-heading">
-          <h2 class="section-title">{{ title() }}</h2>
-          @if (hint()) {
-            <p class="section-hint">{{ hint() }}</p>
-          }
-        </div>
-      </div>
-      <div class="section-body">
+      }
+      <!-- Folded, the body stays mounted: unsaved form state is kept. -->
+      <div class="section-body" [attr.id]="bodyId()" [hidden]="collapsible() && !expanded()">
         <ng-content></ng-content>
       </div>
     </section>
@@ -63,6 +89,13 @@ export class SettingsSectionComponent {
    * fragmento y las pruebas E2E que apuntan a esos ids siguen resolviendo.
    */
   readonly anchorId = input<string>('');
+
+  /** The header folds and unfolds the body (long sections above the main content). */
+  readonly collapsible = input<boolean>(false);
+  /** Unfolded state when `collapsible`; ignored otherwise. */
+  readonly expanded = model<boolean>(true);
+
+  protected readonly bodyId = computed(() => (this.anchorId() ? `${this.anchorId()}-body` : null));
 
   protected readonly iconClasses = computed(
     () => `section-icon section-icon--${this.iconTone()}`,

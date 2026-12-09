@@ -2054,6 +2054,23 @@ export const ErrorCodes = {
     devMessage:
       'A draft (is_draft=true) cannot be combined with requires_payment=true; save the order first, then charge it via flow/pay',
   },
+  // S7 (abono general) — `is_partial_payment` only makes sense on a cash sale
+  // that is charged now: a draft, a credit sale, a table bill, a serialized
+  // hand-over or a sale with customer withholding cannot be left open with a
+  // balance by the POS charge.
+  POS_PARTIAL_NOT_ALLOWED_001: {
+    code: 'POS_PARTIAL_NOT_ALLOWED_001',
+    httpStatus: 422,
+    devMessage:
+      'is_partial_payment is only allowed on a cash POS sale charged now (not a draft, credit sale, table bill, serialized hand-over or sale with withholding)',
+  },
+  // S7 — a partial payment must register a real amount (> 0 and < total).
+  POS_PARTIAL_AMOUNT_001: {
+    code: 'POS_PARTIAL_AMOUNT_001',
+    httpStatus: 422,
+    devMessage:
+      'is_partial_payment requires a paid amount greater than 0 (payments[].amount, or amount_received for a single method)',
+  },
   POS_DRAFT_DUPLICATE_ORDER_001: {
     code: 'POS_DRAFT_DUPLICATE_ORDER_001',
     httpStatus: 409,
@@ -8291,6 +8308,112 @@ export const ErrorCodes = {
     code: 'NOTIFICATION_TEST_RATE_LIMITED',
     httpStatus: 429,
     devMessage: 'Espera unos segundos antes de enviarte otra prueba.',
+  },
+  NOTIFICATION_TEST_DAILY_LIMIT: {
+    code: 'NOTIFICATION_TEST_DAILY_LIMIT',
+    httpStatus: 429,
+    devMessage: 'La tienda ya envió hoy todas las pruebas de WhatsApp permitidas. Vuelve a intentarlo mañana.',
+  },
+  NOTIFICATION_TEST_EMAIL_DAILY_LIMIT: {
+    code: 'NOTIFICATION_TEST_EMAIL_DAILY_LIMIT',
+    httpStatus: 429,
+    devMessage: 'La tienda ya envió hoy todas las pruebas de correo permitidas. Vuelve a intentarlo mañana.',
+  },
+
+  // QUI-1196 · notification flows per store
+  NOTIFICATION_FLOW_NOT_FOUND: {
+    code: 'NOTIFICATION_FLOW_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'El aviso que intentas configurar no existe.',
+  },
+  NOTIFICATION_FLOW_LOCKED: {
+    code: 'NOTIFICATION_FLOW_LOCKED',
+    httpStatus: 422,
+    devMessage: 'Este aviso es obligatorio: no se puede apagar.',
+  },
+  NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE: {
+    code: 'NOTIFICATION_FLOW_CHANNEL_UNAVAILABLE',
+    httpStatus: 422,
+    devMessage: 'Este aviso no admite ese canal o ajuste.',
+  },
+  NOTIFICATION_FLOW_SOUND_INVALID: {
+    code: 'NOTIFICATION_FLOW_SOUND_INVALID',
+    httpStatus: 422,
+    devMessage: 'El sonido elegido no existe o ya no está disponible.',
+    field: 'sound',
+  },
+  NOTIFICATION_FLOW_RECIPIENTS_INVALID: {
+    code: 'NOTIFICATION_FLOW_RECIPIENTS_INVALID',
+    httpStatus: 422,
+    devMessage: 'Algún rol o persona elegida no pertenece al personal activo de la tienda.',
+    field: 'recipients',
+  },
+  NOTIFICATION_FLOW_PARAM_INVALID: {
+    code: 'NOTIFICATION_FLOW_PARAM_INVALID',
+    httpStatus: 422,
+    devMessage: 'Un valor del aviso no existe o está fuera del rango permitido.',
+    field: 'params',
+  },
+  NOTIFICATION_FLOW_TEMPLATE_MISSING_VARIABLES: {
+    code: 'NOTIFICATION_FLOW_TEMPLATE_MISSING_VARIABLES',
+    httpStatus: 422,
+    devMessage: 'La plantilla no usa las variables obligatorias de este aviso.',
+    field: 'email_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_NOT_CONNECTED',
+    httpStatus: 422,
+    devMessage: 'Conecta WhatsApp para usar este canal.',
+    suggested_action: { label: 'Conectar WhatsApp', route: '/admin/integrations/channels' },
+  },
+  NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Elige una plantilla de WhatsApp aprobada para activar este canal.',
+    field: 'whatsapp_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_NOT_APPROVED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_NOT_APPROVED',
+    httpStatus: 422,
+    devMessage: 'La plantilla de WhatsApp no está aprobada o Vendix no puede enviarla.',
+    field: 'whatsapp_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_UNASSIGNED',
+    httpStatus: 422,
+    devMessage: 'Asigna un dato de este aviso a cada variable de la plantilla de WhatsApp.',
+    field: 'whatsapp_template_id',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_INVALID: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_INVALID',
+    httpStatus: 422,
+    devMessage: 'Cada variable de la plantilla solo puede llevar un dato de este aviso o el texto de ejemplo.',
+    field: 'variables',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_SHARED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_SHARED',
+    httpStatus: 409,
+    devMessage:
+      'Otro aviso con WhatsApp activo usa esta plantilla y se quedaría sin datos en sus variables. Asígnale otra plantilla o apaga su WhatsApp antes de cambiarlas.',
+    field: 'variables',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_SHARED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_TEMPLATE_SHARED',
+    httpStatus: 409,
+    devMessage:
+      'Esta plantilla también la usan campañas, productos o automatizaciones. Cambiar sus variables desde aquí cambiaría también esos mensajes: elige otra plantilla para este aviso.',
+    field: 'variables',
+  },
+  NOTIFICATION_FLOW_WHATSAPP_VARIABLES_CHANGED: {
+    code: 'NOTIFICATION_FLOW_WHATSAPP_VARIABLES_CHANGED',
+    httpStatus: 409,
+    devMessage: 'Alguien cambió las variables de esta plantilla mientras guardabas. Revisa cómo quedaron y vuelve a guardar.',
+    field: 'variables',
+  },
+  NOTIFICATION_FLOW_BULK_EMPTY: {
+    code: 'NOTIFICATION_FLOW_BULK_EMPTY',
+    httpStatus: 400,
+    devMessage: 'Indica qué quieres cambiar en el grupo.',
   },
 
   // Help Center

@@ -230,6 +230,7 @@ function setup() {
     } as never,
     versions as never,
     { whatsappUses: jest.fn().mockResolvedValue(new Map()), assertNotInUse: jest.fn() } as never,
+    { emit: jest.fn() } as never,
   );
   return { service, rows, graph, versions };
 }

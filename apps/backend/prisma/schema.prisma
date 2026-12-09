@@ -1280,6 +1280,7 @@ model stores {
   booking_reschedule_requests booking_reschedule_requests[]
   email_templates             email_templates[]
   template_assignments        template_assignments[]
+  store_notification_flows    store_notification_flows[]
   messaging_channels          messaging_channels[]
   social_channels             social_channels[]
   social_webhook_events       social_webhook_events[]
@@ -5586,6 +5587,26 @@ enum notification_type_enum {
   payment_receipt_suspicious
   /// QUI-1197 — la tienda rechazó el comprobante de un pago (cliente).
   payment_rejected
+  // QUI-1196: same order as in the database (its migrations run after QUI-1197).
+  /// QUI-1196: un flujo dejó de enviar por WhatsApp (plantilla no aprobada o canal desconectado).
+  notification_flow_attention
+  /// QUI-1196: avisos del catálogo mínimo del ticket que no se emitían. Sus
+  /// flujos nacen apagados en todas las tiendas.
+  payment_failed
+  out_of_stock
+  batch_expiring
+  stock_transfer_received
+  purchase_order_created
+  purchase_order_received
+  invoice_dian_rejected
+  cash_session_opened
+  cash_session_closed
+  cash_session_discrepancy
+  payroll_pending
+  ai_balance_low
+  /// QUI-1196 — nueva comanda enviada a cocina o producción (`kitchen.fired`).
+  /// Su flujo nace apagado en todas las tiendas.
+  kitchen_ticket_fired
 }
 
 model notifications {
@@ -6292,6 +6313,8 @@ enum template_assignment_scope_enum {
   campaign
   workflow_node
   automatic_email
+  /// QUI-1196: plantilla de un flujo de notificación (`scope_ref` = clave del flujo).
+  notification_flow
 }
 
 enum template_channel_enum {
@@ -6319,6 +6342,39 @@ model template_assignments {
 
   @@unique([store_id, scope, scope_ref, channel])
   @@index([store_id, channel, template_id])
+}
+
+/// QUI-1196 · Configuración de un flujo de notificación por tienda. Solo guarda
+/// lo que la tienda cambió: un campo nulo (o la ausencia de fila) toma el
+/// default del catálogo (`notification-flow-catalog.ts`), que reproduce lo que
+/// la tienda recibía antes del módulo.
+model store_notification_flows {
+  id                 Int       @id @default(autoincrement())
+  store_id           Int
+  flow_key           String    @db.VarChar(100)
+  enabled            Boolean?
+  in_app             Boolean?
+  /// null o 'default' = sonido por defecto de la tienda; 'none' = sin sonido; o el id de `notification_sounds`.
+  sound              String?   @db.VarChar(64)
+  email_enabled      Boolean?
+  whatsapp_enabled   Boolean?
+  /// `{ role_ids: number[], user_ids: number[] }`; solo flujos que hoy van a toda la tienda.
+  recipients         Json?
+  /// Reservada: hoy todo parámetro de un flujo vive en su setting (`params[].binding`) y nadie la lee ni la escribe.
+  params             Json?
+  /// Lo escribe el sistema cuando el flujo deja de poder enviar por WhatsApp.
+  needs_attention    Boolean   @default(false)
+  /// whatsapp_disconnected | template_not_approved | template_not_sendable | template_variables_unassigned
+  attention_reason   String?   @db.VarChar(60)
+  attention_since    DateTime? @db.Timestamp(6)
+  updated_by_user_id Int?
+  created_at         DateTime  @default(now()) @db.Timestamp(6)
+  updated_at         DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([store_id, flow_key])
+  @@index([store_id, needs_attention])
 }
 
 model memberships {

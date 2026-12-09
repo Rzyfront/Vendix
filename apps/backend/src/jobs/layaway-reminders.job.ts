@@ -40,7 +40,7 @@ export class LayawayRemindersJob {
           },
           include: {
             layaway_plan: {
-              select: { id: true, store_id: true, plan_number: true },
+              select: { id: true, store_id: true, plan_number: true, customer_id: true },
             },
           },
         });
@@ -57,6 +57,7 @@ export class LayawayRemindersJob {
           store_id: plan.store_id,
           plan_id: plan.id,
           plan_number: plan.plan_number,
+          customer_id: plan.customer_id,
           due_date: installment.due_date.toISOString().split('T')[0],
           amount: Number(installment.amount),
         });

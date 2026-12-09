@@ -130,6 +130,23 @@
     </div>
   }
 
+  <!-- Optional reference of a non-cash initial payment (POS only) -->
+  @if (showInitialReference()) {
+    <div class="credit-field">
+      <label for="credit-initial-reference">Referencia (opcional)</label>
+      <input
+        id="credit-initial-reference"
+        type="text"
+        class="credit-input"
+        maxlength="100"
+        autocomplete="off"
+        [value]="initialPaymentReference()"
+        (input)="onInitialReference($any($event.target).value)"
+        placeholder="Ej.: número de transferencia"
+      />
+    </div>
+  }
+
   <!-- Installment-only configuration (hidden for fiado libre) -->
   @if (creditType() === 'installments') {
     <!-- Number of installments -->
@@ -137,11 +154,19 @@
       <label>Número de cuotas</label>
       <input
         type="number"
+        inputmode="numeric"
         min="1"
+        [attr.max]="maxInstallments"
+        step="1"
         class="credit-input"
-        [value]="numInstallments()"
+        [class.error]="numInstallmentsError()"
+        aria-label="Número de cuotas"
+        [value]="numInstallments() || ''"
         (input)="onNumInstallments($any($event.target).value)"
       />
+      @if (numInstallmentsError(); as err) {
+        <span class="credit-field-error" role="alert">{{ err }}</span>
+      }
     </div>
 
     <!-- Frequency -->

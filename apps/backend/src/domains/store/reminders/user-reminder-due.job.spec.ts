@@ -43,8 +43,17 @@ function setup(seed: Record<string, any>[]) {
   const email = {
     sendEmail: jest.fn(async (..._args: unknown[]) => ({ success: true }) as { success: boolean; error?: string }),
   };
-  const job = new UserReminderDueJob(prisma as any, notifications as any, email as any);
-  return { job, prisma, notifications, email };
+  // Store flow `reminder_due` without configuration: e-mail allowed, as today.
+  const flowPolicy = {
+    resolveFlow: jest.fn(async (..._args: unknown[]) => ({ email_enabled: true })),
+  };
+  const job = new UserReminderDueJob(
+    prisma as any,
+    notifications as any,
+    email as any,
+    flowPolicy as any,
+  );
+  return { job, prisma, notifications, email, flowPolicy };
 }
 
 describe('UserReminderDueJob (QUI-580)', () => {
@@ -229,6 +238,54 @@ describe('UserReminderDueJob (QUI-580)', () => {
       ]);
       expect(await job.notifyDue(NOW)).toBe(1);
       expect(notifications.sendToUserDetailed).toHaveBeenCalledTimes(1);
+      expect(email.sendEmail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('store flow reminder_due (QUI-1196)', () => {
+    it('flow off: skipped once, no retry and no e-mail', async () => {
+      const { job, prisma, notifications, email } = setup([
+        { id: 1, store_id: 1, user_id: 10, title: 'Ana', remind_at: new Date('2026-11-14T21:00:00Z') },
+      ]);
+      notifications.sendToUserDetailed.mockResolvedValue({
+        user_id: 10,
+        status: 'skipped',
+        reason: 'flow_disabled',
+        notification: null,
+        push: false,
+        email: null,
+      });
+      expect(await job.notifyDue(NOW)).toBe(0);
+      expect(prisma.rows[0].notified_at).toEqual(NOW);
+      expect(await job.notifyDue(new Date(NOW.getTime() + 60_000))).toBe(0);
+      expect(notifications.sendToUserDetailed).toHaveBeenCalledTimes(1);
+      expect(email.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('bell off: no bell row but delivered, so the claim stays and the e-mail goes out once', async () => {
+      const { job, prisma, notifications, email } = setup([
+        { id: 1, store_id: 1, user_id: 10, title: 'Ana', remind_at: new Date('2026-11-14T21:00:00Z') },
+      ]);
+      notifications.sendToUserDetailed.mockResolvedValue({
+        user_id: 10,
+        status: 'delivered',
+        notification: null,
+        push: false,
+        email: 'not_supported',
+      });
+      expect(await job.notifyDue(NOW)).toBe(1);
+      expect(prisma.rows[0].notified_at).toEqual(NOW);
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('e-mail of the flow off: bell only, asked with the reminder store', async () => {
+      const { job, notifications, email, flowPolicy } = setup([
+        { id: 1, store_id: 2, user_id: 20, title: 'Carla', remind_at: new Date('2026-11-14T21:00:00Z') },
+      ]);
+      flowPolicy.resolveFlow.mockResolvedValue({ email_enabled: false });
+      expect(await job.notifyDue(NOW)).toBe(1);
+      expect(notifications.sendToUserDetailed).toHaveBeenCalledTimes(1);
+      expect(flowPolicy.resolveFlow).toHaveBeenCalledWith(2, 'reminder_due');
       expect(email.sendEmail).not.toHaveBeenCalled();
     });
   });

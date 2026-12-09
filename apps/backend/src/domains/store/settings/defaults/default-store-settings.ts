@@ -135,6 +135,10 @@ export function getDefaultStoreSettings(): StoreSettings {
       // cron `ApDueNotificationsJob` la lee por tienda; 0 desactiva el aviso
       // anticipado (la vencida se sigue emitiendo).
       ap_due_soon_days: 1,
+      // Días antes del vencimiento de una membresía en que llega "Membresía
+      // por vencer". 3 era la ventana fija antes de QUI-1196; la lee
+      // `MembershipExpiryNotifierJob` por tienda.
+      membership_expiring_days: 3,
       // Tareas CRM: minutos antes del vencimiento en que llega "Tarea por
       // vencer" (D2: 60) y hora local de la tienda del resumen diario por
       // correo. Los lee `ReminderScheduler`; fuera de rango cae al default.
@@ -198,7 +202,8 @@ export function getDefaultStoreSettings(): StoreSettings {
         require_email: false,
       },
       default_payment_form: 'contado',
-      show_onscreen_keypad: true,
+      // L14: the on-screen keypad is opt-in (off unless the store enables it).
+      show_onscreen_keypad: false,
     },
     receipts: {
       print_receipt: true,

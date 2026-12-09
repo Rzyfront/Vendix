@@ -230,10 +230,14 @@ export class RentalPrepayService {
     return store_id;
   }
 
+  /** Late or orphan payment of a rental: the `payment_late` notification flow (QUI-1196). */
   private async alertAdmin(storeId: number, title: string, body: string, data: Record<string, unknown>) {
     try {
       const notifications = this.moduleRef?.get(NotificationsService, { strict: false });
-      await notifications?.createAndBroadcast(storeId, 'payment_received', title, body, data);
+      await notifications?.createAndBroadcast(storeId, 'payment_received', title, body, {
+        ...data,
+        flow_variant: 'late_payment',
+      });
     } catch (err: unknown) {
       this.logger.warn(`Admin alert not sent: ${err instanceof Error ? err.message : err}`);
     }

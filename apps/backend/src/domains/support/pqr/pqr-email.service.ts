@@ -2,7 +2,12 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { EmailService } from '../../../email/email.service';
-import type { EmailSendOptions } from '../../../email/interfaces/email.interface';
+import { CustomerFlowSenderService } from '../../store/template-flows/customer-flow-sender.service';
+import { NotificationFlowPolicyService } from '../../store/notifications/flows/notification-flow-policy.service';
+import type {
+  EmailSendOptions,
+  OutboundEmailLogContext,
+} from '../../../email/interfaces/email.interface';
 import {
   PqrCreatedEvent,
   PqrResponseSentEvent,
@@ -56,6 +61,15 @@ function responseOutboundLog(
   };
 }
 
+/** The inbox record of a send, in the shape a store template send takes (QUI-1198). */
+function templateOutboundLog(
+  options: EmailSendOptions,
+): Partial<Omit<OutboundEmailLogContext, 'store_id'>> | false {
+  if (!options.outbound_log) return false;
+  const { store_id: _store_id, ...rest } = options.outbound_log;
+  return rest;
+}
+
 @Injectable()
 export class PqrEmailService {
   private readonly logger = new Logger(PqrEmailService.name);
@@ -66,6 +80,10 @@ export class PqrEmailService {
     private readonly emailService: EmailService,
     // Reserved for future use (e.g. fetching requester preferences).
     private readonly globalPrisma: GlobalPrismaService,
+    // QUI-1196: the store can switch off (or template) «PQR resuelta o cerrada».
+    private readonly customerFlows: CustomerFlowSenderService,
+    // QUI-1196: the email to the store address is the email of «Nueva PQR».
+    private readonly flowPolicy: NotificationFlowPolicyService,
   ) {}
 
   @OnEvent('pqr.created')
@@ -148,6 +166,18 @@ export class PqrEmailService {
     contact: PqrCreatedEvent['contact'],
     ip: string,
   ) {
+    // «Nueva PQR» of a store: its email (on by default, as today) goes to the
+    // store address and follows the flow. Platform tickets keep going out.
+    if (ticket.store_id) {
+      try {
+        const flow = await this.flowPolicy.resolveFlow(ticket.store_id, 'pqr_new');
+        if (!flow.email_enabled) return;
+      } catch (e) {
+        this.logger.warn(
+          `[pqr-email] Flow of ${ticket.ticket_number} not read, email sent as before: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
     const storeInfo = await this.getStoreInfo(
       ticket.store_id,
       ticket.organization_id,
@@ -240,6 +270,19 @@ export class PqrEmailService {
     ticket: PqrCreatedEvent['ticket'],
     contact: PqrCreatedEvent['contact'],
   ) {
+    // A store template of «Acuse de recibo de PQR» that carries
+    // {{pqr.ticket_number}} replaces this email (QUI-1196, D39).
+    if (
+      await this.sentWithStoreTemplate(
+        ticket.store_id,
+        'pqr_received',
+        contact,
+        { ticket_number: ticket.ticket_number },
+        requesterOutboundLog(ticket.store_id, 'pqr_received', ticket.id),
+      )
+    ) {
+      return;
+    }
     const storeInfo = await this.getStoreInfo(
       ticket.store_id,
       ticket.organization_id,
@@ -307,6 +350,20 @@ export class PqrEmailService {
       where: { ticket_number: payload.ticket_number },
       select: { id: true, store_id: true, organization_id: true },
     });
+    // A store template of «Respuesta a la PQR» that carries
+    // {{pqr.ticket_number}} and {{pqr.response}} replaces this email
+    // (QUI-1196, D39).
+    if (
+      await this.sentWithStoreTemplate(
+        ticket?.store_id,
+        'pqr_response',
+        contact,
+        { ticket_number: payload.ticket_number, response: payload.comment_content },
+        responseOutboundLog(ticket?.store_id, ticket?.id, payload.author_user_id),
+      )
+    ) {
+      return;
+    }
     const storeInfo = await this.getStoreInfo(
       ticket?.store_id,
       ticket?.organization_id,
@@ -364,6 +421,30 @@ export class PqrEmailService {
       where: { ticket_number: payload.ticket_number },
       select: { id: true, store_id: true, organization_id: true },
     });
+    // Tickets of a store follow its «PQR resuelta o cerrada» flow; platform
+    // tickets (no store) keep their email.
+    if (ticket?.store_id) {
+      const outcome = await this.customerFlows.send({
+        storeId: ticket.store_id,
+        flow_key: 'pqr_status',
+        recipient: { email: contact.email, name: contact.name },
+        // A store template of «PQR resuelta o cerrada» must carry
+        // {{pqr.ticket_number}} and may show the new status and the summary.
+        context: {
+          extra: {
+            pqr: {
+              ticket_number: payload.ticket_number,
+              status: payload.new_status === 'RESOLVED' ? 'resuelta' : 'cerrada',
+              resolution_summary: payload.resolution_summary ?? '',
+            },
+          },
+        },
+        outbound_log: templateOutboundLog(
+          requesterOutboundLog(ticket.store_id, 'pqr_status', ticket.id),
+        ),
+      });
+      if (!outcome.send_default_email) return;
+    }
     const storeInfo = await this.getStoreInfo(
       ticket?.store_id,
       ticket?.organization_id,
@@ -430,6 +511,30 @@ export class PqrEmailService {
         e instanceof Error ? e.stack : String(e),
       );
     }
+  }
+
+  /**
+   * Locked PQR emails (received, response) always go out: true when the
+   * store template of the flow went out instead of the default email. A
+   * platform ticket (no store) or a template without the PQR data keeps the
+   * default email.
+   */
+  private async sentWithStoreTemplate(
+    storeId: number | null | undefined,
+    flow_key: 'pqr_received' | 'pqr_response',
+    contact: { name: string; email: string },
+    pqr: { ticket_number: string; response?: string },
+    log: EmailSendOptions,
+  ): Promise<boolean> {
+    if (!storeId) return false;
+    const outcome = await this.customerFlows.send({
+      storeId,
+      flow_key,
+      recipient: { email: contact.email, name: contact.name },
+      context: { extra: { pqr } },
+      outbound_log: templateOutboundLog(log),
+    });
+    return outcome.email?.sent === true;
   }
 
   private async getStoreInfo(

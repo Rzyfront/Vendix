@@ -70,16 +70,24 @@ export class StoreRolesService {
   getRoles(): Observable<StoreRole[]> {
     this.isLoading.set(true);
 
+    return this.listRoles().pipe(
+      finalize(() => this.isLoading.set(false)),
+      catchError((error) => {
+        console.error('Error loading store roles:', error);
+        return throwError(() => error);
+      }),
+    );
+  }
+
+  /**
+   * Same list as `getRoles`, without moving the shared `isLoading` signal:
+   * for screens that only need the roles as options (the recipients of a
+   * notice) and must not show the roles screen as loading.
+   */
+  listRoles(): Observable<StoreRole[]> {
     return this.http
       .get<{ data: StoreRole[] }>(this.baseUrl)
-      .pipe(
-        map((response) => response?.data ?? []),
-        finalize(() => this.isLoading.set(false)),
-        catchError((error) => {
-          console.error('Error loading store roles:', error);
-          return throwError(() => error);
-        }),
-      );
+      .pipe(map((response) => response?.data ?? []));
   }
 
   /**

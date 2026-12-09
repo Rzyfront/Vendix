@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
@@ -18,6 +19,12 @@ import {
   resolveWhatsappDisconnectionMessage,
 } from '../../../store/integrations/channels/whatsapp-channel-disconnect';
 import { normalizeWaTemplateStatus } from '../../../store/customers/crm/templates/whatsapp-templates';
+import {
+  NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  NOTIFICATION_FLOW_WHATSAPP_RESTORED,
+  type NotificationFlowWhatsappDegradedEvent,
+  type NotificationFlowWhatsappRestoredEvent,
+} from '../../../store/notifications/flows/notification-flow-attention.events';
 
 const PROVIDER = 'meta_cloud';
 const MEDIA_TYPES = ['image', 'video', 'audio', 'document', 'sticker'] as const;
@@ -134,6 +141,8 @@ export class MetaWhatsappInboundService {
     private readonly s3: S3Service,
     private readonly s3Path: S3PathHelper,
     private readonly events: CrmInboxEventsService,
+    // QUI-1196: flows whose WhatsApp stops working go to «Requiere atención».
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async processEvent(
@@ -514,27 +523,32 @@ export class MetaWhatsappInboundService {
         store_id: channel.store_id,
         social_channel_id: channel.id,
       };
+      // QUI-1196 (D70): the status each template had BEFORE this update tells
+      // a template that stops being approved (degrades its flows) from one
+      // still in review (skipped silently, as before) and from one approved
+      // again (its flows come back on their own).
+      let previous: { id: number; status: string }[] = [];
       let count = 0;
       if (metaId) {
-        count = (
-          await this.prisma.crm_message_templates.updateMany({
-            where: { ...scope, meta_template_id: metaId },
-            data,
-          })
-        ).count;
+        ({ previous, count } = await this.updateTemplates({ ...scope, meta_template_id: metaId }, data));
       }
       if (count === 0 && typeof name === 'string' && typeof language === 'string') {
-        count = (
-          await this.prisma.crm_message_templates.updateMany({
-            // A local draft never sent to Meta only shares the name: keep it.
-            // (`submit` stamps `submitted_at` before calling Meta, so a submit
-            // still waiting for Meta's answer does match.)
-            where: { ...scope, name, language, NOT: { status: 'DRAFT', submitted_at: null } },
-            data: { ...data, ...(metaId && { meta_template_id: metaId }) },
-          })
-        ).count;
+        // A local draft never sent to Meta only shares the name: keep it.
+        // (`submit` stamps `submitted_at` before calling Meta, so a submit
+        // still waiting for Meta's answer does match.)
+        const where: Prisma.crm_message_templatesWhereInput = {
+          ...scope,
+          name,
+          language,
+          NOT: { status: 'DRAFT', submitted_at: null },
+        };
+        ({ previous, count } = await this.updateTemplates(where, {
+          ...data,
+          ...(metaId && { meta_template_id: metaId }),
+        }));
       }
       matched += count;
+      if (count > 0) this.announceTemplateStatus(channel.store_id, status, previous);
     }
     if (!matched) {
       this.logger.debug(
@@ -542,6 +556,68 @@ export class MetaWhatsappInboundService {
       );
     }
     return { handled: true };
+  }
+
+  /**
+   * Updates the templates and returns the status each had just before, read
+   * under a row lock in the same transaction (QUI-1196): two webhooks
+   * of the same template out of order never both read the old status, so a
+   * flow is not degraded or restored twice. If that fails the status update
+   * still stands, without announcing anything.
+   */
+  private async updateTemplates(
+    where: Prisma.crm_message_templatesWhereInput,
+    data: Prisma.crm_message_templatesUpdateManyMutationInput,
+  ): Promise<{ previous: { id: number; status: string }[]; count: number }> {
+    try {
+      return await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const ids = (await tx.crm_message_templates.findMany({ where, select: { id: true } })).map(
+          (row) => row.id,
+        );
+        const previous = ids.length
+          ? await tx.$queryRaw<{ id: number; status: string }[]>`
+              SELECT id, status FROM crm_message_templates WHERE id IN (${Prisma.join(ids)}) FOR UPDATE`
+          : [];
+        const { count } = await tx.crm_message_templates.updateMany({ where, data });
+        return { previous, count };
+      });
+    } catch (error) {
+      this.logger.warn(`Template statuses not read: ${(error as Error)?.message}`);
+      const { count } = await this.prisma.crm_message_templates.updateMany({ where, data });
+      return { previous: [], count };
+    }
+  }
+
+  /**
+   * QUI-1196 (S1.9, D70): a template that WAS approved and stops being
+   * approved sends its customer flows to «Requiere atención»; one approved
+   * again clears that attention. A template that was never approved changes
+   * nothing: sending skips it silently, as before. Best effort: the status
+   * update itself stands.
+   */
+  private announceTemplateStatus(
+    store_id: number,
+    status: string,
+    previous: { id: number; status: string }[],
+  ): void {
+    if (status === 'APPROVED') {
+      const template_ids = previous.filter((row) => row.status !== 'APPROVED').map((row) => row.id);
+      if (!template_ids.length) return;
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_RESTORED, {
+        store_id,
+        reason: 'template_not_approved',
+        template_ids,
+      } satisfies NotificationFlowWhatsappRestoredEvent);
+      return;
+    }
+    const template_ids = previous.filter((row) => row.status === 'APPROVED').map((row) => row.id);
+    if (!template_ids.length) return;
+    this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+      store_id,
+      reason: 'template_not_approved',
+      template_ids,
+      was_approved: true,
+    } satisfies NotificationFlowWhatsappDegradedEvent);
   }
 
   /**
@@ -615,6 +691,11 @@ export class MetaWhatsappInboundService {
         this.logger.log(
           `WhatsApp channel ${channel.id} (store ${channel.store_id}) disconnected by ${event}`,
         );
+        // QUI-1196 (S1.9): customer flows with WhatsApp go to «Requiere atención».
+        this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+          store_id: channel.store_id,
+          reason: 'whatsapp_disconnected',
+        } satisfies NotificationFlowWhatsappDegradedEvent);
       }
     }
     if (disconnected === 0) {

@@ -811,8 +811,8 @@ export class PaymentAiOrchestratorService {
     if (!claimed.count) return;
     try {
       const label = await this.paymentLabel(ctx);
-      // QUI-1196 (flujos) aún no está en develop: se usa el mecanismo actual de
-      // notificaciones. TODO(QUI-1196): migrar este aviso a un flujo cuando exista.
+      // Flujo administrativo `payment_receipt_suspicious` (QUI-1196): el hub
+      // aplica lo que la tienda configuró (campana, sonido, correo, destinatarios).
       await this.notifications.createAndBroadcast(
         ctx.storeId,
         'payment_receipt_suspicious',

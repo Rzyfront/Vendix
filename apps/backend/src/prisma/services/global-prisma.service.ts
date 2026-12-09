@@ -842,6 +842,10 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.template_assignments;
   }
 
+  get store_notification_flows() {
+    return this.baseClient.store_notification_flows;
+  }
+
   // Booking reminder logs
   get booking_reminder_logs() {
     return this.baseClient.booking_reminder_logs;

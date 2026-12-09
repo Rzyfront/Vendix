@@ -1,5 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { notification_type_enum, Prisma } from '@prisma/client';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { notification_type_enum, notifications, Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -9,17 +9,44 @@ import {
   NotificationDispatcher,
   NotifyRecipientResult,
 } from './notification-dispatcher.service';
-import { resolveEffectiveChannels } from './notification-catalog';
+import {
+  getNotificationCatalogEntry,
+  resolveEffectiveChannels,
+} from './notification-catalog';
+import { NotificationRecipientsService } from './notification-recipients.service';
+import { getNotificationFlow } from './flows/notification-flow-catalog';
+import {
+  EffectiveNotificationFlow,
+  NotificationFlowPolicyService,
+  liveSoundPayload,
+} from './flows/notification-flow-policy.service';
 import { NotificationQueryDto, UpdateSubscriptionDto } from './dto';
+
+/**
+ * Notices the tables floor plan also reads from the store stream (waiter call
+ * flash, table payment state). See `ecommerce-tables.service.ts`.
+ */
+export const FLOOR_PLAN_SIGNAL_TYPES: ReadonlySet<string> = new Set([
+  'table_call_waiter',
+  'table_payment_pending',
+  'table_payment_confirmed',
+]);
+
+/** Payload of a notice (`notifications.data`), the shape the dispatcher takes. */
+type NotificationData = Record<string, unknown> | null;
 
 @Injectable()
 export class NotificationsService {
+  private readonly logger = new Logger(NotificationsService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly global_prisma: GlobalPrismaService,
     private readonly sse_service: NotificationsSseService,
     private readonly push_service: NotificationsPushService,
     private readonly dispatcher: NotificationDispatcher,
+    private readonly flow_policy: NotificationFlowPolicyService,
+    private readonly recipients: NotificationRecipientsService,
   ) {}
 
   private getContext() {
@@ -41,6 +68,24 @@ export class NotificationsService {
    * Uses GlobalPrismaService to bypass request-context scoping,
    * since this method is called from event listeners that may run
    * in ecommerce/customer contexts (not store-admin context).
+   *
+   * QUI-1196: the store flow decides first (S6.2). Flow off = nothing. Bell
+   * off = no row, SSE nor push. When the store chose recipients (roles or
+   * people), the notice goes to them through the dispatcher instead of the
+   * whole store; if they resolve to nobody, to its administrators (the whole
+   * store only without any). When the store turned the flow email on, the dispatcher
+   * queues it for the recipients (S6.4). Without configuration the notice
+   * goes out exactly as before.
+   *
+   * `options.dedupe_key`: stable key of a notice that must not repeat (a job
+   * that dedupes by the bell row). With the bell off there is no row, so the
+   * key keeps the e-mail to one per person across runs (QUI-1196).
+   *
+   * `options.flow`: the flow the caller already resolved for this emission
+   * (a job that checks it first), so it is not read again.
+   *
+   * `options.rethrow`: the failure is logged and thrown instead of returning
+   * `null`, for a caller that must undo a claim when nothing went out.
    */
   async createAndBroadcast(
     store_id: number,
@@ -48,46 +93,265 @@ export class NotificationsService {
     title: string,
     body: string,
     data?: any,
+    options: { dedupe_key?: string; flow?: EffectiveNotificationFlow; rethrow?: boolean } = {},
   ) {
     try {
-      const notification = await this.global_prisma.notifications.create({
-        data: {
+      const flow = options.flow ?? (await this.flow_policy.resolveEmission(store_id, String(type), data));
+      // The tables floor plan reads these from the store stream: they are
+      // operational state, so they reach it whatever the flow says. Exactly
+      // once: the store bell event already carries it, so the bare signal
+      // only goes when no store bell event is pushed.
+      const floor_signal = FLOOR_PLAN_SIGNAL_TYPES.has(String(type));
+      const pushFloorSignalInstead = () => {
+        if (floor_signal) this.pushFloorSignal(store_id, String(type), title, body, data);
+      };
+      // A type with a per-person e-mail switch (CRM tasks, routes) only mails
+      // the person it targets, through the dispatcher: a store-wide emission
+      // never mails the whole staff with it, as before the flows.
+      const broadcast_email =
+        flow.hub_email && !(getNotificationCatalogEntry(String(type))?.channels.email ?? false);
+      // A flow without a bell (`email_only`) never writes one from the hub,
+      // locked or not: its `in_app` only means "the emitter keeps its own row".
+      const bell =
+        flow.in_app &&
+        !(flow.flow_key !== null && getNotificationFlow(flow.flow_key)?.delivery === 'email_only');
+      if (!bell && !broadcast_email) {
+        pushFloorSignalInstead();
+        return null;
+      }
+      if (flow.recipients) {
+        // A failed read of the chosen roles or of the administrators follows
+        // the same chain as nobody to send to: never lost (r20 H3).
+        let chosen: { delivered: boolean; notification: notifications | null } = {
+          delivered: false,
+          notification: null,
+        };
+        try {
+          chosen = await this.sendToChosenRecipients(
+            store_id,
+            type,
+            title,
+            body,
+            data,
+            flow.recipients,
+            options.dedupe_key,
+            flow,
+          );
+        } catch (error) {
+          this.logger.warn(
+            `[${String(type)}] store ${store_id}: chosen recipients unresolved (${(error as Error)?.message}); sent to the administrators.`,
+          );
+        }
+        if (chosen.delivered) {
+          pushFloorSignalInstead();
+          return chosen.notification;
+        }
+        // Nobody holds the chosen roles any more (or the people left the
+        // store): the store limited who sees it, so it goes to its
+        // administrators, and to the whole store only when there is none,
+        // never lost (QUI-1196, D193).
+        let admin_ids: number[] = [];
+        try {
+          admin_ids = await this.recipients.adminUserIds(store_id);
+        } catch (error) {
+          this.logger.warn(
+            `[${String(type)}] store ${store_id}: administrators unresolved (${(error as Error)?.message}).`,
+          );
+        }
+        const admins = await this.notifyPeople(
           store_id,
-          type: type as notification_type_enum,
+          admin_ids,
+          type,
           title,
           body,
           data,
-        },
-      });
+          options.dedupe_key,
+          flow,
+        );
+        if (admins.delivered) {
+          this.logger.warn(
+            `[${String(type)}] store ${store_id}: the chosen recipients resolve to nobody; sent to the administrators.`,
+          );
+          pushFloorSignalInstead();
+          return admins.notification;
+        }
+        this.logger.warn(
+          `[${String(type)}] store ${store_id}: the chosen recipients and the administrators resolve to nobody; sent to the whole store.`,
+        );
+      }
 
-      this.sse_service.push(store_id, {
-        id: notification.id,
-        type: notification.type,
-        title: notification.title,
-        body: notification.body,
-        data: notification.data,
-        created_at: notification.created_at.toISOString(),
-      });
-
-      // Fire-and-forget web push — non-blocking, non-throwing
-      this.push_service
-        .sendToStore(store_id, type, title, body, data)
-        .catch(() => {});
-
+      const email = { store_id, type, title, body, data, flow_key: flow.flow_key };
+      // A job with a stable key finds its notice by the bell row on the next
+      // run: the e-mail is queued first, so if it cannot be queued nothing is
+      // written and the next run tries both again; the key keeps it to one
+      // e-mail per person (S8.7).
+      if (broadcast_email && options.dedupe_key) {
+        await this.dispatcher.queueBroadcastEmail({
+          ...email,
+          notification: null,
+          dedupe_key: options.dedupe_key,
+        });
+      }
+      if (!bell) pushFloorSignalInstead();
+      const notification = bell
+        ? await this.broadcastToBell(store_id, type, title, body, data, flow.sound_id)
+        : null;
+      if (broadcast_email && !options.dedupe_key) {
+        await this.dispatcher.queueBroadcastEmail({ ...email, notification });
+      }
       return notification;
     } catch (error) {
       // Log but don't throw - notifications should never break the main flow
-      console.error(
-        `[NotificationsService] Failed to create notification: ${error.message}`,
-      );
+      this.logger.error(`Failed to create notification: ${(error as Error)?.message}`, (error as Error)?.stack);
+      // A job that claimed the notice first needs the failure to give the
+      // claim back (`null` also means "bell off" and cannot tell them apart).
+      if (options.rethrow) throw error;
       return null;
     }
   }
 
   /**
+   * Floor plan state without a bell notice: no row, no sound, no push. The
+   * staff bell stream drops it (`isStaffBellEvent`), the tables stream keeps it.
+   */
+  private pushFloorSignal(store_id: number, type: string, title: string, body: string, data: NotificationData) {
+    this.sse_service.push(store_id, {
+      id: 0,
+      type,
+      title,
+      body,
+      data,
+      created_at: new Date().toISOString(),
+      floor_signal: true,
+    });
+  }
+
+  /**
+   * Bell row for the whole store + SSE to its subject (with the flow sound,
+   * S6.3) + web push.
+   */
+  private async broadcastToBell(
+    store_id: number,
+    type: string | notification_type_enum,
+    title: string,
+    body: string,
+    data: NotificationData,
+    sound_id: string | null | undefined,
+  ) {
+    const notification = await this.global_prisma.notifications.create({
+      data: {
+        store_id,
+        type: type as notification_type_enum,
+        title,
+        body,
+        data: (data ?? undefined) as Prisma.InputJsonValue | undefined,
+      },
+    });
+
+    this.sse_service.push(store_id, {
+      id: notification.id,
+      type: notification.type,
+      title: notification.title,
+      body: notification.body,
+      data: notification.data,
+      created_at: notification.created_at.toISOString(),
+      ...liveSoundPayload(sound_id),
+    });
+
+    // Fire-and-forget web push — non-blocking, non-throwing
+    this.push_service
+      .sendToStore(store_id, type, title, body, data)
+      .catch(() => {});
+
+    return notification;
+  }
+
+  /**
+   * Broadcast of a flow whose recipients the store chose: one targeted notice
+   * per active staff member holding one of the roles or picked by name.
+   * `delivered`: it reached at least one person; `notification`: the first
+   * bell row (callers only test for null).
+   */
+  private async sendToChosenRecipients(
+    store_id: number,
+    type: string | notification_type_enum,
+    title: string,
+    body: string,
+    data: NotificationData,
+    chosen: { role_ids: number[]; user_ids: number[] },
+    dedupe_key: string | undefined,
+    flow: EffectiveNotificationFlow,
+  ) {
+    const by_role = await this.recipients.userIdsByRoles(store_id, chosen.role_ids);
+    return this.notifyPeople(store_id, [...by_role, ...chosen.user_ids], type, title, body, data, dedupe_key, flow);
+  }
+
+  private async notifyPeople(
+    store_id: number,
+    user_ids: number[],
+    type: string | notification_type_enum,
+    title: string,
+    body: string,
+    data: NotificationData | undefined,
+    dedupe_key?: string,
+    flow?: EffectiveNotificationFlow,
+  ): Promise<{ delivered: boolean; notification: notifications | null }> {
+    if (!user_ids.length) return { delivered: false, notification: null };
+    const results = await this.dispatcher.notify({
+      store_id,
+      user_ids,
+      type,
+      title,
+      body,
+      data,
+      ...(dedupe_key ? { dedupe_key } : {}),
+      ...(flow ? { flow } : {}),
+    });
+    return {
+      delivered: results.some((r) => r.status === 'delivered'),
+      notification: results.find((r) => r.notification)?.notification ?? null,
+    };
+  }
+
+  /**
+   * A notice only an administrator can act on (QUI-1196): to the
+   * active owners and administrators of the store, through the dispatcher
+   * (so the flow switches and personal preferences apply). A store without
+   * any administrator gets it as a store-wide notice, never lost.
+   */
+  async createForStoreAdmins(
+    store_id: number,
+    type: string | notification_type_enum,
+    title: string,
+    body: string,
+    data?: NotificationData,
+  ) {
+    // Read once: the store-wide fallback reuses it.
+    let flow: EffectiveNotificationFlow | undefined;
+    try {
+      flow = await this.flow_policy.resolveEmission(store_id, String(type), data);
+      // Switched off by the store: nobody gets it, there is nothing to fall back to.
+      if (!flow.enabled) return null;
+      const admins = await this.recipients.adminUserIds(store_id);
+      const sent = await this.notifyPeople(store_id, admins, type, title, body, data, undefined, flow);
+      if (sent.delivered) return sent.notification;
+      this.logger.warn(
+        admins.length
+          ? `[${String(type)}] store ${store_id}: no administrator could receive it; sent to the whole store.`
+          : `[${String(type)}] store ${store_id}: no active administrator; sent to the whole store.`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `[${String(type)}] store ${store_id}: administrators unresolved (${(error as Error)?.message}); sent to the whole store.`,
+      );
+    }
+    return this.createAndBroadcast(store_id, type, title, body, data, flow ? { flow } : {});
+  }
+
+  /**
    * Create a notification and deliver it to ONE user (not the whole store).
-   * Uses `booking_check_in` enum + `data.kind = 'provider_turn'` to flag the
-   * provider-turn alert so the frontend can apply a distinctive sound + route.
+   * The provider-turn alert reaches here as `booking_attending` (flow
+   * `booking_provider_turn`) so the frontend can apply its own sound + route.
    *
    * Delegates to `NotificationDispatcher` (odd/tasks/recordatorios-notificaciones.md
    * §3.1a), so every targeted notice now honours the user's preferences: the
@@ -123,6 +387,33 @@ export class NotificationsService {
   }
 
   /**
+   * One notice addressed to several people (the carriers of a store, the
+   * waiters of a table, the people of a workflow step). A single dispatcher
+   * call, so the copies the store chose for the flow get it once per notice
+   * and not once per addressee (S8.4). Same rules as `sendToUser` for each
+   * person. Never throws.
+   */
+  async sendToUsers(
+    store_id: number,
+    user_ids: number[],
+    type: string | notification_type_enum,
+    title: string,
+    body: string,
+    data?: NotificationData,
+  ): Promise<NotifyRecipientResult[]> {
+    if (user_ids.length === 0) return [];
+    return this.dispatcher.notify({
+      store_id,
+      user_ids,
+      type,
+      title,
+      body,
+      data,
+      allow_store_customers: true,
+    });
+  }
+
+  /**
    * Same as `sendToUser`, but answers the dispatcher outcome so a caller can
    * tell a recipient that was discarded (`skipped`: no longer active staff or
    * customer of the store, nothing to retry) from a failed send (`failed`).
@@ -135,7 +426,7 @@ export class NotificationsService {
     body: string,
     data?: any,
   ): Promise<NotifyRecipientResult | null> {
-    const [result] = await this.dispatcher.notify({
+    const results = await this.dispatcher.notify({
       store_id,
       user_ids: [user_id],
       type,
@@ -144,7 +435,9 @@ export class NotificationsService {
       data,
       allow_store_customers: true,
     });
-    return result ?? null;
+    // With copies (S8.4) the dispatcher also answers for them, in its own
+    // order: the outcome is the addressee's, never a copy's.
+    return results.find((result) => result.user_id === user_id) ?? null;
   }
 
   /**

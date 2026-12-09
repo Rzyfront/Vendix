@@ -14,6 +14,10 @@ import {
 } from './template-flows.types';
 import { waTemplateSendBlocker } from '../customers/crm/templates/whatsapp-templates';
 import { waTemplateStoredFiles } from './carousel-media';
+import {
+  getNotificationFlow,
+  notificationFlowTemplateScope,
+} from '../notifications/flows/notification-flow-catalog';
 
 /** `scope_ref` of a workflow node: `<definition_id>:<node_key>`. */
 export const WORKFLOW_NODE_REF = /^\d{1,10}:[A-Za-z0-9_-]{1,60}$/;
@@ -30,6 +34,12 @@ export function isValidScopeRef(scope: TemplateAssignmentScope, scopeRef: string
       return (AUTOMATIC_EMAIL_KEYS as readonly string[]).includes(scopeRef);
     case 'workflow_node':
       return WORKFLOW_NODE_REF.test(scopeRef);
+    case 'notification_flow': {
+      // QUI-1196: only flows that keep their template here (not the ones
+      // still under `order_event` / `automatic_email`).
+      const flow = getNotificationFlow(scopeRef);
+      return !!flow && notificationFlowTemplateScope(flow)?.scope === 'notification_flow';
+    }
     default:
       return false;
   }
@@ -76,20 +86,28 @@ export class TemplateAssignmentsService {
     });
   }
 
-  async upsert(input: UpsertTemplateAssignmentInput): Promise<template_assignments | null> {
+  /**
+   * `tx`: the caller's transaction (the notice flows save the assignment and
+   * the flow row together). Inside it a lost double-click race aborts the
+   * whole save instead of recovering, so the person retries.
+   */
+  async upsert(
+    input: UpsertTemplateAssignmentInput,
+    tx?: Prisma.TransactionClient,
+  ): Promise<template_assignments | null> {
+    const db = tx ?? this.prisma;
     const storeId = this.storeId();
     const scopeRef = String(input.scope_ref ?? '').trim();
     if (!scopeRef || scopeRef.length > 100 || !isValidScopeRef(input.scope, scopeRef)) {
       throw new VendixHttpException(ErrorCodes.TEMPLATE_ASSIGNMENT_INVALID);
     }
-    const current = await this.prisma.template_assignments.findFirst({
-      where: { scope: input.scope, scope_ref: scopeRef, channel: input.channel },
-    });
+    // `tx` is the store-scoped transaction client; the store is also named
+    // explicitly, so a save never reads or touches another store's row.
+    const key = { store_id: storeId, scope: input.scope, scope_ref: scopeRef, channel: input.channel };
+    const current = await db.template_assignments.findFirst({ where: key });
 
     if (input.template_id === null) {
-      if (current) {
-        await this.prisma.template_assignments.delete({ where: { id: current.id } });
-      }
+      if (current) await db.template_assignments.deleteMany({ where: key });
       return null;
     }
 
@@ -107,30 +125,33 @@ export class TemplateAssignmentsService {
     // delete of that template locks it FOR UPDATE and counts its uses after
     // the lock, so one of the two waits: never an assignment switched on
     // towards a template that no longer exists (no FK stops it).
-    const write = () =>
-      this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-        const table = input.channel === 'whatsapp' ? 'crm_message_templates' : 'email_templates';
-        if (!(await lockTemplateRow(tx, table, templateId, 'share'))) {
-          throw new VendixHttpException(
-            input.channel === 'whatsapp' ? ErrorCodes.CRM_WA_TEMPLATE_001 : ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND,
-          );
-        }
-        // Inside `$transaction` the client is not store-scoped: name the store.
-        const row = await tx.template_assignments.findFirst({ where, select: { id: true } });
-        if (row) {
-          return tx.template_assignments.update({
-            where: { id: row.id },
-            data: { template_id: templateId, enabled, updated_at: new Date() },
-          });
-        }
-        return tx.template_assignments.create({ data: { ...where, template_id: templateId, enabled } });
-      });
+    // QUI-1196: with the caller's `tx` the lock and the write join that
+    // transaction (the notice flow and its assignment save together).
+    const body = async (client: Prisma.TransactionClient) => {
+      const table = input.channel === 'whatsapp' ? 'crm_message_templates' : 'email_templates';
+      if (!(await lockTemplateRow(client, table, templateId, 'share'))) {
+        throw new VendixHttpException(
+          input.channel === 'whatsapp' ? ErrorCodes.CRM_WA_TEMPLATE_001 : ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND,
+        );
+      }
+      // Inside a transaction the client is not store-scoped: name the store.
+      const row = await client.template_assignments.findFirst({ where, select: { id: true } });
+      if (row) {
+        return client.template_assignments.update({
+          where: { id: row.id, store_id: storeId },
+          data: { template_id: templateId, enabled, updated_at: new Date() },
+        });
+      }
+      return client.template_assignments.create({ data: { ...where, template_id: templateId, enabled } });
+    };
+    const write = () => (tx ? body(tx) : this.prisma.$transaction((inner: Prisma.TransactionClient) => body(inner)));
     try {
       return await write();
     } catch (error) {
       // Two saves at once (double click): the unique index keeps one row and
-      // the loser, run again, updates it instead of answering 500.
-      if ((error as { code?: string })?.code !== 'P2002') throw error;
+      // the loser, run again, updates it instead of answering 500. Inside the
+      // caller's `tx` a lost race aborts the whole save so the person retries.
+      if (tx || (error as { code?: string })?.code !== 'P2002') throw error;
       return write();
     }
   }

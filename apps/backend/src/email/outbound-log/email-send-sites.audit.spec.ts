@@ -119,7 +119,9 @@ const REGISTERED_SEND_SITES: RegisteredSite[] = [
   { file: 'domains/store/accounts-receivable/listeners/credit-installment-reminder-email.listener.ts', member: 'handle', calls: 1 , origins: ['notification'] },
   { file: 'domains/store/scheduled-orders/listeners/reminder-email.listener.ts', member: 'handle', calls: 1 , origins: ['notification'] },
   { file: 'domains/store/service-reminders/service-reminders.service.ts', member: 'deliverEmail', calls: 1 , origins: ['direct'] },
-  { file: 'domains/store/service-sessions/service-sessions.service.ts', member: 'sendAccessEmailAttempt', calls: 1 , origins: ['notification'] },
+  { file: 'domains/store/service-sessions/service-sessions.service.ts', member: 'sendDefaultAccessEmail', calls: 1 , origins: ['notification'], originIn: [{ member: 'serviceSessionLinkOutboundLog' }] },
+  // QUI-1196: the default email of the new customer notices (S8.2).
+  { file: 'domains/store/template-flows/customer-notice-email.service.ts', member: 'notify', calls: 1 , origins: ['notification'], originIn: [{ member: 'outboundLog' }] },
   { file: 'domains/store/hospitality/reservations/guest-messages/guest-messages.job.ts', member: 'send', calls: 1 , origins: ['direct', 'notification'] },
   { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendReceiptRejected', calls: 1 , origins: ['notification'] },
   { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendConfirmation', calls: 1 , origins: ['notification'] },
@@ -169,6 +171,7 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'domains/organization/settings/fiscal-scope-events.listener.ts', member: 'handleFiscalScopeChanged', calls: 1, reason: 'Aviso a administradores de la organización' },
   { file: 'domains/store/workflows/engine/workflow-email.service.ts', member: 'send', calls: 1, reason: 'Aviso de etapa a usuario del personal' },
   { file: 'domains/store/notifications/notification-email.service.ts', member: 'send', calls: 1, reason: 'Avisos internos y resumen al personal' },
+  { file: 'domains/store/notifications/notification-email.service.ts', member: 'sendWithStoreTemplate', calls: 1, reason: 'Aviso al personal con la plantilla de la tienda (QUI-1196)' },
   { file: 'domains/store/reminders/user-reminder-due.job.ts', member: 'sendEmail', calls: 1, reason: 'Recordatorio personal del usuario' },
   { file: 'domains/store/print-formats/listeners/cash-session-blind-close-email.listener.ts', member: 'send', calls: 1, reason: 'Cierre ciego de caja a los dueños' },
   { file: 'domains/store/customers/crm/campaigns/crm-campaign-email.service.ts', member: 'sendTest', calls: 1, reason: 'Prueba de campaña al asesor' },
@@ -208,15 +211,12 @@ interface TemplateDispatchSite extends Site {
   reason: string;
 }
 const TEMPLATE_DISPATCH_SITES: TemplateDispatchSite[] = [
-  { file: 'domains/store/customers/customer-email.listener.ts', member: 'handleCustomerUpdated', calls: 1, recorded: true, reason: 'Aviso al cliente' },
-  { file: 'domains/store/hospitality/reservations/guest-messages/guest-messages.job.ts', member: 'send', calls: 1, recorded: true, reason: 'Mensaje al huésped' },
-  { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendReceiptRejected', calls: 1, recorded: true, reason: 'Comprobante rechazado al huésped' },
-  { file: 'domains/store/hospitality/reservations/booking-engine/booking-engine.service.ts', member: 'sendConfirmation', calls: 1, recorded: true, reason: 'Confirmación al huésped' },
-  { file: 'domains/store/accounts-receivable/listeners/credit-installment-reminder-email.listener.ts', member: 'handle', calls: 1, recorded: true, reason: 'Recordatorio de cuota al cliente' },
-  { file: 'domains/store/scheduled-orders/listeners/reminder-email.listener.ts', member: 'handle', calls: 1, recorded: true, reason: 'Recordatorio de pedido programado al cliente' },
-  { file: 'domains/store/service-reminders/service-reminders.service.ts', member: 'deliverEmail', calls: 1, recorded: true, reason: 'Recordatorio de servicio al cliente' },
-  { file: 'domains/store/template-flows/triggers/template-flow-triggers.listener.ts', member: '*', calls: 2, recorded: true, reason: 'Eventos de orden al cliente' },
-  { file: 'domains/store/template-flows/triggers/template-flow-booking.listener.ts', member: '*', calls: 1, recorded: true, reason: 'Eventos de reserva al cliente' },
+  // QUI-1196: every customer flow sends its templates here. Recorded by
+  // default; an emitter refines it (implicit `OutboundEmailContext` or `outbound_log`).
+  { file: 'domains/store/template-flows/customer-flow-sender.service.ts', member: 'sendEmailTemplate', calls: 1, recorded: true, reason: 'Plantilla de correo de un flujo a clientes' },
+  { file: 'domains/store/template-flows/customer-flow-sender.service.ts', member: 'sendWhatsapp', calls: 1, recorded: true, reason: 'WhatsApp: no pasa por el correo' },
+  // «Enviar prueba» goes to the person asking (store staff).
+  { file: 'domains/store/notifications/flows/notification-flows.service.ts', member: 'test', calls: 2, recorded: false, reason: 'Prueba del flujo a quien la pide' },
   // The flow excludes the store staff in the recorder (`exclude_recipient`, r2 H3).
   { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendTemplateEmail', calls: 1, recorded: true, reason: 'Nodo de flujo; el personal se excluye al registrar' },
   { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendWhatsappTemplate', calls: 1, recorded: true, reason: 'WhatsApp: no pasa por el correo' },
@@ -559,7 +559,7 @@ describe('Email send sites audit (QUI-1198)', () => {
     const dispatches = findTemplateDispatchCalls();
 
     it('finds the template dispatches of the backend (sanity)', () => {
-      expect(dispatches.length).toBeGreaterThanOrEqual(12);
+      expect(dispatches.length).toBeGreaterThanOrEqual(6);
     });
 
     it('every caller is classified and every listed caller still exists with its exact number of calls', () => {
@@ -644,6 +644,7 @@ describe('Email send sites audit (QUI-1198)', () => {
     const WRAPPER_CALLERS: Array<Site & { calls: number; type: string; recipient: string }> = [
       { file: 'domains/store/notifications/notification-deliveries.job.ts', member: 'deliver', calls: 1, type: 'NotificationEmailService', recipient: 'usuario del personal (row.user_id)' },
       { file: 'domains/store/notifications/my-notifications.service.ts', member: '*', calls: 1, type: 'NotificationEmailService', recipient: 'el propio usuario (prueba de avisos)' },
+      { file: 'domains/store/notifications/flows/notification-flows.service.ts', member: 'test', calls: 2, type: 'NotificationEmailService', recipient: 'el propio usuario (prueba del flujo)' },
       { file: 'domains/store/workflows/engine/workflow-outbox.dispatcher.ts', member: '*', calls: 1, type: 'WorkflowEmailService', recipient: 'usuarios del personal de la etapa' },
     ];
     const found = [

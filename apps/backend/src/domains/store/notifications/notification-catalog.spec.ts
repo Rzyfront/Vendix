@@ -110,6 +110,15 @@ describe('NOTIFICATION_CATALOG', () => {
     );
   });
 
+  it('el aviso de numeración conserva su nombre y una sola fila aunque tenga la variante por fecha', () => {
+    expect(getNotificationCatalogEntry('resolution_range_low_fiscal')?.label).toBe(
+      'Numeración por agotarse',
+    );
+    expect(
+      NOTIFICATION_CATALOG.filter((e) => e.type === 'resolution_range_low_fiscal'),
+    ).toHaveLength(1);
+  });
+
   it('cada tipo pertenece a un grupo conocido y no se repite', () => {
     const groups = new Set(NOTIFICATION_GROUPS.map((g) => g.key));
     const seen = new Set<string>();

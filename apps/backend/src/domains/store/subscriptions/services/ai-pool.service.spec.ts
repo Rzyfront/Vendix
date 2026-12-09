@@ -18,12 +18,16 @@ describe('AiPoolService', () => {
     get: jest.Mock;
     hmget: jest.Mock;
     eval: jest.Mock;
+    set: jest.Mock;
   };
   let resolver: { resolveSubscription: jest.Mock };
 
-  const build = () => new AiPoolService(resolver as never, redis as never);
+  let events: { emit: jest.Mock };
+  const build = () =>
+    new AiPoolService(resolver as never, redis as never, events as never);
 
   beforeEach(() => {
+    events = { emit: jest.fn() };
     store = {};
     hashes = {};
     redis = {
@@ -32,6 +36,11 @@ describe('AiPoolService', () => {
         f.map((x) => hashes[k]?.[x] ?? null),
       ),
       eval: jest.fn().mockResolvedValue(1),
+      set: jest.fn(async (k: string, _v: string, ..._rest: unknown[]) => {
+        if (store[k] !== undefined) return null;
+        store[k] = '1';
+        return 'OK';
+      }),
     };
     resolver = {
       resolveSubscription: jest.fn().mockResolvedValue({
@@ -146,6 +155,107 @@ describe('AiPoolService', () => {
     await expect(service.assertAvailable(STORE)).resolves.toBeUndefined();
   });
 
+  describe('balance notice (ai_pool.threshold_reached)', () => {
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+    it('emits the 80 % notice once per store, threshold and month', async () => {
+      store[monthKey] = '39000000';
+      await build().consume(STORE, 1_500_000, 'req-1', now);
+      await build().consume(STORE, 1_000_000, 'req-2', now);
+      await flush();
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('ai_pool.threshold_reached', {
+        store_id: STORE,
+        threshold: 80,
+        window: 'month',
+        tokens_used: 40_500_000,
+        tokens_cap: 50_000_000,
+        resets_at: '2026-12-15T14:00:00.000Z',
+      });
+    });
+
+    it('emits the 100 % notice when the month pool is spent, separately from the 80 % one', async () => {
+      store[monthKey] = '41000000';
+      await build().consume(STORE, 1_000_000, 'req-1', now);
+      store[monthKey] = '49500000';
+      await build().consume(STORE, 1_000_000, 'req-2', now);
+      await flush();
+      expect(events.emit.mock.calls.map((c) => c[1].threshold)).toEqual([80, 100]);
+    });
+
+    it('with the notice off it does not spend the mark, so turning it on later this month still announces', async () => {
+      let on = false;
+      const flowPolicy = { resolveFlow: jest.fn(async () => ({ enabled: on })) };
+      const withFlow = () =>
+        new AiPoolService(resolver as never, redis as never, events as never, undefined, flowPolicy as never);
+      store[monthKey] = '39000000';
+      await withFlow().consume(STORE, 1_500_000, 'req-1', now);
+      await flush();
+      expect(flowPolicy.resolveFlow).toHaveBeenCalledWith(STORE, 'ai_balance_low');
+      expect(events.emit).not.toHaveBeenCalled();
+      expect(redis.set).not.toHaveBeenCalledWith(
+        expect.stringContaining('ai:pool:alert:'),
+        '1',
+        'EX',
+        expect.any(Number),
+        'NX',
+      );
+
+      on = true;
+      await withFlow().consume(STORE, 1_500_000, 'req-2', now);
+      await flush();
+      expect(events.emit).toHaveBeenCalledWith('ai_pool.threshold_reached', expect.objectContaining({ threshold: 80 }));
+    });
+
+    it('with the notice off, the flow is read once a minute, not on every consume', async () => {
+      let on = false;
+      const flowPolicy = { resolveFlow: jest.fn(async () => ({ enabled: on })) };
+      const service = new AiPoolService(resolver as never, redis as never, events as never, undefined, flowPolicy as never);
+      store[monthKey] = '41000000';
+      await service.consume(STORE, 1_000, 'req-1', now);
+      await service.consume(STORE, 1_000, 'req-2', now);
+      await service.consume(STORE, 1_000, 'req-3', new Date(now.getTime() + 59_000));
+      await flush();
+      expect(flowPolicy.resolveFlow).toHaveBeenCalledTimes(1);
+      expect(events.emit).not.toHaveBeenCalled();
+
+      // A minute later it is read again: the store turned it on meanwhile.
+      on = true;
+      await service.consume(STORE, 1_000, 'req-4', new Date(now.getTime() + 61_000));
+      await flush();
+      expect(flowPolicy.resolveFlow).toHaveBeenCalledTimes(2);
+      expect(events.emit).toHaveBeenCalledWith('ai_pool.threshold_reached', expect.objectContaining({ threshold: 80 }));
+    });
+
+    it('once the month notice went out, later consumes neither read the flow nor try the mark again', async () => {
+      const flowPolicy = { resolveFlow: jest.fn(async () => ({ enabled: true })) };
+      const service = new AiPoolService(resolver as never, redis as never, events as never, undefined, flowPolicy as never);
+      store[monthKey] = '41000000';
+      await service.consume(STORE, 1_000, 'req-1', now);
+      await flush();
+      await service.consume(STORE, 1_000, 'req-2', now);
+      await flush();
+      await service.consume(STORE, 1_000, 'req-3', now);
+      await flush();
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(flowPolicy.resolveFlow).toHaveBeenCalledTimes(1);
+      const marks = redis.set.mock.calls.filter((c: unknown[]) => String(c[0]).startsWith('ai:pool:alert:'));
+      expect(marks).toHaveLength(1);
+    });
+
+    it('does not emit below 80 %, for a deduplicated consumption, or when the notice cannot be claimed', async () => {
+      store[monthKey] = '1000';
+      await build().consume(STORE, 1_000, 'req-1', now);
+      store[monthKey] = '45000000';
+      redis.eval.mockResolvedValueOnce(0);
+      await build().consume(STORE, 1_000, 'req-2', now);
+      redis.set.mockRejectedValueOnce(new Error('redis down'));
+      await build().consume(STORE, 1_000, 'req-3', now);
+      await flush();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+  });
+
   describe('paid top-up (AiTopupService, R18, R23, R28)', () => {
     const DAY = 24 * 60 * 60 * 1000;
     type Topup = { purchased: number; used: number; expires: Date };
@@ -165,6 +275,7 @@ describe('AiPoolService', () => {
       new AiPoolService(
         resolver as never,
         redis as never,
+        events as never,
         topupService as never,
       );
 

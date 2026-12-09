@@ -118,6 +118,7 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
     whatsappUses: jest.fn().mockResolvedValue(new Map()),
     assertNotInUse: jest.fn(),
   };
+  const eventEmitter = { emit: jest.fn() };
   const service = new WhatsappTemplatesService(
     prisma as never,
     messaging as never,
@@ -126,8 +127,9 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
     s3Path as never,
     versions as never,
     usage as never,
+    eventEmitter as never,
   );
-  return { service, templates, prisma, graph, messaging, s3, versions, usage };
+  return { service, templates, prisma, graph, messaging, s3, versions, usage, eventEmitter };
 }
 
 const asStore = <T>(fn: () => Promise<T>) =>
@@ -851,6 +853,61 @@ describe('WhatsappTemplatesService', () => {
         where: { id: { in: [1] } },
         data: { status: 'DISABLED', synced_at: expect.any(Date) },
       });
+    });
+
+    it('QUI-1196: approved templates that stop being approved send their flows to «Requiere atención»', async () => {
+      const { service, templates, graph, eventEmitter } = setup();
+      templates.findMany.mockResolvedValue([
+        { id: 1, name: 'vieja', language: 'es', status: 'APPROVED', meta_template_id: 'gone' },
+        { id: 2, name: 'pausada', language: 'es', status: 'APPROVED', meta_template_id: 'm2' },
+        { id: 3, name: 'sigue', language: 'es', status: 'APPROVED', meta_template_id: 'm3' },
+        { id: 4, name: 'rechazada', language: 'es', status: 'REJECTED', meta_template_id: 'm4' },
+      ]);
+      graph.list.mockResolvedValue([
+        { id: 'm2', name: 'pausada', language: 'es', category: 'UTILITY', status: 'PAUSED', components: [] },
+        { id: 'm3', name: 'sigue', language: 'es', category: 'UTILITY', status: 'APPROVED', components: [] },
+        { id: 'm4', name: 'rechazada', language: 'es', category: 'UTILITY', status: 'REJECTED', components: [] },
+      ]);
+      await asStore(() => service.sync());
+      expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+      expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+        store_id: STORE,
+        reason: 'template_not_approved',
+        template_ids: [2, 1],
+        was_approved: true,
+      });
+    });
+
+    // QUI-1196 (D70): approved again → the flows come back on their own.
+    it('QUI-1196: templates approved again bring their flows back', async () => {
+      const { service, templates, graph, eventEmitter } = setup();
+      templates.findMany.mockResolvedValue([
+        { id: 2, name: 'pausada', language: 'es', status: 'PAUSED', meta_template_id: 'm2' },
+        { id: 3, name: 'sigue', language: 'es', status: 'APPROVED', meta_template_id: 'm3' },
+      ]);
+      graph.list.mockResolvedValue([
+        { id: 'm2', name: 'pausada', language: 'es', category: 'UTILITY', status: 'APPROVED', components: [] },
+        { id: 'm3', name: 'sigue', language: 'es', category: 'UTILITY', status: 'APPROVED', components: [] },
+      ]);
+      await asStore(() => service.sync());
+      expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+      expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_restored', {
+        store_id: STORE,
+        reason: 'template_not_approved',
+        template_ids: [2],
+      });
+    });
+
+    it('QUI-1196: a sync without lost approvals announces nothing', async () => {
+      const { service, templates, graph, eventEmitter } = setup();
+      templates.findMany.mockResolvedValue([
+        { id: 3, name: 'sigue', language: 'es', status: 'APPROVED', meta_template_id: 'm3' },
+      ]);
+      graph.list.mockResolvedValue([
+        { id: 'm3', name: 'sigue', language: 'es', category: 'UTILITY', status: 'APPROVED', components: [] },
+      ]);
+      await asStore(() => service.sync());
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
   });
 
