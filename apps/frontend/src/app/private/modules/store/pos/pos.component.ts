@@ -169,6 +169,12 @@ import { formatPosDateTime } from './utils/pos-date-time.util';
 import { isCheckoutShortcutTarget } from './utils/pos-checkout-keys.util';
 import { extractApiError } from '../../../../shared/utils/http-error.util';
 
+/**
+ * Espera antes de devolver el foco al buscador: deja que el modal que se
+ * cierra termine de desmontarse (y de soltar su propio foco) primero.
+ */
+const POS_SEARCH_REFOCUS_DELAY_MS = 50;
+
 const DEFAULT_CART_SUMMARY: CartSummary = {
   subtotal: 0,
   taxAmount: 0,
@@ -1244,7 +1250,7 @@ export class PosComponent {
     if (typeof window === 'undefined' || !window.matchMedia?.('(pointer: fine)').matches) return;
     setTimeout(() => {
       if (!this.hasAnyModalOpen()) this.visibleProductSelection()?.focusSearch();
-    }, 50);
+    }, POS_SEARCH_REFOCUS_DELAY_MS);
   }
   private customerService = inject(PosCustomerService);
   private priceTierCache = inject(PriceTierCacheService);
@@ -1519,15 +1525,20 @@ export class PosComponent {
 
   /**
    * R7 — Enter 1 de la venta rápida: con productos en el carrito y sin modales,
-   * Enter sobre la vista del POS (buscador vacío o nada enfocado) abre el cobro.
-   * El Enter del escáner (ya atendido), una tecla sostenida, el texto que se
-   * está escribiendo y los botones enfocados conservan su propio significado.
+   * Enter sobre la vista del POS (nada enfocado, buscador vacío o con el texto
+   * que ya agregó un producto) abre el cobro. El Enter del escáner (ya
+   * atendido), una tecla sostenida, el texto nuevo que se está escribiendo y
+   * los botones o tarjetas enfocados conservan su propio significado. Solo
+   * cuando el carrito ofrece «Cobrar»: nunca en Cotización, Plan Separé ni
+   * mientras se está cobrando.
    */
   private handleCheckoutShortcut(event: KeyboardEvent): void {
     if (event.key !== 'Enter' || event.repeat || event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
     if (this.isEmpty || this.hasAnyModalOpen()) return;
-    if (!isCheckoutShortcutTarget(event.target)) return;
+    if (this.isQuotationMode() || this.isLayawayMode() || this.isCharging()) return;
+    const consumed = this.visibleProductSelection()?.consumedQuery() ?? null;
+    if (!isCheckoutShortcutTarget(event.target, consumed)) return;
     event.preventDefault();
     this.onCheckout();
   }

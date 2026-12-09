@@ -75,6 +75,16 @@ describe('pos-checkout-keys.util', () => {
       expect(isCheckoutShortcutTarget(productSearch('arroz'))).toBeFalse();
     });
 
+    it('el buscador con el texto que ya agregó un producto abre el cobro; otro texto no', () => {
+      expect(isCheckoutShortcutTarget(productSearch('arroz '), 'arroz')).toBeTrue();
+      expect(isCheckoutShortcutTarget(productSearch('arroz integral'), 'arroz')).toBeFalse();
+      // Un campo ajeno al catálogo nunca, aunque su texto coincida.
+      host.innerHTML = '<input id="other" />';
+      const other = host.querySelector<HTMLInputElement>('#other')!;
+      other.value = 'arroz';
+      expect(isCheckoutShortcutTarget(other, 'arroz')).toBeFalse();
+    });
+
     it('otros campos y controles enfocados conservan su propio Enter', () => {
       host.innerHTML =
         '<input id="other" /><textarea></textarea><button><span id="inner"></span></button>' +

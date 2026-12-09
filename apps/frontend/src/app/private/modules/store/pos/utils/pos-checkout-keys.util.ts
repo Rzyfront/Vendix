@@ -5,8 +5,11 @@
  * the shell only feeds them key presses and acts on their answer.
  */
 
-/** Keys that mean "accept the preselected option and move on". */
-export const ADVANCE_KEYS: ReadonlySet<string> = new Set(['Enter', 'ArrowRight']);
+/**
+ * R7 — the only key that arms and fires the quick sale. Arrows keep moving
+ * between sections but never arm nor charge.
+ */
+export const QUICK_SALE_KEY = 'Enter';
 
 /** True when the focused element is a text-entry control (keys must stay with it). */
 export function isTextEntryTarget(target: EventTarget | null): boolean {
@@ -18,13 +21,20 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
 /**
  * R7 — targets on the POS screen where Enter means «open the charge panel»:
  * nothing focused (`body`), a non-interactive element, or the product search
- * while empty. Text being typed, other fields and focused controls (buttons,
- * links, product cards) keep their own Enter.
+ * while empty or still holding the text that already added a product
+ * (`consumedQuery`: Enter on the search, card click or scan). New text being
+ * typed, other fields and focused controls (buttons, links, product cards)
+ * keep their own Enter.
  */
-export function isCheckoutShortcutTarget(target: EventTarget | null): boolean {
+export function isCheckoutShortcutTarget(
+  target: EventTarget | null,
+  consumedQuery: string | null = null,
+): boolean {
   if (!(target instanceof HTMLElement) || target === document.body) return true;
   if (target instanceof HTMLInputElement) {
-    return !target.value.trim() && !!target.closest('app-pos-product-selection app-inputsearch');
+    if (!target.closest('app-pos-product-selection app-inputsearch')) return false;
+    const text = target.value.trim();
+    return !text || text === consumedQuery;
   }
   if (isTextEntryTarget(target)) return false;
   return !target.closest('button, a[href], [role="button"], [tabindex]:not([tabindex="-1"])');

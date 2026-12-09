@@ -1,52 +1,258 @@
+import { WritableSignal, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { PosComponent } from './pos.component';
+import { PosProductSelectionComponent } from './components/pos-product-selection.component';
+import { trackConsumedSearch } from './utils/pos-consumed-search.util';
 
+/**
+ * R7 · Enter 1 — the real ways a cashier adds products (search + Enter, card
+ * click, barcode scan) must leave the POS in a state where the next Enter opens
+ * the charge panel instead of adding another unit. The scenario wires the real
+ * consumed-search tracker, the real `onSearchEnter` / `onProductCardClick` of
+ * the product selection and the real POS window shortcut over a DOM search box.
+ */
 describe('POS Enter abre el cobro (R7 · Enter 1)', () => {
-  /** Private surface the shortcut touches, exercised on the real prototype. */
   type ShortcutHost = {
     handleCheckoutShortcut(event: KeyboardEvent): void;
     onCheckout: jasmine.Spy;
   };
-  const harness = (opts: { items?: number; modal?: boolean } = {}): ShortcutHost => {
-    const component = Object.create(PosComponent.prototype) as ShortcutHost;
-    const items = Array.from({ length: opts.items ?? 1 }, () => ({}));
-    Object.assign(component, {
-      cartState: () => ({ items }),
-      hasAnyModalOpen: () => opts.modal ?? false,
+  type SelectionHost = {
+    onSearchEnter(): void;
+    onProductCardClick(product: unknown): void;
+    onAddToCart: jasmine.Spy;
+    focusSearch: jasmine.Spy;
+  };
+
+  let host: HTMLElement;
+  let input: HTMLInputElement;
+  let cartQty: WritableSignal<number>;
+  let query: WritableSignal<string>;
+  let consumed: () => string | null;
+  let pos: ShortcutHost;
+  let selection: SelectionHost;
+  let modes: { quotation: boolean; layaway: boolean; charging: boolean; modal: boolean };
+
+  const PRODUCT = { id: 7, name: 'Coca Cola 400 ml' };
+
+  beforeEach(() => {
+    // Same DOM path the POS renders: the catalog search lives in app-inputsearch.
+    host = document.createElement('app-pos-product-selection');
+    host.innerHTML = '<app-inputsearch><input type="text" /></app-inputsearch>';
+    document.body.appendChild(host);
+    input = host.querySelector('input')!;
+
+    cartQty = signal(0);
+    query = signal('');
+    consumed = TestBed.runInInjectionContext(() =>
+      trackConsumedSearch(cartQty, query),
+    );
+    TestBed.tick();
+
+    modes = { quotation: false, layaway: false, charging: false, modal: false };
+
+    selection = Object.create(PosProductSelectionComponent.prototype) as SelectionHost;
+    Object.assign(selection, {
+      searchQuery: query,
+      consumedQuery: () => consumed(),
+      lastLoadedQuery: '',
+      loading: () => false,
+      searching: () => false,
+      filteredProducts: () => [PRODUCT],
+      isProductCardUnavailable: () => false,
+      searchSubject$: { next: jasmine.createSpy('searchNext') },
+      toastService: { info: jasmine.createSpy('info') },
+      focusSearch: jasmine.createSpy('focusSearch').and.callFake(() => input.focus()),
+      // Adding = the cart quantity goes up (what every real add path ends with).
+      onAddToCart: jasmine.createSpy('onAddToCart').and.callFake(() => {
+        cartQty.update((q) => q + 1);
+        return Promise.resolve();
+      }),
+    });
+
+    pos = Object.create(PosComponent.prototype) as ShortcutHost;
+    Object.assign(pos, {
+      cartState: () => ({ items: Array.from({ length: cartQty() }, () => ({})) }),
+      hasAnyModalOpen: () => modes.modal,
+      isQuotationMode: () => modes.quotation,
+      isLayawayMode: () => modes.layaway,
+      isCharging: () => modes.charging,
+      visibleProductSelection: () => selection,
       onCheckout: jasmine.createSpy('onCheckout'),
     });
-    return component;
+  });
+
+  afterEach(() => host.remove());
+
+  /** Cashier types in the search box (DOM + the component's model). */
+  const type = (text: string): void => {
+    input.value = text;
+    query.set(text);
+    input.focus();
   };
-  const enter = (init: KeyboardEventInit = {}, target: EventTarget = document.body): KeyboardEvent => {
+  /** A real Enter keydown dispatched on `target`, as the window listener sees it. */
+  const pressEnter = (target: EventTarget, init: KeyboardEventInit = {}): KeyboardEvent => {
     const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, ...init });
     Object.defineProperty(event, 'target', { value: target });
+    pos.handleCheckoutShortcut(event);
     return event;
   };
 
-  it('con productos y sin modales, Enter abre el cobro una vez y consume la tecla', () => {
-    const component = harness();
-    const event = enter();
-    component.handleCheckoutShortcut(event);
-    expect(component.onCheckout).toHaveBeenCalledTimes(1);
-    expect(event.defaultPrevented).toBeTrue();
-  });
+  describe('caminos reales de alta', () => {
+    it('texto + Enter agrega el primer resultado; el Enter siguiente abre el cobro y no agrega otra unidad', () => {
+      type('coca');
+      (selection as unknown as { lastLoadedQuery: string }).lastLoadedQuery = 'coca';
 
-  it('no abre con el carrito vacío, un modal abierto, la tecla sostenida o con modificadores', () => {
-    for (const [component, event] of [
-      [harness({ items: 0 }), enter()],
-      [harness({ modal: true }), enter()],
-      [harness(), enter({ repeat: true })],
-      [harness(), enter({ ctrlKey: true })],
-    ] as const) {
-      component.handleCheckoutShortcut(event);
-      expect(component.onCheckout).not.toHaveBeenCalled();
+      // Enter #1 on new text: it is the search fast path, not the shortcut.
+      const first = pressEnter(input);
+      expect(pos.onCheckout).not.toHaveBeenCalled();
+      expect(first.defaultPrevented).toBeFalse();
+      selection.onSearchEnter(); // keyup.enter of the search box
+      TestBed.tick();
+      expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
+
+      // Enter #2 on the same text opens the charge panel…
+      const second = pressEnter(input);
+      expect(pos.onCheckout).toHaveBeenCalledTimes(1);
+      expect(second.defaultPrevented).toBeTrue();
+      // …and its keyup does not add the rank-1 again.
+      selection.onSearchEnter();
+      expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
+    });
+
+    it('clic en tarjeta: el foco vuelve al buscador y Enter abre el cobro (no suma otra unidad)', () => {
+      spyOn(window, 'matchMedia').and.returnValue({ matches: true } as MediaQueryList);
+
+      selection.onProductCardClick(PRODUCT);
+      TestBed.tick();
+
+      expect(selection.focusSearch).toHaveBeenCalled();
+      expect(document.activeElement).toBe(input);
+      pressEnter(document.activeElement!);
+      expect(pos.onCheckout).toHaveBeenCalledTimes(1);
+      expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
+    });
+
+    it('clic en tarjeta tras filtrar por texto: ese texto queda consumido y Enter abre el cobro', () => {
+      spyOn(window, 'matchMedia').and.returnValue({ matches: true } as MediaQueryList);
+      type('co');
+
+      selection.onProductCardClick(PRODUCT);
+      TestBed.tick();
+
+      pressEnter(input);
+      expect(pos.onCheckout).toHaveBeenCalledTimes(1);
+    });
+
+    it('en tablet táctil el clic no enfoca el buscador (no abre el teclado virtual)', () => {
+      spyOn(window, 'matchMedia').and.returnValue({ matches: false } as MediaQueryList);
+      selection.onProductCardClick(PRODUCT);
+      expect(selection.focusSearch).not.toHaveBeenCalled();
+      expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
+    });
+
+    it('escaneo: con el nombre del producto en el buscador, Enter abre el cobro y no lo vuelve a agregar', () => {
+      // showScannedProduct leaves the product name in the box, then the add lands.
+      type(PRODUCT.name);
+      cartQty.set(1);
+      TestBed.tick();
+
+      pressEnter(input);
+      expect(pos.onCheckout).toHaveBeenCalledTimes(1);
+      selection.onSearchEnter();
+      expect(selection.onAddToCart).not.toHaveBeenCalled();
+    });
+
+    it('texto nuevo tras agregar: Enter vuelve a ser la búsqueda (agrega), no el cobro', () => {
+      type('coca');
+      cartQty.set(1);
+      TestBed.tick();
+
+      type('pan');
+      const event = pressEnter(input);
+      expect(pos.onCheckout).not.toHaveBeenCalled();
       expect(event.defaultPrevented).toBeFalse();
-    }
+    });
+
+    it('vaciar el carrito olvida el texto consumido', () => {
+      type('coca');
+      cartQty.set(1);
+      TestBed.tick();
+      expect(consumed()).toBe('coca');
+
+      cartQty.set(0);
+      TestBed.tick();
+      expect(consumed()).toBeNull();
+    });
   });
 
-  it('un botón enfocado conserva su Enter', () => {
-    const component = harness();
-    const button = document.createElement('button');
-    component.handleCheckoutShortcut(enter({}, button));
-    expect(component.onCheckout).not.toHaveBeenCalled();
+  describe('compuertas', () => {
+    it('con productos y nada enfocado, Enter abre el cobro una vez y consume la tecla', () => {
+      cartQty.set(1);
+      const event = pressEnter(document.body);
+      expect(pos.onCheckout).toHaveBeenCalledTimes(1);
+      expect(event.defaultPrevented).toBeTrue();
+    });
+
+    it('no abre con el carrito vacío, un modal abierto, la tecla sostenida o con modificadores', () => {
+      const cases: Array<[() => void, KeyboardEventInit]> = [
+        [() => cartQty.set(0), {}],
+        [() => { cartQty.set(1); modes.modal = true; }, {}],
+        [() => { cartQty.set(1); modes.modal = false; }, { repeat: true }],
+        [() => cartQty.set(1), { ctrlKey: true }],
+      ];
+      for (const [arrange, init] of cases) {
+        arrange();
+        const event = pressEnter(document.body, init);
+        expect(event.defaultPrevented).toBeFalse();
+      }
+      expect(pos.onCheckout).not.toHaveBeenCalled();
+    });
+
+    it('en modo Cotización no abre el cobro (el carrito solo ofrece «Crear Cotización»)', () => {
+      cartQty.set(1);
+      modes.quotation = true;
+      const event = pressEnter(document.body);
+      expect(pos.onCheckout).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBeFalse();
+    });
+
+    it('en modo Plan Separé no abre el cobro (el carrito solo ofrece «Crear Plan Separé»)', () => {
+      cartQty.set(1);
+      modes.layaway = true;
+      pressEnter(document.body);
+      expect(pos.onCheckout).not.toHaveBeenCalled();
+    });
+
+    it('mientras se está cobrando no vuelve a abrir el cobro', () => {
+      cartQty.set(1);
+      modes.charging = true;
+      pressEnter(document.body);
+      expect(pos.onCheckout).not.toHaveBeenCalled();
+    });
+
+    it('un botón o una tarjeta enfocada conserva su Enter', () => {
+      cartQty.set(1);
+      const button = document.createElement('button');
+      const card = document.createElement('article');
+      card.tabIndex = 0;
+      document.body.append(button, card);
+      pressEnter(button);
+      pressEnter(card);
+      button.remove();
+      card.remove();
+      expect(pos.onCheckout).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('trackConsumedSearch', () => {
+  it('no marca nada con la cantidad inicial del carrito (carrito restaurado)', () => {
+    const qty = signal(3);
+    const text = signal('coca');
+    const consumed = TestBed.runInInjectionContext(() =>
+      trackConsumedSearch(qty, text),
+    );
+    TestBed.tick();
+    expect(consumed()).toBeNull();
   });
 });
