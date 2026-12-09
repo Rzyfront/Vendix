@@ -75,7 +75,6 @@ import {
 import { providerDisplayName } from './providers/provider-name.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
 import { BOOKING_STATUS_LABELS } from './reservations-export.service';
-import { providersAtServingStationWhere } from './station-coverage.util';
 
 /** A plan line is priced at the plan price as its shelf price (inclusive tax inside). */
 function planLineItem<T extends { unit_price: number }>(
@@ -1435,18 +1434,6 @@ export class ReservationsService {
       undefined,
       endDate,
     );
-    // Hotfix STATION_012: a service with a station is only bookable with a provider
-    // linked to a station that offers it (same filter as the service's provider list).
-    if (product.requires_station) {
-      const storeId = RequestContextService.getContext()?.store_id;
-      if (!storeId) throw new BadRequestException('No se encontro contexto de tienda');
-      const bookable = await this.prisma.service_providers.findMany({
-        where: { id: { in: providers.map((p) => p.id) }, ...providersAtServingStationWhere(storeId, productId) },
-        select: { id: true },
-      });
-      const bookableIds = new Set(bookable.map((p) => p.id));
-      return { checked: true, providers: providers.filter((p) => bookableIds.has(p.id)) };
-    }
     return { checked: true, providers };
   }
 

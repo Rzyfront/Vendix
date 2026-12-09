@@ -5,6 +5,8 @@ import { ProvidersService } from './providers/providers.service';
 import { ProvidersController } from './providers/providers.controller';
 import { ReservationsService } from './reservations.service';
 import { EcommerceReservationsController } from '../../ecommerce/reservations/ecommerce-reservations.controller';
+import { AvailabilityService } from './availability.service';
+import { BookingRequestValidator } from './booking-request-validator';
 
 jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({ recordTriggerEvent: jest.fn().mockResolvedValue(false) }));
 
@@ -62,7 +64,7 @@ const providers = [ANDRES, LAURA, ONLY_INACTIVE_STATION, ONLY_SHARED_STATION, NO
 
 const ids = (rows: Array<{ id: number }>) => rows.map((row) => row.id).sort((a, b) => a - b);
 
-function buildPrisma(requiresStation: Record<number, boolean>) {
+function buildPrisma(requiresStation: Record<number, boolean>, rows = providers) {
   return {
     products: {
       findFirst: jest.fn(async ({ where }: any) =>
@@ -70,7 +72,7 @@ function buildPrisma(requiresStation: Record<number, boolean>) {
       ),
     },
     service_providers: {
-      findMany: jest.fn(async ({ where }: any) => providers.filter((row) => matchesWhere(row, where))),
+      findMany: jest.fn(async ({ where }: any) => rows.filter((row) => matchesWhere(row, where))),
     },
   };
 }
@@ -107,13 +109,11 @@ describe('hotfix STATION_012 — listas de proveedores coherentes con las estaci
 
     it('la estación de otra tienda no cuenta', async () => {
       const outsider = providerRow(24, 'Otra tienda', [CAVA_SERVICE], [40]);
-      providers.push(outsider);
-      try {
-        const result = await service(buildPrisma({ [CAVA_SERVICE]: true })).getProvidersForService(CAVA_SERVICE, { bookableOnly: true });
-        expect(ids(result)).toEqual([LAURA.id]);
-      } finally {
-        providers.pop();
-      }
+      const prisma = buildPrisma({ [CAVA_SERVICE]: true }, [...providers, outsider]);
+
+      const result = await service(prisma).getProvidersForService(CAVA_SERVICE, { bookableOnly: true });
+
+      expect(ids(result)).toEqual([LAURA.id]);
     });
   });
 
@@ -142,17 +142,42 @@ describe('hotfix STATION_012 — listas de proveedores coherentes con las estaci
     });
   });
 
+  /**
+   * The professionals free at a time come from `AvailabilityService.getAvailableProvidersForSlot`;
+   * the agenda's «quién está libre» and the auto-assignment of a professional (POS, online store,
+   * agenda without a chosen professional) both read it. Schedules are stubbed as "everyone free".
+   */
+  function availabilityFor(requiresStation: boolean) {
+    const prisma: any = {
+      ...buildPrisma({}),
+      products: {
+        findFirst: jest.fn(async () => ({
+          id: CAVA_SERVICE,
+          store_id: STORE_ID,
+          requires_station: requiresStation,
+          booking_mode: booking_mode_enum.provider_required,
+          requires_booking: true,
+          service_duration_minutes: 60,
+          booking_slot_capacity: null,
+        })),
+      },
+      product_variants: { findFirst: jest.fn().mockResolvedValue(null) },
+      provider_services: {
+        findMany: jest.fn(async () => providers.map((row) => ({ provider_id: row.id, provider: { id: row.id, is_active: true } }))),
+      },
+    };
+    prisma.service_providers.count = jest.fn().mockResolvedValue(providers.length);
+    const allWeek = new Map(Array.from({ length: 7 }, (_, day) => [day, [{ start_time: '00:00', end_time: '23:59' }]]));
+    const availability = new AvailabilityService(prisma, { loadStoreHours: jest.fn().mockResolvedValue(allWeek) } as any, {} as any);
+    jest.spyOn(availability as any, 'providerFitsSlot').mockResolvedValue(true);
+    jest.spyOn(availability, 'isProviderAvailableForSlot').mockResolvedValue(true);
+    return { prisma, availability };
+  }
+
   describe('ReservationsService.getFreeProvidersForBooking (agenda, «quién está libre»)', () => {
-    function build(product: Record<string, unknown>) {
-      const prisma: any = {
-        ...buildPrisma({}),
-        products: { findFirst: jest.fn().mockResolvedValue(product) },
-        product_variants: { findFirst: jest.fn().mockResolvedValue(null) },
-      };
-      prisma.service_providers.count = jest.fn().mockResolvedValue(providers.length);
-      const free = [ANDRES, LAURA, NO_STATION].map(({ id, display_name }) => ({ id, display_name, avatar_url: null }));
-      const availability: any = { getAvailableProvidersForSlot: jest.fn().mockResolvedValue(free) };
-      const service = new ReservationsService(
+    function build(requiresStation: boolean) {
+      const { prisma, availability } = availabilityFor(requiresStation);
+      return new ReservationsService(
         prisma,
         availability,
         {} as any,
@@ -163,21 +188,49 @@ describe('hotfix STATION_012 — listas de proveedores coherentes con las estaci
         {} as any,
         { record: jest.fn() } as any,
       );
-      return service;
     }
-    const hourly = { id: CAVA_SERVICE, booking_mode: booking_mode_enum.provider_required, requires_booking: true, service_duration_minutes: 60 };
 
     it('con estación, los libres se reducen a los que atienden en una estación del servicio', async () => {
-      const result = await build({ ...hourly, requires_station: true }).getFreeProvidersForBooking(CAVA_SERVICE, '2026-12-10', '15:00', '16:00');
+      const result = await build(true).getFreeProvidersForBooking(CAVA_SERVICE, '2026-12-10', '15:00', '16:00');
 
       expect(result.checked).toBe(true);
       expect(ids(result.providers)).toEqual([LAURA.id]);
     });
 
     it('sin estación, la lista de libres no cambia', async () => {
-      const result = await build({ ...hourly, requires_station: false }).getFreeProvidersForBooking(CAVA_SERVICE, '2026-12-10', '15:00', '16:00');
+      const result = await build(false).getFreeProvidersForBooking(CAVA_SERVICE, '2026-12-10', '15:00', '16:00');
 
-      expect(ids(result.providers)).toEqual([ANDRES.id, LAURA.id, NO_STATION.id]);
+      expect(ids(result.providers)).toEqual([ANDRES.id, LAURA.id, 21, 22, NO_STATION.id]);
+    });
+  });
+
+  describe('asignación automática del profesional (reserva sin profesional elegido)', () => {
+    const request = {
+      storeId: STORE_ID,
+      productId: CAVA_SERVICE,
+      bookingMode: booking_mode_enum.provider_required,
+      bookingSlotCapacity: null,
+      providerId: undefined,
+      customerId: undefined,
+      date: '2026-12-10',
+      startTime: '15:00',
+      endTime: '16:00',
+    } as any;
+
+    it('con estación, Andres (primero libre, fuera de la estación) no se asigna: se asigna Laura', async () => {
+      const { prisma, availability } = availabilityFor(true);
+
+      const result = await new BookingRequestValidator(availability).resolveProviderAndSlot(prisma, request);
+
+      expect(result.providerId).toBe(LAURA.id);
+    });
+
+    it('sin estación, se asigna el primero libre como antes', async () => {
+      const { prisma, availability } = availabilityFor(false);
+
+      const result = await new BookingRequestValidator(availability).resolveProviderAndSlot(prisma, request);
+
+      expect(result.providerId).toBe(ANDRES.id);
     });
   });
 });
