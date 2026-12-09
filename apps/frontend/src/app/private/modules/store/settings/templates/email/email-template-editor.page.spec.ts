@@ -436,6 +436,33 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     expect(toast.success).toHaveBeenCalledWith('Te enviamos la prueba a yo@tienda.co');
   });
 
+  it('r6 H20 · con cambios, la prueba pide confirmar que guardar publica en los flujos; al cancelar no guarda ni envía', async () => {
+    await setup();
+    page().onName('Cambio');
+    await afterDebounce();
+    dialog.confirm.and.resolveTo(false);
+    page().onAction('test');
+    await settle();
+    await settle();
+    expect(dialog.confirm).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        title: 'Guardar y enviarme una prueba',
+        message: jasmine.stringContaining('se publican en los flujos activos'),
+      }),
+    );
+    expect(service.update).not.toHaveBeenCalled();
+    expect(service.testSend).not.toHaveBeenCalled();
+    expect(page().hasUnsavedChanges()).toBeTrue();
+  });
+
+  it('r6 H20 · sin cambios la prueba se envía sin confirmar', async () => {
+    await setup();
+    page().onAction('test');
+    await settle();
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(service.testSend).toHaveBeenCalledWith(5, {});
+  });
+
   it('H30: con cambios el botón dice que guarda primero y explica que se publica en los flujos', async () => {
     await setup();
     const action = () =>

@@ -939,6 +939,18 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   /** Sends the saved template to the current user; saves first when needed. */
   private async sendTest(): Promise<void> {
     if (this.testing()) return;
+    // r6 H20 · saving publishes the change in the flows that use the template:
+    // said in a confirmation, not only in a `title` a phone never shows.
+    if (this.dirty() && this.templateId()) {
+      const proceed = await this.dialog.confirm({
+        title: 'Guardar y enviarme una prueba',
+        message:
+          'La prueba envía lo guardado, así que primero se guardan tus cambios. Al guardar se publican en los flujos activos que usan esta plantilla.',
+        confirmText: 'Guardar y enviar',
+        cancelText: 'Cancelar',
+      });
+      if (!proceed) return;
+    }
     if ((this.dirty() || !this.templateId()) && !(await this.save())) return;
     const id = this.templateId();
     if (!id) return;
