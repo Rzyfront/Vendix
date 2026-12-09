@@ -104,7 +104,7 @@ const MERGEABLE_BOOKING_ORDER_STATES = ['draft', 'created'] as const;
  * Hotfix (reserva cobrada en el POS): states of a POS sale that sold the booked service and that «Iniciar» keeps
  * as it is (the attention opens its own account): closed, or open on credit with lines of its own.
  */
-const KEPT_POS_SALE_STATES: string[] = ['created', 'finished', 'delivered'];
+const KEPT_POS_SALE_STATES = ['created', 'finished', 'delivered'] as const;
 
 /**
  * QUI-1166: a line the booking brought to the order it gave the session (kept when the session is cancelled):
@@ -1926,7 +1926,7 @@ export class ServiceSessionsService {
     order: { id: number; state: string; service_session_id: number | null; channel: string | null; delivery_type: string | null },
     cartItemId: string | null | undefined,
   ): Promise<boolean> {
-    if (order.service_session_id || !KEPT_POS_SALE_STATES.includes(order.state) || !isPresentialPosSale(order)) return false;
+    if (order.service_session_id || !(KEPT_POS_SALE_STATES as readonly string[]).includes(order.state) || !isPresentialPosSale(order)) return false;
     if (!isOrderLineCartItemId(cartItemId)) return false;
     const soldLine = await tx.order_items.findFirst({
       where: { id: Number(cartItemId!.slice('cart-'.length)), order_id: order.id, cancelled_at: null },

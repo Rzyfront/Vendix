@@ -882,9 +882,10 @@ export class ServiceDepositsService {
     }
     if (order_id == null) return null;
     // A booking scheduled on a sale line (`cart-<line>`: POS sale or order editor, with or without a cash register)
-    // hangs from the SALE order. A consumable deposit is the customer's credit for the attention, never a payment
-    // of that sale (it would show the sale paid twice): it stays in the ledger and becomes a payment of the
-    // attention's account when the station session opens (`moveToOrderInTx`).
+    // hangs from the SALE order. A later deposit never attaches to that sale on its own: the POS sale itself
+    // attaches the deposit it received when it is only the $0 reservation (`attachSaleDepositsInTx`); otherwise it
+    // stays in the ledger and becomes a payment of the attention's account when the station session opens
+    // (`moveToOrderInTx`).
     if (onSaleLine) return null;
     const order = await tx.orders.findFirst({ where: { id: order_id, store_id }, select: { state: true } });
     if (!order || !ACCOUNT_ORDER_STATES.includes(order.state)) return null;
