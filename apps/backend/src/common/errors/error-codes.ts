@@ -7451,6 +7451,12 @@ export const ErrorCodes = {
   },
   // A store without the `hospitality` industry gets 403 even through curl:
   // the menu is UX only, LodgingIndustryGuard is the real boundary.
+  BOOKING_ARRIVAL_INDUSTRY_001: {
+    code: 'BOOKING_ARRIVAL_INDUSTRY_001',
+    httpStatus: 403,
+    devMessage:
+      'La industria de la tienda no permite registrar la llegada de una reserva (requiere Servicios u Hotelería)',
+  },
   LODGING_INDUSTRY_001: {
     code: 'LODGING_INDUSTRY_001',
     httpStatus: 403,

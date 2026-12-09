@@ -16,7 +16,8 @@ import { Booking, BookingStatus } from '../../interfaces/reservation.interface';
 
 /**
  * Hotfix agenda por industria: las acciones del modal de detalle siguen las
- * industrias activas de la tienda. «Check-in» es de hotelería; las acciones
+ * industrias activas de la tienda. «Check-in» es de hotelería; en servicios
+ * la misma llegada a la cola se llama «Registrar llegada»; las acciones
  * del ciclo de la reserva (confirmar, cancelar, no asistió, reagendar,
  * iniciar, completar) siguen visibles en una tienda de servicios.
  */
@@ -69,26 +70,42 @@ describe('BookingDetailModalComponent — acciones según la industria de la tie
     return { c: fixture.componentInstance, text };
   };
 
-  it('no muestra «Check-in» en una tienda sin hotelería (retail, restaurant, service)', () => {
+  it('tienda 106 (retail, restaurant, service): no muestra «Check-in» sino «Registrar llegada»', () => {
     const { c, text } = render(['retail', 'restaurant', 'service'], 'confirmed');
-    expect(c.canCheckIn()).toBeFalse();
+    expect(c.canCheckIn()).toBeTrue();
     expect(text).not.toContain('Check-in');
+    expect(text).toContain('Registrar llegada');
   });
 
-  it('no registra el check-in aunque se invoque la acción sin hotelería', () => {
-    const { c } = render(['service'], 'confirmed');
+  it('una tienda sin servicios ni hotelería no muestra ninguna acción de llegada', () => {
+    const { c, text } = render(['retail', 'restaurant'], 'confirmed');
+    expect(c.canCheckIn()).toBeFalse();
+    expect(text).not.toContain('Check-in');
+    expect(text).not.toContain('Registrar llegada');
+  });
+
+  it('no registra la llegada aunque se invoque la acción sin servicios ni hotelería', () => {
+    const { c } = render(['retail', 'restaurant'], 'confirmed');
     c.checkIn();
     expect(checkIn).not.toHaveBeenCalled();
   });
 
-  it('no muestra «Check-in» en una tienda sin industrias (por defecto retail)', () => {
+  it('una tienda sin industrias (por defecto retail) no muestra acción de llegada', () => {
     const { text } = render([], 'confirmed');
     expect(text).not.toContain('Check-in');
+    expect(text).not.toContain('Registrar llegada');
+  });
+
+  it('una tienda de servicios registra la llegada a la cola', () => {
+    const { c } = render(['service'], 'confirmed');
+    c.checkIn();
+    expect(checkIn).toHaveBeenCalledOnceWith(91);
   });
 
   it('muestra «Check-in» en una tienda con hotelería y lo registra', () => {
     const { c, text } = render(['hospitality'], 'confirmed');
     expect(text).toContain('Check-in');
+    expect(text).not.toContain('Registrar llegada');
     c.checkIn();
     expect(checkIn).toHaveBeenCalledOnceWith(91);
   });
@@ -115,7 +132,6 @@ describe('BookingDetailModalComponent — acciones según la industria de la tie
     const { text } = render(['service'], 'arriving');
     expect(text).toContain('Llamar a la silla');
     expect(text).toContain('Iniciar');
-    expect(text).not.toContain('Check-in');
   });
 
   it('una tienda de servicios conserva Completar con la reserva en curso', () => {

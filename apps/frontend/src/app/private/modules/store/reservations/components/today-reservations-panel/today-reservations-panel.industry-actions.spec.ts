@@ -8,7 +8,7 @@ import { ToastService } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { Booking, BookingStatus } from '../../interfaces/reservation.interface';
 
-/** Hotfix agenda por industria: «Registrar» (check-in) del panel Hoy solo con hotelería. */
+/** Hotfix agenda por industria: «Registrar» (llegada) del panel Hoy solo con servicios u hotelería. */
 describe('TodayReservationsPanelComponent — check-in según la industria', () => {
   let checkIn: jasmine.Spy;
 
@@ -43,11 +43,19 @@ describe('TodayReservationsPanelComponent — check-in según la industria', () 
     return TestBed.createComponent(TodayReservationsPanelComponent).componentInstance;
   };
 
-  it('no ofrece «Registrar» en una tienda sin hotelería ni lo envía', () => {
-    const c = create(['retail', 'restaurant', 'service']);
+  it('no ofrece «Registrar» en una tienda sin servicios ni hotelería ni lo envía', () => {
+    const c = create(['retail', 'restaurant']);
     expect(c.canCheckIn(booking('confirmed'))).toBeFalse();
     c.quickCheckIn(booking('confirmed'), new Event('click'));
     expect(checkIn).not.toHaveBeenCalled();
+  });
+
+  it('una tienda de servicios (tienda 106) conserva «Registrar» llegada a la cola', () => {
+    const c = create(['retail', 'restaurant', 'service']);
+    expect(c.canCheckIn(booking('confirmed'))).toBeTrue();
+    expect(c.canStart(booking('confirmed'))).toBeFalse();
+    c.quickCheckIn(booking('confirmed'), new Event('click'));
+    expect(checkIn).toHaveBeenCalledOnceWith(5);
   });
 
   it('ofrece «Registrar» en una tienda con hotelería', () => {
@@ -63,15 +71,15 @@ describe('TodayReservationsPanelComponent — check-in según la industria', () 
     expect(c.canComplete(booking('in_progress'))).toBeTrue();
   });
 
-  it('una tienda de servicios inicia directo una reserva confirmada desde el panel', () => {
-    const c = create(['service']);
+  it('sin paso de llegada, la reserva confirmada se inicia directo desde el panel', () => {
+    const c = create(['retail']);
     expect(c.canStart(booking('confirmed'))).toBeTrue();
     c.quickStart(booking('confirmed'), new Event('click'));
     expect(start).toHaveBeenCalledOnceWith(5);
   });
 
-  it('sin hotelería, las reservas de estación, de consulta o con atención abierta no se inician desde el panel', () => {
-    const c = create(['service']);
+  it('sin paso de llegada, las reservas de estación, de consulta o con atención abierta no se inician desde el panel', () => {
+    const c = create(['retail']);
     expect(c.canStart(booking('confirmed', { product: { id: 10, name: 'Cancha', requires_station: true } }))).toBeFalse();
     expect(c.canStart(booking('confirmed', { product_id: null, product: null }))).toBeFalse();
     expect(c.canStart(booking('confirmed', { product: { id: 10, name: 'Consulta', is_consultation: true } }))).toBeFalse();
@@ -84,16 +92,28 @@ describe('TodayReservationsPanelComponent — check-in según la industria', () 
     expect(c.canStart(booking('arriving'))).toBeTrue();
   });
 
-  it('muestra el motivo cuando la API rechaza el check-in por industria', () => {
-    const c = create(['hospitality']);
+  it('muestra el motivo cuando la API rechaza la llegada por industria', () => {
+    const c = create(['service']);
     checkIn.and.returnValue(
       throwError(() => new HttpErrorResponse({
         status: 403,
-        error: { error_code: 'LODGING_INDUSTRY_001', message: 'La industria de la tienda no incluye Hotelería' },
+        error: { error_code: 'BOOKING_ARRIVAL_INDUSTRY_001', message: 'La industria de la tienda no permite registrar la llegada de una reserva (requiere Servicios u Hotelería)' },
       })),
     );
     c.quickCheckIn(booking('confirmed'), new Event('click'));
-    expect(toastError).toHaveBeenCalledTimes(1);
-    expect(toastError).toHaveBeenCalledWith('La industria de la tienda no incluye Hotelería');
+    expect(toastError).toHaveBeenCalledOnceWith(
+      'La industria de la tienda no permite registrar la llegada de una reserva (requiere Servicios u Hotelería)',
+    );
+  });
+
+  it('muestra el motivo cuando la API rechaza el inicio directo con código', () => {
+    const c = create(['retail']);
+    start.and.returnValue(
+      throwError(() => new HttpErrorResponse({ status: 403, error: { error_code: 'STATION_INDUSTRY_001', message: 'x' } })),
+    );
+    c.quickStart(booking('confirmed'), new Event('click'));
+    expect(toastError).toHaveBeenCalledOnceWith(
+      'No disponible en tu industria. Estaciones de servicio aplica solo a tiendas de servicios.',
+    );
   });
 });
