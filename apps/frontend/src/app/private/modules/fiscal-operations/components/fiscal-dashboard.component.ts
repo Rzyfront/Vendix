@@ -211,7 +211,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
             <h2 class="text-sm font-semibold text-text-primary md:text-base">
               Próximas obligaciones
             </h2>
-            @if (overview(); as ov) {
+            @if (overviewError() ? null : overview(); as ov) {
               <span class="ml-auto whitespace-nowrap text-xs text-text-secondary" data-testid="obligations-count">
                 {{ ov.stats.upcoming || 0 }} por vencer
                 @if (ov.stats.overdue) {
@@ -252,7 +252,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
       <div class="stats-container">
         <app-stats
           title="Próximos vencimientos"
-          [value]="overview()?.stats?.upcoming || 0"
+          [value]="stat(overview()?.stats?.upcoming)"
           smallText="obligaciones por vencer"
           iconName="calendar-clock"
           iconBgColor="bg-blue-100"
@@ -261,7 +261,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
         />
         <app-stats
           title="Pendientes críticos"
-          [value]="overview()?.stats?.overdue || 0"
+          [value]="stat(overview()?.stats?.overdue)"
           smallText="vencidas"
           iconName="alert-triangle"
           iconBgColor="bg-red-100"
@@ -270,7 +270,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
         />
         <app-stats
           title="Declaraciones listas"
-          [value]="overview()?.stats?.declarations_ready || 0"
+          [value]="stat(overview()?.stats?.declarations_ready)"
           smallText="listas para revisar"
           iconName="file-check"
           iconBgColor="bg-emerald-100"
@@ -279,7 +279,7 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
         />
         <app-stats
           title="Estimado a pagar"
-          [value]="money(overview()?.stats?.estimated_amount)"
+          [value]="statMoney(overview()?.stats?.estimated_amount)"
           smallText="según obligaciones"
           iconName="dollar-sign"
           iconBgColor="bg-purple-100"
@@ -289,22 +289,35 @@ import { FiscalPendingListComponent } from '../../../../shared/components/fiscal
       </div>
 
       <!-- ================= Riesgo operativo ================= -->
-      <app-card [responsive]="true">
+      <app-card [responsive]="true" data-testid="fiscal-operational-risk">
         <h2 class="text-sm font-semibold text-text-primary">Riesgo operativo</h2>
-        <div class="mt-4 grid gap-3 text-sm sm:grid-cols-3">
-          <div class="flex items-center justify-between gap-3">
-            <span class="text-text-secondary">Documentos rechazados</span>
-            <strong class="text-error">{{ overview()?.stats?.rejected_documents || 0 }}</strong>
+        @if (overviewLoading() && !overview()) {
+          <span class="sr-only" role="status">Cargando el riesgo operativo…</span>
+          <div
+            class="mt-4 grid gap-3 sm:grid-cols-3"
+            aria-hidden="true"
+            data-testid="fiscal-operational-risk-loading"
+          >
+            @for (i of [1, 2, 3]; track i) {
+              <div class="h-5 animate-pulse rounded bg-[var(--color-surface-secondary)]"></div>
+            }
           </div>
-          <div class="flex items-center justify-between gap-3">
-            <span class="text-text-secondary">Cierres abiertos</span>
-            <strong class="text-warning">{{ overview()?.stats?.open_close_sessions || 0 }}</strong>
+        } @else {
+          <div class="mt-4 grid gap-3 text-sm sm:grid-cols-3">
+            <div class="flex items-center justify-between gap-3">
+              <span class="text-text-secondary">Documentos rechazados</span>
+              <strong class="text-error">{{ stat(overview()?.stats?.rejected_documents) }}</strong>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <span class="text-text-secondary">Cierres abiertos</span>
+              <strong class="text-warning">{{ stat(overview()?.stats?.open_close_sessions) }}</strong>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <span class="text-text-secondary">Valor final aprobado</span>
+              <strong class="text-text-primary">{{ statMoney(overview()?.stats?.final_amount) }}</strong>
+            </div>
           </div>
-          <div class="flex items-center justify-between gap-3">
-            <span class="text-text-secondary">Valor final aprobado</span>
-            <strong class="text-text-primary">{{ money(overview()?.stats?.final_amount) }}</strong>
-          </div>
-        </div>
+        }
       </app-card>
     </div>
 
@@ -539,6 +552,16 @@ export class FiscalDashboardComponent {
   // ---------------------------------------------------------------------------
   // Helpers de próximas obligaciones (mismos formatos que el módulo)
   // ---------------------------------------------------------------------------
+
+  /** An overview figure; «—» when the overview failed, so an unknown is never read as 0. */
+  stat(value?: number | null): string | number {
+    return this.overviewError() ? '—' : value || 0;
+  }
+
+  /** Same as `stat` for amounts. */
+  statMoney(value?: string | number | null): string {
+    return this.overviewError() ? '—' : this.money(value);
+  }
 
   money(value?: string | number | null): string {
     const amount = Number(value ?? 0);

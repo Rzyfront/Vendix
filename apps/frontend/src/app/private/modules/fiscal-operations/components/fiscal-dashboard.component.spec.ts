@@ -319,4 +319,27 @@ describe('FiscalDashboardComponent — prioridad: configuración y próximas obl
     expect(status!.closest('[aria-hidden="true"]')).toBeNull();
     expect(status!.textContent).toContain('Cargando');
   });
+
+  it('si el resumen fiscal falla, las estadísticas y «Riesgo operativo» muestran «—», nunca un 0', async () => {
+    service['getOverview'].and.returnValue(throwError(() => new Error('500')));
+    const el = await render();
+    const stats = el.querySelector('.stats-container')!.textContent!;
+    const risk = el.querySelector('[data-testid="fiscal-operational-risk"]')!;
+    expect(stats).not.toMatch(/(^|\s)\$?0(\s|$)/);
+    expect(stats.match(/—/g)?.length).toBe(4);
+    const riskValues = Array.from(risk.querySelectorAll('strong')).map((n) => n.textContent!.trim());
+    expect(riskValues).toEqual(['—', '—', '—']);
+    // The only error message, with its retry, stays in «Próximas obligaciones».
+    expect(el.querySelector('[data-testid="obligations-count"]')).toBeNull();
+    expect(el.querySelector('[data-testid="fiscal-next-obligations"]')!.textContent).toContain('Reintentar');
+  });
+
+  it('mientras carga el resumen, «Riesgo operativo» muestra un esqueleto y no ceros', async () => {
+    service['getOverview'].and.returnValue(NEVER);
+    const el = await render();
+    const risk = el.querySelector('[data-testid="fiscal-operational-risk"]')!;
+    expect(risk.querySelectorAll('strong').length).toBe(0);
+    expect(risk.querySelector('[data-testid="fiscal-operational-risk-loading"]')).not.toBeNull();
+    expect(risk.querySelector('[role="status"]')!.textContent).toContain('Cargando');
+  });
 });
