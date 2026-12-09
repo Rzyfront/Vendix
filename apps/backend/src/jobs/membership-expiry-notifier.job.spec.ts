@@ -209,15 +209,44 @@ describe('MembershipExpiryNotifierJob · días de anticipación por tienda', () 
     expect(batch.orderBy).toEqual([{ period_end: 'asc' }, { id: 'asc' }]);
   });
 
-  it('más de 500 membresías en ventana: lee las páginas siguientes en la misma corrida', async () => {
-    const many = Array.from({ length: 501 }, (_, i) => ({ id: i + 1, store_id: 7, period_end: inDays(2) }));
+  it('más de 500 membresías en ventana: la primera página avisa como antes y las siguientes solo las que entraron hoy a su ventana', async () => {
+    // 501 vencen en 1,5 días (ya estaban en la ventana de 3 días ayer): la 501
+    // no cabía en el lote de 500 de antes y tampoco avisa ahora, sin ráfaga.
+    // La 9000 vence en 2,5 días: entró a la ventana en el último día.
+    const many = Array.from({ length: 501 }, (_, i) => ({ id: i + 1, store_id: 7, period_end: inDays(1.5) }));
     const { job, createAndBroadcast, membershipsFindMany } = build({
-      memberships: [...many, { id: 9000, store_id: 8, period_end: inDays(2) }],
+      memberships: [...many, { id: 9000, store_id: 8, period_end: inDays(2.5) }],
     });
 
-    expect(await job.runExpiringPass()).toBe(502);
-    expect(notifiedIds(createAndBroadcast)).toContain(9000);
+    expect(await job.runExpiringPass()).toBe(501);
+    const ids = notifiedIds(createAndBroadcast);
+    expect(ids).toContain(9000);
+    expect(ids).not.toContain(501);
     expect(membershipsFindMany.mock.calls[2][0]).toMatchObject({ cursor: { id: 500 }, skip: 1 });
+    expect(membershipsFindMany.mock.calls[2][0].where.OR).toEqual([
+      { store_id: { in: [7, 8] }, period_end: { gte: inDays(2), lte: inDays(3) } },
+    ]);
+  });
+
+  it('las páginas siguientes usan el último día de la ventana de cada tienda', async () => {
+    const many = Array.from({ length: 500 }, (_, i) => ({ id: i + 1, store_id: 7, period_end: inDays(1) }));
+    const { job, createAndBroadcast, membershipsFindMany } = build({
+      memberships: [
+        ...many,
+        { id: 9001, store_id: 8, period_end: inDays(20) },
+        { id: 9002, store_id: 8, period_end: inDays(29.5) },
+      ],
+      settings: [daysSetting(8, 30)],
+    });
+
+    await job.runExpiringPass();
+    expect(notifiedIds(createAndBroadcast)).toContain(9002);
+    expect(notifiedIds(createAndBroadcast)).not.toContain(9001);
+    expect(membershipsFindMany.mock.calls[2][0].where.OR).toEqual(
+      expect.arrayContaining([
+        { store_id: { in: [8] }, period_end: { gte: inDays(29), lte: inDays(30) } },
+      ]),
+    );
   });
 
   it('lee los ajustes una sola vez por corrida y solo de las tiendas con candidatas', async () => {

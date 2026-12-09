@@ -25,7 +25,9 @@ interface StoreFlows {
 const EXPIRING_BATCH_SIZE = 500;
 /**
  * Pages read per run: with windows up to 30 days a batch of 500 could
- * hold the same memberships every run and never reach the rest.
+ * hold the same memberships every run and never reach the rest. Pages after
+ * the first only read the memberships that entered their window in the last
+ * day (`windowStartToday`), so there is no backlog burst after the deploy.
  */
 const EXPIRING_MAX_PAGES = 40;
 
@@ -142,7 +144,7 @@ export class MembershipExpiryNotifierJob {
           status: membership_status_enum.active,
           OR: [...windows].map(([days, store_ids]) => ({
             store_id: { in: store_ids },
-            period_end: { gte: now, lte: this.windowEnd(now, days) },
+            period_end: { gte: page === 0 ? now : this.windowStartToday(now, days), lte: this.windowEnd(now, days) },
           })),
         },
         select: {
@@ -292,6 +294,16 @@ export class MembershipExpiryNotifierJob {
 
   private windowEnd(now: Date, days: number): Date {
     return new Date(now.getTime() + days * DAY_MS);
+  }
+
+  /**
+   * Start of the slice that entered the window in the last day. Pages after
+   * the first only notify these: the first page keeps the batch of 500 of
+   * before, and the memberships that batch never reached are not sent all
+   * at once on the first run after the deploy (§7.1, D167).
+   */
+  private windowStartToday(now: Date, days: number): Date {
+    return new Date(Math.max(now.getTime(), now.getTime() + (days - 1) * DAY_MS));
   }
 
   /**
