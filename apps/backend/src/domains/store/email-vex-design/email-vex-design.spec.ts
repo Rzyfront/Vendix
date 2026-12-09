@@ -150,7 +150,9 @@ describe('EmailVexDesignController (alcance del turno)', () => {
     const service = (controller as any).design as EmailVexDesignService;
     chatService.sendMessageStream.mockImplementation(async function* () {
       await service.apply(22, 901, B, 'Navidad', 'Promo lista');
-      yield { type: 'tool_result', tool: { name: 'vex_email_apply', failed: false } };
+      yield { type: 'tool_result', tool: { name: 'vex_email_apply', execution: { status: 'ok' } } };
+      // r9 H2 · a rejected proposal (recoverable error, no `failed`) emits no draft.
+      yield { type: 'tool_result', tool: { name: 'vex_email_apply', execution: { status: 'recoverable_error' } } };
       yield { type: 'done' };
     });
     const events = await inContext(async () =>
@@ -160,9 +162,9 @@ describe('EmailVexDesignController (alcance del turno)', () => {
     expect(chatService.sendMessageStream).toHaveBeenCalledWith(
       901, 'stream-xyz', expect.anything(), {}, { expectedDesignAppKind: 'email_template:new' },
     );
-    expect(frames.find((f) => f.type === 'design_draft')).toEqual(
-      expect.objectContaining({ subject: 'Navidad', mjml: B, summary: 'Promo lista' }),
-    );
+    const drafts = frames.filter((f) => f.type === 'design_draft');
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]).toEqual(expect.objectContaining({ subject: 'Navidad', mjml: B, summary: 'Promo lista' }));
   });
 
   it('descartar revierte el último cambio y reiniciar borra la sesión', async () => {

@@ -91,11 +91,7 @@ export function streamTemplateDesign(options: TemplateDesignStreamOptions): Obse
         )) {
           emit(chunk, chunk.replay ? String(chunk.replay.sequence) : undefined);
 
-          if (
-            chunk.type === 'tool_result' &&
-            !chunk.tool?.failed &&
-            writeTools.has(chunk.tool?.name ?? '')
-          ) {
+          if (chunk.type === 'tool_result' && changedTheDraft(chunk.tool, writeTools)) {
             const frame = await draftFrame(chunk.tool?.name ?? '', storeId, conversationId);
             if (frame) emit(frame);
           }
@@ -122,4 +118,23 @@ export function streamTemplateDesign(options: TemplateDesignStreamOptions): Obse
       abort.abort();
     };
   });
+}
+
+/**
+ * A write tool changed the draft only when its result is `ok`. A rejected
+ * proposal (the save gate refused it) or a discard with nothing to undo comes
+ * back as a recoverable error envelope, never as `failed` (that flag is for
+ * exceptions and denied tools): a draft frame then would show the unchanged
+ * document as a new proposal.
+ */
+export function changedTheDraft(
+  tool: { name?: string; failed?: boolean; execution?: { status?: string } } | undefined,
+  writeTools: ReadonlySet<string>,
+): boolean {
+  return (
+    !!tool &&
+    !tool.failed &&
+    writeTools.has(tool.name ?? '') &&
+    tool.execution?.status === 'ok'
+  );
 }

@@ -174,9 +174,16 @@ describe('PrintTemplateDesignController (alcance y cobro del turno)', () => {
   it('el SSE emite design_draft con la definición validada tras vex_print_template_apply', async () => {
     const { controller, chatService } = build();
     chatService.sendMessageStream.mockImplementation(async function* () {
-      yield { type: 'tool_result', tool: { name: 'vex_print_template_read', failed: false } };
+      yield { type: 'tool_result', tool: { name: 'vex_print_template_read', execution: { status: 'ok' } } };
+      // r9 H2 · the frames the engine really sends: a proposal the save gate
+      // rejected comes back as a recoverable error, never with `failed`.
+      yield {
+        type: 'tool_result',
+        tool: { name: 'vex_print_template_apply', execution: { status: 'recoverable_error', error_code: 'TOOL_ERROR' } },
+      };
+      yield { type: 'tool_result', tool: { name: 'vex_print_template_discard', execution: { status: 'recoverable_error' } } };
       yield { type: 'tool_result', tool: { name: 'vex_print_template_apply', failed: true } };
-      yield { type: 'tool_result', tool: { name: 'vex_print_template_apply', failed: false } };
+      yield { type: 'tool_result', tool: { name: 'vex_print_template_apply', execution: { status: 'ok' } } };
       yield { type: 'done' };
     });
     const events = await inContext(async () =>
