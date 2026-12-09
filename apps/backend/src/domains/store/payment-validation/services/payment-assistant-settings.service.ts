@@ -37,7 +37,7 @@ const toIso = (v: unknown): string | null =>
 
 /**
  * Configuración del asistente de validación (S5, S9, S10, S11). Todo apagado
- * por defecto (D12): modo automático e IA se rechazan con 409 en este PR.
+ * por defecto (D12): el modo automático se rechaza con 409; la IA es opcional (F4).
  */
 @Injectable()
 export class PaymentAssistantSettingsService {
@@ -123,8 +123,8 @@ export class PaymentAssistantSettingsService {
         rotated_at: toIso(row?.mailbox_rotated_at),
       },
       supported_banks: SUPPORTED_BANKS.map((b) => ({ key: b.key, name: b.name, status: b.status })),
-      // S9: la IA va apagada en este PR; nunca consume saldo.
-      ai: { available: false, enabled: false },
+      // QUI-1197 F4 (H13): la IA es opcional y viene apagada; el saldo se consulta aparte (`assistant/ai-usage`).
+      ai: { available: true, enabled: s.ai_enabled },
       mode_options: [
         { value: 'indicator', label: 'Solo indicador', available: true },
         {
@@ -158,7 +158,7 @@ export class PaymentAssistantSettingsService {
     this.assertRange(dto.auto_max_amount, 0, Number.MAX_SAFE_INTEGER);
     // D12: opciones que aún no existen se rechazan en vez de guardarse sin efecto.
     if (dto.mode === 'auto') throw new VendixHttpException(ErrorCodes.PAYVAL_MODE_UNAVAILABLE);
-    if (dto.ai_enabled === true) throw new VendixHttpException(ErrorCodes.PAYVAL_AI_UNAVAILABLE);
+    // QUI-1197 F4 (H13): `ai_enabled` ya se acepta; PAYVAL_AI_UNAVAILABLE queda definido pero sin uso.
   }
 
   /** Cuentas activas y visibles para la tienda: propias, de la organización o asignadas. */
@@ -243,8 +243,7 @@ export class PaymentAssistantSettingsService {
     ] as const) {
       if (dto[key] !== undefined) data[key] = dto[key];
     }
-    // ai_enabled solo puede ser false en este PR (true se rechazó arriba).
-    if (dto.ai_enabled === false) data.ai_enabled = false;
+    if (dto.ai_enabled !== undefined) data.ai_enabled = dto.ai_enabled;
     if (data.authorized_forwarder_email) {
       data.authorized_forwarder_email = String(data.authorized_forwarder_email).trim().toLowerCase();
     }

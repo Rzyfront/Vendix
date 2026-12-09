@@ -8,6 +8,7 @@ import {
 } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { firstValueFrom, Subscription, timer } from 'rxjs';
 import {
   AlertBannerComponent,
@@ -42,6 +43,8 @@ import {
   untrustedReasonText,
 } from '../../interfaces/payment-assistant.interface';
 import { PAYMENTS_VALIDATE_PERMISSION, StoreBankAccount } from '../../interfaces/payment-center.interface';
+import { AssistantAiUsage, PLANS_ROUTE } from '../../interfaces/payment-ai.interface';
+import { PaymentAiService } from '../../services/payment-ai.service';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { AssistantGuideComponent } from '../../components/assistant-guide/assistant-guide.component';
@@ -135,6 +138,8 @@ export function connectionText(
 export class PaymentAssistantPageComponent {
   private readonly api = inject(PaymentAssistantService);
   private readonly center = inject(PaymentCenterService);
+  private readonly aiApi = inject(PaymentAiService);
+  private readonly router = inject(Router);
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
@@ -153,6 +158,9 @@ export class PaymentAssistantPageComponent {
   readonly rotating = signal(false);
   readonly loadingCode = signal(false);
   readonly test = signal<AssistantTestView>({ phase: 'idle' });
+  readonly aiUsage = signal<AssistantAiUsage | null>(null);
+  readonly aiUsageLoading = signal(false);
+  readonly aiUsageError = signal<string | null>(null);
 
   readonly canEdit = computed(() => this.auth.hasPermission(PAYMENTS_VALIDATE_PERMISSION));
   readonly timezone = computed(() => this.storeSettings.timezone());
@@ -160,6 +168,14 @@ export class PaymentAssistantPageComponent {
   readonly emailOn = computed(() => !!this.settings()?.enabled && !!this.settings()?.notices_email_enabled);
   readonly autoOption = computed(() => this.settings()?.mode_options.find((o) => o.value === 'auto') ?? null);
   readonly limits = computed(() => this.settings()?.limits ?? null);
+  /** The AI switch only works with the assistant on, the feature available and the validate permission. */
+  readonly aiEditable = computed(() => this.canEdit() && !!this.settings()?.enabled && !!this.settings()?.ai.available);
+  /** Plan without AI balance: the assistant keeps working with rules only. */
+  readonly aiNoBalance = computed(() => this.aiUsage()?.balance.allowed === false);
+  readonly aiPausedUntil = computed(() => {
+    const until = this.aiUsage()?.balance.paused_until;
+    return until ? formatStoreDateTime(until, this.timezone()) : '';
+  });
 
   readonly connection = computed(() =>
     connectionText(this.status(), this.timezone(), (key) => this.bankName(key)),
@@ -233,6 +249,7 @@ export class PaymentAssistantPageComponent {
       const settings = await firstValueFrom(this.api.settings());
       this.apply(settings);
       void this.refreshStatus();
+      void this.loadAiUsage();
       // Read-only users see the configured accounts too (the lookup only needs the view permission).
       void this.loadAccounts();
       if (this.canEdit() && settings.notices_email_enabled) void this.refreshGmailCode();
@@ -283,6 +300,47 @@ export class PaymentAssistantPageComponent {
     } finally {
       this.savingToggle.set(false);
     }
+  }
+
+  /** «Mejorar precisión con IA»: saved at once like the other switches (G4). */
+  async onAiToggle(value: boolean): Promise<void> {
+    if (!this.aiEditable() || this.savingToggle()) {
+      this.aiCtrl.setValue(!value, { emitEvent: false });
+      return;
+    }
+    this.savingToggle.set(true);
+    try {
+      const saved = await firstValueFrom(this.api.update({ ai_enabled: value }));
+      this.apply(saved, { keepForm: true });
+      void this.loadAiUsage();
+      this.toast.success(value ? 'IA activada' : 'IA apagada');
+    } catch (error) {
+      this.aiCtrl.setValue(!value, { emitEvent: false });
+      this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar el cambio.');
+    } finally {
+      this.savingToggle.set(false);
+    }
+  }
+
+  async loadAiUsage(): Promise<void> {
+    this.aiUsageLoading.set(true);
+    this.aiUsageError.set(null);
+    try {
+      this.aiUsage.set(await firstValueFrom(this.aiApi.getAssistantAiUsage()));
+    } catch (error) {
+      this.aiUsage.set(null);
+      this.aiUsageError.set(extractApiErrorMessage(error) || 'No pudimos consultar el saldo de IA.');
+    } finally {
+      this.aiUsageLoading.set(false);
+    }
+  }
+
+  goToPlans(): void {
+    void this.router.navigateByUrl(PLANS_ROUTE);
+  }
+
+  formatCount(value: number): string {
+    return new Intl.NumberFormat('es-CO').format(Number(value) || 0);
   }
 
   private toggleMessage(field: 'enabled' | 'notices_email_enabled', value: boolean): string {
@@ -465,6 +523,7 @@ export class PaymentAssistantPageComponent {
     this.settings.set(settings);
     this.enabledCtrl.setValue(settings.enabled, { emitEvent: false });
     this.emailCtrl.setValue(settings.notices_email_enabled, { emitEvent: false });
+    this.aiCtrl.setValue(settings.ai.enabled, { emitEvent: false });
     if (this.canEdit()) {
       this.enabledCtrl.enable({ emitEvent: false });
       this.emailCtrl.enable({ emitEvent: false });
@@ -472,6 +531,8 @@ export class PaymentAssistantPageComponent {
       this.enabledCtrl.disable({ emitEvent: false });
       this.emailCtrl.disable({ emitEvent: false });
     }
+    if (this.aiEditable()) this.aiCtrl.enable({ emitEvent: false });
+    else this.aiCtrl.disable({ emitEvent: false });
     if (!opts.keepForm || this.form.pristine) this.fillForm(settings);
   }
 

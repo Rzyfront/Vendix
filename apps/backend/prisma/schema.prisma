@@ -796,6 +796,7 @@ model organizations {
   dian_document_events          dian_document_events[]
   invoice_delivery_events invoice_delivery_events[]
   fiscal_transmissions          fiscal_transmissions[]
+  platform_dian_events          platform_dian_events[]
   fiscal_evidences              fiscal_evidences[]
   fiscal_obligations            fiscal_obligations[]
   tax_declaration_drafts        tax_declaration_drafts[]
@@ -1404,6 +1405,8 @@ model stores {
   payment_validation_records             payment_validation_records[]
   payment_validation_events              payment_validation_events[]
   payment_assistant_ai_usage             payment_assistant_ai_usage[]
+  payment_ai_analyses                    payment_ai_analyses[]
+  payment_receipt_fingerprints           payment_receipt_fingerprints[]
 }
 
 model store_settings {
@@ -5590,6 +5593,9 @@ enum notification_type_enum {
   cash_session_discrepancy
   payroll_pending
   ai_balance_low
+  /// QUI-1197 F4 — la IA del asistente de pagos marcó un comprobante como
+  /// sospechoso, reutilizado o programado (H11).
+  payment_receipt_suspicious
   /// QUI-1197 — la tienda rechazó el comprobante de un pago (cliente).
   payment_rejected
 }
@@ -9980,6 +9986,8 @@ model fiscal_transmissions {
   /// Original document that a credit/debit note corrects (platform rail). NULL for every other document.
   related_transmission fiscal_transmissions?  @relation("fiscal_transmission_notes", fields: [related_transmission_id], references: [id], onDelete: Restrict)
   related_notes        fiscal_transmissions[] @relation("fiscal_transmission_notes")
+  /// QUI-1188: RADIAN events of a platform invoice (platform rail only).
+  platform_dian_events platform_dian_events[]
 
   @@unique([accounting_entity_id, document_type, idempotency_key])
   @@unique([accounting_entity_id, document_type, document_number])
@@ -9990,6 +9998,46 @@ model fiscal_transmissions {
   @@index([tracking_id])
   @@index([dian_status, transmission_status])
   @@index([created_at])
+}
+
+/// QUI-1188 · RADIAN events of a PLATFORM invoice (Vendix as issuer).
+/// Platform invoices live in `fiscal_transmissions`, not `invoices`, so they get
+/// their own table instead of bending `dian_document_events` (store rail, FK to
+/// `invoices`). `source='dian_sync'` rows were read from DIAN (GetStatusEvent):
+/// the buyer registered them (030-033). `source='vendix'` rows were issued by
+/// Vendix itself (034 aceptación tácita).
+model platform_dian_events {
+  id                     Int       @id @default(autoincrement())
+  organization_id        Int
+  fiscal_transmission_id Int
+  dian_configuration_id  Int?
+  event_code             String    @db.VarChar(3)
+  /// 'dian_sync' | 'vendix'
+  source                 String    @db.VarChar(20)
+  event_number           String?   @db.VarChar(50)
+  /// CUDE of the ApplicationResponse itself.
+  cude                   String?   @db.VarChar(255)
+  /// CUFE of the referenced invoice, denormalized so the event stays diagnosable.
+  referenced_cufe        String?   @db.VarChar(255)
+  /// 'pending' | 'accepted' | 'rejected' | 'error'
+  status                 String    @default("pending") @db.VarChar(20)
+  /// Effective date of the event as reported by DIAN (or issue date for 034).
+  event_date             DateTime? @db.Timestamp(6)
+  dian_status_code       String?   @db.VarChar(20)
+  dian_status_message    String?
+  request_xml            String?
+  response_xml           String?
+  issued_at              DateTime? @db.Timestamp(6)
+  synced_at              DateTime? @db.Timestamp(6)
+  created_at             DateTime? @default(now()) @db.Timestamp(6)
+  updated_at             DateTime? @default(now()) @db.Timestamp(6)
+
+  organization         organizations        @relation(fields: [organization_id], references: [id], onDelete: Restrict)
+  fiscal_transmission  fiscal_transmissions @relation(fields: [fiscal_transmission_id], references: [id], onDelete: Restrict)
+
+  @@unique([fiscal_transmission_id, event_code])
+  @@index([organization_id])
+  @@index([status, created_at])
 }
 
 model fiscal_evidences {
@@ -19576,7 +19624,9 @@ model bank_payment_notices {
   reference                 String?                         @db.VarChar(120)
   /// `template` (lectura completa) | `partial` (valor y fecha leídos, cuenta
   /// ausente o dudosa: «Sin leer / revisar», D18) | `unrecognized` (formato
-  /// desconocido o ambiguo: solo sugerencia, queda para la IA) | `none` (descartado).
+  /// desconocido o ambiguo: solo sugerencia, queda para la IA) | `ai` (QUI-1197
+  /// F4, H10: formato desconocido leído con IA; solo sugiere, nunca verificado)
+  /// | `none` (descartado).
   parse_status              String                          @db.VarChar(20)
   /// `dkim` | `arc` | `none`
   signature_method          String                          @default("none") @db.VarChar(10)
@@ -19698,4 +19748,81 @@ model payment_assistant_ai_usage {
   @@unique([store_id, dedup_id])
   @@index([store_id, created_at])
   @@map("payment_assistant_ai_usage")
+}
+
+// ---------------------------------------------------------------------------
+// QUI-1197 F4 — IA opcional en la validación de pagos. Plan:
+// odd/tasks/qui-1197-pagos-ia.md (H1-H15). Solo corre con
+// `payment_assistant_settings.enabled && ai_enabled` (apagado por defecto).
+// ---------------------------------------------------------------------------
+
+/// Una lectura de comprobante, un análisis de veracidad o una extracción de
+/// aviso con IA. Es el rastro de auditoría (H12) y el candado de idempotencia
+/// (H5): `dedup_key` se reclama ANTES de llamar a la IA.
+model payment_ai_analyses {
+  id                   Int       @id @default(autoincrement())
+  store_id             Int
+  /// `receipt_read` | `classification` | `notice_parse`
+  kind                 String    @db.VarChar(30)
+  /// H8: `read:<source>:<id>:<sha256>`, `cls:…:<notice|none>`, `notice:<id>`, `…:manual:<nonce>`.
+  dedup_key            String    @db.VarChar(200)
+  /// `order_payment` | `payment_request` (NULL en `notice_parse`).
+  source_type          String?   @db.VarChar(30)
+  source_id            Int?
+  notice_id            Int?
+  receipt_sha256       String?   @db.VarChar(64)
+  /// `pending` | `running` | `done` | `failed` | `no_balance` | `skipped`
+  status               String    @default("pending") @db.VarChar(20)
+  /// `primary` | `fallback` | `rules_only`
+  engine_path          String?   @db.VarChar(20)
+  app_key              String?   @db.VarChar(100)
+  model                String?   @db.VarChar(200)
+  /// Lectura: campos extraídos. Análisis: veredicto, comparación y señales.
+  /// Nunca la imagen ni el texto completo del comprobante.
+  result               Json?
+  /// `CONSISTENT` | `INCONSISTENT` | `FRAUD_SUSPECTED` | `INSUFFICIENT_DATA`
+  verdict              String?   @db.VarChar(30)
+  confidence           Decimal?  @db.Decimal(5, 2)
+  explanation          String?   @db.VarChar(500)
+  tokens               Int       @default(0)
+  cost_usd             Decimal?  @db.Decimal(12, 6)
+  attempts             Int       @default(0)
+  error_code           String?   @db.VarChar(60)
+  /// `true` = «Volver a analizar» (cobra de nuevo a propósito).
+  manual               Boolean   @default(false)
+  requested_by_user_id Int?
+  notified_at          DateTime? @db.Timestamptz(6)
+  completed_at         DateTime? @db.Timestamptz(6)
+  created_at           DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, dedup_key])
+  @@index([store_id, source_type, source_id, kind, created_at])
+  @@index([store_id, kind, status])
+  @@index([store_id, notice_id])
+  @@map("payment_ai_analyses")
+}
+
+/// Huella de un comprobante leído (H9): detecta el mismo archivo o el mismo
+/// número + valor en otro pago de la MISMA tienda.
+model payment_receipt_fingerprints {
+  id             Int      @id @default(autoincrement())
+  store_id       Int
+  source_type    String   @db.VarChar(30)
+  source_id      Int
+  receipt_sha256 String   @db.VarChar(64)
+  /// Referencia leída, solo A-Z0-9 en mayúsculas (NULL si no se leyó).
+  reference_norm String?  @db.VarChar(120)
+  amount         Decimal? @db.Decimal(14, 2)
+  created_at     DateTime @default(now()) @db.Timestamptz(6)
+  updated_at     DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, source_type, source_id, receipt_sha256])
+  @@index([store_id, receipt_sha256])
+  @@index([store_id, reference_norm, amount])
+  @@map("payment_receipt_fingerprints")
 }

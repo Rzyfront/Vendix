@@ -5237,6 +5237,28 @@ export const ErrorCodes = {
     devMessage:
       'RADIAN event is missing data the annex requires for its code (operation type, endorsement listID or negotiation amounts)',
   },
+  /**
+   * QUI-1188 · platform rail: 034 (aceptación tácita) only after the buyer
+   * registered 032 and 3 business days lapsed without 031/033, and only when
+   * DIAN confirms that state at registration time.
+   */
+  DIAN_EVENT_006: {
+    code: 'DIAN_EVENT_006',
+    httpStatus: 409,
+    devMessage:
+      'Tacit acceptance (034) is not allowed yet for this platform invoice (missing 032, claim/express acceptance registered, term not lapsed or DIAN state unconfirmed)',
+  },
+  /**
+   * QUI-1188 · platform rail: Vendix is the ISSUER of platform invoices, so the
+   * buyer-side events (030-033) and the negotiable-instrument family are not
+   * offered; only 034 can be registered.
+   */
+  DIAN_EVENT_007: {
+    code: 'DIAN_EVENT_007',
+    httpStatus: 422,
+    devMessage:
+      'Only the tacit acceptance (034) can be registered by Vendix on a platform invoice; 030-033 are registered by the buyer',
+  },
   DIAN_ENABLEMENT_001: {
     code: 'DIAN_ENABLEMENT_001',
     httpStatus: 412,
@@ -7580,6 +7602,10 @@ export const ErrorCodes = {
   PAYVAL_REVERT_UNSUPPORTED: { code: 'PAYVAL_REVERT_UNSUPPORTED', httpStatus: 409, devMessage: 'Los anticipos no se pueden revertir desde Pagos. Usa Solicitudes de pago.' },
   PAYVAL_REVERT_NOT_VALIDATED: { code: 'PAYVAL_REVERT_NOT_VALIDATED', httpStatus: 409, devMessage: 'Este pago no está validado desde Pagos, no hay validación que revertir.' },
   PAYVAL_REVERT_MULTI_LEG: { code: 'PAYVAL_REVERT_MULTI_LEG', httpStatus: 409, devMessage: 'La orden tiene otros pagos. Anula este pago desde la orden.' },
+  // QUI-1197 F4 — IA opcional (odd/tasks/qui-1197-pagos-ia.md).
+  PAYVAL_AI_DISABLED: { code: 'PAYVAL_AI_DISABLED', httpStatus: 409, devMessage: 'Mejorar precisión con IA está apagado en el asistente de validación.' },
+  PAYVAL_AI_NO_RECEIPT: { code: 'PAYVAL_AI_NO_RECEIPT', httpStatus: 409, devMessage: 'Este pago no tiene comprobante para analizar.' },
+  PAYVAL_AI_CONFIRM_REQUIRED: { code: 'PAYVAL_AI_CONFIRM_REQUIRED', httpStatus: 400, devMessage: 'Confirma que quieres volver a analizar: se descontará otra vez de tu saldo de IA.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },

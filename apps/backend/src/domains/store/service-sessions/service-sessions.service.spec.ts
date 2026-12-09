@@ -8,6 +8,12 @@ import { ServiceAllocationCoordinator } from '../reservations/service-allocation
 import { ALLOCATION_OF_OCCUPYING_BOOKING } from '../reservations/booking-occupancy.util';
 import { matchesWhere } from '../../../testing/prisma-where-matcher';
 
+// QUI-1192: the fulfillment matrix (QUI-999) is covered by its own specs; here a line has no destination
+// (non-restaurant store), so these tests keep checking the station rules only.
+jest.mock('../orders/utils/line-destination.loader', () => ({
+  resolveLineDestinations: jest.fn((_client: unknown, _storeId: number, items: unknown[]) => Promise.resolve(items.map(() => null))),
+}));
+
 /**
  * Paquete estaciones (cierre): the deposits double of these cases predates the deposit paid on the account. Any
  * double without the new reads behaves as a session whose deposit holds nothing on its order (the previous math).
@@ -77,6 +83,8 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
   let shippingTax: { taxRowsForCategory: jest.Mock };
 
   beforeEach(() => {
+    // QUI-1192 r1: the cancel/no-show «already served» guard has its own tests (service-sessions.delivery.spec.ts).
+    jest.spyOn(ServiceSessionsService.prototype as any, 'assertNothingServedBeforeVoid').mockResolvedValue(undefined);
     stockLevelManager = {
       reserveStock: jest.fn(),
       getDefaultLocationForProduct: jest.fn().mockResolvedValue(7),
@@ -1455,6 +1463,11 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       service_progress_events: { findMany: jest.fn().mockResolvedValue([]) },
       orders: { findFirst: jest.fn() },
       store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }) },
+      // QUI-1192: findOne reads the store industries (kitchen flow gate).
+      stores: { findFirst: jest.fn().mockResolvedValue({ industries: [] }) },
+      // D9: findOne reads why the station cannot void the account (`void_blocked_reason`); nothing served here.
+      order_items: { findFirst: jest.fn().mockResolvedValue(null) },
+      production_orders: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(),
     };
     service = new ServiceSessionsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
@@ -1469,6 +1482,83 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       prisma.service_sessions.findFirst.mockResolvedValue({ id: 21, store_id: 1, station_id: 9, order_id: null, booking_id: null, status: 'open', opened_at: start });
       prisma.service_allocations.findMany.mockResolvedValue([{ id: 5, station_id: 9, session_id: 21, state: 'in_service', start_at: start, end_at: end, created_at: start }]);
       jest.spyOn(service as any, 'buildIntakeSummary').mockResolvedValue(null);
+    });
+
+    it('QUI-1192: expone si la tienda tiene el flujo de cocina y el estado de servicio de cada línea', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 21, store_id: 1, station_id: 9, order_id: 200, booking_id: null, status: 'open', opened_at: start });
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: [], payments: [] });
+      prisma.stores.findFirst.mockResolvedValue({ industries: ['restaurant'] });
+      jest.spyOn(service as any, 'buildDepositSummary').mockResolvedValue(null);
+      jest.spyOn(service as any, 'buildChargeSummary').mockResolvedValue(null);
+      const result: any = await service.findOne(21);
+      expect(result.kitchen_enabled).toBe(true);
+      expect(prisma.stores.findFirst).toHaveBeenCalledWith({ where: { id: 1 }, select: { industries: true } });
+      const include = prisma.orders.findFirst.mock.calls[0][0].include.order_items.include;
+      expect(include.delivered_by_user).toEqual({ select: { id: true, first_name: true, last_name: true } });
+      expect(include.kitchen_ticket_items.orderBy).toEqual({ id: 'desc' });
+      expect(include.products).toEqual({ select: { product_type: true } });
+
+      prisma.stores.findFirst.mockResolvedValue({ industries: ['beauty'] });
+      expect(((await service.findOne(21)) as any).kitchen_enabled).toBe(false);
+    });
+
+    it('D9: expone por qué la estación no puede cancelar (lo servido) leyendo las líneas que ya cargó, sin consultas extra', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 21, store_id: 1, station_id: 9, order_id: 200, booking_id: null, status: 'open', opened_at: start });
+      const line = { id: 1, product_name: 'Gaseosa', cancelled_at: null, service_line_kind: null, delivered_at: new Date(), inventory_consumed_at_fire: false, kitchen_ticket_items: [], payments: [] };
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: [line], payments: [] });
+      jest.spyOn(service as any, 'buildDepositSummary').mockResolvedValue(null);
+      jest.spyOn(service as any, 'buildChargeSummary').mockResolvedValue(null);
+      const result: any = await service.findOne(21);
+      expect(result.void_blocked_reason).toBe('Gaseosa ya se entregó al cliente: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.');
+      expect(prisma.order_items.findFirst).not.toHaveBeenCalled();
+      expect(prisma.production_orders.findFirst).not.toHaveBeenCalled();
+      expect(prisma.orders.findFirst).toHaveBeenCalledTimes(1);
+
+      // The same line cancelled from the order (or the whole account cancelled) no longer blocks the station.
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: [{ ...line, cancelled_at: new Date() }], payments: [] });
+      expect(((await service.findOne(21)) as any).void_blocked_reason).toBeNull();
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'cancelled', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: [line], payments: [] });
+      expect(((await service.findOne(21)) as any).void_blocked_reason).toBeNull();
+    });
+
+    it('producción (revisión r8): marca la línea ya producida (por producto y variante) y lo da como motivo; sin líneas de producción no consulta', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 21, store_id: 1, station_id: 9, order_id: 200, booking_id: null, status: 'open', opened_at: start });
+      const base = { cancelled_at: null, service_line_kind: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [] };
+      const lines = [
+        { ...base, id: 1, product_name: 'Torta', product_id: 5, product_variant_id: null, fulfillment_destination: 'production' },
+        { ...base, id: 2, product_name: 'Torta grande', product_id: 5, product_variant_id: 8, fulfillment_destination: 'production' },
+      ];
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: lines, payments: [] });
+      prisma.production_orders.findMany.mockResolvedValue([{ product_id: 5, product_variant_id: null }]);
+      jest.spyOn(service as any, 'buildDepositSummary').mockResolvedValue(null);
+      jest.spyOn(service as any, 'buildChargeSummary').mockResolvedValue(null);
+      const result: any = await service.findOne(21);
+      expect(result.order.order_items.map((line: any) => line.produced)).toEqual([true, false]);
+      // The trash reason comes from the same function `removeItem` throws.
+      expect(result.order.order_items.map((line: any) => line.remove_blocked_reason)).toEqual(['Torta ya se produjo; no se puede quitar de la cuenta.', null]);
+      expect(result.void_blocked_reason).toBe('Producción ya terminó un pedido de esta cuenta: cobra la cuenta y finaliza la atención, o cancela lo servido desde la orden.');
+      expect(prisma.production_orders.findFirst).not.toHaveBeenCalled();
+
+      prisma.production_orders.findMany.mockClear();
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: [{ ...lines[0], fulfillment_destination: null }], payments: [] });
+      expect(((await service.findOne(21)) as any).void_blocked_reason).toBeNull();
+      expect(prisma.production_orders.findMany).not.toHaveBeenCalled();
+    });
+
+    it('revisión r11: marca el servicio con el que se abrió la atención (no se entrega); otro servicio agregado sí sigue el flujo', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 21, store_id: 1, station_id: 9, order_id: 200, booking_id: null, product_id: 5, status: 'open', opened_at: start });
+      const base = { cancelled_at: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [], fulfillment_destination: null };
+      const lines = [
+        { ...base, id: 1, product_name: 'Alquiler', product_id: 9, item_type: 'service', service_line_kind: 'rental' },
+        { ...base, id: 2, product_name: 'Lavado', product_id: 5, item_type: 'service', service_line_kind: null },
+        { ...base, id: 3, product_name: 'Lavado', product_id: 5, item_type: 'service', service_line_kind: null },
+        { ...base, id: 4, product_name: 'Gaseosa', product_id: 7, item_type: 'physical', service_line_kind: null },
+      ];
+      prisma.orders.findFirst.mockResolvedValue({ id: 200, state: 'draft', grand_total: 0, total_paid: 0, remaining_balance: 0, tip_amount: 0, users: null, order_items: lines, payments: [] });
+      jest.spyOn(service as any, 'buildDepositSummary').mockResolvedValue(null);
+      jest.spyOn(service as any, 'buildChargeSummary').mockResolvedValue(null);
+      const result: any = await service.findOne(21);
+      expect(result.order.order_items.map((line: any) => line.is_main_service)).toEqual([false, true, false, false]);
     });
 
     it('expone opened_at, planned_end_at y la próxima reserva de la misma estación (sin la propia)', async () => {
@@ -1618,6 +1708,8 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
   const balance = (received: number, applied = 0) => ({ received, applied, refunded: 0, released: 0, balance: received - applied });
 
   beforeEach(() => {
+    // QUI-1192 r1: the cancel/no-show «already served» guard has its own tests (service-sessions.delivery.spec.ts).
+    jest.spyOn(ServiceSessionsService.prototype as any, 'assertNothingServedBeforeVoid').mockResolvedValue(undefined);
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 9, roles: ['admin'], permissions: [] } as any);
     deposits = {
       balanceOf: jest.fn().mockResolvedValue(balance(0)),
@@ -1638,7 +1730,15 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
     shippingTax = { taxRowsForCategory: jest.fn().mockResolvedValue([]) };
     cashGate = { assertSessionForSales: jest.fn().mockResolvedValue(undefined) };
     moduleRef = { get: jest.fn((token: unknown) => { if (token === SessionsService) return cashGate; throw new Error('not found'); }) };
-    prisma = { $transaction: jest.fn(), service_sessions: { findFirst: jest.fn() }, orders: { findFirst: jest.fn() } };
+    prisma = {
+      $transaction: jest.fn(),
+      service_sessions: { findFirst: jest.fn() },
+      orders: { findFirst: jest.fn() },
+      stores: { findFirst: jest.fn().mockResolvedValue({ industries: [] }) },
+      // D9: findOne reads `void_blocked_reason`; nothing served in these accounts.
+      order_items: { findFirst: jest.fn().mockResolvedValue(null) },
+      production_orders: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
     service = new ServiceSessionsService(
       prisma, { push: jest.fn() } as any, { getStoreCurrency: jest.fn().mockResolvedValue('COP') } as any, {} as any, {} as any, {} as any, {} as any, {} as any,
       {} as any, {} as any, {} as any, shippingTax as any, deposits as any, orderFlow as any, events as any, moduleRef as any,
@@ -2336,7 +2436,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, store_id: 1, status: 'open', order_id: 200, settled_at: null });
       const { tx, items } = buildOrderTx([{ name: 'Cerveza', gross: 100000 }]);
       tx.service_sessions.findFirst.mockResolvedValue({ settled_at: null });
-      tx.order_items.findFirst.mockResolvedValue({ ...items[0], products: null, product_variants: null });
+      tx.order_items.findFirst.mockResolvedValue({ ...items[0], products: null, product_variants: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [] });
       jest.spyOn(service as any, 'recalcOrderTotals').mockResolvedValue({ grand_total: 0 });
       jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
       await expect(service.removeItem(30, 1)).resolves.toMatchObject({ deleted: true, itemId: 1 });
@@ -3876,8 +3976,11 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
   let deposits: any;
 
   beforeEach(() => {
+    // QUI-1192 r1: the cancel/no-show «already served» guard has its own tests (service-sessions.delivery.spec.ts).
+    jest.spyOn(ServiceSessionsService.prototype as any, 'assertNothingServedBeforeVoid').mockResolvedValue(undefined);
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 9 } as any);
-    tx = { service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
+    // D9: the money move re-checks «nothing served» under the order lock (the check itself is spied above).
+    tx = { $queryRaw: jest.fn().mockResolvedValue([{ id: 88, state: 'draft' }]), service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
     deposits = {
       balanceOf: jest.fn().mockResolvedValue({ balance: 300000 }),
       refundInTx: jest.fn().mockResolvedValue({ event: { id: 1 } }),
@@ -3892,7 +3995,11 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
       $transaction: jest.fn().mockImplementation((fn: (client: unknown) => unknown) => fn(tx)),
     };
     jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, status: 'open', order_id: 88, booking_id: null, settled_at: null });
-    jest.spyOn(service, 'runTransition').mockResolvedValue({ updated: { id: 77, status: 'cancelled' }, balancePending: 0 });
+    // D9 (review r7): the deposit decision runs inside the void transaction (`settleDepositInTx`).
+    jest.spyOn(service, 'runTransition').mockImplementation(async (_id: unknown, _dto: unknown, _pending: unknown, settleDepositInTx?: (client: unknown) => Promise<void>) => {
+      if (settleDepositInTx) await settleDepositInTx(tx);
+      return { updated: { id: 77, status: 'cancelled' }, balancePending: 0 };
+    });
     jest.spyOn(service, 'assertCashGate').mockResolvedValue(undefined);
   });
 
@@ -3907,7 +4014,7 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
     await expect(service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'credit' })).resolves.toEqual({ id: 77, status: 'cancelled' });
     expect(deposits.releaseInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ customer_id: 5, session_id: 77, request_id: 'cancel-0001:release' }));
     expect(tx.service_sessions.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 77, store_id: 1, settled_at: null } }));
-    expect(service.runTransition).toHaveBeenCalledWith(77, expect.objectContaining({ action: 'cancel' }), false);
+    expect(service.runTransition).toHaveBeenCalledWith(77, expect.objectContaining({ action: 'cancel' }), false, expect.any(Function));
   });
 
   it('refund devuelve el anticipo por el medio elegido (con caja) y cancela', async () => {
@@ -3917,20 +4024,31 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
     expect(deposits.announceRefunded).toHaveBeenCalledWith({ id: 1 });
   });
 
-  it('retain factura lo retenido como «Gastos de reserva» y luego cancela', async () => {
-    const retain = jest.spyOn(service, 'retainDepositOnCancel').mockResolvedValue(undefined);
+  it('retain factura lo retenido como «Gastos de reserva» dentro de la anulación y lo factura después', async () => {
+    service.settings = { getStoreCurrency: jest.fn().mockResolvedValue('COP') };
+    const retained = { orderId: 500, paymentsReceived: [] };
+    const retain = jest.spyOn(service, 'retainDepositInTx').mockResolvedValue(retained);
+    const after = jest.spyOn(service, 'afterDepositRetained').mockResolvedValue(undefined);
     await service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain', retain_amount: 100000 });
-    expect(retain).toHaveBeenCalledWith(1, 77, expect.objectContaining({ customer_id: 5 }), 30_000_000, expect.objectContaining({ retain_amount: 100000 }));
-    expect(retain.mock.invocationCallOrder[0]).toBeLessThan(service.runTransition.mock.invocationCallOrder[0]);
+    expect(retain).toHaveBeenCalledWith(tx, 1, 77, expect.objectContaining({ customer_id: 5 }), 30_000_000, 10_000_000, 'COP', 'cancel-0001');
+    expect(after).toHaveBeenCalledWith(77, retained, 'COP', 9);
   });
 
-  it('P3-2: un «Retener» concurrente que choca con SVC-<id>-G responde como un reintento (no 500)', async () => {
+  it('P3-2: doble clic en «Retener» (choca con SVC-<id>-G) responde con la atención ya cancelada, como un reintento (no 500)', async () => {
     service.settings = { getStoreCurrency: jest.fn().mockResolvedValue('COP') };
-    service.prisma.$transaction = jest.fn().mockRejectedValue(Object.assign(new Error('Unique constraint'), { code: 'P2002' }));
-    const emit = jest.spyOn(service, 'emitDepositPaymentReceived').mockResolvedValue(undefined);
-    const move = { store_id: 1, customer_id: 5, booking_id: null, session_id: 77, user_id: 9 };
-    await expect(service.retainDepositOnCancel(1, 77, move, 30_000_000, { request_id: 'cancel-0001' })).resolves.toBeUndefined();
-    expect(emit).not.toHaveBeenCalled();
+    service.runTransition.mockRejectedValue(Object.assign(new Error('Unique constraint'), { code: 'P2002' }));
+    const closedAt = new Date('2026-12-08T16:00:00Z');
+    service.prisma.service_sessions = { findFirst: jest.fn().mockResolvedValue({ id: 77, status: 'cancelled', closed_at: closedAt }) };
+    const after = jest.spyOn(service, 'afterDepositRetained').mockResolvedValue(undefined);
+    await expect(service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain' })).resolves.toEqual({ id: 77, status: 'cancelled', closed_at: closedAt });
+    expect(after).not.toHaveBeenCalled();
+
+    // The other request has not finished yet: a clear message, never a bare error.
+    service.prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, status: 'open', closed_at: null });
+    await expect(service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain' })).rejects.toMatchObject({
+      errorCode: 'STATION_006',
+      message: 'El anticipo se está reteniendo en otra pantalla; actualiza la atención.',
+    });
   });
 
   it('sin anticipo retenido cancela directo (no pide decisión)', async () => {

@@ -14,6 +14,7 @@ export interface OrderCancellationSnapshot {
     inventory_committed?: boolean | null;
     inventory_consumed_at_fire?: boolean | null;
     delivered_at?: Date | string | null;
+    cancelled_at?: Date | string | null;
   }>;
   payments?: ReadonlyArray<{
     state: string;
@@ -130,8 +131,11 @@ export function getCancellationBlocker(
     DELIVERED_STATES.has(order.state) ||
     !!order.delivered_at ||
     hasDeliveryMetadata(order.internal_notes) ||
+    // A line already cancelled from the order (delivery reversed with its restock/waste decision,
+    // `cancelDeliveredOrderItem`) no longer holds committed stock for the sale (D9, QUI-1192).
     (order.order_items ?? []).some(
       (item) =>
+        item.cancelled_at == null &&
         item.inventory_consumed_at_fire !== true &&
         (item.inventory_committed === true || !!item.delivered_at),
     )

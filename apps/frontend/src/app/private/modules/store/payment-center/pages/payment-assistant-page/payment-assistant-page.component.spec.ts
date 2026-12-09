@@ -8,6 +8,8 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AssistantSettings, AssistantTestResult } from '../../interfaces/payment-assistant.interface';
+import { AssistantAiUsage } from '../../interfaces/payment-ai.interface';
+import { PaymentAiService } from '../../services/payment-ai.service';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import {
@@ -40,7 +42,7 @@ const settings = (overrides: Partial<AssistantSettings> = {}): AssistantSettings
     { key: 'bbva', name: 'BBVA', status: 'coming_soon' },
     { key: 'davivienda', name: 'Davivienda', status: 'coming_soon' },
   ],
-  ai: { available: false, enabled: false },
+  ai: { available: true, enabled: false },
   mode_options: [
     { value: 'indicator', label: 'Solo indicador', available: true },
     { value: 'auto', label: 'Automático', available: false, reason: 'Disponible en una próxima versión.' },
@@ -55,6 +57,13 @@ const settings = (overrides: Partial<AssistantSettings> = {}): AssistantSettings
     min_auto_threshold: 50,
     max_auto_threshold: 100,
   },
+  ...overrides,
+});
+
+const usage = (overrides: Partial<AssistantAiUsage> = {}): AssistantAiUsage => ({
+  enabled: true,
+  balance: { allowed: true, level: 'ok', paused_until: null, message: null, tier_label: 'Pro' },
+  month: { from: '2026-12-01', receipt_reads: 12, analyses: 9, notice_parses: 3, tokens: 45_000 },
   ...overrides,
 });
 
@@ -125,9 +134,11 @@ describe('payment assistant texts (QUI-1197 F3)', () => {
 describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
   let api: jasmine.SpyObj<PaymentAssistantService>;
   let center: jasmine.SpyObj<PaymentCenterService>;
+  let aiApi: jasmine.SpyObj<PaymentAiService>;
   let toast: jasmine.SpyObj<ToastService>;
   let dialog: jasmine.SpyObj<DialogService>;
   let permissions: string[];
+  let aiUsageBlocked = false;
 
   function setup(initial: AssistantSettings) {
     api = jasmine.createSpyObj<PaymentAssistantService>('PaymentAssistantService', [
@@ -141,6 +152,14 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     api.settings.and.returnValue(of(initial));
     api.status.and.returnValue(of({ state: 'waiting_first_notice' }));
     api.gmailCode.and.returnValue(of({ available: false, code: null, expires_at: null }));
+    aiApi = jasmine.createSpyObj<PaymentAiService>('PaymentAiService', ['getAssistantAiUsage']);
+    aiApi.getAssistantAiUsage.and.returnValue(
+      of(
+        aiUsageBlocked
+          ? usage({ balance: { allowed: false, level: 'blocked', paused_until: '2026-12-20T05:00:00.000Z', message: 'Cupo agotado', tier_label: 'Pro' } })
+          : usage(),
+      ),
+    );
     center = jasmine.createSpyObj<PaymentCenterService>('PaymentCenterService', ['bankAccounts']);
     center.bankAccounts.and.returnValue(of([{ id: 3, name: 'Principal', bank_name: 'Bancolombia', last4: '4321' }]));
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'warning']);
@@ -150,6 +169,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       providers: [
         { provide: PaymentAssistantService, useValue: api },
         { provide: PaymentCenterService, useValue: center },
+        { provide: PaymentAiService, useValue: aiApi },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
         { provide: AuthFacade, useValue: { hasPermission: (p: string) => permissions.includes(p) } },
@@ -163,6 +183,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
 
   beforeEach(() => {
     permissions = ['store:payments:view', 'store:payments:validate'];
+    aiUsageBlocked = false;
   });
 
   afterEach(() => {
@@ -422,5 +443,109 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     dialog.confirm.and.resolveTo(false);
     await page.rotate();
     expect(api.rotateMailbox).toHaveBeenCalledTimes(1);
+  });
+
+  describe('AI switch, balance and usage (QUI-1197 F4)', () => {
+    it('the AI switch is a real toggle bound to ai_enabled and saved at once', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      const page = fixture.componentInstance;
+      expect(page.aiCtrl.disabled).toBeFalse();
+      expect(page.aiCtrl.value).toBeFalse();
+      api.update.and.returnValue(of(settings({ enabled: true, ai: { available: true, enabled: true } })));
+      page.aiCtrl.setValue(true);
+
+      await page.onAiToggle(true);
+
+      expect(api.update).toHaveBeenCalledOnceWith({ ai_enabled: true });
+      expect(page.aiCtrl.value).toBeTrue();
+      expect(toast.success).toHaveBeenCalledWith('IA activada');
+      // The usage is read again after the change.
+      expect(aiApi.getAssistantAiUsage).toHaveBeenCalledTimes(2);
+    });
+
+    it('a failed save puts the AI switch back and tells the person', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      const page = fixture.componentInstance;
+      api.update.and.returnValue(throwError(() => ({ error: { message: 'Sin conexión' } })));
+      page.aiCtrl.setValue(true);
+
+      await page.onAiToggle(true);
+
+      expect(page.aiCtrl.value).toBeFalse();
+      expect(toast.error).toHaveBeenCalled();
+    });
+
+    it('the AI switch is disabled with the assistant off', async () => {
+      const off = setup(settings({ enabled: false }));
+      await flush();
+      expect(off.componentInstance.aiCtrl.disabled).toBeTrue();
+      await off.componentInstance.onAiToggle(true);
+      expect(api.update).not.toHaveBeenCalled();
+    });
+
+    it('the AI switch is disabled without the validate permission', async () => {
+      permissions = ['store:payments:view'];
+      const readOnly = setup(settings({ enabled: true }));
+      await flush();
+      expect(readOnly.componentInstance.aiCtrl.disabled).toBeTrue();
+      await readOnly.componentInstance.onAiToggle(true);
+      expect(api.update).not.toHaveBeenCalled();
+    });
+
+    it('shows the usage card with the balance and the month counters', async () => {
+      const fixture = setup(settings({ enabled: true, ai: { available: true, enabled: true } }));
+      await flush();
+      fixture.detectChanges();
+      const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+      expect(aiApi.getAssistantAiUsage).toHaveBeenCalledTimes(1);
+      expect(text).toContain('Saldo y consumo de IA');
+      expect(text).toContain('Con saldo');
+      expect(text).toContain('Plan: Pro');
+      expect(text).toContain('Lecturas de comprobantes');
+      expect(text).toContain('45.000');
+      expect(text).not.toContain('Sin saldo de IA');
+      expect(text).not.toContain('próximamente');
+    });
+
+    it('without balance it warns and offers «Mejorar plan»', async () => {
+      aiUsageBlocked = true;
+      const fixture = setup(settings({ enabled: true, ai: { available: true, enabled: true } }));
+      await flush();
+      const page = fixture.componentInstance;
+      fixture.detectChanges();
+      const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+      expect(page.aiNoBalance()).toBeTrue();
+      expect(text).toContain('Sin saldo de IA: el asistente sigue solo con reglas');
+      expect(text).toContain('Mejorar plan');
+      expect(text).toContain('Pausado');
+    });
+
+    it('the usage card shows a retryable error when the balance cannot be read', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      const page = fixture.componentInstance;
+      aiApi.getAssistantAiUsage.and.returnValue(throwError(() => ({ error: { message: 'Fallo' } })));
+
+      await page.loadAiUsage();
+
+      expect(page.aiUsage()).toBeNull();
+      expect(page.aiUsageError()).toBeTruthy();
+    });
+
+    it('the privacy text explains what the AI reads, keeps and spends', async () => {
+      const fixture = setup(settings({ enabled: true }));
+      await flush();
+      fixture.detectChanges();
+      const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+      expect(text).toContain('comprobante que sube el cliente');
+      expect(text).toContain('huella del');
+      expect(text).toContain('gasta saldo de IA');
+      expect(text).toContain('nunca valida un pago por sí sola');
+    });
   });
 });

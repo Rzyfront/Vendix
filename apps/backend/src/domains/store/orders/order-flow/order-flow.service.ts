@@ -1,5 +1,6 @@
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
 import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf, hasLiveDepositAdvance } from './utils/deposit-advance-guard.util';
+import { ORDER_ITEM_CANCELLED_EVENT, OrderItemCancelledEvent } from './order-item-cancelled.event';
 import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
@@ -456,6 +457,23 @@ const UNLINKED_SALE_NOTES_PREFIX = 'Desvinculado del pago #';
 @Injectable()
 export class OrderFlowService {
   private readonly logger = new Logger(OrderFlowService.name);
+
+  /**
+   * D9 (QUI-1192): post-commit signal that a line of this order was cancelled,
+   * so the screens showing the account (station attention) follow it live.
+   * Never fails the already-committed cancellation.
+   */
+  private announceItemCancelled(event: OrderItemCancelledEvent): void {
+    try {
+      this.eventEmitter?.emit?.(ORDER_ITEM_CANCELLED_EVENT, event);
+    } catch (error) {
+      this.logger.warn(
+        `order.item_cancelled notice failed for order #${event.order_id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -5871,6 +5889,30 @@ export class OrderFlowService {
       const stockEvents: Array<() => void> = [];
 
       await this.prisma.$transaction(async (tx) => {
+        // QUI-1192 (review r8): the delivery serializes with the order
+        // lifecycle (cancel, a station voiding its account) on the same row
+        // lock; under it the order must still accept deliveries and the line
+        // must still be live, so a void that won the race is never followed
+        // by a delivery stamp and a void that lost it sees the delivery.
+        // Lock order: order → payments (`lockOrderLifecycle`) → stock
+        // (`commitOrderLines` below), the same as cancel and fire.
+        const locked = await lockOrderLifecycle(tx, orderId, order.store_id);
+        if (!canDeliverItem({ order_state: locked.state, delivered_at: null, item_type: null }).enabled) {
+          throw new VendixHttpException(
+            ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
+            `No se puede marcar como entregado un ítem de una orden en estado '${locked.state}'.`,
+          );
+        }
+        const live = await tx.order_items.findFirst({
+          where: { id: orderItemId, order_id: orderId },
+          select: { cancelled_at: true },
+        });
+        if (!live || live.cancelled_at) {
+          throw new VendixHttpException(
+            ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
+            `"${item.product_name}" se canceló; ya no se puede entregar.`,
+          );
+        }
         const policy = await this.stockValidator?.resolveInventoryPolicy(
           (order as any).store_id,
           tx,
@@ -6526,6 +6568,8 @@ export class OrderFlowService {
     //     dejar entregados todos los ítems activos → la orden pasa a
     //     `delivered` (solo desde `processing`, nunca a domicilio).
     await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
+    // D9 (QUI-1192): post-commit signal for the screens that show this account (station attention).
+    this.announceItemCancelled({ store_id: order.store_id, order_id: orderId, order_item_id: orderItemId });
 
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `deliverOrderItem`).
@@ -7406,6 +7450,8 @@ export class OrderFlowService {
     this.logger.log(
       `Order item delivery reversed: order=${orderId} item=${orderItemId} destination=${destination}`,
     );
+    // D9 (QUI-1192): post-commit signal for the screens that show this account (station attention).
+    this.announceItemCancelled({ store_id: order.store_id, order_id: orderId, order_item_id: orderItemId });
 
     return this.getOrder(orderId);
   }

@@ -1,31 +1,25 @@
 /**
- * PlatformDianEventsService — registro y listado de eventos RADIAN del riel
- * plataforma.
+ * PlatformDianEventsService — eventos RADIAN de las facturas de plataforma
+ * (QUI-1188).
  *
- * ## Por qué servicio paralelo y no delegación a DianEventsService tienda
+ * ## Dónde viven los datos
  *
- * `DianEventsService` usa `StorePrismaService.invoices.findFirst` que el
- * scoping extension decora con `store_id` del contexto JWT. Para
- * plataforma, sintetizar `store_id: undefined` haría que Prisma OMITA el
- * filtro (mismo problema IDOR que C.3 con el delivery). Mismo argumento
- * que `PlatformDeliveryService` y `PlatformCreditNotesService`.
+ * Una factura de plataforma es una fila de `fiscal_transmissions`
+ * (`source_type='platform_invoice'`), no de `invoices`; por eso sus eventos van
+ * en `platform_dian_events`, ligada a la transmisión. `dian_document_events`
+ * y `DianEventsService` (riel tienda) no se tocan.
  *
- * Slice C.4 mínimo viable:
- * - valida el código del evento contra el mismo catálogo del riel tienda
- *   (`SUPPORTED_EVENT_CODES` del módulo tienda, mismo import)
- * - valida que la factura existe y pertenece a la organización plataforma
- * - valida status='accepted' y CUFE presente (mismo invariante que el
- *   servicio tienda: un evento RADIAN referencia el documento por CUFE)
- * - valida unicidad: no se registra un evento del mismo código ya aceptado
- *   para la misma factura (DIAN_EVENT_003)
- * - persiste la fila en `dian_document_events` con `status='pending'`
- *   (la pieza de transmisión SOAP al proveedor DIAN es C.4.5 — siguiente
- *   slice, mismo patrón que la nota del delivery C.3.5)
+ * ## Qué puede hacer Vendix (decisión de alcance)
  *
- * El armado del UBL `ApplicationResponse` y la llamada al provider SOAP
- * viven en el riel tienda (`services/dian-events.service.ts:300+`); el
- * plan lo cubre el slice C.4.5 — verificable por live curl cuando la DB
- * vuelva.
+ * Vendix es el EMISOR. Los eventos 030/031/032/033 los registra el comercio
+ * (receptor), así que aquí solo se:
+ *  - CONSULTAN en la DIAN (`GetStatusEvent`) y se guardan (`source='dian_sync'`);
+ *  - registra el 034 «aceptación tácita» (`source='vendix'`) cuando las reglas
+ *    de `platform-radian.rules.ts` lo permiten, reconfirmando antes en la DIAN
+ *    que no haya reclamo ni aceptación expresa.
+ *
+ * Solo facturas de venta aceptadas con CUFE: notas y documentos soporte de
+ * plataforma no admiten eventos.
  */
 import { Injectable, Logger } from '@nestjs/common';
 
@@ -33,48 +27,157 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
-
-import { RegisterDianEventDto } from '../../../store/invoicing/dto/register-dian-event.dto';
-import { assertSupportedEventCode } from '../../../store/invoicing/services/dian-events.service';
-import { DianDirectProvider } from '../../../store/invoicing/providers/dian-direct/dian-direct.provider';
+import { PLATFORM_TIMEZONE } from '../../../../common/constants/platform-fiscal.constants';
+import { localDateString } from '../../../../common/utils/store-timezone.util';
 import { onlyDigits } from '../../../../common/utils/nit.util';
-import { PLATFORM_NOTE_SOURCE_TYPES } from './platform-note.helpers';
+
+import { DianDirectProvider } from '../../../store/invoicing/providers/dian-direct/dian-direct.provider';
 import { DIAN_ID_TYPES } from '../../../store/invoicing/providers/dian-direct/constants/dian-document-types';
 import {
   DIAN_EVENT_CODES,
-  DIAN_EVENT_OPERATION_CODES,
-  DIAN_EVENT_OPERATION_LABELS,
-  DIAN_EVENT_REQUIRED_NEGOTIATION_FIELDS,
-  DIAN_ENDORSEMENT_EVENT_CODES,
-  DIAN_ENDORSEMENT_LIST_IDS,
   DIAN_EVENT_LABELS,
-  DianEventCode,
 } from '../../../store/invoicing/providers/dian-direct/constants/dian-endpoints';
+import { DianEventParty } from '../../../store/invoicing/providers/dian-direct/xml/ubl-application-response.builder';
+import { PLATFORM_NOTE_SOURCE_TYPES } from './platform-note.helpers';
 import {
-  DianEventDetails,
-  DianEventParty,
-} from '../../../store/invoicing/providers/dian-direct/xml/ubl-application-response.builder';
+  deriveRadianStatus,
+  PlatformRadianStatus,
+  tacitAcceptanceEligibility,
+  TacitAcceptanceEligibility,
+} from './platform-radian.rules';
 
-/** Event statuses persisted in `dian_document_events.status`. */
-export const DIAN_EVENT_STATUS = {
+/** Statuses persisted in `platform_dian_events.status`. */
+export const PLATFORM_DIAN_EVENT_STATUS = {
   PENDING: 'pending',
   ACCEPTED: 'accepted',
   REJECTED: 'rejected',
   ERROR: 'error',
 } as const;
 
+/** `platform_dian_events.source`. */
+export const PLATFORM_DIAN_EVENT_SOURCE = {
+  /** Read from DIAN: registered by the buyer. */
+  DIAN_SYNC: 'dian_sync',
+  /** Issued by Vendix (034). */
+  VENDIX: 'vendix',
+} as const;
+
+const PLATFORM_INVOICE_SOURCE = 'platform_invoice';
+
 /**
- * Codes generated from OUR side of the referenced document (the tenant is the
- * emisor), as opposed to the ones a buyer performs. Mirrors the constant in
- * `DianEventsService` (services/dian-events.service.ts:45).
+ * Events this card tracks: the acceptance cycle 030-034. Each happens at most
+ * once per invoice, which is what the (transmission, event_code) unique key
+ * assumes. Repeatable RADIAN events (endorsements 037-039, limitations…) do not
+ * apply to platform invoices — they are not traded — and are not stored.
  */
-const CUSTOMER_GENERATED_EVENTS: readonly string[] = [
-  DIAN_EVENT_CODES.ACKNOWLEDGEMENT,
-  DIAN_EVENT_CODES.CLAIM,
-  DIAN_EVENT_CODES.GOODS_RECEIVED,
-  DIAN_EVENT_CODES.EXPRESS_ACCEPTANCE,
-  DIAN_EVENT_CODES.ECONOMIC_RIGHTS_TRANSFER_PAYMENT,
-];
+const ACCEPTANCE_CYCLE_CODES = new Set(['030', '031', '032', '033', '034']);
+
+/** DIAN `StatusCode` of an answered, successful query. */
+const DIAN_STATUS_OK = '00';
+
+/**
+ * A `pending` 034 older than this is an attempt that never finished (process
+ * died mid-flight); a retry may take it over. Younger ones are in flight.
+ */
+const STALE_PENDING_MS = 5 * 60 * 1000;
+
+/**
+ * `cbc:Note` of the 034 (Anexo técnico RADIAN, Res. 000085/2022): the issuer's
+ * sworn statement that the buyer neither accepted nor rejected the invoice within
+ * the legal term after the receipt (032).
+ */
+export function tacitAcceptanceNote(args: {
+  receipt_date: string;
+  buyer_name: string;
+  buyer_id: string;
+}): string {
+  return (
+    'Manifiesto bajo la gravedad de juramento que transcurridos 3 días hábiles ' +
+    `contados desde la creación del Recibo de bienes y servicios ${args.receipt_date} ` +
+    `el adquirente ${args.buyer_name} identificado con NIT ${args.buyer_id} ` +
+    'no manifestó expresamente la aceptación o rechazo de la referida factura en el término establecido.'
+  );
+}
+
+/** `StatusCode` values that are not a DIAN verdict (transport or parse outcome). */
+const NO_VERDICT_STATUS_CODES = new Set([
+  'unknown',
+  'PARSE_ERROR',
+  'TIMEOUT',
+  'NETWORK_ERROR',
+  'DIAN_UNAVAILABLE',
+]);
+
+/**
+ * True only when DIAN answered the 034 with a verdict: a SOAP envelope with a
+ * real `StatusCode`. Presence of text alone proves nothing (a timeout yields
+ * status 'unknown' and an empty response).
+ */
+export function hasDianVerdict(
+  result: { status_code?: string | null; response_xml?: string | null } | null,
+): boolean {
+  const status_code = result?.status_code?.trim();
+  return (
+    Boolean(result?.response_xml?.includes('Envelope')) &&
+    Boolean(status_code) &&
+    !NO_VERDICT_STATUS_CODES.has(status_code as string)
+  );
+}
+
+const EVENT_SELECT = {
+  id: true,
+  event_code: true,
+  source: true,
+  event_number: true,
+  cude: true,
+  referenced_cufe: true,
+  status: true,
+  event_date: true,
+  dian_status_code: true,
+  dian_status_message: true,
+  issued_at: true,
+  synced_at: true,
+  created_at: true,
+} as const;
+
+export interface PlatformDianEventRow {
+  id: number;
+  event_code: string;
+  source: string;
+  event_number: string | null;
+  cude: string | null;
+  referenced_cufe: string | null;
+  status: string;
+  event_date: Date | null;
+  dian_status_code: string | null;
+  dian_status_message: string | null;
+  issued_at: Date | null;
+  synced_at: Date | null;
+  created_at: Date | null;
+}
+
+export interface PlatformRadianSummary {
+  invoice_id: number;
+  document_number: string;
+  cufe: string;
+  status: PlatformRadianStatus;
+  events: PlatformDianEventRow[];
+  last_synced_at: Date | null;
+  tacit_acceptance: TacitAcceptanceEligibility;
+}
+
+export interface PlatformRadianSyncResult extends PlatformRadianSummary {
+  sync: { success: boolean; status_code: string; message: string };
+}
+
+interface AcceptedPlatformInvoice {
+  id: number;
+  organization_id: number;
+  document_number: string;
+  cufe: string;
+  sent_at: Date | null;
+  created_at: Date | null;
+}
 
 @Injectable()
 export class PlatformDianEventsService {
@@ -86,482 +189,496 @@ export class PlatformDianEventsService {
     private readonly dianProvider: DianDirectProvider,
   ) {}
 
+  /** Events stored for a platform invoice, newest first. */
+  async listEvents(invoice_id: number): Promise<PlatformDianEventRow[]> {
+    const invoice = await this.loadAcceptedInvoice(invoice_id);
+    return this.loadEvents(invoice.id);
+  }
+
+  /** Card state: acceptance status, history and whether 034 is possible. */
+  async getSummary(invoice_id: number): Promise<PlatformRadianSummary> {
+    const invoice = await this.loadAcceptedInvoice(invoice_id);
+    return this.buildSummary(invoice);
+  }
+
   /**
-   * Registra un evento RADIAN contra una factura plataforma y lo transmite
-   * al proveedor DIAN via SOAP (SendEventUpdateStatus), actualizando la
-   * fila de `pending` a `accepted`/`rejected`/`error`.
-   *
-   * Flujo espejo de `DianEventsService.register()` del riel tienda:
-   *  1. valida código (mismo catálogo), operation_code y details ANTES de
-   *     tocar la DB (mismo ERR-05/ERR-02 que tienda)
-   *  2. carga factura con `withoutScope()` + `organization_id` plataforma
-   *     (mismo invariante IDOR que C.3/C.4)
-   *  3. valida status='accepted' con CUFE y unicidad DIAN_EVENT_003
-   *  4. reutiliza una fila previa pendiente/rejected del mismo código para
-   *     conservar el consecutivo (mismo patrón que tienda: reuse existing_attempt)
-   *  5. persiste `pending` ANTES de transmitir (evidencia no se pierde si DIAN cae)
-   *  6. sintetiza `RequestContext` plataforma (`organization_id` + `store_id: undefined`)
-   *     para que `DianDirectProvider.loadConfig()` resuelva la entidad fiscal
-   *     consolidada (mismo camino que `PlatformCreditNotesService` con
-   *     `RequestContextService.run()`)
-   *  7. llama `DianDirectProvider.sendDocumentEvent()` (mismo builder UBL
-   *     `ApplicationResponse`, misma CUDE con software PIN, mismo SOAP
-   *     `SendEventUpdateStatus`)
-   *  8. actualiza la fila con `dian_status_code`, `response_xml`, `cude`,
-   *     `issued_at` y `status=accepted/rejected/error`
+   * «Actualizar desde la DIAN»: reads the events DIAN holds for the CUFE and
+   * upserts them. A failed query keeps what was stored and reports why.
+   */
+  async syncFromDian(invoice_id: number): Promise<PlatformRadianSyncResult> {
+    const invoice = await this.loadAcceptedInvoice(invoice_id);
+    const sync = await this.pullFromDian(invoice);
+    const summary = await this.buildSummary(invoice);
+    // A successful query with no events leaves no row to carry `synced_at`; the
+    // answer still is "DIAN was consulted now".
+    const last_synced_at = sync.success ? new Date() : summary.last_synced_at;
+    return { ...summary, last_synced_at, sync };
+  }
+
+  /**
+   * Registers an event issued by Vendix. Only 034 (aceptación tácita): the
+   * reception events are acts of the buyer.
    */
   async registerEvent(
     invoice_id: number,
-    input: RegisterDianEventDto,
-  ): Promise<{ id: number; status: string; cude?: string | null }> {
-    // 1. Validar código contra el catálogo compartido del riel tienda.
-    const event_code = assertSupportedEventCode(input.event_code);
-
-    // 1b. Validar operation_code y details ANTES de tocar la DB — mismo orden
-    //     que `DianEventsService.register()` (líneas 137-141): un input inválido
-    //     no debe dejar rastro ni gastar consecutivo.
-    const operation_code = this.assertOperationCode(event_code, input.operation_code);
-    const details = this.buildEventDetails(event_code, input);
-
-    // 2. Resolver ámbito plataforma.
-    const ctx = await this.platformOrg.requirePlatformContext();
-    const platformOrgId = ctx.organization_id;
-
-    // 3. Cargar factura (sin scoping para evitar IDOR cross-tenant). Se
-    //    traen los mismos campos que `DianEventsService.loadInvoiceOrThrow()`
-    //    para poder armar `DianEventParty` y `referenced_document_date`.
-    const invoice = await this.prisma.withoutScope().invoices.findFirst({
-      where: { id: invoice_id, organization_id: platformOrgId },
-      select: {
-        id: true,
-        invoice_number: true,
-        status: true,
-        cufe: true,
-        issue_date: true,
-        customer_name: true,
-        customer_tax_id: true,
-        supplier: {
-          select: {
-            name: true,
-            tax_id: true,
-            document_type: true,
-            verification_digit: true,
-          },
-        },
-      },
-    });
-    if (!invoice) {
-      return this.throwInvoiceNotFound(invoice_id, platformOrgId);
-    }
-
-    // 4. Validar status='accepted' con CUFE — el evento referencia el doc
-    //    por CUFE en el catálogo DIAN; sin factura aceptada la referencia
-    //    no existe y DIAN rechaza con error oscuro.
-    if (invoice.status !== 'accepted' || !invoice.cufe) {
+    input: { event_code?: string; description?: string },
+  ): Promise<PlatformDianEventRow> {
+    const event_code = String(input?.event_code ?? '').trim();
+    if (event_code !== DIAN_EVENT_CODES.TACIT_ACCEPTANCE) {
       throw new VendixHttpException(
-        ErrorCodes.DIAN_EVENT_001,
-        `La factura ${invoice.invoice_number} no está aceptada por la DIAN o no tiene CUFE; no se puede registrar el evento ${event_code}.`,
-        {
-          invoice_id,
-          invoice_status: invoice.status,
-          has_cufe: Boolean(invoice.cufe),
-          event_code,
-        },
+        ErrorCodes.DIAN_EVENT_007,
+        `En las facturas de plataforma Vendix es el emisor: el evento ${event_code || '(vacío)'} lo registra el comercio. Vendix solo registra la aceptación tácita (034).`,
+        { invoice_id, event_code, allowed: [DIAN_EVENT_CODES.TACIT_ACCEPTANCE] },
       );
     }
 
-    // 4b. A.1 CP-facturacion-fixes: los borradores pueden nacer sin número. Una factura
-    // aceptada siempre lo tiene (validate() lo asigna), pero el tipo ya no lo garantiza:
-    // fallo explícito en vez de propagar null al SOAP. Se captura en local porque el
-    // narrowing de propiedades no cruza el closure de `RequestContextService.run`.
-    if (!invoice.invoice_number) {
+    const invoice = await this.loadAcceptedInvoice(invoice_id);
+
+    // The buyer may have claimed since the last sync: confirm with DIAN first.
+    // Only an answered query with DIAN's OK verdict counts as a confirmation
+    // (`pullFromDian` reports any other StatusCode as a failure).
+    const sync = await this.pullFromDian(invoice);
+    if (!sync.success) {
       throw new VendixHttpException(
-        ErrorCodes.DIAN_EVENT_001,
-        `La factura ${invoice_id} está aceptada pero no tiene consecutivo asignado; no se puede referenciar el evento ${event_code}.`,
-        { invoice_id, event_code },
+        ErrorCodes.DIAN_EVENT_006,
+        `No se pudo confirmar en la DIAN el estado de la factura ${invoice.document_number} (${sync.message}); la aceptación tácita no se registra sin esa confirmación.`,
+        { invoice_id, status_code: sync.status_code },
       );
     }
-    const invoice_number = invoice.invoice_number;
 
-    // 5. Validar unicidad: un evento ya aceptado para el mismo código
-    //    no se vuelve a registrar (mismo invariante que el riel tienda).
-    const already = await this.prisma
-      .withoutScope()
-      .dian_document_events.findFirst({
-        where: {
-          invoice_id,
-          event_code,
-          status: 'accepted',
-        },
-        select: { id: true, cude: true },
-      });
+    const events = await this.loadEvents(invoice.id);
+    const already = events.find(
+      (e) => e.event_code === event_code && e.status === PLATFORM_DIAN_EVENT_STATUS.ACCEPTED,
+    );
     if (already) {
       throw new VendixHttpException(
         ErrorCodes.DIAN_EVENT_003,
-        `El evento ${event_code} ya fue aceptado para esta factura (cude=${already.cude}).`,
-        { invoice_id, event_code, cude: already.cude },
+        `El evento ${event_code} (${DIAN_EVENT_LABELS[event_code]}) ya fue aceptado para la factura ${invoice.document_number}.`,
+        { invoice_id, event_code, existing_event_id: already.id, existing_cude: already.cude },
       );
     }
 
-    // 6. Reutilizar una fila previa del mismo código (pending/rejected/error)
-    //    para que el consecutivo y la CUDE se mantengan estables entre reintentos
-    //    — mismo patrón que `DianEventsService.register()` línea 194+.
-    const existing_attempt = await this.prisma
-      .withoutScope()
-      .dian_document_events.findFirst({
-        where: { invoice_id, event_code },
-        orderBy: { id: 'asc' },
-        select: { id: true },
-      });
+    const today = localDateString(new Date(), PLATFORM_TIMEZONE);
+    const eligibility = tacitAcceptanceEligibility(events, today);
+    if (!eligibility.allowed) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_EVENT_006,
+        eligibility.reason ?? 'La aceptación tácita todavía no procede.',
+        { invoice_id, event_code, available_from: eligibility.available_from },
+      );
+    }
 
-    const event_row =
-      existing_attempt ??
-      (await this.prisma.withoutScope().dian_document_events.create({
-        data: {
-          organization_id: platformOrgId,
-          store_id: null,
-          invoice_id,
-          dian_configuration_id: null,
-          event_code,
-          referenced_cufe: invoice.cufe,
-          status: 'pending',
-        },
-        select: { id: true, status: true },
-      }));
-
-    const event_number = String(event_row.id);
-    const issue_date = this.dateOnly(new Date());
-    const referenced_date = this.dateOnly(invoice.issue_date as Date);
-
-    this.logger.log(
-      `Platform RADIAN event ${existing_attempt ? 'retry' : 'queued'}: invoice=${invoice.invoice_number} code=${event_code} id=${event_row.id} event_number=${event_number}`,
+    // Data the XML needs, before any row exists: a document without them must
+    // not leave a pending event behind.
+    const customer = await this.loadCustomerParty(invoice.id);
+    const referenced_date = await this.loadReferencedDate(invoice);
+    const receipt = events.find(
+      (e) =>
+        e.event_code === DIAN_EVENT_CODES.GOODS_RECEIVED &&
+        e.status === PLATFORM_DIAN_EVENT_STATUS.ACCEPTED,
     );
+    const note = tacitAcceptanceNote({
+      receipt_date: receipt?.event_date ? receipt.event_date.toISOString().slice(0, 10) : '',
+      buyer_name: customer.legal_name,
+      buyer_id: customer.document_dv
+        ? `${customer.document_number}-${customer.document_dv}`
+        : customer.document_number,
+    });
 
-    // 7. Transmitir via SOAP. Se sintetiza el RequestContext plataforma para
-    //    que `DianDirectProvider.loadConfig()` resuelva la entidad fiscal
-    //    consolidada (ORGANIZATION scope, store_id NULL) — mismo truco que
-    //    `PlatformCreditNotesService` con `RequestContextService.run()`.
-    let providerResult: Awaited<ReturnType<DianDirectProvider['sendDocumentEvent']>> | null =
-      null;
-    let transmitError: unknown = null;
+    // Row BEFORE transmitting: its id is the event consecutive, and a retry of a
+    // failed attempt reuses it so the CUDE stays stable. Claiming the row is
+    // atomic so two simultaneous clicks never transmit twice.
+    const previous = events.find((e) => e.event_code === event_code);
+    const row = previous
+      ? await this.claimForRetry(previous, invoice, event_code)
+      : await this.createPending(invoice, event_code);
+    const event_number = String(row.id);
 
+    let result: Awaited<ReturnType<DianDirectProvider['sendDocumentEvent']>> | null = null;
+    let failure: string | null = null;
     try {
-      providerResult = await RequestContextService.run(
-        {
-          user_id: 0,
-          organization_id: platformOrgId,
-          store_id: undefined,
-          is_super_admin: true,
-          is_owner: false,
-          app_type: 'VENDIX_ADMIN',
-          roles: ['SUPER_ADMIN'],
-          permissions: ['superadmin:fiscal:invoicing'],
-          request_id: `platform-dian-event-${invoice_id}-${event_code}-${Date.now()}`,
-        },
-        () =>
-          this.dianProvider.sendDocumentEvent({
-            event_code,
-            operation_code,
-            details,
-            event_number,
-            generated_by: CUSTOMER_GENERATED_EVENTS.includes(event_code)
-              ? 'customer'
-              : 'issuer',
-            referenced_document_number: invoice_number,
-            referenced_document_key: invoice.cufe as string,
-            referenced_document_date: referenced_date,
-            customer: this.buildCustomerParty(invoice),
-            issue_date,
-            description: (input as any).description,
-          }),
+      result = await this.runAsPlatform(invoice, `034-${row.id}`, () =>
+        this.dianProvider.sendDocumentEvent({
+          event_code: DIAN_EVENT_CODES.TACIT_ACCEPTANCE,
+          event_number,
+          generated_by: 'issuer',
+          referenced_document_number: invoice.document_number,
+          referenced_document_key: invoice.cufe,
+          referenced_document_date: referenced_date,
+          customer,
+          issue_date: today,
+          description: input.description,
+          note,
+        }),
       );
     } catch (error) {
-      transmitError = error;
+      failure = error instanceof Error ? error.message : String(error);
       this.logger.error(
-        `Platform RADIAN event transmit failed before SOAP (invoice=${invoice.invoice_number} code=${event_code} id=${event_row.id}): ${error instanceof Error ? error.message : String(error)}`,
+        `Platform RADIAN 034 failed before SOAP (transmission=${invoice.id} event=${row.id}): ${failure}`,
       );
     }
 
-    // Si el provider lanzó fuera de su try interno (ej. loadConfig sin config
-    // activa), no hay result: se persiste como error con el mensaje.
-    if (transmitError && !providerResult) {
-      const message =
-        transmitError instanceof Error ? transmitError.message : String(transmitError);
-      // Si es un VendixHttpException con errorCode conocido (ej. DIAN_EVENT_005
-      // ya validado arriba no debería llegar aquí, pero DIAN_EVENT_004 sí podría
-      // si el resolver se usara), lo re-lanzamos después de persistir error.
-      const isVendixError =
-        transmitError instanceof VendixHttpException &&
-        (transmitError as any).errorCode?.code === ErrorCodes.DIAN_EVENT_004?.code;
+    // "Rejected" only when DIAN actually answered with a verdict. On a timeout,
+    // network error or DIAN outage the SOAP client does not throw: it returns an
+    // empty raw response that `sendDocumentEvent` parses to status 'unknown'
+    // (likewise a SOAP fault carries no StatusCode). The outcome is then unknown
+    // — DIAN may have registered it — so it is an `error`; a retry syncs first
+    // and picks up a 034 DIAN did register.
+    const dian_answered = hasDianVerdict(result);
+    const status = result?.success
+      ? PLATFORM_DIAN_EVENT_STATUS.ACCEPTED
+      : dian_answered
+        ? PLATFORM_DIAN_EVENT_STATUS.REJECTED
+        : PLATFORM_DIAN_EVENT_STATUS.ERROR;
+    const status_message =
+      result?.success || dian_answered
+        ? (result?.message ?? null)
+        : `Sin veredicto de la DIAN (${failure ?? result?.message ?? 'sin respuesta'}): el resultado del envío es desconocido. Al reintentar se consulta primero la DIAN.`;
+    const now = new Date();
 
-      const persistedError = await this.prisma
-        .withoutScope()
-        .dian_document_events.update({
-          where: { id: event_row.id },
-          data: {
-            event_number,
-            cude: null,
-            referenced_cufe: invoice.cufe,
-            status: DIAN_EVENT_STATUS.ERROR,
-            dian_status_code: null,
-            dian_status_message: message,
-            request_xml: null,
-            response_xml: null,
-            issued_at: null,
-            updated_at: new Date(),
-          },
-          select: { id: true, status: true, cude: true },
-        });
-
-      if (isVendixError) {
-        throw transmitError;
-      }
-
-      this.logger.log(
-        `Platform RADIAN event ${event_code} for invoice #${invoice_id} (${invoice.invoice_number}): error (id=${event_row.id}) ${message}`,
-      );
-
-      return persistedError as { id: number; status: string; cude: string | null };
-    }
-
-    // 8. Mapear resultado del provider a estado persistido — mismo criterio que
-    //    `DianEventsService.register()` líneas 234-238: success → accepted,
-    //    con errores → rejected, sin errores pero no success → error.
-    const result = providerResult!;
-    const status = result.success
-      ? DIAN_EVENT_STATUS.ACCEPTED
-      : result.errors.length > 0
-        ? DIAN_EVENT_STATUS.REJECTED
-        : DIAN_EVENT_STATUS.ERROR;
-
-    const persisted = await this.prisma.withoutScope().dian_document_events.update({
-      where: { id: event_row.id },
+    const persisted = await this.prisma.withoutScope().platform_dian_events.update({
+      where: { id: row.id },
       data: {
-        dian_configuration_id: result.dian_configuration_id,
+        dian_configuration_id: result?.dian_configuration_id ?? null,
         event_number,
-        cude: result.cude,
+        cude: result?.cude ?? null,
         referenced_cufe: invoice.cufe,
         status,
-        dian_status_code: result.status_code ?? null,
-        dian_status_message: result.message ?? null,
-        request_xml: result.request_xml,
-        response_xml: result.response_xml ?? null,
-        issued_at: result.success ? new Date() : null,
-        updated_at: new Date(),
+        event_date: result?.success ? new Date(`${today}T00:00:00.000Z`) : null,
+        dian_status_code: result?.status_code ?? null,
+        dian_status_message: status_message,
+        request_xml: result?.request_xml ?? null,
+        response_xml: result?.response_xml ?? null,
+        issued_at: result?.success ? now : null,
+        updated_at: now,
       },
-      select: { id: true, status: true, cude: true, event_number: true },
+      select: EVENT_SELECT,
     });
 
     this.logger.log(
-      `Platform RADIAN event ${event_code} for invoice #${invoice_id} (${invoice.invoice_number}): ${status} (CUDE ${result.cude} id=${event_row.id})`,
+      `Platform RADIAN 034 for transmission #${invoice.id} (${invoice.document_number}): ${status} (CUDE ${persisted.cude ?? '-'})`,
     );
+    return persisted;
+  }
 
-    return persisted as { id: number; status: string; cude: string | null };
+  // ─── Private helpers ────────────────────────────────────────────────────
+
+  /** New `pending` 034 row. A concurrent creation (unique key) is a 409. */
+  private async createPending(
+    invoice: AcceptedPlatformInvoice,
+    event_code: string,
+  ): Promise<PlatformDianEventRow> {
+    try {
+      return await this.prisma.withoutScope().platform_dian_events.create({
+        data: {
+          organization_id: invoice.organization_id,
+          fiscal_transmission_id: invoice.id,
+          event_code,
+          source: PLATFORM_DIAN_EVENT_SOURCE.VENDIX,
+          referenced_cufe: invoice.cufe,
+          status: PLATFORM_DIAN_EVENT_STATUS.PENDING,
+        },
+        select: EVENT_SELECT,
+      });
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'P2002') {
+        throw this.inFlightError(invoice, event_code);
+      }
+      throw error;
+    }
   }
 
   /**
-   * Lista los eventos RADIAN de una factura plataforma, ordenados por id
-   * descendente (más nuevo primero — mismo orden que el riel tienda).
+   * Takes over a previous failed attempt (`rejected`/`error`, or a `pending`
+   * abandoned for longer than STALE_PENDING_MS) with a conditional update, so
+   * only one of two simultaneous retries wins; the other gets a 409.
    */
-  async listEvents(invoice_id: number): Promise<unknown[]> {
-    const ctx = await this.platformOrg.requirePlatformContext();
-    const platformOrgId = ctx.organization_id;
-
-    const invoice = await this.prisma.withoutScope().invoices.findFirst({
-      where: { id: invoice_id, organization_id: platformOrgId },
-      select: { id: true },
+  private async claimForRetry(
+    previous: PlatformDianEventRow,
+    invoice: AcceptedPlatformInvoice,
+    event_code: string,
+  ): Promise<PlatformDianEventRow> {
+    const now = new Date();
+    const claimed = await this.prisma.withoutScope().platform_dian_events.updateMany({
+      where: {
+        id: previous.id,
+        OR: [
+          {
+            status: {
+              in: [PLATFORM_DIAN_EVENT_STATUS.REJECTED, PLATFORM_DIAN_EVENT_STATUS.ERROR],
+            },
+          },
+          {
+            status: PLATFORM_DIAN_EVENT_STATUS.PENDING,
+            updated_at: { lt: new Date(now.getTime() - STALE_PENDING_MS) },
+          },
+        ],
+      },
+      data: { status: PLATFORM_DIAN_EVENT_STATUS.PENDING, updated_at: now },
     });
-    if (!invoice) {
-      return this.throwInvoiceNotFound(invoice_id, platformOrgId);
+    if (claimed.count !== 1) {
+      throw this.inFlightError(invoice, event_code);
     }
+    return { ...previous, status: PLATFORM_DIAN_EVENT_STATUS.PENDING };
+  }
 
-    return this.prisma.withoutScope().dian_document_events.findMany({
-      where: { invoice_id },
-      orderBy: { id: 'desc' },
+  private inFlightError(invoice: AcceptedPlatformInvoice, event_code: string) {
+    return new VendixHttpException(
+      ErrorCodes.DIAN_EVENT_003,
+      `El evento ${event_code} de la factura ${invoice.document_number} ya se está registrando en este momento. Actualice desde la DIAN en unos minutos.`,
+      { invoice_id: invoice.id, event_code, in_flight: true },
+    );
+  }
+
+  /**
+   * Loads a platform SALES invoice accepted by DIAN with CUFE. Notes and
+   * support documents of the platform rail are refused explicitly; any other id
+   * is "not found" for the platform organization.
+   */
+  private async loadAcceptedInvoice(invoice_id: number): Promise<AcceptedPlatformInvoice> {
+    const { organization_id } = await this.platformOrg.requirePlatformContext();
+
+    const transmission = await this.prisma.withoutScope().fiscal_transmissions.findFirst({
+      where: { id: invoice_id, organization_id },
       select: {
         id: true,
-        event_code: true,
-        event_number: true,
-        cude: true,
-        referenced_cufe: true,
-        status: true,
-        dian_status_code: true,
-        dian_status_message: true,
-        issued_at: true,
+        organization_id: true,
+        source_type: true,
+        document_type: true,
+        document_number: true,
+        dian_status: true,
+        cufe: true,
+        sent_at: true,
         created_at: true,
       },
     });
-  }
 
-  // ─── Private Helpers — espejo de DianEventsService (services/dian-events.service.ts) ─
+    const is_platform_document =
+      transmission &&
+      (transmission.source_type === PLATFORM_INVOICE_SOURCE ||
+        transmission.source_type === 'platform_support_document' ||
+        PLATFORM_NOTE_SOURCE_TYPES.includes(transmission.source_type));
+    if (!transmission || !is_platform_document) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_FIND_001,
+        `La factura ${invoice_id} no pertenece a la organización plataforma ${organization_id}.`,
+        { invoice_id, platform_organization_id: organization_id },
+      );
+    }
 
-  /**
-   * QUI-913: platform invoices are emitted as `fiscal_transmissions`, not as
-   * `invoices` rows, so RADIAN events are not supported for them yet. When the
-   * id matches a platform transmission, say so explicitly instead of blaming
-   * the organization; otherwise keep the not-found error.
-   */
-  private async throwInvoiceNotFound(
-    invoice_id: number,
-    platformOrgId: number,
-  ): Promise<never> {
-    const transmission = await this.prisma
-      .withoutScope()
-      .fiscal_transmissions.findFirst({
-        where: {
-          id: invoice_id,
-          organization_id: platformOrgId,
-          source_type: { in: ['platform_invoice', ...PLATFORM_NOTE_SOURCE_TYPES] },
-        },
-        select: { id: true },
-      });
-    if (transmission) {
+    if (
+      transmission.source_type !== PLATFORM_INVOICE_SOURCE ||
+      transmission.document_type !== 'sales_invoice'
+    ) {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_DOCUMENT_UNSUPPORTED,
-        'Los eventos RADIAN todavía no están habilitados para las facturas de plataforma.',
-        { invoice_id, platform_organization_id: platformOrgId },
+        `El documento ${transmission.document_number} no es una factura de venta: las notas y los documentos soporte no admiten eventos RADIAN.`,
+        { invoice_id, source_type: transmission.source_type },
       );
     }
-    throw new VendixHttpException(
-      ErrorCodes.INVOICING_FIND_001,
-      `La factura ${invoice_id} no pertenece a la organización plataforma ${platformOrgId}.`,
-      { invoice_id, platform_organization_id: platformOrgId },
-    );
-  }
 
-  private assertOperationCode(
-    event_code: DianEventCode,
-    operation_code?: string,
-  ): string {
-    const allowed = DIAN_EVENT_OPERATION_CODES[event_code] ?? [event_code];
-
-    if (allowed.length === 1) {
-      const only = allowed[0];
-      if (operation_code && operation_code !== only) {
-        throw new VendixHttpException(
-          ErrorCodes.DIAN_EVENT_005,
-          `El evento ${event_code} solo admite el tipo de operación '${only}'; se recibió '${operation_code}'.`,
-          { event_code, operation_code, allowed },
-        );
-      }
-      return only;
-    }
-
-    if (!operation_code) {
-      const options = allowed
-        .map((code) => `${code} = ${DIAN_EVENT_OPERATION_LABELS[code] ?? code}`)
-        .join(' · ');
+    if (transmission.dian_status !== 'accepted' || !transmission.cufe) {
       throw new VendixHttpException(
-        ErrorCodes.DIAN_EVENT_005,
-        `El evento ${event_code} (${DIAN_EVENT_LABELS[event_code] ?? event_code}) exige indicar el tipo de operación. Opciones: ${options}.`,
-        { event_code, allowed },
+        ErrorCodes.DIAN_EVENT_001,
+        `La factura ${transmission.document_number} no está aceptada por la DIAN o no tiene CUFE; no admite eventos RADIAN.`,
+        {
+          invoice_id,
+          dian_status: transmission.dian_status,
+          has_cufe: Boolean(transmission.cufe),
+        },
       );
     }
-
-    if (!allowed.includes(operation_code)) {
-      throw new VendixHttpException(
-        ErrorCodes.DIAN_EVENT_005,
-        `Tipo de operación '${operation_code}' no válido para el evento ${event_code}. Válidos: ${allowed.join(', ')}.`,
-        { event_code, operation_code, allowed },
-      );
-    }
-
-    return operation_code;
-  }
-
-  private buildEventDetails(
-    event_code: DianEventCode,
-    input: RegisterDianEventDto,
-  ): DianEventDetails | undefined {
-    const required = DIAN_EVENT_REQUIRED_NEGOTIATION_FIELDS[event_code] ?? [];
-    const provided = (input as any).negotiation_info ?? {};
-
-    const missing = required.filter(
-      (field) =>
-        provided[field] === undefined ||
-        provided[field] === null ||
-        String(provided[field]).trim() === '',
-    );
-    if (missing.length > 0) {
-      throw new VendixHttpException(
-        ErrorCodes.DIAN_EVENT_005,
-        `El evento ${event_code} (${DIAN_EVENT_LABELS[event_code] ?? event_code}) exige los datos de negociación: ${missing.join(', ')}.`,
-        { event_code, missing, required },
-      );
-    }
-
-    if (DIAN_ENDORSEMENT_EVENT_CODES.includes(event_code)) {
-      const list_ids = Object.values(DIAN_ENDORSEMENT_LIST_IDS) as string[];
-      if (
-        !(input as any).endorsement_list_id ||
-        !list_ids.includes((input as any).endorsement_list_id)
-      ) {
-        throw new VendixHttpException(
-          ErrorCodes.DIAN_EVENT_005,
-          `El evento ${event_code} exige indicar si el endoso es completo ('${DIAN_ENDORSEMENT_LIST_IDS.COMPLETE}') o en blanco ('${DIAN_ENDORSEMENT_LIST_IDS.BLANK}').`,
-          {
-            event_code,
-            endorsement_list_id: (input as any).endorsement_list_id,
-            allowed: list_ids,
-          },
-        );
-      }
-
-      if (
-        (input as any).endorsement_list_id === DIAN_ENDORSEMENT_LIST_IDS.COMPLETE &&
-        !(input as any).issuer_party
-      ) {
-        throw new VendixHttpException(
-          ErrorCodes.DIAN_EVENT_005,
-          `Un endoso completo (evento ${event_code}) exige los datos del endosatario.`,
-          { event_code },
-        );
-      }
-    }
-
-    const negotiation_info = Object.entries(provided)
-      .filter(([, value]) => value !== undefined && value !== null)
-      .map(([name, value]) => ({ name, value: String(value) }));
-
-    const details: DianEventDetails = {
-      issuer_party: (input as any).issuer_party,
-      endorsement_list_id: DIAN_ENDORSEMENT_EVENT_CODES.includes(event_code)
-        ? (input as any).endorsement_list_id
-        : undefined,
-      negotiation_info: negotiation_info.length ? negotiation_info : undefined,
-      validity_start_date: (input as any).validity_start_date,
-      validity_end_date: (input as any).validity_end_date,
-    };
-
-    const has_content = Object.values(details).some((value) => value !== undefined);
-    return has_content ? details : undefined;
-  }
-
-  private buildCustomerParty(invoice: {
-    customer_name: string | null;
-    customer_tax_id: string | null;
-    supplier: {
-      name: string;
-      tax_id: string | null;
-      document_type: string | null;
-      verification_digit: string | null;
-    } | null;
-  }): DianEventParty {
-    const document_number =
-      onlyDigits(invoice.supplier?.tax_id ?? invoice.customer_tax_id ?? '') ||
-      '222222222222';
 
     return {
-      document_type:
-        invoice.supplier?.document_type ||
-        (document_number === '222222222222' ? DIAN_ID_TYPES.CC : DIAN_ID_TYPES.NIT),
-      document_number,
-      document_dv: invoice.supplier?.verification_digit ?? undefined,
-      legal_name: invoice.supplier?.name || invoice.customer_name || 'Consumidor final',
+      id: transmission.id,
+      organization_id: transmission.organization_id,
+      document_number: transmission.document_number,
+      cufe: transmission.cufe,
+      sent_at: transmission.sent_at,
+      created_at: transmission.created_at,
     };
   }
 
-  private dateOnly(value: Date): string {
-    return value.toISOString().slice(0, 10);
+  private loadEvents(fiscal_transmission_id: number): Promise<PlatformDianEventRow[]> {
+    return this.prisma.withoutScope().platform_dian_events.findMany({
+      where: { fiscal_transmission_id },
+      orderBy: { id: 'desc' },
+      select: EVENT_SELECT,
+    });
+  }
+
+  private async buildSummary(invoice: AcceptedPlatformInvoice): Promise<PlatformRadianSummary> {
+    const events = await this.loadEvents(invoice.id);
+    const synced = events
+      .map((e) => e.synced_at)
+      .filter((d): d is Date => d instanceof Date)
+      .sort((a, b) => b.getTime() - a.getTime());
+    return {
+      invoice_id: invoice.id,
+      document_number: invoice.document_number,
+      cufe: invoice.cufe,
+      status: deriveRadianStatus(events),
+      events,
+      last_synced_at: synced[0] ?? null,
+      tacit_acceptance: tacitAcceptanceEligibility(
+        events,
+        localDateString(new Date(), PLATFORM_TIMEZONE),
+      ),
+    };
+  }
+
+  /** Queries DIAN and upserts each reported event. Never throws on a DIAN failure. */
+  private async pullFromDian(
+    invoice: AcceptedPlatformInvoice,
+  ): Promise<PlatformRadianSyncResult['sync']> {
+    let query: Awaited<ReturnType<DianDirectProvider['queryDocumentEvents']>>;
+    try {
+      query = await this.runAsPlatform(invoice, 'sync', () =>
+        this.dianProvider.queryDocumentEvents(invoice.cufe),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Platform RADIAN sync failed (transmission=${invoice.id}): ${message}`);
+      return { success: false, status_code: 'error', message };
+    }
+
+    if (!query.success) {
+      return { success: false, status_code: query.status_code, message: query.message };
+    }
+    // An answered query with an error StatusCode (CUFE not found, credentials…)
+    // says nothing about the events: same rule the 034 applies.
+    if (query.status_code !== DIAN_STATUS_OK) {
+      return {
+        success: false,
+        status_code: query.status_code,
+        message: `La DIAN respondió con el código ${query.status_code}: ${query.message}`,
+      };
+    }
+
+    const now = new Date();
+    for (const event of query.events) {
+      if (!ACCEPTANCE_CYCLE_CODES.has(event.event_code)) continue;
+      const event_date = event.event_date ? new Date(`${event.event_date}T00:00:00.000Z`) : null;
+      await this.prisma.withoutScope().platform_dian_events.upsert({
+        where: {
+          fiscal_transmission_id_event_code: {
+            fiscal_transmission_id: invoice.id,
+            event_code: event.event_code,
+          },
+        },
+        create: {
+          organization_id: invoice.organization_id,
+          fiscal_transmission_id: invoice.id,
+          dian_configuration_id: query.dian_configuration_id,
+          event_code: event.event_code,
+          source: PLATFORM_DIAN_EVENT_SOURCE.DIAN_SYNC,
+          cude: event.cude,
+          referenced_cufe: invoice.cufe,
+          status: PLATFORM_DIAN_EVENT_STATUS.ACCEPTED,
+          event_date,
+          dian_status_code: query.status_code,
+          dian_status_message: event.description,
+          synced_at: now,
+        },
+        update: {
+          // DIAN is the source of truth: an event it reports IS registered,
+          // even if our own 034 attempt was left pending/error.
+          status: PLATFORM_DIAN_EVENT_STATUS.ACCEPTED,
+          ...(event.cude ? { cude: event.cude } : {}),
+          ...(event_date ? { event_date } : {}),
+          synced_at: now,
+          updated_at: now,
+        },
+      });
+    }
+
+    return { success: true, status_code: query.status_code, message: query.message };
+  }
+
+  /**
+   * Runs a DIAN call as the platform organization (ORGANIZATION scope,
+   * `store_id` undefined) so `DianDirectProvider.loadConfig()` resolves the
+   * platform fiscal entity — same pattern as `PlatformCreditNotesService`.
+   */
+  private runAsPlatform<T>(
+    invoice: AcceptedPlatformInvoice,
+    action: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    return RequestContextService.run(
+      {
+        user_id: 0,
+        organization_id: invoice.organization_id,
+        store_id: undefined,
+        is_super_admin: true,
+        is_owner: false,
+        app_type: 'VENDIX_ADMIN',
+        roles: ['SUPER_ADMIN'],
+        permissions: ['superadmin:fiscal:invoicing'],
+        request_id: `platform-radian-${invoice.id}-${action}-${Date.now()}`,
+      },
+      fn,
+    );
+  }
+
+  /** Snapshots written at emission (`fiscal_evidences.metadata.kind`). */
+  private async loadSnapshots(
+    fiscal_transmission_id: number,
+  ): Promise<Array<Record<string, unknown>>> {
+    const evidences = await this.prisma.withoutScope().fiscal_evidences.findMany({
+      where: { fiscal_transmission_id, evidence_type: 'manual_support' },
+      orderBy: { created_at: 'desc' },
+      select: { metadata: true },
+    });
+    return evidences
+      .map((e) => e.metadata as Record<string, unknown> | null)
+      .filter((m): m is Record<string, unknown> => Boolean(m));
+  }
+
+  /** The buyer (receiver of 034) as it was snapshotted at emission. */
+  private async loadCustomerParty(fiscal_transmission_id: number): Promise<DianEventParty> {
+    const acquirer = (await this.loadSnapshots(fiscal_transmission_id)).find(
+      (m) => m['kind'] === 'platform_acquirer_snapshot',
+    );
+    const document_number = onlyDigits(String(acquirer?.['tax_id'] ?? ''));
+    if (!acquirer || !document_number) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_EVENT_006,
+        'La factura no conserva la identificación del comercio adquirente; no se puede dirigir la aceptación tácita.',
+        { fiscal_transmission_id },
+      );
+    }
+    const dv = acquirer['tax_id_dv'] ? String(acquirer['tax_id_dv']) : undefined;
+    // The snapshot records the DIAN identification type (NIT '31' in V1); older
+    // snapshots without it fall back to person type / DV.
+    const snapshot_type = acquirer['document_type'] ? String(acquirer['document_type']) : null;
+    const is_company = snapshot_type
+      ? snapshot_type === DIAN_ID_TYPES.NIT
+      : acquirer['person_type'] !== '1' || Boolean(dv);
+    return {
+      document_type: is_company ? DIAN_ID_TYPES.NIT : DIAN_ID_TYPES.CC,
+      document_number,
+      document_dv: dv,
+      legal_name: String(acquirer['legal_name'] ?? '') || document_number,
+    };
+  }
+
+  /** `cbc:IssueDate` of the referenced invoice, `YYYY-MM-DD` in Colombia. */
+  private async loadReferencedDate(invoice: AcceptedPlatformInvoice): Promise<string> {
+    const snapshot = (await this.loadSnapshots(invoice.id)).find(
+      (m) => m['kind'] === 'platform_invoice_snapshot',
+    );
+    const issue_date = snapshot?.['issue_date'];
+    if (typeof issue_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(issue_date)) {
+      return issue_date;
+    }
+    const reference =
+      (typeof issue_date === 'string' && !Number.isNaN(Date.parse(issue_date))
+        ? new Date(issue_date)
+        : null) ??
+      invoice.sent_at ??
+      invoice.created_at ??
+      new Date();
+    return localDateString(reference, PLATFORM_TIMEZONE);
   }
 }

@@ -697,6 +697,13 @@ export class ServiceStationsService {
       .pipe(map((r) => this.unwrap(r)));
   }
 
+  /** QUI-1192: «Entregar» a line of the attention; returns the full session, as `GET /service-sessions/:id`. */
+  deliverItem(sessionId: number, itemId: number): Observable<any> {
+    return this.http
+      .patch<{ data?: any } | any>(`${environment.apiUrl}/store/service-sessions/${sessionId}/items/${itemId}/deliver`, {})
+      .pipe(map((r) => this.unwrap(r)));
+  }
+
   removeItem(sessionId: number, itemId: number): Observable<any> {
     return this.http.delete<{ data?: any } | any>(`${environment.apiUrl}/store/service-sessions/${sessionId}/items/${itemId}`).pipe(
       map((r) => this.unwrap(r)),

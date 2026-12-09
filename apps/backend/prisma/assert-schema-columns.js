@@ -45,6 +45,11 @@ const REQUIRED_COLUMNS = [
   'store_notification_flows.flow_key',
   'store_notification_flows.needs_attention',
   'store_notification_flows.attention_reason',
+  // --- Eventos RADIAN de plataforma (20270305090000, QUI-1188) ---
+  // Tabla nueva: sin la migración, la tarjeta «Aceptación RADIAN» de las
+  // facturas de plataforma da 500.
+  'platform_dian_events.fiscal_transmission_id',
+  'platform_dian_events.event_date',
   // --- Plantillas de WhatsApp: ciclo de vida y encabezado multimedia
   // (20270301090000 y 20270301090100, QUI-1132) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar

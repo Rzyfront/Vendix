@@ -138,6 +138,20 @@ describe('Order cancellation policy', () => {
     ] }))).toBe(STOCK_BLOCKER);
   });
 
+  it('a delivered line already cancelled from the order (delivery reversed) no longer blocks the order (D9, QUI-1192)', () => {
+    expect(getCancellationBlocker(snapshot({ order_items: [
+      { inventory_committed: true, delivered_at: '2026-12-08T15:00:00Z', cancelled_at: '2026-12-08T15:05:00Z' },
+      { inventory_committed: false },
+    ] }))).toBeNull();
+  });
+
+  it('a live delivered line still blocks next to a reversed one (D9, QUI-1192)', () => {
+    expect(getCancellationBlocker(snapshot({ order_items: [
+      { inventory_committed: true, delivered_at: '2026-12-08T15:00:00Z', cancelled_at: '2026-12-08T15:05:00Z' },
+      { inventory_committed: true, delivered_at: '2026-12-08T15:00:00Z', cancelled_at: null },
+    ] }))).toBe(STOCK_BLOCKER);
+  });
+
   it.each(['succeeded', 'captured', 'partially_refunded', 'refunded'])(
     'requires processor reversal for %s ONLINE even without committed stock',
     (state) => expect(getOrderCancellationPolicy(snapshot({

@@ -60,6 +60,26 @@ const VALID_NIT_TYPES: NitType[] = [
   'NIT_EXTRANJERIA',
 ];
 
+const NIT_TYPE_LABELS: Record<string, string> = {
+  NIT: 'NIT',
+  CC: 'C.C.',
+  CE: 'C.E.',
+  TI: 'T.I.',
+  PP: 'Pasaporte',
+  NIT_EXTRANJERIA: 'NIT extranjería',
+};
+
+const PERSON_TYPE_LABELS: Record<PersonType, string> = {
+  NATURAL: 'Persona natural',
+  JURIDICA: 'Persona jurídica',
+};
+
+const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
+  COMUN: 'Régimen común',
+  SIMPLIFICADO: 'Régimen simplificado',
+  GRAN_CONTRIBUYENTE: 'Gran contribuyente',
+};
+
 /**
  * Tab "Identidad" del Centro Fiscal — editor post-wizard de la identidad
  * fiscal. El wizard detecta responsabilidades con IA al activar; este panel
@@ -71,6 +91,12 @@ const VALID_NIT_TYPES: NitType[] = [
  * Los cambios se guardan con PATCH-merge sobre `settings.fiscal_data`
  * (mismo endpoint del wizard) y solo afectan la generación de obligaciones
  * de períodos futuros.
+ *
+ * Layout (fiscal-ux-panel S6): summary card (name, document, chips and what
+ * is missing), the form split in titled sections, and a sticky save bar with
+ * «Descartar». After saving, the panel re-reads `fiscal_data` from the server
+ * so the screen shows exactly what the next visit loads. Same component for
+ * the store and the organization fiscal scope (scope from the route data).
  */
 @Component({
   selector: 'app-fiscal-identity-panel',
@@ -85,27 +111,30 @@ const VALID_NIT_TYPES: NitType[] = [
     FiscalCalendarChangeDialogComponent,
   ],
   template: `
-    <section class="space-y-4">
+    <section class="space-y-4 pb-2" data-testid="fiscal-identity">
       @if (loading()) {
-        <!-- Skeleton de carga -->
-        <div class="space-y-4 animate-pulse" aria-hidden="true">
-          <div class="h-12 rounded-xl bg-[var(--color-surface-secondary)]"></div>
-          <div class="h-72 rounded-xl bg-[var(--color-surface-secondary)]"></div>
+        <!-- Skeleton: summary + one section per block of the form -->
+        <span class="sr-only" role="status">Cargando la identidad fiscal…</span>
+        <div class="space-y-4 animate-pulse" aria-hidden="true" data-testid="fiscal-identity-loading">
+          <div class="h-24 rounded-xl bg-[var(--color-surface-secondary)]"></div>
+          @for (i of [1, 2, 3]; track i) {
+            <div class="space-y-3 rounded-xl border border-border p-4">
+              <div class="h-4 w-40 rounded bg-[var(--color-surface-secondary)]"></div>
+              <div class="grid gap-3 md:grid-cols-2">
+                <div class="h-10 rounded-lg bg-[var(--color-surface-secondary)]"></div>
+                <div class="h-10 rounded-lg bg-[var(--color-surface-secondary)]"></div>
+              </div>
+            </div>
+          }
         </div>
       } @else if (loadError()) {
         <app-card>
-          <div class="flex flex-col items-center gap-3 py-10 text-center">
-            <app-icon
-              name="alert-triangle"
-              [size]="32"
-              class="text-warning"
-            ></app-icon>
+          <div class="flex flex-col items-center gap-3 py-10 text-center" data-testid="fiscal-identity-error">
+            <app-icon name="alert-triangle" [size]="32" class="text-error"></app-icon>
             <p class="text-sm font-medium text-text-primary">
               No pudimos cargar tu identidad fiscal
             </p>
-            <p class="text-xs text-text-secondary max-w-md">
-              {{ loadError() }}
-            </p>
+            <p class="max-w-md text-xs text-text-secondary">{{ loadError() }}</p>
             <app-button variant="outline" size="sm" (clicked)="load()">
               <span class="inline-flex items-center gap-2">
                 <app-icon name="refresh-cw" [size]="14"></app-icon>
@@ -115,25 +144,32 @@ const VALID_NIT_TYPES: NitType[] = [
           </div>
         </app-card>
       } @else {
-        <!-- Aviso de alcance temporal de los cambios -->
-        <app-alert-banner variant="info" icon="info">
-          Los cambios afectan las obligaciones de períodos futuros; las ya
-          generadas no se modifican.
-        </app-alert-banner>
-
-        <!-- Identidad fiscal (datos legales + responsabilidades + ubicación DIAN) -->
-        <app-card>
-          <div
-            class="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3 mb-4"
-          >
-            <div>
-              <h2 class="text-base font-semibold text-text-primary">
-                Identidad fiscal
-              </h2>
-              <p class="text-xs text-text-secondary mt-0.5">
-                Datos legales, responsabilidades tributarias y ubicación DIAN
-                que viajan en tus documentos fiscales.
-              </p>
+        <!-- ================= Resumen ================= -->
+        <app-card [responsive]="true" data-testid="fiscal-identity-summary">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start">
+            <div class="flex min-w-0 flex-1 items-start gap-3">
+              <span
+                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--color-primary-light)] text-[var(--color-primary)]"
+              >
+                <app-icon name="building-2" [size]="20"></app-icon>
+              </span>
+              <div class="min-w-0">
+                <h2 class="truncate text-base font-semibold text-text-primary" data-testid="fiscal-identity-name">
+                  {{ summaryName() }}
+                </h2>
+                <p class="mt-0.5 text-xs text-text-secondary" data-testid="fiscal-identity-doc">
+                  {{ summaryDocument() }}
+                </p>
+                <div class="mt-2 flex flex-wrap gap-1.5">
+                  @for (chip of summaryChips(); track chip) {
+                    <span
+                      class="rounded-full border border-border bg-[var(--color-surface-secondary)] px-2 py-0.5 text-[11px] text-text-secondary"
+                    >
+                      {{ chip }}
+                    </span>
+                  }
+                </div>
+              </div>
             </div>
             <app-button
               variant="outline"
@@ -143,57 +179,114 @@ const VALID_NIT_TYPES: NitType[] = [
             >
               <span class="inline-flex items-center gap-2">
                 <app-icon name="sparkles" [size]="14"></app-icon>
-                Re-escanear RUT
+                {{ isEmpty() ? 'Escanear RUT' : 'Volver a escanear RUT' }}
               </span>
             </app-button>
           </div>
 
+          @if (problems().length) {
+            <div
+              class="mt-3 flex items-start gap-2 rounded-lg border border-warning bg-warning-light px-3 py-2 text-xs text-text-primary"
+              data-testid="fiscal-identity-problems"
+            >
+              <app-icon name="alert-circle" [size]="16" class="mt-px shrink-0 text-warning"></app-icon>
+              <span>Para guardar falta: {{ problems().join(', ') }}.</span>
+            </div>
+          } @else if (!isEmpty()) {
+            <div
+              class="mt-3 flex items-center gap-2 rounded-lg bg-success-light px-3 py-2 text-xs text-text-primary"
+              data-testid="fiscal-identity-complete"
+            >
+              <app-icon name="check-circle" [size]="16" class="shrink-0 text-success"></app-icon>
+              Identidad fiscal completa.
+            </div>
+          }
+        </app-card>
+
+        @if (isEmpty()) {
+          <!-- Estado vacío: nada guardado todavía -->
+          <app-alert-banner variant="info" icon="info">
+            <span data-testid="fiscal-identity-empty">
+              Aún no has registrado tu identidad fiscal. Escanea tu RUT para
+              llenarla en segundos o complétala a mano.
+            </span>
+          </app-alert-banner>
+        } @else {
+          <app-alert-banner variant="info" icon="info">
+            Los cambios afectan las obligaciones de períodos futuros; las ya
+            generadas no se modifican.
+          </app-alert-banner>
+        }
+
+        <!-- ================= Formulario por secciones ================= -->
+        <app-card [responsive]="true">
           <!--
-            showResponsibilities DEBE ir en true.
-
-            El selector de periodicidad de IVA se renderiza DENTRO del fieldset
-            de responsabilidades, colgado de la fila O-48 (ver
-            legal-data-form.component.ts). Con el fieldset apagado y
-            showVatPeriodicity encendido, la periodicidad no tenía NINGUNA forma
-            de escribirse desde la UI — y el formulario la seguía enviando en el
-            PATCH. Resultado: «Guardar cambios» fallaba por un campo que la
-            pantalla no ofrecía, justo al intentar capturar el municipio y el
-            CIIU.
-
-            El false era un resto de cuando este panel pintaba sus propios
-            toggles; la sección vive en el form desde la deduplicación (mismo
-            motivo por el que onScanConfirmed vuelca ahí tax_responsibilities) y
-            el subtítulo de la tarjeta ya promete «responsabilidades
-            tributarias».
-
-            OJO: sin acentos graves. Este comentario vive dentro del template
-            literal del decorador; un backtick aquí lo cierra y el archivo deja
-            de compilar con errores que apuntan a nombres inexistentes.
+            showResponsibilities DEBE ir en true: el selector de periodicidad
+            de IVA vive dentro del fieldset de responsabilidades (fila O-48).
+            Sin él, la periodicidad no se podía escribir y el PATCH fallaba.
+            OJO: sin acentos graves dentro de este template literal.
           -->
           <app-legal-data-form
             #legalForm
             [initialValue]="formSeed()"
             [catalog]="catalog()"
             [disabled]="saving()"
+            [sectioned]="true"
+            [savedCiiu]="savedCiiu()"
             [showResponsibilities]="true"
             [requireMunicipalityCode]="true"
             [showVatPeriodicity]="true"
             [showLocationHelpers]="true"
-            (validityChange)="legalValid.set($event)"
+            (validityChange)="onValidityChange($event)"
             (valueChange)="onLegalValueChange($event)"
           ></app-legal-data-form>
         </app-card>
 
-        <!-- Acciones -->
-        <div class="flex justify-end">
-          <app-button
-            variant="primary"
-            [disabled]="!dirty() || saving()"
-            [loading]="saving()"
-            (clicked)="save()"
+        <!-- ================= Barra de guardado ================= -->
+        <div
+          class="sticky bottom-0 z-10 -mx-1 flex flex-col gap-2 rounded-xl border border-border bg-[var(--color-surface)] px-3 py-2.5 shadow-[0_-2px_8px_rgba(0,0,0,0.06)] sm:flex-row sm:items-center"
+          data-testid="fiscal-identity-savebar"
+        >
+          <span
+            class="flex min-w-0 flex-1 items-center gap-1.5 text-xs"
+            aria-live="polite"
+            data-testid="fiscal-identity-save-state"
           >
-            Guardar cambios
-          </app-button>
+            @if (saving()) {
+              <app-icon name="loader-2" [size]="14" class="animate-spin text-text-secondary"></app-icon>
+              <span class="text-text-secondary">Guardando…</span>
+            } @else if (hasEdits()) {
+              <span class="h-2 w-2 shrink-0 rounded-full bg-warning"></span>
+              <span class="text-text-primary">Tienes cambios sin guardar</span>
+            } @else if (ciiuUnificationPending()) {
+              <span class="h-2 w-2 shrink-0 rounded-full bg-warning"></span>
+              <span class="text-text-primary">Guarda para unificar el CIIU</span>
+            } @else {
+              <app-icon name="check-circle" [size]="14" class="text-success"></app-icon>
+              <span class="text-text-secondary">Todo está guardado</span>
+            }
+          </span>
+          <div class="flex gap-2">
+            <app-button
+              class="flex-1 sm:flex-none"
+              variant="outline"
+              size="sm"
+              [disabled]="!hasEdits() || saving()"
+              (clicked)="discard()"
+            >
+              Descartar
+            </app-button>
+            <app-button
+              class="flex-1 sm:flex-none"
+              variant="primary"
+              size="sm"
+              [disabled]="!dirty() || saving()"
+              [loading]="saving()"
+              (clicked)="save()"
+            >
+              Guardar cambios
+            </app-button>
+          </div>
         </div>
       }
     </section>
@@ -235,6 +328,45 @@ export class FiscalIdentityPanelComponent {
   /** Seed del formulario de datos legales (re-seed en carga y al escanear RUT). */
   readonly formSeed = signal<Partial<LegalDataValue> | null>(null);
   readonly legalValid = signal(false);
+  /** Last value emitted by the form (drives the summary card). */
+  readonly current = signal<LegalDataValue | null>(null);
+  /** Seed of what is saved on the server (Descartar goes back to it). */
+  private savedSeed: Partial<LegalDataValue> = {};
+  /**
+   * CIIU pair stored on the server: the CIIU conflict follows it, so a RUT
+   * scan that unifies the field does not hide a conflict that is not saved yet.
+   */
+  readonly savedCiiu = signal<Pick<LegalDataValue, 'ciiu' | 'ciiu_code'> | null>(null);
+  /** Nothing saved yet: shows the empty state and «Escanear RUT». */
+  readonly isEmpty = signal(false);
+  /** Missing/invalid fields, named (same text the save toast uses). */
+  readonly problems = signal<string[]>([]);
+
+  readonly summaryName = computed(
+    () => this.current()?.legal_name?.trim() || 'Sin razón social',
+  );
+  readonly summaryDocument = computed(() => {
+    const v = this.current();
+    if (!v?.nit) return 'Documento sin registrar';
+    const type = NIT_TYPE_LABELS[v.nit_type] ?? v.nit_type ?? '';
+    return v.nit_dv ? `${type} ${v.nit}-${v.nit_dv}` : `${type} ${v.nit}`;
+  });
+  readonly summaryChips = computed(() => {
+    const v = this.current();
+    if (!v) return [];
+    const chips: string[] = [];
+    const person = PERSON_TYPE_LABELS[v.person_type];
+    if (person) chips.push(person);
+    const regime = TAX_REGIME_LABELS[v.tax_regime];
+    if (regime) chips.push(regime);
+    const count = v.tax_responsibilities?.length ?? 0;
+    chips.push(count === 1 ? '1 responsabilidad' : `${count} responsabilidades`);
+    if (v.city) chips.push(v.city);
+    return chips;
+  });
+
+  /** The form only exists once loaded (it is not rendered while loading). */
+  private readonly legalForm = viewChild<LegalDataFormComponent>('legalForm');
 
   // ── Dirty tracking ────────────────────────────────────────
   /**
@@ -249,7 +381,25 @@ export class FiscalIdentityPanelComponent {
   private readonly legalJson = signal('');
   private readonly baselineLegalJson = signal('');
 
-  readonly dirty = computed(() => this.legalJson() !== this.baselineLegalJson());
+  /** Edits made on screen since the last load: what «Descartar» undoes. */
+  readonly hasEdits = computed(
+    () => this.legalJson() !== this.baselineLegalJson(),
+  );
+
+  /**
+   * A saved RUT `ciiu` that differs from the ICA `ciiu_code` is shown unified
+   * (one field). It is not an edit, so «Descartar» cannot undo it, but saving
+   * it is a change the person has to confirm: it stays pending until the next
+   * save writes the same code in both.
+   */
+  readonly ciiuUnificationPending = computed(
+    () => !!this.legalForm()?.ciiuConflict(),
+  );
+
+  /** Something to save: edits or the pending CIIU unification. */
+  readonly dirty = computed(
+    () => this.hasEdits() || this.ciiuUnificationPending(),
+  );
 
   // ── Re-escaneo de RUT ─────────────────────────────────────
   readonly scannerOpen = signal(false);
@@ -259,9 +409,6 @@ export class FiscalIdentityPanelComponent {
    * Si es null o falla la red, el formulario LegalDataFormComponent usa su lista de respaldo.
    */
   readonly catalog = signal<FiscalResponsibilitiesCatalog | null>(null);
-
-  private readonly legalForm =
-    viewChild.required<LegalDataFormComponent>('legalForm');
 
   // ── Cambio de periodicidad de IVA (F3) ────────────────────
   /**
@@ -316,13 +463,34 @@ export class FiscalIdentityPanelComponent {
   }
 
   // ── Formulario legal ──────────────────────────────────────
+  onValidityChange(valid: boolean): void {
+    this.legalValid.set(valid);
+    this.refreshProblems();
+  }
+
   onLegalValueChange(value: LegalDataValue): void {
+    this.current.set(value);
+    this.refreshProblems();
     const json = JSON.stringify(value);
     if (this.awaitingBaseline) {
       this.baselineLegalJson.set(json);
       this.awaitingBaseline = false;
     }
     this.legalJson.set(json);
+  }
+
+  /** Descartar: vuelve exactamente a lo guardado en el servidor. */
+  discard(): void {
+    // The seed only carries saved fields: clear first so a field typed after
+    // loading (and never saved) does not survive the discard.
+    this.legalForm()?.form.reset(undefined, { emitEvent: false });
+    this.awaitingBaseline = true;
+    this.formSeed.set({ ...this.savedSeed });
+  }
+
+  private refreshProblems(): void {
+    const form = this.legalForm();
+    this.problems.set(form && !this.legalValid() ? form.describeProblems() : []);
   }
 
   // ── Scanner de RUT ────────────────────────────────────────
@@ -340,7 +508,9 @@ export class FiscalIdentityPanelComponent {
    * interno (la sección vive en el form desde la deduplicación).
    */
   onScanConfirmed(result: RutScanResult): void {
-    const current = this.legalForm().getValue();
+    const form = this.legalForm();
+    if (!form) return;
+    const current = form.getValue();
     const scanned: Partial<LegalDataValue> = {
       nit: result.nit,
       nit_dv: result.nit_dv,
@@ -349,6 +519,8 @@ export class FiscalIdentityPanelComponent {
       person_type: result.person_type,
       tax_regime: result.tax_regime,
       ciiu: result.ciiu,
+      // Identidad fiscal edits one CIIU: the scanned one replaces both.
+      ciiu_code: result.ciiu,
       fiscal_address: result.fiscal_address,
       country: result.country,
       department: result.department,
@@ -377,6 +549,7 @@ export class FiscalIdentityPanelComponent {
   // ── Guardado ──────────────────────────────────────────────
   save(): void {
     const form = this.legalForm();
+    if (!form) return;
     form.markAllTouched();
     if (!this.legalValid()) {
       // Nombrar lo que falla en vez de decir "hay campos incompletos" sobre un
@@ -473,6 +646,9 @@ export class FiscalIdentityPanelComponent {
           this.baselineLegalJson.set(this.legalJson());
           this.currentPeriodicity = String(payload['vat_periodicity'] ?? '');
           this.toast.success('Identidad fiscal actualizada');
+          // Re-read from the server: the screen shows what was stored, the
+          // same thing the next visit will load.
+          this.refreshFromServer();
           // Lo que se generó en la bitácora (F1): contarlo o explicar por qué no.
           const summary = this.unwrapCalendarSummary(response);
           if (summary?.message) this.toast.success(summary.message);
@@ -494,6 +670,18 @@ export class FiscalIdentityPanelComponent {
     return (
       (response as ApiResponse<FiscalDataResponse>)?.data?.fiscal_calendar ?? null
     );
+  }
+
+  /** Silent re-read after saving (no skeleton: the form stays mounted). */
+  private refreshFromServer(): void {
+    this.service
+      .getFiscalDataSettings(this.apiScope)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (fiscalData) => this.hydrate(this.unwrapFiscalData(fiscalData)),
+        // The save already succeeded; a failed re-read keeps what is shown.
+        error: () => undefined,
+      });
   }
 
   // ── Internos ──────────────────────────────────────────────
@@ -524,7 +712,11 @@ export class FiscalIdentityPanelComponent {
     // El próximo valueChange del form (disparado por el seed) fija la línea base.
     this.awaitingBaseline = true;
     this.currentPeriodicity = fiscal?.vat_periodicity ?? '';
-    this.formSeed.set(this.toLegalSeed(fiscal));
+    const seed = this.toLegalSeed(fiscal);
+    this.savedSeed = seed;
+    this.savedCiiu.set({ ciiu: seed.ciiu ?? '', ciiu_code: seed.ciiu_code ?? '' });
+    this.isEmpty.set(Object.keys(seed).length === 0);
+    this.formSeed.set({ ...seed });
   }
 
   /**

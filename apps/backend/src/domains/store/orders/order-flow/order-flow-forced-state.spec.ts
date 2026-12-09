@@ -91,7 +91,8 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
     eventEmitterMock = { emit: jest.fn() };
     stockLevelManagerMock = {
       releaseReservationsByReference: jest.fn().mockResolvedValue(undefined),
-    };
+      updateStock: jest.fn(),
+    } as any;
 
     // 9 args del constructor, en orden: prisma, eventEmitter, settings,
     // sessions, movements, stockLevelManager, orderEta, orderStockCommit, auditService.
@@ -333,6 +334,42 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
           data: expect.objectContaining({ state: 'cancelled' }),
         }),
       );
+    });
+
+    it.each([
+      ['after_fire_reused'],
+      ['after_fire_waste'],
+    ])('D9b: una línea entregada ya reversada desde la orden (%s) no bloquea cancelar la orden ni mueve stock otra vez', async (cancellation_type) => {
+      // `cancelDeliveredOrderItem` already returned the units (restock) or kept them as waste; cancelling the
+      // whole order afterwards (table or station account) only releases live reservations, never restocks again.
+      withOrder('processing', {
+        order_items: [
+          {
+            id: 1,
+            inventory_committed: true,
+            inventory_consumed_at_fire: false,
+            delivered_at: new Date('2026-12-08T15:00:00Z'),
+            cancelled_at: new Date('2026-12-08T15:05:00Z'),
+            cancellation_type,
+          },
+        ],
+      });
+
+      await service.cancelOrder(ORDER_ID, { reason: 'cliente se fue' });
+
+      expect(prismaMock.orders.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ state: 'cancelled' }) }),
+      );
+      expect((stockLevelManagerMock as any).updateStock).not.toHaveBeenCalled();
+      expect(stockLevelManagerMock.releaseReservationsByReference).toHaveBeenCalledWith('order', ORDER_ID, 'cancelled');
+    });
+
+    it('D9b: una línea entregada viva sigue bloqueando cancelar la orden', async () => {
+      withOrder('processing', {
+        order_items: [{ id: 1, inventory_committed: true, delivered_at: new Date('2026-12-08T15:00:00Z'), cancelled_at: null }],
+      });
+      await expect(service.cancelOrder(ORDER_ID, { reason: 'x' })).rejects.toMatchObject({ errorCode: 'ORD_CANCEL_STOCK_COMMITTED_001' });
+      expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
     });
 
     it('finished forzado pasa por updateOrderState, que commitea inventario', async () => {

@@ -4,6 +4,7 @@ import { ResponseModule } from '@common/responses/response.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { SettingsModule } from '../settings/settings.module';
 import { ServiceSessionsController } from './service-sessions.controller';
+import { ServiceSessionOrderCancelledListener } from './listeners/service-session-order-cancelled.listener';
 import { ServiceSessionsService } from './service-sessions.service';
 import { ServiceAllocationModule } from '../reservations/service-allocation.module';
 import { ServiceSessionAccessModule } from '../../ecommerce/service-sessions/service-session-access.module';
@@ -18,7 +19,7 @@ import { TemplateFlowsModule } from '../template-flows/template-flows.module'; /
 @Module({
   imports: [ResponseModule, NotificationsModule, SettingsModule, ServiceAllocationModule, ServiceSessionAccessModule, EmailModule, DataCollectionModule, InventoryModule, ShippingModule, ServiceDepositsModule, OrderFlowModule, TemplateFlowsModule],
   controllers: [ServiceSessionsController],
-  providers: [ServiceSessionsService, ServiceIndustryGuard],
+  providers: [ServiceSessionsService, ServiceIndustryGuard, ServiceSessionOrderCancelledListener],
   exports: [ServiceSessionsService],
 })
 export class ServiceSessionsModule {}

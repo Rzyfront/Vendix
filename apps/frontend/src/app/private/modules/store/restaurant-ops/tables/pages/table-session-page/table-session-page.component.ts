@@ -58,7 +58,6 @@ import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import {
   KitchenTicketsService,
   KdsSseService,
-  KitchenMutationError,
 } from '../../../kds/services';
 import { PosPreCuentaPrintService } from '../../../../pos/services/pos-pre-cuenta-print.service';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
@@ -69,15 +68,15 @@ import type {
 } from '../../../kds/interfaces';
 import { KitchenConfirmModalComponent } from '../../../kds/components/kitchen-confirm-modal/kitchen-confirm-modal.component';
 import {
-  parseApiError,
-  withApiErrorReference,
-  readApiErrorRequestId,
-  readInsufficientStockItems,
-} from '../../../../../../../core/utils/parse-api-error';
-import {
-  formatStockShortageSummary,
-  formatStockWarningSummary,
-} from '../../../../../../../core/utils/stock-shortage.util';
+  canDeliverLine,
+  deliverHintFor,
+  latestKitchenStatus,
+  resolveKitchenStatus,
+} from '../../../kds/utils/order-item-service-state.util';
+import { kitchenMutationErrorText } from '../../../kds/utils/kitchen-mutation-error.util';
+import { announceFireResult, buildFireOrderItemsPayload } from '../../../kds/utils/kitchen-fire.util';
+import { readInsufficientStockItems } from '../../../../../../../core/utils/parse-api-error';
+import { formatStockShortageSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
@@ -897,16 +896,8 @@ export class TableSessionPageComponent implements OnInit {
   private deriveStaticKitchenStatus(
     item: TableSessionOrderItem,
   ): KitchenTicketItemRefStatus | null {
-    const rows = item.kitchen_ticket_items ?? [];
-    if (rows.length === 0) return null;
-    // Rows arrive DESC by id; rows[0] is the MOST RECENT ticket item and is
-    // therefore the authoritative current state. The previous code preferred
-    // any non-terminal row (pending/in_preparation/ready), which masked a
-    // `delivered`/`cancelled` most-recent row behind an older `pending` one —
-    // a delivered dish kept reading as "pendiente". Most-recent-wins also
-    // handles re-fires correctly: a fresh `pending` ticket created after a
-    // delivered one has the higher id, so it is rows[0].
-    return rows[0].status as KitchenTicketItemRefStatus;
+    // QUI-1192: most-recent-wins rule shared with the station attention.
+    return latestKitchenStatus(item);
   }
 
   /** Seed the live map from the order's findOne `kitchen_ticket_items`. */
@@ -945,11 +936,7 @@ export class TableSessionPageComponent implements OnInit {
   kitchenStatusFor(
     item: TableSessionOrderItem,
   ): KitchenTicketItemRefStatus | null {
-    if (item.delivered_at != null) return 'delivered';
-    return (
-      this.liveKitchenState().get(item.id) ??
-      this.deriveStaticKitchenStatus(item)
-    );
+    return resolveKitchenStatus(item, this.liveKitchenState());
   }
 
   /** True when the item has been fired to the kitchen (any ticket state). */
@@ -1029,30 +1016,14 @@ export class TableSessionPageComponent implements OnInit {
    * los ya entregados o cancelados no ofrecen de nuevo la acción.
    */
   canDeliver(item: TableSessionOrderItem): boolean {
-    // QUI-652 — la entrega es un hecho de SERVICIO y ya está registrada.
-    if (this.isDelivered(item) || item.cancelled_at != null) return false;
-
-    // Lo que no se cocina se entrega directo desde la fila: no pasa por cocina,
-    // así que no hay estado de cocina que esperar. Antes esto devolvía false
-    // porque `kitchenStatusFor` es null para siempre en un no-preparado, y la
-    // cerveza en botella se quedaba sin ningún estado de entrega alcanzable.
-    if (!this.needsKitchen(item)) return true;
-
-    const kitchenStatus = this.kitchenStatusFor(item);
-    // QUI-761 P2-1 (opción B) — espejo de `canDeliverItem` del backend: un
-    // plato vencido (`expired`) se entrega desde la mesa igual que uno listo,
-    // aunque cocina nunca lo haya marcado listo. La fila KDS queda `expired`.
-    if (kitchenStatus === 'expired') return true;
-    // Cocina fisica: no hay KDS que marque listo; el usuario entrega a mano
-    // un plato pendiente / en preparacion / listo.
-    if (this.kitchenTicketPrint.isPhysicalKitchen()) {
-      return (
-        kitchenStatus === 'pending' ||
-        kitchenStatus === 'in_preparation' ||
-        kitchenStatus === 'ready'
-      );
-    }
-    return kitchenStatus === 'ready';
+    // QUI-1192: the rule lives in the shared util (also used by stations).
+    return canDeliverLine({
+      delivered: this.isDelivered(item),
+      cancelled: item.cancelled_at != null,
+      needsKitchen: this.needsKitchen(item),
+      kitchenStatus: this.kitchenStatusFor(item),
+      physicalKitchen: this.kitchenTicketPrint.isPhysicalKitchen(),
+    });
   }
 
   /** Ids distintos de tickets de cocina no cancelados de la cuenta actual. */
@@ -1150,23 +1121,7 @@ export class TableSessionPageComponent implements OnInit {
 
   /** Operator-friendly hint explaining why `canDeliver` is/isn't true. */
   deliverHint(item: TableSessionOrderItem): string {
-    const status = this.kitchenStatusFor(item);
-    switch (status) {
-      case 'pending':
-        return 'Aún pendiente en cocina. Espera a que el KDS lo marque como listo.';
-      case 'in_preparation':
-        return 'Aún en preparación en cocina.';
-      case 'ready':
-        return 'Listo para entregar al cliente.';
-      case 'delivered':
-        return 'Ya fue entregado.';
-      case 'cancelled':
-        return 'Fue cancelado en cocina.';
-      case 'expired':
-        return 'Venció al cerrar el día de negocio sin entregarse. Puedes marcarlo como entregado o reenviarlo a cocina.';
-      default:
-        return 'Aún no se ha enviado a cocina.';
-    }
+    return deliverHintFor(this.kitchenStatusFor(item));
   }
 
   // ── Selection helpers (batch fire mode) ────────────────────────────────
@@ -1770,9 +1725,7 @@ export class TableSessionPageComponent implements OnInit {
     const ids = this.pendingFireIds();
     if (ids.length === 0) return;
     this.kitchenConfirmOpen.set(false);
-    const exclusions = Array.isArray(event) ? event : (event?.exclusions ?? []);
-    const itemNotes = Array.isArray(event) ? undefined : event?.item_notes;
-    this.executeFire(ids, this.pendingFireSingleId(), exclusions, itemNotes);
+    this.executeFire(ids, this.pendingFireSingleId(), event);
   }
 
   /** Cancelar no consume inventario ni crea tickets: el modal abre ANTES de escribir. */
@@ -1786,47 +1739,22 @@ export class TableSessionPageComponent implements OnInit {
   private executeFire(
     orderItemIds: number[],
     singleItemId: number | null,
-    exclusions: FireItemExclusion[],
-    itemNotes?: Array<{ order_item_id: number; notes: string }>,
+    confirmed: FireConfirmPayload | FireItemExclusion[],
   ): void {
     const order = this.session()?.order;
     if (!order) return;
     this.isFiring.set(true);
     this.firingItemId.set(singleItemId);
     this.kitchenService
-      .fireOrderItems({
-        order_id: order.id,
-        order_item_ids: orderItemIds,
-        // Solo se manda cuando hay algo excluido: el backend trata la ausencia
-        // como "todos los componentes marcados", que es el camino rapido.
-        ...(exclusions.length > 0 && { exclusions }),
-        ...(itemNotes && itemNotes.length > 0 && { item_notes: itemNotes }),
-      })
+      .fireOrderItems(buildFireOrderItemsPayload(order.id, orderItemIds, confirmed))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
           this.isFiring.set(false);
           this.firingItemId.set(null);
           this.exitSelectionMode();
-          // Only toast success when the backend CONFIRMS a ticket id —
-          // otherwise the call silently no-oped (e.g. all items skipped)
-          // and the operator would think the fire happened.
-          if (res?.kitchen_ticket_id) {
-            this.toastService.success(
-              `Enviado a cocina — ticket #${res.kitchen_ticket_id}`,
-            );
-            // No-op en cocina virtual; en fisica imprime la comanda.
-            this.kitchenTicketPrint.printAfterFire(
-              res.kitchen_ticket_ids ?? [res.kitchen_ticket_id],
-            );
-          } else {
-            this.toastService.warning(
-              'No se enviaron platos a cocina (puede que ya estuvieran enviados).',
-            );
-          }
-          if (res?.stock_warnings?.length) {
-            this.toastService.warning(formatStockWarningSummary(res.stock_warnings));
-          }
+          // QUI-1192: same announcement as the station (ticket confirmed, comanda printed, stock warnings).
+          announceFireResult(res, this.toastService, this.kitchenTicketPrint);
           // Refetch by SESSION id (the route param drives getSession → /store/table-sessions/:id).
           // Using order.id here previously triggered a 404 that — even with `silent: true` —
           // raced with the optimistic SSE merge and blanked the page.
@@ -1902,47 +1830,8 @@ export class TableSessionPageComponent implements OnInit {
    * also hides the action for pending kitchen items.
    */
   private onKitchenMutationError(err: unknown): void {
-    if (typeof err === 'string') {
-      this.toastService.error(err);
-      return;
-    }
-    const structured =
-      typeof err === 'object' && err !== null
-        ? (err as Partial<KitchenMutationError>)
-        : null;
-    // Best-effort request correlation for support. The backend wraps
-    // `request_id` in every error body, but the services normalize the error
-    // at the catchError boundary, so it only survives in whichever shape kept
-    // the raw body. Quote it back when present; never invent one.
-    const requestId = readApiErrorRequestId(err);
-    // No overselling — `INV_STOCK_INSUFFICIENT_LINES`. `fireOrderItems` /
-    // `previewFire` (kitchen-tickets.service.ts) normalize through a string-
-    // collapsing handler today, so `structured.details` is unreachable in
-    // practice — this check is forward-compatible defense, not dead code we
-    // expect to hit: if `details` ever survives structured, list every
-    // faltante instead of the generic code-lookup below.
-    const shortages = readInsufficientStockItems(structured?.details);
-    if (shortages.length) {
-      this.toastService.error(
-        withApiErrorReference(formatStockShortageSummary(shortages), requestId),
-      );
-      return;
-    }
-    if (structured?.code) {
-      // parseApiError pulls userMessage from ERROR_MESSAGES using the code,
-      // and falls back to DEFAULT_ERROR_MESSAGE if the code isn't mapped.
-      const parsed = parseApiError({ error: { error_code: structured.code } });
-      this.toastService.error(
-        withApiErrorReference(parsed.userMessage, requestId),
-      );
-      return;
-    }
-    this.toastService.error(
-      withApiErrorReference(
-        structured?.message ?? 'Error al actualizar el estado en cocina',
-        requestId,
-      ),
-    );
+    // QUI-1192: same message rules as the station attention (shared util).
+    this.toastService.error(kitchenMutationErrorText(err));
   }
 
   // ── `···` overflow menu (desktop dropdown + mobile action sheet) ───────
