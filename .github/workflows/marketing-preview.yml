@@ -7,7 +7,6 @@ on:
       - 'apps/frontend/**'
       - 'infra/cloudfront/**'
       - 'scripts/seo/**'
-      - 'docs/seo/**'
       - '.github/workflows/marketing-preview.yml'
   workflow_dispatch:
 
@@ -29,7 +28,7 @@ jobs:
       - run: node infra/cloudfront/spa-rewrite.test.cjs
       - run: node apps/frontend/scripts/make-noindex-shell.test.cjs
       # SEO-TECH-15: puerta editorial. Un claim nuevo en la web comercial (cifra, porcentaje, «ilimitado»,
-      # promesa sobre la DIAN, «gratis», tiempos…) necesita revisión registrada en docs/seo/claims-revisados.json.
+      # promesa sobre la DIAN, «gratis», tiempos…) necesita revisión registrada en scripts/seo/claims-revisados.json.
       - run: node scripts/seo/claims-gate.test.cjs
       - name: Puerta editorial de claims
         env:
