@@ -120,8 +120,8 @@ const FILTERS: FilterConfig[] = [
           [value]="rows().length"
           smallText="Diseñadas en tu tienda"
           iconName="mail"
-          iconBgColor="bg-sky-100"
-          iconColor="text-sky-600"
+          iconBgColor="bg-primary/10"
+          iconColor="text-primary"
           [loading]="loading()"
         />
         <app-stats
@@ -129,8 +129,8 @@ const FILTERS: FilterConfig[] = [
           [value]="stats().active"
           smallText="Disponibles para enviar"
           iconName="check-circle"
-          iconBgColor="bg-green-100"
-          iconColor="text-green-600"
+          iconBgColor="bg-success/10"
+          iconColor="text-success"
           [loading]="loading()"
         />
         <app-stats
@@ -138,8 +138,8 @@ const FILTERS: FilterConfig[] = [
           [value]="stats().inUse"
           smallText="Asignadas a un envío"
           iconName="send"
-          iconBgColor="bg-purple-100"
-          iconColor="text-purple-600"
+          iconBgColor="bg-info/10"
+          iconColor="text-info"
           [loading]="loading()"
         />
         <app-stats
@@ -147,8 +147,8 @@ const FILTERS: FilterConfig[] = [
           [value]="stats().inactive"
           smallText="No se envían"
           iconName="power"
-          iconBgColor="bg-gray-100"
-          iconColor="text-gray-600"
+          iconBgColor="bg-surface-secondary"
+          iconColor="text-text-secondary"
           [loading]="loading()"
         />
       </div>

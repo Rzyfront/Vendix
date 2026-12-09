@@ -124,8 +124,8 @@ function baseLanguageLabel(code: string): string {
           [value]="rows().length"
           smallText="De tu cuenta de WhatsApp"
           iconName="message-circle"
-          iconBgColor="bg-blue-100"
-          iconColor="text-blue-600"
+          iconBgColor="bg-primary/10"
+          iconColor="text-primary"
           [loading]="loading()"
         />
         <app-stats
@@ -133,8 +133,8 @@ function baseLanguageLabel(code: string): string {
           [value]="stats().approved"
           smallText="Se pueden usar en envíos"
           iconName="check-circle"
-          iconBgColor="bg-green-100"
-          iconColor="text-green-600"
+          iconBgColor="bg-success/10"
+          iconColor="text-success"
           [loading]="loading()"
         />
         <app-stats
@@ -142,8 +142,8 @@ function baseLanguageLabel(code: string): string {
           [value]="stats().pending"
           smallText="Meta las está revisando"
           iconName="clock"
-          iconBgColor="bg-yellow-100"
-          iconColor="text-yellow-600"
+          iconBgColor="bg-warning/10"
+          iconColor="text-warning"
           [loading]="loading()"
         />
         <app-stats
@@ -151,8 +151,8 @@ function baseLanguageLabel(code: string): string {
           [value]="stats().rejected"
           smallText="Corrígelas y reenvíalas"
           iconName="x-circle"
-          iconBgColor="bg-red-100"
-          iconColor="text-red-600"
+          iconBgColor="bg-error/10"
+          iconColor="text-error"
           [loading]="loading()"
         />
       </div>

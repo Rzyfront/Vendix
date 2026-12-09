@@ -154,8 +154,8 @@ const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string>
           [value]="formats().length"
           smallText="Documentos que imprime la tienda"
           iconName="printer"
-          iconBgColor="bg-blue-100"
-          iconColor="text-blue-600"
+          iconBgColor="bg-primary/10"
+          iconColor="text-primary"
           [loading]="loading()"
         />
         <app-stats
@@ -163,8 +163,8 @@ const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string>
           [value]="stats().active"
           smallText="Se imprimen al usarlos"
           iconName="check-circle"
-          iconBgColor="bg-green-100"
-          iconColor="text-green-600"
+          iconBgColor="bg-success/10"
+          iconColor="text-success"
           [loading]="loading()"
         />
         <app-stats
@@ -172,8 +172,8 @@ const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string>
           [value]="stats().customized"
           smallText="Con cambios de la tienda"
           iconName="palette"
-          iconBgColor="bg-purple-100"
-          iconColor="text-purple-600"
+          iconBgColor="bg-info/10"
+          iconColor="text-info"
           [loading]="loading()"
         />
         <app-stats
@@ -181,8 +181,8 @@ const AVAILABILITY_NOTE: Record<TemplatesPrintFormatRow['availability'], string>
           [value]="templates().length"
           smallText="De la tienda y la organización"
           iconName="layout-template"
-          iconBgColor="bg-amber-100"
-          iconColor="text-amber-600"
+          iconBgColor="bg-primary/10"
+          iconColor="text-primary"
           [loading]="loading()"
         />
       </div>
