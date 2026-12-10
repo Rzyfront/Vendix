@@ -13,7 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, Subscription, firstValueFrom } from 'rxjs';
+import { Observable, Subscription, finalize, firstValueFrom } from 'rxjs';
 
 import {
   SpinnerComponent,
@@ -668,6 +668,8 @@ export class PosPaymentStepComponent implements OnInit {
 
   // ── Self-loaded payment methods (fallback) ───────────────────────────────
   private readonly loadedMethods = signal<PaymentMethod[]>([]);
+  /** The self-load answered (with or without methods) or failed. */
+  private readonly methodsSettled = signal<boolean>(false);
   readonly paymentMethods = computed<PaymentMethod[]>(() => {
     const provided = this.paymentMethodsInput();
     const base = provided && provided.length ? provided : this.loadedMethods();
@@ -860,6 +862,17 @@ export class PosPaymentStepComponent implements OnInit {
   readonly selectedMethodType = computed<string | null>(
     () => this.collector()?.selectedMethod()?.type ?? null,
   );
+  /**
+   * R7 — the POS default method is not chosen yet only because the payment
+   * methods are still loading (first sale after opening the POS, slow
+   * network). The shell lets the quick sale wait for it instead of treating
+   * the missing method as a validation error.
+   */
+  readonly awaitingDefaultMethod = computed<boolean>(() => {
+    if (this.selectedMethodType() !== null) return false;
+    const provided = this.paymentMethodsInput();
+    return !(provided && provided.length) && !this.methodsSettled();
+  });
   /** Several payment legs (multipago): never the one-method quick sale (R7). */
   readonly multiEnabled = computed<boolean>(
     () => this.collector()?.multiEnabled() ?? false,
@@ -1060,7 +1073,10 @@ export class PosPaymentStepComponent implements OnInit {
   private loadPaymentMethods(): void {
     this.paymentService
       .getPaymentMethods()
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.methodsSettled.set(true)),
+      )
       .subscribe((methods) => this.loadedMethods.set(methods));
   }
 

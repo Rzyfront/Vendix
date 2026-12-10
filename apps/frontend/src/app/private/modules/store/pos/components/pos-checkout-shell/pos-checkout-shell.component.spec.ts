@@ -3,7 +3,9 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ReactiveFormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 
 import { PosCheckoutShellComponent } from './pos-checkout-shell.component';
 import { PosCartService } from '../../services/pos-cart.service';
@@ -17,7 +19,12 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { PaymentCollectorComponent } from '../../../../../../shared/components/payment-collector/payment-collector.component';
 import { PaymentMethodsCatalogService } from '../../../../../../shared/services/payment-methods-catalog.service';
-import type { PaymentMethod } from '../../../../../../shared/models/payment-method.model';
+import { PaymentMethodType, type PaymentMethod } from '../../../../../../shared/models/payment-method.model';
+import { PosPaymentStepComponent } from './steps/pos-payment-step.component';
+import { PosWalletService } from '../../services/pos-wallet.service';
+import { PosCashRegisterService } from '../../services/pos-cash-register.service';
+import { SerialNumbersService } from '../../../serial-numbers/services/serial-numbers.service';
+import { WompiService } from '../../../../../../shared/services/wompi.service';
 import { deliveryTypeToEntregaChoice } from '../../models/cart.model';
 import type { PosCustomer } from '../../models/customer.model';
 import { shouldAutoPrintDispatchTicket } from '../../../../../../shared/services/print/dispatch-ticket-autoprint';
@@ -132,6 +139,7 @@ class PaymentStub {
   readonly canAdvanceSubStep = signal(true);
   readonly canSubmit = signal(true);
   readonly selectedMethodType = signal<string | null>(null);
+  readonly awaitingDefaultMethod = signal(false);
   readonly multiEnabled = signal(false);
   readonly tipAmount = signal(0);
   readonly isWompiSelected = signal(false);
@@ -1521,7 +1529,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(pedido?.summary).toMatch(/^Para llevar · Programado · .*10.* · 08:00–09:00$/);
       });
 
-      it('H1: en Envío, un toque con la cotización en curso no pinta error y avanza a Cobro al llegar el costo', () => {
+      it('en Envío, un toque con la cotización en curso no pinta error y avanza a Cobro al llegar el costo', () => {
         open({ customer: { id: 99, first_name: 'Ana' } });
         scheduledMock.enabled.set(true);
         scheduledMock.active.set(true);
@@ -1657,6 +1665,63 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.quickSaleArmed()).toBeFalse();
       });
 
+      it('Enter 2 antes de que carguen los métodos de pago arma sin error; Enter 3 cobra cuando ya está listo', () => {
+        open({ customer: null });
+        payStub().awaitingDefaultMethod.set(true); // Efectivo aún no preseleccionado
+        emitCta({ label: 'Cobrar $1000', disabled: true, hint: null, kind: 'pay' });
+        const charge = spyOn(component, 'onPrimaryConfirm');
+        const flash = spyOn(payStub(), 'flashValidation');
+
+        press(); // Enter 2: los métodos siguen cargando
+        expect(component.quickSaleArmed()).toBeTrue();
+        expect(component.footerHint()).toBe('Cargando métodos de pago…');
+        expect(flash).not.toHaveBeenCalled();
+
+        press(); // Enter 3 llega aún antes: no cobra ni marca error
+        expect(charge).not.toHaveBeenCalled();
+        expect(flash).not.toHaveBeenCalled();
+        expect(component.quickSaleArmed()).toBeTrue();
+
+        // Llegan los métodos: Efectivo preseleccionado y «Cobrar» habilitado.
+        payStub().awaitingDefaultMethod.set(false);
+        payStub().selectedMethodType.set('cash');
+        payStub().selectedMethodName.set('Efectivo');
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+        fixture.detectChanges();
+        expect(component.footerHint()).toContain('Pulsa Enter para cobrar');
+
+        press();
+        expect(charge).toHaveBeenCalledTimes(1);
+        expect(flash).not.toHaveBeenCalled();
+      });
+
+      it('si al cargar no queda Efectivo, el Enter armado vuelve al flujo normal (no cobra en silencio)', () => {
+        open({ customer: null });
+        payStub().awaitingDefaultMethod.set(true);
+        const charge = spyOn(component, 'onPrimaryConfirm');
+        press();
+        expect(component.quickSaleArmed()).toBeTrue();
+
+        payStub().awaitingDefaultMethod.set(false);
+        payStub().selectedMethodType.set('bank_transfer');
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+        fixture.detectChanges();
+        expect(component.quickSaleEligible()).toBeFalse();
+        expect(component.footerHint()).not.toContain('Pulsa Enter para cobrar');
+
+        press(); // Enter normal: cobra el CTA visible, como antes de la rama
+        expect(component.quickSaleArmed()).toBeFalse();
+        expect(charge).toHaveBeenCalledTimes(1);
+      });
+
+      it('nunca se prepara en un contexto que no es la venta por defecto (mesa, programado, cliente)', () => {
+        open({ customer: { id: 9, first_name: 'Ana' } });
+        component.saleMode.set('customer');
+        payStub().awaitingDefaultMethod.set(true);
+        fixture.detectChanges();
+        expect(component.quickSalePreparing()).toBeFalse();
+      });
+
       it('sin ventana de tiempo: un cajero lento también cobra con el tercer Enter', () => {
         readyQuickSale();
         const charge = spyOn(component, 'onPrimaryConfirm');
@@ -1766,7 +1831,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(charge).toHaveBeenCalledTimes(1);
       });
 
-      it('H7: con otro modal encima del cobro, un Enter con el foco en body no arma ni cobra', () => {
+      it('con otro modal encima del cobro, un Enter con el foco en body no arma ni cobra', () => {
         readyQuickSale();
         const charge = spyOn(component, 'onPrimaryConfirm');
         const above = document.createElement('div');
@@ -2020,11 +2085,11 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
         expect(component.currentStepKey()).toBe('cliente');
         expect(reveal).toHaveBeenCalledTimes(1);
-        // H5 — the tap points at the missing part; red errors wait for «Continuar».
+        // The tap points at the missing part; red errors wait for «Continuar».
         expect(errors).not.toHaveBeenCalled();
       });
 
-      describe('H1 · cotización asíncrona del envío (domicilio inmediato)', () => {
+      describe('cotización asíncrona del envío (domicilio inmediato)', () => {
         const onClienteWithDelivery = (): ShippingStub => {
           open({ customer: { id: 99, first_name: 'Ana' } });
           component.entregaChoice.set('enviar');
@@ -2095,7 +2160,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           expect(component.currentStepKey()).toBe('cobro');
         });
 
-        it('H6: un avance diferido no se come el clic siguiente en Cobro', () => {
+        it('un avance diferido no se come el clic siguiente en Cobro', () => {
           let now = 10_000;
           spyOn(performance, 'now').and.callFake(() => now);
           const ship = onClienteWithDelivery();
@@ -2119,7 +2184,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         });
       });
 
-      it('H6: un avance por teclado no arma la guarda de doble clic', () => {
+      it('un avance por teclado no arma la guarda de doble clic', () => {
         let now = 10_000;
         spyOn(performance, 'now').and.callFake(() => now);
         openOnPedido();
@@ -3363,5 +3428,266 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
     areas.set(['invoicing']);
     autoEmit.set(false);
     expect(render().querySelector('[data-testid="fiscal-module-notice"]')).toBeNull();
+  });
+});
+
+/**
+ * R7/R8 — the three-Enter sale end to end inside the checkout: the shell with
+ * the REAL Cobro step and the REAL payment collector (only the HTTP-backed
+ * services are doubles). It proves that the defaults the cashier never touches
+ * (Efectivo preselected once the methods load, amount = total) really publish
+ * an enabled «Cobrar» and make the sale eligible, and that Enter 2 + Enter 3
+ * charge exactly once. A regression in the collector or the step (like the
+ * NG0950 of #1818) breaks this spec instead of passing behind stubs.
+ */
+describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)', () => {
+  const cash: PaymentMethod = {
+    id: '1',
+    type: PaymentMethodType.CASH,
+    name: 'Efectivo',
+    icon: 'cash',
+    enabled: true,
+  };
+  const currencyMock = {
+    format: (amount: number | string | null | undefined) =>
+      `$${(Number(amount) || 0).toLocaleString('es-CO')}`,
+    loadCurrency: () => Promise.resolve(null),
+    currencySymbol: signal('$'),
+    currencyDecimals: signal(0),
+    currencyFormatStyle: signal('dot_comma'),
+    currentCurrency: signal({
+      code: 'COP',
+      symbol: '$',
+      decimal_places: 0,
+      position: 'before',
+      format_style: 'dot_comma',
+    }),
+    resolution: signal('resolved'),
+  };
+
+  let fixture: ComponentFixture<PosCheckoutShellComponent>;
+  let component: PosCheckoutShellComponent;
+  let methods$: Subject<PaymentMethod[]>;
+  let sale: jasmine.Spy;
+  /** POS settings load after the panel mounts, as in the app. */
+  let posSettings: WritableSignal<Record<string, unknown> | null>;
+
+  beforeEach(async () => {
+    posSettings = signal(null);
+    methods$ = new Subject<PaymentMethod[]>();
+    // The sale request stays in flight: the step keeps processing.
+    sale = jasmine.createSpy('processSaleWithPayment').and.returnValue(new Subject());
+    TestBed.configureTestingModule({
+      imports: [PosCheckoutShellComponent],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: AuthFacade,
+          useValue: { activeFiscalAreas: signal([]), isHospitality: signal(false), isRestaurant: signal(false), userPermissions: signal([]) },
+        },
+        {
+          provide: StoreSettingsFacade,
+          useValue: {
+            pos: () => posSettings(),
+            checkout: () => null,
+            settings: () => null,
+            // Store without tips (the facade never yields null).
+            tipPolicy: signal({ manualEnabled: false, suggested: null }),
+          },
+        },
+        { provide: PosCartService, useValue: {} },
+        {
+          provide: PosPaymentService,
+          useValue: { getPaymentMethods: () => methods$, processSaleWithPayment: sale },
+        },
+        {
+          provide: PosRestaurantIntegrationService,
+          useValue: { isRestaurantMode: () => false, currentTableSession: () => null, hasOpenTableSession: () => false },
+        },
+        { provide: StoreOrdersService, useValue: { getOrderById: (id: string) => of({ id: Number(id) }) } },
+        {
+          provide: ToastService,
+          useValue: { warning: () => {}, info: () => {}, error: () => {}, success: () => {}, show: () => {} },
+        },
+        { provide: CurrencyFormatService, useValue: currencyMock },
+        { provide: KitchenTicketPrintService, useValue: { printAfterFire: () => {} } },
+        { provide: LodgingReservationsService, useValue: {} },
+        {
+          provide: PosScheduledOrderService,
+          useValue: {
+            enabled: signal(false),
+            schedule: signal(null),
+            active: signal(false),
+            hasSlot: signal(false),
+            showValidation: signal(false),
+            selectedDay: signal(null),
+            selectedStart: signal(null),
+            clear: () => {},
+            reset: () => {},
+            activate: () => {},
+          },
+        },
+        {
+          provide: PosWithholdingCertificateService,
+          useValue: { pendingFile: signal(null), finishSale: () => {}, clearPending: () => {} },
+        },
+        { provide: MenuFilterService, useValue: { industryAllowsModule: () => true } },
+        { provide: PaymentMethodsCatalogService, useValue: { getEnabledMethods: () => of([cash]) } },
+        { provide: PosWalletService, useValue: {} },
+        { provide: PosCashRegisterService, useValue: { getActiveSessionSnapshot: () => null } },
+        { provide: SerialNumbersService, useValue: {} },
+        { provide: WompiService, useValue: {} },
+      ],
+    });
+    TestBed.overrideComponent(PosCheckoutShellComponent, {
+      set: {
+        imports: [
+          ModalStub,
+          StepsLineStub,
+          IconStub,
+          EntregaStub,
+          PosPaymentStepComponent,
+          ShippingStub,
+          CustomerSelectorStub,
+          AddressStub,
+          ScheduledOrderPickerStub,
+          WithholdingCertificateNoticeStub,
+          NgTemplateOutlet,
+          CurrencyStubPipe,
+        ],
+      },
+    });
+    // The step's own collector block, verbatim from pos-payment-step.component.html;
+    // its modals (serials, register, deposits) do not take part in a cash sale.
+    TestBed.overrideComponent(PosPaymentStepComponent, {
+      set: {
+        imports: [PaymentCollectorComponent],
+        template: `
+          <app-payment-collector
+            context="pos"
+            [layout]="'flat'"
+            variant="pos-flat"
+            [allowPartial]="partialAllowed()"
+            [amount]="effectiveAmount()"
+            [tipBase]="tipBase()"
+            [paymentMethods]="paymentMethods()"
+            [autoLoad]="false"
+            [isProcessing]="isProcessing()"
+            [initialMode]="defaultPaymentForm()"
+            [showKeypad]="showOnscreenKeypad()"
+            [customer]="collectorCustomer()"
+            [requireCustomer]="!isAnonymous() && !isAlias()"
+            [walletInfo]="collectorWalletInfo()"
+            [tipPolicy]="tipPolicy()"
+            [allowMultiTender]="true"
+            [allowNoCharge]="allowNoCharge()"
+            [paymentResetKey]="paymentResetKey()"
+            (submit)="onCollectorSubmit($event)"
+            (methodSelected)="onCollectorMethodSelected($event)"
+            (requestCustomer)="requestCustomer.emit()"
+            (walletLookup)="onWalletLookup($event)"
+            (amountConfirmed)="onCollectorAmountConfirmed()"
+          ></app-payment-collector>
+        `,
+      },
+    });
+    await TestBed.compileComponents();
+
+    fixture = TestBed.createComponent(PosCheckoutShellComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('mode', 'create-payment');
+    const now = new Date('2026-12-09T12:00:00.000Z');
+    fixture.componentRef.setInput('cartState', {
+      items: [{ product: { id: '7', name: 'Coca Cola 400 ml' }, quantity: 1,
+        unitPrice: 25000, finalPrice: 25000, totalPrice: 25000, taxAmount: 0 }],
+      customer: null, notes: '', internalNotes: '', appliedDiscounts: [], pendingBookings: [],
+      summary: { subtotal: 25000, taxAmount: 0, discountAmount: 0, total: 25000 },
+      createdAt: now, updatedAt: now, linkedOrderId: null, linkedOrderNumber: null,
+    });
+    fixture.detectChanges();
+    // `viewChild(RealClass)` does not match the Pedido/Envío doubles: publish
+    // them in their slots (the Cobro step is the real one and binds itself).
+    const entrega = fixture.debugElement.query(By.directive(EntregaStub)).componentInstance;
+    Object.defineProperty(component, 'entregaStep', { value: signal(entrega), configurable: true });
+    const shipping = TestBed.runInInjectionContext(() => new ShippingStub());
+    Object.defineProperty(component, 'shippingStep', { value: signal(shipping), configurable: true });
+    posSettings.set({ allow_anonymous_sales: true, anonymous_sales_as_default: true });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  });
+
+  // The step stores the default register id on its first cash sale.
+  afterEach(() => localStorage.removeItem('pos_register_id'));
+
+  /** Enter on the checkout panel, as the shell's keydown listener receives it. */
+  const pressEnter = async (): Promise<void> => {
+    const panel = fixture.nativeElement.querySelector('.checkout-shell') ?? fixture.nativeElement;
+    const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true });
+    Object.defineProperty(event, 'target', { value: panel });
+    component.onShellKeydown(event);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+
+  /** The payment methods arrive (the step's own load). */
+  const methodsArrive = async (): Promise<void> => {
+    methods$.next([cash]);
+    methods$.complete();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+
+  it('los valores por defecto reales dejan «Cobrar» habilitado y Enter 2 + Enter 3 cobran una sola vez', async () => {
+    await methodsArrive();
+
+    const pay = fixture.debugElement.query(By.directive(PosPaymentStepComponent))
+      .componentInstance as PosPaymentStepComponent;
+    expect(component.currentStepKey()).toBe('cobro');
+    expect(pay.selectedMethodType()).toBe('cash');
+    expect(component.paymentCta()?.kind).toBe('pay');
+    expect(component.paymentCta()?.disabled).toBeFalse();
+    expect(component.quickSaleEligible()).toBeTrue();
+
+    await pressEnter(); // Enter 2: arma y muestra lo que cobrará
+    expect(component.footerHint()).toContain('Efectivo');
+    expect(component.footerHint()).toContain('Pulsa Enter para cobrar');
+    expect(sale).not.toHaveBeenCalled();
+
+    await pressEnter(); // Enter 3: cobra
+    await new Promise((resolve) => setTimeout(resolve, 800)); // colapso del monto
+    fixture.detectChanges();
+    expect(sale).toHaveBeenCalledTimes(1);
+    const [cart, request] = sale.calls.mostRecent().args;
+    expect(cart.summary.total).toBe(25000);
+    expect(request.amount_received ?? request.amount).toBe(25000);
+
+    // Más Enter mientras la venta está en curso no crean otra.
+    await pressEnter();
+    await pressEnter();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(sale).toHaveBeenCalledTimes(1);
+  });
+
+  it('Enter 2 mientras cargan los métodos arma sin error; al llegar, Enter 3 cobra una vez', async () => {
+    expect(component.quickSaleEligible()).toBeFalse();
+    expect(component.quickSalePreparing()).toBeTrue();
+
+    await pressEnter(); // Enter 2 antes de los métodos
+    expect(component.quickSaleArmed()).toBeTrue();
+    expect(component.footerHint()).toBe('Cargando métodos de pago…');
+
+    await methodsArrive();
+    expect(component.quickSaleEligible()).toBeTrue();
+    expect(component.footerHint()).toContain('Pulsa Enter para cobrar');
+
+    await pressEnter(); // Enter 3
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    fixture.detectChanges();
+    expect(sale).toHaveBeenCalledTimes(1);
   });
 });

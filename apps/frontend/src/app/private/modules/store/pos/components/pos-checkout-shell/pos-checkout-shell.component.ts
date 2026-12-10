@@ -34,6 +34,7 @@ import {
   QUICK_SALE_KEY,
   canFireQuickSale,
   isTextEntryTarget,
+  type QuickSaleFacts,
 } from '../../utils/pos-checkout-keys.util';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { PosCustomerSelectorComponent } from '../pos-customer-selector/pos-customer-selector.component';
@@ -115,7 +116,7 @@ import { PosScheduledOrderService } from '../../services/pos-scheduled-order.ser
 import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 
 /**
- * H3 — window after an auto-advance in which clicks on the section it just
+ * Window after an auto-advance in which clicks on the section it just
  * opened are dropped: the tail of a double click on the option that advanced.
  */
 const AUTO_ADVANCE_CLICK_GUARD_MS = 400;
@@ -871,7 +872,10 @@ export class PosCheckoutShellComponent {
   readonly quickSaleArmed = signal<boolean>(false);
   /** Visible confirmation of what the next Enter charges (only while armed). */
   readonly quickSaleHint = computed<string | null>(() => {
-    if (!this.quickSaleArmed() || !this.quickSaleEligible()) return null;
+    if (!this.quickSaleArmed()) return null;
+    if (!this.quickSaleEligible()) {
+      return this.quickSalePreparing() ? 'Cargando métodos de pago…' : null;
+    }
     const method = this.paymentStep()?.selectedMethodName() ?? 'Efectivo';
     const total = this.currencyService.format(this.totalToCollect());
     return `Para llevar · Consumidor final · ${method} ${total}. Pulsa Enter para cobrar.`;
@@ -1057,7 +1061,7 @@ export class PosCheckoutShellComponent {
     let target = this.currentStep() + 1;
     while (target < keys.length - 1 && this.isSectionComplete(keys[target])) target++;
     this.goToStep(target);
-    // H3 — the second click of a double click must not land on the section
+    // The second click of a double click must not land on the section
     // that this advance just opened (see `guardClickAfterAutoAdvance`). Only a
     // pointer can double click: keyboard and deferred advances do not arm it.
     this.autoAdvancedAt = !opts.deferred && this.lastInputWasPointer ? performance.now() : 0;
@@ -1109,14 +1113,14 @@ export class PosCheckoutShellComponent {
    */
   private readonly tapAdvancePending = signal<string | null>(null);
 
-  /** H3 — `performance.now()` of the last auto-advance (0 = none). */
+  /** `performance.now()` of the last auto-advance (0 = none). */
   private autoAdvancedAt = 0;
 
-  /** H6 — the last decision came from a pointer (mouse/touch), not the keyboard. */
+  /** The last decision came from a pointer (mouse/touch), not the keyboard. */
   private lastInputWasPointer = false;
 
   /**
-   * H3 — clicks this soon after an auto-advance are the tail of a double
+   * Clicks this soon after an auto-advance are the tail of a double
    * click on the option that advanced, not a decision in the new section.
    */
   private guardClickAfterAutoAdvance(event: MouseEvent): void {
@@ -1249,10 +1253,30 @@ export class PosCheckoutShellComponent {
   }
 
   /** S11: the zero-decision sale is only for the plain default sale. */
-  readonly quickSaleEligible = computed<boolean>(() => {
+  readonly quickSaleEligible = computed<boolean>(() =>
+    canFireQuickSale(this.quickSaleFacts(false)),
+  );
+
+  /**
+   * R7 — the default sale is only waiting for its payment methods to load
+   * (Efectivo is preselected as soon as they arrive). Enter 2 may arm it
+   * meanwhile; Enter 3 only charges once `quickSaleEligible` holds.
+   */
+  readonly quickSalePreparing = computed<boolean>(
+    () =>
+      (this.paymentStep()?.awaitingDefaultMethod() ?? false) &&
+      canFireQuickSale(this.quickSaleFacts(true)),
+  );
+
+  /**
+   * Facts of the quick sale. With `awaitingMethod` the method still to be
+   * preselected (none yet) and the CTA that depends on it are not required.
+   */
+  private quickSaleFacts(awaitingMethod: boolean): QuickSaleFacts {
     const pay = this.paymentStep();
     const cta = this.paymentCta();
-    return canFireQuickSale({
+    const method = pay?.selectedMethodType() ?? null;
+    return {
       hasReservation: this.isReservation(),
       hasTable: this.entregaChoice() === 'mesa' || this.checkoutTableId() != null,
       creditMode: pay?.mode() === 'credito',
@@ -1265,16 +1289,15 @@ export class PosCheckoutShellComponent {
         !this.editingOrderId() &&
         this.cartState()?.linkedOrderId == null &&
         !!pay &&
-        pay.selectedMethodType() === 'cash' &&
+        (awaitingMethod ? method === null : method === 'cash') &&
         !pay.multiEnabled() &&
         (pay.tipAmount() ?? 0) === 0,
       canChargeDefault:
         this.currentStepKey() === 'cobro' &&
-        cta?.kind === 'pay' &&
-        !cta.disabled &&
-        !this.footerProcessing(),
-    });
-  });
+        !this.footerProcessing() &&
+        (awaitingMethod || (cta?.kind === 'pay' && !cta.disabled)),
+    };
+  }
 
   // ── Footer projections (read from the Cobro + Envío steps) ───────────────
   readonly footerProcessing = computed<boolean>(
@@ -1391,7 +1414,7 @@ export class PosCheckoutShellComponent {
     // Ensure currency is loaded for the Resumen rail (| currency pipe).
     this.currencyService.loadCurrency();
 
-    // H3 — capture phase, so it runs before any handler of the section that an
+    // Capture phase, so it runs before any handler of the section that an
     // auto-advance just opened.
     const shellHost = this.host.nativeElement as HTMLElement;
     const onClickCapture = (event: MouseEvent) => this.guardClickAfterAutoAdvance(event);
@@ -2494,7 +2517,7 @@ export class PosCheckoutShellComponent {
         ? (idx + 1) % modes.length
         : (idx - 1 + modes.length) % modes.length;
     this.onSelectSaleMode(modes[next], 'arrows');
-    // H2 — roving focus: the checked radio takes the focus (when it is still
+    // Roving focus: the checked radio takes the focus (when it is still
     // on screen), so the next Enter acts on the option just chosen.
     const group = (event.currentTarget as HTMLElement | null)?.closest('[role="radiogroup"]');
     afterNextRender(
@@ -2564,14 +2587,16 @@ export class PosCheckoutShellComponent {
       !editable &&
       !target?.closest?.('button') &&
       !target?.closest?.('app-pos-customer-selector app-inputsearch');
-    if (isQuickSaleKey && this.quickSaleEligible()) {
+    if (isQuickSaleKey && (this.quickSaleEligible() || this.quickSalePreparing())) {
       event.preventDefault();
-      if (this.quickSaleArmed()) {
+      if (!this.quickSaleArmed()) {
+        this.quickSaleArmed.set(true);
+      } else if (this.quickSaleEligible()) {
         this.quickSaleArmed.set(false);
         this.onPrimaryConfirm();
-      } else {
-        this.quickSaleArmed.set(true);
       }
+      // Armed while the methods still load: stays armed, charges nothing and
+      // flags no error; the hint says it is getting ready.
       return;
     }
     if (!isModifier) this.quickSaleArmed.set(false);
