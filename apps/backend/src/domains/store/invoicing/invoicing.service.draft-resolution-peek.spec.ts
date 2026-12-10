@@ -1,5 +1,9 @@
 import { InvoicingService } from './invoicing.service';
-import { storeOwnershipCondition } from './utils/resolution-selection.util';
+import {
+  storeExclusiveCondition,
+  storeOwnershipCondition,
+  storeSharedCondition,
+} from './utils/resolution-selection.util';
 
 /**
  * `validate-draft` tiene que dar EL MISMO veredicto que daría «Crear factura»,
@@ -34,6 +38,12 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
     (service as any).prisma = {
       withoutScope: () => ({
         invoice_resolutions: { findFirst, findMany },
+        // Emisores de las series sin tienda (selección) y de la dormida sin
+        // tienda (reclamo): sin facturas previas.
+        invoices: {
+          findMany: jest.fn().mockResolvedValue([]),
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
         accounting_entities: { findUnique: jest.fn().mockResolvedValue(entity) },
         stores: {
           findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sur' }),
@@ -116,14 +126,12 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
       technical_key: null,
       technical_key_encrypted: null,
     };
-    // Vigente propia y vigente sin dueño: no la encuentran porque está inactiva
-    // y vencida. 3.ª: la búsqueda de la dormida PROPIA de la tienda.
-    const findFirst = jest
-      .fn()
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(dormant);
-    const service = buildService(findFirst);
+    // La selección de vigentes (propias, compartidas y sin dueño, `findMany`)
+    // no la encuentra porque está inactiva y vencida. 1.er `findFirst`: la
+    // búsqueda de la dormida PROPIA de la tienda.
+    const findFirst = jest.fn().mockResolvedValueOnce(dormant);
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = buildService(findFirst, undefined, findMany);
 
     const result = await peek(service, 77, 'support_adjustment_note');
 
@@ -137,14 +145,16 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
     // La vigencia se proyecta renovada, que es lo que el generador escribiría.
     expect(result.resolution.valid_to.getTime()).toBeGreaterThan(Date.now());
     // Solo se mira entre las series de la tienda que emite (la 9 de la entidad).
-    expect(findFirst.mock.calls[2][0].where).toEqual(
+    expect(findMany).toHaveBeenCalledTimes(3);
+    expect(findFirst.mock.calls[0][0].where).toEqual(
       expect.objectContaining(storeOwnershipCondition(9)),
     );
   });
 
   it('NO inventa serie para un tipo cuyo rango autoriza la DIAN', async () => {
     const findFirst = jest.fn().mockResolvedValue(null);
-    const service = buildService(findFirst);
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = buildService(findFirst, undefined, findMany);
 
     const result = await peek(service, 77, 'sales_invoice');
 
@@ -152,29 +162,35 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
     expect(result.resolution).toBeNull();
     expect(result.projected_number).toBe('');
     expect(result.resolution_secret).toBeNull();
-    // Y no se malgasta la consulta de la serie dormida: solo las dos de
-    // selección (series de la tienda y series sin dueño).
-    expect(findFirst).toHaveBeenCalledTimes(2);
+    // Y no se malgasta la consulta de la serie dormida: solo las tres de
+    // selección (propias, compartidas y sin dueño).
+    expect(findMany).toHaveBeenCalledTimes(3);
+    expect(findFirst).not.toHaveBeenCalled();
   });
 
   it('NO fabrica serie cuando el DTO nombró una resolución que no apareció', async () => {
     const findFirst = jest.fn().mockResolvedValue(null);
-    const service = buildService(findFirst);
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = buildService(findFirst, undefined, findMany);
 
     const result = await peek(service, 77, 'support_adjustment_note', 512);
 
     // El problema es ESA fila —borrada, inactiva o vencida—, no la ausencia de
     // serie: `provisionInternalSeries` se niega igual.
     expect(result.resolution).toBeNull();
-    expect(findFirst).toHaveBeenCalledTimes(2);
+    // La selección buscó ESA fila y no se consultó ninguna serie dormida.
+    expect(findMany.mock.calls[0][0].where.id).toBe(512);
+    expect(findFirst).not.toHaveBeenCalled();
   });
 
   it('F8 · tienda sin resolución asignada en modo ORGANIZATION: la vista previa rechaza igual que la emisión', async () => {
     const findFirst = jest.fn().mockResolvedValue(null);
-    const service = buildService(findFirst, {
-      fiscal_scope: 'ORGANIZATION',
-      store_id: null,
-    });
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = buildService(
+      findFirst,
+      { fiscal_scope: 'ORGANIZATION', store_id: null },
+      findMany,
+    );
 
     const error = await peek(service, 77, 'sales_invoice', undefined, 12).catch(
       (e: any) => e,
@@ -184,8 +200,12 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
     expect(error.getResponse().message).toContain(
       'Esta tienda (Tienda Sur) no puede emitir «Factura electrónica de venta» porque no tiene una resolución asignada.',
     );
-    expect(findFirst.mock.calls[0][0].where.OR).toEqual(
-      storeOwnershipCondition(12).OR,
+    // Solo se miraron las series de la tienda 12: propias y compartidas.
+    expect(findMany.mock.calls[0][0].where.OR).toEqual(
+      storeExclusiveCondition(12).OR,
+    );
+    expect(findMany.mock.calls[1][0].where.AND).toEqual(
+      storeSharedCondition(12).AND,
     );
   });
 
@@ -206,7 +226,11 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
     const findFirst = jest.fn(async ({ where }: any) =>
       where.prefix === 'NCVS' ? { id: 7 } : null,
     );
-    const findMany = jest.fn().mockResolvedValue([{ prefix: 'NCVS' }]);
+    // La selección no encuentra series; el listado de prefijos de la entidad
+    // (`select: { prefix }`) sí ve el NCVS de la otra tienda.
+    const findMany = jest.fn(async ({ select }: any) =>
+      select?.prefix ? [{ prefix: 'NCVS' }] : [],
+    );
     const service = buildService(
       findFirst as any,
       { fiscal_scope: 'ORGANIZATION', store_id: null },

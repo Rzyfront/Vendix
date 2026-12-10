@@ -903,7 +903,12 @@ describe('numeración por tienda · selección', () => {
         resolveStoreNumberingScope(clientWith({ fiscal_scope: 'STORE', store_id: 122 }), {
           accounting_entity_id: 108,
         }),
-      ).resolves.toEqual({ store_id: 122, organization_entity: false, sole_store_of_entity: true });
+      ).resolves.toEqual({
+        store_id: 122,
+        organization_entity: false,
+        sole_store_of_entity: true,
+        organization_id: null,
+      });
     });
 
     it('ORGANIZATION sin tienda: null (no hay a quién atribuirle la serie)', async () => {
@@ -919,10 +924,20 @@ describe('numeración por tienda · selección', () => {
       const entity = { fiscal_scope: 'ORGANIZATION', store_id: null, organization_id: 1 };
       await expect(
         resolveStoreNumberingScope(clientWith(entity, 2), { accounting_entity_id: 77, store_id: 138 }),
-      ).resolves.toEqual({ store_id: 138, organization_entity: true, sole_store_of_entity: false });
+      ).resolves.toEqual({
+        store_id: 138,
+        organization_entity: true,
+        sole_store_of_entity: false,
+        organization_id: 1,
+      });
       await expect(
         resolveStoreNumberingScope(clientWith(entity, 1), { accounting_entity_id: 77, store_id: 138 }),
-      ).resolves.toEqual({ store_id: 138, organization_entity: true, sole_store_of_entity: true });
+      ).resolves.toEqual({
+        store_id: 138,
+        organization_entity: true,
+        sole_store_of_entity: true,
+        organization_id: 1,
+      });
     });
   });
 
