@@ -76,7 +76,7 @@ interface RefundItemState {
            el usuario siempre ve en qué paso está. Los márgenes negativos
            anulan el padding del cuerpo (px-3 py-2.5 · md:px-5 md:py-4). -->
       <div
-        class="sticky top-0 z-10 -mx-3 -mt-2.5 mb-3 px-3 pt-2.5 pb-2 md:-mx-5 md:-mt-4 md:mb-4 md:px-5 md:pt-3 bg-surface border-b border-border"
+        class="sticky -top-2.5 md:-top-4 z-10 -mx-3 -mt-2.5 mb-3 px-3 pt-2.5 pb-2 md:-mx-5 md:-mt-4 md:mb-4 md:px-5 md:pt-3 bg-surface border-b border-border"
       >
         <app-steps-line
           [steps]="steps"
