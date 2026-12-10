@@ -108,10 +108,17 @@ test.describe('POS · flujo real de Rafael (HTTP, Roku)', () => {
     await expectNothingChosen(shell);
 
     await oneClickAdvancesToCliente(shell, 'Para llevar');
-    await expect(saleTypeGroup(shell).locator('[aria-checked="true"]')).toHaveCount(0);
+    // Rafael 15:21: «Consumidor final» viene marcado, pero el paso sigue
+    // abierto (no se da por hecho ni avanza solo).
+    await expect(saleTypeGroup(shell).locator('[aria-checked="true"]')).toHaveCount(1);
+    await expect(saleTypeGroup(shell).getByRole('radio', { name: /Consumidor final/ })).toHaveAttribute('aria-checked', 'true');
+    await page.waitForTimeout(800);
+    await expect(section(shell, 'cliente')).toHaveClass(/cs--open/);
+    await expect(section(shell, 'cobro')).toHaveClass(/cs--todo/);
     await expect(primaryCta(page)).toHaveText(/Continuar/);
 
-    await saleTypeGroup(shell).getByRole('radio', { name: /Consumidor final/ }).click();
+    // Acción explícita del cajero: «Continuar» confirma Consumidor final.
+    await primaryCta(page).click();
     const cobro = section(shell, 'cobro');
     await expect(cobro).toHaveClass(/cs--open/, { timeout: 10_000 });
     // El paso de pago se dibuja completo: métodos y monto.

@@ -1088,10 +1088,23 @@ export class PosCheckoutShellComponent {
   readonly clienteChosen = computed<boolean>(
     () => this.clientePicked() || !!this.cartState()?.customer,
   );
-  /** Modo de venta marcado en «Tipo de venta» (null = ninguno elegido aún). */
-  readonly shownSaleMode = computed<'anonymous' | 'alias' | 'customer' | null>(
-    () => (this.clienteChosen() ? this.saleMode() : null),
+  /**
+   * «Consumidor final» viene marcado de entrada (Rafael 15:21) cuando la
+   * tienda lo tiene por defecto y la venta lo admite, pero no cuenta como
+   * elección: el paso Cliente sigue abierto hasta que el cajero lo confirma.
+   */
+  readonly anonymousPreselected = computed<boolean>(
+    () =>
+      !this.clienteChosen() &&
+      this.saleMode() === 'anonymous' &&
+      this.canBeAnonymous() &&
+      !this.anonymousBlockedByDelivery(),
   );
+  /** Modo de venta marcado en «Tipo de venta» (null = ninguno marcado). */
+  readonly shownSaleMode = computed<'anonymous' | 'alias' | 'customer' | null>(() => {
+    if (this.clienteChosen()) return this.saleMode();
+    return this.anonymousPreselected() ? 'anonymous' : null;
+  });
   /**
    * ADENDA 7 — sube en cada `initializeCheckoutFlow()`. El effect S1 lo lee
    * para volver a correr DESPUÉS de sembrar el flujo: corre antes que el
@@ -2255,8 +2268,14 @@ export class PosCheckoutShellComponent {
       return;
     }
 
-    // Cliente sin elegir (ni consumidor final ni cliente): no se avanza solo.
+    // Cliente sin elegir: con «Consumidor final» marcado de entrada,
+    // «Continuar»/Enter es la acción explícita que lo confirma y sigue; sin
+    // nada marcado no se avanza solo.
     if (key === 'cliente' && !this.clienteChosen() && this.clienteSubStep() === 0) {
+      if (this.anonymousPreselected()) {
+        this.onSelectSaleMode('anonymous');
+        return;
+      }
       this.focusActiveStepSoon();
       return;
     }

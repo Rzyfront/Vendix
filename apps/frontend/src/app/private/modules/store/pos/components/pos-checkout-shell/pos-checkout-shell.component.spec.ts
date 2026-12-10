@@ -1426,23 +1426,67 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       expect(sectionState('cliente')).toBe('cs--todo');
       expect(sectionState('cobro')).toBe('cs--todo');
       expect(fixture.nativeElement.querySelectorAll('.cs--done').length).toBe(0);
-      expect(component.shownSaleMode()).toBeNull();
+      expect(component.clienteChosen()).toBeFalse();
       expect((fixture.debugElement.query(By.directive(EntregaStub)).componentInstance as EntregaStub).picked()).toBeFalse();
     });
 
-    it('rafael-bugs: elegido solo el tipo de pedido, se detiene en Cliente sin marcar Consumidor final', () => {
+    it('Rafael 15:21: tras Pedido, Cliente queda ABIERTO con «Consumidor final» marcado y no avanza solo', () => {
       open({ customer: null }, { picked: false });
       component.entregaPicked.set(true);
       fixture.detectChanges();
 
       expect(component.currentStepKey()).toBe('cliente');
       expect(sectionState('entrega')).toBe('cs--done');
+      expect(sectionState('cliente')).toBe('cs--open');
+      expect(sectionState('cobro')).toBe('cs--todo');
+      expect(component.clienteChosen()).toBeFalse();
+      expect(component.shownSaleMode()).toBe('anonymous');
+      const checked = [
+        ...fixture.nativeElement.querySelectorAll('[aria-label="Tipo de venta"] [aria-checked="true"]'),
+      ] as HTMLElement[];
+      expect(checked.length).toBe(1);
+      expect(checked[0].textContent).toContain('Consumidor final');
+    });
+
+    it('Rafael 15:21: con «Consumidor final» marcado, «Continuar» lo confirma y sigue a Cobro', () => {
+      open({ customer: null }, { picked: false });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      component.attemptNextStep();
+      fixture.detectChanges();
+
+      expect(component.clienteChosen()).toBeTrue();
+      expect(component.isAnonymousSale()).toBeTrue();
+      expect(sectionState('cliente')).toBe('cs--done');
+      expect(component.currentStepKey()).toBe('cobro');
+    });
+
+    it('Rafael 15:21: un clic en el «Consumidor final» ya marcado lo confirma y sigue a Cobro', () => {
+      open({ customer: null }, { picked: false });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      const anon = [
+        ...fixture.nativeElement.querySelectorAll('[aria-label="Tipo de venta"] [role="radio"]'),
+      ].find((b) => (b as HTMLElement).textContent?.includes('Consumidor final')) as HTMLButtonElement;
+      anon.click();
+      fixture.detectChanges();
+
+      expect(sectionState('cliente')).toBe('cs--done');
+      expect(component.currentStepKey()).toBe('cobro');
+    });
+
+    it('Rafael 15:21: sin Consumidor final por defecto en la tienda, nada viene marcado y «Continuar» no elige', () => {
+      open({ customer: null }, { picked: false });
+      posSettings.set({ allow_anonymous_sales: true, anonymous_sales_as_default: false });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
       expect(component.shownSaleMode()).toBeNull();
-      const checked = fixture.nativeElement.querySelectorAll('[aria-label="Tipo de venta"] [aria-checked="true"]');
-      expect(checked.length).toBe(0);
-      // «Continuar» sin elegir no elige por el cajero.
       component.attemptNextStep();
       expect(component.currentStepKey()).toBe('cliente');
+      expect(component.clienteChosen()).toBeFalse();
     });
 
     it('con un cliente por elegir se detiene en Cliente (no salta lo que falta)', () => {
