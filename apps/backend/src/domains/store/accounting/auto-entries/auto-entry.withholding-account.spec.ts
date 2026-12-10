@@ -89,3 +89,58 @@ describe('AutoEntryService.onWithholdingApplied · cuenta de la retención (C2)'
     expect(debit).toBe(credit);
   });
 });
+
+describe('AutoEntryService.onWithholdingApplied · cuenta del concepto por entidad (r3 H3)', () => {
+  it('una cuenta del concepto que solo existe en la entidad de otra tienda cae al mapeo', async () => {
+    const findFirst = jest.fn(async ({ where }: any) => {
+      // 236515 is an active auxiliary only in sibling entity 20.
+      if (where.code === '236515') {
+        return !('accounting_entity_id' in where) || where.accounting_entity_id === 20
+          ? { id: 9, code: '236515', name: 'Honorarios', is_active: true, accepts_entries: true }
+          : null;
+      }
+      return { id: 1, code: where.code, name: where.code, is_active: true, accepts_entries: true };
+    });
+    const chart_of_accounts = { findFirst };
+    const service = new AutoEntryService(
+      { chart_of_accounts, withoutScope: () => ({ chart_of_accounts }) } as any,
+      {
+        getMapping: jest.fn(async (_o: number, key: string) => {
+          const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
+          return code ? { account_code: code, source: 'default' } : null;
+        }),
+      } as any,
+      { resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 10 }) } as any,
+      {
+        isAreaEnabled: jest.fn().mockResolvedValue(true),
+        isSubflowEnabled: jest.fn().mockResolvedValue(true),
+      } as any,
+      { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+    );
+    const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
+    await service.onWithholdingApplied({
+      organization_id: 1,
+      store_id: 2,
+      invoice_id: 50,
+      base_amount: 1000000,
+      withholding_amount: 25000,
+      net_amount: 975000,
+      concept_name: 'Compras',
+      supplier_name: 'Proveedor SAS',
+      withholding_breakdown: [
+        {
+          withholding_type: 'retefuente',
+          concept_code: 'RTE_COMPRAS',
+          rate: 0.025,
+          base: 1000000,
+          amount: 25000,
+          role: 'practiced',
+          account_role: 'withholding.practiced.retefuente_payable',
+          account_code: '236515',
+        },
+      ] as any,
+    });
+    const lines = (create.mock.calls[0][0] as any).lines.filter(Boolean);
+    expect(lines[1]).toMatchObject({ account_code: '236525', credit_amount: 25000 });
+  });
+});

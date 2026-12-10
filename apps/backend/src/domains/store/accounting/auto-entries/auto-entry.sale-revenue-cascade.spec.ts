@@ -95,7 +95,11 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
     ]);
     expect(db.order_items.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { order_id: 77, orders: { stores: { organization_id: 1 } } },
+        where: {
+          order_id: 77,
+          cancelled_at: null,
+          orders: { stores: { organization_id: 1 } },
+        },
       }),
     );
   });
@@ -174,5 +178,45 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
     expect(lines).toEqual(
       expect.arrayContaining([expect.objectContaining({ account_code: '414010', credit_amount: 30000 })]),
     );
+  });
+
+  it('r3 H3: una cuenta que solo existe en la entidad de otra tienda cae al mapeo', async () => {
+    const { service, db } = build([restaurantItem(60000), plainItem(40000)]);
+    // 414010 is postable only in sibling entity 20; the entry posts to 10.
+    db.chart_of_accounts.findFirst.mockImplementation(async ({ where }: any) => {
+      if (where.code !== '414010' && POSTABLE.has(where.code)) {
+        return { id: 1, code: where.code, name: where.code, is_active: true, accepts_entries: true };
+      }
+      if (where.code === '414010' && (!('accounting_entity_id' in where) || where.accounting_entity_id === 20)) {
+        return { id: 2, code: '414010', name: 'Restaurante', is_active: true, accepts_entries: true };
+      }
+      return null;
+    });
+    const lines = await resolve(service, {
+      organization_id: 1,
+      store_id: 3,
+      source: { kind: 'order', order_id: 77 },
+      revenue_total: 100000,
+      default_mapping_key: 'payment.received.revenue',
+      label: 'Venta directa',
+    });
+    expect(lines).toEqual([
+      expect.objectContaining({ account_code: '413505', credit_amount: 100000 }),
+    ]);
+  });
+
+  it('r3 H5: la cascada POS no lee líneas de pedido canceladas', async () => {
+    const { service, db } = build([plainItem(100000)]);
+    await resolve(service, {
+      organization_id: 1,
+      source: { kind: 'order', order_id: 12 },
+      revenue_total: 100000,
+      default_mapping_key: 'payment.received.revenue',
+      label: 'Venta directa',
+    });
+    expect(db.order_items.findMany.mock.calls[0][0].where).toMatchObject({
+      order_id: 12,
+      cancelled_at: null,
+    });
   });
 });

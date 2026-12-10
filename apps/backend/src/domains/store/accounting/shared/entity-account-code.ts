@@ -85,6 +85,17 @@ export const WITHHOLDING_CONCEPT_ACCOUNT_RULE: EntityAccountRule = {
 };
 
 /** True when the code belongs to the rule's allowed PUC prefixes. */
+/**
+ * r3 H3 — any active auxiliary account. Used at post time for overrides that
+ * only need to be postable in the entry's accounting entity (product/variant
+ * revenue account, withholding concept).
+ */
+export const ANY_POSTABLE_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'La cuenta',
+  allowed_prefixes: [''],
+  allowed_label: 'una cuenta auxiliar activa',
+};
+
 export function matchesEntityRule(code: string, rule: EntityAccountRule): boolean {
   return (
     rule.allowed_prefixes.some((p) => code.startsWith(p)) &&

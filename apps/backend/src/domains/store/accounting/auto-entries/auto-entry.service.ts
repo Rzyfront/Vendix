@@ -28,6 +28,7 @@ import {
 } from '../../tables/utils/split-allocation.util';
 import { entryLineStoreId } from '../shared/entry-line-store';
 import {
+  ANY_POSTABLE_ACCOUNT_RULE,
   EntityAccountRule,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
@@ -692,6 +693,7 @@ export class AutoEntryService {
     if (!breakdown || breakdown.length === 0) return [];
 
     const out: (AutoEntryLine | null)[] = [];
+    let entity_id: number | null | undefined;
     for (const item of breakdown) {
       const amount = Number(item.amount || 0);
       if (amount <= 0) continue;
@@ -707,12 +709,17 @@ export class AutoEntryService {
         item.role === 'practiced' || item.role === 'self';
       let account_code: string | null = null;
       if (override_allowed && item.account_code) {
-        // C1/C6: the concept account must be an active AUXILIARY; a grouping
-        // account (e.g. the legacy '2365') falls through to the mapping.
-        const exists = await this.accountCodeExistsForOrg(
+        // C1/C6: the concept account must be an active AUXILIARY of the
+        // entry's accounting entity (r3 H3); a grouping account (e.g. the
+        // legacy '2365') or one that only exists in a sibling entity falls
+        // through to the mapping.
+        if (entity_id === undefined) {
+          entity_id = await this.entryAccountingEntityId(organization_id, store_id);
+        }
+        const exists = await this.isPostableForEntry(
           organization_id,
           item.account_code,
-          true,
+          entity_id,
         );
         if (exists) account_code = item.account_code;
       }
@@ -762,6 +769,33 @@ export class AutoEntryService {
    * ENTIDAD (producto, variante, concepto de retención, categorías) sí exigen
    * auxiliar activa y, si no lo es, caen al mapeo.
    */
+  /**
+   * r3 H3 — post-time check for entity overrides (withholding concept,
+   * variant/product/category revenue account): the code must be an active
+   * auxiliary in the PUC of the entry's accounting entity, or a legacy row
+   * without entity — exactly what `createAutoEntry` accepts. A code that only
+   * exists in a sibling entity falls back to the mapping instead of sending
+   * the whole entry to the failure queue. Without a resolvable entity it keeps
+   * the organization-wide check.
+   */
+  private async isPostableForEntry(
+    organization_id: number,
+    code: string,
+    accounting_entity_id: number | null,
+  ): Promise<boolean> {
+    if (!accounting_entity_id) {
+      return this.accountCodeExistsForOrg(organization_id, code, true);
+    }
+    const usable = await resolveEntityAccountCode(
+      this.prisma.withoutScope(),
+      organization_id,
+      code,
+      ANY_POSTABLE_ACCOUNT_RULE,
+      accounting_entity_id,
+    );
+    return usable !== null;
+  }
+
   private async accountCodeExistsForOrg(
     organization_id: number,
     code: string,
@@ -1098,6 +1132,8 @@ export class AutoEntryService {
         const items = await db.order_items.findMany({
           where: {
             order_id: source.order_id,
+            // Lines cancelled (e.g. from the kitchen) are not sold revenue.
+            cancelled_at: null,
             orders: { stores: { organization_id } },
           },
           select: {
@@ -1244,10 +1280,14 @@ export class AutoEntryService {
     // Una consulta por código distinto, no por línea: una factura de 50 líneas
     // del mismo producto valida su cuenta UNA vez.
     const postable_cache = new Map<string, boolean>();
+    let entity_id: number | null | undefined;
     const isPostable = async (code: string): Promise<boolean> => {
       const cached = postable_cache.get(code);
       if (cached !== undefined) return cached;
-      const ok = await this.accountCodeExistsForOrg(organization_id, code, true);
+      if (entity_id === undefined) {
+        entity_id = await this.entryAccountingEntityId(organization_id, store_id);
+      }
+      const ok = await this.isPostableForEntry(organization_id, code, entity_id);
       postable_cache.set(code, ok);
       if (!ok) {
         this.logger.warn(
