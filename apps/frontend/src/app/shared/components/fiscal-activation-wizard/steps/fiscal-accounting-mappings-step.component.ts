@@ -21,6 +21,7 @@ import {
 } from '../../forms/account-mappings-form/account-mappings-form.component';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { ToastService } from '../../toast/toast.service';
+import { ButtonComponent } from '../../button/button.component';
 import { suggestionPatch } from '../utils/account-mapping-suggestion.util';
 
 /** C3 — `GET …/mappings/suggestions`: proposal for the store's industry. */
@@ -248,7 +249,7 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
 @Component({
   selector: 'app-fiscal-accounting-mappings-step',
   standalone: true,
-  imports: [CommonModule, AccountMappingsFormComponent],
+  imports: [CommonModule, AccountMappingsFormComponent, ButtonComponent],
   template: `
     <div class="step-body">
       @if (suggestionChanges() > 0 || suggestionApplied()) {
@@ -263,16 +264,16 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
               aplicada. Revisa las cuentas y continúa para guardarlas.
             }
           </p>
-          <button
-            type="button"
-            class="step-suggestion__action"
+          <app-button
+            variant="outline"
+            size="sm"
             [disabled]="
               submitting() || readOnlyForStore() || suggestionChanges() === 0
             "
-            (click)="onApplySuggestion()"
+            (clicked)="onApplySuggestion()"
           >
             {{ suggestionChanges() > 0 ? 'Aplicar propuesta' : 'Propuesta aplicada' }}
-          </button>
+          </app-button>
         </div>
       }
       @if (suggestion()?.notice; as notice) {
@@ -321,19 +322,6 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
       }
       .step-suggestion p {
         margin: 0;
-      }
-      .step-suggestion__action {
-        padding: 0.35rem 0.75rem;
-        border-radius: 0.375rem;
-        border: 1px solid var(--color-primary);
-        color: var(--color-primary);
-        background: transparent;
-        font-size: 0.8rem;
-        font-weight: 600;
-      }
-      .step-suggestion__action:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
       }
       .step-hint {
         margin: 0;
