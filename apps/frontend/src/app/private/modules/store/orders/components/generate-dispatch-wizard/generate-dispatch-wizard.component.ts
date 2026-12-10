@@ -175,6 +175,8 @@ export class GenerateDispatchWizardComponent {
 
   /** True when the order carries a usable delivery address. */
   readonly hasShippingAddress = computed<boolean>(() => {
+    // Recogida en tienda: el backend no exige dirección para la remisión.
+    if (this.order()?.delivery_type === 'pickup') return true;
     const addr = this.shippingAddress();
     return !!addr && !!addr.address_line1?.trim();
   });

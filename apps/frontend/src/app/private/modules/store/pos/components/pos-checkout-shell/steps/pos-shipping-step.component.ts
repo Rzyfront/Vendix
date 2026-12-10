@@ -581,7 +581,13 @@ export class PosShippingStepComponent {
             if (method) this.selectedShippingMethod.set(method);
           }
         } else if (!selected) {
-          const first = this.activeShippingMethods()[0];
+          // Hotfix remision-direccion-pos: este paso solo existe para
+          // «Domicilio». Autoseleccionar «Recoger en tienda» (si era el primer
+          // método activo) guardaba la venta como recogida y SIN dirección,
+          // aunque el cajero viera la dirección elegida. Se prefiere el primer
+          // método de envío real; recogida queda como elección explícita.
+          const active = this.activeShippingMethods();
+          const first = active.find((m) => m.type !== 'pickup') ?? active[0];
           if (first) this.selectShippingMethod(first, { advance: false, userInitiated: false });
         }
       });
