@@ -196,8 +196,7 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
   `,
 })
 export class CategoryFormModalComponent {
-  /** Same rule as the backend (PRODUCT_CATEGORY_ACCOUNT_RULE); 4175 is rejected on save. */
-  /** 41/42 without 4175 devoluciones, as the backend rule. */
+  /** 41/42 without 4175 devoluciones: same rule as the backend (PRODUCT_CATEGORY_ACCOUNT_RULE). */
   readonly revenueAccountPrefixes: readonly string[] = ['41', '42', '!4175'];
   readonly isOpen = input(false);
   readonly category = input<ProductCategory | null>(null);
