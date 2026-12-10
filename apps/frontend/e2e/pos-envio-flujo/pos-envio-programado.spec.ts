@@ -20,6 +20,7 @@ import {
   removeScheduled,
   scheduledEntry,
   scheduledSummary,
+  section,
   seedLocal,
   orderShippingAudit,
   expectScheduledCleared,
@@ -177,6 +178,27 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     await removeScheduled(shell);
     await goToCobro(page, shell);
     await expect(scheduledSummary(shell)).toHaveCount(0);
+  });
+
+  // P1-B r2 — «Quitar» devuelve la venta tal como era, también con alias.
+  test('P17 desactivar con alias: «Quitar» devuelve la venta con su alias', async ({ page }) => {
+    await openPosWithProduct(page);
+    const shell = await openCheckout(page);
+    await pickPedido(shell, 'Para llevar');
+    const aliasRadio = shell.getByRole('radio', { name: /^Alias/ }).filter({ visible: true }).first();
+    if (!(await aliasRadio.isVisible({ timeout: 3_000 }).catch(() => false))) {
+      await shell.getByRole('button', { name: 'Editar Cliente' }).click();
+    }
+    await aliasRadio.click();
+    const aliasInput = shell.locator('input[aria-label="Nombre o referencia de la venta"]').filter({ visible: true }).first();
+    await aliasInput.fill('Mesa 5');
+
+    await activateScheduled(shell);
+    await pickFirstDaySlot(shell);
+    await removeScheduled(shell);
+    await goToCobro(page, shell);
+    await expect(scheduledSummary(shell)).toHaveCount(0);
+    await expect(section(shell, 'cliente')).toContainText('Mesa 5');
   });
 
   test('P11 cerrar y reabrir el cobro conserva día y franja', async ({ page }) => {

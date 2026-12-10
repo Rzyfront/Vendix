@@ -233,6 +233,36 @@ test.describe(`POS · venta normal · ${INDUSTRY}`, () => {
     await dismissConfirmation(page);
   });
 
+  // P1-A r2 — un fallo al cargar los métodos nunca se pinta como «la tienda no
+  // tiene métodos»: avisa, ofrece «Reintentar» y, al recuperarse, la venta a
+  // domicilio cotiza normalmente (también el motor, cuya carga falló igual).
+  test('N16 falla la carga de métodos: avisa con «Reintentar» y al reintentar cotiza', async ({ page }) => {
+    let failing = true;
+    await page.route('**/shipping/methods*', (route) =>
+      failing
+        ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"message":"e2e"}' })
+        : route.continue(),
+    );
+    await openPosWithProduct(page);
+    const shell = await openCheckout(page);
+    await openPedido(shell);
+    await expect(shell.getByText('No se pudieron cargar los métodos de envío', { exact: false })).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(shell.getByText('Configurar envíos')).toHaveCount(0);
+
+    failing = false;
+    await shell.getByRole('button', { name: 'Reintentar' }).first().click();
+    await expect(pedidoList(shell).getByRole('radio', { name: new RegExp(E2E.methods.fixed) })).toBeVisible({
+      timeout: 15_000,
+    });
+    await pickPedido(shell, E2E.methods.fixed);
+    await pickCustomer(page, shell, E2E.customerWithAddress);
+    await expect(shell.getByText(money(E2E.fixedPrice)).first()).toBeVisible({ timeout: 15_000 });
+    await goToCobro(page, shell);
+    await expect(summaryShipping(shell)).toContainText(money(E2E.fixedPrice));
+  });
+
   test('N14 cobrar con tarifa fija calculada: sin evento de precio manual', async ({ page }) => {
     const shell = await toDelivery(page, E2E.methods.fixed, E2E.customerWithAddress);
     await goToCobro(page, shell);
