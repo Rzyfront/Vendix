@@ -108,9 +108,9 @@ export function buildRefundCoverageLedger(
  * impuesto sigue siendo exactamente el que recalcula la nota crédito sobre la
  * línea de factura en base, así la NC del reembolso no cae en
  * `refund_snapshot_amount_mismatch`. Cuando la tarifa no alcanza el centavo
- * exacto (`b + trunc(0,19·b)` salta de a 2 ¢), la devolución que CIERRA la
- * línea devuelve el remanente exacto poniendo ese centavo en el impuesto; una
- * parcial queda un centavo debajo y la última lo recupera.
+ * exacto (`b + trunc(0,19·b)` salta de a 2 ¢), la devolución queda un centavo
+ * debajo, también la que CIERRA la línea: nunca se pone ese centavo en el
+ * impuesto, porque la NC lo recalcula y exige igualdad exacta.
  */
 export function capSliceToCharged(input: {
   net_amount: number;
@@ -145,8 +145,7 @@ export function capSliceToCharged(input: {
   const total_rate = input.rates.reduce((sum, rate) => sum + rate, 0);
   let n = Math.min(net, Math.floor(limit / (1 + total_rate)) + 2);
   while (n > 0 && n + taxOf(n) > limit) n -= 1;
-  const tax = input.charged_share === null ? limit - n : taxOf(n);
-  return { net_amount: n / 100, tax_amount: tax / 100 };
+  return { net_amount: n / 100, tax_amount: taxOf(n) / 100 };
 }
 
 export interface RefundItemRequest {

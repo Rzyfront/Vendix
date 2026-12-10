@@ -296,6 +296,58 @@ describe('RefundCalculationService — IVA incluido redondeado por unidad (orden
     });
   });
 
+  it('cierre con remanente inalcanzable en orden facturada: la NC cuadra y nunca devuelve de más', async () => {
+    // 7 × 840,65 con IVA 19 % incluido (cobrado 7.002,59). La parcial de 4 deja
+    // un remanente de 3.001,11 que `n + trunc(n × 0,19)` no alcanza: el cierre
+    // queda ≤ 1 ¢ debajo en vez de meter el centavo en el impuesto, porque la
+    // NC recalcula trunc(neto × tarifa) y exige igualdad exacta.
+    const o = paidOrder({
+      id: 9002,
+      channel: 'pos',
+      subtotal_amount: d('5884.55'),
+      tax_amount: d('1118.04'),
+      discount_amount: d(0),
+      shipping_cost: d(0),
+      grand_total: d('7002.59'),
+      order_items: [
+        buildOrderItem({
+          id: 5,
+          product_id: 5,
+          product_name: 'Incluido inalcanzable',
+          quantity: 7,
+          unit_price: d('840.65'),
+          total_price: d('5884.55'),
+          discount_amount: d(0),
+          tax_rate: d(0.19),
+          tax_amount_item: d('159.72'),
+          order_item_taxes: [tax(0.19, 1118.04, true)],
+        }),
+      ],
+    });
+    prisma.orders.findFirst.mockResolvedValue(o);
+    const first = await service.calculate({
+      order_id: 9002,
+      items: [{ order_item_id: 5, quantity: 4, inventory_action: 'no_return' }],
+      include_shipping: false,
+    });
+    expect(() => creditNoteOf(o, first)).not.toThrow();
+
+    prisma.orders.findFirst.mockResolvedValue(withPrior(o, first));
+    const rest = await service.calculate({
+      order_id: 9002,
+      items: [{ order_item_id: 5, quantity: 3, inventory_action: 'no_return' }],
+      include_shipping: false,
+    });
+    const line = rest.items[0];
+    expect(Math.round(line.tax_amount * 100)).toBe(
+      Math.floor(Math.round(line.net_amount * 100) * 0.19),
+    );
+    expect(() => creditNoteOf(o, rest)).not.toThrow();
+    const total = Math.round((first.total_refund + rest.total_refund) * 100);
+    expect(total).toBeLessThanOrEqual(700259);
+    expect(total).toBeGreaterThanOrEqual(700258);
+  });
+
   it('IVA NO incluido: la devolución sigue igual que antes (sin tope que la cambie)', async () => {
     // Base 100,05 × 2, IVA 19 % cobrado 38,02 (redondeado): Σ trunc da 38,01
     // y la devolución total devuelve 238,11, como antes del hotfix.
