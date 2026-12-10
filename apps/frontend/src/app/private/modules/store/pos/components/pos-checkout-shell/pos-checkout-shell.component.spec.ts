@@ -1744,6 +1744,58 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(row.textContent).toContain('08:00–09:00');
       });
 
+      it('ADENDA-3 · programado + «Recoger en tienda»: sin dirección, Pedido se completa con cliente y franja y va a Cobro', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        ship.selectedShippingMethod.set({ id: 9, name: 'Recoger en tienda', type: 'pickup' });
+        ship.requiresAddress.set(false);
+        ship.detailsComplete = false; // una recogida no pide dirección
+        fixture.detectChanges();
+        expect(component.showPedidoDeliveryDetails()).toBeFalse();
+
+        (ship.selectionMade as unknown as { emit: () => void }).emit();
+        expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('ADENDA-3 · programado + domicilio con cotización fallida: aviso en Cobro, cobro bloqueado; precio a mano lo libera', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        ship.shippingRateId.set(null);
+        ship.quoteFailure.set('no_rate');
+        fixture.detectChanges();
+        (ship.selectionMade as unknown as { emit: () => void }).emit();
+        fixture.detectChanges();
+
+        expect(component.currentStepKey()).toBe('cobro');
+        expect(component.showShippingNotice()).toBeTrue();
+        expect(component.shippingBlocksCharge()).toBeTrue();
+        expect(component.shippingStatusText()).toBe('Por definir');
+
+        component.onNoticeManualPrice();
+        component.onNoticeManualAmount(7000);
+        fixture.detectChanges();
+        expect(component.shippingBlocksCharge()).toBeFalse();
+        expect(component.shippingCost()).toBe(7000);
+        expect(component.freeShipping()).toBeFalse();
+      });
+
       it('programar primero y luego Domicilio no agrega paso Envío: cliente y envío se eligen en Pedido', () => {
         open({ customer: null });
         component.editSection(0);
