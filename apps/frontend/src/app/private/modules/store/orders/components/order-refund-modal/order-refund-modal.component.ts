@@ -153,14 +153,14 @@ interface RefundItemState {
                     @if (item.orderItem.products?.image_url) {
                       <img [src]="item.orderItem.products!.image_url" alt="" class="w-full h-full object-cover" />
                     } @else {
-                      <app-icon name="image" [size]="16" class="text-text-muted" />
+                      <app-icon name="image" [size]="16" class="text-muted" />
                     }
                   </div>
 
                   <!-- Product Info -->
                   <div class="flex-1 min-w-0">
                     <p class="text-sm font-semibold text-text-primary break-words">{{ item.orderItem.product_name }}</p>
-                    <p class="text-xs text-text-muted font-mono break-all">SKU: {{ item.orderItem.variant_sku || 'N/A' }}</p>
+                    <p class="text-xs text-muted font-mono break-all">SKU: {{ item.orderItem.variant_sku || 'N/A' }}</p>
                     @if (item.alreadyRefunded > 0) {
                       <p class="text-xs text-warning font-medium mt-0.5">
                         {{ item.alreadyRefunded }} ya reembolsado(s)
@@ -209,7 +209,7 @@ interface RefundItemState {
                       >
                         <app-icon name="plus" [size]="14" />
                       </button>
-                      <span class="text-xs text-text-muted tabular-nums">/ {{ item.maxQuantity }}</span>
+                      <span class="text-xs text-muted tabular-nums">/ {{ item.maxQuantity }}</span>
                     </div>
                   </div>
                 }
@@ -226,7 +226,7 @@ interface RefundItemState {
               class="p-4 rounded-xl border border-border bg-surface flex items-start gap-3"
               role="status"
             >
-              <app-icon name="info" [size]="18" class="text-text-muted mt-0.5 flex-shrink-0" />
+              <app-icon name="info" [size]="18" class="text-muted mt-0.5 flex-shrink-0" />
               <div class="min-w-0">
                 <p class="text-sm font-semibold text-text-primary">Sin saldo reembolsable</p>
                 <p class="text-xs text-text-secondary mt-1">
@@ -265,7 +265,7 @@ interface RefundItemState {
                     @if (item.orderItem.products?.image_url) {
                       <img [src]="item.orderItem.products!.image_url" alt="" class="w-full h-full object-cover" />
                     } @else {
-                      <app-icon name="image" [size]="14" class="text-text-muted" />
+                      <app-icon name="image" [size]="14" class="text-muted" />
                     }
                   </div>
                   <div class="min-w-0 flex-1">
@@ -377,7 +377,7 @@ interface RefundItemState {
                   <div class="text-right flex-shrink-0">
                     <p class="text-sm font-bold text-text-primary tabular-nums whitespace-nowrap">{{ item.refund_amount | currency }}</p>
                     @if (item.tax_amount > 0) {
-                      <p class="text-xs text-text-muted tabular-nums whitespace-nowrap">Imp: {{ item.tax_amount | currency }}</p>
+                      <p class="text-xs text-muted tabular-nums whitespace-nowrap">Imp: {{ item.tax_amount | currency }}</p>
                     }
                   </div>
                 </div>
@@ -477,8 +477,8 @@ interface RefundItemState {
               }
               @if (preview()!.already_refunded > 0) {
                 <div class="flex justify-between gap-3 text-xs pt-2 border-t border-border">
-                  <span class="text-text-muted min-w-0">Ya reembolsado</span>
-                  <span class="text-text-muted tabular-nums whitespace-nowrap">{{ preview()!.already_refunded | currency }}</span>
+                  <span class="text-muted min-w-0">Ya reembolsado</span>
+                  <span class="text-muted tabular-nums whitespace-nowrap">{{ preview()!.already_refunded | currency }}</span>
                 </div>
               }
               @if (withholdingReversal() > 0) {
