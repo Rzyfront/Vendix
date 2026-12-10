@@ -1908,6 +1908,44 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
         .toContain('No pudimos ubicar la dirección en el mapa');
     });
 
+    it('the address form does not geocode a typed address for a fixed-rate method, and does for a distance one', () => {
+      mount(freshState([]), [fixedMethod, firstMethod]);
+      component.goToShipSubStep(1);
+      fixture.detectChanges();
+      const form = () => fixture.debugElement.query(By.directive(AddressFormFieldsComponent))
+        .componentInstance as AddressFormFieldsComponent;
+      expect(component.selectedShippingMethod()?.id).toBe(75);
+      expect(form().geocodeAddress()).toBeFalse();
+
+      component.selectShippingMethod(firstMethod, { advance: false });
+      fixture.detectChanges();
+      expect(form().geocodeAddress()).toBeTrue();
+    });
+
+    it('an incomplete saved address (form open) is still located once a distance-priced method is auto-selected', () => {
+      customers.updateCustomerAddress.and.returnValue(of({ id: 5 }));
+      const incomplete = { ...riohacha, state_province: null };
+      mount(freshState([incomplete]), [firstMethod]);
+      fixture.detectChanges();
+
+      expect(component.addressEditing()).toBeTrue();
+      expect(component.selectedShippingMethod()?.id).toBe(1);
+      expect(geocoding.forward).toHaveBeenCalledTimes(1);
+      expect(component.address()?.latitude).toBe(11.54);
+    });
+
+    it('opening a saved address only to edit it never geocodes it, even when switching to a distance method', () => {
+      const other = { ...riohacha, id: 6, is_primary: false, address_line1: 'CALLE 15#10-20' };
+      mount(freshState([{ ...riohacha, latitude: 11.5, longitude: -72.9 }, other]), [fixedMethod, firstMethod]);
+      fixture.detectChanges();
+      component.editSavedAddress(6);
+      component.selectShippingMethod(firstMethod, { advance: false });
+      fixture.detectChanges();
+
+      expect(geocoding.forward).not.toHaveBeenCalled();
+      expect(customers.updateCustomerAddress).not.toHaveBeenCalled();
+    });
+
     it('switching from a fixed-rate method to a distance-priced one locates the saved address as before', () => {
       customers.updateCustomerAddress.and.returnValue(of({ id: 5 }));
       mount(freshState(), [fixedMethod, firstMethod]);

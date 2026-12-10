@@ -297,6 +297,55 @@ describe('shipping.tools · D-8 quote_shipping', () => {
       expect(JSON.stringify(answer)).not.toMatch(/Marca la ubicación/);
     });
 
+    it('tarifa fija con method_id: consulta solo ese método y no geocodifica', async () => {
+      const resolveBuyerCoords = jest.fn().mockResolvedValue(null);
+      const findOne = jest.fn().mockResolvedValue({
+        id: 12,
+        is_active: true,
+        distance_pricing_enabled: false,
+      });
+      const getEnabledForStore = jest.fn();
+      const tools = buildTools({
+        shippingCalculatorService: {
+          calculateRates: jest.fn().mockResolvedValue(OPTIONS),
+        },
+        shippingDistanceService: { resolveBuyerCoords },
+        methodsService: { findOne, getEnabledForStore },
+      });
+      const tool = getTool(tools, 'quote_shipping');
+      const answer = JSON.parse(
+        await tool.handler!({ ...ARGS, method_id: 12 }, CONTEXT),
+      );
+
+      expect(findOne).toHaveBeenCalledWith(12);
+      expect(getEnabledForStore).not.toHaveBeenCalled();
+      expect(resolveBuyerCoords).not.toHaveBeenCalled();
+      expect(answer.geocodificacion.requerida).toBe(false);
+    });
+
+    it('si no puede leer los métodos asume distancia (conducta previa)', async () => {
+      const resolveBuyerCoords = jest.fn().mockResolvedValue(null);
+      const tools = buildTools({
+        shippingCalculatorService: {
+          calculateRates: jest.fn().mockResolvedValue([OPTIONS[0]]),
+        },
+        shippingDistanceService: { resolveBuyerCoords },
+        methodsService: {
+          getEnabledForStore: jest.fn().mockRejectedValue(new Error('db')),
+        },
+      });
+      const tool = getTool(tools, 'quote_shipping');
+      const answer = JSON.parse(
+        await tool.handler!(
+          { country_code: 'CO', items: [{ product_id: 9, quantity: 1 }] },
+          CONTEXT,
+        ),
+      );
+
+      expect(resolveBuyerCoords).toHaveBeenCalled();
+      expect(answer.geocodificacion.resuelta).toBe(false);
+    });
+
     it('con un método por distancia activo sigue ubicando al comprador y pidiendo el mapa', async () => {
       const resolveBuyerCoords = jest.fn().mockResolvedValue(null);
       const tools = buildTools({

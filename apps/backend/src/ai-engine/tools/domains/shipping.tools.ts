@@ -53,21 +53,26 @@ const OUT_OF_RANGE_MESSAGE =
  * cobra por distancia? Error o respuesta inesperada ⇒ true (conservador).
  */
 async function storeQuoteUsesDistance(
-  methodsService: Pick<StoreShippingMethodsService, 'getEnabledForStore'>,
+  methodsService: Pick<
+    StoreShippingMethodsService,
+    'getEnabledForStore' | 'findOne'
+  >,
   methodId: number | null,
 ): Promise<boolean> {
   try {
-    const methods = (await methodsService.getEnabledForStore()) as unknown;
+    const methods = (
+      methodId
+        ? [await methodsService.findOne(methodId)]
+        : await methodsService.getEnabledForStore()
+    ) as unknown;
     if (!Array.isArray(methods)) return true;
     const relevant = (
       methods as Array<{
         id?: unknown;
         is_active?: boolean | null;
         distance_pricing_enabled?: boolean | null;
-      }>
-    ).filter(
-      (m) => m.is_active !== false && (!methodId || Number(m.id) === methodId),
-    );
+      } | null>
+    ).filter((m): m is NonNullable<typeof m> => !!m && m.is_active !== false);
     if (relevant.length === 0) return true;
     return relevant.some((m) => m.distance_pricing_enabled === true);
   } catch {

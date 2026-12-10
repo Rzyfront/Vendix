@@ -501,6 +501,114 @@ describe('AddressFormFieldsComponent — geocode precisión "area" no es una ubi
 });
 
 /**
+ * Hotfix envío tarifa fija (2026-12-10): con `geocodeAddress=false` la
+ * dirección escrita no se geocodifica ni muestra «No pudimos ubicar…»; un
+ * pin manual se sigue emitiendo. Por defecto (true) nada cambia.
+ */
+describe('AddressFormFieldsComponent — geocodeAddress (tarifa fija)', () => {
+  let fixture: ComponentFixture<AddressFormFieldsComponent>;
+  let component: AddressFormFieldsComponent;
+  let forward: jasmine.Spy;
+
+  const typeAddress = async () => {
+    component.form.markAsDirty();
+    component.form.get('address_line1')!.setValue('CALLE 34B#25-74');
+    component.onDepartmentChange('44');
+    component.onCityChange('44001');
+    jasmine.clock().tick(500);
+    await fixture.whenStable();
+    jasmine.clock().tick(500);
+    await fixture.whenStable();
+  };
+
+  beforeEach(async () => {
+    forward = jasmine.createSpy('forward').and.returnValue(of(null));
+    TestBed.configureTestingModule({
+      imports: [AddressFormFieldsComponent],
+      providers: [
+        {
+          provide: DianMunicipalityLookupService,
+          useValue: {
+            listDepartments: () => of(ADDRESS_TEST_DEPARTMENTS),
+            listByDepartment: () => of([ADDRESS_TEST_RIOHACHA]),
+            resolveByName: () => of(null), resolveByCode: () => of(null), setBaseUrl: () => {},
+          },
+        },
+        { provide: GeocodingService, useValue: { forward, reverse: () => of(null) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: signal('$'),
+            currencyFormatStyle: () => 'comma_dot',
+            currencyDecimals: () => 0,
+            loadCurrency: () => {},
+            format: (v: number) => `$${v}`,
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(AddressFormFieldsComponent);
+    component = fixture.componentInstance;
+  });
+
+  it('false: no geocodifica la dirección escrita ni muestra el aviso de mapa', async () => {
+    fixture.componentRef.setInput('geocodeAddress', false);
+    jasmine.clock().install();
+    jasmine.clock().mockDate();
+    try {
+      fixture.detectChanges();
+      jasmine.clock().tick(600);
+      await fixture.whenStable();
+      await typeAddress();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+    fixture.detectChanges();
+
+    expect(forward).not.toHaveBeenCalled();
+    expect(component.addressWarning()).toBeNull();
+    expect(component.form.get('latitude')!.value).toBeNull();
+  });
+
+  it('true (por defecto): conserva la conducta previa y avisa que marque el punto', async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate();
+    try {
+      fixture.detectChanges();
+      jasmine.clock().tick(600);
+      await fixture.whenStable();
+      await typeAddress();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+    fixture.detectChanges();
+
+    expect(forward).toHaveBeenCalled();
+    expect(component.addressWarning()).toContain('Marca el punto en el mapa');
+  });
+
+  it('al volver a true ubica la dirección ya escrita', async () => {
+    fixture.componentRef.setInput('geocodeAddress', false);
+    jasmine.clock().install();
+    jasmine.clock().mockDate();
+    try {
+      fixture.detectChanges();
+      jasmine.clock().tick(600);
+      await fixture.whenStable();
+      await typeAddress();
+      expect(forward).not.toHaveBeenCalled();
+      fixture.componentRef.setInput('geocodeAddress', true);
+      fixture.detectChanges();
+      await fixture.whenStable();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+
+    expect(forward).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
  * Chip de carga (2026-09-27, owner request): mientras el forward-geocode del
  * texto tecleado está en vuelo, debe verse un chip "Ubicando tu dirección en
  * el mapa…" arriba de la sección del mapa; al resolver (next + complete), el
