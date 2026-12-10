@@ -1053,6 +1053,7 @@ export class AutoEntryService {
       ...params,
       side: 'credit',
       source_ref: `Invoice #${invoice_id}`,
+      source_id: platform_transmission ? null : invoice_id,
       load_items: platform_transmission
         ? async () => []
         : async () => {
@@ -1212,6 +1213,12 @@ export class AutoEntryService {
       }));
     };
 
+    const source_document_id =
+      source.kind === 'order'
+        ? (source.order_id ?? null)
+        : source.kind === 'layaway'
+          ? source.plan_id
+          : source.refund_id;
     const ref =
       source.kind === 'order'
         ? `Order #${source.order_id ?? '-'}`
@@ -1223,6 +1230,9 @@ export class AutoEntryService {
         ...params,
         side: params.side ?? 'credit',
         source_ref: ref,
+        source_id: source_document_id,
+        // r5 H1 — POS legs and split bills anchor on a share of the order.
+        proportional_to_anchor: source.kind === 'order',
         load_items,
       });
     } catch (err) {
@@ -1254,6 +1264,22 @@ export class AutoEntryService {
     side: 'credit' | 'debit';
     source_ref: string;
     load_items: () => Promise<Array<{ base: number; declared: string | null }>>;
+    /**
+     * r5 H2 — business document of the entry. When a declared account is not
+     * usable, a notice is left in the accounting failures tray under
+     * `<default_mapping_key>.fallback` / this id, as expenses and fixed assets do.
+     */
+    source_id?: number | null;
+    /**
+     * r5 H1 — the anchor is only a SHARE of the document (one leg of a
+     * multi-method POS payment, one part of a split table bill), while the
+     * items are the whole order. Then every group, the default included,
+     * takes `revenue_total` in proportion to its base, so the legs add up to
+     * the same split as a single payment. Off for the invoice, whose anchor is
+     * the whole document and whose drift (freight, header discounts) belongs
+     * to the default account.
+     */
+    proportional_to_anchor?: boolean;
   }): Promise<(AutoEntryLine | null)[]> {
     const {
       organization_id,
@@ -1263,6 +1289,8 @@ export class AutoEntryService {
       label,
       side,
       source_ref,
+      source_id,
+      proportional_to_anchor,
     } = params;
     const amounts = (value: number) =>
       side === 'credit'
@@ -1315,6 +1343,21 @@ export class AutoEntryService {
             `en la organización #${organization_id}; esas líneas se acreditan en la cuenta por ` +
             `defecto '${default_account}'. Corrige la cuenta del producto/variante en el PUC.`,
         );
+        if (source_id != null) {
+          // Best-effort (never throws) and deduplicated per document by
+          // `recordSkip`: every leg of the same sale leaves a single notice.
+          await this.entry_failure_service.recordSkip({
+            organization_id,
+            store_id: store_id ?? null,
+            source_type: `${default_mapping_key}.fallback`.slice(0, 50),
+            source_id,
+            cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+            detail:
+              `la cuenta de ingreso ${code} (variante, producto o categoría) no es una auxiliar ` +
+              `activa en el plan de cuentas de esta contabilidad; el ingreso de ${source_ref} ` +
+              `se registró en la cuenta por defecto del mapeo ${default_mapping_key}`,
+          });
+        }
       }
       return ok;
     };
@@ -1323,6 +1366,7 @@ export class AutoEntryService {
 
     const override_base_cents = new Map<string, number>();
     let has_default_bucket = false;
+    let default_base_cents = 0;
 
     for (const item of items) {
       const base_cents = toCents(item.base);
@@ -1330,10 +1374,12 @@ export class AutoEntryService {
 
       if (!trimmed || trimmed === default_account) {
         has_default_bucket = true;
+        default_base_cents += base_cents;
         continue;
       }
       if (!(await isPostable(trimmed))) {
         has_default_bucket = true;
+        default_base_cents += base_cents;
         continue;
       }
 
@@ -1360,6 +1406,26 @@ export class AutoEntryService {
       description: code === default_account ? label : `${label} (${code})`,
       ...amounts(cents / 100),
     });
+
+    // r5 H1 — ancla parcial (un tramo del pago): cada grupo, el default
+    // incluido, toma su parte del ancla en proporción a su base. Con una sola
+    // forma de pago Σ bases = ancla y el resultado es el del camino normal.
+    if (proportional_to_anchor) {
+      const default_weight = Math.max(0, default_base_cents);
+      const override_weights = override_cents.map((c) => Math.max(0, c));
+      const items_total =
+        default_weight + override_weights.reduce((a, b) => a + b, 0);
+      if (items_total > 0 && items_total !== revenue_cents) {
+        const allocated = AutoEntryService.allocateByLargestRemainder(
+          revenue_cents,
+          [default_weight, ...override_weights],
+        );
+        const lines = [default_account, ...override_codes]
+          .map((code, i) => makeLine(code, allocated[i]))
+          .filter((l) => l.credit_amount + l.debit_amount !== 0);
+        return lines.length > 0 ? lines : legacy_single_line();
+      }
+    }
 
     // Caso patológico: los overrides reclaman más ingreso del que la factura
     // reconoce (una línea de flete con snapshot, bases de línea que no suman el

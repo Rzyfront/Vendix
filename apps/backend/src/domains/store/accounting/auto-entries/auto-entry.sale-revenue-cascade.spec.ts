@@ -62,6 +62,7 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
         return code ? { account_code: code, source: 'default' } : null;
       }),
     };
+    const failures = { recordFailure: jest.fn(), recordSkip: jest.fn() };
     const service = new AutoEntryService(
       prisma as any,
       mapping as any,
@@ -70,10 +71,10 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
         isAreaEnabled: jest.fn().mockResolvedValue(true),
         isSubflowEnabled: jest.fn().mockResolvedValue(true),
       } as any,
-      { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+      failures as any,
     );
     jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
-    return { service, db };
+    return { service, db, failures };
   };
 
   const resolve = (service: AutoEntryService, args: any) =>
@@ -218,5 +219,99 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
       order_id: 12,
       cancelled_at: null,
     });
+  });
+  describe('r5 H1: venta POS pagada con varios métodos (un payment.received por tramo)', () => {
+    const leg = (service: AutoEntryService, share: number) =>
+      resolve(service, {
+        organization_id: 1,
+        store_id: 3,
+        source: { kind: 'order', order_id: 77 },
+        revenue_total: share,
+        default_mapping_key: 'payment.received.revenue',
+        label: 'Venta directa',
+      });
+    const sumByAccount = (legs: any[][]) => {
+      const out: Record<string, number> = {};
+      for (const line of legs.flat()) {
+        out[line.account_code] = (out[line.account_code] ?? 0) + line.credit_amount;
+      }
+      return out;
+    };
+
+    it('categoría 60 y sin cuenta 40, pagado 50 efectivo + 50 tarjeta: queda 60/40', async () => {
+      const { service } = build([restaurantItem(60000), plainItem(40000)]);
+      const legs = [await leg(service, 50000), await leg(service, 50000)];
+      for (const lines of legs) {
+        expect(lines.reduce((s: number, l: any) => s + l.credit_amount, 0)).toBe(50000);
+      }
+      expect(sumByAccount(legs)).toEqual({ '414010': 60000, '413505': 40000 });
+    });
+
+    it('categoría 20 y sin cuenta 80, pagado 50 + 50: queda 20/80', async () => {
+      const { service } = build([restaurantItem(20000), plainItem(80000)]);
+      const legs = [await leg(service, 50000), await leg(service, 50000)];
+      expect(sumByAccount(legs)).toEqual({ '414010': 20000, '413505': 80000 });
+    });
+
+    it('tramos desiguales (30 + 70) suman el mismo reparto que un solo pago', async () => {
+      const { service } = build([restaurantItem(60000), plainItem(40000)]);
+      const split = sumByAccount([await leg(service, 30000), await leg(service, 70000)]);
+      const single = sumByAccount([await leg(service, 100000)]);
+      expect(split).toEqual(single);
+      expect(single).toEqual({ '414010': 60000, '413505': 40000 });
+    });
+
+    it('los céntimos cuadran en cada tramo y en el total', async () => {
+      const { service } = build([restaurantItem(333.33), plainItem(666.67)]);
+      const legs = [await leg(service, 333.33), await leg(service, 333.33), await leg(service, 333.34)];
+      for (const [i, lines] of legs.entries()) {
+        const total = Math.round(lines.reduce((s: number, l: any) => s + l.credit_amount, 0) * 100);
+        expect(total).toBe([33333, 33333, 33334][i]);
+      }
+      const totals = sumByAccount(legs);
+      expect(Math.round((totals['414010'] + totals['413505']) * 100)).toBe(100000);
+      expect(Math.abs(totals['414010'] - 333.33)).toBeLessThanOrEqual(0.02);
+    });
+
+    it('la devolución conserva el reparto exacto por base (no es un tramo)', async () => {
+      const { service } = build([restaurantItem(60000), plainItem(40000)]);
+      const lines = await resolve(service, {
+        organization_id: 1,
+        source: { kind: 'refund', refund_id: 8 },
+        revenue_total: 100500,
+        default_mapping_key: 'refund.completed.revenue',
+        label: 'Ingresos (reversa)',
+        side: 'debit',
+      });
+      const byCode = Object.fromEntries(lines.map((l: any) => [l.account_code, l.debit_amount]));
+      expect(byCode).toEqual({ '414010': 60000, '413505': 40500 });
+    });
+  });
+
+  it('r5 H2: una cuenta de ingreso inutilizable deja aviso en la bandeja de fallos', async () => {
+    const { service, failures } = build([
+      { ...restaurantItem(60000), products: { account_code: '4135', product_categories: [] } },
+      plainItem(40000),
+    ]);
+    const lines = await resolve(service, {
+      organization_id: 1,
+      store_id: 3,
+      source: { kind: 'order', order_id: 77 },
+      revenue_total: 50000,
+      default_mapping_key: 'payment.received.revenue',
+      label: 'Venta directa',
+    });
+    expect(lines).toEqual([expect.objectContaining({ account_code: '413505', credit_amount: 50000 })]);
+    expect(failures.recordSkip).toHaveBeenCalledTimes(1);
+    expect(failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organization_id: 1,
+        store_id: 3,
+        source_type: 'payment.received.revenue.fallback',
+        source_id: 77,
+        cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+      }),
+    );
+    expect(failures.recordSkip.mock.calls[0][0].detail).toContain('4135');
   });
 });
