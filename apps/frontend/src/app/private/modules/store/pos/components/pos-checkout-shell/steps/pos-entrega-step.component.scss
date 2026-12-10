@@ -191,3 +191,16 @@
   font-size: 13px;
   font-weight: 600;
 }
+
+/* pos-envio-flujo — sin métodos de envío activos: enlace discreto. */
+.configure-shipping-link {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-primary);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}

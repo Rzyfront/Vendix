@@ -152,4 +152,100 @@ describe('PosEntregaStepComponent', () => {
       expect(fixture.debugElement.queryAll(By.css('.option-row')).length).toBe(2);
     });
   });
+  describe('pos-envio-flujo · paso único (tipo de pedido + método de envío)', () => {
+    const methods = [
+      { id: 3, name: 'Domicilio propio', type: 'own_fleet', is_active: true },
+      { id: 4, name: 'Recoger en tienda', type: 'pickup', is_active: true },
+      { id: 5, name: 'Mensajería', type: 'carrier', is_active: true },
+      { id: 6, name: 'Inactivo', type: 'own_fleet', is_active: false },
+    ];
+    const titles = (): string[] =>
+      fixture.debugElement
+        .queryAll(By.css('.option-row__title'))
+        .map((el) => (el.nativeElement as HTMLElement).textContent?.trim() ?? '');
+    const unified = (list: unknown[] = methods): void => {
+      fixture.componentRef.setInput('unified', true);
+      fixture.componentRef.setInput('shippingMethods', list);
+      // El shell refleja el método elegido de vuelta en el input.
+      component.methodPicked.subscribe((id) => fixture.componentRef.setInput('shippingMethodId', id));
+      fixture.detectChanges();
+    };
+
+    it('muestra en una sola lista Para llevar, Recoger y un botón por método de domicilio activo', () => {
+      unified();
+      expect(titles()).toEqual(['Para llevar', 'Recoger en tienda', 'Domicilio propio', 'Mensajería']);
+      expect(fixture.nativeElement.textContent).not.toContain('Configurar envíos');
+    });
+
+    it('tienda con mesas ve «Para consumir en mesa» primero; sin mesas no', () => {
+      isRestaurant.set(true);
+      unified();
+      expect(titles()[0]).toBe('Para consumir en mesa');
+      isRestaurant.set(false);
+      fixture.detectChanges();
+      expect(titles()).not.toContain('Para consumir en mesa');
+    });
+
+    it('sin métodos de envío solo «Para llevar» y el enlace «Configurar envíos»', () => {
+      unified([]);
+      expect(titles()).toEqual(['Para llevar']);
+      const configure = jasmine.createSpy('configure');
+      component.configureShipping.subscribe(configure);
+      const link = fixture.nativeElement.querySelector('.configure-shipping-link') as HTMLButtonElement;
+      expect(link.textContent?.trim()).toBe('Configurar envíos');
+      link.click();
+      expect(configure).toHaveBeenCalledTimes(1);
+    });
+
+    it('«Recoger en tienda» solo aparece con un método pickup activo', () => {
+      unified(methods.filter((m) => m.type !== 'pickup'));
+      expect(titles()).not.toContain('Recoger en tienda');
+    });
+
+    it('clic en un método marca choice=enviar, emite su id y pide avanzar', () => {
+      unified();
+      const advanced = jasmine.createSpy('advanced');
+      const picked = jasmine.createSpy('picked');
+      component.advanceRequested.subscribe(advanced);
+      component.methodPicked.subscribe(picked);
+
+      (fixture.nativeElement.querySelector('[data-option="m:3"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(component.choice()).toBe('enviar');
+      expect(picked).toHaveBeenCalledOnceWith(3);
+      expect(advanced).toHaveBeenCalledTimes(1);
+      expect(component.selectedKey()).toBe('m:3');
+      const checked = fixture.nativeElement.querySelector('[aria-checked="true"] .option-row__title');
+      expect(checked.textContent.trim()).toBe('Domicilio propio');
+    });
+
+    it('las flechas recorren todas las opciones, incluidos los métodos, sin avanzar', () => {
+      unified();
+      const advanced = jasmine.createSpy('advanced');
+      component.advanceRequested.subscribe(advanced);
+      const down = () => {
+        component.onKeyDown(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+        fixture.detectChanges();
+      };
+
+      down();
+      expect(component.selectedKey()).toBe('m:4');
+      down();
+      expect(component.selectedKey()).toBe('m:3');
+      down();
+      expect(component.selectedKey()).toBe('m:5');
+      down();
+      expect(component.selectedKey()).toBe('llevar');
+      expect(component.choice()).toBe('llevar');
+      expect(advanced).not.toHaveBeenCalled();
+    });
+
+    it('sin «unified» conserva exactamente las 3 opciones de siempre (no regresión)', () => {
+      isRestaurant.set(true);
+      fixture.componentRef.setInput('shippingMethods', methods);
+      fixture.detectChanges();
+      expect(titles()).toEqual(['Para consumir en mesa', 'Para llevar', 'Domicilio']);
+    });
+  });
 });
