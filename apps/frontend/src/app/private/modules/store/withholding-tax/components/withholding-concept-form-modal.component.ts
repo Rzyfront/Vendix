@@ -28,6 +28,8 @@ import {
   ToastService,
 } from '../../../../../shared/components';
 import type { SelectorOption } from '../../../../../shared/components';
+import { AccountCodeSelectComponent } from '../../products/components/account-code-select.component';
+import { extractApiErrorMessage } from '../../../../../core/utils';
 import { WithholdingTaxService } from '../services/withholding-tax.service';
 import {
   WithholdingConcept,
@@ -44,7 +46,7 @@ interface ConceptFormControls {
   supplier_type_filter: FormControl<
     'any' | 'gran_contribuyente' | 'regimen_simple' | 'persona_natural'
   >;
-  account_code: FormControl<string>;
+  account_code: FormControl<string | null>;
   is_active: FormControl<boolean>;
 }
 
@@ -59,6 +61,7 @@ interface ConceptFormControls {
     InputComponent,
     SelectorComponent,
     ToggleComponent,
+    AccountCodeSelectComponent,
   ],
   template: `
     <app-modal
@@ -128,12 +131,14 @@ interface ConceptFormControls {
             [options]="supplierTypeOptions"
             formControlName="supplier_type_filter"
           ></app-selector>
-          <app-input
-            label="Cuenta PUC (opcional)"
-            placeholder="Ej: 236525"
-            helperText="Cuenta contable destino de la retención."
+          <app-account-code-select
             formControlName="account_code"
-          ></app-input>
+            label="Cuenta contable (opcional)"
+            placeholder="Por defecto (mapeo)"
+            ariaLabel="Cuenta contable de la retención del concepto"
+            [allowedPrefixes]="withholdingAccountPrefixes"
+            helperText="Subcuenta de retención por pagar (2365 retefuente, 2367 ReteIVA, 2368 ReteICA). Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
+          ></app-account-code-select>
         </div>
 
         <!-- Active -->
@@ -178,6 +183,9 @@ export class WithholdingConceptFormModalComponent {
   readonly saved = output<void>();
 
   readonly saving = signal(false);
+
+  /** Same branches the backend accepts (WITHHOLDING_CONCEPT_ACCOUNT_RULE). */
+  readonly withholdingAccountPrefixes: readonly string[] = ['2365', '2367', '2368'];
 
   readonly withholdingTypeOptions: SelectorOption[] = [
     { value: 'retefuente', label: 'Retefuente' },
@@ -224,7 +232,7 @@ export class WithholdingConceptFormModalComponent {
     supplier_type_filter: new FormControl<
       'any' | 'gran_contribuyente' | 'regimen_simple' | 'persona_natural'
     >('any', { nonNullable: true }),
-    account_code: new FormControl('', { nonNullable: true }),
+    account_code: new FormControl<string | null>(null),
     is_active: new FormControl(true, { nonNullable: true }),
   });
 
@@ -255,7 +263,7 @@ export class WithholdingConceptFormModalComponent {
           supplier_type_filter:
             (editing.supplier_type_filter as ConceptFormControls['supplier_type_filter']['value']) ??
             'any',
-          account_code: editing.account_code ?? '',
+          account_code: editing.account_code ?? null,
           is_active: editing.is_active ?? true,
         });
       } else {
@@ -287,12 +295,14 @@ export class WithholdingConceptFormModalComponent {
     if (this.concept()) {
       dto.is_active = raw.is_active;
     }
-    const accountCode = raw.account_code?.trim();
-    if (accountCode) {
-      dto.account_code = accountCode;
+    // Clearing the account on edit sends null so the concept goes back to
+    // the default mapping; on create an empty account is simply omitted.
+    const editing = this.concept();
+    const accountCode = (raw.account_code ?? '').trim();
+    if (accountCode || editing?.account_code) {
+      dto.account_code = accountCode || null;
     }
 
-    const editing = this.concept();
     const request$ = editing
       ? this.service.updateConcept(editing.id, dto)
       : this.service.createConcept(dto);
@@ -306,12 +316,11 @@ export class WithholdingConceptFormModalComponent {
         this.saved.emit();
         this.close();
       },
-      error: (err: any) => {
+      error: (err: unknown) => {
         this.saving.set(false);
-        const message =
-          err?.error?.message ?? 'No se pudo guardar el concepto de retención';
         this.toast.error(
-          Array.isArray(message) ? message.join(', ') : message,
+          extractApiErrorMessage(err) ||
+            'No se pudo guardar el concepto de retención',
         );
       },
     });
@@ -334,7 +343,7 @@ export class WithholdingConceptFormModalComponent {
       withholding_type: 'retefuente',
       applies_to: 'purchase',
       supplier_type_filter: 'any',
-      account_code: '',
+      account_code: null,
       is_active: true,
     });
   }
