@@ -1795,6 +1795,43 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       expect(component.quoteFailure()).toBe('unlocated');
     });
 
+    it('Rafael 15:56 · mientras ubica la dirección (método por distancia) está calculando, no «unlocated»', () => {
+      const pendingGeocode = new Subject<{ lat: number; lng: number; precision: string } | null>();
+      const geocoding = TestBed.inject(GeocodingService) as unknown as { forward: jasmine.Spy };
+      geocoding.forward = jasmine.createSpy('forward').and.returnValue(pendingGeocode.asObservable());
+      const state = fresh();
+      state.customer!.addresses = [{ id: 5, address_line1: 'Calle 45 # 12-34', city: 'Bogotá', state_province: 'Bogotá',
+        country_code: 'CO', phone_number: '3001234567', is_primary: true } as any];
+      mountEmbedded(firstMethod.id, state);
+      expect(geocoding.forward).toHaveBeenCalled();
+      expect(component.locatingAddress()).toBeTrue();
+      expect(component.quoteResolving()).toBeTrue();
+      expect(component.quoteFailure()).withContext('nunca un aviso intermedio').toBeNull();
+
+      // Terminó sin poder ubicarla: ahora sí, «unlocated».
+      pendingGeocode.next(null);
+      pendingGeocode.complete();
+      fixture.detectChanges();
+      expect(component.locatingAddress()).toBeFalse();
+      expect(component.quoteResolving()).toBeFalse();
+      expect(component.quoteFailure()).toBe('unlocated');
+    });
+
+    it('Rafael 15:56 · geocodificación fallida: deja de calcular y queda «unlocated»', () => {
+      const pendingGeocode = new Subject<null>();
+      const geocoding = TestBed.inject(GeocodingService) as unknown as { forward: jasmine.Spy };
+      geocoding.forward = jasmine.createSpy('forward').and.returnValue(pendingGeocode.asObservable());
+      const state = fresh();
+      state.customer!.addresses = [{ id: 5, address_line1: 'Calle 45 # 12-34', city: 'Bogotá', state_province: 'Bogotá',
+        country_code: 'CO', phone_number: '3001234567', is_primary: true } as any];
+      mountEmbedded(firstMethod.id, state);
+      expect(component.quoteFailure()).toBeNull();
+      pendingGeocode.error(new Error('timeout'));
+      fixture.detectChanges();
+      expect(component.locatingAddress()).toBeFalse();
+      expect(component.quoteFailure()).toBe('unlocated');
+    });
+
     it('ADENDA-2 · embebido con tarifa fija: dirección sin mapa cotiza, no es «unlocated» y no geocodifica', () => {
       const fixed: PosShippingMethod = { id: 75, name: 'Entrega rápida local', type: 'custom', is_active: true,
         distance_pricing_enabled: false };

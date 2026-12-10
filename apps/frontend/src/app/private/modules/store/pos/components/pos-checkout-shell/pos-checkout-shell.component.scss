@@ -1483,3 +1483,18 @@
   color: var(--color-text-secondary);
   font-style: italic;
 }
+
+/* Rafael 15:56 — «Calculando envío…» en el lugar del aviso de cotización. */
+.shipping-calculating {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-surface);
+  font-size: 13px;
+  color: var(--color-text-muted);
+}

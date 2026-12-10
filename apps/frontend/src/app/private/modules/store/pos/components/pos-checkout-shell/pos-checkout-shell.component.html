@@ -276,8 +276,15 @@
                   }
                   @case ('cobro') {
 
-            <!-- pos-envio-flujo — el envío no se pudo calcular: resolverlo aquí. -->
-            @if (showShippingNotice()) {
+            <!-- pos-envio-flujo — el envío no se pudo calcular: resolverlo aquí.
+                 Rafael 15:56: mientras se calcula, un indicador de carga; el
+                 aviso solo cuando el cálculo terminó sin tarifa o falló. -->
+            @if (shippingResolving()) {
+              <div class="shipping-calculating" role="status" data-testid="shipping-calculating">
+                <app-spinner size="sm"></app-spinner>
+                <span>Calculando envío…</span>
+              </div>
+            } @else if (showShippingNotice()) {
               <app-pos-shipping-quote-notice
                 [failure]="shippingStep()?.quoteFailure() ?? null"
                 [methodName]="shippingStep()?.selectedShippingMethod()?.name ?? ''"

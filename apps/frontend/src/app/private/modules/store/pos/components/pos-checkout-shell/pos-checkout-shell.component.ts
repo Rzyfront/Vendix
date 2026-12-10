@@ -468,7 +468,7 @@ export class PosCheckoutShellComponent {
     if (!this.unifiedDelivery()) return null;
     const ship = this.shippingStep();
     if (!ship) return null;
-    if (ship.isCalculatingShipping()) return 'Calculando…';
+    if (ship.quoteResolving()) return 'Calculando…';
     if (ship.quoteFailure()) return 'Por definir';
     if (ship.manualCostOverride() || ship.shippingRateId() != null) return null;
     return ship.requiresAddress() && !ship.deliveryDetailsComplete() ? 'Por definir' : null;
@@ -495,6 +495,17 @@ export class PosCheckoutShellComponent {
     if (ship.quoteFailure()) return true;
     return ship.manualCostOverride() && ship.shippingRateId() == null &&
       ship.manualPriceAwaitingValue();
+  });
+
+  /**
+   * Rafael 15:56 — el envío se está calculando (ubicando la dirección o
+   * pidiendo la tarifa): «Cobro» muestra «Calculando envío…» en vez del aviso
+   * de error, y el cobro espera la respuesta.
+   */
+  readonly shippingResolving = computed<boolean>(() => {
+    if (!this.unifiedDelivery()) return false;
+    const ship = this.shippingStep();
+    return !!ship && !ship.manualCostOverride() && ship.quoteResolving();
   });
 
   /** Aviso en «Cobro»: fallo de cotización o precio a mano sin tarifa. */
@@ -1496,7 +1507,9 @@ export class PosCheckoutShellComponent {
     let label = cta?.label ?? this.confirmLabel();
     if (this.scheduledActive() && cta?.kind === 'pay') label = 'Programar pedido';
     if (this.effectiveIntent() === 'delivery' && !cta) label = this.confirmLabel();
-    const hint = this.shippingBlocksCharge() ? 'Define el envío para cobrar' : cta?.hint ?? null;
+    const hint = this.shippingResolving()
+      ? 'Calculando envío…'
+      : this.shippingBlocksCharge() ? 'Define el envío para cobrar' : cta?.hint ?? null;
     return { kind: 'submit', label, disabled: this.confirmDisabled(), hint };
   });
 
@@ -1644,7 +1657,7 @@ export class PosCheckoutShellComponent {
       // gatea el collector — para cash_on_delivery canSubmit() es true sin monto.
       // pos-envio-flujo — envío sin calcular ni precio a mano: no se cobra
       // hasta resolverlo con el aviso de Cobro.
-      if (this.shippingBlocksCharge()) return true;
+      if (this.shippingBlocksCharge() || this.shippingResolving()) return true;
       const pay = this.paymentStep();
       if (!pay) return true;
       return !pay.canSubmit();

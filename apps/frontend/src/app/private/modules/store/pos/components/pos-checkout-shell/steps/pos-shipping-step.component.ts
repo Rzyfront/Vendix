@@ -412,6 +412,16 @@ export class PosShippingStepComponent {
   readonly manualQuotedShippingTax = signal<QuotedShippingTax | null>(null);
   readonly isCalculatingShipping = signal<boolean>(false);
   /**
+   * Rafael 15:56 — la dirección guardada se está ubicando en el mapa (solo
+   * métodos que cobran por distancia). Mientras tanto el envío está
+   * «calculando», nunca «sin ubicar».
+   */
+  readonly locatingAddress = signal<boolean>(false);
+  /** La cotización todavía no terminó: ubicando la dirección o pidiendo la tarifa. */
+  readonly quoteResolving = computed<boolean>(
+    () => this.isCalculatingShipping() || this.locatingAddress(),
+  );
+  /**
    * «Poner precio a mano» abrió el campo y el cajero todavía no escribió un
    * valor: el cobro espera ese valor (P2-2, nunca regalar el envío por omisión).
    */
@@ -596,7 +606,7 @@ export class PosShippingStepComponent {
    */
   readonly quoteFailure = computed<'unlocated' | 'no_rate' | 'error' | null>(() => {
     const method = this.selectedShippingMethod();
-    if (!method || this.isCalculatingShipping() || this.manualCostOverride()) return null;
+    if (!method || this.quoteResolving() || this.manualCostOverride()) return null;
     if (this.shippingRateId() != null) return null;
     if (this.originalShipping() && !this.hasShippingChanges() && !this.customerChanged()) return null;
     if (method.type !== 'pickup') {
@@ -898,6 +908,7 @@ export class PosShippingStepComponent {
     if (!address.address_line1 || !address.city) return;
     if (this.savedAddressGeocodeInFlight.has(id)) return;
     this.savedAddressGeocodeInFlight.add(id);
+    this.locatingAddress.set(true);
     const country = (address.country_code ?? '').trim().toUpperCase();
     const query = !country || country === 'CO'
       ? [address.address_line1, address.city, 'Colombia'].filter(Boolean).join(', ')
@@ -908,6 +919,7 @@ export class PosShippingStepComponent {
     }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => {
         this.savedAddressGeocodeInFlight.delete(id);
+        this.locatingAddress.set(this.savedAddressGeocodeInFlight.size > 0);
         if (res?.lat == null || res?.lng == null) return;
         // 'area' = city/neighbourhood centroid — NOT a resolved point (GAP 1,
         // 2026-09-27, mirrors the ecommerce checkout's own
@@ -936,6 +948,7 @@ export class PosShippingStepComponent {
       },
       error: () => {
         this.savedAddressGeocodeInFlight.delete(id);
+        this.locatingAddress.set(this.savedAddressGeocodeInFlight.size > 0);
       },
     });
   }

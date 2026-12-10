@@ -1,4 +1,4 @@
-import { Component, Directive, Pipe, PipeTransform, TemplateRef, WritableSignal, input, model, output, runInInjectionContext, signal, viewChild } from '@angular/core';
+import { Component, Directive, Pipe, PipeTransform, TemplateRef, WritableSignal, computed, input, model, output, runInInjectionContext, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ReactiveFormsModule } from '@angular/forms';
@@ -228,6 +228,8 @@ class ShippingStub {
   readonly canConfirm = signal(true);
   /** The shipping quote relaunched by a tap is still on its way. */
   readonly isCalculatingShipping = signal(false);
+  readonly locatingAddress = signal(false);
+  readonly quoteResolving = computed(() => this.isCalculatingShipping() || this.locatingAddress());
   readonly shipIsProcessing = signal(false);
   readonly isProcessing = this.shipIsProcessing;
   readonly hasShippingChanges = signal(false);
@@ -265,6 +267,11 @@ class ShippingQuoteNoticeStub {
   readonly manualPrice = output<void>();
   readonly retry = output<void>();
   readonly manualAmountChange = output<number>();
+}
+
+@Component({ selector: 'app-spinner', standalone: true, template: `` })
+class SpinnerStub {
+  readonly size = input('md');
 }
 
 @Component({ selector: 'app-pos-customer-selector', standalone: true, template: `` })
@@ -526,6 +533,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           ModalStub,
           StepsLineStub,
           IconStub,
+          SpinnerStub,
           EntregaStub,
           PaymentStub,
           ShippingStub,
@@ -2670,6 +2678,60 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           expect(component.shippingStatusText()).toBe('Por definir');
         });
 
+        it('Rafael 15:56 · calculando: indicador «Calculando envío…», sin aviso de error y cobro en espera', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          const host = fixture.nativeElement as HTMLElement;
+          expect(component.shippingResolving()).toBeTrue();
+          expect(host.querySelector('[data-testid="shipping-calculating"]')?.textContent).toContain('Calculando envío…');
+          expect(host.querySelector('[data-testid="shipping-calculating"] app-spinner')).toBeTruthy();
+          expect(host.querySelector('.notice-stub')).toBeNull();
+          expect(component.shippingStatusText()).toBe('Calculando…');
+          expect(component.confirmDisabled()).toBeTrue();
+
+          // Ya en Cobro, una nueva cotización en curso: el botón de cobrar
+          // espera con su texto, nunca «Define el envío para cobrar».
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('cobro');
+          ship.isCalculatingShipping.set(true);
+          fixture.detectChanges();
+          expect(component.primaryCta().hint).toBe('Calculando envío…');
+          expect(component.confirmDisabled()).toBeTrue();
+          expect(host.querySelector('.notice-stub')).toBeNull();
+        });
+
+        it('Rafael 15:56 · ubicando la dirección cuenta como calculando (no «Define el envío»)', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('cobro');
+          ship.locatingAddress.set(true);
+          fixture.detectChanges();
+          expect(component.shippingResolving()).toBeTrue();
+          expect(component.shippingStatusText()).toBe('Calculando…');
+          expect(component.primaryCta().hint).toBe('Calculando envío…');
+          expect(component.confirmDisabled()).toBeTrue();
+        });
+
+        it('Rafael 15:56 · el aviso «sin cobertura» solo aparece cuando el cálculo terminó', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          const host = fixture.nativeElement as HTMLElement;
+          expect(host.querySelector('.notice-stub')).toBeNull();
+
+          ship.shippingRateId.set(null);
+          ship.quoteFailure.set('no_rate');
+          quoteArrives(ship, false);
+          expect(component.shippingResolving()).toBeFalse();
+          expect(host.querySelector('[data-testid="shipping-calculating"]')).toBeNull();
+          expect(host.querySelector('.notice-stub')).toBeTruthy();
+          expect(component.primaryCta().hint).toBe('Define el envío para cobrar');
+          expect(component.confirmDisabled()).toBeTrue();
+        });
+
         it('aviso «Poner precio a mano»: el monto escrito desbloquea el cobro y entra al total', () => {
           const ship = onClienteWithDelivery();
           ship.shippingRateId.set(null);
@@ -4010,6 +4072,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
           ModalStub,
           StepsLineStub,
           IconStub,
+          SpinnerStub,
           EntregaStub,
           PaymentStub,
           ShippingStub,
@@ -4194,6 +4257,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
           ModalStub,
           StepsLineStub,
           IconStub,
+          SpinnerStub,
           EntregaStub,
           PosPaymentStepComponent,
           ShippingStub,
