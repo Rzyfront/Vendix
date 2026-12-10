@@ -1,0 +1,69 @@
+import { suggestionPatch } from './account-mapping-suggestion.util';
+
+/**
+ * H4 — «Aplicar propuesta» only fills the industry accounts of keys that
+ * still follow the system default, plus keys stuck on an account that cannot
+ * take entries. Merchant customisations are never overwritten.
+ */
+describe('suggestionPatch (H4)', () => {
+  const items = [
+    { mapping_key: 'invoice.validated.revenue', account_id: 414010, differs_from_default: true },
+    { mapping_key: 'sale.cost_of_goods', account_id: 614010, differs_from_default: true },
+    { mapping_key: 'payment.received.cash', account_id: 110505, differs_from_default: false },
+    { mapping_key: 'expense.approved.expense', account_id: 519595, differs_from_default: false },
+  ];
+
+  it('aplica la cuenta de la industria solo a conceptos que siguen el default', () => {
+    const patch = suggestionPatch(
+      items,
+      {
+        'invoice.validated.revenue': 413505,
+        'sale.cost_of_goods': 613505,
+        'payment.received.cash': 111005,
+        'expense.approved.expense': 513530,
+      },
+      {
+        'invoice.validated.revenue': 'default',
+        'sale.cost_of_goods': 'store',
+        'payment.received.cash': 'store',
+        'expense.approved.expense': 'organization',
+      },
+      {},
+    );
+    expect(patch).toEqual({ 'invoice.validated.revenue': 414010 });
+  });
+
+  it('corrige un concepto personalizado que hoy apunta a una cuenta que no recibe asientos', () => {
+    const patch = suggestionPatch(
+      items,
+      { 'expense.approved.expense': 5195, 'payment.received.cash': 111005 },
+      { 'expense.approved.expense': 'store', 'payment.received.cash': 'store' },
+      { 'expense.approved.expense': 5195 },
+    );
+    expect(patch).toEqual({
+      'invoice.validated.revenue': 414010,
+      'sale.cost_of_goods': 614010,
+      'expense.approved.expense': 519595,
+    });
+  });
+
+  it('no vuelve a proponer lo que el formulario ya tiene (propuesta aplicada o guardada)', () => {
+    const patch = suggestionPatch(
+      items,
+      { 'invoice.validated.revenue': 414010, 'sale.cost_of_goods': '614010' },
+      {},
+      {},
+    );
+    expect(patch).toEqual({});
+  });
+
+  it('si el usuario cambia a mano un concepto roto, deja de tratarlo como roto', () => {
+    const patch = suggestionPatch(
+      items.slice(3),
+      { 'expense.approved.expense': 513530 },
+      { 'expense.approved.expense': 'store' },
+      { 'expense.approved.expense': 5195 },
+    );
+    expect(patch).toEqual({});
+  });
+});

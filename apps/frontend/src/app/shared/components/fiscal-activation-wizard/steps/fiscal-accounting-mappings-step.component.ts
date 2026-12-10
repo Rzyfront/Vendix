@@ -21,6 +21,20 @@ import {
 } from '../../forms/account-mappings-form/account-mappings-form.component';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { ToastService } from '../../toast/toast.service';
+import { suggestionPatch } from '../utils/account-mapping-suggestion.util';
+
+/** C3 — `GET …/mappings/suggestions`: proposal for the store's industry. */
+export interface AccountMappingSuggestion {
+  industry: string;
+  industry_label: string;
+  items: Array<{
+    mapping_key: string;
+    account_code: string;
+    account_id: number;
+    account_name: string;
+    differs_from_default: boolean;
+  }>;
+}
 
 /**
  * RESPALDO — no es la fuente de verdad.
@@ -35,19 +49,6 @@ import { ToastService } from '../../toast/toast.service';
  * `DEFAULT_`, invitaba a editar una etiqueta acá creyendo que surtía efecto en
  * la pantalla, cuando el backend la pisa un instante después.
  */
-/** C3 — `GET …/mappings/suggestions`: proposal for the store's industry. */
-export interface AccountMappingSuggestion {
-  industry: string;
-  industry_label: string;
-  items: Array<{
-    mapping_key: string;
-    account_code: string;
-    account_id: number;
-    account_name: string;
-    differs_from_default: boolean;
-  }>;
-}
-
 const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
   { key: 'invoice.validated.accounts_receivable', label: 'Factura validada · Cuentas por Cobrar' },
   { key: 'invoice.validated.revenue', label: 'Factura validada · Ingresos' },
@@ -248,20 +249,27 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
   imports: [CommonModule, AccountMappingsFormComponent],
   template: `
     <div class="step-body">
-      @if (suggestionChanges() > 0) {
+      @if (suggestionChanges() > 0 || suggestionApplied()) {
         <div class="step-suggestion" role="note">
           <p>
             <strong>Propuesta para {{ suggestion()?.industry_label }}:</strong>
-            {{ suggestionChanges() }} cuentas de ingresos y costo de ventas
-            ajustadas a tu tipo de negocio. Revísalas antes de continuar.
+            @if (suggestionChanges() > 0) {
+              {{ suggestionChanges() }} cuentas por ajustar (ingresos y costo
+              de ventas de tu tipo de negocio, y conceptos en cuentas que no
+              reciben asientos). Las cuentas que personalizaste no se cambian.
+            } @else {
+              aplicada. Revisa las cuentas y continúa para guardarlas.
+            }
           </p>
           <button
             type="button"
             class="step-suggestion__action"
-            [disabled]="submitting() || readOnlyForStore()"
+            [disabled]="
+              submitting() || readOnlyForStore() || suggestionChanges() === 0
+            "
             (click)="onApplySuggestion()"
           >
-            {{ suggestionApplied() ? 'Propuesta aplicada' : 'Aplicar propuesta' }}
+            {{ suggestionChanges() > 0 ? 'Aplicar propuesta' : 'Propuesta aplicada' }}
           </button>
         </div>
       }
@@ -278,6 +286,7 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
         [scope]="lookupScope()"
         [storeId]="lookupStoreId()"
         (validityChange)="onValidity($event)"
+        (valueChange)="currentMappings.set($event.mappings)"
         (applyDefaultsClicked)="onApplyDefaults()"
       ></app-account-mappings-form>
 
@@ -350,10 +359,27 @@ export class FiscalAccountingMappingsStepComponent
   readonly existingCount = signal(0);
   /** C3 — accounts proposed for the store's type of business. */
   readonly suggestion = signal<AccountMappingSuggestion | null>(null);
+  /** Where each loaded mapping comes from: store/organization row or default. */
+  private readonly mappingSources = signal<Record<string, string>>({});
+  /** Live form value, so the proposal is compared with what the form holds. */
+  readonly currentMappings = signal<
+    Record<string, number | string | null>
+  >({});
+  /**
+   * H4 — what «Aplicar propuesta» writes: industry accounts only for keys
+   * that still follow the system default, plus keys stuck on an account that
+   * cannot take entries. Merchant customisations are never overwritten.
+   */
+  readonly suggestionToApply = computed(() =>
+    suggestionPatch(
+      this.suggestion()?.items ?? [],
+      this.currentMappings(),
+      this.mappingSources(),
+      this.unusableInitial(),
+    ),
+  );
   readonly suggestionChanges = computed(
-    () =>
-      this.suggestion()?.items.filter((i) => i.differs_from_default).length ??
-      0,
+    () => Object.keys(this.suggestionToApply()).length,
   );
   readonly suggestionApplied = signal(false);
   /**
@@ -468,8 +494,10 @@ export class FiscalAccountingMappingsStepComponent
           : [];
       const initialMap: Record<string, number | string | null> = {};
       const unusable: Record<string, number> = {};
+      const sources: Record<string, string> = {};
       mappingItems.forEach((m: any) => {
         if (m?.mapping_key) initialMap[m.mapping_key] = m.account_id ?? null;
+        if (m?.mapping_key) sources[m.mapping_key] = String(m.source ?? 'default');
         if (
           m?.mapping_key &&
           m.account_id != null &&
@@ -480,6 +508,8 @@ export class FiscalAccountingMappingsStepComponent
         }
       });
       this.unusableInitial.set(unusable);
+      this.mappingSources.set(sources);
+      this.currentMappings.set(initialMap);
       // Seed the form with the full cascade (incl. `source: 'default'`
       // suggestions resolved from DEFAULT_ACCOUNT_MAPPINGS) so the user sees
       // sensible pre-filled accounts. But `existingCount` must reflect ONLY
@@ -509,13 +539,14 @@ export class FiscalAccountingMappingsStepComponent
     }
   }
 
-  /** Fills the form with the proposal; the merchant reviews and saves it. */
+  /**
+   * Fills the form with the proposal (only `suggestionToApply`, never the
+   * merchant's customised keys); the merchant reviews and saves it.
+   */
   onApplySuggestion(): void {
-    const items = this.suggestion()?.items ?? [];
-    if (items.length === 0 || this.readOnlyForStore()) return;
-    this.form().applyDefaults(
-      Object.fromEntries(items.map((i) => [i.mapping_key, i.account_id])),
-    );
+    const patch = this.suggestionToApply();
+    if (Object.keys(patch).length === 0 || this.readOnlyForStore()) return;
+    this.form().applyDefaults(patch);
     this.suggestionApplied.set(true);
   }
 
