@@ -261,4 +261,19 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
       'UPDATE accounting_account_mappings',
     ]);
   });
+
+  it('r2 H6: also covers rows without entity and inherits is_active from the parent', () => {
+    const inserts = sql
+      .split(/^INSERT INTO chart_of_accounts/m)
+      .slice(1)
+      .map((chunk) => chunk.split('ON CONFLICT DO NOTHING;')[0]);
+    expect(inserts).toHaveLength(2);
+    for (const insert of inserts) {
+      expect(insert).not.toMatch(/accounting_entity_id IS NOT NULL/);
+      expect(insert).toMatch(/p\.id, \d, p\.is_active,/);
+      expect(insert).toMatch(
+        /c\.organization_id = p\.organization_id\s+AND c\.accounting_entity_id IS NOT DISTINCT FROM p\.accounting_entity_id/,
+      );
+    }
+  });
 });

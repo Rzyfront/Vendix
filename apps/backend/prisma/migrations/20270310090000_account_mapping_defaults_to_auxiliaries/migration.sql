@@ -28,10 +28,21 @@
 --      to the canonical auxiliary of the parent (e.g. 1110 -> 111005), else
 --      to its existing "XX95" / "XX05" child. If the entity has
 --      no postable child the row is left as is (the Mapeos screen flags it).
+--   Rows without accounting entity (organization rows, accounting_entity_id
+--   IS NULL) are covered too, as in 20260719170000_seed_puc_133005: steps 1a/1b
+--   create the auxiliary under the null-entity parent when missing, and steps
+--   2/3 already match the leaf with IS NOT DISTINCT FROM. Expected: at most one
+--   row per code and null-entity parent (0 when the organization only has
+--   per-entity charts). New accounts inherit is_active from their parent, so
+--   no active auxiliary hangs from an inactive parent; a mapping whose new
+--   auxiliary is inactive is not moved (steps 2/3 require is_active).
 -- Destructive operations: none.
 -- FK/cascade risk: none. New accounts reference parents of the same entity;
 --   mappings only switch account_id to an account of the same entity.
--- Idempotency: INSERTs guarded by NOT EXISTS + ON CONFLICT DO NOTHING; the
+-- Idempotency: INSERTs guarded by NOT EXISTS on (organization, entity IS NOT
+--   DISTINCT FROM, code) + ON CONFLICT DO NOTHING, which respects both partial
+--   uniques (chart_of_accounts_entity_code_uidx and
+--   chart_of_accounts_org_code_no_entity_uidx); the
 --   UPDATEs only match rows that still point to a non-postable account, so a
 --   re-run changes nothing.
 -- Source of truth: src/common/services/data/default-account-mappings.data.ts
@@ -44,15 +55,16 @@ INSERT INTO chart_of_accounts
    parent_id, level, is_active, accepts_entries, created_at, updated_at)
 SELECT p.organization_id, p.accounting_entity_id, a.code, a.name,
        a.account_type::account_type_enum, a.nature::account_nature_enum,
-       p.id, 3, TRUE, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+       p.id, 3, p.is_active, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM (VALUES
   ('1320', 'Cuentas por Cobrar a Vinculados Económicos', 'asset', 'debit', '13')
 ) AS a(code, name, account_type, nature, parent_code)
 JOIN chart_of_accounts p
-  ON p.code = a.parent_code AND p.accounting_entity_id IS NOT NULL
+  ON p.code = a.parent_code
 WHERE NOT EXISTS (
     SELECT 1 FROM chart_of_accounts c
-    WHERE c.accounting_entity_id = p.accounting_entity_id
+    WHERE c.organization_id = p.organization_id
+      AND c.accounting_entity_id IS NOT DISTINCT FROM p.accounting_entity_id
       AND c.code = a.code
   )
 ON CONFLICT DO NOTHING;
@@ -63,7 +75,7 @@ INSERT INTO chart_of_accounts
    parent_id, level, is_active, accepts_entries, created_at, updated_at)
 SELECT p.organization_id, p.accounting_entity_id, a.code, a.name,
        a.account_type::account_type_enum, a.nature::account_nature_enum,
-       p.id, 4, TRUE, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+       p.id, 4, p.is_active, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM (VALUES
   ('110505', 'Caja General', 'asset', 'debit', '1105'),
   ('111005', 'Moneda Nacional', 'asset', 'debit', '1110'),
@@ -136,10 +148,11 @@ FROM (VALUES
   ('720578', 'Aportes SENA', 'expense', 'debit', '7205')
 ) AS a(code, name, account_type, nature, parent_code)
 JOIN chart_of_accounts p
-  ON p.code = a.parent_code AND p.accounting_entity_id IS NOT NULL
+  ON p.code = a.parent_code
 WHERE NOT EXISTS (
     SELECT 1 FROM chart_of_accounts c
-    WHERE c.accounting_entity_id = p.accounting_entity_id
+    WHERE c.organization_id = p.organization_id
+      AND c.accounting_entity_id IS NOT DISTINCT FROM p.accounting_entity_id
       AND c.code = a.code
   )
 ON CONFLICT DO NOTHING;
