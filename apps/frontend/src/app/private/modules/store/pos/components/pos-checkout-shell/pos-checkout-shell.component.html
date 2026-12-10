@@ -129,9 +129,103 @@
               [cartState]="cartState()"
               [tableId]="tableId()"
               [allowTable]="!scheduledActive()"
+              [unified]="unifiedFlow()"
+              [shippingMethods]="pedidoShippingMethods()"
+              [shippingMethodId]="pedidoMethodId()"
               [(choice)]="entregaChoice"
+              (methodPicked)="onPedidoMethodPicked($event)"
+              (configureShipping)="onConfigureShipping()"
               (advanceRequested)="onSectionInteraction('entrega')"
             ></app-pos-entrega-step>
+            <!-- pos-envio-flujo · envío en «Pedido»: cliente (una línea por
+                 sede), dirección solo si falta o se pide cambiarla, y el motor
+                 de envío montado para cotizar desde el clic del método. -->
+            @if (unifiedDelivery()) {
+              <div class="pedido-delivery" data-testid="pedido-delivery">
+                @if (saleMode() === 'alias' || !cartState()?.customer || customerPickerOpen()) {
+                  @if (saleMode() === 'alias') {
+                    <section class="cliente-section">
+                      <label class="pedido-label" for="pedido-alias">Nombre o referencia de quien recibe</label>
+                      <input
+                        id="pedido-alias"
+                        type="text"
+                        maxlength="100"
+                        [value]="customerAlias()"
+                        (input)="onAliasInput($event)"
+                        placeholder="Ej.: Portería torre B"
+                        aria-label="Nombre o referencia de la venta"
+                        class="w-full rounded-lg border border-border bg-[var(--color-surface)] px-3 py-2 text-sm text-text-primary placeholder:text-neutral-600 focus:border-[var(--color-primary)] focus:outline-none"
+                      />
+                      @if (showCustomerError() && !customerAlias().trim()) {
+                        <p class="sale-type-hint sale-type-hint--error">
+                          <app-icon name="info" [size]="14"></app-icon>
+                          <span>Ingresa un nombre o referencia para identificar la venta.</span>
+                        </p>
+                      }
+                      <button type="button" class="pedido-link" (click)="onPedidoChangeCustomer()">Buscar cliente registrado</button>
+                    </section>
+                    @if (customerAlias().trim() && showPedidoDeliveryDetails()) {
+                      @if (shippingStep()?.clientDeliveryDetails(); as deliveryDetails) {
+                        <ng-container [ngTemplateOutlet]="deliveryDetails"></ng-container>
+                      }
+                    }
+                  } @else {
+                    <section class="cliente-section cliente-section--no-scroll" style="max-height: none; overflow: visible">
+                      <div class="section-header">
+                        <app-icon name="user" [size]="16" class="section-icon"></app-icon>
+                        <h2 class="section-title">¿A quién?</h2>
+                      </div>
+                      <app-pos-customer-selector
+                        [selectedCustomer]="cartState()?.customer ?? null"
+                        [allowAnonymous]="false"
+                        [requiresElectronicInvoicing]="requiresElectronicInvoicing()"
+                        [showTopSuggestions]="true"
+                        [searchLimit]="3"
+                        [splitByEstablishment]="true"
+                        (customerSelected)="onSelectCustomerAndAdvance($event)"
+                        (customerCleared)="onCustomerCleared()"
+                      ></app-pos-customer-selector>
+                      @if (showCustomerError() && !cartState()?.customer) {
+                        <p class="sale-type-hint sale-type-hint--error">
+                          <app-icon name="info" [size]="14"></app-icon>
+                          <span>{{ customerErrorMessage() }}</span>
+                        </p>
+                      }
+                      @if (canBeAlias()) {
+                        <button type="button" class="pedido-link" (click)="onPedidoUseAlias()">Vender con alias</button>
+                      }
+                    </section>
+                  }
+                } @else {
+                  <div class="pedido-customer-line" role="group" aria-label="Quién recibe">
+                    <span class="sw-check"><app-icon name="check" [size]="14"></app-icon></span>
+                    <span class="pedido-customer-line__text">{{ pedidoCustomerLine() }}</span>
+                    <button type="button" class="pedido-link" (click)="onPedidoChangeCustomer()">Cambiar cliente</button>
+                    @if (shippingStep()?.requiresAddress() && !showPedidoDeliveryDetails()) {
+                      <button type="button" class="pedido-link" (click)="deliveryDetailsOpen.set(true)">Cambiar dirección</button>
+                    }
+                  </div>
+                  @if (showPedidoDeliveryDetails()) {
+                    @if (shippingStep()?.clientDeliveryDetails(); as deliveryDetails) {
+                      <ng-container [ngTemplateOutlet]="deliveryDetails"></ng-container>
+                    }
+                  }
+                }
+                <!-- Motor de envío: costo, tarifa manual y notas del envío. -->
+                <div class="pedido-ship-engine" [hidden]="!pedidoIdentityResolved()">
+                  <app-pos-shipping-step
+                    [cartState]="cartState()"
+                    [customerAlias]="saleMode() === 'alias' ? customerAlias().trim() : ''"
+                    [editingOrderId]="editingOrderId()"
+                    [detailsInCliente]="true"
+                    [embedded]="true"
+                    [initialMethodId]="pickedMethodId()"
+                    (shippingCompleted)="onShippingCompleted($event)"
+                    (selectionMade)="onShippingSelection()"
+                  ></app-pos-shipping-step>
+                </div>
+              </div>
+            }
             <!-- S10/L7 + R1: «Programar para más tarde» es un dato más de este
                  paso: no oculta ni reemplaza el tipo de pedido (para llevar o
                  domicilio) y se puede elegir antes o después. No aplica a
@@ -149,6 +243,20 @@
                   }
                   @case ('cobro') {
 
+            <!-- pos-envio-flujo — el envío no se pudo calcular: resolverlo aquí. -->
+            @if (showShippingNotice()) {
+              <app-pos-shipping-quote-notice
+                [failure]="shippingStep()?.quoteFailure() ?? null"
+                [methodName]="shippingStep()?.selectedShippingMethod()?.name ?? ''"
+                [manual]="!!shippingStep()?.manualCostOverride() && shippingStep()?.shippingRateId() == null"
+                [manualAmount]="shippingStep()?.manualShippingPrice() ?? 0"
+                [flash]="shippingNoticeFlash()"
+                [fixAddressAllowed]="!!shippingStep()?.requiresAddress()"
+                (fixAddress)="onNoticeFixAddress()"
+                (manualPrice)="onNoticeManualPrice()"
+                (manualAmountChange)="onNoticeManualAmount($event)"
+              ></app-pos-shipping-quote-notice>
+            }
             @if (requiresElectronicInvoicing()) {
               <app-pos-holder-warning
                 [inline]="true"
@@ -443,7 +551,7 @@
                 [methodName]="scheduledMethodName()"
               ></app-pos-scheduled-order-picker>
             }
-            @if (effectiveIntent() === 'delivery') {
+            @if (effectiveIntent() === 'delivery' && !unifiedFlow()) {
               <app-pos-shipping-step
                 [cartState]="cartState()"
                 [customerAlias]="saleMode() === 'alias' ? customerAlias().trim() : ''"
@@ -578,7 +686,11 @@
             @if (effectiveIntent() === 'delivery') {
               <div class="summary-row">
                 <span>Envío</span>
-                <span class="summary-value">{{ shippingCost() | currency }}</span>
+                @if (shippingStatusText(); as status) {
+                  <span class="summary-value summary-value--muted">{{ status }}</span>
+                } @else {
+                  <span class="summary-value">{{ shippingCost() | currency }}</span>
+                }
               </div>
             }
             @if ((paymentStep()?.tipAmount() ?? 0) > 0) {

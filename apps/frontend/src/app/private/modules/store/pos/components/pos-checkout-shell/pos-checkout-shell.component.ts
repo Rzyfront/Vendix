@@ -45,6 +45,9 @@ import {
 import { PosPaymentStepComponent } from './steps/pos-payment-step.component';
 import type { PosPaymentCta, PosReservationContext } from './steps/pos-payment-step.component';
 import { PosShippingStepComponent } from './steps/pos-shipping-step.component';
+import { PosShippingQuoteNoticeComponent } from './steps/pos-shipping-quote-notice.component';
+import { PosShippingService } from '../../services/pos-shipping.service';
+import { Router } from '@angular/router';
 import {
   OpenTableSessionResult,
   PosRestaurantIntegrationService,
@@ -58,7 +61,7 @@ import {
   isServiceReservationSale,
 } from '../../models/cart.model';
 import { PosCustomer } from '../../models/customer.model';
-import { PosShippingSaleData } from '../../models/shipping.model';
+import { PosShippingSaleData, type PosShippingMethod } from '../../models/shipping.model';
 import { FulfillmentType } from '../pos-fulfillment-selector.component';
 import { PosOrderCreateResult } from '../../models/order.model';
 // F-003 (C.8) — `it.taxAmount` es el total DE LÍNEA; el editor
@@ -139,6 +142,7 @@ const AUTO_ADVANCE_CLICK_GUARD_MS = 400;
     PosWithholdingCertificateNoticeComponent,
     PosScheduledOrderPickerComponent,
     FiscalModuleNoticeComponent,
+    PosShippingQuoteNoticeComponent,
   ],
   templateUrl: './pos-checkout-shell.component.html',
   styleUrl: './pos-checkout-shell.component.scss',
@@ -227,6 +231,8 @@ export class PosCheckoutShellComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly injector = inject(Injector);
+  private readonly posShipping = inject(PosShippingService);
+  private readonly router = inject(Router);
 
   // ── Child references ────────────────────────────────────────────────────
   protected readonly entregaStep = viewChild(PosEntregaStepComponent);
@@ -278,6 +284,30 @@ export class PosCheckoutShellComponent {
 
   /** Incrementado al hacer flip entre pickup y delivery para resetear el collector */
   readonly paymentResetKey = signal<number>(0);
+
+  // ── pos-envio-flujo · paso único «Pedido» ─────────────────────────────────
+  /**
+   * Venta inmediata y borrador: tipo de pedido + método de envío en un solo
+   * paso, con el cliente y la dirección del domicilio debajo; sin paso Envío.
+   * Edición de orden, pedido programado y reserva conservan su flujo (D2).
+   */
+  readonly unifiedFlow = computed<boolean>(
+    () => this.effectiveMode() !== 'edit' && !this.scheduledActive() && !this.isReservation(),
+  );
+  /** Métodos de envío de la tienda para la lista de «Pedido» (carga única). */
+  readonly pedidoShippingMethods = signal<PosShippingMethod[]>([]);
+  private pedidoMethodsRequested = false;
+  /** Método elegido con un clic en «Pedido» (null = ninguno todavía). */
+  readonly pickedMethodId = signal<number | null>(null);
+  /** Método marcado en la lista: el del motor (borrador hidratado) o el del clic. */
+  readonly pedidoMethodId = computed<number | null>(
+    () => this.shippingStep()?.selectedShippingMethod?.()?.id ?? this.pickedMethodId(),
+  );
+  /** Estado [C]: el cajero pulsó «Cambiar dirección» o «Corregir dirección». */
+  readonly deliveryDetailsOpen = signal<boolean>(false);
+  /** El cajero intentó cobrar con el envío sin resolver: resalta el aviso. */
+  readonly shippingNoticeFlash = signal<boolean>(false);
+  private shippingNoticeFlashTimer: ReturnType<typeof setTimeout> | null = null;
 
 
   /**
@@ -334,8 +364,75 @@ export class PosCheckoutShellComponent {
    * paso Envío captura Método → Dirección → Costo por sí mismo.
    */
   readonly addressInCliente = computed<boolean>(
-    () => this.requiresAddress() && !this.scheduledActive(),
+    () => this.requiresAddress() && !this.scheduledActive() && !this.unifiedFlow(),
   );
+
+  /** pos-envio-flujo — envío del flujo unificado (cliente/dirección en «Pedido»). */
+  readonly unifiedDelivery = computed<boolean>(
+    () => this.unifiedFlow() && this.effectiveIntent() === 'delivery',
+  );
+
+  /** Sección donde vive el envío: «Pedido» (unificado) o «Envío». */
+  private shippingSectionKey(): string {
+    return this.unifiedDelivery() ? 'entrega' : 'envio';
+  }
+
+  /**
+   * Quién recibe el domicilio quedó resuelto en «Pedido»: cliente registrado
+   * o alias escrito (la venta anónima no aplica a un envío).
+   */
+  readonly pedidoIdentityResolved = computed<boolean>(() => {
+    if (this.saleMode() === 'alias') return !!this.customerAlias().trim();
+    return !!this.cartState()?.customer;
+  });
+
+  /** Estado [C]: lista de sedes/formulario visible (o la dirección falta). */
+  readonly showPedidoDeliveryDetails = computed<boolean>(() => {
+    const ship = this.shippingStep();
+    if (!ship || !ship.requiresAddress()) return false;
+    // Sin dirección guardada elegida (cliente sin sedes, alias o «Usar otra
+    // dirección») el formulario se queda a la vista mientras se escribe.
+    return this.deliveryDetailsOpen() || ship.addressEditing() || ship.addressId() == null ||
+      !ship.deliveryDetailsComplete();
+  });
+
+  /** Estado [B]: «Rafael Martínez · Tienda La Fortuna · Cra 7 # 12-30». */
+  readonly pedidoCustomerLine = computed<string>(() => {
+    const ship = this.shippingStep();
+    const address = ship?.requiresAddress() ? ship.addressSummary() : '';
+    if (this.saleMode() === 'alias') {
+      return [`Alias · ${this.customerAlias().trim()}`, address].filter(Boolean).join(' · ');
+    }
+    const c = this.cartState()?.customer;
+    if (!c) return '';
+    const establishment = preferredEstablishment(c);
+    const place = establishment?.label?.trim() ?? '';
+    return [customerDisplayName(c, 'Cliente sin nombre'), place, address].filter(Boolean).join(' · ');
+  });
+
+  /** Texto del envío bajo la línea del cliente y en el Resumen. */
+  readonly shippingStatusText = computed<string | null>(() => {
+    if (!this.unifiedDelivery()) return null;
+    const ship = this.shippingStep();
+    if (!ship) return null;
+    if (ship.isCalculatingShipping()) return 'Calculando…';
+    if (ship.quoteFailure()) return 'Por definir';
+    if (ship.manualCostOverride() || ship.shippingRateId() != null) return null;
+    return ship.requiresAddress() && !ship.deliveryDetailsComplete() ? 'Por definir' : null;
+  });
+
+  /** El envío no se pudo calcular y no hay precio a mano: bloquea el cobro. */
+  readonly shippingBlocksCharge = computed<boolean>(
+    () => this.unifiedDelivery() && !!this.shippingStep()?.quoteFailure(),
+  );
+
+  /** Aviso en «Cobro»: fallo de cotización o precio a mano sin tarifa. */
+  readonly showShippingNotice = computed<boolean>(() => {
+    if (!this.unifiedDelivery()) return false;
+    const ship = this.shippingStep();
+    if (!ship) return false;
+    return !!ship.quoteFailure() || (ship.manualCostOverride() && ship.shippingRateId() == null);
+  });
 
   /**
    * Phase D.2 / ADR-1 — "toda venta lleva cliente": el ajuste canónico es
@@ -480,6 +577,11 @@ export class PosCheckoutShellComponent {
    * Si entregaChoice es 'enviar', se inserta dinámicamente el paso 'Envío'.
    */
   readonly steps = computed<StepsLineItem[]>(() => {
+    if (this.unifiedFlow()) {
+      return this.effectiveMode() === 'create-draft'
+        ? [{ label: 'Pedido' }, { label: 'Cliente' }]
+        : [{ label: 'Pedido' }, { label: 'Cliente' }, { label: 'Cobro' }];
+    }
     if (this.effectiveMode() === 'create-draft') {
       if (this.entregaChoice() === 'enviar') {
         return [{ label: 'Pedido' }, { label: 'Cliente' }, { label: 'Envío' }];
@@ -500,6 +602,12 @@ export class PosCheckoutShellComponent {
   /** Parallel key array (same order/length as {@link steps}) used to render the
    *  active body and gate which step components mount. */
   readonly stepKeys = computed<string[]>(() => {
+    // pos-envio-flujo — sin paso Envío: método, cliente y dirección en «Pedido».
+    if (this.unifiedFlow()) {
+      return this.effectiveMode() === 'create-draft'
+        ? ['entrega', 'cliente']
+        : ['entrega', 'cliente', 'cobro'];
+    }
     if (this.effectiveMode() === 'create-draft') {
       if (this.entregaChoice() === 'enviar') {
         return ['entrega', 'cliente', 'envio'];
@@ -973,6 +1081,12 @@ export class PosCheckoutShellComponent {
           const label = this.entregaStep()?.selectedTableLabel?.() ?? '';
           return label ? `Mesa · ${label}` : 'Mesa';
         }
+        if (choice === 'enviar' && this.unifiedFlow()) {
+          const ship = this.shippingStep();
+          const method = ship?.selectedShippingMethod()?.name ?? 'Domicilio';
+          const cost = this.shippingStatusText() ?? this.currencyService.format(this.shippingCost());
+          return [method, this.pedidoCustomerLine(), `envío ${cost}`].filter(Boolean).join(' · ');
+        }
         const lane = choice === 'enviar' ? 'Domicilio' : 'Para llevar';
         const when = this.scheduledWhen();
         return when ? `${lane} · Programado · ${when}` : lane;
@@ -1007,6 +1121,7 @@ export class PosCheckoutShellComponent {
     switch (key) {
       case 'entrega':
         if (this.scheduledActive() && !this.scheduledOrders.hasSlot()) return false;
+        if (this.unifiedDelivery()) return this.unifiedDeliveryAnswered();
         return !(this.entregaStep()?.needsTable?.() ?? false);
       case 'cliente':
         if (this.addressInCliente()) return false; // the address is confirmed by the cashier
@@ -1016,6 +1131,28 @@ export class PosCheckoutShellComponent {
       default:
         return false;
     }
+  }
+
+  /**
+   * pos-envio-flujo — «Pedido» con envío queda respondido con: método elegido,
+   * quién recibe (cliente o alias), dirección completa si el método la pide y
+   * la cotización terminada, haya salido bien o mal (un fallo se resuelve en
+   * «Cobro» con el aviso, no reteniendo al cajero aquí).
+   */
+  private unifiedDeliveryAnswered(): boolean {
+    const ship = this.shippingStep();
+    if (!ship?.selectedShippingMethod()) return false;
+    if (!this.pedidoIdentityResolved()) return false;
+    if (ship.requiresAddress() && !ship.deliveryDetailsComplete()) return false;
+    return !ship.isCalculatingShipping();
+  }
+
+  /** Lo único que falta en «Pedido» es la cotización que va en camino. */
+  private unifiedDeliveryAwaitingQuote(): boolean {
+    const ship = this.shippingStep();
+    if (!ship?.selectedShippingMethod() || !this.pedidoIdentityResolved()) return false;
+    if (ship.requiresAddress() && !ship.deliveryDetailsComplete()) return false;
+    return ship.isCalculatingShipping();
   }
 
   /** Who buys is answered: consumidor final, a typed alias or a registered customer. */
@@ -1079,6 +1216,7 @@ export class PosCheckoutShellComponent {
    * shows no error and moves on when the answer arrives.
    */
   private sectionAwaiting(key: string): boolean {
+    if (key === 'entrega' && this.unifiedDelivery()) return this.unifiedDeliveryAwaitingQuote();
     if (key !== 'envio') return false;
     return this.shippingStep()?.isCalculatingShipping() ?? false;
   }
@@ -1086,7 +1224,9 @@ export class PosCheckoutShellComponent {
   /** R3 — a delivery tap inside the open section (method, saved address or rate). */
   onShippingSelection(): void {
     const key = this.currentStepKey();
-    if (key === 'cliente' || key === 'envio') this.onSectionInteraction(key);
+    if (key === 'cliente' || key === 'envio' || (key === 'entrega' && this.unifiedDelivery())) {
+      this.onSectionInteraction(key);
+    }
   }
 
   /**
@@ -1095,7 +1235,11 @@ export class PosCheckoutShellComponent {
    * stay for «Continuar» / Enter).
    */
   private flashMissingInSection(key: string): void {
-    if (key === 'entrega' && this.scheduledActive()) {
+    if (key === 'entrega' && this.unifiedDelivery()) {
+      // Sin cliente el buscador ya está a la vista debajo: un clic no pinta
+      // errores; con cliente, señala la parte de la dirección que falta.
+      if (this.pedidoIdentityResolved()) this.shippingStep()?.revealMissingDetail();
+    } else if (key === 'entrega' && this.scheduledActive()) {
       this.scheduledOrders.showValidation.set(true);
     } else if (key === 'cliente' && this.addressInCliente() && this.clienteIdentityComplete()) {
       this.shippingStep()?.revealMissingDetail();
@@ -1196,7 +1340,8 @@ export class PosCheckoutShellComponent {
     let label = cta?.label ?? this.confirmLabel();
     if (this.scheduledActive() && cta?.kind === 'pay') label = 'Programar pedido';
     if (this.effectiveIntent() === 'delivery' && !cta) label = this.confirmLabel();
-    return { kind: 'submit', label, disabled: this.confirmDisabled(), hint: cta?.hint ?? null };
+    const hint = this.shippingBlocksCharge() ? 'Define el envío para cobrar' : cta?.hint ?? null;
+    return { kind: 'submit', label, disabled: this.confirmDisabled(), hint };
   });
 
   /** Optional secondary button of the footer. */
@@ -1310,7 +1455,7 @@ export class PosCheckoutShellComponent {
   );
   readonly draftDeliveryBlocked = computed<boolean>(() =>
     this.effectiveIntent() === 'delivery' &&
-    this.currentStepKey() === 'envio' &&
+    this.currentStepKey() === this.shippingSectionKey() &&
     !this.shippingStep()?.buildShippingContext(),
   );
   readonly confirmDisabled = computed<boolean>(() => {
@@ -1341,6 +1486,9 @@ export class PosCheckoutShellComponent {
       // Cobro es el último paso: la validez del envío ya se garantizó por el gate
       // de navegación (onConfirm re-valida y redirige a Envío si falta). Aquí solo
       // gatea el collector — para cash_on_delivery canSubmit() es true sin monto.
+      // pos-envio-flujo — envío sin calcular ni precio a mano: no se cobra
+      // hasta resolverlo con el aviso de Cobro.
+      if (this.shippingBlocksCharge()) return true;
       const pay = this.paymentStep();
       if (!pay) return true;
       return !pay.canSubmit();
@@ -1415,6 +1563,24 @@ export class PosCheckoutShellComponent {
   constructor() {
     // Ensure currency is loaded for the Resumen rail (| currency pipe).
     this.currencyService.loadCurrency();
+
+    // pos-envio-flujo — métodos de envío para la lista de «Pedido»: una sola
+    // petición, al abrir el panel por primera vez (el motor conserva la suya).
+    effect(() => {
+      if (!this.isOpen() || !this.unifiedFlow() || this.pedidoMethodsRequested) return;
+      untracked(() => {
+        this.pedidoMethodsRequested = true;
+        this.posShipping
+          .getShippingMethods()
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: (methods) => this.pedidoShippingMethods.set(methods ?? []),
+            error: () => {
+              this.pedidoMethodsRequested = false;
+            },
+          });
+      });
+    });
 
     // Capture phase, so it runs before any handler of the section that an
     // auto-advance just opened.
@@ -1747,6 +1913,8 @@ export class PosCheckoutShellComponent {
     this.clienteSubStep.set(0);
     this.cobroExpanded.set(false);
     this.autoAdvancePending.set(this.effectiveMode() !== 'edit');
+    this.pickedMethodId.set(null);
+    this.deliveryDetailsOpen.set(false);
     this.seededEntrega = lane;
     this.entregaChoice.set(lane);
     this.entregaTouched.set(false);
@@ -1763,6 +1931,8 @@ export class PosCheckoutShellComponent {
     this.quickSaleArmed.set(false);
     this.currentStep.set(0);
     this.clienteSubStep.set(0);
+    this.pickedMethodId.set(null);
+    this.deliveryDetailsOpen.set(false);
     this.seededEntrega = 'llevar';
     this.entregaChoice.set('llevar');
     this.entregaTouched.set(false);
@@ -2357,7 +2527,14 @@ export class PosCheckoutShellComponent {
     // delivery: shipping must be valid first (navigation is non-blocking).
     const ship = this.shippingStep();
     if (!ship?.canConfirm()) {
-      this.goToStepKey('envio');
+      if (this.unifiedDelivery() && this.showShippingNotice() && !ship?.isCalculatingShipping()) {
+        // pos-envio-flujo — el envío se resuelve en el aviso de Cobro.
+        this.goToStepKey('cobro');
+        this.flashShippingNotice();
+        return;
+      }
+      this.goToStepKey(this.shippingSectionKey());
+      if (this.unifiedDelivery()) this.flashMissingInSection('entrega');
       ship?.flashValidation();
       return;
     }
@@ -2647,7 +2824,8 @@ export class PosCheckoutShellComponent {
       if (this.confirmDisabled()) {
         // CTA terminal bloqueado: nombrar lo que falta en vez de quedar mudo.
         const key = this.currentStepKey();
-        if (key === 'cobro') this.paymentStep()?.flashValidation();
+        if (key === 'cobro' && this.shippingBlocksCharge()) this.flashShippingNotice();
+        else if (key === 'cobro') this.paymentStep()?.flashValidation();
         else if (key === 'envio') this.shippingStep()?.flashValidation();
         else this.onPrimaryConfirm();
         return;
@@ -2761,6 +2939,10 @@ export class PosCheckoutShellComponent {
    * mesa seleccionada, abre el picker de mesa; en cualquier otro caso avanza.
    */
   private advanceEntrega(): void {
+    if (this.unifiedDelivery()) {
+      this.advanceUnifiedDelivery();
+      return;
+    }
     const step = this.entregaStep();
     const choice = this.entregaChoice();
     if (choice === 'mesa') {
@@ -2770,6 +2952,96 @@ export class PosCheckoutShellComponent {
       }
     }
     this.nextStep();
+  }
+
+  /**
+   * pos-envio-flujo — «Continuar»/Enter en «Pedido» con envío: avanza si está
+   * completo; si no, marca lo que falta (cliente → buscador; dirección →
+   * formulario) y, si solo falta la cotización, avanza en cuanto llega.
+   */
+  private advanceUnifiedDelivery(): void {
+    const ship = this.shippingStep();
+    // Sin método no hay nada que avanzar: la lista de métodos está a la vista.
+    if (!ship?.selectedShippingMethod()) return;
+    if (!this.pedidoIdentityResolved()) {
+      if (this.saleMode() === 'alias') {
+        this.showCustomerError.set(true);
+        return;
+      }
+      const selector = this.customerSelector();
+      if (selector?.hasFormIdentifiers()) {
+        selector
+          .resolveIfNeeded()
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe((resolved) => {
+            if (!resolved) return;
+            this.tapAdvancePending.set('entrega');
+          });
+        return;
+      }
+      this.flagMissingCustomer();
+      return;
+    }
+    if (ship.requiresAddress() && !ship.validateDetailsForCliente()) {
+      this.deliveryDetailsOpen.set(true);
+      return;
+    }
+    if (ship.isCalculatingShipping()) {
+      this.tapAdvancePending.set('entrega');
+      return;
+    }
+    this.onSectionInteraction('entrega');
+  }
+
+  /** Clic en un método de envío de la lista de «Pedido». */
+  onPedidoMethodPicked(methodId: number): void {
+    this.pickedMethodId.set(methodId);
+  }
+
+  /** «Vender con alias» desde el buscador de «Pedido». */
+  onPedidoUseAlias(): void {
+    this.onSelectSaleMode('alias');
+  }
+
+  /** «Cambiar cliente» en el estado [B] de «Pedido». */
+  onPedidoChangeCustomer(): void {
+    if (this.saleMode() === 'alias') {
+      this.customerAlias.set('');
+      this.onSelectSaleMode('customer');
+    }
+    this.customerPickerOpen.set(true);
+  }
+
+  /** «Configurar envíos» cuando la tienda no tiene métodos activos. */
+  onConfigureShipping(): void {
+    this.router.navigate(['/admin/settings/shipping']);
+  }
+
+  /** Aviso de Cobro · «Corregir dirección»: vuelve a «Pedido» con el formulario. */
+  onNoticeFixAddress(): void {
+    const ship = this.shippingStep();
+    const addressId = ship?.addressId() ?? null;
+    if (ship && addressId != null) ship.editSavedAddress(addressId);
+    else ship?.addressEditing.set(true);
+    this.deliveryDetailsOpen.set(true);
+    this.goToStepKey('entrega');
+    this.focusActiveStepSoon();
+  }
+
+  /** Aviso de Cobro · «Poner precio a mano»: tarifa personalizada. */
+  onNoticeManualPrice(): void {
+    this.shippingStep()?.useCustomShippingRate();
+  }
+
+  onNoticeManualAmount(amount: number): void {
+    this.shippingStep()?.onShippingCostChange(amount);
+  }
+
+  /** Intento de cobro con el envío sin resolver: resalta el aviso 3 s. */
+  private flashShippingNotice(): void {
+    this.shippingNoticeFlash.set(true);
+    if (this.shippingNoticeFlashTimer) clearTimeout(this.shippingNoticeFlashTimer);
+    this.shippingNoticeFlashTimer = setTimeout(() => this.shippingNoticeFlash.set(false), 3000);
   }
 
   onEntregaChoiceChange(choice: EntregaChoice): void {
@@ -2784,6 +3056,15 @@ export class PosCheckoutShellComponent {
   onSelectCustomerAndAdvance(customer: PosCustomer): void {
     this.customerPickerOpen.set(false);
     this.selectCustomer(customer);
+    if (this.unifiedDelivery() && this.currentStepKey() === 'entrega') {
+      // pos-envio-flujo — la línea de sede pone la dirección y el envío se
+      // cotiza solo: «Pedido» avanza en cuanto ambos llegan (asíncronos).
+      this.deliveryDetailsOpen.set(false);
+      this.showCustomerError.set(false);
+      this.tapAdvancePending.set('entrega');
+      this.onSectionInteraction('entrega', { flashMissing: false });
+      return;
+    }
     if (!this.addressInCliente()) {
       this.nextStep();
       return;
@@ -2914,7 +3195,7 @@ export class PosCheckoutShellComponent {
       : null;
     if (this.effectiveIntent() === 'delivery' && !deliveryShipping) {
       this.toastService.warning('Selecciona un método de envío antes de guardar esta entrega a domicilio.');
-      this.goToStepKey('envio');
+      this.goToStepKey(this.shippingSectionKey());
       return;
     }
 
@@ -3198,7 +3479,7 @@ export class PosCheckoutShellComponent {
       if (!ship?.canConfirm()) {
         this.submittingDraft.set(false);
         ship?.flashValidation();
-        this.goToStepKey('envio');
+        this.goToStepKey(this.shippingSectionKey());
         return;
       }
       // El backend crea/enlaza la dirección huérfana en la transacción POS.

@@ -32,6 +32,13 @@ import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { LodgingReservationsService } from '../../../hospitality/reservations/services/lodging-reservations.service';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
+import { PosShippingService } from '../../services/pos-shipping.service';
+
+/** pos-envio-flujo — métodos que devuelve el servicio de envío del shell. */
+const shippingMethodsMock = [
+  { id: 4, name: 'Recoger en tienda', type: 'pickup', is_active: true },
+  { id: 3, name: 'Domicilio propio', type: 'own_fleet', is_active: true },
+];
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { provideRouter } from '@angular/router';
 import { AccessGateService } from '../../../../../../core/services/access-gate.service';
@@ -93,6 +100,11 @@ class EntregaStub {
   readonly tableId = input<number | null>(null);
   readonly initialChoice = input<string>('llevar');
   readonly allowTable = input(true);
+  readonly unified = input(false);
+  readonly shippingMethods = input<readonly unknown[]>([]);
+  readonly shippingMethodId = input<number | null>(null);
+  readonly methodPicked = output<number>();
+  readonly configureShipping = output<void>();
   // La plantilla del shell enlaza `[(choice)]="entregaChoice"` (`:71`) y el doble
   // debe exponerlo como model() para aceptar two-way binding y evitar NG0303.
   readonly choice = model<'mesa' | 'llevar' | 'enviar'>('llevar');
@@ -165,7 +177,33 @@ class ShippingStub {
   readonly customerAlias = input<string>('');
   readonly editingOrderId = input<number | null>(null);
   readonly detailsInCliente = input(false);
+  readonly embedded = input(false);
+  readonly initialMethodId = input<number | null>(null);
   readonly clientDeliveryDetails = viewChild<TemplateRef<unknown>>('clientDetails');
+  // pos-envio-flujo — API que lee el paso «Pedido» unificado y el aviso de Cobro.
+  readonly selectedShippingMethod = signal<{ id: number; name: string; type: string } | null>(
+    { id: 3, name: 'Domicilio propio', type: 'own_fleet' },
+  );
+  readonly requiresAddress = signal(true);
+  readonly addressSummary = signal('Cra 7 # 12-30, Bogotá');
+  readonly addressEditing = signal(false);
+  readonly addressId = signal<number | null>(31);
+  readonly quoteFailure = signal<'unlocated' | 'no_rate' | 'error' | null>(null);
+  readonly manualCostOverride = signal(false);
+  readonly shippingRateId = signal<number | null>(12);
+  readonly manualShippingPrice = signal(0);
+  useCustomShippingRate(): void {
+    this.manualCostOverride.set(true);
+    this.shippingRateId.set(null);
+    this.quoteFailure.set(null);
+  }
+  onShippingCostChange(value: number): void {
+    this.manualShippingPrice.set(value);
+    this.shippingCost.set(value);
+  }
+  editSavedAddress(_id: number): void {
+    this.addressEditing.set(true);
+  }
   readonly shippingCompleted = output<unknown>();
   readonly selectionMade = output<void>();
   readonly shippingCost = signal(0);
@@ -197,6 +235,19 @@ class ShippingStub {
   set detailsComplete(value: boolean) { this.detailsCompleteSig.set(value); }
   deliveryDetailsComplete(): boolean { return this.detailsCompleteSig(); }
   execute(_submit: unknown): void {}
+}
+
+@Component({ selector: 'app-pos-shipping-quote-notice', standalone: true, template: `<span class="notice-stub">aviso</span>` })
+class ShippingQuoteNoticeStub {
+  readonly failure = input<string | null>(null);
+  readonly methodName = input('');
+  readonly manual = input(false);
+  readonly manualAmount = input(0);
+  readonly flash = input(false);
+  readonly fixAddressAllowed = input(true);
+  readonly fixAddress = output<void>();
+  readonly manualPrice = output<void>();
+  readonly manualAmountChange = output<number>();
 }
 
 @Component({ selector: 'app-pos-customer-selector', standalone: true, template: `` })
@@ -421,6 +472,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
+        // pos-envio-flujo — métodos de envío de la lista de «Pedido».
+        { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         {
           provide: AuthFacade,
           useValue: { activeFiscalAreas: signal([]), isHospitality: signal(false), isRestaurant: signal(true), userPermissions: signal([]) },
@@ -462,6 +515,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,
+          ShippingQuoteNoticeStub,
           NgTemplateOutlet,
           CurrencyStubPipe,
         ],
@@ -730,7 +784,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
     expect(component.entregaChoice()).toBe('enviar');
     expect((component as any).entregaTouched()).toBeTrue();
-    expect(component.stepKeys()).toContain('envio');
+    expect(component.unifiedDelivery()).toBeTrue(); // pos-envio-flujo: sin paso Envío
     expect(component.currentStep()).toBe(cursor);
     expect(component.clienteSubStep()).toBe(clienteCursor);
     expect(component.contentEpoch()).toBe(contentEpoch);
@@ -999,7 +1053,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     fixture.detectChanges();
 
     expect(component.entregaChoice()).toBe('enviar');
-    expect(component.stepKeys()).toContain('envio');
+    expect(component.unifiedDelivery()).toBeTrue(); // pos-envio-flujo: sin paso Envío
     expect(component.currentStep()).toBe(0);
     expect(component.contentEpoch()).toBe(previousEpoch + 1);
   });
@@ -1065,7 +1119,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 
-  it('matriz Entrega: llevar o mesa ordena [Entrega, Cliente, Cobro], enviar ordena [Entrega, Cliente, Envío, Cobro]', () => {
+  it('matriz Entrega: venta inmediata siempre ordena [Pedido, Cliente, Cobro]; programado con envío conserva Envío', () => {
     component.entregaChoice.set('llevar');
     fixture.detectChanges();
     expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
@@ -1077,11 +1131,20 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
     component.entregaChoice.set('enviar');
     fixture.detectChanges();
-    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'envio', 'cobro']);
+    // pos-envio-flujo — método, cliente y dirección viven en «Pedido».
+    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
     expect(component.steps()[0].label).toBe('Pedido');
+
+    scheduledMock.active.set(true);
+    fixture.detectChanges();
+    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'envio', 'cobro']);
   });
 
-  it('mantiene Cliente visible al elegirlo para domicilio y valida detalles antes de Envío', () => {
+  it('edición: mantiene Cliente visible al elegirlo para domicilio y valida detalles antes de Envío', () => {
+    // pos-envio-flujo: la dirección junto a Cliente y el paso Envío siguen en la edición de órdenes.
+    fixture.componentRef.setInput('mode', 'edit');
+    fixture.componentRef.setInput('editingOrderId', 700);
+    fixture.detectChanges();
     component.entregaChoice.set('enviar');
     component.currentStep.set(1);
     component.clienteSubStep.set(1);
@@ -1103,7 +1166,10 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(component.currentStep()).toBe(2);
   });
 
-  it('tras resolver un cliente de domicilio, el siguiente clic valida dirección sin resolverlo otra vez', () => {
+  it('edición: tras resolver un cliente de domicilio, el siguiente clic valida dirección sin resolverlo otra vez', () => {
+    fixture.componentRef.setInput('mode', 'edit');
+    fixture.componentRef.setInput('editingOrderId', 700);
+    fixture.detectChanges();
     component.entregaChoice.set('enviar');
     component.currentStep.set(1);
     component.clienteSubStep.set(1);
@@ -1139,7 +1205,10 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(component.currentStep()).toBe(2);
   });
 
-  it('proyecta los detalles de domicilio del único componente Envío junto al cliente', () => {
+  it('edición: proyecta los detalles de domicilio del único componente Envío junto al cliente', () => {
+    fixture.componentRef.setInput('mode', 'edit');
+    fixture.componentRef.setInput('editingOrderId', 700);
+    fixture.detectChanges();
     component.entregaChoice.set('enviar');
     fixture.componentRef.setInput('cartState', {
       customer: { id: 99, first_name: 'Ana' }, items: [{ id: 1, product: { name: 'Producto' } }], summary: { total: 10 },
@@ -1915,13 +1984,24 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.currentStepKey()).toBe('cobro');
       });
 
-      it('R2: Domicilio pasa de inmediato a Cliente, donde se pide la dirección', () => {
+      it('R2: Domicilio sin cliente se queda en Pedido, donde se elige a quién', () => {
         openOnPedido();
         component.entregaChoice.set('enviar');
         fixture.detectChanges();
         wireStubs();
         component.onSectionInteraction('entrega');
-        expect(component.currentStepKey()).toBe('cliente');
+        expect(component.currentStepKey()).toBe('entrega');
+      });
+
+      it('R2: con el cliente ya en el carrito, el clic del método completa Pedido y va a Cobro', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        (shipStub().selectionMade as unknown as { emit: () => void }).emit();
+        expect(component.currentStepKey()).toBe('cobro');
       });
 
       it('R2: Mesa sin mesa elegida se queda esperando', () => {
@@ -1934,24 +2014,23 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.currentStepKey()).toBe('entrega');
       });
 
-      it('R3: en domicilio, método + dirección completos avanzan; si falta algo se queda', () => {
+      it('R3: en domicilio, método + dirección completos avanzan; si falta algo se queda en Pedido', () => {
         open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
         component.entregaChoice.set('enviar');
         fixture.detectChanges();
         wireStubs();
-        component.goToStep(1);
         fixture.detectChanges();
         const ship = shipStub();
         const emitTap = () => (ship.selectionMade as unknown as { emit: () => void }).emit();
 
         ship.detailsComplete = false;
         emitTap();
-        expect(component.currentStepKey()).toBe('cliente');
+        expect(component.currentStepKey()).toBe('entrega');
 
         ship.detailsComplete = true;
-        ship.canConfirm.set(false); // costo por confirmar: Envío espera
         emitTap();
-        expect(component.currentStepKey()).toBe('envio');
+        expect(component.currentStepKey()).toBe('cobro');
       });
 
       it('R3: con el costo ya cotizado, el clic que completa Cliente sigue hasta Cobro', () => {
@@ -2046,13 +2125,14 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       });
 
       describe('R3: elegir el cliente de un domicilio', () => {
+        // pos-envio-flujo — el buscador del domicilio vive en «Pedido».
         const onClienteForDelivery = (): ShippingStub => {
           open({ customer: null });
+          component.editSection(0);
           component.entregaChoice.set('enviar');
           fixture.detectChanges();
           wireStubs();
           component.toggleAnonymousSale(false);
-          component.goToStep(1);
           fixture.detectChanges();
           return shipStub();
         };
@@ -2073,7 +2153,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           const ship = onClienteForDelivery();
           ship.detailsComplete = false;
           pickCustomer();
-          expect(component.currentStepKey()).toBe('cliente');
+          expect(component.currentStepKey()).toBe('entrega');
 
           ship.detailsComplete = true;
           fixture.detectChanges();
@@ -2088,16 +2168,16 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
           ship.detailsComplete = true;
           fixture.detectChanges();
-          expect(component.currentStepKey()).toBe('cliente');
+          expect(component.currentStepKey()).toBe('entrega');
         });
       });
 
       it('R3: un toque que deja el domicilio incompleto señala qué falta', () => {
         open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
         component.entregaChoice.set('enviar');
         fixture.detectChanges();
         wireStubs();
-        component.goToStep(1);
         fixture.detectChanges();
         const ship = shipStub();
         const errors = spyOn(ship, 'validateDetailsForCliente').and.returnValue(false);
@@ -2106,7 +2186,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
         (ship.selectionMade as unknown as { emit: () => void }).emit();
 
-        expect(component.currentStepKey()).toBe('cliente');
+        expect(component.currentStepKey()).toBe('entrega');
         expect(reveal).toHaveBeenCalledTimes(1);
         // The tap points at the missing part; red errors wait for «Continuar».
         expect(errors).not.toHaveBeenCalled();
@@ -2115,10 +2195,10 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       describe('cotización asíncrona del envío (domicilio inmediato)', () => {
         const onClienteWithDelivery = (): ShippingStub => {
           open({ customer: { id: 99, first_name: 'Ana' } });
+          component.editSection(0);
           component.entregaChoice.set('enviar');
           fixture.detectChanges();
           wireStubs();
-          component.goToStep(1);
           fixture.detectChanges();
           return shipStub();
         };
@@ -2135,30 +2215,76 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           fixture.detectChanges();
         };
 
-        it('método/dirección con la cotización en curso: espera en Envío y sigue a Cobro al llegar el costo', () => {
+        it('método/dirección con la cotización en curso: espera en Pedido y sigue a Cobro al llegar el costo', () => {
           const ship = onClienteWithDelivery();
           const flash = spyOn(ship, 'flashValidation');
 
           tapRelaunchingQuote(ship);
           fixture.detectChanges();
-          expect(component.currentStepKey()).toBe('envio');
+          expect(component.currentStepKey()).toBe('entrega');
+          expect(component.shippingStatusText()).toBe('Calculando…');
 
           quoteArrives(ship);
           expect(component.currentStepKey()).toBe('cobro');
           expect(flash).not.toHaveBeenCalled();
         });
 
-        it('si la cotización llega sin completar Envío (error), se queda y no avanza después solo', () => {
+        it('si la cotización falla, igual pasa a Cobro, donde el aviso bloquea el cobro hasta resolverla', () => {
           const ship = onClienteWithDelivery();
           tapRelaunchingQuote(ship);
           fixture.detectChanges();
 
+          ship.shippingRateId.set(null);
+          ship.quoteFailure.set('no_rate');
           quoteArrives(ship, false);
-          expect(component.currentStepKey()).toBe('envio');
+          expect(component.currentStepKey()).toBe('cobro');
+          expect(component.showShippingNotice()).toBeTrue();
+          expect(component.shippingBlocksCharge()).toBeTrue();
+          expect(component.shippingStatusText()).toBe('Por definir');
+        });
 
-          ship.canConfirm.set(true);
+        it('aviso «Poner precio a mano»: el monto escrito desbloquea el cobro y entra al total', () => {
+          const ship = onClienteWithDelivery();
+          ship.shippingRateId.set(null);
+          ship.quoteFailure.set('unlocated');
+          (ship.selectionMade as unknown as { emit: () => void }).emit();
           fixture.detectChanges();
-          expect(component.currentStepKey()).toBe('envio');
+          expect(component.currentStepKey()).toBe('cobro');
+          expect(component.shippingBlocksCharge()).toBeTrue();
+
+          component.onNoticeManualPrice();
+          component.onNoticeManualAmount(8000);
+          fixture.detectChanges();
+          expect(component.shippingBlocksCharge()).toBeFalse();
+          expect(component.showShippingNotice()).toBeTrue(); // modo «Envío a mano»
+          expect(component.shippingCost()).toBe(8000);
+          expect(component.deliveryAmount()).toBe(
+            (component.cartState()?.summary?.total || 0) + 8000,
+          );
+        });
+
+        it('aviso «Corregir dirección»: vuelve a Pedido con el formulario de la dirección abierto', () => {
+          const ship = onClienteWithDelivery();
+          ship.shippingRateId.set(null);
+          ship.quoteFailure.set('no_rate');
+          (ship.selectionMade as unknown as { emit: () => void }).emit();
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+          const edit = spyOn(ship, 'editSavedAddress').and.callThrough();
+
+          component.onNoticeFixAddress();
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('entrega');
+          expect(edit).toHaveBeenCalledWith(31);
+          expect(component.showPedidoDeliveryDetails()).toBeTrue();
+        });
+
+        it('con la cotización ya hecha, el envío aparece en el total desde Pedido', () => {
+          const ship = onClienteWithDelivery();
+          ship.shippingCost.set(4500);
+          fixture.detectChanges();
+          expect(component.shippingStatusText()).toBeNull();
+          expect(component.totalToPay()).toBe((component.cartState()?.summary?.total || 0) + 4500);
         });
 
         it('si el cajero hace otra cosa mientras cotiza, no avanza solo', () => {
@@ -2168,13 +2294,20 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           component.onShellPointerDown();
 
           quoteArrives(ship);
-          expect(component.currentStepKey()).toBe('envio');
+          expect(component.currentStepKey()).toBe('entrega');
         });
 
-        it('elegir la tarifa en Envío completa la sección y pasa a Cobro', () => {
-          const ship = onClienteWithDelivery();
+        it('programado: elegir la tarifa en Envío completa la sección y pasa a Cobro', () => {
+          open({ customer: { id: 99, first_name: 'Ana' } });
+          scheduledMock.enabled.set(true); // el flujo con paso Envío sigue en pedidos programados
+          scheduledMock.active.set(true);
+          scheduledMock.hasSlot.set(true);
+          component.entregaChoice.set('enviar');
+          fixture.detectChanges();
+          wireStubs();
+          const ship = shipStub();
           ship.canConfirm.set(false);
-          component.goToStep(2);
+          component.goToStep(component.stepKeys().indexOf('envio'));
           fixture.detectChanges();
           expect(component.currentStepKey()).toBe('envio');
 
@@ -2603,18 +2736,21 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     });
   });
 
-  it('flip enviar agrega paso envio y volver a llevar lo remueve', () => {
+  it('flip enviar deja el envío dentro de Pedido (sin paso Envío) y volver a llevar lo quita', () => {
     component.entregaChoice.set('llevar');
     fixture.detectChanges();
     expect(component.stepKeys()).not.toContain('envio');
+    expect(component.unifiedDelivery()).toBeFalse();
 
     component.onEntregaChoiceChange('enviar');
     fixture.detectChanges();
-    expect(component.stepKeys()).toContain('envio');
+    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+    expect(component.unifiedDelivery()).toBeTrue();
 
     component.onEntregaChoiceChange('llevar');
     fixture.detectChanges();
     expect(component.stepKeys()).not.toContain('envio');
+    expect(component.unifiedDelivery()).toBeFalse();
   });
 
   it(`Para llevar estampa is_takeaway al anexar a mesa`, () => {
@@ -2922,14 +3058,15 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     wireStubs();
     const ship = (component as any).shippingStep() as ShippingStub;
     ship.shippingContext.set(null);
-    component.currentStep.set(component.stepKeys().indexOf('envio'));
+    component.currentStep.set(component.stepKeys().indexOf('entrega'));
     fixture.detectChanges();
 
     expect(component.draftDeliveryBlocked()).toBeTrue();
     component.onSaveDraft();
     expect(saveDraft).not.toHaveBeenCalled();
     expect(warning).toHaveBeenCalledWith(jasmine.stringMatching(/método de envío/));
-    expect(component.currentStepKey()).toBe('envio');
+    // pos-envio-flujo — el método se elige en «Pedido».
+    expect(component.currentStepKey()).toBe('entrega');
     expect(component.submittingDraft()).toBeFalse();
   });
 
@@ -3328,6 +3465,8 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
+        // pos-envio-flujo — métodos de envío de la lista de «Pedido».
+        { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         provideRouter([]),
         {
           provide: AuthFacade,
@@ -3395,6 +3534,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,
+          ShippingQuoteNoticeStub,
           NgTemplateOutlet,
           CurrencyStubPipe,
           HolderWarningStub,
@@ -3503,6 +3643,8 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
+        // pos-envio-flujo — métodos de envío de la lista de «Pedido».
+        { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         provideHttpClient(),
         provideHttpClientTesting(),
         {
@@ -3576,6 +3718,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,
+          ShippingQuoteNoticeStub,
           NgTemplateOutlet,
           CurrencyStubPipe,
         ],

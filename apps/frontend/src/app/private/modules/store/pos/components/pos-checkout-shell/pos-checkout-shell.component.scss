@@ -1375,3 +1375,52 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* pos-envio-flujo — cliente y dirección del envío dentro de «Pedido». */
+.pedido-delivery {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.pedido-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.pedido-link {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-primary);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.pedido-customer-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  font-size: 14px;
+}
+
+.pedido-customer-line__text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.summary-value--muted {
+  color: var(--color-text-secondary);
+  font-style: italic;
+}
