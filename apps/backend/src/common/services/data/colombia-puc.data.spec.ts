@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../domains/store/accounting/account-mappings/account-mapping.service';
+import { DEFAULT_ACCOUNT_MAPPINGS } from './default-account-mappings.data';
 import { getColombiaPucAccounts, PucAccountInput } from './colombia-puc.data';
 
 /**
@@ -83,8 +83,17 @@ describe('QUI-565 payroll cost-center PUC backfill migration', () => {
       .map(([, def]) => def.code);
 
     expect(costCenterCodes.length).toBeGreaterThan(0);
+    // Cost-center defaults that moved off grouping accounts later (7205 ->
+    // 720505, 5205 -> 520506…) are created by the auxiliaries migration.
+    const auxiliariesSql = readFileSync(
+      join(
+        __dirname,
+        '../../../../prisma/migrations/20270310090000_account_mapping_defaults_to_auxiliaries/migration.sql',
+      ),
+      'utf8',
+    );
     const notCovered = [...new Set(costCenterCodes)].filter(
-      (code) => !migratedCodes.has(code),
+      (code) => !migratedCodes.has(code) && !auxiliariesSql.includes(`('${code}', '`),
     );
     expect(notCovered).toEqual([]);
   });
@@ -131,5 +140,95 @@ describe('QUI-565 payroll cost-center PUC backfill migration', () => {
       .filter((line) => !line.trim().startsWith('--'))
       .join('\n');
     expect(statements).not.toMatch(/\b(UPDATE|DELETE|TRUNCATE|DROP)\b/i);
+  });
+});
+
+/**
+ * Cuentas contables (C1): every default of an automatic-entry concept must be
+ * an AUXILIARY account that accepts movements. Grouping accounts (1105, 4135,
+ * 5195…) cannot carry journal lines; they were the cause of the «cuenta
+ * inválida» rows in Mapeos. The migration moves existing stores onto the
+ * same auxiliaries without touching posted entries.
+ */
+describe('Default mappings point to auxiliary accounts (C1)', () => {
+  const puc = new Map<string, PucAccountInput>(
+    getColombiaPucAccounts().map((a) => [a.code, a]),
+  );
+  const sql = readFileSync(
+    join(
+      __dirname,
+      '../../../../prisma/migrations/20270310090000_account_mapping_defaults_to_auxiliaries/migration.sql',
+    ),
+    'utf8',
+  );
+  const moves = [
+    ...sql.matchAll(/\('([a-z_.0-9]+)', '(\d+)', '(\d+)'\)/g),
+  ].map((m) => ({ key: m[1], old_code: m[2], new_code: m[3] }));
+
+  it('no default mapping uses a grouping account', () => {
+    const grouping = Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
+      .filter(([, def]) => !puc.get(def.code)?.accepts_entries)
+      .map(([key, def]) => `${key} -> ${def.code}`);
+    expect(grouping).toEqual([]);
+  });
+
+  it('every new auxiliary hangs from an existing PUC parent with the same type and nature', () => {
+    for (const account of puc.values()) {
+      if (!account.parent_code) continue;
+      const parent = puc.get(account.parent_code);
+      expect(parent).toBeDefined();
+      expect(account.code.startsWith(parent!.code)).toBe(true);
+    }
+    for (const code of ['132005', '136595', '233520', '238030', '510560', '510595', '520575', '520578', '720572', '720575', '720578']) {
+      const account = puc.get(code)!;
+      const parent = puc.get(account.parent_code!)!;
+      expect(account.accepts_entries).toBe(true);
+      expect(account.level).toBe(4);
+      expect([account.account_type, account.nature]).toEqual([
+        parent.account_type,
+        parent.nature,
+      ]);
+    }
+  });
+
+  it('the migration moves each old grouping default to the current default of its key', () => {
+    expect(moves.length).toBe(196);
+    for (const move of moves) {
+      expect(puc.get(move.old_code)?.accepts_entries).toBe(false);
+      expect(DEFAULT_ACCOUNT_MAPPINGS[move.key]?.code).toBe(move.new_code);
+    }
+  });
+
+  it('the migration creates every auxiliary it moves mappings to, mirroring the PUC', () => {
+    const created = new Map(
+      [
+        ...sql.matchAll(
+          /\('(\d{4,})', '([^']+)', '(asset|liability|equity|revenue|expense)', '(debit|credit)', '(\d+)'\)/g,
+        ),
+      ].map((m) => [m[1], { name: m[2], type: m[3], nature: m[4], parent: m[5] }]),
+    );
+    for (const move of moves) expect(created.has(move.new_code)).toBe(true);
+    for (const [code, account] of created) {
+      const source = puc.get(code)!;
+      expect(account).toEqual({
+        name: source.name.replace(/'/g, "''"),
+        type: source.account_type,
+        nature: source.nature,
+        parent: source.parent_code,
+      });
+    }
+  });
+
+  it('never touches posted entries nor deletes data', () => {
+    const statements = sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+    expect(statements).not.toMatch(/\b(DELETE|TRUNCATE|DROP)\b/i);
+    expect(statements).not.toMatch(/accounting_entr(y|ies)/i);
+    expect(statements.match(/^UPDATE\s+(\w+)/gim)).toEqual([
+      'UPDATE accounting_account_mappings',
+      'UPDATE accounting_account_mappings',
+    ]);
   });
 });

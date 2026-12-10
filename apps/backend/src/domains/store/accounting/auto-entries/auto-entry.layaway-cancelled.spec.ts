@@ -3,7 +3,7 @@ import { DEFAULT_ACCOUNT_MAPPINGS } from '../account-mappings/account-mapping.se
 
 /**
  * QUI-893 B2 — the credit side of a cancelled layaway follows where the refund
- * really went: cash 1105, bank transfer / card 1110, customer wallet 2805.
+ * really went: cash 110505, bank transfer / card 111005, customer wallet 280505.
  */
 describe('AutoEntryService.onLayawayCancelled — credit follows the refund method', () => {
   const build = () => {
@@ -38,19 +38,19 @@ describe('AutoEntryService.onLayawayCancelled — credit follows the refund meth
   };
 
   it.each([
-    ['cash', '1105'],
-    [undefined, '1105'],
-    ['bank_transfer', '1110'],
-    ['card', '1110'],
-    ['wallet', '2805'],
+    ['cash', '110505'],
+    [undefined, '110505'],
+    ['bank_transfer', '111005'],
+    ['card', '111005'],
+    ['wallet', '280505'],
   ])('refund_method %s credits %s and the entry balances', async (refund_method, code) => {
     const { service, create } = build();
     await service.onLayawayCancelled({ ...base, refund_method });
     const arg = create.mock.calls[0][0] as any;
     const [advance, refund, fee] = arg.lines;
-    expect(advance).toMatchObject({ account_code: '2805', debit_amount: 60000 });
+    expect(advance).toMatchObject({ account_code: '280505', debit_amount: 60000 });
     expect(refund).toMatchObject({ account_code: code, credit_amount: 50000 });
-    expect(fee).toMatchObject({ account_code: '4295', credit_amount: 10000 });
+    expect(fee).toMatchObject({ account_code: '429505', credit_amount: 10000 });
     const debits = arg.lines.reduce((s: number, l: any) => s + l.debit_amount, 0);
     const credits = arg.lines.reduce((s: number, l: any) => s + l.credit_amount, 0);
     expect(debits).toBe(credits);
