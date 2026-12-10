@@ -57,6 +57,21 @@ export class AccountMappingController {
     return this.response_service.success(buildMappingKeyCatalog());
   }
 
+  /**
+   * C3 — accounts the setup wizard proposes for this store's type of
+   * business (read-only; saving goes through PUT).
+   */
+  @Get('suggestions')
+  @Permissions('store:accounting:account_mappings:read')
+  async getSuggestions(@Query('store_id') store_id?: string) {
+    const context = this.getContext();
+    const result = await this.account_mapping_service.getIndustrySuggestions(
+      context.organization_id!,
+      store_id ? +store_id : undefined,
+    );
+    return this.response_service.success(result);
+  }
+
   @Get()
   @Permissions('store:accounting:account_mappings:read')
   async getMappings(

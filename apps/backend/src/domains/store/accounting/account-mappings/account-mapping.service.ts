@@ -15,6 +15,12 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 export { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
+import {
+  INDUSTRY_ACCOUNT_PRESETS,
+  PresetIndustry,
+  industryMappingProposal,
+  pickPresetIndustry,
+} from '../../../../common/services/data/industry-account-presets.data';
 
 /**
  * Human label for the *event* half of a mapping key (everything before the
@@ -249,6 +255,84 @@ export class AccountMappingService {
     throw new BadRequestException(
       'Elige la tienda: con contabilidad por tienda, los mapeos se configuran para cada una.',
     );
+  }
+
+  /**
+   * C3 — accounts the setup wizard proposes for this store's type of
+   * business: the system defaults plus the operating revenue and cost of
+   * sales of its industry (restaurant 414010/614010, hotel 414005/614005…).
+   * Only accounts that exist in the store's PUC as active auxiliaries are
+   * proposed; nothing is saved here — the wizard shows the proposal and the
+   * merchant reviews it and saves through `bulkUpsertMappings`.
+   */
+  async getIndustrySuggestions(
+    org_id: number,
+    store_id?: number,
+  ): Promise<{
+    industry: PresetIndustry;
+    industry_label: string;
+    items: Array<{
+      mapping_key: string;
+      account_code: string;
+      account_id: number;
+      account_name: string;
+      differs_from_default: boolean;
+    }>;
+  }> {
+    const base_client = this.prisma.withoutScope();
+    const effective_store_id = await this.resolveEffectiveMappingStoreId(
+      org_id,
+      store_id,
+    );
+    const industry_store_id =
+      effective_store_id ?? store_id ?? RequestContextService.getStoreId();
+    const store = await base_client.stores.findFirst({
+      where: {
+        organization_id: org_id,
+        is_active: true,
+        ...(industry_store_id ? { id: industry_store_id } : {}),
+      },
+      select: { industries: true },
+      orderBy: { id: 'asc' },
+    });
+    const industry = pickPresetIndustry(store?.industries as string[] | undefined);
+    const proposal = industryMappingProposal(industry);
+
+    const entity = await this.fiscalScopeService.resolveAccountingEntityForFiscal({
+      organization_id: org_id,
+      store_id: effective_store_id ?? null,
+    });
+    const accounts = await base_client.chart_of_accounts.findMany({
+      where: {
+        accounting_entity_id: entity.id,
+        code: { in: Array.from(new Set(Object.values(proposal))) },
+        is_active: true,
+        accepts_entries: true,
+      },
+      select: { id: true, code: true, name: true },
+    });
+    const by_code = new Map(accounts.map((a) => [a.code, a]));
+
+    const items = Object.entries(proposal).flatMap(([mapping_key, code]) => {
+      const account = by_code.get(code);
+      if (!account) return [];
+      return [
+        {
+          mapping_key,
+          account_code: account.code,
+          account_id: account.id,
+          account_name: account.name,
+          differs_from_default:
+            DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code !== account.code,
+        },
+      ];
+    });
+
+    return {
+      industry,
+      industry_label: INDUSTRY_ACCOUNT_PRESETS[industry].label,
+      items,
+    };
   }
 
   /**

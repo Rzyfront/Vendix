@@ -35,6 +35,19 @@ import { ToastService } from '../../toast/toast.service';
  * `DEFAULT_`, invitaba a editar una etiqueta acá creyendo que surtía efecto en
  * la pantalla, cuando el backend la pisa un instante después.
  */
+/** C3 — `GET …/mappings/suggestions`: proposal for the store's industry. */
+export interface AccountMappingSuggestion {
+  industry: string;
+  industry_label: string;
+  items: Array<{
+    mapping_key: string;
+    account_code: string;
+    account_id: number;
+    account_name: string;
+    differs_from_default: boolean;
+  }>;
+}
+
 const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
   { key: 'invoice.validated.accounts_receivable', label: 'Factura validada · Cuentas por Cobrar' },
   { key: 'invoice.validated.revenue', label: 'Factura validada · Ingresos' },
@@ -235,6 +248,28 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
   imports: [CommonModule, AccountMappingsFormComponent],
   template: `
     <div class="step-body">
+      @if (suggestionChanges() > 0) {
+        <div class="step-suggestion" role="note">
+          <p>
+            <strong>Propuesta para {{ suggestion()?.industry_label }}:</strong>
+            {{ suggestionChanges() }} cuentas de ingresos y costo de ventas
+            ajustadas a tu tipo de negocio. Revísalas antes de continuar.
+          </p>
+          <button
+            type="button"
+            class="step-suggestion__action"
+            [disabled]="submitting() || readOnlyForStore()"
+            (click)="onApplySuggestion()"
+          >
+            {{ suggestionApplied() ? 'Propuesta aplicada' : 'Aplicar propuesta' }}
+          </button>
+        </div>
+      }
+      <p class="step-hint">
+        Solo se pueden elegir subcuentas auxiliares (6 dígitos o más): las
+        cuentas de agrupación, como 1105 o 5195, solo suman a sus subcuentas y
+        no reciben asientos.
+      </p>
       <app-account-mappings-form
         #form
         [initialValue]="initial()"
@@ -258,6 +293,39 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
         flex-direction: column;
         gap: 1rem;
       }
+      .step-suggestion {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.75rem 1rem;
+        border: 1px solid var(--color-border);
+        border-radius: 0.5rem;
+        background: var(--color-surface-secondary);
+        font-size: 0.85rem;
+      }
+      .step-suggestion p {
+        margin: 0;
+      }
+      .step-suggestion__action {
+        padding: 0.35rem 0.75rem;
+        border-radius: 0.375rem;
+        border: 1px solid var(--color-primary);
+        color: var(--color-primary);
+        background: transparent;
+        font-size: 0.8rem;
+        font-weight: 600;
+      }
+      .step-suggestion__action:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .step-hint {
+        margin: 0;
+        font-size: 0.8rem;
+        color: var(--color-text-secondary);
+      }
       .step-error {
         margin: 0;
         font-size: 0.85rem;
@@ -280,6 +348,20 @@ export class FiscalAccountingMappingsStepComponent
   readonly initial = signal<Partial<AccountMappingsValue> | null>(null);
   readonly mappingKeys = signal<MappingKeyDef[]>(MAPPING_KEYS_FALLBACK);
   readonly existingCount = signal(0);
+  /** C3 — accounts proposed for the store's type of business. */
+  readonly suggestion = signal<AccountMappingSuggestion | null>(null);
+  readonly suggestionChanges = computed(
+    () =>
+      this.suggestion()?.items.filter((i) => i.differs_from_default).length ??
+      0,
+  );
+  readonly suggestionApplied = signal(false);
+  /**
+   * Rows loaded pointing to an account that cannot take entries (grouping,
+   * inactive or missing). The step does not advance while one of them keeps
+   * that account: it would freeze a wrong account as «configured».
+   */
+  private readonly unusableInitial = signal<Record<string, number>>({});
   readonly readOnlyForStore = computed(
     () =>
       this.service.userScope() === 'store' &&
@@ -349,10 +431,20 @@ export class FiscalAccountingMappingsStepComponent
       const mappingsUrl = storeQuery
         ? `${this.mappingsUrl()}?${storeQuery}`
         : this.mappingsUrl();
-      const [mappingsRes, keysRes]: any[] = await Promise.all([
+      const suggestionsUrl = storeQuery
+        ? `${this.mappingsUrl()}/suggestions?${storeQuery}`
+        : `${this.mappingsUrl()}/suggestions`;
+      const [mappingsRes, keysRes, suggestionsRes]: any[] = await Promise.all([
         firstValueFrom(this.http.get(mappingsUrl)),
         firstValueFrom(this.http.get(this.mappingKeysUrl())),
+        // The proposal is a help, never a blocker: a failure just hides it.
+        firstValueFrom(this.http.get(suggestionsUrl)).catch(() => null),
       ]);
+      const suggestionPayload = suggestionsRes?.data ?? suggestionsRes;
+      this.suggestion.set(
+        Array.isArray(suggestionPayload?.items) ? suggestionPayload : null,
+      );
+      this.suggestionApplied.set(false);
 
       const keyItems: any[] = Array.isArray(keysRes?.data)
         ? keysRes.data
@@ -375,9 +467,19 @@ export class FiscalAccountingMappingsStepComponent
           ? mappingsPayload.items
           : [];
       const initialMap: Record<string, number | string | null> = {};
+      const unusable: Record<string, number> = {};
       mappingItems.forEach((m: any) => {
         if (m?.mapping_key) initialMap[m.mapping_key] = m.account_id ?? null;
+        if (
+          m?.mapping_key &&
+          m.account_id != null &&
+          m.account_status &&
+          m.account_status !== 'ok'
+        ) {
+          unusable[m.mapping_key] = Number(m.account_id);
+        }
       });
+      this.unusableInitial.set(unusable);
       // Seed the form with the full cascade (incl. `source: 'default'`
       // suggestions resolved from DEFAULT_ACCOUNT_MAPPINGS) so the user sees
       // sensible pre-filled accounts. But `existingCount` must reflect ONLY
@@ -405,6 +507,33 @@ export class FiscalAccountingMappingsStepComponent
           : 'No se pudieron cargar las claves de mapeo y los mapeos contables. Revisa tu conexión e inténtalo de nuevo.',
       );
     }
+  }
+
+  /** Fills the form with the proposal; the merchant reviews and saves it. */
+  onApplySuggestion(): void {
+    const items = this.suggestion()?.items ?? [];
+    if (items.length === 0 || this.readOnlyForStore()) return;
+    this.form().applyDefaults(
+      Object.fromEntries(items.map((i) => [i.mapping_key, i.account_id])),
+    );
+    this.suggestionApplied.set(true);
+  }
+
+  /** Keys that still hold an account that cannot take entries. */
+  private stillUnusable(value: AccountMappingsValue): string[] {
+    const unusable = this.unusableInitial();
+    return Object.keys(unusable).filter(
+      (key) => Number(value.mappings[key]) === unusable[key],
+    );
+  }
+
+  /** True when the form differs from what was loaded. */
+  private hasChanges(value: AccountMappingsValue): boolean {
+    const initial = this.initial()?.mappings ?? {};
+    return Object.entries(value.mappings).some(
+      ([key, v]) => (v ?? null) !== (initial[key] ?? null) &&
+        Number(v) !== Number(initial[key]),
+    );
   }
 
   onValidity(v: boolean): void {
@@ -458,6 +587,17 @@ export class FiscalAccountingMappingsStepComponent
       return { ref };
     }
 
+    // C3: never freeze a grouping / inactive account as «configured».
+    const pending = this.stillUnusable(form.getValue());
+    if (pending.length > 0) {
+      this.localError.set(
+        `${pending.length} concepto(s) apuntan a una cuenta de agrupación, inactiva o inexistente. ` +
+          'Elige una subcuenta auxiliar para cada uno (o aplica la propuesta) antes de continuar.',
+      );
+      this.submitting.set(false);
+      return null;
+    }
+
     // Non-readOnly path: detect "already configured" before re-PUTing.
     // The form may have been seeded from the prefill / loadData() so the
     // user clicks "Continuar" on data that is already persisted server-side.
@@ -466,7 +606,7 @@ export class FiscalAccountingMappingsStepComponent
     const seededCount = Object.values(seeded.mappings).filter(
       (v) => v !== null && v !== undefined,
     ).length;
-    if (this.existingCount() > 0 && seededCount > 0) {
+    if (this.existingCount() > 0 && seededCount > 0 && !this.hasChanges(seeded)) {
       this.toast.info(
         'Este paso ya está configurado. Avanzando al siguiente paso.',
       );
