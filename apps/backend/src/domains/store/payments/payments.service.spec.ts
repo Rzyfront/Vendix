@@ -2183,7 +2183,8 @@ describe('PaymentsService', () => {
       // Snapshot de MapLibre/Google con más decimales que Decimal(10,8).
       const snapshot = {
         address_line1: 'Cra 7 # 1-2', city: 'Bogotá', country_code: 'CO',
-        latitude: 4.6097100150, longitude: -74.0817500456,
+        // Longitud: empate negativo; half-up (Postgres) da ...03, half-even ...02.
+        latitude: 4.6097100150, longitude: -74.000000025,
       };
       const run = async (existing: { id: number } | null) => {
         const client: any = tx(null);
@@ -2221,7 +2222,7 @@ describe('PaymentsService', () => {
 
         expect(client.addresses.findFirst).toHaveBeenCalledWith(expect.objectContaining({
           where: expect.objectContaining({
-            store_id: 1, user_id: 77, latitude: 4.60971002, longitude: -74.08175005,
+            store_id: 1, user_id: 77, latitude: 4.60971002, longitude: -74.00000003,
           }),
         }));
         expect(client.addresses.create).not.toHaveBeenCalled();
@@ -2235,10 +2236,13 @@ describe('PaymentsService', () => {
 
         expect(client.addresses.create).toHaveBeenCalledWith({
           data: expect.objectContaining({
-            user_id: 77, latitude: 4.60971002, longitude: -74.08175005,
+            user_id: 77, latitude: 4.60971002, longitude: -74.00000003,
           }),
           select: { id: true },
         });
+        const { where } = client.addresses.findFirst.mock.calls[0][0];
+        const { data } = client.addresses.create.mock.calls[0][0];
+        expect([data.latitude, data.longitude]).toEqual([where.latitude, where.longitude]);
         expect(client.orders.update).toHaveBeenLastCalledWith(expect.objectContaining({
           data: { shipping_address_id: 902 },
         }));
