@@ -13,7 +13,7 @@ import {
   TemplateRef,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable } from 'rxjs';
+import { Observable, timeout } from 'rxjs';
 import {
   FormControl,
   ReactiveFormsModule,
@@ -427,10 +427,16 @@ export class PosShippingStepComponent {
   /** Tope de espera: un geocode colgado termina en «sin ubicar». */
   static readonly MANUAL_LOCATING_TIMEOUT_MS = 15000;
   private manualLocatingTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Tope de la geocodificación de una dirección guardada (P2 de #1846): si el
+   * servicio no responde, el cobro sale de «Calculando envío…» a «sin ubicar»
+   * con la opción de poner el precio a mano.
+   */
+  static readonly SAVED_ADDRESS_GEOCODE_TIMEOUT_MS = 10000;
   /** La cotización todavía no terminó: ubicando la dirección o pidiendo la tarifa. */
   readonly quoteResolving = computed<boolean>(
-    () => this.isCalculatingShipping() || this.locatingAddress() ||
-      (this.manualAddressLocating() && this.requiresMapPoint()),
+    () => this.isCalculatingShipping() ||
+      ((this.locatingAddress() || this.manualAddressLocating()) && this.requiresMapPoint()),
   );
   /**
    * «Poner precio a mano» abrió el campo y el cajero todavía no escribió un
@@ -929,7 +935,10 @@ export class PosShippingStepComponent {
     this.geocodingService.forward(query, {
       city: address.city || undefined,
       state: address.state_province || undefined,
-    }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    }).pipe(
+      timeout({ first: PosShippingStepComponent.SAVED_ADDRESS_GEOCODE_TIMEOUT_MS }),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
       next: (res) => {
         this.savedAddressGeocodeInFlight.delete(id);
         this.locatingAddress.set(this.savedAddressGeocodeInFlight.size > 0);

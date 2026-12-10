@@ -1832,6 +1832,68 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       expect(component.quoteFailure()).toBe('unlocated');
     });
 
+    it('P2 #1846 · geocodificación de la dirección guardada colgada: al vencer el tope sale de «calculando» a «unlocated»', () => {
+      const pendingGeocode = new Subject<{ lat: number; lng: number; precision: string } | null>();
+      const geocoding = TestBed.inject(GeocodingService) as unknown as { forward: jasmine.Spy };
+      geocoding.forward = jasmine.createSpy('forward').and.returnValue(pendingGeocode.asObservable());
+      const state = fresh();
+      state.customer!.addresses = [{ id: 5, address_line1: 'Calle 45 # 12-34', city: 'Bogotá', state_province: 'Bogotá',
+        country_code: 'CO', phone_number: '3001234567', is_primary: true } as any];
+      jasmine.clock().install();
+      jasmine.clock().mockDate();
+      try {
+        mountEmbedded(firstMethod.id, state);
+        expect(component.locatingAddress()).toBeTrue();
+        expect(component.quoteResolving()).toBeTrue();
+        expect(component.quoteFailure()).toBeNull();
+
+        jasmine.clock().tick(PosShippingStepComponent.SAVED_ADDRESS_GEOCODE_TIMEOUT_MS - 1);
+        fixture.detectChanges();
+        expect(component.locatingAddress()).withContext('antes del tope sigue ubicando').toBeTrue();
+
+        jasmine.clock().tick(2);
+        fixture.detectChanges();
+        expect(component.locatingAddress()).toBeFalse();
+        expect(component.quoteResolving()).toBeFalse();
+        expect(component.quoteFailure()).toBe('unlocated');
+
+        // Una respuesta tardía ya no aplica nada.
+        pendingGeocode.next({ lat: 4.6, lng: -74.1, precision: 'street' });
+        fixture.detectChanges();
+        expect(component.quoteFailure()).toBe('unlocated');
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
+    it('P2 #1846 · cambio a tarifa fija con la geocodificación en vuelo: nunca «Calculando…» por ubicar', () => {
+      const fixed: PosShippingMethod = { id: 75, name: 'Entrega rápida local', type: 'custom', is_active: true,
+        distance_pricing_enabled: false };
+      const pendingGeocode = new Subject<{ lat: number; lng: number; precision: string } | null>();
+      const geocoding = TestBed.inject(GeocodingService) as unknown as { forward: jasmine.Spy };
+      geocoding.forward = jasmine.createSpy('forward').and.returnValue(pendingGeocode.asObservable());
+      const state = fresh();
+      state.customer!.addresses = [{ id: 5, address_line1: 'Calle 45 # 12-34', city: 'Bogotá', state_province: 'Bogotá',
+        country_code: 'CO', phone_number: '3001234567', is_primary: true } as any];
+      mountEmbedded(firstMethod.id, state, [pickup, fixed, firstMethod]);
+      expect(component.locatingAddress()).toBeTrue();
+      expect(component.quoteResolving()).toBeTrue();
+
+      // En «Pedido» el método lo manda el shell (`initialMethodId`).
+      const quotesBefore = quotes.length;
+      fixture.componentRef.setInput('initialMethodId', fixed.id);
+      fixture.detectChanges();
+      expect(component.selectedShippingMethod()?.id).toBe(75);
+      expect(component.requiresMapPoint()).toBeFalse();
+      expect(quotes.length).withContext('la tarifa fija cotiza su zona').toBeGreaterThan(quotesBefore);
+      latestQuote().next([quote(75, 0, 304)]);
+      fixture.detectChanges();
+      expect(component.isCalculatingShipping()).withContext('cotización resuelta').toBeFalse();
+      expect(component.locatingAddress()).withContext('la búsqueda sigue en vuelo').toBeTrue();
+      expect(component.quoteResolving()).withContext('con tarifa fija no cuenta el «ubicando»').toBeFalse();
+      expect(component.quoteFailure()).toBeNull();
+    });
+
     it('ADENDA-2 · embebido con tarifa fija: dirección sin mapa cotiza, no es «unlocated» y no geocodifica', () => {
       const fixed: PosShippingMethod = { id: 75, name: 'Entrega rápida local', type: 'custom', is_active: true,
         distance_pricing_enabled: false };
