@@ -106,6 +106,23 @@ type BalanceInvoice = Prisma.invoicesGetPayload<{
   select: typeof BALANCE_INVOICE_SELECT;
 }>;
 
+/**
+ * NC «viva» ligada a un reembolso: la que impide crear otra NC para el mismo
+ * reembolso (`resolveRefundLink`) y la que lo da por cubierto en la
+ * cobertura de la orden. Un solo filtro para que las dos no diverjan.
+ */
+export const LIVE_REFUND_CREDIT_NOTE_WHERE: Prisma.invoicesWhereInput = {
+  OR: [
+    { status: { in: ['draft', 'validated', 'sent', 'accepted'] } },
+    { credit_limit_reserved_at: { not: null } },
+    {
+      transmission_status: {
+        in: ['queued', 'signing', 'signed', 'submitted', 'retrying', 'error', 'contingency'],
+      },
+    },
+  ],
+};
+
 const ACTIVE_TRANSMISSION_STATUSES = new Set([
   'queued',
   'signing',
@@ -251,6 +268,45 @@ export class CreditNoteBalanceService {
     const noteIds = notes.map((note) => note.id);
     const ledgers = await this.readTransmissionRows(source, noteIds);
     return this.computeRemaining(source, notes, ledgers, excludeNoteId);
+  }
+
+  /**
+   * Lo ya acreditado por línea de la factura: el complemento exacto de
+   * `remaining()`, con el MISMO criterio de NC vigente que la guarda
+   * anti-exceso (`noteConsumesCredit`: aceptadas, reservadas o en trámite;
+   * nunca rechazadas definitivas, anuladas ni borradores sin reserva). Cuenta
+   * toda NC de la factura, esté o no ligada a un reembolso.
+   *
+   * Lo consume la cobertura reembolso↔NC de la orden, para que «pendiente de
+   * NC» y «la NC excede el saldo» no diverjan nunca.
+   */
+  async credited(sourceId: number): Promise<{
+    fully_credited: boolean;
+    lines: Map<number, { credited_quantity: Prisma.Decimal; credited_total: Prisma.Decimal }>;
+  }> {
+    const context = this.getTenantContext();
+    const source = await this.readVisibleInvoice(sourceId, context);
+    const notes = await this.readCreditNotes(source, context, undefined);
+    const ledgers = await this.readTransmissionRows(
+      source,
+      notes.map((note) => note.id),
+    );
+    const remaining = this.computeRemaining(source, notes, ledgers);
+    const lines = new Map<number, { credited_quantity: Prisma.Decimal; credited_total: Prisma.Decimal }>();
+    for (const line of this.effectiveLines(source)) {
+      const left = remaining.lines.get(line.item.id);
+      lines.set(line.item.id, {
+        credited_quantity: this.clampZero(
+          this.money(line.item.quantity, source.id, line.item.id).minus(
+            left?.remaining_quantity ?? ZERO,
+          ),
+        ),
+        credited_total: this.clampZero(
+          line.effective_total.minus(left?.remaining_total ?? ZERO),
+        ),
+      });
+    }
+    return { fully_credited: remaining.remaining_total.isZero(), lines };
   }
 
   /**

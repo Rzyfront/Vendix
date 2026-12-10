@@ -1,6 +1,10 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import {
+  CreditNoteBalanceService,
+  LIVE_REFUND_CREDIT_NOTE_WHERE,
+} from '../../../invoicing/credit-notes/credit-note-balance.service';
 import {
   buildRefundCoverageLedger,
   REFUND_LEDGER_STATES,
@@ -11,10 +15,15 @@ import {
  *
  * La verdad de `refunded_*` es el ledger unificado de `refund_items`
  * (estados LEDGER — misma semántica que el caché `order_items.*` del
- * paso 3, nunca re-derivada acá). La verdad de `nc_covered_*` es el
- * puente estructural `credit_note_refund_items`, y sólo cuenta la NC
- * `accepted`: una `draft` aún no acreditó un peso (mismo criterio que el
- * saldo acreditable en `credit-notes.service.ts`).
+ * paso 3, nunca re-derivada acá). La verdad de `nc_covered_*` es el saldo
+ * acreditado de la factura aceptada (`CreditNoteBalanceService.credited`):
+ * cuenta TODA NC vigente de la factura (aceptada o en trámite), esté o no
+ * ligada a un reembolso — el mismo cálculo que la guarda anti-exceso al
+ * crear/emitir. El puente `credit_note_refund_items` queda como
+ * trazabilidad (`notes`) y como degradación si el saldo no se puede leer.
+ *
+ * `pending_nc_refund_ids` es el ÚNICO cálculo de «reembolso pendiente de
+ * NC»: lo consumen el banner FE→NC y la sugerencia por reembolso.
  *
  * Ningún UPDATE toca documentos emitidos: este servicio es lectura pura.
  * Lo consumen el aviso FE→NC del paso 8 y la sección Reembolsos del
@@ -25,6 +34,41 @@ import {
 // M2 fix-forward: el conjunto vive exportado como `REFUND_LEDGER_STATES`
 // (idéntico al techo del paso 1); se reutiliza en vez de replicarlo.
 const NC_SUGGESTIBLE_STATES: readonly string[] = REFUND_LEDGER_STATES;
+
+/**
+ * Estados de una NC ligada cuyo crédito ya está dentro del saldo acreditado
+ * (validada, enviada o aceptada): se descuenta del crédito libre para que no
+ * cubra dos veces a otro reembolso.
+ */
+const LINKED_CONSUMING_STATUSES: ReadonlySet<string> = new Set([
+  'validated',
+  'sent',
+  'accepted',
+]);
+
+/** Tolerancia de cantidades decimales (`Decimal(12,4)`). */
+const QTY_EPSILON = 1e-6;
+
+type AcceptedSalesInvoice = {
+  id: number;
+  invoice_number: string | null;
+  invoice_items: Array<{
+    id: number;
+    product_id: number | null;
+    product_variant_id: number | null;
+    financial_source_line: { source_order_item_id: number | null } | null;
+  }>;
+};
+
+type FiscalCredit = {
+  fully_credited: boolean;
+  by_line: Map<number, { qty: number; amount: number }>;
+};
+
+type PendingRefund = {
+  refund_id: number;
+  uncovered_order_item_ids: number[];
+};
 
 export interface RefundCoverageLineNote {
   credit_note_id: number;
@@ -63,11 +107,21 @@ export interface RefundCoverageResult {
     nc_covered_amount: number;
   };
   fe_notice: RefundCoverageFeNotice | null;
+  /**
+   * Reembolsos que aún necesitan NC (vacío sin FE aceptada o con la factura
+   * ya cubierta). Fuente única del banner y de la sugerencia por reembolso.
+   */
+  pending_nc_refund_ids: number[];
 }
 
 @Injectable()
 export class RefundCoverageService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  private readonly logger = new Logger(RefundCoverageService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly creditNoteBalance: CreditNoteBalanceService,
+  ) {}
 
   /**
    * Release-853 (paso 7) — re-agregación ABSOLUTA del caché de cobertura
@@ -132,6 +186,8 @@ export class RefundCoverageService {
           id: true,
           product_name: true,
           quantity: true,
+          product_id: true,
+          product_variant_id: true,
         },
         orderBy: { id: 'asc' },
       }),
@@ -143,6 +199,7 @@ export class RefundCoverageService {
         select: {
           id: true,
           state: true,
+          shipping_refund: true,
           refund_items: {
             select: {
               id: true,
@@ -164,9 +221,10 @@ export class RefundCoverageService {
       r.refund_items.map((ri) => ri.id),
     );
     // `withoutScope()` + ids ya verificados: el puente no está registrado
-    // en `StorePrismaService` (ese archivo quedó fuera del scope de este
-    // paso) y no necesita estarlo — los ids salen de lecturas scopeadas,
-    // así que la consulta va anclada al tenant por construcción.
+    // en `StorePrismaService` y no necesita estarlo — los ids salen de
+    // lecturas scopeadas, así que la consulta va anclada al tenant por
+    // construcción. El puente sólo da TRAZABILIDAD (qué NC nació de qué
+    // reembolso); la cobertura fiscal sale del saldo de la factura.
     const bridge_rows =
       refund_item_ids.length > 0
         ? await this.prisma.withoutScope().credit_note_refund_items.findMany({
@@ -187,7 +245,7 @@ export class RefundCoverageService {
     }
 
     const notes_by_line = new Map<number, RefundCoverageLineNote[]>();
-    const covered_by_line = new Map<
+    const bridge_covered_by_line = new Map<
       number,
       { qty: number; amount: number }
     >();
@@ -203,18 +261,23 @@ export class RefundCoverageService {
         covered_amount: Number(row.covered_amount ?? 0),
       });
       notes_by_line.set(order_item_id, list);
-      // Sólo la NC aceptada cubre: el resto se LISTA (trazabilidad) pero
-      // no suma (no acreditó nada todavía).
       if (row.credit_note.status === 'accepted') {
-        const acc = covered_by_line.get(order_item_id) ?? {
+        const acc = bridge_covered_by_line.get(order_item_id) ?? {
           qty: 0,
           amount: 0,
         };
         acc.qty += row.covered_qty;
         acc.amount += Number(row.covered_amount ?? 0);
-        covered_by_line.set(order_item_id, acc);
+        bridge_covered_by_line.set(order_item_id, acc);
       }
     }
+
+    const fe = await this.findAcceptedSalesInvoice(order_id);
+    // Cobertura fiscal: TODA NC vigente de la factura (ligada o no a un
+    // reembolso), con el mismo cálculo que la guarda anti-exceso. Si el
+    // saldo no se puede leer, degrada al puente (sólo NC ligadas aceptadas).
+    const fiscal = fe ? await this.readFiscalCredit(fe, order_items) : null;
+    const covered_by_line = fiscal?.by_line ?? bridge_covered_by_line;
 
     const lines: RefundCoverageLine[] = order_items.map((oi) => {
       const cov = ledger.get(oi.id);
@@ -241,67 +304,235 @@ export class RefundCoverageService {
       { refunded_qty: 0, refunded_amount: 0, nc_covered_qty: 0, nc_covered_amount: 0 },
     );
 
-    const fe_notice = await this.buildFeNotice(order_id, lines, refunds);
+    const pending = fe
+      ? await this.resolvePendingRefunds(
+          refunds,
+          lines,
+          bridge_rows,
+          refund_item_order_item,
+          fiscal?.fully_credited ?? false,
+        )
+      : [];
+    const fe_notice = fe ? this.buildFeNotice(fe, pending) : null;
 
-    return { order_id, lines, totals, fe_notice };
+    return {
+      order_id,
+      lines,
+      totals,
+      fe_notice,
+      pending_nc_refund_ids: pending.map((p) => p.refund_id),
+    };
   }
 
   /**
-   * Aviso obligatorio con FE: la orden tiene factura electrónica aceptada
-   * y hay cantidad reembolsada sin NC que la cubra. El aviso INVITA (1
-   * clic, con el `related_invoice_id` y los refunds sugeridos ya
-   * resueltos) — nunca emite nada solo.
+   * FE = factura de venta o de exportación aceptada por la DIAN. La de
+   * compra no la emite el comercio (no hay FE propia que corregir). Sin FE
+   * aceptada no hay nada fiscal que sugerir.
    */
-  private async buildFeNotice(
+  private async findAcceptedSalesInvoice(
     order_id: number,
-    lines: RefundCoverageLine[],
-    refunds: Array<{
-      id: number;
-      state: string;
-      refund_items: Array<{ order_item_id: number; quantity: number }>;
-    }>,
-  ): Promise<RefundCoverageFeNotice | null> {
-    const uncovered = lines.filter(
-      (line) => line.refunded_qty > line.nc_covered_qty,
-    );
-    if (uncovered.length === 0) return null;
-
-    // FE = factura de venta o de exportación aceptada por la DIAN. La de
-    // compra no la emite el comercio (no hay FE propia que corregir).
-    const fe = await this.prisma.invoices.findFirst({
+  ): Promise<AcceptedSalesInvoice | null> {
+    return this.prisma.invoices.findFirst({
       where: {
         order_id,
         invoice_type: { in: ['sales_invoice', 'export_invoice'] },
         status: 'accepted',
       },
-      select: { id: true, invoice_number: true },
+      select: {
+        id: true,
+        invoice_number: true,
+        invoice_items: {
+          select: {
+            id: true,
+            product_id: true,
+            product_variant_id: true,
+            financial_source_line: { select: { source_order_item_id: true } },
+          },
+        },
+      },
       orderBy: { id: 'desc' },
     });
-    if (!fe) return null;
+  }
 
-    const uncovered_ids = new Set(
-      uncovered.map((line) => line.order_item_id),
+  /**
+   * Lo acreditado por línea de la orden, tomado de
+   * `CreditNoteBalanceService.credited` (mismas NC vigentes que la guarda
+   * anti-exceso) y proyectado de línea de factura a línea de orden por su
+   * linaje financiero (o, en facturas heredadas sin linaje, por
+   * producto/variante cuando el match es único).
+   *
+   * Falla a `null` (degradación explícita al puente) en vez de romper el
+   * detalle de la orden: una factura heredada ambigua no debe tumbar la
+   * pantalla.
+   */
+  private async readFiscalCredit(
+    fe: AcceptedSalesInvoice,
+    order_items: Array<{
+      id: number;
+      product_id: number | null;
+      product_variant_id: number | null;
+    }>,
+  ): Promise<FiscalCredit | null> {
+    try {
+      const credited = await this.creditNoteBalance.credited(fe.id);
+      const by_line = new Map<number, { qty: number; amount: number }>();
+      for (const item of fe.invoice_items) {
+        const line = credited.lines.get(item.id);
+        if (!line) continue;
+        const order_item_id = item.financial_source_line
+          ? item.financial_source_line.source_order_item_id
+          : this.matchLegacyOrderItem(item, order_items);
+        if (order_item_id == null) continue;
+        const acc = by_line.get(order_item_id) ?? { qty: 0, amount: 0 };
+        acc.qty += line.credited_quantity.toNumber();
+        acc.amount += line.credited_total.toNumber();
+        by_line.set(order_item_id, acc);
+      }
+      return { fully_credited: credited.fully_credited, by_line };
+    } catch (error) {
+      this.logger.warn(
+        `Refund coverage: could not read credited balance of invoice #${fe.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+  }
+
+  private matchLegacyOrderItem(
+    item: { product_id: number | null; product_variant_id: number | null },
+    order_items: Array<{
+      id: number;
+      product_id: number | null;
+      product_variant_id: number | null;
+    }>,
+  ): number | null {
+    if (item.product_id == null) return null;
+    const matches = order_items.filter(
+      (oi) =>
+        oi.product_id === item.product_id &&
+        (oi.product_variant_id ?? null) === (item.product_variant_id ?? null),
     );
-    const suggested_refund_ids = refunds
-      .filter(
-        (r) =>
-          (NC_SUGGESTIBLE_STATES as readonly string[]).includes(r.state) &&
-          r.refund_items.some(
-            (ri) =>
-              uncovered_ids.has(ri.order_item_id) && Number(ri.quantity) > 0,
-          ),
-      )
-      .map((r) => r.id);
+    return matches.length === 1 ? matches[0].id : null;
+  }
 
+  /**
+   * ÚNICO cálculo de «reembolso pendiente de NC» (lo consumen el banner y
+   * la sugerencia por reembolso del detalle de la orden).
+   *
+   * - Factura totalmente acreditada por NC vigentes → nada pendiente.
+   * - Reembolso con NC viva ligada (`invoices.refund_id`, mismo criterio
+   *   que `resolveRefundLink` usa para impedir una segunda NC) → cubierto.
+   * - El resto se cubre con lo acreditado por línea que NO está ligado a
+   *   otro reembolso (NC emitida desde Facturación/Notas o a mano),
+   *   repartido del reembolso más antiguo al más nuevo. Lo que quede sin
+   *   cubrir es el remanente pendiente.
+   */
+  private async resolvePendingRefunds(
+    refunds: Array<{
+      id: number;
+      state: string;
+      shipping_refund: Prisma.Decimal | null;
+      refund_items: Array<{ id: number; order_item_id: number; quantity: number }>;
+    }>,
+    lines: RefundCoverageLine[],
+    bridge_rows: Array<{
+      refund_item_id: number;
+      covered_qty: number;
+      credit_note: { status: string };
+    }>,
+    refund_item_order_item: Map<number, number>,
+    fully_credited: boolean,
+  ): Promise<PendingRefund[]> {
+    if (fully_credited) return [];
+    const suggestible = refunds.filter((r) =>
+      (NC_SUGGESTIBLE_STATES as readonly string[]).includes(r.state),
+    );
+    if (suggestible.length === 0) return [];
+
+    const linked = await this.prisma.invoices.findMany({
+      where: {
+        invoice_type: 'credit_note',
+        refund_id: { in: suggestible.map((r) => r.id) },
+        ...LIVE_REFUND_CREDIT_NOTE_WHERE,
+      },
+      select: { refund_id: true },
+    });
+    const linked_ids = new Set(
+      linked.map((row) => row.refund_id).filter((id): id is number => id != null),
+    );
+
+    // Lo acreditado por línea menos lo que ya consumen las NC ligadas a su
+    // propio reembolso: el resto es crédito libre para los no ligados.
+    const pool = new Map<number, number>();
+    for (const line of lines) pool.set(line.order_item_id, line.nc_covered_qty);
+    for (const row of bridge_rows) {
+      if (!LINKED_CONSUMING_STATUSES.has(row.credit_note.status)) continue;
+      const order_item_id = refund_item_order_item.get(row.refund_item_id);
+      if (order_item_id == null) continue;
+      pool.set(
+        order_item_id,
+        Math.max((pool.get(order_item_id) ?? 0) - row.covered_qty, 0),
+      );
+    }
+
+    const pending: PendingRefund[] = [];
+    for (const refund of [...suggestible].sort((a, b) => a.id - b.id)) {
+      if (linked_ids.has(refund.id)) continue;
+      const items = refund.refund_items.filter((ri) => Number(ri.quantity) > 0);
+      if (items.length === 0) {
+        // Reembolso sólo de envío: sin líneas que cruzar, queda pendiente
+        // mientras la factura tenga saldo acreditable.
+        if (Number(refund.shipping_refund ?? 0) > 0) {
+          pending.push({ refund_id: refund.id, uncovered_order_item_ids: [] });
+        }
+        continue;
+      }
+      const uncovered = new Set<number>();
+      for (const ri of items) {
+        const available = pool.get(ri.order_item_id) ?? 0;
+        const qty = Number(ri.quantity);
+        const take = Math.min(available, qty);
+        pool.set(ri.order_item_id, available - take);
+        if (qty - take > QTY_EPSILON) uncovered.add(ri.order_item_id);
+      }
+      if (uncovered.size > 0) {
+        pending.push({
+          refund_id: refund.id,
+          uncovered_order_item_ids: [...uncovered],
+        });
+      }
+    }
+    return pending;
+  }
+
+  /**
+   * Aviso obligatorio con FE: la orden tiene factura electrónica aceptada
+   * y hay reembolsos pendientes de NC. El aviso INVITA (1 clic, con el
+   * `related_invoice_id` y los refunds sugeridos ya resueltos) — nunca
+   * emite nada solo.
+   */
+  private buildFeNotice(
+    fe: { id: number; invoice_number: string | null },
+    pending: PendingRefund[],
+  ): RefundCoverageFeNotice | null {
+    if (pending.length === 0) return null;
+    const uncovered_ids = [
+      ...new Set(pending.flatMap((p) => p.uncovered_order_item_ids)),
+    ];
+    const invoice_label = fe.invoice_number ?? `#${fe.id}`;
+    const detail =
+      uncovered_ids.length > 0
+        ? `con ${uncovered_ids.length} línea(s) reembolsada(s) sin nota crédito que las cubra`
+        : `con ${pending.length} reembolso(s) sin nota crédito que los cubra`;
     return {
       related_invoice_id: fe.id,
       invoice_number: fe.invoice_number,
       message:
-        `La orden tiene factura electrónica aceptada (${fe.invoice_number ?? `#${fe.id}`}) ` +
-        `con ${uncovered.length} línea(s) reembolsada(s) sin nota crédito que las cubra. ` +
+        `La orden tiene factura electrónica aceptada (${invoice_label}) ${detail}. ` +
         `Emite la NC por lo reembolsado: el sistema deriva las líneas del reembolso, tú revisas y confirmas.`,
-      suggested_refund_ids,
-      uncovered_order_item_ids: uncovered.map((line) => line.order_item_id),
+      suggested_refund_ids: pending.map((p) => p.refund_id),
+      uncovered_order_item_ids: uncovered_ids,
     };
   }
 }
