@@ -1321,6 +1321,85 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
     });
 
+    /** La misma fila heredada compartida, pero SIN consumir. */
+    const compartidaSinConsumir = { ...compartidaConsumida, current_number: 0 };
+
+    it('P2-B · compartida SIN consumir + store_id asignado ⇒ no borra asignaciones ni reescribe store_id', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: compartidaSinConsumir,
+        org_stores: [{ id: NORTE }, { id: SUR }],
+        assigned: [{ store_id: NORTE }, { store_id: SUR }],
+      });
+      tiendasDeLaOrg(prisma, [NORTE, SUR]);
+
+      await service.update(61, {
+        store_id: NORTE,
+        valid_to: '2027-06-30',
+      } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+      const { data } = unscoped.invoice_resolutions.update.mock.calls[0][0];
+      expect(data).not.toHaveProperty('store_id');
+      expect(data).not.toHaveProperty('accounting_entity_id');
+      expect(unscoped.invoice_resolution_establishments.deleteMany).not.toHaveBeenCalled();
+      expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+    });
+
+    it('P2-B · compartida SIN consumir con confirm_unshare: true sí la des-comparte', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: compartidaSinConsumir,
+        org_stores: [{ id: NORTE }],
+        assigned: [{ store_id: NORTE }, { store_id: SUR }],
+      });
+      tiendasDeLaOrg(prisma, [NORTE, SUR]);
+
+      await service.update(61, {
+        store_id: NORTE,
+        confirm_unshare: true,
+      } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolutions.update.mock.calls[0][0].data.store_id).toBe(NORTE);
+      expect(unscoped.invoice_resolution_establishments.deleteMany).toHaveBeenCalledWith({
+        where: { invoice_resolution_id: 61, store_id: { in: [SUR] } },
+      });
+    });
+
+    it('P3-3 · reactivar una fila SIN consumir cuyo prefijo tomó otra tienda se rechaza con 018', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: { ...consumidaDeNorte, current_number: 0, is_active: false },
+      });
+      prisma.__unscoped.invoice_resolutions.findMany.mockImplementation(
+        async (args: any) =>
+          args?.where?.prefix === 'FE' &&
+          args?.where?.organization_id === ORGANIZATION_ID
+            ? [
+                {
+                  id: 903,
+                  prefix: 'FE',
+                  document_type: 'sales_invoice',
+                  store_id: SUR,
+                  is_active: true,
+                  archived_at: null,
+                  valid_to: new Date('2099-01-01'),
+                  current_number: 0,
+                  range_from: 1,
+                  store: { id: SUR, name: 'Tienda Sur' },
+                  establishments: [],
+                },
+              ]
+            : [],
+      );
+
+      const error = await capturarError(() =>
+        service.update(60, { is_active: true } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
+      expect(prisma.__unscoped.invoice_resolutions.update).not.toHaveBeenCalled();
+    });
+
     it('P1-2 · una heredada consumida SIN asignaciones se edita en campos que no son tienda sin RES_005', async () => {
       const { service, prisma } = createOrgService({
         resolution: { ...consumidaDeNorte, id: 62, store_id: null, establishments: [] },

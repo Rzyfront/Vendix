@@ -675,8 +675,13 @@ export class ResolutionsService {
 
     // Regla 1: cambiar prefijo o tipo no puede llevar la fila al prefijo de
     // otra tienda de la organización. Editar sin tocarlos no lo juzga.
+    // Reactivar una fila sin consumir también se juzga: mientras estuvo
+    // inactiva otra tienda pudo tomar el prefijo, y volverían a intercalar.
     const next_prefix = dto.prefix || current.prefix;
+    const reactivates_unconsumed =
+      !consumed && dto.is_active === true && current.is_active !== true;
     if (
+      reactivates_unconsumed ||
       next_prefix !== current.prefix ||
       next_document_type !== current.document_type
     ) {

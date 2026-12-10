@@ -614,13 +614,14 @@ export class OrgInvoiceResolutionsService {
     const assigned_store_ids: number[] = (current.establishments ?? []).map(
       (e: { store_id: number }) => e.store_id,
     );
-    // P1-2 · Serie consumida: recibir su tienda actual o una de las ya
-    // asignadas (fila heredada compartida) es «sin cambio». No se reescriben
-    // `store_id` ni las asignaciones: des-compartir en silencio dejaba a las
-    // otras tiendas sin numeración. Solo `confirm_unshare: true` la des-comparte.
+    // P1-2 · Serie consumida o compartida (más de una tienda asignada, aunque
+    // no haya consumido): recibir su tienda actual o una de las ya asignadas es
+    // «sin cambio». No se reescriben `store_id` ni las asignaciones:
+    // des-compartir en silencio dejaba a las otras tiendas sin numeración. Solo
+    // `confirm_unshare: true` la des-comparte.
     const store_unchanged =
       dto.store_id !== undefined &&
-      consumed &&
+      (assigned_store_ids.length > 1 || consumed) &&
       dto.confirm_unshare !== true &&
       typeof dto.store_id === 'number' &&
       (dto.store_id === current.store_id ||
@@ -674,7 +675,12 @@ export class OrgInvoiceResolutionsService {
     // Regla 1: cambiar prefijo, tipo o tienda no puede llevar la fila al
     // prefijo de otra tienda de la organización. Editar sin tocarlos no lo
     // juzga (los datos heredados no se re-validan al editar la vigencia).
+    // Reactivar una fila sin consumir también se juzga: mientras estuvo
+    // inactiva otra tienda pudo tomar el prefijo, y volverían a intercalar.
+    const reactivates_unconsumed =
+      !consumed && dto.is_active === true && current.is_active !== true;
     if (
+      reactivates_unconsumed ||
       next_prefix !== current.prefix ||
       next_document_type !== current.document_type ||
       next_store_id !== (current.store_id ?? null)

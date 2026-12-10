@@ -1084,5 +1084,30 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
       expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
     });
+
+    it('P3-3 · reactivar una fila SIN consumir cuyo prefijo tomó otra tienda se rechaza', async () => {
+      const { service, prisma } = createService({
+        resolution: { ...propia, is_active: false },
+      });
+      conPrefijosDeOrganizacion(prisma, [deOtraTienda()]);
+
+      const error = await capturarError(() =>
+        service.update(77, { is_active: true } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
+      expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
+    });
+
+    it('P3-3 · reactivar sin conflicto de prefijo sí se guarda', async () => {
+      const { service, prisma } = createService({
+        resolution: { ...propia, is_active: false },
+      });
+      conPrefijosDeOrganizacion(prisma, []);
+
+      await service.update(77, { is_active: true } as any);
+
+      expect(prisma.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+    });
   });
 });
