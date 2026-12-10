@@ -942,6 +942,56 @@ describe('InvoiceNumberGenerator', () => {
         });
       });
 
+      it('P2-2 · liberar suelta la reserva y el número vuelve a salir de la MISMA resolución', async () => {
+        // Otra tienda de la organización con el mismo prefijo: no puede
+        // quedarse con el número liberado.
+        const { service, db } = createService({
+          invoice_resolutions: [
+            res({ id: 9 }),
+            res({ id: 10, accounting_entity_id: 78, store_id: 12, current_number: 10 }),
+          ],
+          accounting_entities: [
+            STORE_ENTITY,
+            { id: 78, fiscal_scope: 'STORE', store_id: 12, organization_id: 1 },
+          ],
+        });
+        const reservationsFor = (number: number) =>
+          db
+            .rows('invoice_number_reservations')
+            .filter((r) => r.prefix === 'FE' && r.number === number);
+
+        const assigned = await emit(service); // FE11 de la #9
+        expect(assigned).toMatchObject({ invoice_number: 'FE11', resolution_id: 9 });
+        expect(reservationsFor(11)).toEqual([
+          expect.objectContaining({ resolution_id: 9, organization_id: 1 }),
+        ]);
+
+        await service.releaseAfterFailedCreation(assigned, context);
+
+        // La reserva se suelta en la misma transacción que crea el `available`.
+        expect(reservationsFor(11)).toHaveLength(0);
+        expect(db.rows('invoice_number_recycles')).toEqual([
+          expect.objectContaining({ resolution_id: 9, number: 11, status: 'available' }),
+        ]);
+
+        // La otra tienda NO lo toma: salta al siguiente libre de su cursor.
+        await expect(
+          emit(service, { accounting_entity_id: 78, store_id: 12 }),
+        ).resolves.toMatchObject({ resolution_id: 10, invoice_number: 'FE12' });
+
+        // La misma resolución lo vuelve a dar y lo reserva otra vez.
+        await expect(emit(service)).resolves.toMatchObject({
+          invoice_number: 'FE11',
+          resolution_id: 9,
+        });
+        expect(reservationsFor(11)).toEqual([
+          expect.objectContaining({ resolution_id: 9 }),
+        ]);
+        expect(db.rows('invoice_number_recycles')[0]).toMatchObject({
+          status: 'reused',
+        });
+      });
+
       it('si el número venía de un reciclado, el reciclado vuelve a la bolsa', async () => {
         const { service, db } = createService({
           invoice_resolutions: [res({ id: 9 })],
@@ -1562,6 +1612,53 @@ describe('InvoiceNumberGenerator', () => {
     });
   });
 
+  describe('P2-2 · reserva del cursor en conflicto', () => {
+    it('si otra resolución reserva el número entre la lectura y la reserva, salta al siguiente', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+      });
+      // Otra transacción (otra tienda, mismo prefijo) confirma su reserva de
+      // FE11 justo después de que esta leyó lo ocupado: el CAS ya movió el
+      // cursor y la reserva devuelve `conflict`.
+      const client = (service as any).prisma.withoutScope();
+      const cas = client.invoice_resolutions.updateMany;
+      let injected = false;
+      client.invoice_resolutions.updateMany = async (args: any) => {
+        if (!injected) {
+          injected = true;
+          db.rows('invoice_number_reservations').push({
+            id: 5000,
+            organization_id: 1,
+            accounting_entity_id: 78,
+            store_id: 12,
+            resolution_id: 99,
+            document_type: 'sales_invoice',
+            prefix: 'FE',
+            number: 11,
+          });
+        }
+        return cas(args);
+      };
+
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FE12',
+        resolution_id: 9,
+      });
+      expect(injected).toBe(true);
+      expect(cursors(db)).toEqual([[9, 12]]);
+      // FE11 sigue siendo de la otra resolución; la #9 reservó FE12.
+      expect(
+        db
+          .rows('invoice_number_reservations')
+          .map((r) => [r.resolution_id, r.number])
+          .sort(),
+      ).toEqual([
+        [9, 12],
+        [99, 11],
+      ]);
+    });
+  });
+
   /**
    * POR TIENDA (regla de Rafael): «Aunque sean por org, la debe usar por
    * tienda». Un cruce entre tiendas se ve en los números, no solo en la query.
@@ -1589,8 +1686,10 @@ describe('InvoiceNumberGenerator', () => {
       await expect(issue(115, 138)).resolves.toMatchObject({ invoice_number: 'NCVS6', resolution_id: 44 });
       // Regla de Rafael: el MISMO consecutivo nunca sale dos veces en dos
       // tiendas de la organización, aunque cada una tenga su propia serie. La
-      // tienda 122 salta el 6 que ya usó la 138. (Pendiente de producto: que la
-      // segunda tienda reciba un PREFIJO propio en vez de compartirlo.)
+      // tienda 122 salta el 6 que ya usó la 138. Decidido (r6, P1-1): una
+      // tienda nueva ya no puede cargar a mano el prefijo de otra tienda de la
+      // organización (`INVOICING_RESOLUTION_018`); este caso es el de datos
+      // heredados, que no se tocan y siguen sin repetir número.
       await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS7', resolution_id: 38 });
 
       expect(cursors(db)).toEqual([
