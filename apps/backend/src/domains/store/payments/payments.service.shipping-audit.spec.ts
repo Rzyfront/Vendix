@@ -157,6 +157,27 @@ describe('PaymentsService — auditoría del precio de envío manual (POS)', () 
     });
   });
 
+  it('ADENDA-3 · venta con pedido programado: el precio puesto a mano también queda auditado', async () => {
+    const client = tx();
+    service.shippingCalculatorService = { quoteRateGross: jest.fn().mockResolvedValue(8500) };
+
+    await service.createOrUpdateOrderFromPos(client, dto({
+      shipping_rate_id: 9, manual_shipping_price: 5000, shipping_cost: 5000,
+      shipping_address_snapshot: { country_code: 'CO', city: 'Bogotá' },
+      schedule: { start: '2026-12-11T13:00:00.000Z', end: '2026-12-11T14:00:00.000Z' },
+    }), user);
+
+    const calls = overrideCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1]).toEqual(expect.objectContaining({
+      type: 'shipping_price_overridden',
+      amount: 5000,
+      payload: expect.objectContaining({
+        origin: 'pos', reason: 'cashier_override', calculated_cost: 8500, manual_input: 5000, charged_cost: 5000,
+      }),
+    }));
+  });
+
   it('sin precio manual no escribe el evento', async () => {
     const client = tx();
 
