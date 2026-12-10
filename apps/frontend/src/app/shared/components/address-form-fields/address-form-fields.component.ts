@@ -1025,8 +1025,14 @@ export class AddressFormFieldsComponent {
   private forwardGeocodeFromForm(): void {
     if (this.pinConfirmed()) return;
     if (!this.geocodeAddress()) {
+      // The street changed and nobody pinned it: the previous point belongs
+      // to another address. Drop it (and any in-flight geocode) exactly like
+      // a failed geocode would, so a later switch to distance pricing never
+      // quotes — or saves — the old coordinates.
+      this.geocodeGeneration++;
       this.addressWarning.set(null);
       this.pendingAddressWarning = false;
+      this.clearCoords();
       return;
     }
 

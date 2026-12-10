@@ -60,19 +60,16 @@ async function storeQuoteUsesDistance(
   methodId: number | null,
 ): Promise<boolean> {
   try {
-    const methods = (
-      methodId
-        ? [await methodsService.findOne(methodId)]
-        : await methodsService.getEnabledForStore()
-    ) as unknown;
+    const methods: Array<{
+      is_active: boolean | null;
+      distance_pricing_enabled: boolean | null;
+    } | null> = methodId
+      ? [await methodsService.findOne(methodId)]
+      : await methodsService.getEnabledForStore();
     if (!Array.isArray(methods)) return true;
-    const relevant = (
-      methods as Array<{
-        id?: unknown;
-        is_active?: boolean | null;
-        distance_pricing_enabled?: boolean | null;
-      } | null>
-    ).filter((m): m is NonNullable<typeof m> => !!m && m.is_active !== false);
+    const relevant = methods.filter(
+      (m): m is NonNullable<typeof m> => !!m && m.is_active !== false,
+    );
     if (relevant.length === 0) return true;
     return relevant.some((m) => m.distance_pricing_enabled === true);
   } catch {
