@@ -2179,6 +2179,72 @@ describe('PaymentsService', () => {
       expect(client.orders.create.mock.calls[0][0].data).not.toHaveProperty('origin_cash_session_id');
     });
 
+    describe('venta a domicilio con cliente: coordenadas de la snapshot a 8 decimales', () => {
+      // Snapshot de MapLibre/Google con más decimales que Decimal(10,8).
+      const snapshot = {
+        address_line1: 'Cra 7 # 1-2', city: 'Bogotá', country_code: 'CO',
+        latitude: 4.6097100150, longitude: -74.0817500456,
+      };
+      const run = async (existing: { id: number } | null) => {
+        const client: any = tx(null);
+        client.orders.create.mockResolvedValue({
+          ...order, id: 44, state: 'draft', store_id: 1, customer_id: 77,
+          shipping_address_id: null, order_items: [], stores: { id: 1 },
+        });
+        client.addresses = {
+          findFirst: jest.fn().mockResolvedValue(existing),
+          create: jest.fn().mockResolvedValue({ id: 902 }),
+        };
+        jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-44');
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
+          product_name: 'Artículo', quantity: 1, total_price: 1000, tax_amount_item: 0,
+        });
+        jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+          total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+        });
+        jest.spyOn(service as any, 'calculatePosCouponDiscount').mockResolvedValue({
+          coupon_id: null, coupon_code: null, discount_amount: 0,
+        });
+        await (service as any).createOrUpdateOrderFromPos(
+          client,
+          dto({ order_id: undefined, is_draft: true, requires_payment: false,
+            delivery_type: 'home_delivery', shipping_method_id: 1,
+            shipping_address_snapshot: snapshot }),
+          user,
+        );
+        return client;
+      };
+
+      it('reutiliza la dirección guardada (redondeada por la columna) en vez de duplicarla', async () => {
+        const client = await run({ id: 901 });
+
+        expect(client.addresses.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+          where: expect.objectContaining({
+            store_id: 1, user_id: 77, latitude: 4.60971002, longitude: -74.08175005,
+          }),
+        }));
+        expect(client.addresses.create).not.toHaveBeenCalled();
+        expect(client.orders.update).toHaveBeenLastCalledWith(expect.objectContaining({
+          data: { shipping_address_id: 901 },
+        }));
+      });
+
+      it('crea la dirección con las mismas coordenadas normalizadas que buscó', async () => {
+        const client = await run(null);
+
+        expect(client.addresses.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            user_id: 77, latitude: 4.60971002, longitude: -74.08175005,
+          }),
+          select: { id: true },
+        });
+        expect(client.orders.update).toHaveBeenLastCalledWith(expect.objectContaining({
+          data: { shipping_address_id: 902 },
+        }));
+      });
+    });
+
     it('notas siempre visibles (POS): la nota de la orden y la de cada producto llegan a la orden que lee cocina', async () => {
       const client: any = tx(null);
       client.orders.create.mockResolvedValue({
