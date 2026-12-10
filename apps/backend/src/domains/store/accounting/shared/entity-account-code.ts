@@ -158,10 +158,15 @@ async function readAccount(
       }))
     );
   }
+  // Save time: every caller passes `StorePrismaService`, whose
+  // `chart_of_accounts` is fiscal-entity scoped (the store's entity, or the
+  // organization entity under ORGANIZATION fiscal scope, plus legacy rows
+  // without entity). So this read is already limited to the PUC the store
+  // posts to; it is never organization-wide.
   return prisma.chart_of_accounts.findFirst({
     where: { organization_id, code },
     select,
-    // An org may hold the code in several accounting entities; prefer a usable one.
+    // Entity row and legacy row may coexist; prefer the usable one.
     orderBy: [{ accepts_entries: 'desc' }, { is_active: 'desc' }],
   });
 }
