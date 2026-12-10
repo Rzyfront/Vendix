@@ -43,7 +43,25 @@
            fila con resumen y «Editar»; las siguientes quedan como filas tenues.
            Todo el contenido sigue MONTADO (solo se oculta) para que el shell lea
            las señales de los pasos. -->
-      <div class="checkout-main">
+      <div
+        class="checkout-main"
+        [class.checkout-main--loading]="mainLoading()"
+        [class.checkout-main--reveal]="mainGate() === 'reveal'"
+        [attr.aria-busy]="mainLoading() ? 'true' : null"
+      >
+        <!-- Rafael 15:46: mientras faltan los datos de las opciones, un cuadro
+             de carga reserva el alto (spinner de Vendix tras 150 ms); las
+             secciones siguen montadas debajo y entran con un fundido corto. -->
+        @if (mainLoading()) {
+          <div class="main-loader" role="status" data-testid="checkout-main-loader">
+            @if (mainGate() === 'spinner') {
+              <div class="main-loader__content" data-testid="checkout-main-spinner">
+                <app-spinner size="lg"></app-spinner>
+                <span class="main-loader__text">Preparando el cobro…</span>
+              </div>
+            }
+          </div>
+        }
         @if (isReservation()) {
           <div class="reservation-chips">
             <span class="reservation-chip">

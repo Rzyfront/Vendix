@@ -436,6 +436,136 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
     expect(component.currentStepKey()).toBe('cobro');
   });
 
+  describe('Rafael 15:46 · cuadro de carga al abrir el cobro', () => {
+    const main = (): HTMLElement => fixture.nativeElement.querySelector('.checkout-main') as HTMLElement;
+    const loader = (): HTMLElement | null => fixture.nativeElement.querySelector('[data-testid="checkout-main-loader"]');
+    const spinner = (): HTMLElement | null => fixture.nativeElement.querySelector('[data-testid="checkout-main-spinner"]');
+    const entregaVisible = (): boolean => {
+      const step = fixture.nativeElement.querySelector('app-pos-entrega-step') as HTMLElement | null;
+      return !!step && step.getClientRects().length > 0;
+    };
+
+    beforeEach(() => jasmine.clock().install());
+    afterEach(() => jasmine.clock().uninstall());
+
+    it('red lenta: cuadro de carga sin spinner, spinner a los 150 ms y entrada suave al llegar los datos', () => {
+      const pending = new Subject<PosShippingMethod[]>();
+      methodsResponse = () => pending.asObservable();
+      fixture.componentRef.setInput('cartState', cart(null));
+      fixture.detectChanges();
+
+      // Reserva el alto desde el primer instante, sin mostrar las opciones.
+      expect(loader()).withContext('cuadro de carga').toBeTruthy();
+      expect(main().classList).toContain('checkout-main--loading');
+      expect(main().getAttribute('aria-busy')).toBe('true');
+      expect(entregaVisible()).withContext('opciones ocultas').toBeFalse();
+      expect(spinner()).withContext('sin spinner antes de 150 ms').toBeNull();
+
+      jasmine.clock().tick(149);
+      fixture.detectChanges();
+      expect(spinner()).toBeNull();
+      jasmine.clock().tick(1);
+      fixture.detectChanges();
+      expect(spinner()).withContext('spinner de Vendix').toBeTruthy();
+      expect(spinner()!.querySelector('app-spinner')).toBeTruthy();
+
+      pending.next([pickup, ownFleet]);
+      fixture.detectChanges();
+      expect(loader()).toBeNull();
+      expect(entregaVisible()).toBeTrue();
+      expect(main().classList).toContain('checkout-main--reveal');
+      expect(row('m:3')).toBeTruthy();
+
+      jasmine.clock().tick(220);
+      fixture.detectChanges();
+      expect(component.mainGate()).toBe('ready');
+      expect(main().classList).not.toContain('checkout-main--reveal');
+    });
+
+    it('datos que llegan en menos de 150 ms: nunca se ve el spinner', () => {
+      const pending = new Subject<PosShippingMethod[]>();
+      methodsResponse = () => pending.asObservable();
+      fixture.componentRef.setInput('cartState', cart(null));
+      fixture.detectChanges();
+      jasmine.clock().tick(100);
+      pending.next([pickup, ownFleet]);
+      fixture.detectChanges();
+      jasmine.clock().tick(200);
+      fixture.detectChanges();
+      expect(spinner()).toBeNull();
+      expect(loader()).toBeNull();
+      expect(entregaVisible()).toBeTrue();
+    });
+
+    it('datos ya cargados (caché): sin cuadro de carga ni animación', () => {
+      fixture.componentRef.setInput('cartState', cart(null));
+      fixture.detectChanges();
+      expect(loader()).toBeNull();
+      expect(component.mainGate()).toBe('ready');
+      expect(main().classList).not.toContain('checkout-main--reveal');
+      expect(entregaVisible()).toBeTrue();
+    });
+
+    it('cerrar y reabrir con los métodos ya cargados: no vuelve el cuadro de carga', () => {
+      const pending = new Subject<PosShippingMethod[]>();
+      methodsResponse = () => pending.asObservable();
+      fixture.componentRef.setInput('cartState', cart(null));
+      fixture.detectChanges();
+      pending.next([pickup, ownFleet]);
+      fixture.detectChanges();
+
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.detectChanges();
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.detectChanges();
+      expect(loader()).toBeNull();
+      expect(component.mainGate()).toBe('ready');
+    });
+
+    it('fallo de carga: se ve el aviso con «Reintentar», no el cuadro de carga', () => {
+      const pending = new Subject<PosShippingMethod[]>();
+      methodsResponse = () => pending.asObservable();
+      fixture.componentRef.setInput('cartState', cart(null));
+      fixture.detectChanges();
+      jasmine.clock().tick(200);
+      fixture.detectChanges();
+      expect(spinner()).toBeTruthy();
+
+      pending.error(new Error('500'));
+      fixture.detectChanges();
+      expect(loader()).toBeNull();
+      const text = (fixture.nativeElement.querySelector('app-pos-entrega-step') as HTMLElement).textContent ?? '';
+      expect(text).toContain('No se pudieron cargar los métodos de envío');
+      expect(text).toContain('Reintentar');
+    });
+
+    it('un «Reintentar» posterior no vuelve a tapar el cobro (usa su aviso en línea)', () => {
+      let fail = true;
+      const pending = new Subject<PosShippingMethod[]>();
+      methodsResponse = () => (fail ? throwError(() => new Error('500')) : pending.asObservable());
+      fixture.componentRef.setInput('cartState', cart(null));
+      fixture.detectChanges();
+      fail = false;
+      component.loadPedidoMethods();
+      fixture.detectChanges();
+      jasmine.clock().tick(500);
+      fixture.detectChanges();
+      expect(loader()).toBeNull();
+      expect((fixture.nativeElement.querySelector('app-pos-entrega-step') as HTMLElement).textContent)
+        .toContain('Cargando métodos de envío');
+    });
+
+    it('si los datos nunca llegan, el cuadro se retira al tope y quedan los estados propios del paso', () => {
+      methodsResponse = () => new Subject<PosShippingMethod[]>().asObservable();
+      fixture.componentRef.setInput('cartState', cart(null));
+      fixture.detectChanges();
+      jasmine.clock().tick(10_000);
+      fixture.detectChanges();
+      expect(loader()).toBeNull();
+      expect(entregaVisible()).toBeTrue();
+    });
+  });
+
   it('P1-4 · tienda sin métodos activos (carga correcta): sí ofrece «Configurar envíos»', () => {
     methodsResponse = () => of([]);
     openOnPedido(null);

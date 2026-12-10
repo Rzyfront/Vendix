@@ -21,6 +21,7 @@ import { NgTemplateOutlet } from '@angular/common';
 import {
   ModalComponent,
   IconComponent,
+  SpinnerComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type { StepsLineItem, PaymentSubmit } from '../../../../../../shared/components';
@@ -125,6 +126,18 @@ import { FiscalModuleNoticeComponent } from '../../../../../../shared/components
  */
 const AUTO_ADVANCE_CLICK_GUARD_MS = 400;
 
+/**
+ * Rafael 15:46 — carga al abrir el cobro: el spinner solo aparece si los datos
+ * tardan más que esto (sin parpadeo cuando llegan rápido o ya estaban), y el
+ * cuadro nunca retiene el contenido más allá del tope.
+ */
+const MAIN_SPINNER_DELAY_MS = 150;
+const MAIN_REVEAL_MS = 220;
+const MAIN_LOADER_MAX_MS = 10_000;
+
+/** Fase del cuadro de carga de la columna principal del cobro. */
+export type CheckoutMainGate = 'idle' | 'waiting' | 'spinner' | 'reveal' | 'ready';
+
 @Component({
   selector: 'app-pos-checkout-shell',
   standalone: true,
@@ -144,6 +157,7 @@ const AUTO_ADVANCE_CLICK_GUARD_MS = 400;
     PosScheduledOrderPickerComponent,
     FiscalModuleNoticeComponent,
     PosShippingQuoteNoticeComponent,
+    SpinnerComponent,
   ],
   templateUrl: './pos-checkout-shell.component.html',
   styleUrl: './pos-checkout-shell.component.scss',
@@ -302,6 +316,33 @@ export class PosCheckoutShellComponent {
   private pedidoMethodsRequested = false;
   /** P1-4 — carga de esos métodos: cargando, listos o fallida (con reintento). */
   readonly pedidoMethodsStatus = signal<PedidoMethodsStatus>('loading');
+  /**
+   * Rafael 15:46 — datos que la columna principal necesita para pintar sus
+   * opciones al abrir: los métodos de envío de «Pedido» y los métodos de pago
+   * (el paso Cobro los autocarga). Una carga fallida cuenta como resuelta: se
+   * muestra su aviso con «Reintentar».
+   */
+  readonly mainDataLoading = computed<boolean>(
+    () =>
+      (this.unifiedFlow() && this.pedidoMethodsStatus() === 'loading') ||
+      (this.paymentStep()?.awaitingDefaultMethod() ?? false),
+  );
+  /**
+   * Fase del cuadro de carga: `waiting` reserva el alto sin spinner (primeros
+   * 150 ms), `spinner` lo muestra, `reveal` es la entrada suave y `ready` el
+   * estado normal. Solo la primera carga de cada apertura pasa por el cuadro;
+   * un «Reintentar» posterior usa su propio aviso dentro del paso.
+   */
+  readonly mainGate = signal<CheckoutMainGate>('idle');
+  /** La columna principal muestra el cuadro de carga en vez de las secciones. */
+  readonly mainLoading = computed<boolean>(() => {
+    const gate = this.mainGate();
+    if (gate === 'waiting' || gate === 'spinner') return true;
+    return gate === 'idle' && this.isOpen() && this.mainDataLoading();
+  });
+  private mainSpinnerTimer: ReturnType<typeof setTimeout> | null = null;
+  private mainRevealTimer: ReturnType<typeof setTimeout> | null = null;
+  private mainLoaderMaxTimer: ReturnType<typeof setTimeout> | null = null;
   /** Método elegido con un clic en «Pedido» (null = ninguno todavía). */
   readonly pickedMethodId = signal<number | null>(null);
   /**
@@ -1697,8 +1738,16 @@ export class PosCheckoutShellComponent {
       untracked(() => ship.adoptShippingMethods(methods));
     });
 
+    // Rafael 15:46 — cuadro de carga de la columna principal al abrir.
+    effect(() => {
+      const open = this.isOpen();
+      const loading = this.mainDataLoading();
+      untracked(() => this.syncMainGate(open, loading));
+    });
+
     this.destroyRef.onDestroy(() => {
       if (this.shippingNoticeFlashTimer) clearTimeout(this.shippingNoticeFlashTimer);
+      this.clearMainGateTimers();
     });
 
     // Capture phase, so it runs before any handler of the section that an
@@ -3195,6 +3244,61 @@ export class PosCheckoutShellComponent {
       return;
     }
     this.onSectionInteraction('entrega');
+  }
+
+  /**
+   * Rafael 15:46 — al abrir, si faltan datos, la columna principal reserva su
+   * alto con un cuadro de carga (spinner tras 150 ms) y, al llegar, las
+   * secciones entran con un fundido corto. Con los datos ya cargados se pinta
+   * directo, sin cuadro ni animación.
+   */
+  private syncMainGate(open: boolean, loading: boolean): void {
+    const gate = this.mainGate();
+    if (!open) {
+      this.clearMainGateTimers();
+      if (gate !== 'idle') this.mainGate.set('idle');
+      return;
+    }
+    if (gate === 'reveal' || gate === 'ready') return;
+    if (!loading) {
+      if (gate === 'idle') this.mainGate.set('ready');
+      else this.revealMain();
+      return;
+    }
+    if (gate !== 'idle') return;
+    this.mainGate.set('waiting');
+    this.mainSpinnerTimer = setTimeout(() => {
+      this.mainSpinnerTimer = null;
+      if (this.mainGate() === 'waiting') this.mainGate.set('spinner');
+    }, MAIN_SPINNER_DELAY_MS);
+    // Nunca retener el cobro: si algo no responde, se muestran las secciones
+    // con sus propios estados de carga o error.
+    this.mainLoaderMaxTimer = setTimeout(() => {
+      this.mainLoaderMaxTimer = null;
+      this.revealMain();
+    }, MAIN_LOADER_MAX_MS);
+  }
+
+  private revealMain(): void {
+    const gate = this.mainGate();
+    if (gate !== 'waiting' && gate !== 'spinner') return;
+    this.clearMainGateTimers();
+    this.mainGate.set('reveal');
+    this.mainRevealTimer = setTimeout(() => {
+      this.mainRevealTimer = null;
+      if (this.mainGate() === 'reveal') this.mainGate.set('ready');
+    }, MAIN_REVEAL_MS);
+    // El foco de apertura cayó sobre secciones ocultas: se repite al mostrarlas.
+    this.focusActiveStepSoon();
+  }
+
+  private clearMainGateTimers(): void {
+    if (this.mainSpinnerTimer) clearTimeout(this.mainSpinnerTimer);
+    if (this.mainRevealTimer) clearTimeout(this.mainRevealTimer);
+    if (this.mainLoaderMaxTimer) clearTimeout(this.mainLoaderMaxTimer);
+    this.mainSpinnerTimer = null;
+    this.mainRevealTimer = null;
+    this.mainLoaderMaxTimer = null;
   }
 
   /**

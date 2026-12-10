@@ -1257,6 +1257,57 @@
   }
 }
 
+/* Rafael 15:46 — cuadro de carga al abrir el cobro. Las secciones siguen
+   montadas (el shell lee sus señales) pero no se dibujan hasta tener datos. */
+.checkout-main--loading > :not(.main-loader) {
+  display: none;
+}
+
+.main-loader {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 320px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+
+.main-loader__content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  animation: checkout-main-in 160ms ease-out both;
+}
+
+.main-loader__text {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.checkout-main--reveal > * {
+  animation: checkout-main-in 200ms ease-out both;
+}
+
+@keyframes checkout-main-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .main-loader__content,
+  .checkout-main--reveal > * {
+    animation: none;
+  }
+}
+
 /* Zona tenue «Programar para más tarde» (la dibuja el picker en modo inline). */
 /* Panel de día/franja proyectado bajo el título «Pedido»: sin caja propia,
    así cerrado no deja hueco en la columna del paso. */
