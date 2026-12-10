@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { BASE_URL, DEMO_ACCOUNT } from '../fixtures/demo-account';
@@ -16,7 +17,7 @@ export const SEED_SCRIPT = path.resolve(__dirname, 'seed-local.sh');
 
 /** Nombres fijos sembrados por seed-local.sh (ver ese archivo). */
 export const E2E = {
-  product: 'Cafetera Oster 12 tazas',
+  product: 'E2E Envio Producto',
   methods: {
     pickup: 'E2E Recoger en tienda',
     fixed: 'E2E Domicilio tarifa fija',
@@ -28,6 +29,8 @@ export const E2E = {
   customerWithAddress: 'ConDireccion',
   /** Dirección guardada SIN coordenadas (ADENDA-2 caso a). */
   customerNoCoords: 'SinCoordenadas',
+  /** Coordenadas sembradas de «ConDireccion» (lat|lng como las devuelve psql). */
+  withAddressCoords: '11.54419000|-72.90698000',
   /** Sin dirección guardada. */
   customerWithoutAddress: 'SinDireccion',
 } as const;
@@ -68,8 +71,36 @@ export function sqlLocal(query: string): string {
   ).trim();
 }
 
+/** Sesión guardada (fuera del repo) para no repetir el login en cada test. */
+export const AUTH_STATE = process.env.E2E_AUTH_STATE ?? '/tmp/pos-envio-flujo-e2e-auth.json';
+
+/**
+ * Deja la página autenticada. Reutiliza la sesión guardada (el backend
+ * bloquea tras varios inicios de sesión seguidos); si expiró, entra por UI
+ * —el guard hidrata NgRx solo vía ese flujo— y la vuelve a guardar.
+ */
 export async function login(page: Page): Promise<void> {
   await assertLocalStack();
+  if (fs.existsSync(AUTH_STATE)) {
+    const state = JSON.parse(fs.readFileSync(AUTH_STATE, 'utf8')) as {
+      cookies: Parameters<ReturnType<Page['context']>['addCookies']>[0];
+      origins: { origin: string; localStorage: { name: string; value: string }[] }[];
+    };
+    await page.context().addCookies(state.cookies);
+    await page.context().addInitScript((origins) => {
+      const mine = origins.find((o) => o.origin === window.location.origin);
+      if (!mine || window.sessionStorage.getItem('__e2e_seeded')) return;
+      for (const kv of mine.localStorage) window.localStorage.setItem(kv.name, kv.value);
+      window.sessionStorage.setItem('__e2e_seeded', '1');
+    }, state.origins);
+    await page.goto(`${BASE_URL}/admin/pos`);
+    const ok = await page
+      .waitForURL((url) => url.pathname.startsWith('/admin'), { timeout: 15_000 })
+      .then(() => page.locator('app-pos-product-selection').first().waitFor({ timeout: 30_000 }))
+      .then(() => true)
+      .catch(() => false);
+    if (ok && !page.url().includes('/auth/')) return;
+  }
   await page.goto(`${BASE_URL}/auth/login`);
   await page.locator('input[type="email"]').fill(DEMO_ACCOUNT.email);
   await page.locator('input[type="password"]').fill(DEMO_ACCOUNT.password);
@@ -77,6 +108,7 @@ export async function login(page: Page): Promise<void> {
   await page.waitForURL((url) => !url.pathname.startsWith('/auth/login'), {
     timeout: 30_000,
   });
+  await page.context().storageState({ path: AUTH_STATE });
 }
 
 /** Abre el POS limpio y agrega el producto E2E al carrito. */
@@ -85,6 +117,7 @@ export async function openPosWithProduct(page: Page): Promise<void> {
   const grid = page.locator('app-pos-product-selection').first();
   const search = grid.locator('input[placeholder*="Busca"]').first();
   await expect(search).toBeVisible({ timeout: 30_000 });
+  await dismissOverlays(page);
   await clearCartIfAny(page);
   await search.fill(E2E.product);
   const card = grid.locator('.product-card').filter({ hasText: E2E.product }).first();
@@ -93,6 +126,15 @@ export async function openPosWithProduct(page: Page): Promise<void> {
   await expect(page.locator('button[aria-label^="Cobrar "]').first()).toBeEnabled({
     timeout: 15_000,
   });
+}
+
+/** Cierra overlays ajenos al flujo (p. ej. «Tu semana en Vendix»). */
+export async function dismissOverlays(page: Page): Promise<void> {
+  const stories = page.getByRole('button', { name: 'Cerrar Tu semana en Vendix' });
+  if (await stories.isVisible({ timeout: 2_000 }).catch(() => false)) {
+    await stories.click();
+    await expect(stories).toBeHidden({ timeout: 5_000 });
+  }
 }
 
 export async function clearCartIfAny(page: Page): Promise<void> {
@@ -134,9 +176,30 @@ export function pedidoOption(shell: Locator, title: string | RegExp): Locator {
 
 /** Elige una fila de «Pedido» por su título visible. */
 export async function pickPedido(shell: Locator, title: string | RegExp): Promise<void> {
+  await openPedido(shell);
   const opt = pedidoOption(shell, title);
   await opt.click();
-  await expect(opt).toHaveAttribute('aria-checked', 'true');
+  // Un toque decide: «Para llevar» puede cerrar el paso y avanzar solo; vale
+  // la opción marcada o el resumen del paso con ese título.
+  const done = shell.locator('[data-section="entrega"] .cs-summary');
+  await expect
+    .poll(
+      async () => {
+        if ((await opt.getAttribute('aria-checked', { timeout: 500 }).catch(() => null)) === 'true') return true;
+        const txt = (await done.textContent({ timeout: 500 }).catch(() => '')) ?? '';
+        return typeof title === 'string' ? txt.includes(title) : title.test(txt);
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+}
+
+/** Abre «Pedido» (la venta rápida lo deja resuelto y salta a Cobro). */
+export async function openPedido(shell: Locator): Promise<void> {
+  const list = pedidoList(shell);
+  if (await list.isVisible().catch(() => false)) return;
+  await shell.getByRole('button', { name: 'Editar Pedido' }).click();
+  await expect(list).toBeVisible({ timeout: 10_000 });
 }
 
 export function primaryCta(page: Page): Locator {
@@ -178,6 +241,42 @@ export function summaryShipping(shell: Locator): Locator {
 
 export function freeShippingSummary(shell: Locator): Locator {
   return shell.locator('[data-testid="summary-free-shipping"]');
+}
+
+/**
+ * Espera a que la cotización llegue al resumen (fila «Envío») y a que el
+ * paso «Pedido» termine su avance automático, para no reabrirlo a destiempo.
+ */
+export async function settleQuote(shell: Locator): Promise<void> {
+  await expect(shell.locator('.summary-row').filter({ hasText: /Env[ií]o/ }).first()).toBeVisible({
+    timeout: 20_000,
+  });
+  await shell.page().waitForTimeout(800);
+}
+
+/** Tarjeta del costo de envío del motor embebido en «Pedido» (lo reabre). */
+export async function shippingCostAmount(shell: Locator): Promise<Locator> {
+  await settleQuote(shell);
+  await openPedido(shell);
+  return shell.locator('[data-section="entrega"] .cost-row-amount').filter({ visible: true }).first();
+}
+
+export async function freeShippingLabel(shell: Locator): Promise<Locator> {
+  await settleQuote(shell);
+  await openPedido(shell);
+  return shell.locator('[data-testid="pos-free-shipping-label"]').filter({ visible: true });
+}
+
+/** Activa «Editar costo manualmente» y digita el precio del envío. */
+export async function setManualShipping(shell: Locator, amount: number): Promise<void> {
+  await settleQuote(shell);
+  await openPedido(shell);
+  const toggle = shell.getByRole('button', { name: 'Editar costo de envío manualmente' }).filter({ visible: true }).first();
+  await toggle.click();
+  const input = shell.locator('#manual-shipping-price').filter({ visible: true }).first();
+  await expect(input).toBeVisible({ timeout: 5_000 });
+  await input.fill(String(amount));
+  await input.blur();
 }
 
 /** Precio formateado COP sin decimales tolerante a separadores. */
@@ -265,9 +364,32 @@ export async function chargeCash(page: Page, shell: Locator): Promise<string | n
   return /POS-\d{4}-\d+/.exec(text)?.[0] ?? null;
 }
 
+/** lat|lng de la dirección principal de un cliente E2E (por apellido). */
+export function customerCoords(lastName: string): string {
+  return sqlLocal(
+    `select coalesce(a.latitude::text, '') || '|' || coalesce(a.longitude::text, '') from addresses a ` +
+      `join users u on u.id = a.user_id where u.email like 'e2e-envio-%' and u.last_name = '${lastName.replace(/'/g, '')}' limit 1`,
+  );
+}
+
+/** Costo de envío cobrado y auditoría del precio manual de una orden (DB local). */
+export function orderShippingAudit(orderNumber: string): {
+  shippingCost: number;
+  overrideEvents: number;
+  actorUserId: string;
+} {
+  const row = sqlLocal(
+    `select o.shipping_cost, count(e.id), coalesce(max(e.actor_user_id)::text, '') from orders o ` +
+      `left join order_events e on e.order_id = o.id and e.event_type = 'shipping_price_overridden' ` +
+      `where o.order_number = '${orderNumber.replace(/'/g, '')}' group by o.shipping_cost`,
+  );
+  const [cost, count, actor] = row.split('|');
+  return { shippingCost: Number(cost), overrideEvents: Number(count), actorUserId: actor ?? '' };
+}
+
 /** Cierra la confirmación de venta y vuelve al POS. */
 export async function dismissConfirmation(page: Page): Promise<void> {
-  const btn = page.getByRole('button', { name: /Nueva venta|Cerrar|Continuar vendiendo/i }).filter({ visible: true }).first();
+  const btn = page.getByRole('button', { name: /Nueva compra|Nueva venta|Continuar vendiendo/i }).filter({ visible: true }).first();
   if (await btn.isVisible({ timeout: 3_000 }).catch(() => false)) await btn.click();
   else await page.keyboard.press('Escape');
 }

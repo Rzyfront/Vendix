@@ -50,19 +50,27 @@ if [[ ! -f "$STATE_DIR/store10.industries" ]]; then
   psql_q -c "select industries::text from stores where id=$STORE_ID" > "$STATE_DIR/store10.industries"
   psql_q -c "select coalesce(settings->'scheduled_orders','null'::jsonb)::text from store_settings where store_id=$STORE_ID" > "$STATE_DIR/store10.scheduled"
 fi
+if [[ ! -f "$STATE_DIR/store10.general_industries" ]]; then
+  psql_q -c "select coalesce(settings->'general'->'industries','null'::jsonb)::text from store_settings where store_id=$STORE_ID" > "$STATE_DIR/store10.general_industries"
+fi
 
 if [[ $RESTORE -eq 1 ]]; then
   ind=$(cat "$STATE_DIR/store10.industries")
   sch=$(cat "$STATE_DIR/store10.scheduled")
-  psql_q -v ind="$ind" -v sch="$sch" <<'SQL'
+  gin=$(cat "$STATE_DIR/store10.general_industries" 2>/dev/null || echo null)
+  psql_q -v ind="$ind" -v sch="$sch" -v gin="$gin" <<'SQL'
 UPDATE stores SET industries = :'ind'::industry_enum[], updated_at = now() WHERE id = 10;
 UPDATE store_settings
    SET settings = CASE WHEN :'sch' = 'null' THEN settings - 'scheduled_orders'
                        ELSE jsonb_set(settings, '{scheduled_orders}', :'sch'::jsonb, true) END,
        updated_at = now()
  WHERE store_id = 10;
+UPDATE store_settings
+   SET settings = CASE WHEN :'gin' = 'null' THEN settings #- '{general,industries}'
+                       ELSE jsonb_set(settings, '{general,industries}', :'gin'::jsonb, true) END
+ WHERE store_id = 10;
 SQL
-  rm -f "$STATE_DIR/store10.industries" "$STATE_DIR/store10.scheduled"
+  rm -f "$STATE_DIR/store10.industries" "$STATE_DIR/store10.scheduled" "$STATE_DIR/store10.general_industries"
   echo "restaurado: industries=$ind"
   exit 0
 fi
@@ -79,6 +87,12 @@ UPDATE stores SET industries = ARRAY[:'industry']::industry_enum[], updated_at =
 INSERT INTO store_settings (store_id, settings) VALUES (10, '{}'::jsonb)
   ON CONFLICT (store_id) DO NOTHING;
 UPDATE store_settings
+   SET settings = jsonb_set(
+         jsonb_set(coalesce(settings, '{}'::jsonb), '{general}', coalesce(settings->'general', '{}'::jsonb), true),
+         '{general,industries}', jsonb_build_array(:'industry'::text), true),
+       updated_at = now()
+ WHERE store_id = 10;
+UPDATE store_settings
    SET settings = jsonb_set(coalesce(settings, '{}'::jsonb), '{scheduled_orders}',
          coalesce(settings->'scheduled_orders', '{}'::jsonb) || jsonb_build_object(
            'enabled', :'enabled'::boolean,
@@ -90,6 +104,26 @@ UPDATE store_settings
            'max_days_ahead', 30), true),
        updated_at = now()
  WHERE store_id = 10;
+
+-- Suscripción local de la tienda al día (una suspendida bloquea el POS).
+UPDATE store_subscriptions
+   SET state = 'active', current_period_start = now() - interval '1 day',
+       current_period_end = now() + interval '30 days', next_billing_at = now() + interval '30 days',
+       grace_soft_until = NULL, grace_hard_until = NULL, suspend_at = NULL, lock_reason = NULL,
+       updated_at = now()
+ WHERE store_id = 10 AND (state <> 'active' OR current_period_end < now() + interval '2 days');
+
+-- Producto simple E2E (sin variantes) con stock amplio en el Showroom (loc 50).
+INSERT INTO products (store_id, name, slug, sku, base_price, state, product_type, track_inventory, is_sellable)
+SELECT 10, 'E2E Envio Producto', 'e2e-envio-producto', 'E2E-ENVIO-001', 20000, 'active', 'physical', true, true
+WHERE NOT EXISTS (SELECT 1 FROM products WHERE store_id = 10 AND slug = 'e2e-envio-producto');
+INSERT INTO stock_levels (product_id, location_id, quantity_on_hand, quantity_reserved, quantity_available, cost_per_unit)
+SELECT p.id, 50, 100000, 0, 100000, 10000 FROM products p
+WHERE p.store_id = 10 AND p.slug = 'e2e-envio-producto'
+  AND NOT EXISTS (SELECT 1 FROM stock_levels sl WHERE sl.product_id = p.id AND sl.location_id = 50 AND sl.product_variant_id IS NULL);
+UPDATE stock_levels sl SET quantity_on_hand = 100000, quantity_available = 100000 - sl.quantity_reserved, updated_at = now()
+  FROM products p
+ WHERE sl.product_id = p.id AND p.store_id = 10 AND p.slug = 'e2e-envio-producto' AND sl.quantity_on_hand < 1000;
 
 -- Zona E2E (Riohacha, La Guajira).
 INSERT INTO shipping_zones (store_id, name, display_name, countries, regions, cities, zip_codes, is_active, source_type)
@@ -155,6 +189,20 @@ SELECT 10, u.id, 6, 'Carrera 7 # 12-40', 'Riohacha', 'La Guajira', 'CO', 'shippi
 FROM users u
 WHERE u.email = 'e2e-envio-nocoords@roku.vendix.local'
   AND NOT EXISTS (SELECT 1 FROM addresses a WHERE a.user_id = u.id);
+
+-- Precondiciones fijas: el POS guarda coordenadas geocodificadas en la libreta
+-- del cliente; cada corrida vuelve al estado base (con / sin coordenadas).
+UPDATE addresses a SET latitude = 11.54419, longitude = -72.90698
+  FROM users u WHERE a.user_id = u.id AND u.email = 'e2e-envio-con@roku.vendix.local';
+UPDATE addresses a SET latitude = NULL, longitude = NULL
+  FROM users u WHERE a.user_id = u.id AND u.email = 'e2e-envio-nocoords@roku.vendix.local';
+
+-- Teléfono de entrega (obligatorio en domicilio) en las direcciones E2E.
+UPDATE addresses a SET phone_number = '+573001234567'
+  FROM users u
+ WHERE a.user_id = u.id AND u.email LIKE 'e2e-envio-%@roku.vendix.local' AND a.phone_number IS NULL;
+UPDATE users SET phone = '+573001234567'
+ WHERE email LIKE 'e2e-envio-%@roku.vendix.local' AND phone IS NULL;
 
 COMMIT;
 SQL

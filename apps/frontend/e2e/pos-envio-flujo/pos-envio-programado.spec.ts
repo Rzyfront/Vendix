@@ -21,6 +21,9 @@ import {
   scheduledEntry,
   scheduledSummary,
   seedLocal,
+  shippingCostAmount,
+  freeShippingLabel,
+  setManualShipping,
   sqlLocal,
   summaryShipping,
   type Industry,
@@ -37,7 +40,7 @@ import {
  */
 
 test.use({ ignoreHTTPSErrors: true });
-test.describe.configure({ mode: 'serial' });
+test.describe.configure({ mode: 'default' });
 
 /** «Pedido programado» solo existe en restaurante y manufactura (QUI-1001). */
 const INDUSTRY = (process.env.E2E_INDUSTRY ?? 'manufacturing') as Industry;
@@ -101,10 +104,7 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     await pickPedido(shell, E2E.methods.fixed);
     await pickCustomer(page, shell, E2E.customerWithAddress);
     await expect(shell.getByText(money(E2E.fixedPrice)).first()).toBeVisible({ timeout: 15_000 });
-    await shell.getByLabel('Editar costo de envío manualmente').check({ force: true });
-    const input = shell.locator('#manual-shipping-price').filter({ visible: true }).first();
-    await input.fill('12000');
-    await input.blur();
+    await setManualShipping(shell, 12000);
     await goToCobro(page, shell);
     await expect(summaryShipping(shell)).toContainText(money(12000));
   });
@@ -121,11 +121,8 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     const shell = await openScheduled(page);
     await pickPedido(shell, E2E.methods.free);
     await pickCustomer(page, shell, E2E.customerWithAddress);
-    await expect(shell.locator('[data-testid="pos-free-shipping-label"]').filter({ visible: true })).toBeVisible({ timeout: 15_000 });
-    await shell.getByLabel('Editar costo de envío manualmente').check({ force: true });
-    const input = shell.locator('#manual-shipping-price').filter({ visible: true }).first();
-    await input.fill('5000');
-    await input.blur();
+    await expect(await freeShippingLabel(shell)).toBeVisible({ timeout: 15_000 });
+    await setManualShipping(shell, 5000);
     await goToCobro(page, shell);
     await expect(summaryShipping(shell)).toContainText(money(5000));
   });
@@ -134,7 +131,7 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     const shell = await openScheduled(page);
     await pickPedido(shell, E2E.methods.distance);
     await pickCustomer(page, shell, E2E.customerWithAddress);
-    const amount = shell.locator('.cost-row-amount').filter({ visible: true }).first();
+    const amount = await shippingCostAmount(shell);
     await expect(amount).toBeVisible({ timeout: 20_000 });
     await expect(amount).not.toHaveText(money(0));
     await goToCobro(page, shell);
@@ -145,11 +142,8 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     const shell = await openScheduled(page);
     await pickPedido(shell, E2E.methods.distance);
     await pickCustomer(page, shell, E2E.customerWithAddress);
-    await expect(shell.locator('.cost-row-amount').filter({ visible: true }).first()).toBeVisible({ timeout: 20_000 });
-    await shell.getByLabel('Editar costo de envío manualmente').check({ force: true });
-    const input = shell.locator('#manual-shipping-price').filter({ visible: true }).first();
-    await input.fill('9000');
-    await input.blur();
+    await expect(await shippingCostAmount(shell)).toBeVisible({ timeout: 20_000 });
+    await setManualShipping(shell, 9000);
     await goToCobro(page, shell);
     await expect(summaryShipping(shell)).toContainText(money(9000));
   });

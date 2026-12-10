@@ -28,7 +28,7 @@ import {
  */
 
 test.use({ ignoreHTTPSErrors: true });
-test.describe.configure({ mode: 'serial' });
+test.describe.configure({ mode: 'default' });
 
 for (const industry of ['retail', 'service'] as Industry[]) {
   test.describe(`POS · ${industry} con ajuste de programados encendido`, () => {

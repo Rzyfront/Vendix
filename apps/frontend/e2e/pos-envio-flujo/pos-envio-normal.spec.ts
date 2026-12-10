@@ -9,12 +9,20 @@ import {
   login,
   money,
   openCheckout,
+  openPedido,
   openPosWithProduct,
   pickCustomer,
   pickPedido,
   pedidoList,
   section,
   seedLocal,
+  customerCoords,
+  chargeCash,
+  dismissConfirmation,
+  orderShippingAudit,
+  shippingCostAmount,
+  freeShippingLabel,
+  setManualShipping,
   summaryShipping,
 } from './helpers';
 
@@ -31,7 +39,7 @@ import {
  */
 
 test.use({ ignoreHTTPSErrors: true });
-test.describe.configure({ mode: 'serial' });
+test.describe.configure({ mode: 'default' });
 
 const INDUSTRY = (process.env.E2E_INDUSTRY ?? 'retail') as 'retail' | 'service' | 'manufacturing';
 
@@ -75,6 +83,7 @@ test.describe(`POS · venta normal · ${INDUSTRY}`, () => {
   test('N2 recoger en tienda: método pickup en la lista, sin dirección', async ({ page }) => {
     await openPosWithProduct(page);
     const shell = await openCheckout(page);
+    await openPedido(shell);
     await expect(pedidoList(shell).getByRole('radio', { name: new RegExp(E2E.methods.pickup) })).toBeVisible();
     await pickPedido(shell, new RegExp(E2E.methods.pickup));
     await expect(shell.locator('[data-section="envio"]')).toHaveCount(0);
@@ -97,62 +106,70 @@ test.describe(`POS · venta normal · ${INDUSTRY}`, () => {
   test('N4 domicilio tarifa fija con precio a mano', async ({ page }) => {
     const shell = await toDelivery(page, E2E.methods.fixed, E2E.customerWithAddress);
     await expect(shell.getByText(money(E2E.fixedPrice)).first()).toBeVisible({ timeout: 15_000 });
-    await shell.getByLabel('Editar costo de envío manualmente').check({ force: true });
-    const input = shell.locator('#manual-shipping-price').filter({ visible: true }).first();
-    await input.fill('12000');
-    await input.blur();
+    await setManualShipping(shell, 12000);
     await goToCobro(page, shell);
     await expect(summaryShipping(shell)).toContainText(money(12000));
   });
 
   test('N5 domicilio gratis: «Envío gratis» y $0', async ({ page }) => {
     const shell = await toDelivery(page, E2E.methods.free, E2E.customerWithAddress);
-    await expect(shell.locator('[data-testid="pos-free-shipping-label"]').filter({ visible: true })).toBeVisible({ timeout: 15_000 });
+    await expect(await freeShippingLabel(shell)).toBeVisible({ timeout: 15_000 });
     await goToCobro(page, shell);
     await expect(freeShippingSummary(shell)).toHaveText('Envío gratis');
   });
 
   test('N6 domicilio gratis con precio a mano', async ({ page }) => {
     const shell = await toDelivery(page, E2E.methods.free, E2E.customerWithAddress);
-    await expect(shell.locator('[data-testid="pos-free-shipping-label"]').filter({ visible: true })).toBeVisible({ timeout: 15_000 });
-    await shell.getByLabel('Editar costo de envío manualmente').check({ force: true });
-    const input = shell.locator('#manual-shipping-price').filter({ visible: true }).first();
-    await input.fill('5000');
-    await input.blur();
+    await expect(await freeShippingLabel(shell)).toBeVisible({ timeout: 15_000 });
+    await setManualShipping(shell, 5000);
     await goToCobro(page, shell);
     await expect(summaryShipping(shell)).toContainText(money(5000));
     await expect(freeShippingSummary(shell)).toHaveCount(0);
   });
 
-  test('N7 por distancia calculada: cliente con coordenadas cotiza > $0', async ({ page }) => {
+  test('N7 por distancia calculada: cliente con coordenadas cotiza > $0 y no se pisa su ubicación', async ({ page }) => {
+    const geo = watchGeocoding(page);
     const shell = await toDelivery(page, E2E.methods.distance, E2E.customerWithAddress);
-    const amount = shell.locator('.cost-row-amount').filter({ visible: true }).first();
+    const amount = await shippingCostAmount(shell);
     await expect(amount).toBeVisible({ timeout: 20_000 });
     await expect(amount).not.toHaveText(money(0));
     await goToCobro(page, shell);
     await expect(summaryShipping(shell)).not.toContainText(money(0));
+    await page.waitForTimeout(1_500);
+    // La dirección ya tenía coordenadas (punto guardado): se cotiza con ellas,
+    // sin geocodificar ni reescribirlas en la libreta del cliente.
+    expect(customerCoords(E2E.customerWithAddress), 'coordenadas guardadas intactas').toBe(E2E.withAddressCoords);
+    expect(geo, 'dirección con coordenadas no se geocodifica').toEqual([]);
   });
 
-  test('N8 por distancia sin coordenadas: sigue exigiendo punto en el mapa', async ({ page }) => {
+  test('N8 por distancia sin coordenadas: geocodifica la dirección y cotiza por km', async ({ page }) => {
+    const geo = watchGeocoding(page);
     const shell = await toDelivery(page, E2E.methods.distance, E2E.customerNoCoords);
-    // Sin dirección guardada: el motor pide la dirección; con dirección sin
-    // coordenadas pide el punto. En ambos casos no se cobra a ciegas.
+    const amount = await shippingCostAmount(shell);
+    await expect(amount).toBeVisible({ timeout: 20_000 });
+    await expect(amount).not.toHaveText(money(0));
+    expect(geo.length, 'método por distancia sí geocodifica').toBeGreaterThan(0);
+  });
+
+  test('N8b por distancia y el mapa no ubica la dirección: exige marcar el punto', async ({ page }) => {
+    seedLocal({ industry: INDUSTRY, scheduled: false }); // N8 guarda coords: vuelve a «sin coordenadas».
+    // Geocodificador sin resultado (dirección que no se puede ubicar).
+    await page.route('**/ecommerce/geocoding/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: { lat: null, lng: null } }) }),
+    );
+    const shell = await toDelivery(page, E2E.methods.distance, E2E.customerNoCoords);
+    await openPedido(shell);
     await expect(
-      shell
-        .getByText(/Marca la ubicación|No pudimos ubicar la dirección|Ubicación en el mapa|dirección/i)
-        .filter({ visible: true })
-        .first(),
-    ).toBeVisible({ timeout: 15_000 });
+      shell.getByText(/Marca la ubicación|No pudimos ubicar la dirección en el mapa/).filter({ visible: true }).first(),
+    ).toBeVisible({ timeout: 20_000 });
+    await expect(section(shell, 'cobro')).not.toHaveClass(/cs--open/);
   });
 
   test('N9 por distancia con precio a mano', async ({ page }) => {
     const shell = await toDelivery(page, E2E.methods.distance, E2E.customerWithAddress);
-    const amount = shell.locator('.cost-row-amount').filter({ visible: true }).first();
+    const amount = await shippingCostAmount(shell);
     await expect(amount).toBeVisible({ timeout: 20_000 });
-    await shell.getByLabel('Editar costo de envío manualmente').check({ force: true });
-    const input = shell.locator('#manual-shipping-price').filter({ visible: true }).first();
-    await input.fill('9000');
-    await input.blur();
+    await setManualShipping(shell, 9000);
     await goToCobro(page, shell);
     await expect(summaryShipping(shell)).toContainText(money(9000));
   });
@@ -194,14 +211,37 @@ test.describe(`POS · venta normal · ${INDUSTRY}`, () => {
   test('N12 ir y volver con precio a mano: se conserva al volver a Cobro', async ({ page }) => {
     const shell = await toDelivery(page, E2E.methods.fixed, E2E.customerWithAddress);
     await expect(shell.getByText(money(E2E.fixedPrice)).first()).toBeVisible({ timeout: 15_000 });
-    await shell.getByLabel('Editar costo de envío manualmente').check({ force: true });
-    const input = shell.locator('#manual-shipping-price').filter({ visible: true }).first();
-    await input.fill('12000');
-    await input.blur();
+    await setManualShipping(shell, 12000);
     await goToCobro(page, shell);
     await expect(summaryShipping(shell)).toContainText(money(12000));
     await editSection(shell, 'Pedido');
     await goToCobro(page, shell);
     await expect(summaryShipping(shell)).toContainText(money(12000));
+  });
+
+  test('N13 cobrar con precio a mano: orden con ese envío y auditoría de quién lo puso', async ({ page }) => {
+    const shell = await toDelivery(page, E2E.methods.fixed, E2E.customerWithAddress);
+    await setManualShipping(shell, 12000);
+    await goToCobro(page, shell);
+    await expect(summaryShipping(shell)).toContainText(money(12000));
+    const orderNumber = await chargeCash(page, shell);
+    expect(orderNumber, 'la confirmación muestra el número de orden').not.toBeNull();
+    const audit = orderShippingAudit(orderNumber!);
+    expect(audit.shippingCost).toBe(12000);
+    expect(audit.overrideEvents, 'evento shipping_price_overridden').toBe(1);
+    expect(audit.actorUserId, 'queda registrado quién lo puso').not.toBe('');
+    await dismissConfirmation(page);
+  });
+
+  test('N14 cobrar con tarifa fija calculada: sin evento de precio manual', async ({ page }) => {
+    const shell = await toDelivery(page, E2E.methods.fixed, E2E.customerWithAddress);
+    await goToCobro(page, shell);
+    await expect(summaryShipping(shell)).toContainText(money(E2E.fixedPrice));
+    const orderNumber = await chargeCash(page, shell);
+    expect(orderNumber).not.toBeNull();
+    const audit = orderShippingAudit(orderNumber!);
+    expect(audit.shippingCost).toBe(E2E.fixedPrice);
+    expect(audit.overrideEvents).toBe(0);
+    await dismissConfirmation(page);
   });
 });
