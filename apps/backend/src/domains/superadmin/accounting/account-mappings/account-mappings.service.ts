@@ -4,6 +4,7 @@ import { PlatformOrgService } from '../../../../common/services/platform-org.ser
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
   DEFAULT_ACCOUNT_MAPPINGS,
+  mappingAccountStatus,
 } from '../../../store/accounting/account-mappings/account-mapping.service';
 
 type MappingSource = 'organization' | 'default';
@@ -128,13 +129,35 @@ export class AccountMappingsService {
         accounting_entity_id: ctx.accounting_entity_id,
         organization_id: ctx.organization_id,
       },
-      select: { id: true, code: true, name: true },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        is_active: true,
+        accepts_entries: true,
+      },
     });
 
     if (!account) {
       throw new VendixHttpException(
         ErrorCodes.ACC_FIND_001,
         `Account with id ${account_id} not found in the platform chart of accounts`,
+      );
+    }
+
+    // C1 (r7 H4): same rule as the store mapping — SaaS entries read this
+    // mapping, so a grouping or inactive account would leave them unposted.
+    const status = mappingAccountStatus(account);
+    if (status === 'inactive') {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_MAPPING_001,
+        `No se guardó el cambio. La cuenta ${account.code} ${account.name} está inactiva. Elige una cuenta auxiliar activa del plan de cuentas.`,
+      );
+    }
+    if (status === 'not_postable') {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_MAPPING_001,
+        `No se guardó el cambio. La cuenta ${account.code} ${account.name} es de agrupación y no acepta movimientos. Elige una cuenta auxiliar activa del plan de cuentas.`,
       );
     }
 
