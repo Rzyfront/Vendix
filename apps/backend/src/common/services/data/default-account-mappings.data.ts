@@ -1031,7 +1031,7 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     description: 'Caja Compensación por Pagar',
   },
   'payroll.approved.advance_deduction': {
-    code: '145005',
+    code: '133015',
     description: 'Descuento Anticipos Empleados',
   },
   // Cash Register

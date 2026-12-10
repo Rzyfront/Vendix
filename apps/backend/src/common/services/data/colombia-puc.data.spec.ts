@@ -249,6 +249,30 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     expect(sql).toMatch(/WHEN leaf\.code = kd\.code THEN 0/);
   });
 
+  it('r3 H1: receivables and advances never default to group 14 (Inventarios)', () => {
+    const inInventory = Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
+      .filter(([key]) => /advance|receivable/.test(key))
+      .filter(([, def]) => def.code.startsWith('14'))
+      .map(([key, def]) => `${key} -> ${def.code}`);
+    expect(inInventory).toEqual([]);
+    // An advance to an employee is a receivable of group 13 (1330 Anticipos y
+    // Avances -> 133015 A Trabajadores), not inventory.
+    expect(DEFAULT_ACCOUNT_MAPPINGS['payroll.approved.advance_deduction'].code).toBe('133015');
+    expect(puc.get('133015')?.parent_code).toBe('1330');
+    expect(moves).toContainEqual({
+      key: 'payroll.approved.advance_deduction',
+      old_code: '1450',
+      new_code: '133015',
+    });
+    expect(sql).not.toMatch(/'145005'/);
+  });
+
+  it('r3 H7: step 3 prefers the "XX95 otros" child over a specific auxiliary', () => {
+    expect(sql).toMatch(/WHEN leaf\.code = kd\.code THEN 0/);
+    expect(sql).toMatch(/WHEN leaf\.code = cur\.code \|\| '95' THEN 1/);
+    expect(sql).toMatch(/WHEN leaf\.code = pl\.leaf_code THEN 2/);
+  });
+
   it('never touches posted entries nor deletes data', () => {
     const statements = sql
       .split('\n')

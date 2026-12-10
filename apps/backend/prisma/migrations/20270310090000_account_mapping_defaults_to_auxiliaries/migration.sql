@@ -25,8 +25,10 @@
 --      grouping account (still unusable for movements) move, within that same
 --      parent (same parent = same intent), to the current default of their
 --      own key when it hangs from it (e.g. ReteICA on 1355 -> 135517), else
---      to the canonical auxiliary of the parent (e.g. 1110 -> 111005), else
---      to its existing "XX95" / "XX05" child. If the entity has
+--      to its existing "XX95 otros" child (conservative: it does not pick a
+--      specific concept the merchant did not choose, e.g. 5105 -> 510595, not
+--      510506 Sueldos), else to the canonical auxiliary of the parent (e.g.
+--      1110 -> 111005), else to its existing "XX05" child. If the entity has
 --      no postable child the row is left as is (the Mapeos screen flags it).
 --   Rows without accounting entity (organization rows, accounting_entity_id
 --   IS NULL) are covered too, as in 20260719170000_seed_puc_133005: steps 1a/1b
@@ -81,11 +83,11 @@ FROM (VALUES
   ('111005', 'Moneda Nacional', 'asset', 'debit', '1110'),
   ('130505', 'Clientes Nacionales', 'asset', 'debit', '1305'),
   ('132005', 'Vinculados Económicos Nacionales', 'asset', 'debit', '1320'),
+  ('133015', 'A Trabajadores', 'asset', 'debit', '1330'),
   ('135510', 'Retención en la Fuente a Favor', 'asset', 'debit', '1355'),
   ('136595', 'Otras Cuentas por Cobrar a Trabajadores', 'asset', 'debit', '1365'),
   ('138005', 'Deudores Varios', 'asset', 'debit', '1380'),
   ('143505', 'Mercancías en Existencia', 'asset', 'debit', '1435'),
-  ('145005', 'Anticipos y Avances a Empleados', 'asset', 'debit', '1450'),
   ('152005', 'Maquinaria y Equipo Industrial', 'asset', 'debit', '1520'),
   ('159210', 'Maquinaria y Equipo', 'asset', 'credit', '1592'),
   ('220505', 'Proveedores Nacionales', 'liability', 'credit', '2205'),
@@ -220,7 +222,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('purchase_order.received.inventory', '1435', '143505'),
     ('stock_transfer.completed.inventory_destination', '1435', '143505'),
     ('stock_transfer.completed.inventory_origin', '1435', '143505'),
-    ('payroll.approved.advance_deduction', '1450', '145005'),
+    ('payroll.approved.advance_deduction', '1450', '133015'),
     ('disposal.fixed_asset.asset_cost', '1520', '152005'),
     ('depreciation.monthly.accumulated_depreciation', '1592', '159210'),
     ('disposal.fixed_asset.accumulated_depreciation', '1592', '159210'),
@@ -378,8 +380,8 @@ WHERE m.id = t.mapping_id;
 -- 3. Mappings customised to another grouping account: first the CURRENT
 --    default of the mapping's own key when it hangs from that same grouping
 --    (e.g. a ReteICA key customised to 1355 -> its own default 135517, not the
---    generic 135510), else the canonical auxiliary of the parent, else its
---    existing XX95 / XX05 child.
+--    generic 135510), else its existing "XX95 otros" child, else the canonical
+--    auxiliary of the parent, else its existing XX05 child.
 WITH key_default(mapping_key, code) AS (
   VALUES
     ('ap.payment.accounts_payable', '220505'),
@@ -492,7 +494,7 @@ WITH key_default(mapping_key, code) AS (
     ('payment.received.tip_payable', '238005'),
     ('payment.received.vat_payable', '240802'),
     ('payment.received.wompi', '111005'),
-    ('payroll.approved.advance_deduction', '145005'),
+    ('payroll.approved.advance_deduction', '133015'),
     ('payroll.approved.arl_expense', '510570'),
     ('payroll.approved.arl_expense.administrative', '510570'),
     ('payroll.approved.arl_expense.operational', '720570'),
@@ -648,7 +650,6 @@ WITH key_default(mapping_key, code) AS (
     ('1355', '135510'),
     ('1365', '136595'),
     ('1435', '143505'),
-    ('1450', '145005'),
     ('1520', '152005'),
     ('1592', '159210'),
     ('2205', '220505'),
@@ -689,8 +690,8 @@ WITH key_default(mapping_key, code) AS (
   SELECT m.id AS mapping_id, leaf.id AS leaf_id,
          CASE
            WHEN leaf.code = kd.code THEN 0
-           WHEN leaf.code = pl.leaf_code THEN 1
-           WHEN leaf.code = cur.code || '95' THEN 2
+           WHEN leaf.code = cur.code || '95' THEN 1
+           WHEN leaf.code = pl.leaf_code THEN 2
            ELSE 3
          END AS rank
   FROM accounting_account_mappings m
