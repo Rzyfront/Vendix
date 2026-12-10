@@ -1,4 +1,5 @@
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { DIAN_HABILITATION_PREFIX } from '../dian-config/habilitation-numbering.util';
 
 /**
  * Regla 1 de Rafael: cada tienda tiene SIEMPRE su propia numeración. Un prefijo
@@ -15,6 +16,11 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
  * abierta) o CONSUMIDA (ya numeró ante la DIAN, aunque esté archivada o
  * vencida). Una fila sin tienda ni asignaciones no es de «otra tienda». Los
  * datos existentes no se tocan: esto solo juzga altas y cambios manuales.
+ *
+ * Excepción: el prefijo de habilitación (`SETP`). La DIAN reparte ese mismo
+ * rango de pruebas a TODO contribuyente, así que dos tiendas con NIT distinto lo
+ * tienen legítimamente; el cruce de rangos por NIT lo sigue vigilando
+ * `assertNoCrossTenantNumberingOverlap`.
  */
 export interface StorePrefixOwnershipInput {
   organization_id: number;
@@ -48,6 +54,8 @@ export async function assertPrefixNotUsedByOtherStore(
   client: any,
   input: StorePrefixOwnershipInput,
 ): Promise<void> {
+  if (input.prefix?.trim().toUpperCase() === DIAN_HABILITATION_PREFIX) return;
+
   const owners = new Set(input.owner_store_ids);
   const now = input.now ?? new Date();
 

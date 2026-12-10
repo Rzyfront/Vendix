@@ -1,3 +1,5 @@
+import { DIAN_HABILITACION_PREFIX } from '../../../../common/interfaces/fiscal-status.interface';
+
 /**
  * ¿Esta numeración es la de PRUEBA que la DIAN reparte para habilitarse, o es
  * numeración de PRODUCCIÓN con la que se factura de verdad?
@@ -49,6 +51,15 @@
  * volver a copiarlos: un literal copiado es un literal que alguien corrige en un
  * solo sitio.
  */
+
+/**
+ * Prefijo del rango de habilitación, igual para todo contribuyente. Es el mismo
+ * valor que `DIAN_HABILITACION_PREFIX` (`common/interfaces/fiscal-status`); se
+ * re-exporta aquí para que los módulos de numeración lo tomen junto a los demás
+ * datos de habilitación en vez de teclear `'SETP'`. No sirve para decidir si una
+ * fila es de pruebas (ver arriba): solo para reglas que miran el prefijo.
+ */
+export const DIAN_HABILITATION_PREFIX = DIAN_HABILITACION_PREFIX;
 
 /** Número de la resolución de habilitación, igual para todo contribuyente. */
 export const DIAN_HABILITATION_RESOLUTION_NUMBER = '18760000001';
