@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import {
   CreditNoteBalanceService,
+  CreditedLine,
   LIVE_REFUND_CREDIT_NOTE_WHERE,
 } from '../../../invoicing/credit-notes/credit-note-balance.service';
 import {
@@ -35,19 +36,15 @@ import {
 // (idéntico al techo del paso 1); se reutiliza en vez de replicarlo.
 const NC_SUGGESTIBLE_STATES: readonly string[] = REFUND_LEDGER_STATES;
 
-/**
- * Estados de una NC ligada cuyo crédito ya está dentro del saldo acreditado
- * (validada, enviada o aceptada): se descuenta del crédito libre para que no
- * cubra dos veces a otro reembolso.
- */
-const LINKED_CONSUMING_STATUSES: ReadonlySet<string> = new Set([
-  'validated',
-  'sent',
-  'accepted',
-]);
-
 /** Tolerancia de cantidades decimales (`Decimal(12,4)`). */
 const QTY_EPSILON = 1e-6;
+
+/**
+ * Tolerancia de montos (`Decimal(12,2)`): absorbe el redondeo a centavos de
+ * las líneas efectivas de la factura y de las NC al pasar de monto a
+ * cantidad equivalente.
+ */
+const AMOUNT_EPSILON = 0.05;
 
 type AcceptedSalesInvoice = {
   id: number;
@@ -56,13 +53,40 @@ type AcceptedSalesInvoice = {
     id: number;
     product_id: number | null;
     product_variant_id: number | null;
-    financial_source_line: { source_order_item_id: number | null } | null;
+    financial_source_line: {
+      source_order_item_id: number | null;
+      kind: string;
+    } | null;
   }>;
 };
 
+/** Crédito aún libre de una línea: cantidad y monto, más lo facturado. */
+type FreeCredit = {
+  qty: number;
+  amount: number;
+  invoiced_qty: number;
+  invoiced_amount: number;
+};
+
+/** Crédito libre del envío facturado (solo monto). */
+type FreeShippingCredit = { invoiced_amount: number; amount: number };
+
 type FiscalCredit = {
   fully_credited: boolean;
+  /** Lo acreditado por línea de la orden (lo que muestra la cobertura). */
   by_line: Map<number, { qty: number; amount: number }>;
+  /**
+   * Lo acreditado que NO consume ninguna NC ligada a un reembolso de la
+   * orden: el crédito que cubre a los reembolsos sin NC propia.
+   */
+  free_by_line: Map<number, FreeCredit>;
+  /** `null` si la factura no tiene línea de envío identificable. */
+  free_shipping: FreeShippingCredit | null;
+  /**
+   * Reembolsos de la orden con una NC ligada que YA acredita (mismo
+   * `noteConsumesCredit` de la guarda), en cualquier estado de trámite.
+   */
+  linked_refund_ids: Set<number>;
 };
 
 type PendingRefund = {
@@ -272,11 +296,20 @@ export class RefundCoverageService {
       }
     }
 
-    const fe = await this.findAcceptedSalesInvoice(order_id);
+    // Sin reembolsos con dinero comprometido no hay nada que cruzar contra
+    // la factura: se evita leerla junto con todas sus NC en cada detalle.
+    const fe =
+      refunds.length > 0 ? await this.findAcceptedSalesInvoice(order_id) : null;
     // Cobertura fiscal: TODA NC vigente de la factura (ligada o no a un
     // reembolso), con el mismo cálculo que la guarda anti-exceso. Si el
     // saldo no se puede leer, degrada al puente (sólo NC ligadas aceptadas).
-    const fiscal = fe ? await this.readFiscalCredit(fe, order_items) : null;
+    const fiscal = fe
+      ? await this.readFiscalCredit(
+          fe,
+          order_items,
+          new Set(refunds.map((r) => r.id)),
+        )
+      : null;
     const covered_by_line = fiscal?.by_line ?? bridge_covered_by_line;
 
     const lines: RefundCoverageLine[] = order_items.map((oi) => {
@@ -304,15 +337,7 @@ export class RefundCoverageService {
       { refunded_qty: 0, refunded_amount: 0, nc_covered_qty: 0, nc_covered_amount: 0 },
     );
 
-    const pending = fe
-      ? await this.resolvePendingRefunds(
-          refunds,
-          lines,
-          bridge_rows,
-          refund_item_order_item,
-          fiscal?.fully_credited ?? false,
-        )
-      : [];
+    const pending = fe ? await this.resolvePendingRefunds(refunds, fiscal) : [];
     const fe_notice = fe ? this.buildFeNotice(fe, pending) : null;
 
     return {
@@ -346,7 +371,9 @@ export class RefundCoverageService {
             id: true,
             product_id: true,
             product_variant_id: true,
-            financial_source_line: { select: { source_order_item_id: true } },
+            financial_source_line: {
+              select: { source_order_item_id: true, kind: true },
+            },
           },
         },
       },
@@ -372,23 +399,76 @@ export class RefundCoverageService {
       product_id: number | null;
       product_variant_id: number | null;
     }>,
+    order_refund_ids: ReadonlySet<number>,
   ): Promise<FiscalCredit | null> {
     try {
       const credited = await this.creditNoteBalance.credited(fe.id);
-      const by_line = new Map<number, { qty: number; amount: number }>();
+
+      // Línea de factura → línea de la orden (o envío).
+      const target = new Map<number, number | 'shipping'>();
       for (const item of fe.invoice_items) {
-        const line = credited.lines.get(item.id);
-        if (!line) continue;
+        if (item.financial_source_line?.kind === 'shipping') {
+          target.set(item.id, 'shipping');
+          continue;
+        }
         const order_item_id = item.financial_source_line
           ? item.financial_source_line.source_order_item_id
           : this.matchLegacyOrderItem(item, order_items);
-        if (order_item_id == null) continue;
-        const acc = by_line.get(order_item_id) ?? { qty: 0, amount: 0 };
-        acc.qty += line.credited_quantity.toNumber();
-        acc.amount += line.credited_total.toNumber();
-        by_line.set(order_item_id, acc);
+        if (order_item_id != null) target.set(item.id, order_item_id);
       }
-      return { fully_credited: credited.fully_credited, by_line };
+
+      const by_line = new Map<number, { qty: number; amount: number }>();
+      const free_by_line = new Map<number, FreeCredit>();
+      let free_shipping: FreeShippingCredit | null = null;
+      for (const [invoice_item_id, line] of credited.lines) {
+        const to = target.get(invoice_item_id);
+        if (to == null) continue;
+        if (to === 'shipping') {
+          free_shipping = {
+            invoiced_amount:
+              (free_shipping?.invoiced_amount ?? 0) + line.invoiced_total.toNumber(),
+            amount: (free_shipping?.amount ?? 0) + line.credited_total.toNumber(),
+          };
+          continue;
+        }
+        const shown = by_line.get(to) ?? { qty: 0, amount: 0 };
+        shown.qty += line.credited_quantity.toNumber();
+        shown.amount += line.credited_total.toNumber();
+        by_line.set(to, shown);
+        const free = free_by_line.get(to) ?? this.emptyFree();
+        this.addFree(free, line);
+        free_by_line.set(to, free);
+      }
+
+      // Lo que acredita cada NC ligada a un reembolso de esta orden sale del
+      // crédito libre: ya cubre a SU reembolso, no puede cubrir a otro.
+      const linked_refund_ids = new Set<number>();
+      for (const note of credited.notes) {
+        if (note.refund_id == null || !order_refund_ids.has(note.refund_id)) {
+          continue;
+        }
+        linked_refund_ids.add(note.refund_id);
+        for (const [invoice_item_id, consumed] of note.lines) {
+          const to = target.get(invoice_item_id);
+          if (to == null) continue;
+          if (to === 'shipping') {
+            if (free_shipping) free_shipping.amount -= consumed.total.toNumber();
+            continue;
+          }
+          const free = free_by_line.get(to);
+          if (!free) continue;
+          free.qty -= consumed.quantity.toNumber();
+          free.amount -= consumed.total.toNumber();
+        }
+      }
+
+      return {
+        fully_credited: credited.fully_credited,
+        by_line,
+        free_by_line,
+        free_shipping,
+        linked_refund_ids,
+      };
     } catch (error) {
       this.logger.warn(
         `Refund coverage: could not read credited balance of invoice #${fe.id}: ${
@@ -397,6 +477,34 @@ export class RefundCoverageService {
       );
       return null;
     }
+  }
+
+  private emptyFree(): FreeCredit {
+    return { qty: 0, amount: 0, invoiced_qty: 0, invoiced_amount: 0 };
+  }
+
+  private addFree(free: FreeCredit, line: CreditedLine): void {
+    free.qty += line.credited_quantity.toNumber();
+    free.amount += line.credited_total.toNumber();
+    free.invoiced_qty += line.invoiced_quantity.toNumber();
+    free.invoiced_amount += line.invoiced_total.toNumber();
+  }
+
+  /**
+   * Cantidad que el crédito libre cubre de verdad: la menor entre la
+   * cantidad acreditada y la cantidad EQUIVALENTE a lo acreditado por valor
+   * (una NC «por valor» de $500 sobre 1 unidad de $1.000 cubre media
+   * unidad, no una entera).
+   */
+  private coverableQty(free: FreeCredit): number {
+    const qty = Math.max(free.qty, 0);
+    if (free.invoiced_amount <= AMOUNT_EPSILON || free.invoiced_qty <= 0) {
+      return qty;
+    }
+    const by_value =
+      (Math.max(free.amount, 0) + AMOUNT_EPSILON) / free.invoiced_amount *
+      free.invoiced_qty;
+    return Math.min(qty, by_value);
   }
 
   private matchLegacyOrderItem(
@@ -421,30 +529,31 @@ export class RefundCoverageService {
    * la sugerencia por reembolso del detalle de la orden).
    *
    * - Factura totalmente acreditada por NC vigentes → nada pendiente.
-   * - Reembolso con NC viva ligada (`invoices.refund_id`, mismo criterio
-   *   que `resolveRefundLink` usa para impedir una segunda NC) → cubierto.
-   * - El resto se cubre con lo acreditado por línea que NO está ligado a
-   *   otro reembolso (NC emitida desde Facturación/Notas o a mano),
-   *   repartido del reembolso más antiguo al más nuevo. Lo que quede sin
-   *   cubrir es el remanente pendiente.
+   * - Reembolso con NC ligada (`invoices.refund_id`) viva — mismo criterio
+   *   que `resolveRefundLink` usa para impedir una segunda NC — o que ya
+   *   acredita según el saldo → cubierto.
+   * - El resto se cubre con el crédito libre (lo acreditado que no consume
+   *   ninguna NC ligada: NC emitida desde Facturación/Notas o a mano), por
+   *   cantidad Y por valor, repartido del reembolso más antiguo al más
+   *   nuevo; el envío reembolsado se cruza contra la línea de envío de la
+   *   factura. Lo que quede sin cubrir es el remanente pendiente.
+   * - Sin saldo legible (`fiscal` nulo) no hay crédito libre conocido: solo
+   *   cuentan las NC ligadas vivas.
    */
   private async resolvePendingRefunds(
     refunds: Array<{
       id: number;
       state: string;
       shipping_refund: Prisma.Decimal | null;
-      refund_items: Array<{ id: number; order_item_id: number; quantity: number }>;
+      refund_items: Array<{
+        id: number;
+        order_item_id: number;
+        quantity: number;
+      }>;
     }>,
-    lines: RefundCoverageLine[],
-    bridge_rows: Array<{
-      refund_item_id: number;
-      covered_qty: number;
-      credit_note: { status: string };
-    }>,
-    refund_item_order_item: Map<number, number>,
-    fully_credited: boolean,
+    fiscal: FiscalCredit | null,
   ): Promise<PendingRefund[]> {
-    if (fully_credited) return [];
+    if (fiscal?.fully_credited) return [];
     const suggestible = refunds.filter((r) =>
       (NC_SUGGESTIBLE_STATES as readonly string[]).includes(r.state),
     );
@@ -458,45 +567,53 @@ export class RefundCoverageService {
       },
       select: { refund_id: true },
     });
-    const linked_ids = new Set(
-      linked.map((row) => row.refund_id).filter((id): id is number => id != null),
-    );
-
-    // Lo acreditado por línea menos lo que ya consumen las NC ligadas a su
-    // propio reembolso: el resto es crédito libre para los no ligados.
-    const pool = new Map<number, number>();
-    for (const line of lines) pool.set(line.order_item_id, line.nc_covered_qty);
-    for (const row of bridge_rows) {
-      if (!LINKED_CONSUMING_STATUSES.has(row.credit_note.status)) continue;
-      const order_item_id = refund_item_order_item.get(row.refund_item_id);
-      if (order_item_id == null) continue;
-      pool.set(
-        order_item_id,
-        Math.max((pool.get(order_item_id) ?? 0) - row.covered_qty, 0),
-      );
+    const linked_ids = new Set<number>(fiscal?.linked_refund_ids ?? []);
+    for (const row of linked) {
+      if (row.refund_id != null) linked_ids.add(row.refund_id);
     }
+
+    const pool = new Map<number, FreeCredit>();
+    for (const [order_item_id, free] of fiscal?.free_by_line ?? []) {
+      pool.set(order_item_id, { ...free });
+    }
+    const shipping = fiscal?.free_shipping
+      ? { ...fiscal.free_shipping }
+      : null;
 
     const pending: PendingRefund[] = [];
     for (const refund of [...suggestible].sort((a, b) => a.id - b.id)) {
       if (linked_ids.has(refund.id)) continue;
       const items = refund.refund_items.filter((ri) => Number(ri.quantity) > 0);
-      if (items.length === 0) {
-        // Reembolso sólo de envío: sin líneas que cruzar, queda pendiente
-        // mientras la factura tenga saldo acreditable.
-        if (Number(refund.shipping_refund ?? 0) > 0) {
-          pending.push({ refund_id: refund.id, uncovered_order_item_ids: [] });
-        }
-        continue;
-      }
       const uncovered = new Set<number>();
       for (const ri of items) {
-        const available = pool.get(ri.order_item_id) ?? 0;
         const qty = Number(ri.quantity);
-        const take = Math.min(available, qty);
-        pool.set(ri.order_item_id, available - take);
+        const free = pool.get(ri.order_item_id);
+        const take = free ? Math.min(this.coverableQty(free), qty) : 0;
+        if (free && take > 0) {
+          // Consume en las dos dimensiones, en proporción a lo cubierto.
+          const ratio = free.invoiced_qty > 0 ? take / free.invoiced_qty : 0;
+          free.qty -= take;
+          free.amount -= ratio * free.invoiced_amount;
+        }
         if (qty - take > QTY_EPSILON) uncovered.add(ri.order_item_id);
       }
-      if (uncovered.size > 0) {
+      const shipping_refund = Number(refund.shipping_refund ?? 0);
+      let shipping_uncovered = false;
+      if (shipping_refund > 0) {
+        if (shipping) {
+          // Lo reembolsado de envío nunca supera lo facturado de envío.
+          const need = Math.min(shipping_refund, shipping.invoiced_amount);
+          const take = Math.min(Math.max(shipping.amount, 0), need);
+          shipping.amount -= take;
+          shipping_uncovered = need - take > AMOUNT_EPSILON;
+        } else {
+          // Factura sin línea de envío identificable: un reembolso SOLO de
+          // envío queda pendiente mientras la factura tenga saldo; en uno
+          // mixto mandan sus líneas.
+          shipping_uncovered = items.length === 0;
+        }
+      }
+      if (uncovered.size > 0 || shipping_uncovered) {
         pending.push({
           refund_id: refund.id,
           uncovered_order_item_ids: [...uncovered],

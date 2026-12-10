@@ -371,6 +371,45 @@ describe('CreditNoteBalanceService', () => {
       expect(harness.tx.invoices.findMany).toHaveBeenCalled();
     });
 
+    it('desglosa lo acreditado por NC con su reembolso ligado, con el mismo criterio de NC vigente', async () => {
+      const linkedPending = note({
+        id: 94,
+        refund_id: 77,
+        status: 'rejected',
+        transmission_status: 'rejected',
+      });
+      const rejected = note({ id: 95, refund_id: 78, status: 'rejected', transmission_status: 'rejected' });
+      const harness = createHarness({
+        notes: [linkedPending, rejected],
+        ledgers: [
+          {
+            source_id: rejected.id,
+            transmission_status: 'rejected',
+            dian_status: 'rejected',
+            sent_at: NOW,
+            accepted_at: null,
+            rejected_at: NOW,
+          },
+        ],
+      });
+
+      const result = await runInStoreContext(() => harness.service.credited(PARENT_ID));
+
+      // La rechazada NO definitiva sigue acreditando y queda en el desglose;
+      // la rechazada definitiva no aparece.
+      expect(result.notes).toHaveLength(1);
+      expect(result.notes[0]).toMatchObject({ credit_note_id: 94, refund_id: 77 });
+      expect(result.notes[0].lines.get(SOURCE_ITEM_ID)).toEqual({
+        quantity: decimal(0.5),
+        total: decimal(10000),
+      });
+      expect(result.lines.get(SOURCE_ITEM_ID)).toMatchObject({
+        invoiced_quantity: decimal(2),
+        credited_quantity: decimal(0.5),
+        credited_total: decimal(10000),
+      });
+    });
+
     it('no cuenta una NC rechazada definitivamente ni un borrador sin reserva', async () => {
       const rejected = note({ id: 92, status: 'rejected', transmission_status: 'rejected' });
       const draft = note({ id: 93, status: 'draft', transmission_status: 'draft' });
@@ -393,6 +432,7 @@ describe('CreditNoteBalanceService', () => {
       expect(result.fully_credited).toBe(false);
       expect(result.lines.get(SOURCE_ITEM_ID)?.credited_quantity).toEqual(decimal(0));
       expect(result.lines.get(SOURCE_ITEM_ID)?.credited_total).toEqual(decimal(0));
+      expect(result.notes).toEqual([]);
     });
   });
 
