@@ -103,10 +103,28 @@ async function readAccount(
   prisma: ChartAccountReader,
   organization_id: number,
   code: string,
+  accounting_entity_id?: number | null,
 ): Promise<PostableAccountRow | null> {
+  const select = { code: true, name: true, is_active: true, accepts_entries: true };
+  if (accounting_entity_id) {
+    // Post time: only the PUC of the entry's accounting entity (or the
+    // legacy rows without entity), exactly what `createAutoEntry` accepts.
+    // A code that only exists in a sibling entity must fall back to the
+    // mapping instead of leaving the business event without its entry.
+    return (
+      (await prisma.chart_of_accounts.findFirst({
+        where: { organization_id, code, accounting_entity_id },
+        select,
+      })) ??
+      (await prisma.chart_of_accounts.findFirst({
+        where: { organization_id, code, accounting_entity_id: null },
+        select,
+      }))
+    );
+  }
   return prisma.chart_of_accounts.findFirst({
     where: { organization_id, code },
-    select: { code: true, name: true, is_active: true, accepts_entries: true },
+    select,
     // An org may hold the code in several accounting entities; prefer a usable one.
     orderBy: [{ accepts_entries: 'desc' }, { is_active: 'desc' }],
   });
@@ -137,17 +155,51 @@ export async function assertEntityAccountCode(
 }
 
 /**
- * Post-time resolution. Returns the entity code when it is still usable,
- * otherwise null so the caller falls back to the account mapping.
+ * Post-time resolution. Returns the entity code when it is still usable in
+ * the entry's accounting entity, otherwise null so the caller falls back to
+ * the account mapping.
  */
 export async function resolveEntityAccountCode(
   prisma: ChartAccountReader,
   organization_id: number,
   code: string | null | undefined,
   rule: EntityAccountRule,
+  accounting_entity_id?: number | null,
 ): Promise<string | null> {
   const normalized = normalizeAccountCode(code);
   if (!normalized) return null;
-  const account = await readAccount(prisma, organization_id, normalized);
+  const account = await readAccount(
+    prisma,
+    organization_id,
+    normalized,
+    accounting_entity_id,
+  );
   return entityAccountProblem(normalized, account, rule) ? null : normalized;
+}
+
+/**
+ * Reversals (expense cancelled/refunded, fixed-asset disposal) must cancel
+ * the balance where it was POSTED, not where the entity points today: a
+ * category remapped between the accrual and the reversal would otherwise
+ * leave one account with an orphan debit and the other with an orphan
+ * credit. Splits `amount` across the posted ledger (account → posted total),
+ * in account-code order, never exceeding what each account holds. Whatever
+ * the ledger does not cover (`remainder`, e.g. history posted before the
+ * ledger existed) is left to the normal cascade. Works in cents.
+ */
+export function allocateAgainstLedger(
+  ledger: ReadonlyMap<string, number>,
+  amount: number,
+): { allocations: { code: string; amount: number }[]; remainder: number } {
+  let left = Math.round(Number(amount || 0) * 100);
+  const allocations: { code: string; amount: number }[] = [];
+  for (const code of [...ledger.keys()].sort()) {
+    if (left <= 0) break;
+    const available = Math.round(Number(ledger.get(code) || 0) * 100);
+    if (available <= 0) continue;
+    const take = Math.min(available, left);
+    allocations.push({ code, amount: take / 100 });
+    left -= take;
+  }
+  return { allocations, remainder: left / 100 };
 }

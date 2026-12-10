@@ -32,7 +32,9 @@ import {
   EXPENSE_CATEGORY_ACCOUNT_RULE,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+  allocateAgainstLedger,
   firstCategoryAccountCode,
+  normalizeAccountCode,
   resolveEntityAccountCode,
 } from '../shared/entity-account-code';
 
@@ -235,20 +237,22 @@ export class AutoEntryService {
   }
 
   /**
-   * Resolve a single account line using AccountMappingService.
-   */
-  /**
    * C6 — single account cascade for catalog entities: the entity's own
    * account (expense category, product category, fixed-asset category…)
    * when it is still an active auxiliary of the right class; otherwise the
    * account mapping (store → organization → system default). Never throws:
    * a stale entity account degrades to the mapping with a warning, so the
-   * business event always gets its entry. Order per flow is documented in
-   * `accounting/shared/entity-account-code.ts`.
+   * business event always gets its entry. The entity account is checked in
+   * the PUC of the entry's accounting entity (the same one `createAutoEntry`
+   * resolves), so a code that only exists in a sibling store's entity falls
+   * back to the mapping instead of failing the entry. Order per flow is
+   * documented in `accounting/shared/entity-account-code.ts`.
    */
   private async resolveEntityOrMappingLine(params: {
     org_id: number;
     entity_account_code?: string | null;
+    /** Entity of the entry when the caller already knows it. */
+    accounting_entity_id?: number | null;
     rule: EntityAccountRule;
     mapping_key: string;
     description: string;
@@ -257,12 +261,16 @@ export class AutoEntryService {
     store_id?: number;
     third_party?: AutoEntryThirdParty;
   }): Promise<AutoEntryLine | null> {
-    const entity_code = await resolveEntityAccountCode(
-      this.prisma.withoutScope(),
-      params.org_id,
-      params.entity_account_code,
-      params.rule,
-    );
+    const entity_code = normalizeAccountCode(params.entity_account_code)
+      ? await resolveEntityAccountCode(
+          this.prisma.withoutScope(),
+          params.org_id,
+          params.entity_account_code,
+          params.rule,
+          params.accounting_entity_id ??
+            (await this.entryAccountingEntityId(params.org_id, params.store_id)),
+        )
+      : null;
     if (params.entity_account_code && !entity_code) {
       this.logger.warn(
         `Entity account '${params.entity_account_code}' is not usable for ${params.mapping_key} (org=${params.org_id}); falling back to the mapping`,
@@ -288,6 +296,114 @@ export class AutoEntryService {
     );
   }
 
+  /**
+   * The accounting entity `createAutoEntry` will post to when the caller
+   * does not pass one. Null when it cannot be resolved (createAutoEntry then
+   * reports the real error); the entity lookup is then organization-wide.
+   */
+  private async entryAccountingEntityId(
+    organization_id: number,
+    store_id?: number,
+  ): Promise<number | null> {
+    try {
+      const entity =
+        await this.fiscal_scope_service.resolveAccountingEntityForFiscal({
+          organization_id,
+          store_id,
+        });
+      return entity?.id ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * H2 — posted totals per account of the given entries on one side
+   * (`debit` or `credit`), ignoring voided entries. Used by reversals so they
+   * cancel the balance where it was posted.
+   */
+  private async postedLedger(
+    organization_id: number,
+    entries: Prisma.accounting_entriesWhereInput,
+    side: 'debit' | 'credit',
+  ): Promise<Map<string, number>> {
+    const amount_field = side === 'debit' ? 'debit_amount' : 'credit_amount';
+    const rows = await this.prisma.withoutScope().accounting_entry_lines.findMany({
+      where: {
+        [amount_field]: { gt: 0 },
+        entry: { organization_id, status: { not: 'voided' }, ...entries },
+      },
+      select: {
+        debit_amount: true,
+        credit_amount: true,
+        account: { select: { code: true } },
+      },
+    });
+    const ledger = new Map<string, number>();
+    for (const row of rows as any[]) {
+      const code = row.account?.code;
+      if (!code) continue;
+      ledger.set(code, (ledger.get(code) ?? 0) + Number(row[amount_field] ?? 0));
+    }
+    return ledger;
+  }
+
+  /**
+   * H2 — reversal lines: first against the posted ledger (where the original
+   * entry left the balance), then the uncovered remainder through the normal
+   * cascade. Always sums exactly `amount` on the requested side.
+   */
+  private async reversalLines(params: {
+    ledger: Map<string, number>;
+    amount: number;
+    side: 'debit' | 'credit';
+    description: string;
+    fallback: (amount: number) => Promise<AutoEntryLine | null>;
+  }): Promise<(AutoEntryLine | null)[]> {
+    const { allocations, remainder } = allocateAgainstLedger(
+      params.ledger,
+      params.amount,
+    );
+    const lines: (AutoEntryLine | null)[] = allocations.map((a) => ({
+      account_code: a.code,
+      description: params.description,
+      debit_amount: params.side === 'debit' ? a.amount : 0,
+      credit_amount: params.side === 'credit' ? a.amount : 0,
+    }));
+    if (remainder > 0) lines.push(await params.fallback(remainder));
+    return lines;
+  }
+
+  /**
+   * H2 — accumulated depreciation posted for this asset, per account: the
+   * credit lines of its depreciation entries (per-period entries are keyed by
+   * the `depreciation_entries` row, legacy ones by the asset id).
+   */
+  private async assetDepreciationLedger(
+    organization_id: number,
+    asset_id: number,
+  ): Promise<Map<string, number>> {
+    const periods = await this.prisma
+      .withoutScope()
+      .depreciation_entries.findMany({
+        where: { fixed_asset_id: asset_id },
+        select: { id: true },
+      });
+    return this.postedLedger(
+      organization_id,
+      {
+        OR: [
+          { source_type: 'depreciation.monthly', source_id: asset_id },
+          {
+            source_type: 'depreciation.period',
+            source_id: { in: periods.map((p) => p.id) },
+          },
+        ],
+      },
+      'credit',
+    );
+  }
+
   /** C5 — the fixed-asset category's own accounts, if any (null = mapping). */
   private async fixedAssetCategoryAccounts(asset_id: number): Promise<{
     depreciation_account_code: string | null;
@@ -309,6 +425,21 @@ export class AutoEntryService {
         asset?.category?.depreciation_account_code ?? null,
       expense_account_code: asset?.category?.expense_account_code ?? null,
     };
+  }
+
+  /**
+   * H2 — where the approval of this expense left its debit. Only the expense
+   * side (debit lines) of `expense.approved`: the credit is accounts payable.
+   */
+  private expenseApprovalLedger(data: {
+    expense_id: number;
+    organization_id: number;
+  }): Promise<Map<string, number>> {
+    return this.postedLedger(
+      data.organization_id,
+      { source_type: 'expense.approved', source_id: data.expense_id },
+      'debit',
+    );
   }
 
   /** C4 — the expense category's own account, if any (null = mapping). */
@@ -7928,19 +8059,32 @@ export class AutoEntryService {
     // C5: reverse the same accumulated depreciation the category accrued.
     const category = await this.fixedAssetCategoryAccounts(data.asset_id);
 
-    // DR: Reverse accumulated depreciation
+    // DR: Reverse accumulated depreciation. H2: per account, as the asset's
+    // depreciation entries credited it (an asset depreciated against the
+    // mapping before its category got an account must not leave an orphan
+    // balance); only what the ledger does not cover goes through the cascade.
     if (data.accumulated_depreciation > 0) {
       lines.push(
-        await this.resolveEntityOrMappingLine({
-          org_id: data.organization_id,
-          entity_account_code: category.depreciation_account_code,
-          rule: FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
-          mapping_key: 'disposal.fixed_asset.accumulated_depreciation',
+        ...(await this.reversalLines({
+          ledger: await this.assetDepreciationLedger(
+            data.organization_id,
+            data.asset_id,
+          ),
+          amount: data.accumulated_depreciation,
+          side: 'debit',
           description: `Dep. acumulada baja ${data.asset_number}`,
-          debit_amount: data.accumulated_depreciation,
-          credit_amount: 0,
-          store_id: data.store_id,
-        }),
+          fallback: (amount) =>
+            this.resolveEntityOrMappingLine({
+              org_id: data.organization_id,
+              entity_account_code: category.depreciation_account_code,
+              rule: FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+              mapping_key: 'disposal.fixed_asset.accumulated_depreciation',
+              description: `Dep. acumulada baja ${data.asset_number}`,
+              debit_amount: amount,
+              credit_amount: 0,
+              store_id: data.store_id,
+            }),
+        })),
       );
     }
 
@@ -9255,7 +9399,7 @@ export class AutoEntryService {
       user_id: data.user_id,
     });
 
-    const reversalApprovalLines = await Promise.all([
+    const reversalApprovalLines: (AutoEntryLine | null)[] = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
         'expense.refunded.accounts_payable',
@@ -9264,17 +9408,28 @@ export class AutoEntryService {
         data.amount,
         data.store_id,
       ),
-      this.resolveEntityOrMappingLine({
-        org_id: data.organization_id,
-        entity_account_code: category_account_code,
-        rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
-        mapping_key: 'expense.refunded.expense',
-        description: 'Gastos Diversos (Reversión)',
-        debit_amount: data.amount,
-        credit_amount: 0,
-        store_id: data.store_id,
-      }),
     ]);
+    // H2: reverse the expense where the approval posted it, not where the
+    // category points today.
+    reversalApprovalLines.push(
+      ...(await this.reversalLines({
+        ledger: await this.expenseApprovalLedger(data),
+        amount: data.amount,
+        side: 'debit',
+        description: 'Gastos Diversos (Reversión)',
+        fallback: (amount) =>
+          this.resolveEntityOrMappingLine({
+            org_id: data.organization_id,
+            entity_account_code: category_account_code,
+            rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+            mapping_key: 'expense.refunded.expense',
+            description: 'Gastos Diversos (Reversión)',
+            debit_amount: amount,
+            credit_amount: 0,
+            store_id: data.store_id,
+          }),
+      })),
+    );
 
     return this.createAutoEntry({
       source_type: 'expense.refunded',
@@ -9296,8 +9451,8 @@ export class AutoEntryService {
     const category_account_code = await this.expenseCategoryAccountCode(
       data.expense_id,
     );
-    const lines = await Promise.all([
-      this.resolveAccountLine(
+    const lines: (AutoEntryLine | null)[] = [
+      await this.resolveAccountLine(
         data.organization_id,
         'expense.cancelled.accounts_payable',
         'Proveedores (Cancelación)',
@@ -9305,17 +9460,25 @@ export class AutoEntryService {
         0,
         data.store_id,
       ),
-      this.resolveEntityOrMappingLine({
-        org_id: data.organization_id,
-        entity_account_code: category_account_code,
-        rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
-        mapping_key: 'expense.cancelled.expense',
+      // H2: credit the expense where the approval debited it.
+      ...(await this.reversalLines({
+        ledger: await this.expenseApprovalLedger(data),
+        amount: data.amount,
+        side: 'credit',
         description: 'Gastos Diversos (Cancelación)',
-        debit_amount: 0,
-        credit_amount: data.amount,
-        store_id: data.store_id,
-      }),
-    ]);
+        fallback: (amount) =>
+          this.resolveEntityOrMappingLine({
+            org_id: data.organization_id,
+            entity_account_code: category_account_code,
+            rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+            mapping_key: 'expense.cancelled.expense',
+            description: 'Gastos Diversos (Cancelación)',
+            debit_amount: 0,
+            credit_amount: amount,
+            store_id: data.store_id,
+          }),
+      })),
+    ];
 
     return this.createAutoEntry({
       source_type: 'expense.cancelled',

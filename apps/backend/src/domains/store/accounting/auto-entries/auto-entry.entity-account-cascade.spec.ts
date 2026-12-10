@@ -23,6 +23,8 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
   const build = (opts: {
     asset_category?: { depreciation_account_code: string | null; expense_account_code: string | null } | null;
     invoice_items?: any[];
+    /** Credit lines of the asset's depreciation entries (account → amount). */
+    depreciation_ledger?: Record<string, number>;
   }) => {
     const chart_of_accounts = {
       findFirst: jest.fn(async ({ where }: any) =>
@@ -39,6 +41,16 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
         ),
       },
       invoice_items: { findMany: jest.fn().mockResolvedValue(opts.invoice_items ?? []) },
+      depreciation_entries: { findMany: jest.fn().mockResolvedValue([{ id: 31 }, { id: 32 }]) },
+      accounting_entry_lines: {
+        findMany: jest.fn(async () =>
+          Object.entries(opts.depreciation_ledger ?? {}).map(([code, amount]) => ({
+            debit_amount: 0,
+            credit_amount: amount,
+            account: { code },
+          })),
+        ),
+      },
     };
     const prisma = { withoutScope: () => db, chart_of_accounts };
     const mapping = {
@@ -50,7 +62,7 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
     const service = new AutoEntryService(
       prisma as any,
       mapping as any,
-      { resolveAccountingEntityForFiscal: jest.fn() } as any,
+      { resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 10 }) } as any,
       {
         isAreaEnabled: jest.fn().mockResolvedValue(true),
         isSubflowEnabled: jest.fn().mockResolvedValue(true),
@@ -118,6 +130,70 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
       const { lines } = create.mock.calls[0][0] as any;
       const reversal = lines.find((l: any) => l?.description?.startsWith('Dep. acumulada baja'));
       expect(reversal).toMatchObject({ account_code: '159220', debit_amount: 400000 });
+      expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
+    });
+
+    it('H2: la baja reversa la depreciación por cuenta según el mayor del activo, aunque la categoría cambió', async () => {
+      // 3 años depreciados contra el mapeo (159210) y luego la categoría pasó a 159220.
+      const { service, create, db } = build({
+        asset_category: { depreciation_account_code: '159220', expense_account_code: '516020' },
+        depreciation_ledger: { '159210': 300000, '159220': 100000 },
+      });
+      await service.onFixedAssetDisposed({
+        asset_id: 9,
+        asset_number: 'AF-9',
+        organization_id: 1,
+        store_id: 2,
+        acquisition_cost: 1000000,
+        accumulated_depreciation: 400000,
+        disposal_amount: 0,
+        book_value: 600000,
+        gain_loss: -600000,
+      });
+      const { lines } = create.mock.calls[0][0] as any;
+      const reversal = lines.filter((l: any) => l?.description?.startsWith('Dep. acumulada baja'));
+      expect(reversal).toEqual([
+        expect.objectContaining({ account_code: '159210', debit_amount: 300000, credit_amount: 0 }),
+        expect.objectContaining({ account_code: '159220', debit_amount: 100000, credit_amount: 0 }),
+      ]);
+      expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
+      expect(db.accounting_entry_lines.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            credit_amount: { gt: 0 },
+            entry: expect.objectContaining({
+              OR: [
+                { source_type: 'depreciation.monthly', source_id: 9 },
+                { source_type: 'depreciation.period', source_id: { in: [31, 32] } },
+              ],
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('H2: lo que el mayor no cubre (historia previa) sigue la cascada y el asiento cuadra', async () => {
+      const { service, create } = build({
+        asset_category: { depreciation_account_code: '159220', expense_account_code: '516020' },
+        depreciation_ledger: { '159210': 150000 },
+      });
+      await service.onFixedAssetDisposed({
+        asset_id: 9,
+        asset_number: 'AF-9',
+        organization_id: 1,
+        store_id: 2,
+        acquisition_cost: 1000000,
+        accumulated_depreciation: 400000,
+        disposal_amount: 0,
+        book_value: 600000,
+        gain_loss: -600000,
+      });
+      const { lines } = create.mock.calls[0][0] as any;
+      const reversal = lines.filter((l: any) => l?.description?.startsWith('Dep. acumulada baja'));
+      expect(reversal.map((l: any) => [l.account_code, l.debit_amount])).toEqual([
+        ['159210', 150000],
+        ['159220', 250000],
+      ]);
       expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
     });
   });

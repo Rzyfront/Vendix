@@ -8,14 +8,26 @@ import { DEFAULT_ACCOUNT_MAPPINGS } from '../account-mappings/account-mapping.se
  * auxiliary) they fall back to the editable mapping. Entries always balance.
  */
 describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () => {
-  type Account = { code: string; name: string; is_active: boolean; accepts_entries: boolean };
+  type Account = {
+    code: string;
+    name: string;
+    is_active: boolean;
+    accepts_entries: boolean;
+    accounting_entity_id: number | null;
+  };
+  /** Entity 10 = the store of the expense; entity 20 = a sibling store. */
   const PUC: Account[] = [
-    { code: '513530', name: 'Energía Eléctrica', is_active: true, accepts_entries: true },
-    { code: '5135', name: 'Servicios', is_active: true, accepts_entries: false },
-    { code: '413505', name: 'Venta de Mercancías', is_active: true, accepts_entries: true },
+    { code: '513530', name: 'Energía Eléctrica', is_active: true, accepts_entries: true, accounting_entity_id: 10 },
+    { code: '5135', name: 'Servicios', is_active: true, accepts_entries: false, accounting_entity_id: 10 },
+    { code: '413505', name: 'Venta de Mercancías', is_active: true, accepts_entries: true, accounting_entity_id: 10 },
+    { code: '519530', name: 'Útiles y papelería', is_active: true, accepts_entries: true, accounting_entity_id: 20 },
   ];
 
-  const build = (category_account_code: string | null) => {
+  const build = (
+    category_account_code: string | null,
+    /** Debit lines already posted by `expense.approved` (account → amount). */
+    approval_ledger: Record<string, number> = {},
+  ) => {
     const db = {
       expenses: {
         findFirst: jest.fn().mockResolvedValue({
@@ -27,7 +39,21 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
       },
       chart_of_accounts: {
         findFirst: jest.fn(async ({ where }: any) =>
-          PUC.find((a) => a.code === where.code) ?? null,
+          PUC.find(
+            (a) =>
+              a.code === where.code &&
+              (!('accounting_entity_id' in where) ||
+                a.accounting_entity_id === where.accounting_entity_id),
+          ) ?? null,
+        ),
+      },
+      accounting_entry_lines: {
+        findMany: jest.fn(async () =>
+          Object.entries(approval_ledger).map(([code, amount]) => ({
+            debit_amount: amount,
+            credit_amount: 0,
+            account: { code },
+          })),
         ),
       },
     };
@@ -41,7 +67,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     const service = new AutoEntryService(
       prisma as any,
       mapping as any,
-      { resolveAccountingEntityForFiscal: jest.fn() } as any,
+      { resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 10 }) } as any,
       {
         isAreaEnabled: jest.fn().mockResolvedValue(true),
         isSubflowEnabled: jest.fn().mockResolvedValue(true),
@@ -102,5 +128,45 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     const approvalReversal = (refunded.create.mock.calls[1][0] as any).lines;
     expect(approvalReversal[1]).toMatchObject({ account_code: '513530', debit_amount: 120000 });
     expect(balanced(approvalReversal)).toBe(true);
+  });
+
+  it('H2: la cancelación acredita la cuenta donde se causó el gasto aunque la categoría cambió después', async () => {
+    // Aprobado sin cuenta en la categoría (DR 519595); luego la categoría pasa a 513530.
+    const { service, create, db } = build('513530', { '519595': 120000 });
+    await service.onExpenseCancelled(base);
+    const lines = (create.mock.calls[0][0] as any).lines;
+    expect(lines[1]).toMatchObject({ account_code: '519595', credit_amount: 120000 });
+    expect(lines).toHaveLength(2);
+    expect(balanced(lines)).toBe(true);
+    expect(db.accounting_entry_lines.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          debit_amount: { gt: 0 },
+          entry: expect.objectContaining({
+            source_type: 'expense.approved',
+            source_id: 7,
+            status: { not: 'voided' },
+          }),
+        }),
+      }),
+    );
+  });
+
+  it('H2: el reembolso reversa el débito en la cuenta original, no en la nueva de la categoría', async () => {
+    const { service, create } = build('513530', { '519595': 120000 });
+    await service.onExpenseRefunded(base);
+    const approvalReversal = (create.mock.calls[1][0] as any).lines;
+    expect(approvalReversal[1]).toMatchObject({ account_code: '519595', debit_amount: 120000 });
+    expect(approvalReversal).toHaveLength(2);
+    expect(balanced(approvalReversal)).toBe(true);
+  });
+
+  it('H3: una cuenta que solo existe en la entidad de otra tienda cae al mapeo y el gasto no queda sin asiento', async () => {
+    // 519530 existe en la entidad 20 (tienda A); el gasto es de la tienda B (entidad 10).
+    const { service, create } = build('519530');
+    await service.onExpenseApproved(base);
+    const { lines } = create.mock.calls[0][0] as any;
+    expect(lines[0]).toMatchObject({ account_code: '519595', debit_amount: 120000 });
+    expect(balanced(lines)).toBe(true);
   });
 });

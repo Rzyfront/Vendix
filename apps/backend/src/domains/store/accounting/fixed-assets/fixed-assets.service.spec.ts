@@ -556,7 +556,12 @@ describe('AutoEntryService depreciation and disposal keys · FQ6', () => {
     const service = Object.create(AutoEntryService.prototype);
     // C5: the handlers read the asset's category accounts; no category ⇒ mapping.
     service.prisma = {
-      withoutScope: () => ({ fixed_assets: { findFirst: jest.fn().mockResolvedValue(null) } }),
+      withoutScope: () => ({
+        fixed_assets: { findFirst: jest.fn().mockResolvedValue(null) },
+        // H2: the disposal reads the asset's posted depreciation ledger.
+        depreciation_entries: { findMany: jest.fn().mockResolvedValue([]) },
+        accounting_entry_lines: { findMany: jest.fn().mockResolvedValue([]) },
+      }),
     };
     service.resolveAccountLine = jest.fn(async (_org: number, key: string, description: string, debit: number, credit: number) => ({
       account_code: key,

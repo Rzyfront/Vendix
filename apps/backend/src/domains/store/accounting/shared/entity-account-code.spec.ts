@@ -1,4 +1,5 @@
 import {
+  allocateAgainstLedger,
   assertEntityAccountCode,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
   PRODUCT_CATEGORY_ACCOUNT_RULE,
@@ -70,5 +71,44 @@ describe('entity account code (C4/C6)', () => {
   it('al contabilizar nunca lanza: cuenta inválida → null (cae al mapeo)', async () => {
     await expect(resolveEntityAccountCode(prisma(), 1, '5195', EXPENSE_CATEGORY_ACCOUNT_RULE)).resolves.toBeNull();
     await expect(resolveEntityAccountCode(prisma(), 1, '513530', EXPENSE_CATEGORY_ACCOUNT_RULE)).resolves.toBe('513530');
+  });
+
+  it('H3: al contabilizar solo vale la cuenta en la entidad del asiento o en filas sin entidad', async () => {
+    const rows = [
+      { code: '519530', name: 'Útiles', is_active: true, accepts_entries: true, accounting_entity_id: 20 },
+      { code: '513530', name: 'Energía', is_active: true, accepts_entries: true, accounting_entity_id: null },
+    ];
+    const db = {
+      chart_of_accounts: {
+        findFirst: jest.fn(async ({ where }: any) =>
+          rows.find(
+            (a) => a.code === where.code && a.accounting_entity_id === where.accounting_entity_id,
+          ) ?? null,
+        ),
+      },
+    };
+    await expect(resolveEntityAccountCode(db, 1, '519530', EXPENSE_CATEGORY_ACCOUNT_RULE, 10)).resolves.toBeNull();
+    await expect(resolveEntityAccountCode(db, 1, '519530', EXPENSE_CATEGORY_ACCOUNT_RULE, 20)).resolves.toBe('519530');
+    await expect(resolveEntityAccountCode(db, 1, '513530', EXPENSE_CATEGORY_ACCOUNT_RULE, 10)).resolves.toBe('513530');
+  });
+
+  it('H2: reparte la reversa contra el mayor sin exceder lo contabilizado y deja el resto a la cascada', () => {
+    const ledger = new Map([['159220', 100000.1], ['159210', 300000]]);
+    expect(allocateAgainstLedger(ledger, 400000.1)).toEqual({
+      allocations: [
+        { code: '159210', amount: 300000 },
+        { code: '159220', amount: 100000.1 },
+      ],
+      remainder: 0,
+    });
+    expect(allocateAgainstLedger(ledger, 250000)).toEqual({
+      allocations: [{ code: '159210', amount: 250000 }],
+      remainder: 0,
+    });
+    expect(allocateAgainstLedger(new Map([['159210', 1000]]), 1500.55)).toEqual({
+      allocations: [{ code: '159210', amount: 1000 }],
+      remainder: 500.55,
+    });
+    expect(allocateAgainstLedger(new Map(), 10)).toEqual({ allocations: [], remainder: 10 });
   });
 });
