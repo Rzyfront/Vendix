@@ -262,6 +262,117 @@ describe('shipping.tools · D-8 quote_shipping', () => {
       expect(answer.opciones).toHaveLength(1);
     });
 
+    it('tarifa fija: sin métodos por distancia no geocodifica ni pide el mapa (hotfix 2026-12-10)', async () => {
+      const resolveBuyerCoords = jest.fn().mockResolvedValue(null);
+      const calculateRates = jest.fn().mockResolvedValue([OPTIONS[0]]);
+      const tools = buildTools({
+        shippingCalculatorService: { calculateRates },
+        shippingDistanceService: { resolveBuyerCoords },
+        methodsService: {
+          getEnabledForStore: jest.fn().mockResolvedValue([
+            { id: 75, is_active: true, distance_pricing_enabled: false },
+          ]),
+        },
+      });
+      const tool = getTool(tools, 'quote_shipping');
+      const answer = JSON.parse(
+        await tool.handler!(
+          {
+            country_code: 'CO',
+            city: 'Riohacha',
+            address_line1: 'CALLE 34B#25-74',
+            items: [{ product_id: 9, quantity: 1 }],
+          },
+          CONTEXT,
+        ),
+      );
+
+      expect(resolveBuyerCoords).not.toHaveBeenCalled();
+      expect(calculateRates).toHaveBeenCalled();
+      expect(answer.opciones).toHaveLength(1);
+      expect(answer.geocodificacion).toEqual({
+        requerida: false,
+        nota: 'Tarifa fija: el precio no depende de la ubicación. No hace falta marcar el mapa.',
+      });
+      expect(JSON.stringify(answer)).not.toMatch(/Marca la ubicación/);
+    });
+
+    it('tarifa fija con method_id: consulta solo ese método y no geocodifica', async () => {
+      const resolveBuyerCoords = jest.fn().mockResolvedValue(null);
+      const findOne = jest.fn().mockResolvedValue({
+        id: 12,
+        is_active: true,
+        distance_pricing_enabled: false,
+      });
+      const getEnabledForStore = jest.fn();
+      const tools = buildTools({
+        shippingCalculatorService: {
+          calculateRates: jest.fn().mockResolvedValue(OPTIONS),
+        },
+        shippingDistanceService: { resolveBuyerCoords },
+        methodsService: { findOne, getEnabledForStore },
+      });
+      const tool = getTool(tools, 'quote_shipping');
+      const answer = JSON.parse(
+        await tool.handler!({ ...ARGS, method_id: 12 }, CONTEXT),
+      );
+
+      expect(findOne).toHaveBeenCalledWith(12);
+      expect(getEnabledForStore).not.toHaveBeenCalled();
+      expect(resolveBuyerCoords).not.toHaveBeenCalled();
+      expect(answer.geocodificacion.requerida).toBe(false);
+    });
+
+    it('si no puede leer los métodos asume distancia (conducta previa)', async () => {
+      const resolveBuyerCoords = jest.fn().mockResolvedValue(null);
+      const tools = buildTools({
+        shippingCalculatorService: {
+          calculateRates: jest.fn().mockResolvedValue([OPTIONS[0]]),
+        },
+        shippingDistanceService: { resolveBuyerCoords },
+        methodsService: {
+          getEnabledForStore: jest.fn().mockRejectedValue(new Error('db')),
+        },
+      });
+      const tool = getTool(tools, 'quote_shipping');
+      const answer = JSON.parse(
+        await tool.handler!(
+          { country_code: 'CO', items: [{ product_id: 9, quantity: 1 }] },
+          CONTEXT,
+        ),
+      );
+
+      expect(resolveBuyerCoords).toHaveBeenCalled();
+      expect(answer.geocodificacion.resuelta).toBe(false);
+    });
+
+    it('con un método por distancia activo sigue ubicando al comprador y pidiendo el mapa', async () => {
+      const resolveBuyerCoords = jest.fn().mockResolvedValue(null);
+      const tools = buildTools({
+        shippingCalculatorService: {
+          calculateRates: jest.fn().mockResolvedValue([OPTIONS[0]]),
+        },
+        shippingDistanceService: { resolveBuyerCoords },
+        methodsService: {
+          getEnabledForStore: jest.fn().mockResolvedValue([
+            { id: 75, is_active: true, distance_pricing_enabled: false },
+            { id: 12, is_active: true, distance_pricing_enabled: true },
+          ]),
+        },
+      });
+      const tool = getTool(tools, 'quote_shipping');
+      const answer = JSON.parse(
+        await tool.handler!(
+          { country_code: 'CO', items: [{ product_id: 9, quantity: 1 }] },
+          CONTEXT,
+        ),
+      );
+
+      expect(resolveBuyerCoords).toHaveBeenCalled();
+      expect(answer.geocodificacion.resuelta).toBe(false);
+      expect(answer.geocodificacion.nota).toMatch(/mapa/);
+    });
+
     it('happy: method_id filtra a un método', async () => {
       const tools = buildTools({
         shippingCalculatorService: {
