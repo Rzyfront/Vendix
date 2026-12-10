@@ -138,6 +138,13 @@ export class PosCustomerSelectorComponent {
    * preseleccione. Opt-in: hospitalidad/mesas siguen con una línea por cliente.
    */
   readonly splitByEstablishment = input<boolean>(false);
+  /**
+   * ADENDA 6 — Enter en el buscador elige la línea resaltada y ↑/↓ la mueven.
+   * Solo el checkout del POS lo enciende (venta y pedido programado); el resto
+   * de usos y la edición de orden del POS (deprecada, ADENDA-3 §9) conservan
+   * la conducta previa: Enter solo busca.
+   */
+  readonly enterPicksHighlighted = input<boolean>(false);
 
   // ── Outputs ─────────────────────────────────────────────────────────
   readonly customerSelected = output<PosCustomer>();
@@ -230,7 +237,7 @@ export class PosCustomerSelectorComponent {
    */
   readonly highlightIndex = signal<number>(-1);
   readonly highlightedKey = computed<string | null>(
-    () => this.keyboardRows()[this.highlightIndex()]?.key ?? null,
+    () => this.enterPicksHighlighted() ? this.keyboardRows()[this.highlightIndex()]?.key ?? null : null,
   );
 
   /** Sede elegida en el buscador para el cliente seleccionado (tarjeta resumen). */
@@ -435,6 +442,8 @@ export class PosCustomerSelectorComponent {
    * del checkout no los tome como «avanzar».
    */
   onSearchKeydown(event: KeyboardEvent): void {
+    // Sin el atajo, Enter lo atiende `onSearchEnter` (conducta previa).
+    if (!this.enterPicksHighlighted()) return;
     const rows = this.keyboardRows();
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (rows.length === 0) return;
@@ -459,6 +468,12 @@ export class PosCustomerSelectorComponent {
     }
     const row = rows[this.highlightIndex()];
     if (row) this.selectRow(row);
+  }
+
+  /** (enter) del inputsearch sin el atajo de ADENDA 6: búsqueda inmediata del texto actual. */
+  onSearchEnter(): void {
+    if (this.enterPicksHighlighted()) return;
+    this.runSearch(this.query());
   }
 
   onClear(): void {

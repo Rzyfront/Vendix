@@ -101,6 +101,7 @@
         [debounceTime]="300"
         (search)="onSearch($event)"
         (keydown)="onSearchKeydown($event)"
+        (enter)="onSearchEnter()"
         (clear)="onClear()"
       ></app-inputsearch>
 
