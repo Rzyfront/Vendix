@@ -231,6 +231,20 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     }
   });
 
+  it('r4 H5: existing stores get the manufacturing auxiliaries the setup wizard proposes', () => {
+    for (const [code, parent] of [
+      ['412095', '4120'],
+      ['612095', '6120'],
+    ]) {
+      const row = sql.match(
+        new RegExp(`\\('${code}', '([^']+)', '(\\w+)', '(\\w+)', '(\\d+)'\\)`),
+      );
+      expect(row).not.toBeNull();
+      expect(row![4]).toBe(parent);
+      expect(puc.get(code)?.parent_code).toBe(parent);
+    }
+  });
+
   it('step 3 prefers the current default of the key (same grouping) and mirrors the defaults', () => {
     const block = sql.slice(
       sql.indexOf('WITH key_default'),

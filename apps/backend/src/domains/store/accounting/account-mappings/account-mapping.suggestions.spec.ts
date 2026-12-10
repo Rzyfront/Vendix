@@ -80,6 +80,23 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
     expect(base.$transaction).not.toHaveBeenCalled();
   });
 
+  it('r4 H5: manufactura propone las auxiliares genéricas de 4120 y 6120, no las de comercio', async () => {
+    const { service } = build(['manufacturing']);
+    const result = await service.getIndustrySuggestions(1, 3);
+    const by_key = new Map(result.items.map((i) => [i.mapping_key, i]));
+
+    expect(result.industry).toBe('manufacturing');
+    for (const key of SALES_REVENUE_KEYS) {
+      expect(by_key.get(key)).toMatchObject({ account_code: '412095', differs_from_default: true });
+    }
+    for (const key of COST_OF_SALES_KEYS) {
+      expect(by_key.get(key)).toMatchObject({ account_code: '612095', differs_from_default: true });
+    }
+    const byCode = new Map(puc.map((a) => [a.code, a]));
+    expect(byCode.get('412095')).toMatchObject({ parent_code: '4120', accepts_entries: true });
+    expect(byCode.get('612095')).toMatchObject({ parent_code: '6120', accepts_entries: true });
+  });
+
   it('comercio puro: la propuesta es igual a los defaults', async () => {
     const { service } = build(['retail']);
     const result = await service.getIndustrySuggestions(1, 3);

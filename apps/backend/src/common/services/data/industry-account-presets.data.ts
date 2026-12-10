@@ -7,7 +7,9 @@
  * wizard shows the proposal, lets the merchant review and change it, and
  * the save path rejects grouping accounts.
  *
- * Retail and manufacturing keep the system defaults (413505 / 613505).
+ * Retail keeps the system defaults (413505 / 613505). Manufacturing goes to
+ * the generic auxiliary of 4120 / 6120 (412095 / 612095), not to a product
+ * line such as 412005 Alimentos the merchant did not choose.
  */
 import { DEFAULT_ACCOUNT_MAPPINGS } from './default-account-mappings.data';
 
@@ -48,7 +50,7 @@ interface IndustryPreset {
 
 export const INDUSTRY_ACCOUNT_PRESETS: Record<PresetIndustry, IndustryPreset> = {
   retail: { label: 'Comercio', revenue: '413505', cost_of_sales: '613505' },
-  manufacturing: { label: 'Manufactura', revenue: '413505', cost_of_sales: '613505' },
+  manufacturing: { label: 'Manufactura', revenue: '412095', cost_of_sales: '612095' },
   restaurant: { label: 'Restaurante', revenue: '414010', cost_of_sales: '614010' },
   hospitality: { label: 'Hotelería', revenue: '414005', cost_of_sales: '614005' },
   service: { label: 'Servicios', revenue: '417005', cost_of_sales: '617005' },

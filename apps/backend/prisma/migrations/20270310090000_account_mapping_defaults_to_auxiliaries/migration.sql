@@ -11,10 +11,13 @@
 --   1. chart_of_accounts: per accounting entity, create the auxiliary accounts
 --      (6 digits, accepts_entries = TRUE) that the new defaults point to when
 --      the entity has the parent account but not the auxiliary
---      (69 candidate codes, plus the level-3 parent 1320). Entities
---      with the full current PUC get only the 12 new codes
---      (1320, 132005, 136595, 233520, 238030, 510560, 510595, 520575, 520578,
---      720572, 720575, 720578) when their parent exists.
+--      (71 candidate codes, plus the level-3 parent 1320). Entities
+--      with the full current PUC get only the 14 new codes
+--      (1320, 132005, 136595, 233520, 238030, 412095, 510560, 510595, 520575,
+--      520578, 612095, 720572, 720575, 720578) when their parent exists.
+--      412095 / 612095 (Otras Industrias Manufactureras) are not defaults:
+--      the setup wizard proposes them to manufacturing stores; no mapping is
+--      moved to them here.
 --   2. accounting_account_mappings (org rows and store overrides): a row whose
 --      account is the OLD grouping default of its own mapping key (e.g.
 --      expense.approved.expense -> 5195) moves to the new auxiliary default
@@ -116,6 +119,7 @@ FROM (VALUES
   ('262505', 'Prima de Servicios por Pagar', 'liability', 'credit', '2625'),
   ('280505', 'Anticipos de Clientes', 'liability', 'credit', '2805'),
   ('310505', 'Capital Autorizado', 'equity', 'credit', '3105'),
+  ('412095', 'Otras Industrias Manufactureras', 'revenue', 'credit', '4120'),
   ('413505', 'Venta de Mercancías', 'revenue', 'credit', '4135'),
   ('417505', 'Devoluciones en Ventas', 'revenue', 'debit', '4175'),
   ('417510', 'Rebajas y Descuentos en Ventas', 'revenue', 'debit', '4175'),
@@ -142,6 +146,7 @@ FROM (VALUES
   ('531010', 'Venta de Propiedad, Planta y Equipo', 'expense', 'debit', '5310'),
   ('531520', 'Indemnizaciones', 'expense', 'debit', '5315'),
   ('539595', 'Otros Gastos No Operacionales', 'expense', 'debit', '5395'),
+  ('612095', 'Otras Industrias Manufactureras', 'expense', 'debit', '6120'),
   ('613505', 'Costo de Mercancías Vendidas', 'expense', 'debit', '6135'),
   ('720505', 'Sueldos y Jornales', 'expense', 'debit', '7205'),
   ('720568', 'Aportes a EPS', 'expense', 'debit', '7205'),
