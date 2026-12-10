@@ -157,7 +157,10 @@ export function getDefaultStoreSettings(): StoreSettings {
       schedule_mode: 'continuous',
       enable_schedule_validation: false,
       offline_mode_enabled: false,
-      auto_print_receipt: true,
+      // pos-venta-completada R5: legado en web (la autoridad es el flag del
+      // formato de impresión), pero la app móvil aún lo lee para auto-imprimir.
+      // Apagado por defecto, como el ticket POS.
+      auto_print_receipt: false,
       allow_price_edit: true,
       allow_discount: true,
       max_discount_percentage: 15,

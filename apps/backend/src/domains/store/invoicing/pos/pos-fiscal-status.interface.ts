@@ -77,6 +77,8 @@ export interface PosFiscalStatus {
    * impuesto, así que no hay factura electrónica que emitir ni consecutivo
    * que gastar (QUI-1161). Ausente en cualquier otro caso: un campo opcional
    * para que un cliente anterior (web o móvil) siga leyendo el estado igual.
+   * `not_emitted`: la venta es facturable pero nadie está emitiendo su
+   * documento (emisión automática apagada o vencida); se emite con «Factura».
    */
-  reason?: 'nothing_to_invoice';
+  reason?: 'nothing_to_invoice' | 'not_emitted';
 }

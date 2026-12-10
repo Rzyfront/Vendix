@@ -15,7 +15,7 @@ import { PrintDialogDetectorService } from './print-dialog-detector.service';
 describe('DocumentPrintService Print Formats gates', () => {
   let service: DocumentPrintService;
   let gateway: jasmine.SpyObj<PrintGatewayClientService>;
-  let settings: { receipts: jasmine.Spy; pos: jasmine.Spy };
+  let settings: { receipts: jasmine.Spy; pos: jasmine.Spy; settings: jasmine.Spy };
 
   const formatDetail = (
     formatType: PrintFormatType,
@@ -64,6 +64,7 @@ describe('DocumentPrintService Print Formats gates', () => {
         print_receipt: true,
       }),
       pos: jasmine.createSpy('pos').and.returnValue({ auto_print_receipt: true }),
+      settings: jasmine.createSpy('settings').and.returnValue({ invoicing: { pos: { auto_emit: false } } }),
     };
 
     TestBed.configureTestingModule({
@@ -143,6 +144,33 @@ describe('DocumentPrintService Print Formats gates', () => {
     expect(gateway.getFormatDetail).toHaveBeenCalledTimes(1);
   });
 
+  // pos-venta-completada R5: ticket POS y FE POS son opt-in (ausente = apagado).
+  it('R5: POS ticket with paper.auto_print absent does NOT auto-print', async () => {
+    gateway.getFormatDetail.and.returnValue(of(formatDetail('pos_sale_ticket')));
+    expect(await service.canAutoPrint('pos_sale_ticket')).toBeFalse();
+  });
+
+  it('R5: POS ticket with paper.auto_print explicitly true auto-prints, regardless of auto_emit', async () => {
+    gateway.getFormatDetail.and.returnValue(of(formatDetail('pos_sale_ticket', { autoPrint: true })));
+    expect(await service.canAutoPrint('pos_sale_ticket')).toBeTrue();
+  });
+
+  it('R6.2: POS e-invoice never auto-prints with auto_emit off, even with paper.auto_print true', async () => {
+    gateway.getFormatDetail.and.returnValue(of(formatDetail('pos_electronic_invoice', { autoPrint: true })));
+    expect(await service.canAutoPrint('pos_electronic_invoice')).toBeFalse();
+  });
+
+  it('R6.2: POS e-invoice auto-prints only with auto_emit on AND paper.auto_print true', async () => {
+    settings.settings.and.returnValue({ invoicing: { pos: { auto_emit: true } } });
+    gateway.getFormatDetail.and.returnValues(
+      of(formatDetail('pos_electronic_invoice', { autoPrint: true })),
+      of(formatDetail('pos_electronic_invoice')),
+    );
+    expect(await service.canAutoPrint('pos_electronic_invoice')).toBeTrue();
+    // auto_emit ON + auto_print ausente/OFF: se emite sola pero no se imprime.
+    expect(await service.canAutoPrint('pos_electronic_invoice')).toBeFalse();
+  });
+
   it('fails closed when the current Print Format cannot be loaded', async () => {
     gateway.getFormatDetail.and.returnValue(throwError(() => new Error('offline')));
     expect(await service.canAutoPrint('dispatch_ticket')).toBeFalse();
@@ -193,6 +221,8 @@ describe('DocumentPrintService Print Formats gates', () => {
   });
 
   it('resolves fiscal routing before gating and skips rendering when its selected format is auto-disabled', async () => {
+    // Emisión automática encendida: el corte lo decide el flag del formato.
+    settings.settings.and.returnValue({ invoicing: { pos: { auto_emit: true } } });
     gateway.resolveDocument.and.returnValue(of(resolved('pos_electronic_invoice')) as any);
     gateway.getFormatDetail.and.returnValue(
       of(formatDetail('pos_electronic_invoice', { autoPrint: false })),
