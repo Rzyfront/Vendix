@@ -58,6 +58,30 @@ describe('PosShippingQuoteNoticeComponent (pos-envio-flujo)', () => {
     expect(manual).toHaveBeenCalledTimes(1);
   });
 
+  it('P1-3 · fallo del servidor ofrece «Reintentar»; sin cobertura no (reintentar no cambia nada)', () => {
+    fixture.componentRef.setInput('failure', 'error');
+    fixture.detectChanges();
+    const retry = jasmine.createSpy('retry');
+    component.retry.subscribe(retry);
+    button('Reintentar').click();
+    expect(retry).toHaveBeenCalledTimes(1);
+
+    fixture.componentRef.setInput('failure', 'no_rate');
+    fixture.detectChanges();
+    expect(button('Reintentar')).toBeUndefined();
+  });
+
+  it('P2-2 · precio a mano sin valor: campo vacío y aviso de que falta el valor', () => {
+    fixture.componentRef.setInput('manual', true);
+    fixture.componentRef.setInput('awaitingValue', true);
+    fixture.detectChanges();
+    expect(text()).toContain('Escribe el valor del envío');
+
+    fixture.componentRef.setInput('awaitingValue', false);
+    fixture.detectChanges();
+    expect(text()).not.toContain('Escribe el valor del envío');
+  });
+
   it('recogida sin tarifa no ofrece «Corregir dirección»', () => {
     fixture.componentRef.setInput('failure', 'no_rate');
     fixture.componentRef.setInput('fixAddressAllowed', false);

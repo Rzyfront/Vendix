@@ -41,6 +41,7 @@ import { PosCustomerSelectorComponent } from '../pos-customer-selector/pos-custo
 import {
   PosEntregaStepComponent,
   EntregaChoice,
+  type PedidoMethodsStatus,
 } from './steps/pos-entrega-step.component';
 import { PosPaymentStepComponent } from './steps/pos-payment-step.component';
 import type { PosPaymentCta, PosReservationContext } from './steps/pos-payment-step.component';
@@ -299,11 +300,17 @@ export class PosCheckoutShellComponent {
   /** Métodos de envío de la tienda para la lista de «Pedido» (carga única). */
   readonly pedidoShippingMethods = signal<PosShippingMethod[]>([]);
   private pedidoMethodsRequested = false;
+  /** P1-4 — carga de esos métodos: cargando, listos o fallida (con reintento). */
+  readonly pedidoMethodsStatus = signal<PedidoMethodsStatus>('loading');
   /** Método elegido con un clic en «Pedido» (null = ninguno todavía). */
   readonly pickedMethodId = signal<number | null>(null);
-  /** Método marcado en la lista: el del motor (borrador hidratado) o el del clic. */
+  /**
+   * Método marcado en la lista: el del clic (se marca en el acto, aunque el
+   * motor lo reciba en la siguiente detección) o, sin clic, el del motor
+   * (borrador hidratado).
+   */
   readonly pedidoMethodId = computed<number | null>(
-    () => this.shippingStep()?.selectedShippingMethod?.()?.id ?? this.pickedMethodId(),
+    () => this.pickedMethodId() ?? this.shippingStep()?.selectedShippingMethod?.()?.id ?? null,
   );
   /** Estado [C]: el cajero pulsó «Cambiar dirección» o «Corregir dirección». */
   readonly deliveryDetailsOpen = signal<boolean>(false);
@@ -436,10 +443,18 @@ export class PosCheckoutShellComponent {
       !!this.shippingStep()?.isFreeConfiguredRate(),
   );
 
-  /** El envío no se pudo calcular y no hay precio a mano: bloquea el cobro. */
-  readonly shippingBlocksCharge = computed<boolean>(
-    () => this.unifiedDelivery() && !!this.shippingStep()?.quoteFailure(),
-  );
+  /**
+   * El envío no se pudo calcular y no hay precio a mano, o se pulsó «Poner
+   * precio a mano» y todavía no se escribió el valor (P2-2): bloquea el cobro.
+   */
+  readonly shippingBlocksCharge = computed<boolean>(() => {
+    if (!this.unifiedDelivery()) return false;
+    const ship = this.shippingStep();
+    if (!ship) return false;
+    if (ship.quoteFailure()) return true;
+    return ship.manualCostOverride() && ship.shippingRateId() == null &&
+      ship.manualPriceAwaitingValue();
+  });
 
   /** Aviso en «Cobro»: fallo de cotización o precio a mano sin tarifa. */
   readonly showShippingNotice = computed<boolean>(() => {
@@ -1168,6 +1183,7 @@ export class PosCheckoutShellComponent {
    */
   private unifiedDeliveryAnswered(): boolean {
     const ship = this.shippingStep();
+    if (!this.pedidoMethodSynced()) return false;
     if (!ship?.selectedShippingMethod()) return false;
     if (!this.pedidoIdentityResolved()) return false;
     if (ship.requiresAddress() && !ship.deliveryDetailsComplete()) return false;
@@ -1177,9 +1193,25 @@ export class PosCheckoutShellComponent {
   /** Lo único que falta en «Pedido» es la cotización que va en camino. */
   private unifiedDeliveryAwaitingQuote(): boolean {
     const ship = this.shippingStep();
+    // The method tapped in «Pedido» reaches the engine on the next change
+    // detection (and mounts it when the lane was «Para llevar»): until then
+    // the section is waiting for it, never judged on the previous method.
+    if (!this.pedidoMethodSynced()) return true;
     if (!ship?.selectedShippingMethod() || !this.pedidoIdentityResolved()) return false;
     if (ship.requiresAddress() && !ship.deliveryDetailsComplete()) return false;
     return ship.isCalculatingShipping();
+  }
+
+  /**
+   * P1-1 — invariant: «Pedido» is only judged against the method the cashier
+   * tapped once the engine holds it. Before that, the engine still carries the
+   * previous method (or is not mounted), and evaluating it would either stall
+   * the advance or jump to «Cobro» on a stale, complete pickup.
+   */
+  private pedidoMethodSynced(): boolean {
+    const picked = this.pickedMethodId();
+    if (picked == null || !this.unifiedDelivery()) return true;
+    return this.shippingStep()?.selectedShippingMethod?.()?.id === picked;
   }
 
   /** Who buys is answered: consumidor final, a typed alias or a registered customer. */
@@ -1221,6 +1253,9 @@ export class PosCheckoutShellComponent {
       return;
     }
     this.tapAdvancePending.set(null);
+    // «Cambiar dirección» abrió la lista de sedes en «Pedido»: con la
+    // dirección ya respondida, al volver se ve contraída (P3).
+    if (key === 'entrega') this.deliveryDetailsOpen.set(false);
     const keys = this.stepKeys();
     let target = this.currentStep() + 1;
     while (target < keys.length - 1 && this.isSectionComplete(keys[target])) target++;
@@ -1597,18 +1632,11 @@ export class PosCheckoutShellComponent {
     // petición, al abrir el panel por primera vez (el motor conserva la suya).
     effect(() => {
       if (!this.isOpen() || !this.unifiedFlow() || this.pedidoMethodsRequested) return;
-      untracked(() => {
-        this.pedidoMethodsRequested = true;
-        this.posShipping
-          .getShippingMethods()
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe({
-            next: (methods) => this.pedidoShippingMethods.set(methods ?? []),
-            error: () => {
-              this.pedidoMethodsRequested = false;
-            },
-          });
-      });
+      untracked(() => this.loadPedidoMethods());
+    });
+
+    this.destroyRef.onDestroy(() => {
+      if (this.shippingNoticeFlashTimer) clearTimeout(this.shippingNoticeFlashTimer);
     });
 
     // Capture phase, so it runs before any handler of the section that an
@@ -2569,6 +2597,12 @@ export class PosCheckoutShellComponent {
       ship?.flashValidation();
       return;
     }
+    if (this.shippingBlocksCharge()) {
+      // Precio a mano pedido y sin valor escrito: el aviso de Cobro lo pide.
+      this.goToStepKey('cobro');
+      this.flashShippingNotice();
+      return;
+    }
 
     // Cobro is the LAST delivery step and runs deferred (autoExecute=false): the
     // collector emits paymentReady → onPaymentReady → shippingStep.execute(submit).
@@ -3033,6 +3067,28 @@ export class PosCheckoutShellComponent {
     this.onSectionInteraction('entrega');
   }
 
+  /**
+   * Carga (o recarga tras un fallo) los métodos de la lista de «Pedido». Un
+   * fallo queda visible con «Reintentar»; nunca se pinta como «sin métodos».
+   */
+  loadPedidoMethods(): void {
+    this.pedidoMethodsRequested = true;
+    this.pedidoMethodsStatus.set('loading');
+    this.posShipping
+      .getShippingMethods()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (methods) => {
+          this.pedidoShippingMethods.set(methods ?? []);
+          this.pedidoMethodsStatus.set('ready');
+        },
+        error: () => {
+          this.pedidoMethodsRequested = false;
+          this.pedidoMethodsStatus.set('error');
+        },
+      });
+  }
+
   /** Clic en un método de envío de la lista de «Pedido». */
   onPedidoMethodPicked(methodId: number): void {
     this.pickedMethodId.set(methodId);
@@ -3066,6 +3122,11 @@ export class PosCheckoutShellComponent {
     this.deliveryDetailsOpen.set(true);
     this.goToStepKey('entrega');
     this.focusActiveStepSoon();
+  }
+
+  /** Aviso de Cobro · «Reintentar»: vuelve a cotizar tras un fallo del servidor. */
+  onNoticeRetry(): void {
+    this.shippingStep()?.retryQuote();
   }
 
   /** Aviso de Cobro · «Poner precio a mano»: tarifa personalizada. */

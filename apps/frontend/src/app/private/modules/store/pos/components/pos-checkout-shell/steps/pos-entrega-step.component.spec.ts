@@ -197,6 +197,25 @@ describe('PosEntregaStepComponent', () => {
       expect(configure).toHaveBeenCalledTimes(1);
     });
 
+    it('P1-4 · cargando: indicador de carga, nunca «Configurar envíos»', () => {
+      fixture.componentRef.setInput('methodsStatus', 'loading');
+      unified([]);
+      expect(fixture.nativeElement.textContent).toContain('Cargando métodos de envío');
+      expect(fixture.nativeElement.querySelector('.configure-shipping-link')).toBeNull();
+    });
+
+    it('P1-4 · carga fallida: «Reintentar» en lugar de «Configurar envíos»', () => {
+      fixture.componentRef.setInput('methodsStatus', 'error');
+      unified([]);
+      const retry = jasmine.createSpy('retry');
+      component.retryMethods.subscribe(retry);
+      expect(fixture.nativeElement.textContent).toContain('No se pudieron cargar los métodos de envío');
+      expect(fixture.nativeElement.textContent).not.toContain('Configurar envíos');
+      const button = fixture.nativeElement.querySelector('[data-testid="pedido-methods-error"] button') as HTMLButtonElement;
+      button.click();
+      expect(retry).toHaveBeenCalledTimes(1);
+    });
+
     it('«Recoger en tienda» solo aparece con un método pickup activo', () => {
       unified(methods.filter((m) => m.type !== 'pickup'));
       expect(titles()).not.toContain('Recoger en tienda');

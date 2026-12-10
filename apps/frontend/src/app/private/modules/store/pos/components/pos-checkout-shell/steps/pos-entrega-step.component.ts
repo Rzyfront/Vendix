@@ -51,6 +51,9 @@ const PICKUP_TYPE = 'pickup';
  * - 'llevar' (Para llevar): entrega directa en mostrador (default).
  * - 'enviar' (Enviar a domicilio): inserta dinámicamente el paso Envío en el shell.
  */
+/** Carga de los métodos de envío de la lista de «Pedido». */
+export type PedidoMethodsStatus = 'loading' | 'ready' | 'error';
+
 @Component({
   selector: 'app-pos-entrega-step',
   standalone: true,
@@ -79,6 +82,11 @@ export class PosEntregaStepComponent {
   readonly shippingMethods = input<readonly PosShippingMethod[]>([]);
   /** Método elegido (solo cuando `choice === 'enviar'` en el flujo unificado). */
   readonly shippingMethodId = input<number | null>(null);
+  /**
+   * P1-4 — estado de la carga de métodos: mientras carga o si falló, la lista
+   * no se confunde con «la tienda no tiene métodos» («Configurar envíos»).
+   */
+  readonly methodsStatus = input<PedidoMethodsStatus>('ready');
 
   // ── State ────────────────────────────────────────────────────────────────
   readonly isRestaurantMode = computed<boolean>(() =>
@@ -131,7 +139,17 @@ export class PosEntregaStepComponent {
 
   /** Sin métodos de envío activos el flujo unificado ofrece configurarlos. */
   readonly showConfigureShipping = computed<boolean>(
-    () => this.unified() && this.activeMethods().length === 0,
+    () => this.unified() && this.methodsStatus() === 'ready' && this.activeMethods().length === 0,
+  );
+
+  /** Los métodos van en camino (primera apertura del cobro). */
+  readonly methodsLoading = computed<boolean>(
+    () => this.unified() && this.methodsStatus() === 'loading',
+  );
+
+  /** La carga de métodos falló: se ofrece reintentar, no configurarlos. */
+  readonly methodsFailed = computed<boolean>(
+    () => this.unified() && this.methodsStatus() === 'error',
   );
 
   readonly choice = model<EntregaChoice>('llevar');
@@ -190,6 +208,8 @@ export class PosEntregaStepComponent {
   readonly methodPicked = output<number>();
   /** «Configurar envíos» cuando la tienda no tiene métodos activos. */
   readonly configureShipping = output<void>();
+  /** P1-4 — «Reintentar» tras fallar la carga de métodos de envío. */
+  readonly retryMethods = output<void>();
 
   // ── Handlers ─────────────────────────────────────────────────────────────
   /**

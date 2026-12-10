@@ -103,8 +103,10 @@ class EntregaStub {
   readonly unified = input(false);
   readonly shippingMethods = input<readonly unknown[]>([]);
   readonly shippingMethodId = input<number | null>(null);
+  readonly methodsStatus = input<string>('ready');
   readonly methodPicked = output<number>();
   readonly configureShipping = output<void>();
+  readonly retryMethods = output<void>();
   // La plantilla del shell enlaza `[(choice)]="entregaChoice"` (`:71`) y el doble
   // debe exponerlo como model() para aceptar two-way binding y evitar NG0303.
   readonly choice = model<'mesa' | 'llevar' | 'enviar'>('llevar');
@@ -193,12 +195,19 @@ class ShippingStub {
   readonly manualCostOverride = signal(false);
   readonly shippingRateId = signal<number | null>(12);
   readonly manualShippingPrice = signal(0);
+  readonly manualPriceAwaitingValue = signal(false);
+  retryCalls = 0;
+  retryQuote(): void {
+    this.retryCalls++;
+  }
   useCustomShippingRate(): void {
     this.manualCostOverride.set(true);
+    this.manualPriceAwaitingValue.set(true);
     this.shippingRateId.set(null);
     this.quoteFailure.set(null);
   }
   onShippingCostChange(value: number): void {
+    this.manualPriceAwaitingValue.set(false);
     this.manualShippingPrice.set(value);
     this.shippingCost.set(value);
   }
@@ -246,8 +255,10 @@ class ShippingQuoteNoticeStub {
   readonly manualAmount = input(0);
   readonly flash = input(false);
   readonly fixAddressAllowed = input(true);
+  readonly awaitingValue = input(false);
   readonly fixAddress = output<void>();
   readonly manualPrice = output<void>();
+  readonly retry = output<void>();
   readonly manualAmountChange = output<number>();
 }
 

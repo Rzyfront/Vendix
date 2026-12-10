@@ -204,3 +204,37 @@
   text-decoration: underline;
   cursor: pointer;
 }
+
+// P1-4 — carga/fallo de los métodos de envío (no es «sin métodos»).
+.methods-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  padding: 0 12px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md, 8px);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.methods-status--error {
+  border-style: solid;
+  border-color: rgba(var(--color-warning-rgb, 245, 158, 11), 0.45);
+  color: var(--color-text-primary);
+}
+
+.methods-status__spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--color-border);
+  border-top-color: var(--color-primary);
+  border-radius: 50%;
+  animation: methods-status-spin 0.8s linear infinite;
+}
+
+@keyframes methods-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

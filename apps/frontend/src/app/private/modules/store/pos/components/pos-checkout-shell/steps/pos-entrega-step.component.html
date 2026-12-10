@@ -42,6 +42,20 @@
     }
   </div>
 
+  @if (methodsLoading()) {
+    <div class="methods-status" role="status" data-testid="pedido-methods-loading">
+      <span class="methods-status__spinner" aria-hidden="true"></span>
+      <span>Cargando métodos de envío…</span>
+    </div>
+  } @else if (methodsFailed()) {
+    <div class="methods-status methods-status--error" role="alert" data-testid="pedido-methods-error">
+      <span>No se pudieron cargar los métodos de envío.</span>
+      <button type="button" class="configure-shipping-link" (click)="retryMethods.emit()">
+        Reintentar
+      </button>
+    </div>
+  }
+
   @if (showConfigureShipping()) {
     <button type="button" class="configure-shipping-link" (click)="configureShipping.emit()">
       Configurar envíos

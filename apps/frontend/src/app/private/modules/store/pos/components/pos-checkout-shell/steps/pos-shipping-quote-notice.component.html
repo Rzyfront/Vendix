@@ -7,13 +7,16 @@
         id="pos-notice-manual-shipping"
         class="quote-notice__input"
         appCurrencyInput
-        [ngModel]="manualAmount()"
+        [ngModel]="awaitingValue() ? null : manualAmount()"
         (ngModelChange)="onAmountInput($event)"
         (keydown.enter)="onAmountEnter($event)"
         aria-label="Precio de envío a mano"
         placeholder="0"
       />
       <span class="quote-notice__hint">Se cobra este valor y queda registrado quién lo puso.</span>
+      @if (awaitingValue()) {
+        <span class="quote-notice__hint quote-notice__hint--missing">Escribe el valor del envío (0 si no se cobra) para poder cobrar.</span>
+      }
     </div>
   </div>
 } @else if (failure()) {
@@ -22,6 +25,9 @@
     <div class="quote-notice__body">
       <span class="quote-notice__title">No pudimos calcular el envío: {{ reason() }}</span>
       <div class="quote-notice__actions">
+        @if (failure() === 'error') {
+          <button type="button" class="quote-notice__btn" (click)="retry.emit()">Reintentar</button>
+        }
         @if (fixAddressAllowed()) {
           <button type="button" class="quote-notice__btn" (click)="fixAddress.emit()">Corregir dirección</button>
         }

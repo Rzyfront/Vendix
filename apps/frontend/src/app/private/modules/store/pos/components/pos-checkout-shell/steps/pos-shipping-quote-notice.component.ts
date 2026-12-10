@@ -10,7 +10,8 @@ export type ShippingQuoteFailure = 'unlocated' | 'no_rate' | 'error';
  *
  * Presentacional: el shell decide cuándo se ve y qué hace cada botón.
  * - Con `failure`: dice por qué y ofrece «Corregir dirección» (vuelve a
- *   Pedido con el formulario abierto) o «Poner precio a mano».
+ *   Pedido con el formulario abierto) o «Poner precio a mano»; si falló el
+ *   servidor, además «Reintentar».
  * - Con `manual`: campo de dinero para el envío; Enter confirma el valor y no
  *   cobra (no burbujea al atajo de teclado del panel).
  */
@@ -31,9 +32,13 @@ export class PosShippingQuoteNoticeComponent {
   /** El cajero intentó cobrar sin resolver el envío: resaltar el aviso. */
   readonly flash = input<boolean>(false);
   readonly fixAddressAllowed = input<boolean>(true);
+  /** P2-2 — precio a mano abierto sin valor escrito: el cobro lo espera. */
+  readonly awaitingValue = input<boolean>(false);
 
   readonly fixAddress = output<void>();
   readonly manualPrice = output<void>();
+  /** P1-3 — vuelve a cotizar tras un fallo del servidor o de la red. */
+  readonly retry = output<void>();
   readonly manualAmountChange = output<number>();
 
   readonly reason = computed<string>(() => {

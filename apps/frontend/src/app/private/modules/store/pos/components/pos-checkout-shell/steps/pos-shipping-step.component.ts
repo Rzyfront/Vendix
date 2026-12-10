@@ -409,6 +409,11 @@ export class PosShippingStepComponent {
   readonly manualQuotedShippingTax = signal<QuotedShippingTax | null>(null);
   readonly isCalculatingShipping = signal<boolean>(false);
   /**
+   * «Poner precio a mano» abrió el campo y el cajero todavía no escribió un
+   * valor: el cobro espera ese valor (P2-2, nunca regalar el envío por omisión).
+   */
+  readonly manualPriceAwaitingValue = signal<boolean>(false);
+  /**
    * Paso 15b — bloque fiscal de la última cotización aceptada. Solo lo
    * escribe el handler de `calculateShippingCost`; lo limpian los cambios de
    * insumos de cotización (vía `invalidateQuote`, salvo el toggle manual que
@@ -787,6 +792,7 @@ export class PosShippingStepComponent {
 
   private hydrateShipping(): void {
     this.invalidateQuote();
+    this.manualPriceAwaitingValue.set(false);
     this.shippingEdited.set(false);
     this.freeAddressEdited.set(false);
     this.addressEditing.set(false);
@@ -1270,6 +1276,7 @@ export class PosShippingStepComponent {
     if (this.customShippingRateBlockReason()) return;
     this.invalidateQuote();
     this.manualQuoteGeneration++;
+    this.manualPriceAwaitingValue.set(true);
     this.manualCostOverride.set(true);
     this.manualShippingPrice.set(0);
     this.calculatedShippingCost.set(null);
@@ -1277,6 +1284,16 @@ export class PosShippingStepComponent {
     this.shippingCost.set(0);
     this.manualQuotedShippingTax.set(null);
     this.shippingEdited.set(true);
+  }
+
+  /**
+   * P1-3 — «Reintentar» del aviso de Cobro tras un fallo del servidor: vuelve
+   * a pedir la cotización con el mismo método y dirección (re-elegirlos no
+   * recotiza porque no cambiaron).
+   */
+  retryQuote(): void {
+    if (this.manualCostOverride()) return;
+    this.calculateShippingCost();
   }
 
   /** Leaves custom mode and explicitly asks for a fresh configured quote. */
@@ -1301,6 +1318,7 @@ export class PosShippingStepComponent {
   toggleManualCost(): void {
     // Keep the selected automatic quote so switching back restores its gross.
     this.invalidateQuote(true);
+    this.manualPriceAwaitingValue.set(false);
     this.manualCostOverride.update((value) => !value);
     const calc = this.calculatedShippingCost();
     if (this.manualCostOverride()) {
@@ -1321,6 +1339,7 @@ export class PosShippingStepComponent {
   }
 
   onShippingCostChange(value = this.shippingCost()): void {
+    this.manualPriceAwaitingValue.set(false);
     this.manualShippingPrice.set(Number(value));
     this.manualCostOverride.set(true);
     this.shippingEdited.set(true);
