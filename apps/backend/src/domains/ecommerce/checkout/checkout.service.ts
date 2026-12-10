@@ -1094,12 +1094,19 @@ export class CheckoutService {
    * tienda, uno por `delivery_type` derivado (`pickup` / `home_delivery` /
    * `other`), con un método representativo por tipo. Sin precios ni zonas:
    * la cotización sigue viviendo en `POST /shipping/calculate`.
+   *
+   * Hotfix envío tarifa fija (2026-12-10): `requires_location` es true solo
+   * si ALGÚN método activo de ese tipo cobra por distancia. Con false el
+   * storefront cotiza con la dirección escrita, sin geocodificar ni pedir
+   * punto en el mapa (la tarifa de zona no depende de coordenadas). Es un
+   * booleano agregado de la propia tienda: no expone origen ni tramos.
    */
   async getDeliveryOptions(): Promise<
     Array<{
       method_id: number;
       method_name: string;
       delivery_type: 'pickup' | 'home_delivery' | 'other';
+      requires_location: boolean;
     }>
   > {
     const store_id = RequestContextService.getStoreId();
@@ -1108,26 +1115,39 @@ export class CheckoutService {
     }
     const methods = await this.store_prisma.shipping_methods.findMany({
       where: { store_id, is_active: true },
-      select: { id: true, name: true, type: true },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        distance_pricing_enabled: true,
+      },
       orderBy: { display_order: 'asc' },
     });
-    const seen = new Set<string>();
-    const out: Array<{
-      method_id: number;
-      method_name: string;
-      delivery_type: 'pickup' | 'home_delivery' | 'other';
-    }> = [];
+    const byType = new Map<
+      string,
+      {
+        method_id: number;
+        method_name: string;
+        delivery_type: 'pickup' | 'home_delivery' | 'other';
+        requires_location: boolean;
+      }
+    >();
     for (const m of methods) {
       const delivery_type = deriveDeliveryType(m.type);
-      if (seen.has(delivery_type)) continue;
-      seen.add(delivery_type);
-      out.push({
+      const uses_distance = m.distance_pricing_enabled === true;
+      const existing = byType.get(delivery_type);
+      if (existing) {
+        if (uses_distance) existing.requires_location = true;
+        continue;
+      }
+      byType.set(delivery_type, {
         method_id: m.id,
         method_name: m.name,
         delivery_type,
+        requires_location: uses_distance,
       });
     }
-    return out;
+    return [...byType.values()];
   }
 
   async getPaymentMethods(shippingMethodType?: string) {
