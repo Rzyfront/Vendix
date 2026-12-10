@@ -1,5 +1,6 @@
 import { SelectorOption } from '../../../../../../../shared/components';
 import { StorePaymentMethod } from '../../../../settings/payments/interfaces/payment-methods.interface';
+import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 
 /** An enabled store payment method reduced to what the deposit requests need. */
 export interface DepositMethodChoice {
@@ -42,7 +43,7 @@ export function defaultDepositMethod(choices: DepositMethodChoice[]): DepositMet
 
 /** One idempotency key per deposit attempt (the backend dedupes on it). */
 export function newDepositRequestId(): string {
-  return crypto.randomUUID();
+  return randomUuid();
 }
 
 const DEPOSIT_METHOD_LABELS: Record<string, string> = {

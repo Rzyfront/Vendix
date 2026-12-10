@@ -68,6 +68,7 @@ import {
 import { PaymentRequest } from '../../../models/payment.model';
 import type { PaymentLeg } from '../../../../../../../shared/components/payment-collector/payment-collector.model';
 import type { PosPaymentLeg } from '../../../services/pos-payment.service';
+import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 
 /**
  * B11 — el collector emite tramos en camelCase (`PaymentLeg`); el backend
@@ -1556,7 +1557,7 @@ export class PosShippingStepComponent {
           });
           if (signature !== this.walletMultiAttemptSignature) {
             this.walletMultiAttemptSignature = signature;
-            this.walletMultiAttemptKey = crypto.randomUUID();
+            this.walletMultiAttemptKey = randomUuid();
           }
           paymentRequest.idempotencyKey = this.walletMultiAttemptKey ?? undefined;
         }
