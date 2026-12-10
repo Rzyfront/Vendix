@@ -138,10 +138,23 @@ export class PosCustomerSelectorComponent {
    * preseleccione. Opt-in: hospitalidad/mesas siguen con una línea por cliente.
    */
   readonly splitByEstablishment = input<boolean>(false);
+  /**
+   * ADENDA 6 — Enter en el buscador elige la línea resaltada y ↑/↓ la mueven.
+   * Solo el checkout del POS lo enciende (venta y pedido programado); el resto
+   * de usos y la edición de orden del POS (deprecada, ADENDA-3 §9) conservan
+   * la conducta previa: Enter solo busca.
+   */
+  readonly enterPicksHighlighted = input<boolean>(false);
 
   // ── Outputs ─────────────────────────────────────────────────────────
   readonly customerSelected = output<PosCustomer>();
   readonly customerCleared = output<void>();
+  /**
+   * «Volver» del buscador. El checkout del POS lo usa para cerrar el buscador
+   * abierto desde «Editar» y conservar el cliente que ya estaba; los demás
+   * anfitriones no lo escuchan y siguen volviendo a la vista resumen.
+   */
+  readonly searchDismissed = output<void>();
 
   // ── View-state machine ──────────────────────────────────────────────
   readonly view = signal<CustomerSelectorView>('overview');
@@ -215,6 +228,23 @@ export class PosCustomerSelectorComponent {
     ).length;
     return Math.max(0, total - this.resultRows().length);
   });
+
+  // ── pos-envio-flujo · ADENDA 6: teclado del buscador ─────────────────
+  /** Líneas a la vista que Enter y ↑/↓ recorren (resultados o frecuentes). */
+  readonly keyboardRows = computed<CustomerEstablishmentRow<PosCustomer>[]>(() => {
+    if (this.showingSuggestions()) return this.topCustomerRows();
+    if (this.isSearching()) return [];
+    return this.resultRows();
+  });
+  /**
+   * Línea resaltada (-1 = ninguna). Los resultados de una búsqueda llegan con
+   * la primera resaltada; los frecuentes solo se resaltan con las flechas,
+   * para que un Enter en el buscador vacío no elija a nadie por defecto.
+   */
+  readonly highlightIndex = signal<number>(-1);
+  readonly highlightedKey = computed<string | null>(
+    () => this.enterPicksHighlighted() ? this.keyboardRows()[this.highlightIndex()]?.key ?? null : null,
+  );
 
   /** Sede elegida en el buscador para el cliente seleccionado (tarjeta resumen). */
   readonly selectedEstablishment = computed(() =>
@@ -393,6 +423,7 @@ export class PosCustomerSelectorComponent {
 
   back(): void {
     this.view.set('overview');
+    this.searchDismissed.emit();
   }
 
   setActiveTab(tab: 'search' | 'create'): void {
@@ -403,16 +434,58 @@ export class PosCustomerSelectorComponent {
   /** (search) debounced del inputsearch: cada pulsación filtrada. */
   onSearch(query: string): void {
     this.query.set(query);
+    this.highlightIndex.set(-1);
     this.runSearch(query);
   }
 
-  /** (enter) del inputsearch: búsqueda inmediata del texto actual. */
+  /**
+   * ADENDA 6 — teclado del buscador (keydown sobre el input):
+   * - Enter elige la línea resaltada si los resultados corresponden al texto
+   *   escrito; si el texto cambió y la búsqueda aún no corrió, solo busca
+   *   (el siguiente Enter elige). Sin resultados no hace nada: nunca salta
+   *   el paso. Un Enter sostenido (`repeat`) no elige dos veces.
+   * - ↑/↓ mueven el resaltado entre las líneas a la vista.
+   * Los eventos atendidos llevan `preventDefault` para que el atajo de teclado
+   * del checkout no los tome como «avanzar».
+   */
+  onSearchKeydown(event: KeyboardEvent): void {
+    // Sin el atajo, Enter lo atiende `onSearchEnter` (conducta previa).
+    if (!this.enterPicksHighlighted()) return;
+    const rows = this.keyboardRows();
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (rows.length === 0) return;
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const current = this.highlightIndex();
+      const next = current < 0 ? (step > 0 ? 0 : rows.length - 1) : current + step;
+      this.highlightIndex.set(Math.min(rows.length - 1, Math.max(0, next)));
+      return;
+    }
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (event.repeat) return;
+    const typed = ((event.target as HTMLInputElement | null)?.value ?? this.query()).trim();
+    const shownFor = this.showingSuggestions() ? '' : this.lastQuery();
+    if (typed.length >= 2 && typed !== shownFor) {
+      // El debounce no alcanzó a buscar lo escrito: buscar ya, sin elegir.
+      this.query.set(typed);
+      this.highlightIndex.set(-1);
+      this.runSearch(typed);
+      return;
+    }
+    const row = rows[this.highlightIndex()];
+    if (row) this.selectRow(row);
+  }
+
+  /** (enter) del inputsearch sin el atajo de ADENDA 6: búsqueda inmediata del texto actual. */
   onSearchEnter(): void {
+    if (this.enterPicksHighlighted()) return;
     this.runSearch(this.query());
   }
 
   onClear(): void {
     this.query.set('');
+    this.highlightIndex.set(-1);
     this.results.set([]);
     this.searchPerformed.set(false);
   }
@@ -437,6 +510,7 @@ export class PosCustomerSelectorComponent {
           this.results.set(response.data || []);
           this.searchPerformed.set(true);
           this.isSearching.set(false);
+          this.highlightIndex.set(this.keyboardRows().length > 0 ? 0 : -1);
         },
         error: () => {
           this.results.set([]);

@@ -37,7 +37,6 @@ import {
 } from '../../invoicing/state/selectors/invoicing.selectors';
 import { InvoicingNotConfiguredComponent } from '../../invoicing/components/invoicing-not-configured/invoicing-not-configured.component';
 import { PosFiscalStatusComponent } from './pos-fiscal-status.component';
-import { DirectPrintNoticeComponent } from '../../../../../shared/components/direct-print-guide/direct-print-notice.component';
 import { PosFiscalStatus } from '../services/pos-fiscal.service';
 import { SaveRequirementsModalComponent } from '../../../../../shared/components/save-requirements-modal/save-requirements-modal.component';
 import { SaveRequirement } from '../../../../../shared/components/save-requirements-modal/save-requirements.interface';
@@ -85,7 +84,6 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
     CourierNameModalComponent,
     GenerateDispatchWizardComponent,
     ShippingAddressModalComponent,
-    DirectPrintNoticeComponent,
 ],
   template: `
     <app-modal
@@ -441,8 +439,6 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
           </app-button>
         </div>
 
-        <!-- QUI-951: this device prints through the browser dialog → guide. -->
-        <app-direct-print-notice></app-direct-print-notice>
       </div>
     </app-modal>
 

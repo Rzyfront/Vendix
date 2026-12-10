@@ -504,6 +504,11 @@ export class PosCustomerService {
         postal_code: addr.postal_code,
         country_code: addr.country_code,
         phone_number: addr.phone_number,
+        // E2E D1 — the saved point travels with the address: without it the
+        // shipping step believed the address had no coordinates, re-geocoded
+        // it and overwrote the point the store had confirmed on the map.
+        latitude: addr.latitude ?? null,
+        longitude: addr.longitude ?? null,
         type: addr.type,
         is_primary: addr.is_primary,
         // Branch name ("Sede Norte"): the address selector shows it in bold.

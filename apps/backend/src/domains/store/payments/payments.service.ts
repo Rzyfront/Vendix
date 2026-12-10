@@ -177,6 +177,10 @@ import {
   type PaymentLegMethodInfo,
 } from './utils/payment-legs.util';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import {
+  buildShippingOverridePayload,
+  type PosManualShippingAudit,
+} from '../orders/order-history/shipping-override-audit.util';
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
@@ -6482,6 +6486,10 @@ export class PaymentsService {
     rate_id: number | null;
     is_inclusive: boolean | null;
     gross_cost: number;
+    /** pos-envio-flujo — solo con `manual_shipping_price`: costo que el
+     * servidor calculó para la misma tarifa/dirección (`null` si no hay tarifa
+     * o no recotiza). Alimenta el evento `shipping_price_overridden`. */
+    manual_audit: PosManualShippingAudit | null;
   }> {
     const rate_id = dto.shipping_rate_id ?? null;
     if (!rate_id) {
@@ -6528,13 +6536,21 @@ export class PaymentsService {
           // No cotización implica que el cajero fija explícitamente el monto
           // final. No se deriva impuesto ni se confía en shipping_cost del DTO.
           gross_cost: this.roundMoney(manualPrice),
+          manual_audit: { calculated_cost: null, manual_input: manualPrice },
         };
       }
+      // P2-1 — un costo de envío sin tarifa que lo respalde lo fijó quien
+      // llama (cliente de API sin `manual_shipping_price`): se audita igual,
+      // así el registro no depende de que el cliente mande el campo.
       return {
         snapshot: { ...EMPTY_SHIPPING_TAX },
         rate_id: null,
         is_inclusive: null,
         gross_cost: shipping_cost,
+        manual_audit:
+          shipping_cost > 0
+            ? { calculated_cost: null, manual_input: shipping_cost }
+            : null,
       };
     }
 
@@ -6637,6 +6653,7 @@ export class PaymentsService {
             ? pickupQuote.tax_is_inclusive ?? null
             : null,
         gross_cost: pickupQuote.cost,
+        manual_audit: null,
       };
     }
 
@@ -6660,6 +6677,10 @@ export class PaymentsService {
           rate_id: rate.id,
           is_inclusive: null,
           gross_cost: shipping_cost,
+          manual_audit: {
+            calculated_cost: null,
+            manual_input: dto.manual_shipping_price,
+          },
         };
       }
       if (!this.shippingTaxService || typeof this.shippingTaxService.chargeForRate !== 'function') {
@@ -6688,6 +6709,10 @@ export class PaymentsService {
           ? charge.reason === 'inclusive'
           : null,
         gross_cost: charge.gross,
+        manual_audit: {
+          calculated_cost: applicableCost,
+          manual_input: dto.manual_shipping_price,
+        },
       };
     }
 
@@ -6766,7 +6791,25 @@ export class PaymentsService {
           ? mode_charge.reason === 'inclusive'
           : null;
     }
-    return { snapshot, rate_id: rate.id, is_inclusive, gross_cost: shipping_cost };
+    return {
+      snapshot,
+      rate_id: rate.id,
+      is_inclusive,
+      gross_cost: shipping_cost,
+      // P2-1 — costo distinto del que el servidor calcula para la tarifa,
+      // sin `manual_shipping_price` (cliente de API): también es un precio
+      // puesto a mano y queda auditado con ambos valores.
+      // P2-2 r2 — sin `manual_shipping_price` no lo escribió el cajero: se
+      // audita como diferencia con el recálculo (`cost_mismatch`).
+      manual_audit:
+        isManualCost && expected_cost != null
+          ? {
+              calculated_cost: expected_cost,
+              manual_input: shipping_cost,
+              source: 'cost_mismatch',
+            }
+          : null,
+    };
   }
 
   /**
@@ -7080,6 +7123,7 @@ export class PaymentsService {
             subtotal_amount: true, tax_amount: true,
             service_session_id: true, currency: true,
             shipping_address_id: true,
+            shipping_cost: true,
             active_financial_split_id: true,
             stores: { select: { organization_id: true } },
           },
@@ -7687,6 +7731,35 @@ export class PaymentsService {
               include: { order_items: true, stores: true },
             });
           }
+        }
+
+        // pos-envio-flujo — auditoría del precio de envío puesto a mano: quién
+        // (actor del contexto), valor calculado por el servidor vs manual y
+        // cuándo. Misma transacción que la orden. Cobrar un borrador cuyo
+        // envío no cambió no repite el evento.
+        if (
+          shippingTax.manual_audit &&
+          (!existingOrder ||
+            differsByAtLeastCents(
+              Number(existingOrder.shipping_cost ?? 0),
+              shippingCost,
+              1,
+            ))
+        ) {
+          await this.orderHistory?.record(tx, {
+            orderId: order.id,
+            storeId: dtoStoreId,
+            organizationId: order.stores?.organization_id ?? undefined,
+            type: 'shipping_price_overridden',
+            amount: shippingCost,
+            payload: buildShippingOverridePayload({
+              audit: shippingTax.manual_audit,
+              chargedCost: shippingCost,
+              shippingMethodId: dto.shipping_method_id ?? null,
+              shippingRateId: shippingTax.rate_id,
+              origin: 'pos',
+            }),
+          });
         }
 
         // QUI-1089 — reservas de las líneas agendadas en el carrito, en esta

@@ -7,6 +7,8 @@
         <span>{{ flashMessage() }}</span>
       </div>
     }
+    <!-- pos-envio-flujo: embebido en «Pedido», el método ya se eligió en la lista. -->
+    @if (!embedded()) {
     <section class="method-section" [class.config-flash-warning]="flashSection() === 'shipping-method'">
       <div class="section-header">
         <app-icon name="truck" [size]="20" class="section-icon"></app-icon>
@@ -34,6 +36,7 @@
         </div>
       }
     </section>
+    }
 
     @if (selectedShippingMethod() && requiresAddress()) {
       <section class="address-section" [class.config-flash-warning]="flashSection() === 'address'">
@@ -166,7 +169,7 @@
        duplica. -->
   <div class="ship-grid">
     <div class="ship-main">
-      @if (detailsInCliente() && selectedShippingMethod()) {
+      @if (detailsInCliente() && !embedded() && selectedShippingMethod()) {
         <div class="ship-collapsed" role="status">
           <span class="sw-check"><app-icon name="check" [size]="16"></app-icon></span>
           <span class="sw-label">
@@ -493,7 +496,8 @@
             ></textarea>
           </div>
 
-          <!-- Card · Totales -->
+          <!-- Card · Totales (embebido: el Resumen del shell ya los muestra) -->
+          @if (!embedded()) {
           <div class="totals-card">
             <div class="totals-row">
               <span class="totals-label">Subtotal</span>
@@ -513,6 +517,7 @@
               <span class="totals-grand-amount">{{ totalWithShipping() | currency }}</span>
             </div>
           </div>
+          }
         } @else {
           <!-- Terminal sin método: prompt para volver a elegir uno -->
           <div class="no-methods-alert">

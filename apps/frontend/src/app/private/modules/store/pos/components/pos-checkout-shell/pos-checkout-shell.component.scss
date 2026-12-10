@@ -540,113 +540,6 @@
   overflow: visible;
 }
 
-/* Fila-resumen colapsada (clickable, vuelve a ese sub-paso).
-   Patrón compartido del sub-wizard — ver payment-collector/_subwizard.scss.
-   Stitch paso 5: el mixin solo garantiza 44px en móvil; en desktop se refuerza
-   aquí (target + foco 3px del lenguaje fijado en pasos 2–4). */
-.cliente-collapsed {
-  @include subwizard.subwizard-collapsed-row;
-  min-height: 32px;
-  padding: 4px 8px;
-  gap: 6px;
-  font-size: 12px;
-  cursor: default;
-
-  @media (max-width: 767px) {
-    min-height: 36px;
-  }
-
-  .cliente-collapsed__main {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 1 1 auto;
-    min-width: 0;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    position: relative;
-    z-index: 1;
-    border-radius: 6px;
-
-    &:focus-visible {
-      outline: 2px solid var(--color-primary);
-      outline-offset: 2px;
-    }
-  }
-
-  .sw-label {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    font-size: 12px;
-    min-width: 0;
-
-    // En celular el detalle (documento · sede) va en su propia línea para que
-    // la sede elegida en el buscador se lea completa y no quede en "S…".
-    @media (max-width: 767px) {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 0;
-      line-height: 1.3;
-    }
-  }
-
-  .cliente-collapsed__name {
-    font-weight: 600;
-    color: var(--color-text-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .cliente-collapsed__doc {
-    flex-shrink: 0;
-    max-width: 50%;
-
-    @media (max-width: 767px) {
-      max-width: 100%;
-    }
-    font-weight: 400;
-    color: var(--color-text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .cliente-collapsed__icon-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    flex-shrink: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--color-text-muted);
-    cursor: pointer;
-    position: relative;
-    z-index: 1;
-
-    &:hover {
-      color: var(--color-text-primary);
-    }
-
-    &:focus-visible {
-      outline: 2px solid var(--color-primary);
-      outline-offset: 1px;
-    }
-  }
-}
-
 /* Columna del stepper (derecha en desktop; debajo de las opciones en móvil). */
 .steps-col {
   @include subwizard.subwizard-steps-col;
@@ -1257,9 +1150,68 @@
   }
 }
 
+/* Rafael 15:46 — cuadro de carga al abrir el cobro. Las secciones siguen
+   montadas (el shell lee sus señales) pero no se dibujan hasta tener datos. */
+.checkout-main--loading > :not(.main-loader) {
+  display: none;
+}
+
+.main-loader {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 320px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+
+.main-loader__content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  animation: checkout-main-in 160ms ease-out both;
+}
+
+.main-loader__text {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.checkout-main--reveal > * {
+  animation: checkout-main-in 200ms ease-out both;
+}
+
+@keyframes checkout-main-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .main-loader__content,
+  .checkout-main--reveal > * {
+    animation: none;
+  }
+}
+
 /* Zona tenue «Programar para más tarde» (la dibuja el picker en modo inline). */
+/* Panel de día/franja proyectado bajo el título «Pedido»: sin caja propia,
+   así cerrado no deja hueco en la columna del paso. */
 .sched-zone {
-  margin-top: 12px;
+  display: contents;
+}
+
+/* Chip «Programar» a la derecha del título «Pedido». */
+.sched-chip-zone {
+  display: inline-flex;
+  min-width: 0;
 }
 
 /* Reserva: fila de solo lectura y chip de modalidad. */
@@ -1374,4 +1326,68 @@
 .footer-link:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* pos-envio-flujo — cliente y dirección del envío dentro de «Pedido». */
+.pedido-delivery {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.pedido-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.pedido-link {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-primary);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.pedido-customer-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  font-size: 14px;
+}
+
+.pedido-customer-line__text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.summary-value--muted {
+  color: var(--color-text-secondary);
+  font-style: italic;
+}
+
+/* Rafael 15:56 — «Calculando envío…» en el lugar del aviso de cotización. */
+.shipping-calculating {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-surface);
+  font-size: 13px;
+  color: var(--color-text-muted);
 }

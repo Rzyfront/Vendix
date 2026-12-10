@@ -27,6 +27,11 @@ export class PosShippingService {
     private storeContextService: StoreContextService,
   ) {}
 
+  /**
+   * P1-A r2 — un fallo de la petición se propaga como error: quien llama debe
+   * distinguir «la tienda no tiene métodos» (lista vacía) de «no se pudieron
+   * cargar» (error con «Reintentar»), nunca pintar un fallo como lista vacía.
+   */
   getShippingMethods(): Observable<PosShippingMethod[]> {
     return this.http.get<any>(`${this.apiUrl}/methods`).pipe(
       map((response) => {
@@ -35,9 +40,6 @@ export class PosShippingService {
           return methods.filter((m: PosShippingMethod) => m.is_active);
         }
         return [];
-      }),
-      catchError((error) => {
-        return of([]);
       }),
     );
   }
