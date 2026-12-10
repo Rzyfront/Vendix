@@ -1475,7 +1475,22 @@ export class PosCheckoutShellComponent {
   editSection(index: number): void {
     this.goToStep(index);
     if (this.stepKeys()[index] === 'cobro') this.cobroExpanded.set(true);
+    if (this.stepKeys()[index] === 'cliente') this.openClienteForEdit();
     this.focusActiveStepSoon();
+  }
+
+  /**
+   * Rafael 15:21 (4b) — «Editar» de Cliente es un solo paso: con un cliente
+   * registrado abre de una vez su buscador (elegir otro o crear uno); con
+   * alias, el campo del alias. «Volver» deja el cliente que ya estaba.
+   */
+  private openClienteForEdit(): void {
+    if (this.saleMode() === 'customer' && this.cartState()?.customer) {
+      this.customerPickerOpen.set(true);
+      this.goToClienteSubStep(1);
+    } else if (this.saleMode() === 'alias') {
+      this.goToClienteSubStep(1);
+    }
   }
 
   /** S8: «Cobrar ahora» expands the optional Cobro row. */
@@ -2922,6 +2937,9 @@ export class PosCheckoutShellComponent {
         this.toggleAnonymousSale(true);
         this.goToClienteSubStep(0);
       }
+      // 4b — sin la tarjeta del cliente (y su «Quitar cliente»), elegir
+      // «Consumidor final» con un clic es quitar el cliente de la venta.
+      if (source === 'click' && this.cartState()?.customer) this.onCustomerCleared();
       // R3: el clic en «Consumidor final» deja el Cliente resuelto; con
       // flechas solo se mueve la selección.
       if (source === 'click') this.onSectionInteraction('cliente');
@@ -2930,8 +2948,9 @@ export class PosCheckoutShellComponent {
 
     if (mode === 'alias') {
       // Re-clic en alias ya activo → avanza el wizard (alias tiene [Tipo, Alias]).
+      // Con el campo del alias ya a la vista (4b), el clic no hace nada más.
       if (this.saleMode() === 'alias') {
-        this.attemptNextStep();
+        if (this.clienteSubStep() === 0) this.attemptNextStep();
         return;
       }
       this.userOverrideAnonymous.set(false);
@@ -3474,17 +3493,17 @@ export class PosCheckoutShellComponent {
     this.customerSelected.emit(customer);
   }
 
-  /** Chip compacto: "Cambiar cliente" reabre el selector (con su lápiz de edición). */
-  onChangeCustomer(event: Event): void {
-    event.stopPropagation();
-    this.customerPickerOpen.set(true);
-    this.goToClienteSubStep(1);
-  }
-
-  /** Chip compacto: "Quitar cliente" reutiliza el flujo del selector. */
-  onRemoveCustomerFromChip(event: Event): void {
-    event.stopPropagation();
-    this.onCustomerCleared();
+  /**
+   * «Volver» del buscador abierto para cambiar el cliente: lo cierra y deja
+   * el cliente que ya estaba. En «Cliente» la sección vuelve a contraerse.
+   * Sin cliente no hay nada que conservar: el buscador sigue a la vista.
+   */
+  onCustomerSearchDismissed(): void {
+    if (!this.cartState()?.customer) return;
+    this.customerPickerOpen.set(false);
+    if (this.currentStepKey() === 'cliente') {
+      this.onSectionInteraction('cliente', { flashMissing: false });
+    }
   }
 
   /** "Quitar cliente / venta anónima" desde el selector inline. */

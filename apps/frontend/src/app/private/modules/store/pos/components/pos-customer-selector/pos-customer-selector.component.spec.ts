@@ -126,6 +126,18 @@ describe('PosCustomerSelectorComponent — una línea por establecimiento', () =
     expect(fixture.nativeElement.querySelector('.result-establishment')).toBeNull();
   });
 
+  it('4b: «Volver» del buscador avisa al anfitrión (searchDismissed) y vuelve al resumen', () => {
+    mount(true, []);
+    const dismissed = jasmine.createSpy('dismissed');
+    component.searchDismissed.subscribe(dismissed);
+
+    (fixture.nativeElement.querySelector('.back-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(dismissed).toHaveBeenCalledTimes(1);
+    expect(component.view()).toBe('overview');
+  });
+
   it('la tarjeta del cliente elegido muestra la sede elegida', () => {
     mount(true, []);
     fixture.componentRef.setInput('selectedCustomer', { ...acme, preferred_address_id: 11 });

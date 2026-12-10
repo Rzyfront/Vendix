@@ -149,6 +149,12 @@ export class PosCustomerSelectorComponent {
   // ── Outputs ─────────────────────────────────────────────────────────
   readonly customerSelected = output<PosCustomer>();
   readonly customerCleared = output<void>();
+  /**
+   * «Volver» del buscador. El checkout del POS lo usa para cerrar el buscador
+   * abierto desde «Editar» y conservar el cliente que ya estaba; los demás
+   * anfitriones no lo escuchan y siguen volviendo a la vista resumen.
+   */
+  readonly searchDismissed = output<void>();
 
   // ── View-state machine ──────────────────────────────────────────────
   readonly view = signal<CustomerSelectorView>('overview');
@@ -417,6 +423,7 @@ export class PosCustomerSelectorComponent {
 
   back(): void {
     this.view.set('overview');
+    this.searchDismissed.emit();
   }
 
   setActiveTab(tab: 'search' | 'create'): void {

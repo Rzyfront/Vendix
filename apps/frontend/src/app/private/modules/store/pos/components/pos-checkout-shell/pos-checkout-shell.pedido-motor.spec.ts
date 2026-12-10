@@ -111,6 +111,7 @@ class CustomerSelectorStub {
   readonly enterPicksHighlighted = input(false);
   readonly customerSelected = output<unknown>();
   readonly customerCleared = output<void>();
+  readonly searchDismissed = output<void>();
   resolveIfNeeded() {
     return of(false);
   }

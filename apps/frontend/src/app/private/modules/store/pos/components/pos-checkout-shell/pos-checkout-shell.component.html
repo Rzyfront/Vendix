@@ -222,6 +222,7 @@
                       </div>
                       <app-pos-customer-selector
                         [selectedCustomer]="cartState()?.customer ?? null"
+                        [initialView]="customerPickerOpen() ? 'search' : 'overview'"
                         [allowAnonymous]="false"
                         [requiresElectronicInvoicing]="requiresElectronicInvoicing()"
                         [showTopSuggestions]="true"
@@ -230,6 +231,7 @@
                         [enterPicksHighlighted]="true"
                         (customerSelected)="onSelectCustomerAndAdvance($event)"
                         (customerCleared)="onCustomerCleared()"
+                        (searchDismissed)="onCustomerSearchDismissed()"
                       ></app-pos-customer-selector>
                       @if (showCustomerError() && !cartState()?.customer) {
                         <p class="sale-type-hint sale-type-hint--error">
@@ -341,8 +343,9 @@
 
           <div class="cliente-grid">
             <div class="cliente-main">
-              <!-- SUB-STEP 0 · Tipo (Consumidor final / Alias / Cliente registrado) -->
-              @if (clienteSubStep() === 0) {
+              <!-- Tipo (Consumidor final / Alias / Cliente registrado). Rafael 15:21:
+                   un solo paso: el tipo queda siempre a la vista y, debajo, el
+                   alias o el buscador del cliente (sin tarjeta intermedia). -->
                 <section class="cliente-section">
                   <div class="section-header">
                     <app-icon name="users" [size]="16" class="section-icon"></app-icon>
@@ -438,58 +441,11 @@
                         <span class="sale-type-name">Cliente registrado</span>
                         <span class="sale-type-desc">{{
                           cartState()?.customer ? customerDisplayName : 'Seleccionar cliente'
-                        }}</span>
+                        }}{{ cartState()?.customer && customerChipDetail() ? ' · ' + customerChipDetail() : '' }}</span>
                       </div>
                     </button>
                   </div>
                 </section>
-              } @else {
-                <div class="cliente-collapsed" role="group" aria-label="Cliente de la venta">
-                  <button
-                    type="button"
-                    class="cliente-collapsed__main"
-                    (click)="goToClienteSubStep(0)"
-                  >
-                    <span class="sw-check"><app-icon name="check" [size]="14"></app-icon></span>
-                    @if (saleMode() === 'customer' && cartState()?.customer) {
-                      <span class="sw-label">
-                        <span class="cliente-collapsed__name">{{ customerDisplayName }}</span>
-                        @if (customerChipDetail(); as detail) {
-                          <span class="cliente-collapsed__doc">{{ detail }}</span>
-                        }
-                      </span>
-                    } @else {
-                      <span class="sw-label">{{
-                        saleMode() === 'alias'
-                          ? 'Alias: ' + (customerAlias() || 'Ingresar alias')
-                          : isAnonymousSale()
-                            ? 'Consumidor Final'
-                            : 'Cliente registrado: Seleccionar'
-                      }}</span>
-                    }
-                  </button>
-                  @if (saleMode() === 'customer' && cartState()?.customer) {
-                    <button
-                      type="button"
-                      class="cliente-collapsed__icon-btn"
-                      aria-label="Cambiar cliente"
-                      (click)="onChangeCustomer($event)"
-                    >
-                      <app-icon name="pencil" [size]="14"></app-icon>
-                    </button>
-                    <button
-                      type="button"
-                      class="cliente-collapsed__icon-btn"
-                      aria-label="Quitar cliente"
-                      (click)="onRemoveCustomerFromChip($event)"
-                    >
-                      <app-icon name="x" [size]="14"></app-icon>
-                    </button>
-                  } @else {
-                    <span class="sw-edit"><app-icon name="pencil" [size]="14"></app-icon></span>
-                  }
-                </div>
-              }
 
               <!-- SUB-STEP 1 · Cliente (selector inline) / Alias (input). -->
               @if (!isAnonymousSale()) {
@@ -559,6 +515,7 @@
                         [enterPicksHighlighted]="effectiveMode() !== 'edit'"
                         (customerSelected)="onSelectCustomerAndAdvance($event)"
                         (customerCleared)="onCustomerCleared()"
+                        (searchDismissed)="onCustomerSearchDismissed()"
                       ></app-pos-customer-selector>
                       <!-- Aviso inline ÚNICO para las dos razones de obligatoriedad
                            (envío / cliente obligatorio). El markup es el mismo; solo

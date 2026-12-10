@@ -132,6 +132,39 @@ test.describe('POS · flujo real de Rafael (HTTP, Roku)', () => {
     expect(errors, 'sin errores en la consola').toEqual([]);
   });
 
+  test('R6 Cliente: un clic en «Cliente registrado» y en «Editar» abre el buscador; «Volver» conserva el cliente', async ({ page }) => {
+    const errors = watchErrors(page);
+    await posWithProducts(page, ['VODKA']);
+    const shell = await openCheckout(page);
+    await oneClickAdvancesToCliente(shell, 'Para llevar');
+
+    const search = shell
+      .locator('app-pos-customer-selector input[placeholder^="Buscar por nombre"]')
+      .filter({ visible: true })
+      .first();
+    // Un clic en «Cliente registrado» abre de una vez el buscador.
+    await saleTypeGroup(shell).getByRole('radio', { name: /Cliente registrado/ }).click();
+    await expect(search).toBeVisible({ timeout: 5_000 });
+    await pickCustomer(page, shell, E2E.customerWithAddress);
+    // 3 — elegido de la lista, Cliente se contrae sola.
+    await expect(section(shell, 'cliente')).toHaveClass(/cs--done/, { timeout: 10_000 });
+    const summary = ((await section(shell, 'cliente').locator('.cs-summary').textContent()) ?? '').trim();
+    expect(summary).toContain(E2E.customerWithAddress);
+
+    // 4b — un clic en «Editar» lleva directo al buscador: sin tarjetas intermedias.
+    await section(shell, 'cliente').getByRole('button', { name: 'Editar Cliente' }).click();
+    await expect(search).toBeVisible({ timeout: 5_000 });
+    await expect(shell.locator('.cliente-collapsed')).toHaveCount(0);
+    await expect(shell.locator('app-pos-customer-selector .selected-customer').filter({ visible: true })).toHaveCount(0);
+    await page.screenshot({ path: process.env.E2E_CLIENTE_DESPUES ?? '/tmp/cliente-editar-despues.png' });
+
+    // «Volver» deja el cliente que ya estaba.
+    await shell.locator('app-pos-customer-selector .back-btn').filter({ visible: true }).first().click();
+    await expect(section(shell, 'cliente')).toHaveClass(/cs--done/, { timeout: 10_000 });
+    await expect(section(shell, 'cliente').locator('.cs-summary')).toHaveText(summary);
+    expect(errors, 'sin errores en la consola').toEqual([]);
+  });
+
   test('R3 domicilio tarifa fija: un clic → Cliente → cliente → Cobro con la tarifa → cobra', async ({ page }) => {
     const errors = watchErrors(page);
     await posWithProducts(page, ['VODKA']);

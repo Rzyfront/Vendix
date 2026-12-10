@@ -287,6 +287,7 @@ class CustomerSelectorStub {
   readonly enterPicksHighlighted = input(false);
   readonly customerSelected = output<unknown>();
   readonly customerCleared = output<void>();
+  readonly searchDismissed = output<void>();
   resolveIfNeeded() {
     return of(false);
   }
@@ -1537,6 +1538,79 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
       expect(component.customerPickerOpen()).toBeTrue();
       expect(clienteSelector()?.initialView()).toBe('search');
+    });
+
+    const ana = { id: 7, first_name: 'Ana', last_name: 'Ruiz' };
+    const editCliente = (): void => {
+      (fixture.nativeElement.querySelector(
+        'section.cs--done[data-section="cliente"] .cs-edit',
+      ) as HTMLButtonElement).click();
+      fixture.detectChanges();
+    };
+
+    it('4b: un clic en «Editar» de Cliente lleva directo al buscador (sin tarjetas intermedias)', () => {
+      open({ customer: ana });
+      expect(sectionState('cliente')).toBe('cs--done');
+
+      editCliente();
+
+      expect(sectionState('cliente')).toBe('cs--open');
+      expect(component.customerPickerOpen()).toBeTrue();
+      expect(clienteSelector()).not.toBeNull();
+      expect(clienteSelector()?.initialView()).toBe('search');
+      expect(fixture.nativeElement.querySelector('.cliente-collapsed')).toBeNull();
+    });
+
+    it('4b: «Volver» del buscador conserva el cliente y contrae Cliente otra vez', () => {
+      open({ customer: ana });
+      const cleared = jasmine.createSpy('cleared');
+      const selected = jasmine.createSpy('selected');
+      component.customerCleared.subscribe(cleared);
+      component.customerSelected.subscribe(selected);
+      editCliente();
+
+      (clienteSelector()!.searchDismissed as unknown as { emit: () => void }).emit();
+      fixture.detectChanges();
+
+      expect(component.customerPickerOpen()).toBeFalse();
+      expect(sectionState('cliente')).toBe('cs--done');
+      expect(component.currentStepKey()).toBe('cobro');
+      expect(component.cartState()?.customer).toEqual(jasmine.objectContaining({ id: 7 }));
+      expect(cleared).not.toHaveBeenCalled();
+      expect(selected).not.toHaveBeenCalled();
+    });
+
+    it('3: elegir otro cliente de la lista contrae Cliente sola', () => {
+      open({ customer: ana });
+      editCliente();
+      const selected = jasmine.createSpy('selected');
+      component.customerSelected.subscribe(selected);
+
+      const beto = { id: 8, first_name: 'Beto', last_name: 'Paz' };
+      (clienteSelector()!.customerSelected as unknown as { emit: (v: unknown) => void }).emit(beto);
+      fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: beto }));
+      fixture.detectChanges();
+
+      expect(selected).toHaveBeenCalledWith(beto);
+      expect(component.customerPickerOpen()).toBeFalse();
+      expect(sectionState('cliente')).toBe('cs--done');
+      expect(component.currentStepKey()).toBe('cobro');
+    });
+
+    it('4b: «Editar» con alias abre directo el campo del alias', () => {
+      open({ customer: null });
+      posSettings.set({ ...quickSettings, allow_alias_sales: true });
+      component.saleMode.set('alias');
+      component.customerAlias.set('Mesa 5');
+      fixture.detectChanges();
+      component.editSection(component.stepKeys().indexOf('cliente'));
+      fixture.detectChanges();
+
+      const input = fixture.nativeElement.querySelector(
+        'section.cs[data-section="cliente"] input[aria-label="Nombre o referencia de la venta"]',
+      ) as HTMLInputElement;
+      expect(input).not.toBeNull();
+      expect(input.value).toBe('Mesa 5');
     });
 
     it('con un cliente por elegir se detiene en Cliente (no salta lo que falta)', () => {
@@ -3003,15 +3077,21 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     const chipBtn = (label: string) =>
       fixture.nativeElement.querySelector(`.cliente-collapsed [aria-label="${label}"]`) as HTMLButtonElement;
 
-    it('con cliente en sub-paso 1 no hay selector y el chip muestra nombre y documento', () => {
+    const saleTypeBtn = (name: string) =>
+      [...fixture.nativeElement.querySelectorAll('[aria-label="Tipo de venta"] [role="radio"]')].find((b) =>
+        (b as HTMLElement).textContent?.includes(name),
+      ) as HTMLButtonElement;
+
+    it('4b: con cliente no hay tarjeta intermedia; «Cliente registrado» muestra nombre y documento', () => {
       withCustomer();
       expect(selectorEl()).toBeNull();
-      const chip = fixture.nativeElement.querySelector('.cliente-collapsed') as HTMLElement;
-      expect(chip.textContent).toContain('Camila Torres');
-      expect(chip.textContent).toContain('CC 52123456');
+      expect(fixture.nativeElement.querySelector('.cliente-collapsed')).toBeNull();
+      const registered = saleTypeBtn('Cliente registrado');
+      expect(registered.textContent).toContain('Camila Torres');
+      expect(registered.textContent).toContain('CC 52123456');
     });
 
-    it('el chip agrega el establecimiento elegido en el buscador', () => {
+    it('el detalle del cliente agrega el establecimiento elegido en el buscador', () => {
       fixture.componentRef.setInput('cartState', {
         customer: {
           id: 99, legal_name: 'ACME SAS', document_type: 'NIT', document_number: '900123',
@@ -3028,27 +3108,21 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       component.clienteSubStep.set(1);
       fixture.detectChanges();
       expect(component.customerChipDetail()).toBe('NIT 900123 · Sede Sur');
-      // Persona jurídica: el chip muestra la razón social, no "Cliente sin nombre".
+      // Persona jurídica: se muestra la razón social, no "Cliente sin nombre".
       expect(component.customerDisplayName).toBe('ACME SAS');
+      expect(saleTypeBtn('Cliente registrado').textContent).toContain('NIT 900123 · Sede Sur');
     });
 
-    it('"Cambiar cliente" muestra el selector', () => {
-      withCustomer();
-      chipBtn('Cambiar cliente').click();
-      fixture.detectChanges();
-      expect(component.customerPickerOpen()).toBeTrue();
-      expect(selectorEl()).not.toBeNull();
-    });
-
-    it('"Quitar cliente" ejecuta el flujo de limpieza y aparece el selector', () => {
+    it('4b: «Consumidor final» con un clic quita el cliente (reemplaza «Quitar cliente» de la tarjeta)', () => {
+      posSettings.set({ allow_anonymous_sales: true });
       withCustomer();
       const cleared = jasmine.createSpy('cleared');
       component.customerCleared.subscribe(cleared);
-      chipBtn('Quitar cliente').click();
-      fixture.componentRef.setInput('cartState', { customer: null, items: [{ id: 1, product: { name: 'Producto' } }], summary: { total: 10 } });
+      saleTypeBtn('Consumidor final').click();
       fixture.detectChanges();
       expect(cleared).toHaveBeenCalledTimes(1);
-      expect(selectorEl()).not.toBeNull();
+      expect(component.isAnonymousSale()).toBeTrue();
+      expect(component.customerPickerOpen()).toBeFalse();
     });
 
     it('sin cliente el selector aparece', () => {
