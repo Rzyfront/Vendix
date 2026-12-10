@@ -9,6 +9,12 @@ import { RequestContextService } from '../../../common/context/request-context.s
 import { CreateExpenseDto } from './dto/create-expense.dto';
 import { UpdateExpenseDto } from './dto/update-expense.dto';
 import { QueryExpenseDto } from './dto/query-expense.dto';
+import { CreateExpenseCategoryDto } from './dto/create-category.dto';
+import { UpdateExpenseCategoryDto } from './dto/update-category.dto';
+import {
+  assertEntityAccountCode,
+  EXPENSE_CATEGORY_ACCOUNT_RULE,
+} from '../accounting/shared/entity-account-code';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   DEFAULT_STORE_TIMEZONE,
@@ -418,17 +424,24 @@ export class ExpensesService {
     });
   }
 
-  async createCategory(data: any) {
+  async createCategory(data: CreateExpenseCategoryDto) {
     const context = this.getContext();
+    const account_code = await assertEntityAccountCode(
+      this.prisma,
+      context.organization_id,
+      data.account_code,
+      EXPENSE_CATEGORY_ACCOUNT_RULE,
+    );
     return this.prisma.expense_categories.create({
       data: {
         ...data,
+        account_code,
         organization_id: context.organization_id,
       },
     });
   }
 
-  async updateCategory(id: number, data: any) {
+  async updateCategory(id: number, data: UpdateExpenseCategoryDto) {
     const category = await this.prisma.expense_categories.findFirst({
       where: {
         id,
@@ -440,9 +453,19 @@ export class ExpensesService {
       throw new VendixHttpException(ErrorCodes.INV_FIND_001);
     }
 
+    const update: UpdateExpenseCategoryDto = { ...data };
+    if (data.account_code !== undefined) {
+      update.account_code = await assertEntityAccountCode(
+        this.prisma,
+        category.organization_id,
+        data.account_code,
+        EXPENSE_CATEGORY_ACCOUNT_RULE,
+      );
+    }
+
     return this.prisma.expense_categories.update({
       where: { id },
-      data,
+      data: update,
     });
   }
 

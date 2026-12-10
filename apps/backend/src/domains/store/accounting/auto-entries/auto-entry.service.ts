@@ -27,6 +27,14 @@ import {
   formatCents,
 } from '../../tables/utils/split-allocation.util';
 import { entryLineStoreId } from '../shared/entry-line-store';
+import {
+  EntityAccountRule,
+  EXPENSE_CATEGORY_ACCOUNT_RULE,
+  FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+  FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+  firstCategoryAccountCode,
+  resolveEntityAccountCode,
+} from '../shared/entity-account-code';
 
 /**
  * QUI-1092: entries posted in the Vendix platform organization's own books
@@ -229,6 +237,93 @@ export class AutoEntryService {
   /**
    * Resolve a single account line using AccountMappingService.
    */
+  /**
+   * C6 — single account cascade for catalog entities: the entity's own
+   * account (expense category, product category, fixed-asset category…)
+   * when it is still an active auxiliary of the right class; otherwise the
+   * account mapping (store → organization → system default). Never throws:
+   * a stale entity account degrades to the mapping with a warning, so the
+   * business event always gets its entry. Order per flow is documented in
+   * `accounting/shared/entity-account-code.ts`.
+   */
+  private async resolveEntityOrMappingLine(params: {
+    org_id: number;
+    entity_account_code?: string | null;
+    rule: EntityAccountRule;
+    mapping_key: string;
+    description: string;
+    debit_amount: number;
+    credit_amount: number;
+    store_id?: number;
+    third_party?: AutoEntryThirdParty;
+  }): Promise<AutoEntryLine | null> {
+    const entity_code = await resolveEntityAccountCode(
+      this.prisma.withoutScope(),
+      params.org_id,
+      params.entity_account_code,
+      params.rule,
+    );
+    if (params.entity_account_code && !entity_code) {
+      this.logger.warn(
+        `Entity account '${params.entity_account_code}' is not usable for ${params.mapping_key} (org=${params.org_id}); falling back to the mapping`,
+      );
+    }
+    if (entity_code) {
+      return {
+        account_code: entity_code,
+        description: params.description,
+        debit_amount: params.debit_amount,
+        credit_amount: params.credit_amount,
+        ...(params.third_party && { third_party: params.third_party }),
+      };
+    }
+    return this.resolveAccountLine(
+      params.org_id,
+      params.mapping_key,
+      params.description,
+      params.debit_amount,
+      params.credit_amount,
+      params.store_id,
+      params.third_party,
+    );
+  }
+
+  /** C5 — the fixed-asset category's own accounts, if any (null = mapping). */
+  private async fixedAssetCategoryAccounts(asset_id: number): Promise<{
+    depreciation_account_code: string | null;
+    expense_account_code: string | null;
+  }> {
+    const asset = await this.prisma.withoutScope().fixed_assets.findFirst({
+      where: { id: asset_id },
+      select: {
+        category: {
+          select: {
+            depreciation_account_code: true,
+            expense_account_code: true,
+          },
+        },
+      },
+    });
+    return {
+      depreciation_account_code:
+        asset?.category?.depreciation_account_code ?? null,
+      expense_account_code: asset?.category?.expense_account_code ?? null,
+    };
+  }
+
+  /** C4 — the expense category's own account, if any (null = mapping). */
+  private async expenseCategoryAccountCode(
+    expense_id: number,
+  ): Promise<string | null> {
+    const expense = await this.prisma
+      .withoutScope()
+      .expenses.findFirst({
+        where: { id: expense_id },
+        select: { expense_categories: { select: { account_code: true } } },
+      });
+    return expense?.expense_categories?.account_code ?? null;
+  }
+
   private async resolveAccountLine(
     org_id: number,
     mapping_key: string,
@@ -481,9 +576,12 @@ export class AutoEntryService {
         item.role === 'practiced' || item.role === 'self';
       let account_code: string | null = null;
       if (override_allowed && item.account_code) {
+        // C1/C6: the concept account must be an active AUXILIARY; a grouping
+        // account (e.g. the legacy '2365') falls through to the mapping.
         const exists = await this.accountCodeExistsForOrg(
           organization_id,
           item.account_code,
+          true,
         );
         if (exists) account_code = item.account_code;
       }
@@ -525,15 +623,13 @@ export class AutoEntryService {
    * `product_variants.account_code`): además de existir, la cuenta debe estar
    * activa y aceptar movimientos.
    *
-   * OJO — POR QUÉ EL DEFAULT ES `false` Y NO SE PUEDE CAMBIAR A LA LIGERA:
-   * en `colombia-puc.data.ts` la regla es `accepts_entries = code.length >= 6`,
-   * o sea SOLO las subcuentas de nivel 4. Las cuentas de nivel 3 que el sistema
-   * usa como mapping por defecto — `4135` Ingresos, `1305` CxC, `1105` Caja,
-   * `2408` IVA — tienen `accepts_entries = false`. Activar esta comprobación de
-   * forma global tumbaría TODOS los asientos automáticos existentes. Por eso el
-   * guard se aplica ÚNICAMENTE al override que un humano escribió a mano, que
-   * es el único caso donde alguien puede teclear una cuenta de agrupación por
-   * error; el default resuelto por mapping se sigue aceptando tal cual.
+   * POR QUÉ EL DEFAULT SIGUE EN `false`: desde la migración
+   * `20270310090000_account_mapping_defaults_to_auxiliaries` todos los defaults
+   * de mapeo son auxiliares, pero un mapeo personalizado antiguo puede seguir en
+   * una agrupación sin hija postable (la pantalla de Mapeos lo marca en rojo) y
+   * endurecer el posteo global dejaría ese flujo sin asiento. Los overrides de
+   * ENTIDAD (producto, variante, concepto de retención, categorías) sí exigen
+   * auxiliar activa y, si no lo es, caen al mapeo.
    */
   private async accountCodeExistsForOrg(
     organization_id: number,
@@ -717,7 +813,9 @@ export class AutoEntryService {
    *   1. `invoice_items.account_code`      ← SNAPSHOT al momento de facturar
    *   2. `product_variants.account_code`   ← catálogo vivo, unidad vendida
    *   3. `products.account_code`           ← catálogo vivo, producto padre
-   *   4. mapping `invoice.validated.revenue` (por defecto 4135)
+   *   4. `categories.account_code`         ← primera categoría del producto
+   *                                          (menor id) que declare cuenta (C6)
+   *   5. mapping `invoice.validated.revenue` (por defecto 413505)
    *
    * El snapshot manda sobre el catálogo A PROPÓSITO: que el producto se remapee
    * mañana NO debe reescribir un asiento ya contabilizado. El asiento tiene que
@@ -811,7 +909,15 @@ export class AutoEntryService {
         total_amount: true,
         tax_amount: true,
         account_code: true,
-        product: { select: { account_code: true } },
+        product: {
+          select: {
+            account_code: true,
+            product_categories: {
+              select: { categories: { select: { account_code: true } } },
+              orderBy: { category_id: 'asc' },
+            },
+          },
+        },
         product_variant: { select: { account_code: true } },
       },
       orderBy: { id: 'asc' },
@@ -854,6 +960,7 @@ export class AutoEntryService {
         item.account_code ??
         item.product_variant?.account_code ??
         item.product?.account_code ??
+        firstCategoryAccountCode(item.product?.product_categories) ??
         null;
 
       const trimmed = (declared ?? '').trim();
@@ -4059,16 +4166,21 @@ export class AutoEntryService {
           tax_id: data.supplier.tax_id,
         }
       : undefined;
+    const category_account_code = await this.expenseCategoryAccountCode(
+      data.expense_id,
+    );
 
     const lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        'expense.approved.expense',
-        'Expense',
-        data.amount,
-        0,
-        data.store_id,
-      ),
+      this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: category_account_code,
+        rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+        mapping_key: 'expense.approved.expense',
+        description: 'Expense',
+        debit_amount: data.amount,
+        credit_amount: 0,
+        store_id: data.store_id,
+      }),
       this.resolveAccountLine(
         data.organization_id,
         'expense.approved.accounts_payable',
@@ -7751,23 +7863,28 @@ export class AutoEntryService {
     period_date: Date;
     user_id?: number;
   }) {
+    const category = await this.fixedAssetCategoryAccounts(data.asset_id);
     const lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        'depreciation.monthly.depreciation_expense',
-        `Gasto depreciación ${data.asset_number}`,
-        data.amount,
-        0,
-        data.store_id,
-      ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'depreciation.monthly.accumulated_depreciation',
-        `Depreciación acumulada ${data.asset_number}`,
-        0,
-        data.amount,
-        data.store_id,
-      ),
+      this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: category.expense_account_code,
+        rule: FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+        mapping_key: 'depreciation.monthly.depreciation_expense',
+        description: `Gasto depreciación ${data.asset_number}`,
+        debit_amount: data.amount,
+        credit_amount: 0,
+        store_id: data.store_id,
+      }),
+      this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: category.depreciation_account_code,
+        rule: FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+        mapping_key: 'depreciation.monthly.accumulated_depreciation',
+        description: `Depreciación acumulada ${data.asset_number}`,
+        debit_amount: 0,
+        credit_amount: data.amount,
+        store_id: data.store_id,
+      }),
     ]);
 
     return this.createAutoEntry({
@@ -7808,18 +7925,22 @@ export class AutoEntryService {
     user_id?: number;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
+    // C5: reverse the same accumulated depreciation the category accrued.
+    const category = await this.fixedAssetCategoryAccounts(data.asset_id);
 
     // DR: Reverse accumulated depreciation
     if (data.accumulated_depreciation > 0) {
       lines.push(
-        await this.resolveAccountLine(
-          data.organization_id,
-          'disposal.fixed_asset.accumulated_depreciation',
-          `Dep. acumulada baja ${data.asset_number}`,
-          data.accumulated_depreciation,
-          0,
-          data.store_id,
-        ),
+        await this.resolveEntityOrMappingLine({
+          org_id: data.organization_id,
+          entity_account_code: category.depreciation_account_code,
+          rule: FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+          mapping_key: 'disposal.fixed_asset.accumulated_depreciation',
+          description: `Dep. acumulada baja ${data.asset_number}`,
+          debit_amount: data.accumulated_depreciation,
+          credit_amount: 0,
+          store_id: data.store_id,
+        }),
       );
     }
 
@@ -9103,6 +9224,9 @@ export class AutoEntryService {
     amount: number;
     user_id?: number;
   }) {
+    const category_account_code = await this.expenseCategoryAccountCode(
+      data.expense_id,
+    );
     const reversalPaymentLines = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
@@ -9140,14 +9264,16 @@ export class AutoEntryService {
         data.amount,
         data.store_id,
       ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'expense.refunded.expense',
-        'Gastos Diversos (Reversión)',
-        data.amount,
-        0,
-        data.store_id,
-      ),
+      this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: category_account_code,
+        rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+        mapping_key: 'expense.refunded.expense',
+        description: 'Gastos Diversos (Reversión)',
+        debit_amount: data.amount,
+        credit_amount: 0,
+        store_id: data.store_id,
+      }),
     ]);
 
     return this.createAutoEntry({
@@ -9167,6 +9293,9 @@ export class AutoEntryService {
     amount: number;
     user_id?: number;
   }) {
+    const category_account_code = await this.expenseCategoryAccountCode(
+      data.expense_id,
+    );
     const lines = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
@@ -9176,14 +9305,16 @@ export class AutoEntryService {
         0,
         data.store_id,
       ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'expense.cancelled.expense',
-        'Gastos Diversos (Cancelación)',
-        0,
-        data.amount,
-        data.store_id,
-      ),
+      this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: category_account_code,
+        rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+        mapping_key: 'expense.cancelled.expense',
+        description: 'Gastos Diversos (Cancelación)',
+        debit_amount: 0,
+        credit_amount: data.amount,
+        store_id: data.store_id,
+      }),
     ]);
 
     return this.createAutoEntry({

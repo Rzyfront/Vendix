@@ -53,6 +53,8 @@ export interface ExpenseCategory {
   name: string;
   description?: string;
   color?: string;
+  /** Cuenta contable propia (subcuenta clase 5/6/7); null = mapeo por defecto. */
+  account_code?: string | null;
   is_active: boolean;
   created_at: Date;
   updated_at: Date;

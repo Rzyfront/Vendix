@@ -1673,6 +1673,8 @@ model categories {
   image_url            String?
   is_featured          Boolean                @default(false)
   state                category_state_enum    @default(active)
+  /// Cuenta de ingreso propia (auxiliar clase 4) para la venta facturada de sus productos; cascada variante > producto > categoría > mapeo.
+  account_code         String?                @db.VarChar(20)
   stores               stores?                @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   product_categories   product_categories[]
   promotion_categories promotion_categories[]
@@ -4329,6 +4331,8 @@ model expense_categories {
   name            String    @db.VarChar(100)
   description     String?   @db.VarChar(255)
   color           String?   @db.VarChar(7) // Hex color code
+  /// Cuenta contable propia (auxiliar clase 5/6/7) para los asientos de gastos de esta categoría; null = mapeo por defecto.
+  account_code    String?   @db.VarChar(20)
   is_active       Boolean   @default(true)
   created_at      DateTime? @default(now()) @db.Timestamp(6)
   updated_at      DateTime? @default(now()) @db.Timestamp(6)
