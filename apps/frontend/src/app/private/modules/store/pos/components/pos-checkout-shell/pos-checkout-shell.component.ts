@@ -1016,6 +1016,15 @@ export class PosCheckoutShellComponent {
    * modo de venta sembrados siguen siendo datos internos, no una elección.
    */
   readonly entregaPicked = signal<boolean>(false);
+  /** Chip «Programar» y su panel en el encabezado de «Pedido». */
+  readonly scheduledZoneVisible = computed<boolean>(
+    () =>
+      this.scheduledOrdersAvailable() &&
+      this.effectiveMode() !== 'create-draft' &&
+      this.tableId() == null &&
+      this.entregaChoice() !== 'mesa' &&
+      !this.serviceReservationSale(),
+  );
   readonly clientePicked = signal<boolean>(false);
   /**
    * AJUSTE 2 — el cajero eligió en «Cliente» a quién va el domicilio y

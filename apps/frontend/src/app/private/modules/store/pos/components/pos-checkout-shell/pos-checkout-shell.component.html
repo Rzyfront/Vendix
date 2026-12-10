@@ -139,22 +139,29 @@
               (methodPicked)="onPedidoMethodPicked($event)"
               (configureShipping)="onConfigureShipping()"
               (advanceRequested)="onSectionInteraction('entrega')"
-            ></app-pos-entrega-step>
-            <!-- S10/L7 + R1: «Programar para más tarde» es un dato más de este
-                 paso: no oculta ni reemplaza el tipo de pedido (para llevar o
-                 domicilio) y se puede elegir antes o después. No aplica a
-                 borradores, cobros de mesa ni reservas de servicio. ADENDA-3: va justo
-                 debajo de la lista, antes del cliente y la dirección del domicilio,
-                 para que el día y la franja queden a la vista sin desplazarse. -->
-            @if (scheduledOrdersAvailable() && effectiveMode() !== 'create-draft' && tableId() == null && entregaChoice() !== 'mesa' && !serviceReservationSale()) {
-              <div class="sched-zone">
+            >
+              <!-- S10/L7 + R1: «Programar» es un dato más de este paso: no oculta
+                   ni reemplaza el tipo de pedido y se puede elegir antes o
+                   después. No aplica a borradores, cobros de mesa ni reservas de
+                   servicio. Rafael 15:18: chip a la derecha del título «Pedido»
+                   y el día/franja en un panel que se abre desde él. -->
+              @if (scheduledZoneVisible()) {
                 <app-pos-scheduled-order-picker
-                  section="inline"
-                  [hasCustomer]="!!cartState()?.customer"
-                  [cartItems]="scheduledOrdersAvailable() ? (cartState()?.items ?? []) : []"
+                  pedidoHeaderAction
+                  class="sched-chip-zone"
+                  section="chip"
                 ></app-pos-scheduled-order-picker>
-              </div>
-            }
+              }
+              @if (scheduledZoneVisible()) {
+                <app-pos-scheduled-order-picker
+                  pedidoHeaderPanel
+                  class="sched-zone"
+                  section="panel"
+                  [hasCustomer]="!!cartState()?.customer"
+                  [cartItems]="cartState()?.items ?? []"
+                ></app-pos-scheduled-order-picker>
+              }
+            </app-pos-entrega-step>
             <!-- pos-envio-flujo · envío en «Pedido»: cliente (una línea por
                  sede), dirección solo si falta o se pide cambiarla, y el motor
                  de envío montado para cotizar desde el clic del método. -->

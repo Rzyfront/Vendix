@@ -163,6 +163,59 @@ test.describe('POS · flujo real de Rafael (HTTP, Roku)', () => {
   });
 });
 
+test.describe('POS · chip «Programar» en el encabezado de Pedido (HTTP)', () => {
+  test.beforeAll(() => {
+    if (HAS_DEMO_CREDENTIALS) seedLocal({ industry: 'manufacturing', scheduled: true });
+  });
+
+  test.beforeEach(async ({ page }) => {
+    test.skip(!HAS_DEMO_CREDENTIALS, 'E2E_EMAIL / E2E_PASSWORD requeridos');
+    test.skip(!INSECURE, 'Correr con E2E_BASE_URL=http://vendix.com:4201 (HTTP, como Rafael)');
+    await login(page);
+  });
+
+  test('R5 chip: a la derecha de «Pedido», activar, ver resumen y quitar', async ({ page }) => {
+    await posWithProducts(page, ['VODKA']);
+    const shell = await openCheckout(page);
+    const header = section(shell, 'entrega').locator('.section-title');
+    const chip = header.getByRole('button', { name: 'Programar para más tarde' });
+    await expect(chip).toBeVisible();
+    await expect(chip).toHaveText('Programar');
+    // Ya no hay botón ancho debajo de la lista.
+    await expect(shell.locator('.sched-zone button[aria-label="Programar para más tarde"]')).toHaveCount(0);
+
+    await chip.click();
+    await expect(shell.locator('[aria-labelledby="pos-scheduled-day-label"]')).toBeVisible({ timeout: 10_000 });
+    await pickFirstDaySlot(shell);
+    const edit = header.getByRole('button', { name: 'Editar la programación' });
+    await expect(edit).toHaveText(/^[A-ZÁÉÍÓÚ][a-záéíóú]+ \d{1,2} · \d{1,2}(:\d{2})?( am| pm)?-\d{1,2}(:\d{2})? (am|pm)$/);
+    await expect(shell.locator('[aria-labelledby="pos-scheduled-day-label"]')).toHaveCount(0);
+    await section(shell, 'entrega').screenshot({ path: process.env.E2E_CHIP_SHOT ?? '/tmp/chip-programar.png' });
+
+    // El chip reabre el panel para cambiar el día/franja.
+    await edit.click();
+    await expect(shell.locator('[aria-labelledby="pos-scheduled-day-label"]')).toBeVisible();
+
+    await header.getByRole('button', { name: 'Quitar la programación' }).click();
+    await expect(chip).toBeVisible();
+    await expect(chip).toHaveText('Programar');
+    await expect(shell.locator('[aria-labelledby="pos-scheduled-day-label"]')).toHaveCount(0);
+    await closeCheckout(page);
+  });
+
+  test('R6 chip en pantalla estrecha: el panel de día y franja sigue siendo usable', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await posWithProducts(page, ['VODKA']);
+    const shell = await openCheckout(page);
+    const header = section(shell, 'entrega').locator('.section-title');
+    await header.getByRole('button', { name: 'Programar para más tarde' }).click();
+    await pickFirstDaySlot(shell);
+    await expect(header.getByRole('button', { name: 'Editar la programación' })).toBeVisible();
+    await header.getByRole('button', { name: 'Quitar la programación' }).click();
+    await expect(header.getByRole('button', { name: 'Programar para más tarde' })).toBeVisible();
+  });
+});
+
 test.describe('POS · un clic en cada opción de Pedido (HTTP, restaurante)', () => {
   test.beforeAll(() => {
     if (HAS_DEMO_CREDENTIALS) seedLocal({ industry: 'restaurant', scheduled: true });

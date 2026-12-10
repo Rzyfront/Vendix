@@ -94,7 +94,11 @@ class IconStub {
   readonly color = input<string | null>(null);
 }
 
-@Component({ selector: 'app-pos-entrega-step', standalone: true, template: `` })
+@Component({
+  selector: 'app-pos-entrega-step',
+  standalone: true,
+  template: `<ng-content select="[pedidoHeaderAction]"></ng-content><ng-content select="[pedidoHeaderPanel]"></ng-content>`,
+})
 class EntregaStub {
   readonly cartState = input<unknown>(null);
   readonly tableId = input<number | null>(null);
@@ -2965,7 +2969,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
     it('QUI-1001: fuera de restaurante el bloque de pedido programado no aparece', () => {
       fixture.detectChanges();
-      expect(pickerSections()).toEqual(['inline']);
+      expect(pickerSections()).toEqual(['chip', 'panel']);
 
       industryAllowsScheduled.set(false);
       fixture.detectChanges();
@@ -2974,12 +2978,12 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
       industryAllowsScheduled.set(true);
       fixture.detectChanges();
-      expect(pickerSections()).toEqual(['inline']);
+      expect(pickerSections()).toEqual(['chip', 'panel']);
     });
 
     it('el toggle vive en Pedido y Cobro no muestra nada de entrega programada', () => {
       fixture.detectChanges();
-      expect(pickerSections()).toEqual(['inline']);
+      expect(pickerSections()).toEqual(['chip', 'panel']);
       const cobroPanel = fixture.debugElement
         .query(By.directive(PaymentStub))
         .nativeElement.closest('.step-panel') as HTMLElement;
@@ -2992,7 +2996,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       expect(cobro.querySelector('app-pos-scheduled-order-picker')).toBeNull();
       // ADENDA-3: sin paso Envío, el resumen aparte ya no se pinta; día y
       // franja quedan en la zona de Pedido, su fila contraída y el Resumen.
-      expect(pickerSections()).toEqual(['inline']);
+      expect(pickerSections()).toEqual(['chip', 'panel']);
     });
 
     it('ADENDA-3 · activo con Domicilio: sin paso Envío; método, cliente, dirección y costo en Pedido como la venta normal', () => {

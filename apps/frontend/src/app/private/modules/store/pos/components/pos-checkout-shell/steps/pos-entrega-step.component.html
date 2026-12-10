@@ -7,7 +7,11 @@
       class="section-title__icon"
     ></app-icon>
     <h3 class="section-title__text">Pedido</h3>
+    <!-- Acción compacta a la derecha del título (chip «Programar»). -->
+    <span class="section-title__action"><ng-content select="[pedidoHeaderAction]"></ng-content></span>
   </div>
+  <!-- Panel que abre esa acción (día y franja del pedido programado). -->
+  <ng-content select="[pedidoHeaderPanel]"></ng-content>
 
   <div
     class="option-list"

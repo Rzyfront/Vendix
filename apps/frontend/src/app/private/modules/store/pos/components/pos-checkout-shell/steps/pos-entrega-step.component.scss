@@ -15,6 +15,12 @@
   margin-bottom: 4px;
 }
 
+.section-title__action {
+  margin-left: auto;
+  display: inline-flex;
+  min-width: 0;
+}
+
 .section-title__icon {
   color: var(--color-primary);
   display: inline-flex;
