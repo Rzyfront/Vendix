@@ -261,6 +261,12 @@ export class AutoEntryService {
     credit_amount: number;
     store_id?: number;
     third_party?: AutoEntryThirdParty;
+    /**
+     * r3 H6 — business document of the entry (expense, fixed asset). When the
+     * entity account falls back to the mapping, a notice is left in the
+     * accounting failures tray under `<mapping_key>.fallback` / this id.
+     */
+    source_id?: number | null;
   }): Promise<AutoEntryLine | null> {
     const entity_code = normalizeAccountCode(params.entity_account_code)
       ? await resolveEntityAccountCode(
@@ -276,6 +282,20 @@ export class AutoEntryService {
       this.logger.warn(
         `Entity account '${params.entity_account_code}' is not usable for ${params.mapping_key} (org=${params.org_id}); falling back to the mapping`,
       );
+      if (params.source_id != null) {
+        // Best-effort (never throws): the entry is still posted on the mapping.
+        await this.entry_failure_service.recordSkip({
+          organization_id: params.org_id,
+          store_id: params.store_id ?? null,
+          source_type: `${params.mapping_key}.fallback`.slice(0, 50),
+          source_id: params.source_id,
+          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+          detail:
+            `la cuenta ${params.entity_account_code.trim()} de la entidad no es una auxiliar activa ` +
+            `en el plan de cuentas de esta contabilidad; la línea «${params.description}» ` +
+            `se registró en la cuenta por defecto del mapeo ${params.mapping_key}`,
+        });
+      }
     }
     if (entity_code) {
       return {
@@ -4522,6 +4542,7 @@ export class AutoEntryService {
         debit_amount: data.amount,
         credit_amount: 0,
         store_id: data.store_id,
+        source_id: data.expense_id,
       }),
       this.resolveAccountLine(
         data.organization_id,
@@ -8217,6 +8238,7 @@ export class AutoEntryService {
         debit_amount: data.amount,
         credit_amount: 0,
         store_id: data.store_id,
+        source_id: data.asset_id,
       }),
       this.resolveEntityOrMappingLine({
         org_id: data.organization_id,
@@ -8227,6 +8249,7 @@ export class AutoEntryService {
         debit_amount: 0,
         credit_amount: data.amount,
         store_id: data.store_id,
+        source_id: data.asset_id,
       }),
     ]);
 
@@ -8295,6 +8318,7 @@ export class AutoEntryService {
               debit_amount: amount,
               credit_amount: 0,
               store_id: data.store_id,
+              source_id: data.asset_id,
             }),
         })),
       );
@@ -9650,6 +9674,7 @@ export class AutoEntryService {
             debit_amount: 0,
             credit_amount: amount,
             store_id: data.store_id,
+            source_id: data.expense_id,
           }),
       })),
     );
@@ -9700,6 +9725,7 @@ export class AutoEntryService {
             debit_amount: 0,
             credit_amount: amount,
             store_id: data.store_id,
+            source_id: data.expense_id,
           }),
       })),
     ];

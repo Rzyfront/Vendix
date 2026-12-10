@@ -64,6 +64,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
         return code ? { account_code: code, source: 'default' } : null;
       }),
     };
+    const failures = { recordFailure: jest.fn(), recordSkip: jest.fn() };
     const service = new AutoEntryService(
       prisma as any,
       mapping as any,
@@ -72,12 +73,12 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
         isAreaEnabled: jest.fn().mockResolvedValue(true),
         isSubflowEnabled: jest.fn().mockResolvedValue(true),
       } as any,
-      { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+      failures as any,
     );
     const create = jest
       .spyOn(service, 'createAutoEntry')
       .mockResolvedValue({ id: 1 } as any);
-    return { service, create, db };
+    return { service, create, db, failures };
   };
 
   const base = { expense_id: 7, organization_id: 1, store_id: 3, amount: 120000 };
@@ -195,5 +196,29 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     const { lines } = create.mock.calls[0][0] as any;
     expect(lines[0]).toMatchObject({ account_code: '519595', debit_amount: 120000 });
     expect(balanced(lines)).toBe(true);
+  });
+
+  it('r3 H6: si la cuenta de la categoría no existe en la entidad de esta tienda, deja un aviso en la bandeja', async () => {
+    // 519530 only exists in sibling entity 20 (category shared by the org).
+    const { service, create, failures } = build('519530');
+    await service.onExpenseApproved(base);
+    const { lines } = create.mock.calls[0][0] as any;
+    expect(lines[0]).toMatchObject({ account_code: '519595', debit_amount: 120000 });
+    expect(failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organization_id: 1,
+        store_id: 3,
+        source_type: 'expense.approved.expense.fallback',
+        source_id: 7,
+        cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+        detail: expect.stringContaining('519530'),
+      }),
+    );
+  });
+
+  it('r3 H6: con la cuenta de la categoría válida no hay aviso', async () => {
+    const { service, failures } = build('513530');
+    await service.onExpenseApproved(base);
+    expect(failures.recordSkip).not.toHaveBeenCalled();
   });
 });
