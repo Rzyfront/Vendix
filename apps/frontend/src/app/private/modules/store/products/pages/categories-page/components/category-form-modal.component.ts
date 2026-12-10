@@ -160,7 +160,7 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
             placeholder="Cuenta de ingreso por defecto (mapeo)"
             ariaLabel="Cuenta contable de ingreso de la categoría"
             [allowedPrefixes]="revenueAccountPrefixes"
-            helperText="Subcuenta de ingresos (41 o 42, sin 4175 devoluciones) para lo facturado de esta categoría. La cuenta del producto o de la variante manda sobre esta. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
+            helperText="Subcuenta de ingresos (41 o 42, sin 4175 devoluciones) para las ventas de esta categoría: facturas, POS, crédito, separé y devoluciones. La cuenta del producto o de la variante manda sobre esta. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
           ></app-account-code-select>
         </div>
       </form>
