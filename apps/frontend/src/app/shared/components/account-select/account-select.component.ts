@@ -413,7 +413,7 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
       )
       .subscribe((res) => {
         this.isLoading.set(false);
-        this.results.set(this.onlyAllowed(res.items));
+        this.results.set(res.items);
         this.total.set(res.total);
         this.hasMore.set(res.hasMore);
       });
@@ -508,7 +508,7 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
       )
       .subscribe((res) => {
         this.isLoading.set(false);
-        this.results.set(this.onlyAllowed(res.items));
+        this.results.set(res.items);
         this.total.set(res.total);
         this.hasMore.set(res.hasMore);
       });
@@ -538,17 +538,14 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
     this.onTouched();
   }
 
-  private onlyAllowed(items: ChartAccountOption[]): ChartAccountOption[] {
-    const prefixes = this.allowedPrefixes();
-    if (prefixes.length === 0) return items;
-    return items.filter((a) => prefixes.some((p) => a.code.startsWith(p)));
-  }
-
   private lookupOptions(term: string): ChartAccountLookupOptions {
     return {
       scope: this.scope(),
       storeId: this.storeId(),
       acceptsEntriesOnly: this.acceptsEntriesOnly(),
+      // Filtered on the server: a client-side filter over a 5-row page left
+      // the selector empty and the «Mostrando X de Y» footer wrong.
+      codePrefixes: this.allowedPrefixes(),
       limit: MAX_RESULTS,
     };
   }

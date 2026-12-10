@@ -9,6 +9,7 @@ import {
   IsDateString,
   IsInt,
   ArrayMaxSize,
+  Matches,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
@@ -39,6 +40,23 @@ export class QueryAccountDto {
   @IsInt({ each: true })
   @ArrayMaxSize(500)
   ids?: number[];
+
+  /**
+   * Code-prefix filter (`?code_prefixes=5,6,7`): only accounts whose code
+   * starts with one of them. Selectors restricted to some PUC classes send it
+   * so the first page and `total` are those of the allowed accounts. Ignored
+   * when `ids` is present (hydration of a stored value).
+   */
+  @IsOptional()
+  @Transform(({ value }) =>
+    (Array.isArray(value) ? value : String(value ?? '').split(','))
+      .map((v) => String(v).trim())
+      .filter((v) => v.length > 0),
+  )
+  @IsString({ each: true })
+  @Matches(/^\d{1,10}$/, { each: true })
+  @ArrayMaxSize(20)
+  code_prefixes?: string[];
 
   /**
    * Narrows an organization-level read to one store.
