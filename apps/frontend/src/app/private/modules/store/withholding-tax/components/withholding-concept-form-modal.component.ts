@@ -136,8 +136,8 @@ interface ConceptFormControls {
             label="Cuenta contable (opcional)"
             placeholder="Por defecto (mapeo)"
             ariaLabel="Cuenta contable de la retención del concepto"
-            [allowedPrefixes]="withholdingAccountPrefixes"
-            helperText="Subcuenta de retención por pagar (2365 retefuente, 2367 ReteIVA, 2368 ReteICA). Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
+            [allowedPrefixes]="withholdingAccountPrefixes()"
+            helperText="Subcuenta de retención por pagar del tipo elegido (2365 retefuente, 2367 ReteIVA, 2368 ReteICA). Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
           ></app-account-code-select>
         </div>
 
@@ -183,9 +183,6 @@ export class WithholdingConceptFormModalComponent {
   readonly saved = output<void>();
 
   readonly saving = signal(false);
-
-  /** Same branches the backend accepts (WITHHOLDING_CONCEPT_ACCOUNT_RULE). */
-  readonly withholdingAccountPrefixes: readonly string[] = ['2365', '2367', '2368'];
 
   readonly withholdingTypeOptions: SelectorOption[] = [
     { value: 'retefuente', label: 'Retefuente' },
@@ -243,6 +240,29 @@ export class WithholdingConceptFormModalComponent {
   );
 
   readonly canSave = computed(() => this.status() === 'VALID' && !this.saving());
+
+  private readonly withholdingType = toSignal(
+    this.form.controls.withholding_type.valueChanges.pipe(
+      startWith(this.form.controls.withholding_type.value),
+    ),
+    { initialValue: this.form.controls.withholding_type.value },
+  );
+
+  /**
+   * Same branch the backend accepts for the chosen type
+   * (`withholdingConceptAccountRule`): retefuente 2365, reteiva 2367,
+   * reteica 2368.
+   */
+  readonly withholdingAccountPrefixes = computed<readonly string[]>(() => {
+    switch (this.withholdingType()) {
+      case 'reteiva':
+        return ['2367'];
+      case 'reteica':
+        return ['2368'];
+      default:
+        return ['2365'];
+    }
+  });
 
   constructor() {
     // Re-hydrate the form whenever the modal opens or the edited concept changes.

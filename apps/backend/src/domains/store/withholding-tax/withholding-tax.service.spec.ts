@@ -272,6 +272,7 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
           '2365': { code: '2365', name: 'Retención en la fuente', is_active: true, accepts_entries: false },
           '236540': { code: '236540', name: 'Compras', is_active: true, accepts_entries: true },
           '135515': { code: '135515', name: 'Retención en la fuente', is_active: true, accepts_entries: true },
+          '236805': { code: '236805', name: 'ICA retenido', is_active: true, accepts_entries: true },
         })[where.code as string] ?? null,
       ),
     },
@@ -363,6 +364,47 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     conceptFindFirst.mockResolvedValueOnce(null);
     const error: any = await inContext(() =>
       service.createConcept({ code: 'RF-X', name: 'X', rate: 2.5, applies_to: 'purchase', account_code: '2365' } as any),
+    ).catch((e: any) => e);
+    expect(JSON.stringify(error.getResponse())).toContain('ACC_ENTITY_ACCOUNT_001');
+    expect(create).not.toHaveBeenCalled();
+  });
+  it('r5 H3: un concepto retefuente rechaza una cuenta de ReteICA (2368)', async () => {
+    conceptFindFirst.mockResolvedValue({ id: 9, withholding_type: 'retefuente', account_code: null });
+    const error: any = await inContext(() =>
+      service.updateConcept(9, { account_code: '236805' } as any),
+    ).catch((e: any) => e);
+    expect(JSON.stringify(error.getResponse())).toContain('ACC_ENTITY_ACCOUNT_001');
+    expect(error.message).toContain('2365');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('r5 H3: un concepto reteica guarda 2368xx y rechaza 2365xx', async () => {
+    conceptFindFirst.mockResolvedValue({ id: 9, withholding_type: 'reteica', account_code: null });
+    await inContext(() => service.updateConcept(9, { account_code: '236805' } as any));
+    expect(update).toHaveBeenLastCalledWith({ where: { id: 9 }, data: { account_code: '236805' } });
+    update.mockClear();
+    const error: any = await inContext(() =>
+      service.updateConcept(9, { account_code: '236540' } as any),
+    ).catch((e: any) => e);
+    expect(error.message).toContain('2368');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('r5 H3: cambiar solo el tipo valida la cuenta que el concepto ya tiene', async () => {
+    conceptFindFirst.mockResolvedValue({ id: 9, withholding_type: 'retefuente', account_code: '236540' });
+    const error: any = await inContext(() =>
+      service.updateConcept(9, { withholding_type: 'reteica' } as any),
+    ).catch((e: any) => e);
+    expect(JSON.stringify(error.getResponse())).toContain('ACC_ENTITY_ACCOUNT_001');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('r5 H3: createConcept reteica rechaza una cuenta 2365xx antes de crear', async () => {
+    const create = jest.fn();
+    (mock_prisma.withholding_concepts as any).create = create;
+    conceptFindFirst.mockResolvedValueOnce(null);
+    const error: any = await inContext(() =>
+      service.createConcept({ code: 'ICA-X', name: 'X', rate: 0.966, applies_to: 'purchase', withholding_type: 'reteica', account_code: '236540' } as any),
     ).catch((e: any) => e);
     expect(JSON.stringify(error.getResponse())).toContain('ACC_ENTITY_ACCOUNT_001');
     expect(create).not.toHaveBeenCalled();

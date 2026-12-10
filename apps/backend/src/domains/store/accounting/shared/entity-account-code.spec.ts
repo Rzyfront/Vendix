@@ -6,6 +6,7 @@ import {
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
   matchesEntityRule,
   WITHHOLDING_CONCEPT_ACCOUNT_RULE,
+  withholdingConceptAccountRule,
   PRODUCT_CATEGORY_ACCOUNT_RULE,
   resolveEntityAccountCode,
 } from './entity-account-code';
@@ -89,6 +90,20 @@ describe('entity account code (C4/C6)', () => {
     ['concepto de retención', WITHHOLDING_CONCEPT_ACCOUNT_RULE, '135515', false],
   ] as const)('H6: %s acepta %s → %s', (_n, rule, code, ok) => {
     expect(matchesEntityRule(code, rule)).toBe(ok);
+  });
+
+  it.each([
+    ['retefuente', '236540', true],
+    ['retefuente', '236805', false],
+    ['retefuente', '236705', false],
+    ['reteiva', '236705', true],
+    ['reteiva', '236540', false],
+    ['reteica', '236805', true],
+    ['reteica', '236525', false],
+    [null, '236540', true],
+    [null, '236805', false],
+  ] as const)('r5 H3: concepto %s acepta %s → %s', (type, code, ok) => {
+    expect(matchesEntityRule(code, withholdingConceptAccountRule(type))).toBe(ok);
   });
 
   it('al contabilizar nunca lanza: cuenta inválida → null (cae al mapeo)', async () => {

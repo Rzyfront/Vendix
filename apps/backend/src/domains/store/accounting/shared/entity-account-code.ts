@@ -89,6 +89,34 @@ export const WITHHOLDING_CONCEPT_ACCOUNT_RULE: EntityAccountRule = {
 };
 
 /**
+ * r5 H3 — the concept's account must match its withholding type: a
+ * retefuente concept in 2368 (ICA) would leave the liability in the wrong
+ * withholding and break form 350 and the municipal ReteICA return.
+ */
+const WITHHOLDING_ACCOUNT_BY_TYPE = {
+  retefuente: { prefix: '2365', label: '2365 retención en la fuente' },
+  reteiva: { prefix: '2367', label: '2367 impuesto a las ventas retenido' },
+  reteica: { prefix: '2368', label: '2368 impuesto de industria y comercio retenido' },
+} as const;
+
+export type WithholdingConceptType = keyof typeof WITHHOLDING_ACCOUNT_BY_TYPE;
+
+/** Rule for a concept of the given type; unknown or empty type → retefuente. */
+export function withholdingConceptAccountRule(
+  withholding_type?: string | null,
+): EntityAccountRule {
+  const entry =
+    WITHHOLDING_ACCOUNT_BY_TYPE[
+      (withholding_type ?? 'retefuente') as WithholdingConceptType
+    ] ?? WITHHOLDING_ACCOUNT_BY_TYPE.retefuente;
+  return {
+    entity_label: 'La cuenta del concepto de retención',
+    allowed_prefixes: [entry.prefix],
+    allowed_label: `una subcuenta de retenciones por pagar de ${entry.label}, según el tipo del concepto`,
+  };
+}
+
+/**
  * r3 H3 — any active auxiliary account. Used at post time for overrides that
  * only need to be postable in the entry's accounting entity (product/variant
  * revenue account, withholding concept).

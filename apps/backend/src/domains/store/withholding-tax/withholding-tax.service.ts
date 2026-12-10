@@ -31,7 +31,7 @@ import { deriveCounterpartyType } from './withholding-classification.util';
 import { scaleBreakdownToTotal } from 'src/common/interfaces/tax-breakdown.interface';
 import {
   assertEntityAccountCode,
-  WITHHOLDING_CONCEPT_ACCOUNT_RULE,
+  withholdingConceptAccountRule,
 } from '../accounting/shared/entity-account-code';
 
 @Injectable()
@@ -85,13 +85,14 @@ export class WithholdingTaxService {
       throw new VendixHttpException(ErrorCodes.WHT_CONCEPT_DUPLICATE);
     }
 
-    // H5: same rule as the posting cascade — an active auxiliary of the
-    // withholder's liability (2365/2367/2368), never a grouping account.
+    // H5: an active auxiliary of the withholder's liability, never a grouping
+    // account. r5 H3: the branch must match the concept's type
+    // (retefuente 2365, reteiva 2367, reteica 2368).
     const account_code = await assertEntityAccountCode(
       this.prisma,
       context.organization_id!,
       dto.account_code,
-      WITHHOLDING_CONCEPT_ACCOUNT_RULE,
+      withholdingConceptAccountRule(dto.withholding_type),
     );
 
     return this.prisma.withholding_concepts.create({
@@ -112,7 +113,7 @@ export class WithholdingTaxService {
   }
 
   async updateConcept(id: number, dto: UpdateWithholdingConceptDto) {
-    await this.findOneConcept(id);
+    const current = await this.findOneConcept(id);
 
     const data: any = {};
     if (dto.code !== undefined) data.code = dto.code;
@@ -125,13 +126,25 @@ export class WithholdingTaxService {
       data.supplier_type_filter = dto.supplier_type_filter;
     if (dto.withholding_type !== undefined)
       data.withholding_type = dto.withholding_type;
-    if (dto.account_code !== undefined)
-      data.account_code = await assertEntityAccountCode(
+    // r5 H3: the account is checked against the EFFECTIVE type, so changing
+    // only the type of a concept with its own account is checked too.
+    const account_to_check =
+      dto.account_code !== undefined
+        ? dto.account_code
+        : dto.withholding_type !== undefined
+          ? (current.account_code ?? null)
+          : undefined;
+    if (account_to_check !== undefined) {
+      const checked = await assertEntityAccountCode(
         this.prisma,
         RequestContextService.getContext()!.organization_id!,
-        dto.account_code,
-        WITHHOLDING_CONCEPT_ACCOUNT_RULE,
+        account_to_check,
+        withholdingConceptAccountRule(
+          dto.withholding_type ?? current.withholding_type,
+        ),
       );
+      if (dto.account_code !== undefined) data.account_code = checked;
+    }
     if (dto.is_active !== undefined) data.is_active = dto.is_active;
 
     return this.prisma.withholding_concepts.update({

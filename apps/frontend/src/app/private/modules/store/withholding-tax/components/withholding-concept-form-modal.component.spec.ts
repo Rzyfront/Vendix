@@ -10,7 +10,7 @@ import { WithholdingConcept } from '../interfaces/withholding.interface';
 
 /**
  * C5 — el concepto de retención elige su cuenta con el selector del PUC
- * (solo 2365/2367/2368) y vaciarla al editar la devuelve al mapeo (null).
+ * (solo la rama de su tipo: 2365, 2367 o 2368) y vaciarla al editar la devuelve al mapeo (null).
  */
 describe('WithholdingConceptFormModalComponent · cuenta contable del concepto (C5)', () => {
   const concept: WithholdingConcept = {
@@ -58,9 +58,13 @@ describe('WithholdingConceptFormModalComponent · cuenta contable del concepto (
     fixture.detectChanges();
   }
 
-  it('el selector solo ofrece las ramas de retención que acepta el backend', () => {
+  it('el selector solo ofrece la rama de retención del tipo elegido (r5 H3)', () => {
     const { component } = setup();
-    expect(component.withholdingAccountPrefixes).toEqual(['2365', '2367', '2368']);
+    expect(component.withholdingAccountPrefixes()).toEqual(['2365']);
+    component.form.controls.withholding_type.setValue('reteiva');
+    expect(component.withholdingAccountPrefixes()).toEqual(['2367']);
+    component.form.controls.withholding_type.setValue('reteica');
+    expect(component.withholdingAccountPrefixes()).toEqual(['2368']);
   });
 
   it('crear con una subcuenta la envía; sin cuenta no envía el campo', () => {
