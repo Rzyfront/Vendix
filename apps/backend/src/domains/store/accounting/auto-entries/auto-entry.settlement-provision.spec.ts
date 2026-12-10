@@ -18,6 +18,7 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
     { id: 4, code: '251505', accounting_entity_id: 10 },
     { id: 5, code: '2505', accounting_entity_id: 10 },
     { id: 6, code: '250505', accounting_entity_id: 10 },
+    { id: 7, code: '251010', accounting_entity_id: 10 },
   ];
 
   const matches = (a: Account, where: any) => {
@@ -25,9 +26,11 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
     const codeOk =
       typeof code === 'string'
         ? a.code === code
-        : code?.startsWith
-          ? a.code.startsWith(code.startsWith)
-          : true;
+        : code?.in
+          ? code.in.includes(a.code)
+          : code?.startsWith
+            ? a.code.startsWith(code.startsWith)
+            : true;
     const entityOk = where.OR
       ? where.OR.some(
           (o: any) => o.accounting_entity_id === a.accounting_entity_id,
@@ -131,5 +134,17 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
         expect.objectContaining({ account_code: shortfallCode, debit_amount: 500000 }),
       ]),
     );
+  });
+  it('r5 H4: el saldo de una auxiliar hermana (251010 retroactivas) no cubre la cesantía Ley 50', async () => {
+    const { service, create } = build({ 2: 100000, 7: 400000, 4: 60000 });
+    await service.onSettlementApproved(settlement);
+    const { lines } = create.mock.calls[0][0] as any;
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ account_code: '251005', debit_amount: 100000 }),
+        expect.objectContaining({ account_code: shortfallCode, debit_amount: 400000 }),
+      ]),
+    );
+    expect(lines.find((l: any) => l.account_code === '251010')).toBeUndefined();
   });
 });

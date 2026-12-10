@@ -8614,16 +8614,17 @@ export class AutoEntryService {
           });
       if (!entity) return Number.POSITIVE_INFINITY;
 
-      // The balance is read over the whole 4-digit family of the mapped
-      // account (e.g. 2510 + 251005): provisions credited to the grouping
-      // before the defaults moved to auxiliaries still count, so the first
-      // settlement after the migration drains them instead of booking the
-      // amount again as `provision_shortfall`.
-      const family_prefix = mapping.account_code.slice(0, 4);
+      // The balance is read over the mapped account AND its 4-digit grouping
+      // (e.g. 251005 + 2510): provisions credited to the grouping before the
+      // defaults moved to auxiliaries still count, so the first settlement
+      // after the migration drains them instead of booking the amount again
+      // as `provision_shortfall`. r5 H4: sibling auxiliaries (251010
+      // Cesantías Retroactivas) are a different liability and do NOT count.
+      const grouping_code = mapping.account_code.slice(0, 4);
       const accounts = await base.chart_of_accounts.findMany({
         where: {
           organization_id: org_id,
-          code: { startsWith: family_prefix },
+          code: { in: [...new Set([mapping.account_code, grouping_code])] },
           OR: [
             { accounting_entity_id: entity.id },
             { accounting_entity_id: null },
