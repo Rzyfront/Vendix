@@ -303,5 +303,10 @@ export function shippingOverrideEventLabel(
     typeof charged === 'number' || typeof charged === 'string'
       ? `: ${formatAmount(charged)}`
       : '';
+  // P2-2 r2 — sin precio escrito por el cajero: el cobro llegó con un costo
+  // distinto del que recalculó el servidor; no se rotula «a mano».
+  if (payload['reason'] === 'cost_mismatch') {
+    return `Precio de envío distinto del recalculado${chargedText} (${calculatedText})`;
+  }
   return `Precio de envío puesto a mano${chargedText} (${calculatedText})`;
 }

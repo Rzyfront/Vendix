@@ -11,9 +11,19 @@ export interface PosManualShippingAudit {
   calculated_cost: number | null;
   /** Valor que el usuario escribió (`manual_shipping_price`). */
   manual_input: number;
+  /**
+   * P2-2 r2 — `cost_mismatch`: nadie mandó `manual_shipping_price`, pero el
+   * costo recibido no coincide con el que recalcula el servidor (p. ej. la
+   * ruta por distancia cambió entre la cotización y el cobro). No es un
+   * precio que el cajero escribió y no se rotula así.
+   */
+  source?: 'manual_input' | 'cost_mismatch';
 }
 
-export type ShippingOverrideReason = 'cashier_override' | 'quote_unavailable';
+export type ShippingOverrideReason =
+  | 'cashier_override'
+  | 'quote_unavailable'
+  | 'cost_mismatch';
 
 export interface ShippingOverridePayload {
   [key: string]: string | number | boolean | null;
@@ -43,7 +53,12 @@ export function buildShippingOverridePayload(input: {
       : null;
   return {
     origin: input.origin,
-    reason: calculated == null ? 'quote_unavailable' : 'cashier_override',
+    reason:
+      calculated == null
+        ? 'quote_unavailable'
+        : input.audit.source === 'cost_mismatch'
+          ? 'cost_mismatch'
+          : 'cashier_override',
     calculated_cost: calculated,
     calculated_available: calculated != null,
     manual_input: Number(input.audit.manual_input),

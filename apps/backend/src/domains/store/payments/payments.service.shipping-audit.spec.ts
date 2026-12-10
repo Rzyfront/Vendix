@@ -214,6 +214,8 @@ describe('PaymentsService — auditoría del precio de envío manual (POS)', () 
     });
   });
 
+  // P2-2 r2 — invariante: sin manual_shipping_price la diferencia se audita,
+  // pero como `cost_mismatch` (nadie escribió ese precio a mano).
   it('P2-1 · cliente de API: costo distinto del de la tarifa sin manual_shipping_price queda auditado', async () => {
     const client = tx();
     service.shippingCalculatorService = { quoteRateGross: jest.fn().mockResolvedValue(8500) };
@@ -226,7 +228,7 @@ describe('PaymentsService — auditoría del precio de envío manual (POS)', () 
     const calls = overrideCalls();
     expect(calls).toHaveLength(1);
     expect(calls[0][1].payload).toMatchObject({
-      reason: 'cashier_override', calculated_cost: 8500, manual_input: 3000, charged_cost: 3000,
+      reason: 'cost_mismatch', calculated_cost: 8500, manual_input: 3000, charged_cost: 3000,
       shipping_rate_id: 9,
     });
   });

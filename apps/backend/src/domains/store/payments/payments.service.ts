@@ -6799,9 +6799,15 @@ export class PaymentsService {
       // P2-1 — costo distinto del que el servidor calcula para la tarifa,
       // sin `manual_shipping_price` (cliente de API): también es un precio
       // puesto a mano y queda auditado con ambos valores.
+      // P2-2 r2 — sin `manual_shipping_price` no lo escribió el cajero: se
+      // audita como diferencia con el recálculo (`cost_mismatch`).
       manual_audit:
         isManualCost && expected_cost != null
-          ? { calculated_cost: expected_cost, manual_input: shipping_cost }
+          ? {
+              calculated_cost: expected_cost,
+              manual_input: shipping_cost,
+              source: 'cost_mismatch',
+            }
           : null,
     };
   }

@@ -248,6 +248,17 @@ describe('order-history-audit.util', () => {
       ).toBe('Precio de envío puesto a mano: $7000 (sin cálculo disponible)');
     });
 
+    // P2-2 r2 — una diferencia con el recálculo sin precio escrito no se
+    // rotula «puesto a mano».
+    it('diferencia con el recálculo (cost_mismatch) no dice «puesto a mano»', () => {
+      expect(
+        shippingOverrideEventLabel(
+          override({ charged_cost: 9000, calculated_cost: 9200, reason: 'cost_mismatch' }),
+          money,
+        ),
+      ).toBe('Precio de envío distinto del recalculado: $9000 (calculado $9200)');
+    });
+
     it('va en el filtro «Ediciones» y no muestra el código interno como motivo', () => {
       const e = override({ reason: 'cashier_override' });
       expect(orderEventCategory(e)).toBe('edits');
