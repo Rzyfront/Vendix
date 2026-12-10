@@ -46,7 +46,11 @@ interface PostableAccountRow {
 export const EXPENSE_CATEGORY_ACCOUNT_RULE: EntityAccountRule = {
   entity_label: 'La categoría de gasto',
   allowed_prefixes: ['5', '6', '7'],
-  allowed_label: 'una cuenta de gasto o costo (clase 5, 6 o 7)',
+  // 54 Impuesto de renta and 59 Ganancias y pérdidas (closing account) never
+  // receive operating expenses from a category.
+  excluded_prefixes: ['54', '59'],
+  allowed_label:
+    'una cuenta de gasto o costo (clase 5, 6 o 7, sin 54 impuesto de renta ni 59 ganancias y pérdidas)',
 };
 
 export const PRODUCT_CATEGORY_ACCOUNT_RULE: EntityAccountRule = {

@@ -76,7 +76,7 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
                 placeholder="Cuenta de gasto por defecto (mapeo)"
                 ariaLabel="Cuenta contable de la categoría"
                 [allowedPrefixes]="expenseAccountClasses"
-                helperText="Subcuenta de gasto o costo (clase 5, 6 o 7) donde se registran los gastos de esta categoría. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
+                helperText="Subcuenta de gasto o costo (clase 5, 6 o 7, sin 54 ni 59) donde se registran los gastos de esta categoría. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
               ></app-account-code-select>
             </div>
             <div class="flex justify-end gap-2">
@@ -150,7 +150,8 @@ export class ExpenseCategoriesComponent {
   private actions$ = inject(Actions);
 
   /** Same rule as the backend (EXPENSE_CATEGORY_ACCOUNT_RULE): classes 5, 6, 7. */
-  readonly expenseAccountClasses: readonly string[] = ['5', '6', '7'];
+  /** Classes 5/6/7 without 54 (impuesto de renta) and 59 (ganancias y pérdidas), as the backend rule. */
+  readonly expenseAccountClasses: readonly string[] = ['5', '6', '7', '!54', '!59'];
 
   readonly categories = toSignal(this.store.select(selectExpenseCategories), { initialValue: [] });
   readonly loading = toSignal(this.store.select(selectExpenseCategoriesLoading), { initialValue: false });

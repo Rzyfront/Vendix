@@ -35,6 +35,17 @@ describe('code_prefixes en el listado del PUC (r2 H3)', () => {
     expect(codePrefixesWhere(undefined)).toBeNull();
     expect(codePrefixesWhere([])).toBeNull();
   });
+
+  it('r3 H8/H10: «!prefijo» excluye dentro de lo permitido', () => {
+    const { dto, errors } = parse({ code_prefixes: '5,6,7,!54,!59' });
+    expect(errors).toHaveLength(0);
+    expect(dto.code_prefixes).toEqual(['5', '6', '7', '!54', '!59']);
+    expect(parse({ code_prefixes: '!!5' }).errors.map((e) => e.property)).toContain('code_prefixes');
+    expect(codePrefixesWhere(['41', '42', '!4175'])).toEqual({
+      OR: [{ code: { startsWith: '41' } }, { code: { startsWith: '42' } }],
+      NOT: [{ code: { startsWith: '4175' } }],
+    });
+  });
 });
 
 describe('ChartOfAccountsService.findAllPaginated · code_prefixes (r2 H3)', () => {

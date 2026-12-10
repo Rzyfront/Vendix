@@ -17,4 +17,8 @@ describe('codePrefixesParam', () => {
   it('descarta valores que no son códigos PUC', () => {
     expect(codePrefixesParam(['1592', ' ', 'abc'])).toBe('1592');
   });
+
+  it('r3 H8/H10: conserva las exclusiones «!prefijo»', () => {
+    expect(codePrefixesParam(['5', '6', '7', '!59', '!54', '!x'])).toBe('!54,!59,5,6,7');
+  });
 });

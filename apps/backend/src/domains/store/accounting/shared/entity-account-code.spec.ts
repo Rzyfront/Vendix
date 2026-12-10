@@ -52,7 +52,7 @@ describe('entity account code (C4/C6)', () => {
     ['5195', 'es de agrupación'],
     ['519525', 'está inactiva'],
     ['519999', 'no existe en el plan de cuentas'],
-    ['413505', 'no corresponde: debe ser una cuenta de gasto o costo (clase 5, 6 o 7)'],
+    ['413505', 'no corresponde: debe ser una cuenta de gasto o costo (clase 5, 6 o 7, sin 54 impuesto de renta ni 59 ganancias y pérdidas)'],
   ])('rechaza %s con 400 ACC_ENTITY_ACCOUNT_001 (%s)', async (code, text) => {
     const error: any = await assertEntityAccountCode(
       prisma(),
@@ -133,5 +133,12 @@ describe('entity account code (C4/C6)', () => {
       remainder: 500.55,
     });
     expect(allocateAgainstLedger(new Map(), 10)).toEqual({ allocations: [], remainder: 10 });
+  });
+
+  it('r3 H8: la categoría de gasto no acepta 54 (impuesto de renta) ni 59 (ganancias y pérdidas)', () => {
+    expect(matchesEntityRule('513530', EXPENSE_CATEGORY_ACCOUNT_RULE)).toBe(true);
+    expect(matchesEntityRule('720505', EXPENSE_CATEGORY_ACCOUNT_RULE)).toBe(true);
+    expect(matchesEntityRule('540505', EXPENSE_CATEGORY_ACCOUNT_RULE)).toBe(false);
+    expect(matchesEntityRule('590505', EXPENSE_CATEGORY_ACCOUNT_RULE)).toBe(false);
   });
 });

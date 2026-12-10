@@ -366,7 +366,8 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
   readonly acceptsEntriesOnly = input<boolean>(true);
   /**
    * Only offer accounts whose code starts with one of these prefixes (e.g.
-   * `['5', '6', '7']` for an expense category). Empty = no restriction.
+   * `['5', '6', '7']` for an expense category); `!NN` excludes a branch
+   * (`'!59'`). Empty = no restriction.
    * It mirrors the backend rule of the field, so the merchant is not offered
    * an account that saving would reject.
    */

@@ -43,7 +43,7 @@ export class QueryAccountDto {
 
   /**
    * Code-prefix filter (`?code_prefixes=5,6,7`): only accounts whose code
-   * starts with one of them. Selectors restricted to some PUC classes send it
+   * starts with one of them. `!NN` excludes a branch (`5,6,7,!54,!59`). Selectors restricted to some PUC classes send it
    * so the first page and `total` are those of the allowed accounts. Ignored
    * when `ids` is present (hydration of a stored value).
    */
@@ -54,7 +54,7 @@ export class QueryAccountDto {
       .filter((v) => v.length > 0),
   )
   @IsString({ each: true })
-  @Matches(/^\d{1,10}$/, { each: true })
+  @Matches(/^!?\d{1,10}$/, { each: true })
   @ArrayMaxSize(20)
   code_prefixes?: string[];
 
