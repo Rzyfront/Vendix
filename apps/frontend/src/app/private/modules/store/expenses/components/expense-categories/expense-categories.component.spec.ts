@@ -2,6 +2,9 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Store } from '@ngrx/store';
 import { provideMockStore } from '@ngrx/store/testing';
+import { provideMockActions } from '@ngrx/effects/testing';
+import { Action } from '@ngrx/store';
+import { Subject } from 'rxjs';
 
 import { ExpenseCategoriesComponent } from './expense-categories.component';
 import {
@@ -17,9 +20,11 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
  */
 describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', () => {
   function setup() {
+    const actions$ = new Subject<Action>();
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
+        provideMockActions(() => actions$),
         provideMockStore({
           selectors: [
             { selector: selectExpenseCategories, value: [] },
@@ -34,7 +39,7 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
     const fixture = TestBed.createComponent(ExpenseCategoriesComponent);
     const store = TestBed.inject(Store);
     const dispatch = spyOn(store, 'dispatch');
-    return { component: fixture.componentInstance, dispatch };
+    return { component: fixture.componentInstance, dispatch, actions$ };
   }
 
   it('crear envía la cuenta elegida', () => {
@@ -60,18 +65,19 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
     expect(action.category.account_code).toBeNull();
   });
 
-  it('editar carga la categoría, guarda con update y deja el formulario en modo crear', () => {
+  const row = {
+    id: 4,
+    organization_id: 1,
+    name: 'Arriendo',
+    description: 'Local',
+    account_code: '512005',
+    is_active: true,
+    created_at: new Date(),
+    updated_at: new Date(),
+  } as ExpenseCategory;
+
+  it('editar carga la categoría y guarda con update', () => {
     const { component, dispatch } = setup();
-    const row = {
-      id: 4,
-      organization_id: 1,
-      name: 'Arriendo',
-      description: 'Local',
-      account_code: '512005',
-      is_active: true,
-      created_at: new Date(),
-      updated_at: new Date(),
-    } as ExpenseCategory;
 
     component.editCategory(row);
     expect(component.editingId()).toBe(4);
@@ -89,6 +95,37 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
         category: { name: 'Arriendo', description: 'Local', account_code: null },
       }),
     );
+    // Still editing until the backend confirms the save.
+    expect(component.editingId()).toBe(4);
+  });
+
+  it('cuando el backend confirma la edición, el formulario vuelve a modo crear', () => {
+    const { component, actions$ } = setup();
+    component.editCategory(row);
+    component.categoryForm.patchValue({ account_code: '513530' });
+    component.onSubmit();
+
+    actions$.next(
+      ExpensesActions.updateExpenseCategorySuccess({
+        category: { ...row, account_code: '513530' },
+      }),
+    );
+
     expect(component.editingId()).toBeNull();
+    expect(component.categoryForm.value.account_code).toBeNull();
+  });
+
+  it('si el backend rechaza la edición, se conserva lo que escribió el usuario', () => {
+    const { component, actions$ } = setup();
+    component.editCategory(row);
+    component.categoryForm.patchValue({ account_code: '590505' });
+    component.onSubmit();
+
+    actions$.next(
+      ExpensesActions.updateExpenseCategoryFailure({ error: 'ACC_ENTITY_ACCOUNT_001' }),
+    );
+
+    expect(component.editingId()).toBe(4);
+    expect(component.categoryForm.value.account_code).toBe('590505');
   });
 });
