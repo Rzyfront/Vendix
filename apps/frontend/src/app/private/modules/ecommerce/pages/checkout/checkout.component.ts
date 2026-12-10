@@ -144,6 +144,20 @@ const PLAN_NEEDS_BOOKING_MESSAGE =
 const UNLOCATED_ADDRESS_WARNING =
   'No pudimos ubicar tu dirección automáticamente. Marca tu ubicación en el mapa para calcular la tarifa de envío.';
 
+/**
+ * Hotfix envío tarifa fija (2026-12-10): el domicilio necesita el punto del
+ * comprador solo si algún método de entrega no-recogida cobra por distancia.
+ * Un `requires_location` ausente (respuesta vieja) cuenta como «sí»: conserva
+ * la conducta previa. Tienda mixta (fijo + distancia) también pide el punto.
+ */
+export function homeDeliveryRequiresLocation(
+  options: ReadonlyArray<Pick<DeliveryOption, 'delivery_type' | 'requires_location'>>,
+): boolean {
+  const home = options.filter((o) => o.delivery_type !== 'pickup');
+  if (home.length === 0) return true;
+  return home.some((o) => o.requires_location !== false);
+}
+
 /** Result of one line quote: its price, a plan quote error, or nothing to show. */
 type QuoteOutcome = [string, number] | { key: string; error: string } | null;
 @Component({
@@ -907,12 +921,16 @@ export class CheckoutComponent implements OnInit {
       const fresh = this.use_new_address();
       const onStep1 = this.step() === 1;
       const coordsV = this.coords_version();
+      // Hotfix envío tarifa fija: si las formas de entrega llegan después,
+      // se re-evalúa si hace falta el punto para cotizar.
+      const needsPoint = this.homeRequiresLocation();
       untracked(() => {
         if (mode !== 'home' || this.cartHasOnlyServices || !onStep1) return;
         void valid;
         void savedId;
         void fresh;
         void coordsV;
+        void needsPoint;
         // H2: la guardada sin coords dispara su geocode; al resolver, el bump
         // re-ejecuta este effect con la clave ya versionada por coords.
         const activeSavedId = this.selected_address_id();
@@ -923,7 +941,7 @@ export class CheckoutComponent implements OnInit {
         // auto-selected/zone-default rate. `hasResolvedCoords` itself reads
         // `coords_version` so this re-evaluates the instant a pin/GPS/geocode
         // resolves.
-        if (!this.hasResolvedCoords()) return;
+        if (!this.hasQuotableLocation()) return;
         const key = this.currentAddressKey();
         if (!key || key === this.shipping_quote_key()) return;
         // Anti-carrera A→B→A (auditoría D.3): solo la última clave programa;
@@ -1297,7 +1315,7 @@ export class CheckoutComponent implements OnInit {
           () =>
             !this.cartHasOnlyServices &&
             this.address_form.valid &&
-            this.hasResolvedCoords(),
+            this.hasQuotableLocation(),
         ),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -1384,6 +1402,13 @@ export class CheckoutComponent implements OnInit {
    */
   private forwardGeocodeFromForm(line1: string | null): void {
     if (this.pinConfirmed()) return;
+    // Tarifa fija: no se geocodifica ni se avisa «no pudimos ubicar»; el
+    // mapa queda opcional (un pin marcado por el comprador sí se guarda).
+    if (!this.homeRequiresLocation()) {
+      this.addressWarning.set(null);
+      this.pendingAddressWarning = false;
+      return;
+    }
 
     const base = (
       line1 ??
@@ -1568,6 +1593,7 @@ export class CheckoutComponent implements OnInit {
     }
     if (
       this.selected_delivery() === 'home' &&
+      this.homeRequiresLocation() &&
       (!this.hasResolvedCoords() ||
         this.geocodePrecision() === 'street' ||
         this.geocodePrecision() === 'area') &&
@@ -1616,6 +1642,8 @@ export class CheckoutComponent implements OnInit {
     const attemptKey = this.currentAddressKey() ?? '__nokey__';
     if (this.autoLocateAttemptedKey === attemptKey) return;
     if (this.selected_delivery() !== 'home') return;
+    // Tarifa fija: la ubicación no cambia el precio, no se pide GPS.
+    if (!this.homeRequiresLocation()) return;
     // `bypassGate`: with the map failed the written-address gate is moot —
     // GPS is the only way left to locate the buyer.
     if (!opts.bypassGate && !this.autoLocateGateOpen()) return;
@@ -1637,7 +1665,7 @@ export class CheckoutComponent implements OnInit {
    */
   onMapFailed(): void {
     this.map_failed.set(true);
-    if (this.selected_delivery() === 'home' && !this.hasResolvedCoords()) {
+    if (this.selected_delivery() === 'home' && !this.hasQuotableLocation()) {
       void this.maybeAutoRequestLocation({ bypassGate: true });
     }
   }
@@ -1649,7 +1677,7 @@ export class CheckoutComponent implements OnInit {
    * unsupported / insecure-context paths. Returns true when the modal opened.
    */
   private openWhatsappFallbackIfNeeded(): boolean {
-    if (!this.canUseWhatsappFallback() || this.hasResolvedCoords()) {
+    if (!this.canUseWhatsappFallback() || this.hasQuotableLocation()) {
       return false;
     }
     this.show_whatsapp_fallback_modal.set(true);
@@ -2629,6 +2657,31 @@ export class CheckoutComponent implements OnInit {
     return saved?.latitude != null && saved?.longitude != null;
   });
 
+  /**
+   * Hotfix envío tarifa fija (Rafael, 2026-12-10): «si el cliente no usa
+   * cálculo de precio por distancia, el sistema ahí no intente calcular
+   * nada, sino que simplemente dé el precio que el cliente tiene fijado».
+   * True solo si algún método de domicilio de la tienda cobra por distancia
+   * (`delivery-options.requires_location`). Sin ese dato (respuesta vieja o
+   * aún sin cargar) se conserva la conducta previa: pedir el punto. Tienda
+   * mixta (fijo + distancia): se sigue pidiendo el punto (conservador).
+   */
+  readonly homeRequiresLocation = computed<boolean>(() =>
+    homeDeliveryRequiresLocation(this.delivery_options()),
+  );
+
+  /**
+   * La dirección activa basta para cotizar el domicilio: tiene punto
+   * resuelto, o la tienda solo usa tarifas fijas (sin punto ni geocode).
+   */
+  readonly hasQuotableLocation = computed<boolean>(() =>
+    this.isLocationQuotable(),
+  );
+
+  private isLocationQuotable(): boolean {
+    return !this.homeRequiresLocation() || this.hasResolvedCoords();
+  }
+
   /** The address map definitively failed to render (see `onMapFailed`). */
   readonly map_failed = signal(false);
 
@@ -2637,11 +2690,15 @@ export class CheckoutComponent implements OnInit {
    * it may proceed. Only gates a physical, HOME-delivery cart — pickup and
    * service-only carts are never coord-gated (owner directive, change #2).
    */
-  readonly shippingBlockedReason = computed<string | null>(() => {
+  readonly shippingBlockedReason = computed<string | null>(() =>
+    this.computeShippingBlockedReason(),
+  );
+
+  private computeShippingBlockedReason(): string | null {
     if (this.cartHasOnlyServices || this.selected_delivery() !== 'home') {
       return null;
     }
-    if (!this.hasResolvedCoords()) {
+    if (!this.hasQuotableLocation()) {
       // Owner directive (2026-09-27): copia acortada para caber en el aviso
       // compacto de una sola linea (`.checkout-block-reason`, max 40px).
       return this.map_failed()
@@ -2657,7 +2714,7 @@ export class CheckoutComponent implements OnInit {
       return 'No hay tarifa de envío para esta ubicación.';
     }
     return null;
-  });
+  }
 
   /** True when the address/shipping step may advance (Continuar enabled). */
   readonly canProceedFromAddressStep = computed<boolean>(
@@ -2677,6 +2734,8 @@ export class CheckoutComponent implements OnInit {
    * Si la persistencia falla, no hay override y rige la zona.
    */
   private ensureSavedAddressCoords(id: number): void {
+    // Tarifa fija: la guardada cotiza sin coords; no se geocodifica.
+    if (!this.homeRequiresLocation()) return;
     if (this.savedCoordsOverride()[id]) return;
     const saved = this.addresses().find((a) => a.id === id);
     if (!saved) return;
@@ -3388,7 +3447,7 @@ export class CheckoutComponent implements OnInit {
       // pin ni GPS) para domicilio, no se cotiza ni se avanza con una tarifa
       // por defecto — defensa en profundidad del mismo bloqueo del botón
       // Continuar (ver `canProceedFromAddressStep`).
-      if (!this.hasResolvedCoords()) {
+      if (!this.hasQuotableLocation()) {
         this.error_message.set(
           'Necesitamos tu ubicación exacta para calcular el envío. Marca el punto en el mapa o usa tu ubicación automática.',
         );

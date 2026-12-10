@@ -48,6 +48,33 @@ const BUYER_GEOCODE_FAILED_MESSAGE =
 const OUT_OF_RANGE_MESSAGE =
   'La tarifa de envío seleccionada ya no cubre la distancia a tu dirección; vuelve a cotizar el envío';
 
+/**
+ * ¿Alguno de los métodos activos consultados (todos, o solo `methodId`)
+ * cobra por distancia? Error o respuesta inesperada ⇒ true (conservador).
+ */
+async function storeQuoteUsesDistance(
+  methodsService: Pick<StoreShippingMethodsService, 'getEnabledForStore'>,
+  methodId: number | null,
+): Promise<boolean> {
+  try {
+    const methods = (await methodsService.getEnabledForStore()) as unknown;
+    if (!Array.isArray(methods)) return true;
+    const relevant = (
+      methods as Array<{
+        id?: unknown;
+        is_active?: boolean | null;
+        distance_pricing_enabled?: boolean | null;
+      }>
+    ).filter(
+      (m) => m.is_active !== false && (!methodId || Number(m.id) === methodId),
+    );
+    if (relevant.length === 0) return true;
+    return relevant.some((m) => m.distance_pricing_enabled === true);
+  } catch {
+    return true;
+  }
+}
+
 function toPositiveInt(value: unknown): number | null {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed <= 0) return null;
@@ -229,7 +256,7 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
       domain: 'shipping',
       readOnly: true,
       description:
-        'Cotiza el envío para una dirección y un carrito: devuelve las tarifas disponibles con su costo bruto, la moneda y los días estimados, más desde qué punto se midió la distancia (pin del comprador o geocode de la dirección escrita). Úsala para "¿cuánto cuesta enviar a X?" o "¿qué métodos cubren esta dirección?". Sin coords del comprador las tarifas por distancia no aparecen (regla de negocio): la respuesta lo dice y pide marcar el mapa.',
+        'Cotiza el envío para una dirección y un carrito: devuelve las tarifas disponibles con su costo bruto, la moneda y los días estimados, más desde qué punto se midió la distancia (pin del comprador o geocode de la dirección escrita). Úsala para "¿cuánto cuesta enviar a X?" o "¿qué métodos cubren esta dirección?". Sin coords del comprador las tarifas por distancia no aparecen (regla de negocio): la respuesta lo dice y pide marcar el mapa. Si los métodos consultados son de tarifa fija (sin cobro por distancia) no se geocodifica ni se pide el mapa: basta la dirección escrita.',
       parameters: {
         type: 'object',
         properties: {
@@ -362,17 +389,28 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
         };
 
         try {
+          // Hotfix envío tarifa fija (2026-12-10): solo un método con cobro
+          // por distancia usa el punto del comprador. Si ninguno de los
+          // métodos consultados lo usa, no se geocodifica ni se pide el mapa:
+          // rige la tarifa fijada. Sin poder leer los métodos se asume
+          // distancia (conducta previa).
+          const usesDistance = await storeQuoteUsesDistance(
+            methodsService,
+            methodId,
+          );
           // Mismo helper que el cotizador y la confirmación: el pin mandado
           // siempre gana; sin coords se intenta el forward-geocode de la línea
           // escrita. Solo informativo: `calculateRates` resuelve por su cuenta.
-          const buyer = await shippingDistanceService.resolveBuyerCoords({
-            address_line1: address.address_line1 ?? null,
-            city: address.city ?? null,
-            state_province: address.state_province ?? null,
-            country_code: address.country_code,
-            latitude: address.latitude,
-            longitude: address.longitude,
-          });
+          const buyer = usesDistance
+            ? await shippingDistanceService.resolveBuyerCoords({
+                address_line1: address.address_line1 ?? null,
+                city: address.city ?? null,
+                state_province: address.state_province ?? null,
+                country_code: address.country_code,
+                latitude: address.latitude,
+                longitude: address.longitude,
+              })
+            : null;
 
           const options = await shippingCalculatorService.calculateRates(
             storeId,
@@ -386,20 +424,25 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
           const withGeocoding = args.include_geocoding !== false;
           const geocoding = !withGeocoding
             ? undefined
-            : buyer
+            : !usesDistance
               ? {
-                  resuelta: true,
-                  latitud: buyer.latitude,
-                  longitud: buyer.longitude,
-                  origen:
-                    buyer.source === 'client'
-                      ? 'pin del comprador'
-                      : `geocode (${buyer.precision ?? 'sin precisión'})`,
+                  requerida: false,
+                  nota: 'Tarifa fija: el precio no depende de la ubicación. No hace falta marcar el mapa.',
                 }
-              : {
-                  resuelta: false,
-                  nota: 'No pudimos ubicar la dirección de entrega: las tarifas por distancia no aparecen en las opciones. Marca la ubicación en el mapa para calcular el envío.',
-                };
+              : buyer
+                ? {
+                    resuelta: true,
+                    latitud: buyer.latitude,
+                    longitud: buyer.longitude,
+                    origen:
+                      buyer.source === 'client'
+                        ? 'pin del comprador'
+                        : `geocode (${buyer.precision ?? 'sin precisión'})`,
+                  }
+                : {
+                    resuelta: false,
+                    nota: 'No pudimos ubicar la dirección de entrega: las tarifas por distancia no aparecen en las opciones. Marca la ubicación en el mapa para calcular el envío.',
+                  };
 
           if (!filtered.length) {
             return JSON.stringify({
@@ -412,9 +455,10 @@ export function createShippingTools(deps: ShippingToolDeps): RegisteredTool[] {
               nota: methodId
                 ? `El método ${methodId} no cubre esta dirección para este carrito.`
                 : 'Ninguna zona cubre esta dirección para este carrito (o las candidatas por distancia quedaron excluidas sin punto del comprador).',
-              next_step: buyer
-                ? 'Revisa zonas y tarifas del método en la configuración de envíos.'
-                : 'Pide la ubicación en el mapa (pin) o la dirección escrita completa y vuelve a cotizar.',
+              next_step:
+                buyer || !usesDistance
+                  ? 'Revisa zonas y tarifas del método en la configuración de envíos.'
+                  : 'Pide la ubicación en el mapa (pin) o la dirección escrita completa y vuelve a cotizar.',
               ...(geocoding ? { geocodificacion: geocoding } : {}),
             });
           }
