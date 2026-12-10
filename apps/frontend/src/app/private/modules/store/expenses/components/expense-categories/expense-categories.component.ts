@@ -77,7 +77,7 @@ import { expenseCategoryAccountLabel } from './expense-category-account-label.ut
                 placeholder="Cuenta de gasto por defecto (mapeo)"
                 ariaLabel="Cuenta contable de la categoría"
                 [allowedPrefixes]="expenseAccountClasses"
-                helperText="Subcuenta de gasto o costo (clase 5, 6 o 7, sin 54 ni 59) donde se registran los gastos de esta categoría. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
+                helperText="Subcuenta de gasto o costo (clase 5, 6 o 7, sin 54 ni 59) donde se registran los gastos de esta categoría. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos. Si cada tienda lleva su propia contabilidad, la cuenta debe existir en el plan de cuentas de cada una; donde no exista, ese gasto usa el mapeo."
               ></app-account-code-select>
             </div>
             <div class="flex justify-end gap-2">
