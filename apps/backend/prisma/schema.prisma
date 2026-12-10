@@ -9022,8 +9022,10 @@ model invoice_number_recycles {
 /// Se inserta en la MISMA transacción que mueve el cursor (o toma un
 /// reciclado): el único `(organization_id, prefix, number)` impide que dos
 /// resoluciones con el mismo prefijo (dos tiendas, o una serie heredada y una
-/// nueva) entreguen el mismo número. Nunca se borra: un número reciclado vuelve
-/// a salir solo de la resolución que lo reservó.
+/// nueva) entreguen el mismo número. Se BORRA al liberar el número
+/// (`dropInvoiceNumberReservation`, en la misma transacción que crea el
+/// registro `available`); `pending_review` y `burned` la conservan. Un número
+/// reciclado vuelve a salir solo de la resolución que lo liberó.
 model invoice_number_reservations {
   id                   Int                       @id @default(autoincrement())
   organization_id      Int

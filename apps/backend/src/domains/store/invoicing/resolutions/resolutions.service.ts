@@ -43,6 +43,7 @@ import {
   internalSeriesResolutionNumber,
 } from '../utils/invoice-number-generator';
 import { assertNoCrossTenantNumberingOverlap } from '../utils/cross-tenant-numbering-guard.util';
+import { assertPrefixNotUsedByOtherStore } from '../utils/store-prefix-ownership.util';
 
 /**
  * Tope de años hacia adelante de `valid_to`: las series internas (notas) se
@@ -362,6 +363,15 @@ export class ResolutionsService {
       );
     }
 
+    // Regla 1: el prefijo de este tipo es de UNA tienda en la organización,
+    // aunque otra tienda (modo STORE, otra entidad, otro NIT) lo tenga vigente.
+    await assertPrefixNotUsedByOtherStore(this.prisma.withoutScope(), {
+      organization_id: context.organization_id!,
+      prefix: dto.prefix,
+      document_type,
+      owner_store_ids: [context.store_id],
+    });
+
     // El cliente scopeado no expone `$transaction`: el alta y la cascada van por
     // `withoutScope()` con la entidad contable ya resuelta del contexto.
     // F8 · asignación a establecimientos: en modo ORGANIZATION solo desde la
@@ -661,6 +671,37 @@ export class ResolutionsService {
       dto.range_from !== current.range_from
     ) {
       update_data.current_number = dto.range_from - 1;
+    }
+
+    // Regla 1: cambiar prefijo o tipo no puede llevar la fila al prefijo de
+    // otra tienda de la organización. Editar sin tocarlos no lo juzga.
+    // Reactivar una fila sin consumir también se juzga: mientras estuvo
+    // inactiva otra tienda pudo tomar el prefijo, y volverían a intercalar.
+    const next_prefix = dto.prefix || current.prefix;
+    const reactivates_unconsumed =
+      !consumed && dto.is_active === true && current.is_active !== true;
+    if (
+      reactivates_unconsumed ||
+      next_prefix !== current.prefix ||
+      next_document_type !== current.document_type
+    ) {
+      const context = this.getContext();
+      const owner_store_ids =
+        current.store_id != null
+          ? [current.store_id]
+          : (current.establishments ?? []).map(
+              (e: { store_id: number }) => e.store_id,
+            );
+      if (owner_store_ids.length === 0 && context.store_id != null) {
+        owner_store_ids.push(context.store_id);
+      }
+      await assertPrefixNotUsedByOtherStore(this.prisma.withoutScope(), {
+        organization_id: current.organization_id,
+        prefix: next_prefix,
+        document_type: next_document_type,
+        owner_store_ids,
+        exclude_resolution_id: id,
+      });
     }
 
     // F8 · solo si el PATCH trae la lista; `undefined` deja la asignación igual.

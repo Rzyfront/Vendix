@@ -237,6 +237,12 @@ import {
             </div>
           }
 
+          @if (editingSharedNotice(); as notice) {
+            <p class="truncate rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800" [title]="notice">
+              {{ notice }}
+            </p>
+          }
+
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             @if (!isInternalSeries()) {
               <app-input
@@ -472,6 +478,11 @@ export class OrgInvoiceResolutionsComponent {
     if (!row || !this.usedSeries()) return null;
     return `Esta serie ya emitió documentos (va en el consecutivo ${row.current_number}): el prefijo, el tipo y el número inicial no se pueden cambiar. Puedes ampliar el número final, cambiar la vigencia o archivarla.`;
   });
+  /** P1-2 · Aviso de una línea si la fila en edición la comparten varias tiendas. */
+  readonly editingSharedNotice = computed(() => {
+    const row = this.editingResolution();
+    return row ? this.sharedNotice(row) : null;
+  });
   readonly documentTypeOptions = computed(() => {
     // F-03 (F7a): the organization creates every numbered type its API
     // accepts (support document, adjustment notes, POS), not only invoices.
@@ -510,7 +521,7 @@ export class OrgInvoiceResolutionsComponent {
       ...row,
       in_use: !row.archived_at && isResolutionInUse(row, inUse),
       state_label: row.archived_at ? 'Archivada' : row.is_active ? 'Activa' : 'Inactiva',
-      store_label: this.storeLabel(row),
+      store_label: this.sharedNotice(row) ?? this.storeLabel(row),
     }));
     return decorated.filter((row) => {
       if (state === 'active' && !row.is_active) return false;
@@ -798,8 +809,15 @@ export class OrgInvoiceResolutionsComponent {
       { emitEvent: false },
     );
     this.selectedType.set(docType);
+    this.setStoreRequired(true);
     this.applyTypeRules();
     this.resolutionModalOpen.set(true);
+  }
+
+  private setStoreRequired(required: boolean): void {
+    const control = this.resolutionForm.controls.store_id;
+    control.setValidators(required ? [Validators.required] : []);
+    control.updateValueAndValidity({ emitEvent: false });
   }
 
   openEditModal(row: OrgResolutionRow): void {
@@ -826,6 +844,9 @@ export class OrgInvoiceResolutionsComponent {
       { emitEvent: false },
     );
     this.setLocked(this.usedSeries());
+    // P1-2 (d) · Una fila heredada sin tienda ni asignación se puede editar
+    // (vigencia, rango final…) sin obligar a elegir tienda.
+    this.setStoreRequired(this.rowStoreId(row) !== null);
     this.applyTypeRules();
     this.resolutionModalOpen.set(true);
   }
@@ -930,12 +951,16 @@ export class OrgInvoiceResolutionsComponent {
     const locked = !!editing && this.usedSeries();
 
     const payload: Partial<OrgResolutionPayload> = {
-      store_id: value.store_id!,
       resolution_date: value.resolution_date!,
       range_to: Number(value.range_to),
       valid_from: value.valid_from!,
       valid_to: value.valid_to!,
     };
+    // P1-2 (b) · En edición la tienda solo viaja si el usuario la cambió:
+    // reenviarla des-compartía en silencio las filas heredadas compartidas.
+    if (!editing || this.resolutionForm.controls.store_id.dirty) {
+      payload.store_id = value.store_id!;
+    }
     if (!internal) {
       payload.resolution_number = value.resolution_number!;
       // En edición la fila ya no trae la ClTec (el backend no la devuelve), así
@@ -976,6 +1001,22 @@ export class OrgInvoiceResolutionsComponent {
   /** Store that owns the numbering: `store_id`, else its only assigned establishment. */
   private rowStoreId(row: OrgResolutionRow): number | null {
     return row.store_id ?? row.establishment_store_ids?.[0] ?? null;
+  }
+
+  /**
+   * P1-2 (a) · Fila heredada que usan varias tiendas: aviso de una línea con
+   * TODAS sus tiendas. `null` si la fila es de una sola tienda.
+   */
+  sharedNotice(row: OrgResolutionRow): string | null {
+    const ids = new Set(row.establishment_store_ids ?? []);
+    if (row.store_id != null) ids.add(row.store_id);
+    if (ids.size < 2) return null;
+    const names = (row.establishments ?? [])
+      .map((e) => e.store_name)
+      .filter(Boolean);
+    if (row.store?.name && !names.includes(row.store.name)) names.unshift(row.store.name);
+    const label = names.length >= ids.size ? names.join(', ') : `${ids.size} tiendas`;
+    return `Compartida por: ${label} — crea una numeración por tienda`;
   }
 
   /** «Tienda» de la fila: nombre, nunca ids. */

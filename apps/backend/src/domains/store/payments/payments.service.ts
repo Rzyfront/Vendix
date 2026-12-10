@@ -6942,7 +6942,12 @@ export class PaymentsService {
           { reason: 'alias_shipping_address_invalid', field: key },
         );
       }
-      return numeric;
+      // Columns are Decimal(10,8)/Decimal(11,8): store and compare the value
+      // Postgres keeps (8 decimals, half away from zero). MapLibre/Google send
+      // more decimals, which never matched the saved row and duplicated it.
+      return new Prisma.Decimal(numeric)
+        .toDecimalPlaces(8, Prisma.Decimal.ROUND_HALF_UP)
+        .toNumber();
     };
     const country = required('country_code', 3).toUpperCase();
     if (!/^[A-Z]{2,3}$/.test(country)) {

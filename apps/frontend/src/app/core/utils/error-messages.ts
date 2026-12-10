@@ -1699,6 +1699,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Una cuenta del perfil de facturación no existe en el plan de cuentas vigente o es una cuenta de agrupación que no recibe movimientos. Corrige la cuenta en el perfil.',
   INVOICING_RESOLUTION_017:
     'El rango de numeración se cruza con otra resolución del mismo emisor, prefijo y tipo de documento. Ajusta el rango.',
+  INVOICING_RESOLUTION_018:
+    'Ese prefijo ya lo usa otra tienda de tu organización; usa un prefijo propio para esta tienda.',
   INVOICING_SUPPORT_PO_001:
     'La orden de compra no tiene todos los datos obligatorios para el documento soporte. Completa los datos del proveedor y de las líneas.',
   INVOICING_SUPPORT_PO_002:

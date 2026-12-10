@@ -5649,14 +5649,29 @@ export class InvoiceFlowService {
       organization_id: invoice.organization_id,
       store_id: invoice.store_id,
     });
-    await this.prisma.invoices.update({
-      where: { id },
-      data: {
-        invoice_number: assigned.invoice_number,
-        resolution_id: assigned.resolution_id,
-        cufe: null,
-      },
-    });
+    // P2-1 · El número nuevo ya se confirmó: si la fila no lo recibe, se
+    // libera en vez de quedar quemado (reserva puesta, sin documento).
+    try {
+      await this.prisma.invoices.update({
+        where: { id },
+        data: {
+          invoice_number: assigned.invoice_number,
+          resolution_id: assigned.resolution_id,
+          cufe: null,
+        },
+      });
+    } catch (error) {
+      await this.invoice_number_generator.releaseAfterFailedCreation?.(
+        assigned,
+        {
+          organization_id: invoice.organization_id,
+          accounting_entity_id: invoice.accounting_entity_id,
+          store_id: invoice.store_id ?? null,
+          document_type,
+        },
+      );
+      throw error;
+    }
     await this.invoice_number_generator.linkRecycled?.(assigned, id);
     this.logger.warn(
       `Invoice #${id}: the DIAN already holds ${invoice.invoice_number} (${detail}); burned it and reissuing ` +

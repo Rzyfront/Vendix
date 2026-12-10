@@ -8,6 +8,7 @@ import {
   type FiscalDocumentType,
 } from '../fiscal-document-requirements';
 import { buildInternalSeriesDefaults } from './invoice-number-generator';
+import { assertPrefixNotUsedByOtherStore } from './store-prefix-ownership.util';
 import {
   ACTIVE_RESOLUTION_ORDER_BY,
   activeResolutionWhere,
@@ -260,6 +261,29 @@ export async function archiveResolutionInTx(
         },
       );
     }
+    // Regla 1: el reemplazo es de la misma tienda que la serie archivada (o de
+    // sus tiendas asignadas, si es una fila de organización); no puede tomar
+    // el prefijo que usa otra tienda de la organización.
+    let owner_store_ids: number[] = [];
+    if (fresh.store_id != null) {
+      owner_store_ids = [fresh.store_id];
+    } else {
+      const with_assignments = await tx.invoice_resolutions.findUnique({
+        where: { id: fresh.id },
+        select: { establishments: { select: { store_id: true } } },
+      });
+      owner_store_ids = (with_assignments?.establishments ?? []).map(
+        (e: { store_id: number }) => e.store_id,
+      );
+    }
+    await assertPrefixNotUsedByOtherStore(tx, {
+      organization_id,
+      prefix: replacement_prefix,
+      document_type,
+      owner_store_ids,
+      exclude_resolution_id: fresh.id,
+      now,
+    });
   }
 
   const archived = await tx.invoice_resolutions.update({

@@ -47,6 +47,16 @@ const createClient = (
     count: jest.fn(
       async ({ where }: any) => rows.filter((r) => matches(r, where)).length,
     ),
+    // Guarda de prefijo por tienda: filtra por organización, prefijo y tipo.
+    findMany: jest.fn(async ({ where }: any) =>
+      rows.filter(
+        (r) =>
+          r.organization_id === where.organization_id &&
+          r.prefix === where.prefix &&
+          r.document_type === where.document_type &&
+          (where.id?.not === undefined || r.id !== where.id.not),
+      ),
+    ),
     update: jest.fn(async ({ where, data }: any) => {
       const row = rows.find((r) => r.id === where.id)!;
       Object.assign(row, data);
@@ -251,6 +261,65 @@ describe('resolution-archive.util', () => {
         archiveResolutionInTx(tx, params(row, { replacement_prefix: 'NCX' })),
       ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_015' });
       expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('P2-A · reemplazo con el prefijo vigente de OTRA tienda de la organización: 018 sin escribir', async () => {
+      const row = noteRow({ store_id: 7 });
+      // Otra tienda (otra entidad, modo STORE) con NCX vigente.
+      const other = noteRow({
+        id: 10,
+        accounting_entity_id: 6,
+        store_id: 8,
+        prefix: 'NCX',
+        store: { id: 8, name: 'Tienda Sur' },
+        establishments: [],
+      });
+      const tx = createClient([row, other]);
+      await expect(
+        archiveResolutionInTx(tx, params(row, { replacement_prefix: 'ncx' })),
+      ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_018' });
+      expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('P2-A · reemplazo con un prefijo que solo usa la MISMA tienda (otra entidad) sí se crea', async () => {
+      const row = noteRow({ store_id: 7 });
+      const same_store = noteRow({
+        id: 11,
+        accounting_entity_id: 6,
+        store_id: 7,
+        prefix: 'NCX',
+        store: { id: 7, name: 'Tienda Norte' },
+        establishments: [],
+      });
+      const tx = createClient([row, same_store]);
+      const { replacement } = await archiveResolutionInTx(
+        tx,
+        params(row, { replacement_prefix: 'NCX' }),
+      );
+      expect(replacement).toEqual(
+        expect.objectContaining({ prefix: 'NCX', store_id: 7 }),
+      );
+    });
+
+    it('P2-A · fila de organización sin tienda: sus tiendas asignadas son las dueñas', async () => {
+      const row = noteRow({
+        store_id: null,
+        establishments: [{ store_id: 7 }, { store_id: 8 }],
+      });
+      const other = noteRow({
+        id: 12,
+        accounting_entity_id: 6,
+        store_id: 9,
+        prefix: 'NCX',
+        store: { id: 9, name: 'Tienda Centro' },
+        establishments: [],
+      });
+      const tx = createClient([row, other]);
+      await expect(
+        archiveResolutionInTx(tx, params(row, { replacement_prefix: 'NCX' })),
+      ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_018' });
       expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
     });
 
