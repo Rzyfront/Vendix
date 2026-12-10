@@ -494,7 +494,7 @@ export class StoreConfigurationModalComponent
       },
       enable_schedule_validation: false,
       show_onscreen_keypad: false,
-      auto_print_receipt: true,
+      auto_print_receipt: false,
       allow_price_edit: true,
       allow_discount: true,
       max_discount_percentage: 15,

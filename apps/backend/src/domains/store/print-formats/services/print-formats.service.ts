@@ -558,6 +558,7 @@ export class PrintFormatsService {
       const templateId = dto.template_id !== undefined ? dto.template_id : existing?.template_id ?? null;
       const base = await this.gateway.resolveBaseDefinition(storeId, formatType, templateId);
       const merged = this.gateway.mergeDefinition(base, normalizedOverrides);
+      await this.assertAutoPrintAllowed(storeId, formatType, merged);
       await this.assertSaveComplianceNoWorse(formatType, merged, async () => {
         if (!existing?.overrides) return null;
         const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
@@ -817,6 +818,35 @@ export class PrintFormatsService {
   }
 
   /**
+   * pos-venta-completada R6.2 — emisión ≠ impresión. La factura electrónica POS
+   * no puede quedar configurada para imprimirse sola si la tienda no la emite
+   * sola (`invoicing.pos.auto_emit`, apagado por defecto): se rechaza con 400.
+   * Se puede emitir solo sin imprimir, nunca imprimir solo sin emitir solo.
+   *
+   * Decisión: apagar `auto_emit` NO reescribe el flag ya guardado; el runtime
+   * del POS exige ambos (`canAutoPrint` del front), así que un flag que quedó
+   * en `true` no imprime nada mientras la emisión automática esté apagada.
+   */
+  private async assertAutoPrintAllowed(
+    storeId: number,
+    formatType: print_format_type_enum | string,
+    definition: Record<string, any> | null | undefined,
+  ): Promise<void> {
+    if (formatType !== 'pos_electronic_invoice') return;
+    if (definition?.paper?.auto_print !== true) return;
+    const row = await this.storePrisma.withoutScope().store_settings.findFirst({
+      where: { store_id: storeId },
+      select: { settings: true },
+    });
+    const settings = row?.settings as { invoicing?: { pos?: { auto_emit?: unknown } } } | null;
+    if (settings?.invoicing?.pos?.auto_emit === true) return;
+    throw new VendixHttpException(
+      ErrorCodes.PRINT_AUTO_PRINT_REQUIRES_AUTO_EMIT_001,
+      'La factura electrónica POS solo puede imprimirse automáticamente si se emite automáticamente. Activa primero la emisión automática en mostrador en Configuración → General → Facturación.',
+    );
+  }
+
+  /**
    * Normaliza y valida una `definition` COMPLETA de plantilla (biblioteca o
    * tienda): AJV, regiones del adapter, variables del catálogo y reglas
    * fiscales. Devuelve lo normalizado, que es lo único que se persiste.
@@ -1002,6 +1032,7 @@ export class PrintFormatsService {
   ) {
     const formatType = dto.format_type as print_format_type_enum;
     const definition = this.validateTemplateDefinition(formatType, dto.definition, options);
+    await this.assertAutoPrintAllowed(storeId, formatType, definition);
     await this.assertPrintImagesOwned(storeId, definition);
     const created = await this.storePrisma.withoutScope().print_templates.create({
       data: {
@@ -1131,6 +1162,9 @@ export class PrintFormatsService {
             baselineDefinition: current.definition as Record<string, any> | null,
           })
         : undefined;
+    if (definition !== undefined) {
+      await this.assertAutoPrintAllowed(storeId, current.format_type, definition);
+    }
     if (definition !== undefined) {
       // QUI-1200 (D8): a gallery image belongs to one store; an organization
       // template (seen by every store) only takes the store logo.
