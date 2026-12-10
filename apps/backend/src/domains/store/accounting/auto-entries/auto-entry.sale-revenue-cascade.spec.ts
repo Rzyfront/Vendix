@@ -13,14 +13,14 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
   /** Restaurant category → 414010; one product without account. */
   const restaurantItem = (base: number) => ({
     products: {
-      account_code: null,
+      account_code: null as string | null,
       product_categories: [{ categories: { account_code: '414010' } }],
     },
     product_variants: null,
     base,
   });
   const plainItem = (base: number) => ({
-    products: { account_code: null, product_categories: [] },
+    products: { account_code: null as string | null, product_categories: [] },
     product_variants: null,
     base,
   });
@@ -215,7 +215,7 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
       default_mapping_key: 'payment.received.revenue',
       label: 'Venta directa',
     });
-    expect(db.order_items.findMany.mock.calls[0][0].where).toMatchObject({
+    expect((db.order_items.findMany.mock.calls[0] as any[])[0].where).toMatchObject({
       order_id: 12,
       cancelled_at: null,
     });
