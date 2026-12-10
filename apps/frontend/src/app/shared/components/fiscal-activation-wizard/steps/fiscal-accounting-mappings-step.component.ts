@@ -22,7 +22,10 @@ import {
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { ToastService } from '../../toast/toast.service';
 import { ButtonComponent } from '../../button/button.component';
-import { suggestionPatch } from '../utils/account-mapping-suggestion.util';
+import {
+  proposalSource,
+  suggestionPatch,
+} from '../utils/account-mapping-suggestion.util';
 
 /** C3 — `GET …/mappings/suggestions`: proposal for the store's industry. */
 export interface AccountMappingSuggestion {
@@ -491,7 +494,7 @@ export class FiscalAccountingMappingsStepComponent
       const sources: Record<string, string> = {};
       mappingItems.forEach((m: any) => {
         if (m?.mapping_key) initialMap[m.mapping_key] = m.account_id ?? null;
-        if (m?.mapping_key) sources[m.mapping_key] = String(m.source ?? 'default');
+        if (m?.mapping_key) sources[m.mapping_key] = String(proposalSource(m));
         if (
           m?.mapping_key &&
           m.account_id != null &&

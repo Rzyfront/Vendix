@@ -128,7 +128,41 @@ describe('AccountMappingService.getMappings · estado de la cuenta', () => {
         description: 'Ingresos',
         source: 'default',
         account_status: 'missing',
+        is_system_default: true,
       },
     ]);
+  });
+
+  it('r6 H2: is_system_default marca las filas que siguen el código del sistema', async () => {
+    // Seed and migration step 2 leave organisation rows on exactly the system
+    // code (413505): the wizard must treat them as «follows the default» and
+    // propose the industry account; a row on any other code is a choice.
+    const { service } = build({
+      org_mappings: [
+        {
+          mapping_key: 'invoice.validated.revenue',
+          account: account(1, '413505', true, true),
+        },
+        {
+          mapping_key: 'invoice.validated.accounts_receivable',
+          account: account(2, '130510', true, true),
+        },
+      ],
+      default_accounts: [account(3, '414505', true, true)],
+    });
+    const rows = await service.getMappings(1, 'invoice.validated.');
+    const by_key = new Map(rows.map((r) => [r.mapping_key, r]));
+    expect(by_key.get('invoice.validated.revenue')).toMatchObject({
+      source: 'organization',
+      is_system_default: true,
+    });
+    expect(by_key.get('invoice.validated.accounts_receivable')).toMatchObject({
+      source: 'organization',
+      is_system_default: false,
+    });
+    expect(by_key.get('invoice.validated.shipping_income')).toMatchObject({
+      source: 'default',
+      is_system_default: true,
+    });
   });
 });

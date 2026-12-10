@@ -1,4 +1,4 @@
-import { suggestionPatch } from './account-mapping-suggestion.util';
+import { proposalSource, suggestionPatch } from './account-mapping-suggestion.util';
 
 /**
  * H4 — «Aplicar propuesta» only fills the industry accounts of keys that
@@ -65,5 +65,50 @@ describe('suggestionPatch (H4)', () => {
       { 'expense.approved.expense': 5195 },
     );
     expect(patch).toEqual({});
+  });
+});
+
+/**
+ * r6 H2 — seeded and migrated organisation rows sit on exactly the system
+ * code (413505/613505) without the merchant having chosen it: the wizard
+ * must still propose the industry account (414010/614010) for them.
+ */
+describe('proposalSource (r6 H2)', () => {
+  it('una fila de organización en el código del sistema cuenta como default', () => {
+    expect(proposalSource({ source: 'organization', is_system_default: true })).toBe('default');
+    expect(proposalSource({ source: 'store', is_system_default: true })).toBe('default');
+  });
+
+  it('una fila en otro código conserva su origen y no se sobrescribe', () => {
+    expect(proposalSource({ source: 'organization', is_system_default: false })).toBe('organization');
+    expect(proposalSource({ source: 'store' })).toBe('store');
+    expect(proposalSource({})).toBe('default');
+  });
+
+  it('un restaurante con filas sembradas recibe 414010/614010 y su personalización se respeta', () => {
+    const rows = [
+      { mapping_key: 'invoice.validated.revenue', source: 'organization', is_system_default: true },
+      { mapping_key: 'sale.cost_of_goods', source: 'organization', is_system_default: true },
+      { mapping_key: 'expense.approved.expense', source: 'organization', is_system_default: false },
+    ];
+    const sources = Object.fromEntries(rows.map((r) => [r.mapping_key, proposalSource(r)]));
+    const patch = suggestionPatch(
+      [
+        { mapping_key: 'invoice.validated.revenue', account_id: 414010, differs_from_default: true },
+        { mapping_key: 'sale.cost_of_goods', account_id: 614010, differs_from_default: true },
+        { mapping_key: 'expense.approved.expense', account_id: 519595, differs_from_default: true },
+      ],
+      {
+        'invoice.validated.revenue': 413505,
+        'sale.cost_of_goods': 613505,
+        'expense.approved.expense': 513530,
+      },
+      sources,
+      {},
+    );
+    expect(patch).toEqual({
+      'invoice.validated.revenue': 414010,
+      'sale.cost_of_goods': 614010,
+    });
   });
 });

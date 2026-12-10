@@ -591,6 +591,13 @@ export class AccountMappingService {
       );
     }
 
+    // `is_system_default`: the row points at exactly the system default code.
+    // Seeded and migrated organisation rows carry the system code without
+    // the merchant having chosen it, so the fiscal wizard treats them as
+    // «follows the default» when proposing the industry accounts (r6 H2).
+    const followsSystemCode = (mapping_key: string, code: string) =>
+      DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code === code;
+
     const result = all_keys.map((mapping_key) => {
       // Store override takes priority
       if (store_map.has(mapping_key)) {
@@ -602,6 +609,10 @@ export class AccountMappingService {
           description: store_entry.description,
           source: 'store' as const,
           account_status: store_entry.account_status,
+          is_system_default: followsSystemCode(
+            mapping_key,
+            store_entry.account_code,
+          ),
         };
       }
 
@@ -615,6 +626,10 @@ export class AccountMappingService {
           description: org_entry.description,
           source: 'organization' as const,
           account_status: org_entry.account_status,
+          is_system_default: followsSystemCode(
+            mapping_key,
+            org_entry.account_code,
+          ),
         };
       }
 
@@ -630,6 +645,7 @@ export class AccountMappingService {
         description: default_entry.description,
         source: 'default' as const,
         account_status: mappingAccountStatus(default_account),
+        is_system_default: true,
       };
     });
 

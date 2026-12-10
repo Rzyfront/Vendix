@@ -346,6 +346,8 @@ export interface AccountMapping {
   source: 'store' | 'organization' | 'default';
   /** Whether the resolved account can take the entry (backend `getMappings`). */
   account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable';
+  /** The row points at exactly the system default code (backend `getMappings`). */
+  is_system_default?: boolean;
 }
 
 // ── Query / List ───────────────────────────────────────────────────

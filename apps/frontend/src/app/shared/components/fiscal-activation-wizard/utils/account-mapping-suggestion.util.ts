@@ -3,8 +3,8 @@
  * wizard. The industry proposal lists every mapping key, but applying it must
  * never overwrite what the merchant customised. A key is proposed only when:
  *
- *   - it still follows the system default (`source === 'default'`) and the
- *     industry proposes another account (`differs_from_default`), or
+ *   - it still follows the system default (`source === 'default'`, see
+ *     `proposalSource`) and the industry proposes another account (`differs_from_default`), or
  *   - its current account cannot take entries (grouping, inactive, missing):
  *     the proposal is then the fix, whoever chose that account;
  *
@@ -18,6 +18,21 @@ export interface SuggestionItem {
 }
 
 export type MappingSource = 'store' | 'organization' | 'default' | string;
+
+/**
+ * r6 H2 — origin of a mapping row as far as the proposal is concerned. The
+ * seed and the migration to auxiliaries leave organisation rows on exactly
+ * the system code (`is_system_default`, from backend `getMappings`) without
+ * the merchant having chosen it, so those rows follow the default too and
+ * receive the industry account. A row on any other code keeps its origin.
+ */
+export function proposalSource(row: {
+  source?: MappingSource | null;
+  is_system_default?: boolean | null;
+}): MappingSource {
+  if (row.is_system_default === true) return 'default';
+  return row.source ?? 'default';
+}
 
 export function suggestionPatch(
   items: ReadonlyArray<SuggestionItem>,
