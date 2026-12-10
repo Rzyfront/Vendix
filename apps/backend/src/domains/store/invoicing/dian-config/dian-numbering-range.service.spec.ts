@@ -5,6 +5,10 @@ jest.mock('../providers/dian-direct/dian-numbering-range.parser', () => ({
 }));
 import { parseNumberingRangeResponse } from '../providers/dian-direct/dian-numbering-range.parser';
 
+jest.mock('../utils/cross-tenant-numbering-guard.util', () => ({
+  assertNoCrossTenantNumberingOverlap: jest.fn(),
+}));
+
 const RANGE = {
   resolution_number: '18760000001',
   prefix: 'SETP',
@@ -154,5 +158,53 @@ describe('DianNumberingRangeService — tienda dueña de lo importado (POR TIEND
     await expect(
       resolve(service, { organization_id: 1, store_id: null }, 77, 138),
     ).resolves.toBe(138);
+  });
+});
+
+describe('DianNumberingRangeService — import DIAN crea el establecimiento (POR TIENDA)', () => {
+  const build = (entity: { fiscal_scope: string; store_id: number | null }) => {
+    const tx: any = {
+      invoice_resolutions: {
+        create: jest.fn(async ({ data }: any) => ({ id: 501, ...data })),
+      },
+      accounting_entities: { findUnique: jest.fn().mockResolvedValue(entity) },
+      invoice_resolution_establishments: { createMany: jest.fn() },
+    };
+    const prisma: any = {
+      withoutScope: () => ({ $transaction: (cb: any) => cb(tx) }),
+      invoice_resolutions: { findFirst: jest.fn().mockResolvedValue({ id: 501 }) },
+    };
+    const service: any = new DianNumberingRangeService(prisma, {} as any, {
+      sealForWrite: () => ({}),
+    } as any);
+    return { service, tx };
+  };
+  const range = { ...RANGE, prefix: 'FEOR', resolution_number: '18764000000001' };
+
+  it('ORGANIZATION: la resolución importada queda asignada a la tienda elegida', async () => {
+    const { service, tx } = build({ fiscal_scope: 'ORGANIZATION', store_id: null });
+
+    const result = await service.createFromDian(range, 1, 77, { organization_id: 9, store_id: 138 });
+
+    expect(result).toMatchObject({ resolution_id: 501, created: true });
+    expect(tx.invoice_resolutions.create.mock.calls[0][0].data).toMatchObject({
+      organization_id: 9,
+      store_id: 138,
+      accounting_entity_id: 77,
+      prefix: 'FEOR',
+    });
+    expect(tx.invoice_resolution_establishments.createMany).toHaveBeenCalledWith({
+      data: [{ invoice_resolution_id: 501, store_id: 138, source: 'manual' }],
+      skipDuplicates: true,
+    });
+  });
+
+  it('STORE: no crea asignación (la propiedad es el store_id de la fila)', async () => {
+    const { service, tx } = build({ fiscal_scope: 'STORE', store_id: 122 });
+
+    await service.createFromDian(range, 1, 77, { organization_id: 9, store_id: 122 });
+
+    expect(tx.invoice_resolutions.create.mock.calls[0][0].data.store_id).toBe(122);
+    expect(tx.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
   });
 });

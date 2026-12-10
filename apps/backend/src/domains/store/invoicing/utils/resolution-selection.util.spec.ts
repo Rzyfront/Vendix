@@ -13,8 +13,14 @@ import {
   pickInternalSeriesPrefix,
   resolveStoreNumberingScope,
   storeOwnershipCondition,
+  storeExclusiveCondition,
+  storeSharedCondition,
   findStoreActiveResolution,
   findStoreDormantInternalSeries,
+  compareResolutionCandidates,
+  isResolutionExhausted,
+  lockResolutionForMaintenance,
+  RESOLUTION_ROW_LOCK_NAMESPACE,
   LEGACY_UNOWNED_CONDITION,
   type StoreNumberingScope,
 } from './resolution-selection.util';
@@ -31,76 +37,39 @@ import {
   INTERNAL_SERIES_INITIAL_RANGE,
 } from './invoice-number-generator';
 import { FISCAL_DOCUMENT_TYPES } from '../fiscal-document-requirements';
+import { FakeDb } from './numbering-fake-db.testing';
 
 const VALID_CLTEC = 'fc8eac422eba16e22ffd8c6f94b3f40a6e38162c';
 
-/** Evalúa un `where` de Prisma (subconjunto usado por la regla) sobre una fila. */
-const matches = (row: any, where: any): boolean =>
-  Object.entries(where).every(([key, cond]: [string, any]) => {
-    if (key === 'OR') return (cond as any[]).some((c) => matches(row, c));
-    if (key === 'establishments') {
-      const links: any[] = row.establishments ?? [];
-      if ('some' in cond) return links.some((l) => matches(l, cond.some));
-      if ('none' in cond) return !links.some((l) => matches(l, cond.none));
-      return true;
+/**
+ * Tabla `invoice_resolutions` en memoria (`FakeDb`) con cada operación envuelta
+ * en `jest.fn` para poder inspeccionar las consultas. Las filas pueden traer
+ * `establishments: [{ store_id }]` en línea: se vuelcan a la tabla puente.
+ */
+const createTable = (initial: any[], extra: Record<string, any[]> = {}) => {
+  const establishments: any[] = [];
+  const resolutions = initial.map((r) => {
+    const { establishments: links, ...row } = r;
+    for (const link of links ?? []) {
+      establishments.push({
+        id: establishments.length + 1,
+        invoice_resolution_id: r.id,
+        ...link,
+      });
     }
-    if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
-      if ('lte' in cond && !(row[key] <= cond.lte)) return false;
-      if ('gte' in cond && !(row[key] >= cond.gte)) return false;
-      if ('not' in cond && row[key] === cond.not) return false;
-      if ('in' in cond && !cond.in.includes(row[key])) return false;
-      return true;
-    }
-    return (row[key] ?? null) === cond;
+    return row;
   });
-
-/** Tabla `invoice_resolutions` en memoria que respeta `where`/`orderBy`. */
-const createTable = (initial: any[]) => {
-  const rows = initial.map((r) => ({ ...r }));
-  let seq = 1000;
-  const table = {
-    findFirst: jest.fn(async ({ where, orderBy }: any) => {
-      const found = rows.filter((r) => matches(r, where));
-      if (Array.isArray(orderBy)) {
-        found.sort((a, b) => {
-          for (const clause of orderBy) {
-            const [key] = Object.keys(clause);
-            const diff = Number(b[key] ?? 0) - Number(a[key] ?? 0);
-            if (diff !== 0) return clause[key] === 'desc' ? diff : -diff;
-          }
-          return 0;
-        });
-      } else if (orderBy?.created_at === 'desc') {
-        found.sort((a, b) => b.created_at - a.created_at);
-      }
-      return found[0] ?? null;
-    }),
-    findMany: jest.fn(async ({ where }: any) =>
-      rows.filter((r) => matches(r, where)).map((r) => ({ ...r })),
-    ),
-    count: jest.fn(
-      async ({ where }: any) => rows.filter((r) => matches(r, where)).length,
-    ),
-    findUnique: jest.fn(
-      async ({ where }: any) => rows.find((r) => r.id === where.id) ?? null,
-    ),
-    updateMany: jest.fn(async ({ where, data }: any) => {
-      const hit = rows.filter((r) => matches(r, where));
-      hit.forEach((r) => Object.assign(r, data));
-      return { count: hit.length };
-    }),
-    update: jest.fn(async ({ where, data }: any) => {
-      const row = rows.find((r) => r.id === where.id)!;
-      Object.assign(row, data);
-      return row;
-    }),
-    create: jest.fn(async ({ data }: any) => {
-      const row = { id: ++seq, created_at: Date.now(), ...data };
-      rows.push(row);
-      return row;
-    }),
-  };
-  return { rows, table };
+  const db = new FakeDb({
+    invoice_resolutions: resolutions,
+    invoice_resolution_establishments: establishments,
+    ...extra,
+  });
+  const tx = db.tx();
+  const table: Record<string, jest.Mock> = {};
+  for (const [name, fn] of Object.entries(tx.invoice_resolutions)) {
+    table[name] = jest.fn(fn as any);
+  }
+  return { rows: db.rows('invoice_resolutions'), table, db };
 };
 
 describe('resolution-selection.util', () => {
@@ -133,7 +102,12 @@ describe('resolution-selection.util', () => {
     });
 
     it('orderBy y búsqueda dormida', () => {
-      expect(ACTIVE_RESOLUTION_ORDER_BY).toEqual({ created_at: 'desc' });
+      // R3: vence antes → menor rango → id (antes: `created_at desc`).
+      expect(ACTIVE_RESOLUTION_ORDER_BY).toEqual([
+        { valid_to: 'asc' },
+        { range_from: 'asc' },
+        { id: 'asc' },
+      ]);
       expect(
         dormantInternalSeriesWhere({
           accounting_entity_id: 5,
@@ -151,7 +125,6 @@ describe('resolution-selection.util', () => {
         { is_active: 'desc' },
         { created_at: 'desc' },
       ]);
-      expect(ACTIVE_RESOLUTION_ORDER_BY).toEqual({ created_at: 'desc' });
       const { table } = createTable([]);
       await findDormantInternalSeries(
         { invoice_resolutions: table },
@@ -351,28 +324,16 @@ describe('resolution-selection.util', () => {
       valid_to: new Date(now.getTime() + 100 * DAY),
     };
 
-    const setup = (rows: any[]) => {
-      const { table, rows: mem } = createTable(rows);
-      const accounting_entities = {
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ fiscal_scope: 'STORE', store_id: 9 }),
-      };
-      // Ninguna factura de otra tienda usó estas series viejas sin tienda.
-      const invoices = { findFirst: jest.fn().mockResolvedValue(null) };
-      const tx = {
-        $executeRawUnsafe: jest.fn(),
-        invoice_resolutions: table,
-        // Entidad de tienda (modo STORE): la regla de siempre.
-        accounting_entities,
-        invoices,
-      };
-      const client = {
-        invoice_resolutions: table,
-        accounting_entities,
-        invoices,
-        $transaction: async (cb: any) => cb(tx),
-      };
+    const setup = (rows: any[], extra: Record<string, any[]> = {}) => {
+      const { db } = createTable(rows, {
+        // Entidad de tienda (modo STORE) de la tienda 9.
+        accounting_entities: [
+          { id: 5, fiscal_scope: 'STORE', store_id: 9, organization_id: 1 },
+        ],
+        stores: [{ id: 9, name: 'Tienda Nueve', organization_id: 1, is_active: true }],
+        ...extra,
+      });
+      const client = db.client();
       const generator = new InvoiceNumberGenerator(
         { withoutScope: () => client } as any,
         { resolveAccountingEntityForFiscal: jest.fn() } as any,
@@ -380,24 +341,31 @@ describe('resolution-selection.util', () => {
           reveal: (s: any) => s?.technical_key_encrypted ?? s?.technical_key,
         } as any,
       );
-      return { generator, client, table, mem };
+      return { generator, client, db };
     };
 
-    it('asigna sobre la MISMA fila que el endpoint reporta (inactiva y vencida descartadas, gana la activa más reciente)', async () => {
+    it('asigna sobre la MISMA fila que el endpoint reporta (inactiva y vencida descartadas, gana la que vence antes)', async () => {
       const { generator, client } = setup([
         // Inactiva y la más nueva: no debe ganar.
         { ...base, ...valid, id: 1, document_type: 'sales_invoice', prefix: 'A', is_active: false, created_at: 400 },
         // Vencida.
         { ...base, ...valid, id: 2, document_type: 'sales_invoice', prefix: 'B', is_active: true, created_at: 300, valid_to: new Date(now.getTime() - DAY) },
-        // Dos activas vigentes: gana la de created_at mayor (id 4).
-        { ...base, ...valid, id: 3, document_type: 'sales_invoice', prefix: 'C', is_active: true, created_at: 100 },
-        { ...base, ...valid, id: 4, document_type: 'sales_invoice', prefix: 'D', is_active: true, created_at: 200 },
+        // Dos activas vigentes. R3: gana la que VENCE ANTES (D), aunque la otra
+        // (C) sea más reciente — antes ganaba `created_at desc`.
+        { ...base, ...valid, id: 3, document_type: 'sales_invoice', prefix: 'C', is_active: true, created_at: 300 },
+        { ...base, ...valid, id: 4, document_type: 'sales_invoice', prefix: 'D', is_active: true, created_at: 100, valid_to: new Date(now.getTime() + 50 * DAY) },
       ]);
       jest.useFakeTimers().setSystemTime(now);
       try {
+        // «En uso» de la entidad (sin tienda) y de la tienda: la misma fila.
         const inUse = await buildResolutionsInUse(client, {
           accounting_entity_id: 5,
           now: new Date(),
+        });
+        const inUseStore = await buildResolutionsInUse(client, {
+          accounting_entity_id: 5,
+          now: new Date(),
+          store_id: 9,
         });
         const generated = await generator.generateNextNumber({
           organization_id: 1,
@@ -412,6 +380,13 @@ describe('resolution-selection.util', () => {
         expect(item.next_number).toBe('D11');
         expect(generated.resolution_id).toBe(item.resolution_id);
         expect(generated.invoice_number).toBe(item.next_number);
+        const store_item = inUseStore.items.find((i) => i.document_type === 'sales_invoice')!;
+        expect(store_item.resolution_id).toBe(4);
+        expect(store_item.next_number).toBe('D11');
+        // R4b: la siguiente en la fila es la otra activa y vigente.
+        expect(store_item.next_resolution).toEqual(
+          expect.objectContaining({ resolution_id: 3, prefix: 'C' }),
+        );
         expect(inUse.items.map((i) => i.document_type)).toEqual([
           ...FISCAL_DOCUMENT_TYPES,
         ]);
@@ -421,8 +396,39 @@ describe('resolution-selection.util', () => {
       }
     });
 
+    it('con la primera agotada, «en uso» y el generador pasan juntos a la siguiente (paridad)', async () => {
+      const { generator, client, db } = setup([
+        { ...base, ...valid, id: 1, document_type: 'sales_invoice', prefix: 'A', current_number: 1000, store_id: 9, valid_to: new Date(now.getTime() + 20 * DAY) },
+        { ...base, ...valid, id: 2, document_type: 'sales_invoice', prefix: 'B', range_from: 2001, range_to: 3000, current_number: 2000, store_id: 9 },
+      ]);
+      jest.useFakeTimers().setSystemTime(now);
+      try {
+        const inUse = await buildResolutionsInUse(client, {
+          accounting_entity_id: 5,
+          now: new Date(),
+          store_id: 9,
+        });
+        const item = inUse.items.find((i) => i.document_type === 'sales_invoice')!;
+        const generated = await generator.generateNextNumber({
+          organization_id: 1,
+          accounting_entity_id: 5,
+          document_type: 'sales_invoice',
+        });
+
+        expect(item.resolution_id).toBe(2);
+        expect(item.exhausted).toBe(false);
+        expect(item.next_number).toBe('B2001');
+        expect(generated.invoice_number).toBe('B2001');
+        expect(generated.resolution_id).toBe(item.resolution_id);
+        // La agotada no se quemó.
+        expect(db.row('invoice_resolutions', 1).current_number).toBe(1000);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('prefijo por defecto ocupado por una serie archivada: no se proyecta (none) y el generador rechaza', async () => {
-      const { generator, client, table } = setup([
+      const { generator, client, db } = setup([
         {
           ...base,
           ...valid,
@@ -464,14 +470,14 @@ describe('resolution-selection.util', () => {
             document_type: 'credit_note',
           }),
         ).rejects.toThrow('Crea una serie de notas nueva');
-        expect(table.create).not.toHaveBeenCalled();
+        expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
       } finally {
         jest.useRealTimers();
       }
     });
 
     it('nota sin fila: el endpoint proyecta exactamente la serie que el generador abre', async () => {
-      const { generator, client, table } = setup([]);
+      const { generator, client, db } = setup([]);
       jest.useFakeTimers().setSystemTime(now);
       try {
         const inUse = await buildResolutionsInUse(client, {
@@ -498,7 +504,7 @@ describe('resolution-selection.util', () => {
           accounting_entity_id: 5,
           document_type: 'credit_note',
         });
-        const created = table.create.mock.calls[0][0].data;
+        const created = db.callsOf('invoice_resolutions', 'create')[0].args.data;
         expect(created.prefix).toBe(item.prefix);
         // La vista previa y la serie abierta son de la MISMA tienda.
         expect(created.store_id).toBe(item.store_id);
@@ -556,6 +562,52 @@ describe('resolution-selection.util', () => {
       ]);
       const inUse = await buildResolutionsInUse(client, { accounting_entity_id: 5, now });
       expect(inUse.items.every((i) => i.exhausted === false)).toBe(true);
+    });
+
+    it('R4b · «en uso» expone restantes, % usado, vencimiento y la siguiente de la fila', async () => {
+      const { client } = setup([
+        { ...base, ...valid, id: 1, document_type: 'sales_invoice', prefix: 'A', range_from: 1, range_to: 200, current_number: 50, store_id: 9 },
+        { ...base, ...valid, id: 2, document_type: 'sales_invoice', prefix: 'B', range_from: 201, range_to: 400, current_number: 200, store_id: 9 },
+      ]);
+      const inUse = await buildResolutionsInUse(client, {
+        accounting_entity_id: 5,
+        now,
+        store_id: 9,
+      });
+      const item = inUse.items.find((i) => i.document_type === 'sales_invoice')!;
+      expect(item).toEqual(
+        expect.objectContaining({
+          resolution_id: 1,
+          remaining: 150,
+          percent_used: 25,
+          valid_to: valid.valid_to.toISOString(),
+          next_resolution: expect.objectContaining({ resolution_id: 2, prefix: 'B' }),
+        }),
+      );
+      // Las series internas no reportan rango.
+      const note = inUse.items.find((i) => i.document_type === 'credit_note')!;
+      expect(note).toEqual(
+        expect.objectContaining({ remaining: null, percent_used: null }),
+      );
+    });
+
+    it('findInUse sin tienda en modo STORE: la tienda de la entidad es la que numera', async () => {
+      // Sin `store_id` explícito (vista desde la entidad de la tienda), el
+      // alcance cae en la tienda dueña de la entidad y no se pierden las series.
+      const { client } = setup([
+        { ...base, ...valid, id: 1, document_type: 'sales_invoice', prefix: 'FE', store_id: 9 },
+        { ...base, ...valid, id: 2, document_type: 'sales_invoice', prefix: 'OT', store_id: 77 },
+      ]);
+      const inUse = await buildResolutionsInUse(client, {
+        accounting_entity_id: 5,
+        now,
+        store_id: null,
+      });
+      const item = inUse.items.find((i) => i.document_type === 'sales_invoice')!;
+      expect(item).toEqual(
+        expect.objectContaining({ source: 'resolution', resolution_id: 1, store_id: 9 }),
+      );
+      expect(item.next_resolution).toBeNull();
     });
 
     it('tipo sin fila ni serie interna -> none', async () => {
@@ -642,12 +694,14 @@ describe('F8 · selección por establecimiento', () => {
 
   it('(c/d) sin tienda: una condición que ninguna fila cumple, nunca la compartida', () => {
     expect(
-      where({
-        accounting_entity_id: 1,
-        document_type: 'sales_invoice',
-        now,
-        establishment: { required: true, store_id: null },
-      }).establishments,
+      (
+        where({
+          accounting_entity_id: 1,
+          document_type: 'sales_invoice',
+          now,
+          establishment: { required: true, store_id: null },
+        }) as any
+      ).establishments,
     ).toEqual({ some: { id: { lt: 0 } } });
   });
 
@@ -663,13 +717,16 @@ describe('F8 · selección por establecimiento', () => {
   });
 
   it('F8-R6 · in-use de la tienda usa la misma selección que el generador', async () => {
-    const client: any = {
-      ...clientWith({ fiscal_scope: 'ORGANIZATION', store_id: null }),
-      invoice_resolutions: {
-        count: jest.fn().mockResolvedValue(0),
-        findFirst: jest.fn().mockResolvedValue(null),
-      },
-    };
+    const db = new FakeDb({
+      accounting_entities: [
+        { id: 1, fiscal_scope: 'ORGANIZATION', store_id: null, organization_id: 9 },
+      ],
+      stores: [
+        { id: 12, name: 'Sur', organization_id: 9, is_active: true },
+        { id: 13, name: 'Norte', organization_id: 9, is_active: true },
+      ],
+    });
+    const client = db.client();
 
     const result = await buildResolutionsInUse(client, {
       accounting_entity_id: 1,
@@ -677,15 +734,21 @@ describe('F8 · selección por establecimiento', () => {
       store_id: 12,
     });
 
-    const salesCall = client.invoice_resolutions.findFirst.mock.calls.find(
-      (call: any[]) => call[0].where.document_type === 'sales_invoice',
-    );
-    expect(salesCall[0].where.OR).toEqual(storeOwnershipCondition(12).OR);
+    // Todas las consultas de selección de la tienda 12 son de SUS series:
+    // propias, compartidas y sin dueño (mismas condiciones que el generador).
+    const lists = db
+      .callsOf('invoice_resolutions', 'findMany')
+      .filter((c) => c.args.where.document_type === 'sales_invoice');
+    expect(lists.map((c) => c.args.where.OR ?? c.args.where.AND ?? c.args.where.store_id)).toEqual([
+      storeExclusiveCondition(12).OR,
+      storeSharedCondition(12).AND,
+      null,
+    ]);
     // POR TIENDA: las notas también se miran solo entre las series de la tienda.
-    const noteCall = client.invoice_resolutions.findFirst.mock.calls.find(
-      (call: any[]) => call[0].where.document_type === 'credit_note',
-    );
-    expect(noteCall[0].where.OR).toEqual(storeOwnershipCondition(12).OR);
+    const noteLists = db
+      .callsOf('invoice_resolutions', 'findMany')
+      .filter((c) => c.args.where.document_type === 'credit_note');
+    expect(noteLists[0].args.where.OR).toEqual(storeExclusiveCondition(12).OR);
     const sales = result.items.find((i: any) => i.document_type === 'sales_invoice')!;
     expect(sales.source).toBe('none');
     expect(sales.store_id).toBe(12);
@@ -864,72 +927,115 @@ describe('numeración por tienda · selección', () => {
   });
 
   describe('findStoreActiveResolution', () => {
-    const find = (rows: any[], scope: StoreNumberingScope, invoices: any = null) => {
-      const { table } = createTable(rows);
-      const client = {
-        invoice_resolutions: table,
-        invoices: { findFirst: jest.fn().mockResolvedValue(invoices) },
-      };
+    const find = (
+      rows: any[],
+      scope: StoreNumberingScope,
+      invoices: any[] = [],
+      document_type = 'credit_note',
+    ) => {
+      const { db } = createTable(rows, { invoices });
+      const client = db.client();
       return {
+        db,
         client,
         run: () =>
           findStoreActiveResolution(client, {
             accounting_entity_id: 5,
-            document_type: 'credit_note',
+            document_type,
             now,
             scope,
           }),
       };
     };
+    const dian = (over: any) =>
+      series({
+        document_type: 'sales_invoice',
+        prefix: 'FE',
+        range_from: 1,
+        range_to: 100,
+        current_number: 0,
+        ...over,
+      });
 
     it('solo ve las series de la tienda (por store_id o por asignación), nunca las de otra', async () => {
       const { run } = find(
         [
-          series({ id: 1, store_id: 11, created_at: 300 }),
-          series({ id: 2, store_id: 10, created_at: 100 }),
-          series({ id: 3, store_id: null, created_at: 200, establishments: [{ store_id: 10 }] }),
+          series({ id: 1, store_id: 11 }),
+          series({ id: 2, store_id: 10 }),
+          series({ id: 3, store_id: null, establishments: [{ store_id: 10 }] }),
         ],
         scopeOf({ store_id: 10 }),
       );
-      // La de la tienda 11 es la más reciente pero no es suya.
-      await expect(run()).resolves.toEqual({
-        row: expect.objectContaining({ id: 3 }),
-        seal: false,
-        ambiguous: null,
-      });
+      // La de la tienda 11 no es suya; entre las dos propias, el id desempata.
+      await expect(run()).resolves.toEqual(
+        expect.objectContaining({
+          row: expect.objectContaining({ id: 2 }),
+          next: expect.objectContaining({ id: 3 }),
+          seal: false,
+          ambiguous: null,
+        }),
+      );
     });
 
     it('serie sin tienda reclamable (entidad solo suya, sin facturas de otra tienda): se sella', async () => {
-      const { run, client } = find([series({ id: 4, store_id: null })], scopeOf({ store_id: 10 }));
-      await expect(run()).resolves.toEqual({
-        row: expect.objectContaining({ id: 4 }),
-        seal: true,
-        ambiguous: null,
-      });
-      expect(client.invoices.findFirst).toHaveBeenCalledWith({
-        where: { resolution_id: 4, store_id: { not: 10 } },
-        select: { id: true },
-      });
+      const { run } = find([series({ id: 4, store_id: null })], scopeOf({ store_id: 10 }));
+      await expect(run()).resolves.toEqual(
+        expect.objectContaining({
+          row: expect.objectContaining({ id: 4 }),
+          seal: true,
+          ambiguous: null,
+        }),
+      );
     });
 
-    it('sin tienda pero con otra tienda que la usó: ambigua, no se asigna', async () => {
-      const { run } = find([series({ id: 4, store_id: null })], scopeOf(), { id: 99 });
-      await expect(run()).resolves.toEqual({
-        row: null,
-        seal: false,
-        ambiguous: expect.objectContaining({ id: 4 }),
-      });
+    it('sin tienda y emitida solo por OTRA tienda: no es candidata de esta, tampoco ambigua', async () => {
+      const { run } = find(
+        [series({ id: 4, store_id: null })],
+        scopeOf(),
+        [{ id: 99, resolution_id: 4, store_id: 11, accounting_entity_id: 5 }],
+      );
+      await expect(run()).resolves.toEqual(
+        expect.objectContaining({ row: null, ambiguous: null }),
+      );
     });
 
-    it('sin tienda y entidad compartida (ORGANIZATION con varias tiendas): ambigua sin ni mirar las facturas', async () => {
-      const { run, client } = find(
+    it('sin tienda, entidad compartida (ORGANIZATION con varias tiendas) y sin uso: ambigua, pide asignación', async () => {
+      const { run } = find(
         [series({ id: 4, store_id: null })],
         scopeOf({ organization_entity: true, sole_store_of_entity: false }),
       );
       await expect(run()).resolves.toEqual(
         expect.objectContaining({ row: null, ambiguous: expect.objectContaining({ id: 4 }) }),
       );
-      expect(client.invoices.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('sin asignación y emitida por varias tiendas incluida esta: COMPARTIDA, no se sella', async () => {
+      const { run } = find(
+        [series({ id: 4, store_id: null })],
+        scopeOf({ organization_entity: true, sole_store_of_entity: false }),
+        [
+          { id: 1, resolution_id: 4, store_id: 10, accounting_entity_id: 5 },
+          { id: 2, resolution_id: 4, store_id: 11, accounting_entity_id: 5 },
+        ],
+      );
+      await expect(run()).resolves.toEqual(
+        expect.objectContaining({
+          row: expect.objectContaining({ id: 4 }),
+          seal: false,
+          ambiguous: null,
+        }),
+      );
+    });
+
+    it('sin asignación y emitida solo por esta tienda: propia, se sella', async () => {
+      const { run } = find(
+        [series({ id: 4, store_id: null })],
+        scopeOf({ organization_entity: true, sole_store_of_entity: false }),
+        [{ id: 1, resolution_id: 4, store_id: 10, accounting_entity_id: 5 }],
+      );
+      await expect(run()).resolves.toEqual(
+        expect.objectContaining({ row: expect.objectContaining({ id: 4 }), seal: true }),
+      );
     });
 
     it('una sin tienda pero asignada a otra tienda por la tabla puente no es «sin dueño»', async () => {
@@ -937,7 +1043,142 @@ describe('numeración por tienda · selección', () => {
         [series({ id: 5, store_id: null, establishments: [{ store_id: 11 }] })],
         scopeOf({ store_id: 10 }),
       );
-      await expect(run()).resolves.toEqual({ row: null, seal: false, ambiguous: null });
+      await expect(run()).resolves.toEqual(
+        expect.objectContaining({ row: null, seal: false, ambiguous: null }),
+      );
+    });
+
+    it('asignada a esta tienda y a otra: compartida (la ve y la consume)', async () => {
+      const { run } = find(
+        [series({ id: 5, store_id: null, establishments: [{ store_id: 10 }, { store_id: 11 }] })],
+        scopeOf({ store_id: 10, organization_entity: true, sole_store_of_entity: false }),
+      );
+      await expect(run()).resolves.toEqual(
+        expect.objectContaining({ row: expect.objectContaining({ id: 5 }), seal: false }),
+      );
+    });
+
+    it('las propias van antes que las compartidas aunque la compartida venza antes', async () => {
+      const { run } = find(
+        [
+          dian({ id: 1, store_id: null, establishments: [{ store_id: 10 }, { store_id: 11 }], valid_to: new Date('2027-01-01T00:00:00Z') }),
+          dian({ id: 2, store_id: 10, valid_to: new Date('2029-01-01T00:00:00Z') }),
+        ],
+        scopeOf({ store_id: 10, organization_entity: true, sole_store_of_entity: false }),
+        [],
+        'sales_invoice',
+      );
+      const pick = await run();
+      expect(pick.row.id).toBe(2);
+      expect(pick.next.id).toBe(1);
+    });
+
+    it('orden: vence antes → menor rango → id (3 candidatas, ninguna agotada)', async () => {
+      const { run } = find(
+        [
+          dian({ id: 1, store_id: 10, valid_to: new Date('2029-01-01T00:00:00Z') }),
+          dian({ id: 2, store_id: 10, valid_to: new Date('2028-01-01T00:00:00Z'), range_from: 500, range_to: 600, current_number: 499 }),
+          dian({ id: 3, store_id: 10, valid_to: new Date('2028-01-01T00:00:00Z'), range_from: 200, range_to: 300, current_number: 199 }),
+        ],
+        scopeOf({ store_id: 10 }),
+        [],
+        'sales_invoice',
+      );
+      const pick = await run();
+      expect(pick.row.id).toBe(3);
+      expect(pick.next.id).toBe(2);
+    });
+
+    it('agotada → la elegida es la siguiente utilizable y la agotada se lista aparte', async () => {
+      const { run } = find(
+        [
+          dian({ id: 1, store_id: 10, current_number: 100, valid_to: new Date('2028-01-01T00:00:00Z') }),
+          dian({ id: 2, store_id: 10, range_from: 101, range_to: 200, current_number: 100 }),
+        ],
+        scopeOf({ store_id: 10 }),
+        [],
+        'sales_invoice',
+      );
+      const pick = await run();
+      expect(pick.row.id).toBe(2);
+      expect(pick.exhausted?.map((r: any) => r.id)).toEqual([1]);
+      expect(pick.next).toBeNull();
+    });
+
+    it('todas agotadas: la elegida sigue siendo la agotada (el generador explica por qué rechaza)', async () => {
+      const { run } = find(
+        [dian({ id: 1, store_id: 10, current_number: 100 })],
+        scopeOf({ store_id: 10 }),
+        [],
+        'sales_invoice',
+      );
+      const pick = await run();
+      expect(pick.row.id).toBe(1);
+      expect(pick.exhausted?.map((r: any) => r.id)).toEqual([1]);
+    });
+  });
+
+  describe('orden y agotamiento', () => {
+    it('compareResolutionCandidates sigue el mismo orden que ACTIVE_RESOLUTION_ORDER_BY', () => {
+      const early = { id: 9, range_from: 500, valid_to: '2028-01-01T00:00:00Z' };
+      const late = { id: 1, range_from: 1, valid_to: '2029-01-01T00:00:00Z' };
+      const low = { id: 7, range_from: 100, valid_to: '2028-01-01T00:00:00Z' };
+      const sameRange = { id: 3, range_from: 100, valid_to: '2028-01-01T00:00:00Z' };
+      expect([late, early, low, sameRange].sort(compareResolutionCandidates).map((r) => r.id)).toEqual([
+        3, 7, 9, 1,
+      ]);
+    });
+
+    it('isResolutionExhausted: DIAN agotada con el cursor ≥ range_to; el cursor bajo el piso cuenta desde range_from; las series internas nunca', () => {
+      const row = { range_from: 11, range_to: 20, current_number: 20 };
+      expect(isResolutionExhausted(row, 'sales_invoice')).toBe(true);
+      expect(isResolutionExhausted({ ...row, current_number: 19 }, 'sales_invoice')).toBe(false);
+      // Cursor derivado a 0: el piso es range_from - 1.
+      expect(isResolutionExhausted({ ...row, current_number: 0 }, 'sales_invoice')).toBe(false);
+      expect(isResolutionExhausted(row, 'credit_note')).toBe(false);
+    });
+  });
+
+  describe('lockResolutionForMaintenance', () => {
+    it('toma los candados en el orden único tienda → entidad → resolución', async () => {
+      const db = new FakeDb({
+        invoice_resolution_establishments: [
+          { id: 1, invoice_resolution_id: 7, store_id: 11 },
+          { id: 2, invoice_resolution_id: 7, store_id: 10 },
+        ],
+        invoices: [{ id: 1, resolution_id: 7, store_id: 12, accounting_entity_id: 5 }],
+        accounting_entities: [{ id: 5, store_id: null }],
+      });
+
+      await lockResolutionForMaintenance(db.tx(), {
+        id: 7,
+        accounting_entity_id: 5,
+        document_type: 'sales_invoice',
+        store_id: null,
+      });
+
+      expect(db.locks.map((l) => l.slice(1))).toEqual([
+        ['invoice_resolution:5:sales_invoice:store:10'],
+        ['invoice_resolution:5:sales_invoice:store:11'],
+        ['invoice_resolution:5:sales_invoice:store:12'],
+        ['invoice_resolution:5:sales_invoice'],
+        [RESOLUTION_ROW_LOCK_NAMESPACE, 7],
+      ]);
+    });
+
+    it('una fila con tienda solo toma la de su tienda, la de la entidad y la suya', async () => {
+      const db = new FakeDb();
+      await lockResolutionForMaintenance(db.tx(), {
+        id: 7,
+        accounting_entity_id: 5,
+        document_type: 'credit_note',
+        store_id: 10,
+      });
+      expect(db.locks.map((l) => l.slice(1))).toEqual([
+        ['invoice_resolution:5:credit_note:store:10'],
+        ['invoice_resolution:5:credit_note'],
+        [RESOLUTION_ROW_LOCK_NAMESPACE, 7],
+      ]);
     });
   });
 

@@ -190,10 +190,13 @@ export class ResolutionsService {
   }
 
   /**
-   * R5e · Números liberados de la tienda (scoped por tienda y entidad). Estado
-   * derivado: `available` (se reutilizará antes de avanzar el cursor),
-   * `reused` (con el documento que lo tomó) o `unrecoverable` (su resolución
-   * venció, se archivó o el número quedó fuera de su rango: no se reutiliza).
+   * R5e · Números liberados, en revisión y quemados de la tienda (scoped por
+   * tienda y entidad). Estado: `available` (se reutilizará antes de avanzar el
+   * cursor), `reused` (con el documento que lo tomó), `unrecoverable` (su
+   * resolución venció, se archivó o el número quedó fuera de su rango),
+   * `pending_review` (salió hacia la DIAN sin respuesta cierta: revisión
+   * manual) o `burned` (P7: la DIAN ya tiene ese número). Incluye la auditoría:
+   * quién lo liberó (usuario o sistema), cuándo y la nota.
    */
   async findRecycledNumbers(resolution_id?: number) {
     const now = new Date();
@@ -225,11 +228,11 @@ export class ResolutionsService {
         new Date(resolution.valid_to).getTime() >= now.getTime() &&
         row.number >= resolution.range_from &&
         row.number <= resolution.range_to;
-      const status = row.reused_at
-        ? 'reused'
-        : recoverable
-          ? 'available'
-          : 'unrecoverable';
+      // `pending_review` (salió hacia la DIAN sin certeza) y `burned` (P7: la
+      // DIAN ya tiene ese número) se muestran tal cual: nunca se reutilizan.
+      const stored: string = row.status ?? (row.reused_at ? 'reused' : 'available');
+      const status =
+        stored === 'available' && !recoverable ? 'unrecoverable' : stored;
       return {
         id: row.id,
         resolution_id: row.resolution_id,
@@ -243,6 +246,9 @@ export class ResolutionsService {
         released_at: row.released_at,
         reused_at: row.reused_at,
         reused_by_document_id: row.reused_by_document_id,
+        released_by: row.released_by ?? 'system',
+        released_by_user_id: row.released_by_user_id ?? null,
+        note: row.note ?? null,
         status,
       };
     });

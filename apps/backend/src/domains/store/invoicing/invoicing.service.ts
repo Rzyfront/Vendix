@@ -5971,6 +5971,8 @@ export class InvoicingService {
       if (tx.invoice_number_recycles) {
         await releaseDiscardedDocumentNumber(tx, invoice, 'draft_deleted', {
           document_survives: false,
+          released_by_user_id:
+            RequestContextService.getContext()?.user_id ?? null,
         });
       }
     });

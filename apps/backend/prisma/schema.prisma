@@ -8969,8 +8969,10 @@ model invoice_resolutions {
 /// pendiente/desconocido o rechazado que todavía se corrige y reenvía con el
 /// mismo número.
 ///
-/// El generador toma el más bajo disponible de la resolución (bajo el candado de
-/// la resolución) antes de mover el cursor. `reused_at` NULL = disponible.
+/// El generador toma el más bajo `available` de la resolución (bajo el candado
+/// de la resolución) antes de mover el cursor. P7: los registros abiertos
+/// (`available`, `pending_review`, `burned`) bloquean ese prefijo+número en toda
+/// la organización.
 ///
 /// El índice único PARCIAL `invoice_number_recycles_available_key`
 /// `(resolution_id, number) WHERE reused_at IS NULL` vive solo en SQL
@@ -8986,12 +8988,20 @@ model invoice_number_recycles {
   prefix                String                    @db.VarChar(10)
   number                Int
   /// `document_creation_failed`, `draft_deleted`, `cancelled_before_send`,
-  /// `dian_rejected_voided`.
+  /// `dian_rejected_voided`, `discarded_dian_unknown`, `dian_duplicate_number`.
   reason                String                    @db.VarChar(40)
+  /// `available` | `reused` | `pending_review` (salió hacia la DIAN sin
+  /// certeza: no se reutiliza) | `burned` (P7: la DIAN ya tiene ese número).
+  status                String                    @default("available") @db.VarChar(20)
   source_document_id    Int?
+  /// `user` (con `released_by_user_id`) o `system`.
+  released_by           String                    @default("system") @db.VarChar(20)
+  released_by_user_id   Int?
   released_at           DateTime                  @default(now()) @db.Timestamp(6)
   reused_at             DateTime?                 @db.Timestamp(6)
   reused_by_document_id Int?
+  /// Detalle de auditoría (p. ej. la regla DIAN del duplicado o el veredicto de GetStatus).
+  note                  String?                   @db.Text
   created_at            DateTime                  @default(now()) @db.Timestamp(6)
 
   organization      organizations       @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_recycles_organization_fkey")
@@ -9002,6 +9012,7 @@ model invoice_number_recycles {
   @@index([resolution_id, reused_at, number], map: "idx_invoice_number_recycles_resolution_available")
   @@index([organization_id, accounting_entity_id], map: "idx_invoice_number_recycles_org_entity")
   @@index([store_id], map: "idx_invoice_number_recycles_store")
+  @@index([organization_id, prefix, number], map: "idx_invoice_number_recycles_org_prefix_number")
 }
 
 model invoice_resolution_establishments {

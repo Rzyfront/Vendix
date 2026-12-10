@@ -30,6 +30,7 @@ import {
   releaseInvoiceNumber,
   restoreRecycledNumber,
   takeRecycledNumber,
+  takenNumbersInOrganization,
 } from './invoice-number-recycle.util';
 import {
   RESOLUTION_THRESHOLD_EVENT,
@@ -96,8 +97,14 @@ interface AllocationOutcome {
   emitting_store_id?: number | null;
 }
 
-/** Máximo de consecutivos ya usados que se saltan en una asignación (R2). */
-export const MAX_TAKEN_NUMBER_SKIPS = 25;
+/**
+ * Máximo de consecutivos ya tomados en la organización (P7: mismo prefijo en
+ * cualquier resolución, tienda o serie compartida, o quemados) que se saltan en
+ * una asignación. Se revisan por ventanas de {@link TAKEN_NUMBER_WINDOW}.
+ */
+export const MAX_TAKEN_NUMBER_SKIPS = 1000;
+/** Tamaño de cada consulta de números tomados (una ida a la base por ventana). */
+export const TAKEN_NUMBER_WINDOW = 100;
 
 /**
  * R4 · Umbrales de aviso. Mismos valores que el job diario
@@ -357,6 +364,7 @@ export class InvoiceNumberGenerator {
             candidate,
             document_type,
             accounting_entity_id,
+            organization_id,
             scope,
             now,
             skipped,
@@ -397,6 +405,7 @@ export class InvoiceNumberGenerator {
             organization_id,
             document_type,
             scope,
+            now,
             // Si el llamador nombró una resolución concreta y no apareció, el
             // problema es ESA fila —borrada, inactiva o vencida—, no la
             // ausencia de serie. Fabricar otra ignoraría lo que pidió.
@@ -407,6 +416,7 @@ export class InvoiceNumberGenerator {
               candidate: { row: provisioned, kind: 'owned', seal: false },
               document_type,
               accounting_entity_id,
+              organization_id,
               scope,
               now,
               skipped,
@@ -454,6 +464,7 @@ export class InvoiceNumberGenerator {
       candidate: ResolutionCandidate;
       document_type: FiscalDocumentType;
       accounting_entity_id: number;
+      organization_id: number;
       scope: StoreNumberingScope;
       now: Date;
       skipped: SkippedCandidate[];
@@ -508,7 +519,13 @@ export class InvoiceNumberGenerator {
     }
 
     // R5 · Primero un número liberado de ESTA resolución (no mueve el cursor).
-    const recycled = await takeRecycledNumber(tx, fresh, now);
+    // P7 · cruzado por (organización, prefijo) antes de reutilizarlo.
+    const recycled = await takeRecycledNumber(
+      tx,
+      fresh,
+      now,
+      params.organization_id,
+    );
     if (recycled) {
       const row = candidate.seal
         ? await this.sealToStore(tx, fresh, scope)
@@ -523,7 +540,7 @@ export class InvoiceNumberGenerator {
 
     const allocated = await this.allocateFromCursor(tx, fresh, {
       document_type,
-      accounting_entity_id: params.accounting_entity_id,
+      organization_id: params.organization_id,
     });
     if (allocated === 'exhausted') {
       skipped.push({ row: fresh, reason: 'exhausted' });
@@ -549,16 +566,23 @@ export class InvoiceNumberGenerator {
   /**
    * Mueve el cursor con CAS. `exhausted` si el rango (DIAN) ya no admite otro
    * número; las series internas se amplían UNA vez antes de rendirse.
+   *
+   * P7 · El siguiente número es el siguiente LIBRE por (organización, prefijo):
+   * se saltan los que ya tiene cualquier documento de la organización con ese
+   * prefijo (de cualquier resolución, tienda o serie compartida) y los
+   * registrados como quemados, en revisión o disponibles para reciclar. Saltar
+   * un número ya tomado no quema nada: ya estaba gastado. El cursor salta de un
+   * golpe con un solo CAS por ventana.
    */
   private async allocateFromCursor(
     tx: any,
     resolution: any,
-    params: { document_type: FiscalDocumentType; accounting_entity_id: number },
+    params: { document_type: FiscalDocumentType; organization_id: number },
   ): Promise<
     | 'exhausted'
     | { number: number; cursor_before: number; range_to: number }
   > {
-    const { document_type, accounting_entity_id } = params;
+    const { document_type, organization_id } = params;
     // El cursor nunca queda por debajo del piso autorizado: numerar desde 1 una
     // resolución cuyo cursor derivó a 0 emite fuera del rango DIAN.
     const floor = resolution.range_from - 1;
@@ -570,14 +594,16 @@ export class InvoiceNumberGenerator {
           `allocating from ${resolution.range_from} instead of emitting out-of-range numbering`,
       );
     }
+    const cursor_before = cursor;
 
     // AGOTAR UNA SERIE INTERNA NO PUEDE BLOQUEAR: su rango lo pusimos nosotros.
     // Se amplía UNA vez; un rango DIAN agotado sí se salta (R1).
     const extendable = internalSeriesPrefixFor(document_type) !== null;
     let ceiling: number = resolution.range_to;
     let extended = false;
+    let skipped_taken = 0;
 
-    for (let attempt = 0; attempt <= MAX_TAKEN_NUMBER_SKIPS; attempt++) {
+    while (skipped_taken < MAX_TAKEN_NUMBER_SKIPS) {
       if (cursor >= ceiling) {
         if (!extendable || extended) return 'exhausted';
         const extended_to = Math.min(ceiling + INTERNAL_SERIES_BLOCK, RANGE_BOUND);
@@ -594,13 +620,35 @@ export class InvoiceNumberGenerator {
         extended = true;
       }
 
-      const next = cursor + 1;
+      const from = cursor + 1;
+      const to = Math.min(
+        ceiling,
+        cursor + TAKEN_NUMBER_WINDOW,
+        cursor + (MAX_TAKEN_NUMBER_SKIPS - skipped_taken) + 1,
+      );
+      // R2 + P7 · Defensa explícita: el único de la base es por tienda (y por
+      // entidad); dos tiendas o resoluciones con el mismo prefijo no quedan
+      // protegidas por él, así que se comprueba en la organización.
+      const taken = await takenNumbersInOrganization(tx, {
+        organization_id,
+        prefix: resolution.prefix,
+        from,
+        to,
+      });
+      let pick: number | null = null;
+      for (let n = from; n <= to; n++) {
+        if (!taken.has(n)) {
+          pick = n;
+          break;
+        }
+      }
+      const target = pick ?? to;
 
       // CAS: el cursor tiene que seguir valiendo lo que se leyó tras el candado.
       // Si no, alguien numeró por fuera del candado: no se reintenta a ciegas.
       const result = await tx.invoice_resolutions.updateMany({
         where: { id: resolution.id, current_number: read_value },
-        data: { current_number: next },
+        data: { current_number: target },
       });
       if (result.count !== 1) {
         throw new VendixHttpException(
@@ -610,33 +658,29 @@ export class InvoiceNumberGenerator {
           { resolution_id: resolution.id, document_type, expected_cursor: read_value },
         );
       }
-      read_value = next;
+      read_value = target;
 
-      // R2 · Defensa explícita: el único de la base es por tienda (y por
-      // entidad), así que se comprueba que el número no exista ya en la
-      // entidad. Un número ya usado no se emite dos veces: se deja atrás (ya
-      // estaba gastado, no se quema nada) y se prueba el siguiente.
-      const holder = await tx.invoices.findFirst({
-        where: {
-          accounting_entity_id,
-          invoice_number: `${resolution.prefix ?? ''}${next}`,
-        },
-        select: { id: true },
-      });
-      if (!holder) {
-        return { number: next, cursor_before: cursor, range_to: ceiling };
+      if (pick != null) {
+        if (pick > from) {
+          this.logger.warn(
+            `Resolution #${resolution.id}: ${resolution.prefix}${from}..${resolution.prefix}${pick - 1} are already ` +
+              `taken in organization ${organization_id} (same prefix); skipped to ${resolution.prefix}${pick}`,
+          );
+        }
+        return { number: pick, cursor_before, range_to: ceiling };
       }
+      skipped_taken += to - cursor;
       this.logger.error(
-        `Resolution #${resolution.id}: ${resolution.prefix}${next} already belongs to document #${holder.id}; ` +
-          'skipping it instead of issuing a duplicate',
+        `Resolution #${resolution.id}: ${resolution.prefix}${from}..${resolution.prefix}${to} are all taken in ` +
+          `organization ${organization_id}; skipping them instead of issuing a duplicate`,
       );
-      cursor = next;
+      cursor = to;
     }
 
     throw new VendixHttpException(
       ErrorCodes.FISCAL_NUMBERING_CONTENTION,
       `Los siguientes ${MAX_TAKEN_NUMBER_SKIPS} consecutivos de ${resolution.prefix}${resolution.resolution_number} ` +
-        'ya existen en otros documentos. No se asignó numeración; revisa el cursor de la resolución.',
+        'ya existen en otros documentos de la organización. No se asignó numeración; revisa el cursor de la resolución.',
       { resolution_id: resolution.id, document_type },
     );
   }
@@ -871,6 +915,8 @@ export class InvoiceNumberGenerator {
       organization_id: number;
       document_type: FiscalDocumentType;
       scope: StoreNumberingScope;
+      /** El `now` de la asignación: la serie nueva tiene que ser vigente en él. */
+      now: Date;
       requested_resolution_id?: number;
     },
   ): Promise<any | null> {
@@ -879,6 +925,7 @@ export class InvoiceNumberGenerator {
       organization_id,
       document_type,
       scope,
+      now,
       requested_resolution_id,
     } = params;
 
@@ -886,8 +933,6 @@ export class InvoiceNumberGenerator {
 
     const default_prefix = internalSeriesPrefixFor(document_type);
     if (!default_prefix) return null;
-
-    const now = new Date();
 
     // 2 · Candado de la ENTIDAD (después del de la tienda, antes del de la
     // resolución).

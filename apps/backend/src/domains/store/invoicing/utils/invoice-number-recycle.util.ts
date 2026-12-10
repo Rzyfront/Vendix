@@ -27,9 +27,43 @@ export const NUMBER_RECYCLE_REASONS = [
   'cancelled_before_send',
   /** Rechazo DEFINITIVO de la DIAN que se anula en vez de corregirse. */
   'dian_rejected_voided',
+  /**
+   * Documento descartado que SÍ salió hacia la DIAN sin respuesta cierta
+   * (timeout, error de transmisión): queda `pending_review`, nunca disponible.
+   */
+  'discarded_dian_unknown',
+  /** P7 · La DIAN rechazó el documento por número ya usado: queda `burned`. */
+  'dian_duplicate_number',
 ] as const;
 
 export type NumberRecycleReason = (typeof NUMBER_RECYCLE_REASONS)[number];
+
+/**
+ * Estado del registro.
+ * - `available`: se reutiliza antes de avanzar el cursor de su resolución.
+ * - `reused`: lo tomó otro documento (`reused_by_document_id`).
+ * - `pending_review`: el documento salió hacia la DIAN y no hay certeza de lo
+ *   que la DIAN tiene; NO se reutiliza hasta una revisión manual.
+ * - `burned`: P7 · la DIAN ya tiene ese prefijo+número (aceptado en otra
+ *   resolución/tienda/sistema); nunca se vuelve a emitir.
+ */
+export const NUMBER_RECYCLE_STATUSES = [
+  'available',
+  'reused',
+  'pending_review',
+  'burned',
+] as const;
+export type NumberRecycleStatus = (typeof NUMBER_RECYCLE_STATUSES)[number];
+
+/** Registros que impiden emitir ese prefijo+número en la organización. */
+export const BLOCKING_RECYCLE_STATUSES: NumberRecycleStatus[] = [
+  'available',
+  'pending_review',
+  'burned',
+];
+
+/** Quién liberó: un usuario (`released_by_user_id`) o el sistema. */
+export type NumberReleasedBy = 'user' | 'system';
 
 /** Estados de transmisión que prueban que el documento nunca salió. */
 const NEVER_SENT_TRANSMISSION = new Set<string | null | undefined>([
@@ -56,35 +90,95 @@ export interface ReleasableDocument {
   send_status?: string | null;
 }
 
+/** Estados del ledger (`fiscal_transmissions`) que prueban que NO salió. */
+const NOT_SUBMITTED_LEDGER = new Set<string>([
+  'draft',
+  'queued',
+  'signing',
+  'signed',
+  'cancelled',
+]);
+
 /**
- * ¿El número de este documento se puede liberar por `reason`? Fuente única de
- * la regla de arriba. `document_creation_failed` no tiene documento que mirar.
+ * Veredicto de GetStatus consultado justo antes de descartar: `accepted` o
+ * `rejected` solo con respuesta legible de la DIAN; cualquier otra cosa es
+ * `unknown` (sin certeza).
+ */
+export type DianVerdict = 'accepted' | 'rejected' | 'unknown';
+
+export interface DiscardEvidence {
+  /** `transmission_status` de cada fila del ledger del documento. */
+  ledger_statuses?: Array<string | null | undefined>;
+  /** GetStatus consultado para resolver la duda (precisión 3b de Rafael). */
+  dian_verdict?: DianVerdict | null;
+}
+
+/**
+ * ¿El documento salió alguna vez hacia la DIAN? Mira la fila Y el ledger de
+ * transmisiones: un timeout deja la factura en `validated` pero el ledger en
+ * `submitted`/`error`, y ese documento SÍ pudo llegar a la DIAN.
+ */
+export function documentLeftForDian(
+  doc: ReleasableDocument,
+  evidence: DiscardEvidence = {},
+): boolean {
+  if (
+    !NEVER_SENT_TRANSMISSION.has(doc.transmission_status) ||
+    !NEVER_SENT_SEND.has(doc.send_status) ||
+    !NEVER_SENT_DIAN.has(doc.dian_status)
+  ) {
+    return true;
+  }
+  return (evidence.ledger_statuses ?? []).some(
+    (s) => s != null && !NOT_SUBMITTED_LEDGER.has(s),
+  );
+}
+
+/**
+ * Qué pasa con el número de un documento que se descarta (R5 + precisiones de
+ * Rafael del 10-dic):
+ * - `available`: nunca salió hacia la DIAN, o la DIAN lo rechazó de forma
+ *   definitiva y el documento se descarta del todo (no se corrige).
+ * - `pending_review`: salió y no hay certeza (timeout, sin respuesta, error):
+ *   no se libera, queda marcado para revisión manual.
+ * - `never`: aceptado por la DIAN (en la fila, en el ledger o por GetStatus).
+ */
+export function classifyDiscardedNumber(
+  doc: ReleasableDocument | null | undefined,
+  reason: NumberRecycleReason,
+  evidence: DiscardEvidence = {},
+): 'available' | 'pending_review' | 'never' {
+  if (reason === 'document_creation_failed') return 'available';
+  if (!doc) return 'never';
+  if (
+    doc.status === 'accepted' ||
+    doc.transmission_status === 'accepted' ||
+    doc.dian_status === 'accepted' ||
+    (evidence.ledger_statuses ?? []).includes('accepted') ||
+    evidence.dian_verdict === 'accepted'
+  ) {
+    return 'never';
+  }
+  if (!documentLeftForDian(doc, evidence)) {
+    // Un «rechazo anulado» sin rastro de envío no existe: algo no cuadra.
+    return reason === 'dian_rejected_voided' ? 'pending_review' : 'available';
+  }
+  const definitive_rejection =
+    (doc.dian_status === 'rejected' && doc.transmission_status === 'rejected') ||
+    evidence.dian_verdict === 'rejected';
+  return definitive_rejection ? 'available' : 'pending_review';
+}
+
+/**
+ * ¿El número de este documento vuelve a la bolsa por `reason`? Atajo de
+ * {@link classifyDiscardedNumber} (solo `available` libera).
  */
 export function canReleaseDocumentNumber(
   doc: ReleasableDocument | null | undefined,
   reason: NumberRecycleReason,
+  evidence: DiscardEvidence = {},
 ): boolean {
-  if (reason === 'document_creation_failed') return true;
-  if (!doc) return false;
-  // Aceptado por la DIAN: jamás.
-  if (
-    doc.status === 'accepted' ||
-    doc.transmission_status === 'accepted' ||
-    doc.dian_status === 'accepted'
-  ) {
-    return false;
-  }
-  if (reason === 'dian_rejected_voided') {
-    // Solo un rechazo DEFINITIVO (la DIAN respondió «rechazado»), nunca un
-    // error de transmisión, timeout, contingencia o estado pendiente.
-    return doc.dian_status === 'rejected' && doc.transmission_status === 'rejected';
-  }
-  // Borrado/descartado: tiene que demostrarse que nunca salió hacia la DIAN.
-  return (
-    NEVER_SENT_TRANSMISSION.has(doc.transmission_status) &&
-    NEVER_SENT_SEND.has(doc.send_status) &&
-    NEVER_SENT_DIAN.has(doc.dian_status)
-  );
+  return classifyDiscardedNumber(doc, reason, evidence) === 'available';
 }
 
 /** Consecutivo numérico de `invoice_number` dado el prefijo de su resolución. */
@@ -110,13 +204,80 @@ export interface ReleaseNumberInput {
   invoice_number: string;
   reason: NumberRecycleReason;
   source_document_id?: number | null;
+  /** `available` (por defecto) o `pending_review` (no se reutiliza). */
+  status?: Extract<NumberRecycleStatus, 'available' | 'pending_review'>;
+  /** Usuario que descartó el documento; sin usuario lo liberó el sistema. */
+  released_by_user_id?: number | null;
+  /** Detalle libre para la auditoría (p. ej. el veredicto de la DIAN). */
+  note?: string | null;
 }
 
 /**
- * Registra el número como disponible. Devuelve el id del registro o `null` si
- * no se liberó (fuera de rango, nunca asignado, ya disponible o hay un
- * documento vivo con ese número en la entidad). Nunca lanza por un duplicado:
- * el índice único parcial ya garantiza que un número no esté dos veces.
+ * P7 · ¿Ese prefijo+número ya está tomado en la ORGANIZACIÓN? Un número que la
+ * DIAN aceptó con un prefijo —desde cualquier resolución, tienda o serie
+ * compartida— queda quemado en ese prefijo. Cuenta como tomado: cualquier
+ * documento de la organización con ese número (aceptado, pendiente, rechazado
+ * que se corrige o descartado que lo conserva) y cualquier registro abierto
+ * (disponible, en revisión o quemado). Devuelve los números tomados de
+ * `[from, to]`.
+ */
+export async function takenNumbersInOrganization(
+  client: any,
+  params: {
+    organization_id: number;
+    prefix: string | null | undefined;
+    from: number;
+    to: number;
+    /** Registro propio que se está evaluando (no se cuenta a sí mismo). */
+    exclude_recycle_id?: number | null;
+    /** Documento propio que se está evaluando. */
+    exclude_document_id?: number | null;
+  },
+): Promise<Set<number>> {
+  const prefix = params.prefix ?? '';
+  const taken = new Set<number>();
+  if (params.to < params.from) return taken;
+  const names: string[] = [];
+  for (let n = params.from; n <= params.to; n++) names.push(`${prefix}${n}`);
+  const docs: Array<{ invoice_number: string | null }> =
+    (await client.invoices.findMany({
+      where: {
+        organization_id: params.organization_id,
+        invoice_number: { in: names },
+        ...(params.exclude_document_id != null
+          ? { id: { not: params.exclude_document_id } }
+          : {}),
+      },
+      select: { invoice_number: true },
+    })) ?? [];
+  for (const d of docs) {
+    const n = consecutiveOf(d.invoice_number, prefix);
+    if (n != null) taken.add(n);
+  }
+  if (client.invoice_number_recycles) {
+    const records: Array<{ number: number }> =
+      (await client.invoice_number_recycles.findMany({
+        where: {
+          organization_id: params.organization_id,
+          prefix,
+          number: { gte: params.from, lte: params.to },
+          status: { in: BLOCKING_RECYCLE_STATUSES },
+          ...(params.exclude_recycle_id != null
+            ? { id: { not: params.exclude_recycle_id } }
+            : {}),
+        },
+        select: { number: true },
+      })) ?? [];
+    for (const r of records) taken.add(r.number);
+  }
+  return taken;
+}
+
+/**
+ * Registra el número liberado. Devuelve el id del registro o `null` si no se
+ * registró (fuera de rango, nunca asignado, ya registrado, otro documento de la
+ * ORGANIZACIÓN lo tiene o está quemado). Nunca lanza por un duplicado: el
+ * índice único parcial ya garantiza que un número no esté abierto dos veces.
  */
 export async function releaseInvoiceNumber(
   client: any,
@@ -146,20 +307,18 @@ export async function releaseInvoiceNumber(
     );
     return null;
   }
-  // Defensa: ningún OTRO documento de la entidad puede tener ese número.
-  const holder = await client.invoices.findFirst({
-    where: {
-      accounting_entity_id: input.accounting_entity_id,
-      invoice_number: input.invoice_number,
-      ...(opts.exclude_document_id != null
-        ? { id: { not: opts.exclude_document_id } }
-        : {}),
-    },
-    select: { id: true },
+  // P7 · Defensa por (organización, prefijo): ningún OTRO documento de la
+  // organización puede tener ese número y no puede estar quemado ni ya abierto.
+  const taken = await takenNumbersInOrganization(client, {
+    organization_id: input.organization_id,
+    prefix: resolution.prefix,
+    from: number,
+    to: number,
+    exclude_document_id: opts.exclude_document_id ?? null,
   });
-  if (holder) {
+  if (taken.has(number)) {
     logger.warn(
-      `Not releasing ${input.invoice_number}: document #${holder.id} still holds it`,
+      `Not releasing ${input.invoice_number}: another document or record of organization ${input.organization_id} holds it`,
     );
     return null;
   }
@@ -174,18 +333,81 @@ export async function releaseInvoiceNumber(
         prefix: resolution.prefix ?? '',
         number,
         reason: input.reason,
+        status: input.status ?? 'available',
         source_document_id: input.source_document_id ?? null,
+        released_by: input.released_by_user_id != null ? 'user' : 'system',
+        released_by_user_id: input.released_by_user_id ?? null,
+        note: input.note ?? null,
       },
       select: { id: true },
     });
     logger.log(
-      `Released ${input.invoice_number} (resolution #${input.resolution_id}, reason ${input.reason})`,
+      `Released ${input.invoice_number} (resolution #${input.resolution_id}, reason ${input.reason}, ` +
+        `status ${input.status ?? 'available'})`,
     );
     return created.id;
   } catch (error: any) {
-    if (error?.code === 'P2002') return null; // ya estaba disponible
+    if (error?.code === 'P2002') return null; // ya estaba registrado
     throw error;
   }
+}
+
+/**
+ * P7b · Marca QUEMADO un prefijo+número que la DIAN ya tiene (rechazo por
+ * número duplicado). Queda registrado con el documento que lo intentó y el
+ * motivo; nunca vuelve a emitirse en la organización. Idempotente: si ya hay
+ * un registro abierto de ese número en la resolución, lo convierte en quemado.
+ */
+export async function burnInvoiceNumber(
+  client: any,
+  input: Omit<ReleaseNumberInput, 'reason' | 'status'> & { note?: string | null },
+): Promise<number | null> {
+  const resolution = await client.invoice_resolutions.findUnique({
+    where: { id: input.resolution_id },
+    select: { id: true, prefix: true },
+  });
+  if (!resolution) return null;
+  const number = consecutiveOf(input.invoice_number, resolution.prefix);
+  if (number == null) return null;
+  const open = await client.invoice_number_recycles.findFirst({
+    where: {
+      resolution_id: input.resolution_id,
+      number,
+      reused_at: null,
+    },
+    select: { id: true, status: true },
+  });
+  if (open) {
+    if (open.status !== 'burned') {
+      await client.invoice_number_recycles.update({
+        where: { id: open.id },
+        data: { status: 'burned', reason: 'dian_duplicate_number', note: input.note ?? null },
+      });
+    }
+    return open.id;
+  }
+  const created = await client.invoice_number_recycles.create({
+    data: {
+      organization_id: input.organization_id,
+      accounting_entity_id: input.accounting_entity_id,
+      store_id: input.store_id,
+      resolution_id: input.resolution_id,
+      document_type: input.document_type as FiscalDocumentType,
+      prefix: resolution.prefix ?? '',
+      number,
+      reason: 'dian_duplicate_number',
+      status: 'burned',
+      source_document_id: input.source_document_id ?? null,
+      released_by: input.released_by_user_id != null ? 'user' : 'system',
+      released_by_user_id: input.released_by_user_id ?? null,
+      note: input.note ?? null,
+    },
+    select: { id: true },
+  });
+  logger.warn(
+    `Burned ${input.invoice_number} (resolution #${input.resolution_id}): the DIAN already holds that number`,
+  );
+  return created.id;
 }
 
 /** Máximo de registros a revisar por asignación (bucle acotado). */
@@ -194,9 +416,13 @@ export const MAX_RECYCLE_PROBES = 10;
 /**
  * Toma el número reciclado MÁS BAJO disponible de la resolución, dentro de su
  * rango. Corre bajo el candado de la resolución del generador; el `updateMany`
- * con `reused_at: null` y `count === 1` hace la toma atómica aunque otro camino
- * se salte el candado. La resolución ya viene filtrada como activa y vigente:
- * los reciclados de una resolución vencida no se ofrecen nunca.
+ * con `status: 'available'` y `count === 1` hace la toma atómica aunque otro
+ * camino se salte el candado. La resolución ya viene filtrada como activa y
+ * vigente: los reciclados de una resolución vencida no se ofrecen nunca.
+ *
+ * P7 · Antes de devolverlo se cruza por (organización, prefijo): si otro
+ * documento de la organización lo tiene o el número está quemado/en revisión
+ * en cualquier resolución, el registro se cierra y se prueba el siguiente.
  */
 export async function takeRecycledNumber(
   tx: any,
@@ -208,13 +434,14 @@ export async function takeRecycledNumber(
     range_to: number;
   },
   now: Date,
+  organization_id: number,
 ): Promise<{ number: number; recycle_id: number } | null> {
   if (!tx.invoice_number_recycles) return null;
   for (let probe = 0; probe < MAX_RECYCLE_PROBES; probe++) {
     const candidate = await tx.invoice_number_recycles.findFirst({
       where: {
         resolution_id: resolution.id,
-        reused_at: null,
+        status: 'available',
         number: { gte: resolution.range_from, lte: resolution.range_to },
       },
       orderBy: { number: 'asc' },
@@ -222,16 +449,13 @@ export async function takeRecycledNumber(
     });
     if (!candidate) return null;
     const claimed = await tx.invoice_number_recycles.updateMany({
-      where: { id: candidate.id, reused_at: null },
-      data: { reused_at: now },
+      where: { id: candidate.id, status: 'available' },
+      data: { status: 'reused', reused_at: now },
     });
     if (claimed.count !== 1) continue; // otro lo tomó: el siguiente
     const invoice_number = `${resolution.prefix ?? ''}${candidate.number}`;
     const holder = await tx.invoices.findFirst({
-      where: {
-        accounting_entity_id: resolution.accounting_entity_id,
-        invoice_number,
-      },
+      where: { organization_id, invoice_number },
       select: { id: true },
     });
     if (holder) {
@@ -244,6 +468,21 @@ export async function takeRecycledNumber(
         where: { id: candidate.id },
         data: { reused_by_document_id: holder.id },
       });
+      continue;
+    }
+    const blocked = await takenNumbersInOrganization(tx, {
+      organization_id,
+      prefix: resolution.prefix,
+      from: candidate.number,
+      to: candidate.number,
+      exclude_recycle_id: candidate.id,
+    });
+    if (blocked.has(candidate.number)) {
+      // Quemado o en revisión en otra resolución con el mismo prefijo: no se
+      // reutiliza nunca. El registro queda cerrado (sin documento).
+      logger.warn(
+        `Recycled ${invoice_number} is burned or under review elsewhere in organization ${organization_id}; not reusing it`,
+      );
       continue;
     }
     return { number: candidate.number, recycle_id: candidate.id };
@@ -273,18 +512,21 @@ export async function restoreRecycledNumber(
   recycle_id: number,
 ): Promise<void> {
   await client.invoice_number_recycles.updateMany({
-    where: { id: recycle_id, reused_by_document_id: null },
-    data: { reused_at: null },
+    where: { id: recycle_id, status: 'reused', reused_by_document_id: null },
+    data: { status: 'available', reused_at: null },
   });
 }
 
 /**
  * Descarta el número de un documento que se borra, descarta o anula (R5b):
- * si la regla lo permite lo libera y, como el documento sigue existiendo
- * (descartado/anulado), le quita el número en la MISMA transacción para que el
- * único `(tienda|entidad, tipo, número)` no impida reutilizarlo. El número
- * original queda trazado en `invoice_number_recycles` (prefijo, número y
- * `source_document_id`).
+ * - `available`: lo libera y, si el documento sigue existiendo
+ *   (descartado/anulado), le quita el número en la MISMA transacción para que
+ *   el único `(tienda|entidad, tipo, número)` no impida reutilizarlo.
+ * - `pending_review`: lo registra para revisión manual SIN liberarlo; el
+ *   documento conserva su número.
+ * - `never`: no hace nada (aceptado por la DIAN).
+ * El número original queda trazado (prefijo, número, `source_document_id`,
+ * quién y cuándo).
  */
 export async function releaseDiscardedDocumentNumber(
   tx: any,
@@ -299,24 +541,45 @@ export async function releaseDiscardedDocumentNumber(
     invoice_type?: string | null;
   },
   reason: NumberRecycleReason,
-  opts: { document_survives: boolean },
+  opts: {
+    document_survives: boolean;
+    evidence?: DiscardEvidence;
+    released_by_user_id?: number | null;
+  },
 ): Promise<number | null> {
   if (!doc.invoice_number || doc.resolution_id == null) return null;
-  if (!canReleaseDocumentNumber(doc, reason)) return null;
+  const outcome = classifyDiscardedNumber(doc, reason, opts.evidence);
+  if (outcome === 'never') return null;
+  const document_type = (doc.fiscal_document_type ??
+    doc.invoice_type ??
+    'sales_invoice') as FiscalDocumentType;
+  const base = {
+    organization_id: doc.organization_id,
+    accounting_entity_id: doc.accounting_entity_id,
+    store_id: doc.store_id,
+    resolution_id: doc.resolution_id,
+    document_type,
+    invoice_number: doc.invoice_number,
+    source_document_id: doc.id,
+    released_by_user_id: opts.released_by_user_id ?? null,
+  };
+  if (outcome === 'pending_review') {
+    // El documento conserva su número (la DIAN pudo haberlo recibido); el
+    // registro solo lo deja visible para la revisión manual.
+    return releaseInvoiceNumber(
+      tx,
+      {
+        ...base,
+        reason: 'discarded_dian_unknown',
+        status: 'pending_review',
+        note: `dian_verdict=${opts.evidence?.dian_verdict ?? 'not_queried'}`,
+      },
+      { exclude_document_id: doc.id },
+    );
+  }
   const recycle_id = await releaseInvoiceNumber(
     tx,
-    {
-      organization_id: doc.organization_id,
-      accounting_entity_id: doc.accounting_entity_id,
-      store_id: doc.store_id,
-      resolution_id: doc.resolution_id,
-      document_type: (doc.fiscal_document_type ??
-        doc.invoice_type ??
-        'sales_invoice') as FiscalDocumentType,
-      invoice_number: doc.invoice_number,
-      reason,
-      source_document_id: doc.id,
-    },
+    { ...base, reason },
     { exclude_document_id: doc.id },
   );
   if (recycle_id != null && opts.document_survives) {
