@@ -554,16 +554,28 @@ export class PrintFormatsService {
     // nuevos mediante el mismo `mergeDefinition` del render (QUI-1199, E-P10).
     // Antes se fundía en superficial sobre la definición con los overrides
     // VIEJOS, y podía aceptar o rechazar algo distinto de lo impreso.
-    if (normalizedOverrides) {
+    // R6.2 también al cambiar de plantilla sin overrides: lo que se imprimirá
+    // es la plantilla nueva fundida con los overrides vigentes (revisión H6).
+    const templateChangedOnFePos =
+      formatType === 'pos_electronic_invoice' &&
+      dto.template_id !== undefined &&
+      dto.template_id !== (existing?.template_id ?? null);
+    if (normalizedOverrides || templateChangedOnFePos) {
       const templateId = dto.template_id !== undefined ? dto.template_id : existing?.template_id ?? null;
       const base = await this.gateway.resolveBaseDefinition(storeId, formatType, templateId);
-      const merged = this.gateway.mergeDefinition(base, normalizedOverrides);
-      await this.assertAutoPrintAllowed(storeId, formatType, merged);
-      await this.assertSaveComplianceNoWorse(formatType, merged, async () => {
-        if (!existing?.overrides) return null;
-        const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
-        return this.gateway.mergeDefinition(previousBase, existing.overrides as Record<string, any>);
-      });
+      const effectiveOverrides =
+        rawOverrides !== undefined ? normalizedOverrides : (existing?.overrides as Record<string, any> | null);
+      const merged = this.gateway.mergeDefinition(base, effectiveOverrides ?? {});
+      await this.assertAutoPrintAllowed(storeId, formatType, merged, () =>
+        this.storedFormatBaseline(storeId, formatType, existing ?? null),
+      );
+      if (normalizedOverrides) {
+        await this.assertSaveComplianceNoWorse(formatType, merged, async () => {
+          if (!existing?.overrides) return null;
+          const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
+          return this.gateway.mergeDefinition(previousBase, existing.overrides as Record<string, any>);
+        });
+      }
     }
 
     // The original is stored BEFORE the first overwrite (a failure stops
@@ -826,14 +838,22 @@ export class PrintFormatsService {
    * Decisión: apagar `auto_emit` NO reescribe el flag ya guardado; el runtime
    * del POS exige ambos (`canAutoPrint` del front), así que un flag que quedó
    * en `true` no imprime nada mientras la emisión automática esté apagada.
+   *
+   * Por eso sólo se rechaza la TRANSICIÓN a `true`: si lo guardado ya lo tenía
+   * en `true` (p. ej. se apagó `auto_emit` después, o lo trae la plantilla
+   * base), cualquier otro cambio del formato se debe poder guardar. Antes ese
+   * flag heredado devolvía 400 en cada guardado con la casilla bloqueada en el
+   * editor: el formato quedaba imposible de editar (revisión H2).
    */
   private async assertAutoPrintAllowed(
     storeId: number,
     formatType: print_format_type_enum | string,
     definition: Record<string, any> | null | undefined,
+    previous?: () => Promise<Record<string, any> | null | undefined>,
   ): Promise<void> {
     if (formatType !== 'pos_electronic_invoice') return;
     if (definition?.paper?.auto_print !== true) return;
+    if (previous && (await previous())?.paper?.auto_print === true) return;
     const row = await this.storePrisma.withoutScope().store_settings.findFirst({
       where: { store_id: storeId },
       select: { settings: true },
@@ -1163,7 +1183,12 @@ export class PrintFormatsService {
           })
         : undefined;
     if (definition !== undefined) {
-      await this.assertAutoPrintAllowed(storeId, current.format_type, definition);
+      await this.assertAutoPrintAllowed(
+        storeId,
+        current.format_type,
+        definition,
+        async () => current.definition as Record<string, any> | null,
+      );
     }
     if (definition !== undefined) {
       // QUI-1200 (D8): a gallery image belongs to one store; an organization
