@@ -968,6 +968,14 @@ export class PosCheckoutShellComponent {
    * straight on Cobro).
    */
   readonly autoAdvancePending = signal<boolean>(true);
+  /**
+   * ADENDA 7 — sube en cada `initializeCheckoutFlow()`. El effect S1 lo lee
+   * para volver a correr DESPUÉS de sembrar el flujo: corre antes que el
+   * effect de apertura, y tras una venta `autoAdvancePending` ya era true, así
+   * que sin esta señal la 2.ª venta se quedaba en «Pedido» (Enter no armaba
+   * la venta rápida).
+   */
+  private readonly flowSeed = signal<number>(0);
   /** S8: with a table, Cobro is an optional muted row until «Cobrar ahora». */
   readonly cobroExpanded = signal<boolean>(false);
   /** Primary action published by the payment step (`ctaChange`). */
@@ -1705,6 +1713,7 @@ export class PosCheckoutShellComponent {
 
     // S1: land on the first section that still needs the cashier.
     effect(() => {
+      this.flowSeed();
       if (!this.autoAdvancePending() || !this.isOpen()) return;
       // Readiness: the POS settings drive the defaults; wait for them.
       if (this.settingsFacade.pos() == null) return;
@@ -1913,6 +1922,7 @@ export class PosCheckoutShellComponent {
     this.clienteSubStep.set(0);
     this.cobroExpanded.set(false);
     this.autoAdvancePending.set(this.effectiveMode() !== 'edit');
+    this.flowSeed.update((n) => n + 1);
     this.pickedMethodId.set(null);
     this.deliveryDetailsOpen.set(false);
     this.seededEntrega = lane;
@@ -2714,8 +2724,9 @@ export class PosCheckoutShellComponent {
    *   cobrar/guardar. Es la ÚNICA tecla que dispara el CTA terminal.
    * - Los bloqueos no se saltan: todo avance pasa por `attemptNextStep` /
    *   `onPrimaryConfirm`, que destellan lo que falta.
-   * - Enter en el buscador de Cliente solo busca (ADR-2): avanzar exige elegir
-   *   persona; un default de cliente sería cobrar al equivocado.
+   * - Enter en el buscador de Cliente lo atiende el buscador (ADENDA 6): elige
+   *   la línea resaltada o, si el texto aún no se buscó, busca. Nunca salta el
+   *   paso: sin resultados no pasa nada (no hay cliente por defecto).
    * - R7: escucha en `document` para que una tecla con el foco perdido en
    *   `body` (panel recién ocultado) siga llegando al panel abierto. Un Enter
    *   sostenido (`repeat`) nunca avanza ni cobra dos veces.
@@ -2807,7 +2818,8 @@ export class PosCheckoutShellComponent {
       if (tag === 'SELECT') return;
       // Un Enter sobre un botón ya dispara su click nativo: no duplicar.
       if (target?.closest?.('button')) return;
-      // ADR-2: Enter en el buscador de Cliente = solo buscar, nunca avanzar.
+      // ADENDA 6: el buscador de Cliente atiende su Enter (elige la línea
+      // resaltada); si llega aquí, nunca avanza el paso.
       if (target?.closest?.('app-pos-customer-selector app-inputsearch')) return;
       event.preventDefault();
       if (!this.isLastStep() || this.cobroNeedsAdvance()) {
@@ -2950,6 +2962,12 @@ export class PosCheckoutShellComponent {
         step.openTablePicker.set(true);
         return;
       }
+    }
+    // ADENDA 6 — Enter/«Continuar» = el mismo avance que el clic (R3): salta
+    // las secciones que ya están completas (Para llevar → Cobro).
+    if (this.isSectionComplete('entrega')) {
+      this.onSectionInteraction('entrega');
+      return;
     }
     this.nextStep();
   }
