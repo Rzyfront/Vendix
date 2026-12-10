@@ -97,6 +97,58 @@ export function buildRefundCoverageLedger(
   return ledger;
 }
 
+/**
+ * Tope de la devolución de UNA línea contra lo que se cobró por ella.
+ *
+ * `charged` es lo cobrado por la línea (base proyectada + impuesto de
+ * `order_item_taxes`); `charged_share` lo cobrado hasta las unidades que deja
+ * devueltas esta devolución (`null` = la cierra) y `prior_refunded` lo ya
+ * devuelto de la línea. Si neto + impuesto pasa ese límite, se baja el NETO
+ * (no el impuesto) al mayor valor cuyo `Σ trunc(neto × tarifa)` cabe: el
+ * impuesto sigue siendo exactamente el que recalcula la nota crédito sobre la
+ * línea de factura en base, así la NC del reembolso no cae en
+ * `refund_snapshot_amount_mismatch`. Cuando la tarifa no alcanza el centavo
+ * exacto (`b + trunc(0,19·b)` salta de a 2 ¢), la devolución que CIERRA la
+ * línea devuelve el remanente exacto poniendo ese centavo en el impuesto; una
+ * parcial queda un centavo debajo y la última lo recupera.
+ */
+export function capSliceToCharged(input: {
+  net_amount: number;
+  tax_amount: number;
+  rates: number[];
+  charged: Prisma.Decimal;
+  charged_share: number | null;
+  prior_refunded: Prisma.Decimal;
+}): { net_amount: number; tax_amount: number } {
+  const cents = (v: Prisma.Decimal.Value) =>
+    new Prisma.Decimal(v).times(100).toDecimalPlaces(0).toNumber();
+  const limit = Math.max(
+    0,
+    cents(input.charged_share ?? input.charged) - cents(input.prior_refunded),
+  );
+  const net = cents(input.net_amount);
+  if (net + cents(input.tax_amount) <= limit) {
+    return { net_amount: input.net_amount, tax_amount: input.tax_amount };
+  }
+  const taxOf = (net_cents: number) =>
+    input.rates.reduce(
+      (sum, rate) =>
+        sum +
+        new Prisma.Decimal(net_cents)
+          .times(rate)
+          .dividedBy(100)
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN)
+          .times(100)
+          .toNumber(),
+      0,
+    );
+  const total_rate = input.rates.reduce((sum, rate) => sum + rate, 0);
+  let n = Math.min(net, Math.floor(limit / (1 + total_rate)) + 2);
+  while (n > 0 && n + taxOf(n) > limit) n -= 1;
+  const tax = input.charged_share === null ? limit - n : taxOf(n);
+  return { net_amount: n / 100, tax_amount: tax / 100 };
+}
+
 export interface RefundItemRequest {
   order_item_id: number;
   quantity: number;
@@ -464,6 +516,31 @@ export class RefundCalculationService {
             )
           : slice(projected.tax_total.toNumber());
         tax_amount = Math.round(tax_amount * 100) / 100;
+        // Tope por línea: lo devuelto (acumulado) nunca supera lo COBRADO por
+        // la línea. Con IVA incluido la orden guardó la cuota redondeada por
+        // unidad × cantidad, que puede quedar debajo de `trunc(base × tarifa)`
+        // (orden 31171: 2.083,59 cobrado contra 2.083,61 recalculado), y la
+        // devolución total pasaba lo cobrado. Sólo baja, nunca sube.
+        if (ratesUsable) {
+          const capped = capSliceToCharged({
+            net_amount,
+            tax_amount,
+            rates,
+            charged: projected.base.plus(projected.tax_total),
+            prior_refunded:
+              coverageLedger.get(orderItem.id)?.refunded_amount ??
+              new Prisma.Decimal(0),
+            charged_share:
+              after >= orderItem.quantity
+                ? null
+                : share(
+                    projected.base.plus(projected.tax_total).toNumber(),
+                    after,
+                  ),
+          });
+          net_amount = capped.net_amount;
+          tax_amount = capped.tax_amount;
+        }
         item_discount = Math.round((gross_amount - net_amount) * 100) / 100;
       } else {
         gross_amount = line_total * qty_ratio;
