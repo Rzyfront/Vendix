@@ -37,6 +37,7 @@ import { assertTechnicalKeyShape } from '../../../store/invoicing/utils/technica
 import {
   deactivateOtherActiveSeries,
   isSingleActiveDocumentType,
+  lockResolutionForMaintenance,
   lockResolutionSeries,
   storeOwnershipCondition,
 } from '../../../store/invoicing/utils/resolution-selection.util';
@@ -670,14 +671,25 @@ export class OrgInvoiceResolutionsService {
     const { updated, deactivated_resolution_ids } = await this.prisma
       .withoutScope()
       .$transaction(async (tx: any) => {
-        // Bloquea la llave del DESTINO (tipo/entidad resultantes).
-        if (isSingleActiveDocumentType(next_document_type)) {
-          await lockResolutionSeries(tx, {
-            accounting_entity_id: next_accounting_entity_id,
-            document_type: next_document_type,
-            store_id: next_store_id,
-          });
-        }
+        // Orden único tienda → entidad → resolución (R2): las llaves de las
+        // tiendas que pueden estar consumiendo la fila y la del DESTINO
+        // (tipo/entidad/tienda resultantes), luego entidades y la resolución.
+        await lockResolutionForMaintenance(
+          tx,
+          {
+            id: current.id,
+            accounting_entity_id: current.accounting_entity_id,
+            document_type: current.document_type,
+            store_id: current.store_id ?? null,
+          },
+          {
+            destination: {
+              accounting_entity_id: next_accounting_entity_id,
+              document_type: next_document_type,
+              store_id: next_store_id,
+            },
+          },
+        );
         if (
           dto.prefix !== undefined ||
           dto.range_from !== undefined ||

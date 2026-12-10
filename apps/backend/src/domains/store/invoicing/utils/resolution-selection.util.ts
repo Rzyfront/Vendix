@@ -22,7 +22,31 @@ import type { EstablishmentFilter } from './establishment-resolution.util';
  * una sin asignar. Ver `establishment-resolution.util.ts`.
  */
 
-export const ACTIVE_RESOLUTION_ORDER_BY = { created_at: 'desc' } as const;
+/**
+ * R3 · Orden determinista entre VARIAS resoluciones activas y vigentes del
+ * mismo tipo: primero la que vence antes, luego la de menor rango, luego el id.
+ * ÚNICA definición: la usan el generador, la vista previa, «en uso» y el
+ * archivado, para que todos anuncien la misma resolución. Antes era
+ * `created_at desc` (la más nueva), que dejaba sin consumir el rango viejo
+ * hasta que vencía.
+ */
+export const ACTIVE_RESOLUTION_ORDER_BY = [
+  { valid_to: 'asc' },
+  { range_from: 'asc' },
+  { id: 'asc' },
+] as const;
+
+/** El mismo orden que {@link ACTIVE_RESOLUTION_ORDER_BY}, en memoria. */
+export function compareResolutionCandidates(
+  a: { valid_to: Date | string; range_from: number; id: number },
+  b: { valid_to: Date | string; range_from: number; id: number },
+): number {
+  const by_valid_to =
+    new Date(a.valid_to).getTime() - new Date(b.valid_to).getTime();
+  if (by_valid_to !== 0) return by_valid_to;
+  if (a.range_from !== b.range_from) return a.range_from - b.range_from;
+  return a.id - b.id;
+}
 
 /**
  * Orden de la búsqueda de la serie interna "dormida": primero la que el usuario
@@ -101,7 +125,7 @@ export function findActiveResolution(
 ): Promise<any | null> {
   return client.invoice_resolutions.findFirst({
     where: activeResolutionWhere(params),
-    orderBy: ACTIVE_RESOLUTION_ORDER_BY,
+    orderBy: [...ACTIVE_RESOLUTION_ORDER_BY],
   });
 }
 
@@ -215,6 +239,133 @@ export async function lockResolutionSeries(
   );
 }
 
+/**
+ * Espacio de nombres del candado POR RESOLUCIÓN. Usa la forma de dos enteros
+ * `pg_advisory_xact_lock(int4, int4)`, que en Postgres vive en un espacio de
+ * llaves distinto de la forma de un `bigint` (`hashtext(...)`) que usan las
+ * llaves por tienda/entidad: no puede chocar con ellas. 0x56524553 = «VRES».
+ */
+export const RESOLUTION_ROW_LOCK_NAMESPACE = 0x56524553;
+
+/**
+ * Candado transaccional de UNA resolución (R2). Lo toma todo el que mueve su
+ * cursor o la modifica: así una fila heredada que consumen varias tiendas
+ * (cada una con SU candado de tienda) queda serializada por resolución.
+ *
+ * ORDEN ÚNICO de candados en todo el código: tienda → entidad → resolución.
+ */
+export async function lockResolutionRow(
+  tx: any,
+  resolution_id: number,
+): Promise<void> {
+  await tx.$executeRawUnsafe(
+    'SELECT pg_advisory_xact_lock($1::int4, $2::int4)',
+    RESOLUTION_ROW_LOCK_NAMESPACE,
+    resolution_id,
+  );
+}
+
+/**
+ * Tiendas que pueden estar numerando con la fila: la suya (`store_id`) o, para
+ * una fila sin tienda, las asignadas, las que emitieron con ella y la dueña de
+ * la entidad (modo STORE). Ordenadas de menor a mayor.
+ */
+export async function resolutionStoreIds(
+  client: any,
+  row: { id: number; accounting_entity_id: number; store_id?: number | null },
+): Promise<number[]> {
+  if (row.store_id != null) return [row.store_id];
+  const ids = new Set<number>();
+  const assigned: Array<{ store_id: number }> =
+    (await client.invoice_resolution_establishments?.findMany?.({
+      where: { invoice_resolution_id: row.id },
+      select: { store_id: true },
+    })) ?? [];
+  for (const a of assigned) ids.add(a.store_id);
+  const emitters: Array<{ store_id: number | null }> =
+    (await client.invoices?.findMany?.({
+      where: { resolution_id: row.id },
+      distinct: ['store_id'],
+      select: { store_id: true },
+    })) ?? [];
+  for (const e of emitters) if (e.store_id != null) ids.add(e.store_id);
+  const entity = await client.accounting_entities?.findUnique?.({
+    where: { id: row.accounting_entity_id },
+    select: { store_id: true },
+  });
+  if (entity?.store_id != null) ids.add(entity.store_id);
+  return [...ids].sort((a, b) => a - b);
+}
+
+/**
+ * Candados para EDITAR o ARCHIVAR una resolución existente, en el orden único
+ * tienda → entidad → resolución (el mismo del generador). Para una fila sin
+ * tienda toma la llave de cada tienda que puede estar consumiéndola, así el
+ * archivado/edición se serializa con la emisión que la está sellando o usando.
+ *
+ * `destination`: la serie a la que la edición mueve la fila (otra tienda, tipo
+ * o entidad); sus llaves entran en el mismo orden.
+ */
+export async function lockResolutionForMaintenance(
+  tx: any,
+  row: {
+    id: number;
+    accounting_entity_id: number;
+    document_type: FiscalDocumentType | string;
+    store_id?: number | null;
+  },
+  opts: {
+    destination?: {
+      accounting_entity_id: number;
+      document_type: FiscalDocumentType | string;
+      store_id?: number | null;
+    };
+  } = {},
+): Promise<void> {
+  type Series = {
+    accounting_entity_id: number;
+    document_type: FiscalDocumentType | string;
+    store_id?: number | null;
+  };
+  const store_series: Series[] = (await resolutionStoreIds(tx, row)).map(
+    (store_id) => ({
+      accounting_entity_id: row.accounting_entity_id,
+      document_type: row.document_type,
+      store_id,
+    }),
+  );
+  const entity_series: Series[] = [
+    { accounting_entity_id: row.accounting_entity_id, document_type: row.document_type },
+  ];
+  const dest = opts.destination;
+  if (dest) {
+    if (dest.store_id != null) store_series.push({ ...dest });
+    entity_series.push({
+      accounting_entity_id: dest.accounting_entity_id,
+      document_type: dest.document_type,
+    });
+  }
+  const uniqueSorted = (series: Series[]) => {
+    const seen = new Map<string, Series>();
+    for (const s of series) {
+      seen.set(
+        resolutionSeriesLockKey(s.accounting_entity_id, s.document_type, s.store_id),
+        s,
+      );
+    }
+    return [...seen.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, s]) => s);
+  };
+  for (const series of uniqueSorted(store_series)) {
+    await lockResolutionSeries(tx, series);
+  }
+  for (const series of uniqueSorted(entity_series)) {
+    await lockResolutionSeries(tx, { ...series, store_id: null });
+  }
+  await lockResolutionRow(tx, row.id);
+}
+
 // ---------------------------------------------------------------------------
 // Numeración POR TIENDA (regla de Rafael, 2026-12-09)
 //
@@ -260,20 +411,61 @@ export async function resolveStoreNumberingScope(
 
   let sole_store_of_entity = !organization_entity && entity?.store_id === store_id;
   if (organization_entity && entity?.organization_id != null) {
+    // Solo tiendas ACTIVAS (mismo filtro por defecto que el listado de
+    // tiendas): una tienda dada de baja no vuelve ambigua la serie de la única
+    // tienda que opera.
     const stores: number = await client.stores.count({
-      where: { organization_id: entity.organization_id },
+      where: { organization_id: entity.organization_id, is_active: true },
     });
     sole_store_of_entity = stores === 1;
   }
   return { store_id, organization_entity, sole_store_of_entity };
 }
 
-/** Series de la tienda: suya por `store_id` o asignada en la tabla puente. */
+/**
+ * Series que la tienda VE y puede usar: suya por `store_id` o asignada en la
+ * tabla puente (exclusiva o compartida con otras tiendas). Para listados y
+ * conteos; la selección distingue propias y compartidas con las dos de abajo.
+ */
 export function storeOwnershipCondition(store_id: number) {
   return {
     OR: [
       { store_id },
       { store_id: null, establishments: { some: { store_id } } },
+    ],
+  };
+}
+
+/**
+ * Series PROPIAS de la tienda: `store_id = X`, o sin tienda pero asignadas SOLO
+ * a X (asignación exclusiva).
+ */
+export function storeExclusiveCondition(store_id: number) {
+  return {
+    OR: [
+      { store_id },
+      {
+        store_id: null,
+        establishments: {
+          some: { store_id },
+          none: { store_id: { not: store_id } },
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * Series heredadas COMPARTIDAS (R2): sin tienda y asignadas a X y a otra
+ * tienda. Cada tienda asignada la consume hasta agotarla, serializada por el
+ * candado de la resolución.
+ */
+export function storeSharedCondition(store_id: number) {
+  return {
+    store_id: null,
+    AND: [
+      { establishments: { some: { store_id } } },
+      { establishments: { some: { store_id: { not: store_id } } } },
     ],
   };
 }
@@ -307,13 +499,140 @@ export interface StoreResolutionPick {
   row: any | null;
   /** `true` si es una serie sin tienda que hay que sellar a `scope.store_id`. */
   seal: boolean;
-  /** Serie sin tienda que la tienda NO puede reclamar (otras la ven). */
+  /**
+   * Serie sin tienda ni asignación que la tienda NO puede usar sin que alguien
+   * la asigne (nadie emitió con ella y hay varias tiendas). Solo se reporta
+   * cuando no hay ninguna candidata utilizable.
+   */
   ambiguous: any | null;
+  /** R4 · La siguiente candidata utilizable en la fila (o `null`). */
+  next?: any | null;
+  /** Candidatas saltadas por agotadas antes de llegar a `row`. */
+  exhausted?: any[];
+}
+
+/** Por qué la fila es candidata de la tienda. */
+export type ResolutionCandidateKind = 'owned' | 'shared';
+
+export interface ResolutionCandidate {
+  row: any;
+  kind: ResolutionCandidateKind;
+  /** Sin tienda y solo esta tienda la usa: el generador la sella al usarla. */
+  seal: boolean;
+}
+
+export interface StoreResolutionCandidates {
+  /**
+   * En orden de uso (R3): primero las propias, luego las compartidas; dentro de
+   * cada grupo, {@link ACTIVE_RESOLUTION_ORDER_BY}.
+   */
+  candidates: ResolutionCandidate[];
+  /** Primera fila sin tienda ni asignación que necesita asignarse en el panel. */
+  unassigned: any | null;
 }
 
 /**
- * LA selección por tienda de la resolución activa y vigente. Misma regla para
- * el generador, la vista previa y `in-use`.
+ * LAS candidatas activas y vigentes de la tienda para el tipo (R1–R3):
+ *
+ * - Propias: `store_id = X` o asignación exclusiva a X.
+ * - Compartidas: sin tienda y asignadas a X y a otras tiendas (R2).
+ * - Sin tienda ni asignación: si solo X emitió con ella (o la entidad es solo
+ *   de X y nadie más emitió) → propia, se sella al usarla; si emitieron varias
+ *   tiendas incluida X → compartida entre ellas; si nadie emitió y hay varias
+ *   tiendas → `unassigned` (hay que asignarla en el panel; no se desperdicia).
+ */
+export async function listStoreResolutionCandidates(
+  client: any,
+  params: Omit<ActiveResolutionWhereParams, 'establishment'> & {
+    scope: StoreNumberingScope;
+  },
+): Promise<StoreResolutionCandidates> {
+  const base = activeResolutionWhere(params);
+  const store_id = params.scope.store_id;
+  const orderBy = [...ACTIVE_RESOLUTION_ORDER_BY];
+
+  const owned: any[] =
+    (await client.invoice_resolutions.findMany({
+      where: { ...base, ...storeExclusiveCondition(store_id) },
+      orderBy,
+    })) ?? [];
+  const shared: any[] =
+    (await client.invoice_resolutions.findMany({
+      where: { ...base, ...storeSharedCondition(store_id) },
+      orderBy,
+    })) ?? [];
+  const legacy: any[] =
+    (await client.invoice_resolutions.findMany({
+      where: { ...base, ...LEGACY_UNOWNED_CONDITION },
+      orderBy,
+    })) ?? [];
+
+  const own_group: ResolutionCandidate[] = owned.map((row) => ({
+    row,
+    kind: 'owned',
+    seal: false,
+  }));
+  const shared_group: ResolutionCandidate[] = shared.map((row) => ({
+    row,
+    kind: 'shared',
+    seal: false,
+  }));
+  let unassigned: any | null = null;
+
+  for (const row of legacy) {
+    const emitters: Array<{ store_id: number | null }> =
+      (await client.invoices.findMany({
+        where: { resolution_id: row.id },
+        distinct: ['store_id'],
+        select: { store_id: true },
+      })) ?? [];
+    const stores = new Set(
+      emitters.map((e) => e.store_id).filter((id): id is number => id != null),
+    );
+    if (stores.size === 0) {
+      if (params.scope.sole_store_of_entity) {
+        own_group.push({ row, kind: 'owned', seal: true });
+      } else if (!unassigned) {
+        unassigned = row;
+      }
+      continue;
+    }
+    if (!stores.has(store_id)) continue; // de otra(s) tienda(s)
+    if (stores.size === 1) {
+      own_group.push({ row, kind: 'owned', seal: true });
+    } else {
+      shared_group.push({ row, kind: 'shared', seal: false });
+    }
+  }
+
+  const byOrder = (a: ResolutionCandidate, b: ResolutionCandidate) =>
+    compareResolutionCandidates(a.row, b.row);
+  return {
+    candidates: [...own_group.sort(byOrder), ...shared_group.sort(byOrder)],
+    unassigned,
+  };
+}
+
+/**
+ * ¿El rango DIAN de la fila ya no admite otro consecutivo? Las series internas
+ * nunca se agotan (se amplían solas).
+ */
+export function isResolutionExhausted(
+  row: { range_from: number; range_to: number; current_number: number },
+  document_type: FiscalDocumentType | string,
+): boolean {
+  if (internalSeriesPrefixFor(document_type as FiscalDocumentType) !== null) {
+    return false;
+  }
+  const floor = Number(row.range_from) - 1;
+  const cursor = Math.max(Number(row.current_number), floor);
+  return cursor >= Number(row.range_to);
+}
+
+/**
+ * LA selección por tienda de la resolución activa y vigente. Misma regla y
+ * mismo orden que el generador (vista previa, «en uso»): la primera candidata
+ * que no está agotada; `next` es la que sigue en la fila.
  */
 export async function findStoreActiveResolution(
   client: any,
@@ -321,22 +640,35 @@ export async function findStoreActiveResolution(
     scope: StoreNumberingScope;
   },
 ): Promise<StoreResolutionPick> {
-  const base = activeResolutionWhere(params);
-  const owned = await client.invoice_resolutions.findFirst({
-    where: { ...base, ...storeOwnershipCondition(params.scope.store_id) },
-    orderBy: ACTIVE_RESOLUTION_ORDER_BY,
-  });
-  if (owned) return { row: owned, seal: false, ambiguous: null };
-
-  const legacy = await client.invoice_resolutions.findFirst({
-    where: { ...base, ...LEGACY_UNOWNED_CONDITION },
-    orderBy: ACTIVE_RESOLUTION_ORDER_BY,
-  });
-  if (!legacy) return { row: null, seal: false, ambiguous: null };
-  if (await isLegacySeriesClaimableByStore(client, legacy.id, params.scope)) {
-    return { row: legacy, seal: true, ambiguous: null };
+  const { candidates, unassigned } = await listStoreResolutionCandidates(
+    client,
+    params,
+  );
+  const exhausted: any[] = [];
+  const usable: ResolutionCandidate[] = [];
+  for (const candidate of candidates) {
+    if (isResolutionExhausted(candidate.row, params.document_type)) {
+      exhausted.push(candidate.row);
+    } else {
+      usable.push(candidate);
+    }
   }
-  return { row: null, seal: false, ambiguous: legacy };
+  const first = usable[0];
+  if (first) {
+    return {
+      row: first.row,
+      seal: first.seal,
+      ambiguous: null,
+      next: usable[1]?.row ?? null,
+      exhausted,
+    };
+  }
+  // Ninguna utilizable: la agotada sigue siendo «la elegida» (el generador
+  // rechaza con el detalle); si no hay ninguna, la sin asignar pide asignación.
+  if (exhausted.length > 0) {
+    return { row: exhausted[0], seal: false, ambiguous: null, next: null, exhausted };
+  }
+  return { row: null, seal: false, ambiguous: unassigned, next: null, exhausted };
 }
 
 /**

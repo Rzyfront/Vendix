@@ -139,6 +139,10 @@ import { isMutualAgreementCashInvoice } from '../../payments/order-payment-means
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { consumeApproval } from '../../workflows/gates/approval-gate';
 import { enforceInvoiceVoidApproval } from '../invoice-approval-gate';
+import {
+  releaseDiscardedDocumentNumber,
+  type NumberRecycleReason,
+} from '../utils/invoice-number-recycle.util';
 
 /**
  * Re-export del hallazgo unificado. La definición vive en
@@ -2093,7 +2097,7 @@ export class InvoiceFlowService {
           : invoice.invoice_type === 'export_invoice'
             ? 'sales_invoice'
             : invoice.invoice_type;
-      const { invoice_number, resolution_id } =
+      const assigned_number =
         await this.invoice_number_generator.generateNextNumber({
           document_type,
           accounting_entity_id: invoice.accounting_entity_id,
@@ -2101,11 +2105,27 @@ export class InvoiceFlowService {
           // organización la resolución se elige por la tienda que emite.
           store_id: invoice.store_id,
         });
-      invoice = await this.prisma.invoices.update({
-        where: { id },
-        data: { invoice_number, resolution_id },
-        include: INVOICE_INCLUDE,
-      });
+      const { invoice_number, resolution_id } = assigned_number;
+      try {
+        invoice = await this.prisma.invoices.update({
+          where: { id },
+          data: { invoice_number, resolution_id },
+          include: INVOICE_INCLUDE,
+        });
+      } catch (error) {
+        // R5 · El número quedó confirmado pero el borrador no lo recibió.
+        await this.invoice_number_generator.releaseAfterFailedCreation?.(
+          assigned_number,
+          {
+            organization_id: invoice.organization_id,
+            accounting_entity_id: invoice.accounting_entity_id,
+            store_id: invoice.store_id ?? null,
+            document_type,
+          },
+        );
+        throw error;
+      }
+      await this.invoice_number_generator.linkRecycled?.(assigned_number, id);
       this.logger.log(
         `Invoice #${id} numbered ${invoice_number} at validate (A.1 deferred numbering)`,
       );
@@ -5709,7 +5729,41 @@ export class InvoiceFlowService {
         });
 
     this.logger.log(`Invoice #${id} (${updated.invoice_number}) cancelled`);
-    return updated;
+    // R5 · Nunca salió hacia la DIAN: su número vuelve a la bolsa.
+    return this.releaseDiscardedNumber(invoice, updated, 'cancelled_before_send');
+  }
+
+  /**
+   * R5b · Libera el número de un documento descartado (cancelado sin enviar o
+   * rechazo DEFINITIVO anulado) y se lo quita, en una transacción propia. La
+   * regla vive en `canReleaseDocumentNumber`: jamás un aceptado, pendiente o
+   * desconocido. Nunca hace fallar el descarte: si la liberación falla, el
+   * número queda en el documento (como antes) y se registra en el log.
+   */
+  private async releaseDiscardedNumber<T extends { invoice_number?: string | null }>(
+    before: any,
+    updated: T,
+    reason: NumberRecycleReason,
+  ): Promise<T> {
+    try {
+      const recycle_id = await this.prisma
+        .withoutScope()
+        .$transaction((tx: any) =>
+          releaseDiscardedDocumentNumber(tx, before, reason, {
+            document_survives: true,
+          }),
+        );
+      if (recycle_id == null) return updated;
+      this.logger.log(
+        `Invoice #${before.id}: number ${before.invoice_number} released (${reason}, recycle #${recycle_id})`,
+      );
+      return { ...updated, invoice_number: null };
+    } catch (error) {
+      this.logger.error(
+        `Invoice #${before.id}: could not release ${before.invoice_number} (${reason}): ${(error as Error)?.message ?? error}`,
+      );
+      return updated;
+    }
   }
 
   async void(id: number) {
@@ -5804,7 +5858,10 @@ export class InvoiceFlowService {
         });
 
     this.logger.log(`Invoice #${id} (${updated.invoice_number}) voided`);
-    return updated;
+    // R5 · Rechazo DEFINITIVO que se anula en vez de corregirse: el número
+    // vuelve a la bolsa. Un rechazado que se corrige y reenvía (`send()`)
+    // conserva su número y nunca pasa por aquí.
+    return this.releaseDiscardedNumber(invoice, updated, 'dian_rejected_voided');
   }
 
   getValidTransitions(currentStatus: string): InvoiceStatus[] {

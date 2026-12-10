@@ -882,6 +882,7 @@ model organizations {
   @@index([fiscal_scope])
   @@index([mode])
   @@index([is_partner])
+  invoice_number_recycles invoice_number_recycles[]
 }
 
 model operating_scope_audit_log {
@@ -1412,6 +1413,7 @@ model stores {
   payment_assistant_ai_usage             payment_assistant_ai_usage[]
   payment_ai_analyses                    payment_ai_analyses[]
   payment_receipt_fingerprints           payment_receipt_fingerprints[]
+  invoice_number_recycles invoice_number_recycles[]
 }
 
 model store_settings {
@@ -8947,6 +8949,7 @@ model invoice_resolutions {
   // Prisma lo llamaría `invoice_resolutions_technical_key_fingerprint_idx` y
   // cada `migrate dev` posterior detectaría drift contra un índice que ya existe.
   @@index([technical_key_fingerprint], map: "idx_invoice_resolutions_technical_key_fingerprint")
+  number_recycles invoice_number_recycles[]
 }
 
 /// F8 · Establecimientos (tiendas) que emiten con una resolución en modo
@@ -8957,6 +8960,50 @@ model invoice_resolutions {
 /// que ya facturaban con ella). En modo STORE no se usa.
 /// FKs `ON DELETE RESTRICT`: ni la resolución ni la tienda se borran con una
 /// asignación viva (borrar la tienda responde `STORE_HAS_ASSIGNED_RESOLUTION`).
+/// R5 · Consecutivos LIBERADOS para reutilizar (numeración por tienda, 2026-12-10).
+///
+/// Un número se libera solo cuando el documento que lo tenía se descarta del
+/// todo sin haber sido aceptado por la DIAN: fallo interno al crear el documento
+/// después de tomar el número, borrador descartado/anulado sin enviar, o rechazo
+/// DEFINITIVO de la DIAN que se anula en vez de corregirse. Nunca: aceptado,
+/// pendiente/desconocido o rechazado que todavía se corrige y reenvía con el
+/// mismo número.
+///
+/// El generador toma el más bajo disponible de la resolución (bajo el candado de
+/// la resolución) antes de mover el cursor. `reused_at` NULL = disponible.
+///
+/// El índice único PARCIAL `invoice_number_recycles_available_key`
+/// `(resolution_id, number) WHERE reused_at IS NULL` vive solo en SQL
+/// (migración 20270307090200): Prisma no soporta índices parciales. Un
+/// `migrate dev` generado puede proponer su DROP; rechazarlo.
+model invoice_number_recycles {
+  id                    Int                       @id @default(autoincrement())
+  organization_id       Int
+  accounting_entity_id  Int
+  store_id              Int?
+  resolution_id         Int
+  document_type         fiscal_document_type_enum
+  prefix                String                    @db.VarChar(10)
+  number                Int
+  /// `document_creation_failed`, `draft_deleted`, `cancelled_before_send`,
+  /// `dian_rejected_voided`.
+  reason                String                    @db.VarChar(40)
+  source_document_id    Int?
+  released_at           DateTime                  @default(now()) @db.Timestamp(6)
+  reused_at             DateTime?                 @db.Timestamp(6)
+  reused_by_document_id Int?
+  created_at            DateTime                  @default(now()) @db.Timestamp(6)
+
+  organization      organizations       @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_recycles_organization_fkey")
+  accounting_entity accounting_entities @relation(fields: [accounting_entity_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_recycles_accounting_entity_fkey")
+  store             stores?             @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_recycles_store_fkey")
+  resolution        invoice_resolutions @relation(fields: [resolution_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_recycles_resolution_fkey")
+
+  @@index([resolution_id, reused_at, number], map: "idx_invoice_number_recycles_resolution_available")
+  @@index([organization_id, accounting_entity_id], map: "idx_invoice_number_recycles_org_entity")
+  @@index([store_id], map: "idx_invoice_number_recycles_store")
+}
+
 model invoice_resolution_establishments {
   id                    Int       @id @default(autoincrement())
   invoice_resolution_id Int
@@ -9175,6 +9222,7 @@ model accounting_entities {
   @@index([organization_id, fiscal_scope], map: "accounting_entities_organization_fiscal_scope_idx")
   @@index([store_id], map: "accounting_entities_store_id_idx")
   @@index([organization_id, is_active], map: "accounting_entities_organization_active_idx")
+  invoice_number_recycles invoice_number_recycles[]
 }
 
 /// @prisma-ignore: per-entity uniqueness via partial unique indexes (see migration 20260511170000_chart_of_accounts_per_entity_uniqueness)

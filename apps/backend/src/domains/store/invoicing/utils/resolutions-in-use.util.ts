@@ -125,12 +125,57 @@ export interface ResolutionInUse {
   /** Tienda dueña de la serie (o la que la abriría). `null` = sin tienda. */
   store_id: number | null;
   store_name: string | null;
+  /**
+   * R4b · Números que le quedan al rango DIAN (`null` en series internas, que
+   * se amplían solas, o sin fila).
+   */
+  remaining: number | null;
+  /** R4b · Porcentaje del rango ya usado (0-100, un decimal). */
+  percent_used: number | null;
+  /**
+   * R4b · La siguiente resolución en la fila: la que el generador usará cuando
+   * esta se agote o venza (mismo orden, R3). `null` = no hay siguiente.
+   */
+  next_resolution: {
+    resolution_id: number;
+    prefix: string | null;
+    resolution_number: string | null;
+    valid_to: string | null;
+  } | null;
 }
 
 export interface ResolutionsInUseResponse {
   accounting_entity_id: number;
   items: ResolutionInUse[];
 }
+
+/** R4b · Restante y % usado de un rango DIAN (`null` en series internas). */
+const rangeUsageOf = (
+  row: { range_from: number; range_to: number; current_number: number },
+  is_internal_series: boolean,
+): { remaining: number | null; percent_used: number | null } => {
+  if (is_internal_series) return { remaining: null, percent_used: null };
+  const from = Number(row.range_from);
+  const to = Number(row.range_to);
+  const total = to - from + 1;
+  if (!(total > 0)) return { remaining: null, percent_used: null };
+  const cursor = Math.max(Number(row.current_number), from - 1);
+  const used = Math.min(total, Math.max(0, cursor - (from - 1)));
+  return {
+    remaining: total - used,
+    percent_used: Math.round((used / total) * 1000) / 10,
+  };
+};
+
+const nextResolutionOf = (row: any | null | undefined) =>
+  row
+    ? {
+        resolution_id: row.id,
+        prefix: row.prefix ?? null,
+        resolution_number: row.resolution_number ?? null,
+        valid_to: row.valid_to ? new Date(row.valid_to).toISOString() : null,
+      }
+    : null;
 
 const nextNumberOf = (row: {
   prefix: string | null;
@@ -217,6 +262,9 @@ export async function buildResolutionsInUse(
       active_count,
       single_active_enforced,
       exhausted: false,
+      remaining: null,
+      percent_used: null,
+      next_resolution: null,
     };
     const none: ResolutionInUse = {
       ...base,
@@ -241,6 +289,7 @@ export async function buildResolutionsInUse(
 
     const resolution_id = restricted ? params.sales_invoice_resolution_id : null;
     let row: any = null;
+    let next_row: any = null;
     if (scope) {
       const pick = await findStoreActiveResolution(client, {
         accounting_entity_id,
@@ -254,6 +303,7 @@ export async function buildResolutionsInUse(
         continue;
       }
       row = pick.row;
+      next_row = pick.next ?? null;
     } else {
       row = await findActiveResolution(client, {
         accounting_entity_id,
@@ -278,6 +328,8 @@ export async function buildResolutionsInUse(
           Number(row.current_number) >= Number(row.range_to),
         store_id: owner,
         store_name: await storeNameOf(owner),
+        ...rangeUsageOf(row, is_internal_series),
+        next_resolution: nextResolutionOf(next_row),
       });
       continue;
     }

@@ -19,9 +19,25 @@
 --            28→74 y 34→114 (org 49, Gorrero), 32→115 (org 89).
 --            Excluye la plataforma (org 1: 9, 10, 12, 16, 40, 41), que factura
 --            en subscription_invoices. Las ambiguas no se tocan: RAISE NOTICE.
+--            Sella también series ARCHIVADAS (no filtra archived_at): es
+--            propiedad, no reactivación —no reabre nada— y el conteo «esperadas
+--            7» las incluye.
 --   Paso 4 · solo lectura: verifica que la #37 (NDVS) siga en la tienda 122.
+--   Paso 5 · Series sin tienda con asignación en invoice_resolution_establishments:
+--            · asignadas a UNA sola tienda (de la misma organización) y que
+--              ninguna otra tienda usó → UPDATE store_id = esa tienda;
+--            · asignadas a VARIAS tiendas → NO se tocan: quedan como rango
+--              COMPARTIDO (cada tienda asignada la consume hasta agotarla, con
+--              candado por resolución + CAS en el generador) y se listan con
+--              RAISE NOTICE para revisarlas en el panel.
+--            Conteo: la migración imprime cuántas selló y cuántas quedaron
+--            multi-asignadas. No verificado contra prod en esta corrección (sin
+--            acceso autorizado a prod); el flujo de alta F8 permitía asignar
+--            una resolución a varias tiendas, así que pueden existir.
+--            Excluye la plataforma (org 1).
 -- Destructive operations: ninguna (sin DELETE, sin DROP, sin TRUNCATE).
 -- FK/cascade risk: ninguno (solo UPDATE de store_id / is_active e INSERT).
+--   No toca índices (los de contabilidad los borró 20270306090100).
 -- Guards: cada paso actúa solo si la fila está EXACTAMENTE en el estado
 --   esperado (organización, entidad, tipo, prefijo, store_id NULL, ninguna
 --   factura de otra tienda); si no, no hace nada y deja RAISE NOTICE.
@@ -121,10 +137,13 @@ BEGIN
   GET DIAGNOSTICS n = ROW_COUNT;
   RAISE NOTICE 'numeracion-por-tienda: % serie(s) sin tienda selladas a su tienda (esperadas 7 en prod)', n;
 
+  -- Las que tienen asignación las resuelve (o lista) el Paso 5.
   FOR r IN
     SELECT ir."id", ir."organization_id", ir."accounting_entity_id", ir."document_type", ir."prefix"
       FROM "invoice_resolutions" ir
      WHERE ir."store_id" IS NULL AND ir."organization_id" <> 1
+       AND NOT EXISTS (SELECT 1 FROM "invoice_resolution_establishments" e
+                        WHERE e."invoice_resolution_id" = ir."id")
      ORDER BY ir."id"
   LOOP
     RAISE NOTICE 'numeracion-por-tienda: serie % (org %, entidad %, % %) sigue sin tienda: ambigua, revisar a mano',
@@ -139,4 +158,47 @@ BEGIN
                   WHERE "id" = 37 AND "organization_id" = 94 AND "store_id" = 122) THEN
     RAISE NOTICE 'numeracion-por-tienda: la #37 no está sellada a la tienda 122; revisar a mano';
   END IF;
+END $$;
+
+-- Paso 5 · Series sin tienda con asignación: sellar las de asignación ÚNICA y
+-- listar las multi-asignadas (quedan compartidas, ver header).
+DO $$
+DECLARE
+  n integer;
+  m integer;
+  r record;
+BEGIN
+  UPDATE "invoice_resolutions" ir
+     SET "store_id" = one."store_id", "updated_at" = now()
+    FROM (SELECT e."invoice_resolution_id", MIN(e."store_id") AS "store_id"
+            FROM "invoice_resolution_establishments" e
+           GROUP BY e."invoice_resolution_id"
+          HAVING COUNT(DISTINCT e."store_id") = 1) one
+    JOIN "stores" s ON s."id" = one."store_id"
+   WHERE ir."id" = one."invoice_resolution_id"
+     AND ir."store_id" IS NULL
+     AND ir."organization_id" <> 1
+     AND s."organization_id" = ir."organization_id"
+     AND NOT EXISTS (SELECT 1 FROM "invoices" i
+                      WHERE i."resolution_id" = ir."id"
+                        AND i."store_id" <> one."store_id");
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE 'numeracion-por-tienda: % serie(s) sin tienda con asignación única selladas a su tienda', n;
+
+  m := 0;
+  FOR r IN
+    SELECT ir."id", ir."organization_id", ir."accounting_entity_id", ir."document_type", ir."prefix",
+           string_agg(DISTINCT e."store_id"::text, ',' ORDER BY e."store_id"::text) AS "stores"
+      FROM "invoice_resolutions" ir
+      JOIN "invoice_resolution_establishments" e ON e."invoice_resolution_id" = ir."id"
+     WHERE ir."store_id" IS NULL AND ir."organization_id" <> 1
+     GROUP BY ir."id", ir."organization_id", ir."accounting_entity_id", ir."document_type", ir."prefix"
+    HAVING COUNT(DISTINCT e."store_id") > 1
+     ORDER BY ir."id"
+  LOOP
+    m := m + 1;
+    RAISE NOTICE 'numeracion-por-tienda: serie % (org %, entidad %, % %) asignada a varias tiendas (%): queda COMPARTIDA',
+      r."id", r."organization_id", r."accounting_entity_id", r."document_type", r."prefix", r."stores";
+  END LOOP;
+  RAISE NOTICE 'numeracion-por-tienda: % serie(s) multi-asignadas (compartidas)', m;
 END $$;

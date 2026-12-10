@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { RequestContextService } from '../../../../common/context/request-context.service';
@@ -13,13 +14,27 @@ import {
   TECHNICAL_KEY_LENGTHS_LABEL,
 } from '../fiscal-document-requirements';
 import {
-  findStoreActiveResolution,
+  ACTIVE_RESOLUTION_ORDER_BY,
   findStoreDormantInternalSeries,
+  listStoreResolutionCandidates,
+  lockResolutionRow,
   lockResolutionSeries,
   pickInternalSeriesPrefix,
   resolveStoreNumberingScope,
+  storeOwnershipCondition,
+  type ResolutionCandidate,
   type StoreNumberingScope,
 } from './resolution-selection.util';
+import {
+  linkRecycledNumber,
+  releaseInvoiceNumber,
+  restoreRecycledNumber,
+  takeRecycledNumber,
+} from './invoice-number-recycle.util';
+import {
+  RESOLUTION_THRESHOLD_EVENT,
+  type ResolutionThresholdNotice,
+} from './resolution-threshold-notice';
 import { RANGE_BOUND } from '../resolutions/dto/create-resolution.dto';
 import {
   buildEstablishmentResolutionMissing,
@@ -46,6 +61,134 @@ type GenerateNextNumberOptions =
       organization_id?: number;
       store_id?: number | null;
     };
+
+/** Lo que devuelve el generador. */
+export interface GeneratedNumber {
+  invoice_number: string;
+  resolution_id: number;
+  /** R5 · Registro de `invoice_number_recycles` si el número es reutilizado. */
+  recycle_id?: number | null;
+}
+
+/** Por qué se saltó una candidata (R1). */
+export type SkipReason =
+  | 'exhausted'
+  | 'expired'
+  | 'inactive'
+  | 'technical_key';
+
+export interface SkippedCandidate {
+  row: any;
+  reason: SkipReason;
+  technical_key_length?: number;
+}
+
+interface AllocationOutcome {
+  /** Fila usada, con el cursor ya movido (si no fue un reciclado). */
+  row: any;
+  number: number;
+  recycle_id: number | null;
+  /** Cursor antes de asignar; `null` si el número fue reciclado. */
+  cursor_before: number | null;
+  /** Siguiente candidata en la fila (R4: el aviso la nombra). */
+  next: any | null;
+  /** Tienda que emitió (el aviso va a ella aunque la fila sea compartida). */
+  emitting_store_id?: number | null;
+}
+
+/** Máximo de consecutivos ya usados que se saltan en una asignación (R2). */
+export const MAX_TAKEN_NUMBER_SKIPS = 25;
+
+/**
+ * R4 · Umbrales de aviso. Mismos valores que el job diario
+ * (`RESOLUTION_LOW_PERCENT`, `RESOLUTION_EXPIRY_ALERT_DAYS` en
+ * `jobs/fiscal-alerts.job.ts`); aquí el aviso sale en el momento en que una
+ * emisión cruza el umbral.
+ */
+export const RESOLUTION_LOW_RANGE_ALERT_PERCENT = 10;
+export const RESOLUTION_EXPIRY_ALERT_DAYS_AHEAD = 30;
+
+export {
+  RESOLUTION_THRESHOLD_EVENT,
+  type ResolutionThresholdNotice,
+} from './resolution-threshold-notice';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Motivo por el que una fila releída tras el candado ya no sirve. */
+export function unusableReason(row: any, now: Date): SkipReason | null {
+  if (!row || !row.is_active || row.archived_at) return 'inactive';
+  if (
+    new Date(row.valid_to).getTime() < now.getTime() ||
+    new Date(row.valid_from).getTime() > now.getTime()
+  ) {
+    return 'expired';
+  }
+  return null;
+}
+
+/**
+ * R4a · Umbrales que cruzó ESTA asignación. Rango bajo: solo la emisión que
+ * pasa de > 10 % a ≤ 10 % restante (una sola vez por resolución). Vencimiento:
+ * dentro de los 30 días; el listener deduplica por `threshold_key`. Solo rangos
+ * DIAN (las series internas no se agotan ni vencen en la práctica).
+ */
+export function thresholdNoticesFor(
+  outcome: Pick<
+    AllocationOutcome,
+    'row' | 'number' | 'cursor_before' | 'next' | 'emitting_store_id'
+  >,
+  document_type: FiscalDocumentType,
+  now: Date,
+): ResolutionThresholdNotice[] {
+  if (internalSeriesPrefixFor(document_type) !== null) return [];
+  const row = outcome.row;
+  const total = Number(row.range_to) - Number(row.range_from) + 1;
+  if (!(total > 0)) return [];
+  const remaining = Math.max(0, Number(row.range_to) - outcome.number);
+  const percent_remaining = Math.round((remaining / total) * 1000) / 10;
+  const days_left = Math.ceil((new Date(row.valid_to).getTime() - now.getTime()) / DAY_MS);
+  const base = {
+    store_id: outcome.emitting_store_id ?? row.store_id ?? null,
+    resolution_id: row.id,
+    document_type,
+    prefix: row.prefix ?? null,
+    resolution_number: row.resolution_number ?? null,
+    range_from: Number(row.range_from),
+    range_to: Number(row.range_to),
+    remaining,
+    percent_remaining,
+    valid_to: new Date(row.valid_to).toISOString(),
+    days_left,
+    next: outcome.next
+      ? {
+          resolution_id: outcome.next.id,
+          prefix: outcome.next.prefix ?? null,
+          resolution_number: outcome.next.resolution_number ?? null,
+        }
+      : null,
+  };
+  const notices: ResolutionThresholdNotice[] = [];
+  const threshold = (total * RESOLUTION_LOW_RANGE_ALERT_PERCENT) / 100;
+  if (outcome.cursor_before != null) {
+    const remaining_before = Number(row.range_to) - outcome.cursor_before;
+    if (remaining_before > threshold && remaining <= threshold) {
+      notices.push({
+        ...base,
+        kind: 'low_range',
+        threshold_key: `resolution:${row.id}:low_range:${RESOLUTION_LOW_RANGE_ALERT_PERCENT}`,
+      });
+    }
+  }
+  if (days_left <= RESOLUTION_EXPIRY_ALERT_DAYS_AHEAD) {
+    notices.push({
+      ...base,
+      kind: 'expiring',
+      threshold_key: `resolution:${row.id}:expiring:${base.valid_to.slice(0, 10)}`,
+    });
+  }
+  return notices;
+}
 
 /**
  * `range_to` con el que se ABRE una serie interna. Es deliberadamente holgado:
@@ -115,24 +258,39 @@ export class InvoiceNumberGenerator {
     // `sales_invoice` más abajo: sin esto la puerta valida una columna y la
     // emisión hashea otra.
     private readonly technicalKeyVault: TechnicalKeyVaultService,
+    // R4 · Avisos de umbral tras el commit. Opcional: sin emisor (tests o
+    // contextos sin EventEmitterModule) la numeración no cambia.
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   /**
-   * Atomically generates the next invoice number within the active resolution.
-   * Uses a database-level atomic increment to prevent race conditions.
+   * Asigna el siguiente consecutivo de la tienda para el tipo de documento.
+   *
+   * R1 · Recorre las candidatas activas y vigentes de la tienda en el orden
+   * único (R3, `ACTIVE_RESOLUTION_ORDER_BY`): una agotada, vencida, inactiva o
+   * (solo `sales_invoice`) con ClTec inutilizable se SALTA y se registra en el
+   * log, sin borrarla ni desactivarla y sin mover su cursor; se usa la
+   * siguiente en la MISMA transacción. Bucle acotado al número de candidatas.
+   *
+   * R2 · Candados en el orden único tienda → entidad → resolución. El de la
+   * resolución serializa una fila heredada que consumen varias tiendas; tras
+   * tomarlo se relee la fila y el cursor se mueve con CAS (`where
+   * current_number = leído`): si no coincide, error de contención sin
+   * reintentar a ciegas ni quemar números.
+   *
+   * R5 · Antes de mover el cursor se reutiliza el número liberado más bajo de
+   * esa resolución.
+   *
+   * R4 · Tras el COMMIT (nunca dentro de la transacción) avisa si la resolución
+   * cruzó el umbral de rango bajo o de vencimiento; el aviso nunca bloquea.
    */
-  async generateNextNumber(resolution_id?: number): Promise<{
-    invoice_number: string;
-    resolution_id: number;
-  }>;
-  async generateNextNumber(options?: GenerateNextNumberOptions): Promise<{
-    invoice_number: string;
-    resolution_id: number;
-  }>;
-  async generateNextNumber(options?: GenerateNextNumberOptions): Promise<{
-    invoice_number: string;
-    resolution_id: number;
-  }> {
+  async generateNextNumber(resolution_id?: number): Promise<GeneratedNumber>;
+  async generateNextNumber(
+    options?: GenerateNextNumberOptions,
+  ): Promise<GeneratedNumber>;
+  async generateNextNumber(
+    options?: GenerateNextNumberOptions,
+  ): Promise<GeneratedNumber> {
     const normalized =
       typeof options === 'number'
         ? { resolution_id: options }
@@ -156,256 +314,517 @@ export class InvoiceNumberGenerator {
         })
       ).id;
 
+    const now = new Date();
     const client = this.prisma.withoutScope();
-    const updated = await client.$transaction(async (tx: any) => {
-      // POR TIENDA (regla de Rafael): la tienda que emite solo numera con SUS
-      // series, en los dos modos fiscales. Sin tienda atribuible (entidad de
-      // organización y emisión sin tienda) no hay serie que usar.
-      const scope = await resolveStoreNumberingScope(tx, {
-        accounting_entity_id,
-        store_id,
-      });
-      if (!scope) {
-        throw await buildEstablishmentResolutionMissing(tx, {
-          store_id: null,
-          document_type,
-        });
-      }
-
-      // Candado por (entidad, tipo, TIENDA): coherente con la selección; dos
-      // tiendas de la misma entidad no se serializan entre sí.
-      await lockResolutionSeries(tx, {
-        accounting_entity_id,
-        document_type,
-        store_id: scope.store_id,
-      });
-
-      const pick = await findStoreActiveResolution(tx, {
-        accounting_entity_id,
-        document_type,
-        now: new Date(),
-        resolution_id: normalized.resolution_id,
-        scope,
-      });
-
-      if (pick.ambiguous) {
-        throw this.ambiguousLegacySeries(pick.ambiguous, document_type, scope);
-      }
-
-      let assigned = pick.row;
-      if (assigned && pick.seal) {
-        assigned = await this.sealToStore(tx, assigned, scope);
-      }
-
-      // Modo ORGANIZATION y tipo con rango DIAN: la organización tiene que
-      // crearle a la tienda su propia resolución. Nunca la de otra tienda.
-      if (
-        !assigned &&
-        scope.organization_entity &&
-        isEstablishmentDocumentType(document_type)
-      ) {
-        throw await buildEstablishmentResolutionMissing(tx, {
-          store_id: scope.store_id,
-          document_type,
-        });
-      }
-
-      const resolution =
-        assigned ??
-        (await this.provisionInternalSeries(tx, {
+    const outcome: AllocationOutcome = await client.$transaction(
+      async (tx: any) => {
+        // POR TIENDA (regla de Rafael): la tienda que emite solo numera con
+        // SUS series (propias o compartidas con ella). Sin tienda atribuible no
+        // hay serie que usar.
+        const scope = await resolveStoreNumberingScope(tx, {
           accounting_entity_id,
-          organization_id,
-          document_type,
-          scope,
-          // Si el llamador nombró una resolución concreta y no apareció, el
-          // problema es ESA fila —borrada, inactiva o vencida—, no la ausencia
-          // de serie. Fabricar otra ignoraría en silencio lo que pidió.
-          requested_resolution_id: normalized.resolution_id,
-        }));
-
-      if (!resolution) {
-        const { label } = requirementsFor(document_type);
-        throw new VendixHttpException(
-          ErrorCodes.FISCAL_RESOLUTION_MISSING,
-          `No hay una resolución de numeración vigente para «${label}». ` +
-            'Este documento se numera contra una Autorización de Numeración de la DIAN, así que su rango no se puede ' +
-            'crear ni ampliar automáticamente: solicítala en MUISCA y regístrala en Facturación → Resoluciones. ' +
-            'No se asignó numeración.',
-          { document_type, document_label: label, accounting_entity_id },
-        );
-      }
-
-      // PRECONDICIÓN DE LA FACTURA DE VENTA — clave técnica utilizable.
-      //
-      // ESTE es el punto exacto donde todavía no se ha gastado nada: el lock ya
-      // serializa la asignación y el `updateMany` de abajo aún no ha movido
-      // `current_number`. Un consecutivo autorizado es irrecuperable, así que
-      // cualquier condición que vaya a hacer que la DIAN rechace el documento
-      // tiene que fallar ANTES de consumirlo.
-      //
-      // Solo `sales_invoice`: su CUFE lleva la ClTec como 14º campo del hash. En
-      // los demás tipos ese campo es el Software-PIN (ver
-      // `fiscal-document-requirements.ts`), y exigirles ClTec bloquearía notas y
-      // documentos equivalentes que legítimamente no la tienen.
-      //
-      // El caso real: una ClTec de 38 caracteres guardada sin que nadie mirara
-      // su forma. El XML salió perfecto —la ClTec no viaja en él—, la DIAN
-      // recomputó el CUFE con la verdadera y respondió «Valor del CUFE no está
-      // calculado correctamente». El número ya estaba quemado.
-      //
-      // Se valida por la BÓVEDA, no por la columna plana. La ClTec vive en tres
-      // columnas y `reveal()` PREFIERE la cifrada; leer aquí `technical_key` a
-      // secas comprobaba la forma de una clave que puede no ser la que después
-      // se hashea. Una fila con la plana corregida y la cifrada rancia pasaba
-      // esta puerta con 40 hex impecables y firmaba el CUFE con la vieja — el
-      // mismo rechazo por «CUFE mal calculado», sólo que ahora con un validador
-      // dando el visto bueno. Validar exactamente lo que se va a hashear es la
-      // única versión de esta comprobación que sirve para algo.
-      if (document_type === 'sales_invoice') {
-        const technical_key = normalizeTechnicalKey(
-          this.technicalKeyVault.reveal(resolution),
-        );
-        if (!isWellFormedTechnicalKey(technical_key)) {
-          throw new VendixHttpException(
-            ErrorCodes.INVOICING_RESOLUTION_011,
-            `La resolución ${resolution.prefix}${resolution.resolution_number} no tiene una clave técnica (ClTec) utilizable: ` +
-              `${technical_key.length === 0 ? 'está vacía' : `tiene ${technical_key.length} caracteres`} y la DIAN la emite de ` +
-              `${TECHNICAL_KEY_LENGTHS_LABEL} en hexadecimal. Corrígela en Facturación → Resoluciones copiándola del PDF de la Autorización ` +
-              'de Numeración antes de emitir: con una clave equivocada la DIAN rechaza la factura por CUFE mal calculado y el ' +
-              'consecutivo autorizado que gasta no se recupera. No se asignó numeración.',
-            {
-              resolution_id: resolution.id,
-              document_type,
-              technical_key_length: technical_key.length,
-              expected_lengths: [...TECHNICAL_KEY_LENGTHS],
-            },
-          );
+          store_id,
+        });
+        if (!scope) {
+          throw await buildEstablishmentResolutionMissing(tx, {
+            store_id: null,
+            document_type,
+          });
         }
-      }
 
-      // The cursor must never sit below the authorized floor. A blind
-      // `increment: 1` on a resolution whose `current_number` drifted to 0 emits
-      // numbers starting at 1 — outside the range the DIAN authorized — and the
-      // DIAN rejects every single one of them. Flooring here (under the advisory
-      // lock that already serializes allocation) makes the first number of a
-      // pristine or drifted resolution be exactly `range_from`.
-      const floor = resolution.range_from - 1;
-      const cursor =
-        resolution.current_number < floor ? floor : resolution.current_number;
-
-      if (cursor !== resolution.current_number) {
-        this.logger.warn(
-          `Resolution #${resolution.id} cursor ${resolution.current_number} was below its authorized floor ${floor}; ` +
-            `allocating from ${resolution.range_from} instead of emitting out-of-range numbering`,
-        );
-      }
-
-      const allocate = (ceiling: number) =>
-        tx.invoice_resolutions.updateMany({
-          where: {
-            id: resolution.id,
-            current_number: { lt: ceiling },
-          },
-          // Absolute assignment rather than `increment`, because the floored value
-          // is what must land. Safe under the advisory lock: no concurrent
-          // allocation can slip between the read and this write.
-          data: {
-            current_number: cursor + 1,
-          },
+        // 1 · Candado de la TIENDA.
+        await lockResolutionSeries(tx, {
+          accounting_entity_id,
+          document_type,
+          store_id: scope.store_id,
         });
 
-      let result = await allocate(resolution.range_to);
-
-      // AGOTAR UNA SERIE INTERNA NO PUEDE BLOQUEAR.
-      //
-      // Un rango DIAN agotado SÍ tiene que parar en seco: seguir numerando fuera
-      // de él produce documentos que la DIAN rechaza uno por uno. Pero el rango
-      // de una nota lo pusimos nosotros —el comerciante nunca lo pidió, ni pudo
-      // dimensionarlo—, así que dejar que impida corregir una factura es un
-      // bloqueo autoinfligido sin nada detrás que lo justifique.
-      //
-      // Se amplía y se reintenta UNA vez. Un segundo fallo ya no es agotamiento
-      // —el techo acaba de subir— sino contención o una fila corrupta, y taparlo
-      // con un bucle escondería el defecto real detrás de numeración quemada.
-      const extendable = internalSeriesPrefixFor(document_type) !== null;
-
-      // El techo VIGENTE, que deja de ser `resolution.range_to` en cuanto se
-      // amplía. Se lleva aparte porque si el reintento tampoco asigna, el error
-      // de abajo tiene que decir contra qué rango se midió: reportar el viejo
-      // describiría un agotamiento que ya no existe y mandaría a quien lea la
-      // traza a ampliar un rango que acaba de crecer.
-      let ceiling = resolution.range_to;
-
-      if (result.count !== 1 && extendable) {
-        const extended_to = Math.min(
-          ceiling + INTERNAL_SERIES_BLOCK,
-          RANGE_BOUND,
-        );
-
-        if (extended_to > ceiling) {
-          await tx.invoice_resolutions.update({
-            where: { id: resolution.id },
-            data: { range_to: extended_to },
-          });
-
-          this.logger.log(
-            `Internal series #${resolution.id} (${document_type}) exhausted at ${ceiling}; ` +
-              `extended to ${extended_to} instead of blocking`,
-          );
-
-          ceiling = extended_to;
-          result = await allocate(ceiling);
-        }
-      }
-
-      if (result.count !== 1) {
-        const { label } = requirementsFor(document_type);
-        throw new VendixHttpException(
-          ErrorCodes.FISCAL_RESOLUTION_EXHAUSTED,
-          extendable
-            ? `La serie interna de «${label}» (${resolution.prefix}) no admitió el siguiente consecutivo ni después de ampliarla. ` +
-                'No se asignó numeración.'
-            : `La resolución ${resolution.prefix}${resolution.resolution_number} agotó su rango autorizado ` +
-                `(${resolution.range_from}-${ceiling}). Solicita un rango nuevo en MUISCA y regístralo en ` +
-                'Facturación → Resoluciones: numerar fuera del rango autorizado hace que la DIAN rechace el documento. ' +
-                'No se asignó numeración.',
+        const { candidates, unassigned } = await listStoreResolutionCandidates(
+          tx,
           {
-            resolution_id: resolution.id,
+            accounting_entity_id,
             document_type,
-            document_label: label,
-            range_from: resolution.range_from,
-            range_to: ceiling,
+            now,
+            resolution_id: normalized.resolution_id,
+            scope,
           },
         );
-      }
 
-      return tx.invoice_resolutions.findUnique({
-        where: { id: resolution.id },
-      });
-    });
+        const skipped: SkippedCandidate[] = [];
+        for (let i = 0; i < candidates.length; i++) {
+          const candidate = candidates[i];
+          const allocated = await this.tryCandidate(tx, {
+            candidate,
+            document_type,
+            accounting_entity_id,
+            scope,
+            now,
+            skipped,
+          });
+          if (allocated) {
+            return {
+              ...allocated,
+              next: candidates[i + 1]?.row ?? null,
+              emitting_store_id: scope.store_id,
+            };
+          }
+        }
 
-    if (!updated) {
-      // Defensivo: la fila acaba de aceptar el `updateMany` dentro de la misma
-      // transacción, así que llegar aquí significa que desapareció entre medias.
-      throw new VendixHttpException(
-        ErrorCodes.FISCAL_RESOLUTION_MISSING,
-        `La resolución de «${requirementsFor(document_type).label}» dejó de existir mientras se le asignaba el ` +
-          'consecutivo. No se asignó numeración; vuelve a intentarlo.',
-        { document_type },
-      );
-    }
+        if (candidates.length === 0 && unassigned) {
+          throw this.ambiguousLegacySeries(unassigned, document_type, scope);
+        }
 
-    const next_number = updated.current_number;
-    const invoice_number = `${updated.prefix}${next_number}`;
+        // Modo ORGANIZATION y tipo con rango DIAN: la organización tiene que
+        // asignarle a la tienda su resolución. Nunca la de otra tienda.
+        if (
+          candidates.length === 0 &&
+          scope.organization_entity &&
+          isEstablishmentDocumentType(document_type)
+        ) {
+          throw await buildEstablishmentResolutionMissing(tx, {
+            store_id: scope.store_id,
+            document_type,
+          });
+        }
 
-    this.logger.log(
-      `Generated ${document_type} number: ${invoice_number} (resolution #${updated.id})`,
+        const extendable = internalSeriesPrefixFor(document_type) !== null;
+        if (extendable) {
+          // 2 · (solo al abrir/reactivar) candado de la ENTIDAD, dentro de
+          // `provisionInternalSeries`; 3 · candado de la resolución en
+          // `tryCandidate`.
+          const provisioned = await this.provisionInternalSeries(tx, {
+            accounting_entity_id,
+            organization_id,
+            document_type,
+            scope,
+            // Si el llamador nombró una resolución concreta y no apareció, el
+            // problema es ESA fila —borrada, inactiva o vencida—, no la
+            // ausencia de serie. Fabricar otra ignoraría lo que pidió.
+            requested_resolution_id: normalized.resolution_id,
+          });
+          if (provisioned) {
+            const allocated = await this.tryCandidate(tx, {
+              candidate: { row: provisioned, kind: 'owned', seal: false },
+              document_type,
+              accounting_entity_id,
+              scope,
+              now,
+              skipped,
+            });
+            if (allocated) {
+              return { ...allocated, next: null, emitting_store_id: scope.store_id };
+            }
+          }
+        }
+
+        throw await this.noUsableResolution(tx, {
+          document_type,
+          accounting_entity_id,
+          scope,
+          now,
+          skipped,
+          unassigned,
+        });
+      },
     );
+
+    const invoice_number = `${outcome.row.prefix ?? ''}${outcome.number}`;
+    this.logger.log(
+      `Generated ${document_type} number: ${invoice_number} (resolution #${outcome.row.id}` +
+        `${outcome.recycle_id != null ? `, recycled #${outcome.recycle_id}` : ''})`,
+    );
+
+    // R4 · Después del commit y sin bloquear.
+    this.emitThresholdNotices(outcome, document_type, now);
 
     return {
       invoice_number,
-      resolution_id: updated.id,
+      resolution_id: outcome.row.id,
+      recycle_id: outcome.recycle_id,
     };
+  }
+
+  /**
+   * Intenta numerar con UNA candidata. `null` = se saltó (queda en `skipped`
+   * con su motivo) sin mover ningún cursor. Lanza solo por contención (CAS).
+   */
+  private async tryCandidate(
+    tx: any,
+    params: {
+      candidate: ResolutionCandidate;
+      document_type: FiscalDocumentType;
+      accounting_entity_id: number;
+      scope: StoreNumberingScope;
+      now: Date;
+      skipped: SkippedCandidate[];
+    },
+  ): Promise<Omit<AllocationOutcome, 'next'> | null> {
+    const { candidate, document_type, scope, now, skipped } = params;
+
+    // 3 · Candado de la RESOLUCIÓN y relectura DESPUÉS del candado: la fila que
+    // listó la selección pudo cambiar (otra tienda la consumió o la agotó).
+    await lockResolutionRow(tx, candidate.row.id);
+    const fresh = await tx.invoice_resolutions.findUnique({
+      where: { id: candidate.row.id },
+    });
+
+    const unusable = unusableReason(fresh, now);
+    if (unusable) {
+      skipped.push({ row: fresh ?? candidate.row, reason: unusable });
+      this.logger.warn(
+        `Resolution #${candidate.row.id} (${document_type}) skipped for store ${scope.store_id}: ${unusable}`,
+      );
+      return null;
+    }
+
+    // PRECONDICIÓN DE LA FACTURA DE VENTA — clave técnica utilizable.
+    //
+    // ESTE es el punto exacto donde todavía no se ha gastado nada. Un
+    // consecutivo autorizado es irrecuperable ante la DIAN si el CUFE sale mal,
+    // así que una ClTec que hará rechazar el documento tiene que descartarse
+    // ANTES de consumirlo. Solo `sales_invoice`: en los demás tipos ese campo
+    // del hash es el Software-PIN.
+    //
+    // Se valida por la BÓVEDA (`reveal()` prefiere la columna cifrada), no por
+    // la columna plana: validar exactamente lo que se va a hashear. Con ClTec
+    // inutilizable la candidata se SALTA (R1) y se usa la siguiente; si ninguna
+    // sirve se conserva el error claro de siempre (`INVOICING_RESOLUTION_011`).
+    if (document_type === 'sales_invoice') {
+      const technical_key = normalizeTechnicalKey(
+        this.technicalKeyVault.reveal(fresh),
+      );
+      if (!isWellFormedTechnicalKey(technical_key)) {
+        skipped.push({
+          row: fresh,
+          reason: 'technical_key',
+          technical_key_length: technical_key.length,
+        });
+        this.logger.warn(
+          `Resolution #${fresh.id} has an unusable technical key (${technical_key.length} chars); ` +
+            'skipping to the next candidate',
+        );
+        return null;
+      }
+    }
+
+    // R5 · Primero un número liberado de ESTA resolución (no mueve el cursor).
+    const recycled = await takeRecycledNumber(tx, fresh, now);
+    if (recycled) {
+      const row = candidate.seal
+        ? await this.sealToStore(tx, fresh, scope)
+        : fresh;
+      return {
+        row,
+        number: recycled.number,
+        recycle_id: recycled.recycle_id,
+        cursor_before: null,
+      };
+    }
+
+    const allocated = await this.allocateFromCursor(tx, fresh, {
+      document_type,
+      accounting_entity_id: params.accounting_entity_id,
+    });
+    if (allocated === 'exhausted') {
+      skipped.push({ row: fresh, reason: 'exhausted' });
+      this.logger.warn(
+        `Resolution #${fresh.id} (${fresh.prefix}${fresh.resolution_number}) exhausted its range ` +
+          `${fresh.range_from}-${fresh.range_to}; moving on to the next candidate of store ${scope.store_id}`,
+      );
+      return null;
+    }
+
+    let row = { ...fresh, current_number: allocated.number, range_to: allocated.range_to };
+    if (candidate.seal) {
+      row = await this.sealToStore(tx, row, scope);
+    }
+    return {
+      row,
+      number: allocated.number,
+      recycle_id: null,
+      cursor_before: allocated.cursor_before,
+    };
+  }
+
+  /**
+   * Mueve el cursor con CAS. `exhausted` si el rango (DIAN) ya no admite otro
+   * número; las series internas se amplían UNA vez antes de rendirse.
+   */
+  private async allocateFromCursor(
+    tx: any,
+    resolution: any,
+    params: { document_type: FiscalDocumentType; accounting_entity_id: number },
+  ): Promise<
+    | 'exhausted'
+    | { number: number; cursor_before: number; range_to: number }
+  > {
+    const { document_type, accounting_entity_id } = params;
+    // El cursor nunca queda por debajo del piso autorizado: numerar desde 1 una
+    // resolución cuyo cursor derivó a 0 emite fuera del rango DIAN.
+    const floor = resolution.range_from - 1;
+    let read_value: number = resolution.current_number;
+    let cursor = read_value < floor ? floor : read_value;
+    if (cursor !== read_value) {
+      this.logger.warn(
+        `Resolution #${resolution.id} cursor ${read_value} was below its authorized floor ${floor}; ` +
+          `allocating from ${resolution.range_from} instead of emitting out-of-range numbering`,
+      );
+    }
+
+    // AGOTAR UNA SERIE INTERNA NO PUEDE BLOQUEAR: su rango lo pusimos nosotros.
+    // Se amplía UNA vez; un rango DIAN agotado sí se salta (R1).
+    const extendable = internalSeriesPrefixFor(document_type) !== null;
+    let ceiling: number = resolution.range_to;
+    let extended = false;
+
+    for (let attempt = 0; attempt <= MAX_TAKEN_NUMBER_SKIPS; attempt++) {
+      if (cursor >= ceiling) {
+        if (!extendable || extended) return 'exhausted';
+        const extended_to = Math.min(ceiling + INTERNAL_SERIES_BLOCK, RANGE_BOUND);
+        if (extended_to <= ceiling) return 'exhausted';
+        await tx.invoice_resolutions.update({
+          where: { id: resolution.id },
+          data: { range_to: extended_to },
+        });
+        this.logger.log(
+          `Internal series #${resolution.id} (${document_type}) exhausted at ${ceiling}; ` +
+            `extended to ${extended_to} instead of blocking`,
+        );
+        ceiling = extended_to;
+        extended = true;
+      }
+
+      const next = cursor + 1;
+
+      // CAS: el cursor tiene que seguir valiendo lo que se leyó tras el candado.
+      // Si no, alguien numeró por fuera del candado: no se reintenta a ciegas.
+      const result = await tx.invoice_resolutions.updateMany({
+        where: { id: resolution.id, current_number: read_value },
+        data: { current_number: next },
+      });
+      if (result.count !== 1) {
+        throw new VendixHttpException(
+          ErrorCodes.FISCAL_NUMBERING_CONTENTION,
+          `Otra operación cambió la numeración de ${resolution.prefix}${resolution.resolution_number} mientras se ` +
+            'asignaba el consecutivo. No se asignó numeración; vuelve a intentarlo.',
+          { resolution_id: resolution.id, document_type, expected_cursor: read_value },
+        );
+      }
+      read_value = next;
+
+      // R2 · Defensa explícita: el único de la base es por tienda (y por
+      // entidad), así que se comprueba que el número no exista ya en la
+      // entidad. Un número ya usado no se emite dos veces: se deja atrás (ya
+      // estaba gastado, no se quema nada) y se prueba el siguiente.
+      const holder = await tx.invoices.findFirst({
+        where: {
+          accounting_entity_id,
+          invoice_number: `${resolution.prefix ?? ''}${next}`,
+        },
+        select: { id: true },
+      });
+      if (!holder) {
+        return { number: next, cursor_before: cursor, range_to: ceiling };
+      }
+      this.logger.error(
+        `Resolution #${resolution.id}: ${resolution.prefix}${next} already belongs to document #${holder.id}; ` +
+          'skipping it instead of issuing a duplicate',
+      );
+      cursor = next;
+    }
+
+    throw new VendixHttpException(
+      ErrorCodes.FISCAL_NUMBERING_CONTENTION,
+      `Los siguientes ${MAX_TAKEN_NUMBER_SKIPS} consecutivos de ${resolution.prefix}${resolution.resolution_number} ` +
+        'ya existen en otros documentos. No se asignó numeración; revisa el cursor de la resolución.',
+      { resolution_id: resolution.id, document_type },
+    );
+  }
+
+  /**
+   * R4c · Ninguna candidata utilizable: error que dice qué pasó con cada una y
+   * qué hacer. Si todas fallaron por ClTec se conserva el error de siempre.
+   */
+  private async noUsableResolution(
+    tx: any,
+    params: {
+      document_type: FiscalDocumentType;
+      accounting_entity_id: number;
+      scope: StoreNumberingScope;
+      now: Date;
+      skipped: SkippedCandidate[];
+      unassigned: any | null;
+    },
+  ): Promise<VendixHttpException> {
+    const { document_type, accounting_entity_id, scope, now, skipped } = params;
+    const { label } = requirementsFor(document_type);
+
+    if (skipped.length > 0 && skipped.every((s) => s.reason === 'technical_key')) {
+      const resolution = skipped[0].row;
+      const length = skipped[0].technical_key_length ?? 0;
+      return new VendixHttpException(
+        ErrorCodes.INVOICING_RESOLUTION_011,
+        `La resolución ${resolution.prefix}${resolution.resolution_number} no tiene una clave técnica (ClTec) utilizable: ` +
+          `${length === 0 ? 'está vacía' : `tiene ${length} caracteres`} y la DIAN la emite de ` +
+          `${TECHNICAL_KEY_LENGTHS_LABEL} en hexadecimal. Corrígela en Facturación → Resoluciones copiándola del PDF de la Autorización ` +
+          'de Numeración antes de emitir: con una clave equivocada la DIAN rechaza la factura por CUFE mal calculado y el ' +
+          'consecutivo autorizado que gasta no se recupera. No se asignó numeración.',
+        {
+          resolution_id: resolution.id,
+          document_type,
+          technical_key_length: length,
+          expected_lengths: [...TECHNICAL_KEY_LENGTHS],
+        },
+      );
+    }
+
+    // Vencidas de la tienda: la selección ya no las ofrece, pero el mensaje
+    // tiene que decir que existen y por qué no sirven.
+    const expired: any[] =
+      (await tx.invoice_resolutions.findMany({
+        where: {
+          accounting_entity_id,
+          document_type,
+          is_active: true,
+          archived_at: null,
+          valid_to: { lt: now },
+          ...storeOwnershipCondition(scope.store_id),
+        },
+        orderBy: [...ACTIVE_RESOLUTION_ORDER_BY],
+        take: 5,
+      })) ?? [];
+
+    const describe = (row: any) =>
+      `${row.prefix ?? ''}${row.resolution_number ?? ''}`.trim() || `#${row.id}`;
+    const lines: string[] = [];
+    for (const s of skipped) {
+      if (s.reason === 'exhausted') {
+        lines.push(`${describe(s.row)} agotó su rango (${s.row.range_from}-${s.row.range_to})`);
+      } else if (s.reason === 'technical_key') {
+        lines.push(`${describe(s.row)} no tiene una clave técnica (ClTec) utilizable`);
+      } else if (s.reason === 'expired') {
+        lines.push(`${describe(s.row)} venció`);
+      } else {
+        lines.push(`${describe(s.row)} ya no está activa`);
+      }
+    }
+    for (const row of expired) {
+      lines.push(
+        `${describe(row)} venció el ${new Date(row.valid_to).toISOString().slice(0, 10)}`,
+      );
+    }
+    if (params.unassigned) {
+      lines.push(
+        `${describe(params.unassigned)} no está asignada a ninguna tienda (asígnala en Organización → Facturación → Resoluciones)`,
+      );
+    }
+
+    const extendable = internalSeriesPrefixFor(document_type) !== null;
+    const what_happened = lines.length ? ` ${lines.join('; ')}.` : '';
+    const message = extendable
+      ? `No hay una serie utilizable para «${label}» en esta tienda.${what_happened} No se asignó numeración.`
+      : `No queda ninguna resolución de numeración utilizable para «${label}» en esta tienda.${what_happened} ` +
+        'Solicita un rango nuevo en MUISCA y regístralo en Facturación → Resoluciones: numerar fuera de un rango ' +
+        'autorizado y vigente hace que la DIAN rechace el documento. No se asignó numeración.';
+    const exhausted = skipped.some((s) => s.reason === 'exhausted');
+    return new VendixHttpException(
+      exhausted
+        ? ErrorCodes.FISCAL_RESOLUTION_EXHAUSTED
+        : ErrorCodes.FISCAL_RESOLUTION_MISSING,
+      message,
+      {
+        document_type,
+        document_label: label,
+        accounting_entity_id,
+        store_id: scope.store_id,
+        skipped: skipped.map((s) => ({
+          resolution_id: s.row?.id ?? null,
+          reason: s.reason,
+        })),
+        expired_resolution_ids: expired.map((r) => r.id),
+        ...(skipped[0]?.row
+          ? {
+              resolution_id: skipped[0].row.id,
+              range_from: skipped[0].row.range_from,
+              range_to: skipped[0].row.range_to,
+            }
+          : {}),
+      },
+    );
+  }
+
+  /**
+   * R4a · Aviso de umbral (rango ≤ 10 % o vencimiento ≤ 30 días), solo para
+   * rangos DIAN. Se emite DESPUÉS del commit, como evento, y nunca lanza: el
+   * listener deduplica por (resolución, umbral) para avisar una sola vez.
+   */
+  private emitThresholdNotices(
+    outcome: AllocationOutcome,
+    document_type: FiscalDocumentType,
+    now: Date,
+  ): void {
+    if (!this.eventEmitter) return;
+    try {
+      const notices = thresholdNoticesFor(outcome, document_type, now);
+      for (const notice of notices) {
+        this.eventEmitter.emit(RESOLUTION_THRESHOLD_EVENT, notice);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Threshold notice for resolution #${outcome.row?.id} failed: ${(error as Error)?.message ?? error}`,
+      );
+    }
+  }
+
+  /**
+   * R5 · Libera el número de un documento que NO llegó a crearse (la
+   * transacción del documento falló después de tomar el número). Nunca lanza:
+   * el error original es el que el llamador tiene que propagar.
+   */
+  async releaseAfterFailedCreation(
+    assigned: GeneratedNumber | null | undefined,
+    context: {
+      organization_id: number;
+      accounting_entity_id: number;
+      store_id: number | null;
+      document_type: FiscalDocumentType | string;
+    },
+  ): Promise<void> {
+    if (!assigned?.invoice_number || assigned.resolution_id == null) return;
+    try {
+      const client = this.prisma.withoutScope();
+      await client.$transaction(async (tx: any) => {
+        if (assigned.recycle_id != null) {
+          await restoreRecycledNumber(tx, assigned.recycle_id);
+          return;
+        }
+        await releaseInvoiceNumber(tx, {
+          ...context,
+          resolution_id: assigned.resolution_id,
+          invoice_number: assigned.invoice_number,
+          reason: 'document_creation_failed',
+        });
+      });
+    } catch (error) {
+      this.logger.error(
+        `Could not release ${assigned.invoice_number} after a failed creation: ${(error as Error)?.message ?? error}`,
+      );
+    }
+  }
+
+  /** R5e · Anota el documento que reutilizó un número reciclado. */
+  async linkRecycled(
+    assigned: GeneratedNumber | null | undefined,
+    document_id: number,
+  ): Promise<void> {
+    if (assigned?.recycle_id == null) return;
+    try {
+      await linkRecycledNumber(this.prisma.withoutScope(), assigned.recycle_id, document_id);
+    } catch (error) {
+      this.logger.warn(
+        `Could not link recycled #${assigned.recycle_id} to document #${document_id}: ${(error as Error)?.message ?? error}`,
+      );
+    }
   }
 
   /**
@@ -439,9 +858,11 @@ export class InvoiceNumberGenerator {
    * emitiría `NC1` por segunda vez. Por eso la búsqueda de reutilización va sin
    * filtro de `is_active` ni vigencia.
    *
-   * Corre dentro del candado del llamador (entidad, tipo, tienda). Para abrir
-   * una serie nueva se toma además el candado (entidad, tipo): dos tiendas de la
-   * misma entidad que abren serie a la vez no eligen el mismo prefijo.
+   * Corre dentro del candado del llamador (entidad, tipo, tienda). Antes de
+   * reactivar o abrir se toma además el candado (entidad, tipo) —orden único
+   * tienda → entidad → resolución—: dos tiendas de la misma entidad que abren
+   * serie a la vez no eligen el mismo prefijo. El candado de la resolución lo
+   * toma después `tryCandidate`.
    */
   private async provisionInternalSeries(
     tx: any,
@@ -467,6 +888,10 @@ export class InvoiceNumberGenerator {
     if (!default_prefix) return null;
 
     const now = new Date();
+
+    // 2 · Candado de la ENTIDAD (después del de la tienda, antes del de la
+    // resolución).
+    await lockResolutionSeries(tx, { accounting_entity_id, document_type });
 
     const dormant_pick = await findStoreDormantInternalSeries(tx, {
       accounting_entity_id,
@@ -499,10 +924,6 @@ export class InvoiceNumberGenerator {
         },
       });
     }
-
-    // Abrir una serie nueva: candado de la entidad para elegir prefijo sin
-    // carrera con otra tienda de la misma entidad.
-    await lockResolutionSeries(tx, { accounting_entity_id, document_type });
 
     const prefix = await this.chooseInternalSeriesPrefix(tx, {
       accounting_entity_id,
@@ -609,7 +1030,11 @@ export class InvoiceNumberGenerator {
     });
   }
 
-  /** Serie sin tienda que varias tiendas pueden ver: no se adivina. */
+  /**
+   * Serie sin tienda ni asignación que nadie ha usado y que pueden ver varias
+   * tiendas: no se adivina a cuál le toca (ni se desperdicia: solo pide que se
+   * asigne).
+   */
   private ambiguousLegacySeries(
     row: any,
     document_type: FiscalDocumentType,
@@ -618,8 +1043,9 @@ export class InvoiceNumberGenerator {
     const label = requirementsFor(document_type).label;
     return new VendixHttpException(
       ErrorCodes.FISCAL_RESOLUTION_MISSING,
-      `La numeración ${row.prefix ?? ''} de «${label}» no está asignada a ninguna tienda y la pueden ver varias. ` +
-        'Asígnala a una sola tienda en Organización → Facturación → Resoluciones (o crea una para esta tienda). ' +
+      `La numeración ${row.prefix ?? ''} de «${label}» no está asignada a ninguna tienda, ninguna la ha usado todavía ` +
+        'y la pueden ver varias. Asígnala en Organización → Facturación → Resoluciones a la tienda (o tiendas) que la ' +
+        'van a usar, o crea una para esta tienda. ' +
         'No se asignó numeración.',
       {
         document_type,

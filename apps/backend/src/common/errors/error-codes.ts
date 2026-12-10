@@ -4625,6 +4625,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Fiscal resolution range is exhausted',
   },
+  FISCAL_NUMBERING_CONTENTION: {
+    code: 'FISCAL_NUMBERING_CONTENTION',
+    httpStatus: 409,
+    devMessage:
+      'The resolution cursor changed between read and write (compare-and-set failed); no number was assigned',
+  },
   FISCAL_IDEMPOTENCY_CONFLICT: {
     code: 'FISCAL_IDEMPOTENCY_CONFLICT',
     httpStatus: 409,

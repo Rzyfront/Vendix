@@ -13,7 +13,7 @@ import {
   activeResolutionWhere,
   findActiveResolution,
   isSingleActiveDocumentType,
-  lockResolutionSeries,
+  lockResolutionForMaintenance,
   storeOwnershipCondition,
 } from './resolution-selection.util';
 
@@ -147,7 +147,7 @@ export async function assertResolutionArchivable(
               }),
               ...storeOwnershipCondition(store_id),
             },
-            orderBy: ACTIVE_RESOLUTION_ORDER_BY,
+            orderBy: [...ACTIVE_RESOLUTION_ORDER_BY],
           })
         : await findActiveResolution(client, {
             accounting_entity_id,
@@ -200,7 +200,11 @@ export async function archiveResolutionInTx(
   const { accounting_entity_id } = params.resolution;
   const document_type = params.resolution.document_type as FiscalDocumentType;
 
-  await lockResolutionSeries(tx, {
+  // Orden único tienda → entidad → resolución. Una fila sin tienda toma la
+  // llave de cada tienda que puede estar consumiéndola (y la de la resolución),
+  // así el archivado se serializa con la emisión que la sella o la usa.
+  await lockResolutionForMaintenance(tx, {
+    id: params.resolution.id,
     accounting_entity_id,
     document_type,
     store_id: params.resolution.store_id ?? null,
