@@ -1,0 +1,136 @@
+import { test, expect, type Locator, type Page } from '@playwright/test';
+import { HAS_DEMO_CREDENTIALS } from '../fixtures/demo-account';
+import {
+  E2E,
+  login,
+  money,
+  openCheckout,
+  openPosWithProduct,
+  pedidoOption,
+  pickCustomer,
+  seedLocal,
+  summaryShipping,
+} from './helpers';
+
+/**
+ * Rafael 18:18 — dirección escrita a mano con un método que cobra por
+ * distancia. Mientras el formulario espera (debounce) o geocodifica la
+ * dirección nueva, el cobro muestra «Calculando…» y nunca el aviso «sin
+ * ubicar»; el aviso sale solo si la búsqueda terminó sin coordenadas. Con
+ * tarifa fija no se geocodifica nada (hotfix envío-fijo).
+ *
+ * NO corrido por el autor: lo corre Estrella contra el stack local.
+ */
+
+test.use({ ignoreHTTPSErrors: true });
+test.describe.configure({ mode: 'default' });
+
+const GEOCODE_FORWARD = /\/ecommerce\/geocoding\/forward/;
+const UNLOCATED_TEXT = /No pudimos ubicar la dirección en el mapa|dirección no reconocida en el mapa/;
+const QUOTE_NOTICE = 'No pudimos calcular el envío';
+const STREET = 'Calle 15 # 7-20';
+const RIOHACHA = { lat: 11.5444, lng: -72.907 };
+
+/** Retiene el geocode `ms` y luego responde con `data` (null = sin resultado). */
+async function holdGeocode(
+  page: Page,
+  ms: number,
+  data: { lat: number | null; lng: number | null; precision?: string },
+): Promise<string[]> {
+  const calls: string[] = [];
+  await page.route(GEOCODE_FORWARD, async (route) => {
+    calls.push(route.request().url());
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data }),
+    });
+  });
+  return calls;
+}
+
+/** Selector DANE buscable de `app-address-form-fields`. */
+async function pickFromSelector(form: Locator, label: string, option: string): Promise<void> {
+  const selector = form.locator('app-selector').filter({ hasText: label }).first();
+  await selector.locator('button').first().click();
+  await selector.locator('input[type="text"]').fill(option);
+  await selector.getByRole('button', { name: option }).first().click();
+}
+
+/** Escribe una dirección nueva (Riohacha) en el formulario visible. */
+async function typeManualAddress(shell: Locator): Promise<void> {
+  const form = shell.locator('app-address-form-fields').filter({ visible: true }).first();
+  await expect(form).toBeVisible({ timeout: 15_000 });
+  await pickFromSelector(form, 'Departamento', 'La Guajira');
+  await pickFromSelector(form, 'Ciudad', 'Riohacha');
+  const phone = form.getByPlaceholder('Teléfono de contacto');
+  if (await phone.isVisible().catch(() => false)) await phone.fill('3001234567');
+  await form.getByPlaceholder('Calle y número').pressSequentially(STREET, { delay: 40 });
+}
+
+async function expectCalculatingWithoutNotice(shell: Locator): Promise<void> {
+  await expect(summaryShipping(shell)).toContainText('Calculando…', { timeout: 5_000 });
+  await expect(shell.getByText(QUOTE_NOTICE)).toHaveCount(0);
+  await expect(shell.getByText(UNLOCATED_TEXT)).toHaveCount(0);
+  await expect(shell.getByText('Define el envío para cobrar')).toHaveCount(0);
+}
+
+test.describe('POS · cobro: dirección escrita a mano se ubica antes del aviso (Rafael 18:18)', () => {
+  test.beforeAll(() => {
+    if (HAS_DEMO_CREDENTIALS) seedLocal({ industry: 'manufacturing', scheduled: false });
+  });
+
+  test.beforeEach(async ({ page }) => {
+    test.skip(!HAS_DEMO_CREDENTIALS, 'E2E_EMAIL / E2E_PASSWORD requeridos');
+    await login(page);
+  });
+
+  test('geocode frenado: «Calculando…» sin aviso mientras ubica; sin resultado: el aviso sale al terminar', async ({ page }) => {
+    const calls = await holdGeocode(page, 4_000, { lat: null, lng: null });
+    await openPosWithProduct(page);
+    const shell = await openCheckout(page);
+    await pedidoOption(shell, E2E.methods.distance).click();
+    await pickCustomer(page, shell, E2E.customerWithoutAddress);
+    await typeManualAddress(shell);
+
+    // Debounce y búsqueda en vuelo: calculando, nunca el aviso.
+    await expectCalculatingWithoutNotice(shell);
+    await expect.poll(() => calls.length, { timeout: 5_000 }).toBeGreaterThan(0);
+    await expectCalculatingWithoutNotice(shell);
+
+    // Terminó sin coordenadas: recién ahora «sin ubicar».
+    await expect(shell.getByText(UNLOCATED_TEXT).filter({ visible: true }).first())
+      .toBeVisible({ timeout: 15_000 });
+    await expect(summaryShipping(shell)).not.toContainText('Calculando…');
+  });
+
+  test('geocode frenado con coordenadas: «Calculando…» y luego cotiza por km, sin aviso en ningún momento', async ({ page }) => {
+    await holdGeocode(page, 4_000, { ...RIOHACHA, precision: 'exact' });
+    await openPosWithProduct(page);
+    const shell = await openCheckout(page);
+    await pedidoOption(shell, E2E.methods.distance).click();
+    await pickCustomer(page, shell, E2E.customerWithoutAddress);
+    await typeManualAddress(shell);
+
+    await expectCalculatingWithoutNotice(shell);
+    await expect(summaryShipping(shell)).not.toContainText('Calculando…', { timeout: 20_000 });
+    await expect(summaryShipping(shell)).not.toContainText(money(0));
+    await expect(shell.getByText(UNLOCATED_TEXT)).toHaveCount(0);
+    await expect(shell.getByText(QUOTE_NOTICE)).toHaveCount(0);
+  });
+
+  test('tarifa fija: la dirección escrita no se geocodifica ni muestra «Ubicando»', async ({ page }) => {
+    const calls = await holdGeocode(page, 4_000, { ...RIOHACHA, precision: 'exact' });
+    await openPosWithProduct(page);
+    const shell = await openCheckout(page);
+    await pedidoOption(shell, E2E.methods.fixed).click();
+    await pickCustomer(page, shell, E2E.customerWithoutAddress);
+    await typeManualAddress(shell);
+
+    await expect(shell.locator('.address-locating-chip')).toHaveCount(0);
+    await expect(summaryShipping(shell)).toContainText(money(E2E.fixedPrice), { timeout: 15_000 });
+    await expect(shell.getByText(UNLOCATED_TEXT)).toHaveCount(0);
+    expect(calls, 'tarifa fija no geocodifica').toEqual([]);
+  });
+});
