@@ -149,8 +149,7 @@ export class ExpenseCategoriesComponent {
   private store = inject(Store);
   private actions$ = inject(Actions);
 
-  /** Same rule as the backend (EXPENSE_CATEGORY_ACCOUNT_RULE): classes 5, 6, 7. */
-  /** Classes 5/6/7 without 54 (impuesto de renta) and 59 (ganancias y pérdidas), as the backend rule. */
+  /** Same rule as the backend (EXPENSE_CATEGORY_ACCOUNT_RULE): classes 5, 6, 7 without 54 (impuesto de renta) and 59 (ganancias y pérdidas). */
   readonly expenseAccountClasses: readonly string[] = ['5', '6', '7', '!54', '!59'];
 
   readonly categories = toSignal(this.store.select(selectExpenseCategories), { initialValue: [] });
