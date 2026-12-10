@@ -690,6 +690,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '250505',
     description: 'Salarios por Pagar (causación liquidación)',
   },
+  // Deprecated: no handler reads settlement.paid.{severance,
+  // severance_interest, bonus, vacation, pending_salary, indemnification}.
+  // The provisions and the pending salary are settled in
+  // `settlement.approved.*`; the payment only drains `salaries_payable`
+  // (2505) against `bank` and `social_deductions`. The keys stay so existing
+  // mapping rows remain readable in Mapeos.
   'settlement.paid.severance': {
     code: '261005',
     description: 'Cesantías Consolidadas',

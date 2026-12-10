@@ -88,7 +88,6 @@ export const WITHHOLDING_CONCEPT_ACCOUNT_RULE: EntityAccountRule = {
     'una subcuenta de retenciones por pagar (2365 retención en la fuente, 2367 IVA retenido o 2368 ICA retenido)',
 };
 
-/** True when the code belongs to the rule's allowed PUC prefixes. */
 /**
  * r3 H3 — any active auxiliary account. Used at post time for overrides that
  * only need to be postable in the entry's accounting entity (product/variant
@@ -100,6 +99,7 @@ export const ANY_POSTABLE_ACCOUNT_RULE: EntityAccountRule = {
   allowed_label: 'una cuenta auxiliar activa',
 };
 
+/** True when the code belongs to the rule's allowed PUC prefixes. */
 export function matchesEntityRule(code: string, rule: EntityAccountRule): boolean {
   return (
     rule.allowed_prefixes.some((p) => code.startsWith(p)) &&
