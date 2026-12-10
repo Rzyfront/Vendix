@@ -41,6 +41,13 @@
 --   per-entity charts). New accounts inherit is_active from their parent, so
 --   no active auxiliary hangs from an inactive parent; a mapping whose new
 --   auxiliary is inactive is not moved (steps 2/3 require is_active).
+--   Name guard (steps 2 and 3): Vendix names some codes differently than the
+--   Decreto 2650 (e.g. 237025 Aportes Caja de Compensación vs 2650 Embargos
+--   judiciales). When an entity already has one of those codes under another
+--   name (imported chart), no mapping is moved to it: the row stays on its
+--   grouping account so Mapeos flags it and the merchant decides. Names are
+--   compared case- and accent-insensitively. Step 3 also leaves the row when
+--   its own key default exists under that grouping with a foreign name.
 -- Destructive operations: none.
 -- FK/cascade risk: none. New accounts reference parents of the same entity;
 --   mappings only switch account_id to an account of the same entity.
@@ -365,6 +372,20 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('payroll.approved.payroll_expense.operational', '7205', '720505'),
     ('payroll.approved.sena_expense.operational', '7205', '720578'),
     ('payroll.approved.social_security.operational', '7205', '720568')
+), name_guard(code, name) AS (
+  VALUES
+    ('135510', 'Retención en la Fuente a Favor'),
+    ('236525', 'Compras'),
+    ('237025', 'Aportes Caja de Compensación'),
+    ('237030', 'Aportes ICBF'),
+    ('237035', 'Aportes SENA'),
+    ('251005', 'Cesantías Ley 50 de 1990'),
+    ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo'),
+    ('510568', 'Aportes a EPS'),
+    ('520568', 'Aportes a EPS'),
+    ('529505', 'Faltantes de Inventario'),
+    ('531010', 'Venta de Propiedad, Planta y Equipo'),
+    ('720568', 'Aportes a EPS')
 ), targets AS (
   SELECT m.id AS mapping_id, MIN(leaf.id) AS leaf_id
   FROM accounting_account_mappings m
@@ -377,6 +398,12 @@ WITH moves(mapping_key, old_code, new_code) AS (
    AND leaf.is_active = TRUE
    AND leaf.accepts_entries = TRUE
   WHERE cur.accepts_entries = FALSE
+    AND NOT EXISTS (
+      SELECT 1 FROM name_guard g
+      WHERE g.code = leaf.code
+        AND lower(translate(btrim(leaf.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+            <> lower(translate(btrim(g.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+    )
   GROUP BY m.id
 )
 UPDATE accounting_account_mappings m
@@ -694,6 +721,20 @@ WITH key_default(mapping_key, code) AS (
     ('5315', '531520'),
     ('6135', '613505'),
     ('7205', '720505')
+), name_guard(code, name) AS (
+  VALUES
+    ('135510', 'Retención en la Fuente a Favor'),
+    ('236525', 'Compras'),
+    ('237025', 'Aportes Caja de Compensación'),
+    ('237030', 'Aportes ICBF'),
+    ('237035', 'Aportes SENA'),
+    ('251005', 'Cesantías Ley 50 de 1990'),
+    ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo'),
+    ('510568', 'Aportes a EPS'),
+    ('520568', 'Aportes a EPS'),
+    ('529505', 'Faltantes de Inventario'),
+    ('531010', 'Venta de Propiedad, Planta y Equipo'),
+    ('720568', 'Aportes a EPS')
 ), candidates AS (
   SELECT m.id AS mapping_id, leaf.id AS leaf_id,
          CASE
@@ -717,6 +758,23 @@ WITH key_default(mapping_key, code) AS (
         OR leaf.code = cur.code || '95'
         OR leaf.code = cur.code || '05')
   WHERE cur.accepts_entries = FALSE
+    AND NOT EXISTS (
+      SELECT 1 FROM name_guard g
+      WHERE g.code = leaf.code
+        AND lower(translate(btrim(leaf.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+            <> lower(translate(btrim(g.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM chart_of_accounts own
+      JOIN name_guard g ON g.code = own.code
+      WHERE own.organization_id = cur.organization_id
+        AND own.accounting_entity_id IS NOT DISTINCT FROM cur.accounting_entity_id
+        AND own.parent_id = cur.id
+        AND own.code = kd.code
+        AND lower(translate(btrim(own.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+            <> lower(translate(btrim(g.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+    )
 ), targets AS (
   SELECT DISTINCT ON (mapping_id) mapping_id, leaf_id
   FROM candidates

@@ -321,6 +321,34 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     expect(sql).toMatch(/WHEN leaf\.code = pl\.leaf_code THEN 2/);
   });
 
+  it('r8 H2: steps 2 and 3 never move a mapping to a code the chart names differently (Decreto 2650)', () => {
+    // An imported 2650 chart already has 237025 as «Embargos judiciales»: the
+    // compensation-fund mapping must stay on 2370 (flagged in Mapeos), not
+    // silently move to it.
+    const guards = [...sql.matchAll(/name_guard\(code, name\) AS \(\s*VALUES([\s\S]*?)\n\)/g)].map(
+      (m) => Object.fromEntries([...m[1].matchAll(/\('(\d+)', '([^']+)'\)/g)].map((t) => [t[1], t[2]])),
+    );
+    expect(guards).toHaveLength(2);
+    expect(guards[1]).toEqual(guards[0]);
+    const guarded = Object.keys(guards[0]).sort();
+    expect(guarded).toEqual(
+      ['135510', '236525', '237025', '237030', '237035', '251005', '425005', '510568', '520568', '529505', '531010', '720568'],
+    );
+    for (const code of guarded) expect(guards[0][code]).toBe(puc.get(code)!.name);
+
+    const norm = (col: string) =>
+      `lower(translate(btrim(${col}), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))`;
+    const step2 = sql.slice(sql.indexOf('-- 2. Mappings still on'), sql.indexOf('-- 3. Mappings customised'));
+    const step3 = sql.slice(sql.indexOf('-- 3. Mappings customised'));
+    for (const step of [step2, step3]) {
+      expect(step).toContain(`AND ${norm('leaf.name')}\n            <> ${norm('g.name')}`);
+    }
+    // Step 3 leaves the row when the key's own default under that grouping
+    // carries a foreign name (it does not fall back to XX95 / XX05).
+    expect(step3).toMatch(/own\.code = kd\.code/);
+    expect(step3).toContain(`AND ${norm('own.name')}\n            <> ${norm('g.name')}`);
+  });
+
   it('never touches posted entries nor deletes data', () => {
     const statements = sql
       .split('\n')
