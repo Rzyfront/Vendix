@@ -79,4 +79,37 @@ describe('ResolutionsInUseCardComponent', () => {
     expect(text).toContain('Tienda: Tienda Sur');
     expect(text.match(/Tienda:/g)?.length).toBe(2);
   });
+
+  it('muestra % usado, restantes, vencimiento y la siguiente resolucion', () => {
+    const text = render([
+      item({
+        remaining: 250,
+        percent_used: 75.5,
+        next_resolution: {
+          resolution_id: 2,
+          prefix: 'FF',
+          resolution_number: '999',
+          valid_to: '2031-01-01T00:00:00.000Z',
+        },
+      }),
+    ]);
+    expect(text).toContain('75.5% usado');
+    expect(text).toContain('250 números restantes');
+    expect(text).toContain('vigente hasta');
+    expect(text).toContain('Siguiente: FF 999');
+  });
+
+  it('sin siguiente resolucion lo dice y omite restantes si es null', () => {
+    const text = render([item({ remaining: null, percent_used: 10, next_resolution: null })]);
+    expect(text).toContain('10% usado');
+    expect(text).not.toContain('restantes');
+    expect(text).toContain('Sin siguiente resolución cargada');
+  });
+
+  it('serie interna no muestra la linea de siguiente resolucion', () => {
+    const text = render([
+      item({ is_internal_series: true, remaining: null, percent_used: null, next_resolution: null }),
+    ]);
+    expect(text).not.toContain('Sin siguiente resolución cargada');
+  });
 });

@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { NEVER, of } from 'rxjs';
 
@@ -67,5 +68,24 @@ describe('DianNumberingRangePanelComponent · tienda al sincronizar', () => {
     cmp.applySelected(batch);
     const body = api.applyNumberingRanges.calls.mostRecent().args[1];
     expect('store_id' in body).toBeFalse();
+  });
+
+  it('ORGANIZATION: si requiresStore pasa a true despues, carga las tiendas una sola vez', () => {
+    const requires = signal(false);
+    const load = jasmine.createSpy('loadNumberingStores').and.returnValue(of([{ id: 11, name: 'Tienda Norte' }]));
+    const { cmp } = setup({
+      requiresNumberingStore: () => requires(),
+      loadNumberingStores: load,
+    });
+    expect(load).not.toHaveBeenCalled();
+    requires.set(true);
+    TestBed.tick();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(cmp.storeOptions()).toEqual([{ value: 11, label: 'Tienda Norte' }]);
+    requires.set(false);
+    TestBed.tick();
+    requires.set(true);
+    TestBed.tick();
+    expect(load).toHaveBeenCalledTimes(1);
   });
 });

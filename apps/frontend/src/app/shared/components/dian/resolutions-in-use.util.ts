@@ -29,6 +29,17 @@ export interface ResolutionInUse {
   /** Tienda dueña de la serie; opcional: backends anteriores no la envían. */
   store_id?: number | null;
   store_name?: string | null;
+  /** Números que quedan en el rango; null en series internas. Opcional: backends anteriores no lo envían. */
+  remaining?: number | null;
+  /** Porcentaje usado (0-100, un decimal); null en series internas. */
+  percent_used?: number | null;
+  /** Siguiente resolución en la fila; null si no hay otra cargada. */
+  next_resolution?: {
+    resolution_id: number;
+    prefix: string | null;
+    resolution_number: string | null;
+    valid_to: string | null;
+  } | null;
 }
 
 export interface ResolutionsInUseResponse {

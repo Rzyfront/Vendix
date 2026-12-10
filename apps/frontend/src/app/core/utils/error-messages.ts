@@ -772,6 +772,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   TRIAL_001: 'Tu periodo de prueba termino. Elige un plan para continuar.',
 
   // DIAN Electronic Invoicing
+  FISCAL_NUMBERING_CONTENTION:
+    'Otra operación cambió la numeración mientras se asignaba el consecutivo. No se asignó numeración; vuelve a intentarlo.',
   DIAN_CONFIG_001: 'No se encontró la configuración DIAN para esta tienda.',
   DIAN_CONFIG_002:
     'Ya existe una configuración DIAN con ese NIT y tipo de documento en este alcance. Edita la existente en lugar de crear otra.',

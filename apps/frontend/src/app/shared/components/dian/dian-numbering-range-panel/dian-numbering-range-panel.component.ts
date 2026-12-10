@@ -3,7 +3,9 @@ import {
   Component,
   DestroyRef,
   computed,
+  effect,
   inject,
+  untracked,
   input,
   output,
   signal,
@@ -915,16 +917,23 @@ export class DianNumberingRangePanelComponent {
   private readonly dianContext = inject(DIAN_API_CONTEXT);
   private readonly destroyRef = inject(DestroyRef);
 
+  /** Guard so the store list loads once, when requiresStore() first turns true. */
+  private storesRequested = false;
+
   constructor() {
-    if (this.requiresStore()) {
-      this.dianContext
-        .loadNumberingStores?.()
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (stores) => this.stores.set(stores),
-          error: () => this.stores.set([]),
-        });
-    }
+    effect(() => {
+      if (!this.requiresStore() || this.storesRequested) return;
+      this.storesRequested = true;
+      untracked(() => {
+        this.dianContext
+          .loadNumberingStores?.()
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: (stores) => this.stores.set(stores),
+            error: () => this.stores.set([]),
+          });
+      });
+    });
   }
 
   /** Expuesto al template para no repetir el literal del campo opaco. */
