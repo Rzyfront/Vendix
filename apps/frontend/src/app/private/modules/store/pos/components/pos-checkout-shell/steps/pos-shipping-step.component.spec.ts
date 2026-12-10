@@ -690,6 +690,29 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     expect(component.showAddressErrors()).toBeTrue();
   });
 
+  it('R3 — tocar método o dirección avisa al shell; deliveryDetailsComplete refleja lo que falta', () => {
+    const state = cart();
+    state.shippingContext = undefined;
+    state.linkedOrderId = null;
+    fixture.componentRef.setInput('detailsInCliente', true);
+    mount(state);
+    let taps = 0;
+    component.selectionMade.subscribe(() => taps++);
+
+    component.selectedShippingMethod.set(null);
+    expect(component.deliveryDetailsComplete()).toBeFalse();
+
+    component.onMethodTap(firstMethod);
+    component.address.set(null);
+    component.addressValid.set(false);
+    expect(taps).toBe(1);
+    expect(component.deliveryDetailsComplete()).toBeFalse();
+
+    component.onSavedAddressTap(33);
+    expect(taps).toBe(2);
+    expect(component.selectedShippingMethod()?.id).toBe(firstMethod.id);
+  });
+
   it('QUI-844 — solo los métodos activos se muestran al elegir envío a domicilio', () => {
     const state = cart();
     state.shippingContext = undefined;

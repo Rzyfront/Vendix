@@ -1,46 +1,11 @@
 import {
-  TriplePressDetector,
   canFireQuickSale,
+  isCheckoutShortcutTarget,
   isTextEntryTarget,
   type QuickSaleFacts,
 } from './pos-checkout-keys.util';
 
 describe('pos-checkout-keys.util', () => {
-  describe('TriplePressDetector', () => {
-    it('reports 1, 2 and 3 for three presses inside the window and resets after firing', () => {
-      let t = 1000;
-      const d = new TriplePressDetector(() => t, 1500);
-      expect(d.press()).toBe(1);
-      t += 400;
-      expect(d.press()).toBe(2);
-      t += 400;
-      expect(d.press()).toBe(3);
-      t += 100;
-      expect(d.press()).toBe(1);
-    });
-
-    it('starts a new burst when a press arrives after the window', () => {
-      let t = 0;
-      const d = new TriplePressDetector(() => t, 1500);
-      d.press();
-      t += 1000;
-      d.press();
-      t += 1600;
-      expect(d.press()).toBe(1);
-    });
-
-    it('reset() drops the running burst', () => {
-      let t = 0;
-      const d = new TriplePressDetector(() => t, 1500);
-      d.press();
-      t += 10;
-      d.press();
-      d.reset();
-      t += 10;
-      expect(d.press()).toBe(1);
-    });
-  });
-
   describe('canFireQuickSale', () => {
     const base: QuickSaleFacts = {
       hasReservation: false,
@@ -79,6 +44,57 @@ describe('pos-checkout-keys.util', () => {
       expect(isTextEntryTarget(document.createElement('select'))).toBeTrue();
       expect(isTextEntryTarget(document.createElement('button'))).toBeFalse();
       expect(isTextEntryTarget(null)).toBeFalse();
+    });
+  });
+
+  describe('isCheckoutShortcutTarget (R7 · Enter 1 abre el cobro)', () => {
+    let host: HTMLElement;
+    beforeEach(() => {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+    });
+    afterEach(() => host.remove());
+
+    const productSearch = (value: string): HTMLInputElement => {
+      host.innerHTML =
+        '<app-pos-product-selection><app-inputsearch><input /></app-inputsearch></app-pos-product-selection>';
+      const input = host.querySelector('input')!;
+      input.value = value;
+      return input;
+    };
+
+    it('nada enfocado (body) o un elemento sin interacción abre el cobro', () => {
+      expect(isCheckoutShortcutTarget(document.body)).toBeTrue();
+      expect(isCheckoutShortcutTarget(null)).toBeTrue();
+      expect(isCheckoutShortcutTarget(host)).toBeTrue();
+    });
+
+    it('el buscador de productos vacío abre el cobro; con texto conserva su Enter', () => {
+      expect(isCheckoutShortcutTarget(productSearch(''))).toBeTrue();
+      expect(isCheckoutShortcutTarget(productSearch('  '))).toBeTrue();
+      expect(isCheckoutShortcutTarget(productSearch('arroz'))).toBeFalse();
+    });
+
+    it('el buscador con el texto que ya agregó un producto abre el cobro; otro texto no', () => {
+      expect(isCheckoutShortcutTarget(productSearch('arroz '), 'arroz')).toBeTrue();
+      expect(isCheckoutShortcutTarget(productSearch('arroz integral'), 'arroz')).toBeFalse();
+      // Un campo ajeno al catálogo nunca, aunque su texto coincida.
+      host.innerHTML = '<input id="other" />';
+      const other = host.querySelector<HTMLInputElement>('#other')!;
+      other.value = 'arroz';
+      expect(isCheckoutShortcutTarget(other, 'arroz')).toBeFalse();
+    });
+
+    it('otros campos y controles enfocados conservan su propio Enter', () => {
+      host.innerHTML =
+        '<input id="other" /><textarea></textarea><button><span id="inner"></span></button>' +
+        '<a href="#">x</a><div role="button" id="rb"></div><div tabindex="0" id="card"></div>';
+      expect(isCheckoutShortcutTarget(host.querySelector('#other'))).toBeFalse();
+      expect(isCheckoutShortcutTarget(host.querySelector('textarea'))).toBeFalse();
+      expect(isCheckoutShortcutTarget(host.querySelector('#inner'))).toBeFalse();
+      expect(isCheckoutShortcutTarget(host.querySelector('a'))).toBeFalse();
+      expect(isCheckoutShortcutTarget(host.querySelector('#rb'))).toBeFalse();
+      expect(isCheckoutShortcutTarget(host.querySelector('#card'))).toBeFalse();
     });
   });
 });

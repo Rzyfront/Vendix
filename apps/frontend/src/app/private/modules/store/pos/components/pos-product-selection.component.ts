@@ -57,6 +57,7 @@ import {
   isPosProductsLoadError,
 } from '../services/pos-product.service';
 import { PosScaleService } from '../services/pos-scale.service';
+import { trackConsumedSearch } from '../utils/pos-consumed-search.util';
 import {
   PosSaleUnitService,
   PosSaleUnitConfig,
@@ -451,7 +452,7 @@ function isMultiTokenQuery(query: string): boolean {
                 tabindex="0"
                 [attr.aria-label]="productCardLabel(product)"
                 [attr.aria-disabled]="isProductCardUnavailable(product) || null"
-                (click)="onAddToCart(product)"
+                (click)="onProductCardClick(product)"
                 (keydown)="onProductCardKeydown($event, product)"
                 class="flex flex-row items-center p-2 rounded-xl bg-white border border-slate-200/90 shadow-2xs gap-2.5 hover:border-primary active:scale-[0.99] transition-all cursor-pointer group select-none"
                 [class.opacity-50]="isProductCardUnavailable(product)"
@@ -584,7 +585,7 @@ function isMultiTokenQuery(query: string): boolean {
                       : 'bg-slate-100 hover:bg-primary hover:text-white text-slate-700'
                   "
                   [disabled]="isProductCardUnavailable(product)"
-                  (click)="$event.stopPropagation(); onAddToCart(product)"
+                  (click)="$event.stopPropagation(); onProductCardClick(product)"
                   [attr.aria-label]="'Agregar ' + product.name + ' al carrito'"
                 >
                   @if (cartQtyFor(product.id) > 0) {
@@ -634,7 +635,7 @@ function isMultiTokenQuery(query: string): boolean {
                 [attr.aria-disabled]="
                   isProductCardUnavailable(product) || null
                 "
-                (click)="onAddToCart(product)"
+                (click)="onProductCardClick(product)"
                 (keydown)="onProductCardKeydown($event, product)"
                 class="group relative bg-white border border-slate-200/90 rounded-2xl shadow-2xs hover:shadow-md transition-all duration-200 cursor-pointer product-card flex flex-col justify-between overflow-hidden"
                 [class]="
@@ -1325,6 +1326,19 @@ export class PosProductSelectionComponent {
   private requestSeq = 0;
   /** Query con la que se pidió la última página 1 (fast path Enter, F-053). */
   private lastLoadedQuery = '';
+
+  /**
+   * R7 — texto del buscador que ya produjo un alta al carrito (Enter del
+   * buscador, clic en tarjeta o escaneo). Mientras el buscador conserve ese
+   * texto, su Enter no vuelve a agregar: en el POS abre el cobro.
+   */
+  readonly consumedQuery = trackConsumedSearch(
+    () =>
+      this.cartService
+        .cartItems()
+        .reduce((sum, item) => sum + (Number(item.quantity) || 0), 0),
+    () => this.searchQuery(),
+  );
   /** Puntero abajo sobre la grilla: difiere reemplazos (F-055). */
   private gridPointerDown = false;
   /** Set fresco diferido por tap-stability, aplicado en pointerup. */
@@ -1901,10 +1915,13 @@ export class PosProductSelectionComponent {
    * E.1 (F-053) — fast path teclado: Enter en el buscador agrega el rank-1
    * actual (o abre el selector si tiene variantes). Si el input trae texto
    * más nuevo que lo cargado (debounce pendiente), primero dispara la
-   * búsqueda inmediata en vez de agregar un rank-1 stale.
+   * búsqueda inmediata en vez de agregar un rank-1 stale. Con el buscador
+   * vacío, o con un texto que ya agregó (`consumedQuery`), Enter no agrega:
+   * en el POS ese Enter abre el cobro (R7).
    */
   onSearchEnter(): void {
     const current = this.searchQuery().trim();
+    if (!current || this.consumedQuery.blocks(current)) return;
     if (current !== this.lastLoadedQuery) {
       this.searchSubject$.next(current);
       return;
@@ -1916,7 +1933,10 @@ export class PosProductSelectionComponent {
       this.toastService.info('El primer resultado está agotado');
       return;
     }
-    void this.onAddToCart(rank1);
+    // Mientras el alta sigue en curso, otro Enter con este texto no
+    // agrega otra unidad ni abre el cobro antes de tiempo.
+    this.consumedQuery.beginAdd(current);
+    void this.onAddToCart(rank1).finally(() => this.consumedQuery.endAdd());
   }
 
   /**
@@ -1949,6 +1969,19 @@ export class PosProductSelectionComponent {
     if (pending) {
       this.applyFreshProducts(pending.products, pending.total);
     }
+  }
+
+  /**
+   * Clic o toque en una tarjeta (o su botón «+»): agrega y, con puntero fino,
+   * devuelve el foco al buscador. Así la tarjeta no se queda con el foco y el
+   * Enter siguiente abre el cobro en vez de sumar otra unidad (R7). En tablet
+   * táctil no se enfoca el input para no abrir el teclado virtual.
+   */
+  onProductCardClick(product: any): void {
+    if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)').matches) {
+      this.focusSearch();
+    }
+    void this.onAddToCart(product);
   }
 
   /**

@@ -1,7 +1,7 @@
 <!-- A single shipping-state owner: the shell projects this view beside Cliente. -->
 <ng-template #clientDeliveryDetails>
   <div class="shipping-step client-delivery-details">
-    @if (flashSection()) {
+    @if (flashSection() && flashMessage()) {
       <div class="flash-banner" role="alert">
         <app-icon name="alert-triangle" [size]="16"></app-icon>
         <span>{{ flashMessage() }}</span>
@@ -18,7 +18,7 @@
             <button type="button" class="method-card"
               [class.selected]="selectedShippingMethod()?.id === method.id"
               [attr.aria-pressed]="selectedShippingMethod()?.id === method.id"
-              (click)="selectShippingMethod(method, { advance: false })">
+              (click)="onMethodTap(method, { advance: false })">
               <app-icon [name]="getShippingIcon(method.type)" [size]="24"></app-icon>
               <span class="method-card-label">{{ method.name }}</span>
             </button>
@@ -49,7 +49,7 @@
                 <button type="button" class="saved-address-select"
                   [class.selected]="addressId() === saved.id"
                   [attr.aria-pressed]="addressId() === saved.id"
-                  (click)="selectSavedAddress(saved.id)">
+                  (click)="onSavedAddressTap(saved.id)">
                   <app-icon name="map-pin" [size]="18"></app-icon>
                   <span class="method-card-label">@if (saved.label) {<strong>{{ saved.label }}</strong> · }{{ saved.address_line1 }}, {{ saved.city }}</span>
                 </button>
@@ -140,7 +140,7 @@
 
 <div class="shipping-step">
   <!-- Validation flash banner -->
-  @if (flashSection()) {
+  @if (flashSection() && flashMessage()) {
     <div class="flash-banner">
       <app-icon name="alert-triangle" [size]="16"></app-icon>
       <span>{{ flashMessage() }}</span>
@@ -191,7 +191,7 @@
               @for (method of activeShippingMethods(); track method.id) {
                 <button
                   type="button"
-                  (click)="selectShippingMethod(method)"
+                  (click)="onMethodTap(method)"
                   class="method-card"
                   [class.selected]="selectedShippingMethod()?.id === method.id"
                 >
@@ -257,7 +257,7 @@
                     <button type="button" class="saved-address-select"
                       [class.selected]="addressId() === saved.id"
                       [attr.aria-pressed]="addressId() === saved.id"
-                      (click)="selectSavedAddress(saved.id)">
+                      (click)="onSavedAddressTap(saved.id)">
                       <span class="method-card-label">@if (saved.label) {<strong>{{ saved.label }}</strong> · }{{ saved.address_line1 }}, {{ saved.city }}</span>
                     </button>
                     <button type="button" class="saved-address-edit"
