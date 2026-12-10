@@ -418,10 +418,43 @@ export class ExpensesService {
   // --- Categories Management ---
 
   async findAllCategories() {
-    return this.prisma.expense_categories.findMany({
+    const categories = await this.prisma.expense_categories.findMany({
       where: this.prisma.organizationWhere,
       orderBy: { name: 'asc' },
     });
+    return this.withAccountNames(categories);
+  }
+
+  /**
+   * r6 H9 — show «513530 · Arrendamientos», not the bare code. The store
+   * scoped `chart_of_accounts` is the PUC this store posts to (its fiscal
+   * entity plus legacy rows), the same one the save validates against.
+   */
+  private async withAccountNames<T extends { account_code: string | null }>(
+    categories: T[],
+  ): Promise<Array<T & { account_name: string | null }>> {
+    const codes = [
+      ...new Set(
+        categories
+          .map((c) => c.account_code)
+          .filter((code): code is string => !!code),
+      ),
+    ];
+    const names = new Map<string, string>();
+    if (codes.length > 0) {
+      const accounts = await this.prisma.chart_of_accounts.findMany({
+        where: { code: { in: codes } },
+        select: { code: true, name: true },
+        orderBy: [{ accepts_entries: 'desc' }, { is_active: 'desc' }],
+      });
+      for (const account of accounts) {
+        if (!names.has(account.code)) names.set(account.code, account.name);
+      }
+    }
+    return categories.map((c) => ({
+      ...c,
+      account_name: c.account_code ? (names.get(c.account_code) ?? null) : null,
+    }));
   }
 
   async createCategory(data: CreateExpenseCategoryDto) {
@@ -432,13 +465,15 @@ export class ExpensesService {
       data.account_code,
       EXPENSE_CATEGORY_ACCOUNT_RULE,
     );
-    return this.prisma.expense_categories.create({
+    const created = await this.prisma.expense_categories.create({
       data: {
         ...data,
         account_code,
         organization_id: context.organization_id,
       },
     });
+    const [row] = await this.withAccountNames([created]);
+    return row;
   }
 
   async updateCategory(id: number, data: UpdateExpenseCategoryDto) {
@@ -463,10 +498,12 @@ export class ExpensesService {
       );
     }
 
-    return this.prisma.expense_categories.update({
+    const updated = await this.prisma.expense_categories.update({
       where: { id },
       data: update,
     });
+    const [row] = await this.withAccountNames([updated]);
+    return row;
   }
 
   async removeCategory(id: number) {

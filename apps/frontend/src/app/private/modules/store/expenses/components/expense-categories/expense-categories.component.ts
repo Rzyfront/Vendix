@@ -1,4 +1,4 @@
-import { Component, ViewChild, TemplateRef, afterNextRender, inject, input, output, signal } from '@angular/core';
+import { Component, ViewChild, TemplateRef, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
 import { FormBuilder, FormGroup, Validators, ReactiveFormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -19,6 +19,7 @@ import {
 } from '../../state/actions/expenses.actions';
 import { selectExpenseCategories, selectExpenseCategoriesLoading } from '../../state/selectors/expenses.selectors';
 import { ExpenseCategory } from '../../interfaces/expense.interface';
+import { expenseCategoryAccountLabel } from './expense-category-account-label.util';
 
 @Component({
   selector: 'vendix-expense-categories',
@@ -99,7 +100,7 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
         <!-- Categories Table -->
         <div class="overflow-hidden">
           <app-responsive-data-view
-            [data]="categories() || []"
+            [data]="rows()"
             [columns]="columns"
             [cardConfig]="cardConfig"
             [loading]="loading() || false"
@@ -155,6 +156,11 @@ export class ExpenseCategoriesComponent {
   readonly categories = toSignal(this.store.select(selectExpenseCategories), { initialValue: [] });
   readonly loading = toSignal(this.store.select(selectExpenseCategoriesLoading), { initialValue: false });
 
+  /** r6 H9 — rows with «513530 · Arrendamientos» (or «Por defecto») for the table and cards. */
+  readonly rows = computed(() =>
+    (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c) })),
+  );
+
   categoryForm: FormGroup = this.fb.group({
     name: ['', [Validators.required, Validators.minLength(3)]],
     description: [''],
@@ -169,24 +175,14 @@ export class ExpenseCategoriesComponent {
   columns: TableColumn[] = [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
     { key: 'description', label: 'Descripción', priority: 2 },
-    {
-      key: 'account_code',
-      label: 'Cuenta contable',
-      priority: 2,
-      transform: (value: string | null) => value || 'Por defecto',
-    },
+    { key: 'account_display', label: 'Cuenta contable', priority: 2 },
   ];
 
   cardConfig: ItemListCardConfig = {
     titleKey: 'name',
     subtitleKey: 'description',
     detailKeys: [
-      {
-        key: 'account_code',
-        label: 'Cuenta contable',
-        transform: (value: string | null) => value || 'Por defecto',
-        defaultValue: 'Por defecto',
-      },
+      { key: 'account_display', label: 'Cuenta contable', defaultValue: 'Por defecto' },
     ],
   };
 
