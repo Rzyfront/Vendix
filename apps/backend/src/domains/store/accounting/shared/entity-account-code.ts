@@ -9,7 +9,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
  *   - empty / null  → no override, the flow uses the account mapping;
  *   - otherwise it must exist in the organization's PUC, be active, be an
  *     AUXILIARY account (`accepts_entries`, never a grouping account such as
- *     5195) and belong to one of the allowed PUC classes for that entity.
+ *     5195) and belong to one of the allowed PUC prefixes for that entity.
  *
  * Save-time validation throws `ACC_ENTITY_ACCOUNT_001` with an actionable
  * message; post-time resolution (`resolveEntityAccountCode`) never throws and
@@ -19,8 +19,15 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 export interface EntityAccountRule {
   /** Human name of the field, e.g. «La categoría de gasto». */
   entity_label: string;
-  /** Allowed PUC classes (first digit), e.g. ['5', '6', '7'] for expenses. */
-  allowed_classes: readonly string[];
+  /**
+   * Allowed PUC prefixes (class, group or account), e.g. ['5', '6', '7'] for
+   * expenses or ['1592', '1597'] for accumulated depreciation.
+   */
+  allowed_prefixes: readonly string[];
+  /** Prefixes excluded inside the allowed ones (e.g. 4175 devoluciones). */
+  excluded_prefixes?: readonly string[];
+  /** What the allowed prefixes mean, for the error message. */
+  allowed_label: string;
 }
 
 export interface ChartAccountReader {
@@ -38,23 +45,52 @@ interface PostableAccountRow {
 
 export const EXPENSE_CATEGORY_ACCOUNT_RULE: EntityAccountRule = {
   entity_label: 'La categoría de gasto',
-  allowed_classes: ['5', '6', '7'],
+  allowed_prefixes: ['5', '6', '7'],
+  allowed_label: 'una cuenta de gasto o costo (clase 5, 6 o 7)',
 };
 
 export const PRODUCT_CATEGORY_ACCOUNT_RULE: EntityAccountRule = {
   entity_label: 'La categoría de producto',
-  allowed_classes: ['4'],
+  allowed_prefixes: ['41', '42'],
+  // 4175 Devoluciones en ventas is a debit-nature contra-revenue account.
+  excluded_prefixes: ['4175'],
+  allowed_label:
+    'una cuenta de ingresos operacionales o no operacionales (41 o 42, sin 4175 devoluciones)',
 };
 
 export const FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE: EntityAccountRule = {
   entity_label: 'La cuenta de depreciación acumulada de la categoría de activo',
-  allowed_classes: ['1'],
+  allowed_prefixes: ['1592', '1597'],
+  allowed_label:
+    'una subcuenta de depreciación o amortización acumulada (1592 o 1597)',
 };
 
 export const FIXED_ASSET_EXPENSE_ACCOUNT_RULE: EntityAccountRule = {
   entity_label: 'La cuenta de gasto por depreciación de la categoría de activo',
-  allowed_classes: ['5', '7'],
+  allowed_prefixes: ['5160', '5165', '5260', '5265', '73'],
+  allowed_label:
+    'una cuenta de gasto por depreciación o amortización (5160, 5165, 5260, 5265) o de costos indirectos (73)',
 };
+
+/**
+ * The concept's account is the WITHHOLDER's liability (practiced / self
+ * withholding): 2365 retención en la fuente, 2367 IVA retenido, 2368 ICA
+ * retenido. Suffered withholdings always post through the mapping (1355xx).
+ */
+export const WITHHOLDING_CONCEPT_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'La cuenta del concepto de retención',
+  allowed_prefixes: ['2365', '2367', '2368'],
+  allowed_label:
+    'una subcuenta de retenciones por pagar (2365 retención en la fuente, 2367 IVA retenido o 2368 ICA retenido)',
+};
+
+/** True when the code belongs to the rule's allowed PUC prefixes. */
+export function matchesEntityRule(code: string, rule: EntityAccountRule): boolean {
+  return (
+    rule.allowed_prefixes.some((p) => code.startsWith(p)) &&
+    !(rule.excluded_prefixes ?? []).some((p) => code.startsWith(p))
+  );
+}
 
 /**
  * C6 — a product may sit in several categories. The revenue cascade takes the
@@ -93,8 +129,8 @@ export function entityAccountProblem(
   if (!account.accepts_entries) {
     return `la cuenta ${code} (${account.name}) es de agrupación: solo suma a sus subcuentas y no recibe asientos. Elige una subcuenta de 6 dígitos`;
   }
-  if (!rule.allowed_classes.includes(code.charAt(0))) {
-    return `la cuenta ${code} (${account.name}) no es de la clase ${rule.allowed_classes.join(', ')} que corresponde`;
+  if (!matchesEntityRule(code, rule)) {
+    return `la cuenta ${code} (${account.name}) no corresponde: debe ser ${rule.allowed_label}`;
   }
   return null;
 }

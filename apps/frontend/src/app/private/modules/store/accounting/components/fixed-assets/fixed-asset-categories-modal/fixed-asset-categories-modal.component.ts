@@ -122,7 +122,8 @@ import {
                   label="Cuenta de gasto por depreciación (opcional)"
                   placeholder="Por defecto (mapeo)"
                   ariaLabel="Cuenta de gasto por depreciación de la categoría"
-                  helperText="Subcuenta 5160xx o de costos 72xx. Vacía: se usa el mapeo por defecto."
+                  [allowedPrefixes]="depreciationExpensePrefixes"
+                  helperText="Subcuenta de gasto por depreciación o amortización (5160, 5165, 5260, 5265) o de costos indirectos (73). Vacía: se usa el mapeo por defecto."
                 ></app-account-code-select>
 
                 <app-account-code-select
@@ -130,7 +131,8 @@ import {
                   label="Cuenta de depreciación acumulada (opcional)"
                   placeholder="Por defecto (mapeo)"
                   ariaLabel="Cuenta de depreciación acumulada de la categoría"
-                  helperText="Subcuenta 1592xx; también se usa al dar de baja el activo. Vacía: se usa el mapeo por defecto."
+                  [allowedPrefixes]="accumulatedDepreciationPrefixes"
+                  helperText="Subcuenta 1592xx o 1597xx; también se usa al dar de baja el activo. Vacía: se usa el mapeo por defecto."
                 ></app-account-code-select>
               </div>
 
@@ -165,6 +167,9 @@ import {
 })
 export class FixedAssetCategoriesModalComponent {
   private destroyRef = inject(DestroyRef);
+  /** Same rules as the backend (FIXED_ASSET_*_ACCOUNT_RULE). */
+  readonly depreciationExpensePrefixes: readonly string[] = ['5160', '5165', '5260', '5265', '73'];
+  readonly accumulatedDepreciationPrefixes: readonly string[] = ['1592', '1597'];
   readonly isOpen = input(false);
   readonly isOpenChange = output<boolean>();
   readonly categories = input<FixedAssetCategory[]>([]);

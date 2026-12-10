@@ -2,6 +2,10 @@ import {
   allocateAgainstLedger,
   assertEntityAccountCode,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
+  FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+  FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+  matchesEntityRule,
+  WITHHOLDING_CONCEPT_ACCOUNT_RULE,
   PRODUCT_CATEGORY_ACCOUNT_RULE,
   resolveEntityAccountCode,
 } from './entity-account-code';
@@ -48,7 +52,7 @@ describe('entity account code (C4/C6)', () => {
     ['5195', 'es de agrupación'],
     ['519525', 'está inactiva'],
     ['519999', 'no existe en el plan de cuentas'],
-    ['413505', 'no es de la clase 5, 6, 7'],
+    ['413505', 'no corresponde: debe ser una cuenta de gasto o costo (clase 5, 6 o 7)'],
   ])('rechaza %s con 400 ACC_ENTITY_ACCOUNT_001 (%s)', async (code, text) => {
     const error: any = await assertEntityAccountCode(
       prisma(),
@@ -66,6 +70,25 @@ describe('entity account code (C4/C6)', () => {
     await expect(
       assertEntityAccountCode(prisma(), 1, '413505', PRODUCT_CATEGORY_ACCOUNT_RULE),
     ).resolves.toBe('413505');
+  });
+
+  it.each([
+    // [regla, código, ¿se acepta?]
+    ['depreciación acumulada', FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE, '159210', true],
+    ['depreciación acumulada', FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE, '110505', false],
+    ['depreciación acumulada', FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE, '143505', false],
+    ['gasto de depreciación', FIXED_ASSET_EXPENSE_ACCOUNT_RULE, '516010', true],
+    ['gasto de depreciación', FIXED_ASSET_EXPENSE_ACCOUNT_RULE, '736010', true],
+    ['gasto de depreciación', FIXED_ASSET_EXPENSE_ACCOUNT_RULE, '519595', false],
+    ['categoría de producto', PRODUCT_CATEGORY_ACCOUNT_RULE, '413505', true],
+    ['categoría de producto', PRODUCT_CATEGORY_ACCOUNT_RULE, '425005', true],
+    ['categoría de producto', PRODUCT_CATEGORY_ACCOUNT_RULE, '417505', false],
+    ['concepto de retención', WITHHOLDING_CONCEPT_ACCOUNT_RULE, '236515', true],
+    ['concepto de retención', WITHHOLDING_CONCEPT_ACCOUNT_RULE, '236705', true],
+    ['concepto de retención', WITHHOLDING_CONCEPT_ACCOUNT_RULE, '236805', true],
+    ['concepto de retención', WITHHOLDING_CONCEPT_ACCOUNT_RULE, '135515', false],
+  ] as const)('H6: %s acepta %s → %s', (_n, rule, code, ok) => {
+    expect(matchesEntityRule(code, rule)).toBe(ok);
   });
 
   it('al contabilizar nunca lanza: cuenta inválida → null (cae al mapeo)', async () => {

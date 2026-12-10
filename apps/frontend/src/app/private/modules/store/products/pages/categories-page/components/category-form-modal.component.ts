@@ -159,7 +159,8 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
             label="Cuenta contable de ingreso (opcional)"
             placeholder="Cuenta de ingreso por defecto (mapeo)"
             ariaLabel="Cuenta contable de ingreso de la categoría"
-            helperText="Subcuenta de ingresos (clase 4) para lo facturado de esta categoría. La cuenta del producto o de la variante manda sobre esta. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
+            [allowedPrefixes]="revenueAccountPrefixes"
+            helperText="Subcuenta de ingresos (41 o 42, sin 4175 devoluciones) para lo facturado de esta categoría. La cuenta del producto o de la variante manda sobre esta. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
           ></app-account-code-select>
         </div>
       </form>
@@ -195,6 +196,8 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
   `,
 })
 export class CategoryFormModalComponent {
+  /** Same rule as the backend (PRODUCT_CATEGORY_ACCOUNT_RULE); 4175 is rejected on save. */
+  readonly revenueAccountPrefixes: readonly string[] = ['41', '42'];
   readonly isOpen = input(false);
   readonly category = input<ProductCategory | null>(null);
   readonly isSubmitting = input(false);
