@@ -8712,6 +8712,11 @@ model invoices {
   received_document_links  received_document_links[] @relation("received_document_link_invoice")
 
   @@unique([accounting_entity_id, invoice_type, invoice_number])
+  /// POR TIENDA (regla de Rafael): cada tienda tiene su numeración. El número
+  /// no se repite dentro de la tienda; dos tiendas STORE (NIT distintos) sí
+  /// pueden tener el mismo (`NCVS5` en Kava 11). En ORGANIZATION la barrera
+  /// entre tiendas es el único por entidad de arriba.
+  @@unique([store_id, invoice_type, invoice_number], map: "invoices_store_id_invoice_type_invoice_number_key")
   @@index([profile_id, profile_version])
   @@index([store_id, status])
   @@index([purchase_order_id])
