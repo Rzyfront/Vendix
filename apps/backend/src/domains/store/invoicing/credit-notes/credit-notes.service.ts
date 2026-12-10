@@ -867,11 +867,7 @@ export class CreditNotesService {
         where: {
           refund_id: refund_link.refund.id,
           invoice_type: 'credit_note',
-          OR: [
-            { status: { in: ['draft', 'validated', 'sent', 'accepted'] } },
-            { credit_limit_reserved_at: { not: null } },
-            { transmission_status: { in: ['queued', 'signing', 'signed', 'submitted', 'retrying', 'error', 'contingency'] } },
-          ],
+          ...LIVE_REFUND_CREDIT_NOTE_WHERE,
         },
         select: { id: true, invoice_number: true, status: true },
       });

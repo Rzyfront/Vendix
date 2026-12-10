@@ -108,8 +108,11 @@ type BalanceInvoice = Prisma.invoicesGetPayload<{
 
 /**
  * NC «viva» ligada a un reembolso: la que impide crear otra NC para el mismo
- * reembolso (`resolveRefundLink`) y la que lo da por cubierto en la
- * cobertura de la orden. Un solo filtro para que las dos no diverjan.
+ * reembolso (`resolveRefundLink` y la traducción del P2002 en
+ * `throwIfDuplicateRefundLink`) y la que lo da por cubierto en la cobertura
+ * de la orden. Un solo filtro para que no diverjan. Los estados de
+ * transmisión son los mismos de `ACTIVE_TRANSMISSION_STATUSES` (incluido
+ * `unknown`): una NC con resultado DIAN incierto sigue viva.
  */
 export const LIVE_REFUND_CREDIT_NOTE_WHERE: Prisma.invoicesWhereInput = {
   OR: [
@@ -117,7 +120,7 @@ export const LIVE_REFUND_CREDIT_NOTE_WHERE: Prisma.invoicesWhereInput = {
     { credit_limit_reserved_at: { not: null } },
     {
       transmission_status: {
-        in: ['queued', 'signing', 'signed', 'submitted', 'retrying', 'error', 'contingency'],
+        in: ['queued', 'signing', 'signed', 'submitted', 'retrying', 'error', 'unknown', 'contingency'],
       },
     },
   ],

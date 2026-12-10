@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { CreditNotesService } from './credit-notes.service';
+import { LIVE_REFUND_CREDIT_NOTE_WHERE } from './credit-note-balance.service';
 import { InvoiceCalculatorService } from '../services/invoice-calculator.service';
 import { deriveRefundNoteSelection, type RefundNoteSourceInvoice } from './refund-note-source.util';
 import { recalculateNote } from './recalculate-note.util';
@@ -426,6 +427,26 @@ describe('CreditNotesService — refund provenance/lifecycle and source-backed s
     const otherError = new Error('db failure');
     await expect((service as unknown as { throwIfDuplicateRefundLink: (...args: unknown[]) => Promise<never> }).throwIfDuplicateRefundLink(otherError, link)).rejects.toBe(otherError);
     await expect((service as unknown as { throwIfDuplicateRefundLink: (...args: unknown[]) => Promise<never> }).throwIfDuplicateRefundLink(p2002, null)).rejects.toBe(p2002);
+  });
+
+  it('vínculo vivo: resolveRefundLink y la traducción del P2002 usan el MISMO filtro, con transmisión unknown incluida', async () => {
+    const live = createService({ prisma: { invoices: { findFirst: jest.fn().mockResolvedValue({ id: 12, invoice_number: 'NC-1', status: 'validated' }) } } });
+    await expect(resolve(live.service, guidedDto(), 'credit_note', invoiceOf(1))).rejects.toMatchObject({ errorCode: 'INVOICING_CALC_001' });
+    const resolveWhere = live.prisma.invoices.findFirst.mock.calls[0][0].where;
+
+    const { service, prisma } = createService();
+    prisma.invoices.findFirst.mockResolvedValue({ id: 12, invoice_number: 'NC-1', status: 'validated' });
+    const p2002 = Object.assign(new Error('unique'), { code: 'P2002' });
+    await expect((service as unknown as { throwIfDuplicateRefundLink: (...args: unknown[]) => Promise<never> })
+      .throwIfDuplicateRefundLink(p2002, { refund: { id: 55, order_id: 1 } }))
+      .rejects.toMatchObject({ errorCode: 'INVOICING_CALC_001' });
+    const duplicateWhere = prisma.invoices.findFirst.mock.calls[0][0].where;
+
+    expect(duplicateWhere.OR).toEqual(resolveWhere.OR);
+    expect(duplicateWhere.OR).toEqual(LIVE_REFUND_CREDIT_NOTE_WHERE.OR);
+    expect(duplicateWhere.OR).toEqual(expect.arrayContaining([
+      expect.objectContaining({ transmission_status: expect.objectContaining({ in: expect.arrayContaining(['unknown']) }) }),
+    ]));
   });
 
   it('empty refund cannot fall back to total note; the source mapper rejects it', () => {
