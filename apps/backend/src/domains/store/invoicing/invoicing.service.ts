@@ -2023,6 +2023,16 @@ export class InvoicingService {
     if (!key) return { invoice: await this.create(dto, options), replayed: false };
     const existing = await findExisting();
     if (existing) return { invoice: existing, replayed: true };
+    // P2-1 · El número se confirma en la transacción del generador, antes que
+    // esta. Si esta falla después de insertar el documento, el número se libera
+    // (mismo camino que `releaseAfterFailedCreation`) en vez de quedar quemado.
+    type HandedNumber = {
+      assigned: Parameters<InvoiceNumberGenerator['linkRecycled']>[0];
+      release_context: Parameters<
+        InvoiceNumberGenerator['releaseAfterFailedCreation']
+      >[1];
+    };
+    let handed: HandedNumber | null = null;
     try {
       const result = await this.prisma.$transaction(async (tx) => {
         // El lock cubre también el alta inline y el consecutivo: el perdedor
@@ -2033,12 +2043,33 @@ export class InvoicingService {
         if (winner) return { invoice: winner, replayed: true };
         const invoice = await this.create({ ...dto, client_request_id: key }, {
           ...options, transaction: tx, defer_created_event: true,
+          on_number_assigned: (assigned, release_context) => {
+            handed = { assigned, release_context };
+          },
         });
         return { invoice, replayed: false };
       }, { timeout: 60_000, maxWait: 10_000 });
+      // Confirmado: el número ya es del documento. Se anota el reciclado
+      // ahora, con un id que existe, y deja de ser liberable.
+      const committed = handed as HandedNumber | null;
+      handed = null;
+      if (committed) {
+        await this.invoice_number_generator.linkRecycled?.(
+          committed.assigned,
+          result.invoice.id,
+        );
+      }
       if (!result.replayed) this.emitInvoiceCreated(result.invoice);
       return result;
     } catch (error) {
+      const failed = handed as HandedNumber | null;
+      handed = null;
+      if (failed) {
+        await this.invoice_number_generator.releaseAfterFailedCreation?.(
+          failed.assigned,
+          failed.release_context,
+        );
+      }
       const conflict = error as { code?: string; meta?: { target?: string | string[] } };
       const target = conflict?.meta?.target;
       const keyConflict = Array.isArray(target)
@@ -2075,6 +2106,20 @@ export class InvoicingService {
       defer_created_event?: boolean;
       /** QUI-684 — solo lo fija `PurchaseOrderSupportDocumentService`; el DTO genérico no lo acepta. */
       purchase_order_id?: number;
+      /**
+       * P2-1 · Con `transaction` del llamador el número se confirma ANTES que
+       * el documento. Si se pasa, `create` entrega aquí el número ya insertado
+       * (sin anotar el reciclado) y el llamador lo anota tras su commit o lo
+       * libera si su transacción falla.
+       */
+      on_number_assigned?: (
+        assigned: Awaited<
+          ReturnType<InvoiceNumberGenerator['generateNextNumber']>
+        >,
+        release_context: Parameters<
+          InvoiceNumberGenerator['releaseAfterFailedCreation']
+        >[1],
+      ) => void;
     } = {},
   ) {
     const prisma = options.transaction ?? this.prisma;
@@ -2531,10 +2576,19 @@ export class InvoicingService {
       );
       throw error;
     }
-    await this.invoice_number_generator.linkRecycled?.(
-      assigned_number,
-      invoice.id,
-    );
+    if (options.on_number_assigned) {
+      options.on_number_assigned(assigned_number, {
+        organization_id: context.organization_id!,
+        accounting_entity_id,
+        store_id: context.store_id ?? null,
+        document_type: this.toFiscalDocumentType(dto.invoice_type),
+      });
+    } else {
+      await this.invoice_number_generator.linkRecycled?.(
+        assigned_number,
+        invoice.id,
+      );
+    }
 
     // Segunda escritura: el desglose por línea. Sólo para el documento
     // multi-tributo, y sólo porque los ids de las líneas no existían antes.
