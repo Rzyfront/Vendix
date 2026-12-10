@@ -8264,6 +8264,10 @@ export class AutoEntryService {
    * Sirve para capar el drenaje de la liquidación al saldo realmente
    * provisionado y no dejar el pasivo 25xx en negativo.
    *
+   * El saldo cubre la familia de 4 dígitos de la cuenta mapeada (agrupación +
+   * auxiliares, p. ej. 2510 y 251005), para no perder lo provisionado en la
+   * agrupación antes de que los defaults pasaran a auxiliares.
+   *
    * Limitación conocida (atribución): el saldo es AGREGADO por entidad (suma de
    * TODOS los empleados), no por empleado — la causación mensual de nómina NO
    * etiqueta las líneas de provisión (2510/2515/2520/2525) por tercero, así que
@@ -8308,23 +8312,28 @@ export class AutoEntryService {
           });
       if (!entity) return Number.POSITIVE_INFINITY;
 
-      const account = await base.chart_of_accounts.findFirst({
+      // The balance is read over the whole 4-digit family of the mapped
+      // account (e.g. 2510 + 251005): provisions credited to the grouping
+      // before the defaults moved to auxiliaries still count, so the first
+      // settlement after the migration drains them instead of booking the
+      // amount again as `provision_shortfall`.
+      const family_prefix = mapping.account_code.slice(0, 4);
+      const accounts = await base.chart_of_accounts.findMany({
         where: {
           organization_id: org_id,
-          code: mapping.account_code,
+          code: { startsWith: family_prefix },
           OR: [
             { accounting_entity_id: entity.id },
             { accounting_entity_id: null },
           ],
         },
-        orderBy: { accounting_entity_id: 'desc' },
         select: { id: true },
       });
-      if (!account) return Number.POSITIVE_INFINITY;
+      if (!accounts.length) return Number.POSITIVE_INFINITY;
 
       const agg = await base.accounting_entry_lines.aggregate({
         where: {
-          account_id: account.id,
+          account_id: { in: accounts.map((a) => a.id) },
           entry: {
             accounting_entity_id: entity.id,
             status: 'posted',
