@@ -80,6 +80,26 @@ describe('PosFiscalStatusComponent — salida garantizada (R4)', () => {
     }
   });
 
+  it('H8: «Consultar» tras agotar el sondeo vuelve a sondear de forma acotada, no una sola vez', () => {
+    jasmine.clock().install();
+    try {
+      fixture.componentRef.setInput('orderId', 7);
+      fixture.detectChanges();
+      jasmine.clock().tick(60_000);
+      expect(component.pollExhausted()).toBe(true);
+      fiscal.getFiscalStatus.calls.reset();
+
+      expect(component.refresh()).toBe(true);
+      jasmine.clock().tick(60_000);
+
+      // La consulta a mano + 12 reconsultas acotadas, y vuelve a detenerse.
+      expect(fiscal.getFiscalStatus).toHaveBeenCalledTimes(13);
+      expect(component.pollExhausted()).toBe(true);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
   it('al cambiar de venta cancela la consulta en vuelo: no queda «working» ni llega el estado viejo', () => {
     const old_request = new Subject<PosFiscalStatus>();
     fiscal.getFiscalStatus.and.returnValues(

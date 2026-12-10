@@ -376,11 +376,18 @@ export class PosFiscalStatusComponent {
     return true;
   }
 
-  /** Reconsulta el estado sin emitir. */
+  /**
+   * Reconsulta el estado sin emitir. La pide una persona («Consultar» o
+   * «Factura» con un envío en curso), así que reinicia el sondeo acotado: si
+   * sigue `pending`, se vuelve a esperar un rato en vez de quedarse en una sola
+   * consulta (revisión H8; también es lo que deja imprimir la FE pedida a mano
+   * cuando la DIAN la acepta, H1). Los sondeos automáticos no pasan por aquí.
+   */
   refresh(): boolean {
     const order_id = this.orderId();
     if (!order_id || this.working()) return false;
     this.stopPolling();
+    this.poll_attempts = 0;
     this.load(order_id, false);
     return true;
   }
