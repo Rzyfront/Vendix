@@ -21,6 +21,7 @@ import {
   scheduledEntry,
   scheduledSummary,
   seedLocal,
+  orderShippingAudit,
   expectScheduledCleared,
   shippingCostAmount,
   freeShippingLabel,
@@ -215,6 +216,22 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     await openPosWithProduct(page);
     const again = await openCheckout(page);
     await expectScheduledCleared(again);
+  });
+
+  test('P15 programado + precio a mano cobrado: auditoría de quién lo puso', async ({ page }) => {
+    const shell = await openScheduled(page);
+    await pickPedido(shell, E2E.methods.fixed);
+    await pickCustomer(page, shell, E2E.customerWithAddress);
+    await setManualShipping(shell, 15000);
+    await goToCobro(page, shell);
+    await expect(summaryShipping(shell)).toContainText(money(15000));
+    const orderNumber = await chargeCash(page, shell);
+    expect(orderNumber, 'la confirmación muestra el número de orden').not.toBeNull();
+    const audit = orderShippingAudit(orderNumber!);
+    expect(audit.shippingCost).toBe(15000);
+    expect(audit.overrideEvents, 'evento shipping_price_overridden').toBe(1);
+    expect(audit.actorUserId).not.toBe('');
+    await dismissConfirmation(page);
   });
 });
 
