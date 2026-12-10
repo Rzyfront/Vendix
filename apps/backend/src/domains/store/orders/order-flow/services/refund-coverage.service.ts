@@ -419,16 +419,18 @@ export class RefundCoverageService {
 
       const by_line = new Map<number, { qty: number; amount: number }>();
       const free_by_line = new Map<number, FreeCredit>();
-      let free_shipping: FreeShippingCredit | null = null;
+      const shipping_acc: FreeShippingCredit & { found: boolean } = {
+        found: false,
+        invoiced_amount: 0,
+        amount: 0,
+      };
       for (const [invoice_item_id, line] of credited.lines) {
         const to = target.get(invoice_item_id);
         if (to == null) continue;
         if (to === 'shipping') {
-          free_shipping = {
-            invoiced_amount:
-              (free_shipping?.invoiced_amount ?? 0) + line.invoiced_total.toNumber(),
-            amount: (free_shipping?.amount ?? 0) + line.credited_total.toNumber(),
-          };
+          shipping_acc.found = true;
+          shipping_acc.invoiced_amount += line.invoiced_total.toNumber();
+          shipping_acc.amount += line.credited_total.toNumber();
           continue;
         }
         const shown = by_line.get(to) ?? { qty: 0, amount: 0 };
@@ -452,7 +454,7 @@ export class RefundCoverageService {
           const to = target.get(invoice_item_id);
           if (to == null) continue;
           if (to === 'shipping') {
-            if (free_shipping) free_shipping.amount -= consumed.total.toNumber();
+            shipping_acc.amount -= consumed.total.toNumber();
             continue;
           }
           const free = free_by_line.get(to);
@@ -466,7 +468,12 @@ export class RefundCoverageService {
         fully_credited: credited.fully_credited,
         by_line,
         free_by_line,
-        free_shipping,
+        free_shipping: shipping_acc.found
+          ? {
+              invoiced_amount: shipping_acc.invoiced_amount,
+              amount: shipping_acc.amount,
+            }
+          : null,
         linked_refund_ids,
       };
     } catch (error) {

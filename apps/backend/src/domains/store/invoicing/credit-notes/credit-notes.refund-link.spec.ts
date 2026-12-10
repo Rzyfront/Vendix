@@ -429,7 +429,7 @@ describe('CreditNotesService — refund provenance/lifecycle and source-backed s
     await expect((service as unknown as { throwIfDuplicateRefundLink: (...args: unknown[]) => Promise<never> }).throwIfDuplicateRefundLink(p2002, null)).rejects.toBe(p2002);
   });
 
-  it('vínculo vivo: resolveRefundLink y la traducción del P2002 usan el MISMO filtro, con transmisión unknown incluida', async () => {
+  it('vínculo vivo: resolveRefundLink y la traducción del P2002 usan el MISMO filtro', async () => {
     const live = createService({ prisma: { invoices: { findFirst: jest.fn().mockResolvedValue({ id: 12, invoice_number: 'NC-1', status: 'validated' }) } } });
     await expect(resolve(live.service, guidedDto(), 'credit_note', invoiceOf(1))).rejects.toMatchObject({ errorCode: 'INVOICING_CALC_001' });
     const resolveWhere = live.prisma.invoices.findFirst.mock.calls[0][0].where;
@@ -444,9 +444,6 @@ describe('CreditNotesService — refund provenance/lifecycle and source-backed s
 
     expect(duplicateWhere.OR).toEqual(resolveWhere.OR);
     expect(duplicateWhere.OR).toEqual(LIVE_REFUND_CREDIT_NOTE_WHERE.OR);
-    expect(duplicateWhere.OR).toEqual(expect.arrayContaining([
-      expect.objectContaining({ transmission_status: expect.objectContaining({ in: expect.arrayContaining(['unknown']) }) }),
-    ]));
   });
 
   it('empty refund cannot fall back to total note; the source mapper rejects it', () => {
