@@ -317,6 +317,12 @@ export class DocumentPrintService {
    * POS ticket and POS e-invoice are opt-in (absent flag = off, R5), and the
    * POS e-invoice additionally needs `invoicing.pos.auto_emit` on (R6.2): it
    * cannot print by itself when it was not emitted by itself.
+   *
+   * Only the format detail is read fresh. `auto_emit` comes from the store
+   * settings snapshot (`StoreSettingsFacade`), which a save in this tab
+   * updates but a change made in another tab does not until reload. The
+   * backend only emits automatically with `auto_emit` on, so a stale `true`
+   * finds no issued e-invoice to print in the POS auto-print wait.
    */
   async canAutoPrint(formatType: PrintFormatType): Promise<boolean> {
     try {
