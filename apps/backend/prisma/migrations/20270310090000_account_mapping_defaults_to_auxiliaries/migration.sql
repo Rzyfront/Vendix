@@ -375,6 +375,8 @@ WITH moves(mapping_key, old_code, new_code) AS (
 ), name_guard(code, name) AS (
   VALUES
     ('135510', 'Retención en la Fuente a Favor'),
+    ('135515', 'IVA Retenido'),
+    ('135517', 'ICA Retenido'),
     ('236525', 'Compras'),
     ('237025', 'Aportes Caja de Compensación'),
     ('237030', 'Aportes ICBF'),
@@ -382,10 +384,16 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('251005', 'Cesantías Ley 50 de 1990'),
     ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo'),
     ('510568', 'Aportes a EPS'),
+    ('510569', 'Aportes a Pensión'),
+    ('510570', 'Aportes a ARL'),
     ('520568', 'Aportes a EPS'),
+    ('520569', 'Aportes a Pensión'),
+    ('520570', 'Aportes a ARL'),
     ('529505', 'Faltantes de Inventario'),
     ('531010', 'Venta de Propiedad, Planta y Equipo'),
-    ('720568', 'Aportes a EPS')
+    ('720568', 'Aportes a EPS'),
+    ('720569', 'Aportes a Pensión'),
+    ('720570', 'Aportes a ARL')
 ), targets AS (
   SELECT m.id AS mapping_id, MIN(leaf.id) AS leaf_id
   FROM accounting_account_mappings m
@@ -724,6 +732,8 @@ WITH key_default(mapping_key, code) AS (
 ), name_guard(code, name) AS (
   VALUES
     ('135510', 'Retención en la Fuente a Favor'),
+    ('135515', 'IVA Retenido'),
+    ('135517', 'ICA Retenido'),
     ('236525', 'Compras'),
     ('237025', 'Aportes Caja de Compensación'),
     ('237030', 'Aportes ICBF'),
@@ -731,10 +741,16 @@ WITH key_default(mapping_key, code) AS (
     ('251005', 'Cesantías Ley 50 de 1990'),
     ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo'),
     ('510568', 'Aportes a EPS'),
+    ('510569', 'Aportes a Pensión'),
+    ('510570', 'Aportes a ARL'),
     ('520568', 'Aportes a EPS'),
+    ('520569', 'Aportes a Pensión'),
+    ('520570', 'Aportes a ARL'),
     ('529505', 'Faltantes de Inventario'),
     ('531010', 'Venta de Propiedad, Planta y Equipo'),
-    ('720568', 'Aportes a EPS')
+    ('720568', 'Aportes a EPS'),
+    ('720569', 'Aportes a Pensión'),
+    ('720570', 'Aportes a ARL')
 ), candidates AS (
   SELECT m.id AS mapping_id, leaf.id AS leaf_id,
          CASE

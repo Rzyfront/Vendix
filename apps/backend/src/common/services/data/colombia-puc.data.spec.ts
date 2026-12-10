@@ -332,7 +332,11 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     expect(guards[1]).toEqual(guards[0]);
     const guarded = Object.keys(guards[0]).sort();
     expect(guarded).toEqual(
-      ['135510', '236525', '237025', '237030', '237035', '251005', '425005', '510568', '520568', '529505', '531010', '720568'],
+      [
+        '135510', '135515', '135517', '236525', '237025', '237030', '237035', '251005', '425005',
+        '510568', '510569', '510570', '520568', '520569', '520570', '529505', '531010',
+        '720568', '720569', '720570',
+      ],
     );
     for (const code of guarded) expect(guards[0][code]).toBe(puc.get(code)!.name);
 
