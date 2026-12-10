@@ -36,6 +36,13 @@ export type OrderEventType =
   | 'item_cancelled'
   | 'item_delivery_reverted'
   | 'shipping_assigned'
+  /** pos-envio-flujo: precio de envío puesto a mano (cobro POS o editor de
+   * órdenes). `amount` = bruto cobrado por envío. Payload
+   * (`ShippingOverridePayload`): `origin`, `reason` (`cashier_override` |
+   * `quote_unavailable`), `calculated_cost` (servidor; null sin cotización),
+   * `calculated_available`, `manual_input`, `charged_cost`, `previous_cost`,
+   * `shipping_method_id`, `shipping_rate_id`. */
+  | 'shipping_price_overridden'
   | 'invoice_issued'
   /** Platos enviados a cocina (fire o resend). Payload: `ticket_ids`,
    * `order_item_ids`, `kds_ids`, y `resend: true` (+ `reason`) en reenvíos. */
