@@ -4,6 +4,11 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreateFixedAssetCategoryDto } from './dto/create-category.dto';
 import { UpdateFixedAssetCategoryDto } from './dto/update-category.dto';
+import {
+  assertEntityAccountCode,
+  FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+  FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+} from '../shared/entity-account-code';
 
 @Injectable()
 export class FixedAssetCategoriesService {
@@ -45,8 +50,44 @@ export class FixedAssetCategoriesService {
     return category;
   }
 
+  /**
+   * C5 — the category's own accounts must be active auxiliaries of the right
+   * class (accumulated depreciation 1592xx, depreciation expense 5160xx/72xx);
+   * empty clears them and the depreciation goes to the mapping.
+   */
+  private async validateAccounts(
+    organization_id: number,
+    dto: Pick<
+      UpdateFixedAssetCategoryDto,
+      'depreciation_account_code' | 'expense_account_code'
+    >,
+  ) {
+    const out: {
+      depreciation_account_code?: string | null;
+      expense_account_code?: string | null;
+    } = {};
+    if (dto.depreciation_account_code !== undefined) {
+      out.depreciation_account_code = await assertEntityAccountCode(
+        this.prisma,
+        organization_id,
+        dto.depreciation_account_code,
+        FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+      );
+    }
+    if (dto.expense_account_code !== undefined) {
+      out.expense_account_code = await assertEntityAccountCode(
+        this.prisma,
+        organization_id,
+        dto.expense_account_code,
+        FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+      );
+    }
+    return out;
+  }
+
   async create(dto: CreateFixedAssetCategoryDto) {
     const context = this.getContext();
+    const accounts = await this.validateAccounts(context.organization_id!, dto);
 
     return this.prisma.fixed_asset_categories.create({
       data: {
@@ -56,19 +97,21 @@ export class FixedAssetCategoriesService {
         default_depreciation_method:
           (dto.default_depreciation_method as any) ?? 'straight_line',
         default_salvage_percentage: dto.default_salvage_percentage ?? 0,
-        depreciation_account_code: dto.depreciation_account_code || null,
-        expense_account_code: dto.expense_account_code || null,
+        depreciation_account_code: accounts.depreciation_account_code ?? null,
+        expense_account_code: accounts.expense_account_code ?? null,
       },
     });
   }
 
   async update(id: number, dto: UpdateFixedAssetCategoryDto) {
-    await this.findOne(id);
+    const category = await this.findOne(id);
+    const accounts = await this.validateAccounts(category.organization_id, dto);
 
     return this.prisma.fixed_asset_categories.update({
       where: { id },
       data: {
         ...dto,
+        ...accounts,
         ...(dto.default_depreciation_method && {
           default_depreciation_method: dto.default_depreciation_method as any,
         }),

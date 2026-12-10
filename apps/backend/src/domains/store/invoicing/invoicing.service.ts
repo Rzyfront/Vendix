@@ -1,4 +1,5 @@
 import { projectFinancialAccountInvoice } from './utils/split-invoice-projection.util';
+import { firstCategoryAccountCode } from '../accounting/shared/entity-account-code';
 import { packagingStockUnits } from '../products/services/weight-stock-units.util';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
 import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
@@ -8093,6 +8094,11 @@ export class InvoicingService {
             id: true,
             price_unit_quantity: true,
             account_code: true,
+            // C6: la categoría entra a la cascada después del producto.
+            product_categories: {
+              select: { categories: { select: { account_code: true } } },
+              orderBy: { category_id: 'asc' },
+            },
             stock_uom: { select: { code: true } },
             // Retención sufrida POR TIPO DE OPERACIÓN (decisión del dueño
             // 2026-09-26): una sola consulta por lote, reusando este join
@@ -8109,6 +8115,9 @@ export class InvoicingService {
         id: number;
         price_unit_quantity: number | null;
         account_code: string | null;
+        product_categories?: Array<{
+          categories: { account_code: string | null } | null;
+        }>;
         stock_uom: { code: string } | null;
         product_type: string | null;
       }
@@ -8186,6 +8195,7 @@ export class InvoicingService {
         item.account_code ??
         variant?.account_code ??
         product?.account_code ??
+        firstCategoryAccountCode(product?.product_categories) ??
         ''
       ).trim();
 

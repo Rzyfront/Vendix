@@ -554,6 +554,10 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
 describe('AutoEntryService depreciation and disposal keys · FQ6', () => {
   const build = () => {
     const service = Object.create(AutoEntryService.prototype);
+    // C5: the handlers read the asset's category accounts; no category ⇒ mapping.
+    service.prisma = {
+      withoutScope: () => ({ fixed_assets: { findFirst: jest.fn().mockResolvedValue(null) } }),
+    };
     service.resolveAccountLine = jest.fn(async (_org: number, key: string, description: string, debit: number, credit: number) => ({
       account_code: key,
       description,

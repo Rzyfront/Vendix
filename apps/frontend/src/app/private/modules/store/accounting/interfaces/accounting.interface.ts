@@ -578,8 +578,10 @@ export interface FixedAssetCategory {
   default_useful_life_months: number;
   default_depreciation_method: 'straight_line' | 'declining_balance';
   default_salvage_percentage: number;
-  depreciation_account_code?: string;
-  expense_account_code?: string;
+  /** Depreciación acumulada propia (subcuenta 1592xx); null = mapeo. */
+  depreciation_account_code?: string | null;
+  /** Gasto por depreciación propio (subcuenta 5160xx/72xx); null = mapeo. */
+  expense_account_code?: string | null;
   is_active: boolean;
 }
 

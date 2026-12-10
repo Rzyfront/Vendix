@@ -5,6 +5,8 @@ import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 
 import { AccountingService } from '../../../services/accounting.service';
 import { FixedAssetCategory } from '../../../interfaces/accounting.interface';
+import { AccountCodeSelectComponent } from '../../../../products/components/account-code-select.component';
+import { extractApiErrorMessage } from '../../../../../../../core/utils';
 import {
   ModalComponent,
   ButtonComponent,
@@ -23,7 +25,8 @@ import {
     ButtonComponent,
     IconComponent,
     InputComponent,
-    SelectorComponent
+    SelectorComponent,
+    AccountCodeSelectComponent,
 ],
   template: `
     <app-modal
@@ -113,6 +116,22 @@ import {
                   type="number"
                   placeholder="10"
                 ></app-input>
+
+                <app-account-code-select
+                  formControlName="expense_account_code"
+                  label="Cuenta de gasto por depreciación (opcional)"
+                  placeholder="Por defecto (mapeo)"
+                  ariaLabel="Cuenta de gasto por depreciación de la categoría"
+                  helperText="Subcuenta 5160xx o de costos 72xx. Vacía: se usa el mapeo por defecto."
+                ></app-account-code-select>
+
+                <app-account-code-select
+                  formControlName="depreciation_account_code"
+                  label="Cuenta de depreciación acumulada (opcional)"
+                  placeholder="Por defecto (mapeo)"
+                  ariaLabel="Cuenta de depreciación acumulada de la categoría"
+                  helperText="Subcuenta 1592xx; también se usa al dar de baja el activo. Vacía: se usa el mapeo por defecto."
+                ></app-account-code-select>
               </div>
 
               <div class="flex justify-end gap-2 mt-3">
@@ -169,6 +188,8 @@ export class FixedAssetCategoriesModalComponent {
     default_useful_life_months: [60, [Validators.required, Validators.min(1)]],
     default_depreciation_method: ['straight_line' as string, [Validators.required]],
     default_salvage_percentage: [10, [Validators.required, Validators.min(0), Validators.max(100)]],
+    expense_account_code: [null as string | null],
+    depreciation_account_code: [null as string | null],
   });
 
   showCreateForm(): void {
@@ -178,6 +199,8 @@ export class FixedAssetCategoriesModalComponent {
       default_useful_life_months: 60,
       default_depreciation_method: 'straight_line',
       default_salvage_percentage: 10,
+      expense_account_code: null,
+      depreciation_account_code: null,
     });
     this.show_form = true;
   }
@@ -189,6 +212,8 @@ export class FixedAssetCategoriesModalComponent {
       default_useful_life_months: cat.default_useful_life_months,
       default_depreciation_method: cat.default_depreciation_method,
       default_salvage_percentage: cat.default_salvage_percentage,
+      expense_account_code: cat.expense_account_code ?? null,
+      depreciation_account_code: cat.depreciation_account_code ?? null,
     });
     this.show_form = true;
   }
@@ -208,6 +233,9 @@ export class FixedAssetCategoriesModalComponent {
       default_useful_life_months: Number(values.default_useful_life_months),
       default_depreciation_method: values.default_depreciation_method,
       default_salvage_percentage: Number(values.default_salvage_percentage),
+      // Vacía ⇒ null: la categoría vuelve al mapeo por defecto.
+      expense_account_code: values.expense_account_code || null,
+      depreciation_account_code: values.depreciation_account_code || null,
     };
 
     const request$ = this.editing_category
@@ -225,8 +253,11 @@ export class FixedAssetCategoriesModalComponent {
         this.editing_category = null;
         this.categoriesChanged.emit();
       },
-      error: () => {
-        this.toast_service.show({ variant: 'error', description: 'Error al guardar la categoría' });
+      error: (err) => {
+        this.toast_service.show({
+          variant: 'error',
+          description: extractApiErrorMessage(err) || 'Error al guardar la categoría',
+        });
         this.is_submitting.set(false);
       },
     });
