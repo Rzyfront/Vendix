@@ -52,7 +52,8 @@ export class FixedAssetCategoriesService {
 
   /**
    * C5 — the category's own accounts must be active auxiliaries of the right
-   * class (accumulated depreciation 1592xx, depreciation expense 5160xx/72xx);
+   * class (accumulated depreciation 1592/1597, depreciation expense
+   * 5160/5165/5260/5265 or indirect costs 73);
    * empty clears them and the depreciation goes to the mapping.
    */
   private async validateAccounts(

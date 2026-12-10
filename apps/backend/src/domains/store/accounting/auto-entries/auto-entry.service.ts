@@ -809,32 +809,14 @@ export class AutoEntryService {
   }
 
   /**
-   * Returns true when a raw PUC leaf code exists in `chart_of_accounts` for the
-   * organization (any of its accounting entities). Used to validate a
-   * per-concept withholding `account_code` override before preferring it over
-   * the mapping-key default.
-   *
-   * `require_accepts_entries` (default `false`) endurece la comprobación para
-   * los overrides de CATÁLOGO nuevos (`products.account_code`,
-   * `product_variants.account_code`): además de existir, la cuenta debe estar
-   * activa y aceptar movimientos.
-   *
-   * POR QUÉ EL DEFAULT SIGUE EN `false`: desde la migración
-   * `20270310090000_account_mapping_defaults_to_auxiliaries` todos los defaults
-   * de mapeo son auxiliares, pero un mapeo personalizado antiguo puede seguir en
-   * una agrupación sin hija postable (la pantalla de Mapeos lo marca en rojo) y
-   * endurecer el posteo global dejaría ese flujo sin asiento. Los overrides de
-   * ENTIDAD (producto, variante, concepto de retención, categorías) sí exigen
-   * auxiliar activa y, si no lo es, caen al mapeo.
-   */
-  /**
    * r3 H3 — post-time check for entity overrides (withholding concept,
    * variant/product/category revenue account): the code must be an active
    * auxiliary in the PUC of the entry's accounting entity, or a legacy row
    * without entity — exactly what `createAutoEntry` accepts. A code that only
    * exists in a sibling entity falls back to the mapping instead of sending
    * the whole entry to the failure queue. Without a resolvable entity it keeps
-   * the organization-wide check.
+   * the organization-wide check. r7 H2: `rule` narrows the allowed PUC
+   * branch (the withholding concept passes the rule of its type).
    */
   private async isPostableForEntry(
     organization_id: number,
@@ -856,6 +838,25 @@ export class AutoEntryService {
     return usable !== null;
   }
 
+  /**
+   * Returns true when a raw PUC leaf code exists in `chart_of_accounts` for the
+   * organization (any of its accounting entities). Used to validate a
+   * per-concept withholding `account_code` override before preferring it over
+   * the mapping-key default.
+   *
+   * `require_accepts_entries` (default `false`) endurece la comprobación para
+   * los overrides de CATÁLOGO nuevos (`products.account_code`,
+   * `product_variants.account_code`): además de existir, la cuenta debe estar
+   * activa y aceptar movimientos.
+   *
+   * POR QUÉ EL DEFAULT SIGUE EN `false`: desde la migración
+   * `20270310090000_account_mapping_defaults_to_auxiliaries` todos los defaults
+   * de mapeo son auxiliares, pero un mapeo personalizado antiguo puede seguir en
+   * una agrupación sin hija postable (la pantalla de Mapeos lo marca en rojo) y
+   * endurecer el posteo global dejaría ese flujo sin asiento. Los overrides de
+   * ENTIDAD (producto, variante, concepto de retención, categorías) sí exigen
+   * auxiliar activa y, si no lo es, caen al mapeo.
+   */
   private async accountCodeExistsForOrg(
     organization_id: number,
     code: string,

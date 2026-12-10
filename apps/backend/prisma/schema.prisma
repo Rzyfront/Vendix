@@ -1673,7 +1673,7 @@ model categories {
   image_url            String?
   is_featured          Boolean                @default(false)
   state                category_state_enum    @default(active)
-  /// Cuenta de ingreso propia (auxiliar clase 4) para la venta facturada de sus productos; cascada variante > producto > categoría > mapeo.
+  /// Cuenta de ingreso propia (auxiliar 41/42, sin 4175) para la venta de sus productos (factura, POS, crédito, separé y devolución); cascada variante > producto > categoría activa > mapeo.
   account_code         String?                @db.VarChar(20)
   stores               stores?                @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   product_categories   product_categories[]
