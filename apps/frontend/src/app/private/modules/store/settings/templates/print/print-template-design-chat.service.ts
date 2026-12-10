@@ -63,10 +63,12 @@ export const PRINT_TEMPLATE_DESIGN_CHAT_COPY: VexDesignChatCopy = {
     'Hazme un ticket minimalista con el logo centrado y el QR más grande',
     'Agrega el número de mesa y quita el NIT del cliente',
     'Rediseña este documento con un estilo más moderno y fácil de leer',
+    'Pon la firma al pie',
+    'Agrega una contramarca con el logo al 10 %',
   ],
   emptyTitle: 'Cuéntale a Vex cómo quieres este documento',
   emptyHint:
-    'Vex usa solo los bloques y las variables válidas de este formato y respeta las reglas fiscales. Cada propuesta se ve primero en la hoja: tú decides si la aplicas o la descartas.',
+    'Vex usa solo los bloques y las variables válidas de este formato, solo las imágenes que ya subiste a la galería de la tienda, y respeta las reglas fiscales. Cada propuesta se ve primero en la hoja: tú decides si la aplicas o la descartas.',
   placeholder: 'Ej: Pon el logo centrado, el total más grande y un mensaje de agradecimiento al final…',
   notice: 'Al aplicar una propuesta se guarda como una versión nueva; puedes volver atrás desde Historial.',
   appliedDiscardTitle: 'Volver al diseño anterior (sin guardar; usa Historial para restaurar)',
@@ -74,5 +76,6 @@ export const PRINT_TEMPLATE_DESIGN_CHAT_COPY: VexDesignChatCopy = {
     vex_print_template_read: 'Leyendo el diseño actual…',
     vex_print_template_apply: 'Validando el diseño con las reglas del formato…',
     vex_print_template_discard: 'Deshaciendo el último cambio…',
+    vex_print_template_list_images: 'Revisando las imágenes de la tienda…',
   },
 };

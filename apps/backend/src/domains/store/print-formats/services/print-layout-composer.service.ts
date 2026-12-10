@@ -7,7 +7,21 @@ import {
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
-import { FISCAL_FORMATS } from './print-fiscal-validator.service';
+import { PRINT_LOGO_DEFAULT_SIZE_MM, resolveExactLogoWidthMm } from '../lib/print-logo-size';
+import {
+  PrintImageBlock,
+  PrintImageRenderContext,
+  PrintWatermarkPosition,
+  imageSectionsOf,
+  isWatermarkImage,
+  resolvePrintImageOpacity,
+  resolvePrintImageWidthMm,
+} from '../lib/print-image';
+import {
+  PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM,
+  PRINT_FISCAL_WATERMARK_MAX_OPACITY,
+  fiscalMisplacedImageSections,
+} from '../lib/print-fiscal-images';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 
@@ -144,6 +158,7 @@ export class PrintLayoutComposerService {
     data: StandardPrintDataModel,
     mode: 'dummy' | 'tokenized' = 'dummy',
     tz?: string,
+    images?: PrintImageRenderContext,
   ): string {
     // Si la definición incluye una plantilla custom completa, se compila directamente
     if (definition.custom_template && definition.custom_template.trim().length > 0) {
@@ -157,9 +172,22 @@ export class PrintLayoutComposerService {
       .sort((a, b) => (a.order || 0) - (b.order || 0));
 
     const rendered: Array<{ section: any; html: string }> = [];
+    // QUI-1200 (S5, D10) — en un formato fiscal una imagen en línea entre las
+    // secciones obligatorias desplazaría el CUFE o el QR: una definición vieja
+    // o fusionada que la traiga se imprime sin esa imagen (nunca se mueve el
+    // bloque fiscal). El guardado ya la rechaza.
+    const misplacedImages: ReadonlySet<unknown> = images?.fiscal
+      ? new Set(fiscalMisplacedImageSections(definition))
+      : new Set();
 
     for (const section of sortedSections) {
-      const sectionHtml = this.renderSection(section, definition, data, mode, tz);
+      if (misplacedImages.has(section)) {
+        // r2 H2 — the editor's preview says why the image is not drawn (the
+        // box is hidden on paper), so it never looks like it was deleted.
+        if (images?.preview) rendered.push({ section, html: this.renderMisplacedImagePlaceholder(section) });
+        continue;
+      }
+      const sectionHtml = this.renderSection(section, definition, data, mode, tz, images);
       if (sectionHtml) {
         rendered.push({ section, html: this.applySectionStyle(section, sectionHtml) });
       }
@@ -277,14 +305,17 @@ export class PrintLayoutComposerService {
     }
 
     const renderedSections: string[] = rendered.map((r) => r.html);
+    // QUI-1200 (S3, D5, D6) — la contramarca va detrás de todo, como primera
+    // hija del contenedor; sin ella el marcado es el de siempre (D13).
+    const watermarkLayer = this.renderWatermarkLayer(definition, data, images);
 
     const bodyContent = `
       <div class="print-container ${definition.paper.is_roll ? 'is-roll' : 'is-sheet'}">
-        ${renderedSections.join('\n')}
+        ${watermarkLayer ? `${watermarkLayer}\n        ` : ''}${renderedSections.join('\n')}
       </div>
     `;
 
-    return this.wrapInHtmlDocument(definition, bodyContent);
+    return this.wrapInHtmlDocument(definition, bodyContent, images?.fiscal === true);
   }
 
   /**
@@ -354,6 +385,7 @@ export class PrintLayoutComposerService {
     data: StandardPrintDataModel,
     mode: 'dummy' | 'tokenized' = 'dummy',
     tz?: string,
+    images?: PrintImageRenderContext,
   ): string {
     if (section.custom_content) {
       return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
@@ -420,9 +452,281 @@ export class PrintLayoutComposerService {
       case 'locations_info':
       case 'shipping_info':
         return this.renderGenericFieldsSection(section, data, mode);
+      // QUI-1200 (S3) — bloque «Imagen» de la galería de la tienda o el logo.
+      case 'image':
+        return this.renderImageSection(section, definition, data, images);
       default:
         return this.renderGenericFieldsSection(section, data, mode);
     }
+  }
+
+  /**
+   * Marcado del logo del encabezado (normal y fiscal comparten este helper).
+   *
+   * QUI-1200 D1/D2 — dos modos:
+   *  - Sin `logo.sizing` (todo lo guardado antes de QUI-1200 y las plantillas
+   *    de fábrica): modo anterior byte a byte. `size_mm ?? 14` se convierte a
+   *    px y se acota a [8, 64] como `max-height`/`max-width`; el tamaño real
+   *    depende de los píxeles del archivo. Congelado por
+   *    `print-output-parity.spec.ts`.
+   *  - `sizing: 'exact'`: `size_mm` es el ANCHO impreso en mm (conserva
+   *    proporción, agranda y achica), acotado al ancho de contenido del papel
+   *    (rollo 58 mm → 48 mm). `full` = ancho completo.
+   */
+  private renderLogoMarkup(
+    definition: PrintFormatDefinition,
+    logoUrl: string | undefined,
+    mode: 'dummy' | 'tokenized',
+  ): string {
+    const defLogoBlock = definition.logo;
+    // El defecto SIN posición explícita depende del papel: en rollo
+    // térmico (`paper.is_roll`) el logo es el encabezado del tiquete y va
+    // centrado, igual que el resto del header (`header_alignment` por
+    // defecto ya cae a `center` en rollo, ver `renderStyles`). En hoja
+    // (carta/A4) el defecto sigue siendo izquierda, como antes. Un
+    // `position` explícito en la definición SIEMPRE gana — esto sólo
+    // decide qué pasa cuando la plantilla no lo declaró.
+    const pos = defLogoBlock?.position || (definition.paper?.is_roll ? 'center' : 'left');
+    const sizeMm = typeof defLogoBlock?.size_mm === 'number' ? defLogoBlock.size_mm : PRINT_LOGO_DEFAULT_SIZE_MM;
+    const opacity = typeof defLogoBlock?.opacity === 'number' ? defLogoBlock.opacity : 100;
+    const opacityCss = `opacity: ${Math.max(0, Math.min(100, opacity)) / 100}`;
+    let styleParts: string[];
+    const exactWidthMm = resolveExactLogoWidthMm(
+      defLogoBlock,
+      this.resolveDocumentGeometry(definition.paper).content_width_mm,
+    );
+    if (exactWidthMm !== null) {
+      const width = pos === 'full' ? '100%' : `${exactWidthMm}mm`;
+      styleParts = [`width: ${width}`, 'height: auto', 'max-width: 100%', opacityCss];
+    } else {
+      const maxPx = pos === 'full' ? '100%' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
+      const heightPx = pos === 'full' ? 'auto' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
+      styleParts = [`max-height: ${heightPx}`, `max-width: ${maxPx}`, opacityCss];
+    }
+    const alignStyle =
+      pos === 'center' ? 'text-align: center;' : pos === 'right' ? 'text-align: right;' : 'text-align: left;';
+    if (mode === 'tokenized') {
+      return `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><span class="vendix-token-pill" data-token="store.logo_url">&#123;&#123; store.logo_url &#125;&#125;</span></div>`;
+    }
+    if (!logoUrl) return '';
+    // [print-fiscal-gate P6] — `data-image-preset="logo-print"` marca la
+    // imagen para que el driver de la térmica (o el navegador) la imprima
+    // al ancho nativo del papel y, cuando exista una versión monocroma en
+    // S3, la prefiera. Sin este hint, las impresoras térmicas reescalan
+    // el logo al límite de píxeles que el navegador decida y sale borroso.
+    return `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><img src="${this.compiler.escapeHtml(logoUrl)}" alt="Logo" data-image-preset="logo-print" style="${styleParts.join('; ')}; object-fit: contain; image-rendering: -webkit-optimize-contrast;" /></div>`;
+  }
+
+  /**
+   * QUI-1200 (S3, D2, D4) — bloque «Imagen» en línea. El ancho impreso es
+   * `width_mm` (conserva proporción, agranda y achica) acotado al ancho de
+   * contenido del papel; `full` ocupa todo el ancho. La contramarca no ocupa
+   * lugar en el flujo: se dibuja aparte (P6). Una imagen que no se pudo
+   * resolver (de otra tienda, borrada del todo o sin elegir) no imprime nada;
+   * en la vista previa del editor queda un recuadro seleccionable que lo dice.
+   */
+  private renderImageSection(
+    section: { id?: string; image?: PrintImageBlock },
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    images?: PrintImageRenderContext,
+  ): string {
+    const block: PrintImageBlock = section.image && typeof section.image === 'object' ? section.image : {};
+    if (isWatermarkImage(block)) return '';
+    const sectionId = this.compiler.escapeHtml(section.id || 'image');
+    const url = this.resolvePrintImageUrl(block, data, images);
+    if (!url) {
+      if (!images?.preview) return '';
+      const message = block.source ? 'Imagen no disponible' : 'Elige una imagen para este bloque';
+      return `<div class="print-section vx-image vx-image-missing" data-section-id="${sectionId}"><div class="vx-image-placeholder">${message}</div></div>`;
+    }
+    const contentWidth = this.resolveDocumentGeometry(definition.paper).content_width_mm;
+    const widthMm = resolvePrintImageWidthMm(block, contentWidth);
+    const align = block.align === 'left' || block.align === 'right' ? block.align : 'center';
+    const width = widthMm === null ? '100%' : `${widthMm}mm`;
+    const alt = typeof block.alt === 'string' ? this.compiler.escapeHtml(block.alt) : '';
+    // QUI-1200 (D10) — en fiscales la imagen no pasa de 60 mm de alto en hoja
+    // ni de 40 mm en rollo (conserva proporción dentro de esa caja), así el
+    // bloque fiscal no salta de página por una imagen.
+    // r2 N7 — on any sheet the image never outgrows one page (its printable
+    // area), the same cap the pdfkit PDF applies; a roll has no page.
+    const sheetArea = definition.paper.is_roll ? null : this.sheetAreaHeightMm(definition);
+    const heightCap = images?.fiscal
+      ? definition.paper.is_roll
+        ? PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM.roll
+        : PRINT_FISCAL_IMAGE_MAX_HEIGHT_MM.sheet
+      : sheetArea;
+    const capCss = heightCap === null ? '' : `; max-height: ${heightCap}mm; object-fit: contain`;
+    const imgStyle = `width: ${width}; height: auto; max-width: 100%${capCss}; opacity: ${resolvePrintImageOpacity(block)}`;
+    return `<div class="print-section vx-image" data-section-id="${sectionId}" style="text-align: ${align};"><img src="${this.compiler.escapeHtml(url)}" alt="${alt}" style="${imgStyle};" /></div>`;
+  }
+
+  /**
+   * QUI-1200 (r2 H2) — preview-only box of an inline image placed between the
+   * mandatory fiscal sections: it is not printed (D10) and the editor blocks
+   * saving it; the box keeps the block visible and selectable meanwhile.
+   */
+  private renderMisplacedImagePlaceholder(section: { id?: string }): string {
+    const sectionId = this.compiler.escapeHtml(section.id || 'image');
+    return `<div class="print-section vx-image vx-image-missing vx-image-misplaced" data-section-id="${sectionId}"><div class="vx-image-placeholder">Fuera de lugar en documento fiscal: muévela antes o después de los datos fiscales</div></div>`;
+  }
+
+  /** First enabled watermark block of a section-composed definition (one per format, D5). */
+  private watermarkSectionOf(
+    definition: PrintFormatDefinition,
+  ): { id?: unknown; enabled?: unknown; image?: PrintImageBlock } | undefined {
+    if (definition.custom_template && definition.custom_template.trim().length > 0) return undefined;
+    return imageSectionsOf(definition).find((section) => section.enabled && isWatermarkImage(section.image));
+  }
+
+  /**
+   * QUI-1200 (S3, D5, D6) — contramarca: la imagen va detrás del contenido,
+   * sin ocupar lugar en el flujo, en la posición elegida (centro, arriba,
+   * abajo, esquinas o un punto personalizado que es el centro de la imagen en
+   * % del área imprimible), con su ancho y una opacidad de 5 a 30 %. Una
+   * imagen no resuelta no dibuja nada, tampoco en la vista previa (el bloque
+   * se elige desde la lista de bloques del editor).
+   */
+  private renderWatermarkLayer(
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    images?: PrintImageRenderContext,
+  ): string {
+    const section = this.watermarkSectionOf(definition);
+    if (!section?.image) return '';
+    const block = section.image;
+    const url = this.resolvePrintImageUrl(block, data, images);
+    if (!url) return '';
+    const contentWidth = this.resolveDocumentGeometry(definition.paper).content_width_mm;
+    const widthMm = resolvePrintImageWidthMm(block, contentWidth);
+    const position = this.watermarkPositionCss(block);
+    const style = [
+      `width: ${widthMm === null ? '100%' : `${widthMm}mm`}`,
+      'height: auto',
+      'max-width: 100%',
+      `opacity: ${this.watermarkOpacity(block, images)}`,
+      ...position,
+    ].join('; ');
+    const sectionId = this.compiler.escapeHtml(typeof section.id === 'string' && section.id ? section.id : 'image');
+    return `<div class="vx-watermark-layer" aria-hidden="true" data-section-id="${sectionId}"><img class="vx-watermark" src="${this.compiler.escapeHtml(url)}" alt="" style="${style};" /></div>`;
+  }
+
+  /** Watermark opacity in [0, 1]: 5..30 %, and at most 15 % in a fiscal format (D10). */
+  private watermarkOpacity(block: PrintImageBlock, images?: PrintImageRenderContext): number {
+    const opacity = resolvePrintImageOpacity(block);
+    return images?.fiscal ? Math.min(opacity, PRINT_FISCAL_WATERMARK_MAX_OPACITY / 100) : opacity;
+  }
+
+  /** Placement of the watermark inside its layer (the printable area). */
+  private watermarkPositionCss(block: PrintImageBlock): string[] {
+    const known: Record<Exclude<PrintWatermarkPosition, 'custom'>, string[]> = {
+      center: ['left: 50%', 'top: 50%', 'transform: translate(-50%, -50%)'],
+      top: ['left: 50%', 'top: 0', 'transform: translateX(-50%)'],
+      bottom: ['left: 50%', 'bottom: 0', 'transform: translateX(-50%)'],
+      top_left: ['left: 0', 'top: 0'],
+      top_right: ['right: 0', 'top: 0'],
+      bottom_left: ['left: 0', 'bottom: 0'],
+      bottom_right: ['right: 0', 'bottom: 0'],
+    };
+    const position = block.watermark_position ?? 'center';
+    if (position !== 'custom') return known[position] ?? known.center;
+    const pct = (value: unknown) =>
+      typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.max(0, Math.min(100, value)) * 100) / 100 : 50;
+    return [`left: ${pct(block.watermark_x_pct)}%`, `top: ${pct(block.watermark_y_pct)}%`, 'transform: translate(-50%, -50%)'];
+  }
+
+  /**
+   * CSS de la contramarca (D13: solo cuando la definición la tiene). El
+   * contenido sube a `z-index: 1` y la capa queda en 0, sin recibir clics.
+   * - Rollo: la capa cubre todo el tiquete (`absolute` dentro del contenedor,
+   *   que pasa a `position: relative` solo aquí); escala de grises.
+   * - Hoja: al imprimir la capa es `fixed` del tamaño del área imprimible, así
+   *   se repite en cada página; en pantalla (vista previa) ocupa el área
+   *   imprimible de la primera página.
+   */
+  private watermarkCss(definition: PrintFormatDefinition, fiscal = false): string {
+    if (!this.watermarkSectionOf(definition)) return '';
+    const geometry = this.resolveDocumentGeometry(definition.paper);
+    const rules = [
+      '.print-container { position: relative; }',
+      '.print-container > :not(.vx-watermark-layer) { position: relative; z-index: 1; }',
+      '.vx-watermark-layer { z-index: 0; pointer-events: none; overflow: hidden; }',
+      '.vx-watermark-layer .vx-watermark { position: absolute; }',
+    ];
+    if (geometry.is_roll) {
+      rules.push(
+        '.vx-watermark-layer { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }',
+        '.vx-watermark-layer .vx-watermark { filter: grayscale(1); }',
+      );
+    } else {
+      const areaHeight = this.sheetAreaHeightMm(definition);
+      const size = `width: ${geometry.content_width_mm}mm; height: ${areaHeight === null ? '100%' : `${areaHeight}mm`};`;
+      rules.push(
+        `.vx-watermark-layer { position: absolute; top: 0; left: 0; ${size} }`,
+        `@media print { .vx-watermark-layer { position: fixed; top: 0; left: 0; ${size} } }`,
+      );
+    }
+    if (fiscal) {
+      // QUI-1200 (S5, D10) — el CUFE, el QR, la tabla de impuestos y el
+      // encabezado (emisor y NIT, normal o fiscal) y los datos del documento
+      // van por encima de la contramarca y sobre fondo
+      // blanco opaco: la contramarca nunca pasa por encima ni detrás de ellos
+      // (el lector del QR lo lee limpio). Solo con contramarca (D13).
+      rules.push(
+        '.section-header, .section-doc-info, .section-cufe-box, .section-qr-fiscal, .section-taxes { position: relative; z-index: 2; background: #ffffff; }',
+      );
+    }
+    return `\n    ${rules.join('\n    ')}`;
+  }
+
+  /** Height (mm) of a sheet's printable area (page minus top and bottom margins); `null` if unknown. */
+  private sheetAreaHeightMm(definition: PrintFormatDefinition): number | null {
+    const geometry = this.resolveDocumentGeometry(definition.paper);
+    const pageHeight = Number.parseFloat(geometry.page_size.split(' ')[1] ?? '');
+    return Number.isFinite(pageHeight)
+      ? Math.round((pageHeight - geometry.margins.top - geometry.margins.bottom) * 100) / 100
+      : null;
+  }
+
+  /** Signed URL of the block's image, only from what the gateway resolved for this store (D4). */
+  private resolvePrintImageUrl(
+    block: PrintImageBlock,
+    data: StandardPrintDataModel,
+    images?: PrintImageRenderContext,
+  ): string | undefined {
+    if (block.source === 'store_logo') {
+      const logo = data.store?.logo_url;
+      return typeof logo === 'string' && logo ? logo : undefined;
+    }
+    if (block.source === 'media' && typeof block.media_id === 'number') {
+      return images?.media.get(block.media_id)?.url || undefined;
+    }
+    return undefined;
+  }
+
+  /**
+   * CSS del bloque «Imagen» (D13): solo cuando la definición tiene una
+   * imagen en línea habilitada, así un formato sin imágenes sale byte a byte
+   * igual. En rollo la imagen va en escala de grises (el cabezal térmico
+   * imprime en negro); en hoja no se parte entre páginas.
+   */
+  private imageSectionCss(definition: PrintFormatDefinition): string {
+    if (definition.custom_template && definition.custom_template.trim().length > 0) return '';
+    const hasInline = imageSectionsOf(definition).some(
+      (section) => section.enabled && !isWatermarkImage(section.image),
+    );
+    if (!hasInline) return '';
+    return [
+      '',
+      '    .vx-image { break-inside: avoid; page-break-inside: avoid; }',
+      '    .vx-image img { display: inline-block; vertical-align: top; }',
+      '    .is-roll .vx-image img { filter: grayscale(1); }',
+      '    .vx-image-placeholder { border: 1px dashed #9ca3af; color: #6b7280; padding: 10px 6px; text-align: center; font-size: 8pt; }',
+      // QUI-1200 (r2 H6) — the editor's test print sends the preview HTML:
+      // the help box of an empty block is for the screen only, a real print
+      // draws nothing there.
+      '    @media print { .vx-image-missing { display: none; } }',
+    ].join('\n');
   }
 
   private renderHeaderSection(
@@ -466,35 +770,7 @@ export class PrintLayoutComposerService {
     const showLogo = mode === 'tokenized' || this.isFieldActive(section, 'f_logo');
     let logo = '';
     if ((logoUrl || mode === 'tokenized') && showLogo) {
-      // El defecto SIN posición explícita depende del papel: en rollo
-      // térmico (`paper.is_roll`) el logo es el encabezado del tiquete y va
-      // centrado, igual que el resto del header (`header_alignment` por
-      // defecto ya cae a `center` en rollo, ver `renderStyles`). En hoja
-      // (carta/A4) el defecto sigue siendo izquierda, como antes. Un
-      // `position` explícito en la definición SIEMPRE gana — esto sólo
-      // decide qué pasa cuando la plantilla no lo declaró.
-      const pos = defLogoBlock?.position || (definition.paper?.is_roll ? 'center' : 'left');
-      const sizeMm = typeof defLogoBlock?.size_mm === 'number' ? defLogoBlock.size_mm : 14;
-      const opacity = typeof defLogoBlock?.opacity === 'number' ? defLogoBlock.opacity : 100;
-      const maxPx = pos === 'full' ? '100%' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
-      const heightPx = pos === 'full' ? 'auto' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
-      const styleParts = [
-        `max-height: ${heightPx}`,
-        `max-width: ${maxPx}`,
-        `opacity: ${Math.max(0, Math.min(100, opacity)) / 100}`,
-      ];
-      const alignStyle =
-        pos === 'center' ? 'text-align: center;' : pos === 'right' ? 'text-align: right;' : 'text-align: left;';
-      if (mode === 'tokenized') {
-        logo = `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><span class="vendix-token-pill" data-token="store.logo_url">&#123;&#123; store.logo_url &#125;&#125;</span></div>`;
-      } else if (logoUrl) {
-        // [print-fiscal-gate P6] — `data-image-preset="logo-print"` marca la
-        // imagen para que el driver de la térmica (o el navegador) la imprima
-        // al ancho nativo del papel y, cuando exista una versión monocroma en
-        // S3, la prefiera. Sin este hint, las impresoras térmicas reescalan
-        // el logo al límite de píxeles que el navegador decida y sale borroso.
-        logo = `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><img src="${this.compiler.escapeHtml(logoUrl)}" alt="Logo" data-image-preset="logo-print" style="${styleParts.join('; ')}; object-fit: contain; image-rendering: -webkit-optimize-contrast;" /></div>`;
-      }
+      logo = this.renderLogoMarkup(definition, logoUrl, mode);
     }
 
     const isNameActive = this.isFieldActive(section, 'store_name') && this.isFieldActive(section, 'f_name');
@@ -582,23 +858,7 @@ export class PrintLayoutComposerService {
     let logo = '';
     const showFiscalLogo = mode === 'tokenized' || this.isFieldActive(section, 'f_logo');
     if ((logoUrl || mode === 'tokenized') && showFiscalLogo) {
-      const pos = defLogoBlock?.position || (definition.paper?.is_roll ? 'center' : 'left');
-      const sizeMm = typeof defLogoBlock?.size_mm === 'number' ? defLogoBlock.size_mm : 14;
-      const opacity = typeof defLogoBlock?.opacity === 'number' ? defLogoBlock.opacity : 100;
-      const maxPx = pos === 'full' ? '100%' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
-      const heightPx = pos === 'full' ? 'auto' : `${Math.max(8, Math.min(64, Math.round(sizeMm * 3.78)))}px`;
-      const styleParts = [
-        `max-height: ${heightPx}`,
-        `max-width: ${maxPx}`,
-        `opacity: ${Math.max(0, Math.min(100, opacity)) / 100}`,
-      ];
-      const alignStyle =
-        pos === 'center' ? 'text-align: center;' : pos === 'right' ? 'text-align: right;' : 'text-align: left;';
-      if (mode === 'tokenized') {
-        logo = `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><span class="vendix-token-pill" data-token="store.logo_url">&#123;&#123; store.logo_url &#125;&#125;</span></div>`;
-      } else if (logoUrl) {
-        logo = `<div class="store-logo" style="${alignStyle}" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><img src="${this.compiler.escapeHtml(logoUrl)}" alt="Logo" data-image-preset="logo-print" style="${styleParts.join('; ')}; object-fit: contain; image-rendering: -webkit-optimize-contrast;" /></div>`;
-      }
+      logo = this.renderLogoMarkup(definition, logoUrl, mode);
     }
 
     const isNameActive = this.isFieldActive(section, 'store_name') && this.isFieldActive(section, 'f_name');
@@ -2527,6 +2787,7 @@ export class PrintLayoutComposerService {
   private wrapInHtmlDocument(
     definition: PrintFormatDefinition,
     bodyContent: string,
+    fiscal = false,
   ): string {
     const paper = definition.paper;
     const styles = definition.styles || {};
@@ -2567,7 +2828,8 @@ export class PrintLayoutComposerService {
       margins.left !== margins.right
         ? `\n    @media screen { .print-container { margin: 0 0 0 ${margins.left}mm; } }`
         : '';
-    const sectionCss = this.sectionStyleCss(definition);
+    const sectionCss =
+      this.sectionStyleCss(definition) + this.imageSectionCss(definition) + this.watermarkCss(definition, fiscal);
 
     return `<!DOCTYPE html>
 <html lang="es">

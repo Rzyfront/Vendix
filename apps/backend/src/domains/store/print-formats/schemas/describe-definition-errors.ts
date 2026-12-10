@@ -26,6 +26,18 @@ function describeOne(raw: unknown): string {
       return `la plantilla personalizada tiene llaves sin cerrar (${Number(params.opens ?? 0)} «{{» y ${Number(params.closes ?? 0)} «}}»)`;
     case 'printableWidthRange':
       return `el ancho imprimible debe estar entre ${Number(params.min)} y ${Number(params.max)} mm para un rollo de ${Number(params.width)} mm`;
+    case 'printImageLimit':
+      return `el formato admite como máximo ${Number(params.limit)} imágenes`;
+    case 'printWatermarkLimit':
+      return 'el formato admite una sola contramarca';
+    case 'printImageMediaRequired':
+      return 'una imagen de la galería debe indicar cuál imagen usar';
+    case 'printWatermarkOpacity':
+      return `la opacidad de la contramarca debe ser como máximo ${Number(params.max)} %`;
+  }
+
+  if (/^\/sections\/\d+\/image(\/|$)/.test(path) || (err.keyword === 'required' && params.missingProperty === 'image') || err.keyword === 'if') {
+    return 'la configuración de una imagen no es válida';
   }
 
   if (err.keyword === 'maxItems') {

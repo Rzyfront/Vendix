@@ -1,6 +1,7 @@
 import { Inject, Injectable, forwardRef } from '@nestjs/common';
 import { IDocumentPdfRenderer } from '../interfaces/document-pdf-renderer.interface';
 import { DispatchNotePdfService } from '../../dispatch-notes/pdf/dispatch-note-pdf.service';
+import type { PdfPrintDesign } from '../lib/pdf-print-design';
 
 /**
  * ADR-15 §4 (CP-pos-exclusive-tax-double-charge, unificación
@@ -34,8 +35,12 @@ export class DispatchNotePdfRenderer implements IDocumentPdfRenderer {
   async renderBuffer(
     _storeId: number,
     documentId: number | string,
+    _formatType?: string,
+    design?: PdfPrintDesign,
   ): Promise<Buffer> {
     const id = Number(documentId);
-    return this.dispatchNotePdfService.generatePdf(id);
+    return design
+      ? this.dispatchNotePdfService.generatePdf(id, design)
+      : this.dispatchNotePdfService.generatePdf(id);
   }
 }

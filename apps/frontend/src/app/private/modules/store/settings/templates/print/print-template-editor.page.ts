@@ -255,6 +255,7 @@ const NOT_EDITABLE_HERE_NOTE =
                 <app-print-properties-panel
                   [definition]="draft"
                   [formatType]="facade.editorFormatType()"
+                  [galleryAllowed]="facade.galleryImagesAllowed()"
                   [availableTokens]="availableTokens()"
                   [selectedRegion]="selectedRegion()"
                   [readOnly]="!canEdit()"

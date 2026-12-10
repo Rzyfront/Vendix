@@ -374,6 +374,8 @@ import {
   ZoomIn,
   ZoomOut,
   Undo2,
+  // QUI-1200 · contramarca en posición personalizada.
+  Move,
 } from 'lucide-angular';
 
 /**
@@ -553,6 +555,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   columns: Columns3,
   'columns-2': Columns2,
   'move-vertical': MoveVertical,
+  move: Move,
   'panel-top': PanelTop,
   type: Type,
   'shield-off': ShieldOff,

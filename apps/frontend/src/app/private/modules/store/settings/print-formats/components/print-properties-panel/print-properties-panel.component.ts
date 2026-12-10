@@ -15,6 +15,7 @@ import { PrintPaperPanelComponent } from './paper-panel.component';
 import { PrintSectionPanelComponent } from './section-panel.component';
 import { PrintColumnPanelComponent } from './column-panel.component';
 import { PrintLogoPanelComponent } from './logo-panel.component';
+import { PrintImagePanelComponent } from './image-panel.component';
 import { PrintCompanyPanelComponent } from './company-panel.component';
 import { PrintFieldPanelComponent } from './field-panel.component';
 import { PrintStylesPanelComponent } from './styles-panel.component';
@@ -43,6 +44,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
     PrintSectionPanelComponent,
     PrintColumnPanelComponent,
     PrintLogoPanelComponent,
+    PrintImagePanelComponent,
     PrintCompanyPanelComponent,
     PrintFieldPanelComponent,
     PrintStylesPanelComponent,
@@ -107,6 +109,16 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
               [definition]="definition()"
               (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-logo-panel>
+          }
+          @case ('image') {
+            <app-print-image-panel
+              [definition]="definition()"
+              [sectionId]="selectedRegion()!.anchorId"
+              [formatType]="formatType()"
+              [galleryAllowed]="galleryAllowed()"
+              (definitionChanged)="onDefinitionChanged($event)"
+              (removed)="unselectRequested.emit()"
+            ></app-print-image-panel>
           }
           @case ('company-field') {
             <app-print-company-panel
@@ -183,6 +195,8 @@ export class PrintPropertiesPanelComponent {
   /** Live print-format definition being edited. */
   readonly definition = input.required<PrintFormatDefinition>();
   readonly formatType = input<PrintFormatType | null>(null);
+  /** QUI-1200 (D8): `false` in an organization template (store logo only). */
+  readonly galleryAllowed = input(true);
 
   /** Variables del formato (`detail.available_tokens`) para los subpaneles. */
   readonly availableTokens = input<PrintTokenDefinition[]>([]);
@@ -227,6 +241,8 @@ export class PrintPropertiesPanelComponent {
         return 'columns';
       case 'logo':
         return 'image';
+      case 'image':
+        return 'image-plus';
       case 'company-field':
         return 'building';
       case 'header':
@@ -247,6 +263,8 @@ export class PrintPropertiesPanelComponent {
         return 'Columna';
       case 'logo':
         return 'Logo';
+      case 'image':
+        return 'Imagen';
       case 'company-field':
         return 'Campo de Empresa';
       case 'header':

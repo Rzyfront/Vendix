@@ -146,7 +146,15 @@ export class PaymentCollectorComponent implements OnInit {
   readonly currencySymbol = this.currencyFormat.currencySymbol;
 
   // ── Data inputs ────────────────────────────────────────────────────────
-  readonly amount = input.required<number>();
+  /**
+   * Monto a cobrar. Todos los consumidores lo enlazan, pero NO es
+   * `input.required`: un padre puede leer los computeds del collector
+   * (`effectiveTotal`, `canSubmit`…) desde sus effects, que corren ANTES de que
+   * su plantilla asigne este input. Con `required` esa lectura lanzaba NG0950 y
+   * el checkout del POS no abría (hotfix release 1209). Antes de enlazarse vale
+   * 0 y en el mismo ciclo se recalcula con el monto real.
+   */
+  readonly amount = input<number>(0);
   readonly remainingBalance = input<number>();
   readonly paymentMethods = input<PaymentMethod[] | null>(null);
   readonly autoLoad = input<boolean>(true);

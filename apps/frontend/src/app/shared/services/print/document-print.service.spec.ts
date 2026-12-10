@@ -554,6 +554,62 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(sent).not.toContain('R-2');
     });
 
+    describe('sheet watermark (QUI-1200 r2 H1)', () => {
+      const layer = (src: string) =>
+        `<div class="vx-watermark-layer" aria-hidden="true" data-section-id="wm"><img class="vx-watermark" src="${src}" alt="" style="opacity: 0.1;" /></div>`;
+      const sheet = (label: string, src: string | null) =>
+        `<html><head><style>@media print { .vx-watermark-layer { position: fixed; } }</style></head>` +
+        `<body><div class="print-container is-sheet">${src ? layer(src) : ''}<p>${label}</p></div></body></html>`;
+      const fixedLayers = (html: string) =>
+        (html.match(/<div class="vx-watermark-layer" aria-hidden/g) ?? []).length;
+      const localLayers = (html: string) =>
+        (html.match(/<div class="vx-watermark-layer" style="position: absolute;"/g) ?? []).length;
+
+      it('keeps ONE fixed layer for a batch of 3 documents with the same watermark', async () => {
+        gateway.renderDocument.and.callFake(((_f: PrintFormatType, id: number | string) =>
+          of({ html: sheet(`R-${id}`, 'wm.png'), copies: 1 } as any)) as any);
+
+        await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [1, 2, 3] });
+
+        const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+        expect(fixedLayers(sent)).toBe(1);
+        expect(localLayers(sent)).toBe(0);
+        expect(sent.indexOf('vx-watermark-layer')).toBeLessThan(sent.indexOf('R-1'));
+        expect(sent).toContain('R-3');
+      });
+
+      it('keeps ONE fixed layer for 2 copies of a sheet document', async () => {
+        await service.printGatewayHtml(sheet('Factura', 'wm.png'), 2);
+
+        const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+        expect(sent.match(/<p>Factura<\/p>/g)?.length).toBe(2);
+        expect(fixedLayers(sent)).toBe(1);
+      });
+
+      it('leaves no fixed layer when the documents carry different watermarks or none', async () => {
+        const srcs: Record<number, string | null> = { 1: 'a.png', 2: 'b.png', 3: null };
+        gateway.renderDocument.and.callFake(((_f: PrintFormatType, id: number) =>
+          of({ html: sheet(`R-${id}`, srcs[id]), copies: 1 } as any)) as any);
+
+        await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [1, 2, 3] });
+
+        const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+        expect(fixedLayers(sent)).toBe(0);
+        expect(localLayers(sent)).toBe(2);
+        expect(sent.indexOf('a.png')).toBeLessThan(sent.indexOf('R-1'));
+        expect(sent.indexOf('b.png')).toBeGreaterThan(sent.indexOf('R-1'));
+        expect(sent.indexOf('b.png')).toBeLessThan(sent.indexOf('R-2'));
+      });
+
+      it('leaves each roll ticket copy with its own (absolute) layer', async () => {
+        const roll = sheet('Ticket', 'wm.png').replace('is-sheet', 'is-roll');
+        await service.printGatewayHtml(roll, 2);
+
+        const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+        expect(fixedLayers(sent)).toBe(2);
+      });
+    });
+
     it('aborts the whole batch when the format is inactive (403)', async () => {
       gateway.renderDocument.and.returnValue(
         throwError(() => new HttpErrorResponse({ status: 403 })),
