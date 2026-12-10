@@ -1412,6 +1412,67 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
     });
 
+    it('H1/R6.1: la emisión manual que responde pending se imprime (explicit) cuando el sondeo la ve aceptada', async () => {
+      await open();
+      mockTicketService.printTicket.calls.reset();
+
+      component.createInvoice();
+      expect(indicator.emitNow).toHaveBeenCalledTimes(1);
+
+      // La DIAN tarda: el POST vence y responde pending. El loading se apaga.
+      component.onFiscalStatus(fiscal('pending'));
+      expect(component.creatingInvoice()).toBe(false);
+      expect(mockTicketService.printTicket).not.toHaveBeenCalled();
+
+      // Otro sondeo todavía pending: sin toast repetido ni impresión.
+      mockToastService.info.calls.reset();
+      component.onFiscalStatus(fiscal('pending'));
+      expect(mockToastService.info).not.toHaveBeenCalled();
+      expect(mockTicketService.printTicket).not.toHaveBeenCalled();
+
+      // El sondeo la ve aceptada: sale la FE que el cajero pidió.
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-55' }));
+      expect(mockToastService.success).toHaveBeenCalledWith('Factura FE-55 aceptada por la DIAN');
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+      expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('explicit');
+
+      // Sondeos posteriores con el mismo estado no reimprimen.
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-55' }));
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    });
+
+    it('H1: sin clic manual, un pending que pasa a issued no imprime por la vía manual', async () => {
+      await open();
+      mockTicketService.printTicket.calls.reset();
+
+      component.onFiscalStatus(fiscal('pending'));
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-56' }));
+
+      expect(mockTicketService.printTicket).not.toHaveBeenCalled();
+    });
+
+    it('H3: clic en «Factura» mientras la auto-impresión espera la FE ⇒ al aceptarse sale la FE explícita', async () => {
+      storeSettingsSignal.set({ invoicing: { pos: { auto_emit: true } } });
+      await open();
+      component.awaitingFiscalPrint.set(true);
+      component.onFiscalStatus(fiscal('pending'));
+      mockTicketService.printTicket.calls.reset();
+
+      component.createInvoice();
+      expect(indicator.refresh).toHaveBeenCalledTimes(1);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-77' }));
+
+      expect(component.awaitingFiscalPrint()).toBe(false);
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+      expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('explicit');
+      const acceptedToasts = mockToastService.success.calls
+        .allArgs()
+        .filter((args: unknown[]) => args[0] === 'Factura FE-77 aceptada por la DIAN');
+      expect(acceptedToasts.length).toBe(1);
+    });
+
     it('R3: doble clic durante la emisión no emite dos veces', async () => {
       await open();
 

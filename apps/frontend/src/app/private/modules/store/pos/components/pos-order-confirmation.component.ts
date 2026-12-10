@@ -1293,6 +1293,16 @@ private authFacade = inject(AuthFacade);
   private awaitingManualEmit = false;
 
   /**
+   * R6.1 — la impresión de la FE que el cajero pidió con «Factura», separada
+   * del loading del botón. El loading se apaga con la primera respuesta (que
+   * puede ser `pending` si la DIAN tarda); la impresión pedida sigue viva hasta
+   * que esa venta llega a un estado terminal, para imprimir la FE cuando el
+   * sondeo la vea aceptada (revisión H1). Se limpia al cambiar de orden, al
+   * cerrar el cuadro o con el estado terminal.
+   */
+  private manualInvoicePrintFor: string | null = null;
+
+  /**
    * La compuerta DIAN se carga PEREZOSAMENTE y una sola vez por montaje.
    *
    * Antes se despachaba `loadDianConfigs()` en el constructor. Este componente
@@ -1397,6 +1407,7 @@ private authFacade = inject(AuthFacade);
       this.electronicInvoice.set(null);
       this.fiscalStatus.set(null);
       this.awaitingManualEmit = false;
+      this.manualInvoicePrintFor = null;
       this.finishInvoiceAction();
       this.autoPrintedFeOrderId = null;
       this.autoPrintPreflightOrderId = null;
@@ -1598,6 +1609,7 @@ private authFacade = inject(AuthFacade);
     if (this.isDispatchFlowOpen()) return;
     this.cleanupFiscalPrintTimeout();
     this.awaitingFiscalPrint.set(false);
+    this.manualInvoicePrintFor = null;
     this.closed.emit();
   }
 
@@ -2085,6 +2097,7 @@ private authFacade = inject(AuthFacade);
     //    reimprime el ticket con sus datos fiscales.
     if (status?.state === 'issued' || status?.state === 'contingency') {
       this.finishInvoiceAction();
+      this.manualInvoicePrintFor = null;
       const number = status.invoice_number ? ` ${status.invoice_number}` : '';
       if (status.state === 'issued') {
         this.toastService.info(`Esta venta ya tiene factura electrónica${number}.`);
@@ -2115,10 +2128,12 @@ private authFacade = inject(AuthFacade);
     //    podría transmitir dos veces. Si no, se emite. El resultado lo avisa
     //    `onFiscalStatus`.
     this.awaitingManualEmit = true;
+    this.manualInvoicePrintFor = this.orderId;
     const started =
       status?.state === 'pending' ? indicator.refresh() : indicator.emitNow();
     if (!started) {
       this.awaitingManualEmit = false;
+      this.manualInvoicePrintFor = null;
       this.finishInvoiceAction();
       this.toastService.warning('No se pudo iniciar la factura. Intenta de nuevo.');
     }
@@ -2197,6 +2212,9 @@ private authFacade = inject(AuthFacade);
    */
   onFiscalStatus(status: PosFiscalStatus): void {
     this.fiscalStatus.set(status);
+    // El cajero pidió la FE con «Factura» y todavía no salió (H1/H3).
+    const manualPrintPending =
+      this.orderId !== null && this.manualInvoicePrintFor === this.orderId;
 
     if (status.invoice_number) {
       this.electronicInvoice.set({
@@ -2211,7 +2229,19 @@ private authFacade = inject(AuthFacade);
       this.orderId &&
       this.autoPrintedOrderId !== this.orderId
     ) {
-      if (status.state === 'issued') {
+      if (
+        manualPrintPending &&
+        (status.state === 'issued' || status.state === 'contingency')
+      ) {
+        // H3 — el cajero ya pidió la FE con «Factura»: manda su impresión
+        // explícita (más abajo). La automática podía quedar suprimida por el
+        // gate (FE con `auto_print` apagado) y aun así marcar la FE como
+        // impresa, o ocupar `printing()`, y la manual no sacaba papel.
+        this.cleanupFiscalPrintTimeout();
+        this.awaitingFiscalPrint.set(false);
+        this.autoPrintedOrderId = this.orderId;
+        void this.printDispatchTicketIfNeeded('automatic');
+      } else if (status.state === 'issued') {
         this.cleanupFiscalPrintTimeout();
         this.awaitingFiscalPrint.set(false);
         this.autoPrintedOrderId = this.orderId;
@@ -2259,9 +2289,17 @@ private authFacade = inject(AuthFacade);
       return;
     }
 
-    if (!this.awaitingManualEmit) return;
-    this.awaitingManualEmit = false;
-    this.finishInvoiceAction();
+    // Respuesta directa al clic (apaga el loading) o desenlace tardío de una
+    // emisión manual que había quedado `pending` (sondeo posterior).
+    const answersClick = this.awaitingManualEmit;
+    if (!answersClick && !manualPrintPending) return;
+    if (answersClick) {
+      this.awaitingManualEmit = false;
+      this.finishInvoiceAction();
+    }
+    if (status.state !== 'pending') {
+      this.manualInvoicePrintFor = null;
+    }
 
     switch (status.state) {
       case 'issued':
@@ -2283,12 +2321,15 @@ private authFacade = inject(AuthFacade);
         this.toastService.error(status.message);
         break;
       case 'not_applicable':
-        this.toastService.info(status.message);
+        if (answersClick) this.toastService.info(status.message);
         break;
       default:
-        this.toastService.info(
-          'El documento electrónico va en camino. La venta ya está registrada.',
-        );
+        // Un sondeo que sigue en `pending` no repite el aviso cada 5 s.
+        if (answersClick) {
+          this.toastService.info(
+            'El documento electrónico va en camino. La venta ya está registrada.',
+          );
+        }
     }
   }
 
