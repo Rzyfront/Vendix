@@ -7623,6 +7623,67 @@ export class PaymentsService {
           }
         }
 
+        // Hotfix remision-direccion-pos — venta POS a domicilio con cliente
+        // formal cuya dirección llegó solo como snapshot (escrita a mano o
+        // editada en el POS, sin `shipping_address_id`). Sin la relación, la
+        // orden "no tiene dirección" para la remisión y el editor. La
+        // vinculamos a una dirección del cliente (reutiliza una idéntica si
+        // ya existe). Nunca bloquea el cobro: snapshot inválida = se omite.
+        if (
+          !aliasDeliveryAddress &&
+          dto.delivery_type === 'home_delivery' &&
+          order.shipping_address_id == null &&
+          dto.shipping_address_snapshot
+        ) {
+          let snapshotAddress: Prisma.addressesUncheckedCreateInput | null = null;
+          try {
+            snapshotAddress = this.aliasShippingAddressData(
+              dto.shipping_address_snapshot as Record<string, unknown>,
+              dtoStoreId,
+            );
+          } catch {
+            snapshotAddress = null;
+          }
+          if (snapshotAddress) {
+            const ownerUserId = order.customer_id ?? null;
+            const existingAddress = ownerUserId != null
+              ? await tx.addresses.findFirst({
+                  where: {
+                    store_id: dtoStoreId,
+                    user_id: ownerUserId,
+                    // Solo reutiliza una fila idéntica en todo lo que usan la
+                    // remisión y el mapa; si algo difiere, crea una nueva.
+                    type: 'shipping',
+                    address_line1: snapshotAddress.address_line1,
+                    address_line2: snapshotAddress.address_line2 ?? null,
+                    city: snapshotAddress.city,
+                    state_province: snapshotAddress.state_province ?? null,
+                    postal_code: snapshotAddress.postal_code ?? null,
+                    country_code: snapshotAddress.country_code,
+                    municipality_code: snapshotAddress.municipality_code ?? null,
+                    phone_number: snapshotAddress.phone_number ?? null,
+                    latitude: snapshotAddress.latitude ?? null,
+                    longitude: snapshotAddress.longitude ?? null,
+                  },
+                  select: { id: true },
+                })
+              : null;
+            const linkedAddressId = existingAddress
+              ? existingAddress.id
+              : (
+                  await tx.addresses.create({
+                    data: { ...snapshotAddress, user_id: ownerUserId },
+                    select: { id: true },
+                  })
+                ).id;
+            order = await tx.orders.update({
+              where: { id: order.id, store_id: dtoStoreId },
+              data: { shipping_address_id: linkedAddressId },
+              include: { order_items: true, stores: true },
+            });
+          }
+        }
+
         // QUI-1089 — reservas de las líneas agendadas en el carrito, en esta
         // misma transacción: si una falla (estación u horario tomado), no
         // queda ni la orden ni ninguna reserva.
