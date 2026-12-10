@@ -231,6 +231,24 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     }
   });
 
+  it('step 3 prefers the current default of the key (same grouping) and mirrors the defaults', () => {
+    const block = sql.slice(
+      sql.indexOf('WITH key_default'),
+      sql.indexOf('parent_leaf(parent_code'),
+    );
+    const key_default = Object.fromEntries(
+      [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => [m[1], m[2]]),
+    );
+    expect(key_default).toEqual(
+      Object.fromEntries(
+        Object.entries(DEFAULT_ACCOUNT_MAPPINGS).map(([key, def]) => [key, def.code]),
+      ),
+    );
+    // e.g. ReteICA sufrida customised to grouping 1355 -> 135517, not 135510.
+    expect(key_default['withholding.suffered.reteica_receivable']).toBe('135517');
+    expect(sql).toMatch(/WHEN leaf\.code = kd\.code THEN 0/);
+  });
+
   it('never touches posted entries nor deletes data', () => {
     const statements = sql
       .split('\n')
