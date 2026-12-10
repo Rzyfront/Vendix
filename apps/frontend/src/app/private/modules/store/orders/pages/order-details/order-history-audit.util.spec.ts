@@ -7,6 +7,7 @@ import {
   orderEventChanges,
   orderEventReason,
   ORDER_HISTORY_PILL_MAX,
+  shippingOverrideEventLabel,
 } from './order-history-audit.util';
 import { orderEventLabel, orderStateLabel } from './order-details-page.component';
 
@@ -222,6 +223,41 @@ describe('order-history-audit.util', () => {
       expect(orderEventReason(legacy)).toBeNull();
       expect(matchesOrderHistoryFilter(legacy, 'all')).toBeTrue();
       expect(matchesOrderHistoryFilter(legacy, 'edits')).toBeFalse();
+    });
+  });
+  describe('pos-envio-flujo — precio de envío puesto a mano', () => {
+    const money = (a: number | string | null | undefined) => `$${a}`;
+    const override = (payload: Record<string, unknown>) =>
+      evt({ event_type: 'shipping_price_overridden', amount: 5000, payload });
+
+    it('título con valor cobrado y valor calculado por el servidor', () => {
+      expect(
+        orderEventLabel(
+          override({ charged_cost: 5000, calculated_cost: 8500, reason: 'cashier_override' }),
+          money,
+        ),
+      ).toBe('Precio de envío puesto a mano: $5000 (calculado $8500)');
+    });
+
+    it('sin cotización dice «sin cálculo disponible»', () => {
+      expect(
+        shippingOverrideEventLabel(
+          override({ charged_cost: 7000, calculated_cost: null, reason: 'quote_unavailable' }),
+          money,
+        ),
+      ).toBe('Precio de envío puesto a mano: $7000 (sin cálculo disponible)');
+    });
+
+    it('va en el filtro «Ediciones» y no muestra el código interno como motivo', () => {
+      const e = override({ reason: 'cashier_override' });
+      expect(orderEventCategory(e)).toBe('edits');
+      expect(orderEventReason(e)).toBeNull();
+    });
+
+    it('otros eventos conservan su motivo (no regresión)', () => {
+      expect(
+        orderEventReason(evt({ event_type: 'state_forced', payload: { reason: 'Cliente canceló' } })),
+      ).toBe('Cliente canceló');
     });
   });
 });

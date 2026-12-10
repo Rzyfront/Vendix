@@ -1323,6 +1323,10 @@ export type OrderEventType =
   | 'item_cancelled'
   | 'item_delivery_reverted'
   | 'shipping_assigned'
+  // pos-envio-flujo — precio de envío puesto a mano (POS o editor): payload
+  // con `calculated_cost` (servidor, null sin cotización), `manual_input`,
+  // `charged_cost`, `previous_cost`, `reason`, `origin`.
+  | 'shipping_price_overridden'
   | 'invoice_issued'
   | 'kitchen_fired'
   // #1512: reservas liberadas por un camino automático (vuelven con un pago tardío).
