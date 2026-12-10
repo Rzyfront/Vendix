@@ -111,6 +111,23 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
     expect(result.items).toEqual([]);
   });
 
+  it('r8 H4: sin ninguna cuenta propuesta en el PUC de la contabilidad, avisa en vez de ocultar la propuesta', async () => {
+    const { service, base } = build(['retail']);
+    base.chart_of_accounts.findMany.mockResolvedValueOnce([]);
+    const result = await service.getIndustrySuggestions(1, 3);
+    expect(result.items).toEqual([]);
+    expect(result.notice).toContain('no tiene las subcuentas auxiliares que se proponen');
+    // Only accounts of the entity the save path accepts are proposed.
+    expect(base.chart_of_accounts.findMany.mock.calls[0][0].where.accounting_entity_id).toBe(25);
+  });
+
+  it('r8 H4: con cuentas propuestas no agrega el aviso', async () => {
+    const { service } = build(['retail']);
+    const result = await service.getIndustrySuggestions(1, 3);
+    expect(result.items.length).toBeGreaterThan(0);
+    expect(result.notice).toBeUndefined();
+  });
+
   it('cada propuesta por industria es una auxiliar del PUC estándar', () => {
     const postable = new Set(puc.filter((a) => a.accepts_entries).map((a) => a.code));
     for (const preset of Object.values(INDUSTRY_ACCOUNT_PRESETS)) {

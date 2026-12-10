@@ -56,3 +56,25 @@ export function suggestionPatch(
   }
   return patch;
 }
+
+/** Notice shown when the industry proposal could not be loaded (r8 H4). */
+export const SUGGESTION_LOAD_FAILED_NOTICE =
+  'No se pudo cargar la propuesta de cuentas para tu tipo de negocio. Puedes revisar y elegir las cuentas a mano.';
+
+/**
+ * r8 H4 — the proposal is a help, never a blocker, but a failure must not be
+ * silent: a payload without `items` (request failed or malformed) becomes an
+ * empty proposal that only carries a notice.
+ */
+export function suggestionFromPayload<T extends { items: unknown[] }>(
+  payload: unknown,
+): T | { industry: string; industry_label: string; notice: string; items: [] } {
+  const body = (payload as { data?: unknown } | null)?.data ?? payload;
+  if (Array.isArray((body as { items?: unknown } | null)?.items)) return body as T;
+  return {
+    industry: '',
+    industry_label: '',
+    notice: SUGGESTION_LOAD_FAILED_NOTICE,
+    items: [],
+  };
+}

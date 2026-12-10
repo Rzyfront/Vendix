@@ -354,6 +354,19 @@ export class AccountMappingService {
       ];
     });
 
+    // r8 H4: the proposal only uses accounts of this accounting entity (the
+    // save path rejects any other, see assertAccountsUsableForMapping). When
+    // its chart has none of them (e.g. a legacy chart without entity), say so
+    // instead of showing nothing.
+    if (items.length === 0) {
+      notice = [
+        notice,
+        'El plan de cuentas de esta contabilidad no tiene las subcuentas auxiliares que se proponen. Créelas o importe el PUC en Contabilidad → Plan de cuentas y vuelva a este paso; mientras tanto puede elegir las cuentas a mano.',
+      ]
+        .filter(Boolean)
+        .join(' ');
+    }
+
     return {
       industry,
       industry_label: INDUSTRY_ACCOUNT_PRESETS[industry].label,

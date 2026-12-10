@@ -1,4 +1,9 @@
-import { proposalSource, suggestionPatch } from './account-mapping-suggestion.util';
+import {
+  proposalSource,
+  SUGGESTION_LOAD_FAILED_NOTICE,
+  suggestionFromPayload,
+  suggestionPatch,
+} from './account-mapping-suggestion.util';
 
 /**
  * H4 — «Aplicar propuesta» only fills the industry accounts of keys that
@@ -109,6 +114,34 @@ describe('proposalSource (r6 H2)', () => {
     expect(patch).toEqual({
       'invoice.validated.revenue': 414010,
       'sale.cost_of_goods': 614010,
+    });
+  });
+});
+
+/**
+ * r8 H4 — a proposal that failed to load is not hidden silently: it becomes an
+ * empty proposal with a notice; a backend notice (chart without the proposed
+ * auxiliaries) reaches the step as is.
+ */
+describe('suggestionFromPayload (r8 H4)', () => {
+  it('a failed request (null) becomes an empty proposal with a notice', () => {
+    expect(suggestionFromPayload(null)).toEqual({
+      industry: '',
+      industry_label: '',
+      notice: SUGGESTION_LOAD_FAILED_NOTICE,
+      items: [],
+    });
+  });
+
+  it('unwraps the API envelope and keeps the backend notice', () => {
+    const body = { industry: 'retail', industry_label: 'Comercio', notice: 'sin auxiliares', items: [] };
+    expect(suggestionFromPayload({ success: true, data: body })).toBe(body);
+  });
+
+  it('a payload without items is treated as a failure', () => {
+    expect(suggestionFromPayload({ data: { message: 'x' } })).toMatchObject({
+      notice: SUGGESTION_LOAD_FAILED_NOTICE,
+      items: [],
     });
   });
 });

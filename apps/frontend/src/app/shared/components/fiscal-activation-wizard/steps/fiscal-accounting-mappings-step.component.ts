@@ -24,6 +24,7 @@ import { ToastService } from '../../toast/toast.service';
 import { ButtonComponent } from '../../button/button.component';
 import {
   proposalSource,
+  suggestionFromPayload,
   suggestionPatch,
 } from '../utils/account-mapping-suggestion.util';
 
@@ -31,7 +32,10 @@ import {
 export interface AccountMappingSuggestion {
   industry: string;
   industry_label: string;
-  /** Present when the proposal fell back to the general accounts. */
+  /**
+   * Present when the proposal fell back to the general accounts, when the
+   * chart has none of the proposed auxiliaries, or when it failed to load.
+   */
   notice?: string;
   items: Array<{
     mapping_key: string;
@@ -460,12 +464,12 @@ export class FiscalAccountingMappingsStepComponent
       const [mappingsRes, keysRes, suggestionsRes]: any[] = await Promise.all([
         firstValueFrom(this.http.get(mappingsUrl)),
         firstValueFrom(this.http.get(this.mappingKeysUrl())),
-        // The proposal is a help, never a blocker: a failure just hides it.
+        // The proposal is a help, never a blocker: a failure is reported as a
+        // notice and the merchant can still pick the accounts by hand.
         firstValueFrom(this.http.get(suggestionsUrl)).catch(() => null),
       ]);
-      const suggestionPayload = suggestionsRes?.data ?? suggestionsRes;
       this.suggestion.set(
-        Array.isArray(suggestionPayload?.items) ? suggestionPayload : null,
+        suggestionFromPayload<AccountMappingSuggestion>(suggestionsRes),
       );
       this.suggestionApplied.set(false);
 
