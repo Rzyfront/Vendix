@@ -144,6 +144,56 @@ describe('ticket — gate de sección Reembolsos/NC (pasos 9+9b, CP-REFUND-FLOW-
     });
   });
 
+  describe('cubierto por NC desde la cobertura de la orden (nc-reembolso)', () => {
+    // POS-2026-0012: NC aceptada NO ligada al reembolso. El puente está
+    // vacío, pero la cobertura de la orden (fuente única) la cuenta.
+    const coverage = (over: any = {}) => ({
+      getCoverage: jest.fn().mockResolvedValue({
+        order_id: 7,
+        lines: [{ order_item_id: 11, nc_covered_qty: 1, nc_covered_amount: 2500, ...over }],
+      }),
+    });
+
+    it('pos_sale_ticket: la NC no ligada cuenta igual que en el detalle de la orden', async () => {
+      const cov = coverage();
+      const data = await new PosSaleTicketDataProvider(
+        makePrisma([refundRow()], []),
+        undefined,
+        cov as any,
+      ).fetchDocumentData(10, 7);
+
+      const section = (data as any).custom_variables.refunds;
+      expect(cov.getCoverage).toHaveBeenCalledWith(7);
+      expect(section.lines[0]).toMatchObject({ nc_covered_qty: 1, nc_covered_amount: 2500, notes: [] });
+      expect(section.totals).toMatchObject({ nc_covered_amount: 2500, nc_covered_amount_formatted: expect.any(String) });
+    });
+
+    it('sales_order_invoice: misma cifra que el ticket POS', async () => {
+      const provider = new SalesOrderInvoiceDataProvider(
+        makePrisma([refundRow()], []),
+        undefined,
+        coverage() as any,
+      );
+      const model: any = { custom_variables: {} };
+
+      await (provider as any).attachRefundsSection(7, model);
+
+      expect(model.custom_variables.refunds.totals).toMatchObject({ nc_covered_amount: 2500 });
+    });
+
+    it('si la cobertura falla, la sección sale con el puente (nunca rompe la tirilla)', async () => {
+      const failing = { getCoverage: jest.fn().mockRejectedValue(new Error('sin contexto')) };
+      const data = await new PosSaleTicketDataProvider(
+        makePrisma([refundRow()], [bridgeRow()]),
+        undefined,
+        failing as any,
+      ).fetchDocumentData(10, 7);
+
+      const line = (data as any).custom_variables.refunds.lines[0];
+      expect(line).toMatchObject({ nc_covered_qty: 1, nc_covered_amount: 2500 });
+    });
+  });
+
   describe('provider sales_order_invoice (paso 9, espejo)', () => {
     it('publica la misma sección refunds en custom_variables', async () => {
       const provider = new SalesOrderInvoiceDataProvider(makePrisma([refundRow()], [bridgeRow()]));
