@@ -244,9 +244,14 @@ test.describe('POS · chip «Programar» en el encabezado de Pedido (HTTP)', () 
   });
 
   test('R6 chip en pantalla estrecha: el panel de día y franja sigue siendo usable', async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
+    // En 390 px el POS esconde el buscador de productos (vista móvil): se arma
+    // el carrito en escritorio y se estrecha la ventana antes de abrir el cobro.
     await posWithProducts(page, ['VODKA']);
-    const shell = await openCheckout(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    // En móvil el botón del pie es «Cobrar $…» (sin el aria-label del de escritorio).
+    await page.getByRole('button', { name: /^Cobrar \$/ }).filter({ visible: true }).first().click();
+    const shell = page.locator('app-pos-checkout-shell');
+    await expect(shell.locator('[data-section="entrega"]')).toBeVisible({ timeout: 15_000 });
     const header = section(shell, 'entrega').locator('.section-title');
     await header.getByRole('button', { name: 'Programar para más tarde' }).click();
     await pickFirstDaySlot(shell);
