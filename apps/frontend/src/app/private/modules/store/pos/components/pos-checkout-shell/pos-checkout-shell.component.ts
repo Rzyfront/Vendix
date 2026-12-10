@@ -1010,6 +1010,28 @@ export class PosCheckoutShellComponent {
    */
   readonly autoAdvancePending = signal<boolean>(true);
   /**
+   * Decisión de Rafael (rafael-bugs): al abrir el cobro de una venta nueva
+   * nada viene elegido. «Pedido» y «Cliente» solo cuentan como respondidos
+   * cuando el cajero elige (un clic, una flecha o un cliente); el carril y el
+   * modo de venta sembrados siguen siendo datos internos, no una elección.
+   */
+  readonly entregaPicked = signal<boolean>(false);
+  readonly clientePicked = signal<boolean>(false);
+  /**
+   * AJUSTE 2 — el cajero eligió en «Cliente» a quién va el domicilio y
+   * «Pedido» espera a que ese cliente llegue al carrito (asíncrono) para
+   * revisar dirección y cotización; mientras tanto no se da por respondido.
+   */
+  private readonly deliveryIdentityPending = signal<boolean>(false);
+  /** Cliente elegido por el cajero (o ya puesto en el carrito antes de cobrar). */
+  readonly clienteChosen = computed<boolean>(
+    () => this.clientePicked() || !!this.cartState()?.customer,
+  );
+  /** Modo de venta marcado en «Tipo de venta» (null = ninguno elegido aún). */
+  readonly shownSaleMode = computed<'anonymous' | 'alias' | 'customer' | null>(
+    () => (this.clienteChosen() ? this.saleMode() : null),
+  );
+  /**
    * ADENDA 7 — sube en cada `initializeCheckoutFlow()`. El effect S1 lo lee
    * para volver a correr DESPUÉS de sembrar el flujo: corre antes que el
    * effect de apertura, y tras una venta `autoAdvancePending` ya era true, así
@@ -1173,10 +1195,12 @@ export class PosCheckoutShellComponent {
   private isSectionComplete(key: string): boolean {
     switch (key) {
       case 'entrega':
+        if (!this.entregaPicked()) return false;
         if (this.scheduledActive() && !this.scheduledOrders.hasSlot()) return false;
         if (this.unifiedDelivery()) return this.unifiedDeliveryAnswered();
         return !(this.entregaStep()?.needsTable?.() ?? false);
       case 'cliente':
+        if (!this.clienteChosen()) return false;
         if (this.addressInCliente()) return false; // the address is confirmed by the cashier
         return this.clienteIdentityComplete();
       case 'envio':
@@ -1196,7 +1220,11 @@ export class PosCheckoutShellComponent {
     const ship = this.shippingStep();
     if (!this.pedidoMethodSynced()) return false;
     if (!ship?.selectedShippingMethod()) return false;
-    if (!this.pedidoIdentityResolved()) return false;
+    // AJUSTE 2 (un clic): sin cliente, el clic del método ya responde
+    // «Pedido» y el cliente se elige en «Cliente»; la dirección y la
+    // cotización se revisan aquí cuando el cliente llega (ver
+    // `returnToPedidoForDelivery`).
+    if (!this.pedidoIdentityResolved()) return !this.deliveryIdentityPending();
     if (ship.requiresAddress() && !ship.deliveryDetailsComplete()) return false;
     return !ship.isCalculatingShipping();
   }
@@ -1266,7 +1294,10 @@ export class PosCheckoutShellComponent {
     this.tapAdvancePending.set(null);
     // «Cambiar dirección» abrió la lista de sedes en «Pedido»: con la
     // dirección ya respondida, al volver se ve contraída (P3).
-    if (key === 'entrega') this.deliveryDetailsOpen.set(false);
+    if (key === 'entrega') {
+      this.deliveryDetailsOpen.set(false);
+      this.deliveryIdentityPending.set(false);
+    }
     const keys = this.stepKeys();
     let target = this.currentStep() + 1;
     while (target < keys.length - 1 && this.isSectionComplete(keys[target])) target++;
@@ -2024,6 +2055,12 @@ export class PosCheckoutShellComponent {
     this.seededEntrega = lane;
     this.entregaChoice.set(lane);
     this.entregaTouched.set(false);
+    // «Para llevar» es solo el carril interno por defecto: no es una elección.
+    // Mesa abierta, domicilio pedido desde el carrito, reserva o edición de
+    // orden sí llegan decididos de antes.
+    const editing = this.effectiveMode() === 'edit';
+    this.entregaPicked.set(editing || this.isReservation() || lane !== 'llevar');
+    this.clientePicked.set(editing);
     this.initializedFlowKey = flowKey;
     this.initializedTableId = tableId;
   }
@@ -2042,6 +2079,9 @@ export class PosCheckoutShellComponent {
     this.seededEntrega = 'llevar';
     this.entregaChoice.set('llevar');
     this.entregaTouched.set(false);
+    this.entregaPicked.set(false);
+    this.clientePicked.set(false);
+    this.deliveryIdentityPending.set(false);
     this.userOverrideAnonymous.set(null);
     this.saleBeforeForced = null;
     // QUI-737 (B.4) — limpiar el alias para la próxima venta.
@@ -2089,6 +2129,7 @@ export class PosCheckoutShellComponent {
       loc === 'home' ? 'enviar' : this.entregaChoice() === 'enviar' ? 'llevar' : this.entregaChoice();
     this.seededEntrega = next;
     this.entregaChoice.set(next);
+    this.entregaPicked.set(true);
   }
 
   /**
@@ -2134,7 +2175,18 @@ export class PosCheckoutShellComponent {
 
     // ── Entrega: avance validado — nunca salta fulfillment/mesa ─────────────
     if (key === 'entrega') {
+      // Nada elegido todavía: «Continuar» no elige por el cajero.
+      if (!this.entregaPicked()) {
+        this.focusActiveStepSoon();
+        return;
+      }
       this.advanceEntrega();
+      return;
+    }
+
+    // Cliente sin elegir (ni consumidor final ni cliente): no se avanza solo.
+    if (key === 'cliente' && !this.clienteChosen() && this.clienteSubStep() === 0) {
+      this.focusActiveStepSoon();
       return;
     }
 
@@ -2263,8 +2315,30 @@ export class PosCheckoutShellComponent {
 
   /** Delivery details are captured beside the selected customer, not a step later. */
   private advanceAfterCliente(): void {
+    if (this.returnToPedidoForDelivery()) return;
     if (this.addressInCliente() && !this.shippingStep()?.validateDetailsForCliente()) return;
     this.nextStep();
+  }
+
+  /**
+   * AJUSTE 2 — domicilio o recogida elegidos con un clic sin cliente: el
+   * cliente (o alias) se eligió en «Cliente». La dirección y la cotización
+   * viven en «Pedido»: se vuelve allí y, en cuanto quedan listas, el panel
+   * sigue solo hasta Cobro; si falta la dirección, el formulario queda a la
+   * vista en «Pedido».
+   */
+  private returnToPedidoForDelivery(): boolean {
+    if (!this.unifiedDelivery() || this.currentStepKey() !== 'cliente') return false;
+    const index = this.stepKeys().indexOf('entrega');
+    if (index < 0) return false;
+    this.showCustomerError.set(false);
+    this.deliveryDetailsOpen.set(false);
+    this.deliveryIdentityPending.set(true);
+    this.goToStep(index);
+    this.tapAdvancePending.set('entrega');
+    this.onSectionInteraction('entrega', { flashMissing: false, deferred: true });
+    this.focusActiveStepSoon();
+    return true;
   }
 
   /**
@@ -2741,6 +2815,7 @@ export class PosCheckoutShellComponent {
     source: 'click' | 'arrows' = 'click',
   ): void {
     this.autoAdvancePending.set(false);
+    this.clientePicked.set(true);
     if (mode === 'anonymous') {
       // Round 8 — `pos.allow_anonymous_sales=true` is the POS-side escape
       // hatch: even when `checkout.require_customer_data=true` (which
@@ -3028,7 +3103,8 @@ export class PosCheckoutShellComponent {
     if (active && active !== panel && panel.contains(active)) return;
     const choice = this.currentStepKey() === 'cobro'
       ? null
-      : panel.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not([disabled])');
+      : panel.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not([disabled])') ??
+        panel.querySelector<HTMLElement>('[role="radio"]:not([disabled])');
     (choice ?? panel).focus({ preventScroll: true });
   }
 
@@ -3086,12 +3162,8 @@ export class PosCheckoutShellComponent {
     // Sin método no hay nada que avanzar: la lista de métodos está a la vista.
     if (!ship?.selectedShippingMethod()) return;
     if (!this.pedidoIdentityResolved()) {
-      if (this.saleMode() === 'alias') {
-        this.showCustomerError.set(true);
-        return;
-      }
       const selector = this.customerSelector();
-      if (selector?.hasFormIdentifiers()) {
+      if (this.saleMode() !== 'alias' && selector?.hasFormIdentifiers()) {
         selector
           .resolveIfNeeded()
           .pipe(takeUntilDestroyed(this.destroyRef))
@@ -3101,7 +3173,8 @@ export class PosCheckoutShellComponent {
           });
         return;
       }
-      this.flagMissingCustomer();
+      // Sin cliente: el cliente se elige en «Cliente» (AJUSTE 2).
+      this.onSectionInteraction('entrega');
       return;
     }
     if (ship.requiresAddress() && !ship.validateDetailsForCliente()) {
@@ -3210,12 +3283,23 @@ export class PosCheckoutShellComponent {
       // cotiza solo: «Pedido» avanza en cuanto ambos llegan (asíncronos).
       this.deliveryDetailsOpen.set(false);
       this.showCustomerError.set(false);
+      // El cliente llega al carrito de forma asíncrona: hasta entonces
+      // «Pedido» no se da por respondido sin él.
+      this.deliveryIdentityPending.set(true);
       this.tapAdvancePending.set('entrega');
       this.onSectionInteraction('entrega', { flashMissing: false });
       return;
     }
+    if (this.returnToPedidoForDelivery()) return;
     if (!this.addressInCliente()) {
-      this.nextStep();
+      // El cliente recién elegido llega al carrito después: este avance lo da
+      // por bueno (el pedido programado ya no exige un «Continuar» extra).
+      this.customerResolvedPending = true;
+      try {
+        this.nextStep();
+      } finally {
+        this.customerResolvedPending = false;
+      }
       return;
     }
     // R3 — domicilio: avanza en cuanto el método, la dirección guardada del
@@ -3232,6 +3316,7 @@ export class PosCheckoutShellComponent {
 
   /** Cliente elegido/creado en el selector inline. */
   selectCustomer(customer: PosCustomer): void {
+    this.clientePicked.set(true);
     this.userOverrideAnonymous.set(false);
     this.saleMode.set('customer');
     // QUI-737 (B.4) — un cliente real gana: cualquier alias previo se limpia.

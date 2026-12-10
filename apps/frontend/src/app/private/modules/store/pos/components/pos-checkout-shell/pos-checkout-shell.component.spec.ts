@@ -110,6 +110,7 @@ class EntregaStub {
   // La plantilla del shell enlaza `[(choice)]="entregaChoice"` (`:71`) y el doble
   // debe exponerlo como model() para aceptar two-way binding y evitar NG0303.
   readonly choice = model<'mesa' | 'llevar' | 'enviar'>('llevar');
+  readonly picked = model<boolean>(true);
   readonly advanceRequested = output<void>();
   needsTableFlag = false;
   readonly openTablePicker = signal(false);
@@ -1347,11 +1348,24 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
   describe('panel único: secciones que se ordenan solas (S1, S10)', () => {
     const quickSettings = { allow_anonymous_sales: true, anonymous_sales_as_default: true };
 
-    const open = (cart: Record<string, unknown> = {}): void => {
+    /**
+     * Abre el cobro. rafael-bugs: al abrir nada viene elegido; salvo
+     * `picked: false`, el ayudante hace la elección del cajero (Para llevar +
+     * Consumidor final) para probar lo que viene después.
+     */
+    const open = (cart: Record<string, unknown> = {}, opts: { picked?: boolean } = {}): void => {
       fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), cart));
       posSettings.set(quickSettings);
       fixture.detectChanges();
       wireStubs();
+      fixture.detectChanges();
+      if (opts.picked !== false) cashierPicks();
+    };
+
+    /** El cajero eligió el tipo de pedido y el cliente (consumidor final). */
+    const cashierPicks = (): void => {
+      component.entregaPicked.set(true);
+      component.clientePicked.set(true);
       fixture.detectChanges();
     };
 
@@ -1392,11 +1406,40 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       expect(sectionState('cobro')).toBe('cs--todo');
     });
 
+    it('rafael-bugs: al abrir el cobro nada viene elegido (Pedido abierto, Cliente y Cobro pendientes)', () => {
+      open({ customer: null }, { picked: false });
+
+      expect(component.currentStepKey()).toBe('entrega');
+      expect(sectionState('entrega')).toBe('cs--open');
+      expect(sectionState('cliente')).toBe('cs--todo');
+      expect(sectionState('cobro')).toBe('cs--todo');
+      expect(fixture.nativeElement.querySelectorAll('.cs--done').length).toBe(0);
+      expect(component.shownSaleMode()).toBeNull();
+      expect((fixture.debugElement.query(By.directive(EntregaStub)).componentInstance as EntregaStub).picked()).toBeFalse();
+    });
+
+    it('rafael-bugs: elegido solo el tipo de pedido, se detiene en Cliente sin marcar Consumidor final', () => {
+      open({ customer: null }, { picked: false });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      expect(component.currentStepKey()).toBe('cliente');
+      expect(sectionState('entrega')).toBe('cs--done');
+      expect(component.shownSaleMode()).toBeNull();
+      const checked = fixture.nativeElement.querySelectorAll('[aria-label="Tipo de venta"] [aria-checked="true"]');
+      expect(checked.length).toBe(0);
+      // «Continuar» sin elegir no elige por el cajero.
+      component.attemptNextStep();
+      expect(component.currentStepKey()).toBe('cliente');
+    });
+
     it('con un cliente por elegir se detiene en Cliente (no salta lo que falta)', () => {
       posSettings.set({ allow_anonymous_sales: false });
       fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: null }));
       fixture.detectChanges();
       wireStubs();
+      fixture.detectChanges();
+      component.entregaPicked.set(true);
       fixture.detectChanges();
 
       expect(component.currentStepKey()).toBe('cliente');
@@ -1705,7 +1748,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.currentStepKey()).toBe('cobro');
       });
 
-      it('ADENDA-3 · programado + domicilio sin cliente: Pedido señala el cliente (buscador), no el día/franja', () => {
+      it('ADENDA-3 · programado + domicilio sin cliente ni franja: Pedido marca el día/franja (el cliente se elige en Cliente)', () => {
         open({ customer: null });
         component.editSection(0);
         scheduledMock.enabled.set(true);
@@ -1719,8 +1762,9 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         component.onSectionInteraction('entrega');
         fixture.detectChanges();
         expect(component.currentStepKey()).toBe('entrega');
-        expect(scheduledMock.showValidation()).toBeFalse();
-        expect(fixture.nativeElement.querySelector('[data-testid="pedido-delivery"] app-pos-customer-selector')).not.toBeNull();
+        expect(scheduledMock.showValidation()).toBeTrue();
+        // AJUSTE 2: el cliente se elige en «Cliente», no en un buscador de Pedido.
+        expect(fixture.nativeElement.querySelector('[data-testid="pedido-delivery"] app-pos-customer-selector')).toBeNull();
         // Programado: sin alias (siempre con cliente registrado).
         expect(component.canBeAlias()).toBeFalse();
       });
@@ -1807,7 +1851,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.freeShipping()).toBeFalse();
       });
 
-      it('programar primero y luego Domicilio no agrega paso Envío: cliente y envío se eligen en Pedido', () => {
+      it('programar primero y luego Domicilio no agrega paso Envío; sin cliente, el clic pasa a Cliente (AJUSTE 2)', () => {
         open({ customer: null });
         component.editSection(0);
         scheduledMock.enabled.set(true);
@@ -1819,7 +1863,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
         expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
         component.onSectionInteraction('entrega');
-        expect(component.currentStepKey()).toBe('entrega');
+        expect(component.currentStepKey()).toBe('cliente');
       });
 
       it('elegir el tipo sin día ni franja se queda en Pedido y muestra lo que falta', () => {
@@ -2186,8 +2230,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.quickSaleEligible()).toBeFalse();
       });
 
-      it('un Enter aislado acepta la opción premarcada y pasa a la siguiente sección', () => {
-        // Sin ajustes resueltos el panel queda en Pedido (paso 0).
+      it('rafael-bugs: un Enter sin opción elegida no elige por el cajero (se queda en Pedido)', () => {
         fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: null }));
         fixture.detectChanges();
         wireStubs();
@@ -2195,7 +2238,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
         component.onShellKeydown(keyEvent('Enter'));
 
-        expect(component.currentStepKey()).toBe('cliente');
+        expect(component.currentStepKey()).toBe('entrega');
+        expect(component.entregaPicked()).toBeFalse();
       });
     });
 
@@ -2214,13 +2258,41 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.currentStepKey()).toBe('cobro');
       });
 
-      it('R2: Domicilio sin cliente se queda en Pedido, donde se elige a quién', () => {
+      it('AJUSTE 2: Domicilio sin cliente cierra Pedido con el mismo clic y pasa a Cliente', () => {
         openOnPedido();
         component.entregaChoice.set('enviar');
         fixture.detectChanges();
         wireStubs();
         component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cliente');
+      });
+
+      it('AJUSTE 2: el cliente del domicilio elegido en Cliente vuelve a Pedido por la dirección y sigue a Cobro', () => {
+        openOnPedido();
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = shipStub();
+        ship.detailsComplete = false;
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cliente');
+
+        const ana = { id: 99, first_name: 'Ana' } as unknown as PosCustomer;
+        component.onSelectCustomerAndAdvance(ana);
+        fixture.detectChanges();
+        // El cliente aún no llegó al carrito: «Pedido» espera, no se salta.
         expect(component.currentStepKey()).toBe('entrega');
+        fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: ana }));
+        fixture.detectChanges();
+        // Falta la dirección: el formulario queda en «Pedido».
+        expect(component.currentStepKey()).toBe('entrega');
+
+        ship.detailsComplete = true;
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cobro');
       });
 
       it('R2: con el cliente ya en el carrito, el clic del método completa Pedido y va a Cobro', () => {
@@ -2463,13 +2535,12 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           expect(component.currentStepKey()).toBe('cobro');
         });
 
-        it('(b) Pedido · Domicilio sin cliente: Enter no avanza y marca el cliente que falta', () => {
+        it('(a) Pedido · Domicilio sin cliente: Enter pasa a Cliente, donde se elige a quién (AJUSTE 2)', () => {
           openDelivery({ customer: null });
           component.toggleAnonymousSale(false);
           fixture.detectChanges();
           enter();
-          expect(component.currentStepKey()).toBe('entrega');
-          expect(component.showCustomerError()).toBeTrue();
+          expect(component.currentStepKey()).toBe('cliente');
         });
 
         it('(b) Pedido · Domicilio con la dirección incompleta: Enter no avanza y abre la dirección', () => {
@@ -3058,6 +3129,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.canBeAnonymous()).toBeTrue();
         component.currentStep.set(1);
         component.saleMode.set('anonymous');
+        component.clientePicked.set(true);
         component.attemptNextStep();
         expect(component.currentStepKey()).toBe('cobro');
       });
@@ -3137,6 +3209,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
       component.currentStep.set(1);
       component.saleMode.set('anonymous');
+      component.clientePicked.set(true);
       component.attemptNextStep();
       expect(component.currentStepKey()).toBe('cobro');
     });
@@ -4189,7 +4262,22 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
+    // rafael-bugs: nada viene elegido; la venta rápida empieza cuando el
+    // cajero elige «Para llevar» y «Consumidor final».
+    expect(component.currentStepKey()).toBe('entrega');
+    await cashierChoosesQuickSale();
   });
+
+  /** Clic en «Para llevar» y en «Consumidor final» (elección explícita). */
+  const cashierChoosesQuickSale = async (): Promise<void> => {
+    component.entregaPicked.set(true);
+    fixture.detectChanges();
+    expect(component.currentStepKey()).toBe('cliente');
+    component.onSelectSaleMode('anonymous');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
 
   // The step stores the default register id on its first cash sale.
   afterEach(() => localStorage.removeItem('pos_register_id'));
@@ -4214,7 +4302,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
     fixture.detectChanges();
   };
 
-  it('los valores por defecto reales dejan «Cobrar» habilitado y Enter 2 + Enter 3 cobran una sola vez', async () => {
+  it('elegidos Para llevar y Consumidor final, el Cobro real deja «Cobrar» habilitado y Enter 2 + Enter 3 cobran una sola vez', async () => {
     await methodsArrive();
 
     const pay = fixture.debugElement.query(By.directive(PosPaymentStepComponent))
@@ -4301,6 +4389,11 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
+    // La venta 2 también abre sin nada elegido.
+    expect(component.currentStepKey()).toBe('entrega');
+    expect(component.entregaPicked()).toBeFalse();
+    expect(component.clientePicked()).toBeFalse();
+    await cashierChoosesQuickSale();
     await methodsArrive();
 
     expect(component.currentStepKey()).toBe('cobro');

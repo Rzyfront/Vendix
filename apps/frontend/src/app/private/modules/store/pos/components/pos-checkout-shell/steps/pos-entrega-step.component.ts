@@ -153,9 +153,16 @@ export class PosEntregaStepComponent {
   );
 
   readonly choice = model<EntregaChoice>('llevar');
+  /**
+   * El cajero ya eligió el tipo de pedido. Mientras sea `false` ninguna fila
+   * sale marcada (al abrir el cobro nada viene elegido): `choice` conserva el
+   * carril sembrado solo como dato interno del shell.
+   */
+  readonly picked = model<boolean>(true);
 
   /** Opción marcada: en envío unificado, la del método elegido. */
   readonly selectedKey = computed<string>(() => {
+    if (!this.picked()) return '';
     const choice = this.choice();
     if (choice !== 'enviar' || !this.unified()) return choice;
     const id = this.shippingMethodId();
@@ -213,17 +220,17 @@ export class PosEntregaStepComponent {
 
   // ── Handlers ─────────────────────────────────────────────────────────────
   /**
-   * R2 — one tap decides: «Para llevar» and «Domicilio» ask the shell to move
-   * on right away. «Para consumir en mesa» waits for its table: the first tap
-   * selects it, a second one opens the picker, and picking the table moves on.
+   * R2 — one tap decides: every option is chosen and moves on with that same
+   * tap. «Para consumir en mesa» without a table opens the picker right away
+   * and is only chosen once a table is picked (cancelling leaves it unchosen).
    */
   onOptionClick(next: EntregaChoice): void {
-    const reselected = next === this.choice();
-    if (!reselected) this.onOptionChange(next);
-    if (next === 'mesa' && this.needsTable()) {
-      if (reselected) this.openTablePicker.set(true);
+    if (next === 'mesa' && this.effectiveTableId() == null) {
+      this.openTablePicker.set(true);
       return;
     }
+    if (next !== this.choice()) this.onOptionChange(next);
+    this.picked.set(true);
     this.advanceRequested.emit();
   }
 
@@ -245,6 +252,7 @@ export class PosEntregaStepComponent {
     if (option.methodId == null) return;
     if (this.choice() !== 'enviar') this.onOptionChange('enviar');
     if (this.shippingMethodId() !== option.methodId) this.methodPicked.emit(option.methodId);
+    this.picked.set(true);
   }
 
   onOptionChange(next: EntregaChoice): void {
@@ -257,7 +265,9 @@ export class PosEntregaStepComponent {
   onTableSelected(table: Table): void {
     this.openTablePicker.set(false);
     if (!table) return;
+    if (this.choice() !== 'mesa') this.onOptionChange('mesa');
     this.pickedTable.set(table);
+    this.picked.set(true);
     this.advanceRequested.emit();
   }
 
@@ -274,7 +284,10 @@ export class PosEntregaStepComponent {
     const curIdx = options.findIndex((o) => o.key === this.selectedKey());
     const next = options[(curIdx + step + options.length) % options.length];
     if (next.methodId != null) this.selectMethodOption(next);
-    else this.onOptionChange(next.choice);
+    else {
+      this.onOptionChange(next.choice);
+      this.picked.set(true);
+    }
     // Roving focus: the checked radio takes the focus, so the next Enter
     // (native click on the focused button) confirms the option just chosen.
     const group = event.currentTarget as HTMLElement | null;

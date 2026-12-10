@@ -135,6 +135,7 @@
               [methodsStatus]="pedidoMethodsStatus()"
               (retryMethods)="loadPedidoMethods()"
               [(choice)]="entregaChoice"
+              [(picked)]="entregaPicked"
               (methodPicked)="onPedidoMethodPicked($event)"
               (configureShipping)="onConfigureShipping()"
               (advanceRequested)="onSectionInteraction('entrega')"
@@ -159,7 +160,9 @@
                  de envío montado para cotizar desde el clic del método. -->
             @if (unifiedDelivery()) {
               <div class="pedido-delivery" data-testid="pedido-delivery">
-                @if (saleMode() === 'alias' || !cartState()?.customer || customerPickerOpen()) {
+                <!-- AJUSTE 2: sin cliente, el clic del método pasa a «Cliente» (allí se
+                     elige a quién); aquí solo quedan el alias y «Cambiar cliente». -->
+                @if (saleMode() === 'alias' || customerPickerOpen()) {
                   @if (saleMode() === 'alias') {
                     <section class="cliente-section">
                       <label class="pedido-label" for="pedido-alias">Nombre o referencia de quien recibe</label>
@@ -214,7 +217,7 @@
                       }
                     </section>
                   }
-                } @else {
+                } @else if (cartState()?.customer) {
                   <div class="pedido-customer-line" role="group" aria-label="Quién recibe">
                     <span class="sw-check"><app-icon name="check" [size]="14"></app-icon></span>
                     <span class="pedido-customer-line__text">{{ pedidoCustomerLine() }}</span>
@@ -323,17 +326,17 @@
                       <button
                         type="button"
                         role="radio"
-                        [attr.aria-checked]="isAnonymousSale()"
-                        [attr.tabindex]="isAnonymousSale() ? 0 : -1"
+                        [attr.aria-checked]="shownSaleMode() === 'anonymous'"
+                        [attr.tabindex]="shownSaleMode() === 'anonymous' || shownSaleMode() === null ? 0 : -1"
                         class="sale-type-btn"
-                        [class.selected]="isAnonymousSale()"
+                        [class.selected]="shownSaleMode() === 'anonymous'"
                         [class.is-disabled]="anonymousBlockedByDelivery()"
                         [disabled]="anonymousBlockedByDelivery()"
                         (click)="onSelectSaleMode('anonymous')"
                         (keydown)="onSaleTypeKeydown($event)"
                       >
                         <div class="radio-indicator">
-                          @if (isAnonymousSale()) {
+                          @if (shownSaleMode() === 'anonymous') {
                             <div class="radio-dot"></div>
                           }
                         </div>
@@ -358,15 +361,15 @@
                       <button
                         type="button"
                         role="radio"
-                        [attr.aria-checked]="saleMode() === 'alias'"
-                        [attr.tabindex]="saleMode() === 'alias' ? 0 : -1"
+                        [attr.aria-checked]="shownSaleMode() === 'alias'"
+                        [attr.tabindex]="shownSaleMode() === 'alias' || shownSaleMode() === null ? 0 : -1"
                         class="sale-type-btn"
-                        [class.selected]="saleMode() === 'alias'"
+                        [class.selected]="shownSaleMode() === 'alias'"
                         (click)="onSelectSaleMode('alias')"
                         (keydown)="onSaleTypeKeydown($event)"
                       >
                         <div class="radio-indicator">
-                          @if (saleMode() === 'alias') {
+                          @if (shownSaleMode() === 'alias') {
                             <div class="radio-dot"></div>
                           }
                         </div>
@@ -386,15 +389,15 @@
                     <button
                       type="button"
                       role="radio"
-                      [attr.aria-checked]="saleMode() === 'customer'"
-                      [attr.tabindex]="saleMode() === 'customer' ? 0 : -1"
+                      [attr.aria-checked]="shownSaleMode() === 'customer'"
+                      [attr.tabindex]="shownSaleMode() === 'customer' || shownSaleMode() === null ? 0 : -1"
                       class="sale-type-btn"
-                      [class.selected]="saleMode() === 'customer'"
+                      [class.selected]="shownSaleMode() === 'customer'"
                       (click)="onSelectSaleMode('customer')"
                       (keydown)="onSaleTypeKeydown($event)"
                     >
                       <div class="radio-indicator">
-                        @if (saleMode() === 'customer') {
+                        @if (shownSaleMode() === 'customer') {
                           <div class="radio-dot"></div>
                         }
                       </div>

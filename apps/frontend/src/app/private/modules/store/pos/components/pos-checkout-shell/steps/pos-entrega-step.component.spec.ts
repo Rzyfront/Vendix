@@ -59,17 +59,46 @@ describe('PosEntregaStepComponent', () => {
         .toEqual(['Para consumir en mesa', 'Para llevar', 'Domicilio']);
     });
 
-    it('re-seleccionar opción mesa sin mesa abre el picker de mesa', () => {
+    it('AJUSTE 2: un clic en mesa sin mesa abre el picker de mesa al instante', () => {
       isRestaurant.set(true);
+      fixture.componentRef.setInput('picked', false);
       fixture.detectChanges();
 
       component.onOptionClick('mesa');
-      expect(component.choice()).toBe('mesa');
-      expect(component.needsTable()).toBeTrue();
-
-      // Re-click on already selected mesa
-      component.onOptionClick('mesa');
       expect(component.openTablePicker()).toBeTrue();
+      // Hasta elegir la mesa, «Mesa» no queda elegida.
+      expect(component.picked()).toBeFalse();
+      expect(component.selectedKey()).toBe('');
+    });
+
+    it('AJUSTE 2: cancelar el picker de mesa deja el paso sin elegir y no avanza', () => {
+      isRestaurant.set(true);
+      fixture.componentRef.setInput('picked', false);
+      fixture.detectChanges();
+      const advanced = jasmine.createSpy('advanced');
+      component.advanceRequested.subscribe(advanced);
+
+      component.onOptionClick('mesa');
+      component.openTablePicker.set(false);
+
+      expect(advanced).not.toHaveBeenCalled();
+      expect(component.picked()).toBeFalse();
+      expect(component.choice()).toBe('llevar');
+    });
+
+    it('rafael-bugs: sin elección del cajero ninguna fila sale marcada', () => {
+      fixture.componentRef.setInput('picked', false);
+      fixture.detectChanges();
+      const checked = fixture.nativeElement.querySelectorAll('[role="radio"][aria-checked="true"]');
+      expect(checked.length).toBe(0);
+
+      const advanced = jasmine.createSpy('advanced');
+      component.advanceRequested.subscribe(advanced);
+      component.onOptionClick('llevar');
+      fixture.detectChanges();
+      expect(component.picked()).toBeTrue();
+      expect(advanced).toHaveBeenCalledTimes(1);
+      expect(fixture.nativeElement.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toContain('Para llevar');
     });
 
     it('R2: un solo clic en Para llevar o Domicilio elige y pide avanzar', () => {
@@ -86,7 +115,7 @@ describe('PosEntregaStepComponent', () => {
       expect(advanced).toHaveBeenCalledTimes(2);
     });
 
-    it('R2: Mesa espera la mesa; con mesa elegida en el picker avanza', () => {
+    it('R2/AJUSTE 2: Mesa abre el picker con el mismo clic; con mesa elegida avanza', () => {
       isRestaurant.set(true);
       fixture.detectChanges();
       const advanced = jasmine.createSpy('advanced');
@@ -94,10 +123,13 @@ describe('PosEntregaStepComponent', () => {
 
       component.onOptionClick('mesa');
       expect(advanced).not.toHaveBeenCalled();
-      expect(component.openTablePicker()).toBeFalse();
+      expect(component.openTablePicker()).toBeTrue();
 
       component.onTableSelected({ id: 4, name: 'Mesa 4' } as never);
       expect(advanced).toHaveBeenCalledTimes(1);
+      expect(component.choice()).toBe('mesa');
+      expect(component.picked()).toBeTrue();
+      expect(component.openTablePicker()).toBeFalse();
     });
 
     it('R2: Mesa con mesa ya asignada avanza en el primer clic', () => {

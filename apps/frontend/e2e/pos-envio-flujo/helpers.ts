@@ -232,9 +232,19 @@ export async function pickCustomer(page: Page, shell: Locator, name: string): Pr
     .locator('app-pos-customer-selector input[placeholder^="Buscar por nombre"]')
     .filter({ visible: true })
     .first();
-  if (!(await input.isVisible({ timeout: 3_000 }).catch(() => false))) {
+  // Un clic en el método avanza solo a Cliente (AJUSTE 2): esperar a que el
+  // buscador o «Tipo de venta» estén a la vista antes de decidir.
+  await expect
+    .poll(
+      async () =>
+        (await input.isVisible().catch(() => false)) ||
+        (await saleTypeGroup(shell).isVisible().catch(() => false)),
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  if (!(await input.isVisible().catch(() => false))) {
     // Paso Cliente en «Tipo de venta»: elegir «Cliente registrado».
-    const registered = shell.getByText('Cliente registrado', { exact: true }).filter({ visible: true }).first();
+    const registered = saleTypeGroup(shell).getByRole('radio', { name: /Cliente registrado/ });
     if (await registered.isVisible().catch(() => false)) await registered.click();
     if (!(await input.isVisible({ timeout: 3_000 }).catch(() => false))) await continueStep(page);
   }
@@ -365,6 +375,9 @@ export async function goToCobro(page: Page, shell: Locator): Promise<void> {
   for (let i = 0; i < 4; i++) {
     await page.waitForTimeout(700);
     if (await isOpen()) return;
+    // Nada viene elegido (rafael-bugs): en Cliente sin elegir, el cajero
+    // elige «Consumidor final»; «Continuar» no elige por él.
+    if (await chooseConsumidorFinalIfPending(shell)) continue;
     const cta = primaryCta(page);
     await expect(cta).toBeEnabled({ timeout: 15_000 });
     const label = ((await cta.textContent()) ?? '').trim();
@@ -373,6 +386,29 @@ export async function goToCobro(page: Page, shell: Locator): Promise<void> {
     await cta.click();
   }
   await expect(cobro).toHaveClass(/cs--open/);
+}
+
+/** «Tipo de venta» del paso Cliente. */
+export function saleTypeGroup(shell: Locator): Locator {
+  return shell.locator('[role="radiogroup"][aria-label="Tipo de venta"]').filter({ visible: true });
+}
+
+/**
+ * Cliente abierto sin nada elegido: elige «Consumidor final» (si se puede) con
+ * un clic, como el cajero. Devuelve si hizo la elección.
+ */
+export async function chooseConsumidorFinalIfPending(shell: Locator): Promise<boolean> {
+  const open = await section(shell, 'cliente')
+    .evaluate((el) => el.classList.contains('cs--open'))
+    .catch(() => false);
+  if (!open) return false;
+  const group = saleTypeGroup(shell);
+  if (!(await group.isVisible().catch(() => false))) return false;
+  if ((await group.locator('[aria-checked="true"]').count()) > 0) return false;
+  const anon = group.getByRole('radio', { name: /Consumidor final/ });
+  if (!(await anon.isEnabled().catch(() => false))) return false;
+  await anon.click();
+  return true;
 }
 
 /**

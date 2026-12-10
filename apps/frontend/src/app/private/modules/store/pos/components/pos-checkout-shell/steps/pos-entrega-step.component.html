@@ -62,7 +62,7 @@
     </button>
   }
 
-  @if (choice() === 'mesa') {
+  @if (picked() && choice() === 'mesa') {
     <button
       type="button"
       class="choose-table-btn"
