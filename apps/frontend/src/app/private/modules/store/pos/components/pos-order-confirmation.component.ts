@@ -488,6 +488,7 @@ import { cartOptionLines } from '../models/cart.model';
         (close)="showShippingAddressModal.set(false)"
         (submitForm)="onDispatchAddressSubmit($event)"
         (submitEdit)="onDispatchAddressEdit($event)"
+        (locationSelected)="onDispatchLocationSelected($event)"
       ></app-shipping-address-modal>
     }
 
@@ -2025,6 +2026,36 @@ private authFacade = inject(AuthFacade);
           this.savingShippingAddress.set(false);
           this.toastService.error(
             err instanceof Error ? err.message : 'No se pudo asignar la dirección',
+          );
+        },
+      });
+  }
+
+  /**
+   * «Usar esta ubicación»: asigna una ubicación guardada del cliente como
+   * destino de la orden (sin crear dirección nueva) y deja seguir con la
+   * remisión. Antes el POS no escuchaba este evento y el botón no hacía nada.
+   */
+  onDispatchLocationSelected(addressId: number): void {
+    const order = this.fullDispatchOrder();
+    if (!order || this.savingShippingAddress()) return;
+    this.savingShippingAddress.set(true);
+    this.storeOrdersService
+      .updateOrderShippingAddress(String(order.id), Number(addressId))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (updated: any) => {
+          const data = updated?.data ?? updated;
+          if (data) this.fullDispatchOrder.set(data);
+          else this.refreshDispatchOrder();
+          this.savingShippingAddress.set(false);
+          this.showShippingAddressModal.set(false);
+          this.toastService.success('Ubicación asignada a la orden');
+        },
+        error: (err: unknown) => {
+          this.savingShippingAddress.set(false);
+          this.toastService.error(
+            err instanceof Error ? err.message : 'No se pudo asignar la ubicación',
           );
         },
       });
