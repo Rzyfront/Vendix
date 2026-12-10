@@ -1285,8 +1285,26 @@
   background: var(--color-surface);
   color: var(--color-text-primary);
   font-size: 13px;
-  white-space: nowrap;
+  line-height: 1.15;
+  text-align: center;
+  overflow: hidden;
   cursor: pointer;
+  // Long names never leave the button: at most two lines, words broken (with
+  // hyphens) when a single one does not fit, then an ellipsis; the full name
+  // stays in the button title. A narrow button switches to the short name.
+  container: pf-met / inline-size;
+
+  .pf-met-long,
+  .pf-met-short {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    max-width: 100%;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    hyphens: auto;
+  }
 
   &:hover:not(:disabled) {
     border-color: var(--color-primary);
@@ -1318,7 +1336,16 @@
       display: none;
     }
     .pf-met-short {
-      display: inline;
+      display: -webkit-box;
+    }
+  }
+
+  @container pf-met (max-width: 88px) {
+    .pf-met-long {
+      display: none;
+    }
+    .pf-met-short {
+      display: -webkit-box;
     }
   }
 }

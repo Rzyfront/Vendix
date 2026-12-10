@@ -1271,6 +1271,46 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
     expect(text()).not.toMatch(/\bMás\b/);
   });
 
+  // Rafael: «Transferencia Bancaria» se salía del botón. Ningún nombre, por
+  // largo que sea, desborda su botón; el nombre completo queda en el title.
+  for (const width of [360, 520, 760, 1100]) {
+    it(`a ${width}px ningún botón de método desborda con nombres largos`, () => {
+      const longName = 'Transferencia Bancaria Interbancaria Internacionalizada de Prueba';
+      const host = fixture.nativeElement as HTMLElement;
+      host.style.display = 'block';
+      host.style.width = `${width}px`;
+      mount({
+        paymentMethods: [
+          multiCashMethod,
+          posCard,
+          { ...multiTransferMethod, name: 'Transferencia Bancaria' },
+          { ...multiTransferMethod, id: '77', name: longName },
+          multiWalletMethod,
+        ],
+      });
+
+      const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.pf-mets .pf-met'));
+      expect(buttons.length).toBe(5);
+      for (const b of buttons) {
+        expect(b.scrollWidth).withContext(b.title).toBeLessThanOrEqual(b.clientWidth);
+        for (const label of Array.from(b.querySelectorAll<HTMLElement>('.pf-met-long, .pf-met-short'))) {
+          if (label.offsetParent === null) continue;
+          expect(label.getBoundingClientRect().right)
+            .withContext(`${b.title} · ${label.className}`)
+            .toBeLessThanOrEqual(b.getBoundingClientRect().right + 0.5);
+        }
+      }
+      expect(buttons.some((b) => b.title === longName)).toBeTrue();
+      if (width === 360) {
+        // Botón angosto: usa el nombre corto en vez de cortar el largo.
+        const transfer = buttons.find((b) => b.title === 'Transferencia Bancaria')!;
+        const visible = Array.from(transfer.querySelectorAll<HTMLElement>('.pf-met-long, .pf-met-short'))
+          .filter((l) => l.offsetParent !== null);
+        expect(visible.map((l) => l.textContent?.trim())).toEqual(['Transf.']);
+      }
+    });
+  }
+
   it('S10: no quick-amount buttons in POS flat; non-POS flat keeps them', () => {
     mount();
     component.selectMethod(multiCashMethod, { advance: false });
