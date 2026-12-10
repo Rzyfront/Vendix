@@ -170,8 +170,8 @@ import { isCheckoutShortcutTarget } from './utils/pos-checkout-keys.util';
 import { extractApiError } from '../../../../shared/utils/http-error.util';
 
 /**
- * Espera antes de devolver el foco al buscador: deja que el modal que se
- * cierra termine de desmontarse (y de soltar su propio foco) primero.
+ * Espera antes de enfocar el buscador al entrar al POS: deja que la vista
+ * termine de montar sus hijos (y que un modal restaurado se abra) primero.
  */
 const POS_SEARCH_REFOCUS_DELAY_MS = 50;
 
@@ -1241,12 +1241,24 @@ export class PosComponent {
   );
 
   /**
-   * R7/R8 — al entrar al POS y al cerrar sus modales el foco vuelve al buscador
-   * (escáner) para que el teclado funcione sin clic previo. Solo con puntero
-   * fino (escritorio): en tablet táctil enfocar un input abriría el teclado
-   * virtual, así que ahí sigue el foco bajo demanda de `handleTypeToSearch`.
+   * CP-pos-checkout-enter-focus — el auto-focus del buscador ya no es automático
+   * al cerrar modales ni al iniciar la vista; se activa justo cuando el usuario
+   * intenta escribir una letra o número en la vista principal del POS.
+   * (Excepción única: la entrada al POS, ver `focusSearchOnEntry`.)
    */
   private focusSearchSoon(): void {
+    // Intencionalmente no-op: el auto-focus del buscador no es automático al cerrar
+    // modales ni al iniciar la vista; el foco se activa bajo demanda al teclear.
+  }
+
+  /**
+   * R7/R8 — al entrar al POS el foco queda en el buscador (escáner) para que el
+   * teclado funcione sin clic previo. Solo esa vez y solo con puntero fino
+   * (escritorio): en tablet táctil enfocar un input abriría el teclado virtual.
+   * Después el foco sigue bajo demanda (`handleTypeToSearch`) y el Enter con el
+   * foco en la vista ya abre el cobro (`handleCheckoutShortcut`).
+   */
+  private focusSearchOnEntry(): void {
     if (typeof window === 'undefined' || !window.matchMedia?.('(pointer: fine)').matches) return;
     setTimeout(() => {
       if (!this.hasAnyModalOpen()) this.visibleProductSelection()?.focusSearch();
@@ -1369,7 +1381,7 @@ export class PosComponent {
   }
 
   constructor() {
-    afterNextRender(() => this.focusSearchSoon());
+    afterNextRender(() => this.focusSearchOnEntry());
 
     // Vexi reaches the POS through this handle while the screen is mounted.
     // Registering here rather than letting the command service query the URL
