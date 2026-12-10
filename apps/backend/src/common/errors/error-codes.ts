@@ -604,6 +604,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Print format definition or overrides schema validation failed',
   },
+  PRINT_AUTO_PRINT_REQUIRES_AUTO_EMIT_001: {
+    code: 'PRINT_AUTO_PRINT_REQUIRES_AUTO_EMIT_001',
+    httpStatus: 400,
+    devMessage:
+      'POS electronic invoice auto-print requires invoicing.pos.auto_emit to be enabled',
+  },
   PRINT_TOKEN_SYNTAX_001: {
     code: 'PRINT_TOKEN_SYNTAX_001',
     httpStatus: 422,

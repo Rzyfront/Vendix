@@ -11,6 +11,7 @@ import {
 import { PrintFormatType } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { PrintGatewayClientService } from './print-gateway-client.service';
+import { isPaperAutoPrintOn, requiresPosAutoEmit } from './pos-auto-print-policy';
 import { MmToPxService } from './mm-to-px.service';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
 import {
@@ -312,16 +313,39 @@ export class DocumentPrintService {
    * each decision (rather than trusting the auth/settings snapshot) so a
    * merchant's latest enable/auto-print choice is honoured. Manual printing
    * deliberately does not call this gate.
+   *
+   * POS ticket and POS e-invoice are opt-in (absent flag = off, R5), and the
+   * POS e-invoice additionally needs `invoicing.pos.auto_emit` on (R6.2): it
+   * cannot print by itself when it was not emitted by itself.
+   *
+   * Only the format detail is read fresh. `auto_emit` comes from the store
+   * settings snapshot (`StoreSettingsFacade`), which a save in this tab
+   * updates but a change made in another tab does not until reload. The
+   * backend only emits automatically with `auto_emit` on, so a stale `true`
+   * finds no issued e-invoice to print in the POS auto-print wait.
    */
   async canAutoPrint(formatType: PrintFormatType): Promise<boolean> {
     try {
+      if (requiresPosAutoEmit(formatType) && !this.posAutoEmitOn()) return false;
       const detail = await firstValueFrom(this.gatewayClient.getFormatDetail(formatType));
-      return detail.is_active && detail.definition?.paper?.auto_print !== false;
+      return (
+        detail.is_active &&
+        isPaperAutoPrintOn(formatType, detail.definition?.paper?.auto_print)
+      );
     } catch {
       // Fail closed: a settings/network failure must never trigger an
       // automatic print based on stale legacy settings.
       return false;
     }
+  }
+
+  /** `invoicing.pos.auto_emit` of the current store (default off). */
+  private posAutoEmitOn(): boolean {
+    const settings = this.storeSettings.settings?.() as
+      | { invoicing?: { pos?: { auto_emit?: boolean } } }
+      | null
+      | undefined;
+    return settings?.invoicing?.pos?.auto_emit === true;
   }
 
   /** Resolve fiscal routing first, then ask whether that final format may auto-print. */

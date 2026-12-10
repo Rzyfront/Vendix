@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Component, ViewChild } from '@angular/core';
+import { Component, ViewChild, signal } from '@angular/core';
 import {
   CanvasRegion,
   PrintFormatDefinition,
@@ -13,6 +13,7 @@ import { PrintStylesPanelComponent } from '../styles-panel.component';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency/currency.pipe';
 import { DocumentPrintService } from '../../../../../../../../shared/services/print/document-print.service';
 import { PrintImagesService } from '../../../services/print-images.service';
+import { StoreSettingsFacade } from '../../../../../../../../core/store/store-settings/store-settings.facade';
 
 /**
  * [print-editor-dsk P5] — Property panel shell selection logic.
@@ -80,6 +81,7 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
       // El panel de papel inyecta el servicio de impresión; aquí no se imprime.
       providers: [
         { provide: DocumentPrintService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
         // app-input injects the currency service even for text inputs.
         { provide: CurrencyFormatService, useValue: { currencyCode: () => 'COP' } },
         // QUI-1200: the «Imagen» panel reads the gallery; no HTTP here.
