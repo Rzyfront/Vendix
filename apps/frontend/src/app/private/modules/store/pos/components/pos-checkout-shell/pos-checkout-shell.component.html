@@ -137,6 +137,21 @@
               (configureShipping)="onConfigureShipping()"
               (advanceRequested)="onSectionInteraction('entrega')"
             ></app-pos-entrega-step>
+            <!-- S10/L7 + R1: «Programar para más tarde» es un dato más de este
+                 paso: no oculta ni reemplaza el tipo de pedido (para llevar o
+                 domicilio) y se puede elegir antes o después. No aplica a
+                 borradores, cobros de mesa ni reservas de servicio. ADENDA-3: va justo
+                 debajo de la lista, antes del cliente y la dirección del domicilio,
+                 para que el día y la franja queden a la vista sin desplazarse. -->
+            @if (scheduledOrdersAvailable() && effectiveMode() !== 'create-draft' && tableId() == null && entregaChoice() !== 'mesa' && !serviceReservationSale()) {
+              <div class="sched-zone">
+                <app-pos-scheduled-order-picker
+                  section="inline"
+                  [hasCustomer]="!!cartState()?.customer"
+                  [cartItems]="scheduledOrdersAvailable() ? (cartState()?.items ?? []) : []"
+                ></app-pos-scheduled-order-picker>
+              </div>
+            }
             <!-- pos-envio-flujo · envío en «Pedido»: cliente (una línea por
                  sede), dirección solo si falta o se pide cambiarla, y el motor
                  de envío montado para cotizar desde el clic del método. -->
@@ -182,6 +197,7 @@
                         [showTopSuggestions]="true"
                         [searchLimit]="3"
                         [splitByEstablishment]="true"
+                        [enterPicksHighlighted]="true"
                         (customerSelected)="onSelectCustomerAndAdvance($event)"
                         (customerCleared)="onCustomerCleared()"
                       ></app-pos-customer-selector>
@@ -224,19 +240,6 @@
                     (selectionMade)="onShippingSelection()"
                   ></app-pos-shipping-step>
                 </div>
-              </div>
-            }
-            <!-- S10/L7 + R1: «Programar para más tarde» es un dato más de este
-                 paso: no oculta ni reemplaza el tipo de pedido (para llevar o
-                 domicilio) y se puede elegir antes o después. No aplica a
-                 borradores, cobros de mesa ni reservas de servicio. -->
-            @if (scheduledOrdersAvailable() && effectiveMode() !== 'create-draft' && tableId() == null && entregaChoice() !== 'mesa' && !serviceReservationSale()) {
-              <div class="sched-zone">
-                <app-pos-scheduled-order-picker
-                  section="inline"
-                  [hasCustomer]="!!cartState()?.customer"
-                  [cartItems]="scheduledOrdersAvailable() ? (cartState()?.items ?? []) : []"
-                ></app-pos-scheduled-order-picker>
               </div>
             }
 
@@ -513,6 +516,7 @@
                         [showTopSuggestions]="true"
                         [searchLimit]="3"
                         [splitByEstablishment]="true"
+                        [enterPicksHighlighted]="effectiveMode() !== 'edit'"
                         (customerSelected)="onSelectCustomerAndAdvance($event)"
                         (customerCleared)="onCustomerCleared()"
                       ></app-pos-customer-selector>
@@ -688,9 +692,18 @@
                 <span>Envío</span>
                 @if (shippingStatusText(); as status) {
                   <span class="summary-value summary-value--muted">{{ status }}</span>
+                } @else if (freeShipping()) {
+                  <span class="summary-value" data-testid="summary-free-shipping">Envío gratis</span>
                 } @else {
                   <span class="summary-value">{{ shippingCost() | currency }}</span>
                 }
+              </div>
+            }
+            <!-- ADENDA-3: día y franja del pedido programado, visibles hasta el cobro. -->
+            @if (scheduledWhen(); as when) {
+              <div class="summary-row" data-testid="summary-scheduled">
+                <span>Entrega programada</span>
+                <span class="summary-value">{{ when }}</span>
               </div>
             }
             @if ((paymentStep()?.tipAmount() ?? 0) > 0) {

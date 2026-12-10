@@ -287,12 +287,14 @@ export class PosCheckoutShellComponent {
 
   // ── pos-envio-flujo · paso único «Pedido» ─────────────────────────────────
   /**
-   * Venta inmediata y borrador: tipo de pedido + método de envío en un solo
-   * paso, con el cliente y la dirección del domicilio debajo; sin paso Envío.
-   * Edición de orden, pedido programado y reserva conservan su flujo (D2).
+   * Venta inmediata, venta con pedido programado y borrador: tipo de pedido +
+   * método de envío en un solo paso, con el cliente y la dirección del
+   * domicilio debajo; sin paso Envío. ADENDA-3: el programado usa el mismo
+   * camino (día y franja también en «Pedido»). La edición de orden del POS
+   * (deprecada, §9) y la reserva conservan su flujo.
    */
   readonly unifiedFlow = computed<boolean>(
-    () => this.effectiveMode() !== 'edit' && !this.scheduledActive() && !this.isReservation(),
+    () => this.effectiveMode() !== 'edit' && !this.isReservation(),
   );
   /** Métodos de envío de la tienda para la lista de «Pedido» (carga única). */
   readonly pedidoShippingMethods = signal<PosShippingMethod[]>([]);
@@ -333,9 +335,9 @@ export class PosCheckoutShellComponent {
   /**
    * Pedido programado activo (paso Pedido). R1: es un dato más del paso; el
    * tipo de pedido (para llevar o domicilio) se sigue eligiendo ahí y decide
-   * los pasos como en una venta inmediata. Con domicilio, el paso Envío captura
-   * Método → Dirección → Costo; el cliente es obligatorio. Nunca en borradores:
-   * el agendamiento viaja en el pago.
+   * los pasos como en una venta inmediata (ADENDA-3: mismo flujo unificado,
+   * con día y franja en «Pedido»); el cliente es obligatorio. Nunca en
+   * borradores: el agendamiento viaja en el pago.
    */
   readonly scheduledActive = computed<boolean>(
     () =>
@@ -353,7 +355,10 @@ export class PosCheckoutShellComponent {
     isServiceReservationSale(this.cartState()),
   );
 
-  /** Nombre del método de envío elegido en el paso Envío, para el resumen del pedido programado. */
+  /**
+   * Nombre del método de envío elegido en el paso Envío, para el resumen del
+   * pedido programado. Solo lo usa la edición de orden del POS (deprecada).
+   */
   readonly scheduledMethodName = computed<string | null>(
     () => this.shippingStep()?.selectedShippingMethod?.()?.name ?? null,
   );
@@ -420,6 +425,16 @@ export class PosCheckoutShellComponent {
     if (ship.manualCostOverride() || ship.shippingRateId() != null) return null;
     return ship.requiresAddress() && !ship.deliveryDetailsComplete() ? 'Por definir' : null;
   });
+
+  /**
+   * ADENDA-3 §11 — la tarifa de la tienda aplicada cobra $0 (método gratis o
+   * zona en cero): el Resumen y la línea de «Pedido» dicen «Envío gratis» en
+   * vez de «$0». Un precio puesto a mano en $0 no cuenta (lo decidió el cajero).
+   */
+  readonly freeShipping = computed<boolean>(
+    () => this.unifiedDelivery() && this.shippingStatusText() == null &&
+      !!this.shippingStep()?.isFreeConfiguredRate(),
+  );
 
   /** El envío no se pudo calcular y no hay precio a mano: bloquea el cobro. */
   readonly shippingBlocksCharge = computed<boolean>(
@@ -1092,8 +1107,12 @@ export class PosCheckoutShellComponent {
         if (choice === 'enviar' && this.unifiedFlow()) {
           const ship = this.shippingStep();
           const method = ship?.selectedShippingMethod()?.name ?? 'Domicilio';
-          const cost = this.shippingStatusText() ?? this.currencyService.format(this.shippingCost());
-          return [method, this.pedidoCustomerLine(), `envío ${cost}`].filter(Boolean).join(' · ');
+          const cost = this.freeShipping()
+            ? 'Envío gratis'
+            : `envío ${this.shippingStatusText() ?? this.currencyService.format(this.shippingCost())}`;
+          const when = this.scheduledWhen();
+          return [method, this.pedidoCustomerLine(), cost, when ? `Programado · ${when}` : '']
+            .filter(Boolean).join(' · ');
         }
         const lane = choice === 'enviar' ? 'Domicilio' : 'Para llevar';
         const when = this.scheduledWhen();
@@ -1116,7 +1135,7 @@ export class PosCheckoutShellComponent {
   }
 
   /** R1 — «jue 10 dic · 08:00–09:00» of the scheduled order; empty without slot. */
-  private scheduledWhen(): string {
+  scheduledWhen(): string {
     if (!this.scheduledActive()) return '';
     const day = this.scheduledOrders.selectedDay();
     const slot = day?.slots.find((s) => s.start === this.scheduledOrders.selectedStart());
@@ -1243,11 +1262,13 @@ export class PosCheckoutShellComponent {
    * stay for «Continuar» / Enter).
    */
   private flashMissingInSection(key: string): void {
-    if (key === 'entrega' && this.unifiedDelivery()) {
+    if (key === 'entrega' && this.unifiedDelivery() && !this.unifiedDeliveryAnswered()) {
       // Sin cliente el buscador ya está a la vista debajo: un clic no pinta
       // errores; con cliente, señala la parte de la dirección que falta.
       if (this.pedidoIdentityResolved()) this.shippingStep()?.revealMissingDetail();
     } else if (key === 'entrega' && this.scheduledActive()) {
+      // ADENDA-3: el domicilio ya está respondido (o es para llevar) y solo
+      // falta el día/franja del pedido programado.
       this.scheduledOrders.showValidation.set(true);
     } else if (key === 'cliente' && this.addressInCliente() && this.clienteIdentityComplete()) {
       this.shippingStep()?.revealMissingDetail();
@@ -2964,8 +2985,9 @@ export class PosCheckoutShellComponent {
       }
     }
     // ADENDA 6 — Enter/«Continuar» = el mismo avance que el clic (R3): salta
-    // las secciones que ya están completas (Para llevar → Cobro).
-    if (this.isSectionComplete('entrega')) {
+    // las secciones que ya están completas (Para llevar → Cobro). La edición
+    // de orden del POS (deprecada, ADENDA-3 §9) conserva el avance de develop.
+    if (this.effectiveMode() !== 'edit' && this.isSectionComplete('entrega')) {
       this.onSectionInteraction('entrega');
       return;
     }

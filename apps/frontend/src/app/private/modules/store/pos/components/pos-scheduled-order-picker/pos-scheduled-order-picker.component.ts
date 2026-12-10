@@ -12,8 +12,10 @@ import { CartItem, isProducibleProduct } from '../../models/cart.model';
 
 /**
  * Which part of the scheduled-order picker this instance renders. The checkout
- * splits it across steps: `toggle` (Pedido), `slot` (Cliente: day + slot) and
- * `summary` (Envío: the chosen day/slot above the store's shipping methods).
+ * uses `inline` in Pedido (toggle, day and slot together, under the order
+ * type and shipping method list — ADENDA-3: same step as a normal sale).
+ * `summary` is only left for the POS order editor (deprecated), whose Envío
+ * step still shows the chosen day/slot. `toggle`/`slot` are legacy layouts.
  * State lives in the service.
  */
 export type ScheduledPickerSection = 'toggle' | 'slot' | 'summary' | 'inline';

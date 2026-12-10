@@ -189,6 +189,7 @@ class ShippingStub {
   readonly addressEditing = signal(false);
   readonly addressId = signal<number | null>(31);
   readonly quoteFailure = signal<'unlocated' | 'no_rate' | 'error' | null>(null);
+  readonly isFreeConfiguredRate = signal(false);
   readonly manualCostOverride = signal(false);
   readonly shippingRateId = signal<number | null>(12);
   readonly manualShippingPrice = signal(0);
@@ -259,6 +260,7 @@ class CustomerSelectorStub {
   readonly showTopSuggestions = input(false);
   readonly searchLimit = input(3);
   readonly splitByEstablishment = input(false);
+  readonly enterPicksHighlighted = input(false);
   readonly customerSelected = output<unknown>();
   readonly customerCleared = output<void>();
   resolveIfNeeded() {
@@ -1119,7 +1121,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 
-  it('matriz Entrega: venta inmediata siempre ordena [Pedido, Cliente, Cobro]; programado con envío conserva Envío', () => {
+  it('matriz Entrega: venta inmediata y programada ordenan [Pedido, Cliente, Cobro] (sin paso Envío)', () => {
     component.entregaChoice.set('llevar');
     fixture.detectChanges();
     expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
@@ -1135,9 +1137,15 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
     expect(component.steps()[0].label).toBe('Pedido');
 
+    // ADENDA-3: el pedido programado usa el mismo camino que la venta normal.
     scheduledMock.active.set(true);
     fixture.detectChanges();
-    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'envio', 'cobro']);
+    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+    expect(component.unifiedDelivery()).toBeTrue();
+
+    scheduledMock.active.set(false);
+    fixture.detectChanges();
+    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
   });
 
   it('edición: mantiene Cliente visible al elegirlo para domicilio y valida detalles antes de Envío', () => {
@@ -1164,6 +1172,30 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     validate.and.returnValue(true);
     component.attemptNextStep();
     expect(component.currentStep()).toBe(2);
+  });
+
+  it('ADENDA-3 §9 · edición: Enter/«Continuar» en Pedido avanza un paso como en develop (no salta Cliente) y el buscador no elige con Enter', () => {
+    fixture.componentRef.setInput('mode', 'edit');
+    fixture.componentRef.setInput('editingOrderId', 700);
+    fixture.componentRef.setInput('cartState', { customer: { id: 99, first_name: 'Ana' }, items: [{ id: 1, product: { name: 'Producto' } }], summary: { total: 10 } });
+    fixture.detectChanges();
+    component.entregaChoice.set('llevar');
+    component.currentStep.set(0);
+    fixture.detectChanges();
+    wireStubs();
+    fixture.detectChanges();
+    expect(component.unifiedFlow()).toBeFalse();
+    component.attemptNextStep();
+    expect(component.currentStepKey()).toBe('cliente');
+
+    component.clienteSubStep.set(1);
+    fixture.componentRef.setInput('cartState', { customer: null, items: [{ id: 1, product: { name: 'Producto' } }], summary: { total: 10 } });
+    fixture.detectChanges();
+    const selectors = fixture.debugElement.queryAll(By.directive(CustomerSelectorStub));
+    expect(selectors.length).toBeGreaterThan(0);
+    for (const sel of selectors) {
+      expect((sel.componentInstance as CustomerSelectorStub).enterPicksHighlighted()).toBeFalse();
+    }
   });
 
   it('edición: tras resolver un cliente de domicilio, el siguiente clic valida dirección sin resolverlo otra vez', () => {
@@ -1598,17 +1630,20 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(pedido?.summary).toMatch(/^Para llevar · Programado · .*10.* · 08:00–09:00$/);
       });
 
-      it('en Envío, un toque con la cotización en curso no pinta error y avanza a Cobro al llegar el costo', () => {
+      it('ADENDA-3 · programado + domicilio: un toque en Pedido con la cotización en curso no pinta error y avanza a Cobro al llegar el costo', () => {
         open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
         scheduledMock.enabled.set(true);
         scheduledMock.active.set(true);
         scheduledMock.hasSlot.set(true);
         component.entregaChoice.set('enviar');
         fixture.detectChanges();
         wireStubs();
-        component.goToStep(component.stepKeys().indexOf('envio'));
         fixture.detectChanges();
+        expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+        expect(component.currentStepKey()).toBe('entrega');
         const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        expect(ship.embedded()).toBeTrue();
         const flash = spyOn(ship, 'flashValidation');
         const reveal = spyOn(ship, 'revealMissingDetail');
 
@@ -1617,17 +1652,99 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         ship.canConfirm.set(false);
         (ship.selectionMade as unknown as { emit: () => void }).emit();
         fixture.detectChanges();
-        expect(component.currentStepKey()).toBe('envio');
+        expect(component.currentStepKey()).toBe('entrega');
         expect(flash).not.toHaveBeenCalled();
         expect(reveal).not.toHaveBeenCalled();
+        expect(scheduledMock.showValidation()).toBeFalse();
 
         ship.isCalculatingShipping.set(false);
         ship.canConfirm.set(true);
         fixture.detectChanges();
         expect(component.currentStepKey()).toBe('cobro');
+        emitCta({ label: 'Cobrar $9000', disabled: false, hint: null, kind: 'pay' });
+        expect(component.primaryCta().label).toBe('Programar pedido');
       });
 
-      it('programar primero y luego Domicilio agrega el paso Envío', () => {
+      it('ADENDA-3 · programado + domicilio sin franja: el envío listo no deja salir de Pedido y marca el día/franja', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(false);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        const reveal = spyOn(ship, 'revealMissingDetail');
+
+        (ship.selectionMade as unknown as { emit: () => void }).emit();
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('entrega');
+        expect(scheduledMock.showValidation()).toBeTrue();
+        expect(reveal).not.toHaveBeenCalled();
+
+        // Enter tampoco salta el día/franja que falta.
+        component.goToStep(2);
+        expect(component.currentStepKey()).toBe('entrega');
+
+        scheduledMock.hasSlot.set(true);
+        fixture.detectChanges();
+        component.onSectionInteraction('entrega');
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('ADENDA-3 · programado + domicilio sin cliente: Pedido señala el cliente (buscador), no el día/franja', () => {
+        open({ customer: null });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(false);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('entrega');
+        expect(scheduledMock.showValidation()).toBeFalse();
+        expect(fixture.nativeElement.querySelector('[data-testid="pedido-delivery"] app-pos-customer-selector')).not.toBeNull();
+        // Programado: sin alias (siempre con cliente registrado).
+        expect(component.canBeAlias()).toBeFalse();
+      });
+
+      it('ADENDA-3 · la fila Pedido de un domicilio programado muestra método, cliente, envío y día/franja; el Resumen también', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        scheduledMock.selectedDay.set({
+          date: '2026-12-10',
+          slots: [{ start: '08:00', local_start: '08:00', local_end: '09:00' }],
+        });
+        scheduledMock.selectedStart.set('08:00');
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        ship.shippingCost.set(8000);
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+
+        const pedido = component.panelSections().find((sec) => sec.key === 'entrega');
+        expect(pedido?.state).toBe('done');
+        expect(pedido?.summary).toContain('Domicilio propio');
+        expect(pedido?.summary).toContain('envío');
+        expect(pedido?.summary).toMatch(/Programado · .*10.* · 08:00–09:00$/);
+        const row = fixture.nativeElement.querySelector('[data-testid="summary-scheduled"]') as HTMLElement;
+        expect(row.textContent).toContain('Entrega programada');
+        expect(row.textContent).toContain('08:00–09:00');
+      });
+
+      it('programar primero y luego Domicilio no agrega paso Envío: cliente y envío se eligen en Pedido', () => {
         open({ customer: null });
         component.editSection(0);
         scheduledMock.enabled.set(true);
@@ -1637,9 +1754,9 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         fixture.detectChanges();
         wireStubs();
 
-        expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'envio', 'cobro']);
+        expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
         component.onSectionInteraction('entrega');
-        expect(component.currentStepKey()).toBe('cliente');
+        expect(component.currentStepKey()).toBe('entrega');
       });
 
       it('elegir el tipo sin día ni franja se queda en Pedido y muestra lo que falta', () => {
@@ -2419,19 +2536,18 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           expect(component.currentStepKey()).toBe('entrega');
         });
 
-        it('programado: elegir la tarifa en Envío completa la sección y pasa a Cobro', () => {
+        it('programado: elegir la tarifa en Pedido completa la sección y pasa a Cobro (mismo camino que la venta normal)', () => {
           open({ customer: { id: 99, first_name: 'Ana' } });
-          scheduledMock.enabled.set(true); // el flujo con paso Envío sigue en pedidos programados
+          component.editSection(0);
+          scheduledMock.enabled.set(true);
           scheduledMock.active.set(true);
           scheduledMock.hasSlot.set(true);
           component.entregaChoice.set('enviar');
           fixture.detectChanges();
           wireStubs();
-          const ship = shipStub();
-          ship.canConfirm.set(false);
-          component.goToStep(component.stepKeys().indexOf('envio'));
           fixture.detectChanges();
-          expect(component.currentStepKey()).toBe('envio');
+          const ship = shipStub();
+          expect(component.currentStepKey()).toBe('entrega');
 
           ship.canConfirm.set(true); // rate applied
           (ship.selectionMade as unknown as { emit: () => void }).emit();
@@ -2690,18 +2806,73 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         .query(By.directive(PaymentStub))
         .nativeElement.closest('.step-panel') as HTMLElement;
       expect(cobro.querySelector('app-pos-scheduled-order-picker')).toBeNull();
-      expect(pickerSections()).toEqual(['inline', 'summary']);
+      // ADENDA-3: sin paso Envío, el resumen aparte ya no se pinta; día y
+      // franja quedan en la zona de Pedido, su fila contraída y el Resumen.
+      expect(pickerSections()).toEqual(['inline']);
     });
 
-    it('activo con Domicilio, el paso Envío captura Método → Dirección → Costo y el tipo sigue visible', () => {
+    it('ADENDA-3 · activo con Domicilio: sin paso Envío; método, cliente, dirección y costo en Pedido como la venta normal', () => {
       activate();
-      expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'envio', 'cobro']);
-      expect(component.steps().map((st) => st.label)).toEqual(['Pedido', 'Cliente', 'Envío', 'Cobro']);
+      expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+      expect(component.steps().map((st) => st.label)).toEqual(['Pedido', 'Cliente', 'Cobro']);
       expect(component.addressInCliente()).toBeFalse();
+      expect(component.unifiedDelivery()).toBeTrue();
       const shipping = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
-      expect(shipping.detailsInCliente()).toBeFalse();
-      const entregaHost = fixture.debugElement.query(By.directive(EntregaStub)).nativeElement as HTMLElement;
-      expect(entregaHost.closest('[hidden]')).toBeNull();
+      expect(shipping.embedded()).toBeTrue();
+      expect(shipping.detailsInCliente()).toBeTrue();
+      const entrega = fixture.debugElement.query(By.directive(EntregaStub));
+      expect((entrega.nativeElement as HTMLElement).closest('[hidden]')).toBeNull();
+      expect((entrega.componentInstance as EntregaStub).unified()).toBeTrue();
+      // La zona de día/franja va antes del bloque de cliente y dirección.
+      const zone = fixture.nativeElement.querySelector('.sched-zone') as HTMLElement;
+      const delivery = fixture.nativeElement.querySelector('[data-testid="pedido-delivery"]') as HTMLElement;
+      expect(zone.compareDocumentPosition(delivery) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('ADENDA-3 · activar y quitar la programación no desmonta el motor de envío (método, dirección y precio a mano se conservan)', () => {
+      activate();
+      const before = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+      before.useCustomShippingRate();
+      before.onShippingCostChange(7000);
+      scheduledMock.reset();
+      fixture.detectChanges();
+      const after = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+      expect(after).toBe(before);
+      expect(after.manualCostOverride()).toBeTrue();
+      expect(after.shippingCost()).toBe(7000);
+      expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+    });
+
+    it('ADENDA-3 §11 · tarifa de la tienda en $0: el Resumen y la fila de Pedido dicen «Envío gratis»', () => {
+      fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-11-10T12:00:00.000Z')));
+      fixture.detectChanges();
+      activate();
+      wireStubs();
+      fixture.detectChanges();
+      const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+      ship.shippingCost.set(0);
+      ship.isFreeConfiguredRate.set(true);
+      fixture.detectChanges();
+      expect(component.freeShipping()).toBeTrue();
+      const free = fixture.nativeElement.querySelector('[data-testid="summary-free-shipping"]') as HTMLElement;
+      expect(free.textContent?.trim()).toBe('Envío gratis');
+
+      // Un precio puesto a mano en $0 no es «Envío gratis» de la tienda.
+      ship.isFreeConfiguredRate.set(false);
+      ship.manualCostOverride.set(true);
+      fixture.detectChanges();
+      expect(component.freeShipping()).toBeFalse();
+      expect(fixture.nativeElement.querySelector('[data-testid="summary-free-shipping"]')).toBeNull();
+    });
+
+    it('ajuste de programados apagado: no aparece la zona ni la fila programada', () => {
+      scheduledMock.enabled.set(false);
+      scheduledMock.active.set(false);
+      component.entregaChoice.set('enviar');
+      fixture.detectChanges();
+      expect(component.scheduledActive()).toBeFalse();
+      expect(fixture.nativeElement.querySelector('[data-testid="summary-scheduled"]')).toBeNull();
+      expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
     });
 
     describe('S1 · exige cliente', () => {
@@ -2728,7 +2899,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         scheduledMock.hasSlot.set(true);
         component.currentStep.set(1);
         fixture.detectChanges();
-        component.goToStep(3);
+        component.goToStep(2);
         expect(component.currentStepKey()).toBe('cliente');
       });
 
@@ -2742,14 +2913,14 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(scheduledMock.showValidation()).toBeTrue();
       });
 
-      it('con cliente, día y franja avanza a Entrega', () => {
+      it('con cliente, día y franja avanza a Cobro (sin paso Envío)', () => {
         withCustomer();
         activate();
         scheduledMock.hasSlot.set(true);
         component.currentStep.set(1);
         fixture.detectChanges();
         component.nextStep();
-        expect(component.currentStepKey()).toBe('envio');
+        expect(component.currentStepKey()).toBe('cobro');
       });
 
       it('queda en "Con Cliente": no ofrece venta anónima ni alias y fuerza el modo cliente', () => {

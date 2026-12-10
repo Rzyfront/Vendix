@@ -1795,6 +1795,41 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       expect(component.quoteFailure()).toBe('unlocated');
     });
 
+    it('ADENDA-2 · embebido con tarifa fija: dirección sin mapa cotiza, no es «unlocated» y no geocodifica', () => {
+      const fixed: PosShippingMethod = { id: 75, name: 'Entrega rápida local', type: 'custom', is_active: true,
+        distance_pricing_enabled: false };
+      const geocoding = TestBed.inject(GeocodingService) as unknown as { forward: jasmine.Spy };
+      geocoding.forward = jasmine.createSpy('forward').and.returnValue(of({ lat: 11.5, lng: -72.9, precision: 'street' }));
+      const state = fresh();
+      state.customer!.addresses = [{ id: 5, address_line1: 'CALLE 34B#25-74', city: 'Riohacha', state_province: 'La Guajira',
+        country_code: 'CO', phone_number: '3001234567', is_primary: true } as any];
+      mountEmbedded(fixed.id, state, [pickup, fixed, firstMethod]);
+      expect(component.selectedShippingMethod()?.id).toBe(75);
+      expect(component.requiresMapPoint()).toBeFalse();
+      expect(geocoding.forward).not.toHaveBeenCalled();
+      expect(component.isCalculatingShipping()).toBeTrue();
+      expect(component.quoteFailure()).toBeNull();
+
+      latestQuote().next([quote(75, 0, 304)]);
+      fixture.detectChanges();
+      expect(component.quoteFailure()).toBeNull();
+      expect(component.isFreeConfiguredRate()).toBeTrue();
+      expect(component.canConfirm()).toBeTrue();
+
+    });
+
+    it('ADENDA-2 · embebido con tarifa fija sin tarifa para la zona: «no_rate», nunca «unlocated»', () => {
+      const fixed: PosShippingMethod = { id: 75, name: 'Entrega rápida local', type: 'custom', is_active: true,
+        distance_pricing_enabled: false };
+      const state = fresh();
+      state.customer!.addresses = [{ id: 5, address_line1: 'CALLE 34B#25-74', city: 'Riohacha', state_province: 'La Guajira',
+        country_code: 'CO', phone_number: '3001234567', is_primary: true } as any];
+      mountEmbedded(fixed.id, state, [pickup, fixed, firstMethod]);
+      latestQuote().next([]);
+      fixture.detectChanges();
+      expect(component.quoteFailure()).toBe('no_rate');
+    });
+
     it('dirección incompleta no es un fallo de cotización (es un dato faltante del paso)', () => {
       const state = fresh();
       state.customer!.addresses = [];
