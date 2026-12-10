@@ -1,7 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Component, input, output, signal } from '@angular/core';
-import { BehaviorSubject, NEVER, of } from 'rxjs';
+import { BehaviorSubject, NEVER, Subject, of } from 'rxjs';
 import { Store } from '@ngrx/store';
 
 import { PosOrderConfirmationComponent } from './pos-order-confirmation.component';
@@ -1512,6 +1512,37 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(mockToastService.info).toHaveBeenCalledWith(
         'El documento electrónico va en camino. La venta ya está registrada.',
       );
+    });
+
+    it('H1 r2: «Factura» aceptada con «Imprimir» en vuelo ⇒ la FE sale al liberarse la impresora, una sola vez', async () => {
+      await open();
+      const ticket$ = new Subject<unknown>();
+      mockTicketService.printTicket.calls.reset();
+      mockTicketService.printTicket.and.returnValue(ticket$);
+
+      // El cajero pulsa «Imprimir» (ticket en vuelo) y luego «Factura».
+      component.printReceipt();
+      expect(component.printing()).toBe(true);
+      component.createInvoice();
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-88' }));
+
+      // No se pierde ni se avisa «ya está en curso»: queda esperando.
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+      expect(mockToastService.info).not.toHaveBeenCalledWith('La impresión de esta venta ya está en curso.');
+
+      // Termina el ticket: sale la FE (explicit) con su número.
+      mockTicketService.printTicket.and.returnValue(of(true));
+      ticket$.next(true);
+      ticket$.complete();
+
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(2);
+      const last = mockTicketService.printTicket.calls.mostRecent().args;
+      expect(last[1].trigger).toBe('explicit');
+      expect(last[0].electronicInvoice).toEqual(jasmine.objectContaining({ number: 'FE-88' }));
+
+      // Un sondeo posterior no la reimprime.
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-88' }));
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(2);
     });
 
     it('R3: si la DIAN la rechaza, toast con el motivo y el botón vuelve a quedar usable', async () => {

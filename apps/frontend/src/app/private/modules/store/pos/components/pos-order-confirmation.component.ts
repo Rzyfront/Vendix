@@ -1384,6 +1384,13 @@ private authFacade = inject(AuthFacade);
    */
   private autoPrintedFeOrderId: string | null = null;
 
+  /**
+   * FE pedida con «Factura» que llegó mientras otra impresión estaba en curso:
+   * sale en cuanto esa impresión libera el botón (no se marca como impresa
+   * antes de imprimirla de verdad).
+   */
+  private queuedManualInvoicePrintFor: string | null = null;
+
   /** Electronic invoice issued for this sale, once one exists. */
   readonly electronicInvoice = signal<{
     number: string;
@@ -1408,6 +1415,7 @@ private authFacade = inject(AuthFacade);
       this.fiscalStatus.set(null);
       this.awaitingManualEmit = false;
       this.manualInvoicePrintFor = null;
+      this.queuedManualInvoicePrintFor = null;
       this.finishInvoiceAction();
       this.autoPrintedFeOrderId = null;
       this.autoPrintPreflightOrderId = null;
@@ -1610,6 +1618,7 @@ private authFacade = inject(AuthFacade);
     this.cleanupFiscalPrintTimeout();
     this.awaitingFiscalPrint.set(false);
     this.manualInvoicePrintFor = null;
+    this.queuedManualInvoicePrintFor = null;
     this.closed.emit();
   }
 
@@ -2179,6 +2188,7 @@ private authFacade = inject(AuthFacade);
       // navegador sigue abierto). Sólo se libera el botón.
       console.warn('[POS] La impresión no respondió a tiempo; se libera el botón.');
       this.printing.set(false);
+      this.flushQueuedManualInvoicePrint();
     }, PosOrderConfirmationComponent.PRINT_ACTION_TIMEOUT_MS);
   }
 
@@ -2192,6 +2202,14 @@ private authFacade = inject(AuthFacade);
   private finishPrinting(): void {
     this.clearPrintWatchdog();
     this.printing.set(false);
+    this.flushQueuedManualInvoicePrint();
+  }
+
+  /** Saca la FE manual que esperaba a que terminara otra impresión (H1 r2). */
+  private flushQueuedManualInvoicePrint(): void {
+    const queued = this.queuedManualInvoicePrintFor;
+    this.queuedManualInvoicePrintFor = null;
+    if (queued && queued === this.orderId) this.printManualInvoice();
   }
 
   /**
@@ -2344,6 +2362,12 @@ private authFacade = inject(AuthFacade);
   private printManualInvoice(): void {
     const orderId = this.orderId;
     if (!orderId || this.autoPrintedFeOrderId === orderId) return;
+    // H1 r2 — con otra impresión en curso, printReceipt la descartaría y la FE
+    // quedaría marcada como impresa sin salir: se encola hasta que termine.
+    if (this.printing()) {
+      this.queuedManualInvoicePrintFor = orderId;
+      return;
+    }
     this.autoPrintedFeOrderId = orderId;
     this.printReceipt('explicit');
   }
