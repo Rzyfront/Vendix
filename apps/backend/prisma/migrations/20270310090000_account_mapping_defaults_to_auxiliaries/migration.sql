@@ -446,6 +446,7 @@ WITH key_default(mapping_key, code) AS (
     ('expense.refunded.accounts_payable', '220505'),
     ('expense.refunded.cash', '110505'),
     ('expense.refunded.expense', '519595'),
+    ('installment_payment.received.accounts_receivable', '130505'),
     ('intercompany_transfer.received.inventory', '143505'),
     ('intercompany_transfer.received.payable', '231505'),
     ('intercompany_transfer.shipped.inventory', '143505'),

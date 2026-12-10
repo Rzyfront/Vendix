@@ -347,6 +347,13 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '240802',
     description: 'IVA por Pagar (venta a crédito)',
   },
+  // Abono a una cuota de crédito: DR caja/banco → CR la cartera que dejó la
+  // venta a crédito. Misma auxiliar que `credit_sale.created.accounts_receivable`
+  // para que el abono salde el saldo que creó la venta.
+  'installment_payment.received.accounts_receivable': {
+    code: '130505',
+    description: 'Cuentas por Cobrar (abono de cuota)',
+  },
   // Phase 1: Refund VAT reversal
   'refund.completed.vat_payable': {
     code: '240802',

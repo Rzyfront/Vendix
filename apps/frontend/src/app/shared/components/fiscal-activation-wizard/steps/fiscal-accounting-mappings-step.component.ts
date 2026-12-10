@@ -108,6 +108,7 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
   { key: 'credit_sale.created.accounts_receivable', label: 'Venta a crédito · Cuentas por Cobrar (venta a crédito)' },
   { key: 'credit_sale.created.revenue', label: 'Venta a crédito · Ingresos por Ventas (venta a crédito)' },
   { key: 'credit_sale.created.vat_payable', label: 'Venta a crédito · IVA por Pagar (venta a crédito)' },
+  { key: 'installment_payment.received.accounts_receivable', label: 'Abono a cuota de crédito · Cuentas por Cobrar (abono de cuota)' },
   { key: 'refund.completed.vat_payable', label: 'Reembolso completado · IVA por Pagar (reversa devolución)' },
   { key: 'invoice.validated.iva_payable', label: 'Factura validada · IVA por Pagar (factura)' },
   { key: 'invoice.validated.inc_payable', label: 'Factura validada · Impuesto al Consumo por Pagar (factura)' },
