@@ -6,10 +6,14 @@ import {
 import {
   activeResolutionWhere,
   findActiveResolution,
-  findDormantInternalSeries,
+  findStoreActiveResolution,
+  findStoreDormantInternalSeries,
   isSingleActiveDocumentType,
+  pickInternalSeriesPrefix,
+  resolveStoreNumberingScope,
+  storeOwnershipCondition,
+  type StoreNumberingScope,
 } from './resolution-selection.util';
-import { resolveEstablishmentFilter } from './establishment-resolution.util';
 import {
   buildInternalSeriesDefaults,
   internalSeriesValidTo,
@@ -43,18 +47,25 @@ export async function projectInternalSeries(
     accounting_entity_id: number;
     document_type: FiscalDocumentType | string;
     now: Date;
+    /** Tienda que emitiría. Sin ella no hay serie que proyectar. */
+    scope: StoreNumberingScope | null;
   },
 ): Promise<ProjectedInternalSeries | null> {
-  const { accounting_entity_id, document_type, now } = params;
+  const { accounting_entity_id, document_type, now, scope } = params;
   const prefix = internalSeriesPrefixFor(document_type as FiscalDocumentType);
-  if (!prefix) return null;
+  if (!prefix || !scope) return null;
 
-  // MISMA consulta que `provisionInternalSeries`: sin filtro de vigencia ni de
-  // `is_active`, porque lo que busca es precisamente la serie dormida.
-  const dormant = await findDormantInternalSeries(client, {
+  // MISMA consulta que `provisionInternalSeries`: solo series de la tienda, sin
+  // filtro de vigencia ni de `is_active` (busca precisamente la dormida). Una
+  // sin tienda que otras tiendas pueden ver: el generador la rechaza, así que
+  // no se proyecta nada.
+  const dormant_pick = await findStoreDormantInternalSeries(client, {
     accounting_entity_id,
     document_type,
+    scope,
   });
+  if (dormant_pick.ambiguous) return null;
+  const dormant = dormant_pick.row;
 
   if (dormant) {
     return {
@@ -77,12 +88,14 @@ export async function projectInternalSeries(
   // Prefijo por defecto ocupado por una fila (necesariamente archivada, porque
   // la dormida ya se descartó): `provisionInternalSeries` rechazaría la emisión,
   // así que no se proyecta una serie que no se puede abrir.
-  const defaults = buildInternalSeriesDefaults(prefix, now);
-  const occupying = await client.invoice_resolutions.findFirst({
-    where: { accounting_entity_id, document_type, prefix: defaults.prefix },
-    select: { id: true },
+  const picked = await pickInternalSeriesPrefix(client, {
+    accounting_entity_id,
+    document_type,
+    default_prefix: prefix,
+    scope,
   });
-  if (occupying) return null;
+  if (!picked.prefix) return null;
+  const defaults = buildInternalSeriesDefaults(picked.prefix, now);
 
   return {
     id: null,
@@ -109,6 +122,9 @@ export interface ResolutionInUse {
    * report it: they are extended on the fly.
    */
   exhausted: boolean;
+  /** Tienda dueña de la serie (o la que la abriría). `null` = sin tienda. */
+  store_id: number | null;
+  store_name: string | null;
 }
 
 export interface ResolutionsInUseResponse {
@@ -152,28 +168,48 @@ export async function buildResolutionsInUse(
   const { accounting_entity_id, now } = params;
   const by_store = params.store_id !== undefined;
   const restrict_sales = params.sales_invoice_resolution_id !== undefined;
+  // POR TIENDA: con tienda, la MISMA selección que el generador (solo series
+  // de esa tienda). Sin tienda atribuible (entidad de organización sin tienda
+  // elegida desde la tienda), nada que mostrar.
+  const scope = by_store
+    ? await resolveStoreNumberingScope(client, {
+        accounting_entity_id,
+        store_id: params.store_id,
+      })
+    : null;
+
+  const store_names = new Map<number, string | null>();
+  const storeNameOf = async (store_id: number | null | undefined) => {
+    if (store_id == null) return null;
+    if (!store_names.has(store_id)) {
+      const store = await client.stores?.findUnique?.({
+        where: { id: store_id },
+        select: { name: true },
+      });
+      store_names.set(store_id, store?.name ?? null);
+    }
+    return store_names.get(store_id) ?? null;
+  };
 
   const items: ResolutionInUse[] = [];
   for (const document_type of FISCAL_DOCUMENT_TYPES) {
     const is_internal_series = internalSeriesPrefixFor(document_type) !== null;
     const single_active_enforced = isSingleActiveDocumentType(document_type);
     const restricted = restrict_sales && document_type === 'sales_invoice';
-    const establishment = by_store
-      ? await resolveEstablishmentFilter(client, {
-          accounting_entity_id,
-          document_type,
-          store_id: params.store_id,
-        })
-      : undefined;
 
-    const active_count: number = await client.invoice_resolutions.count({
-      where: activeResolutionWhere({
-        accounting_entity_id,
-        document_type,
-        now,
-        establishment,
-      }),
+    const base_where = activeResolutionWhere({
+      accounting_entity_id,
+      document_type,
+      now,
     });
+    const active_count: number =
+      by_store && !scope
+        ? 0
+        : await client.invoice_resolutions.count({
+            where: scope
+              ? { ...base_where, ...storeOwnershipCondition(scope.store_id) }
+              : base_where,
+          });
 
     const base = {
       document_type,
@@ -190,22 +226,45 @@ export async function buildResolutionsInUse(
       resolution_number: null,
       next_number: null,
       valid_to: null,
+      store_id: scope?.store_id ?? null,
+      store_name: await storeNameOf(scope?.store_id),
     };
 
     if (restricted && !params.sales_invoice_resolution_id) {
       items.push(none);
       continue;
     }
+    if (by_store && !scope) {
+      items.push(none);
+      continue;
+    }
 
-    const row = await findActiveResolution(client, {
-      accounting_entity_id,
-      document_type,
-      now,
-      resolution_id: restricted ? params.sales_invoice_resolution_id : null,
-      establishment,
-    });
+    const resolution_id = restricted ? params.sales_invoice_resolution_id : null;
+    let row: any = null;
+    if (scope) {
+      const pick = await findStoreActiveResolution(client, {
+        accounting_entity_id,
+        document_type,
+        now,
+        resolution_id,
+        scope,
+      });
+      if (pick.ambiguous) {
+        items.push(none);
+        continue;
+      }
+      row = pick.row;
+    } else {
+      row = await findActiveResolution(client, {
+        accounting_entity_id,
+        document_type,
+        now,
+        resolution_id,
+      });
+    }
 
     if (row) {
+      const owner = row.store_id ?? scope?.store_id ?? null;
       items.push({
         ...base,
         source: 'resolution',
@@ -217,6 +276,8 @@ export async function buildResolutionsInUse(
         exhausted:
           !is_internal_series &&
           Number(row.current_number) >= Number(row.range_to),
+        store_id: owner,
+        store_name: await storeNameOf(owner),
       });
       continue;
     }
@@ -225,6 +286,7 @@ export async function buildResolutionsInUse(
       accounting_entity_id,
       document_type,
       now,
+      scope,
     });
     if (projected) {
       items.push({
@@ -238,6 +300,8 @@ export async function buildResolutionsInUse(
         resolution_number: projected.resolution_number,
         next_number: nextNumberOf(projected),
         valid_to: projected.valid_to.toISOString(),
+        store_id: scope?.store_id ?? null,
+        store_name: await storeNameOf(scope?.store_id),
       });
       continue;
     }

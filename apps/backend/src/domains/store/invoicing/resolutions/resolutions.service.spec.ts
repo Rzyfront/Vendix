@@ -99,12 +99,13 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
 
   const createService = (
     overrides: Parameters<typeof createPrismaMock>[0] = {},
-  ): { service: ResolutionsService; prisma: PrismaMock } => {
+  ): { service: ResolutionsService; prisma: PrismaMock; fiscalScope: any } => {
     const prisma = createPrismaMock(overrides);
     const fiscalScope = {
       resolveAccountingEntityForFiscal: jest
         .fn()
-        .mockResolvedValue({ id: ACCOUNTING_ENTITY_ID }),
+        // Entidad de la tienda (modo STORE) por defecto.
+        .mockResolvedValue({ id: ACCOUNTING_ENTITY_ID, store_id: STORE_ID }),
     };
     // La ClTec ya no se escribe a pelo: pasa por `TechnicalKeyVaultService`,
     // que devuelve la terna (claro, cifrado, huella) que el servicio esparce
@@ -123,7 +124,7 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       fiscalScope as any,
       technicalKeyVault as any,
     );
-    return { service, prisma };
+    return { service, prisma, fiscalScope };
   };
 
   /** Alta válida de factura electrónica de venta, sobre la que cada caso muta un campo. */
@@ -461,6 +462,7 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       id: 60,
       document_type,
       accounting_entity_id: ACCOUNTING_ENTITY_ID,
+      store_id: STORE_ID,
       prefix: 'NC',
       resolution_number: 'INTERNA-NC',
       range_from: 1,
@@ -488,6 +490,9 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
           document_type: 'credit_note',
           is_active: true,
           id: { not: 100 },
+          // Solo las series de la tienda (y las viejas sin tienda: la entidad
+          // STORE es solo suya). Nunca las de otra tienda.
+          OR: [{ store_id: STORE_ID }, { store_id: null }],
         },
         data: { is_active: false },
       });
@@ -510,6 +515,8 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
         document_type: 'credit_note',
         is_active: true,
         id: { not: 60 },
+        // Solo la tienda de la serie (+ viejas sin tienda en modo STORE).
+        OR: [{ store_id: STORE_ID }, { store_id: null }],
       });
       expect(where.document_type).not.toBe('debit_note');
       expect(result.deactivated_resolution_ids).toEqual([8]);
@@ -549,11 +556,38 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       const raw = prisma.__unscoped.$executeRawUnsafe;
       expect(raw).toHaveBeenCalledWith(
         'SELECT pg_advisory_xact_lock(hashtext($1))',
-        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note`,
+        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note:store:${STORE_ID}`,
       );
       expect(raw.mock.invocationCallOrder[0]).toBeLessThan(
         prisma.__unscoped.invoice_resolutions.update.mock.invocationCallOrder[0],
       );
+    });
+
+    it('modo ORGANIZATION: activar la NC de la tienda apaga SOLO las de esa tienda, no las viejas sin tienda', async () => {
+      const { service, prisma, fiscalScope } = createService({
+        entity: { fiscal_scope: 'ORGANIZATION', store_id: null },
+        others: [{ id: 7 }],
+      });
+      fiscalScope.resolveAccountingEntityForFiscal.mockResolvedValue({
+        id: ACCOUNTING_ENTITY_ID,
+        store_id: null,
+      });
+
+      await service.create({
+        ...facturaVentaValida(),
+        document_type: 'credit_note',
+        prefix: 'NC',
+        resolution_number: undefined,
+        technical_key: undefined,
+      } as any);
+
+      expect(prisma.__unscoped.invoice_resolutions.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ store_id: STORE_ID }),
+        }),
+      );
+      const { where } = prisma.__unscoped.invoice_resolutions.updateMany.mock.calls[0][0];
+      expect(where).not.toHaveProperty('OR');
     });
 
     it('crear una NC toma el lock; crear sales_invoice no', async () => {
@@ -567,7 +601,7 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       } as any);
       expect(nota.prisma.__unscoped.$executeRawUnsafe).toHaveBeenCalledWith(
         'SELECT pg_advisory_xact_lock(hashtext($1))',
-        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note`,
+        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note:store:${STORE_ID}`,
       );
 
       const venta = createService();
@@ -786,6 +820,44 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
     });
   });
 
+  describe('POR TIENDA · el alta de la tienda', () => {
+    it('sin tienda en el contexto rechaza con ESTABLISHMENT_003 y no escribe', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        organization_id: ORGANIZATION_ID,
+        store_id: undefined,
+      } as any);
+      const { service, prisma } = createService();
+
+      const error = await capturarError(() =>
+        service.create(facturaVentaValida() as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
+      expect((error.getResponse() as any).message).toContain(
+        'cada numeración pertenece a una sola tienda',
+      );
+      expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
+      expect(prisma.__unscoped.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('guarda la numeración con el store_id de la tienda del contexto', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        organization_id: ORGANIZATION_ID,
+        store_id: STORE_ID,
+      } as any);
+      const { service, prisma } = createService();
+
+      await service.create(facturaVentaValida() as any);
+
+      expect(prisma.invoice_resolutions.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          store_id: STORE_ID,
+          accounting_entity_id: ACCOUNTING_ENTITY_ID,
+        }),
+      });
+    });
+  });
+
   describe('F8 · tienda bajo modo ORGANIZATION', () => {
     const ORG_ENTITY = { fiscal_scope: 'ORGANIZATION', store_id: null };
 
@@ -796,7 +868,7 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       } as any);
     });
 
-    it('lista solo sus resoluciones asignadas (más las series de notas de la entidad)', async () => {
+    it('lista solo sus numeraciones (por tienda, notas incluidas)', async () => {
       const { service, prisma } = createService({ entity: ORG_ENTITY });
       prisma.invoice_resolutions.findMany.mockResolvedValue([
         {
@@ -813,13 +885,10 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
         expect.objectContaining({
           where: {
             archived_at: null,
+            // Solo SUS numeraciones (por store_id o asignación), notas incluidas.
             OR: [
-              {
-                document_type: {
-                  notIn: ['sales_invoice', 'support_document', 'pos_equivalent_document'],
-                },
-              },
-              { establishments: { some: { store_id: STORE_ID } } },
+              { store_id: STORE_ID },
+              { store_id: null, establishments: { some: { store_id: STORE_ID } } },
             ],
           },
         }),
@@ -853,12 +922,8 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       expect(prisma.invoice_resolutions.findFirst.mock.calls[0][0].where).toEqual({
         id: 1,
         OR: [
-          {
-            document_type: {
-              notIn: ['sales_invoice', 'support_document', 'pos_equivalent_document'],
-            },
-          },
-          { establishments: { some: { store_id: STORE_ID } } },
+          { store_id: STORE_ID },
+          { store_id: null, establishments: { some: { store_id: STORE_ID } } },
         ],
       });
     });

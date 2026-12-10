@@ -717,9 +717,14 @@ export class CreditNotesService {
     const issue_date = dto.issue_date
       ? new Date(dto.issue_date)
       : new Date(localDateString(new Date(), await resolveStoreTimezone(this.prisma, context.store_id!)));
+    // POR TIENDA: la nota sigue a su factura. Se numera con la serie de la
+    // tienda de la factura origen y se guarda en esa misma tienda, de modo que
+    // la serie, el documento y el único `(store_id, tipo, número)` coinciden.
+    const note_store_id: number = related_invoice.store_id ?? context.store_id!;
     const { invoice_number, resolution_id } = await this.invoice_number_generator.generateNextNumber({
       document_type: type,
       accounting_entity_id: related_invoice.accounting_entity_id,
+      store_id: note_store_id,
     });
 
     try {
@@ -728,7 +733,7 @@ export class CreditNotesService {
         const created = await tx.invoices.create({
           data: {
             organization_id: context.organization_id!,
-            store_id: context.store_id!,
+            store_id: note_store_id,
             accounting_entity_id: related_invoice.accounting_entity_id,
             fiscal_document_type: type,
             invoice_number,

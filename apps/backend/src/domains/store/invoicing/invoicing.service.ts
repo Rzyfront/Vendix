@@ -41,11 +41,14 @@ import {
 } from './utils/invoice-number-generator';
 import {
   buildEstablishmentResolutionMissing,
+  isEstablishmentDocumentType,
   resolveEstablishmentFilter,
 } from './utils/establishment-resolution.util';
 import {
   activeResolutionWhere,
-  findActiveResolution,
+  findStoreActiveResolution,
+  resolveStoreNumberingScope,
+  type StoreNumberingScope,
 } from './utils/resolution-selection.util';
 import { projectInternalSeries } from './utils/resolutions-in-use.util';
 import { RESOLUTION_PUBLIC_SELECT } from './utils/technical-key.util';
@@ -3079,33 +3082,49 @@ export class InvoicingService {
   }> {
     const now = new Date();
     const client = this.prisma.withoutScope();
-    // F8 · misma selección que el generador: en modo ORGANIZATION solo la
-    // resolución asignada a la tienda, y el mismo rechazo si no la hay.
-    const establishment = await resolveEstablishmentFilter(client, {
+    // POR TIENDA · misma selección que el generador: solo las series de la
+    // tienda que emite, en los dos modos, y el mismo rechazo si no las hay.
+    const scope = await resolveStoreNumberingScope(client, {
       accounting_entity_id,
-      document_type,
       store_id,
     });
-    const row = await findActiveResolution(client, {
+    if (!scope) {
+      throw await buildEstablishmentResolutionMissing(client, {
+        store_id: null,
+        document_type,
+      });
+    }
+    const pick = await findStoreActiveResolution(client, {
       accounting_entity_id,
       document_type,
       now,
       resolution_id: requested_resolution_id,
-      establishment,
+      scope,
     });
-    if (!row && establishment.required) {
+    const row = pick.row;
+    if (
+      !row &&
+      !pick.ambiguous &&
+      scope.organization_entity &&
+      isEstablishmentDocumentType(document_type)
+    ) {
       throw await buildEstablishmentResolutionMissing(client, {
-        store_id: establishment.store_id,
+        store_id: scope.store_id,
         document_type,
       });
     }
 
-    const effective = row ?? (await this.peekInternalSeries(
-      accounting_entity_id,
-      document_type,
-      requested_resolution_id,
-      now,
-    ));
+    const effective =
+      row ??
+      (pick.ambiguous
+        ? null
+        : await this.peekInternalSeries(
+            accounting_entity_id,
+            document_type,
+            requested_resolution_id,
+            now,
+            scope,
+          ));
 
     if (!effective) {
       return { resolution: null, projected_number: '', resolution_secret: null };
@@ -3156,6 +3175,7 @@ export class InvoicingService {
     document_type: string,
     requested_resolution_id: number | null | undefined,
     now: Date,
+    scope: StoreNumberingScope,
   ): Promise<{
     id: number | null;
     resolution_number: string;
@@ -3178,6 +3198,7 @@ export class InvoicingService {
       accounting_entity_id,
       document_type,
       now,
+      scope,
     });
   }
 

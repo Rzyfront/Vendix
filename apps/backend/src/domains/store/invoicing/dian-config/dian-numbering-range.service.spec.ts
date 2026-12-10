@@ -97,3 +97,62 @@ describe('DianNumberingRangeService — resoluciones archivadas', () => {
     expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
   });
 });
+
+describe('DianNumberingRangeService — tienda dueña de lo importado (POR TIENDA)', () => {
+  const service_with = (stores_findFirst: jest.Mock = jest.fn()) => {
+    const prisma: any = {
+      withoutScope: () => ({ stores: { findFirst: stores_findFirst } }),
+    };
+    const service = new DianNumberingRangeService(prisma, {} as any, {
+      sealForWrite: () => ({}),
+    } as any);
+    return { service, stores_findFirst };
+  };
+  const resolve = (service: any, config: any, entity: number | null, requested?: number) =>
+    service.resolveNumberingStore(config, entity, requested);
+
+  it('configuración de tienda: usa la tienda de la configuración, con o sin store_id coincidente', async () => {
+    const { service, stores_findFirst } = service_with();
+    const config = { organization_id: 1, store_id: 122 };
+
+    await expect(resolve(service, config, 5)).resolves.toBe(122);
+    await expect(resolve(service, config, 5, 122)).resolves.toBe(122);
+    expect(stores_findFirst).not.toHaveBeenCalled();
+  });
+
+  it('configuración de tienda: un store_id distinto se rechaza con ESTABLISHMENT_001', async () => {
+    const { service } = service_with();
+
+    await expect(
+      resolve(service, { organization_id: 1, store_id: 122 }, 5, 138),
+    ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_ESTABLISHMENT_001' });
+  });
+
+  it('ORGANIZATION sin tienda elegida: ESTABLISHMENT_003', async () => {
+    const { service } = service_with();
+
+    await expect(
+      resolve(service, { organization_id: 1, store_id: null }, 77),
+    ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_ESTABLISHMENT_003' });
+  });
+
+  it('ORGANIZATION con tienda de otra organización: ESTABLISHMENT_003', async () => {
+    const { service, stores_findFirst } = service_with(jest.fn().mockResolvedValue(null));
+
+    await expect(
+      resolve(service, { organization_id: 1, store_id: null }, 77, 999),
+    ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_ESTABLISHMENT_003' });
+    expect(stores_findFirst).toHaveBeenCalledWith({
+      where: { id: 999, organization_id: 1 },
+      select: { id: true },
+    });
+  });
+
+  it('ORGANIZATION con tienda de la organización: la devuelve para crear las filas con ese store_id', async () => {
+    const { service } = service_with(jest.fn().mockResolvedValue({ id: 138 }));
+
+    await expect(
+      resolve(service, { organization_id: 1, store_id: null }, 77, 138),
+    ).resolves.toBe(138);
+  });
+});

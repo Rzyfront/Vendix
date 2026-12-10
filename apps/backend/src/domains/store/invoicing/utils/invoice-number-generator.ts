@@ -13,14 +13,17 @@ import {
   TECHNICAL_KEY_LENGTHS_LABEL,
 } from '../fiscal-document-requirements';
 import {
-  findActiveResolution,
-  findDormantInternalSeries,
+  findStoreActiveResolution,
+  findStoreDormantInternalSeries,
   lockResolutionSeries,
+  pickInternalSeriesPrefix,
+  resolveStoreNumberingScope,
+  type StoreNumberingScope,
 } from './resolution-selection.util';
 import { RANGE_BOUND } from '../resolutions/dto/create-resolution.dto';
 import {
   buildEstablishmentResolutionMissing,
-  resolveEstablishmentFilter,
+  isEstablishmentDocumentType,
 } from './establishment-resolution.util';
 
 type FiscalDocumentType =
@@ -155,27 +158,54 @@ export class InvoiceNumberGenerator {
 
     const client = this.prisma.withoutScope();
     const updated = await client.$transaction(async (tx: any) => {
-      await lockResolutionSeries(tx, { accounting_entity_id, document_type });
-
-      // F8 · Modo ORGANIZATION: solo la resolución asignada a esta tienda. Sin
-      // respaldo a una sin asignar; si no hay, se rechaza antes de numerar.
-      const establishment = await resolveEstablishmentFilter(tx, {
+      // POR TIENDA (regla de Rafael): la tienda que emite solo numera con SUS
+      // series, en los dos modos fiscales. Sin tienda atribuible (entidad de
+      // organización y emisión sin tienda) no hay serie que usar.
+      const scope = await resolveStoreNumberingScope(tx, {
         accounting_entity_id,
-        document_type,
         store_id,
       });
+      if (!scope) {
+        throw await buildEstablishmentResolutionMissing(tx, {
+          store_id: null,
+          document_type,
+        });
+      }
 
-      const assigned = await findActiveResolution(tx, {
+      // Candado por (entidad, tipo, TIENDA): coherente con la selección; dos
+      // tiendas de la misma entidad no se serializan entre sí.
+      await lockResolutionSeries(tx, {
+        accounting_entity_id,
+        document_type,
+        store_id: scope.store_id,
+      });
+
+      const pick = await findStoreActiveResolution(tx, {
         accounting_entity_id,
         document_type,
         now: new Date(),
         resolution_id: normalized.resolution_id,
-        establishment,
+        scope,
       });
 
-      if (!assigned && establishment.required) {
+      if (pick.ambiguous) {
+        throw this.ambiguousLegacySeries(pick.ambiguous, document_type, scope);
+      }
+
+      let assigned = pick.row;
+      if (assigned && pick.seal) {
+        assigned = await this.sealToStore(tx, assigned, scope);
+      }
+
+      // Modo ORGANIZATION y tipo con rango DIAN: la organización tiene que
+      // crearle a la tienda su propia resolución. Nunca la de otra tienda.
+      if (
+        !assigned &&
+        scope.organization_entity &&
+        isEstablishmentDocumentType(document_type)
+      ) {
         throw await buildEstablishmentResolutionMissing(tx, {
-          store_id: establishment.store_id,
+          store_id: scope.store_id,
           document_type,
         });
       }
@@ -186,6 +216,7 @@ export class InvoiceNumberGenerator {
           accounting_entity_id,
           organization_id,
           document_type,
+          scope,
           // Si el llamador nombró una resolución concreta y no apareció, el
           // problema es ESA fila —borrada, inactiva o vencida—, no la ausencia
           // de serie. Fabricar otra ignoraría en silencio lo que pidió.
@@ -378,38 +409,39 @@ export class InvoiceNumberGenerator {
   }
 
   /**
-   * Da de alta —o revive— la serie interna de un documento cuya numeración no
-   * autoriza la DIAN. Devuelve `null` cuando el tipo no la admite.
+   * Da de alta —o revive— la serie interna DE LA TIENDA para un documento cuya
+   * numeración no autoriza la DIAN. Devuelve `null` cuando el tipo no la admite.
    *
    * ## Por qué existe
    *
-   * `invoice_resolutions` es el cursor de TODO documento, pero solo la mitad de
-   * los tipos tiene detrás un acto administrativo que obligue a darlo de alta a
-   * mano. Las notas no: la DIAN no emite Autorización de Numeración para ellas
-   * (Oficio 346 de 2018) y su consecutivo es interno del emisor. Aun así el
-   * generador exigía la fila igual, nadie la creaba —no hay seed, y la pantalla
-   * de resoluciones pide datos de una autorización que para una nota no
-   * existe— y el resultado era que ninguna factura se podía corregir. El
-   * bloqueo no protegía nada: solo faltaba un contador que podíamos poner.
+   * Las notas no tienen Autorización de Numeración DIAN (Oficio 346 de 2018):
+   * su consecutivo es interno del emisor. Sin esta serie ninguna factura se
+   * podría corregir.
+   *
+   * ## Por qué es de la tienda
+   *
+   * Regla de Rafael: cada tienda numera con sus propias series, en los dos
+   * modos. Antes la serie nacía con `store_id NULL` y la usaba cualquier tienda
+   * de la entidad; en Kava 11 una serie creada así la compartieron dos tiendas.
+   * Ahora nace sellada a la tienda que emite y solo se busca o reactiva entre las
+   * de esa tienda: la de otra tienda nunca se toca.
+   *
+   * ## Prefijo
+   *
+   * Modo STORE: el de siempre (`NCVS`/`NDVS`…), aunque otra tienda lo tenga; son
+   * NIT distintos. Modo ORGANIZATION: todas las tiendas comparten la entidad, así
+   * que si el prefijo por defecto ya existe en ella se deriva uno determinista
+   * (`derivedInternalSeriesPrefixes`) que no exista en la entidad.
    *
    * ## Por qué revive en vez de crear siempre
    *
-   * La búsqueda de arriba filtra por `is_active` y por vigencia. Una serie
-   * interna desactivada o con `valid_to` pasado no aparece, y crear entonces una
-   * fila nueva con el MISMO prefijo reiniciaría el consecutivo en 1 y emitiría
-   * `NC1` por segunda vez. Dos documentos fiscales con el mismo número es un
-   * daño peor que el bloqueo que estamos quitando, así que la búsqueda de
-   * reutilización se hace SIN esos dos filtros y solo se crea si de verdad no
-   * hay nada.
+   * Crear una fila nueva con el MISMO prefijo reiniciaría el consecutivo en 1 y
+   * emitiría `NC1` por segunda vez. Por eso la búsqueda de reutilización va sin
+   * filtro de `is_active` ni vigencia.
    *
-   * Corre dentro del `pg_advisory_xact_lock` del llamador, que ya serializa por
-   * `(accounting_entity_id, document_type)`: dos notas simultáneas de una
-   * entidad recién estrenada no pueden crear dos filas.
-   *
-   * `store_id` queda en `null` a propósito: la búsqueda de consecutivo no filtra
-   * por tienda, así que la serie pertenece a la entidad contable. Sellarla a una
-   * tienda le daría a cada una su propio contador y volvería a numerar `NC1` dos
-   * veces dentro del mismo NIT.
+   * Corre dentro del candado del llamador (entidad, tipo, tienda). Para abrir
+   * una serie nueva se toma además el candado (entidad, tipo): dos tiendas de la
+   * misma entidad que abren serie a la vez no eligen el mismo prefijo.
    */
   private async provisionInternalSeries(
     tx: any,
@@ -417,6 +449,7 @@ export class InvoiceNumberGenerator {
       accounting_entity_id: number;
       organization_id: number;
       document_type: FiscalDocumentType;
+      scope: StoreNumberingScope;
       requested_resolution_id?: number;
     },
   ): Promise<any | null> {
@@ -424,26 +457,36 @@ export class InvoiceNumberGenerator {
       accounting_entity_id,
       organization_id,
       document_type,
+      scope,
       requested_resolution_id,
     } = params;
 
     if (requested_resolution_id) return null;
 
-    const prefix = internalSeriesPrefixFor(document_type);
-    if (!prefix) return null;
+    const default_prefix = internalSeriesPrefixFor(document_type);
+    if (!default_prefix) return null;
 
     const now = new Date();
-    const defaults = buildInternalSeriesDefaults(prefix, now);
 
-    const dormant = await findDormantInternalSeries(tx, {
+    const dormant_pick = await findStoreDormantInternalSeries(tx, {
       accounting_entity_id,
       document_type,
+      scope,
     });
 
-    if (dormant) {
+    if (dormant_pick.ambiguous) {
+      throw this.ambiguousLegacySeries(
+        dormant_pick.ambiguous,
+        document_type,
+        scope,
+      );
+    }
+
+    if (dormant_pick.row) {
+      const dormant = dormant_pick.row;
       this.logger.warn(
-        `Internal series #${dormant.id} (${document_type}) was inactive or expired; reactivating instead of ` +
-          `opening a second one, which would re-issue ${dormant.prefix}${dormant.range_from}`,
+        `Internal series #${dormant.id} (${document_type}) of store ${scope.store_id} was inactive or expired; ` +
+          `reactivating instead of opening a second one, which would re-issue ${dormant.prefix}${dormant.range_from}`,
       );
 
       return tx.invoice_resolutions.update({
@@ -451,49 +494,35 @@ export class InvoiceNumberGenerator {
         data: {
           is_active: true,
           valid_from: now,
-          valid_to: defaults.valid_to,
+          valid_to: internalSeriesValidTo(now),
+          ...(dormant_pick.seal ? { store_id: scope.store_id } : {}),
         },
       });
     }
 
-    // El prefijo por defecto puede estar ocupado por una serie ARCHIVADA (la
-    // búsqueda de arriba la excluye). Los únicos parciales `(entidad, prefijo,
-    // tipo)` no distinguen archivadas: crear aquí chocaría con P2002, y
-    // reactivarla reabriría `NC1`. Ninguna de las dos: se rechaza con un
-    // mensaje accionable y sin asignar numeración.
-    const occupying = await tx.invoice_resolutions.findFirst({
-      where: {
-        accounting_entity_id,
-        document_type,
-        prefix: defaults.prefix,
-      },
-      select: { id: true, archived_at: true },
-    });
+    // Abrir una serie nueva: candado de la entidad para elegir prefijo sin
+    // carrera con otra tienda de la misma entidad.
+    await lockResolutionSeries(tx, { accounting_entity_id, document_type });
 
-    if (occupying) {
-      const label = requirementsFor(document_type).label;
-      throw new VendixHttpException(
-        ErrorCodes.FISCAL_RESOLUTION_MISSING,
-        `La serie de «${label}» con prefijo ${defaults.prefix} está archivada y no se puede reabrir. ` +
-          'Crea una serie de notas nueva en Facturación → Resoluciones. No se asignó numeración.',
-        {
-          document_type,
-          document_label: label,
-          accounting_entity_id,
-          archived_resolution_id: occupying.id,
-        },
-      );
-    }
+    const prefix = await this.chooseInternalSeriesPrefix(tx, {
+      accounting_entity_id,
+      document_type,
+      default_prefix,
+      scope,
+    });
+    const defaults = buildInternalSeriesDefaults(prefix, now);
 
     const created = await tx.invoice_resolutions.create({
       data: {
         organization_id,
-        store_id: null,
+        // SIEMPRE la tienda que emite. Nunca NULL: una serie sin tienda es la
+        // que dos tiendas acabaron compartiendo en Kava 11.
+        store_id: scope.store_id,
         accounting_entity_id,
         document_type,
         // Rótulo interno, no una autorización. Misma convención que
-        // `ResolutionsService.resolveResolutionNumber`, que la eligió por lo
-        // mismo: la columna es NOT NULL y no hay número DIAN que poner.
+        // `ResolutionsService.resolveResolutionNumber`: la columna es NOT NULL
+        // y no hay número DIAN que poner.
         resolution_number: defaults.resolution_number,
         resolution_date: now,
         prefix: defaults.prefix,
@@ -512,9 +541,92 @@ export class InvoiceNumberGenerator {
 
     this.logger.log(
       `Opened internal series ${prefix}1-${INTERNAL_SERIES_INITIAL_RANGE} for ${document_type} ` +
-        `(resolution #${created.id}, accounting entity ${accounting_entity_id})`,
+        `(resolution #${created.id}, accounting entity ${accounting_entity_id}, store ${scope.store_id})`,
     );
 
     return created;
+  }
+
+  /**
+   * Prefijo de la serie interna nueva de la tienda (`pickInternalSeriesPrefix`).
+   * Modo STORE con el prefijo ocupado por una fila archivada: se rechaza, porque
+   * reabrirla reiniciaría `NC1`. Modo ORGANIZATION sin derivado libre: se
+   * rechaza también. Nunca se adivina.
+   */
+  private async chooseInternalSeriesPrefix(
+    tx: any,
+    params: {
+      accounting_entity_id: number;
+      document_type: FiscalDocumentType;
+      default_prefix: string;
+      scope: StoreNumberingScope;
+    },
+  ): Promise<string> {
+    const { accounting_entity_id, document_type, default_prefix, scope } =
+      params;
+    const picked = await pickInternalSeriesPrefix(tx, params);
+    if (picked.prefix) {
+      if (picked.derived) {
+        this.logger.log(
+          `Store ${scope.store_id} shares accounting entity ${accounting_entity_id} (ORGANIZATION) and ${default_prefix} ` +
+            `is taken: opening its ${document_type} internal series with derived prefix ${picked.prefix}`,
+        );
+      }
+      return picked.prefix;
+    }
+
+    const label = requirementsFor(document_type).label;
+    throw new VendixHttpException(
+      ErrorCodes.FISCAL_RESOLUTION_MISSING,
+      scope.organization_entity
+        ? `No se encontró un prefijo libre para la serie de «${label}» de esta tienda. ` +
+            'Crea la serie a mano en Organización → Facturación → Resoluciones. No se asignó numeración.'
+        : `La serie de «${label}» con prefijo ${default_prefix} está archivada y no se puede reabrir. ` +
+            'Crea una serie de notas nueva en Facturación → Resoluciones. No se asignó numeración.',
+      {
+        document_type,
+        document_label: label,
+        accounting_entity_id,
+        ...(picked.occupying_id != null
+          ? { archived_resolution_id: picked.occupying_id }
+          : {}),
+      },
+    );
+  }
+
+  /** Sella a la tienda una serie vieja sin tienda que solo ella puede usar. */
+  private async sealToStore(
+    tx: any,
+    row: any,
+    scope: StoreNumberingScope,
+  ): Promise<any> {
+    this.logger.warn(
+      `Resolution #${row.id} had no store; sealing it to store ${scope.store_id}, the only store that can use it`,
+    );
+    return tx.invoice_resolutions.update({
+      where: { id: row.id },
+      data: { store_id: scope.store_id },
+    });
+  }
+
+  /** Serie sin tienda que varias tiendas pueden ver: no se adivina. */
+  private ambiguousLegacySeries(
+    row: any,
+    document_type: FiscalDocumentType,
+    scope: StoreNumberingScope,
+  ): VendixHttpException {
+    const label = requirementsFor(document_type).label;
+    return new VendixHttpException(
+      ErrorCodes.FISCAL_RESOLUTION_MISSING,
+      `La numeración ${row.prefix ?? ''} de «${label}» no está asignada a ninguna tienda y la pueden ver varias. ` +
+        'Asígnala a una sola tienda en Organización → Facturación → Resoluciones (o crea una para esta tienda). ' +
+        'No se asignó numeración.',
+      {
+        document_type,
+        document_label: label,
+        resolution_id: row.id,
+        store_id: scope.store_id,
+      },
+    );
   }
 }

@@ -3,10 +3,12 @@ import {
   ArrayMinSize,
   IsArray,
   IsIn,
+  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
   MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -104,6 +106,17 @@ export class ApplyNumberingRangesDto {
   @IsOptional()
   @IsIn(['test', 'production'])
   environment?: 'test' | 'production';
+
+  /**
+   * POR TIENDA · Tienda dueña de las resoluciones importadas. Obligatoria en
+   * modo ORGANIZATION (configuración DIAN sin tienda); en modo STORE se usa la
+   * tienda de la configuración y este campo, si llega, debe coincidir.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  store_id?: number;
 
   @IsArray()
   @ArrayMinSize(1)

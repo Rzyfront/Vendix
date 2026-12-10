@@ -8,6 +8,15 @@ import {
   DORMANT_SERIES_ORDER_BY,
   isSingleActiveDocumentType,
   lockResolutionSeries,
+  resolutionSeriesLockKey,
+  derivedInternalSeriesPrefixes,
+  pickInternalSeriesPrefix,
+  resolveStoreNumberingScope,
+  storeOwnershipCondition,
+  findStoreActiveResolution,
+  findStoreDormantInternalSeries,
+  LEGACY_UNOWNED_CONDITION,
+  type StoreNumberingScope,
 } from './resolution-selection.util';
 import {
   buildResolutionsInUse,
@@ -28,6 +37,13 @@ const VALID_CLTEC = 'fc8eac422eba16e22ffd8c6f94b3f40a6e38162c';
 /** Evalúa un `where` de Prisma (subconjunto usado por la regla) sobre una fila. */
 const matches = (row: any, where: any): boolean =>
   Object.entries(where).every(([key, cond]: [string, any]) => {
+    if (key === 'OR') return (cond as any[]).some((c) => matches(row, c));
+    if (key === 'establishments') {
+      const links: any[] = row.establishments ?? [];
+      if ('some' in cond) return links.some((l) => matches(l, cond.some));
+      if ('none' in cond) return !links.some((l) => matches(l, cond.none));
+      return true;
+    }
     if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
       if ('lte' in cond && !(row[key] <= cond.lte)) return false;
       if ('gte' in cond && !(row[key] >= cond.gte)) return false;
@@ -231,6 +247,28 @@ describe('resolution-selection.util', () => {
         'invoice_resolution:5:credit_note',
       );
     });
+
+    it('con tienda la llave incluye la tienda; sin tienda (o null) es la de la entidad', async () => {
+      expect(resolutionSeriesLockKey(5, 'credit_note', 138)).toBe(
+        'invoice_resolution:5:credit_note:store:138',
+      );
+      expect(resolutionSeriesLockKey(5, 'credit_note')).toBe(
+        'invoice_resolution:5:credit_note',
+      );
+      expect(resolutionSeriesLockKey(5, 'credit_note', null)).toBe(
+        'invoice_resolution:5:credit_note',
+      );
+      const tx = { $executeRawUnsafe: jest.fn() };
+      await lockResolutionSeries(tx, {
+        accounting_entity_id: 5,
+        document_type: 'credit_note',
+        store_id: 138,
+      });
+      expect(tx.$executeRawUnsafe).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        'invoice_resolution:5:credit_note:store:138',
+      );
+    });
   });
 
   describe('deactivateOtherActiveSeries', () => {
@@ -247,6 +285,42 @@ describe('resolution-selection.util', () => {
       );
       expect(ids).toEqual([1]);
       expect(rows.map((r) => r.is_active)).toEqual([false, true, true, true]);
+    });
+
+    it('con tienda solo apaga las de ESA tienda: activar la nota de una tienda no apaga la de otra', async () => {
+      const { table, rows } = createTable([
+        { id: 1, accounting_entity_id: 5, document_type: 'credit_note', is_active: true, store_id: 10 },
+        { id: 2, accounting_entity_id: 5, document_type: 'credit_note', is_active: true, store_id: 10 },
+        { id: 3, accounting_entity_id: 5, document_type: 'credit_note', is_active: true, store_id: 11 },
+        { id: 4, accounting_entity_id: 5, document_type: 'credit_note', is_active: true, store_id: null },
+      ]);
+      const ids = await deactivateOtherActiveSeries(
+        { invoice_resolutions: table },
+        { accounting_entity_id: 5, document_type: 'credit_note', keep_id: 2, store_id: 10 },
+      );
+      expect(ids).toEqual([1]);
+      expect(rows.map((r) => r.is_active)).toEqual([false, true, true, true]);
+    });
+
+    it('entidad exclusiva de la tienda (modo STORE): también apaga las viejas sin tienda, nunca las de otra tienda', async () => {
+      const { table, rows } = createTable([
+        { id: 1, accounting_entity_id: 5, document_type: 'credit_note', is_active: true, store_id: 10 },
+        { id: 2, accounting_entity_id: 5, document_type: 'credit_note', is_active: true, store_id: 10 },
+        { id: 3, accounting_entity_id: 5, document_type: 'credit_note', is_active: true, store_id: null },
+        { id: 4, accounting_entity_id: 5, document_type: 'credit_note', is_active: true, store_id: 11 },
+      ]);
+      const ids = await deactivateOtherActiveSeries(
+        { invoice_resolutions: table },
+        {
+          accounting_entity_id: 5,
+          document_type: 'credit_note',
+          keep_id: 2,
+          store_id: 10,
+          entity_owned_by_store: true,
+        },
+      );
+      expect(ids.sort()).toEqual([1, 3]);
+      expect(rows.map((r) => r.is_active)).toEqual([false, true, false, true]);
     });
 
     it('no hace nada para sales_invoice', async () => {
@@ -279,18 +353,24 @@ describe('resolution-selection.util', () => {
 
     const setup = (rows: any[]) => {
       const { table, rows: mem } = createTable(rows);
+      const accounting_entities = {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ fiscal_scope: 'STORE', store_id: 9 }),
+      };
+      // Ninguna factura de otra tienda usó estas series viejas sin tienda.
+      const invoices = { findFirst: jest.fn().mockResolvedValue(null) };
       const tx = {
         $executeRawUnsafe: jest.fn(),
         invoice_resolutions: table,
         // Entidad de tienda (modo STORE): la regla de siempre.
-        accounting_entities: {
-          findUnique: jest
-            .fn()
-            .mockResolvedValue({ fiscal_scope: 'STORE', store_id: 9 }),
-        },
+        accounting_entities,
+        invoices,
       };
       const client = {
         invoice_resolutions: table,
+        accounting_entities,
+        invoices,
         $transaction: async (cb: any) => cb(tx),
       };
       const generator = new InvoiceNumberGenerator(
@@ -356,16 +436,22 @@ describe('resolution-selection.util', () => {
       ]);
       jest.useFakeTimers().setSystemTime(now);
       try {
+        const scope = await resolveStoreNumberingScope(client, {
+          accounting_entity_id: 5,
+          store_id: 9,
+        });
         const projected = await projectInternalSeries(client, {
           accounting_entity_id: 5,
           document_type: 'credit_note',
           now: new Date(),
+          scope,
         });
         expect(projected).toBeNull();
 
         const inUse = await buildResolutionsInUse(client, {
           accounting_entity_id: 5,
           now: new Date(),
+          store_id: 9,
         });
         const item = inUse.items.find((i) => i.document_type === 'credit_note')!;
         expect(item.source).toBe('none');
@@ -391,6 +477,7 @@ describe('resolution-selection.util', () => {
         const inUse = await buildResolutionsInUse(client, {
           accounting_entity_id: 5,
           now: new Date(),
+          store_id: 9,
         });
         const item = inUse.items.find((i) => i.document_type === 'credit_note')!;
         expect(item).toEqual(
@@ -402,6 +489,7 @@ describe('resolution-selection.util', () => {
             is_internal_series: true,
             single_active_enforced: true,
             active_count: 0,
+            store_id: 9,
           }),
         );
 
@@ -412,6 +500,9 @@ describe('resolution-selection.util', () => {
         });
         const created = table.create.mock.calls[0][0].data;
         expect(created.prefix).toBe(item.prefix);
+        // La vista previa y la serie abierta son de la MISMA tienda.
+        expect(created.store_id).toBe(item.store_id);
+        expect(created.store_id).toBe(9);
         expect(created.range_from).toBe(1);
         expect(created.range_to).toBe(INTERNAL_SERIES_INITIAL_RANGE);
         expect(new Date(created.valid_to).toISOString()).toBe(item.valid_to);
@@ -431,6 +522,7 @@ describe('resolution-selection.util', () => {
         const inUse = await buildResolutionsInUse(client, {
           accounting_entity_id: 5,
           now: new Date(),
+          store_id: 9,
         });
         const item = inUse.items.find((i) => i.document_type === 'credit_note')!;
         expect(item.source).toBe('resolution');
@@ -540,7 +632,8 @@ describe('F8 · selección por establecimiento', () => {
       where({ accounting_entity_id: 1, document_type: 'pos_equivalent_document', now, establishment: filter }),
     ).toEqual(
       expect.objectContaining({
-        establishments: { some: { store_id: 12 } },
+        // Suya por `store_id` o por asignación: la propiedad por tienda.
+        ...storeOwnershipCondition(12),
         is_active: true,
         archived_at: null,
       }),
@@ -558,7 +651,7 @@ describe('F8 · selección por establecimiento', () => {
     ).toEqual({ some: { id: { lt: 0 } } });
   });
 
-  it('las notas no se filtran por establecimiento ni consultan la entidad', async () => {
+  it('el filtro de establecimiento no aplica a las notas (su serie es por tienda, ver «numeración por tienda»)', async () => {
     const client = clientWith({ fiscal_scope: 'ORGANIZATION', store_id: null });
     const filter = await resolveEstablishmentFilter(client, {
       accounting_entity_id: 1,
@@ -587,14 +680,23 @@ describe('F8 · selección por establecimiento', () => {
     const salesCall = client.invoice_resolutions.findFirst.mock.calls.find(
       (call: any[]) => call[0].where.document_type === 'sales_invoice',
     );
-    expect(salesCall[0].where.establishments).toEqual({ some: { store_id: 12 } });
+    expect(salesCall[0].where.OR).toEqual(storeOwnershipCondition(12).OR);
+    // POR TIENDA: las notas también se miran solo entre las series de la tienda.
     const noteCall = client.invoice_resolutions.findFirst.mock.calls.find(
       (call: any[]) => call[0].where.document_type === 'credit_note',
     );
-    expect(noteCall[0].where).not.toHaveProperty('establishments');
-    expect(
-      result.items.find((i: any) => i.document_type === 'sales_invoice')!.source,
-    ).toBe('none');
+    expect(noteCall[0].where.OR).toEqual(storeOwnershipCondition(12).OR);
+    const sales = result.items.find((i: any) => i.document_type === 'sales_invoice')!;
+    expect(sales.source).toBe('none');
+    expect(sales.store_id).toBe(12);
+    const note = result.items.find((i: any) => i.document_type === 'credit_note')!;
+    expect(note).toEqual(
+      expect.objectContaining({
+        source: 'internal_series_projected',
+        prefix: 'NCVS',
+        store_id: 12,
+      }),
+    );
   });
 
   it('in-use sin tienda (vista de la organización) no filtra', async () => {
@@ -609,5 +711,266 @@ describe('F8 · selección por establecimiento', () => {
     await buildResolutionsInUse(client, { accounting_entity_id: 1, now });
 
     expect(client.accounting_entities.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+describe('numeración por tienda · selección', () => {
+  const now = new Date('2026-12-09T12:00:00Z');
+  const valid = {
+    valid_from: new Date('2026-01-01T00:00:00Z'),
+    valid_to: new Date('2030-01-01T00:00:00Z'),
+  };
+  const series = (over: any) => ({
+    accounting_entity_id: 5,
+    document_type: 'credit_note',
+    prefix: 'NCVS',
+    is_active: true,
+    archived_at: null,
+    created_at: 1,
+    ...valid,
+    ...over,
+  });
+  const scopeOf = (over: Partial<StoreNumberingScope> = {}): StoreNumberingScope => ({
+    store_id: 10,
+    organization_entity: false,
+    sole_store_of_entity: true,
+    ...over,
+  });
+
+  describe('derivedInternalSeriesPrefixes', () => {
+    it('es determinista: la tienda 138 de una nota crédito arranca en NC3U', () => {
+      const first = derivedInternalSeriesPrefixes('credit_note', 138);
+      expect(first[0]).toBe('NC3U');
+      expect(derivedInternalSeriesPrefixes('credit_note', 138)).toEqual(first);
+    });
+
+    it('raíz por tipo, alfanumérico y de máximo 4 caracteres', () => {
+      const roots: Array<[string, string]> = [
+        ['credit_note', 'NC'],
+        ['debit_note', 'ND'],
+        ['support_adjustment_note', 'NS'],
+        ['equivalent_adjustment_note', 'NE'],
+      ];
+      for (const [type, root] of roots) {
+        for (const store_id of [1, 36, 138, 1295, 99999]) {
+          const candidates = derivedInternalSeriesPrefixes(type, store_id);
+          expect(candidates.length).toBeGreaterThan(0);
+          for (const c of candidates.slice(0, 50)) {
+            expect(c).toMatch(new RegExp(`^${root}[0-9A-Z]{2}$`));
+            expect(c.length).toBeLessThanOrEqual(4);
+          }
+        }
+      }
+    });
+
+    it('tiendas distintas arrancan en candidatos distintos y la lista no repite', () => {
+      expect(derivedInternalSeriesPrefixes('credit_note', 138)[0]).not.toBe(
+        derivedInternalSeriesPrefixes('credit_note', 139)[0],
+      );
+      const all = derivedInternalSeriesPrefixes('debit_note', 7);
+      expect(new Set(all).size).toBe(all.length);
+    });
+
+    it('el mismo id da raíces distintas entre tipos: un derivado nunca choca entre tipos', () => {
+      expect(derivedInternalSeriesPrefixes('credit_note', 138)[0]).toBe('NC3U');
+      expect(derivedInternalSeriesPrefixes('debit_note', 138)[0]).toBe('ND3U');
+    });
+  });
+
+  describe('pickInternalSeriesPrefix', () => {
+    const params = (scope: StoreNumberingScope) => ({
+      accounting_entity_id: 5,
+      document_type: 'credit_note',
+      default_prefix: 'NCVS',
+      scope,
+    });
+
+    it('prefijo por defecto libre en la entidad: se usa tal cual (STORE y ORGANIZATION)', async () => {
+      const { table } = createTable([]);
+      for (const organization_entity of [false, true]) {
+        await expect(
+          pickInternalSeriesPrefix(
+            { invoice_resolutions: table },
+            params(scopeOf({ organization_entity })),
+          ),
+        ).resolves.toEqual({ prefix: 'NCVS', derived: false, occupying_id: null });
+      }
+    });
+
+    it('modo STORE con el prefijo ocupado: null (no se reabre ni se inventa otro)', async () => {
+      const { table } = createTable([series({ id: 7, archived_at: new Date() })]);
+      await expect(
+        pickInternalSeriesPrefix({ invoice_resolutions: table }, params(scopeOf())),
+      ).resolves.toEqual({ prefix: null, derived: false, occupying_id: 7 });
+    });
+
+    it('modo ORGANIZATION con el prefijo ocupado por otra tienda: deriva el de la tienda (138 → NC3U)', async () => {
+      const { table } = createTable([series({ id: 7, store_id: 10 })]);
+      await expect(
+        pickInternalSeriesPrefix(
+          { invoice_resolutions: table },
+          params(scopeOf({ store_id: 138, organization_entity: true, sole_store_of_entity: false })),
+        ),
+      ).resolves.toEqual({ prefix: 'NC3U', derived: true, occupying_id: 7 });
+    });
+
+    it('modo ORGANIZATION: salta el derivado si ya existe en la entidad (de cualquier tipo de serie)', async () => {
+      const { table } = createTable([
+        series({ id: 7, store_id: 10 }),
+        series({ id: 8, store_id: 11, prefix: 'NC3U' }),
+      ]);
+      const picked = await pickInternalSeriesPrefix(
+        { invoice_resolutions: table },
+        params(scopeOf({ store_id: 138, organization_entity: true, sole_store_of_entity: false })),
+      );
+      expect(picked.derived).toBe(true);
+      expect(picked.prefix).toBe(derivedInternalSeriesPrefixes('credit_note', 138)[1]);
+      expect(picked.prefix).not.toBe('NC3U');
+    });
+  });
+
+  describe('resolveStoreNumberingScope', () => {
+    const clientWith = (entity: any, stores = 1) => ({
+      accounting_entities: { findUnique: jest.fn().mockResolvedValue(entity) },
+      stores: { count: jest.fn().mockResolvedValue(stores) },
+    });
+
+    it('STORE: la tienda de la entidad es la que numera y es la única que la ve', async () => {
+      await expect(
+        resolveStoreNumberingScope(clientWith({ fiscal_scope: 'STORE', store_id: 122 }), {
+          accounting_entity_id: 108,
+        }),
+      ).resolves.toEqual({ store_id: 122, organization_entity: false, sole_store_of_entity: true });
+    });
+
+    it('ORGANIZATION sin tienda: null (no hay a quién atribuirle la serie)', async () => {
+      await expect(
+        resolveStoreNumberingScope(
+          clientWith({ fiscal_scope: 'ORGANIZATION', store_id: null, organization_id: 1 }),
+          { accounting_entity_id: 77 },
+        ),
+      ).resolves.toBeNull();
+    });
+
+    it('ORGANIZATION con 2 tiendas: no es única; con 1 sola sí', async () => {
+      const entity = { fiscal_scope: 'ORGANIZATION', store_id: null, organization_id: 1 };
+      await expect(
+        resolveStoreNumberingScope(clientWith(entity, 2), { accounting_entity_id: 77, store_id: 138 }),
+      ).resolves.toEqual({ store_id: 138, organization_entity: true, sole_store_of_entity: false });
+      await expect(
+        resolveStoreNumberingScope(clientWith(entity, 1), { accounting_entity_id: 77, store_id: 138 }),
+      ).resolves.toEqual({ store_id: 138, organization_entity: true, sole_store_of_entity: true });
+    });
+  });
+
+  describe('findStoreActiveResolution', () => {
+    const find = (rows: any[], scope: StoreNumberingScope, invoices: any = null) => {
+      const { table } = createTable(rows);
+      const client = {
+        invoice_resolutions: table,
+        invoices: { findFirst: jest.fn().mockResolvedValue(invoices) },
+      };
+      return {
+        client,
+        run: () =>
+          findStoreActiveResolution(client, {
+            accounting_entity_id: 5,
+            document_type: 'credit_note',
+            now,
+            scope,
+          }),
+      };
+    };
+
+    it('solo ve las series de la tienda (por store_id o por asignación), nunca las de otra', async () => {
+      const { run } = find(
+        [
+          series({ id: 1, store_id: 11, created_at: 300 }),
+          series({ id: 2, store_id: 10, created_at: 100 }),
+          series({ id: 3, store_id: null, created_at: 200, establishments: [{ store_id: 10 }] }),
+        ],
+        scopeOf({ store_id: 10 }),
+      );
+      // La de la tienda 11 es la más reciente pero no es suya.
+      await expect(run()).resolves.toEqual({
+        row: expect.objectContaining({ id: 3 }),
+        seal: false,
+        ambiguous: null,
+      });
+    });
+
+    it('serie sin tienda reclamable (entidad solo suya, sin facturas de otra tienda): se sella', async () => {
+      const { run, client } = find([series({ id: 4, store_id: null })], scopeOf({ store_id: 10 }));
+      await expect(run()).resolves.toEqual({
+        row: expect.objectContaining({ id: 4 }),
+        seal: true,
+        ambiguous: null,
+      });
+      expect(client.invoices.findFirst).toHaveBeenCalledWith({
+        where: { resolution_id: 4, store_id: { not: 10 } },
+        select: { id: true },
+      });
+    });
+
+    it('sin tienda pero con otra tienda que la usó: ambigua, no se asigna', async () => {
+      const { run } = find([series({ id: 4, store_id: null })], scopeOf(), { id: 99 });
+      await expect(run()).resolves.toEqual({
+        row: null,
+        seal: false,
+        ambiguous: expect.objectContaining({ id: 4 }),
+      });
+    });
+
+    it('sin tienda y entidad compartida (ORGANIZATION con varias tiendas): ambigua sin ni mirar las facturas', async () => {
+      const { run, client } = find(
+        [series({ id: 4, store_id: null })],
+        scopeOf({ organization_entity: true, sole_store_of_entity: false }),
+      );
+      await expect(run()).resolves.toEqual(
+        expect.objectContaining({ row: null, ambiguous: expect.objectContaining({ id: 4 }) }),
+      );
+      expect(client.invoices.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('una sin tienda pero asignada a otra tienda por la tabla puente no es «sin dueño»', async () => {
+      const { run } = find(
+        [series({ id: 5, store_id: null, establishments: [{ store_id: 11 }] })],
+        scopeOf({ store_id: 10 }),
+      );
+      await expect(run()).resolves.toEqual({ row: null, seal: false, ambiguous: null });
+    });
+  });
+
+  describe('findStoreDormantInternalSeries', () => {
+    it('nunca devuelve la dormida de OTRA tienda', async () => {
+      const { table } = createTable([
+        series({ id: 1, store_id: 11, is_active: false }),
+      ]);
+      await expect(
+        findStoreDormantInternalSeries(
+          { invoice_resolutions: table, invoices: { findFirst: jest.fn() } },
+          { accounting_entity_id: 5, document_type: 'credit_note', scope: scopeOf({ store_id: 10 }) },
+        ),
+      ).resolves.toEqual({ row: null, seal: false, ambiguous: null });
+      expect(table.findFirst.mock.calls[0][0].where).toEqual(
+        expect.objectContaining({ ...storeOwnershipCondition(10), archived_at: null }),
+      );
+      expect(table.findFirst.mock.calls[1][0].where).toEqual(
+        expect.objectContaining(LEGACY_UNOWNED_CONDITION),
+      );
+    });
+
+    it('reactiva la propia aunque esté inactiva y prefiere la activa vencida', async () => {
+      const { table } = createTable([
+        series({ id: 1, store_id: 10, is_active: false, created_at: 200 }),
+        series({ id: 2, store_id: 10, is_active: true, created_at: 100 }),
+      ]);
+      const pick = await findStoreDormantInternalSeries(
+        { invoice_resolutions: table },
+        { accounting_entity_id: 5, document_type: 'credit_note', scope: scopeOf({ store_id: 10 }) },
+      );
+      expect(pick.row.id).toBe(2);
+      expect(pick.seal).toBe(false);
+    });
   });
 });

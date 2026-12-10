@@ -4,6 +4,7 @@ import {
   INTERNAL_SERIES_INITIAL_RANGE,
   INTERNAL_SERIES_VALIDITY_YEARS,
 } from './invoice-number-generator';
+import { storeOwnershipCondition } from './resolution-selection.util';
 
 /**
  * ClTec de 40 hexadecimales, la forma que emite la DIAN. Es load-bearing en los
@@ -101,10 +102,15 @@ describe('InvoiceNumberGenerator', () => {
         where: expect.objectContaining({
           accounting_entity_id: 77,
           document_type: 'sales_invoice',
-          establishments: { some: { store_id: 12 } },
+          // Suya por `store_id` o por asignación (tabla puente).
+          ...storeOwnershipCondition(12),
         }),
         orderBy: { created_at: 'desc' },
       });
+      expect(tx.$executeRawUnsafe).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        'invoice_resolution:77:sales_invoice:store:12',
+      );
     });
 
     it('P2-1 · dos tiendas con resoluciones distintas numeran cada una con la suya, sin cruzar consecutivos', async () => {
@@ -123,7 +129,9 @@ describe('InvoiceNumberGenerator', () => {
         ...orgEntity(),
         invoice_resolutions: {
           findFirst: jest.fn(async ({ where }: any) => {
-            const store_id = where.establishments?.some?.store_id;
+            // Solo la consulta de series PROPIAS (OR por tienda); la de series
+            // sin tienda no encuentra nada aquí.
+            const store_id = where.OR?.[0]?.store_id;
             const row = rows.find((r) => r.store_ids.includes(store_id));
             return row ? pick(row.id) : null;
           }),
@@ -154,6 +162,14 @@ describe('InvoiceNumberGenerator', () => {
       expect(issued).toEqual(['FN5', 'FS501', 'FN6', 'FS502', 'FS503']);
       expect(parallel.map((r) => r.invoice_number)).toEqual(['FN7', 'FS504']);
       expect(rows.map((r) => r.current_number)).toEqual([7, 504]);
+      // Cada tienda serializa con SU llave: no se bloquean entre sí.
+      const lock_keys = tx.$executeRawUnsafe.mock.calls.map((c: any[]) => c[1]);
+      expect(lock_keys).toEqual(
+        expect.arrayContaining([
+          'invoice_resolution:77:sales_invoice:store:11',
+          'invoice_resolution:77:sales_invoice:store:12',
+        ]),
+      );
       expect(
         tx.invoice_resolutions.updateMany.mock.calls.every(
           ([args]: any) => [31, 32].includes(args.where.id),
@@ -207,7 +223,11 @@ describe('InvoiceNumberGenerator', () => {
         expect(details.pending).toEqual([
           expect.objectContaining({ code: 'establishment.resolution', link }),
         ]);
-        expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledTimes(1);
+        // Propias y sin dueño; sin ninguna, no se fabrica ni se toma la de otra tienda.
+        expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledTimes(2);
+        expect(tx.invoice_resolutions.findFirst.mock.calls[0][0].where).toEqual(
+          expect.objectContaining(storeOwnershipCondition(12)),
+        );
         expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
         expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
         expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
@@ -234,15 +254,36 @@ describe('InvoiceNumberGenerator', () => {
 
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_002');
       expect(error.getResponse().message).toContain('(sin tienda)');
-      expect(tx.invoice_resolutions.findFirst.mock.calls[0][0].where).toEqual(
-        expect.objectContaining({
-          establishments: { some: { id: { lt: 0 } } },
-        }),
-      );
+      // Sin tienda atribuible no se consulta ninguna serie.
+      expect(tx.invoice_resolutions.findFirst).not.toHaveBeenCalled();
       expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
     });
 
-    it('las notas siguen numerando con la serie interna de la entidad', async () => {
+    it('una nota sin tienda en una entidad de organización tampoco numera ni abre serie', async () => {
+      const { service, tx } = createService({
+        ...orgEntity(),
+        invoice_resolutions: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          updateMany: jest.fn(),
+          create: jest.fn(),
+          findUnique: jest.fn(),
+        },
+      });
+
+      await expect(
+        service.generateNextNumber({
+          organization_id: 1,
+          accounting_entity_id: 77,
+          document_type: 'credit_note',
+        }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_ESTABLISHMENT_002',
+      });
+      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+      expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('las notas también numeran SOLO con la serie de la tienda que emite (POR TIENDA)', async () => {
       const { service, tx } = createService(orgEntity());
 
       await service.generateNextNumber({
@@ -253,11 +294,20 @@ describe('InvoiceNumberGenerator', () => {
       });
 
       const where = tx.invoice_resolutions.findFirst.mock.calls[0][0].where;
-      expect(where).not.toHaveProperty('establishments');
-      expect(tx.accounting_entities.findUnique).not.toHaveBeenCalled();
+      expect(where).toEqual(
+        expect.objectContaining({
+          accounting_entity_id: 77,
+          document_type: 'credit_note',
+          ...storeOwnershipCondition(12),
+        }),
+      );
+      expect(tx.$executeRawUnsafe).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        'invoice_resolution:77:credit_note:store:12',
+      );
     });
 
-    it('en modo STORE la selección no cambia', async () => {
+    it('en modo STORE la selección también es de la tienda que emite', async () => {
       const { service, tx } = createService();
 
       await service.generateNextNumber({
@@ -268,7 +318,9 @@ describe('InvoiceNumberGenerator', () => {
       });
 
       const where = tx.invoice_resolutions.findFirst.mock.calls[0][0].where;
-      expect(where).not.toHaveProperty('establishments');
+      expect(where).toEqual(
+        expect.objectContaining(storeOwnershipCondition(12)),
+      );
     });
   });
 
@@ -286,13 +338,15 @@ describe('InvoiceNumberGenerator', () => {
     expect(fiscalScope.resolveAccountingEntityForFiscal).not.toHaveBeenCalled();
     expect(tx.$executeRawUnsafe).toHaveBeenCalledWith(
       'SELECT pg_advisory_xact_lock(hashtext($1))',
-      'invoice_resolution:77:support_document',
+      // Por (entidad, tipo, TIENDA): la tienda de la entidad STORE es la 5.
+      'invoice_resolution:77:support_document:store:5',
     );
     expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledWith({
       where: expect.objectContaining({
         accounting_entity_id: 77,
         document_type: 'support_document',
         is_active: true,
+        ...storeOwnershipCondition(5),
       }),
       orderBy: { created_at: 'desc' },
     });
@@ -595,11 +649,20 @@ describe('InvoiceNumberGenerator', () => {
           // Sin ClTec: el CUDE de una nota se firma con el Software-PIN, y una
           // clave aquí haría que `invoice-flow` inyectara la equivocada.
           technical_key: null,
-          // A la entidad contable, no a una tienda: la búsqueda de consecutivo
-          // no filtra por tienda, y sellarlo daría un `NC1` por tienda.
-          store_id: null,
+          // SIEMPRE de la tienda que emite (la de la entidad STORE): nunca NULL,
+          // la serie sin dueño es la que dos tiendas acabaron compartiendo.
+          store_id: 5,
         }),
       });
+      // Abrir serie nueva toma además el candado de la entidad (prefijo sin carrera).
+      expect(tx.$executeRawUnsafe).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        'invoice_resolution:77:credit_note:store:5',
+      );
+      expect(tx.$executeRawUnsafe).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        'invoice_resolution:77:credit_note',
+      );
     });
 
     it.each([
@@ -662,8 +725,10 @@ describe('InvoiceNumberGenerator', () => {
         is_active: false,
       };
       const invoice_resolutions = {
+        // activa propia, activa sin dueño, dormida PROPIA.
         findFirst: jest
           .fn()
+          .mockResolvedValueOnce(null)
           .mockResolvedValueOnce(null)
           .mockResolvedValueOnce(dormant),
         create: jest.fn(),
@@ -737,11 +802,17 @@ describe('InvoiceNumberGenerator', () => {
       });
 
       const calls = tx.invoice_resolutions.findFirst.mock.calls;
-      // 1ª = activa, 2ª = dormida.
-      expect(calls[1][0].orderBy).toEqual([
-        { is_active: 'desc' },
-        { created_at: 'desc' },
-      ]);
+      // 1ª-2ª = activa (propia, sin dueño), 3ª-4ª = dormida (propia, sin dueño).
+      for (const i of [2, 3]) {
+        expect(calls[i][0].orderBy).toEqual([
+          { is_active: 'desc' },
+          { created_at: 'desc' },
+        ]);
+      }
+      // La dormida se busca SOLO entre las series de la tienda.
+      expect(calls[2][0].where).toEqual(
+        expect.objectContaining(storeOwnershipCondition(5)),
+      );
     });
 
     it('la búsqueda de la dormida excluye las series archivadas (no se reactivan)', async () => {
@@ -757,10 +828,11 @@ describe('InvoiceNumberGenerator', () => {
       const wheres = tx.invoice_resolutions.findFirst.mock.calls.map(
         (c: any[]) => c[0].where,
       );
-      // activa (1ª) y dormida (2ª) filtran archivado; la del prefijo no.
-      expect(wheres[0]).toHaveProperty('archived_at', null);
-      expect(wheres[1]).toHaveProperty('archived_at', null);
-      expect(wheres[2]).not.toHaveProperty('archived_at');
+      // activas (1ª-2ª) y dormidas (3ª-4ª) filtran archivado; la del prefijo no.
+      for (const i of [0, 1, 2, 3]) {
+        expect(wheres[i]).toHaveProperty('archived_at', null);
+      }
+      expect(wheres[4]).not.toHaveProperty('archived_at');
       expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
     });
 
@@ -768,8 +840,10 @@ describe('InvoiceNumberGenerator', () => {
       const invoice_resolutions = {
         findFirst: jest
           .fn()
-          .mockResolvedValueOnce(null) // activa
-          .mockResolvedValueOnce(null) // dormida (excluye archivadas)
+          .mockResolvedValueOnce(null) // activa propia
+          .mockResolvedValueOnce(null) // activa sin dueño
+          .mockResolvedValueOnce(null) // dormida propia (excluye archivadas)
+          .mockResolvedValueOnce(null) // dormida sin dueño
           .mockResolvedValueOnce({ id: 55, archived_at: new Date() }), // prefijo ocupado
         create: jest.fn(),
         update: jest.fn(),
@@ -790,7 +864,7 @@ describe('InvoiceNumberGenerator', () => {
 
       expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
       expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
-      expect(tx.invoice_resolutions.findFirst.mock.calls[2][0].where).toEqual({
+      expect(tx.invoice_resolutions.findFirst.mock.calls[4][0].where).toEqual({
         accounting_entity_id: 77,
         document_type: 'credit_note',
         prefix: 'NCVS',
@@ -866,9 +940,10 @@ describe('InvoiceNumberGenerator', () => {
         technical_key: null,
       };
       const invoice_resolutions = {
-        // Vacío en la búsqueda con filtros; presente en la de reutilización.
+        // Vacío en las dos búsquedas de activas; presente en la dormida propia.
         findFirst: jest
           .fn()
+          .mockResolvedValueOnce(null)
           .mockResolvedValueOnce(null)
           .mockResolvedValueOnce(dormant),
         create: jest.fn(),
@@ -1002,6 +1077,298 @@ describe('InvoiceNumberGenerator', () => {
 
       expect(error.errorCode).toBe('FISCAL_RESOLUTION_EXHAUSTED');
       expect(error.getResponse().details).toMatchObject({ range_to: 2000 });
+    });
+  });
+
+  /**
+   * POR TIENDA (regla de Rafael): «Aunque sean por org, la debe usar por
+   * tienda». Base en memoria que respeta el `where` por tienda, para que un
+   * cruce entre tiendas se vea en los números y no solo en la forma de la query.
+   */
+  describe('numeración por tienda', () => {
+    const matchesWhere = (r: any, where: any): boolean => {
+      if (where.accounting_entity_id !== undefined && r.accounting_entity_id !== where.accounting_entity_id) return false;
+      if (where.document_type && r.document_type !== where.document_type) return false;
+      if (where.prefix !== undefined && r.prefix !== where.prefix) return false;
+      if (where.is_active !== undefined && r.is_active !== where.is_active) return false;
+      if ('archived_at' in where && (r.archived_at ?? null) !== where.archived_at) return false;
+      if (where.OR) {
+        if (r.store_id !== where.OR[0].store_id) return false;
+      } else if (where.store_id === null && r.store_id !== null) {
+        return false;
+      }
+      return true;
+    };
+
+    const memory = (initial: any[], entities: Record<number, any>, stores_count = 2) => {
+      const rows = initial.map((r) => ({
+        range_from: 1,
+        range_to: 10_000_000,
+        technical_key: null,
+        archived_at: null,
+        is_active: true,
+        ...r,
+      }));
+      let seq = 500;
+      const pick = (id: number) => ({ ...rows.find((r) => r.id === id)! });
+      const invoice_resolutions = {
+        findFirst: jest.fn(async ({ where }: any) => {
+          const row = rows.find((r) => matchesWhere(r, where));
+          return row ? { ...row } : null;
+        }),
+        findMany: jest.fn(async ({ where }: any) =>
+          rows.filter((r) => matchesWhere(r, where)).map((r) => ({ ...r })),
+        ),
+        create: jest.fn(async ({ data }: any) => {
+          const row = { id: ++seq, archived_at: null, ...data };
+          rows.push(row);
+          return { ...row };
+        }),
+        update: jest.fn(async ({ where, data }: any) => {
+          Object.assign(rows.find((r) => r.id === where.id)!, data);
+          return pick(where.id);
+        }),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const row = rows.find((r) => r.id === where.id)!;
+          if (!(row.current_number < where.current_number.lt)) return { count: 0 };
+          row.current_number = data.current_number;
+          return { count: 1 };
+        }),
+        findUnique: jest.fn(async ({ where }: any) => pick(where.id)),
+      };
+      return {
+        rows,
+        overrides: {
+          invoice_resolutions,
+          accounting_entities: {
+            findUnique: jest.fn(async ({ where }: any) => entities[where.id]),
+          },
+          stores: {
+            count: jest.fn().mockResolvedValue(stores_count),
+            findUnique: jest.fn().mockResolvedValue({ name: 'Tienda' }),
+          },
+          invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+        },
+      };
+    };
+
+    it('Kava 11 · dos tiendas STORE con el mismo prefijo NCVS numeran cada una con SU serie', async () => {
+      const { rows, overrides } = memory(
+        [
+          { id: 38, accounting_entity_id: 108, store_id: 122, document_type: 'credit_note', prefix: 'NCVS', current_number: 4 },
+          { id: 44, accounting_entity_id: 115, store_id: 138, document_type: 'credit_note', prefix: 'NCVS', current_number: 5 },
+        ],
+        {
+          108: { fiscal_scope: 'STORE', store_id: 122 },
+          115: { fiscal_scope: 'STORE', store_id: 138 },
+        },
+      );
+      const { service, tx } = createService(overrides);
+      const emit = (accounting_entity_id: number, store_id: number) =>
+        service.generateNextNumber({
+          organization_id: 1,
+          accounting_entity_id,
+          store_id,
+          document_type: 'credit_note',
+        });
+
+      await expect(emit(108, 122)).resolves.toEqual({ invoice_number: 'NCVS5', resolution_id: 38 });
+      await expect(emit(115, 138)).resolves.toEqual({ invoice_number: 'NCVS6', resolution_id: 44 });
+      await expect(emit(108, 122)).resolves.toEqual({ invoice_number: 'NCVS6', resolution_id: 38 });
+
+      expect(rows.map((r) => r.current_number)).toEqual([6, 6]);
+      // Ninguna consulta de selección salió sin el filtro de la tienda que emite.
+      const owned = tx.invoice_resolutions.findFirst.mock.calls
+        .map((c: any[]) => c[0].where)
+        .filter((w: any) => w.OR);
+      expect(owned.map((w: any) => [w.accounting_entity_id, w.OR[0].store_id])).toEqual([
+        [108, 122],
+        [115, 138],
+        [108, 122],
+      ]);
+      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+      expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+      expect(tx.$executeRawUnsafe).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        'invoice_resolution:115:credit_note:store:138',
+      );
+    });
+
+    it('ORGANIZATION · la segunda tienda recibe un prefijo derivado y nunca repite el consecutivo de la primera', async () => {
+      const { rows, overrides } = memory([], {
+        77: { fiscal_scope: 'ORGANIZATION', store_id: null, organization_id: 9 },
+      });
+      const { service, tx } = createService(overrides);
+      const emit = (store_id: number) =>
+        service.generateNextNumber({
+          organization_id: 9,
+          accounting_entity_id: 77,
+          store_id,
+          document_type: 'credit_note',
+        });
+
+      // Tienda A (10) abre la serie por defecto.
+      await expect(emit(10)).resolves.toMatchObject({ invoice_number: 'NCVS1' });
+      expect(tx.invoice_resolutions.create.mock.calls[0][0].data).toEqual(
+        expect.objectContaining({ prefix: 'NCVS', store_id: 10, accounting_entity_id: 77 }),
+      );
+
+      // Tienda B (138 → base36 «3U»): el NCVS ya está tomado en la entidad.
+      const b = await emit(138);
+      expect(b.invoice_number).toBe('NC3U1');
+      expect(tx.invoice_resolutions.create).toHaveBeenCalledTimes(2);
+      expect(tx.invoice_resolutions.create.mock.calls[1][0].data).toEqual(
+        expect.objectContaining({
+          prefix: 'NC3U',
+          resolution_number: 'INTERNA-NC3U',
+          store_id: 138,
+          accounting_entity_id: 77,
+        }),
+      );
+
+      // Siguientes: cada una con la suya, sin abrir más series.
+      await expect(emit(138)).resolves.toMatchObject({ invoice_number: 'NC3U2' });
+      await expect(emit(10)).resolves.toMatchObject({ invoice_number: 'NCVS2' });
+      expect(tx.invoice_resolutions.create).toHaveBeenCalledTimes(2);
+      expect(rows.map((r) => [r.prefix, r.store_id, r.current_number])).toEqual([
+        ['NCVS', 10, 2],
+        ['NC3U', 138, 2],
+      ]);
+    });
+
+    describe('serie vieja sin tienda (store_id NULL)', () => {
+      const legacy = {
+        id: 9,
+        accounting_entity_id: 77,
+        store_id: null,
+        document_type: 'credit_note',
+        prefix: 'NCVS',
+        current_number: 3,
+      };
+
+      it('reclamable (entidad solo de la tienda, nadie más la usó): se sella a la tienda y numera', async () => {
+        const { rows, overrides } = memory([legacy], {
+          77: { fiscal_scope: 'STORE', store_id: 5 },
+        });
+        const { service, tx } = createService(overrides);
+
+        await expect(
+          service.generateNextNumber({
+            organization_id: 1,
+            accounting_entity_id: 77,
+            store_id: 5,
+            document_type: 'credit_note',
+          }),
+        ).resolves.toEqual({ invoice_number: 'NCVS4', resolution_id: 9 });
+
+        expect(tx.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+        expect(tx.invoice_resolutions.update).toHaveBeenCalledWith({
+          where: { id: 9 },
+          data: { store_id: 5 },
+        });
+        expect(tx.invoices.findFirst).toHaveBeenCalledWith({
+          where: { resolution_id: 9, store_id: { not: 5 } },
+          select: { id: true },
+        });
+        expect(rows[0].store_id).toBe(5);
+        expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+      });
+
+      it('ambigua en ORGANIZATION con 2 tiendas: FISCAL_RESOLUTION_MISSING, no se sella ni se numera', async () => {
+        const { overrides } = memory([legacy], {
+          77: { fiscal_scope: 'ORGANIZATION', store_id: null, organization_id: 9 },
+        }, 2);
+        const { service, tx } = createService(overrides);
+
+        await expect(
+          service.generateNextNumber({
+            organization_id: 9,
+            accounting_entity_id: 77,
+            store_id: 10,
+            document_type: 'credit_note',
+          }),
+        ).rejects.toMatchObject({ errorCode: 'FISCAL_RESOLUTION_MISSING' });
+
+        expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+        expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+        expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+      });
+
+      it('ambigua cuando una factura de OTRA tienda ya la usó: FISCAL_RESOLUTION_MISSING', async () => {
+        const { overrides } = memory([legacy], {
+          77: { fiscal_scope: 'STORE', store_id: 5 },
+        });
+        overrides.invoices.findFirst.mockResolvedValue({ id: 321 });
+        const { service, tx } = createService(overrides);
+
+        await expect(
+          service.generateNextNumber({
+            organization_id: 1,
+            accounting_entity_id: 77,
+            store_id: 5,
+            document_type: 'credit_note',
+          }),
+        ).rejects.toMatchObject({ errorCode: 'FISCAL_RESOLUTION_MISSING' });
+
+        expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+        expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+        expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+      });
+    });
+
+    it('la serie dormida de OTRA tienda no se reactiva: se abre una nueva para esta tienda', async () => {
+      const { rows, overrides } = memory(
+        [
+          // Inactiva y de la tienda 10; la tienda 138 emite.
+          { id: 7, accounting_entity_id: 77, store_id: 10, document_type: 'credit_note', prefix: 'NCVS', current_number: 41, is_active: false },
+        ],
+        { 77: { fiscal_scope: 'ORGANIZATION', store_id: null, organization_id: 9 } },
+      );
+      const { service, tx } = createService(overrides);
+
+      await expect(
+        service.generateNextNumber({
+          organization_id: 9,
+          accounting_entity_id: 77,
+          store_id: 138,
+          document_type: 'credit_note',
+        }),
+      ).resolves.toMatchObject({ invoice_number: 'NC3U1' });
+
+      expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+      expect(tx.invoice_resolutions.create.mock.calls[0][0].data).toEqual(
+        expect.objectContaining({ store_id: 138, prefix: 'NC3U' }),
+      );
+      // La de la tienda 10 queda intacta.
+      expect(rows[0]).toMatchObject({ id: 7, is_active: false, current_number: 41 });
+      // La búsqueda de dormidas fue siempre por la tienda que emite.
+      const dormant_calls = tx.invoice_resolutions.findFirst.mock.calls
+        .map((c: any[]) => c[0].where)
+        .filter((w: any) => !('is_active' in w) && 'archived_at' in w && w.OR);
+      expect(dormant_calls).toHaveLength(1);
+      expect(dormant_calls[0].OR).toEqual(storeOwnershipCondition(138).OR);
+    });
+
+    it('la dormida PROPIA sí se reactiva y no abre otra serie', async () => {
+      const { overrides } = memory(
+        [{ id: 7, accounting_entity_id: 77, store_id: 138, document_type: 'credit_note', prefix: 'NC3U', current_number: 41, is_active: false }],
+        { 77: { fiscal_scope: 'ORGANIZATION', store_id: null, organization_id: 9 } },
+      );
+      const { service, tx } = createService(overrides);
+
+      await expect(
+        service.generateNextNumber({
+          organization_id: 9,
+          accounting_entity_id: 77,
+          store_id: 138,
+          document_type: 'credit_note',
+        }),
+      ).resolves.toEqual({ invoice_number: 'NC3U42', resolution_id: 7 });
+      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+      expect(tx.invoice_resolutions.update).toHaveBeenCalledWith({
+        where: { id: 7 },
+        data: expect.objectContaining({ is_active: true }),
+      });
     });
   });
 });

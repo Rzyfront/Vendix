@@ -9,9 +9,12 @@ import {
 } from '../fiscal-document-requirements';
 import { buildInternalSeriesDefaults } from './invoice-number-generator';
 import {
+  ACTIVE_RESOLUTION_ORDER_BY,
+  activeResolutionWhere,
   findActiveResolution,
   isSingleActiveDocumentType,
   lockResolutionSeries,
+  storeOwnershipCondition,
 } from './resolution-selection.util';
 
 /**
@@ -40,6 +43,8 @@ export interface ArchivableResolution {
   document_type: FiscalDocumentType | string;
   is_active: boolean;
   archived_at: Date | null;
+  /** Tienda dueña de la serie (`null` en filas viejas o de la plataforma). */
+  store_id?: number | null;
 }
 
 /**
@@ -128,11 +133,27 @@ export async function assertResolutionArchivable(
 
   // e. Serie de notas en uso: exige una serie de reemplazo.
   if (isSingleActiveDocumentType(document_type)) {
-    const in_use = await findActiveResolution(client, {
-      accounting_entity_id,
-      document_type,
-      now: opts.now,
-    });
+    // POR TIENDA: «en uso» y «otra activa» se miden entre las series de la
+    // tienda dueña; la serie de otra tienda no reemplaza a esta.
+    const store_id = resolution.store_id ?? null;
+    const in_use =
+      store_id != null
+        ? await client.invoice_resolutions.findFirst({
+            where: {
+              ...activeResolutionWhere({
+                accounting_entity_id,
+                document_type,
+                now: opts.now,
+              }),
+              ...storeOwnershipCondition(store_id),
+            },
+            orderBy: ACTIVE_RESOLUTION_ORDER_BY,
+          })
+        : await findActiveResolution(client, {
+            accounting_entity_id,
+            document_type,
+            now: opts.now,
+          });
     if (in_use?.id === id) {
       const other_active: number = await client.invoice_resolutions.count({
         where: {
@@ -141,6 +162,7 @@ export async function assertResolutionArchivable(
           is_active: true,
           archived_at: null,
           id: { not: id },
+          ...(store_id != null ? storeOwnershipCondition(store_id) : {}),
         },
       });
       if (other_active === 0) {
@@ -178,7 +200,11 @@ export async function archiveResolutionInTx(
   const { accounting_entity_id } = params.resolution;
   const document_type = params.resolution.document_type as FiscalDocumentType;
 
-  await lockResolutionSeries(tx, { accounting_entity_id, document_type });
+  await lockResolutionSeries(tx, {
+    accounting_entity_id,
+    document_type,
+    store_id: params.resolution.store_id ?? null,
+  });
 
   // Relee dentro del lock: la fila recibida pudo quedar obsoleta.
   const fresh = await tx.invoice_resolutions.findUnique({
@@ -247,7 +273,8 @@ export async function archiveResolutionInTx(
     replacement = await tx.invoice_resolutions.create({
       data: {
         organization_id,
-        store_id: null,
+        // POR TIENDA: el reemplazo es de la misma tienda que la serie archivada.
+        store_id: fresh.store_id ?? null,
         accounting_entity_id,
         document_type,
         resolution_number: defaults.resolution_number,

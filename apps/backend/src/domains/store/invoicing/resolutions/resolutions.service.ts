@@ -25,6 +25,7 @@ import {
   deactivateOtherActiveSeries,
   isSingleActiveDocumentType,
   lockResolutionSeries,
+  storeOwnershipCondition,
 } from '../utils/resolution-selection.util';
 import { buildResolutionsInUse } from '../utils/resolutions-in-use.util';
 import {
@@ -33,10 +34,7 @@ import {
   validateEstablishmentAssignment,
   withEstablishments,
 } from '../utils/establishment-assignment.util';
-import {
-  ESTABLISHMENT_DOCUMENT_TYPES,
-  isOrganizationFiscalEntity,
-} from '../utils/establishment-resolution.util';
+import { isOrganizationFiscalEntity } from '../utils/establishment-resolution.util';
 import { archiveResolutionInTx } from '../utils/resolution-archive.util';
 import { ArchiveResolutionDto } from './dto/archive-resolution.dto';
 import {
@@ -119,20 +117,15 @@ export class ResolutionsService {
   }
 
   /**
-   * F8 · Tienda bajo modo ORGANIZATION: de las resoluciones con numeración
-   * DIAN ve solo las asignadas a ella (las series de notas siguen siendo de
-   * la entidad y las ve todas). `{}` en modo STORE.
+   * POR TIENDA · Tienda bajo modo ORGANIZATION: ve solo SUS numeraciones (por
+   * `store_id` o asignación), de todo tipo, notas incluidas. `{}` en modo
+   * STORE, donde la entidad ya es solo de la tienda.
    */
   private async organizationModeVisibility(): Promise<Record<string, unknown>> {
     const context = this.getContext();
     if (context.store_id == null) return {};
     if (!(await this.isOrganizationMode())) return {};
-    return {
-      OR: [
-        { document_type: { notIn: [...ESTABLISHMENT_DOCUMENT_TYPES] } },
-        { establishments: { some: { store_id: context.store_id } } },
-      ],
-    };
+    return storeOwnershipCondition(context.store_id);
   }
 
   /** ¿La entidad que numera para el contexto es la de la organización? */
@@ -252,6 +245,15 @@ export class ResolutionsService {
     this.assertValidityWindow(valid_from, valid_to);
 
     const context = this.getContext();
+    // POR TIENDA: la numeración nace de la tienda del contexto. Sin tienda no
+    // hay a quién dársela, y una numeración sin tienda la terminan usando
+    // varias (el caso Kava 11).
+    if (context.store_id == null) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+        'Esta numeración no tiene tienda: cada numeración pertenece a una sola tienda. Créala desde la tienda que la va a usar.',
+      );
+    }
     const accounting_entity =
       await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id: context.organization_id!,
@@ -318,6 +320,7 @@ export class ResolutionsService {
           await lockResolutionSeries(tx, {
             accounting_entity_id: accounting_entity.id,
             document_type,
+            store_id: context.store_id,
           });
         }
         // Guarda entre cuentas: mismo NIT emisor + prefijo + tipo con rango solapado.
@@ -360,6 +363,9 @@ export class ResolutionsService {
               accounting_entity_id: accounting_entity.id,
               document_type,
               keep_id: resolution.id,
+              store_id: context.store_id,
+              entity_owned_by_store:
+                accounting_entity.store_id === context.store_id,
             })
           : [];
         // Recién creada no tiene tiendas: solo se escribe si se pidieron.
@@ -612,6 +618,7 @@ export class ResolutionsService {
           await lockResolutionSeries(tx, {
             accounting_entity_id: current.accounting_entity_id,
             document_type: next_document_type,
+            store_id: current.store_id ?? null,
           });
         }
         if (
@@ -652,6 +659,8 @@ export class ResolutionsService {
               accounting_entity_id: current.accounting_entity_id,
               document_type: next_document_type,
               keep_id: id,
+              store_id: current.store_id ?? null,
+              entity_owned_by_store: !(await this.isOrganizationMode()),
             })
           : [];
         return { updated, deactivated_resolution_ids };

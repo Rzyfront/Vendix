@@ -1,4 +1,5 @@
 import { InvoicingService } from './invoicing.service';
+import { storeOwnershipCondition } from './utils/resolution-selection.util';
 
 /**
  * `validate-draft` tiene que dar EL MISMO veredicto que daría «Crear factura»,
@@ -17,17 +18,22 @@ import { InvoicingService } from './invoicing.service';
 describe('InvoicingService.peekResolutionForDraft — serie interna proyectada', () => {
   const buildService = (
     findFirst: jest.Mock,
-    entity: { fiscal_scope: string; store_id: number | null } = {
+    entity: {
+      fiscal_scope: string;
+      store_id: number | null;
+      organization_id?: number;
+    } = {
       fiscal_scope: 'STORE',
       store_id: 9,
     },
+    findMany: jest.Mock = jest.fn().mockResolvedValue([]),
   ) => {
     const service = Object.create(
       InvoicingService.prototype,
     ) as InvoicingService;
     (service as any).prisma = {
       withoutScope: () => ({
-        invoice_resolutions: { findFirst },
+        invoice_resolutions: { findFirst, findMany },
         accounting_entities: { findUnique: jest.fn().mockResolvedValue(entity) },
         stores: {
           findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sur' }),
@@ -110,10 +116,11 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
       technical_key: null,
       technical_key_encrypted: null,
     };
-    // 1.ª llamada: la búsqueda de resolución VIGENTE, que no la encuentra
-    // porque está inactiva y vencida. 2.ª: la búsqueda de la dormida.
+    // Vigente propia y vigente sin dueño: no la encuentran porque está inactiva
+    // y vencida. 3.ª: la búsqueda de la dormida PROPIA de la tienda.
     const findFirst = jest
       .fn()
+      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(dormant);
     const service = buildService(findFirst);
@@ -129,6 +136,10 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
     expect(result.projected_number).toBe('NAS38');
     // La vigencia se proyecta renovada, que es lo que el generador escribiría.
     expect(result.resolution.valid_to.getTime()).toBeGreaterThan(Date.now());
+    // Solo se mira entre las series de la tienda que emite (la 9 de la entidad).
+    expect(findFirst.mock.calls[2][0].where).toEqual(
+      expect.objectContaining(storeOwnershipCondition(9)),
+    );
   });
 
   it('NO inventa serie para un tipo cuyo rango autoriza la DIAN', async () => {
@@ -141,8 +152,9 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
     expect(result.resolution).toBeNull();
     expect(result.projected_number).toBe('');
     expect(result.resolution_secret).toBeNull();
-    // Y no se malgasta la consulta de la serie dormida.
-    expect(findFirst).toHaveBeenCalledTimes(1);
+    // Y no se malgasta la consulta de la serie dormida: solo las dos de
+    // selección (series de la tienda y series sin dueño).
+    expect(findFirst).toHaveBeenCalledTimes(2);
   });
 
   it('NO fabrica serie cuando el DTO nombró una resolución que no apareció', async () => {
@@ -154,7 +166,7 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
     // El problema es ESA fila —borrada, inactiva o vencida—, no la ausencia de
     // serie: `provisionInternalSeries` se niega igual.
     expect(result.resolution).toBeNull();
-    expect(findFirst).toHaveBeenCalledTimes(1);
+    expect(findFirst).toHaveBeenCalledTimes(2);
   });
 
   it('F8 · tienda sin resolución asignada en modo ORGANIZATION: la vista previa rechaza igual que la emisión', async () => {
@@ -172,8 +184,38 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
     expect(error.getResponse().message).toContain(
       'Esta tienda (Tienda Sur) no puede emitir «Factura electrónica de venta» porque no tiene una resolución asignada.',
     );
-    expect(findFirst.mock.calls[0][0].where.establishments).toEqual({
-      some: { store_id: 12 },
-    });
+    expect(findFirst.mock.calls[0][0].where.OR).toEqual(
+      storeOwnershipCondition(12).OR,
+    );
+  });
+
+  it('POR TIENDA · la serie proyectada es de la tienda que emite (la vista previa y la emisión coinciden)', async () => {
+    const findFirst = jest.fn().mockResolvedValue(null);
+    const service = buildService(findFirst);
+
+    const result = await peek(service, 77, 'credit_note', undefined, 9);
+
+    expect(result.projected_number).toBe('NCVS1');
+    for (const [args] of findFirst.mock.calls.slice(0, 1)) {
+      expect(args.where.OR).toEqual(storeOwnershipCondition(9).OR);
+    }
+  });
+
+  it('POR TIENDA · ORGANIZATION con NCVS ya tomado por otra tienda: proyecta el prefijo derivado de la tienda', async () => {
+    // Nada activo ni dormido para la tienda 138; el prefijo NCVS lo tiene otra.
+    const findFirst = jest.fn(async ({ where }: any) =>
+      where.prefix === 'NCVS' ? { id: 7 } : null,
+    );
+    const findMany = jest.fn().mockResolvedValue([{ prefix: 'NCVS' }]);
+    const service = buildService(
+      findFirst as any,
+      { fiscal_scope: 'ORGANIZATION', store_id: null },
+      findMany,
+    );
+
+    const result = await peek(service, 77, 'credit_note', undefined, 138);
+
+    expect(result.resolution).toMatchObject({ id: null, prefix: 'NC3U' });
+    expect(result.projected_number).toBe('NC3U1');
   });
 });
