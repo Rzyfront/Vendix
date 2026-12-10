@@ -1,7 +1,8 @@
 import { Component, ViewChild, TemplateRef, afterNextRender, inject, input, output, signal } from '@angular/core';
 import { FormBuilder, FormGroup, Validators, ReactiveFormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
-import { toSignal } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { Actions, ofType } from '@ngrx/effects';
 import { TableColumn } from '../../../../../../shared/components/table/table.component';
 import { ResponsiveDataViewComponent, ItemListCardConfig } from '../../../../../../shared/components/index';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
@@ -11,8 +12,10 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import { AccountCodeSelectComponent } from '../../../products/components/account-code-select.component';
 import {
   createExpenseCategory,
+  createExpenseCategorySuccess,
   deleteExpenseCategory,
   updateExpenseCategory,
+  updateExpenseCategorySuccess,
 } from '../../state/actions/expenses.actions';
 import { selectExpenseCategories, selectExpenseCategoriesLoading } from '../../state/selectors/expenses.selectors';
 import { ExpenseCategory } from '../../interfaces/expense.interface';
@@ -72,6 +75,7 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
                 label="Cuenta contable (opcional)"
                 placeholder="Cuenta de gasto por defecto (mapeo)"
                 ariaLabel="Cuenta contable de la categoría"
+                [allowedPrefixes]="expenseAccountClasses"
                 helperText="Subcuenta de gasto o costo (clase 5, 6 o 7) donde se registran los gastos de esta categoría. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
               ></app-account-code-select>
             </div>
@@ -143,6 +147,10 @@ export class ExpenseCategoriesComponent {
 
   private fb = inject(FormBuilder);
   private store = inject(Store);
+  private actions$ = inject(Actions);
+
+  /** Same rule as the backend (EXPENSE_CATEGORY_ACCOUNT_RULE): classes 5, 6, 7. */
+  readonly expenseAccountClasses: readonly string[] = ['5', '6', '7'];
 
   readonly categories = toSignal(this.store.select(selectExpenseCategories), { initialValue: [] });
   readonly loading = toSignal(this.store.select(selectExpenseCategoriesLoading), { initialValue: false });
@@ -183,6 +191,15 @@ export class ExpenseCategoriesComponent {
   };
 
   constructor() {
+    // Leave edit mode only once the backend accepted the save: a rejected
+    // account (e.g. ACC_ENTITY_ACCOUNT_001) keeps what the user typed.
+    this.actions$
+      .pipe(
+        ofType(createExpenseCategorySuccess, updateExpenseCategorySuccess),
+        takeUntilDestroyed(),
+      )
+      .subscribe(() => this.cancelEdit());
+
     afterNextRender(() => {
       this.columns = [
         ...this.columns,
@@ -205,7 +222,6 @@ export class ExpenseCategoriesComponent {
     } else {
       this.store.dispatch(createExpenseCategory({ category }));
     }
-    this.cancelEdit();
   }
 
   editCategory(row: ExpenseCategory) {

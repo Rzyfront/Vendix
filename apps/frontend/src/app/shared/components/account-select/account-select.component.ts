@@ -364,6 +364,13 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
   readonly storeId = input<number | null>(null);
   /** Hide grouping accounts (the ledger cannot post to them). Default `true`. */
   readonly acceptsEntriesOnly = input<boolean>(true);
+  /**
+   * Only offer accounts whose code starts with one of these prefixes (e.g.
+   * `['5', '6', '7']` for an expense category). Empty = no restriction.
+   * It mirrors the backend rule of the field, so the merchant is not offered
+   * an account that saving would reject.
+   */
+  readonly allowedPrefixes = input<readonly string[]>([]);
 
   // Signal UI state (zoneless-safe: every field the template reads is a signal)
   readonly query = signal<string>('');
@@ -406,7 +413,7 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
       )
       .subscribe((res) => {
         this.isLoading.set(false);
-        this.results.set(res.items);
+        this.results.set(this.onlyAllowed(res.items));
         this.total.set(res.total);
         this.hasMore.set(res.hasMore);
       });
@@ -501,7 +508,7 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
       )
       .subscribe((res) => {
         this.isLoading.set(false);
-        this.results.set(res.items);
+        this.results.set(this.onlyAllowed(res.items));
         this.total.set(res.total);
         this.hasMore.set(res.hasMore);
       });
@@ -529,6 +536,12 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
     this.results.set([]);
     this.onChange(null);
     this.onTouched();
+  }
+
+  private onlyAllowed(items: ChartAccountOption[]): ChartAccountOption[] {
+    const prefixes = this.allowedPrefixes();
+    if (prefixes.length === 0) return items;
+    return items.filter((a) => prefixes.some((p) => a.code.startsWith(p)));
   }
 
   private lookupOptions(term: string): ChartAccountLookupOptions {
