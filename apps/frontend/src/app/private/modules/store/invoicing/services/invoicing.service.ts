@@ -83,6 +83,42 @@ export interface HolderCheckResult {
   cf_overridable: boolean;
 }
 
+export type RecycledNumberReason =
+  | 'document_creation_failed'
+  | 'draft_deleted'
+  | 'cancelled_before_send'
+  | 'dian_rejected_voided'
+  | 'discarded_dian_unknown'
+  | 'dian_duplicate_number';
+
+export type RecycledNumberStatus =
+  | 'available'
+  | 'reused'
+  | 'unrecoverable'
+  | 'pending_review'
+  | 'burned';
+
+/** Mirror of `GET store/invoicing/resolutions/recycled-numbers`. */
+export interface RecycledNumber {
+  id: number;
+  resolution_id: number;
+  resolution_prefix: string | null;
+  resolution_number: string | null;
+  document_type: string;
+  invoice_number: string;
+  number: number;
+  reason: RecycledNumberReason;
+  source_document_id: number | null;
+  released_at: string;
+  reused_at: string | null;
+  reused_by_document_id: number | null;
+  /** Who released it: a user (`released_by_user_id`) or the system. */
+  released_by?: 'user' | 'system';
+  released_by_user_id?: number | null;
+  note?: string | null;
+  status: RecycledNumberStatus;
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -380,6 +416,14 @@ export class InvoicingService {
     return this.http.post<ApiResponse<ArchiveResolutionResult>>(
       this.getApiUrl(`resolutions/${id}/archive`),
       replacementPrefix ? { replacement_prefix: replacementPrefix } : {},
+    );
+  }
+
+  /** Read-only list of released (recycled) invoice numbers. */
+  getRecycledNumbers(resolutionId?: number): Observable<ApiResponse<RecycledNumber[]>> {
+    return this.http.get<ApiResponse<RecycledNumber[]>>(
+      this.getApiUrl('resolutions/recycled-numbers'),
+      resolutionId != null ? { params: { resolution_id: String(resolutionId) } } : {},
     );
   }
 

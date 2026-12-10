@@ -24,7 +24,9 @@ import { assertTechnicalKeyShape } from '../utils/technical-key.util';
 import {
   deactivateOtherActiveSeries,
   isSingleActiveDocumentType,
+  lockResolutionForMaintenance,
   lockResolutionSeries,
+  storeOwnershipCondition,
 } from '../utils/resolution-selection.util';
 import { buildResolutionsInUse } from '../utils/resolutions-in-use.util';
 import {
@@ -33,10 +35,7 @@ import {
   validateEstablishmentAssignment,
   withEstablishments,
 } from '../utils/establishment-assignment.util';
-import {
-  ESTABLISHMENT_DOCUMENT_TYPES,
-  isOrganizationFiscalEntity,
-} from '../utils/establishment-resolution.util';
+import { isOrganizationFiscalEntity } from '../utils/establishment-resolution.util';
 import { archiveResolutionInTx } from '../utils/resolution-archive.util';
 import { ArchiveResolutionDto } from './dto/archive-resolution.dto';
 import {
@@ -119,20 +118,15 @@ export class ResolutionsService {
   }
 
   /**
-   * F8 · Tienda bajo modo ORGANIZATION: de las resoluciones con numeración
-   * DIAN ve solo las asignadas a ella (las series de notas siguen siendo de
-   * la entidad y las ve todas). `{}` en modo STORE.
+   * POR TIENDA · Tienda bajo modo ORGANIZATION: ve solo SUS numeraciones (por
+   * `store_id` o asignación), de todo tipo, notas incluidas. `{}` en modo
+   * STORE, donde la entidad ya es solo de la tienda.
    */
   private async organizationModeVisibility(): Promise<Record<string, unknown>> {
     const context = this.getContext();
     if (context.store_id == null) return {};
     if (!(await this.isOrganizationMode())) return {};
-    return {
-      OR: [
-        { document_type: { notIn: [...ESTABLISHMENT_DOCUMENT_TYPES] } },
-        { establishments: { some: { store_id: context.store_id } } },
-      ],
-    };
+    return storeOwnershipCondition(context.store_id);
   }
 
   /** ¿La entidad que numera para el contexto es la de la organización? */
@@ -196,6 +190,71 @@ export class ResolutionsService {
   }
 
   /**
+   * R5e · Números liberados, en revisión y quemados de la tienda (scoped por
+   * tienda y entidad). Estado: `available` (se reutilizará antes de avanzar el
+   * cursor), `reused` (con el documento que lo tomó), `unrecoverable` (su
+   * resolución venció, se archivó o el número quedó fuera de su rango),
+   * `pending_review` (salió hacia la DIAN sin respuesta cierta: revisión
+   * manual) o `burned` (P7: la DIAN ya tiene ese número). Incluye la auditoría:
+   * quién lo liberó (usuario o sistema), cuándo y la nota.
+   */
+  async findRecycledNumbers(resolution_id?: number) {
+    const now = new Date();
+    const rows: any[] = await this.prisma.invoice_number_recycles.findMany({
+      where: resolution_id ? { resolution_id } : {},
+      orderBy: [{ released_at: 'desc' }, { id: 'desc' }],
+      take: 200,
+      include: {
+        resolution: {
+          select: {
+            id: true,
+            prefix: true,
+            resolution_number: true,
+            range_from: true,
+            range_to: true,
+            valid_to: true,
+            is_active: true,
+            archived_at: true,
+          },
+        },
+      },
+    });
+    return rows.map((row) => {
+      const resolution = row.resolution;
+      const recoverable =
+        !!resolution &&
+        resolution.is_active &&
+        !resolution.archived_at &&
+        new Date(resolution.valid_to).getTime() >= now.getTime() &&
+        row.number >= resolution.range_from &&
+        row.number <= resolution.range_to;
+      // `pending_review` (salió hacia la DIAN sin certeza) y `burned` (P7: la
+      // DIAN ya tiene ese número) se muestran tal cual: nunca se reutilizan.
+      const stored: string = row.status ?? (row.reused_at ? 'reused' : 'available');
+      const status =
+        stored === 'available' && !recoverable ? 'unrecoverable' : stored;
+      return {
+        id: row.id,
+        resolution_id: row.resolution_id,
+        resolution_prefix: resolution?.prefix ?? row.prefix,
+        resolution_number: resolution?.resolution_number ?? null,
+        document_type: row.document_type,
+        invoice_number: `${row.prefix}${row.number}`,
+        number: row.number,
+        reason: row.reason,
+        source_document_id: row.source_document_id,
+        released_at: row.released_at,
+        reused_at: row.reused_at,
+        reused_by_document_id: row.reused_by_document_id,
+        released_by: row.released_by ?? 'system',
+        released_by_user_id: row.released_by_user_id ?? null,
+        note: row.note ?? null,
+        status,
+      };
+    });
+  }
+
+  /**
    * La fila COMPLETA, con las tres columnas de la ClTec. Privada a propósito:
    * la usan `update()` y `remove()`, que necesitan la clave vigente para
    * decidir si la re-sellan o la conservan. Todo lo que sale por HTTP pasa por
@@ -252,6 +311,15 @@ export class ResolutionsService {
     this.assertValidityWindow(valid_from, valid_to);
 
     const context = this.getContext();
+    // POR TIENDA: la numeración nace de la tienda del contexto. Sin tienda no
+    // hay a quién dársela, y una numeración sin tienda la terminan usando
+    // varias (el caso Kava 11).
+    if (context.store_id == null) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+        'Esta numeración no tiene tienda: cada numeración pertenece a una sola tienda. Créala desde la tienda que la va a usar.',
+      );
+    }
     const accounting_entity =
       await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id: context.organization_id!,
@@ -318,6 +386,7 @@ export class ResolutionsService {
           await lockResolutionSeries(tx, {
             accounting_entity_id: accounting_entity.id,
             document_type,
+            store_id: context.store_id,
           });
         }
         // Guarda entre cuentas: mismo NIT emisor + prefijo + tipo con rango solapado.
@@ -360,6 +429,9 @@ export class ResolutionsService {
               accounting_entity_id: accounting_entity.id,
               document_type,
               keep_id: resolution.id,
+              store_id: context.store_id,
+              entity_owned_by_store:
+                accounting_entity.store_id === context.store_id,
             })
           : [];
         // Recién creada no tiene tiendas: solo se escribe si se pidieron.
@@ -608,12 +680,25 @@ export class ResolutionsService {
     const { updated, deactivated_resolution_ids } = await this.prisma
       .withoutScope()
       .$transaction(async (tx: any) => {
-        if (isSingleActiveDocumentType(next_document_type)) {
-          await lockResolutionSeries(tx, {
+        // Orden único tienda → entidad → resolución, como el generador: para
+        // una fila sin tienda se toman las llaves de las tiendas que pueden
+        // estar consumiéndola, y siempre la de la resolución (R2).
+        await lockResolutionForMaintenance(
+          tx,
+          {
+            id: current.id,
             accounting_entity_id: current.accounting_entity_id,
-            document_type: next_document_type,
-          });
-        }
+            document_type: current.document_type,
+            store_id: current.store_id ?? null,
+          },
+          {
+            destination: {
+              accounting_entity_id: current.accounting_entity_id,
+              document_type: next_document_type,
+              store_id: current.store_id ?? null,
+            },
+          },
+        );
         if (
           dto.prefix !== undefined ||
           dto.range_from !== undefined ||
@@ -652,6 +737,8 @@ export class ResolutionsService {
               accounting_entity_id: current.accounting_entity_id,
               document_type: next_document_type,
               keep_id: id,
+              store_id: current.store_id ?? null,
+              entity_owned_by_store: !(await this.isOrganizationMode()),
             })
           : [];
         return { updated, deactivated_resolution_ids };

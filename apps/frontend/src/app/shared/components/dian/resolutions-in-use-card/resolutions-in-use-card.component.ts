@@ -21,7 +21,13 @@ interface InUseRow {
   readonly item: ResolutionInUse | null;
   readonly headline: string;
   readonly detail: string;
+  /** «% usado · N números restantes»; vacío si no aplica. */
+  readonly usage: string;
+  /** Siguiente resolución en la fila (solo rangos DIAN). */
+  readonly nextLine: string;
   readonly note: string;
+  /** Tienda dueña de la serie; vacío si el backend no la informa. */
+  readonly storeName: string;
   readonly warn: boolean;
   /** Nota sin serie real: ofrece «Crear serie» si el host lo habilita. */
   readonly creatable: boolean;
@@ -70,6 +76,15 @@ interface InUseRow {
                 @if (row.detail) {
                   <p class="text-[11px] text-text-secondary">{{ row.detail }}</p>
                 }
+                @if (row.usage) {
+                  <p class="text-[11px] text-text-secondary">{{ row.usage }}</p>
+                }
+                @if (row.nextLine) {
+                  <p class="text-[11px] text-text-secondary">{{ row.nextLine }}</p>
+                }
+                @if (row.storeName) {
+                  <p class="text-[11px] text-text-secondary">Tienda: {{ row.storeName }}</p>
+                }
                 @if (row.note) {
                   <p class="text-[11px] text-text-secondary">{{ row.note }}</p>
                 }
@@ -113,7 +128,10 @@ export class ResolutionsInUseCardComponent {
           item,
           headline: 'Sin resolución vigente',
           detail: '',
+          usage: '',
+          nextLine: '',
           note: '',
+          storeName: '',
           warn: true,
           creatable: isNote(type),
         };
@@ -126,7 +144,10 @@ export class ResolutionsInUseCardComponent {
           item,
           headline: `${item.prefix ?? ''} · Siguiente: ${item.next_number ?? ''}`.trim(),
           detail: 'Serie interna — se crea sola en la primera nota',
+          usage: '',
+          nextLine: '',
           note: '',
+          storeName: item.store_name ?? '',
           warn: false,
           creatable: isNote(type),
         };
@@ -138,11 +159,26 @@ export class ResolutionsInUseCardComponent {
       if (item.resolution_number) details.push(`Resolución ${item.resolution_number}`);
       if (item.valid_to) details.push(`vigente hasta ${formatDateOnlyUTC(item.valid_to)}`);
 
+      const usage: string[] = [];
+      if (item.percent_used != null) usage.push(`${item.percent_used}% usado`);
+      if (item.remaining != null) usage.push(`${item.remaining} números restantes`);
+      let nextLine = '';
+      // Solo cuando el backend reporta la fila (`next_resolution` presente,
+      // aunque sea null): los paneles que aún no la envían no muestran nada.
+      if (!item.is_internal_series && item.next_resolution !== undefined) {
+        const next = item.next_resolution;
+        nextLine = next
+          ? `Siguiente: ${[next.prefix, next.resolution_number].filter(Boolean).join(' ')}`
+          : 'Sin siguiente resolución cargada';
+      }
+
       return {
         document_type: type,
         label,
         item,
         headline: `${item.prefix ?? ''} · Siguiente: ${item.next_number ?? ''}`.trim(),
+        usage: usage.join(' · '),
+        nextLine,
         detail: dormant
           ? 'Serie interna inactiva — se reactivará en la próxima nota'
           : details.join(' · '),
@@ -150,6 +186,7 @@ export class ResolutionsInUseCardComponent {
           type === 'sales_invoice' && item.active_count > 1
             ? `Hay ${item.active_count} resoluciones activas; el sistema usa esta`
             : '',
+        storeName: item.store_name ?? '',
         warn: false,
         creatable: false,
       };

@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -38,7 +37,9 @@ import { assertTechnicalKeyShape } from '../../../store/invoicing/utils/technica
 import {
   deactivateOtherActiveSeries,
   isSingleActiveDocumentType,
+  lockResolutionForMaintenance,
   lockResolutionSeries,
+  storeOwnershipCondition,
 } from '../../../store/invoicing/utils/resolution-selection.util';
 import { buildResolutionsInUse } from '../../../store/invoicing/utils/resolutions-in-use.util';
 import {
@@ -145,8 +146,9 @@ export class OrgInvoiceResolutionsService {
     if (!include_archived) where.archived_at = null;
     if (typeof store_id === 'number') where.store_id = store_id;
     // F8 · filtro por establecimiento asignado (modo ORGANIZATION).
+    // POR TIENDA: las numeraciones de esa tienda (por `store_id` o asignación).
     if (typeof establishment_store_id === 'number') {
-      where.establishments = { some: { store_id: establishment_store_id } };
+      Object.assign(where, storeOwnershipCondition(establishment_store_id));
     }
 
     const rows = await this.prisma.invoice_resolutions.findMany({
@@ -178,10 +180,14 @@ export class OrgInvoiceResolutionsService {
    */
   async findInUse(store_id?: number) {
     const organization_id = this.requireOrganizationId();
-    const resolved_store_id = await this.resolveStoreIdForWrite(
-      organization_id,
-      store_id,
-    );
+    // Con tienda: se valida que sea de la organización. Sin tienda solo vale en
+    // modo ORGANIZATION (vista de toda la entidad); en STORE se exige.
+    const resolved_store_id =
+      typeof store_id === 'number' ||
+      (await this.fiscalScope.requireFiscalScope(organization_id)) !==
+        'ORGANIZATION'
+        ? await this.resolveStoreIdForWrite(organization_id, store_id)
+        : null;
     const accounting_entity =
       await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id,
@@ -277,14 +283,17 @@ export class OrgInvoiceResolutionsService {
 
     await this.assertPrefixFree(accounting_entity.id, dto.prefix);
 
-    // F8 · tiendas a las que se asigna (modo ORGANIZATION).
+    // POR TIENDA: la numeración es de `store_id` y de nadie más. En modo
+    // ORGANIZATION se registra además su asignación (la tabla puente), y una
+    // lista que nombre otra tienda o varias se rechaza.
+    this.assertAssignmentMatchesStore(dto.establishment_store_ids, store_id);
     const establishment_store_ids = await validateEstablishmentAssignment(
       this.prisma.withoutScope(),
       {
         organization_id,
         accounting_entity_id: accounting_entity.id,
         document_type,
-        establishment_store_ids: dto.establishment_store_ids,
+        establishment_store_ids: [store_id],
       },
     );
 
@@ -297,6 +306,7 @@ export class OrgInvoiceResolutionsService {
           await lockResolutionSeries(tx, {
             accounting_entity_id: accounting_entity.id,
             document_type,
+            store_id,
           });
         }
         // Guarda entre cuentas: mismo NIT emisor + prefijo + tipo con rango solapado.
@@ -354,6 +364,9 @@ export class OrgInvoiceResolutionsService {
               accounting_entity_id: accounting_entity.id,
               document_type,
               keep_id: resolution.id,
+              store_id,
+              entity_owned_by_store:
+                accounting_entity.store_id === store_id,
             })
           : [];
         // Recién creada no tiene tiendas: solo se escribe si se pidieron.
@@ -588,11 +601,31 @@ export class OrgInvoiceResolutionsService {
     }
 
     let next_accounting_entity_id = current.accounting_entity_id;
+    let next_store_id: number | null = current.store_id ?? null;
     if (dto.store_id !== undefined) {
       const store_id = await this.resolveStoreIdForWrite(
         current.organization_id,
         dto.store_id,
       );
+      // Una numeración que ya consumió números no cambia de tienda: esos
+      // documentos ya salieron a nombre de la tienda actual.
+      if (
+        consumed &&
+        current.store_id != null &&
+        current.store_id !== store_id
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_RESOLUTION_005,
+          `La numeración ${current.prefix ?? ''} ya consumió números (va en ${current.current_number}): ` +
+            'no se puede pasar a otra tienda. Crea una numeración propia para esa tienda.',
+          {
+            resolution_id: id,
+            immutable_fields: ['store_id'],
+            current_number: current.current_number,
+          },
+        );
+      }
+      next_store_id = store_id;
       const accounting_entity =
         await this.fiscalScope.resolveAccountingEntityForFiscal({
           organization_id: current.organization_id,
@@ -615,27 +648,48 @@ export class OrgInvoiceResolutionsService {
       await this.assertPrefixFree(next_accounting_entity_id, next_prefix, id);
     }
 
-    // F8 · solo si el PATCH trae la lista; `undefined` deja la asignación igual.
+    // POR TIENDA: la asignación sigue a `store_id`. La lista, si llega, debe
+    // nombrar esa tienda.
+    if (dto.establishment_store_ids !== undefined) {
+      this.assertAssignmentMatchesStore(
+        dto.establishment_store_ids,
+        next_store_id,
+      );
+    }
+    // Reenviar la misma tienda (el formulario siempre la manda) no reescribe
+    // nada: solo un cambio real de tienda toca la asignación.
     const next_establishment_ids =
-      dto.establishment_store_ids !== undefined
+      next_store_id != null && next_store_id !== (current.store_id ?? null)
         ? await validateEstablishmentAssignment(this.prisma.withoutScope(), {
             organization_id: current.organization_id,
             accounting_entity_id: next_accounting_entity_id,
             document_type: next_document_type,
-            establishment_store_ids: dto.establishment_store_ids,
+            establishment_store_ids: [next_store_id],
           })
         : undefined;
 
     const { updated, deactivated_resolution_ids } = await this.prisma
       .withoutScope()
       .$transaction(async (tx: any) => {
-        // Bloquea la llave del DESTINO (tipo/entidad resultantes).
-        if (isSingleActiveDocumentType(next_document_type)) {
-          await lockResolutionSeries(tx, {
-            accounting_entity_id: next_accounting_entity_id,
-            document_type: next_document_type,
-          });
-        }
+        // Orden único tienda → entidad → resolución (R2): las llaves de las
+        // tiendas que pueden estar consumiendo la fila y la del DESTINO
+        // (tipo/entidad/tienda resultantes), luego entidades y la resolución.
+        await lockResolutionForMaintenance(
+          tx,
+          {
+            id: current.id,
+            accounting_entity_id: current.accounting_entity_id,
+            document_type: current.document_type,
+            store_id: current.store_id ?? null,
+          },
+          {
+            destination: {
+              accounting_entity_id: next_accounting_entity_id,
+              document_type: next_document_type,
+              store_id: next_store_id,
+            },
+          },
+        );
         if (
           dto.prefix !== undefined ||
           dto.range_from !== undefined ||
@@ -681,12 +735,17 @@ export class OrgInvoiceResolutionsService {
         const transitioned =
           current.is_active === false ||
           next_document_type !== current.document_type ||
-          next_accounting_entity_id !== current.accounting_entity_id;
+          next_accounting_entity_id !== current.accounting_entity_id ||
+          next_store_id !== (current.store_id ?? null);
         const deactivated_resolution_ids = updated.is_active && transitioned
           ? await deactivateOtherActiveSeries(tx, {
               accounting_entity_id: next_accounting_entity_id,
               document_type: next_document_type,
               keep_id: id,
+              store_id: next_store_id,
+              entity_owned_by_store:
+                next_store_id != null &&
+                updated.accounting_entity?.store_id === next_store_id,
             })
           : [];
         return { updated, deactivated_resolution_ids };
@@ -737,20 +796,40 @@ export class OrgInvoiceResolutionsService {
     return this.archive(id, {});
   }
 
+  /**
+   * `establishment_store_ids` es compatibilidad con clientes viejos: si llega,
+   * solo puede nombrar la tienda de la numeración.
+   */
+  private assertAssignmentMatchesStore(
+    establishment_store_ids: number[] | undefined | null,
+    store_id: number | null,
+  ): void {
+    if (establishment_store_ids == null) return;
+    const ids = Array.from(new Set(establishment_store_ids));
+    if (ids.length === 0) return;
+    if (ids.length > 1 || ids[0] !== store_id) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+        'Una numeración solo puede asignarse a una tienda: la tienda que la usa.',
+        { establishment_store_ids: ids, store_id },
+      );
+    }
+  }
+
+  /**
+   * Tienda dueña de la numeración. POR TIENDA (regla de Rafael): obligatoria
+   * en los dos modos fiscales. En ORGANIZATION la organización la crea y
+   * administra, pero cada numeración es de UNA tienda y solo esa la usa; no
+   * existe una numeración «de la organización» que compartan las tiendas.
+   */
   private async resolveStoreIdForWrite(
     organization_id: number,
     requested_store_id?: number | null,
-  ): Promise<number | null> {
-    const fiscal_scope =
-      await this.fiscalScope.requireFiscalScope(organization_id);
-
-    if (fiscal_scope === 'ORGANIZATION') {
-      return null;
-    }
-
+  ): Promise<number> {
     if (typeof requested_store_id !== 'number') {
-      throw new BadRequestException(
-        'store_id is required when fiscal_scope=STORE',
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+        'Elige la tienda dueña de esta numeración: cada numeración pertenece a una sola tienda.',
       );
     }
 
