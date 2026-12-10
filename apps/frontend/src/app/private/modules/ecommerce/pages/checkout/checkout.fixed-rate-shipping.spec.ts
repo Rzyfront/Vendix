@@ -104,6 +104,7 @@ describe('CheckoutComponent — envío con tarifa fija no pide el mapa', () => {
         locatingRequestCount: signal(0),
         geocoding: { forward },
         destroyRef: { onDestroy: () => () => {} },
+        address_form: { get: () => null },
       };
       return { host, forward };
     };
@@ -121,6 +122,25 @@ describe('CheckoutComponent — envío con tarifa fija no pide el mapa', () => {
       expect(forward).not.toHaveBeenCalled();
       expect(host.addressWarning()).toBeNull();
       expect(host.pendingAddressWarning).toBeFalse();
+    });
+
+    it('(a) tarifa fija: editar la calle sin pin descarta el punto de la dirección anterior', () => {
+      const { host, forward } = geoHost(false);
+      const lat = { value: 11.5 as number | null, setValue(v: number | null) { this.value = v; } };
+      const lng = { value: -72.9 as number | null, setValue(v: number | null) { this.value = v; } };
+      host.address_form = { get: (k: string) => (k === 'latitude' ? lat : k === 'longitude' ? lng : null) };
+      host.geocodePrecision = signal<string | null>('exact');
+      host.geocodeLabel = signal<string | null>('x');
+      host.coords_version = signal(0);
+      host.bumpCoordsVersion = () => host.coords_version.update((v: number) => v + 1);
+      host.clearGeocodedCoords = () => proto.clearGeocodedCoords.call(host);
+
+      proto.forwardGeocodeFromForm.call(host, 'Carrera 40 #12-08');
+
+      expect(forward).not.toHaveBeenCalled();
+      expect(lat.value).toBeNull();
+      expect(lng.value).toBeNull();
+      expect(host.coords_version()).toBe(1);
     });
 
     it('(b) por distancia: la dirección guardada sin coordenadas sí se intenta ubicar', () => {

@@ -1410,6 +1410,14 @@ export class CheckoutComponent implements OnInit {
     if (!this.homeRequiresLocation()) {
       this.addressWarning.set(null);
       this.pendingAddressWarning = false;
+      // The street changed and the buyer did not pin it: a previous point
+      // belongs to another address and must not reach the order snapshot.
+      if (
+        this.address_form.get('latitude')?.value != null ||
+        this.address_form.get('longitude')?.value != null
+      ) {
+        this.clearGeocodedCoords();
+      }
       return;
     }
 
@@ -1466,6 +1474,9 @@ export class CheckoutComponent implements OnInit {
       )
       .subscribe({
         next: (res) => {
+          // Fixed-rate store learned while this geocode was in flight: its
+          // result (for a possibly older address) is not used.
+          if (!this.homeRequiresLocation()) return;
           if (res?.lat == null || res?.lng == null) {
             this.handleUnresolvedGeocode();
             return;
