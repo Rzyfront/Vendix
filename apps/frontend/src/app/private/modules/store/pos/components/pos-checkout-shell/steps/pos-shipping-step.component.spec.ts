@@ -787,6 +787,17 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     expect(cards.some((card) => card.nativeElement.textContent.includes('Pickup inactivo'))).toBeFalse();
   });
 
+  it('en domicilio nuevo no autoselecciona «Recoger en tienda» aunque sea el primer método', () => {
+    const state = cart();
+    state.shippingContext = undefined;
+    state.linkedOrderId = null;
+    const pickup: PosShippingMethod = { id: 9, name: 'Recoger en tienda', type: 'pickup', is_active: true };
+    mount(state, [pickup, firstMethod]);
+
+    expect(component.selectedShippingMethod()?.id).toBe(firstMethod.id);
+    expect(component.isPickupMethod()).toBeFalse();
+  });
+
   it('acepta $0 solo cuando viene de una tarifa pickup real', () => {
     const state = cart();
     state.shippingContext = undefined;
