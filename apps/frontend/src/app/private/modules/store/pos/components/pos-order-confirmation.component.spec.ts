@@ -760,15 +760,17 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     });
   });
 
-  it('una FE emitida manualmente revalida el gate y pasa trigger automatic', async () => {
+  it('R6.1: una FE emitida a mano se imprime siempre (explicit), sin consultar el gate automático', async () => {
     activeFiscalAreasSignal.set([]);
+    // Impresión automática apagada (default R5): no debe importar.
     mockTicketService.shouldAutoPrint.and.returnValue(Promise.resolve(false));
     fixture.componentRef.setInput('isOpen', true);
     fixture.componentRef.setInput('orderData', sampleOrder);
     fixture.detectChanges();
     await fixture.whenStable();
+    mockTicketService.shouldAutoPrint.calls.reset();
+    mockTicketService.printTicket.calls.reset();
 
-    mockTicketService.shouldAutoPrint.and.returnValue(Promise.resolve(true));
     (component as any).awaitingManualEmit = true;
     component.onFiscalStatus({
       order_id: 1001,
@@ -786,8 +788,20 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     });
     await fixture.whenStable();
 
-    expect(mockTicketService.shouldAutoPrint).toHaveBeenCalledWith(1001);
-    expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('automatic');
+    expect(mockTicketService.shouldAutoPrint).not.toHaveBeenCalled();
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    const [ticket, options] = mockTicketService.printTicket.calls.mostRecent().args;
+    expect(options.trigger).toBe('explicit');
+    expect(ticket.electronicInvoice).toEqual(jasmine.objectContaining({ number: 'FE-101' }));
+
+    // Un sondeo posterior con el mismo `issued` no la reimprime.
+    (component as any).awaitingManualEmit = true;
+    component.onFiscalStatus({
+      order_id: 1001, state: 'issued', message: '', invoice_id: 501, invoice_number: 'FE-101',
+      invoice_status: 'accepted', cufe: 'cufe', pdf_url: null, blockers: [], retry: null,
+      contingency_deadline: null, invoice_data_token: null,
+    });
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
   });
 
   it('6. startNewSale() limpia timers y resetea awaitingFiscalPrint', async () => {
@@ -1370,8 +1384,10 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       }
     });
 
-    it('R3: con FE configurada emite, y al ser aceptada apaga el loading y avisa', async () => {
+    it('R3/R6.1: con FE configurada y emisión automática APAGADA, el clic manual emite, y al ser aceptada imprime la FE y avisa', async () => {
+      storeSettingsSignal.set({ invoicing: { pos: { auto_emit: false } } });
       await open();
+      mockTicketService.printTicket.calls.reset();
 
       component.createInvoice();
       expect(indicator.emitNow).toHaveBeenCalledTimes(1);
@@ -1381,6 +1397,19 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
 
       expect(component.creatingInvoice()).toBe(false);
       expect(mockToastService.success).toHaveBeenCalledWith('Factura FE-101 aceptada por la DIAN');
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+      expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('explicit');
+    });
+
+    it('R6.1: emitida a mano en contingencia también se imprime', async () => {
+      await open();
+      mockTicketService.printTicket.calls.reset();
+
+      component.createInvoice();
+      component.onFiscalStatus(fiscal('contingency', { invoice_number: 'FE-7', message: 'Expedida en contingencia.' }));
+
+      expect(mockToastService.warning).toHaveBeenCalledWith('Expedida en contingencia.');
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
     });
 
     it('R3: doble clic durante la emisión no emite dos veces', async () => {

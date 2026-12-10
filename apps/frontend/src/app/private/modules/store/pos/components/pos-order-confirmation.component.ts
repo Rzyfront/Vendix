@@ -2270,17 +2270,11 @@ private authFacade = inject(AuthFacade);
             ? `Factura ${status.invoice_number} aceptada por la DIAN`
             : 'Factura aceptada por la DIAN',
         );
-        // Con auto-print activo y factura emitida a mano sobre orden previa,
-        // permite imprimir la FE si aún no se había impreso. Nota intencional
-        // (revisión PR789): no se exige que el ticket ya haya salido solo para
-        // no dejar sin papel una FE manual cuando el auto-print no disparó.
-        // El guard `autoPrintedFeOrderId` evita la doble impresión en todo caso:
-        if (this.orderId && this.autoPrintedFeOrderId !== this.orderId) {
-          void this.autoPrintManualInvoice(this.orderId);
-        }
+        this.printManualInvoice();
         break;
       case 'contingency':
         this.toastService.warning(status.message);
+        this.printManualInvoice();
         break;
       case 'failed':
         // El detalle accionable —qué falta y dónde se corrige— ya está impreso
@@ -2298,28 +2292,19 @@ private authFacade = inject(AuthFacade);
     }
   }
 
-  private async autoPrintManualInvoice(orderId: string): Promise<void> {
-    const documentId = Number(orderId);
-    if (
-      !Number.isInteger(documentId) ||
-      documentId <= 0 ||
-      !this.derivedIsPaid() ||
-      this.autoPrintedFeOrderId === orderId
-    ) return;
-    try {
-      if (!(await this.ticketService.shouldAutoPrint(documentId))) return;
-      if (
-        !this.isOpen() ||
-        this.orderId !== orderId ||
-        !this.derivedIsPaid() ||
-        this.autoPrintedFeOrderId === orderId
-      ) return;
-
-      this.autoPrintedFeOrderId = orderId;
-      this.printReceipt('automatic');
-    } catch (error) {
-      console.warn('[POS auto-print FE] No se pudo validar la impresión automática:', error);
-    }
+  /**
+   * R6.1 — «Factura» pulsada a mano es una EMISIÓN MANUAL: al ser aceptada (o
+   * expedida en contingencia) se IMPRIME siempre, como impresión explícita.
+   * No depende de la emisión automática (`invoicing.pos.auto_emit`) ni del flag
+   * de impresión automática del formato: esos gobiernan sólo lo que ocurre
+   * solo al cerrar la venta. El guard `autoPrintedFeOrderId` evita imprimirla
+   * dos veces si la auto-impresión ya la había sacado.
+   */
+  private printManualInvoice(): void {
+    const orderId = this.orderId;
+    if (!orderId || this.autoPrintedFeOrderId === orderId) return;
+    this.autoPrintedFeOrderId = orderId;
+    this.printReceipt('explicit');
   }
 
   /** Lo que falta para emitir, ya traducido a filas accionables. */
