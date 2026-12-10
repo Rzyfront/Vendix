@@ -1567,6 +1567,12 @@ export interface RefundCoverageResult {
     nc_covered_amount: number;
   };
   fe_notice: RefundCoverageFeNotice | null;
+  /**
+   * Reembolsos que aún necesitan nota crédito. Cálculo único del backend
+   * (cuenta toda NC vigente de la factura, ligada o no al reembolso): lo
+   * usan el banner FE→NC y la sugerencia por reembolso.
+   */
+  pending_nc_refund_ids: number[];
 }
 
 /**
