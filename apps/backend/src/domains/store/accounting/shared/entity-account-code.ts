@@ -138,14 +138,19 @@ export function matchesEntityRule(code: string, rule: EntityAccountRule): boolea
 /**
  * C6 — a product may sit in several categories. The revenue cascade takes the
  * first one (lowest category id) that declares an account, so the result is
- * deterministic and independent of assignment order.
+ * deterministic and independent of assignment order. r7 H8: an inactive or
+ * archived category no longer governs the revenue account (the flow falls to
+ * the next active category or the mapping). When the query does not select
+ * `state`, every category counts, as before.
  */
 export function firstCategoryAccountCode(
   product_categories?: ReadonlyArray<{
-    categories?: { account_code?: string | null } | null;
+    categories?: { account_code?: string | null; state?: string | null } | null;
   }> | null,
 ): string | null {
   for (const link of product_categories ?? []) {
+    const state = link.categories?.state;
+    if (state != null && state !== 'active') continue;
     const code = normalizeAccountCode(link.categories?.account_code);
     if (code) return code;
   }

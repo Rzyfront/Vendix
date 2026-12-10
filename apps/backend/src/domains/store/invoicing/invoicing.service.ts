@@ -8096,7 +8096,7 @@ export class InvoicingService {
             account_code: true,
             // C6: la categoría entra a la cascada después del producto.
             product_categories: {
-              select: { categories: { select: { account_code: true } } },
+              select: { categories: { select: { account_code: true, state: true } } },
               orderBy: { category_id: 'asc' },
             },
             stock_uom: { select: { code: true } },
@@ -8116,7 +8116,7 @@ export class InvoicingService {
         price_unit_quantity: number | null;
         account_code: string | null;
         product_categories?: Array<{
-          categories: { account_code: string | null } | null;
+          categories: { account_code: string | null; state?: string | null } | null;
         }>;
         stock_uom: { code: string } | null;
         product_type: string | null;

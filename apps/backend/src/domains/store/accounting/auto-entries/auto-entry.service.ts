@@ -1113,7 +1113,7 @@ export class AutoEntryService {
                       account_code: true,
                       product_categories: {
                         select: {
-                          categories: { select: { account_code: true } },
+                          categories: { select: { account_code: true, state: true } },
                         },
                         orderBy: { category_id: 'asc' },
                       },
@@ -1165,7 +1165,7 @@ export class AutoEntryService {
       select: {
         account_code: true,
         product_categories: {
-          select: { categories: { select: { account_code: true } } },
+          select: { categories: { select: { account_code: true, state: true } } },
           orderBy: { category_id: 'asc' as const },
         },
       },
@@ -1174,7 +1174,7 @@ export class AutoEntryService {
       products?: {
         account_code: string | null;
         product_categories?: Array<{
-          categories: { account_code: string | null } | null;
+          categories: { account_code: string | null; state?: string | null } | null;
         }>;
       } | null;
       product_variants?: { account_code: string | null } | null;

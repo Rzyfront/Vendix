@@ -1,5 +1,6 @@
 import {
   allocateAgainstLedger,
+  firstCategoryAccountCode,
   assertEntityAccountCode,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
@@ -155,5 +156,32 @@ describe('entity account code (C4/C6)', () => {
     expect(matchesEntityRule('720505', EXPENSE_CATEGORY_ACCOUNT_RULE)).toBe(true);
     expect(matchesEntityRule('540505', EXPENSE_CATEGORY_ACCOUNT_RULE)).toBe(false);
     expect(matchesEntityRule('590505', EXPENSE_CATEGORY_ACCOUNT_RULE)).toBe(false);
+  });
+});
+
+describe('firstCategoryAccountCode (r7 H8)', () => {
+  it('ignora categorías inactivas o archivadas y toma la primera activa con cuenta', () => {
+    expect(
+      firstCategoryAccountCode([
+        { categories: { account_code: '414010', state: 'archived' } },
+        { categories: { account_code: '414005', state: 'inactive' } },
+        { categories: { account_code: ' ', state: 'active' } },
+        { categories: { account_code: '413540', state: 'active' } },
+      ]),
+    ).toBe('413540');
+  });
+
+  it('una categoría archivada sola no manda sobre el mapeo', () => {
+    expect(
+      firstCategoryAccountCode([
+        { categories: { account_code: '414010', state: 'archived' } },
+      ]),
+    ).toBeNull();
+  });
+
+  it('sin estado en la consulta conserva el comportamiento anterior', () => {
+    expect(
+      firstCategoryAccountCode([{ categories: { account_code: '414010' } }]),
+    ).toBe('414010');
   });
 });
