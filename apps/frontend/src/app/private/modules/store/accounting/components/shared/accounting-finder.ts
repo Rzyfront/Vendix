@@ -202,7 +202,7 @@ export function mappingProblemLabel(row: MappingLike): string | null {
     case 'inactive':
       return 'La cuenta está inactiva';
     case 'not_postable':
-      return 'Cuenta de agrupación: no acepta movimientos';
+      return 'Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos. Elija una subcuenta de 6 dígitos';
     case 'missing':
       return 'La cuenta no existe en el plan de cuentas';
     default:

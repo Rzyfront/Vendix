@@ -393,12 +393,11 @@ export class WithholdingTaxService {
       amount: result.withholding_amount,
       role,
       account_role: buildWithholdingAccountRole(role, withholding_type),
-      // Regresión cero: el handler legacy `onWithholdingApplied` siempre postea
-      // al padre 2365 (no consulta `concept.account_code`). Pinning `account_code`
-      // aquí preserva el asiento actual (DR 5195 / CR 2365 / CR 2205) con cuentas
-      // y montos idénticos. El `account_role` queda tipado para futura expansión
-      // y queda visible en el payload del evento.
-      account_code: '2365',
+      // Cuenta del CONCEPTO (personalizable en Retenciones). Sin ella, o si no
+      // es una auxiliar activa, `AutoEntryService.resolveWithholdingLines` cae
+      // al mapeo editable `account_role` (withholding.practiced.<tipo>_payable).
+      // Antes se fijaba '2365' aquí: una cuenta de agrupación fuera del mapeo.
+      account_code: concept.account_code ?? undefined,
     };
     const scaled = scaleBreakdownToTotal(
       [{ tax_type: 'withholding', tax_amount: baseLine.amount }],

@@ -272,7 +272,7 @@ describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', 
     expect(c.invalid_count()).toBe(2);
     expect(c.unassigned_count()).toBe(1);
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Cuenta de agrupación: no acepta movimientos');
+    expect(text).toContain('Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos');
     expect(text).toContain('La cuenta está inactiva');
     expect(text).toContain('Sin cuenta en el plan de cuentas');
     // Concept labels, never the internal key.
