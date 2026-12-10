@@ -1,6 +1,6 @@
 -- Numeración POR TIENDA · corrección de datos (Kava 11 org 94, Gorrero Licores
 -- org 49 y demás series sin tienda). Corre DESPUÉS de
--- 20270306090000_invoices_unique_number_per_store (orden por timestamp): con el
+-- 20270307090000_invoices_unique_number_per_store (orden por timestamp): con el
 -- índice por organización borrado, la NCVS5 de la tienda 122 ya no choca con la
 -- NCVS5 de la tienda 138 (tiendas y NIT distintos).
 --
