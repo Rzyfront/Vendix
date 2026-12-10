@@ -6539,12 +6539,18 @@ export class PaymentsService {
           manual_audit: { calculated_cost: null, manual_input: manualPrice },
         };
       }
+      // P2-1 — un costo de envío sin tarifa que lo respalde lo fijó quien
+      // llama (cliente de API sin `manual_shipping_price`): se audita igual,
+      // así el registro no depende de que el cliente mande el campo.
       return {
         snapshot: { ...EMPTY_SHIPPING_TAX },
         rate_id: null,
         is_inclusive: null,
         gross_cost: shipping_cost,
-        manual_audit: null,
+        manual_audit:
+          shipping_cost > 0
+            ? { calculated_cost: null, manual_input: shipping_cost }
+            : null,
       };
     }
 
@@ -6790,7 +6796,13 @@ export class PaymentsService {
       rate_id: rate.id,
       is_inclusive,
       gross_cost: shipping_cost,
-      manual_audit: null,
+      // P2-1 — costo distinto del que el servidor calcula para la tarifa,
+      // sin `manual_shipping_price` (cliente de API): también es un precio
+      // puesto a mano y queda auditado con ambos valores.
+      manual_audit:
+        isManualCost && expected_cost != null
+          ? { calculated_cost: expected_cost, manual_input: shipping_cost }
+          : null,
     };
   }
 

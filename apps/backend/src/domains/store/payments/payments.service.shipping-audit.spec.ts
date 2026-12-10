@@ -178,12 +178,57 @@ describe('PaymentsService — auditoría del precio de envío manual (POS)', () 
     }));
   });
 
-  it('sin precio manual no escribe el evento', async () => {
+  // Invariante (P2-1, review r1): el registro de quién puso el precio lo
+  // garantiza el servidor, no el cliente. Solo un costo que sale de la tarifa
+  // (o $0 sin envío) no escribe el evento.
+  it('costo igual al de la tarifa (sin precio manual) no escribe el evento', async () => {
+    const client = tx();
+    service.shippingCalculatorService = { quoteRateGross: jest.fn().mockResolvedValue(12000) };
+
+    await service.createOrUpdateOrderFromPos(client, dto({
+      shipping_rate_id: 9, shipping_cost: 12000,
+      shipping_address_snapshot: { country_code: 'CO', city: 'Bogotá' },
+    }), user);
+
+    expect(overrideCalls()).toHaveLength(0);
+  });
+
+  it('sin envío ($0, sin tarifa) no escribe el evento', async () => {
+    const client = tx();
+
+    await service.createOrUpdateOrderFromPos(client, dto({ shipping_cost: 0, delivery_type: 'pickup' }), user);
+
+    expect(overrideCalls()).toHaveLength(0);
+  });
+
+  it('P2-1 · cliente de API: costo sin tarifa ni manual_shipping_price igual queda auditado', async () => {
     const client = tx();
 
     await service.createOrUpdateOrderFromPos(client, dto({ shipping_cost: 12000 }), user);
 
-    expect(overrideCalls()).toHaveLength(0);
+    const calls = overrideCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1].payload).toMatchObject({
+      reason: 'quote_unavailable', calculated_cost: null, manual_input: 12000, charged_cost: 12000,
+      shipping_rate_id: null,
+    });
+  });
+
+  it('P2-1 · cliente de API: costo distinto del de la tarifa sin manual_shipping_price queda auditado', async () => {
+    const client = tx();
+    service.shippingCalculatorService = { quoteRateGross: jest.fn().mockResolvedValue(8500) };
+
+    await service.createOrUpdateOrderFromPos(client, dto({
+      shipping_rate_id: 9, shipping_cost: 3000,
+      shipping_address_snapshot: { country_code: 'CO', city: 'Bogotá' },
+    }), user);
+
+    const calls = overrideCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1].payload).toMatchObject({
+      reason: 'cashier_override', calculated_cost: 8500, manual_input: 3000, charged_cost: 3000,
+      shipping_rate_id: 9,
+    });
   });
 
   it('cobrar un borrador con el mismo envío manual ya persistido no duplica el evento', async () => {
