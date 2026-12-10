@@ -243,6 +243,8 @@ export class PosShippingStepComponent {
   /** La última cotización falló por red/servidor (no por falta de tarifa). */
   private readonly quoteServerFailed = signal(false);
   readonly methodsLoaded = signal(false);
+  /** P1-A r2 — la última carga de métodos falló (no es «sin métodos»). */
+  readonly methodsLoadFailed = signal(false);
   readonly originalShipping = computed(() => {
     const original = this.cartState()?.shippingContext;
     return original && (hasShipmentContext(original) || original.shippingAddressId != null ||
@@ -728,12 +730,23 @@ export class PosShippingStepComponent {
       .getShippingMethods()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (methods) => {
-          this.shippingMethods.set(methods);
+        next: (methods) => this.adoptShippingMethods(methods),
+        error: () => {
+          this.methodsLoadFailed.set(true);
           this.methodsLoaded.set(true);
         },
-        error: () => this.methodsLoaded.set(true),
       });
+  }
+
+  /**
+   * P1-A r2 — recibe la lista de métodos que el paso «Pedido» ya cargó cuando
+   * la carga propia del motor falló: el método pulsado en «Pedido» siempre
+   * llega al motor (si no, «Pedido» esperaría para siempre sin aviso).
+   */
+  adoptShippingMethods(methods: PosShippingMethod[]): void {
+    this.shippingMethods.set(methods ?? []);
+    this.methodsLoadFailed.set(false);
+    this.methodsLoaded.set(true);
   }
 
   // ── Envío sub-wizard (navegación presentacional) ──────────────────────────
@@ -1244,7 +1257,11 @@ export class PosShippingStepComponent {
         this.isCalculatingShipping.set(false);
         this.calculatedShippingCost.set(null);
         this.shippingRateId.set(null);
-        this.quoteServerFailed.set(true);
+        // P3 r2 — «Reintentar» solo cuando reintentar puede cambiar algo:
+        // red caída (0), timeout/limitación (408/429) o fallo del servidor
+        // (5xx). Un 4xx de negocio se trata como «sin cobertura».
+        const status = Number((error as { status?: unknown } | null)?.status ?? 0);
+        this.quoteServerFailed.set(status === 0 || status === 408 || status === 429 || status >= 500);
         this.quoteError.set(parseApiError(error).userMessage || (method.type === 'pickup'
           ? 'No se pudo cotizar la tarifa de recogida en tienda.'
           : 'No se pudo cotizar el método seleccionado. Intenta de nuevo.'));

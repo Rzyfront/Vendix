@@ -1641,6 +1641,17 @@ export class PosCheckoutShellComponent {
       untracked(() => this.loadPedidoMethods());
     });
 
+    // P1-A r2 — si la carga propia del motor falló y la de «Pedido» no (o un
+    // «Reintentar» la recuperó), el motor toma la lista de «Pedido»: así el
+    // método pulsado siempre le llega y «Pedido» nunca se queda esperando.
+    effect(() => {
+      const ship = this.shippingStep();
+      if (!ship || !this.unifiedFlow() || !ship.methodsLoadFailed()) return;
+      if (this.pedidoMethodsStatus() !== 'ready') return;
+      const methods = this.pedidoShippingMethods();
+      untracked(() => ship.adoptShippingMethods(methods));
+    });
+
     this.destroyRef.onDestroy(() => {
       if (this.shippingNoticeFlashTimer) clearTimeout(this.shippingNoticeFlashTimer);
     });

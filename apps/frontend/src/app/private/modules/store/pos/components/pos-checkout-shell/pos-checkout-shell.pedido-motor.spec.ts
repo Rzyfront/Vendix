@@ -330,6 +330,20 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
     expect(component.shippingCost()).toBe(6000);
   });
 
+  // P3 r2 — invariante: «Reintentar» solo cuando reintentar puede cambiar algo.
+  it('P3 · un 4xx de negocio al cotizar no ofrece «Reintentar» (sí precio a mano)', () => {
+    openOnPedido({ id: 99, first_name: 'Ana', phone: '3001234567', addresses: [savedAddress] });
+    row('m:3').click();
+    fixture.detectChanges();
+    quotes[quotes.length - 1].error({ status: 422 });
+    fixture.detectChanges();
+    expect(engine()?.quoteFailure()).toBe('no_rate');
+    const labels = [...fixture.nativeElement.querySelectorAll('app-pos-shipping-quote-notice button')]
+      .map((b: HTMLButtonElement) => b.textContent?.trim());
+    expect(labels).not.toContain('Reintentar');
+    expect(labels).toContain('Poner precio a mano');
+  });
+
   it('P2-2 · «Poner precio a mano» no deja cobrar hasta escribir un valor (0 incluido)', () => {
     openOnPedido({ id: 99, first_name: 'Ana', phone: '3001234567', addresses: [savedAddress] });
     row('m:3').click();
@@ -375,6 +389,51 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
     fixture.detectChanges();
     expect(row('m:3')).toBeTruthy();
     expect(text()).not.toContain('Cargando métodos de envío');
+  });
+
+  // P1-A r2 — invariante: si la carga propia del motor falla y la de «Pedido»
+  // no, el método pulsado en «Pedido» igual llega al motor y la venta avanza.
+  it('P1-A · falla la carga del motor pero no la de «Pedido»: el método pulsado llega y avanza', () => {
+    let calls = 0;
+    methodsResponse = () => {
+      calls += 1;
+      // 1.ª petición: la del shell (lista de «Pedido»); las demás: el motor.
+      return calls === 1 ? of([pickup, ownFleet]) : throwError(() => new Error('500'));
+    };
+    openOnPedido({ id: 99, first_name: 'Ana', phone: '3001234567', addresses: [savedAddress] });
+    expect(component.pedidoMethodsStatus()).toBe('ready');
+
+    row('m:3').click();
+    fixture.detectChanges();
+    fixture.detectChanges();
+    expect(calls).toBeGreaterThan(1);
+    expect(engine()?.methodsLoadFailed()).toBeFalse();
+    expect(engine()?.selectedShippingMethod()?.id).toBe(ownFleet.id);
+
+    quotes[quotes.length - 1].next([quote(ownFleet.id, 8000)]);
+    fixture.detectChanges();
+    expect(component.currentStepKey()).toBe('cobro');
+    expect(component.shippingCost()).toBe(8000);
+  });
+
+  it('P1-A · fallan ambas cargas: «Reintentar» recupera «Pedido» y también el motor', () => {
+    let fail = true;
+    methodsResponse = () => (fail ? throwError(() => new Error('500')) : of([pickup, ownFleet]));
+    openOnPedido({ id: 99, first_name: 'Ana', phone: '3001234567', addresses: [savedAddress] });
+    expect(component.pedidoMethodsStatus()).toBe('error');
+
+    fail = false;
+    component.loadPedidoMethods();
+    fixture.detectChanges();
+    expect(component.pedidoMethodsStatus()).toBe('ready');
+
+    row('m:3').click();
+    fixture.detectChanges();
+    fixture.detectChanges();
+    expect(engine()?.selectedShippingMethod()?.id).toBe(ownFleet.id);
+    quotes[quotes.length - 1].next([quote(ownFleet.id, 8000)]);
+    fixture.detectChanges();
+    expect(component.currentStepKey()).toBe('cobro');
   });
 
   it('P1-4 · tienda sin métodos activos (carga correcta): sí ofrece «Configurar envíos»', () => {
