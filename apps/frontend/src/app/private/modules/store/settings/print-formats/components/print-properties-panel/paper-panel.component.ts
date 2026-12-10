@@ -1,6 +1,7 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import {
   PrintFormatDefinition,
   PrintPaperFormat,
@@ -12,6 +13,11 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { SelectorComponent, type SelectorOption } from '../../../../../../../shared/components/selector/selector.component';
 import { DocumentPrintService } from '../../../../../../../shared/services/print/document-print.service';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import {
+  isPaperAutoPrintOn,
+  requiresPosAutoEmit,
+} from '../../../../../../../shared/services/print/pos-auto-print-policy';
 import {
   CALIBRATION_MAX_PRINTABLE_MM,
   CalibrationRollFormat,
@@ -59,7 +65,7 @@ function lookupGeometry(format: PrintPaperFormat) {
 @Component({
   selector: 'app-print-paper-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule, IconComponent, ButtonComponent, SelectorComponent],
+  imports: [CommonModule, FormsModule, RouterLink, IconComponent, ButtonComponent, SelectorComponent],
   template: `
     <section class="vendix-subpanel">
       <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary mb-2">
@@ -291,13 +297,22 @@ function lookupGeometry(format: PrintPaperFormat) {
               <p class="text-xs text-text-tertiary">
                 {{ autoPrintDescription() }}
               </p>
+              @if (autoPrintBlockedByAutoEmit()) {
+                <p class="text-xs text-warning-600 mt-1" data-testid="auto-print-needs-auto-emit">
+                  Activa primero la emisión automática en mostrador:
+                  <a
+                    routerLink="/admin/settings/general/facturacion"
+                    class="underline font-medium"
+                  >Configuración → General → Facturación</a>.
+                </p>
+              }
             </div>
             <input
               id="print-format-auto-print"
               type="checkbox"
-              [disabled]="!supportsAutoPrint()"
+              [disabled]="!supportsAutoPrint() || autoPrintBlockedByAutoEmit()"
               [attr.aria-label]="autoPrintDescription()"
-              [ngModel]="paper().auto_print !== false"
+              [ngModel]="autoPrintChecked()"
               (ngModelChange)="setAutoPrint($event)"
               class="w-4 h-4 rounded text-primary-600 bg-surface-secondary border-border focus:ring-primary-500 cursor-pointer"
             />
@@ -359,6 +374,27 @@ export class PrintPaperPanelComponent {
   readonly definitionChanged = output<PrintFormatDefinition>();
 
   private readonly printService = inject(DocumentPrintService);
+  private readonly storeSettings = inject(StoreSettingsFacade);
+
+  /**
+   * R6.2: la FE POS no puede imprimirse sola si no se emite sola. Con la
+   * emisión automática en mostrador apagada el checkbox queda deshabilitado y
+   * apagado (también lo rechaza el backend al guardar).
+   */
+  readonly autoPrintBlockedByAutoEmit = computed(() => {
+    if (!requiresPosAutoEmit(this.formatType())) return false;
+    const settings = this.storeSettings.settings() as
+      | { invoicing?: { pos?: { auto_emit?: boolean } } }
+      | null;
+    return settings?.invoicing?.pos?.auto_emit !== true;
+  });
+
+  /** Lo que el checkbox muestra: ausente = apagado en ticket/FE POS (R5). */
+  readonly autoPrintChecked = computed(
+    () =>
+      !this.autoPrintBlockedByAutoEmit() &&
+      isPaperAutoPrintOn(this.formatType(), this.definition().paper?.auto_print),
+  );
 
   /** Geometría efectiva (kernel) del borrador: única fuente de mínimos. */
   readonly geometry = computed(() => resolvePrintGeometry(this.definition().paper));
@@ -582,6 +618,7 @@ export class PrintPaperPanelComponent {
 
   setAutoPrint(auto_print: boolean): void {
     if (!this.supportsAutoPrint()) return;
+    if (auto_print && this.autoPrintBlockedByAutoEmit()) return;
     const paper: PrintFormatDefinition['paper'] = {
       ...this.paper(),
       auto_print,

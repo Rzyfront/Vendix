@@ -15,8 +15,8 @@
     aria-label="Pedido"
     (keydown)="onKeyDown($event)"
   >
-    <!-- Consumo en mesa (solo para restaurante) -->
-    @if (isRestaurantMode()) {
+    <!-- Consumo en mesa (solo para restaurante y sin programar) -->
+    @if (showTable()) {
       <button
         type="button"
         role="radio"

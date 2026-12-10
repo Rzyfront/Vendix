@@ -13,7 +13,7 @@ import {
 } from '../../../domains/store/templates/templates-permissions.constant';
 
 export interface VexPrintTemplateDesignToolDeps {
-  design: Pick<PrintTemplateDesignService, 'read' | 'apply' | 'discardLast'>;
+  design: Pick<PrintTemplateDesignService, 'read' | 'apply' | 'discardLast' | 'listImages'>;
   /**
    * Gate del switch de plan `vex_editor` (el mismo del controlador): solo
    * lanza el 403 `PLAN_MODULE_NOT_INCLUDED` cuando el switch es `false`.
@@ -44,6 +44,8 @@ const CONVERSATION_ARG = {
  *   del turno (`TURN_BOUND_CONVERSATION_TOOLS`).
  * - Solo existen dentro del editor: en `/admin/vex` se niegan siempre.
  * - Revalidan el switch de plan `vex_editor` en cada llamada.
+ * - QUI-1200 (S6): `vex_print_template_list_images` solo lee la galería de la
+ *   tienda del contexto; `apply` rechaza cualquier imagen que no salga de ella.
  */
 export function createVexPrintTemplateDesignTools({
   design,
@@ -233,6 +235,47 @@ export function createVexPrintTemplateDesignTools({
           buildToolSuccessEnvelope('vex_print_template_discard', {
             summary: result.summary,
             history_depth: result.history_depth,
+          }),
+        );
+      },
+    },
+    {
+      name: 'vex_print_template_list_images',
+      domain: DOMAIN,
+      version: '1',
+      readOnly: true,
+      requiredPermissions: [PERMISSION],
+      permissionCheck: canManageChannel,
+      description:
+        'Lista las imágenes de la galería de la tienda que puedes poner en un bloque Imagen (firma, sello, código de barras, foto, contramarca): id, texto alternativo, ancho y alto en píxeles y si el borrador ya la usa. Úsala antes de agregar o cambiar una imagen; solo esos ids son válidos como media_id.',
+      parameters: {
+        type: 'object',
+        properties: { conversation_id: CONVERSATION_ARG },
+        required: [],
+      },
+      handler: async (_args, context) => {
+        const scope = resolveScope('vex_print_template_list_images', context);
+        if (!scope.ok) return scope.response;
+        const denied = await planDenial('vex_print_template_list_images', scope.storeId);
+        if (denied) return denied;
+        const result = await design.listImages(scope.storeId, scope.conversationId);
+        if (!result.ok) {
+          return JSON.stringify(
+            buildToolErrorEnvelope(
+              'vex_print_template_list_images',
+              result.error,
+              'Pide a la persona que vuelva a abrir «Diseñar con Vex» en el editor de la plantilla.',
+            ),
+          );
+        }
+        return JSON.stringify(
+          buildToolSuccessEnvelope('vex_print_template_list_images', {
+            images: result.images,
+            note: result.organization_template
+              ? 'Esta es una plantilla de la organización: solo admite el logo de la tienda (source "store_logo"). Las imágenes de la galería se ponen en la plantilla o el formato de una tienda.'
+              : result.images.length
+                ? 'Usa el id como image.media_id con source "media". Nunca pongas URL.'
+                : 'La tienda no tiene imágenes en su galería: pide a la persona que suba la imagen desde el panel del bloque Imagen del editor. Puedes usar source "store_logo" para el logo de la tienda.',
           }),
         );
       },

@@ -435,6 +435,6 @@ export class PosScheduledOrderPickerComponent {
 
   protected toggle(checked: boolean): void {
     if (checked) this.service.activate();
-    else this.service.reset({ revertDelivery: true });
+    else this.service.reset();
   }
 }

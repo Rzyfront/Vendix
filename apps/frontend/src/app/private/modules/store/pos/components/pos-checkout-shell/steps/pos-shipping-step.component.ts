@@ -313,7 +313,7 @@ export class PosShippingStepComponent {
   });
 
   /**
-   * H6 — nombra los campos nullable de `addresses` (Prisma: `state_province`,
+   * Nombra los campos nullable de `addresses` (Prisma: `state_province`,
    * `phone_number`) que faltan en la dirección guardada actual, para el aviso
    * que precede el formulario precargado en `#clientDeliveryDetails`.
    */
@@ -328,6 +328,11 @@ export class PosShippingStepComponent {
 
   // ── Outputs ───────────────────────────────────────────────────────────────
   readonly shippingCompleted = output<any>();
+  /**
+   * R3 — the cashier tapped a delivery choice (method, saved address or rate).
+   * The shell moves on when that tap left the open section complete.
+   */
+  readonly selectionMade = output<void>();
 
   private readonly router = inject(Router);
   private readonly paymentService = inject(PosPaymentService);
@@ -672,6 +677,12 @@ export class PosShippingStepComponent {
     if (opts?.advance !== false) this.goToShipSubStep(1);
   }
 
+  /** Tap on a shipping method card (programmatic selections do not emit). */
+  onMethodTap(method: PosShippingMethod, opts?: { advance?: boolean }): void {
+    this.selectShippingMethod(method, opts);
+    this.selectionMade.emit();
+  }
+
   private hydrateShipping(): void {
     this.invalidateQuote();
     this.shippingEdited.set(false);
@@ -711,7 +722,7 @@ export class PosShippingStepComponent {
       const payload = this.toAddressPayload(address);
       this.setAddress(payload, address.id);
       this.ensureSavedAddressCoords(address.id, payload);
-      // H6 — la dirección principal guardada puede tener `state_province` o
+      // La dirección principal guardada puede tener `state_province` o
       // `phone_number` nulos (columnas nullable en Prisma): abrir el
       // formulario precargado en vez de solo un resumen sin vía de completarla.
       this.addressEditing.set(!this.addressValid());
@@ -834,9 +845,15 @@ export class PosShippingStepComponent {
     const payload = this.toAddressPayload(address);
     this.setAddress(payload, id);
     if (opts?.backfillCoordinates !== false) this.ensureSavedAddressCoords(id, payload);
-    // H6 — una dirección guardada distinta puede resultar igual de incompleta;
+    // Una dirección guardada distinta puede resultar igual de incompleta;
     // reabre el formulario precargado en vez de dejar el resumen sin salida.
     this.addressEditing.set(!this.addressValid());
+  }
+
+  /** Tap on a saved address of the customer (programmatic selections do not emit). */
+  onSavedAddressTap(id: number): void {
+    this.selectSavedAddress(id);
+    this.selectionMade.emit();
   }
 
   /** Opens a saved-address editor without persisting a change just by opening it. */
@@ -903,24 +920,55 @@ export class PosShippingStepComponent {
     this.addressValid.set(valid);
   }
 
-  /** Gate the delivery details while the cashier is still beside Cliente. */
-  validateDetailsForCliente(): boolean {
+  /**
+   * First delivery detail still missing beside Cliente, or null when the
+   * method (and, for delivery, a complete address) is answered.
+   */
+  private missingDeliveryDetail(): 'shipping-method' | 'address' | null {
     // Historical orders keep their original destination when nothing was
     // edited, even if that snapshot cannot be hydrated into today's form.
     if (this.originalShipping() && !this.hasShippingChanges() && !this.customerChanged()) {
-      return true;
+      return null;
     }
-    if (!this.selectedShippingMethod()) {
+    if (!this.selectedShippingMethod()) return 'shipping-method';
+    if (this.requiresAddress() && (!this.addressValid() ||
+      !this.address()?.address_line1 || !this.address()?.city)) {
+      return 'address';
+    }
+    return null;
+  }
+
+  /** R3 — silent check: the delivery details beside Cliente are complete. */
+  deliveryDetailsComplete(): boolean {
+    return this.missingDeliveryDetail() === null;
+  }
+
+  /** Gate the delivery details while the cashier is still beside Cliente. */
+  validateDetailsForCliente(): boolean {
+    const missing = this.missingDeliveryDetail();
+    if (missing === 'shipping-method') {
       this.flashDeliveryDetail('shipping-method', 'Selecciona cómo llegará el pedido');
       return false;
     }
-    if (this.requiresAddress() && (!this.addressValid() ||
-      !this.address()?.address_line1 || !this.address()?.city)) {
+    if (missing === 'address') {
       this.showAddressErrors.set(true);
       this.flashDeliveryDetail('address', 'Completa la dirección de entrega');
       return false;
     }
     return true;
+  }
+
+  /**
+   * R3 — a tap left the delivery details incomplete: highlight the part
+   * that is missing (no error text, no red fields). Errors stay for an explicit
+   * «Continuar» / Enter ({@link validateDetailsForCliente}, {@link flashValidation}).
+   */
+  revealMissingDetail(): void {
+    const section = this.detailsInCliente()
+      ? this.missingDeliveryDetail()
+      : this.getFirstValidationError()?.section ?? null;
+    if (!section) return;
+    this.flashDeliveryDetail(section, '');
   }
 
   /** A new destination must not mutate the customer's selected saved address. */
@@ -1102,7 +1150,9 @@ export class PosShippingStepComponent {
     const option = this.rateOptions().find(
       (o) => (o.rate_id ?? o.id) === Number(rateId),
     );
-    if (option) this.applyRateSelection(option);
+    if (!option) return;
+    this.applyRateSelection(option);
+    this.selectionMade.emit();
   }
 
   /** Explicitly enables a no-rate override; it is never selected by default. */

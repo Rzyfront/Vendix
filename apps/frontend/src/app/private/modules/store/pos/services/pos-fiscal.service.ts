@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { Observable, of } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
+import { Observable, TimeoutError, of } from 'rxjs';
+import { catchError, map, timeout } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { InvoiceEmitReadinessFinding } from '../../invoicing/services/invoice-emit-readiness.service';
 
@@ -60,7 +60,7 @@ export interface PosFiscalStatus {
    * factura electrónica que emitir (QUI-1161). Opcional: un backend anterior
    * no lo envía.
    */
-  reason?: 'nothing_to_invoice';
+  reason?: 'nothing_to_invoice' | 'not_emitted';
 }
 
 /**
@@ -82,11 +82,22 @@ export class PosFiscalService {
   private readonly http = inject(HttpClient);
   private readonly apiUrl = `${environment.apiUrl}/store/invoicing/pos`;
 
+  /**
+   * Tiempo límite de cada llamada. Sin él, un `POST /emit` que el backend
+   * mantiene abierto mientras la DIAN responde (hasta 60 s por intento) dejaba
+   * el botón «Factura» del POS cargando sin salida (R4). Vencerlo NO es un
+   * fallo: el documento puede seguir en camino, así que se responde `pending`
+   * y el indicador reconsulta (nunca reemite).
+   */
+  static readonly EMIT_TIMEOUT_MS = 45_000;
+  static readonly STATUS_TIMEOUT_MS = 15_000;
+
   /** Estado fiscal de una venta ya cobrada. Sólo lee; nunca emite. */
   getFiscalStatus(orderId: number): Observable<PosFiscalStatus> {
     return this.http
       .get<any>(`${this.apiUrl}/orders/${orderId}/fiscal-status`)
       .pipe(
+        timeout(PosFiscalService.STATUS_TIMEOUT_MS),
         map((response) => this.unwrap(response, orderId)),
         catchError((error) => of(this.unreachable(orderId, error))),
       );
@@ -100,6 +111,7 @@ export class PosFiscalService {
     return this.http
       .post<any>(`${this.apiUrl}/orders/${orderId}/emit`, {})
       .pipe(
+        timeout(PosFiscalService.EMIT_TIMEOUT_MS),
         map((response) => this.unwrap(response, orderId)),
         catchError((error) => of(this.unreachable(orderId, error))),
       );
@@ -135,13 +147,16 @@ export class PosFiscalService {
   private unreachable(orderId: number, error?: unknown): PosFiscalStatus {
     const status = error instanceof HttpErrorResponse ? error.status : 0;
     const cannot_ask = status === 400 || status === 401 || status === 403 || status === 404;
+    const timed_out = error instanceof TimeoutError;
 
     return {
       order_id: orderId,
       state: cannot_ask ? 'not_applicable' : 'pending',
       message: cannot_ask
         ? 'No hay estado fiscal disponible para esta venta.'
-        : 'No se pudo consultar el estado fiscal. La venta ya está registrada.',
+        : timed_out
+          ? 'La DIAN está tardando en responder. La factura puede seguir en proceso; consulta su estado en unos segundos.'
+          : 'No se pudo consultar el estado fiscal. La venta ya está registrada.',
       invoice_id: null,
       invoice_number: null,
       invoice_status: null,

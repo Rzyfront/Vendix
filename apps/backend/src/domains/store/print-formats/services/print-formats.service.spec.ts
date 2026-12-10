@@ -858,4 +858,171 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       expect(args.select).toMatchObject({ id: true, store_id: true, is_shared: true, created_by: true });
     });
   });
+  /**
+   * pos-venta-completada R6.2 — emisión ≠ impresión: la FE POS no se puede
+   * guardar con impresión automática si la tienda no la emite automáticamente.
+   */
+  describe('R6.2 — auto-impresión de la FE POS exige emisión automática', () => {
+    const feBase: PrintFormatDefinition = {
+      paper: { format: 'thermal_80', width_mm: 80, is_roll: true, margin_mm: 0, copies: 1 },
+      sections: [],
+    };
+
+    async function buildWithSettings(settings: unknown) {
+      const prisma: any = buildStorePrismaStub({ findFirstConfig: null });
+      const findSettings = jest.fn().mockResolvedValue(settings === undefined ? null : { settings });
+      prisma.withoutScope = jest.fn(() => ({ store_settings: { findFirst: findSettings } }));
+      const service = await build(
+        prisma,
+        {
+          resolveBaseDefinition: jest.fn().mockResolvedValue(feBase),
+          mergeDefinition: jest.fn((b, o) => ({ ...b, ...o, paper: { ...b.paper, ...o.paper } })),
+        },
+        { assertSaveCompliance: jest.fn() },
+      );
+      return { service, prisma, findSettings };
+    }
+
+    const autoPrintOverrides = (auto_print: boolean) => ({
+      overrides: { v: 2, paper: { format: 'thermal_80', width_mm: 80, auto_print } },
+    });
+
+    it('rechaza con 400 guardar auto_print=true en la FE POS con auto_emit apagado, sin persistir', async () => {
+      const { service, prisma, findSettings } = await buildWithSettings({ invoicing: { pos: { auto_emit: false } } });
+
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_electronic_invoice', autoPrintOverrides(true) as any),
+      ).rejects.toMatchObject({ errorCode: 'PRINT_AUTO_PRINT_REQUIRES_AUTO_EMIT_001' });
+      expect(findSettings).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: 10 } }));
+      expect(prisma.store_print_format_configs.create).not.toHaveBeenCalled();
+      expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('sin ajustes guardados (default: auto_emit apagado) también rechaza', async () => {
+      const { service } = await buildWithSettings(undefined);
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_electronic_invoice', autoPrintOverrides(true) as any),
+      ).rejects.toMatchObject({ errorCode: 'PRINT_AUTO_PRINT_REQUIRES_AUTO_EMIT_001' });
+    });
+
+    it('con auto_emit encendido se puede guardar auto_print=true', async () => {
+      const { service, prisma } = await buildWithSettings({ invoicing: { pos: { auto_emit: true } } });
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_electronic_invoice', autoPrintOverrides(true) as any),
+      ).resolves.toBeDefined();
+      expect(prisma.store_print_format_configs.create).toHaveBeenCalled();
+    });
+
+    it('auto_print=false en la FE POS se guarda siempre (emite sin imprimir), sin leer ajustes', async () => {
+      const { service, findSettings } = await buildWithSettings({ invoicing: { pos: { auto_emit: false } } });
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_electronic_invoice', autoPrintOverrides(false) as any),
+      ).resolves.toBeDefined();
+      expect(findSettings).not.toHaveBeenCalled();
+    });
+
+    /**
+     * Revisión H2: el flag que YA estaba en `true` (auto_emit apagado después,
+     * o heredado de la plantilla base) no puede volver imposible de guardar el
+     * formato: sólo se rechaza la transición a `true`.
+     */
+    async function buildWithStored(opts: {
+      settings: unknown;
+      existing: { template_id: number | null; overrides: unknown };
+      bases?: Record<string, PrintFormatDefinition>;
+    }) {
+      const prisma: any = buildStorePrismaStub({ findFirstConfig: { id: 7, ...opts.existing } });
+      const findSettings = jest.fn().mockResolvedValue({ settings: opts.settings });
+      prisma.withoutScope = jest.fn(() => ({ store_settings: { findFirst: findSettings } }));
+      const resolveBaseDefinition = jest.fn(async (_s: number, _f: string, templateId: number | null) =>
+        opts.bases?.[String(templateId)] ?? feBase,
+      );
+      const service = await build(
+        prisma,
+        {
+          isTemplateAssignable: jest.fn().mockResolvedValue(true),
+          resolveBaseDefinition,
+          mergeDefinition: jest.fn((b, o) => ({ ...b, ...o, paper: { ...b.paper, ...(o?.paper ?? {}) } })),
+        },
+        { assertSaveCompliance: jest.fn() },
+      );
+      return { service, prisma, findSettings };
+    }
+
+    const autoEmitOff = { invoicing: { pos: { auto_emit: false } } };
+
+    it('H2: con el flag ya guardado en true y auto_emit apagado, otro cambio del formato se guarda', async () => {
+      const { service, prisma } = await buildWithStored({
+        settings: autoEmitOff,
+        existing: { template_id: null, overrides: { v: 2, paper: { format: 'thermal_80', width_mm: 80, auto_print: true } } },
+      });
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_electronic_invoice', {
+          overrides: { v: 2, paper: { format: 'thermal_80', width_mm: 80, auto_print: true, copies: 2 } },
+        } as any),
+      ).resolves.toBeDefined();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalled();
+    });
+
+    it('H2: con el flag heredado en true de la plantilla base, otro cambio del formato se guarda', async () => {
+      const inherited = { ...feBase, paper: { ...feBase.paper, auto_print: true } } as PrintFormatDefinition;
+      const { service, prisma } = await buildWithStored({
+        settings: autoEmitOff,
+        existing: { template_id: 55, overrides: null },
+        bases: { '55': inherited },
+      });
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_electronic_invoice', {
+          template_id: 55,
+          overrides: { v: 2, paper: { format: 'thermal_80', width_mm: 80, copies: 2 } },
+        } as any),
+      ).resolves.toBeDefined();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalled();
+    });
+
+    it('H2: pasar el flag de false a true con auto_emit apagado sigue rechazándose', async () => {
+      const { service, prisma } = await buildWithStored({
+        settings: autoEmitOff,
+        existing: { template_id: null, overrides: { v: 2, paper: { format: 'thermal_80', width_mm: 80, auto_print: false } } },
+      });
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_electronic_invoice', autoPrintOverrides(true) as any),
+      ).rejects.toMatchObject({ errorCode: 'PRINT_AUTO_PRINT_REQUIRES_AUTO_EMIT_001' });
+      expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('H6: asignar sin overrides una plantilla con auto_print=true y auto_emit apagado se rechaza', async () => {
+      const withAuto = { ...feBase, paper: { ...feBase.paper, auto_print: true } } as PrintFormatDefinition;
+      const { service, prisma } = await buildWithStored({
+        settings: autoEmitOff,
+        existing: { template_id: null, overrides: null },
+        bases: { '88': withAuto },
+      });
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_electronic_invoice', { template_id: 88 } as any),
+      ).rejects.toMatchObject({ errorCode: 'PRINT_AUTO_PRINT_REQUIRES_AUTO_EMIT_001' });
+      expect(prisma.store_print_format_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('H6: asignar esa misma plantilla con auto_emit encendido se guarda', async () => {
+      const withAuto = { ...feBase, paper: { ...feBase.paper, auto_print: true } } as PrintFormatDefinition;
+      const { service, prisma } = await buildWithStored({
+        settings: { invoicing: { pos: { auto_emit: true } } },
+        existing: { template_id: null, overrides: null },
+        bases: { '88': withAuto },
+      });
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_electronic_invoice', { template_id: 88 } as any),
+      ).resolves.toBeDefined();
+      expect(prisma.store_print_format_configs.update).toHaveBeenCalled();
+    });
+
+    it('el ticket POS no depende de la emisión automática (R6.4)', async () => {
+      const { service, findSettings } = await buildWithSettings({ invoicing: { pos: { auto_emit: false } } });
+      await expect(
+        service.updateStoreFormat(10, 3, 'pos_sale_ticket', autoPrintOverrides(true) as any),
+      ).resolves.toBeDefined();
+      expect(findSettings).not.toHaveBeenCalled();
+    });
+  });
 });

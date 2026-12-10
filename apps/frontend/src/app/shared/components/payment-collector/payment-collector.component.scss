@@ -84,6 +84,28 @@
   }
 }
 
+// R5 — «Otro monto» compacto dentro de la tarjeta de propina sugerida: una
+// fila liviana bajo la casilla, sin segunda tarjeta.
+.pc-tip-toggle--inline {
+  margin-top: 0.75rem;
+
+  &.pc-tip-toggle--collapsed {
+    // Objetivo táctil mínimo de 44 px (tablet); el padding sigue compacto.
+    min-height: 44px;
+    padding: 6px 10px;
+    border-style: solid;
+    border-color: var(--color-border);
+    background: transparent;
+    font-size: 0.875rem;
+  }
+
+  .pc-tip-add-icon {
+    width: 24px;
+    height: 24px;
+    flex-basis: 24px;
+  }
+}
+
 .pc-tip-add-icon {
   display: inline-grid;
   width: 32px;

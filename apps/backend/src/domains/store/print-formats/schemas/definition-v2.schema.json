@@ -137,6 +137,11 @@
           "minimum": 0,
           "maximum": 100,
           "description": "Opacidad 0-100. 0 = invisible, 100 = opaco. Default 100."
+        },
+        "sizing": {
+          "type": "string",
+          "enum": ["exact"],
+          "description": "QUI-1200 D1. `exact` = `size_mm` es el ancho impreso real (agranda y achica, acotado al ancho imprimible). Ausente = modo anterior (tope 64 px, defecto 14 mm), para que lo guardado imprima igual."
         }
       }
     },
@@ -264,8 +269,27 @@
                 "description": "Peso de la letra del bloque."
               }
             }
+          },
+          "image": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "QUI-1200 · Solo secciones `type: \"image\"` (bloque «Imagen»). La definición nunca guarda URLs: `media_id` apunta a la galería de la tienda y se firma al imprimir.",
+            "properties": {
+              "source": { "type": "string", "enum": ["media", "store_logo"], "description": "`media` = galería de la tienda; `store_logo` = logo de la tienda. Ausente = aún sin elegir (no imprime nada)." },
+              "media_id": { "type": "integer", "minimum": 1, "description": "Id de `store_app_media` de la tienda. Obligatorio con `source: media`." },
+              "width_mm": { "type": "number", "minimum": 5, "maximum": 200, "description": "Ancho impreso en mm conservando proporción; se acota al ancho imprimible al renderizar." },
+              "align": { "type": "string", "enum": ["left", "center", "right", "full"] },
+              "opacity": { "type": "number", "minimum": 5, "maximum": 100, "description": "Opacidad en %. Contramarca: 5..30." },
+              "mode": { "type": "string", "enum": ["inline", "watermark"] },
+              "watermark_position": { "type": "string", "enum": ["center", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right", "custom"] },
+              "watermark_x_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+              "watermark_y_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+              "alt": { "type": "string", "maxLength": 120 }
+            }
           }
-        }
+        },
+        "if": { "properties": { "type": { "const": "image" } }, "required": ["type"] },
+        "then": { "required": ["image"] }
       }
     },
     "columns": {

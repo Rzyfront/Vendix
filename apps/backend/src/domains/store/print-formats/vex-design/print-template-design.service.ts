@@ -2,6 +2,8 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type Redis from 'ioredis';
 import type { print_format_type_enum } from '@prisma/client';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { listStoreGalleryImages } from '../../apps/media/store-gallery-images';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import {
   FORMAT_TYPE_METADATA,
@@ -11,9 +13,24 @@ import {
 import { FormatAdapterRegistryService } from '../services/format-adapter-registry.service';
 import { describeSaveComplianceRules } from '../services/print-fiscal-validator.service';
 import { regionKindToSectionType } from '../lib/format-adapter';
+import { PRINT_LOGO_DEFAULT_SIZE_MM } from '../lib/print-logo-size';
 import { catalogFieldsForSectionType } from '../lib/section-field-catalog';
 import {
+  PRINT_IMAGE_DEFAULT_WIDTH_MM,
+  PRINT_IMAGE_MAX_OPACITY,
+  PRINT_IMAGE_MAX_PER_FORMAT,
+  PRINT_IMAGE_MAX_WIDTH_MM,
+  PRINT_IMAGE_MIN_OPACITY,
+  PRINT_IMAGE_MIN_WIDTH_MM,
+  PRINT_IMAGE_SECTION_TYPE,
+  PRINT_WATERMARK_DEFAULT_OPACITY,
+  PRINT_WATERMARK_MAX_OPACITY,
+  collectPrintImageMediaIds,
+} from '../lib/print-image';
+import {
   PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE,
+  PRINT_TEMPLATE_DESIGN_MAX_GALLERY_IMAGES,
+  PrintTemplateDesignImagesResult,
   PRINT_TEMPLATE_DESIGN_MAX_DRAFT_CHARS,
   PRINT_TEMPLATE_DESIGN_MAX_HISTORY,
   PRINT_TEMPLATE_DESIGN_MAX_SESSION_CHARS,
@@ -63,14 +80,28 @@ export function coercePrintTemplateDocument(raw: unknown): PrintTemplateDraftDoc
 /**
  * Vex no sube archivos ni elige imágenes externas: el logo de la propuesta es
  * siempre el que la persona ya tiene (posición, tamaño y opacidad sí cambian).
+ *
+ * QUI-1200 D1: si la propuesta cambia `size_mm` o pasa el logo a «Ancho», el
+ * logo pasa al tamaño exacto (`sizing: 'exact'`), igual que en el panel del
+ * editor; si no, conserva el modo que ya tenía (un logo exacto nunca vuelve
+ * al modo anterior porque la propuesta omita `sizing`).
  */
 function keepStoreLogo(
   next: Record<string, unknown>,
   current: Record<string, unknown>,
 ): Record<string, unknown> {
   if (!isObj(next.logo)) return next;
-  const currentUrl = isObj(current.logo) ? current.logo.url : undefined;
+  const currentLogo = isObj(current.logo) ? current.logo : {};
+  const currentUrl = currentLogo.url;
   const { url: _ignored, ...logo } = next.logo;
+  // r2 N1 — compared with the size the logo prints at today (no `size_mm` =
+  // the 14 mm default), so repeating that default never changes the mode.
+  const currentSize = typeof currentLogo.size_mm === 'number' ? currentLogo.size_mm : PRINT_LOGO_DEFAULT_SIZE_MM;
+  const resized = logo.size_mm !== undefined && logo.size_mm !== currentSize;
+  const widened = logo.position === 'full' && currentLogo.position !== 'full';
+  if (resized || widened || currentLogo.sizing === 'exact') {
+    logo.sizing = 'exact';
+  }
   return {
     ...next,
     logo: typeof currentUrl === 'string' && currentUrl ? { ...logo, url: currentUrl } : logo,
@@ -99,6 +130,7 @@ export class PrintTemplateDesignService {
   constructor(
     private readonly printFormats: PrintFormatsService,
     private readonly adapters: FormatAdapterRegistryService,
+    private readonly prisma: StorePrismaService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
   ) {}
 
@@ -117,7 +149,7 @@ export class PrintTemplateDesignService {
     templateId?: number | null;
   }): Promise<{
     incoming: NonNullable<ReturnType<typeof coercePrintTemplateDocument>>;
-    storedTemplate: { format_type: print_format_type_enum; definition: unknown } | null;
+    storedTemplate: { format_type: print_format_type_enum; definition: unknown; store_id: number | null } | null;
   }> {
     const incoming = coercePrintTemplateDocument(params.draft);
     if (!incoming) {
@@ -127,7 +159,8 @@ export class PrintTemplateDesignService {
       throw new Error(PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE);
     }
     const templateId = params.templateId ?? null;
-    let storedTemplate: { format_type: print_format_type_enum; definition: unknown } | null = null;
+    let storedTemplate: { format_type: print_format_type_enum; definition: unknown; store_id: number | null } | null =
+      null;
     if (templateId) {
       try {
         storedTemplate = await this.printFormats.getEditableLibraryTemplate(
@@ -207,6 +240,7 @@ export class PrintTemplateDesignService {
       baseline_definition: storedTemplate
         ? ((storedTemplate.definition ?? null) as Record<string, unknown> | null)
         : await this.printFormats.storedFormatBaseline(params.storeId, params.formatType),
+      ...(storedTemplate && storedTemplate.store_id === null ? { organization_template: true } : {}),
       initial_document: clone(incoming),
       current_document: incoming,
       history: [],
@@ -273,6 +307,15 @@ export class PrintTemplateDesignService {
       return { ok: false, error: `${PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE} No se aplicó ningún cambio.` };
     }
     const candidate = keepStoreLogo(clone(definition), session.current_document.definition);
+    const imageIssues = await this.reviewImages(session, candidate);
+    if (imageIssues.length > 0) {
+      return {
+        ok: false,
+        error:
+          'La propuesta usa imágenes que no se pueden poner; no se aplicó ningún cambio. Usa solo imágenes de vex_print_template_list_images (por su id) y vuelve a enviar la definición completa.',
+        issues: imageIssues,
+      };
+    }
     const review = await this.reviewDraft(session, candidate);
     if (!review.ok) {
       return {
@@ -295,6 +338,96 @@ export class PrintTemplateDesignService {
     };
     await this.saveSession(saved);
     return { ok: true, ...this.state(saved) };
+  }
+
+  /**
+   * QUI-1200 (S6) · Images Vex may place: the store gallery (most recent
+   * first) plus the ones the draft already places, never a URL nor the file.
+   * Read-only; another store's image never shows up (filtered by `store_id`).
+   */
+  async listImages(storeId: number, conversationId: number): Promise<PrintTemplateDesignImagesResult> {
+    const session = await this.loadSession(storeId, conversationId);
+    if (!session) return { ok: false, error: NO_SESSION };
+    // D8 (r2 H3): an organization template only takes the store logo.
+    if (session.organization_template) return { ok: true, images: [], organization_template: true };
+    const placed = collectPrintImageMediaIds(session.current_document.definition);
+    const rows = await listStoreGalleryImages(this.prisma, storeId, {
+      includeIds: placed,
+      take: PRINT_TEMPLATE_DESIGN_MAX_GALLERY_IMAGES,
+    });
+    return {
+      ok: true,
+      images: rows.map((row) => ({
+        id: row.id,
+        alt: row.alt,
+        width: row.width,
+        height: row.height,
+        in_draft: placed.includes(row.id),
+      })),
+    };
+  }
+
+  /**
+   * QUI-1200 (S6) · `assertImagesOwned` of a proposal, before the save gate:
+   * an `image` block never carries a URL, and every `media_id` is an image of
+   * THIS store's gallery that is not deleted. An image the draft or what is
+   * stored already places keeps working even if it was deleted later (it still
+   * prints), as long as it is this store's. Problems go back to Vex unapplied.
+   */
+  private async reviewImages(
+    session: PrintTemplateDesignSession,
+    definition: Record<string, unknown>,
+  ): Promise<PrintDefinitionIssue[]> {
+    const sections = Array.isArray(definition.sections) ? definition.sections : [];
+    const issues: PrintDefinitionIssue[] = [];
+    const byId = new Map<number, number[]>();
+    sections.forEach((section, index) => {
+      if (!isObj(section) || section.type !== PRINT_IMAGE_SECTION_TYPE) return;
+      const image = isObj(section.image) ? section.image : null;
+      if ('url' in section || (image && ('url' in image || 'src' in image))) {
+        issues.push({
+          field: `sections[${index}].image`,
+          message:
+            'Un bloque de imagen no lleva URL: usa source "media" con el media_id de una imagen de la galería de la tienda, o source "store_logo".',
+        });
+      }
+      if (image?.source !== 'media') return;
+      if (session.organization_template) {
+        issues.push({
+          field: `sections[${index}].image.source`,
+          message:
+            'En plantillas de la organización solo se admite el logo de la tienda: usa source "store_logo" (una imagen de la galería es de una sola tienda).',
+        });
+        return;
+      }
+      const mediaId = image.media_id;
+      if (typeof mediaId !== 'number' || !Number.isInteger(mediaId) || mediaId < 1) return; // the schema reports it
+      byId.set(mediaId, [...(byId.get(mediaId) ?? []), index]);
+    });
+    if (byId.size === 0) return issues;
+
+    const alreadyPlaced = new Set([
+      ...collectPrintImageMediaIds(session.current_document.definition),
+      ...collectPrintImageMediaIds(session.initial_document?.definition),
+      ...collectPrintImageMediaIds(session.baseline_definition),
+    ]);
+    const rows = await this.prisma.store_app_media.findMany({
+      where: { store_id: session.store_id, id: { in: [...byId.keys()] }, kind: 'image' },
+      select: { id: true, deleted_at: true },
+    });
+    const usable = new Set(
+      rows.filter((row) => row.deleted_at === null || alreadyPlaced.has(row.id)).map((row) => row.id),
+    );
+    for (const [mediaId, indexes] of byId) {
+      if (usable.has(mediaId)) continue;
+      for (const index of indexes) {
+        issues.push({
+          field: `sections[${index}].image.media_id`,
+          message: `La imagen ${mediaId} no está en la galería de la tienda. Elige una de vex_print_template_list_images.`,
+        });
+      }
+    }
+    return issues;
   }
 
   /**
@@ -403,19 +536,32 @@ export class PrintTemplateDesignService {
 
     return [
       `Estás en el chat «Diseñar con Vex» del editor de plantillas de impresión de la tienda. Formato abierto: ${meta?.name ?? formatType} (${formatType})${adapter ? `, papel por defecto ${adapter.defaultPaper}` : ''}.`,
-      'Solo puedes leer y cambiar ESTE borrador con vex_print_template_read, vex_print_template_apply y vex_print_template_discard. Lee siempre con vex_print_template_read antes de cambiar.',
+      'Solo puedes leer y cambiar ESTE borrador con vex_print_template_read, vex_print_template_apply y vex_print_template_discard, y consultar las imágenes de la tienda con vex_print_template_list_images. Lee siempre con vex_print_template_read antes de cambiar.',
       'vex_print_template_apply recibe la definición COMPLETA. Pasa por la misma validación que el botón Guardar (esquema, secciones del formato, variables y reglas fiscales): si la rechaza no se aplica nada y recibes los problemas para corregir y reenviar. Solo una definición válida llega a la persona como propuesta; ella decide aplicarla. Tú nunca guardas ni imprimes.',
       '',
       'FORMA DE LA DEFINICIÓN (v2)',
       '{ v: 2, paper, logo?, company_block?, sections: [], columns?: [], styles?, custom_template? }',
       '- paper: { format: thermal_80 | thermal_58 | a4 | letter | half_letter | custom, margin_mm?, margin_top_mm?, margin_right_mm?, margin_bottom_mm?, margin_left_mm?, copies?, orientation? (solo hojas), printable_width_mm? (solo rollos) }. custom exige width_mm (58-600) y height_mm (50-2000). Conserva el papel salvo que la persona pida cambiarlo.',
-      '- logo: { position: left | center | right | full, size_mm (5-100), opacity (0-1) }. No cambies ni inventes la url: se conserva la imagen que la tienda ya tiene.',
+      '- logo: { position: left | center | right | full, size_mm (5-80, ancho impreso en mm; sin valor imprime a 14), opacity (0-100), sizing? }. Al cambiar size_mm el logo pasa solo a sizing: "exact" (tamaño real impreso). No cambies ni inventes la url: se conserva la imagen que la tienda ya tiene.',
       '- company_block: { fields: [ { key: NIT | DV | regimen | address | phone | email | website, enabled } ] }.',
       '- sections: [ { id, type, title, enabled, order (entero), fields?: [ { id, key, label?, enabled } ], custom_content? } ]. El orden visual sale de order (ascendente). Una sección sin fields imprime todos sus campos.',
       '- IDENTIFICADORES: conserva los `id` existentes de secciones y columnas (los reales son snake_case, como `sec_header`, `sec_items`, `col_qty`); para quitar un bloque usa `enabled:false`, no lo borres ni le cambies el `id`, porque el sistema vuelve a poner los bloques de fábrica que falten. Solo un bloque nuevo lleva un `id` nuevo, único y en snake_case.',
       '- columns (tabla de ítems): [ { id (conserva el existente), key, label, width_percent (5-100), align: left | center | right, enabled } ]; los anchos de las columnas habilitadas deben sumar 100.',
       '- styles: { font_family, font_size_base_pt, primary_color (#rrggbb), header_alignment: left | center | right, show_borders, compact_mode }.',
       '- custom_template: HTML completo con variables; si existe reemplaza a las secciones. Prefiere secciones salvo que la persona pida un diseño libre.',
+      '',
+      'IMÁGENES (bloque «Imagen»: firma, sello, código de barras fijo, foto, contramarca)',
+      `- Es una sección { id, type: "image", title, enabled, order, image: { source, media_id?, width_mm?, align?, opacity?, mode?, watermark_position?, watermark_x_pct?, watermark_y_pct?, alt? } }. Máximo ${PRINT_IMAGE_MAX_PER_FORMAT} por formato. No existe con custom_template.`,
+      '- source: "media" (imagen de la galería de la tienda, con su media_id) o "store_logo" (el logo de la tienda). Usa SOLO ids que devuelva vex_print_template_list_images; nunca pongas URL, src ni imágenes externas: se rechazan. Si la tienda no tiene la imagen que pide la persona, dile que la suba desde el panel del bloque Imagen.',
+      `- Agregar: una sección nueva con id único en snake_case (ej. img_firma). Mover: cambia su order. Redimensionar: width_mm (${PRINT_IMAGE_MIN_WIDTH_MM}-${PRINT_IMAGE_MAX_WIDTH_MM}, ancho impreso en mm conservando proporción; sin valor ${PRINT_IMAGE_DEFAULT_WIDTH_MM}). Quitar: elimina la sección del arreglo (un bloque Imagen no es de fábrica, no vuelve).`,
+      `- En línea (mode "inline" o sin mode): align left | center | right | full (full = todo el ancho), opacity ${PRINT_IMAGE_MIN_OPACITY}-${PRINT_IMAGE_MAX_OPACITY} (sin valor 100).`,
+      `- Contramarca (mode "watermark"): va detrás del contenido; una sola por formato; watermark_position center | top | bottom | top_left | top_right | bottom_left | bottom_right | custom (custom usa watermark_x_pct y watermark_y_pct, 0-100); opacity ${PRINT_IMAGE_MIN_OPACITY}-${PRINT_WATERMARK_MAX_OPACITY} (sin valor ${PRINT_WATERMARK_DEFAULT_OPACITY}) para que el texto siga legible.`,
+      '- alt: descripción corta de la imagen (máximo 120 caracteres).',
+      ...(session.organization_template
+        ? [
+            '- ESTA ES UNA PLANTILLA DE LA ORGANIZACIÓN (la usan todas sus tiendas): solo admite source "store_logo". No uses source "media" ni ofrezcas imágenes de la galería; si la persona pide una firma o un sello, explícale que se agrega en la plantilla o el formato de su tienda.',
+          ]
+        : []),
       '',
       'IDS ACTUALES DEL BORRADOR (consérvalos al proponer)',
       `- sections: ${sectionIds.length ? sectionIds.join(', ') : '(ninguna)'}`,

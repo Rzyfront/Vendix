@@ -21,6 +21,25 @@ export const APP_MEDIA_STORE_QUOTA_BYTES = 1024 * 1024 * 1024;
 const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/avif'];
 const DOCUMENT_MIMES = ['application/pdf'];
 
+/**
+ * Image already validated and normalized by its caller (QUI-1200: the print
+ * library proves the signature and re-encodes with sharp before calling).
+ * Stored as is, in the shared gallery, keeping its own format.
+ */
+export interface PreparedAppImage {
+  buffer: Buffer;
+  mime: 'image/png' | 'image/jpeg' | 'image/webp';
+  width: number;
+  height: number;
+  originalName?: string;
+}
+
+const PREPARED_EXTENSIONS: Record<PreparedAppImage['mime'], string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+};
+
 export interface AppMediaRow {
   id: number;
   app_kind: app_kind_enum | null;
@@ -107,6 +126,54 @@ export class AppMediaService {
     }
   }
 
+  /**
+   * QUI-1200 (D3) — stores an image prepared by another module in the shared
+   * gallery (`app_kind = null`), with the same storage quota and the same
+   * cleanup when the row cannot be created as `upload`. The bytes keep their
+   * format (PNG transparency survives) and their measured size is recorded.
+   */
+  async uploadPreparedImage(image: PreparedAppImage): Promise<AppMediaRow> {
+    const storeId = this.requireStoreId();
+    await this.assertStorageQuota(storeId, [{ size: image.buffer.length }]);
+    const fingerprint = createHash('sha1').update(image.buffer).digest('hex').slice(0, 12);
+    const key = `stores/${storeId}/apps/shared/${randomUUID()}-${fingerprint}.${PREPARED_EXTENSIONS[image.mime]}`;
+
+    let uploaded: { key: string; thumbKey?: string };
+    try {
+      uploaded = await this.s3.uploadProcessedImage(image.buffer, key, image.mime, {
+        generateThumbnail: true,
+        context: ImageContext.PRINT_IMAGE,
+      });
+    } catch (error) {
+      // The main object may be up when the thumbnail fails: never leave it orphan.
+      await Promise.allSettled([this.s3.deleteFile(key)]);
+      throw error;
+    }
+    try {
+      const created = await this.prisma.store_app_media.create({
+        data: {
+          store_id: storeId,
+          app_kind: null,
+          kind: 'image',
+          public_token: randomUUID(),
+          s3_key: uploaded.key,
+          thumb_key: uploaded.thumbKey ?? null,
+          mime_type: image.mime,
+          size_bytes: image.buffer.length,
+          width: image.width,
+          height: image.height,
+          alt: this.defaultAlt(image.originalName),
+          created_by_user_id: RequestContextService.getUserId() ?? null,
+        },
+      });
+      return this.withUrls(created);
+    } catch (error) {
+      const keys = [uploaded.key, uploaded.thumbKey].filter(Boolean) as string[];
+      await Promise.allSettled(keys.map((k) => this.s3.deleteFile(k)));
+      throw error;
+    }
+  }
+
   async list(params: {
     appKind?: app_kind_enum | null;
     search?: string | null;
@@ -188,7 +255,7 @@ export class AppMediaService {
 
   private async assertStorageQuota(
     storeId: number,
-    files: Express.Multer.File[],
+    files: ReadonlyArray<{ size?: number }>,
   ): Promise<void> {
     const incoming = files.reduce((sum, file) => sum + (file.size ?? 0), 0);
     // Cuenta también lo borrado: el objeto sigue en S3 y ocupa espacio.

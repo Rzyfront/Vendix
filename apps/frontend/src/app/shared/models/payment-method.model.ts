@@ -103,6 +103,14 @@ export function requiresReferenceFor(type: string): boolean {
 }
 
 /**
+ * Datáfono (`voucher`): the approval code is asked for when the cashier has it,
+ * but never required (same rule as the backend checkout).
+ */
+export function acceptsOptionalReferenceFor(type: string): boolean {
+  return type === 'voucher';
+}
+
+/**
  * Normalize legacy/loose type strings to their canonical enum value.
  * Fixes the historical inconsistency where the POS fallback used `transfer` /
  * `digital_wallet` while the backend emits `bank_transfer` / `wallet`.

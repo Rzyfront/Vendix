@@ -9,6 +9,8 @@ export interface PrintFormatDefinitionSeed {
     margin_mm?: number;
     copies: number;
     orientation?: 'portrait' | 'landscape';
+    /** pos-venta-completada R5: ticket y FE POS nacen sin impresión automática. */
+    auto_print?: boolean;
   };
   sections: Array<{
     id: string;
@@ -739,6 +741,15 @@ export const SYSTEM_PRINT_TEMPLATES: Array<{
   },
 ];
 
+/** pos-venta-completada R5: tipos cuya impresión automática es opt-in. */
+const POS_AUTO_PRINT_OPT_IN_TYPES: ReadonlyArray<string> = ['pos_sale_ticket', 'pos_electronic_invoice'];
+
+/** La definición que se siembra: ticket y FE POS con `paper.auto_print: false`. */
+export function seedDefinitionFor(tpl: { format_type: string; definition: PrintFormatDefinitionSeed }) {
+  if (!POS_AUTO_PRINT_OPT_IN_TYPES.includes(tpl.format_type)) return tpl.definition;
+  return { ...tpl.definition, paper: { ...tpl.definition.paper, auto_print: false } };
+}
+
 export async function seedPrintTemplates(prisma?: PrismaClient) {
   const client = prisma || getPrismaClient();
   console.log('🌱 Seeding master system print templates (Hub de Formatos)...');
@@ -757,7 +768,7 @@ export async function seedPrintTemplates(prisma?: PrismaClient) {
         data: {
           name: tpl.name,
           description: tpl.description,
-          definition: tpl.definition as any,
+          definition: seedDefinitionFor(tpl) as any,
           is_shared: false,
           updated_at: new Date(),
         },
@@ -768,7 +779,7 @@ export async function seedPrintTemplates(prisma?: PrismaClient) {
           format_type: tpl.format_type,
           name: tpl.name,
           description: tpl.description,
-          definition: tpl.definition as any,
+          definition: seedDefinitionFor(tpl) as any,
           is_system: true,
           is_shared: false,
           organization_id: null,

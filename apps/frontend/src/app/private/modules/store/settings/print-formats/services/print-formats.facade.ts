@@ -20,6 +20,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { TemplateSaveRequestOptions } from '../../../../../../shared/constants/templates-module.constant';
 import { PrintAnnexValidatorService } from './print-annex-validator.service';
+import { fiscalMisplacedImageSectionIds, isFiscalPrintFormat } from '../../../../../../core/lib/print-image';
 import { preparePosSaleTicketDraft, sortSectionsByOrder } from './section-field-catalog';
 import {
   POS_DISCLAIMER_REQUIRED_MESSAGE,
@@ -152,6 +153,15 @@ export class PrintFormatsFacade {
    */
   readonly openToken = signal<number>(0);
 
+  /**
+   * QUI-1200 (D8): an organization template is shared by every store, and a
+   * gallery image belongs to one store, so only the store logo goes there.
+   */
+  readonly galleryImagesAllowed = computed<boolean>(() => {
+    const template = this.editingTemplate();
+    return !template || template.store_id !== null;
+  });
+
   /** Document type of what the editor shows: the format, or the template's format. */
   readonly editorFormatType = computed<PrintFormatType | null>(
     () => this.selectedFormatDetail()?.format_type ?? this.editingTemplate()?.format_type ?? null,
@@ -179,6 +189,17 @@ export class PrintFormatsFacade {
     const draft = this.draftDefinition();
     if (!formatType || !draft) return [];
     return collectDraftSaveBlockers(formatType, draft);
+  });
+
+  /**
+   * QUI-1200 (D10, r2 H2) — ids of the «Imagen» blocks of a fiscal draft that
+   * sit between the mandatory fiscal data: not printed, and saving is blocked
+   * (`saveBlockers`) until they move. Bloques marks them.
+   */
+  readonly fiscalMisplacedImageIds = computed<ReadonlySet<string>>(() => {
+    const draft = this.draftDefinition();
+    if (!draft || !isFiscalPrintFormat(this.editorFormatType())) return new Set();
+    return new Set(fiscalMisplacedImageSectionIds(draft));
   });
 
   readonly annexValidation = computed<PrintAnnexValidationSummary | null>(() => {

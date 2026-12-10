@@ -51,6 +51,7 @@ import {
 } from '../../templates/core/templates.types';
 import { PRINT_FORMAT_AVAILABILITY } from '../lib/print-format-availability';
 import { isPrintFormatCustomized } from '../lib/print-format-customization';
+import { collectPrintImageMediaIds } from '../lib/print-image';
 import type { PrintFormatDefinition } from '../interfaces/print-format.interface';
 
 /**
@@ -528,6 +529,8 @@ export class PrintFormatsService {
       if (!options.skipVariableValidation) {
         this.assertDefinitionVariables(formatType, normalizedOverrides, baseline);
       }
+
+      await this.assertPrintImagesOwned(storeId, normalizedOverrides);
     }
 
     // QUI-1199 (E-P14): la plantilla que se asigna debe ser del sistema o de
@@ -551,15 +554,28 @@ export class PrintFormatsService {
     // nuevos mediante el mismo `mergeDefinition` del render (QUI-1199, E-P10).
     // Antes se fundía en superficial sobre la definición con los overrides
     // VIEJOS, y podía aceptar o rechazar algo distinto de lo impreso.
-    if (normalizedOverrides) {
+    // R6.2 también al cambiar de plantilla sin overrides: lo que se imprimirá
+    // es la plantilla nueva fundida con los overrides vigentes (revisión H6).
+    const templateChangedOnFePos =
+      formatType === 'pos_electronic_invoice' &&
+      dto.template_id !== undefined &&
+      dto.template_id !== (existing?.template_id ?? null);
+    if (normalizedOverrides || templateChangedOnFePos) {
       const templateId = dto.template_id !== undefined ? dto.template_id : existing?.template_id ?? null;
       const base = await this.gateway.resolveBaseDefinition(storeId, formatType, templateId);
-      const merged = this.gateway.mergeDefinition(base, normalizedOverrides);
-      await this.assertSaveComplianceNoWorse(formatType, merged, async () => {
-        if (!existing?.overrides) return null;
-        const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
-        return this.gateway.mergeDefinition(previousBase, existing.overrides as Record<string, any>);
-      });
+      const effectiveOverrides =
+        rawOverrides !== undefined ? normalizedOverrides : (existing?.overrides as Record<string, any> | null);
+      const merged = this.gateway.mergeDefinition(base, effectiveOverrides ?? {});
+      await this.assertAutoPrintAllowed(storeId, formatType, merged, () =>
+        this.storedFormatBaseline(storeId, formatType, existing ?? null),
+      );
+      if (normalizedOverrides) {
+        await this.assertSaveComplianceNoWorse(formatType, merged, async () => {
+          if (!existing?.overrides) return null;
+          const previousBase = await this.gateway.resolveBaseDefinition(storeId, formatType, existing.template_id ?? null);
+          return this.gateway.mergeDefinition(previousBase, existing.overrides as Record<string, any>);
+        });
+      }
     }
 
     // The original is stored BEFORE the first overwrite (a failure stops
@@ -747,6 +763,7 @@ export class PrintFormatsService {
       dto.format_type as print_format_type_enum,
       dto.definition,
     );
+    assertNoGalleryImages(normalizedDefinition);
 
     return this.orgPrisma.print_templates.create({
       data: {
@@ -810,6 +827,43 @@ export class PrintFormatsService {
       where: { id: template.id },
       data: { is_shared: isShared, updated_at: new Date() },
     });
+  }
+
+  /**
+   * pos-venta-completada R6.2 — emisión ≠ impresión. La factura electrónica POS
+   * no puede quedar configurada para imprimirse sola si la tienda no la emite
+   * sola (`invoicing.pos.auto_emit`, apagado por defecto): se rechaza con 400.
+   * Se puede emitir solo sin imprimir, nunca imprimir solo sin emitir solo.
+   *
+   * Decisión: apagar `auto_emit` NO reescribe el flag ya guardado; el runtime
+   * del POS exige ambos (`canAutoPrint` del front), así que un flag que quedó
+   * en `true` no imprime nada mientras la emisión automática esté apagada.
+   *
+   * Por eso sólo se rechaza la TRANSICIÓN a `true`: si lo guardado ya lo tenía
+   * en `true` (p. ej. se apagó `auto_emit` después, o lo trae la plantilla
+   * base), cualquier otro cambio del formato se debe poder guardar. Antes ese
+   * flag heredado devolvía 400 en cada guardado con la casilla bloqueada en el
+   * editor: el formato quedaba imposible de editar (revisión H2).
+   */
+  private async assertAutoPrintAllowed(
+    storeId: number,
+    formatType: print_format_type_enum | string,
+    definition: Record<string, any> | null | undefined,
+    previous?: () => Promise<Record<string, any> | null | undefined>,
+  ): Promise<void> {
+    if (formatType !== 'pos_electronic_invoice') return;
+    if (definition?.paper?.auto_print !== true) return;
+    if (previous && (await previous())?.paper?.auto_print === true) return;
+    const row = await this.storePrisma.withoutScope().store_settings.findFirst({
+      where: { store_id: storeId },
+      select: { settings: true },
+    });
+    const settings = row?.settings as { invoicing?: { pos?: { auto_emit?: unknown } } } | null;
+    if (settings?.invoicing?.pos?.auto_emit === true) return;
+    throw new VendixHttpException(
+      ErrorCodes.PRINT_AUTO_PRINT_REQUIRES_AUTO_EMIT_001,
+      'La factura electrónica POS solo puede imprimirse automáticamente si se emite automáticamente. Activa primero la emisión automática en mostrador en Configuración → General → Facturación.',
+    );
   }
 
   /**
@@ -951,6 +1005,32 @@ export class PrintFormatsService {
   // ============================================
 
   /**
+   * QUI-1200 (S3, D4) · every gallery image a definition places must be an
+   * image of THIS store (logically deleted ones included: what was saved
+   * keeps printing). An id of another store, or one that does not exist,
+   * never reaches the database: 422 with the ids, before anything is stored.
+   */
+  private async assertPrintImagesOwned(storeId: number, definition: unknown): Promise<void> {
+    const ids = collectPrintImageMediaIds(definition);
+    if (ids.length === 0) return;
+    const rows = await this.storePrisma.store_app_media.findMany({
+      where: { store_id: storeId, id: { in: ids }, kind: 'image' },
+      select: { id: true },
+    });
+    const owned = new Set(rows.map((row) => row.id));
+    const missing = ids.filter((id) => !owned.has(id));
+    if (missing.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.PRINT_CONFIG_VALIDATION_001,
+        missing.length === 1
+          ? 'Una imagen del formato no está en la galería de la tienda. Elige otra imagen.'
+          : 'Algunas imágenes del formato no están en la galería de la tienda. Elige otras imágenes.',
+        { media_ids: missing },
+      );
+    }
+  }
+
+  /**
    * Plantillas de organización que ve una tienda: las de la organización sin
    * dueño (biblioteca, como antes de QUI-1199) y las propias de la tienda.
    * Nunca las de otra tienda de la misma organización.
@@ -972,6 +1052,8 @@ export class PrintFormatsService {
   ) {
     const formatType = dto.format_type as print_format_type_enum;
     const definition = this.validateTemplateDefinition(formatType, dto.definition, options);
+    await this.assertAutoPrintAllowed(storeId, formatType, definition);
+    await this.assertPrintImagesOwned(storeId, definition);
     const created = await this.storePrisma.withoutScope().print_templates.create({
       data: {
         organization_id: organizationId,
@@ -1100,6 +1182,20 @@ export class PrintFormatsService {
             baselineDefinition: current.definition as Record<string, any> | null,
           })
         : undefined;
+    if (definition !== undefined) {
+      await this.assertAutoPrintAllowed(
+        storeId,
+        current.format_type,
+        definition,
+        async () => current.definition as Record<string, any> | null,
+      );
+    }
+    if (definition !== undefined) {
+      // QUI-1200 (D8): a gallery image belongs to one store; an organization
+      // template (seen by every store) only takes the store logo.
+      if (current.store_id === null) assertNoGalleryImages(definition);
+      else await this.assertPrintImagesOwned(storeId, definition);
+    }
     await this.versions.captureOriginal('print', printLibraryRef(current.id), printTemplateSnapshot(current));
     const updated = await this.storePrisma.withoutScope().print_templates.update({
       where: { id: current.id },
@@ -1219,4 +1315,17 @@ export function completeOmittedBaseBlocks(
 function copyName(name: string): string {
   const suffix = ' (copia)';
   return `${name.slice(0, PRINT_TEMPLATE_NAME_MAX - suffix.length)}${suffix}`;
+}
+
+/**
+ * QUI-1200 (D8) · an organization template is seen by every store of the
+ * organization, and a gallery image is one store's: it can only place the
+ * store logo (`source: store_logo`), which each store prints with its own.
+ */
+function assertNoGalleryImages(definition: unknown): void {
+  if (collectPrintImageMediaIds(definition).length === 0) return;
+  throw new VendixHttpException(
+    ErrorCodes.PRINT_CONFIG_VALIDATION_001,
+    'Las plantillas de la organización no pueden llevar imágenes de la galería de una tienda; usa el logo de la tienda o guárdala como plantilla de la tienda.',
+  );
 }

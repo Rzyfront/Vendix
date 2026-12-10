@@ -11,6 +11,7 @@ import {
 import { PrintFormatType } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { PrintGatewayClientService } from './print-gateway-client.service';
+import { isPaperAutoPrintOn, requiresPosAutoEmit } from './pos-auto-print-policy';
 import { MmToPxService } from './mm-to-px.service';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
 import {
@@ -58,6 +59,13 @@ const IMAGE_DECODE_TIMEOUT_MS = 15_000;
  * second to decode gets torn down mid-dialog and the sheet comes out blank.
  */
 const PRINT_CLEANUP_FALLBACK_MS = 60_000;
+
+/**
+ * QUI-1200 (r2 H1) — the sheet watermark layer the Print Gateway emits as the
+ * first child of `.print-container`. It holds a single `<img>`, so the first
+ * closing `</div>` ends it.
+ */
+const WATERMARK_LAYER = /<div class="vx-watermark-layer"[^>]*>[\s\S]*?<\/div>/;
 
 /**
  * Why the job is being sent to the printer. It is NOT a presentation decision:
@@ -305,16 +313,39 @@ export class DocumentPrintService {
    * each decision (rather than trusting the auth/settings snapshot) so a
    * merchant's latest enable/auto-print choice is honoured. Manual printing
    * deliberately does not call this gate.
+   *
+   * POS ticket and POS e-invoice are opt-in (absent flag = off, R5), and the
+   * POS e-invoice additionally needs `invoicing.pos.auto_emit` on (R6.2): it
+   * cannot print by itself when it was not emitted by itself.
+   *
+   * Only the format detail is read fresh. `auto_emit` comes from the store
+   * settings snapshot (`StoreSettingsFacade`), which a save in this tab
+   * updates but a change made in another tab does not until reload. The
+   * backend only emits automatically with `auto_emit` on, so a stale `true`
+   * finds no issued e-invoice to print in the POS auto-print wait.
    */
   async canAutoPrint(formatType: PrintFormatType): Promise<boolean> {
     try {
+      if (requiresPosAutoEmit(formatType) && !this.posAutoEmitOn()) return false;
       const detail = await firstValueFrom(this.gatewayClient.getFormatDetail(formatType));
-      return detail.is_active && detail.definition?.paper?.auto_print !== false;
+      return (
+        detail.is_active &&
+        isPaperAutoPrintOn(formatType, detail.definition?.paper?.auto_print)
+      );
     } catch {
       // Fail closed: a settings/network failure must never trigger an
       // automatic print based on stale legacy settings.
       return false;
     }
+  }
+
+  /** `invoicing.pos.auto_emit` of the current store (default off). */
+  private posAutoEmitOn(): boolean {
+    const settings = this.storeSettings.settings?.() as
+      | { invoicing?: { pos?: { auto_emit?: boolean } } }
+      | null
+      | undefined;
+    return settings?.invoicing?.pos?.auto_emit === true;
   }
 
   /** Resolve fiscal routing first, then ask whether that final format may auto-print. */
@@ -750,19 +781,43 @@ export class DocumentPrintService {
    * batch.
    */
   private composeBlocks(bodies: readonly string[], copies: number): string {
-    const blocks: string[] = [];
-
+    const repeated: string[] = [];
     for (const body of bodies) {
-      for (let copy = 0; copy < copies; copy++) {
-        blocks.push(
-          blocks.length === 0
-            ? body
-            : `<div style="break-before: page; page-break-before: always;">${body}</div>`,
-        );
-      }
+      for (let copy = 0; copy < copies; copy++) repeated.push(body);
     }
 
-    return blocks.join('');
+    return this.withOneSheetWatermark(repeated)
+      .map((body, index) =>
+        index === 0 ? body : `<div style="break-before: page; page-break-before: always;">${body}</div>`,
+      )
+      .join('');
+  }
+
+  /**
+   * QUI-1200 (r2 H1) — on a sheet the watermark layer is `position: fixed`
+   * when printing, so the browser paints it on EVERY page of the job. Copies
+   * and batches put several bodies in one job, and each body brings its own
+   * layer: they would stack (opacity `1 - (1 - o)^N`) until the text is
+   * unreadable. The combined job therefore keeps one fixed layer when every
+   * body carries the same one; when the layers differ (or some body has none)
+   * each layer stays inside its own document as `absolute`, so it never
+   * reaches another document's pages. A roll layer is already `absolute`
+   * inside its ticket and is left alone.
+   */
+  private withOneSheetWatermark(bodies: readonly string[]): string[] {
+    if (bodies.length < 2 || !bodies.some((body) => body.includes('print-container is-sheet'))) {
+      return [...bodies];
+    }
+    const layers = bodies.map((body) => body.match(WATERMARK_LAYER)?.[0] ?? null);
+    if (layers.every((layer) => layer === null)) return [...bodies];
+    if (layers.every((layer) => layer === layers[0])) {
+      return bodies.map((body, index) => (index === 0 ? body : body.replace(WATERMARK_LAYER, '')));
+    }
+    return bodies.map((body) =>
+      body.replace(WATERMARK_LAYER, (layer) =>
+        layer.replace('<div class="vx-watermark-layer"', '<div class="vx-watermark-layer" style="position: absolute;"'),
+      ),
+    );
   }
 
   /**

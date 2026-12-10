@@ -28,6 +28,7 @@ import { CurrencyFormatService, CurrencyPipe } from '../../pipes/currency';
 import {
   PaymentMethodType,
   requiresReferenceFor,
+  acceptsOptionalReferenceFor,
   resolvePaymentIcon,
   resolveReferenceLabel,
   type PaymentMethod,
@@ -292,6 +293,19 @@ export class PaymentCollectorComponent implements OnInit {
     if (!suggested || !this.suggestedTipAccepted()) return false;
     return this.tipType() === suggested.type && Number(this.tip()) === suggested.value;
   });
+  /**
+   * R5 — label of the compact custom-tip control. With a suggested tip it lives
+   * in the same card under «Pago incluye propina» as «Otro monto».
+   */
+  readonly manualTipLabel = computed<string>(() => {
+    const suggested = !!this.tipPolicy()?.suggested;
+    if (this.tipExpanded()) return suggested ? 'Otro monto de propina' : 'Propina (opcional)';
+    const amount = this.tipAmount();
+    if (amount > 0 && !this.tipFromSuggested()) {
+      return `${suggested ? 'Otro monto' : 'Propina'} · ${this.currencyFormat.format(amount)}`;
+    }
+    return suggested ? 'Otro monto' : 'Agregar propina';
+  });
   readonly tipValidationError = computed<string | null>(() => {
     if (!this.tipsOn()) return null;
     const raw = Number(this.tip());
@@ -347,7 +361,9 @@ export class PaymentCollectorComponent implements OnInit {
   }
 
   /**
-   * Casilla «Pago incluye propina»: aplica (o quita) la propina sugerida.
+   * Casilla «Pago incluye propina»: aplica (o quita) la propina sugerida. Se
+   * pinta marcada solo mientras la propina es la sugerida (`tipFromSuggested`):
+   * escribir otro monto la desmarca.
    * Handler de evento — nunca effect.
    */
   onSuggestedTipToggle(checked: boolean): void {
@@ -357,8 +373,9 @@ export class PaymentCollectorComponent implements OnInit {
     if (checked) {
       this.tipType.set(suggested.type);
       this.tipControl.setValue(suggested.value);
-      // Con propina manual habilitada el monto queda editable en la tarjeta.
-      if (this.tipPolicy()?.manualEnabled) this.tipExpanded.set(true);
+      // R5 — aceptar la sugerida no despliega «Otro monto»: ese control solo
+      // se abre cuando la persona dio otro monto.
+      this.tipExpanded.set(false);
     } else {
       this.tipControl.setValue(0);
       this.tipExpanded.set(false);
@@ -739,18 +756,24 @@ export class PaymentCollectorComponent implements OnInit {
     if (method.type === PaymentMethodType.WOMPI) return false;
     // Contra entrega no captura referencia: la orden queda pending.
     if (method.type === PaymentMethodType.CASH_ON_DELIVERY) return false;
-    return method.requiresReference ?? requiresReferenceFor(String(method.type));
+    const type = String(method.type);
+    return (method.requiresReference ?? requiresReferenceFor(type)) || acceptsOptionalReferenceFor(type);
   });
 
-  /** The reference blocks the gate only outside POS (optional there). */
+  /** The reference blocks the gate only outside POS (optional there) and never for Datáfono. */
   readonly referenceRequired = computed<boolean>(
-    () => this.needsReference() && !this.referenceOptional(),
+    () =>
+      this.needsReference() &&
+      !this.referenceOptional() &&
+      !acceptsOptionalReferenceFor(String(this.selectedMethod()?.type)),
   );
 
   readonly referenceLabel = computed<string>(() => {
     const method = this.selectedMethod();
     if (!method) return 'Referencia';
-    return method.referenceLabel || resolveReferenceLabel(String(method.type));
+    const label = method.referenceLabel || resolveReferenceLabel(String(method.type));
+    // R6 — an optional reference (POS, Datáfono) says so in every layout.
+    return this.needsReference() && !this.referenceRequired() ? `${label} (opcional)` : label;
   });
 
   readonly walletSufficient = computed<boolean>(() => {
@@ -1574,19 +1597,28 @@ export class PaymentCollectorComponent implements OnInit {
     return this.bankAccountsFor(method).filter((a) => a.id != null);
   }
 
-  /** True when the leg's method needs a manual reference string. */
+  /**
+   * True when the leg shows a reference field: methods that require one and
+   * Datáfono, whose approval code is optional (R6, same rule as single mode).
+   */
   legNeedsReference(leg: PaymentLeg): boolean {
     if (!this.config().allowReference) return false;
+    if (acceptsOptionalReferenceFor(leg.methodType)) return true;
     const method = this.legMethodById(leg.storePaymentMethodId);
     if (method) return method.requiresReference ?? requiresReferenceFor(leg.methodType);
     return requiresReferenceFor(leg.methodType);
   }
 
+  /** The leg's reference may stay empty (POS context or Datáfono). */
+  private legReferenceOptional(leg: PaymentLeg): boolean {
+    return this.referenceOptional() || acceptsOptionalReferenceFor(leg.methodType);
+  }
+
   /** Reference input label for the leg (method override or canonical label). */
   legReferenceLabel(leg: PaymentLeg): string {
     const method = this.legMethodById(leg.storePaymentMethodId);
-    if (method?.referenceLabel) return method.referenceLabel;
-    return resolveReferenceLabel(leg.methodType);
+    const label = method?.referenceLabel || resolveReferenceLabel(leg.methodType);
+    return acceptsOptionalReferenceFor(leg.methodType) ? `${label} (opcional)` : label;
   }
 
   /** Change owed back on the leg (cash legs only, otherwise zero). */
@@ -1872,7 +1904,7 @@ export class PaymentCollectorComponent implements OnInit {
     if (leg.methodType === PaymentMethodType.BANK_TRANSFER && leg.bankAccountId == null) {
       return false;
     }
-    if (this.legNeedsReference(leg) && !this.referenceOptional() && !leg.reference?.trim()) return false;
+    if (this.legNeedsReference(leg) && !this.legReferenceOptional(leg) && !leg.reference?.trim()) return false;
     return true;
   }
 
@@ -1979,7 +2011,8 @@ export class PaymentCollectorComponent implements OnInit {
           };
         }
       }
-      if (legs.some((l) => this.legNeedsReference(l) && !l.reference?.trim())) {
+      // Same rule as `isLegValid`: the message never names an optional reference.
+      if (legs.some((l) => this.legNeedsReference(l) && !this.legReferenceOptional(l) && !l.reference?.trim())) {
         return { section: 'reference', message: 'Ingresa la referencia del pago' };
       }
       if (this.config().requireCustomer && !this.customer()) {
@@ -2230,8 +2263,8 @@ export class PaymentCollectorComponent implements OnInit {
     }
     if (this.needsReference()) {
       const ref = this.referenceValue().trim();
-      // POS: the reference is optional, so an empty one is simply not sent.
-      if (ref || !this.referenceOptional()) out.reference = ref;
+      // An optional reference (POS, Datáfono) is simply not sent when empty.
+      if (ref || this.referenceRequired()) out.reference = ref;
     }
     // QUI-728 — cuenta bancaria de destino (bank_transfer). El padre lo traduce
     // a `CreatePosPaymentDto.bank_account_id` / `CreatePaymentDto.bank_account_id`.
@@ -2300,7 +2333,7 @@ export class PaymentCollectorComponent implements OnInit {
       out.change = leg.change ?? 0;
     }
     if (this.legNeedsReference(leg)) {
-      if (leg.reference || !this.referenceOptional()) out.reference = leg.reference ?? '';
+      if (leg.reference || !this.legReferenceOptional(leg)) out.reference = leg.reference ?? '';
     }
     if (leg.methodType === PaymentMethodType.BANK_TRANSFER) {
       out.bankAccountId = leg.bankAccountId ?? undefined;

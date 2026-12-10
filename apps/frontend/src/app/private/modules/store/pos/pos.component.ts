@@ -8,6 +8,7 @@ import {
   DestroyRef,
   viewChild,
   viewChildren,
+  afterNextRender,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type {
@@ -165,7 +166,14 @@ import {
 import { PriceTierCacheService } from '../price-tiers/services/price-tier-cache.service';
 import type { PriceTier } from '../price-tiers/interfaces';
 import { formatPosDateTime } from './utils/pos-date-time.util';
+import { isCheckoutShortcutTarget } from './utils/pos-checkout-keys.util';
 import { extractApiError } from '../../../../shared/utils/http-error.util';
+
+/**
+ * Espera antes de enfocar el buscador al entrar al POS: deja que la vista
+ * termine de montar sus hijos (y que un modal restaurado se abra) primero.
+ */
+const POS_SEARCH_REFOCUS_DELAY_MS = 50;
 
 const DEFAULT_CART_SUMMARY: CartSummary = {
   subtotal: 0,
@@ -1236,10 +1244,25 @@ export class PosComponent {
    * CP-pos-checkout-enter-focus — el auto-focus del buscador ya no es automático
    * al cerrar modales ni al iniciar la vista; se activa justo cuando el usuario
    * intenta escribir una letra o número en la vista principal del POS.
+   * (Excepción única: la entrada al POS, ver `focusSearchOnEntry`.)
    */
   private focusSearchSoon(): void {
     // Intencionalmente no-op: el auto-focus del buscador no es automático al cerrar
     // modales ni al iniciar la vista; el foco se activa bajo demanda al teclear.
+  }
+
+  /**
+   * R7/R8 — al entrar al POS el foco queda en el buscador (escáner) para que el
+   * teclado funcione sin clic previo. Solo esa vez y solo con puntero fino
+   * (escritorio): en tablet táctil enfocar un input abriría el teclado virtual.
+   * Después el foco sigue bajo demanda (`handleTypeToSearch`) y el Enter con el
+   * foco en la vista ya abre el cobro (`handleCheckoutShortcut`).
+   */
+  private focusSearchOnEntry(): void {
+    if (typeof window === 'undefined' || !window.matchMedia?.('(pointer: fine)').matches) return;
+    setTimeout(() => {
+      if (!this.hasAnyModalOpen()) this.visibleProductSelection()?.focusSearch();
+    }, POS_SEARCH_REFOCUS_DELAY_MS);
   }
   private customerService = inject(PosCustomerService);
   private priceTierCache = inject(PriceTierCacheService);
@@ -1358,6 +1381,8 @@ export class PosComponent {
   }
 
   constructor() {
+    afterNextRender(() => this.focusSearchOnEntry());
+
     // Vexi reaches the POS through this handle while the screen is mounted.
     // Registering here rather than letting the command service query the URL
     // means "is the POS open" is answered by the component's own lifetime —
@@ -1507,6 +1532,27 @@ export class PosComponent {
   @HostListener('window:keydown', ['$event'])
   onWindowKeydown(event: KeyboardEvent): void {
     this.handleTypeToSearch(event);
+    this.handleCheckoutShortcut(event);
+  }
+
+  /**
+   * R7 — Enter 1 de la venta rápida: con productos en el carrito y sin modales,
+   * Enter sobre la vista del POS (nada enfocado, buscador vacío o con el texto
+   * que ya agregó un producto) abre el cobro. El Enter del escáner (ya
+   * atendido), una tecla sostenida, el texto nuevo que se está escribiendo y
+   * los botones o tarjetas enfocados conservan su propio significado. Solo
+   * cuando el carrito ofrece «Cobrar»: nunca en Cotización, Plan Separé ni
+   * mientras se está cobrando.
+   */
+  private handleCheckoutShortcut(event: KeyboardEvent): void {
+    if (event.key !== 'Enter' || event.repeat || event.defaultPrevented) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (this.isEmpty || this.hasAnyModalOpen()) return;
+    if (this.isQuotationMode() || this.isLayawayMode() || this.isCharging()) return;
+    const consumed = this.visibleProductSelection()?.consumedQuery() ?? null;
+    if (!isCheckoutShortcutTarget(event.target, consumed)) return;
+    event.preventDefault();
+    this.onCheckout();
   }
 
   /**

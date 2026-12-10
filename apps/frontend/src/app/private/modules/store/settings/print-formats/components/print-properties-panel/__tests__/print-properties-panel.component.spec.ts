@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Component, ViewChild } from '@angular/core';
+import { Component, ViewChild, signal } from '@angular/core';
 import {
   CanvasRegion,
   PrintFormatDefinition,
@@ -12,6 +12,8 @@ import { PrintPaperPanelComponent } from '../paper-panel.component';
 import { PrintStylesPanelComponent } from '../styles-panel.component';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency/currency.pipe';
 import { DocumentPrintService } from '../../../../../../../../shared/services/print/document-print.service';
+import { PrintImagesService } from '../../../services/print-images.service';
+import { StoreSettingsFacade } from '../../../../../../../../core/store/store-settings/store-settings.facade';
 
 /**
  * [print-editor-dsk P5] — Property panel shell selection logic.
@@ -79,8 +81,11 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
       // El panel de papel inyecta el servicio de impresión; aquí no se imprime.
       providers: [
         { provide: DocumentPrintService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
         // app-input injects the currency service even for text inputs.
         { provide: CurrencyFormatService, useValue: { currencyCode: () => 'COP' } },
+        // QUI-1200: the «Imagen» panel reads the gallery; no HTTP here.
+        { provide: PrintImagesService, useValue: { known: () => null, warmUp: () => undefined } },
       ],
     }).compileComponents();
 
@@ -117,6 +122,27 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
     expect(panel.querySelector('app-print-logo-panel')).toBeFalsy();
     expect(panel.querySelector('app-print-company-panel')).toBeFalsy();
     expect(panel.querySelector('app-print-paper-panel')).toBeFalsy();
+  });
+
+  it('image region (QUI-1200) → renders only the image panel, titled «Imagen»', () => {
+    host.definition = {
+      ...host.definition,
+      sections: [
+        ...host.definition.sections,
+        { id: 'img_a', type: 'image', title: '', enabled: true, order: 2, image: {} },
+      ],
+    };
+    host.region = {
+      id: 'sec-img_a', kind: 'image', anchorId: 'img_a', label: '',
+      x_mm: 0, y_mm: 0, width_mm: 40, height_mm: 30, zIndex: 1,
+    };
+    fixture.detectChanges();
+
+    const panel = fixture.nativeElement.querySelector('app-print-properties-panel');
+    expect(panel.querySelector('app-print-image-panel')).toBeTruthy();
+    expect(panel.querySelector('app-print-section-panel')).toBeFalsy();
+    expect(panel.querySelector('app-print-paper-panel')).toBeFalsy();
+    expect(panel.querySelector('header')!.textContent).toContain('Imagen');
   });
 
   it('column region → renders only the column panel', () => {
