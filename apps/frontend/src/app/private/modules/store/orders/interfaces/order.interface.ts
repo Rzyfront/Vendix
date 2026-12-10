@@ -271,6 +271,8 @@ export interface Order {
   order_items?: OrderItem[];
   addresses_orders_billing_address_idToaddresses?: Address;
   addresses_orders_shipping_address_idToaddresses?: Address;
+  /** Dirección capturada al vender (JSON); la remisión la acepta. */
+  shipping_address_snapshot?: Record<string, unknown> | null;
   payments?: Payment[];
   /**
    * QUI-576 / M1 — retenciones SUFRIDAS (el cliente agente retenedor las
