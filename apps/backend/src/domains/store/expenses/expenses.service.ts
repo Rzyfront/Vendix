@@ -458,10 +458,13 @@ export class ExpensesService {
   }
 
   async createCategory(data: CreateExpenseCategoryDto) {
-    const context = this.getContext();
+    const organization_id = this.getContext().organization_id;
+    if (!organization_id) {
+      throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
+    }
     const account_code = await assertEntityAccountCode(
       this.prisma,
-      context.organization_id,
+      organization_id,
       data.account_code,
       EXPENSE_CATEGORY_ACCOUNT_RULE,
     );
@@ -469,7 +472,7 @@ export class ExpensesService {
       data: {
         ...data,
         account_code,
-        organization_id: context.organization_id,
+        organization_id,
       },
     });
     const [row] = await this.withAccountNames([created]);

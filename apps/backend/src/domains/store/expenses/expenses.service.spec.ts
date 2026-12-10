@@ -151,4 +151,18 @@ describe('ExpensesService date-only range (QUI-552)', () => {
       });
     });
   });
+  describe('createCategory without organization context (r7 H1)', () => {
+    it('rejects with ORG_CONTEXT_001 and does not write', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        store_id: 1,
+        is_super_admin: false,
+        is_owner: false,
+      } as any);
+      prisma.expense_categories.create = jest.fn();
+      await expect(
+        service.createCategory({ name: 'Arriendo' } as any),
+      ).rejects.toMatchObject({ errorCode: 'ORG_CONTEXT_001' });
+      expect(prisma.expense_categories.create).not.toHaveBeenCalled();
+    });
+  });
 });
