@@ -214,6 +214,11 @@ export async function continueStep(page: Page): Promise<void> {
 
 /** Abre el paso indicado con su botón «Editar» (ir y volver entre pasos). */
 export async function editSection(shell: Locator, label: string | RegExp): Promise<void> {
+  // «Pedido» puede seguir abierto (avance automático aún en curso): idempotente.
+  if (label === 'Pedido') {
+    await shell.page().waitForTimeout(700);
+    return openPedido(shell);
+  }
   await shell.getByRole('button', { name: typeof label === 'string' ? `Editar ${label}` : label }).click();
 }
 
