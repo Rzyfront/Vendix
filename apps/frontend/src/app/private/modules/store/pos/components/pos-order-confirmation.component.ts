@@ -1391,6 +1391,13 @@ private authFacade = inject(AuthFacade);
    */
   private queuedManualInvoicePrintFor: string | null = null;
 
+  /**
+   * El clic en curso en «Factura» sólo CONSULTÓ (había un `pending`, quizá
+   * sintético por un fallo de red). Si el backend confirma que no hay
+   * documento, ese mismo clic emite.
+   */
+  private invoiceClickWasQuery = false;
+
   /** Electronic invoice issued for this sale, once one exists. */
   readonly electronicInvoice = signal<{
     number: string;
@@ -1416,6 +1423,7 @@ private authFacade = inject(AuthFacade);
       this.awaitingManualEmit = false;
       this.manualInvoicePrintFor = null;
       this.queuedManualInvoicePrintFor = null;
+      this.invoiceClickWasQuery = false;
       this.finishInvoiceAction();
       this.autoPrintedFeOrderId = null;
       this.autoPrintPreflightOrderId = null;
@@ -2138,9 +2146,12 @@ private authFacade = inject(AuthFacade);
     //    `onFiscalStatus`.
     this.awaitingManualEmit = true;
     this.manualInvoicePrintFor = this.orderId;
-    const started =
-      status?.state === 'pending' ? indicator.refresh() : indicator.emitNow();
+    this.invoiceClickWasQuery = status?.state === 'pending';
+    const started = this.invoiceClickWasQuery
+      ? indicator.refresh()
+      : indicator.emitNow();
     if (!started) {
+      this.invoiceClickWasQuery = false;
       this.awaitingManualEmit = false;
       this.manualInvoicePrintFor = null;
       this.finishInvoiceAction();
@@ -2153,6 +2164,7 @@ private authFacade = inject(AuthFacade);
     this.clearInvoiceWatchdog();
     this.invoiceAwaitingConfig.set(false);
     this.invoiceAwaitingStatus = false;
+    this.invoiceClickWasQuery = false;
     this.creatingInvoice.set(false);
   }
 
@@ -2310,6 +2322,23 @@ private authFacade = inject(AuthFacade);
     // Respuesta directa al clic (apaga el loading) o desenlace tardío de una
     // emisión manual que había quedado `pending` (sondeo posterior).
     const answersClick = this.awaitingManualEmit;
+
+    // H2 r2 — el clic sólo consultó (un `pending`, quizá sintético por un fallo
+    // de red) y el backend confirma que la venta NO tiene documento: el mismo
+    // clic emite. Sin riesgo de doble emisión: no existe documento que reemitir.
+    if (
+      answersClick &&
+      this.invoiceClickWasQuery &&
+      status.state === 'not_applicable' &&
+      status.reason === 'not_emitted'
+    ) {
+      this.invoiceClickWasQuery = false;
+      this.awaitingManualEmit = false;
+      this.restartInvoiceWatchdog(PosOrderConfirmationComponent.INVOICE_ACTION_TIMEOUT_MS);
+      this.resolveInvoiceClick();
+      return;
+    }
+
     if (!answersClick && !manualPrintPending) return;
     if (answersClick) {
       this.awaitingManualEmit = false;

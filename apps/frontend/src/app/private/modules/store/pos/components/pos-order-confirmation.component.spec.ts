@@ -1545,6 +1545,39 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(mockTicketService.printTicket).toHaveBeenCalledTimes(2);
     });
 
+    it('H2 r2: «Factura» sobre un pending sintético (fallo de red) emite en el mismo clic si el backend confirma que no hay documento', async () => {
+      await open();
+      component.onFiscalStatus(fiscal('pending'));
+
+      component.createInvoice();
+      expect(indicator.refresh).toHaveBeenCalledTimes(1);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+
+      component.onFiscalStatus(fiscal('not_applicable', { reason: 'not_emitted', message: 'Pulsa «Factura» para emitirla.' }));
+
+      expect(indicator.emitNow).toHaveBeenCalledTimes(1);
+      expect(component.creatingInvoice()).toBe(true);
+      expect(mockToastService.info).not.toHaveBeenCalledWith('Pulsa «Factura» para emitirla.');
+
+      // La emisión de ese mismo clic se resuelve y se imprime.
+      mockTicketService.printTicket.calls.reset();
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-90' }));
+      expect(component.creatingInvoice()).toBe(false);
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    });
+
+    it('H2 r2: una consulta que responde not_applicable por otra razón no emite', async () => {
+      await open();
+      component.onFiscalStatus(fiscal('pending'));
+
+      component.createInvoice();
+      component.onFiscalStatus(fiscal('not_applicable', { reason: 'nothing_to_invoice', message: 'No aplica.' }));
+
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+      expect(component.creatingInvoice()).toBe(false);
+      expect(mockToastService.info).toHaveBeenCalledWith('No aplica.');
+    });
+
     it('R3: si la DIAN la rechaza, toast con el motivo y el botón vuelve a quedar usable', async () => {
       await open();
 
