@@ -1933,7 +1933,7 @@ export class PosProductSelectionComponent {
       this.toastService.info('El primer resultado está agotado');
       return;
     }
-    // H8 — mientras el alta sigue en curso, otro Enter con este texto no
+    // Mientras el alta sigue en curso, otro Enter con este texto no
     // agrega otra unidad ni abre el cobro antes de tiempo.
     this.consumedQuery.beginAdd(current);
     void this.onAddToCart(rank1).finally(() => this.consumedQuery.endAdd());

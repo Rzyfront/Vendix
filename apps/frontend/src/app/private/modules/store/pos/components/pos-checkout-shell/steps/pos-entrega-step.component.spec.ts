@@ -122,7 +122,7 @@ describe('PosEntregaStepComponent', () => {
       expect(advanced).not.toHaveBeenCalled();
     });
 
-    it('H2: ↓ mueve el foco a la opción marcada y el Enter siguiente avanza con ella', async () => {
+    it('↓ mueve el foco a la opción marcada y el Enter siguiente avanza con ella', async () => {
       fixture.detectChanges();
       const advanced = jasmine.createSpy('advanced');
       component.advanceRequested.subscribe(advanced);

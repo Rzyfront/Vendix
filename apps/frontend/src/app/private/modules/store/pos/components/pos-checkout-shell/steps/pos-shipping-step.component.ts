@@ -313,7 +313,7 @@ export class PosShippingStepComponent {
   });
 
   /**
-   * H6 — nombra los campos nullable de `addresses` (Prisma: `state_province`,
+   * Nombra los campos nullable de `addresses` (Prisma: `state_province`,
    * `phone_number`) que faltan en la dirección guardada actual, para el aviso
    * que precede el formulario precargado en `#clientDeliveryDetails`.
    */
@@ -722,7 +722,7 @@ export class PosShippingStepComponent {
       const payload = this.toAddressPayload(address);
       this.setAddress(payload, address.id);
       this.ensureSavedAddressCoords(address.id, payload);
-      // H6 — la dirección principal guardada puede tener `state_province` o
+      // La dirección principal guardada puede tener `state_province` o
       // `phone_number` nulos (columnas nullable en Prisma): abrir el
       // formulario precargado en vez de solo un resumen sin vía de completarla.
       this.addressEditing.set(!this.addressValid());
@@ -845,7 +845,7 @@ export class PosShippingStepComponent {
     const payload = this.toAddressPayload(address);
     this.setAddress(payload, id);
     if (opts?.backfillCoordinates !== false) this.ensureSavedAddressCoords(id, payload);
-    // H6 — una dirección guardada distinta puede resultar igual de incompleta;
+    // Una dirección guardada distinta puede resultar igual de incompleta;
     // reabre el formulario precargado en vez de dejar el resumen sin salida.
     this.addressEditing.set(!this.addressValid());
   }
@@ -959,7 +959,7 @@ export class PosShippingStepComponent {
   }
 
   /**
-   * R3 · H5 — a tap left the delivery details incomplete: highlight the part
+   * R3 — a tap left the delivery details incomplete: highlight the part
    * that is missing (no error text, no red fields). Errors stay for an explicit
    * «Continuar» / Enter ({@link validateDetailsForCliente}, {@link flashValidation}).
    */

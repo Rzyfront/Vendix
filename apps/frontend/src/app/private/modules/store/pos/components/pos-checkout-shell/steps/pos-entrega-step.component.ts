@@ -149,7 +149,7 @@ export class PosEntregaStepComponent {
     event.stopPropagation();
     const curIdx = choices.indexOf(this.choice());
     this.onOptionChange(choices[(curIdx + step + choices.length) % choices.length]);
-    // H2 — roving focus: the checked radio takes the focus, so the next Enter
+    // Roving focus: the checked radio takes the focus, so the next Enter
     // (native click on the focused button) confirms the option just chosen.
     const group = event.currentTarget as HTMLElement | null;
     afterNextRender(
