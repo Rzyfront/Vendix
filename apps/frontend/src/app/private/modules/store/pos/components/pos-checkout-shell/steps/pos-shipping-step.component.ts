@@ -510,6 +510,8 @@ export class PosShippingStepComponent {
    * «Envío gratis (tarifa de la tienda)» en vez de «(automático) $0».
    */
   readonly isFreeConfiguredRate = computed<boolean>(() =>
+    // Una orden existente sin editar muestra su valor guardado, no la tarifa vigente.
+    !(this.originalShipping() && !this.hasShippingChanges()) &&
     this.requiresAddress() && !this.manualCostOverride() && !this.isCalculatingShipping() &&
     this.shippingRateId() != null && this.calculatedShippingCost() === 0 &&
     this.shippingCost() === 0,

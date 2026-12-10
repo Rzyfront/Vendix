@@ -587,6 +587,36 @@ describe('AddressFormFieldsComponent — geocodeAddress (tarifa fija)', () => {
     expect(component.addressWarning()).toContain('Marca el punto en el mapa');
   });
 
+  it('false: editar la calle descarta las coordenadas de la dirección anterior', async () => {
+    fixture.componentRef.setInput('geocodeAddress', false);
+    fixture.componentRef.setInput('initialAddress', {
+      address_line1: 'Calle 1 # 2-3', address_line2: null, city: 'Riohacha',
+      state_province: 'La Guajira', country_code: 'CO', postal_code: null,
+      phone_number: '3001234567', latitude: 11.5, longitude: -72.9,
+    });
+    let lastEmitted: any = null;
+    component.addressChange.subscribe((v) => (lastEmitted = v));
+    jasmine.clock().install();
+    jasmine.clock().mockDate();
+    try {
+      fixture.detectChanges();
+      jasmine.clock().tick(600);
+      await fixture.whenStable();
+      expect(component.form.get('latitude')!.value).toBe(11.5);
+      await typeAddress();
+      fixture.componentRef.setInput('geocodeAddress', true);
+      fixture.detectChanges();
+      await fixture.whenStable();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+
+    expect(lastEmitted?.latitude).toBeNull();
+    expect(lastEmitted?.longitude).toBeNull();
+    // Al pasar a distancia se ubica la calle NUEVA, no se reutiliza el punto viejo.
+    expect(forward).toHaveBeenCalledTimes(1);
+  });
+
   it('al volver a true ubica la dirección ya escrita', async () => {
     fixture.componentRef.setInput('geocodeAddress', false);
     jasmine.clock().install();

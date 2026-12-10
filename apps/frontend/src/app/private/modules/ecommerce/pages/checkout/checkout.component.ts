@@ -1533,6 +1533,9 @@ export class CheckoutComponent implements OnInit {
    */
   private handleUnresolvedGeocode(): void {
     this.clearGeocodedCoords();
+    // Tarifa fija (las formas de entrega llegaron con el geocode en vuelo):
+    // nada que pedir, ni aviso ni foco al mapa.
+    if (!this.homeRequiresLocation()) return;
     // The warning slot sits above the address fields on mobile, so inserting
     // it mid-typing shifted the field under the buyer's thumb: until the
     // first auto-focus fires it is held back and shown together with it.
