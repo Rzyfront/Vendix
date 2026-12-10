@@ -1497,97 +1497,166 @@ describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado
     expect(s.legs).toBeUndefined();
   });
 
-  it('S10: the Propina chip carries the hand-coins icon', () => {
-    mount({
-      tipPolicy: { enabled: true, suggested: null, manual: true } as never,
-      tipBase: 100000,
-    });
-    const chip = (fixture.nativeElement as HTMLElement).querySelector('.pf-tip');
-    if (chip) expect(chip.textContent).toContain('Propina');
-  });
-
-  describe('R5 · una sola tarjeta de propina', () => {
+  describe('Propina en un chip compacto (Rafael 15:41)', () => {
     const suggestedPolicy = { manualEnabled: true, suggested: { type: 'percentage' as const, value: 10 } };
-    const tipCards = () =>
-      Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('section.pc-card'))
-        .filter((c) => c.querySelector('.pc-tip-check, .pc-tip-toggle'));
-
-    it('con sugerida: «Pago incluye propina» y «Otro monto» viven en la misma tarjeta', () => {
-      mount({ tipPolicy: suggestedPolicy, tipBase: 100000 });
-
-      const cards = tipCards();
-      expect(cards.length).toBe(1);
-      expect(cards[0].classList).toContain('pc-tip-suggested');
-      expect(cards[0].querySelector('.pc-tip-check-title')?.textContent).toContain('Pago incluye propina');
-      const other = cards[0].querySelector<HTMLButtonElement>('.pc-tip-toggle');
-      expect(other?.textContent).toContain('Otro monto');
-      expect(other?.classList).toContain('pc-tip-toggle--inline');
-    });
-
-    it('«Otro monto» abre la propina personalizada y el cobro lleva ese monto', () => {
-      mount({ tipPolicy: suggestedPolicy, tipBase: 100000 });
-      component.selectMethod(multiCashMethod, { advance: false });
-      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.pc-tip-toggle')!.click();
-      fixture.detectChanges();
-      expect(fixture.nativeElement.querySelector('[aria-label="Monto o porcentaje de propina"]')).toBeTruthy();
-
-      component.tipControl.setValue(7000);
-      component.tipExpanded.set(false);
-      fixture.detectChanges();
-
-      expect(component.manualTipLabel()).toContain('Otro monto · ');
-      expect(component.effectiveTotal()).toBe(107000);
+    const host = () => fixture.nativeElement as HTMLElement;
+    const chip = () => host().querySelector<HTMLElement>('[data-testid="pos-tip-chip"]');
+    const check = () => chip()!.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    const editBtn = () => chip()!.querySelector<HTMLButtonElement>('.pf-tip-chip-btn');
+    const removeBtn = () => chip()!.querySelector<HTMLButtonElement>('[aria-label="Quitar propina"]');
+    const tipInput = () => host().querySelector<HTMLInputElement>('[aria-label="Monto o porcentaje de propina"]');
+    const capture = () => {
       let emitted: PaymentSubmit | null = null;
       component.submit.subscribe((v) => (emitted = v));
-      component.cashReceivedControl.setValue(107000);
-      component.triggerSubmit();
-      expect((emitted as unknown as PaymentSubmit).tip).toBe(7000);
+      return () => emitted as unknown as PaymentSubmit;
+    };
+    const mountWide = (extra: Record<string, unknown>) => {
+      host().style.display = 'block';
+      host().style.width = '900px';
+      mount(extra);
+    };
+
+    it('el encabezado del pago ya no tiene el botón «Propina»', () => {
+      mountWide({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+      const head = host().querySelector('.pf-head')!;
+      expect(head.querySelector('.pf-tip')).toBeNull();
+      expect(head.textContent).not.toContain('Propina');
     });
 
-    it('la sugerida aceptada cobra igual que antes', () => {
-      mount({ tipPolicy: suggestedPolicy, tipBase: 100000 });
-      component.onSuggestedTipToggle(true);
+    it('con sugerida es un solo chip de 40 a 60 px: casilla con % y monto, «Otro monto»', () => {
+      mountWide({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+
+      expect(host().querySelectorAll('[data-testid="pos-tip-chip"]').length).toBe(1);
+      expect(chip()!.matches('section.pc-card.pc-tip-card')).toBeTrue();
+      expect(chip()!.textContent).toContain('Incluir propina');
+      expect(chip()!.textContent).toContain('10 %');
+      expect(check()!.checked).toBeFalse();
+      expect(editBtn()!.textContent).toContain('Otro monto');
+      expect(removeBtn()).toBeNull();
+      const h = chip()!.getBoundingClientRect().height;
+      expect(h).toBeGreaterThanOrEqual(40);
+      expect(h).toBeLessThanOrEqual(60);
+    });
+
+    it('incluida directo: la casilla suma la sugerida al total y al cobro, sin abrir el editor', () => {
+      mountWide({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+      component.selectMethod(multiCashMethod, { advance: false });
+      check()!.click();
       fixture.detectChanges();
+
       expect(component.tipAmount()).toBe(10000);
       expect(component.effectiveTotal()).toBe(110000);
+      expect(tipInput()).toBeNull();
+      expect(removeBtn()).not.toBeNull();
+      const h = chip()!.getBoundingClientRect().height;
+      expect(h).toBeLessThanOrEqual(60);
+
+      const emitted = capture();
+      component.cashReceivedControl.setValue(110000);
+      component.triggerSubmit();
+      expect(emitted().tip).toBe(10000);
+      expect(emitted().tipFromSuggested).toBeTrue();
     });
 
-    it('aceptar la sugerida no despliega «Otro monto»', () => {
-      mount({ tipPolicy: suggestedPolicy, tipBase: 100000 });
-      component.onSuggestedTipToggle(true);
+    it('otro monto: se edita en línea, Enter lo confirma y cierra; desmarca la sugerida', () => {
+      mountWide({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+      component.selectMethod(multiCashMethod, { advance: false });
+      check()!.click();
       fixture.detectChanges();
 
-      expect(component.tipExpanded()).toBeFalse();
-      expect(component.manualTipLabel()).toBe('Otro monto');
-      expect(fixture.nativeElement.querySelector('[aria-label="Monto o porcentaje de propina"]')).toBeNull();
-    });
-
-    it('con otro monto la casilla «Pago incluye propina» se desmarca', () => {
-      mount({ tipPolicy: suggestedPolicy, tipBase: 100000 });
-      component.onSuggestedTipToggle(true);
+      editBtn()!.click();
       fixture.detectChanges();
-      const check = () =>
-        (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>('.pc-tip-check-input')!;
-      expect(check().checked).toBeTrue();
-
-      component.tipType.set('fixed');
+      expect(tipInput()).not.toBeNull();
+      component.setTipType('fixed');
       component.tipControl.setValue(7000);
       fixture.detectChanges();
-
-      expect(check().checked).toBeFalse();
-      expect(component.tipFromSuggested()).toBeFalse();
-    });
-
-    it('sin sugerida la tarjeta solo ofrece «Agregar propina» compacto', () => {
-      mount({ tipPolicy: { manualEnabled: true, suggested: null } });
-      component.toggleTipChip();
+      tipInput()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       fixture.detectChanges();
 
-      const cards = tipCards();
-      expect(cards.length).toBe(1);
-      expect(cards[0].classList).not.toContain('pc-tip-suggested');
-      expect(cards[0].querySelector('.pc-tip-check')).toBeNull();
-      expect(cards[0].querySelector('.pc-tip-toggle--inline')).toBeNull();
+      expect(tipInput()).toBeNull();
+      expect(check()!.checked).toBeFalse();
+      expect(editBtn()!.textContent).toContain('Otro monto · ');
+      expect(editBtn()!.classList).toContain('is-on');
+      expect(component.effectiveTotal()).toBe(107000);
+      expect(chip()!.getBoundingClientRect().height).toBeLessThanOrEqual(60);
+
+      const emitted = capture();
+      component.cashReceivedControl.setValue(107000);
+      component.triggerSubmit();
+      expect(emitted().tip).toBe(7000);
+      expect(emitted().tipFromSuggested).toBeUndefined();
+    });
+
+    it('quitar: la propina vuelve a cero y el cobro sale sin propina', () => {
+      mountWide({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+      component.selectMethod(multiCashMethod, { advance: false });
+      check()!.click();
+      fixture.detectChanges();
+      expect(component.effectiveTotal()).toBe(110000);
+
+      removeBtn()!.click();
+      fixture.detectChanges();
+
+      expect(component.tipAmount()).toBe(0);
+      expect(component.effectiveTotal()).toBe(100000);
+      expect(check()!.checked).toBeFalse();
+      expect(removeBtn()).toBeNull();
+      const emitted = capture();
+      component.cashReceivedControl.setValue(100000);
+      component.triggerSubmit();
+      expect(emitted().tip).toBeUndefined();
+      expect(emitted().amount).toBe(100000);
+    });
+
+    it('sin sugerida: «Agregar propina» abre el editor y el % se calcula sobre la base', () => {
+      mountWide({ tipPolicy: { manualEnabled: true, suggested: null }, tipBase: 100000 });
+
+      expect(chip()).not.toBeNull();
+      expect(check()).toBeNull();
+      expect(editBtn()!.textContent).toContain('Agregar propina');
+      editBtn()!.click();
+      fixture.detectChanges();
+      host().querySelectorAll<HTMLButtonElement>('.pf-tip-edit .pc-tip-mode-btn')[1].click();
+      component.tipControl.setValue(10);
+      fixture.detectChanges();
+      expect(component.tipAmount()).toBe(10000);
+
+      host().querySelector<HTMLButtonElement>('.pf-tip-done')!.click();
+      fixture.detectChanges();
+      expect(tipInput()).toBeNull();
+      expect(editBtn()!.textContent).toContain('Propina · ');
+    });
+
+    it('un porcentaje inválido no cierra el editor', () => {
+      mountWide({ tipPolicy: { manualEnabled: true, suggested: null }, tipBase: 100000 });
+      editBtn()!.click();
+      fixture.detectChanges();
+      component.setTipType('percentage');
+      component.tipControl.setValue(150);
+      fixture.detectChanges();
+
+      expect(host().querySelector<HTMLButtonElement>('.pf-tip-done')!.disabled).toBeTrue();
+      component.confirmTipEdit();
+      fixture.detectChanges();
+      expect(tipInput()).not.toBeNull();
+      expect(host().textContent).toContain('El porcentaje de propina debe estar entre 0 y 100.');
+    });
+
+    it('fuera del POS (órdenes, mesas) la tarjeta de propina sigue igual', () => {
+      mountWide({ variant: 'default', tipPolicy: suggestedPolicy, tipBase: 100000 });
+      expect(chip()).toBeNull();
+      const card = host().querySelector('section.pc-tip-card')!;
+      expect(card.querySelector('.pc-tip-check-title')?.textContent).toContain('Pago incluye propina');
+      expect(card.querySelector('.pc-tip-toggle')?.textContent).toContain('Otro monto');
+    });
+
+    it('solo sugerida (sin propina manual): casilla sin «Otro monto»', () => {
+      mountWide({ tipPolicy: { manualEnabled: false, suggested: { type: 'fixed' as const, value: 5000 } }, tipBase: 100000 });
+      expect(check()).not.toBeNull();
+      expect(editBtn()).toBeNull();
+      check()!.click();
+      fixture.detectChanges();
+      expect(component.tipAmount()).toBe(5000);
     });
   });
 

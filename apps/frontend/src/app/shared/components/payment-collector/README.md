@@ -126,5 +126,10 @@ policy is active (`manualEnabled` and/or `suggested`).
   methods block (flat), so the total is split across methods WITH the tip. In
   multi-tender, a later tip change is applied as a delta to the last legs
   (`syncLegsToTip`), keeping `remaining` at 0.
+- `variant="pos-flat"` (POS): no «Propina» button in the header; the tip is one
+  compact chip (`[data-testid="pos-tip-chip"]`, 40-60 px): «Incluir propina»
+  checkbox with the suggested % and amount, «Otro monto» / «Agregar propina»
+  opening the amount editor inline (closed by «Listo» / Enter) and «Quitar
+  propina» (`clearTip`). Other variants keep the card described above.
 - `PaymentSubmit.tip` is the resolved amount; `tipValue` is the raw value (the %
   when `tipType='percentage'`).
