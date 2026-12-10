@@ -3125,6 +3125,29 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       expect(component.customerPickerOpen()).toBeFalse();
     });
 
+    it('Rafael 15:21 (4): la línea del cliente en «Pedido» antepone la etiqueta de la dirección', () => {
+      const cart = (label: string | null) => ({
+        customer: {
+          id: 5, first_name: 'Rosa',
+          addresses: [{ id: 30, label, address_line1: 'Carrera 35 con Calle 14h', city: 'Riohacha', is_primary: true }],
+        },
+        items: [{ id: 1, product: { name: 'Producto' } }],
+        summary: { total: 10 },
+      });
+      Object.defineProperty(component, 'shippingStep', {
+        value: () => ({
+          requiresAddress: () => true,
+          addressSummary: () => 'Carrera 35 con Calle 14h, Riohacha',
+          addressId: () => 30,
+        }),
+        configurable: true,
+      });
+      fixture.componentRef.setInput('cartState', cart('Casa'));
+      expect(component.pedidoCustomerLine()).toBe('Rosa · Casa · Carrera 35 con Calle 14h, Riohacha');
+      fixture.componentRef.setInput('cartState', cart(null));
+      expect(component.pedidoCustomerLine()).toBe('Rosa · Carrera 35 con Calle 14h, Riohacha');
+    });
+
     it('sin cliente el selector aparece', () => {
       component.currentStep.set(1);
       component.clienteSubStep.set(1);

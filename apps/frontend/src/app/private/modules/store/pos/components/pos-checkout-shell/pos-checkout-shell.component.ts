@@ -458,8 +458,12 @@ export class PosCheckoutShellComponent {
     }
     const c = this.cartState()?.customer;
     if (!c) return '';
-    const establishment = preferredEstablishment(c);
-    const place = establishment?.label?.trim() ?? '';
+    // Rafael 15:21 (4): la dirección en uso va con su etiqueta («Casa ·
+    // Carrera 35…»); sin etiqueta, la de la sede elegida o nada (como antes).
+    const addressId = address ? ship?.addressId() : null;
+    const addressLabel =
+      addressId != null ? c.addresses?.find((a) => a.id === addressId)?.label?.trim() : '';
+    const place = addressLabel || preferredEstablishment(c)?.label?.trim() || '';
     return [customerDisplayName(c, 'Cliente sin nombre'), place, address].filter(Boolean).join(' · ');
   });
 

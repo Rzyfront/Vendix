@@ -126,6 +126,21 @@ describe('PosCustomerSelectorComponent — una línea por establecimiento', () =
     expect(fixture.nativeElement.querySelector('.result-establishment')).toBeNull();
   });
 
+  it('Rafael 15:21 (4): la línea con dirección antepone su etiqueta; sin etiqueta queda como antes', () => {
+    const casa: PosCustomerAddress = {
+      ...sede(30, 'Casa', true),
+      address_line1: 'Carrera 35 con Calle 14h',
+      city: 'Riohacha',
+    };
+    const sinNombre: PosCustomerAddress = { ...sede(31, null), address_line1: 'Calle 2 # 7-15', city: 'Riohacha' };
+    mount(true, [customer(7, 'Rosa', [casa, sinNombre])]);
+
+    const texts = rowButtons().map((b) =>
+      (b.querySelector('.result-establishment-text')?.textContent ?? '').replace(/\s+/g, ' ').trim(),
+    );
+    expect(texts).toEqual(['Casa · Carrera 35 con Calle 14h, Riohacha', 'Calle 2 # 7-15, Riohacha']);
+  });
+
   it('4b: «Volver» del buscador avisa al anfitrión (searchDismissed) y vuelve al resumen', () => {
     mount(true, []);
     const dismissed = jasmine.createSpy('dismissed');
