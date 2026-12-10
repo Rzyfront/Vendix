@@ -930,7 +930,10 @@ export class CheckoutComponent implements OnInit {
         void savedId;
         void fresh;
         void coordsV;
-        void needsPoint;
+        if (!needsPoint) {
+          this.addressWarning.set(null);
+          this.pendingAddressWarning = false;
+        }
         // H2: la guardada sin coords dispara su geocode; al resolver, el bump
         // re-ejecuta este effect con la clave ya versionada por coords.
         const activeSavedId = this.selected_address_id();

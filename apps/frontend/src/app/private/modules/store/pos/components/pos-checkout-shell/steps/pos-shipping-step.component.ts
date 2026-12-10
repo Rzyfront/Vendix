@@ -312,7 +312,10 @@ export class PosShippingStepComponent {
    * disponible y opcional: un punto marcado se guarda, pero no bloquea.
    */
   readonly requiresMapPoint = computed<boolean>(() =>
-    this.requiresAddress() && this.selectedShippingMethod()?.distance_pricing_enabled === true,
+    // `false` explícito = tarifa fija. Un dato ausente (p. ej. el snapshot
+    // `original.shippingMethod` de una orden) conserva la conducta previa,
+    // igual que el checkout y el agente IA.
+    this.requiresAddress() && this.selectedShippingMethod()?.distance_pricing_enabled !== false,
   );
 
   /** La dirección actual basta para cotizar el método elegido. */
@@ -366,6 +369,13 @@ export class PosShippingStepComponent {
   private readonly geocodingService = inject(GeocodingService);
   /** Addresses currently being backfilled by {@link ensureSavedAddressCoords}. */
   private readonly savedAddressGeocodeInFlight = new Set<number>();
+  /**
+   * The saved address in view may be located in the background (it was
+   * loaded/selected with backfill allowed, not just opened for editing).
+   * Lets a later switch to a distance-priced method locate it then, since a
+   * fixed-rate method (or none yet) skips the geocode up front.
+   */
+  private savedAddressBackfillAllowed = false;
 
   readonly currencySymbol = this.currencyService.currencySymbol;
 
@@ -716,7 +726,8 @@ export class PosShippingStepComponent {
       // cobra por distancia, se intenta ubicarla como antes.
       const savedId = this.addressId();
       const current = this.address();
-      if (savedId != null && current && !this.addressEditing()) {
+      if (savedId != null && current && this.savedAddressBackfillAllowed &&
+        !this.freeAddressEdited()) {
         this.ensureSavedAddressCoords(savedId, current);
       }
     }
@@ -767,6 +778,7 @@ export class PosShippingStepComponent {
     if (address) {
       const payload = this.toAddressPayload(address);
       this.setAddress(payload, address.id);
+      this.savedAddressBackfillAllowed = true;
       this.ensureSavedAddressCoords(address.id, payload);
       // La dirección principal guardada puede tener `state_province` o
       // `phone_number` nulos (columnas nullable en Prisma): abrir el
@@ -789,6 +801,7 @@ export class PosShippingStepComponent {
   }
 
   private setAddress(address: AddressPayload | null, id: number | null): void {
+    this.savedAddressBackfillAllowed = false;
     this.address.set(address);
     this.initialAddress.set(address);
     this.addressId.set(id);
@@ -892,7 +905,8 @@ export class PosShippingStepComponent {
     this.addressEditing.set(false);
     const payload = this.toAddressPayload(address);
     this.setAddress(payload, id);
-    if (opts?.backfillCoordinates !== false) this.ensureSavedAddressCoords(id, payload);
+    this.savedAddressBackfillAllowed = opts?.backfillCoordinates !== false;
+    if (this.savedAddressBackfillAllowed) this.ensureSavedAddressCoords(id, payload);
     // Una dirección guardada distinta puede resultar igual de incompleta;
     // reabre el formulario precargado en vez de dejar el resumen sin salida.
     this.addressEditing.set(!this.addressValid());
