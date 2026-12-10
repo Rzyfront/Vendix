@@ -9370,6 +9370,20 @@ export class AutoEntryService {
     };
   }
 
+  /**
+   * expense.refunded: the supplier gives the money of a PAID expense back
+   * (only `paid → refunded` is a valid transition). One entry that undoes the
+   * payment and the approval, so expense, payables and cash return to zero:
+   *
+   *   DR Caja/Banco            (reversa del pago)
+   *   CR Proveedores           (reversa del pago)
+   *   DR Proveedores           (reversa de la aprobación)
+   *   CR Gasto                 (donde lo debitó la aprobación)
+   *
+   * It is a single entry on purpose: `createAutoEntry` dedups by
+   * (source_type, source_id, entity), so a second `expense.refunded` entry
+   * for the same expense would be silently skipped.
+   */
   async onExpenseRefunded(data: {
     expense_id: number;
     organization_id: number;
@@ -9380,61 +9394,49 @@ export class AutoEntryService {
     const category_account_code = await this.expenseCategoryAccountCode(
       data.expense_id,
     );
-    const reversalPaymentLines = await Promise.all([
+    const lines: (AutoEntryLine | null)[] = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
         'expense.refunded.cash',
-        'Caja/Banco (Reembolso)',
-        0,
+        'Caja/Banco (Reintegro)',
         data.amount,
+        0,
         data.store_id,
       ),
       this.resolveAccountLine(
         data.organization_id,
         'expense.refunded.accounts_payable',
         'Proveedores (Reversión pago)',
-        data.amount,
         0,
+        data.amount,
         data.store_id,
       ),
-    ]);
-
-    await this.createAutoEntry({
-      source_type: 'expense.refunded',
-      source_id: data.expense_id,
-      organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Reversión pago gasto #${data.expense_id}`,
-      lines: reversalPaymentLines,
-      user_id: data.user_id,
-    });
-
-    const reversalApprovalLines: (AutoEntryLine | null)[] = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
         'expense.refunded.accounts_payable',
         'Proveedores (Reversión aprobación)',
-        0,
         data.amount,
+        0,
         data.store_id,
       ),
     ]);
-    // H2: reverse the expense where the approval posted it, not where the
+    // Credit the expense where the approval debited it, not where the
     // category points today.
-    reversalApprovalLines.push(
+    lines.push(
       ...(await this.reversalLines({
         ledger: await this.expenseApprovalLedger(data),
         amount: data.amount,
-        side: 'debit',
-        description: 'Gastos Diversos (Reversión)',
+        side: 'credit',
+        description: 'Gastos Diversos (Reintegro)',
         fallback: (amount) =>
           this.resolveEntityOrMappingLine({
             org_id: data.organization_id,
             entity_account_code: category_account_code,
             rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
             mapping_key: 'expense.refunded.expense',
-            description: 'Gastos Diversos (Reversión)',
-            debit_amount: amount,
-            credit_amount: 0,
+            description: 'Gastos Diversos (Reintegro)',
+            debit_amount: 0,
+            credit_amount: amount,
             store_id: data.store_id,
           }),
       })),
@@ -9444,8 +9446,9 @@ export class AutoEntryService {
       source_type: 'expense.refunded',
       source_id: data.expense_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Reversión aprobación gasto #${data.expense_id}`,
-      lines: reversalApprovalLines,
+      store_id: data.store_id,
+      description: `Reintegro gasto #${data.expense_id}`,
+      lines,
       user_id: data.user_id,
     });
   }

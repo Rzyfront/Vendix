@@ -125,9 +125,33 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
 
     const refunded = build('513530');
     await refunded.service.onExpenseRefunded(base);
-    const approvalReversal = (refunded.create.mock.calls[1][0] as any).lines;
-    expect(approvalReversal[1]).toMatchObject({ account_code: '513530', debit_amount: 120000 });
-    expect(balanced(approvalReversal)).toBe(true);
+    const refundLines = (refunded.create.mock.calls[0][0] as any).lines;
+    expect(refundLines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ account_code: '513530', credit_amount: 120000 }),
+      ]),
+    );
+    expect(balanced(refundLines)).toBe(true);
+  });
+
+  it('r2 H2: aprobación + pago + reintegro dejan en cero el gasto, proveedores y caja', async () => {
+    const { service, create } = build('513530');
+    await service.onExpenseApproved(base);
+    await service.onExpensePaid(base);
+    await service.onExpenseRefunded(base);
+    // One entry per source: createAutoEntry dedups by (source_type, source_id).
+    const sources = create.mock.calls.map((c) => (c[0] as any).source_type);
+    expect(sources).toEqual(['expense.approved', 'expense.paid', 'expense.refunded']);
+    const net: Record<string, number> = {};
+    for (const call of create.mock.calls) {
+      for (const l of (call[0] as any).lines.filter(Boolean)) {
+        net[l.account_code] = (net[l.account_code] ?? 0) + l.debit_amount - l.credit_amount;
+      }
+    }
+    for (const [code, balance] of Object.entries(net)) {
+      expect({ code, balance }).toEqual({ code, balance: 0 });
+    }
+    expect(Object.keys(net)).toEqual(expect.arrayContaining(['513530', '220505']));
   });
 
   it('H2: la cancelación acredita la cuenta donde se causó el gasto aunque la categoría cambió después', async () => {
@@ -155,10 +179,13 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
   it('H2: el reembolso reversa el débito en la cuenta original, no en la nueva de la categoría', async () => {
     const { service, create } = build('513530', { '519595': 120000 });
     await service.onExpenseRefunded(base);
-    const approvalReversal = (create.mock.calls[1][0] as any).lines;
-    expect(approvalReversal[1]).toMatchObject({ account_code: '519595', debit_amount: 120000 });
-    expect(approvalReversal).toHaveLength(2);
-    expect(balanced(approvalReversal)).toBe(true);
+    expect(create).toHaveBeenCalledTimes(1);
+    const refundLines = (create.mock.calls[0][0] as any).lines;
+    const expenseLines = refundLines.filter((l: any) => l.account_code.startsWith('5'));
+    expect(expenseLines).toEqual([
+      expect.objectContaining({ account_code: '519595', credit_amount: 120000, debit_amount: 0 }),
+    ]);
+    expect(balanced(refundLines)).toBe(true);
   });
 
   it('H3: una cuenta que solo existe en la entidad de otra tienda cae al mapeo y el gasto no queda sin asiento', async () => {
