@@ -14,7 +14,10 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { InvoiceEmissionGateService } from '../services/invoice-emission-gate.service';
 import { InvoiceFlowService } from '../invoice-flow/invoice-flow.service';
 import { InvoiceCalculatorService } from '../services/invoice-calculator.service';
-import { CreditNoteBalanceService } from './credit-note-balance.service';
+import {
+  CreditNoteBalanceService,
+  LIVE_REFUND_CREDIT_NOTE_WHERE,
+} from './credit-note-balance.service';
 import { recalculateNote, type RecalculatedNote } from './recalculate-note.util';
 import {
   type NoteSourceInvoiceSnapshot,
@@ -864,11 +867,7 @@ export class CreditNotesService {
         where: {
           refund_id: refund_link.refund.id,
           invoice_type: 'credit_note',
-          OR: [
-            { status: { in: ['draft', 'validated', 'sent', 'accepted'] } },
-            { credit_limit_reserved_at: { not: null } },
-            { transmission_status: { in: ['queued', 'signing', 'signed', 'submitted', 'retrying', 'error', 'contingency'] } },
-          ],
+          ...LIVE_REFUND_CREDIT_NOTE_WHERE,
         },
         select: { id: true, invoice_number: true, status: true },
       });
@@ -944,11 +943,7 @@ export class CreditNotesService {
       where: {
         refund_id: refund.id,
         invoice_type: 'credit_note',
-        OR: [
-          { status: { in: ['draft', 'validated', 'sent', 'accepted'] } },
-          { credit_limit_reserved_at: { not: null } },
-          { transmission_status: { in: ['queued', 'signing', 'signed', 'submitted', 'retrying', 'error', 'contingency'] } },
-        ],
+        ...LIVE_REFUND_CREDIT_NOTE_WHERE,
       },
       select: { id: true, invoice_number: true, status: true },
     });

@@ -73,6 +73,12 @@ import { DocumentDataProviderRegistry } from './providers/document-data-provider
 import { DocumentPdfRendererRegistry } from './providers/document-pdf-renderer.registry';
 import { DispatchNotePdfRenderer } from './providers/dispatch-note-pdf.renderer';
 import { PosSaleTicketDataProvider } from './providers/pos-sale-ticket.provider';
+// nc-reembolso: la sección Reembolsos de la reimpresión toma «cubierto por
+// NC» de la misma cobertura que el detalle de la orden. Re-declarados locales
+// (solo dependen de StorePrismaService) para no importar OrderFlowModule ni
+// InvoicingModule, igual que en `order-flow.module.ts`.
+import { RefundCoverageService } from '../orders/order-flow/services/refund-coverage.service';
+import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { PosElectronicInvoiceDataProvider } from './providers/pos-electronic-invoice.provider';
 import { SalesOrderInvoiceDataProvider } from './providers/sales-order-invoice.provider';
 import { DispatchNoteDataProvider } from './providers/dispatch-note.provider';
@@ -176,6 +182,8 @@ import { NotificationFlowsModule } from '../notifications/flows/notification-flo
     // así que basta con registrarlo una vez y los once providers pasan
     // a tener su `listRecent` disponible a través del servicio.
     DocumentIndexService,
+    RefundCoverageService,
+    CreditNoteBalanceService,
     PosSaleTicketDataProvider,
     PosElectronicInvoiceDataProvider,
     SalesOrderInvoiceDataProvider,

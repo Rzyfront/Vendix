@@ -1,4 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { RefundCoverageService } from '../../orders/order-flow/services/refund-coverage.service';
+import { applyFiscalNcCoverage } from './refund-section-coverage.util';
 import { print_format_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../common/services/s3.service';
@@ -72,6 +74,10 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly s3Service?: S3Service,
+    // nc-reembolso: «cubierto por NC» de la sección Reembolsos sale de la
+    // misma cobertura que el detalle de la orden. Opcional para los specs
+    // que instancian el provider sin él (quedan con el puente).
+    @Optional() private readonly refundCoverage?: RefundCoverageService,
   ) {}
 
   async fetchDocumentData(
@@ -438,17 +444,17 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * `model.items` ni `model.taxes`. Sin refunds con dinero comprometido, el
    * modelo sale byte-idéntico al de antes (cero regresión en el papel).
    *
-   * Semántica compartida con `RefundCoverageService` (paso 7), re-derivada
-   * acá porque el provider no puede inyectar servicios de `order-flow` (el
-   * módulo es ajeno a este paso): por línea, `refunded_*` agrega
+   * Por línea, `refunded_*` agrega
    * `refund_items` de refunds con dinero comprometido
    * (`completed`/`pending_approval`/`processing` — el mismo conjunto que el
    * techo del paso 1 y las NC sugeribles del paso 7; `requested`/`approved`
    * quedan fuera hasta que un plan los asigne, `failed`/`cancelled` no
-   * devolvieron nada); `nc_covered_*` suma el puente estructural
-   * `credit_note_refund_items` solo de NC `accepted`, y `notes` lista TODAS
-   * las NC del puente para trazabilidad. Ningún UPDATE toca documentos
-   * emitidos: lectura pura.
+   * devolvieron nada); `nc_covered_*` sale de `RefundCoverageService`
+   * (nc-reembolso: toda NC vigente de la factura, ligada o no al reembolso,
+   * la misma cifra que el detalle de la orden) y solo si ese servicio no
+   * está o falla cae al puente `credit_note_refund_items` de NC `accepted`;
+   * `notes` lista TODAS las NC del puente para trazabilidad. Ningún UPDATE
+   * toca documentos emitidos: lectura pura.
    *
    * Nunca lanza: si la lectura falla por lo que sea, la tirilla sale sin la
    * sección como siempre. Un recibo sin sección vale más que ningún recibo.
@@ -576,7 +582,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // a nivel orden: sin líneas no hay sección que agregar.
       if (lines.size === 0) return;
 
-      const sectionLines = Array.from(lines.values()).map((line) => {
+      const bridgeLines = Array.from(lines.values()).map((line) => {
         const nc = coveredByLine.get(line.order_item_id) ?? {
           qty: 0,
           amount: 0,
@@ -591,6 +597,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           notes: notesByLine.get(line.order_item_id) ?? [],
         };
       });
+      const sectionLines = await applyFiscalNcCoverage(
+        this.refundCoverage,
+        orderId,
+        bridgeLines,
+      );
       const refundedAmount = sectionLines.reduce(
         (sum, line) => sum + line.refunded_amount,
         0,

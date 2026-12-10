@@ -200,3 +200,40 @@ export function buildRefundNoteRetryDto(
   const mapping = buildRefundNoteSourceMapping(current.mapping, itemChoices, shippingChoice);
   return mapping ? { ...baseDto, ...mapping } : null;
 }
+
+/** Lo mínimo de un reembolso que decide si se le sugiere nota crédito. */
+export interface RefundNoteCandidateInput {
+  id: number;
+  state: string;
+  amount: number | string;
+  shipping_refund?: number | string | null;
+  refund_items?: unknown[] | null;
+}
+
+/**
+ * Reembolsos a los que se sugiere «¿Emitir la nota crédito de este
+ * reembolso?». La fuente única del «pendiente de NC» es el backend
+ * (`pending_nc_refund_ids` de la cobertura, que cuenta toda NC vigente de la
+ * factura, ligada o no al reembolso). Sin factura aceptada o sin cobertura
+ * cargada no se sugiere nada: mejor no ofrecer una NC duplicada ante la DIAN.
+ */
+export function refundNoteCandidateIds(
+  refunds: readonly RefundNoteCandidateInput[],
+  pendingRefundIds: readonly number[] | null | undefined,
+  hasAcceptedInvoice: boolean,
+): Set<number> {
+  const ids = new Set<number>();
+  if (!hasAcceptedInvoice || !pendingRefundIds?.length) return ids;
+  const pending = new Set(pendingRefundIds);
+  for (const refund of refunds) {
+    if (!pending.has(refund.id)) continue;
+    if (refund.state !== 'completed') continue;
+    if (!(Number(refund.amount) > 0)) continue;
+    const hasDetail =
+      (refund.refund_items?.length ?? 0) > 0 ||
+      Number(refund.shipping_refund ?? 0) > 0;
+    if (!hasDetail) continue;
+    ids.add(refund.id);
+  }
+  return ids;
+}

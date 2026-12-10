@@ -9,6 +9,7 @@ import {
 import { RefundFlowService } from './refund-flow.service';
 import { RefundCoverageService } from './refund-coverage.service';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import { CreditNoteBalanceService } from '../../../invoicing/credit-notes/credit-note-balance.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
 import { SettingsService } from '../../../settings/settings.service';
@@ -81,6 +82,7 @@ describe('RefundCoverageLedger — estados LEDGER (M2 fix-forward)', () => {
         orders: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
         order_items: { findMany: jest.fn().mockResolvedValue([]) },
         refunds: { findMany: jest.fn().mockResolvedValue([]) },
+        invoices: { findFirst: jest.fn().mockResolvedValue(null) },
         withoutScope: jest.fn().mockReturnValue({
           credit_note_refund_items: { findMany: jest.fn().mockResolvedValue([]) },
         }),
@@ -89,6 +91,7 @@ describe('RefundCoverageLedger — estados LEDGER (M2 fix-forward)', () => {
         providers: [
           RefundCoverageService,
           { provide: StorePrismaService, useValue: mockPrisma },
+          { provide: CreditNoteBalanceService, useValue: {} },
         ],
       }).compile();
 
@@ -219,6 +222,7 @@ describe('RefundCoverageLedger — estados LEDGER (M2 fix-forward)', () => {
         providers: [
           RefundCoverageService,
           { provide: StorePrismaService, useValue: {} },
+          { provide: CreditNoteBalanceService, useValue: {} },
         ],
       }).compile();
 

@@ -1,4 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { RefundCoverageService } from '../../orders/order-flow/services/refund-coverage.service';
+import { applyFiscalNcCoverage } from './refund-section-coverage.util';
 import { print_format_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../common/services/s3.service';
@@ -27,6 +29,10 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly s3Service?: S3Service,
+    // nc-reembolso: «cubierto por NC» de la sección Reembolsos sale de la
+    // misma cobertura que el detalle de la orden. Opcional para los specs
+    // que instancian el provider sin él (quedan con el puente).
+    @Optional() private readonly refundCoverage?: RefundCoverageService,
   ) {}
 
   async fetchDocumentData(
@@ -310,7 +316,7 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
       // a nivel orden: sin líneas no hay sección que agregar.
       if (lines.size === 0) return;
 
-      const sectionLines = Array.from(lines.values()).map((line) => {
+      const bridgeLines = Array.from(lines.values()).map((line) => {
         const nc = coveredByLine.get(line.order_item_id) ?? {
           qty: 0,
           amount: 0,
@@ -323,6 +329,11 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
           notes: notesByLine.get(line.order_item_id) ?? [],
         };
       });
+      const sectionLines = await applyFiscalNcCoverage(
+        this.refundCoverage,
+        orderId,
+        bridgeLines,
+      );
       const refundedAmount = sectionLines.reduce(
         (sum, line) => sum + line.refunded_amount,
         0,
