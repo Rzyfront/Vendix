@@ -191,6 +191,18 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     }
   });
 
+  it('gateway commissions default to a financial expense, not a payroll account', () => {
+    // commission.calculated comes from payment.received (card terminal /
+    // gateway fee): PUC 530515 Gastos financieros - Comisiones. 5205xx is
+    // personnel expense (sales staff commissions) and must not be used.
+    expect(DEFAULT_ACCOUNT_MAPPINGS['commission.calculated.expense'].code).toBe('530515');
+    expect(moves).toContainEqual({
+      key: 'commission.calculated.expense',
+      old_code: '5295',
+      new_code: '530515',
+    });
+  });
+
   it('the migration moves each old grouping default to the current default of its key', () => {
     expect(moves.length).toBe(196);
     for (const move of moves) {

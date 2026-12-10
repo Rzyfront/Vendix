@@ -800,9 +800,11 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     description: 'Cuentas por pagar a vinculados',
   },
   // Comisiones (Pasarelas de Pago)
+  // Gateway / card terminal fee: financial expense (5305), never 5205 sales
+  // staff commissions (personnel expense).
   'commission.calculated.expense': {
-    code: '520518',
-    description: 'Gastos Diversos - Comisiones',
+    code: '530515',
+    description: 'Gastos Financieros - Comisiones',
   },
   'commission.calculated.payable': {
     code: '233520',
