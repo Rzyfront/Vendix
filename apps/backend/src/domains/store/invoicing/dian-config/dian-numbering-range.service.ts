@@ -1109,6 +1109,7 @@ export class DianNumberingRangeService {
           range_to: range_to,
         });
 
+        // Pendiente de producto: rango autorizado por la DIAN con prefijo de otra tienda (bloquear o avisar)
         const created_row = await tx.invoice_resolutions.create({
           data: {
             organization_id: config.organization_id,

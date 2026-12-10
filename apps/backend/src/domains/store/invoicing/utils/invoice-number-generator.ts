@@ -521,11 +521,13 @@ export class InvoiceNumberGenerator {
 
     // R5 · Primero un número liberado de ESTA resolución (no mueve el cursor).
     // P7 · cruzado por (organización, prefijo) antes de reutilizarlo.
+    // P3-2 · Con su tienda, igual que la reserva del cursor (auditoría).
     const recycled = await takeRecycledNumber(
       tx,
       fresh,
       now,
       params.organization_id,
+      fresh.store_id ?? scope.store_id ?? null,
     );
     if (recycled) {
       const row = candidate.seal

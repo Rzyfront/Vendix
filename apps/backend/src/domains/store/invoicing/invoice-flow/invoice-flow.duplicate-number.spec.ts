@@ -4,6 +4,7 @@ import {
   MAX_DUPLICATE_REISSUES,
 } from './invoice-flow.service';
 import { FakeDb } from '../utils/numbering-fake-db.testing';
+import { InvoiceNumberGenerator } from '../utils/invoice-number-generator';
 
 /**
  * P7b · Red de seguridad: si la DIAN rechaza porque ya tiene ese prefijo+número
@@ -265,5 +266,115 @@ describe('InvoiceFlowService · descarte de un documento que salió hacia la DIA
 
     expect(checkStatus).not.toHaveBeenCalled();
     expect(db.rows('invoice_number_recycles')[0]).toMatchObject({ status: 'available' });
+  });
+});
+
+/** Generador REAL sobre la base en memoria (P3-1). */
+const buildGenerator = (db: FakeDb) => {
+  const client = db.client();
+  return new InvoiceNumberGenerator(
+    { withoutScope: () => client } as any,
+    { resolveAccountingEntityForFiscal: jest.fn() } as any,
+    { reveal: jest.fn((stored: any) => stored?.technical_key ?? null) } as any,
+    { emit: jest.fn() } as any,
+  );
+};
+const recycles = (db: FakeDb) => db.rows('invoice_number_recycles');
+const reservations = (db: FakeDb, number: number) =>
+  db.rows('invoice_number_reservations').filter((r) => r.number === number);
+
+describe('P3-1 · reemisión por número duplicado: falla el update del documento', () => {
+  const invoice = {
+    id: 50,
+    organization_id: 94,
+    accounting_entity_id: 116,
+    store_id: 122,
+    resolution_id: 38,
+    invoice_number: 'NCVS7',
+    invoice_type: 'credit_note',
+    status: 'validated',
+  };
+
+  const build = () => {
+    const db = new FakeDb({
+      accounting_entities: [
+        { id: 116, fiscal_scope: 'STORE', store_id: 122, organization_id: 94 },
+      ],
+      stores: [
+        { id: 122, name: 'Tienda 122', organization_id: 94, is_active: true },
+      ],
+      invoice_resolutions: [
+        {
+          id: 38,
+          accounting_entity_id: 116,
+          organization_id: 94,
+          store_id: 122,
+          document_type: 'credit_note',
+          prefix: 'NCVS',
+          range_to: 10_000_000,
+          current_number: 7,
+        },
+      ],
+      invoices: [{ ...invoice }],
+    });
+    const client = db.client();
+    const generator = buildGenerator(db);
+    const service: any = Object.create(InvoiceFlowService.prototype);
+    service.logger = { warn: jest.fn(), error: jest.fn(), log: jest.fn() };
+    service.prisma = {
+      withoutScope: () => client,
+      invoices: {
+        ...client.invoices,
+        update: jest.fn().mockRejectedValue(new Error('update failed')),
+      },
+    };
+    service.fiscal_ledger = { markRejected: jest.fn() };
+    service.invoice_number_generator = generator;
+    service.send = jest.fn();
+    return { db, service, generator };
+  };
+
+  it('libera el número nuevo y el viejo sigue quemado; no reenvía', async () => {
+    const { db, service, generator } = build();
+
+    await expect(
+      service.reissueAfterDuplicateNumber({
+        id: 50,
+        invoice,
+        transmission_id: 3,
+        provider_response: { success: false },
+        detail: 'Regla 90',
+        attempts: 0,
+      }),
+    ).rejects.toThrow('update failed');
+
+    expect(service.send).not.toHaveBeenCalled();
+    expect(db.row('invoices', 50).invoice_number).toBe('NCVS7');
+    expect(recycles(db)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          number: 7,
+          status: 'burned',
+          reason: 'dian_duplicate_number',
+        }),
+        expect.objectContaining({
+          number: 8,
+          status: 'available',
+          reason: 'document_creation_failed',
+        }),
+      ]),
+    );
+    expect(recycles(db)).toHaveLength(2);
+    expect(reservations(db, 8)).toHaveLength(0);
+
+    // El número liberado vuelve a salir de la misma resolución; el quemado no.
+    await expect(
+      generator.generateNextNumber({
+        organization_id: 94,
+        accounting_entity_id: 116,
+        document_type: 'credit_note',
+        store_id: 122,
+      }),
+    ).resolves.toMatchObject({ invoice_number: 'NCVS8', resolution_id: 38 });
   });
 });

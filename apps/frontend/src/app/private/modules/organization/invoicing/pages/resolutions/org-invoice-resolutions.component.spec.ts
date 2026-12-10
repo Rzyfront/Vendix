@@ -220,16 +220,73 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       expect('establishment_store_ids' in payload).toBeFalse();
     });
 
-    it('la edición envía store_id', () => {
+    it('la edición envía store_id si el usuario la cambió', () => {
       const { cmp, service } = setup();
       const row = { ...base, id: 2, prefix: 'TB', current_number: 0, store_id: 11 } as unknown as OrgResolutionRow;
       cmp.openEditModal(row);
       expect(cmp.resolutionForm.controls.store_id.value).toBe(11);
       cmp.resolutionForm.controls.store_id.setValue(12);
+      cmp.resolutionForm.controls.store_id.markAsDirty();
       cmp.submitResolution();
       const payload = service.updateResolution.calls.mostRecent().args[1] as any;
       expect(payload.store_id).toBe(12);
       expect('establishment_store_ids' in payload).toBeFalse();
+    });
+
+    it('P1-2 · la edición NO envía store_id si el usuario no la tocó', () => {
+      const { cmp, service } = setup();
+      const row = { ...base, id: 2, prefix: 'TB', current_number: 37, store_id: 11 } as unknown as OrgResolutionRow;
+      cmp.openEditModal(row);
+      cmp.resolutionForm.patchValue({ valid_to: '2027-06-30' });
+      cmp.submitResolution();
+      const payload = service.updateResolution.calls.mostRecent().args[1] as any;
+      expect('store_id' in payload).toBeFalse();
+      expect(payload.valid_to).toBe('2027-06-30');
+    });
+
+    it('P1-2 · una fila compartida muestra «Compartida por» con TODAS sus tiendas', () => {
+      const { cmp, service } = setup();
+      const shared = {
+        ...base,
+        id: 5,
+        prefix: 'NCVS',
+        current_number: 7,
+        document_type: 'credit_note',
+        store_id: null,
+        establishment_store_ids: [11, 12],
+        establishments: [{ store_name: 'Tienda Norte' }, { store_name: 'Tienda Sur' }],
+      } as unknown as OrgResolutionRow;
+      cmp.rows.set([shared]);
+
+      const notice = 'Compartida por: Tienda Norte, Tienda Sur — crea una numeración por tienda';
+      expect((cmp.filteredRows()[0] as any).store_label).toBe(notice);
+
+      cmp.openEditModal(shared);
+      expect(cmp.editingSharedNotice()).toBe(notice);
+      cmp.resolutionForm.patchValue({ valid_to: '2027-06-30' });
+      cmp.submitResolution();
+      // Editar la vigencia no manda la tienda: el backend no la des-comparte.
+      const payload = service.updateResolution.calls.mostRecent().args[1] as any;
+      expect('store_id' in payload).toBeFalse();
+    });
+
+    it('P1-2 · una fila heredada sin tienda ni asignación se puede editar sin elegir tienda', () => {
+      const { cmp, service } = setup();
+      const orphan = {
+        ...base,
+        id: 6,
+        prefix: 'FV',
+        current_number: 40,
+        store_id: null,
+        establishment_store_ids: [],
+      } as unknown as OrgResolutionRow;
+      cmp.openEditModal(orphan);
+      expect(cmp.resolutionForm.controls.store_id.hasError('required')).toBeFalse();
+      cmp.resolutionForm.patchValue({ valid_to: '2027-06-30' });
+      cmp.submitResolution();
+      expect(service.updateResolution).toHaveBeenCalled();
+      const payload = service.updateResolution.calls.mostRecent().args[1] as any;
+      expect('store_id' in payload).toBeFalse();
     });
 
     describe('QUI-1141 · renovación', () => {
