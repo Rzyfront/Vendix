@@ -71,7 +71,7 @@ test.describe('POS · manufactura · programado abre como en #1460', () => {
     await activateScheduled(shell);
     await pickFirstDaySlot(shell);
     await pickPedido(shell, 'Para llevar');
-    await pickCustomer(page, shell, E2E.customerWithAddress).catch(() => undefined);
+    await pickCustomer(page, shell, E2E.customerWithAddress);
     const orderNumber = await chargeCash(page, shell);
     expect(orderNumber, 'la venta se confirma con número').not.toBeNull();
     await dismissConfirmation(page);

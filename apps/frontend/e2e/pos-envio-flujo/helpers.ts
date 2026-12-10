@@ -227,6 +227,12 @@ export async function pickCustomer(page: Page, shell: Locator, name: string): Pr
     .locator('app-pos-customer-selector input[placeholder^="Buscar por nombre"]')
     .filter({ visible: true })
     .first();
+  if (!(await input.isVisible({ timeout: 3_000 }).catch(() => false))) {
+    // Paso Cliente en «Tipo de venta»: elegir «Cliente registrado».
+    const registered = shell.getByText('Cliente registrado', { exact: true }).filter({ visible: true }).first();
+    if (await registered.isVisible().catch(() => false)) await registered.click();
+    if (!(await input.isVisible({ timeout: 3_000 }).catch(() => false))) await continueStep(page);
+  }
   await expect(input).toBeVisible({ timeout: 10_000 });
   await input.fill(name);
   const row = shell.getByText(name, { exact: false }).filter({ visible: true });
@@ -295,6 +301,7 @@ export function scheduledEntry(shell: Locator): Locator {
 }
 
 export async function activateScheduled(shell: Locator): Promise<void> {
+  await openPedido(shell);
   await scheduledEntry(shell).click();
   await expect(shell.locator('[aria-labelledby="pos-scheduled-day-label"]')).toBeVisible({
     timeout: 10_000,
@@ -315,13 +322,25 @@ export async function pickFirstDaySlot(shell: Locator): Promise<{ day: string; s
   await expect(slot).toBeVisible({ timeout: 15_000 });
   const slotText = (await slot.innerText()).trim();
   await slot.click();
-  await expect(slot).toHaveAttribute('aria-checked', 'true');
+  // Con día y franja elegidos el selector se pliega en «Programado · …».
+  await expect(shell.getByRole('button', { name: 'Editar la programación' }).first()).toBeVisible({
+    timeout: 10_000,
+  });
   return { day: dayText, slot: slotText };
 }
 
 export async function removeScheduled(shell: Locator): Promise<void> {
+  await openPedido(shell);
   await shell.getByRole('button', { name: 'Quitar la programación' }).first().click();
   await expect(scheduledEntry(shell)).toBeVisible();
+}
+
+/** «Pedido programado» sin selección: interruptor visible y sin «Quitar». */
+export async function expectScheduledCleared(shell: Locator): Promise<void> {
+  await openPedido(shell);
+  await expect(scheduledEntry(shell)).toBeVisible();
+  await expect(shell.getByRole('button', { name: 'Quitar la programación' })).toHaveCount(0);
+  await expect(scheduledSummary(shell)).toHaveCount(0);
 }
 
 /** Resumen lateral con el día/franja programados. */
@@ -329,15 +348,24 @@ export function scheduledSummary(shell: Locator): Locator {
   return shell.locator('[data-testid="summary-scheduled"]');
 }
 
-/** Avanza hasta Cobro con «Continuar» (máx. 4 pasos). */
+/**
+ * Avanza hasta Cobro pulsando solo «Continuar» (máx. 4 pasos). Nunca pulsa el
+ * CTA cuando ya dice «Cobrar»: el paso puede avanzar solo (un toque decide) y
+ * pulsar a destiempo cobraría la venta.
+ */
 export async function goToCobro(page: Page, shell: Locator): Promise<void> {
   const cobro = section(shell, 'cobro');
+  const isOpen = async (): Promise<boolean> =>
+    cobro.evaluate((el) => el.classList.contains('cs--open')).catch(() => false);
   for (let i = 0; i < 4; i++) {
-    const open = await cobro
-      .evaluate((el) => el.classList.contains('cs--open'))
-      .catch(() => false);
-    if (open) return;
-    await continueStep(page);
+    await page.waitForTimeout(700);
+    if (await isOpen()) return;
+    const cta = primaryCta(page);
+    await expect(cta).toBeEnabled({ timeout: 15_000 });
+    const label = ((await cta.textContent()) ?? '').trim();
+    if (!/Continuar/i.test(label)) break;
+    if (await isOpen()) return;
+    await cta.click();
   }
   await expect(cobro).toHaveClass(/cs--open/);
 }

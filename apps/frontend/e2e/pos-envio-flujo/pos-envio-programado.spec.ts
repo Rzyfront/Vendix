@@ -21,6 +21,7 @@ import {
   scheduledEntry,
   scheduledSummary,
   seedLocal,
+  expectScheduledCleared,
   shippingCostAmount,
   freeShippingLabel,
   setManualShipping,
@@ -72,7 +73,7 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     const shell = await openScheduled(page);
     await pickPedido(shell, 'Para llevar');
     await expectNoEnvioStep(shell);
-    await pickCustomer(page, shell, E2E.customerWithAddress).catch(() => undefined);
+    await pickCustomer(page, shell, E2E.customerWithAddress);
     await goToCobro(page, shell);
     await expect(scheduledSummary(shell)).toBeVisible();
     await expectNoEnvioStep(shell);
@@ -82,7 +83,7 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     const shell = await openScheduled(page);
     await pickPedido(shell, new RegExp(E2E.methods.pickup));
     await expectNoEnvioStep(shell);
-    await pickCustomer(page, shell, E2E.customerWithAddress).catch(() => undefined);
+    await pickCustomer(page, shell, E2E.customerWithAddress);
     await goToCobro(page, shell);
     await expect(scheduledSummary(shell)).toBeVisible();
   });
@@ -154,7 +155,7 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     await pickCustomer(page, shell, E2E.customerWithAddress);
     await goToCobro(page, shell);
     await expect(summaryShipping(shell)).toContainText(money(E2E.fixedPrice));
-    const when = (await scheduledSummary(shell).innerText()).trim();
+    const when = ((await scheduledSummary(shell).textContent()) ?? '').trim();
 
     await editSection(shell, 'Pedido');
     await pickPedido(shell, E2E.methods.free);
@@ -173,7 +174,6 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     const shell = await openScheduled(page);
     await pickPedido(shell, 'Para llevar');
     await removeScheduled(shell);
-    await pickCustomer(page, shell, E2E.customerWithAddress).catch(() => undefined);
     await goToCobro(page, shell);
     await expect(scheduledSummary(shell)).toHaveCount(0);
   });
@@ -181,9 +181,9 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
   test('P11 cerrar y reabrir el cobro conserva día y franja', async ({ page }) => {
     const shell = await openScheduled(page);
     await pickPedido(shell, 'Para llevar');
-    await pickCustomer(page, shell, E2E.customerWithAddress).catch(() => undefined);
+    await pickCustomer(page, shell, E2E.customerWithAddress);
     await goToCobro(page, shell);
-    const when = (await scheduledSummary(shell).innerText()).trim();
+    const when = ((await scheduledSummary(shell).textContent()) ?? '').trim();
     await closeCheckout(page);
     const again = await openCheckout(page);
     await goToCobro(page, again).catch(() => undefined);
@@ -196,9 +196,7 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     await clearCartIfAny(page);
     await openPosWithProduct(page);
     const shell = await openCheckout(page);
-    await expect(scheduledEntry(shell)).toBeVisible();
-    await expect(scheduledSummary(shell)).toHaveCount(0);
-    await expect(shell.getByRole('button', { name: 'Quitar la programación' })).toHaveCount(0);
+    await expectScheduledCleared(shell);
   });
 
   test('P13 cobrar borra la selección y la orden queda programada', async ({ page }) => {
@@ -216,8 +214,7 @@ test.describe(`POS · pedido programado · ${INDUSTRY}`, () => {
     await dismissConfirmation(page);
     await openPosWithProduct(page);
     const again = await openCheckout(page);
-    await expect(scheduledEntry(again)).toBeVisible();
-    await expect(again.getByRole('button', { name: 'Quitar la programación' })).toHaveCount(0);
+    await expectScheduledCleared(again);
   });
 });
 
