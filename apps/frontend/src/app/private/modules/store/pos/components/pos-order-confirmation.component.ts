@@ -68,6 +68,7 @@ import {
 } from '../../orders/services/store-orders.service';
 import { ShippingAddressModalComponent } from '../../orders/components/shipping-address-modal/shipping-address-modal.component';
 import { cartOptionLines } from '../models/cart.model';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
 
 @Component({
   selector: 'app-pos-order-confirmation',
@@ -2055,7 +2056,7 @@ private authFacade = inject(AuthFacade);
         error: (err: unknown) => {
           this.savingShippingAddress.set(false);
           this.toastService.error(
-            err instanceof Error ? err.message : 'No se pudo asignar la ubicación',
+            parseApiError(err).userMessage || 'No se pudo asignar la ubicación',
           );
         },
       });

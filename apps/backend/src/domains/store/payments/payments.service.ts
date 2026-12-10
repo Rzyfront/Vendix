@@ -7651,8 +7651,19 @@ export class PaymentsService {
                   where: {
                     store_id: dtoStoreId,
                     user_id: ownerUserId,
+                    // Solo reutiliza una fila idéntica en todo lo que usan la
+                    // remisión y el mapa; si algo difiere, crea una nueva.
+                    type: 'shipping',
                     address_line1: snapshotAddress.address_line1,
+                    address_line2: snapshotAddress.address_line2 ?? null,
                     city: snapshotAddress.city,
+                    state_province: snapshotAddress.state_province ?? null,
+                    postal_code: snapshotAddress.postal_code ?? null,
+                    country_code: snapshotAddress.country_code,
+                    municipality_code: snapshotAddress.municipality_code ?? null,
+                    phone_number: snapshotAddress.phone_number ?? null,
+                    latitude: snapshotAddress.latitude ?? null,
+                    longitude: snapshotAddress.longitude ?? null,
                   },
                   select: { id: true },
                 })
