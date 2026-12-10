@@ -144,9 +144,34 @@ export class GenerateDispatchWizardComponent {
    * `createFromOrder` with `DISPATCH_NOTE_NO_SHIPPING_ADDRESS` when this is
    * absent, so the wizard surfaces it and gates the submit button.
    */
-  readonly shippingAddress = computed<Address | null>(
-    () => this.order()?.addresses_orders_shipping_address_idToaddresses ?? null,
-  );
+  readonly shippingAddress = computed<Address | null>(() => {
+    const order = this.order();
+    const relation = order?.addresses_orders_shipping_address_idToaddresses;
+    if (relation?.address_line1?.trim()) return relation;
+    // Hotfix remision-direccion-pos: las ventas POS a domicilio guardan la
+    // dirección elegida como `shipping_address_snapshot`. El backend ya la
+    // acepta para la remisión (`buildCustomerAddressSnapshot`), así que el
+    // wizard no debe bloquear cuando solo existe la snapshot.
+    const snap = order?.shipping_address_snapshot;
+    if (snap && typeof snap === 'object' && !Array.isArray(snap)) {
+      const s = snap as Record<string, unknown>;
+      const line1 = typeof s['address_line1'] === 'string' ? s['address_line1'] : '';
+      if (line1.trim()) {
+        const str = (k: string): string =>
+          typeof s[k] === 'string' ? (s[k] as string) : '';
+        return {
+          id: 0,
+          address_line1: line1,
+          address_line2: str('address_line2') || undefined,
+          city: str('city'),
+          state_province: str('state_province'),
+          postal_code: str('postal_code'),
+          country_code: str('country_code'),
+        };
+      }
+    }
+    return relation ?? null;
+  });
 
   /** True when the order carries a usable delivery address. */
   readonly hasShippingAddress = computed<boolean>(() => {
