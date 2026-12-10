@@ -16,13 +16,13 @@ import {
 describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
   const puc = getColombiaPucAccounts();
 
-  function build(industries: string[]) {
+  function build(industries: string[], fiscal_scope: 'STORE' | 'ORGANIZATION' = 'STORE') {
     const chart = puc
       .filter((a) => a.accepts_entries)
       .map((a, i) => ({ id: i + 1, code: a.code, name: a.name }));
     const base = {
       stores: {
-        findFirst: jest.fn().mockResolvedValue({ industries }),
+        findFirst: jest.fn().mockResolvedValue({ id: 3, industries }),
         findMany: jest.fn().mockResolvedValue([{ id: 3 }]),
       },
       chart_of_accounts: {
@@ -35,7 +35,7 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
     };
     const prisma: any = { withoutScope: () => base };
     const fiscalScope: any = {
-      requireFiscalScope: jest.fn().mockResolvedValue('STORE'),
+      requireFiscalScope: jest.fn().mockResolvedValue(fiscal_scope),
       resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),
     };
     const service = new AccountMappingService(
@@ -103,6 +103,30 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
     for (const key of [...SALES_REVENUE_KEYS, ...COST_OF_SALES_KEYS]) {
       expect(DEFAULT_ACCOUNT_MAPPINGS[key]).toBeDefined();
     }
+  });
+
+  it('H10: contabilidad consolidada con tiendas de distinto tipo propone las cuentas generales y avisa', async () => {
+    const { service, base } = build([], 'ORGANIZATION');
+    base.stores.findMany.mockResolvedValue([
+      { industries: ['restaurant'] },
+      { industries: ['retail'] },
+    ]);
+    const result = await service.getIndustrySuggestions(1);
+    expect(result.industry).toBe('retail');
+    expect(result.notice).toContain('tipos de negocio distintos');
+    expect(result.items.every((i) => !i.differs_from_default)).toBe(true);
+    expect(base.stores.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('H10: contabilidad consolidada con todas las tiendas del mismo tipo propone ese tipo', async () => {
+    const { service, base } = build([], 'ORGANIZATION');
+    base.stores.findMany.mockResolvedValue([
+      { industries: ['restaurant'] },
+      { industries: ['retail', 'restaurant'] },
+    ]);
+    const result = await service.getIndustrySuggestions(1, 3);
+    expect(result.industry).toBe('restaurant');
+    expect(result.notice).toBeUndefined();
   });
 
   it('elige la primera industria que cambia las cuentas', () => {

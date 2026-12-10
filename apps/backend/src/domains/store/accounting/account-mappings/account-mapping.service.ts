@@ -271,6 +271,8 @@ export class AccountMappingService {
   ): Promise<{
     industry: PresetIndustry;
     industry_label: string;
+    /** Set when the proposal had to fall back to the general accounts. */
+    notice?: string;
     items: Array<{
       mapping_key: string;
       account_code: string;
@@ -284,18 +286,39 @@ export class AccountMappingService {
       org_id,
       store_id,
     );
-    const industry_store_id =
-      effective_store_id ?? store_id ?? RequestContextService.getStoreId();
-    const store = await base_client.stores.findFirst({
-      where: {
-        organization_id: org_id,
-        is_active: true,
-        ...(industry_store_id ? { id: industry_store_id } : {}),
-      },
-      select: { industries: true },
-      orderBy: { id: 'asc' },
-    });
-    const industry = pickPresetIndustry(store?.industries as string[] | undefined);
+    let industry: PresetIndustry;
+    let notice: string | undefined;
+    if (effective_store_id) {
+      // Per-store mappings: the industry of that store.
+      const store = await base_client.stores.findFirst({
+        where: { organization_id: org_id, is_active: true, id: effective_store_id },
+        select: { industries: true },
+      });
+      industry = pickPresetIndustry(store?.industries as string[] | undefined);
+    } else {
+      // H10 — organization-wide mappings apply to EVERY store: the industry
+      // is only proposed when all active stores agree; otherwise the general
+      // accounts (retail = system defaults) and a notice, never the industry
+      // of whichever store happens to be the oldest.
+      const stores = await base_client.stores.findMany({
+        where: { organization_id: org_id, is_active: true },
+        select: { industries: true },
+      });
+      const picked = new Set(
+        stores.map((s: { industries?: unknown }) =>
+          pickPresetIndustry(s.industries as string[] | undefined),
+        ),
+      );
+      if (picked.size === 1) {
+        industry = [...picked][0];
+      } else {
+        industry = 'retail';
+        if (picked.size > 1) {
+          notice =
+            'Las tiendas de la organización tienen tipos de negocio distintos y comparten los mismos mapeos: se proponen las cuentas generales de ingresos y costo de ventas.';
+        }
+      }
+    }
     const proposal = industryMappingProposal(industry);
 
     const entity = await this.fiscalScopeService.resolveAccountingEntityForFiscal({
@@ -331,6 +354,7 @@ export class AccountMappingService {
     return {
       industry,
       industry_label: INDUSTRY_ACCOUNT_PRESETS[industry].label,
+      ...(notice && { notice }),
       items,
     };
   }

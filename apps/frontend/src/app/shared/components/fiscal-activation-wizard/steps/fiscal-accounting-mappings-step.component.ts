@@ -27,6 +27,8 @@ import { suggestionPatch } from '../utils/account-mapping-suggestion.util';
 export interface AccountMappingSuggestion {
   industry: string;
   industry_label: string;
+  /** Present when the proposal fell back to the general accounts. */
+  notice?: string;
   items: Array<{
     mapping_key: string;
     account_code: string;
@@ -272,6 +274,9 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
             {{ suggestionChanges() > 0 ? 'Aplicar propuesta' : 'Propuesta aplicada' }}
           </button>
         </div>
+      }
+      @if (suggestion()?.notice; as notice) {
+        <p class="step-hint">{{ notice }}</p>
       }
       <p class="step-hint">
         Solo se pueden elegir subcuentas auxiliares (6 dígitos o más): las
