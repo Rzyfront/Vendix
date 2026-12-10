@@ -1124,9 +1124,11 @@ export class PosCheckoutShellComponent {
    * click on the option that advanced, not a decision in the new section.
    */
   private guardClickAfterAutoAdvance(event: MouseEvent): void {
-    // `detail === 0`: a click synthesized by the keyboard (Enter/Space on a
-    // focused control) is always deliberate.
-    if (!this.autoAdvancedAt || event.detail === 0) return;
+    // Only the tail of a real double click (`detail >= 2`, the second click of
+    // the same gesture) is dropped. A fresh single tap — a fast cashier who
+    // picks «Para llevar» and then a payment method — and a click synthesized
+    // by the keyboard (`detail === 0`) are always deliberate.
+    if (!this.autoAdvancedAt || event.detail < 2) return;
     if (performance.now() - this.autoAdvancedAt > AUTO_ADVANCE_CLICK_GUARD_MS) {
       this.autoAdvancedAt = 0;
       return;

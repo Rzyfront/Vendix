@@ -2013,6 +2013,29 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         option.remove();
       });
 
+      it('un toque nuevo y rápido justo después del auto-avance no se pierde (no es la cola de un doble clic)', () => {
+        let now = 10_000;
+        spyOn(performance, 'now').and.callFake(() => now);
+        openOnPedido();
+        component.onShellPointerDown(); // tap on «Para llevar»
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cobro');
+
+        const panel = fixture.nativeElement.querySelector(
+          'section.cs[data-section="cobro"] .step-panel',
+        ) as HTMLElement;
+        const method = document.createElement('button');
+        const picked = jasmine.createSpy('picked');
+        method.addEventListener('click', picked);
+        panel.appendChild(method);
+
+        now += 150; // a separate single tap on «Tarjeta», inside the window
+        method.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        expect(picked).toHaveBeenCalledTimes(1);
+        method.remove();
+      });
+
       it('doble clic en «Para llevar» no salta dos pasos', () => {
         openOnPedido({ customer: null });
         component.toggleAnonymousSale(false); // Cliente queda pendiente
