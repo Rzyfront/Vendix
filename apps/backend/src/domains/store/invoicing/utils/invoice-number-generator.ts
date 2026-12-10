@@ -29,6 +29,7 @@ import {
   linkRecycledNumber,
   releaseInvoiceNumber,
   restoreRecycledNumber,
+  reserveInvoiceNumber,
   takeRecycledNumber,
   takenNumbersInOrganization,
 } from './invoice-number-recycle.util';
@@ -661,6 +662,28 @@ export class InvoiceNumberGenerator {
       read_value = target;
 
       if (pick != null) {
+        // r3 · P0: el CAS mueve el cursor; la RESERVA en la organización es la
+        // que impide que otra resolución con el mismo prefijo entregue el mismo
+        // número entre el CAS y el INSERT del documento. Si choca, se salta al
+        // siguiente número de la ventana en vez de fallar.
+        const reservation = await reserveInvoiceNumber(tx, {
+          organization_id,
+          accounting_entity_id: resolution.accounting_entity_id,
+          store_id: resolution.store_id ?? null,
+          resolution_id: resolution.id,
+          document_type,
+          prefix: resolution.prefix,
+          number: pick,
+        });
+        if (reservation === 'conflict') {
+          this.logger.warn(
+            `Resolution #${resolution.id}: ${resolution.prefix}${pick} is reserved by another resolution of ` +
+              `organization ${organization_id}; skipping it`,
+          );
+          skipped_taken += pick - cursor + 1;
+          cursor = pick;
+          continue;
+        }
         if (pick > from) {
           this.logger.warn(
             `Resolution #${resolution.id}: ${resolution.prefix}${from}..${resolution.prefix}${pick - 1} are already ` +

@@ -1587,10 +1587,14 @@ describe('InvoiceNumberGenerator', () => {
 
       await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS5', resolution_id: 38 });
       await expect(issue(115, 138)).resolves.toMatchObject({ invoice_number: 'NCVS6', resolution_id: 44 });
-      await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS6', resolution_id: 38 });
+      // Regla de Rafael: el MISMO consecutivo nunca sale dos veces en dos
+      // tiendas de la organización, aunque cada una tenga su propia serie. La
+      // tienda 122 salta el 6 que ya usó la 138. (Pendiente de producto: que la
+      // segunda tienda reciba un PREFIJO propio en vez de compartirlo.)
+      await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS7', resolution_id: 38 });
 
       expect(cursors(db)).toEqual([
-        [38, 6],
+        [38, 7],
         [44, 6],
       ]);
       expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);

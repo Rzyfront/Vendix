@@ -213,6 +213,12 @@ export class FakeDb {
         if (args.take != null) rows = rows.slice(0, args.take);
         return rows.map((r) => ({ ...r }));
       },
+      deleteMany: async (args: any = {}) => {
+        record('deleteMany', args);
+        const before = t().length;
+        this.tables[table] = t().filter((r) => !this.matches(table, r, args.where));
+        return { count: before - this.tables[table].length };
+      },
       createMany: async (args: any = {}) => {
         record('createMany', args);
         const rows = Array.isArray(args.data) ? args.data : [args.data];

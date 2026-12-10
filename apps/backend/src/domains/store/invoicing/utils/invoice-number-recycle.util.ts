@@ -295,6 +295,8 @@ export async function takenNumbersInOrganization(
     exclude_recycle_id?: number | null;
     /** Documento propio que se está evaluando. */
     exclude_document_id?: number | null;
+    /** Reserva de la propia resolución (no se cuenta a sí misma). */
+    exclude_resolution_id?: number | null;
   },
 ): Promise<Set<number>> {
   const prefix = params.prefix ?? '';
@@ -333,6 +335,24 @@ export async function takenNumbersInOrganization(
       })) ?? [];
     for (const r of records) taken.add(r.number);
   }
+  // r3 · P0: la reserva de la organización es la garantía dura de que dos
+  // resoluciones con el mismo prefijo no entregan el mismo número. Aquí se lee
+  // para no proponer un número que otra transacción ya reservó.
+  if (typeof client.invoice_number_reservations?.findMany === 'function') {
+    const reserved: Array<{ number: number }> =
+      (await client.invoice_number_reservations.findMany({
+        where: {
+          organization_id: params.organization_id,
+          prefix,
+          number: { gte: params.from, lte: params.to },
+          ...(params.exclude_resolution_id != null
+            ? { resolution_id: { not: params.exclude_resolution_id } }
+            : {}),
+        },
+        select: { number: true },
+      })) ?? [];
+    for (const r of reserved) taken.add(r.number);
+  }
   return taken;
 }
 
@@ -342,6 +362,25 @@ export async function takenNumbersInOrganization(
  * ORGANIZACIÓN lo tiene o está quemado). Nunca lanza por un duplicado: el
  * índice único parcial ya garantiza que un número no esté abierto dos veces.
  */
+/**
+ * r3 · P0 · Suelta la reserva de la organización de un prefijo+número que va a
+ * volver a la bolsa. Sin esto, el número liberado seguiría "reservado" y el
+ * generador lo saltaría para siempre.
+ */
+export async function dropInvoiceNumberReservation(
+  client: any,
+  input: { organization_id: number; prefix: string | null | undefined; number: number },
+): Promise<void> {
+  if (typeof client?.invoice_number_reservations?.deleteMany !== 'function') return;
+  await client.invoice_number_reservations.deleteMany({
+    where: {
+      organization_id: input.organization_id,
+      prefix: input.prefix ?? '',
+      number: input.number,
+    },
+  });
+}
+
 export async function releaseInvoiceNumber(
   client: any,
   input: ReleaseNumberInput,
@@ -378,6 +417,8 @@ export async function releaseInvoiceNumber(
     from: number,
     to: number,
     exclude_document_id: opts.exclude_document_id ?? null,
+    // La reserva de ESTA resolución es la del número que estamos soltando.
+    exclude_resolution_id: input.resolution_id,
   });
   if (taken.has(number)) {
     logger.warn(
@@ -404,6 +445,15 @@ export async function releaseInvoiceNumber(
       },
       select: { id: true },
     });
+    // r3 · P0 · el número vuelve a la bolsa: la reserva de la organización
+    // tiene que soltarse o el generador lo seguiría saltando.
+    if ((input.status ?? 'available') === 'available') {
+      await dropInvoiceNumberReservation(client, {
+        organization_id: input.organization_id,
+        prefix: resolution.prefix,
+        number,
+      });
+    }
     logger.log(
       `Released ${input.invoice_number} (resolution #${input.resolution_id}, reason ${input.reason}, ` +
         `status ${input.status ?? 'available'})`,
@@ -606,6 +656,7 @@ export async function takeRecycledNumber(
       from: candidate.number,
       to: candidate.number,
       exclude_recycle_id: candidate.id,
+      exclude_resolution_id: resolution.id,
     });
     if (blocked.has(candidate.number)) {
       // Quemado o en revisión en otra resolución con el mismo prefijo: no se
