@@ -26,6 +26,7 @@ const TABLES = [
   'invoice_resolution_establishments',
   'invoices',
   'invoice_number_recycles',
+  'invoice_number_reservations',
   'accounting_entities',
   'stores',
 ] as const;
@@ -211,6 +212,26 @@ export class FakeDb {
         }
         if (args.take != null) rows = rows.slice(0, args.take);
         return rows.map((r) => ({ ...r }));
+      },
+      createMany: async (args: any = {}) => {
+        record('createMany', args);
+        const rows = Array.isArray(args.data) ? args.data : [args.data];
+        let count = 0;
+        for (const data of rows) {
+          const dup = t().find(
+            (r) =>
+              r.organization_id === data.organization_id &&
+              r.prefix === data.prefix &&
+              r.number === data.number,
+          );
+          if (dup) {
+            if (args.skipDuplicates) continue;
+            throw Object.assign(new Error('unique'), { code: 'P2002' });
+          }
+          t().push({ id: ++this.seq, created_at: new Date(), ...data });
+          count += 1;
+        }
+        return { count };
       },
       findFirst: async (args: any = {}) => {
         record('findFirst', args);

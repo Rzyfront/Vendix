@@ -903,7 +903,12 @@ describe('InvoiceNumberGenerator', () => {
         invoice_number: 'FE11',
         recycle_id: null,
       });
-      expect(db.rows('invoice_number_recycles')[0].reused_by_document_id).toBe(50);
+      // r2·7: un reciclado bloqueado NUNCA queda `reused` sin documento; se
+      // cierra como `burned` con la nota que dice quién lo tiene.
+      const row = db.rows('invoice_number_recycles')[0];
+      expect(row.status).toBe('burned');
+      expect(row.reused_by_document_id ?? null).toBeNull();
+      expect(String(row.note)).toContain('#50');
     });
 
     describe('releaseAfterFailedCreation / linkRecycled', () => {
@@ -1087,7 +1092,9 @@ describe('InvoiceNumberGenerator', () => {
         invoice_number: 'FE11',
         recycle_id: null,
       });
-      expect(db.row('invoice_number_recycles', 1).status).toBe('reused');
+      // r2·7: quemado en otra resolución con el mismo prefijo → se cierra como
+      // `burned` (nunca `reused` sin documento).
+      expect(db.row('invoice_number_recycles', 1).status).toBe('burned');
       expect(db.row('invoice_number_recycles', 1).reused_by_document_id ?? null).toBeNull();
     });
 

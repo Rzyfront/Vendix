@@ -6,6 +6,7 @@ import {
   dianVerdictFromStatus,
   releaseDiscardedDocumentNumber,
   releaseInvoiceNumber,
+  reserveInvoiceNumber,
 } from './invoice-number-recycle.util';
 import { FakeDb, type Row } from './numbering-fake-db.testing';
 
@@ -319,5 +320,50 @@ describe('burnInvoiceNumber (P7b)', () => {
     });
     expect(db.rows('invoice_number_recycles')).toHaveLength(1);
     expect(db.row('invoice_number_recycles', 1).status).toBe('burned');
+  });
+});
+
+describe('reserveInvoiceNumber · garantía de número único por organización (revisión r2)', () => {
+  const base = {
+    organization_id: 94,
+    accounting_entity_id: 108,
+    store_id: 122,
+    document_type: 'credit_note',
+    prefix: 'NCVS',
+    number: 7,
+  };
+
+  it('la primera resolución reserva el número', async () => {
+    const db = new FakeDb();
+    await expect(reserveInvoiceNumber(db.tx(), { ...base, resolution_id: 38 })).resolves.toBe(
+      'reserved',
+    );
+    expect(db.rows('invoice_number_reservations')).toHaveLength(1);
+  });
+
+  it('otra resolución con el mismo prefijo y número choca en vez de repetirlo', async () => {
+    const db = new FakeDb();
+    await reserveInvoiceNumber(db.tx(), { ...base, resolution_id: 38 });
+    await expect(reserveInvoiceNumber(db.tx(), { ...base, resolution_id: 44 })).resolves.toBe(
+      'conflict',
+    );
+    expect(db.rows('invoice_number_reservations')).toHaveLength(1);
+  });
+
+  it('la misma resolución que ya lo tenía lo reconoce como propio (reciclado)', async () => {
+    const db = new FakeDb();
+    await reserveInvoiceNumber(db.tx(), { ...base, resolution_id: 38 });
+    await expect(reserveInvoiceNumber(db.tx(), { ...base, resolution_id: 38 })).resolves.toBe(
+      'own',
+    );
+  });
+
+  it('un prefijo nulo se reserva como cadena vacía y también queda protegido', async () => {
+    const db = new FakeDb();
+    const sinPrefijo = { ...base, prefix: null, resolution_id: 38 };
+    await expect(reserveInvoiceNumber(db.tx(), sinPrefijo)).resolves.toBe('reserved');
+    await expect(
+      reserveInvoiceNumber(db.tx(), { ...sinPrefijo, resolution_id: 44 }),
+    ).resolves.toBe('conflict');
   });
 });

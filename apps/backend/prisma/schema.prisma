@@ -883,6 +883,7 @@ model organizations {
   @@index([mode])
   @@index([is_partner])
   invoice_number_recycles invoice_number_recycles[]
+  invoice_number_reservations invoice_number_reservations[]
 }
 
 model operating_scope_audit_log {
@@ -1414,6 +1415,7 @@ model stores {
   payment_ai_analyses                    payment_ai_analyses[]
   payment_receipt_fingerprints           payment_receipt_fingerprints[]
   invoice_number_recycles invoice_number_recycles[]
+  invoice_number_reservations invoice_number_reservations[]
 }
 
 model store_settings {
@@ -8950,6 +8952,7 @@ model invoice_resolutions {
   // cada `migrate dev` posterior detectaría drift contra un índice que ya existe.
   @@index([technical_key_fingerprint], map: "idx_invoice_resolutions_technical_key_fingerprint")
   number_recycles invoice_number_recycles[]
+  number_reservations invoice_number_reservations[]
 }
 
 /// F8 · Establecimientos (tiendas) que emiten con una resolución en modo
@@ -9013,6 +9016,32 @@ model invoice_number_recycles {
   @@index([organization_id, accounting_entity_id], map: "idx_invoice_number_recycles_org_entity")
   @@index([store_id], map: "idx_invoice_number_recycles_store")
   @@index([organization_id, prefix, number], map: "idx_invoice_number_recycles_org_prefix_number")
+}
+
+/// Regla 3 (revisión r2) · Reserva de un prefijo+número en la ORGANIZACIÓN.
+/// Se inserta en la MISMA transacción que mueve el cursor (o toma un
+/// reciclado): el único `(organization_id, prefix, number)` impide que dos
+/// resoluciones con el mismo prefijo (dos tiendas, o una serie heredada y una
+/// nueva) entreguen el mismo número. Nunca se borra: un número reciclado vuelve
+/// a salir solo de la resolución que lo reservó.
+model invoice_number_reservations {
+  id                   Int                       @id @default(autoincrement())
+  organization_id      Int
+  accounting_entity_id Int
+  store_id             Int?
+  resolution_id        Int
+  document_type        fiscal_document_type_enum
+  prefix               String                    @db.VarChar(10)
+  number               Int
+  created_at           DateTime                  @default(now()) @db.Timestamp(6)
+
+  organization      organizations       @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_reservations_organization_fkey")
+  accounting_entity accounting_entities @relation(fields: [accounting_entity_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_reservations_accounting_entity_fkey")
+  store             stores?             @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_reservations_store_fkey")
+  resolution        invoice_resolutions @relation(fields: [resolution_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_reservations_resolution_fkey")
+
+  @@unique([organization_id, prefix, number], map: "invoice_number_reservations_org_prefix_number_key")
+  @@index([resolution_id], map: "idx_invoice_number_reservations_resolution")
 }
 
 model invoice_resolution_establishments {
@@ -9234,6 +9263,7 @@ model accounting_entities {
   @@index([store_id], map: "accounting_entities_store_id_idx")
   @@index([organization_id, is_active], map: "accounting_entities_organization_active_idx")
   invoice_number_recycles invoice_number_recycles[]
+  invoice_number_reservations invoice_number_reservations[]
 }
 
 /// @prisma-ignore: per-entity uniqueness via partial unique indexes (see migration 20260511170000_chart_of_accounts_per_entity_uniqueness)

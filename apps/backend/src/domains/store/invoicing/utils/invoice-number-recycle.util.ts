@@ -502,8 +502,16 @@ export async function reserveInvoiceNumber(
     number: number;
   },
 ): Promise<'reserved' | 'own' | 'conflict'> {
-  // Dobles de prueba sin la tabla: sin reserva que hacer.
-  if (!tx.invoice_number_reservations) return 'reserved';
+  // Dobles de prueba (sin el modelo): no hay reserva que hacer. Con el cliente
+  // real el modelo SIEMPRE existe (migración 20270307090300): si faltara, es
+  // un despliegue a medias y hay que fallar, no seguir a ciegas y arriesgar un
+  // número duplicado.
+  if (typeof tx?.invoice_number_reservations?.createMany !== 'function') {
+    if (tx?.invoice_number_reservations !== undefined || tx?.$queryRaw !== undefined) {
+      throw new Error('invoice_number_reservations no está disponible: falta la migración 20270307090300');
+    }
+    return 'reserved';
+  }
   const prefix = input.prefix ?? '';
   const created = await tx.invoice_number_reservations.createMany({
     data: [
