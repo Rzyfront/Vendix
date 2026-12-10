@@ -231,6 +231,15 @@ export class AddressFormFieldsComponent {
   readonly addressChange = output<AddressPayload>();
   /** Emits the form's `valid` status on every status change. */
   readonly validChange = output<boolean>();
+  /**
+   * Opt-in, purely additive (POS distance-priced shipping): emits `true` as
+   * soon as an operator edit leaves the typed address waiting to be located
+   * (the 500ms debounce is armed or a forward-geocode is in flight) and
+   * `false` once it settles — success, miss, error or superseded. Emits only
+   * on change and never reports `true` while `geocodeAddress` is false. It
+   * does not alter `addressChange`/`validChange` nor their emission order.
+   */
+  readonly locatingChange = output<boolean>();
 
   /** Toggles the collapsible map section. */
   readonly showMap = signal(false);
@@ -317,6 +326,12 @@ export class AddressFormFieldsComponent {
   readonly isLocatingAddress = computed<boolean>(
     () => this.locatingRequestCount() > 0,
   );
+  /** A typed change is waiting out the debounce before its forward-geocode. */
+  private readonly geocodeQueued = signal(false);
+  /** Last value sent through `locatingChange` (emit-on-change only). */
+  private lastLocatingEmitted = false;
+  /** Set on destroy so a late `finalize` never emits on a destroyed output. */
+  private outputsDestroyed = false;
 
   /**
    * Non-blocking precision badge shown under the address line. A confirmed
@@ -470,6 +485,10 @@ export class AddressFormFieldsComponent {
   });
 
   constructor() {
+    // Registered first so it runs before any `takeUntilDestroyed`/`finalize`
+    // teardown that could call `syncLocating` during destroy.
+    this.destroyRef.onDestroy(() => (this.outputsDestroyed = true));
+
     // Configura el espejo (si aplica) antes de cargar el catálogo. Inputs son
     // señales y el effect corre una vez que Angular aplicó sus valores.
     effect(() => {
@@ -564,6 +583,8 @@ export class AddressFormFieldsComponent {
         if (!enabled) {
           this.addressWarning.set(null);
           this.pendingAddressWarning = false;
+          this.geocodeQueued.set(false);
+          this.syncLocating();
           return;
         }
         if (turnedOn && this.form.dirty && !this.hasValidCoords(
@@ -571,9 +592,24 @@ export class AddressFormFieldsComponent {
           this.form.get('longitude')?.value as number | null,
         )) {
           this.forwardGeocodeFromForm();
+          this.syncLocating();
         }
       });
     });
+
+    // `locatingChange`: mark the address as pending the instant an edit arms
+    // the debounce below (NOT debounced), so a listener never reads the
+    // coordinate-less payload of a keystroke as "could not locate". Only an
+    // address `forwardGeocodeFromForm` would actually send counts.
+    merge(
+      this.form.get('address_line1')!.valueChanges,
+      this.geographyChanges,
+    )
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        this.geocodeQueued.set(this.form.dirty && this.willForwardGeocode());
+        this.syncLocating();
+      });
 
     // Re-geocode debounced on street edits or a deliberate geography change.
     merge(
@@ -582,8 +618,9 @@ export class AddressFormFieldsComponent {
     )
       .pipe(debounceTime(500), takeUntilDestroyed(this.destroyRef))
       .subscribe(() => {
-        if (!this.form.dirty) return;
-        this.forwardGeocodeFromForm();
+        this.geocodeQueued.set(false);
+        if (this.form.dirty) this.forwardGeocodeFromForm();
+        this.syncLocating();
       });
 
     // Rule 2 of the auto-scroll gate (owner, 2026-09-27): cancel a pending
@@ -621,6 +658,28 @@ export class AddressFormFieldsComponent {
       geocode_precision: this.precision(),
       has_location: this.coordsSignal() != null,
     });
+  }
+
+  /**
+   * True when {@link forwardGeocodeFromForm} would send a request for the
+   * current values (mirrors its early returns). Feeds `locatingChange` only.
+   */
+  private willForwardGeocode(): boolean {
+    if (this.pinConfirmed() || !this.geocodeAddress()) return false;
+    const text = (name: string) =>
+      ((this.form.get(name)?.value as string | null) ?? '').trim();
+    return text('address_line1').length >= 5 &&
+      !!text('country_code') && !!text('city') && !!text('state_province');
+  }
+
+  /** Emits `locatingChange` when the pending/in-flight state flips. */
+  private syncLocating(): void {
+    if (this.outputsDestroyed) return;
+    const locating = this.geocodeAddress() &&
+      (this.geocodeQueued() || this.locatingRequestCount() > 0);
+    if (locating === this.lastLocatingEmitted) return;
+    this.lastLocatingEmitted = locating;
+    this.locatingChange.emit(locating);
   }
 
   /** Toggles the collapsible map section. */
@@ -1075,7 +1134,10 @@ export class AddressFormFieldsComponent {
         takeUntilDestroyed(this.destroyRef),
         // Runs on next/error AND on early unsubscribe (component destroyed
         // mid-flight) — the chip never gets stuck showing "Ubicando...".
-        finalize(() => this.locatingRequestCount.update((n) => Math.max(0, n - 1))),
+        finalize(() => {
+          this.locatingRequestCount.update((n) => Math.max(0, n - 1));
+          this.syncLocating();
+        }),
       )
       .subscribe({
         next: (res) => {

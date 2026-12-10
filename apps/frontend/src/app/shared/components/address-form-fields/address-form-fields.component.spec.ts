@@ -836,3 +836,215 @@ describe('AddressFormFieldsComponent — mapa tras el debounce (compact vs compl
     expect(fixture.debugElement.query(By.css('app-address-map-picker'))).toBeNull();
   });
 });
+
+/**
+ * Rafael 18:18 — `locatingChange` (opt-in, solo lo escucha el POS): avisa que
+ * la dirección escrita a mano espera su ubicación (debounce armado o
+ * forward-geocode en vuelo) y cuándo terminó, para que el POS no lea el
+ * payload sin coordenadas de una tecla como «sin ubicar».
+ */
+describe('AddressFormFieldsComponent — locatingChange', () => {
+  type ForwardResult = { lat: number | null; lng: number | null; precision?: string } | null;
+  let fixture: ComponentFixture<AddressFormFieldsComponent>;
+  let component: AddressFormFieldsComponent;
+  let pending: Subject<ForwardResult>[];
+  let forward: jasmine.Spy;
+  let events: string[];
+
+  const render = async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate();
+    fixture.detectChanges();
+    jasmine.clock().tick(600);
+    await fixture.whenStable();
+    events.length = 0;
+  };
+
+  /** Department + city first (no geocode yet), then the street line. */
+  const pickCity = () => {
+    component.form.markAsDirty();
+    component.onDepartmentChange('44');
+    component.onCityChange('44001');
+  };
+
+  const typeStreet = (value: string) => {
+    component.form.markAsDirty();
+    component.form.get('address_line1')!.setValue(value);
+  };
+
+  beforeEach(() => {
+    pending = [];
+    events = [];
+    forward = jasmine.createSpy('forward').and.callFake(() => {
+      const subject = new Subject<ForwardResult>();
+      pending.push(subject);
+      return subject;
+    });
+    TestBed.configureTestingModule({
+      imports: [AddressFormFieldsComponent],
+      providers: [
+        {
+          provide: DianMunicipalityLookupService,
+          useValue: {
+            listDepartments: () => of(ADDRESS_TEST_DEPARTMENTS),
+            listByDepartment: () => of([ADDRESS_TEST_RIOHACHA]),
+            resolveByName: () => of(null), resolveByCode: () => of(null), setBaseUrl: () => {},
+          },
+        },
+        { provide: GeocodingService, useValue: { forward, reverse: () => of(null) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: signal('$'), currencyFormatStyle: () => 'comma_dot',
+            currencyDecimals: () => 0, loadCurrency: () => {}, format: (v: number) => `$${v}`,
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(AddressFormFieldsComponent);
+    component = fixture.componentInstance;
+    component.locatingChange.subscribe((v) => events.push(`locating:${v}`));
+    component.addressChange.subscribe((a) =>
+      events.push(`address:${a.latitude != null ? 'coords' : 'none'}`));
+  });
+
+  afterEach(() => jasmine.clock().uninstall());
+
+  it('true desde la tecla (antes del debounce), sigue en vuelo y false tras las coordenadas', async () => {
+    await render();
+    pickCity();
+    events.length = 0;
+    typeStreet('Carrera 7 # 32-16');
+
+    // La tecla marca «ubicando» ANTES de publicar la dirección sin coordenadas.
+    expect(events).toEqual(['locating:true', 'address:none']);
+    expect(forward).not.toHaveBeenCalled();
+
+    jasmine.clock().tick(500);
+    expect(forward).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['locating:true', 'address:none']);
+
+    pending[0].next({ lat: 11.54, lng: -72.91, precision: 'exact' });
+    pending[0].complete();
+    expect(events).toEqual(['locating:true', 'address:none', 'address:coords', 'locating:false']);
+  });
+
+  it('sin resultado: publica la dirección sin coordenadas y luego false', async () => {
+    await render();
+    pickCity();
+    typeStreet('Carrera 7 # 32-16');
+    jasmine.clock().tick(500);
+    events.length = 0;
+
+    pending[0].next({ lat: null, lng: null });
+    pending[0].complete();
+    expect(events).toEqual(['address:none', 'locating:false']);
+  });
+
+  it('error HTTP: termina en false', async () => {
+    await render();
+    pickCity();
+    typeStreet('Carrera 7 # 32-16');
+    jasmine.clock().tick(500);
+    events.length = 0;
+
+    pending[0].error({ status: 500 });
+    expect(events).toEqual(['address:none', 'locating:false']);
+  });
+
+  it('el cajero sigue escribiendo: no baja a false hasta que termina la última búsqueda', async () => {
+    await render();
+    pickCity();
+    typeStreet('Carrera 7 # 32');
+    jasmine.clock().tick(500);
+    typeStreet('Carrera 7 # 32-16');
+    jasmine.clock().tick(500);
+    expect(forward).toHaveBeenCalledTimes(2);
+
+    pending[0].next({ lat: 1, lng: 1, precision: 'exact' });
+    pending[0].complete();
+    expect(events).not.toContain('locating:false');
+    expect(events).not.toContain('address:coords');
+
+    pending[1].next({ lat: 11.54, lng: -72.91, precision: 'exact' });
+    pending[1].complete();
+    expect(events.filter((e) => e.startsWith('locating'))).toEqual(['locating:true', 'locating:false']);
+    expect(events.slice(-2)).toEqual(['address:coords', 'locating:false']);
+  });
+
+  it('dirección incompleta (sin ciudad) no se ubica ni emite true', async () => {
+    await render();
+    typeStreet('Carrera 7 # 32-16');
+    jasmine.clock().tick(500);
+
+    expect(forward).not.toHaveBeenCalled();
+    expect(events).not.toContain('locating:true');
+  });
+
+  it('geocodeAddress=false (tarifa fija): nunca emite', async () => {
+    fixture.componentRef.setInput('geocodeAddress', false);
+    await render();
+    pickCity();
+    typeStreet('Carrera 7 # 32-16');
+    jasmine.clock().tick(500);
+
+    expect(forward).not.toHaveBeenCalled();
+    expect(events.some((e) => e.startsWith('locating'))).toBeFalse();
+  });
+
+  it('pasar a tarifa fija con la búsqueda en vuelo emite false', async () => {
+    await render();
+    pickCity();
+    typeStreet('Carrera 7 # 32-16');
+    jasmine.clock().tick(500);
+    events.length = 0;
+
+    fixture.componentRef.setInput('geocodeAddress', false);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(events).toContain('locating:false');
+  });
+
+  it('consumidores que no escuchan locatingChange ven la misma secuencia de addressChange/validChange', async () => {
+    const scenario = async (listenLocating: boolean) => {
+      const f = TestBed.createComponent(AddressFormFieldsComponent);
+      const c = f.componentInstance;
+      const seen: string[] = [];
+      if (listenLocating) c.locatingChange.subscribe(() => {});
+      c.addressChange.subscribe((a) => seen.push(`address:${a.latitude ?? 'none'}`));
+      c.validChange.subscribe((v) => seen.push(`valid:${v}`));
+      f.detectChanges();
+      jasmine.clock().tick(600);
+      await f.whenStable();
+      seen.length = 0;
+      const before = pending.length;
+      c.form.markAsDirty();
+      c.onDepartmentChange('44');
+      c.onCityChange('44001');
+      c.form.get('address_line1')!.setValue('Carrera 7 # 32-16');
+      jasmine.clock().tick(500);
+      pending[before].next({ lat: 11.54, lng: -72.91, precision: 'exact' });
+      pending[before].complete();
+      f.destroy();
+      return seen;
+    };
+    await render();
+    const withListener = await scenario(true);
+    const withoutListener = await scenario(false);
+    expect(withoutListener).toEqual(withListener);
+    expect(withoutListener[withoutListener.length - 1]).toBe('address:11.54');
+  });
+
+  it('destruido con la búsqueda en vuelo no emite sobre la salida destruida', async () => {
+    await render();
+    pickCity();
+    typeStreet('Carrera 7 # 32-16');
+    jasmine.clock().tick(500);
+    events.length = 0;
+    const warn = spyOn(console, 'warn');
+
+    fixture.destroy();
+    expect(events).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+});

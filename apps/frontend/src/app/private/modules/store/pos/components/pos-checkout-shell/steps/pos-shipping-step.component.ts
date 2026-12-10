@@ -417,9 +417,20 @@ export class PosShippingStepComponent {
    * «calculando», nunca «sin ubicar».
    */
   readonly locatingAddress = signal<boolean>(false);
+  /**
+   * Rafael 18:18 — la dirección escrita a mano espera su ubicación en el mapa
+   * (`locatingChange` de `app-address-form-fields`: debounce armado o
+   * geocodificación en vuelo). Solo cuenta con un método por distancia; la
+   * tarifa fija nunca geocodifica ni muestra «ubicando».
+   */
+  readonly manualAddressLocating = signal<boolean>(false);
+  /** Tope de espera: un geocode colgado termina en «sin ubicar». */
+  static readonly MANUAL_LOCATING_TIMEOUT_MS = 15000;
+  private manualLocatingTimer: ReturnType<typeof setTimeout> | null = null;
   /** La cotización todavía no terminó: ubicando la dirección o pidiendo la tarifa. */
   readonly quoteResolving = computed<boolean>(
-    () => this.isCalculatingShipping() || this.locatingAddress(),
+    () => this.isCalculatingShipping() || this.locatingAddress() ||
+      (this.manualAddressLocating() && this.requiresMapPoint()),
   );
   /**
    * «Poner precio a mano» abrió el campo y el cajero todavía no escribió un
@@ -732,6 +743,7 @@ export class PosShippingStepComponent {
 
     inject(DestroyRef).onDestroy(() => {
       if (this.flashTimeout) clearTimeout(this.flashTimeout);
+      this.clearManualLocatingTimer();
     });
   }
 
@@ -815,6 +827,7 @@ export class PosShippingStepComponent {
   }
 
   private hydrateShipping(): void {
+    this.setManualAddressLocating(false);
     this.invalidateQuote();
     this.manualPriceAwaitingValue.set(false);
     this.shippingEdited.set(false);
@@ -975,6 +988,7 @@ export class PosShippingStepComponent {
     if (id === this.addressId() && !this.freeAddressEdited() &&
       this.addressCustomerId() === (this.cartState()?.customer?.id ?? null)) return;
     this.invalidateQuote();
+    this.setManualAddressLocating(false);
     this.manualCostOverride.set(false);
     this.shippingRateId.set(null);
     this.isCalculatingShipping.set(!this.isPickupMethod());
@@ -1015,6 +1029,8 @@ export class PosShippingStepComponent {
     if (this.originalShipping() &&
       (!this.addressEditing() || !formDirty)) return;
     if (!formDirty) return;
+    // Cada tecla reinicia el tope de «ubicando»: solo vence si nada responde.
+    if (this.manualAddressLocating()) this.setManualAddressLocating(true);
     this.invalidateQuote();
     this.address.set(payload);
     this.addressGeocodePrecision.set(payload.geocode_precision ?? null);
@@ -1055,6 +1071,32 @@ export class PosShippingStepComponent {
       this.manualQuotedShippingTax.set(null);
       this.rateOptions.set([]);
     }
+  }
+
+  /**
+   * `locatingChange` del formulario de dirección escrita a mano. Mientras es
+   * `true` el envío cuenta como «calculando»; al volver a `false` el aviso
+   * «sin ubicar» solo sale si la dirección quedó sin coordenadas. Si la
+   * respuesta nunca llega, el tope lo libera.
+   */
+  onAddressLocatingChange(locating: boolean): void {
+    this.setManualAddressLocating(locating);
+  }
+
+  private setManualAddressLocating(locating: boolean): void {
+    this.clearManualLocatingTimer();
+    this.manualAddressLocating.set(locating);
+    if (locating) {
+      this.manualLocatingTimer = setTimeout(() => {
+        this.manualLocatingTimer = null;
+        this.manualAddressLocating.set(false);
+      }, PosShippingStepComponent.MANUAL_LOCATING_TIMEOUT_MS);
+    }
+  }
+
+  private clearManualLocatingTimer(): void {
+    if (this.manualLocatingTimer) clearTimeout(this.manualLocatingTimer);
+    this.manualLocatingTimer = null;
   }
 
   onAddressValidChange(valid: boolean): void {
