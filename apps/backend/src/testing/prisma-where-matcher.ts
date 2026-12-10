@@ -43,6 +43,7 @@ export function matchesWhere(row: any, where: any): boolean {
         case 'gte': return cmp(value) >= cmp(arg);
         case 'lt': return cmp(value) < cmp(arg);
         case 'lte': return cmp(value) <= cmp(arg);
+        case 'startsWith': return String(value).startsWith(arg);
         default: throw new Error(`matchesWhere: unsupported operator ${key}.${op}`);
       }
     });
