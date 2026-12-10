@@ -1273,20 +1273,27 @@
 </div>
 
 <!--
-  Propina (una sola instancia por layout, vía ngTemplateOutlet).
-  - Con propina sugerida: casilla «Pago incluye propina» (desmarcada por defecto).
-  - Con propina manual habilitada: tarjeta tipo/monto/mesero.
+  Propina (una sola instancia por layout, vía ngTemplateOutlet), en UNA sola
+  tarjeta (R5):
+  - Con propina sugerida: casilla «Pago incluye propina» (desmarcada por
+    defecto) y, debajo en la misma tarjeta, «Otro monto» compacto.
+  - Sin sugerida y con propina manual: solo «Agregar propina» compacto.
   `sfx` solo desambigua los ids ('stepped' | 'flat').
 -->
 <ng-template #tipBlock let-sfx="sfx">
-  @if (tipsOn()) {
-    @if (tipPolicy()?.suggested; as sug) {
-      <section class="pc-card pc-tip-suggested" [class.pc-flash-target]="flashSection() === 'tip'">
+  @if (tipsOn() && (tipPolicy()?.suggested || showManualTip())) {
+    @let sug = tipPolicy()?.suggested;
+    <section
+      class="pc-card pc-tip-card"
+      [class.pc-tip-suggested]="!!sug"
+      [class.pc-flash-target]="flashSection() === 'tip'"
+    >
+      @if (sug) {
         <label class="pc-tip-check">
           <input
             type="checkbox"
             class="pc-tip-check-input"
-            [checked]="suggestedTipAccepted()"
+            [checked]="tipFromSuggested()"
             (change)="onSuggestedTipToggle($any($event.target).checked)"
           />
           <span class="pc-tip-check-body">
@@ -1300,15 +1307,14 @@
             </span>
           </span>
         </label>
-      </section>
-    }
+      }
 
-    @if (showManualTip()) {
-      <section class="pc-card" [class.pc-flash-target]="flashSection() === 'tip'">
+      @if (showManualTip()) {
         <button
           type="button"
           class="section-header pc-tip-toggle"
           [class.pc-tip-toggle--collapsed]="!tipExpanded()"
+          [class.pc-tip-toggle--inline]="!!sug"
           [attr.aria-expanded]="tipExpanded()"
           [attr.aria-controls]="'pc-tip-fields-' + sfx"
           (click)="tipExpanded.set(!tipExpanded())"
@@ -1316,17 +1322,9 @@
           @if (tipExpanded()) {
             <span class="section-indicator"></span>
           } @else {
-            <span class="pc-tip-add-icon"><app-icon name="plus" [size]="18" /></span>
+            <span class="pc-tip-add-icon"><app-icon name="plus" [size]="16" /></span>
           }
-          <span class="section-title">
-            @if (tipExpanded()) {
-              Propina (opcional)
-            } @else if (tipAmount() > 0) {
-              Propina · {{ tipAmount() | currency }}
-            } @else {
-              Agregar propina
-            }
-          </span>
+          <span class="section-title">{{ manualTipLabel() }}</span>
           @if (tipExpanded()) {
             <app-icon name="chevron-up" [size]="18" />
           }
@@ -1388,11 +1386,11 @@
             </label>
           }
         </div>
-      </section>
-    }
+      }
+    </section>
+  }
 
-    @if (sfx === 'stepped' && tipAmount() > 0) {
-      <p class="pc-tip-summary">Total con propina: {{ effectiveTotal() | currency }}</p>
-    }
+  @if (tipsOn() && sfx === 'stepped' && tipAmount() > 0) {
+    <p class="pc-tip-summary">Total con propina: {{ effectiveTotal() | currency }}</p>
   }
 </ng-template>

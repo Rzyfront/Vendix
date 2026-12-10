@@ -195,7 +195,7 @@ describe('PosScheduledOrderPickerComponent (S5)', () => {
       b.textContent?.includes('Quitar programación'),
     )!;
     remove.click();
-    expect(serviceMock.reset).toHaveBeenCalledWith({ revertDelivery: true });
+    expect(serviceMock.reset).toHaveBeenCalledWith();
   });
 
   describe('zona «Programar para más tarde» (S10/L7)', () => {
@@ -227,7 +227,7 @@ describe('PosScheduledOrderPickerComponent (S5)', () => {
       expect(dayButtons().length).toBeGreaterThan(0);
 
       el().querySelector<HTMLButtonElement>('button[aria-label="Quitar la programación"]')!.click();
-      expect(serviceMock.reset).toHaveBeenCalledWith({ revertDelivery: true });
+      expect(serviceMock.reset).toHaveBeenCalledWith();
     });
   });
 
