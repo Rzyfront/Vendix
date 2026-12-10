@@ -11500,10 +11500,12 @@ model fixed_assets {
   created_by_user      users?                  @relation("fixed_assets_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   depreciation_entries depreciation_entries[]
 
-  // FA-YYYY-NNNNNN es único POR TIENDA (modo fiscal STORE). Índices únicos parciales
-  // en la migración 20270306090000 (Prisma no los expresa): fixed_assets_store_number_uidx
-  // (organization_id, store_id, asset_number) WHERE store_id IS NOT NULL y
-  // fixed_assets_org_number_no_store_uidx (organization_id, asset_number) WHERE store_id IS NULL.
+  // FA-YYYY-NNNNNN: modo fiscal STORE → consecutivo por tienda; modo ORGANIZATION →
+  // un solo consecutivo de la org (FixedAssetsService.nextAssetNumber). Índices únicos
+  // parciales en la migración 20270306090100 (Prisma no los expresa):
+  // fixed_assets_store_number_uidx (organization_id, store_id, asset_number) WHERE
+  // store_id IS NOT NULL y fixed_assets_org_number_no_store_uidx (organization_id,
+  // asset_number) WHERE store_id IS NULL.
   @@index([organization_id, store_id])
   @@index([status])
 }
@@ -11713,7 +11715,7 @@ model payroll_settlements {
   created_by_user   users?               @relation("settlements_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   // LIQ-YYYY-NNNN es único POR ENTIDAD CONTABLE (modo fiscal STORE: por tienda).
-  // Índices únicos parciales en la migración 20270306090000 (Prisma no los expresa):
+  // Índices únicos parciales en la migración 20270306090100 (Prisma no los expresa):
   // payroll_settlements_entity_number_uidx (accounting_entity_id, settlement_number)
   // WHERE accounting_entity_id IS NOT NULL y payroll_settlements_org_number_no_entity_uidx
   // (organization_id, settlement_number) WHERE accounting_entity_id IS NULL.

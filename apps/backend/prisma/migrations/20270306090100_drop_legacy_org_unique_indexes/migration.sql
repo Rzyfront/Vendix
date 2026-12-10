@@ -40,6 +40,30 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
+-- 0. Fail fast with a clear message if a NEW key could not be built. The keys
+--    are subsets of the legacy organization keys, but nothing in the database
+--    forces payroll_settlements.organization_id to match its entity's
+--    organization, so check the two keys that are new in production.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM "payroll_settlements"
+    WHERE "accounting_entity_id" IS NOT NULL
+    GROUP BY "accounting_entity_id", "settlement_number"
+    HAVING COUNT(*) > 1
+  ) THEN
+    RAISE EXCEPTION 'payroll_settlements has duplicate (accounting_entity_id, settlement_number); resolve them before 20270306090100';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM "fixed_assets"
+    WHERE "store_id" IS NOT NULL
+    GROUP BY "organization_id", "store_id", "asset_number"
+    HAVING COUNT(*) > 1
+  ) THEN
+    RAISE EXCEPTION 'fixed_assets has duplicate (organization_id, store_id, asset_number); resolve them before 20270306090100';
+  END IF;
+END $$;
+
 -- 1. Guarantee the per-entity / per-store keys FIRST.
 
 -- accounting_entries: number unique per accounting entity; rows without entity
@@ -78,8 +102,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS "payroll_settlements_org_number_no_entity_uidx
   WHERE "accounting_entity_id" IS NULL;
 
 -- fixed_assets: FA-YYYY-NNNNNN is generated per store under fiscal STORE
--- (fixed-assets.service.ts create, store-filtered client); organization-owned
--- assets (store_id NULL) stay unique per organization.
+-- (store-filtered client) and as ONE organization-wide sequence under fiscal
+-- ORGANIZATION (fixed-assets.service.ts nextAssetNumber), so the per-store key
+-- never sees a cross-store duplicate in either mode; organization-owned assets
+-- (store_id NULL) stay unique per organization.
 CREATE UNIQUE INDEX IF NOT EXISTS "fixed_assets_store_number_uidx"
   ON "fixed_assets" ("organization_id", "store_id", "asset_number")
   WHERE "store_id" IS NOT NULL;

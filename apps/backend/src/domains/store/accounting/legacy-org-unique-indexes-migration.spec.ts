@@ -15,7 +15,7 @@ import {
  * no constraints) y los de liquidaciones y activos fijos, SIEMPRE después de
  * garantizar el único por entidad/tienda que los reemplaza.
  */
-const NAME = '20270306090000_drop_legacy_org_unique_indexes';
+const NAME = '20270306090100_drop_legacy_org_unique_indexes';
 const sql = readMigrationSql(NAME);
 const executable = executableSql(sql);
 

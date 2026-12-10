@@ -31,7 +31,7 @@ const LEGACY_KEYS: UniqueKey[] = applyMigration(
 );
 const KEYS_AFTER_FIX = applyMigration(
   LEGACY_KEYS,
-  readMigrationSql('20270306090000_drop_legacy_org_unique_indexes'),
+  readMigrationSql('20270306090100_drop_legacy_org_unique_indexes'),
 );
 
 const ORG = 33;
@@ -124,13 +124,13 @@ function build(mode: 'STORE' | 'ORGANIZATION', keys = KEYS_AFTER_FIX) {
   jest.spyOn(source_documents, 'thirdPartyIdentities').mockResolvedValue(new Map());
 
   let source_id = 0;
-  const sale = (store_id: number) =>
+  const sale = (store_id: number, entry_date: Date = ENTRY_DATE) =>
     service.createAutoEntry({
       source_type: 'payment.received',
       source_id: ++source_id,
       organization_id: ORG,
       store_id,
-      entry_date: ENTRY_DATE,
+      entry_date,
       description: `Venta tienda ${store_id}`,
       lines: [
         { account_code: '110505', description: 'Caja', debit_amount: 1000, credit_amount: 0 },
@@ -162,6 +162,25 @@ describe('Asientos y períodos únicos por entidad contable (modo tienda / modo 
       await sale(67);
       await expect(sale(63)).rejects.toThrow(`fiscal period '${PERIOD}'`);
 
+      expect(tables.accounting_entries.filter((e) => e.store_id === 63)).toHaveLength(0);
+      expect(failures.recordFailure).toHaveBeenCalledTimes(1);
+    });
+
+    it('antes del arreglo (prod hoy): si la segunda tienda abre su período primero, choca en entry_number', async () => {
+      // The production failure (store 63, 344 failures): store 67 posted in an
+      // earlier month; in a month where store 63 posts FIRST its period is
+      // created fine, and then AE-YYYY-000001 collides with store 67's entry.
+      const { sale, tables, failures } = build('STORE', LEGACY_KEYS);
+
+      await sale(67, new Date(Date.UTC(2026, 10, 15, 15, 0, 0)));
+      await expect(sale(63)).rejects.toThrow(
+        'accounting_entries_organization_id_entry_number_key',
+      );
+
+      expect(tables.fiscal_periods.map((p) => [p.accounting_entity_id, p.name])).toEqual([
+        [25, '2026-11'],
+        [35, PERIOD],
+      ]);
       expect(tables.accounting_entries.filter((e) => e.store_id === 63)).toHaveLength(0);
       expect(failures.recordFailure).toHaveBeenCalledTimes(1);
     });
