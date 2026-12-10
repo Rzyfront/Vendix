@@ -550,6 +550,7 @@
                            el shell solo hostea sin scroll y fija searchLimit=3 (sin tabs duplicados). -->
                       <app-pos-customer-selector
                         [selectedCustomer]="cartState()?.customer ?? null"
+                        [initialView]="customerPickerOpen() ? 'search' : 'overview'"
                         [allowAnonymous]="canBeAnonymous()"
                         [requiresElectronicInvoicing]="requiresElectronicInvoicing()"
                         [showTopSuggestions]="true"

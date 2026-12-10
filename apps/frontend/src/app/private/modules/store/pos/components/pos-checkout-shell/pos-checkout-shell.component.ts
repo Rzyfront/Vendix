@@ -2941,8 +2941,10 @@ export class PosCheckoutShellComponent {
       return;
     }
 
-    // 'customer'
+    // 'customer' — Rafael 15:21: un clic abre de una vez el buscador, también
+    // cuando ya hay un cliente (para cambiarlo), sin pasar por su tarjeta.
     this.toggleAnonymousSale(false);
+    if (source === 'click' && this.cartState()?.customer) this.customerPickerOpen.set(true);
     this.goToClienteSubStep(1);
   }
 

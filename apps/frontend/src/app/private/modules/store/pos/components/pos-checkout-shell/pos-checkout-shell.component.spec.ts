@@ -277,6 +277,7 @@ class SpinnerStub {
 @Component({ selector: 'app-pos-customer-selector', standalone: true, template: `` })
 class CustomerSelectorStub {
   readonly selectedCustomer = input<unknown>(null);
+  readonly initialView = input<'overview' | 'search'>('overview');
   readonly allowAnonymous = input(true);
   readonly minimalInvoiceMode = input(false);
   readonly requiresElectronicInvoicing = input(false);
@@ -1487,6 +1488,55 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       component.attemptNextStep();
       expect(component.currentStepKey()).toBe('cliente');
       expect(component.clienteChosen()).toBeFalse();
+    });
+
+    const saleTypeRadio = (name: string): HTMLButtonElement =>
+      [...fixture.nativeElement.querySelectorAll(
+        'section.cs[data-section="cliente"] [aria-label="Tipo de venta"] [role="radio"]',
+      )].find((b) => (b as HTMLElement).textContent?.includes(name)) as HTMLButtonElement;
+    const clienteSelector = (): CustomerSelectorStub | null =>
+      (fixture.debugElement
+        .query(By.css('section.cs[data-section="cliente"]'))
+        ?.query(By.directive(CustomerSelectorStub))?.componentInstance as CustomerSelectorStub) ?? null;
+
+    it('Rafael 15:21: un clic en «Alias» abre de una vez el campo del alias', () => {
+      open({ customer: null }, { picked: false });
+      posSettings.set({ ...quickSettings, allow_alias_sales: true });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      saleTypeRadio('Alias').click();
+      fixture.detectChanges();
+
+      const input = fixture.nativeElement.querySelector(
+        'section.cs[data-section="cliente"] input[aria-label="Nombre o referencia de la venta"]',
+      );
+      expect(input).not.toBeNull();
+      expect(component.currentStepKey()).toBe('cliente');
+    });
+
+    it('Rafael 15:21: un clic en «Cliente registrado» abre de una vez el buscador', () => {
+      open({ customer: null }, { picked: false });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      saleTypeRadio('Cliente registrado').click();
+      fixture.detectChanges();
+
+      expect(clienteSelector()).not.toBeNull();
+    });
+
+    it('Rafael 15:21: con un cliente ya puesto, un clic en «Cliente registrado» abre el buscador (no su tarjeta)', () => {
+      open({ customer: { id: 7, first_name: 'Ana', last_name: 'Ruiz' } });
+      component.goToStep(component.stepKeys().indexOf('cliente'));
+      component.clienteSubStep.set(0);
+      fixture.detectChanges();
+
+      saleTypeRadio('Cliente registrado').click();
+      fixture.detectChanges();
+
+      expect(component.customerPickerOpen()).toBeTrue();
+      expect(clienteSelector()?.initialView()).toBe('search');
     });
 
     it('con un cliente por elegir se detiene en Cliente (no salta lo que falta)', () => {

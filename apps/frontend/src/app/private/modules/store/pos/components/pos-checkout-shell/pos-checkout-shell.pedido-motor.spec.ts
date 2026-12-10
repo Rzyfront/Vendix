@@ -101,6 +101,7 @@ class PaymentStub {
 @Component({ selector: 'app-pos-customer-selector', standalone: true, template: `` })
 class CustomerSelectorStub {
   readonly selectedCustomer = input<unknown>(null);
+  readonly initialView = input<'overview' | 'search'>('overview');
   readonly allowAnonymous = input(true);
   readonly minimalInvoiceMode = input(false);
   readonly requiresElectronicInvoicing = input(false);
