@@ -119,7 +119,7 @@ describe('POS Enter abre el cobro (R7 · Enter 1)', () => {
       expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
     });
 
-    it('H8: un Enter que llega mientras el alta sigue en curso no agrega otra unidad ni abre el cobro', async () => {
+    it('un Enter que llega mientras el alta sigue en curso no agrega otra unidad ni abre el cobro', async () => {
       let finishAdd: () => void = () => undefined;
       selection.onAddToCart.and.callFake(
         () =>
@@ -204,15 +204,40 @@ describe('POS Enter abre el cobro (R7 · Enter 1)', () => {
       expect(event.defaultPrevented).toBeFalse();
     });
 
-    it('vaciar el carrito olvida el texto consumido', () => {
+    it('tras cerrar la venta (carrito en 0), un Enter de más con el mismo texto no agrega ni abre el cobro', async () => {
+      type('coca');
+      (selection as unknown as { lastLoadedQuery: string }).lastLoadedQuery = 'coca';
+      selection.onSearchEnter(); // agrega
+      await Promise.resolve();
+      TestBed.tick();
+      expect(pressEnter(input).defaultPrevented).toBeTrue(); // Enter 1: abre el cobro
+      expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
+
+      // Enter 2 y 3 cobran en el modal: la venta cierra y el carrito queda vacío.
+      cartQty.set(0);
+      TestBed.tick();
+
+      // El buscador conserva «coca» con el foco: el Enter de más no hace nada.
+      input.focus();
+      const extra = pressEnter(input);
+      selection.onSearchEnter();
+      expect(extra.defaultPrevented).toBeFalse();
+      expect(pos.onCheckout).toHaveBeenCalledTimes(1);
+      expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
+    });
+
+    it('tras vaciar el carrito, escribir otro texto vuelve a agregar con Enter', () => {
       type('coca');
       cartQty.set(1);
       TestBed.tick();
-      expect(consumed()).toBe('coca');
-
       cartQty.set(0);
       TestBed.tick();
-      expect(consumed()).toBeNull();
+      expect(consumed.blocks('coca')).toBeTrue();
+
+      type('pan');
+      (selection as unknown as { lastLoadedQuery: string }).lastLoadedQuery = 'pan';
+      selection.onSearchEnter();
+      expect(selection.onAddToCart).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -287,7 +312,7 @@ describe('trackConsumedSearch', () => {
     expect(consumed()).toBeNull();
   });
 
-  it('H8: un alta en curso bloquea su texto; si no agregó nada, lo libera', () => {
+  it('un alta en curso bloquea su texto; si no agregó nada, lo libera', () => {
     const qty = signal(1);
     const text = signal('coca');
     const consumed = TestBed.runInInjectionContext(() =>

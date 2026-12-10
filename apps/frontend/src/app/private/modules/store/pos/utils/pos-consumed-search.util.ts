@@ -6,9 +6,9 @@ import { effect, signal, untracked } from '@angular/core';
  */
 export interface ConsumedSearch {
   (): string | null;
-  /** H8 — an Enter add from `text` started; its cart quantity is not up yet. */
+  /** An Enter add from `text` started; its cart quantity is not up yet. */
   beginAdd(text: string): void;
-  /** H8 — that add finished (added, opened a picker or failed). */
+  /** That add finished (added, opened a picker or failed). */
   endAdd(): void;
   /** Enter on the search with `text` must not add: it added, or is adding. */
   blocks(text: string): boolean;
@@ -19,10 +19,14 @@ export interface ConsumedSearch {
  * cart (Enter on the search, card click, scan, variant or option pickers: every
  * path ends with the cart quantity going up). While the search keeps that text
  * its Enter must not add again; the POS opens the charge panel instead. Typing
- * other text frees it (the text no longer matches) and emptying the cart
- * forgets it.
+ * other text frees it (the text no longer matches).
  *
- * H8 — an Enter add awaits asynchronous lookups before the quantity goes up.
+ * When the cart empties (a sale closed, the cart was cleared) the text still in
+ * the search box is stale: it stays consumed, so an extra Enter after a sale
+ * neither re-adds the last product nor starts a second sale. Typing anything
+ * else frees the search again.
+ *
+ * An Enter add awaits asynchronous lookups before the quantity goes up.
  * While it is in flight the same text is blocked too, so a fast second Enter
  * neither adds another unit nor opens the charge early. The block hands over
  * to the consumed text in the same reaction that records the add, so there is
@@ -42,7 +46,9 @@ export function trackConsumedSearch(
     const quantity = cartQuantity();
     untracked(() => {
       if (quantity === 0) {
-        consumed.set(null);
+        // Emptied after holding items: whatever the search still shows is
+        // stale. On the first read (empty POS) nothing was consumed yet.
+        consumed.set(lastQuantity ? searchText().trim() : null);
         adding.set(null);
       } else if (lastQuantity !== null && quantity > lastQuantity) {
         consumed.set(searchText().trim());
