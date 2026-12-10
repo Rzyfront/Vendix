@@ -75,7 +75,7 @@
             </p>
           }
           <button type="button" class="no-methods-link" (click)="addressEditing.set(true)">Editar dirección</button>
-        } @else if (addressId() && !addressEditing() && addressValid() && hasResolvedLocation()) {
+        } @else if (addressId() && !addressEditing() && addressValid() && hasQuotableLocation()) {
           <div class="address-preview">
             <span>{{ addressSummary() }}</span>
             <button type="button" class="no-methods-link" (click)="beginNewAddress()">Usar otra dirección</button>
@@ -125,6 +125,7 @@
             [requirePhone]="true"
             [showErrors]="showAddressErrors()"
             [allowGeolocation]="true"
+            [geocodeAddress]="requiresMapPoint()"
             [lockedLocation]="addressScope()?.single_municipality ?? null"
             [showPostalCode]="addressScope()?.postal_code_relevant ?? true"
             (addressChange)="onAddressChange($event, clientAddressForm.form.dirty)"
@@ -297,6 +298,7 @@
                 [requirePhone]="true"
                 [showErrors]="showAddressErrors()"
                 [allowGeolocation]="true"
+                [geocodeAddress]="requiresMapPoint()"
                 [lockedLocation]="addressScope()?.single_municipality ?? null"
                 [showPostalCode]="addressScope()?.postal_code_relevant ?? true"
                 (addressChange)="onAddressChange($event)"
@@ -329,14 +331,14 @@
               <app-icon name="map-pin" [size]="18" class="no-methods-icon"></app-icon>
               <div class="no-methods-body">
                 <span class="no-methods-title">
-                  {{ isPickupMethod() ? quoteError() : (hasResolvedLocation()
+                  {{ isPickupMethod() ? quoteError() : (hasQuotableLocation()
                     ? (quoteError() || 'No hay una tarifa disponible para el método seleccionado.')
                     : 'No pudimos ubicar la dirección en el mapa') }}
                 </span>
                 <span class="no-methods-desc">
                   {{ isPickupMethod()
                     ? 'Puedes usar una tarifa personalizada o configurar una tarifa para este método.'
-                    : (hasResolvedLocation()
+                    : (hasQuotableLocation()
                       ? 'Revisa las tarifas y la cobertura de este método, o selecciona otro método de envío.'
                       : 'Marca la ubicación en el mapa para calcular la tarifa automática, o usa una tarifa personalizada.') }}
                 </span>
@@ -355,6 +357,14 @@
           <!-- Card · Costo de envío -->
           <div class="cost-card">
             <div class="cost-row">
+              <!-- Hotfix envío tarifa fija: una tarifa configurada en $0 se
+                   nombra como envío gratis de la tienda, no como un $0
+                   «automático» que parece un error de cálculo. -->
+              @if (isFreeConfiguredRate()) {
+                <span class="cost-row-label" data-testid="pos-free-shipping-label"
+                  >Envío gratis (tarifa de la tienda)</span
+                >
+              } @else {
               <span class="cost-row-label"
                 >Costo de envío
                 @if (isPickupMethod()) {
@@ -367,6 +377,7 @@
                     : '(automático)' }}
                 }</span
               >
+              }
               @if (isCalculatingShipping()) {
                 <span class="cost-calculating">
                   <span class="spinner-sm"></span>

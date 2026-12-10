@@ -223,6 +223,12 @@ export interface DeliveryOption {
   method_id: number;
   method_name: string;
   delivery_type: 'pickup' | 'home_delivery' | 'other';
+  /**
+   * True si algún método activo de este tipo cobra por distancia y por eso
+   * necesita el punto del comprador. False = tarifa fija: se cotiza con la
+   * dirección escrita, sin geocodificar ni pedir el mapa.
+   */
+  requires_location?: boolean;
 }
 
 /** Alcance de direcciones de la tienda (cobertura de municipio único). */
