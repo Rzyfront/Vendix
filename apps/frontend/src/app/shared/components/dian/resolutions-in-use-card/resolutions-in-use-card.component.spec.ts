@@ -58,4 +58,25 @@ describe('ResolutionsInUseCardComponent', () => {
     ]);
     expect(text).toContain('se reactivará en la próxima nota');
   });
+
+  it('muestra la tienda de cada serie y nada extra si no viene', () => {
+    const text = render([
+      item({ store_id: 11, store_name: 'Tienda Norte' }),
+      item({
+        document_type: 'credit_note',
+        source: 'internal_series_projected',
+        resolution_id: null,
+        prefix: 'NCVS',
+        next_number: 'NCVS1',
+        is_internal_series: true,
+        active_count: 0,
+        store_id: 12,
+        store_name: 'Tienda Sur',
+      }),
+      item({ document_type: 'debit_note', store_id: null, store_name: null }),
+    ]);
+    expect(text).toContain('Tienda: Tienda Norte');
+    expect(text).toContain('Tienda: Tienda Sur');
+    expect(text.match(/Tienda:/g)?.length).toBe(2);
+  });
 });

@@ -82,6 +82,7 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
   describe('ClTec en edicion', () => {
     const row = {
       id: 3,
+      store_id: 11,
       document_type: 'sales_invoice',
       resolution_number: '18764000001234',
       prefix: 'FE',
@@ -141,36 +142,39 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       return { cmp, service };
     }
 
-    it('la columna muestra las tiendas por nombre o «Sin asignar», nunca ids', () => {
+    it('la columna Tienda muestra el nombre (store.name o la tienda de la asignación), nunca ids ni «Toda la organización»', () => {
       const { cmp } = setup();
       cmp.rows.set([
+        { ...base, id: 1, prefix: 'FE', current_number: 37, store_id: 11, store: { id: 11, name: 'Tienda Norte', slug: 'n' } },
         {
           ...base,
-          id: 1,
-          prefix: 'FE',
-          current_number: 37,
-          establishment_store_ids: [11],
-          establishments: [{ store_name: 'Tienda Norte' }],
+          id: 2,
+          prefix: 'TB',
+          current_number: 0,
+          establishment_store_ids: [12],
+          establishments: [{ store_name: 'Tienda Sur' }],
         },
-        { ...base, id: 2, prefix: 'TB', current_number: 0, establishments: [] },
-        { ...base, id: 3, prefix: 'NC', current_number: 0, document_type: 'credit_note' },
+        { ...base, id: 3, prefix: 'NC', current_number: 0, document_type: 'credit_note', store_id: 11, store: { id: 11, name: 'Tienda Norte', slug: 'n' } },
       ] as unknown as OrgResolutionRow[]);
 
-      const labels = cmp.filteredRows().map((row: any) => row.establishment_label);
-      expect(labels).toEqual(['Tienda Norte', 'Sin asignar', 'Toda la organización']);
-      expect(labels.join(' ')).not.toMatch(/\b11\b/);
+      const labels = cmp.filteredRows().map((row: any) => row.store_label);
+      expect(labels).toEqual(['Tienda Norte', 'Tienda Sur', 'Tienda Norte']);
+      expect(labels.join(' ')).not.toMatch(/Toda la organización/);
+      expect(cmp.tableColumns.some((c) => c.key === 'store_label' && c.label === 'Tienda')).toBeTrue();
     });
 
-    it('el filtro por establecimiento deja solo las resoluciones de esa tienda', () => {
+    it('el filtro por tienda deja solo las resoluciones de esa tienda', () => {
       const { cmp } = setup();
       cmp.rows.set([
-        { ...base, id: 1, prefix: 'FE', current_number: 37, establishment_store_ids: [11] },
-        { ...base, id: 2, prefix: 'TB', current_number: 0, establishment_store_ids: [12] },
+        { ...base, id: 1, prefix: 'FE', current_number: 37, store_id: 11 },
+        { ...base, id: 2, prefix: 'TB', current_number: 0, store_id: 12 },
+        { ...base, id: 3, prefix: 'NC', current_number: 0, document_type: 'credit_note', store_id: 12 },
       ] as unknown as OrgResolutionRow[]);
-      cmp.filterValues.set({ establishment: '12' });
+      cmp.filterValues.set({ store: '12' });
 
-      expect(cmp.filteredRows().map((row) => row.prefix)).toEqual(['TB']);
-      const config = cmp.filterConfigs().find((f) => f.key === 'establishment')!;
+      expect(cmp.filteredRows().map((row) => row.prefix)).toEqual(['TB', 'NC']);
+      expect(cmp.hasActiveFilters()).toBeTrue();
+      const config = cmp.filterConfigs().find((f) => f.key === 'store')!;
       expect(config.options!.map((o) => o.label)).toEqual([
         'Todas las tiendas',
         'Tienda Norte',
@@ -178,21 +182,54 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       ]);
     });
 
-    it('el formulario envía las tiendas elegidas', () => {
+    it('la tienda es un selector único obligatorio y vacío bloquea el guardado', () => {
       const { cmp, service } = setup();
-      const row = {
-        ...base,
-        id: 2,
-        prefix: 'TB',
-        current_number: 0,
-        establishment_store_ids: [],
-      } as unknown as OrgResolutionRow;
+      cmp.openCreateModal();
+      const control = cmp.resolutionForm.controls.store_id;
+      expect(control.hasError('required')).toBeTrue();
+      cmp.resolutionForm.patchValue({
+        resolution_number: '18764000009999',
+        prefix: 'FE2',
+        range_from: 1,
+        range_to: 5000,
+        resolution_date: '2026-12-01',
+        valid_from: '2026-12-01',
+        valid_to: '2028-12-01',
+      });
+      cmp.submitResolution();
+      expect(service.createResolution).not.toHaveBeenCalled();
+    });
+
+    it('el alta envía store_id (número) y no envía establishment_store_ids', () => {
+      const { cmp, service } = setup();
+      service.createResolution.and.returnValue(of({ success: true, data: {} } as any));
+      cmp.openCreateModal();
+      cmp.resolutionForm.patchValue({
+        store_id: 12,
+        resolution_number: '18764000009999',
+        prefix: 'FE2',
+        range_from: 1,
+        range_to: 5000,
+        resolution_date: '2026-12-01',
+        valid_from: '2026-12-01',
+        valid_to: '2028-12-01',
+      });
+      cmp.submitResolution();
+      const payload = service.createResolution.calls.mostRecent().args[0] as any;
+      expect(payload.store_id).toBe(12);
+      expect('establishment_store_ids' in payload).toBeFalse();
+    });
+
+    it('la edición envía store_id', () => {
+      const { cmp, service } = setup();
+      const row = { ...base, id: 2, prefix: 'TB', current_number: 0, store_id: 11 } as unknown as OrgResolutionRow;
       cmp.openEditModal(row);
-      expect(cmp.showEstablishmentField()).toBeTrue();
-      cmp.establishmentControl.setValue([12]);
+      expect(cmp.resolutionForm.controls.store_id.value).toBe(11);
+      cmp.resolutionForm.controls.store_id.setValue(12);
       cmp.submitResolution();
       const payload = service.updateResolution.calls.mostRecent().args[1] as any;
-      expect(payload.establishment_store_ids).toEqual([12]);
+      expect(payload.store_id).toBe(12);
+      expect('establishment_store_ids' in payload).toBeFalse();
     });
 
     describe('QUI-1141 · renovación', () => {
@@ -201,11 +238,12 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
         id: 7,
         prefix: 'FE',
         current_number: 1000,
-        establishment_store_ids: [11, 12],
-        establishments: [{ store_name: 'Tienda Norte' }, { store_name: 'Tienda Sur' }],
+        store_id: 11,
+        establishment_store_ids: [11],
+        establishments: [{ store_name: 'Tienda Norte' }],
       };
 
-      it('al crear propone la resolución agotada y sus mismas tiendas; el alta las envía', () => {
+      it('al crear propone la resolución agotada y su misma tienda; el alta la envía', () => {
         const { cmp, service } = setup();
         service.createResolution.and.returnValue(of({ success: true, data: {} } as any));
         cmp.rows.set([exhausted] as unknown as OrgResolutionRow[]);
@@ -213,7 +251,7 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
 
         expect(cmp.showRenewalField()).toBeTrue();
         expect(cmp.replacesControl.value).toBe(7);
-        expect(cmp.establishmentControl.value).toEqual([11, 12]);
+        expect(cmp.resolutionForm.controls.store_id.value).toBe(11);
 
         cmp.resolutionForm.patchValue({
           resolution_number: '18764000009999',
@@ -226,15 +264,15 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
         });
         cmp.submitResolution();
         const payload = service.createResolution.calls.mostRecent().args[0] as any;
-        expect(payload.establishment_store_ids).toEqual([11, 12]);
+        expect(payload.store_id).toBe(11);
       });
 
-      it('elegir «Ninguna» deja la resolución nueva sin tiendas', () => {
+      it('elegir «Ninguna» deja la resolución nueva sin tienda', () => {
         const { cmp } = setup();
         cmp.rows.set([exhausted] as unknown as OrgResolutionRow[]);
         cmp.openCreateModal();
         cmp.replacesControl.setValue(0);
-        expect(cmp.establishmentControl.value).toEqual([]);
+        expect(cmp.resolutionForm.controls.store_id.value).toBeNull();
       });
 
       it('una resolución vigente no se propone sola', () => {
@@ -245,15 +283,15 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
         cmp.openCreateModal();
         expect(cmp.showRenewalField()).toBeTrue();
         expect(cmp.replacesControl.value).toBe(0);
-        expect(cmp.establishmentControl.value).toEqual([]);
+        expect(cmp.resolutionForm.controls.store_id.value).toBeNull();
       });
 
-      it('al editar no se ofrece reemplazo ni se tocan las tiendas', () => {
+      it('al editar no se ofrece reemplazo ni se toca la tienda', () => {
         const { cmp } = setup();
         cmp.rows.set([exhausted] as unknown as OrgResolutionRow[]);
-        cmp.openEditModal({ ...exhausted, id: 8, prefix: 'TB', current_number: 0, establishment_store_ids: [12] } as unknown as OrgResolutionRow);
+        cmp.openEditModal({ ...exhausted, id: 8, prefix: 'TB', current_number: 0, store_id: 12, establishment_store_ids: [12] } as unknown as OrgResolutionRow);
         expect(cmp.showRenewalField()).toBeFalse();
-        expect(cmp.establishmentControl.value).toEqual([12]);
+        expect(cmp.resolutionForm.controls.store_id.value).toBe(12);
       });
 
       it('el enlace del bloqueo manda sobre la renovación propuesta', () => {
@@ -261,20 +299,20 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
         cmp.rows.set([exhausted] as unknown as OrgResolutionRow[]);
         cmp.openCreateFromLink('sales_invoice', '13');
         expect(cmp.replacesControl.value).toBe(0);
-        expect(cmp.establishmentControl.value).toEqual([13]);
+        expect(cmp.resolutionForm.controls.store_id.value).toBe(13);
       });
 
-      it('cambiar el tipo en el alta conserva las tiendas marcadas a mano', () => {
+      it('cambiar el tipo en el alta conserva la tienda marcada a mano', () => {
         const { cmp } = setup();
         cmp.rows.set([exhausted] as unknown as OrgResolutionRow[]);
         cmp.openCreateModal();
-        cmp.establishmentControl.setValue([13]);
-        cmp.establishmentControl.markAsDirty();
+        cmp.resolutionForm.controls.store_id.setValue(13);
+        cmp.resolutionForm.controls.store_id.markAsDirty();
 
         cmp.resolutionForm.controls.document_type.setValue('pos_equivalent_document');
         cmp.resolutionForm.controls.document_type.setValue('sales_invoice');
 
-        expect(cmp.establishmentControl.value).toEqual([13]);
+        expect(cmp.resolutionForm.controls.store_id.value).toBe(13);
         expect(cmp.replacesControl.value).toBe(0);
       });
     });
@@ -286,7 +324,7 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       expect(cmp.resolutionModalOpen()).toBeTrue();
       expect(cmp.editingResolution()).toBeNull();
       expect(cmp.resolutionForm.controls.document_type.value).toBe('sales_invoice');
-      expect(cmp.establishmentControl.value).toEqual([12]);
+      expect(cmp.resolutionForm.controls.store_id.value).toBe(12);
       expect(service.updateResolution).not.toHaveBeenCalled();
     });
 
@@ -304,7 +342,7 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       const cmp = TestBed.runInInjectionContext(() => new OrgInvoiceResolutionsComponent());
 
       expect(cmp.resolutionModalOpen()).toBeTrue();
-      expect(cmp.establishmentControl.value).toEqual([12]);
+      expect(cmp.resolutionForm.controls.store_id.value).toBe(12);
       expect(navigate.calls.mostRecent().args[1]).toEqual(
         jasmine.objectContaining({
           queryParams: { create: null, establishment_store_id: null },
@@ -334,10 +372,10 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       expect(cmp.selectedType()).toBe('pos_equivalent_document');
     });
 
-    it('las series de notas no piden establecimiento', () => {
+    it('las series de notas también exigen una tienda', () => {
       const { cmp } = setup();
       cmp.openCreateModalForType('credit_note');
-      expect(cmp.showEstablishmentField()).toBeFalse();
+      expect(cmp.resolutionForm.controls.store_id.hasError('required')).toBeTrue();
     });
   });
 

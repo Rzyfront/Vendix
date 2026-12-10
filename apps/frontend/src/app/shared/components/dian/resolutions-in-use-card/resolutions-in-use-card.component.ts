@@ -22,6 +22,8 @@ interface InUseRow {
   readonly headline: string;
   readonly detail: string;
   readonly note: string;
+  /** Tienda dueña de la serie; vacío si el backend no la informa. */
+  readonly storeName: string;
   readonly warn: boolean;
   /** Nota sin serie real: ofrece «Crear serie» si el host lo habilita. */
   readonly creatable: boolean;
@@ -70,6 +72,9 @@ interface InUseRow {
                 @if (row.detail) {
                   <p class="text-[11px] text-text-secondary">{{ row.detail }}</p>
                 }
+                @if (row.storeName) {
+                  <p class="text-[11px] text-text-secondary">Tienda: {{ row.storeName }}</p>
+                }
                 @if (row.note) {
                   <p class="text-[11px] text-text-secondary">{{ row.note }}</p>
                 }
@@ -114,6 +119,7 @@ export class ResolutionsInUseCardComponent {
           headline: 'Sin resolución vigente',
           detail: '',
           note: '',
+          storeName: '',
           warn: true,
           creatable: isNote(type),
         };
@@ -127,6 +133,7 @@ export class ResolutionsInUseCardComponent {
           headline: `${item.prefix ?? ''} · Siguiente: ${item.next_number ?? ''}`.trim(),
           detail: 'Serie interna — se crea sola en la primera nota',
           note: '',
+          storeName: item.store_name ?? '',
           warn: false,
           creatable: isNote(type),
         };
@@ -150,6 +157,7 @@ export class ResolutionsInUseCardComponent {
           type === 'sales_invoice' && item.active_count > 1
             ? `Hay ${item.active_count} resoluciones activas; el sistema usa esta`
             : '',
+        storeName: item.store_name ?? '',
         warn: false,
         creatable: false,
       };

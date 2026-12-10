@@ -29,10 +29,6 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { FiscalRequirementsService } from '../../../../../../shared/services/fiscal-requirements.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
-import {
-  MultiSelectorComponent,
-  MultiSelectorOption,
-} from '../../../../../../shared/components/multi-selector/multi-selector.component';
 import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 import { formatDateOnlyUTC, toLocalDateString } from '../../../../../../shared/utils/date.util';
 import {
@@ -87,7 +83,6 @@ import {
     ResolutionsInUseCardComponent,
     ResolutionArchiveModalComponent,
     ToggleComponent,
-    MultiSelectorComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -304,15 +299,14 @@ import {
             />
           }
 
-          @if (showEstablishmentField()) {
-            <app-multi-selector
-              label="Establecimiento"
-              placeholder="Sin asignar"
-              helpText="Tiendas que emiten con esta resolución. Una tienda sin resolución asignada no factura."
-              [options]="storeOptions()"
-              [formControl]="establishmentControl"
-            />
-          }
+          <app-selector
+            label="Tienda"
+            placeholder="Elige la tienda"
+            helpText="Cada numeración pertenece a una sola tienda: solo esa tienda emite con ella."
+            formControlName="store_id"
+            [required]="true"
+            [options]="storeOptions()"
+          />
 
           @if (!isInternalSeries()) {
             <app-input
@@ -428,10 +422,9 @@ export class OrgInvoiceResolutionsComponent {
    */
   readonly isOrgScope = computed(() => this.auth.fiscalScope() === 'ORGANIZATION');
   readonly orgStores = signal<Array<{ id: number; name: string }>>([]);
-  readonly storeOptions = computed<MultiSelectorOption[]>(() =>
+  readonly storeOptions = computed<Array<{ value: number; label: string }>>(() =>
     this.orgStores().map((store) => ({ value: store.id, label: store.name })),
   );
-  readonly establishmentControl = new FormControl<number[]>([], { nonNullable: true });
   /**
    * QUI-1141 · Resolución que la nueva reemplaza (renovación). Elegirla copia
    * sus tiendas al establecimiento; `0` = ninguna (resolución nueva).
@@ -447,7 +440,8 @@ export class OrgInvoiceResolutionsComponent {
       label: renewalOptionLabel(row, new Date()),
     })),
   ]);
-  readonly showEstablishmentField = computed(
+  /** Renewal (replaces) proposal only applies to ranges authorized by the DIAN. */
+  readonly supportsRenewal = computed(
     () =>
       this.isOrgScope() &&
       isFiscalDocumentType(this.selectedType()) &&
@@ -456,7 +450,7 @@ export class OrgInvoiceResolutionsComponent {
   readonly showRenewalField = computed(
     () =>
       !this.editingResolution() &&
-      this.showEstablishmentField() &&
+      this.supportsRenewal() &&
       this.renewalRows().length > 0,
   );
   readonly canCreate = computed(
@@ -508,7 +502,7 @@ export class OrgInvoiceResolutionsComponent {
   readonly filteredRows = computed(() => {
     const search = this.searchTerm().trim().toLowerCase();
     const state = this.filterValues()['state'] as string | undefined;
-    const establishment = this.filterValues()['establishment'] as string | undefined;
+    const storeFilter = this.filterValues()['store'] as string | undefined;
     const inUse = this.inUse();
     // La tabla puede mezclar entidades: `isResolutionInUse` solo marca las de
     // la `accounting_entity_id` devuelta cuando la fila la trae.
@@ -516,23 +510,17 @@ export class OrgInvoiceResolutionsComponent {
       ...row,
       in_use: !row.archived_at && isResolutionInUse(row, inUse),
       state_label: row.archived_at ? 'Archivada' : row.is_active ? 'Activa' : 'Inactiva',
-      establishment_label: this.establishmentLabel(row),
+      store_label: this.storeLabel(row),
     }));
     return decorated.filter((row) => {
       if (state === 'active' && !row.is_active) return false;
       if (state === 'inactive' && row.is_active) return false;
-      if (
-        establishment &&
-        !(row.establishment_store_ids ?? []).includes(Number(establishment))
-      ) {
-        return false;
-      }
+      if (storeFilter && this.rowStoreId(row) !== Number(storeFilter)) return false;
       if (!search) return true;
       return [
         row.resolution_number,
         row.prefix,
-        row.store?.name,
-        row.establishment_label,
+        row.store_label,
       ]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(search));
@@ -553,8 +541,8 @@ export class OrgInvoiceResolutionsComponent {
     ...(this.isOrgScope()
       ? [
           {
-            key: 'establishment',
-            label: 'Establecimiento',
+            key: 'store',
+            label: 'Tienda',
             type: 'select' as const,
             options: [
               { value: '', label: 'Todas las tiendas' },
@@ -612,8 +600,7 @@ export class OrgInvoiceResolutionsComponent {
       transform: (value) => this.documentTypeLabel(value),
     },
     { key: 'resolution_number', label: 'Resolución', priority: 1 },
-    { key: 'store.name', label: 'Tienda', priority: 2, defaultValue: 'Organización' },
-    { key: 'establishment_label', label: 'Establecimiento', priority: 2 },
+    { key: 'store_label', label: 'Tienda', priority: 2 },
     {
       key: 'current_number',
       label: 'Consecutivo',
@@ -657,7 +644,7 @@ export class OrgInvoiceResolutionsComponent {
   readonly cardConfig: ItemListCardConfig = {
     titleKey: 'resolution_number',
     titleTransform: (item) => `${item?.prefix || ''} ${item?.resolution_number || ''}`.trim(),
-    subtitleTransform: (item) => item?.store?.name || 'Organización',
+    subtitleTransform: (item) => item?.store_label || '-',
     avatarFallbackIcon: 'hash',
     avatarShape: 'square',
     badgeKey: 'state_label',
@@ -668,7 +655,7 @@ export class OrgInvoiceResolutionsComponent {
     badgeTransform: (value) => String(value ?? ''),
     detailKeys: [
       { key: 'document_type', label: 'Documento', icon: 'file-text', transform: (value) => this.documentTypeLabel(value) },
-      { key: 'establishment_label', label: 'Establecimiento', icon: 'store' },
+      { key: 'store_label', label: 'Tienda', icon: 'store' },
       { key: 'in_use', label: 'Numeración', icon: 'hash', transform: (value) => (value ? 'En uso' : '-') },
       { key: 'current_number', label: 'Consecutivo', icon: 'hash', transform: (value, item) => `${value || 0} / ${item?.range_to || 0}` },
       { key: 'valid_to', label: 'Vigente hasta', icon: 'calendar', transform: (value) => this.formatDate(value) },
@@ -687,6 +674,7 @@ export class OrgInvoiceResolutionsComponent {
     valid_from: ['', Validators.required],
     valid_to: ['', Validators.required],
     technical_key: [''],
+    store_id: [null as number | null, Validators.required],
   });
 
   private readonly formStatus = toSignal(
@@ -696,7 +684,7 @@ export class OrgInvoiceResolutionsComponent {
   readonly formValid = computed(() => this.formStatus() === 'VALID');
 
   constructor() {
-    if (this.isOrgScope()) this.loadOrgStores();
+    this.loadOrgStores();
 
     this.resolutionForm.controls.document_type.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -712,7 +700,9 @@ export class OrgInvoiceResolutionsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((id) => {
         const row = this.renewalRows().find((candidate) => candidate.id === id);
-        this.establishmentControl.setValue(row ? [...(row.establishment_store_ids ?? [])] : []);
+        const control = this.resolutionForm.controls.store_id;
+        control.setValue(row ? this.rowStoreId(row) : this.selectedStoreId());
+        control.markAsPristine();
       });
 
     this.route.queryParamMap
@@ -738,14 +728,14 @@ export class OrgInvoiceResolutionsComponent {
     this.openCreateModalForType(
       isFiscalDocumentType(type) ? type : 'sales_invoice',
     );
-    if (!this.resolutionModalOpen() || !this.showEstablishmentField()) return;
+    if (!this.resolutionModalOpen()) return;
     const storeId = Number(establishmentStoreId);
     if (Number.isInteger(storeId) && storeId > 0) {
       // El enlace trae la tienda exacta: manda sobre la renovación propuesta.
       this.replacesControl.setValue(0, { emitEvent: false });
-      this.establishmentControl.setValue([storeId]);
+      this.resolutionForm.controls.store_id.setValue(storeId);
       // Treated as a manual pick: changing the type keeps it.
-      this.establishmentControl.markAsDirty();
+      this.resolutionForm.controls.store_id.markAsDirty();
     }
   }
 
@@ -803,12 +793,11 @@ export class OrgInvoiceResolutionsComponent {
         valid_from: '',
         valid_to: '',
         technical_key: '',
+        store_id: this.selectedStoreId(),
       },
       { emitEvent: false },
     );
     this.selectedType.set(docType);
-    this.establishmentControl.setValue([]);
-    this.establishmentControl.markAsPristine();
     this.applyTypeRules();
     this.resolutionModalOpen.set(true);
   }
@@ -832,11 +821,11 @@ export class OrgInvoiceResolutionsComponent {
         valid_from: this.toDateInput(row.valid_from),
         valid_to: this.toDateInput(row.valid_to),
         technical_key: row.technical_key || '',
+        store_id: this.rowStoreId(row) ?? this.selectedStoreId(),
       },
       { emitEvent: false },
     );
     this.setLocked(this.usedSeries());
-    this.establishmentControl.setValue(row.establishment_store_ids ?? []);
     this.applyTypeRules();
     this.resolutionModalOpen.set(true);
   }
@@ -919,11 +908,11 @@ export class OrgInvoiceResolutionsComponent {
   private proposeRenewal(): void {
     // Stores the user already picked by hand win: changing the type must not
     // wipe them. The proposal only fills an untouched field.
-    if (this.establishmentControl.dirty) {
+    if (this.resolutionForm.controls.store_id.dirty) {
       this.replacesControl.setValue(0, { emitEvent: false });
       return;
     }
-    const predecessor = this.showEstablishmentField()
+    const predecessor = this.supportsRenewal()
       ? suggestedPredecessor(this.rows(), this.selectedType(), new Date())
       : null;
     this.replacesControl.setValue(predecessor?.id ?? 0);
@@ -941,10 +930,7 @@ export class OrgInvoiceResolutionsComponent {
     const locked = !!editing && this.usedSeries();
 
     const payload: Partial<OrgResolutionPayload> = {
-      store_id: this.selectedStoreId(),
-      ...(this.showEstablishmentField()
-        ? { establishment_store_ids: this.establishmentControl.value }
-        : {}),
+      store_id: value.store_id!,
       resolution_date: value.resolution_date!,
       range_to: Number(value.range_to),
       valid_from: value.valid_from!,
@@ -987,18 +973,14 @@ export class OrgInvoiceResolutionsComponent {
     this.persist(payload as OrgResolutionPayload);
   }
 
-  /** «Establecimiento» de la fila: nombres de tiendas, nunca ids (F8). */
-  establishmentLabel(row: OrgResolutionRow): string {
-    if (!this.isOrgScope()) return row.store?.name ?? '-';
-    const type = row.document_type ?? 'sales_invoice';
-    if (
-      !isFiscalDocumentType(type) ||
-      !requirementsFor(type).requires_authorized_range
-    ) {
-      return 'Toda la organización';
-    }
-    const names = (row.establishments ?? []).map((e) => e.store_name).filter(Boolean);
-    return names.length > 0 ? names.join(', ') : 'Sin asignar';
+  /** Store that owns the numbering: `store_id`, else its only assigned establishment. */
+  private rowStoreId(row: OrgResolutionRow): number | null {
+    return row.store_id ?? row.establishment_store_ids?.[0] ?? null;
+  }
+
+  /** «Tienda» de la fila: nombre, nunca ids. */
+  storeLabel(row: OrgResolutionRow): string {
+    return row.store?.name ?? row.establishments?.[0]?.store_name ?? '-';
   }
 
   private loadOrgStores(): void {
@@ -1109,7 +1091,11 @@ export class OrgInvoiceResolutionsComponent {
   }
 
   hasActiveFilters(): boolean {
-    return !!(this.searchTerm() || this.filterValues()['state']);
+    return !!(
+      this.searchTerm() ||
+      this.filterValues()['state'] ||
+      this.filterValues()['store']
+    );
   }
 
   documentTypeLabel(value: unknown): string {

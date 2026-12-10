@@ -100,7 +100,8 @@ export interface OrgResolutionRow {
 }
 
 export interface OrgResolutionPayload {
-  store_id?: number | null;
+  /** Tienda dueña de la numeración (obligatoria en ambos modos fiscales). */
+  store_id: number;
   /** Se omite en series internas de notas (sin resolución DIAN). */
   resolution_number?: string;
   resolution_date: string;
@@ -112,8 +113,6 @@ export interface OrgResolutionPayload {
   valid_to: string;
   is_active?: boolean;
   technical_key?: string | null;
-  /** F8 · Tiendas asignadas (solo factura, documento soporte y POS). */
-  establishment_store_ids?: number[];
 }
 
 export interface OrgDianConfigRow {

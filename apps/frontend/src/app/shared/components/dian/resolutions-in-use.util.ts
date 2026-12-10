@@ -26,6 +26,9 @@ export interface ResolutionInUse {
    * generador ya no numera. Opcional: backends anteriores no lo envían.
    */
   exhausted?: boolean;
+  /** Tienda dueña de la serie; opcional: backends anteriores no la envían. */
+  store_id?: number | null;
+  store_name?: string | null;
 }
 
 export interface ResolutionsInUseResponse {
