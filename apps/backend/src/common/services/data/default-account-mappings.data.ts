@@ -279,7 +279,8 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   'inventory.adjusted.inventory': { code: '143505', description: 'Inventario' },
   'inventory.initial_load.equity': {
     code: '310505',
-    description: 'Capital suscrito y pagado (carga inicial de inventario)',
+    description:
+      'Capital Autorizado, aporte en especie (carga inicial de inventario)',
   },
   'inventory.adjusted.shrinkage': {
     code: '529505',

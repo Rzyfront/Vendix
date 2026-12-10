@@ -231,6 +231,12 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     }
   });
 
+  it('r4 H6: the initial inventory load describes the equity account it credits', () => {
+    const def = DEFAULT_ACCOUNT_MAPPINGS['inventory.initial_load.equity'];
+    expect(def.description).toContain(puc.get(def.code)!.name);
+    expect(def.description).not.toContain('suscrito y pagado');
+  });
+
   it('r4 H5: existing stores get the manufacturing auxiliaries the setup wizard proposes', () => {
     for (const [code, parent] of [
       ['412095', '4120'],
