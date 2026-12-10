@@ -106,8 +106,66 @@ const NOT_SUBMITTED_LEDGER = new Set<string>([
  */
 export type DianVerdict = 'accepted' | 'rejected' | 'unknown';
 
+/** GetStatus · documento validado por la DIAN. */
+export const DIAN_STATUS_CODE_ACCEPTED = '00';
+/** GetStatus · documento con errores de validación (rechazo explícito). */
+export const DIAN_STATUS_CODE_REJECTED = '99';
+/**
+ * GetStatus · «documento no encontrado». Hoy NO da certeza: se trata como
+ * `unknown` (regla «sin certeza no se libera»). Rafael puede decidir más
+ * adelante tratarlo como certeza de «la DIAN no lo recibió».
+ */
+export const DIAN_STATUS_CODE_NOT_FOUND = '66';
+/** GetStatus · «en proceso de validación»: la DIAN aún puede aceptarlo. */
+export const DIAN_STATUS_CODE_IN_PROCESS = '98';
+
+export interface DianStatusLike {
+  status?: string | null;
+  provider_data?: unknown;
+}
+
+/**
+ * Veredicto de una respuesta de GetStatus por CÓDIGO, con lista blanca
+ * (revisión r2, hallazgo 1). `DianDirectProvider.checkStatus` reporta
+ * `rejected` para todo lo que no sea `IsValid`/`00` —incluidos el 66 «no
+ * encontrado» y el 98 «en proceso»—, así que su `status` no sirve para liberar
+ * un número.
+ * - `accepted`: `status === 'accepted'` o código 00 (bloquea, nunca libera).
+ * - `rejected`: SOLO código 99 con errores de validación.
+ * - `unknown`: 66, 98, cualquier otro código, cuerpo sin código, timeout,
+ *   parseo ilegible o sin respuesta.
+ */
+export function dianVerdictFromStatus(
+  status: DianStatusLike | null | undefined,
+): DianVerdict {
+  if (!status) return 'unknown';
+  const data = (status.provider_data ?? {}) as {
+    dian_status_code?: unknown;
+    dian_errors?: unknown;
+    rule_messages?: unknown;
+    timed_out?: unknown;
+  };
+  if (data.timed_out === true) return 'unknown';
+  const code =
+    typeof data.dian_status_code === 'string' ? data.dian_status_code.trim() : null;
+  if (status.status === 'accepted' || code === DIAN_STATUS_CODE_ACCEPTED) {
+    return 'accepted';
+  }
+  if (code !== DIAN_STATUS_CODE_REJECTED) return 'unknown';
+  const has_errors =
+    (Array.isArray(data.dian_errors) && data.dian_errors.length > 0) ||
+    (Array.isArray(data.rule_messages) &&
+      data.rule_messages.some(
+        (m: any) => m && typeof m === 'object' && m.severity === 'rechazo',
+      ));
+  return has_errors ? 'rejected' : 'unknown';
+}
+
 export interface DiscardEvidence {
-  /** `transmission_status` de cada fila del ledger del documento. */
+  /**
+   * `transmission_status` de cada fila del ledger del documento, ORDENADAS de
+   * la más antigua a la más reciente (`updated_at`, `id`). La última manda.
+   */
   ledger_statuses?: Array<string | null | undefined>;
   /** GetStatus consultado para resolver la duda (precisión 3b de Rafael). */
   dian_verdict?: DianVerdict | null;
@@ -136,11 +194,14 @@ export function documentLeftForDian(
 
 /**
  * Qué pasa con el número de un documento que se descarta (R5 + precisiones de
- * Rafael del 10-dic):
- * - `available`: nunca salió hacia la DIAN, o la DIAN lo rechazó de forma
- *   definitiva y el documento se descarta del todo (no se corrige).
- * - `pending_review`: salió y no hay certeza (timeout, sin respuesta, error):
- *   no se libera, queda marcado para revisión manual.
+ * Rafael del 10-dic + regla 4 «nunca reciclar algo que la DIAN tenga o pueda
+ * tener»):
+ * - `available`: nunca salió hacia la DIAN; o salió y hay CERTEZA de rechazo
+ *   definitivo: la ÚLTIMA fila del ledger está en `rejected` (nada en vuelo ni
+ *   con error después) Y GetStatus respondió rechazo explícito (99 con
+ *   errores). La fila de `invoices` sola nunca decide: puede estar
+ *   desactualizada (un reenvío con timeout solo toca el ledger).
+ * - `pending_review`: salió y falta cualquiera de las dos certezas.
  * - `never`: aceptado por la DIAN (en la fila, en el ledger o por GetStatus).
  */
 export function classifyDiscardedNumber(
@@ -150,11 +211,12 @@ export function classifyDiscardedNumber(
 ): 'available' | 'pending_review' | 'never' {
   if (reason === 'document_creation_failed') return 'available';
   if (!doc) return 'never';
+  const ledger = evidence.ledger_statuses ?? [];
   if (
     doc.status === 'accepted' ||
     doc.transmission_status === 'accepted' ||
     doc.dian_status === 'accepted' ||
-    (evidence.ledger_statuses ?? []).includes('accepted') ||
+    ledger.includes('accepted') ||
     evidence.dian_verdict === 'accepted'
   ) {
     return 'never';
@@ -163,10 +225,11 @@ export function classifyDiscardedNumber(
     // Un «rechazo anulado» sin rastro de envío no existe: algo no cuadra.
     return reason === 'dian_rejected_voided' ? 'pending_review' : 'available';
   }
-  const definitive_rejection =
-    (doc.dian_status === 'rejected' && doc.transmission_status === 'rejected') ||
-    evidence.dian_verdict === 'rejected';
-  return definitive_rejection ? 'available' : 'pending_review';
+  const last_ledger = ledger.length ? ledger[ledger.length - 1] : null;
+  const ledger_rejected = last_ledger === 'rejected';
+  return ledger_rejected && evidence.dian_verdict === 'rejected'
+    ? 'available'
+    : 'pending_review';
 }
 
 /**

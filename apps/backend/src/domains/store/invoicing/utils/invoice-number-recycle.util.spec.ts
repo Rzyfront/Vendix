@@ -2,6 +2,8 @@ import {
   burnInvoiceNumber,
   canReleaseDocumentNumber,
   classifyDiscardedNumber,
+  DIAN_STATUS_CODE_NOT_FOUND,
+  dianVerdictFromStatus,
   releaseDiscardedDocumentNumber,
   releaseInvoiceNumber,
 } from './invoice-number-recycle.util';
@@ -85,22 +87,85 @@ describe('classifyDiscardedNumber', () => {
     ).toBe('pending_review');
   });
 
-  it('salió sin certeza y GetStatus responde rechazado → vuelve a la bolsa', () => {
+  it('ledger con error (sin respuesta) aunque GetStatus diga 99 → en revisión: la última fila manda', () => {
     expect(
       classifyDiscardedNumber(doc(), 'cancelled_before_send', {
         ledger_statuses: ['error'],
         dian_verdict: 'rejected',
       }),
+    ).toBe('pending_review');
+  });
+
+  it('rechazo DEFINITIVO (última fila del ledger rejected + GetStatus 99) que se descarta del todo → vuelve a la bolsa', () => {
+    expect(
+      classifyDiscardedNumber(doc({ ...REJECTED }), 'dian_rejected_voided', {
+        ledger_statuses: ['rejected'],
+        dian_verdict: 'rejected',
+      }),
     ).toBe('available');
   });
 
-  it('rechazo DEFINITIVO de la DIAN que se descarta del todo → vuelve a la bolsa', () => {
-    expect(classifyDiscardedNumber(doc({ ...REJECTED }), 'dian_rejected_voided')).toBe('available');
+  it('r2·1b · la fila de invoices sola nunca decide: rejected/rejected sin ledger ni GetStatus → en revisión', () => {
+    expect(classifyDiscardedNumber(doc({ ...REJECTED }), 'dian_rejected_voided')).toBe('pending_review');
+    expect(
+      classifyDiscardedNumber(doc({ ...REJECTED }), 'dian_rejected_voided', { ledger_statuses: ['rejected'] }),
+    ).toBe('pending_review');
+  });
+
+  it('r2·1b · rechazado que se corrigió y se reenvió con timeout (ledger rejected → error) → en revisión', () => {
+    for (const later of ['submitted', 'error', 'retrying', 'contingency']) {
+      expect(
+        classifyDiscardedNumber(doc({ ...REJECTED }), 'dian_rejected_voided', {
+          ledger_statuses: ['rejected', later],
+          dian_verdict: 'rejected',
+        }),
+      ).toBe('pending_review');
+    }
   });
 
   it('el fallo interno al crear el documento siempre libera (no hay documento)', () => {
     expect(classifyDiscardedNumber(null, 'document_creation_failed')).toBe('available');
     expect(canReleaseDocumentNumber(null, 'draft_deleted')).toBe(false);
+  });
+});
+
+describe('dianVerdictFromStatus (r2·1a, lista blanca por código)', () => {
+  const rejected99 = {
+    status: 'rejected',
+    provider_data: { dian_status_code: '99', dian_errors: ['FAD06: valor del CUFE'] },
+  };
+
+  it('solo el 99 con errores de validación es rechazo definitivo', () => {
+    expect(dianVerdictFromStatus(rejected99)).toBe('rejected');
+    expect(
+      dianVerdictFromStatus({
+        status: 'rejected',
+        provider_data: { dian_status_code: '99', rule_messages: [{ code: 'FAJ43', severity: 'rechazo', text: 'x' }] },
+      }),
+    ).toBe('rejected');
+  });
+
+  it('99 sin errores, 98 «en proceso», 66 «no encontrado», otro código o sin código → unknown', () => {
+    expect(dianVerdictFromStatus({ status: 'rejected', provider_data: { dian_status_code: '99' } })).toBe('unknown');
+    expect(dianVerdictFromStatus({ status: 'rejected', provider_data: { dian_status_code: '98' } })).toBe('unknown');
+    expect(
+      dianVerdictFromStatus({ status: 'rejected', provider_data: { dian_status_code: DIAN_STATUS_CODE_NOT_FOUND } }),
+    ).toBe('unknown');
+    expect(dianVerdictFromStatus({ status: 'rejected', provider_data: { dian_status_code: '90' } })).toBe('unknown');
+    expect(dianVerdictFromStatus({ status: 'rejected', provider_data: {} })).toBe('unknown');
+    expect(dianVerdictFromStatus({ status: 'rejected' })).toBe('unknown');
+  });
+
+  it('timeout, parseo ilegible o sin respuesta → unknown; 00 o accepted → accepted', () => {
+    expect(dianVerdictFromStatus({ ...rejected99, provider_data: { ...rejected99.provider_data, timed_out: true } })).toBe(
+      'unknown',
+    );
+    expect(dianVerdictFromStatus({ status: 'rejected', provider_data: { dian_status_code: 'PARSE_ERROR' } })).toBe(
+      'unknown',
+    );
+    expect(dianVerdictFromStatus(null)).toBe('unknown');
+    expect(dianVerdictFromStatus({ status: 'accepted' })).toBe('accepted');
+    expect(dianVerdictFromStatus({ status: 'rejected', provider_data: { dian_status_code: '00' } })).toBe('accepted');
   });
 });
 
@@ -210,6 +275,7 @@ describe('releaseDiscardedDocumentNumber', () => {
     expect(db.row('invoices', 50).invoice_number).toBe('FE12');
     await releaseDiscardedDocumentNumber(db.tx(), doc({ ...REJECTED }), 'dian_rejected_voided', {
       document_survives: true,
+      evidence: { ledger_statuses: ['rejected'], dian_verdict: 'rejected' },
     });
     expect(db.rows('invoice_number_recycles')[0].status).toBe('available');
   });

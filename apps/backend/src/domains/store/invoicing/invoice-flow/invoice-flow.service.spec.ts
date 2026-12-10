@@ -446,6 +446,52 @@ describe('InvoiceFlowService support documents', () => {
       );
     });
 
+    it('r2·1 · Regla 90 + GetStatus 98 «en proceso»: NO se quema ni se reemite (el original puede quedar aceptado)', async () => {
+      const { service, provider, fiscalLedger } = createService();
+      const reissue = jest.spyOn(service as any, 'reissueAfterDuplicateNumber');
+      provider.sendSupportDocument.mockResolvedValue({
+        success: false,
+        tracking_id: 'track-1',
+        cuds: 'cuds-1',
+        provider_data: { already_processed: true, rule_messages: [rule90] },
+      });
+      provider.checkStatus.mockResolvedValue({
+        tracking_id: 'track-1',
+        status: 'rejected',
+        provider_data: { dian_status_code: '98', dian_errors: [] },
+      });
+
+      await expect(
+        RequestContextService.run(requestContext, () => service.send(100)),
+      ).rejects.toMatchObject({ errorCode: 'INVOICING_PROVIDER_004' });
+
+      expect(reissue).not.toHaveBeenCalled();
+      expect(fiscalLedger.markAccepted).not.toHaveBeenCalled();
+    });
+
+    it('r2·1 · Regla 90 + GetStatus 99 con errores: sí intenta quemar y reemitir', async () => {
+      const { service, provider } = createService();
+      const reissue = jest
+        .spyOn(service as any, 'reissueAfterDuplicateNumber')
+        .mockResolvedValue({ id: 100, status: 'accepted' });
+      provider.sendSupportDocument.mockResolvedValue({
+        success: false,
+        tracking_id: 'track-1',
+        cuds: 'cuds-1',
+        provider_data: { already_processed: true, rule_messages: [rule90] },
+      });
+      provider.checkStatus.mockResolvedValue({
+        tracking_id: 'track-1',
+        status: 'rejected',
+        provider_data: { dian_status_code: '99', dian_errors: ['DSAB19b: rechazo'] },
+      });
+
+      await expect(
+        RequestContextService.run(requestContext, () => service.send(100)),
+      ).resolves.toMatchObject({ status: 'accepted' });
+      expect(reissue).toHaveBeenCalledTimes(1);
+    });
+
     it('timeout + GetStatus no accepted: sin contingencia 04, error reintentable', async () => {
       const declareContingency = jest.fn();
       const enqueue = jest.fn().mockResolvedValue(undefined);

@@ -142,6 +142,8 @@ import { enforceInvoiceVoidApproval } from '../invoice-approval-gate';
 import {
   burnInvoiceNumber,
   classifyDiscardedNumber,
+  dianVerdictFromStatus,
+  documentLeftForDian,
   releaseDiscardedDocumentNumber,
   type DianVerdict,
   type DiscardEvidence,
@@ -5581,16 +5583,15 @@ export class InvoiceFlowService {
     };
   }
 
-  /** GetStatus respondió de forma legible y NO está aceptado. */
+  /**
+   * GetStatus dio un rechazo EXPLÍCITO (código 99 con errores de validación).
+   * El 98 «en proceso», el 66 «no encontrado», cualquier otro código, un
+   * cuerpo sin código, un timeout o un parseo ilegible NO cuentan: el original
+   * todavía puede quedar aceptado, así que no se quema ni se reemite
+   * (revisión r2, hallazgo 1). Ver `dianVerdictFromStatus`.
+   */
   private isLegibleNonAcceptance(status: StatusResponse | null): boolean {
-    if (!status || status.status === 'accepted' || status.status === 'error') {
-      return false;
-    }
-    const data = (status.provider_data ?? {}) as {
-      dian_status_code?: unknown;
-      timed_out?: unknown;
-    };
-    return data.timed_out !== true && data.dian_status_code !== 'PARSE_ERROR';
+    return dianVerdictFromStatus(status) === 'rejected';
   }
 
   /**
@@ -5893,15 +5894,24 @@ export class InvoiceFlowService {
     try {
       if (!before?.invoice_number || before.resolution_id == null) return updated;
       const client = this.prisma.withoutScope();
+      // Ledger ordenado de la fila más antigua a la más reciente: la ÚLTIMA
+      // manda (un reenvío con timeout deja `error` en el ledger aunque la
+      // factura siga `rejected`).
       const ledger: Array<{ transmission_status: string | null }> =
         (await client.fiscal_transmissions?.findMany?.({
           where: { source_type: 'invoice', source_id: before.id },
           select: { transmission_status: true },
+          orderBy: [{ updated_at: 'asc' }, { id: 'asc' }],
         })) ?? [];
       let evidence: DiscardEvidence = {
         ledger_statuses: ledger.map((t) => t.transmission_status),
       };
-      if (classifyDiscardedNumber(before, reason, evidence) === 'pending_review') {
+      // Si salió hacia la DIAN, SIEMPRE se consulta GetStatus: la fila y el
+      // ledger solos nunca bastan para liberar.
+      if (
+        classifyDiscardedNumber(before, reason, evidence) !== 'never' &&
+        documentLeftForDian(before, evidence)
+      ) {
         evidence = {
           ...evidence,
           dian_verdict: await this.dianVerdictForDiscard(before),
@@ -5939,8 +5949,9 @@ export class InvoiceFlowService {
 
   /**
    * GetStatus para decidir el número de un documento descartado que salió hacia
-   * la DIAN sin respuesta cierta. Solo una respuesta legible da certeza; un
-   * fallo, timeout o parseo ilegible es `unknown` (no se libera).
+   * la DIAN. Solo el código 99 con errores es rechazo definitivo; el 66, el 98,
+   * otro código, un fallo, timeout o parseo ilegible es `unknown` (no se
+   * libera: queda `pending_review`).
    */
   private async dianVerdictForDiscard(invoice: any): Promise<DianVerdict> {
     if (!invoice?.cufe) return 'unknown';
@@ -5949,16 +5960,8 @@ export class InvoiceFlowService {
       const provider = await this.resolver.resolve({ configuration_type });
       if (typeof provider?.checkStatus !== 'function') return 'unknown';
       const status = await provider.checkStatus(invoice.cufe, { configuration_type });
-      const data = (status?.provider_data ?? {}) as {
-        dian_status_code?: unknown;
-        timed_out?: unknown;
-      };
-      if (data.timed_out === true || data.dian_status_code === 'PARSE_ERROR') {
-        return 'unknown';
-      }
-      if (status?.status === 'accepted') return 'accepted';
-      if (status?.status === 'rejected') return 'rejected';
-      return 'unknown';
+      // Lista blanca por código: solo 99 con errores es rechazo definitivo.
+      return dianVerdictFromStatus(status);
     } catch (error) {
       this.logger.warn(
         `GetStatus before discarding invoice #${invoice?.id} failed: ${(error as Error)?.message ?? error}`,

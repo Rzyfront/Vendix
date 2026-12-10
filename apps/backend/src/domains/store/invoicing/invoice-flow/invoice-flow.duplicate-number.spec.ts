@@ -93,9 +93,21 @@ describe('InvoiceFlowService · P7b rechazo DIAN por número duplicado', () => {
     expect(db.row('invoices', 50).invoice_number).toBe('NCVS7');
   });
 
-  it('isLegibleNonAcceptance: solo una respuesta legible y no aceptada cuenta como duplicado', () => {
+  it('isLegibleNonAcceptance: solo el 99 con errores de validación cuenta (r2·1: 98, 66 o sin código no)', () => {
     const { service } = build();
-    expect(service.isLegibleNonAcceptance({ status: 'rejected', provider_data: {} })).toBe(true);
+    expect(
+      service.isLegibleNonAcceptance({
+        status: 'rejected',
+        provider_data: { dian_status_code: '99', dian_errors: ['FAD06'] },
+      }),
+    ).toBe(true);
+    expect(service.isLegibleNonAcceptance({ status: 'rejected', provider_data: {} })).toBe(false);
+    expect(
+      service.isLegibleNonAcceptance({ status: 'rejected', provider_data: { dian_status_code: '98' } }),
+    ).toBe(false);
+    expect(
+      service.isLegibleNonAcceptance({ status: 'rejected', provider_data: { dian_status_code: '66' } }),
+    ).toBe(false);
     expect(service.isLegibleNonAcceptance({ status: 'accepted' })).toBe(false);
     expect(service.isLegibleNonAcceptance(null)).toBe(false);
     expect(service.isLegibleNonAcceptance({ status: 'error' })).toBe(false);
@@ -103,7 +115,10 @@ describe('InvoiceFlowService · P7b rechazo DIAN por número duplicado', () => {
       service.isLegibleNonAcceptance({ status: 'rejected', provider_data: { dian_status_code: 'PARSE_ERROR' } }),
     ).toBe(false);
     expect(
-      service.isLegibleNonAcceptance({ status: 'rejected', provider_data: { timed_out: true } }),
+      service.isLegibleNonAcceptance({
+        status: 'rejected',
+        provider_data: { dian_status_code: '99', dian_errors: ['x'], timed_out: true },
+      }),
     ).toBe(false);
   });
 
@@ -131,14 +146,26 @@ describe('InvoiceFlowService · descarte de un documento que salió hacia la DIA
     cufe: 'cude-123',
   };
 
-  const build = (verdict: any, ledger = 'submitted') => {
+  const REJECTED = {
+    status: 'rejected',
+    transmission_status: 'rejected',
+    send_status: 'sent_error',
+    dian_status: 'rejected',
+  };
+  const REJECTED_99 = {
+    status: 'rejected',
+    provider_data: { dian_status_code: '99', dian_errors: ['FAD06: valor del CUDE'] },
+  };
+
+  const build = (verdict: any, ledger: string | string[] = 'submitted', row: any = sent) => {
     const db = new FakeDb({
       invoice_resolutions: [{ id: 38, prefix: 'NCVS', range_to: 10_000_000, current_number: 9 }],
-      invoices: [{ ...sent }],
+      invoices: [{ ...row }],
     });
     const client = db.client();
+    const statuses = Array.isArray(ledger) ? ledger : [ledger];
     client.fiscal_transmissions = {
-      findMany: jest.fn().mockResolvedValue([{ transmission_status: ledger }]),
+      findMany: jest.fn().mockResolvedValue(statuses.map((s) => ({ transmission_status: s }))),
     };
     const checkStatus = jest.fn(async () => {
       if (verdict instanceof Error) throw verdict;
@@ -173,14 +200,62 @@ describe('InvoiceFlowService · descarte de un documento que salió hacia la DIA
     expect(db.rows('invoice_number_recycles')).toHaveLength(0);
   });
 
-  it('GetStatus responde rechazado (legible): vuelve a la bolsa y se le quita el número', async () => {
-    const { service, db } = build({ status: 'rejected', provider_data: { dian_status_code: '99' } });
+  it('r2·1a · cancelación con ledger submitted + GetStatus 98 «en proceso» ⇒ pending_review, conserva su número', async () => {
+    const { service, db, checkStatus } = build({
+      status: 'rejected',
+      provider_data: { dian_status_code: '98' },
+    });
+
+    const out = await service.releaseDiscardedNumber(sent, { ...sent, status: 'cancelled' }, 'cancelled_before_send');
+
+    expect(checkStatus).toHaveBeenCalled();
+    expect(out.invoice_number).toBe('NCVS9');
+    expect(db.row('invoices', 60).invoice_number).toBe('NCVS9');
+    expect(db.rows('invoice_number_recycles')).toEqual([
+      expect.objectContaining({ number: 9, status: 'pending_review', note: 'dian_verdict=unknown' }),
+    ]);
+  });
+
+  it('r2·1a · GetStatus 66 «no encontrado» ⇒ pending_review (sin certeza no se libera)', async () => {
+    const { service, db } = build({ status: 'rejected', provider_data: { dian_status_code: '66' } });
 
     const out = await service.releaseDiscardedNumber(sent, { ...sent }, 'cancelled_before_send');
 
+    expect(out.invoice_number).toBe('NCVS9');
+    expect(db.rows('invoice_number_recycles')[0]).toMatchObject({ status: 'pending_review' });
+  });
+
+  it('r2·1b · anulación de un rechazado cuyo reenvío dio timeout (ledger error) ⇒ pending_review aunque GetStatus diga 99', async () => {
+    const row = { ...sent, ...REJECTED };
+    const { service, db } = build(REJECTED_99, ['rejected', 'error'], row);
+
+    const out = await service.releaseDiscardedNumber(row, { ...row, status: 'voided' }, 'dian_rejected_voided');
+
+    expect(out.invoice_number).toBe('NCVS9');
+    expect(db.row('invoices', 60).invoice_number).toBe('NCVS9');
+    expect(db.rows('invoice_number_recycles')[0]).toMatchObject({ status: 'pending_review' });
+  });
+
+  it('r2·1 · rechazo definitivo: última fila del ledger rejected + GetStatus 99 con errores ⇒ available y se le quita el número', async () => {
+    const row = { ...sent, ...REJECTED };
+    const { service, db } = build(REJECTED_99, 'rejected', row);
+
+    const out = await service.releaseDiscardedNumber(row, { ...row, status: 'voided' }, 'dian_rejected_voided');
+
     expect(out.invoice_number).toBeNull();
     expect(db.row('invoices', 60).invoice_number).toBeNull();
-    expect(db.rows('invoice_number_recycles')[0]).toMatchObject({ status: 'available' });
+    expect(db.rows('invoice_number_recycles')[0]).toMatchObject({ status: 'available', reason: 'dian_rejected_voided' });
+  });
+
+  it('el ledger se lee ordenado (la última fila manda)', async () => {
+    const { service } = build(REJECTED_99, 'rejected', { ...sent, ...REJECTED });
+    const client = service.prisma.withoutScope();
+
+    await service.releaseDiscardedNumber({ ...sent, ...REJECTED }, { ...sent }, 'dian_rejected_voided');
+
+    expect(client.fiscal_transmissions.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ orderBy: [{ updated_at: 'asc' }, { id: 'asc' }] }),
+    );
   });
 
   it('nunca salió (ledger en cola): se libera sin consultar a la DIAN', async () => {
