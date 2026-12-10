@@ -50,6 +50,7 @@ import {
 } from '../../../store/invoicing/utils/establishment-assignment.util';
 import { archiveResolutionInTx } from '../../../store/invoicing/utils/resolution-archive.util';
 import { assertNoCrossTenantNumberingOverlap } from '../../../store/invoicing/utils/cross-tenant-numbering-guard.util';
+import { assertPrefixNotUsedByOtherStore } from '../../../store/invoicing/utils/store-prefix-ownership.util';
 import { ArchiveResolutionDto } from '../../../store/invoicing/resolutions/dto/archive-resolution.dto';
 import { CreateOrgInvoiceResolutionDto } from './dto/create-org-invoice-resolution.dto';
 import { UpdateOrgInvoiceResolutionDto } from './dto/update-org-invoice-resolution.dto';
@@ -282,6 +283,14 @@ export class OrgInvoiceResolutionsService {
       });
 
     await this.assertPrefixFree(accounting_entity.id, dto.prefix);
+    // Regla 1: el prefijo de este tipo es de UNA tienda en la organización,
+    // también entre entidades (modo STORE) y con NIT distintos.
+    await assertPrefixNotUsedByOtherStore(this.prisma.withoutScope(), {
+      organization_id,
+      prefix: dto.prefix,
+      document_type,
+      owner_store_ids: [store_id],
+    });
 
     // POR TIENDA: la numeración es de `store_id` y de nadie más. En modo
     // ORGANIZATION se registra además su asignación (la tabla puente), y una
@@ -602,7 +611,21 @@ export class OrgInvoiceResolutionsService {
 
     let next_accounting_entity_id = current.accounting_entity_id;
     let next_store_id: number | null = current.store_id ?? null;
-    if (dto.store_id !== undefined) {
+    const assigned_store_ids: number[] = (current.establishments ?? []).map(
+      (e: { store_id: number }) => e.store_id,
+    );
+    // P1-2 · Serie consumida: recibir su tienda actual o una de las ya
+    // asignadas (fila heredada compartida) es «sin cambio». No se reescriben
+    // `store_id` ni las asignaciones: des-compartir en silencio dejaba a las
+    // otras tiendas sin numeración. Solo `confirm_unshare: true` la des-comparte.
+    const store_unchanged =
+      dto.store_id !== undefined &&
+      consumed &&
+      dto.confirm_unshare !== true &&
+      typeof dto.store_id === 'number' &&
+      (dto.store_id === current.store_id ||
+        assigned_store_ids.includes(dto.store_id));
+    if (dto.store_id !== undefined && !store_unchanged) {
       const store_id = await this.resolveStoreIdForWrite(
         current.organization_id,
         dto.store_id,
@@ -646,6 +669,24 @@ export class OrgInvoiceResolutionsService {
       next_prefix !== current.prefix
     ) {
       await this.assertPrefixFree(next_accounting_entity_id, next_prefix, id);
+    }
+
+    // Regla 1: cambiar prefijo, tipo o tienda no puede llevar la fila al
+    // prefijo de otra tienda de la organización. Editar sin tocarlos no lo
+    // juzga (los datos heredados no se re-validan al editar la vigencia).
+    if (
+      next_prefix !== current.prefix ||
+      next_document_type !== current.document_type ||
+      next_store_id !== (current.store_id ?? null)
+    ) {
+      await assertPrefixNotUsedByOtherStore(this.prisma.withoutScope(), {
+        organization_id: current.organization_id,
+        prefix: next_prefix,
+        document_type: next_document_type,
+        owner_store_ids:
+          next_store_id != null ? [next_store_id] : assigned_store_ids,
+        exclude_resolution_id: id,
+      });
     }
 
     // POR TIENDA: la asignación sigue a `store_id`. La lista, si llega, debe
