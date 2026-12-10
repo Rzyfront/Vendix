@@ -782,6 +782,12 @@ export class PosCheckoutShellComponent {
 
   readonly isAnonymousSale = computed(() => this.saleMode() === 'anonymous');
   readonly userOverrideAnonymous = signal<boolean | null>(null);
+  /**
+   * E2E D2 — elección de venta anónima que había antes de que el pedido
+   * programado (o la reserva) obligara a elegir cliente; `undefined` = no se
+   * forzó nada. Se restaura al quitar la programación.
+   */
+  private saleModeBeforeForced: boolean | null | undefined = undefined;
   /** Guard: apply the config-driven anonymous default only on the first render. */
   private readonly anonymousDefaultSynced = signal(false);
   /**
@@ -1775,10 +1781,26 @@ export class PosCheckoutShellComponent {
     // Pedido programado y reserva: siempre con cliente (S1, S5). Sin venta
     // anónima ni alias.
     effect(() => {
-      if (!this.scheduledActive() && !this.isReservation()) return;
+      if (!this.scheduledActive() && !this.isReservation()) {
+        // E2E D2 — «Quitar» la programación devuelve la venta a lo que era:
+        // la elección de venta anónima vuelve a la de antes de programar (o a
+        // la que dan los ajustes), así «Para llevar» con consumidor final
+        // llega a Cobro como una venta normal. Un cliente ya elegido se queda.
+        const before = this.saleModeBeforeForced;
+        if (before === undefined) return;
+        this.saleModeBeforeForced = undefined;
+        untracked(() => {
+          if (this.cartState()?.customer) return;
+          this.userOverrideAnonymous.set(before);
+        });
+        return;
+      }
       const mode = this.saleMode();
       if (mode === 'customer') return;
       untracked(() => {
+        if (this.saleModeBeforeForced === undefined) {
+          this.saleModeBeforeForced = this.userOverrideAnonymous();
+        }
         this.userOverrideAnonymous.set(false);
         this.customerAlias.set('');
         this.saleMode.set('customer');
@@ -1996,6 +2018,7 @@ export class PosCheckoutShellComponent {
     this.entregaChoice.set('llevar');
     this.entregaTouched.set(false);
     this.userOverrideAnonymous.set(null);
+    this.saleModeBeforeForced = undefined;
     // QUI-737 (B.4) — limpiar el alias para la próxima venta.
     this.customerAlias.set('');
     this.showCustomerError.set(false);

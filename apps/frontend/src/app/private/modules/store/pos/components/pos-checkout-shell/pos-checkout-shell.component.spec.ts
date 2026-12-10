@@ -1867,6 +1867,37 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.entregaChoice()).toBe('enviar');
       });
 
+      // E2E D2 — invariante: quitar la programación devuelve la venta a una
+      // venta normal; «Para llevar» con consumidor final vuelve a pasar a Cobro.
+      it('«Quitar» la programación vuelve a la venta anónima de antes (Para llevar llega a Cobro)', () => {
+        open({ customer: null });
+        expect(component.saleMode()).toBe('anonymous');
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('customer');
+
+        scheduledMock.reset();
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('anonymous');
+        component.editSection(0);
+        fixture.detectChanges();
+        component.onSectionInteraction('entrega');
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('«Quitar» con un cliente ya elegido conserva ese cliente', () => {
+        open({ customer: null });
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+        fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'),
+          { customer: { id: 99, first_name: 'Ana' } }));
+        fixture.detectChanges();
+
+        scheduledMock.reset();
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('customer');
+      });
+
       it('la zona «Programar para más tarde» aparece en Pedido solo para llevar o domicilio', () => {
         open({ customer: null });
         scheduledMock.enabled.set(true);
