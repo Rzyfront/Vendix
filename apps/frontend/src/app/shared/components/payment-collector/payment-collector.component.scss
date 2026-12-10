@@ -90,7 +90,8 @@
   margin-top: 0.75rem;
 
   &.pc-tip-toggle--collapsed {
-    min-height: 40px;
+    // Objetivo táctil mínimo de 44 px (tablet); el padding sigue compacto.
+    min-height: 44px;
     padding: 6px 10px;
     border-style: solid;
     border-color: var(--color-border);
