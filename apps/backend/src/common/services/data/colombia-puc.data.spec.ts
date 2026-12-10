@@ -237,6 +237,34 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     expect(def.description).not.toContain('suscrito y pagado');
   });
 
+  it('r8 H1: manual cash movements use a neutral clearing account, never customer advances', () => {
+    // A manual cash in/out (bank deposit, petty expense pending receipt…) has
+    // no customer behind it: debiting 2805 would create advances nobody gave.
+    const def = DEFAULT_ACCOUNT_MAPPINGS['cash_register.movement.other'];
+    expect(def.code).toBe('138095');
+    expect(def.code.startsWith('28')).toBe(false);
+    const account = puc.get('138095')!;
+    expect([account.parent_code, account.account_type, account.nature, account.level, account.accepts_entries])
+      .toEqual(['1380', 'asset', 'debit', 4, true]);
+    expect(moves).toContainEqual({
+      key: 'cash_register.movement.other',
+      old_code: '2805',
+      new_code: '138095',
+    });
+  });
+
+  it('r8 H1: the initial inventory load credits an opening balance (3705), not share capital (3105)', () => {
+    const def = DEFAULT_ACCOUNT_MAPPINGS['inventory.initial_load.equity'];
+    expect(def.code).toBe('370505');
+    expect(puc.get('370505')?.parent_code).toBe('3705');
+    expect(moves).toContainEqual({
+      key: 'inventory.initial_load.equity',
+      old_code: '3105',
+      new_code: '370505',
+    });
+    expect(sql).toMatch(/\('370505', 'Utilidades Acumuladas', 'equity', 'credit', '3705'\)/);
+  });
+
   it('r4 H5: existing stores get the manufacturing auxiliaries the setup wizard proposes', () => {
     for (const [code, parent] of [
       ['412095', '4120'],

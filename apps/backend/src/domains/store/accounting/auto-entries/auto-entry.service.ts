@@ -7215,7 +7215,8 @@ export class AutoEntryService {
   }) {
     let lines: (AutoEntryLine | null)[];
     const is_initial_load = data.adjustment_type === 'initial_load';
-    // Carga inicial: la contrapartida es patrimonio (3105), no faltante/sobrante.
+    // Carga inicial: la contrapartida es patrimonio (saldo de apertura, 370505
+    // por defecto), no faltante/sobrante.
     const counter_key = is_initial_load
       ? 'inventory.initial_load.equity'
       : 'inventory.adjusted.shrinkage';

@@ -277,10 +277,13 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     description: 'Anticipos a proveedores',
   },
   'inventory.adjusted.inventory': { code: '143505', description: 'Inventario' },
+  // Initial inventory load: an opening balance of goods the business already
+  // owned, not a capital contribution (crediting 3105 would change the share
+  // capital without a corporate act). Opening balances go to 3705.
   'inventory.initial_load.equity': {
-    code: '310505',
+    code: '370505',
     description:
-      'Capital Autorizado, aporte en especie (carga inicial de inventario)',
+      'Utilidades Acumuladas, saldo de apertura (carga inicial de inventario)',
   },
   'inventory.adjusted.shrinkage': {
     code: '529505',
@@ -1096,9 +1099,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '110505',
     description: 'Caja (movimiento manual)',
   },
+  // Manual cash in/out has no known counterparty (bank deposit, petty
+  // expense pending receipt, change fund…): a neutral clearing account to be
+  // legalised, never 2805 customer advances.
   'cash_register.movement.other': {
-    code: '280505',
-    description: 'Otros (movimiento manual caja)',
+    code: '138095',
+    description: 'Otros Deudores Varios, cuenta puente (movimiento manual de caja)',
   },
   // SaaS Refund (RNC-MF-3) — Reversa del ingreso cuando Vendix devuelve dinero a un tenant
   'saas_refund.revenue': {

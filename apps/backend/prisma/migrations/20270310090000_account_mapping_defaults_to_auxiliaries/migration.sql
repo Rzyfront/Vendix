@@ -11,9 +11,9 @@
 --   1. chart_of_accounts: per accounting entity, create the auxiliary accounts
 --      (6 digits, accepts_entries = TRUE) that the new defaults point to when
 --      the entity has the parent account but not the auxiliary
---      (71 candidate codes, plus the level-3 parent 1320). Entities
---      with the full current PUC get only the 14 new codes
---      (1320, 132005, 136595, 233520, 238030, 412095, 510560, 510595, 520575,
+--      (73 candidate codes, plus the level-3 parent 1320). Entities
+--      with the full current PUC get only the 15 new codes
+--      (1320, 132005, 136595, 138095, 233520, 238030, 412095, 510560, 510595, 520575,
 --      520578, 612095, 720572, 720575, 720578) when their parent exists.
 --      412095 / 612095 (Otras Industrias Manufactureras) are not defaults:
 --      the setup wizard proposes them to manufacturing stores; no mapping is
@@ -90,6 +90,7 @@ FROM (VALUES
   ('135510', 'Retención en la Fuente a Favor', 'asset', 'debit', '1355'),
   ('136595', 'Otras Cuentas por Cobrar a Trabajadores', 'asset', 'debit', '1365'),
   ('138005', 'Deudores Varios', 'asset', 'debit', '1380'),
+  ('138095', 'Otros Deudores Varios', 'asset', 'debit', '1380'),
   ('143505', 'Mercancías en Existencia', 'asset', 'debit', '1435'),
   ('152005', 'Maquinaria y Equipo Industrial', 'asset', 'debit', '1520'),
   ('159210', 'Maquinaria y Equipo', 'asset', 'credit', '1592'),
@@ -119,6 +120,7 @@ FROM (VALUES
   ('262505', 'Prima de Servicios por Pagar', 'liability', 'credit', '2625'),
   ('280505', 'Anticipos de Clientes', 'liability', 'credit', '2805'),
   ('310505', 'Capital Autorizado', 'equity', 'credit', '3105'),
+  ('370505', 'Utilidades Acumuladas', 'equity', 'credit', '3705'),
   ('412095', 'Otras Industrias Manufactureras', 'revenue', 'credit', '4120'),
   ('413505', 'Venta de Mercancías', 'revenue', 'credit', '4135'),
   ('417505', 'Devoluciones en Ventas', 'revenue', 'debit', '4175'),
@@ -292,7 +294,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('settlement.paid.severance_interest', '2615', '261005'),
     ('settlement.paid.bonus', '2620', '261005'),
     ('settlement.paid.vacation', '2625', '261005'),
-    ('cash_register.movement.other', '2805', '280505'),
+    ('cash_register.movement.other', '2805', '138095'),
     ('credit_note.accepted.customer_refund_payable', '2805', '280505'),
     ('layaway.cancelled.advance', '2805', '280505'),
     ('layaway.cancelled.refund_wallet', '2805', '280505'),
@@ -306,7 +308,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('service_deposit.customer_advance', '2805', '280505'),
     ('wallet.debit.customer_advance', '2805', '280505'),
     ('wallet.topup.customer_advance', '2805', '280505'),
-    ('inventory.initial_load.equity', '3105', '310505'),
+    ('inventory.initial_load.equity', '3105', '370505'),
     ('credit_sale.created.revenue', '4135', '413505'),
     ('invoice.validated.revenue', '4135', '413505'),
     ('layaway.completed.revenue', '4135', '413505'),
@@ -400,7 +402,7 @@ WITH key_default(mapping_key, code) AS (
     ('cash_register.closed.shortage', '529595'),
     ('cash_register.closed.surplus', '429505'),
     ('cash_register.movement.cash', '110505'),
-    ('cash_register.movement.other', '280505'),
+    ('cash_register.movement.other', '138095'),
     ('cash_register.opened.cash', '110505'),
     ('cash_register.opened.cash_base', '111005'),
     ('commission.calculated.expense', '530515'),
@@ -453,7 +455,7 @@ WITH key_default(mapping_key, code) AS (
     ('intercompany_transfer.shipped.receivable', '132005'),
     ('inventory.adjusted.inventory', '143505'),
     ('inventory.adjusted.shrinkage', '529505'),
-    ('inventory.initial_load.equity', '310505'),
+    ('inventory.initial_load.equity', '370505'),
     ('invoice.validated.accounts_receivable', '130505'),
     ('invoice.validated.ica_payable', '241205'),
     ('invoice.validated.inc_payable', '243605'),

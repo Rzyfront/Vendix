@@ -103,6 +103,7 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('136595', 'Otras Cuentas por Cobrar a Trabajadores', 'asset', 'debit', '1365'),
     a('1380', 'Deudores Varios', 'asset', 'debit', '13'),
     a('138005', 'Deudores Varios', 'asset', 'debit', '1380'),
+    a('138095', 'Otros Deudores Varios', 'asset', 'debit', '1380'),
     a('1390', 'Deudas de Difícil Cobro', 'asset', 'debit', '13'),
     a('139005', 'Deudas de Difícil Cobro', 'asset', 'debit', '1390'),
     a('1399', 'Provisiones (CR)', 'asset', 'credit', '13'),
