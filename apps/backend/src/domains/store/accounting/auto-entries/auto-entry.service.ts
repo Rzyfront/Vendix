@@ -35,8 +35,10 @@ import {
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
   allocateAgainstLedger,
   firstCategoryAccountCode,
+  matchesEntityRule,
   normalizeAccountCode,
   resolveEntityAccountCode,
+  withholdingConceptAccountRule,
 } from '../shared/entity-account-code';
 
 /**
@@ -708,8 +710,14 @@ export class AutoEntryService {
     store_id?: number;
     breakdown?: WithholdingLine[];
     side: 'debit' | 'credit';
+    /**
+     * r7 H2 — business document of the entry. When a concept account is
+     * rejected and the line falls back to the mapping, a notice is left in
+     * the accounting failures tray under `<account_role>.fallback` / this id.
+     */
+    source_id?: number | null;
   }): Promise<(AutoEntryLine | null)[]> {
-    const { organization_id, store_id, breakdown, side } = params;
+    const { organization_id, store_id, breakdown, side, source_id } = params;
     if (!breakdown || breakdown.length === 0) return [];
 
     const out: (AutoEntryLine | null)[] = [];
@@ -730,18 +738,48 @@ export class AutoEntryService {
       let account_code: string | null = null;
       if (override_allowed && item.account_code) {
         // C1/C6: the concept account must be an active AUXILIARY of the
-        // entry's accounting entity (r3 H3); a grouping account (e.g. the
-        // legacy '2365') or one that only exists in a sibling entity falls
-        // through to the mapping.
-        if (entity_id === undefined) {
-          entity_id = await this.entryAccountingEntityId(organization_id, store_id);
+        // entry's accounting entity (r3 H3) AND belong to the branch of its
+        // withholding type (r7 H2: 2365 retefuente, 2367 ReteIVA, 2368
+        // ReteICA), the same rule enforced when the concept is saved. A
+        // grouping account (the legacy '2365'), one that only exists in a
+        // sibling entity, or a legacy free-text code of another branch falls
+        // through to the mapping of its type.
+        const rule = withholdingConceptAccountRule(item.withholding_type);
+        let usable = false;
+        if (matchesEntityRule(item.account_code, rule)) {
+          if (entity_id === undefined) {
+            entity_id = await this.entryAccountingEntityId(organization_id, store_id);
+          }
+          usable = await this.isPostableForEntry(
+            organization_id,
+            item.account_code,
+            entity_id,
+            rule,
+          );
         }
-        const exists = await this.isPostableForEntry(
-          organization_id,
-          item.account_code,
-          entity_id,
-        );
-        if (exists) account_code = item.account_code;
+        if (usable) {
+          account_code = item.account_code;
+        } else {
+          this.logger.warn(
+            `Withholding concept ${item.concept_code} account '${item.account_code}' is not usable ` +
+              `for ${item.withholding_type} (org=${organization_id}); falling back to ${item.account_role}`,
+          );
+          if (source_id != null) {
+            // Best-effort (never throws): the entry is still posted on the mapping.
+            await this.entry_failure_service.recordSkip({
+              organization_id,
+              store_id: store_id ?? null,
+              source_type: `${item.account_role}.fallback`.slice(0, 50),
+              source_id,
+              cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+              detail:
+                `la cuenta ${item.account_code} del concepto de retención ${item.concept_code} no es ` +
+                `una auxiliar activa de ${rule.allowed_prefixes.join('/')} (rama de su tipo) en el plan ` +
+                `de cuentas de esta contabilidad; la línea «${desc}» se registró en la cuenta por ` +
+                `defecto del mapeo ${item.account_role}`,
+            });
+          }
+        }
       }
 
       // 2. Fallback to the dual-source mapping key (default leaf or override).
@@ -802,7 +840,9 @@ export class AutoEntryService {
     organization_id: number,
     code: string,
     accounting_entity_id: number | null,
+    rule: EntityAccountRule = ANY_POSTABLE_ACCOUNT_RULE,
   ): Promise<boolean> {
+    if (!matchesEntityRule(code, rule)) return false;
     if (!accounting_entity_id) {
       return this.accountCodeExistsForOrg(organization_id, code, true);
     }
@@ -810,7 +850,7 @@ export class AutoEntryService {
       this.prisma.withoutScope(),
       organization_id,
       code,
-      ANY_POSTABLE_ACCOUNT_RULE,
+      rule,
       accounting_entity_id,
     );
     return usable !== null;
@@ -8509,6 +8549,7 @@ export class AutoEntryService {
           store_id: data.store_id,
           breakdown: data.withholding_breakdown,
           side: 'credit',
+          source_id: data.invoice_id,
         })),
       );
     } else {

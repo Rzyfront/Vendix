@@ -144,3 +144,90 @@ describe('AutoEntryService.onWithholdingApplied · cuenta del concepto por entid
     expect(lines[1]).toMatchObject({ account_code: '236525', credit_amount: 25000 });
   });
 });
+
+describe('AutoEntryService.onWithholdingApplied · la cuenta del concepto respeta su tipo (r7 H2)', () => {
+  const build = () => {
+    // Every code is an active auxiliary of entity 10: only the type rule can
+    // reject the concept account.
+    const findFirst = jest.fn(async ({ where }: any) => ({
+      id: 1,
+      code: where.code,
+      name: where.code,
+      is_active: true,
+      accepts_entries: true,
+    }));
+    const chart_of_accounts = { findFirst };
+    const recordSkip = jest.fn();
+    const service = new AutoEntryService(
+      { chart_of_accounts, withoutScope: () => ({ chart_of_accounts }) } as any,
+      {
+        getMapping: jest.fn(async (_o: number, key: string) => {
+          const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
+          return code ? { account_code: code, source: 'default' } : null;
+        }),
+      } as any,
+      { resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 10 }) } as any,
+      {
+        isAreaEnabled: jest.fn().mockResolvedValue(true),
+        isSubflowEnabled: jest.fn().mockResolvedValue(true),
+      } as any,
+      { recordFailure: jest.fn(), recordSkip } as any,
+    );
+    const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
+    return { service, create, recordSkip };
+  };
+
+  const event = (withholding_type: string, account_code: string) => ({
+    organization_id: 1,
+    store_id: 2,
+    invoice_id: 50,
+    base_amount: 1000000,
+    withholding_amount: 10000,
+    net_amount: 990000,
+    concept_name: 'ICA',
+    supplier_name: 'Proveedor SAS',
+    withholding_breakdown: [
+      {
+        withholding_type,
+        concept_code: 'RTE_X',
+        rate: 0.01,
+        base: 1000000,
+        amount: 10000,
+        role: 'practiced',
+        account_role: `withholding.practiced.${withholding_type}_payable`,
+        account_code,
+      },
+    ] as any,
+  });
+
+  const credit = (create: jest.SpyInstance) =>
+    (create.mock.calls[0][0] as any).lines
+      .filter(Boolean)
+      .find((l: any) => l.credit_amount === 10000);
+
+  it('un concepto ReteICA con 236525 (retefuente) cae al mapeo 236805 y deja aviso en la bandeja', async () => {
+    const { service, create, recordSkip } = build();
+    await service.onWithholdingApplied(event('reteica', '236525'));
+    expect(credit(create)).toMatchObject({ account_code: '236805' });
+    expect(recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+        source_id: 50,
+        source_type: 'withholding.practiced.reteica_payable.fallback',
+      }),
+    );
+  });
+
+  it('un concepto con una cuenta de gasto (519595) cae al mapeo de su tipo', async () => {
+    const { service, create } = build();
+    await service.onWithholdingApplied(event('retefuente', '519595'));
+    expect(credit(create)).toMatchObject({ account_code: '236525' });
+  });
+
+  it('un concepto ReteICA con 236810 de su rama sí se usa, sin aviso', async () => {
+    const { service, create, recordSkip } = build();
+    await service.onWithholdingApplied(event('reteica', '236810'));
+    expect(credit(create)).toMatchObject({ account_code: '236810' });
+    expect(recordSkip).not.toHaveBeenCalled();
+  });
+});
