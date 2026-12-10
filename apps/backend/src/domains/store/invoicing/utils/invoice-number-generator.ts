@@ -891,10 +891,12 @@ export class InvoiceNumberGenerator {
    *
    * ## Prefijo
    *
-   * Modo STORE: el de siempre (`NCVS`/`NDVS`…), aunque otra tienda lo tenga; son
-   * NIT distintos. Modo ORGANIZATION: todas las tiendas comparten la entidad, así
-   * que si el prefijo por defecto ya existe en ella se deriva uno determinista
-   * (`derivedInternalSeriesPrefixes`) que no exista en la entidad.
+   * Regla 3 (revisión r2, hallazgo 3): el prefijo es único en TODA la
+   * organización, en los dos modos. La primera tienda usa el de siempre
+   * (`NCVS`/`NDVS`…); si otra tienda —de la misma entidad (ORGANIZATION) o de
+   * otra entidad de la org (STORE)— ya lo tiene, se deriva uno determinista
+   * (`derivedInternalSeriesPrefixes`) que no exista en la organización. Así dos
+   * tiendas nunca intercalan números del mismo prefijo.
    *
    * ## Por qué revive en vez de crear siempre
    *
@@ -1034,8 +1036,8 @@ export class InvoiceNumberGenerator {
     if (picked.prefix) {
       if (picked.derived) {
         this.logger.log(
-          `Store ${scope.store_id} shares accounting entity ${accounting_entity_id} (ORGANIZATION) and ${default_prefix} ` +
-            `is taken: opening its ${document_type} internal series with derived prefix ${picked.prefix}`,
+          `${default_prefix} is already taken in organization ${scope.organization_id ?? '?'} (store ${scope.store_id}, ` +
+            `entity ${accounting_entity_id}): opening its ${document_type} internal series with derived prefix ${picked.prefix}`,
         );
       }
       return picked.prefix;

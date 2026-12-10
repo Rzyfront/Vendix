@@ -388,6 +388,11 @@ export interface StoreNumberingScope {
    * tienda, o modo ORGANIZATION con una sola tienda en la organización.
    */
   sole_store_of_entity: boolean;
+  /**
+   * Organización de la entidad. Los prefijos de las series internas son únicos
+   * en TODA la organización (regla 3), no por entidad.
+   */
+  organization_id?: number | null;
 }
 
 /**
@@ -419,7 +424,12 @@ export async function resolveStoreNumberingScope(
     });
     sole_store_of_entity = stores === 1;
   }
-  return { store_id, organization_entity, sole_store_of_entity };
+  return {
+    store_id,
+    organization_entity,
+    sole_store_of_entity,
+    organization_id: entity?.organization_id ?? null,
+  };
 }
 
 /**
@@ -712,10 +722,10 @@ const DERIVED_PREFIX_ROOT: Record<string, string> = {
 const BASE36_PAIRS = 36 * 36;
 
 /**
- * Candidatos deterministas de prefijo de serie interna para una tienda en modo
- * ORGANIZATION, donde todas las tiendas comparten la entidad y la segunda no
- * puede repetir `NCVS`: raíz del tipo + 2 caracteres base36 a partir del id de
- * la tienda (tienda 138 → `NC3U`). Alfanumérico, máximo 4 caracteres. El
+ * Candidatos deterministas de prefijo de serie interna para una tienda cuyo
+ * prefijo por defecto ya existe en la organización (en los dos modos: la
+ * segunda tienda no puede repetir `NCVS`): raíz del tipo + 2 caracteres base36
+ * a partir del id de la tienda (tienda 138 → `NC3U`). Alfanumérico, máximo 4 caracteres. El
  * primero libre gana.
  */
 export function derivedInternalSeriesPrefixes(
@@ -737,9 +747,15 @@ export function derivedInternalSeriesPrefixes(
  * Prefijo de la serie interna NUEVA de una tienda (sin escribir nada). Lo usan
  * el generador y la vista previa, para que anuncien lo mismo.
  *
- * - Libre en la entidad para el tipo → el de siempre.
- * - Ocupado y modo STORE → `prefix: null` (fila archivada: no se reabre).
- * - Ocupado y modo ORGANIZATION → el primer derivado libre en la entidad.
+ * Regla 3 · el prefijo es único en TODA la organización, en los dos modos: si
+ * otra tienda (otra entidad en modo STORE) ya tiene `NCVS`, esta tienda no lo
+ * reabre —las dos intercalarían números— y usa su prefijo derivado.
+ *
+ * - Libre en la organización → el de siempre.
+ * - Ocupado en la MISMA entidad y tipo en modo STORE → `prefix: null` (es la
+ *   fila archivada de la propia tienda: no se reabre ni se inventa otra).
+ * - Ocupado en otra entidad (STORE) o en la entidad compartida (ORGANIZATION)
+ *   → el primer derivado libre en la organización.
  */
 export async function pickInternalSeriesPrefix(
   client: any,
@@ -751,7 +767,13 @@ export async function pickInternalSeriesPrefix(
   },
 ): Promise<{ prefix: string | null; derived: boolean; occupying_id: number | null }> {
   const { accounting_entity_id, document_type, default_prefix, scope } = params;
-  const occupying = await client.invoice_resolutions.findFirst({
+  // Sin organización conocida se cae al alcance de la entidad (comportamiento
+  // previo); el generador y la vista previa siempre la traen.
+  const organization_where =
+    scope.organization_id != null
+      ? { organization_id: scope.organization_id }
+      : { accounting_entity_id };
+  const own = await client.invoice_resolutions.findFirst({
     where: {
       accounting_entity_id,
       document_type: document_type as FiscalDocumentType,
@@ -759,15 +781,21 @@ export async function pickInternalSeriesPrefix(
     },
     select: { id: true },
   });
+  if (own && !scope.organization_entity) {
+    return { prefix: null, derived: false, occupying_id: own.id };
+  }
+  const occupying =
+    own ??
+    (await client.invoice_resolutions.findFirst({
+      where: { ...organization_where, prefix: default_prefix },
+      select: { id: true },
+    }));
   if (!occupying) {
     return { prefix: default_prefix, derived: false, occupying_id: null };
   }
-  if (!scope.organization_entity) {
-    return { prefix: null, derived: false, occupying_id: occupying.id };
-  }
   const taken: Array<{ prefix: string | null }> =
     await client.invoice_resolutions.findMany({
-      where: { accounting_entity_id },
+      where: organization_where,
       select: { prefix: true },
     });
   const used = new Set(taken.map((row) => (row.prefix ?? '').toUpperCase()));

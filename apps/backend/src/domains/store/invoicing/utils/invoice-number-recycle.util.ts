@@ -473,6 +473,60 @@ export async function burnInvoiceNumber(
   return created.id;
 }
 
+/**
+ * Regla 3 · Reserva de un prefijo+número en la ORGANIZACIÓN (revisión r2,
+ * hallazgo 2). Corre en la MISMA transacción que mueve el cursor: el índice
+ * único `(organization_id, prefix, number)` de `invoice_number_reservations`
+ * es lo que impide que dos resoluciones con el mismo prefijo (dos tiendas, o
+ * una serie heredada y una nueva) entreguen el mismo número a la vez, aunque
+ * los documentos se inserten después en otra transacción.
+ *
+ * `INSERT … ON CONFLICT DO NOTHING` (`createMany` + `skipDuplicates`): un
+ * choque NO aborta la transacción; si la otra transacción aún no confirmó,
+ * Postgres espera a que termine y entonces decide.
+ * - `reserved`: el número es de quien llama.
+ * - `own`: ya estaba reservado por ESTA resolución (un reciclado que vuelve a
+ *   salir de la resolución que lo emitió).
+ * - `conflict`: lo tiene otra resolución de la organización: saltar al
+ *   siguiente, nunca error al cajero.
+ */
+export async function reserveInvoiceNumber(
+  tx: any,
+  input: {
+    organization_id: number;
+    accounting_entity_id: number;
+    store_id: number | null;
+    resolution_id: number;
+    document_type: FiscalDocumentType | string;
+    prefix: string | null | undefined;
+    number: number;
+  },
+): Promise<'reserved' | 'own' | 'conflict'> {
+  // Dobles de prueba sin la tabla: sin reserva que hacer.
+  if (!tx.invoice_number_reservations) return 'reserved';
+  const prefix = input.prefix ?? '';
+  const created = await tx.invoice_number_reservations.createMany({
+    data: [
+      {
+        organization_id: input.organization_id,
+        accounting_entity_id: input.accounting_entity_id,
+        store_id: input.store_id,
+        resolution_id: input.resolution_id,
+        document_type: input.document_type as FiscalDocumentType,
+        prefix,
+        number: input.number,
+      },
+    ],
+    skipDuplicates: true,
+  });
+  if (created.count === 1) return 'reserved';
+  const holder = await tx.invoice_number_reservations.findFirst({
+    where: { organization_id: input.organization_id, prefix, number: input.number },
+    select: { resolution_id: true },
+  });
+  return holder?.resolution_id === input.resolution_id ? 'own' : 'conflict';
+}
+
 /** Máximo de registros a revisar por asignación (bucle acotado). */
 export const MAX_RECYCLE_PROBES = 10;
 
@@ -495,11 +549,20 @@ export async function takeRecycledNumber(
     prefix: string | null;
     range_from: number;
     range_to: number;
+    document_type?: string | null;
   },
   now: Date,
   organization_id: number,
+  store_id: number | null = null,
 ): Promise<{ number: number; recycle_id: number } | null> {
   if (!tx.invoice_number_recycles) return null;
+  // r2·7 · Un reciclado que no se puede reutilizar se cierra como `burned` con
+  // una nota que nombra lo que lo bloquea; nunca como `reused` sin documento.
+  const closeBlocked = (id: number, note: string) =>
+    tx.invoice_number_recycles.update({
+      where: { id },
+      data: { status: 'burned', reused_at: null, note: note.slice(0, 500) },
+    });
   for (let probe = 0; probe < MAX_RECYCLE_PROBES; probe++) {
     const candidate = await tx.invoice_number_recycles.findFirst({
       where: {
@@ -522,15 +585,11 @@ export async function takeRecycledNumber(
       select: { id: true },
     });
     if (holder) {
-      // Nunca dos documentos con el mismo número: el registro queda cerrado
-      // apuntando al documento que ya lo tiene.
+      // Nunca dos documentos con el mismo número.
       logger.warn(
         `Recycled ${invoice_number} is held by document #${holder.id}; closing the record instead of reusing it`,
       );
-      await tx.invoice_number_recycles.update({
-        where: { id: candidate.id },
-        data: { reused_by_document_id: holder.id },
-      });
+      await closeBlocked(candidate.id, `blocked: document #${holder.id} holds ${invoice_number}`);
       continue;
     }
     const blocked = await takenNumbersInOrganization(tx, {
@@ -542,9 +601,32 @@ export async function takeRecycledNumber(
     });
     if (blocked.has(candidate.number)) {
       // Quemado o en revisión en otra resolución con el mismo prefijo: no se
-      // reutiliza nunca. El registro queda cerrado (sin documento).
+      // reutiliza nunca.
       logger.warn(
         `Recycled ${invoice_number} is burned or under review elsewhere in organization ${organization_id}; not reusing it`,
+      );
+      await closeBlocked(
+        candidate.id,
+        `blocked: another record of organization ${organization_id} holds ${invoice_number} (burned or pending_review)`,
+      );
+      continue;
+    }
+    const reservation = await reserveInvoiceNumber(tx, {
+      organization_id,
+      accounting_entity_id: resolution.accounting_entity_id,
+      store_id,
+      resolution_id: resolution.id,
+      document_type: resolution.document_type ?? 'sales_invoice',
+      prefix: resolution.prefix,
+      number: candidate.number,
+    });
+    if (reservation === 'conflict') {
+      logger.warn(
+        `Recycled ${invoice_number} is reserved by another resolution of organization ${organization_id}; not reusing it`,
+      );
+      await closeBlocked(
+        candidate.id,
+        `blocked: ${invoice_number} is reserved by another resolution of organization ${organization_id}`,
       );
       continue;
     }
