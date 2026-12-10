@@ -1712,6 +1712,117 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       expect(fixture.debugElement.query(By.css('.cost-card'))).toBeNull();
     });
   });
+
+  describe('pos-envio-flujo · motor embebido en «Pedido» y fallo de cotización', () => {
+    const pickup: PosShippingMethod = { id: 9, name: 'Recoger en tienda', type: 'pickup', is_active: true };
+    const fresh = (): CartState => {
+      const state = cart();
+      state.shippingContext = undefined;
+      state.linkedOrderId = null;
+      return state;
+    };
+    const mountEmbedded = (methodId: number | null, state = fresh(), list = [pickup, firstMethod, originalMethod]) => {
+      fixture.componentRef.setInput('embedded', true);
+      fixture.componentRef.setInput('detailsInCliente', true);
+      fixture.componentRef.setInput('initialMethodId', methodId);
+      mount(state, list);
+    };
+
+    it('initialMethodId elige ese método, también «Recoger en tienda» explícito', () => {
+      mountEmbedded(pickup.id);
+      expect(component.selectedShippingMethod()?.id).toBe(pickup.id);
+      expect(component.isPickupMethod()).toBeTrue();
+
+      fixture.componentRef.setInput('initialMethodId', originalMethod.id);
+      fixture.detectChanges();
+      expect(component.selectedShippingMethod()?.id).toBe(originalMethod.id);
+    });
+
+    it('sin initialMethodId conserva la regla del hotfix: no autoselecciona «Recoger»', () => {
+      mountEmbedded(null);
+      expect(component.selectedShippingMethod()?.id).toBe(firstMethod.id);
+    });
+
+    it('embebido no pinta las tarjetas de método ni los totales propios', () => {
+      mountEmbedded(firstMethod.id);
+      const view = renderClientDeliveryDetails();
+      view.detectChanges();
+      const html = view.rootNodes.map((n: HTMLElement) => n.textContent ?? '').join(' ');
+      expect(html).not.toContain('¿Cómo llega el pedido?');
+      expect(html).toContain('Dirección de entrega');
+      expect(fixture.nativeElement.querySelector('.totals-card')).toBeNull();
+    });
+
+    it('la sede elegida en el buscador (preferred_address_id) fija la dirección y cotiza', () => {
+      const state = fresh();
+      (state.customer as any).preferred_address_id = 33;
+      mountEmbedded(firstMethod.id, state);
+      expect(component.addressId()).toBe(33);
+      expect(calculate).toHaveBeenCalled();
+      latestQuote().next([quote(firstMethod.id, 8500)]);
+      fixture.detectChanges();
+      expect(component.shippingCost()).toBe(8500);
+      expect(component.quoteFailure()).toBeNull();
+    });
+
+    it('quoteFailure: null mientras cotiza; no_rate sin tarifa; error si falla el servidor', () => {
+      mountEmbedded(firstMethod.id);
+      expect(component.isCalculatingShipping()).toBeTrue();
+      expect(component.quoteFailure()).toBeNull();
+
+      latestQuote().next([]);
+      fixture.detectChanges();
+      expect(component.quoteFailure()).toBe('no_rate');
+      expect(component.canConfirm()).toBeFalse();
+
+      component.selectShippingMethod(originalMethod);
+      fixture.detectChanges();
+      latestQuote().error({ status: 500 });
+      fixture.detectChanges();
+      expect(component.quoteFailure()).toBe('error');
+    });
+
+    it('quoteFailure: unlocated con dirección completa sin ubicar en el mapa', () => {
+      const state = fresh();
+      state.customer!.addresses = [{ id: 5, address_line1: 'Calle sin mapa 1', city: 'Bogotá', state_province: 'Bogotá',
+        country_code: 'CO', phone_number: '3001234567', is_primary: true } as any];
+      mountEmbedded(firstMethod.id, state);
+      expect(component.addressValid()).toBeTrue();
+      expect(component.quoteFailure()).toBe('unlocated');
+    });
+
+    it('dirección incompleta no es un fallo de cotización (es un dato faltante del paso)', () => {
+      const state = fresh();
+      state.customer!.addresses = [];
+      mountEmbedded(firstMethod.id, state);
+      expect(component.quoteFailure()).toBeNull();
+    });
+
+    it('precio a mano sin tarifa: quoteFailure se limpia y canConfirm queda true sin coordenadas', () => {
+      const state = fresh();
+      state.customer!.addresses = [{ id: 5, address_line1: 'Calle sin mapa 1', city: 'Bogotá', state_province: 'Bogotá',
+        country_code: 'CO', phone_number: '3001234567', is_primary: true } as any];
+      mountEmbedded(firstMethod.id, state);
+      component.useCustomShippingRate();
+      component.onShippingCostChange(6000);
+      fixture.detectChanges();
+      expect(component.quoteFailure()).toBeNull();
+      expect(component.canConfirm()).toBeTrue();
+      expect(component.buildShippingContext()).toEqual(jasmine.objectContaining({
+        shippingMethodId: firstMethod.id, shippingRateId: null, shippingCost: 6000, manualShippingPrice: 6000,
+      }));
+    });
+
+    it('invariante #1838: el contexto lleva shippingAddressId y la dirección (snapshot) del domicilio', () => {
+      mountEmbedded(firstMethod.id);
+      latestQuote().next([quote(firstMethod.id, 7000)]);
+      fixture.detectChanges();
+      const ctx = component.buildShippingContext();
+      expect(ctx?.shippingAddressId).toBe(1);
+      expect(ctx?.deliveryType).toBe('home_delivery');
+      expect(ctx?.shippingAddress?.address_line1).toBe('Casa principal 1');
+    });
+  });
 });
 
 describe('posShippingRateIdForPayload', () => {

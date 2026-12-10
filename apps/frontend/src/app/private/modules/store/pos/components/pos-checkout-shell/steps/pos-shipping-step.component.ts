@@ -167,6 +167,15 @@ export class PosShippingStepComponent {
   readonly editingOrderId = input<number | null>(null);
   /** The Cliente step renders delivery details from this component's template. */
   readonly detailsInCliente = input(false);
+  /**
+   * pos-envio-flujo — motor montado dentro del paso «Pedido»: el método llega
+   * elegido desde la lista del paso (`initialMethodId`), así que no se pintan
+   * las tarjetas de método ni el resumen/totales propios (el Resumen del
+   * shell ya muestra el envío). Implica `detailsInCliente`.
+   */
+  readonly embedded = input(false);
+  /** Método elegido en el paso «Pedido» (incluye recogida explícita). */
+  readonly initialMethodId = input<number | null>(null);
   readonly clientDeliveryDetails = viewChild<TemplateRef<unknown>>('clientDeliveryDetails');
   // ── Address capture (owned by shipping step according to method type) ───
   readonly address = signal<AddressPayload | null>(null);
@@ -228,6 +237,8 @@ export class PosShippingStepComponent {
   private walletMultiAttemptSignature: string | null = null;
   readonly shippingRateId = signal<number | null>(null);
   readonly quoteError = signal<string | null>(null);
+  /** La última cotización falló por red/servidor (no por falta de tarifa). */
+  private readonly quoteServerFailed = signal(false);
   readonly methodsLoaded = signal(false);
   readonly originalShipping = computed(() => {
     const original = this.cartState()?.shippingContext;
@@ -520,6 +531,30 @@ export class PosShippingStepComponent {
     !!this.cartState()?.items?.length && !this.getFirstValidationError(),
   );
 
+  /**
+   * pos-envio-flujo — por qué no hay envío calculado, cuando la cotización ya
+   * terminó y no hay tarifa ni precio a mano:
+   * - `unlocated`: dirección completa que no se pudo ubicar en el mapa;
+   * - `no_rate`: el método no tiene tarifa/cobertura para esa dirección;
+   * - `error`: falló la red o el servidor.
+   * `null` mientras se cotiza, con tarifa, con precio manual, sin método o
+   * mientras la dirección todavía está incompleta (eso es un dato faltante del
+   * paso, no un fallo del cálculo). Alimenta el aviso de «Cobro».
+   */
+  readonly quoteFailure = computed<'unlocated' | 'no_rate' | 'error' | null>(() => {
+    const method = this.selectedShippingMethod();
+    if (!method || this.isCalculatingShipping() || this.manualCostOverride()) return null;
+    if (this.shippingRateId() != null) return null;
+    if (this.originalShipping() && !this.hasShippingChanges() && !this.customerChanged()) return null;
+    if (method.type !== 'pickup') {
+      const a = this.address();
+      if (!this.addressValid() || !a?.address_line1 || !a?.city) return null;
+      if (!this.hasResolvedLocation()) return 'unlocated';
+    }
+    if (!this.quoteError()) return null;
+    return this.quoteServerFailed() ? 'error' : 'no_rate';
+  });
+
   constructor() {
     this.loadShippingMethods();
     this.currencyService.loadCurrency();
@@ -574,8 +609,16 @@ export class PosShippingStepComponent {
       const methods = this.shippingMethods();
       const original = this.originalShipping();
       const selected = this.selectedShippingMethod();
+      this.initialMethodId();
       untracked(() => {
-        if (original) {
+        const picked = this.initialMethodId() != null
+          ? this.activeShippingMethods().find((m) => m.id === this.initialMethodId()) ?? null
+          : null;
+        if (picked) {
+          // pos-envio-flujo — el método llega elegido desde el paso «Pedido»
+          // (incluida la recogida, que ahí es una elección explícita).
+          if (picked.id !== selected?.id) this.selectShippingMethod(picked, { advance: false });
+        } else if (original) {
           if (!this.shippingEdited()) {
             const method = methods.find((m) => m.id === original.shippingMethodId);
             if (method) this.selectedShippingMethod.set(method);
@@ -915,6 +958,7 @@ export class PosShippingStepComponent {
     this.quoteGeneration++;
     this.isCalculatingShipping.set(false);
     this.quoteError.set(null);
+    this.quoteServerFailed.set(false);
     if (!preserveBreakdown) {
       this.quotedShippingTax.set(null);
       this.manualQuotedShippingTax.set(null);
@@ -1135,6 +1179,7 @@ export class PosShippingStepComponent {
         this.isCalculatingShipping.set(false);
         this.calculatedShippingCost.set(null);
         this.shippingRateId.set(null);
+        this.quoteServerFailed.set(true);
         this.quoteError.set(parseApiError(error).userMessage || (method.type === 'pickup'
           ? 'No se pudo cotizar la tarifa de recogida en tienda.'
           : 'No se pudo cotizar el método seleccionado. Intenta de nuevo.'));
