@@ -1885,6 +1885,25 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.currentStepKey()).toBe('cobro');
       });
 
+      // P1-B r2 — invariante: la venta con alias vuelve con su alias y su modo.
+      it('«Quitar» la programación devuelve la venta con alias y el alias escrito', () => {
+        open({ customer: null });
+        component.onSelectSaleMode('alias');
+        component.customerAlias.set('Mesa 5');
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('alias');
+
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('customer');
+        expect(component.customerAlias()).toBe('');
+
+        scheduledMock.reset();
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('alias');
+        expect(component.customerAlias()).toBe('Mesa 5');
+      });
+
       it('«Quitar» con un cliente ya elegido conserva ese cliente', () => {
         open({ customer: null });
         scheduledMock.active.set(true);

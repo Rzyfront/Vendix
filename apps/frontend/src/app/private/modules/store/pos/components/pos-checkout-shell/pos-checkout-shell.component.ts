@@ -783,11 +783,16 @@ export class PosCheckoutShellComponent {
   readonly isAnonymousSale = computed(() => this.saleMode() === 'anonymous');
   readonly userOverrideAnonymous = signal<boolean | null>(null);
   /**
-   * E2E D2 — elección de venta anónima que había antes de que el pedido
-   * programado (o la reserva) obligara a elegir cliente; `undefined` = no se
-   * forzó nada. Se restaura al quitar la programación.
+   * E2E D2 / P1-B r2 — venta tal como estaba antes de que el pedido programado
+   * (o la reserva) obligara a elegir cliente: modo (consumidor final, alias o
+   * cliente), alias escrito y la elección de venta anónima. `null` = no se
+   * forzó nada. Se restaura completa al quitar la programación.
    */
-  private saleModeBeforeForced: boolean | null | undefined = undefined;
+  private saleBeforeForced: {
+    mode: 'anonymous' | 'alias' | 'customer';
+    alias: string;
+    override: boolean | null;
+  } | null = null;
   /** Guard: apply the config-driven anonymous default only on the first render. */
   private readonly anonymousDefaultSynced = signal(false);
   /**
@@ -1797,20 +1802,29 @@ export class PosCheckoutShellComponent {
         // la elección de venta anónima vuelve a la de antes de programar (o a
         // la que dan los ajustes), así «Para llevar» con consumidor final
         // llega a Cobro como una venta normal. Un cliente ya elegido se queda.
-        const before = this.saleModeBeforeForced;
-        if (before === undefined) return;
-        this.saleModeBeforeForced = undefined;
+        // P1-B r2 — también vuelven el alias y el modo «alias».
+        const before = this.saleBeforeForced;
+        if (!before) return;
+        this.saleBeforeForced = null;
         untracked(() => {
           if (this.cartState()?.customer) return;
-          this.userOverrideAnonymous.set(before);
+          this.userOverrideAnonymous.set(before.override);
+          if (before.mode === 'alias') {
+            this.customerAlias.set(before.alias);
+            this.saleMode.set('alias');
+          }
         });
         return;
       }
       const mode = this.saleMode();
       if (mode === 'customer') return;
       untracked(() => {
-        if (this.saleModeBeforeForced === undefined) {
-          this.saleModeBeforeForced = this.userOverrideAnonymous();
+        if (!this.saleBeforeForced) {
+          this.saleBeforeForced = {
+            mode,
+            alias: this.customerAlias(),
+            override: this.userOverrideAnonymous(),
+          };
         }
         this.userOverrideAnonymous.set(false);
         this.customerAlias.set('');
@@ -2029,7 +2043,7 @@ export class PosCheckoutShellComponent {
     this.entregaChoice.set('llevar');
     this.entregaTouched.set(false);
     this.userOverrideAnonymous.set(null);
-    this.saleModeBeforeForced = undefined;
+    this.saleBeforeForced = null;
     // QUI-737 (B.4) — limpiar el alias para la próxima venta.
     this.customerAlias.set('');
     this.showCustomerError.set(false);
