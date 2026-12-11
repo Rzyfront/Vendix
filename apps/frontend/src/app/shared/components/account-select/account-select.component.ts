@@ -134,7 +134,7 @@ export interface InheritedAccountHint {
               @if (!account.accepts_entries) {
                 <span
                   class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--color-surface-hover)] text-[var(--color-text-secondary)]"
-                  title="Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos. Elija una subcuenta de 6 dígitos"
+                  title="Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos. Elige una subcuenta que acepte movimientos"
                   >Agrupación</span
                 >
               }
@@ -272,7 +272,7 @@ export interface InheritedAccountHint {
               <p
                 class="px-3 py-2 text-[11px] text-[var(--color-text-secondary)] border-t border-border"
               >
-                Solo se listan subcuentas (6 dígitos o más). Las cuentas de
+                Solo se listan subcuentas que aceptan movimientos. Las cuentas de
                 agrupación, como 5195, solo suman a sus subcuentas y no reciben
                 asientos.
               </p>

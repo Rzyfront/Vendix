@@ -301,7 +301,7 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
         </p>
       }
       <p class="step-hint">
-        Elige subcuentas auxiliares que acepten movimientos (6 dígitos o más):
+        Elige subcuentas auxiliares que acepten movimientos:
         las cuentas de agrupación, como 1105 o 5195, solo suman a sus
         subcuentas. Mientras un concepto no tenga una cuenta usable, sus
         asientos {{ suspenseDestination() }}.

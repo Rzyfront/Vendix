@@ -506,10 +506,6 @@ export class StorePaymentMethodsService {
   }
 
   /**
-   * Validate custom_config against provider-specific validator (if one exists).
-   * Throws BadRequestException with detailed messages on validation failure.
-   */
-  /**
    * S9 / D6: `custom_config.accounting.account_code` replaces the cash/bank
    * line of every payment with this method, so it must be an active auxiliary
    * of 11 Disponible in the store's fiscal PUC (StorePrismaService scope).
@@ -539,6 +535,10 @@ export class StorePaymentMethodsService {
     );
   }
 
+  /**
+   * Validate custom_config against provider-specific validator (if one exists).
+   * Throws BadRequestException with detailed messages on validation failure.
+   */
   private validateConfig(
     providerType: string,
     config: Record<string, any>,

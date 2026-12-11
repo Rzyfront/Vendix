@@ -1,5 +1,5 @@
 import { Component, ViewChild, TemplateRef, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
-import { FormBuilder, FormGroup, Validators, ReactiveFormsModule } from '@angular/forms';
+import { FormBuilder, Validators, ReactiveFormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Actions, ofType } from '@ngrx/effects';
@@ -161,10 +161,11 @@ export class ExpenseCategoriesComponent {
     (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c) })),
   );
 
-  categoryForm: FormGroup = this.fb.group({
+  // r5 H13 — typed form (vendix-angular-forms): `name` is a string.
+  readonly categoryForm = this.fb.nonNullable.group({
     name: ['', [Validators.required, Validators.minLength(3)]],
     description: [''],
-    account_code: [null as string | null],
+    account_code: this.fb.control<string | null>(null),
   });
 
   /** Category being edited; null while the form creates a new one. */
@@ -206,7 +207,7 @@ export class ExpenseCategoriesComponent {
 
   onSubmit() {
     if (this.categoryForm.invalid) return;
-    const value = this.categoryForm.value;
+    const value = this.categoryForm.getRawValue();
     const category = {
       name: value.name,
       description: value.description,

@@ -599,7 +599,7 @@ export interface FixedAssetCategory {
   default_salvage_percentage: number;
   /** Depreciación acumulada propia (subcuenta 1592xx); null = mapeo. */
   depreciation_account_code?: string | null;
-  /** Gasto por depreciación propio (subcuenta 5160xx/72xx); null = mapeo. */
+  /** Gasto por depreciación propio (auxiliar de 5160, 5165, 5260, 5265 o 73); null = mapeo. */
   expense_account_code?: string | null;
   /** Cuenta del activo propia (auxiliar 15xx, no 1592/1597); null = mapeo de la baja. */
   asset_account_code?: string | null;
