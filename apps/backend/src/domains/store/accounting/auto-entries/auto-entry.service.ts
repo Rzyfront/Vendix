@@ -667,7 +667,9 @@ export class AutoEntryService {
    * when the event carries one), never by id alone: `withoutScope` crosses
    * tenants. A platform vendor support document reuses `expense.approved`
    * with ITS id as `expense_id` (`expense_kind`): it is not an `expenses`
-   * row, so no category is looked up for it.
+   * row; r9 H3: its own `account_code` (chosen by the superadmin and shown
+   * on the document) plays the category's role, with the same rule and the
+   * same fallback to the mapping with notice.
    */
   private async expenseCategoryAccountCode(data: {
     expense_id: number;
@@ -675,7 +677,13 @@ export class AutoEntryService {
     store_id?: number;
     expense_kind?: ExpenseEventKind;
   }): Promise<string | null> {
-    if (data.expense_kind === 'vendor_support_document') return null;
+    if (data.expense_kind === 'vendor_support_document') {
+      const doc = await this.prisma.withoutScope().vendor_support_documents.findFirst({
+        where: { id: data.expense_id, organization_id: data.organization_id },
+        select: { account_code: true },
+      });
+      return doc?.account_code ?? null;
+    }
     const expense = await this.prisma
       .withoutScope()
       .expenses.findFirst({

@@ -53,6 +53,16 @@ export const EXPENSE_CATEGORY_ACCOUNT_RULE: EntityAccountRule = {
     'una cuenta de gasto o costo (clase 5, 6 o 7, sin 54 impuesto de renta ni 59 ganancias y pérdidas)',
 };
 
+/**
+ * r9 H3 — the expense account of a platform vendor support document: the same
+ * class rule as an expense category (it posts through the same
+ * `expense.approved` entry).
+ */
+export const VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE: EntityAccountRule = {
+  ...EXPENSE_CATEGORY_ACCOUNT_RULE,
+  entity_label: 'El documento soporte',
+};
+
 export const PRODUCT_CATEGORY_ACCOUNT_RULE: EntityAccountRule = {
   entity_label: 'La categoría de producto',
   allowed_prefixes: ['41', '42'],

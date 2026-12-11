@@ -55,6 +55,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
           ) ?? null,
         ),
       },
+      vendor_support_documents: { findFirst: jest.fn().mockResolvedValue(null) },
       accounting_entry_lines: {
         findMany: jest.fn(async () =>
           Object.entries(approval_ledger).map(([code, amount]) => ({
@@ -277,6 +278,48 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
       expect(db.expenses.findFirst).not.toHaveBeenCalled();
       const lines = create.mock.calls[0][0].lines as any[];
       expect(lines.map((l) => l.account_code)).not.toContain('513530');
+    });
+
+    /**
+     * r9 H3 — Como superadmin, quiero que el asiento del documento soporte de
+     * la plataforma use la cuenta que elegí y que el documento muestra; si
+     * ya no sirve (agrupación, otra clase), va al mapeo con aviso.
+     */
+    it('r9 H3: el documento soporte contabiliza el gasto en su propia cuenta', async () => {
+      const { service, create, db } = build(null);
+      scoped(db);
+      db.vendor_support_documents.findFirst.mockResolvedValue({ account_code: '513530' });
+      await service.onExpenseApproved({
+        expense_id: 7,
+        organization_id: 2,
+        amount: 50000,
+        expense_kind: 'vendor_support_document',
+      });
+      expect(db.vendor_support_documents.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 7, organization_id: 2 } }),
+      );
+      const lines = create.mock.calls[0][0].lines as any[];
+      expect(lines.find((l) => l.debit_amount > 0).account_code).toBe('513530');
+      expect(balanced(lines)).toBe(true);
+    });
+
+    it('r9 H3: cuenta del documento de agrupación → mapeo con aviso', async () => {
+      const { service, create, db, failures } = build(null);
+      scoped(db);
+      db.vendor_support_documents.findFirst.mockResolvedValue({ account_code: '5135' });
+      await service.onExpenseApproved({
+        expense_id: 7,
+        organization_id: 2,
+        amount: 50000,
+        expense_kind: 'vendor_support_document',
+      });
+      const lines = create.mock.calls[0][0].lines as any[];
+      expect(lines.find((l) => l.debit_amount > 0).account_code).toBe(
+        DEFAULT_ACCOUNT_MAPPINGS['expense.approved.expense'].code,
+      );
+      expect(failures.recordSkip).toHaveBeenCalledWith(
+        expect.objectContaining({ cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK', source_id: 7 }),
+      );
     });
   });
 
