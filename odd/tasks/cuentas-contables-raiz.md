@@ -22,14 +22,14 @@ Como contador o dueño de una tienda Vendix con el PUC sembrado por Vendix o con
 Pasos en pantalla para probarlo:
 1. Tienda con el PUC de Vendix: Contabilidad → Configuración → Mapeos. Todas las filas por defecto salen en verde, igual que hoy. Vender, comprar, aprobar un gasto o hacer una carga inicial de inventario genera el asiento como siempre.
 2. Tienda con plan importado donde 510568 se llama «Aportes ARP» y 413505 «Venta de vehículos automotores»: en Mapeos, «Aportes salud del empleador» y «Ingreso por venta» salen en rojo con el texto «En tu plan, 510568 es "Aportes ARP": no corresponde a este concepto. Elige una subcuenta». Si el plan tiene una única cuenta con el significado correcto (p. ej. «Aportes a EPS» con otro número), la fila sale en azul: «Usamos 510569 "Aportes a EPS", equivalente a la cuenta del sistema».
-3. En esa tienda se aprueba una nómina: el asiento usa la cuenta equivalente; si no la hay, el asiento queda pendiente en la bandeja de asientos con el motivo «La cuenta del sistema 510568 significa otra cosa en tu plan» y, en Contabilidad, un aviso de una línea lleva a Mapeos. Al elegir la cuenta en Mapeos y pulsar «Reintentar» en la bandeja, el asiento se crea.
+3. En esa tienda se aprueba una nómina: el asiento usa la cuenta equivalente; si no la hay, el asiento SE CONTABILIZA en la cuenta transitoria 289590 «Partidas por Clasificar» y queda un aviso en la bandeja de asientos (flujo, clave, «la cuenta del sistema 510568 es “Aportes ARP” en tu plan», «se registró en 289590 Partidas por Clasificar», «elige la subcuenta en Mapeos y reclasifica con un asiento manual») y, en Contabilidad, un aviso de una línea lleva a Mapeos. Al elegir la cuenta en Mapeos, los siguientes asientos la usan.
 4. Asistente fiscal → paso de mapeos → «Aplicar propuesta»: solo aplica las cuentas que coinciden en significado; las otras quedan marcadas «Requiere tu elección» y no se aplican.
 5. Retenciones → crear un concepto de servicios sin cuenta en el plan importado (236520 = «Comisiones»): se guarda sin cuenta propia y muestra «La cuenta del sistema no corresponde en tu plan; este concepto usará el mapeo de retención (revisa Mapeos)».
 6. Mapeos: elegir a mano una cuenta (aunque su nombre difiera del sistema) y guardar: se respeta y sale en verde «Elegida por ti».
 
 Criterios de aceptación observables:
 - Ninguna fila de Mapeos sale verde si el motor no va a contabilizar en esa cuenta, y el texto de cada fila dice exactamente lo que hará el motor.
-- Ningún asiento automático usa un código del sistema cuyo nombre, tipo o naturaleza no correspondan; o usa el equivalente mostrado o queda en la bandeja con motivo visible y reintento.
+- Ningún asiento automático usa un código del sistema cuyo nombre, tipo o naturaleza no correspondan; usa el equivalente mostrado o se contabiliza en «Partidas por Clasificar» con aviso visible (flujo, clave, motivo, cómo reclasificar). Ningún flujo queda sin asiento por este motivo.
 - Las cuentas elegidas por el usuario no se tocan ni se reemplazan.
 - Asientos ya contabilizados intactos; todo asiento creado cuadra.
 
@@ -134,9 +134,9 @@ Sin `account_code` propio (no aplican): centros de costo, conceptos de nómina (
 
 | Camino | Coincide | Equivalente único | No coincide |
 |---|---|---|---|
-| Posteo (todo `AES`, listener SaaS, intercompañía) | Contabiliza | Contabiliza en el equivalente; aviso informativo en la bandeja (`DETECTED_DEFAULT_EQUIVALENT`) | No contabiliza: fila en la bandeja de asientos con motivo `DEFAULT_ACCOUNT_MEANING_MISMATCH` («La cuenta del sistema X significa "Y" en tu plan»), reintento normal; aviso de una línea en el módulo de Contabilidad que lleva a Mapeos (no en el panel principal). Ver Pregunta 1 |
+| Posteo (todo `AES`, listener SaaS, intercompañía) | Contabiliza | Contabiliza en el equivalente; aviso informativo en la bandeja (`DETECTED_DEFAULT_EQUIVALENT`) | **Contabiliza en la transitoria «Partidas por Clasificar»** (D7) y deja aviso en la bandeja con causa `DETECTED_ACCOUNT_SUSPENSE` (flujo, clave, motivo y cómo reclasificar); aviso de una línea en el módulo de Contabilidad que lleva a Mapeos (no en el panel principal). Igual para una fila elegida por el usuario que hoy es agrupación o inactiva, y para un código de mapeo que no existe en el plan sin equivalente. Decisión de Rafael P1 = B |
 | Lecturas (IVA, provisión, `codeOf`) | Lee | Lee el equivalente | Devuelve null y el llamador degrada como hoy con «sin mapeo» (la liquidación de IVA avisa en su pantalla) |
-| Pantalla de Mapeos (tienda, org, superadmin) | Verde «Cuenta del sistema» / «Elegida por ti» | Azul «Usamos Z, equivalente» | Rojo con el motivo y «los asientos de este concepto quedan pendientes hasta que elijas una»: el mismo resultado del resolvedor que usa el motor |
+| Pantalla de Mapeos (tienda, org, superadmin) | Verde «Cuenta del sistema» / «Elegida por ti» | Azul «Usamos Z, equivalente» | Rojo con el motivo y «mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar»: el mismo resultado del resolvedor que usa el motor |
 | Propuesta del asistente | Se propone | Se propone el equivalente | Se omite de «Aplicar propuesta» y se muestra «Requiere tu elección» |
 | Creación/edición de concepto de retención | Se guarda la cuenta | Se guarda el equivalente | Se guarda sin `account_code` (el concepto usa el mapeo por tipo, que pasa por el resolvedor) y la respuesta trae el aviso que muestra el modal |
 | Seed (deploy) | No crea filas (D4) | — | — |
@@ -144,8 +144,10 @@ Sin `account_code` propio (no aplican): centros de costo, conceptos de nómina (
 
 **D6. Elecciones del usuario** se respetan siempre en significado. Solo se exige la regla estructural de la clave o la entidad: activa, postable, de la entidad, y del tipo contable que espera el concepto (mapeo manual: mismo `account_type` que el catálogo de la clave; producto/variante: 41/42 como la categoría; cuenta bancaria: 1105/1110/1120; medio de pago: 11xx). Las que hoy no cumplen no se borran: Mapeos y la entidad las marcan y el motor sigue D5.
 
+**D7. Cuenta transitoria «Partidas por Clasificar»** (decisión de Rafael P1 = B, 11-dic 12:10). Código **289590**, pasivo, naturaleza crédito, auxiliar bajo **2895 Diversos** (28 Otros pasivos). Criterio: el PUC colombiano no trae una cuenta de suspenso propia; 2895 «Diversos» agrupa pasivos varios en el PUC de Vendix y en el Decreto 2650, y en el 2650 sus subcuentas son 289505 (préstamos de productos), 289510 (reembolso de costos exploratorios), 289515 (programa de extensión agropecuaria) y 289595 (otros): **289590 está libre** en ambos planes, así que no choca con un significado oficial. Entra al catálogo D1 y se valida igual que cualquier código del sistema. Resolución por entidad contable (`AccountMappingResolver.ensureSuspenseAccount`): 1) cuenta activa y postable cuyo nombre coincide con «partidas por clasificar» (cualquier código, pasivo crédito); 2) si no, se crea 289590 bajo 2895 cuando el código está libre y 2895 es agrupación «Diversos» (se crea 2895 bajo 28 si falta, si 28 existe y es agrupación); 3) si 289590 está ocupado por otro significado, se prueban 289580 y 289570. Si nada es posible, el asiento cae al camino de error de siempre (bandeja con reintento). Se siembra en `colombia-puc.data.ts` (tiendas nuevas) y una migración idempotente la crea en cada plan existente (sin tocar cuentas existentes ni asientos). Reclasificar = asiento manual de 289590 a la cuenta correcta; el aviso lo dice.
+
 **Cobertura de los MINOR de r11:**
-- H2 (flujo sin asiento): resuelto por D5 con equivalente, bandeja visible con reintento y aviso; la excepción a «Ningún flujo queda sin asiento» queda como Pregunta 1 para que Rafael la acepte por escrito (PEDIDO 7 ya permite «dejar sin asignar»).
+- H2 (flujo sin asiento): resuelto por D5 + D7: equivalente o transitoria con aviso; ningún flujo queda sin asiento por significado (P1 = B).
 - H3 (425005): no se cambia el default; el PUC de Vendix nombra 4250 «Utilidad en venta de PPE» y es coherente con su flujo. En un plan 2650, 425005 no coincide en significado → D5 (equivalente «utilidad en venta de propiedades, planta y equipo» o bandeja). Así el plan importado nunca lo usa en silencio.
 - H4 (costo del activo en la baja): se implementa `fixed_asset_categories.asset_account_code` (auxiliar 15xx sin 1592/1597), cascada categoría > mapeo en la baja (T10).
 - H5 (padre postable, nivel fijo): se corrige en la migración `20270310090000` (no está en develop ni en producción): `p.accepts_entries = FALSE`, `p.level + 1` y el nombre del padre validado con el catálogo.
@@ -157,7 +159,8 @@ Sin `account_code` propio (no aplican): centros de costo, conceptos de nómina (
 - **S1** (PEDIDO 3, 5, 7; C1): catálogo único de significado D1 con todos los códigos que el sistema elige; spec que lo fija contra `DEFAULT_ACCOUNT_MAPPINGS`, presets, `RETEFUENTE_ACCOUNT_BY_APPLIES_TO`, conceptos sembrados y la migración.
 - **S2** (PEDIDO 7): regla única D2; nombre desconocido no coincide; tipo, naturaleza, postable y activa obligatorios.
 - **S3** (PEDIDO 2, 3, 5; C2, C6): resolvedor único D3 con equivalente; ningún `getMapping` directo fuera de él (spec de arquitectura).
-- **S4** (PEDIDO 4, 5, 7; C2; r11 H1, H2): todos los caminos de posteo A1–A16 usan S3; un código del sistema que no coincide nunca se contabiliza; equivalente o bandeja con motivo y reintento; `createAutoEntry` exige postable y activa en todas las líneas.
+- **S4** (PEDIDO 4, 5, 7; C2; r11 H1, H2; P1 = B): todos los caminos de posteo A1–A16 usan S3; un código del sistema que no coincide nunca se contabiliza en esa cuenta: usa el equivalente o la transitoria D7 con aviso (flujo, clave, motivo, cómo reclasificar); `createAutoEntry` exige postable y activa en todas las líneas de mapeo (si no, transitoria con aviso).
+- **S15** (P1 = B): transitoria 289590 «Partidas por Clasificar» sembrada en el PUC de Vendix, creada por migración idempotente en todo plan existente y bajo demanda si falta, validada con el catálogo; Mapeos y Contabilidad muestran el aviso.
 - **S5** (PEDIDO 3, 4; r11 H1): origen persistido D4, backfill idempotente con `DATA IMPACT`; el seed de mapeos deja de crear filas.
 - **S6** (PEDIDO 4; C3; r11 H1, H8): propuesta del asistente filtrada por S3; «Aplicar propuesta» no aplica lo que no coincide; «Continuar» guarda solo lo cambiado, con origen.
 - **S7** (PEDIDO 4, 7): concepto de retención nuevo o editado con default del sistema pasa por S2/S3; si no coincide queda sin cuenta propia y con aviso.
@@ -185,6 +188,7 @@ Ruta: inline salvo que se indique; T4 y T7 pueden ir en paralelo con escritores 
 | T8 | S9 · 5; C4, C5 | `auto-entry.service.ts:942` `validateProductAccountCodes` → `entity-account-code.ts` (regla de ingreso), `products.service.ts`, `product-variant.service.ts`, `products-bulk-edit.service.ts`, `bank-accounts.service.ts`, DTO de medio de pago, `assertAccountsUsableForMapping` (tipo por clave) | inline, test-first | pendiente |
 | T9 | S13 · 3, 5 | `fiscal-puc-step.component.ts` (CSV), `chart-of-accounts.service.ts` (aviso de mapeos afectados), `default-chart-of-accounts-seeder.service.ts` (`force` no reescribe) | inline | pendiente |
 | T10 | S12 · 5 | `schema.prisma` + migración `fixed_asset_categories.asset_account_code`, DTO, `fixed-asset-categories.service.ts`, baja en `auto-entry.service.ts:8503`, `fixed-asset-categories-modal.component.ts` | inline, test-first | pendiente |
+| T3b | S15 · P1 = B | `colombia-puc.data.ts` (289590), resolvedor `ensureSuspenseAccount`, migración de la transitoria (en T4) | inline, test-first | pendiente |
 | T11 | S14 · 2, 6, 8 | `AUDITORIA.md` del encargo, `skills/vendix-accounting-rules/SKILL.md`, `skills/vendix-auto-entries/SKILL.md`, `PR-BODY.md`, consulta de dry-run | inline | pendiente |
 
 Orden: T1 → T2 → T3 → T4 → (T5, T6, T7 en paralelo posible) → T8 → T9 → T10 → T11. T3 depende de T2 y T4 (columna `origin`) se puede adelantar con el resolvedor leyendo `origin` opcional.
@@ -211,7 +215,7 @@ Frontend (cerrojo, un spec por invocación):
 
 ## Riesgos
 
-- **Asientos que pasan a la bandeja en planes importados o renombrados** (falla cerrado por nombre). Mitigación: equivalente único, aviso visible, reintento, y la consulta de dry-run de S14 para que Rafael vea cuántas entidades se afectan antes del deploy. Depende de la Pregunta 1.
+- **Asientos que van a Partidas por Clasificar en planes importados o renombrados** (falla cerrado por nombre). Mitigación: equivalente único, aviso visible con cómo reclasificar, y la consulta de dry-run de S14 para que Rafael vea cuántas entidades se afectan antes del deploy.
 - **Alias del 2650 mal puestos** harían pasar un significado ajeno. Mitigación: solo alias verificados contra el texto oficial; sin verificar, no hay alias (falla cerrado, no abierto).
 - **Migración de datos** (backfill de `origin`): solo `ADD COLUMN IF NOT EXISTS` y `UPDATE ... WHERE` acotado; sin borrar, sin tocar asientos; requiere aprobación explícita de este plan y snapshot de producción antes del deploy (CLAUDE.md §6.3).
 - **Editar `20270310090000`**: solo es seguro porque no está en develop ni en producción; si algún entorno compartido ya la aplicó, la corrección va en una migración nueva (lo comprueba T4 antes de editar).
@@ -222,6 +226,8 @@ Frontend (cerrojo, un spec por invocación):
 
 ## Preguntas para Rafael
 
+Respondida (11-dic 12:10): **B**. Ver D7 y L4.
+
 1. Cuando un código del sistema significa otra cosa en el plan de la tienda y no hay una única cuenta equivalente, ¿qué hace el asiento automático? A) **Queda pendiente en la bandeja de asientos con el motivo y reintento, y se avisa en Contabilidad hasta que elijan la cuenta en Mapeos (es la excepción aceptada a «ningún flujo queda sin asiento»)** B) Se contabiliza en una cuenta transitoria «partidas por clasificar» y se avisa para reclasificar C) Se contabiliza en la cuenta del número con un aviso (sigue usando una cuenta ajena)
 
 ## Log
@@ -229,3 +235,4 @@ Frontend (cerrojo, un spec por invocación):
 - L1 (11-dic, PEDIDO.md, textual): «el PR #1836 de cuentas contables se reabre, pero con un agente NUEVO» · «Esta vez nada de parches: hay que solucionarlo DE RAÍZ y que no quede ningún error.» · «Alcance: todo el mecanismo de cuentas por defecto y mapeos en planes importados y propios.» · «Cubre todos los huecos de la r11 (retenciones, propuesta del asistente, conceptos de retención nuevos, carga inicial)» · «y cualquier otro camino que asigne cuentas por número sin validar su significado.» · «Hay que inventariar TODOS los puntos de asignación antes de tocar código.» · (10-dic) «validar nombre/tipo además del número, y si no coincide, no asignar en silencio (avisar o dejar sin asignar)».
 - L2 (11-dic): merge de `origin/develop` (33006ccc68) en la rama, sin conflictos (`2b7c9ec529`). Inventario hecho con tres exploradores de solo lectura y muestreo propio: `getMapping` directo en `auto-entry.service.ts:795, 1349, 3191, 8675, 9705, 10132` y `accounting-events.listener.ts:38`; seed de mapeos en `seed-production.ts:24`; «Continuar» del asistente guarda todas las claves (`fiscal-accounting-mappings-step.component.ts:658-679`); la importación CSV del PUC manda un payload que el DTO rechaza (`create-account.dto.ts:36-42`, `main.ts:311`); la migración solo crea 1320 en el paso 1a (r10 H2 abierto).
 - L3 (11-dic): decisiones tomadas con criterio conservador: falla cerrado ante nombre desconocido; no cambiar el default 425005 (coherente con el PUC de Vendix; el plan 2650 queda protegido por el catálogo); implementar H4 en vez de solo documentarlo; editar la migración no desplegada para H5/H7. Siguiente paso: aprobación de Rafael y respuesta a la Pregunta 1; después T1.
+- L4 (11-dic 12:10, DECISIONES.md, Rafael vía Aurora): Pregunta 1 = **B**: «cuando un código del sistema significa otra cosa en el plan de la tienda y no hay una única cuenta equivalente, el asiento automático SE CONTABILIZA en una cuenta transitoria «partidas por clasificar» y se avisa (bandeja/Contabilidad y Mapeos) para reclasificar.» «Ya NO hay excepción a «ningún flujo queda sin asiento»». Plan APROBADO, incluida la migración de backfill de `origin`. Ajustados D5, H2, S4 y Riesgos; añadidos D7, S15 y T3b. Transitoria elegida: 289590 bajo 2895 (libre en el PUC de Vendix y en el 2650).
