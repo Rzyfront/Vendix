@@ -229,7 +229,9 @@ class ShippingStub {
   /** The shipping quote relaunched by a tap is still on its way. */
   readonly isCalculatingShipping = signal(false);
   readonly locatingAddress = signal(false);
-  readonly quoteResolving = computed(() => this.isCalculatingShipping() || this.locatingAddress());
+  readonly manualAddressLocating = signal(false);
+  readonly quoteResolving = computed(() =>
+    this.isCalculatingShipping() || this.locatingAddress() || this.manualAddressLocating());
   readonly shipIsProcessing = signal(false);
   readonly isProcessing = this.shipIsProcessing;
   readonly hasShippingChanges = signal(false);
@@ -2881,6 +2883,26 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           expect(component.shippingStatusText()).toBe('Calculando…');
           expect(component.primaryCta().hint).toBe('Calculando envío…');
           expect(component.confirmDisabled()).toBeTrue();
+        });
+
+        it('dirección escrita a mano ubicándose: «Calculando envío…» y Cobrar deshabilitado; al terminar se habilita', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('cobro');
+          ship.manualAddressLocating.set(true);
+          fixture.detectChanges();
+          const host = fixture.nativeElement as HTMLElement;
+          expect(component.shippingResolving()).toBeTrue();
+          expect(component.primaryCta().hint).toBe('Calculando envío…');
+          expect(component.confirmDisabled()).toBeTrue();
+          expect(host.querySelector('.notice-stub')).toBeNull();
+
+          ship.manualAddressLocating.set(false);
+          fixture.detectChanges();
+          expect(component.shippingResolving()).toBeFalse();
+          expect(component.confirmDisabled()).toBeFalse();
         });
 
         it('Rafael 15:56 · el aviso «sin cobertura» solo aparece cuando el cálculo terminó', () => {
