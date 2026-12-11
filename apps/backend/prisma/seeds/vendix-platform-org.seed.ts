@@ -77,8 +77,7 @@ export interface SeedVendixPlatformOrgResult {
  *
  * Idempotency: every step uses findFirst/create-or-update. Re-running the
  * seed converges to the same state. The 5 SaaS mapping keys resolve to the
- * system defaults in code (no rows are seeded; see
- * default-account-mappings.seed.ts).
+ * system defaults in code (no mapping rows are seeded, D4).
  */
 export async function seedVendixPlatformOrg(
   prisma?: PrismaClient,

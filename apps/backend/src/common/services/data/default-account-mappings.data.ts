@@ -1,10 +1,9 @@
 /**
  * Default PUC account for every automatic-entry concept (mapping key).
  *
- * Single source of truth shared by:
- *  - `AccountMappingService` (fallback when neither the store nor the
- *    organization customised the concept), and
- *  - `prisma/seeds/default-account-mappings.seed.ts` (org-level rows).
+ * Single source of truth: `AccountMappingService` uses it when neither the
+ * store nor the organization customised the concept. No seed writes these
+ * codes as rows (D4); every use is validated by meaning.
  *
  * Every code MUST be an auxiliary account (subcuenta, 6+ digits) that accepts
  * movements in the standard PUC (`colombia-puc.data.ts`): a grouping account

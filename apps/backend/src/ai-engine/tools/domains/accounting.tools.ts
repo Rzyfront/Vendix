@@ -1237,7 +1237,7 @@ export function createAccountingTools(
         const parentRow = (report.accounts as any[]).find((a) => a.is_parent);
 
         // Códigos según el contrato de mapeos ya vigente en
-        // `AccountMappingService` / `default-account-mappings.seed.ts`:
+        // `AccountMappingService` / `DEFAULT_ACCOUNT_MAPPINGS`:
         // 240802 = IVA generado por ventas, 240804 = IVA descontable en
         // compras, 240810 = IVA por pagar tras la liquidación.
         const byCode = (code: string) =>

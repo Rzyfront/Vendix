@@ -3936,7 +3936,7 @@ export class AutoEntryService {
    *
    * Todas las keys de este mapa YA EXISTEN en `DEFAULT_ACCOUNT_MAPPINGS` — esta
    * generalización no introduce ninguna key nueva, así que no hay que
-   * re-sincronizar `default-account-mappings.seed.ts` ni las etiquetas del
+   * re-sincronizar las etiquetas del
    * frontend (el trío que el skill `vendix-auto-entries` advierte que ya está
    * desalineado).
    */

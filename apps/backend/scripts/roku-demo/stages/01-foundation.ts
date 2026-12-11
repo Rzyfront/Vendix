@@ -425,17 +425,12 @@ export const stage01Foundation: Stage = {
       data.accountingEntity = entity;
     }
 
-    // === 12. Account mappings (default) ===
-    log('  · Seeding account mappings');
-    try {
-      const amSeed = await import('../../../prisma/seeds/default-account-mappings.seed');
-      await amSeed.seedDefaultAccountMappings(prisma);
-      counts.accountMappings = (await prisma.accounting_account_mappings.count({
-        where: { organization_id: org.id },
-      }));
-    } catch (e: any) {
-      log(`    ! Account mappings seed failed: ${e?.message ?? e}`);
-    }
+    // === 12. Account mappings ===
+    // No rows are seeded (D4): the system defaults are resolved in code and
+    // validated by meaning; only the merchant's own choices create rows.
+    counts.accountMappings = await prisma.accounting_account_mappings.count({
+      where: { organization_id: org.id },
+    });
 
     // === 13. Fiscal periods (Dec-2025 .. Jun-2026) ===
     log('  · Creating 7 fiscal periods');
