@@ -30,8 +30,16 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
     invoice_items?: any[];
     /** Credit lines of the asset's depreciation entries (account → amount). */
     depreciation_ledger?: Record<string, number>;
+    /** r9 H2: names of a code in the organization's charts (default: one). */
+    org_names?: Record<string, string[]>;
   }) => {
     const chart_of_accounts = {
+      findMany: jest.fn(async ({ where }: any) =>
+        (opts.org_names?.[where.code] ?? (POSTABLE[where.code] ? [where.code] : [])).map((name, i) => ({
+          name,
+          accounting_entity: { name: `Tienda ${i + 1}` },
+        })),
+      ),
       findFirst: jest.fn(async ({ where }: any) =>
         POSTABLE[where.code]
           ? { id: 1, code: where.code, name: where.code, is_active: true, accepts_entries: true }
@@ -93,6 +101,23 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
       await service.onDepreciationPosted(dep);
       const { lines } = create.mock.calls[0][0] as any;
       expect(lines.map((l: any) => l.account_code)).toEqual(['516020', '159220']);
+      expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
+    });
+
+    /**
+     * r9 H2 — Como contador, quiero que la depreciación de una categoría de
+     * activo fijo (compartida por la organización) no vaya a la 159220 de un
+     * plan que, después de guardar la categoría, la nombró distinto: va al
+     * mapeo y la otra cuenta de la categoría se conserva.
+     */
+    it('r9 H2: una cuenta de la categoría con otro nombre en otro plan cae al mapeo', async () => {
+      const { service, create } = build({
+        asset_category: { depreciation_account_code: '159220', expense_account_code: '516020' },
+        org_names: { '159220': ['Depreciación acumulada de equipo', 'Agotamiento acumulado'] },
+      });
+      await service.onDepreciationPosted(dep);
+      const { lines } = create.mock.calls[0][0] as any;
+      expect(lines.map((l: any) => l.account_code)).toEqual(['516020', '159210']);
       expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
     });
 

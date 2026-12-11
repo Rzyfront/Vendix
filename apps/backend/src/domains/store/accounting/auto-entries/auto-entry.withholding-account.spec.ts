@@ -369,12 +369,23 @@ describe('AutoEntryService.onWithholdingApplied · la cuenta del concepto respet
  * sistema. La cuenta que eligió el comercio se respeta.
  */
 describe('AutoEntryService.onWithholdingApplied · cuenta del concepto puesta por el sistema (r7 H4)', () => {
-  const build = (account_origin: 'system' | 'user') => {
+  const build = (
+    account_origin: 'system' | 'user',
+    /** r9 H2: legacy concept without entity and the names of its code per chart. */
+    shared?: { names: string[] },
+  ) => {
     const chart_of_accounts = {
       findFirst: jest.fn(async ({ where }: any) => ({ id: 1, code: where.code })),
+      findMany: jest.fn(async () =>
+        (shared?.names ?? []).map((name, i) => ({ name, accounting_entity: { name: `Tienda ${i + 1}` } })),
+      ),
     };
     const withholding_concepts = {
-      findFirst: jest.fn(async () => ({ applies_to: 'service', account_origin })),
+      findFirst: jest.fn(async () => ({
+        applies_to: 'service',
+        account_origin,
+        accounting_entity_id: shared ? null : 10,
+      })),
     };
     const db = { chart_of_accounts, withholding_concepts };
     const service = new AutoEntryService(
@@ -395,7 +406,7 @@ describe('AutoEntryService.onWithholdingApplied · cuenta del concepto puesta po
     jest.spyOn(service as any, 'entryAccountingEntityId').mockResolvedValue(10);
     jest.spyOn(service as any, 'isPostableForEntry').mockResolvedValue(true);
     const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
-    return { service, create };
+    return { service, create, recordSkip: (service as any).entry_failure_service.recordSkip as jest.Mock, chart_of_accounts };
   };
   const event = {
     organization_id: 1,
@@ -462,5 +473,41 @@ describe('AutoEntryService.onWithholdingApplied · cuenta del concepto puesta po
     const line = credit(create);
     expect(line).toMatchObject({ account_code: '236520' });
     expect(line.mapping).toBeUndefined();
+  });
+
+  /**
+   * r9 H2 — Como contador, quiero que un concepto heredado sin entidad (lo
+   * comparten todos los planes de mi organización) con 236520 no contabilice
+   * en la 236520 de un plan que la nombra distinto: va al mapeo con aviso.
+   */
+  it('r9 H2: concepto sin entidad cuya cuenta cambia de nombre entre planes cae al mapeo con aviso', async () => {
+    const { service, create, recordSkip } = build('user', { names: ['Servicios', 'Comisiones'] });
+    await service.onWithholdingApplied(event);
+    // The line leaves the concept account and goes through the mapping of
+    // its role: the system auxiliary of its applies_to, judged by meaning in
+    // the plan of the entry by `postAutoEntry` (never by number).
+    const line = credit(create);
+    expect(line.mapping).toMatchObject({ key: 'withholding.practiced.retefuente_payable', origin: 'system' });
+    expect(recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+        detail: expect.stringContaining('significa cosas distintas en los planes de tu organización'),
+      }),
+    );
+  });
+
+  it('r9 H2: concepto sin entidad con el mismo nombre en todos los planes conserva su cuenta', async () => {
+    const { service, create, recordSkip, chart_of_accounts } = build('user', { names: ['Servicios', 'SERVICIOS'] });
+    await service.onWithholdingApplied(event);
+    expect(credit(create)).toMatchObject({ account_code: '236520' });
+    expect(chart_of_accounts.findMany).toHaveBeenCalled();
+    expect(recordSkip).not.toHaveBeenCalled();
+  });
+
+  it('r9 H2: un concepto con entidad no consulta los demás planes', async () => {
+    const { service, create, chart_of_accounts } = build('user');
+    await service.onWithholdingApplied(event);
+    expect(credit(create)).toMatchObject({ account_code: '236520' });
+    expect(chart_of_accounts.findMany).not.toHaveBeenCalled();
   });
 });

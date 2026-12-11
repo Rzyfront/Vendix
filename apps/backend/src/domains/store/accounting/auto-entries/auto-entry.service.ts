@@ -54,6 +54,7 @@ import {
   matchesEntityRule,
   normalizeAccountCode,
   resolveEntityAccountCode,
+  organizationWideAccountConflict,
   withholdingConceptAccountRule,
 } from '../shared/entity-account-code';
 
@@ -433,8 +434,17 @@ export class AutoEntryService {
      * accounting failures tray under `<mapping_key>.fallback` / this id.
      */
     source_id?: number | null;
+    /**
+     * r9 H2 — the entity is shared by the whole organization (expense and
+     * fixed-asset categories): it stores only the code, so the code must
+     * still name the same account in every chart of the organization when
+     * posting, not only when it was saved. A chart created or imported later
+     * with that number for another concept sends the line to the mapping,
+     * with a notice.
+     */
+    organization_wide?: boolean;
   }): Promise<AutoEntryLine | null> {
-    const entity_code = normalizeAccountCode(params.entity_account_code)
+    let entity_code = normalizeAccountCode(params.entity_account_code)
       ? await resolveEntityAccountCode(
           this.prisma.withoutScope(),
           params.org_id,
@@ -444,11 +454,21 @@ export class AutoEntryService {
             (await this.entryAccountingEntityId(params.org_id, params.store_id)),
         )
       : null;
+    let conflict: string | null = null;
+    if (entity_code && params.organization_wide) {
+      conflict = await organizationWideAccountConflict(
+        this.prisma,
+        params.org_id,
+        entity_code,
+      );
+      if (conflict) entity_code = null;
+    }
     if (params.entity_account_code && !entity_code) {
       this.logger.warn(
         `Entity account '${params.entity_account_code}' is not usable for ${params.mapping_key} (org=${params.org_id}); falling back to the mapping`,
       );
       if (params.source_id != null) {
+        const code = params.entity_account_code.trim();
         // Best-effort (never throws): the entry is still posted on the mapping.
         await this.entry_failure_service.recordSkip({
           organization_id: params.org_id,
@@ -456,10 +476,13 @@ export class AutoEntryService {
           source_type: `${params.mapping_key}.fallback`.slice(0, 50),
           source_id: params.source_id,
           cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
-          detail:
-            `la cuenta ${params.entity_account_code.trim()} de la entidad no es una auxiliar activa ` +
-            `en el plan de cuentas de esta contabilidad; la línea «${params.description}» ` +
-            `se registró en la cuenta por defecto del mapeo ${params.mapping_key}`,
+          detail: conflict
+            ? `la cuenta ${code} de la entidad significa cosas distintas en los planes de tu organización ` +
+              `(${conflict}); la línea «${params.description}» se registró en la cuenta por defecto ` +
+              `del mapeo ${params.mapping_key}. Elige en la entidad una cuenta que sea la misma en todos los planes`
+            : `la cuenta ${code} de la entidad no es una auxiliar activa ` +
+              `en el plan de cuentas de esta contabilidad; la línea «${params.description}» ` +
+              `se registró en la cuenta por defecto del mapeo ${params.mapping_key}`,
         });
       }
     }
@@ -976,6 +999,21 @@ export class AutoEntryService {
             rule,
           );
         }
+        // r9 H2: a legacy concept without accounting entity is shared by
+        // every chart of the organization and stores only the code: it must
+        // still name the same account in all of them when posting.
+        let conflict: string | null = null;
+        if (
+          usable &&
+          (await this.conceptSharedByOrganization(organization_id, item.concept_id))
+        ) {
+          conflict = await organizationWideAccountConflict(
+            this.prisma,
+            organization_id,
+            item.account_code,
+          );
+          if (conflict) usable = false;
+        }
         if (usable) {
           account_code = item.account_code;
         } else {
@@ -991,11 +1029,14 @@ export class AutoEntryService {
               source_type: `${item.account_role}.fallback`.slice(0, 50),
               source_id,
               cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
-              detail:
-                `la cuenta ${item.account_code} del concepto de retención ${item.concept_code} no es ` +
-                `una auxiliar activa de ${rule.allowed_prefixes.join('/')} (rama de su tipo) en el plan ` +
-                `de cuentas de esta contabilidad; la línea «${desc}» se registró en la cuenta por ` +
-                `defecto del mapeo ${item.account_role}`,
+              detail: conflict
+                ? `la cuenta ${item.account_code} del concepto de retención ${item.concept_code} significa ` +
+                  `cosas distintas en los planes de tu organización (${conflict}); la línea «${desc}» se ` +
+                  `registró en la cuenta por defecto del mapeo ${item.account_role}`
+                : `la cuenta ${item.account_code} del concepto de retención ${item.concept_code} no es ` +
+                  `una auxiliar activa de ${rule.allowed_prefixes.join('/')} (rama de su tipo) en el plan ` +
+                  `de cuentas de esta contabilidad; la línea «${desc}» se registró en la cuenta por ` +
+                  `defecto del mapeo ${item.account_role}`,
             });
           }
         }
@@ -1062,6 +1103,22 @@ export class AutoEntryService {
       (await this.retefuenteConcept(organization_id, concept_id))
         ?.system_code ?? null
     );
+  }
+
+  /**
+   * r9 H2 — a withholding concept without accounting entity (legacy rows) is
+   * shared by every chart of the organization.
+   */
+  private async conceptSharedByOrganization(
+    organization_id: number,
+    concept_id: number | undefined,
+  ): Promise<boolean> {
+    if (concept_id == null) return false;
+    const concept = await this.prisma.withoutScope().withholding_concepts.findFirst({
+      where: { id: concept_id, organization_id },
+      select: { accounting_entity_id: true },
+    });
+    return !!concept && concept.accounting_entity_id == null;
   }
 
   /**
@@ -5195,6 +5252,7 @@ export class AutoEntryService {
         org_id: data.organization_id,
         entity_account_code: category_account_code,
         rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+        organization_wide: true,
         mapping_key: 'expense.approved.expense',
         description: 'Expense',
         debit_amount: data.amount,
@@ -8963,6 +9021,7 @@ export class AutoEntryService {
         org_id: data.organization_id,
         entity_account_code: category.expense_account_code,
         rule: FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+        organization_wide: true,
         mapping_key: 'depreciation.monthly.depreciation_expense',
         description: `Gasto depreciación ${data.asset_number}`,
         debit_amount: data.amount,
@@ -8974,6 +9033,7 @@ export class AutoEntryService {
         org_id: data.organization_id,
         entity_account_code: category.depreciation_account_code,
         rule: FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+        organization_wide: true,
         mapping_key: 'depreciation.monthly.accumulated_depreciation',
         description: `Depreciación acumulada ${data.asset_number}`,
         debit_amount: 0,
@@ -9046,6 +9106,7 @@ export class AutoEntryService {
               org_id: data.organization_id,
               entity_account_code: category.depreciation_account_code,
               rule: FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+              organization_wide: true,
               mapping_key: 'disposal.fixed_asset.accumulated_depreciation',
               description: `Dep. acumulada baja ${data.asset_number}`,
               debit_amount: amount,
@@ -9091,6 +9152,7 @@ export class AutoEntryService {
         org_id: data.organization_id,
         entity_account_code: category.asset_account_code,
         rule: FIXED_ASSET_COST_ACCOUNT_RULE,
+        organization_wide: true,
         mapping_key: 'disposal.fixed_asset.asset_cost',
         description: `Baja activo ${data.asset_number}`,
         debit_amount: 0,
@@ -10423,6 +10485,7 @@ export class AutoEntryService {
             org_id: data.organization_id,
             entity_account_code: category_account_code,
             rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+            organization_wide: true,
             mapping_key: 'expense.refunded.expense',
             description: 'Gastos Diversos (Reintegro)',
             debit_amount: 0,
@@ -10472,6 +10535,7 @@ export class AutoEntryService {
             org_id: data.organization_id,
             entity_account_code: category_account_code,
             rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+            organization_wide: true,
             mapping_key: 'expense.cancelled.expense',
             description: 'Gastos Diversos (Cancelación)',
             debit_amount: 0,

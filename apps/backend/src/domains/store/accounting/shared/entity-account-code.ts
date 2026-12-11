@@ -319,31 +319,55 @@ function plainName(name: string): string {
     .trim();
 }
 
+type OrganizationChartReader = {
+  withoutScope(): { chart_of_accounts: { findMany(args: any): Promise<any[]> } };
+};
+
 /**
- * r3 H8 — save-time guard for an entity shared by the whole organization
- * (expense and fixed asset categories) whose account posts in the chart of
+ * r3 H8 / r9 H2 — the single organization-wide rule for an entity shared by
+ * the whole organization (expense and fixed-asset categories, withholding
+ * concepts without accounting entity) whose account posts in the chart of
  * EACH accounting entity: the code must name the same account in every chart
- * of the organization that has it. A chart without the code is fine (the
- * entry falls back to the mapping, with notice). Never organization-wide
- * silently: different names mean different accounts.
+ * of the organization that has it. Returns the Spanish description of the
+ * divergence («en Tienda A es «X», en Tienda B es «Y»»), or null when every
+ * chart that has the code names it the same (or only one chart has it).
+ * Used when saving (`assertOrganizationWideAccountCode`) and when posting
+ * (the engine falls back to the mapping with a notice): a chart created or
+ * imported AFTER the entity was saved can give the number another meaning.
  */
-export async function assertOrganizationWideAccountCode(
-  prisma: { withoutScope(): { chart_of_accounts: { findMany(args: any): Promise<any[]> } } },
+export async function organizationWideAccountConflict(
+  prisma: OrganizationChartReader,
   organization_id: number,
   code: string | null | undefined,
-  rule: EntityAccountRule,
-): Promise<void> {
+): Promise<string | null> {
   const normalized = normalizeAccountCode(code);
-  if (!normalized) return;
+  if (!normalized) return null;
   const rows: Array<{ name: string; accounting_entity?: { name: string } | null }> =
     await prisma.withoutScope().chart_of_accounts.findMany({
       where: { organization_id, code: normalized },
       select: { name: true, accounting_entity: { select: { name: true } } },
     });
-  if (new Set(rows.map((r) => plainName(r.name))).size <= 1) return;
-  const where = rows
+  if (new Set(rows.map((r) => plainName(r.name))).size <= 1) return null;
+  return rows
     .map((r) => `en ${r.accounting_entity?.name ?? 'el plan de la organización'} es «${r.name}»`)
     .join(', ');
+}
+
+/**
+ * r3 H8 — save-time guard for an entity shared by the whole organization:
+ * see `organizationWideAccountConflict`. A chart without the code is fine
+ * (the entry falls back to the mapping, with notice). Never
+ * organization-wide silently: different names mean different accounts.
+ */
+export async function assertOrganizationWideAccountCode(
+  prisma: OrganizationChartReader,
+  organization_id: number,
+  code: string | null | undefined,
+  rule: EntityAccountRule,
+): Promise<void> {
+  const where = await organizationWideAccountConflict(prisma, organization_id, code);
+  if (!where) return;
+  const normalized = normalizeAccountCode(code);
   throw new VendixHttpException(
     ErrorCodes.ACC_ENTITY_ACCOUNT_001,
     `${rule.entity_label} no se guardó: la cuenta ${normalized} es distinta en los planes de tu organización (${where}). ` +

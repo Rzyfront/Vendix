@@ -27,7 +27,10 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     category_account_code: string | null,
     /** Debit lines already posted by `expense.approved` (account → amount). */
     approval_ledger: Record<string, number> = {},
+    /** r9 H2: accounts other charts of the organization add later. */
+    extra_accounts: Account[] = [],
   ) => {
+    const chart = [...PUC, ...extra_accounts];
     const db = {
       expenses: {
         findFirst: jest.fn().mockResolvedValue({
@@ -38,8 +41,13 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
         }),
       },
       chart_of_accounts: {
+        findMany: jest.fn(async ({ where }: any) =>
+          chart
+            .filter((a) => a.code === where.code)
+            .map((a) => ({ name: a.name, accounting_entity: { name: `Entidad ${a.accounting_entity_id}` } })),
+        ),
         findFirst: jest.fn(async ({ where }: any) =>
-          PUC.find(
+          chart.find(
             (a) =>
               a.code === where.code &&
               (!('accounting_entity_id' in where) ||
@@ -270,5 +278,67 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
       const lines = create.mock.calls[0][0].lines as any[];
       expect(lines.map((l) => l.account_code)).not.toContain('513530');
     });
+  });
+
+  /**
+   * r9 H2 — Como contador de una organización con dos tiendas, quiero que una
+   * categoría de gasto con 513530 «Energía Eléctrica» no contabilice en la
+   * 513530 que otra tienda creó o importó después con otro significado: el
+   * número ya no identifica una sola cuenta en mi organización, así que la
+   * línea va al mapeo y me queda un aviso en la bandeja para corregirla.
+   */
+  it('r9 H2: si otro plan de la organización da otro nombre al código, cae al mapeo con aviso', async () => {
+    const later = {
+      code: '513530',
+      name: 'Gastos de Representación',
+      is_active: true,
+      accepts_entries: true,
+      accounting_entity_id: 20,
+    };
+    const { service, create, failures } = build('513530', {}, [later]);
+    await service.onExpenseApproved(base);
+    const { lines } = create.mock.calls[0][0] as any;
+    expect(lines[0]).toMatchObject({ account_code: '519595', debit_amount: 120000 });
+    expect(balanced(lines)).toBe(true);
+    expect(failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+        source_id: 7,
+        detail: expect.stringContaining('significa cosas distintas en los planes de tu organización'),
+      }),
+    );
+    const detail: string = failures.recordSkip.mock.calls[0][0].detail;
+    expect(detail).toContain('«Energía Eléctrica»');
+    expect(detail).toContain('«Gastos de Representación»');
+  });
+
+  it('r9 H2: el mismo nombre en todos los planes (sin tildes ni mayúsculas) sigue en la cuenta de la categoría', async () => {
+    const same = {
+      code: '513530',
+      name: 'ENERGIA  electrica',
+      is_active: true,
+      accepts_entries: true,
+      accounting_entity_id: 20,
+    };
+    const { service, create, failures } = build('513530', {}, [same]);
+    await service.onExpenseApproved(base);
+    const { lines } = create.mock.calls[0][0] as any;
+    expect(lines[0]).toMatchObject({ account_code: '513530', debit_amount: 120000 });
+    expect(failures.recordSkip).not.toHaveBeenCalled();
+  });
+
+  it('r9 H2: la reversa del remanente sin mayor también valida el significado en la organización', async () => {
+    const later = {
+      code: '513530',
+      name: 'Gastos de Representación',
+      is_active: true,
+      accepts_entries: true,
+      accounting_entity_id: 20,
+    };
+    const { service, create } = build('513530', {}, [later]);
+    await service.onExpenseCancelled(base);
+    const c = (create.mock.calls[0][0] as any).lines;
+    expect(c[1]).toMatchObject({ account_code: '519595', credit_amount: 120000 });
+    expect(balanced(c)).toBe(true);
   });
 });
