@@ -76,9 +76,9 @@ export interface SeedVendixPlatformOrgResult {
  *      can be flipped from UI without breaking foreign-key validations.
  *
  * Idempotency: every step uses findFirst/create-or-update. Re-running the
- * seed converges to the same state. The 5 SaaS mapping keys are added
- * automatically by the global `seedDefaultAccountMappings` pass (which loops
- * over all orgs); we do not duplicate that work here.
+ * seed converges to the same state. The 5 SaaS mapping keys resolve to the
+ * system defaults in code (no rows are seeded; see
+ * default-account-mappings.seed.ts).
  */
 export async function seedVendixPlatformOrg(
   prisma?: PrismaClient,

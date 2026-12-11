@@ -9318,6 +9318,9 @@ model accounting_account_mappings {
   mapping_key          String    @db.VarChar(100)
   account_id           Int
   is_active            Boolean   @default(true)
+  /// 'user' = chosen by the merchant in Mapeos (respected in meaning);
+  /// 'system' = system code (seed, wizard proposal) validated by meaning.
+  origin               String    @default("user") @db.VarChar(10)
   created_at           DateTime? @default(now()) @db.Timestamp(6)
   updated_at           DateTime? @default(now()) @db.Timestamp(6)
 

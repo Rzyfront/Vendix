@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { getPrismaClient } from './shared/client';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../src/common/services/data/default-account-mappings.data';
+import { matchSystemAccount } from '../../src/common/services/data/system-account-meanings.data';
 
 /**
  * Withholding Tax (Retención en la Fuente) Seed
@@ -156,8 +157,34 @@ export async function seedWithholdingTax(
       ((concept.withholding_type ?? 'retefuente') === 'retefuente'
         ? RETEFUENTE_ACCOUNT_BY_APPLIES_TO[concept.applies_to]
         : undefined);
+    // S7 — a system code is only stored when the organization's chart has it
+    // with the catalog meaning (an imported 2650 plan names 236520
+    // «Comisiones»): otherwise the concept keeps no account of its own and
+    // posts through the withholding mapping of its type (resolver).
+    const meaning_ok = default_account_code
+      ? (
+          await client.chart_of_accounts.findMany({
+            where: { organization_id, code: default_account_code },
+            select: {
+              code: true,
+              name: true,
+              account_type: true,
+              nature: true,
+              is_active: true,
+              accepts_entries: true,
+              parent: { select: { name: true } },
+            },
+          })
+        ).some((a) =>
+          matchSystemAccount(default_account_code, { ...a, parent_name: a.parent?.name }).ok,
+        )
+      : false;
     const account_code =
-      existing && existing.account_code ? undefined : default_account_code;
+      existing && existing.account_code
+        ? undefined
+        : meaning_ok
+          ? default_account_code
+          : undefined;
 
     const data = {
       name: concept.name,

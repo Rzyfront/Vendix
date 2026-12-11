@@ -11,7 +11,7 @@
 --   1. chart_of_accounts: per accounting entity, create the auxiliary accounts
 --      (6 digits, accepts_entries = TRUE) that the new defaults point to when
 --      the entity has the parent account but not the auxiliary
---      (73 candidate codes, plus the level-3 parent 1320). Entities
+--      (73 candidate codes, plus the parents 1320, 37 and 3705). Entities
 --      with the full current PUC get only the 15 new codes
 --      (1320, 132005, 136595, 138095, 233520, 238030, 412095, 510560, 510595, 520575,
 --      520578, 612095, 720572, 720575, 720578) when their parent exists.
@@ -48,6 +48,11 @@
 --   grouping account so Mapeos flags it and the merchant decides. Names are
 --   compared case- and accent-insensitively. Step 3 also leaves the row when
 --   its own key default exists under that grouping with a foreign name.
+--   r11 H5: parents must be grouping accounts of the same type; new accounts
+--   take the parent's level + 1. r11 H7: the unused settlement.paid.{severance,
+--   severance_interest,bonus,vacation} keys are not moved (no handler uses
+--   them). The meaning of every moved row is validated again by the engine
+--   (origin backfill of 20270312090000_account_mapping_origin).
 -- Destructive operations: none.
 -- FK/cascade risk: none. New accounts reference parents of the same entity;
 --   mappings only switch account_id to an account of the same entity.
@@ -61,18 +66,48 @@
 --   and src/common/services/data/colombia-puc.data.ts
 -- =====================================================
 
--- 1a. New level-3 parent accounts (only 1320 today).
+-- 1a. Parent accounts the auxiliaries below need: 1320 under 13, and (r10 H2,
+--     inherited charts of 198 accounts without them) 37 under 3 and 3705
+--     under 37, so 370505 (opening balance of the initial inventory load)
+--     can be created. One statement per level: a parent inserted by a
+--     statement is visible to the next one. r11 H5: the parent must be a
+--     grouping account (accepts_entries = FALSE) of the same account type,
+--     and the new account takes the parent's level + 1.
 INSERT INTO chart_of_accounts
   (organization_id, accounting_entity_id, code, name, account_type, nature,
    parent_id, level, is_active, accepts_entries, created_at, updated_at)
 SELECT p.organization_id, p.accounting_entity_id, a.code, a.name,
        a.account_type::account_type_enum, a.nature::account_nature_enum,
-       p.id, 3, p.is_active, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+       p.id, p.level + 1, p.is_active, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM (VALUES
-  ('1320', 'Cuentas por Cobrar a Vinculados Económicos', 'asset', 'debit', '13')
+  ('37', 'Resultados de Ejercicios Anteriores', 'equity', 'credit', '3')
 ) AS a(code, name, account_type, nature, parent_code)
 JOIN chart_of_accounts p
   ON p.code = a.parent_code
+ AND p.accepts_entries = FALSE
+ AND p.account_type = a.account_type::account_type_enum
+WHERE NOT EXISTS (
+    SELECT 1 FROM chart_of_accounts c
+    WHERE c.organization_id = p.organization_id
+      AND c.accounting_entity_id IS NOT DISTINCT FROM p.accounting_entity_id
+      AND c.code = a.code
+  )
+ON CONFLICT DO NOTHING;
+
+INSERT INTO chart_of_accounts
+  (organization_id, accounting_entity_id, code, name, account_type, nature,
+   parent_id, level, is_active, accepts_entries, created_at, updated_at)
+SELECT p.organization_id, p.accounting_entity_id, a.code, a.name,
+       a.account_type::account_type_enum, a.nature::account_nature_enum,
+       p.id, p.level + 1, p.is_active, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM (VALUES
+  ('1320', 'Cuentas por Cobrar a Vinculados Económicos', 'asset', 'debit', '13'),
+  ('3705', 'Utilidades Acumuladas', 'equity', 'credit', '37')
+) AS a(code, name, account_type, nature, parent_code)
+JOIN chart_of_accounts p
+  ON p.code = a.parent_code
+ AND p.accepts_entries = FALSE
+ AND p.account_type = a.account_type::account_type_enum
 WHERE NOT EXISTS (
     SELECT 1 FROM chart_of_accounts c
     WHERE c.organization_id = p.organization_id
@@ -87,7 +122,7 @@ INSERT INTO chart_of_accounts
    parent_id, level, is_active, accepts_entries, created_at, updated_at)
 SELECT p.organization_id, p.accounting_entity_id, a.code, a.name,
        a.account_type::account_type_enum, a.nature::account_nature_enum,
-       p.id, 4, p.is_active, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+       p.id, p.level + 1, p.is_active, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM (VALUES
   ('110505', 'Caja General', 'asset', 'debit', '1105'),
   ('111005', 'Moneda Nacional', 'asset', 'debit', '1110'),
@@ -163,8 +198,11 @@ FROM (VALUES
   ('720575', 'Aportes ICBF', 'expense', 'debit', '7205'),
   ('720578', 'Aportes SENA', 'expense', 'debit', '7205')
 ) AS a(code, name, account_type, nature, parent_code)
+-- r11 H5: never under a postable account nor under a parent of another type.
 JOIN chart_of_accounts p
   ON p.code = a.parent_code
+ AND p.accepts_entries = FALSE
+ AND p.account_type = a.account_type::account_type_enum
 WHERE NOT EXISTS (
     SELECT 1 FROM chart_of_accounts c
     WHERE c.organization_id = p.organization_id
@@ -297,10 +335,6 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('settlement.approved.bonus', '2520', '252005'),
     ('payroll.approved.vacation_payable', '2525', '252505'),
     ('settlement.approved.vacation', '2525', '252505'),
-    ('settlement.paid.severance', '2610', '261005'),
-    ('settlement.paid.severance_interest', '2615', '261005'),
-    ('settlement.paid.bonus', '2620', '261005'),
-    ('settlement.paid.vacation', '2625', '261005'),
     ('cash_register.movement.other', '2805', '138095'),
     ('credit_note.accepted.customer_refund_payable', '2805', '280505'),
     ('layaway.cancelled.advance', '2805', '280505'),
@@ -652,14 +686,10 @@ WITH key_default(mapping_key, code) AS (
     ('settlement.approved.severance_interest', '251505'),
     ('settlement.approved.vacation', '252505'),
     ('settlement.paid.bank', '111005'),
-    ('settlement.paid.bonus', '261005'),
     ('settlement.paid.indemnification', '510560'),
     ('settlement.paid.pending_salary', '510506'),
     ('settlement.paid.salaries_payable', '250505'),
-    ('settlement.paid.severance', '261005'),
-    ('settlement.paid.severance_interest', '261005'),
     ('settlement.paid.social_deductions', '237005'),
-    ('settlement.paid.vacation', '261005'),
     ('stock_transfer.completed.inventory_destination', '143505'),
     ('stock_transfer.completed.inventory_origin', '143505'),
     ('support_document.accepted.accounts_payable', '220505'),

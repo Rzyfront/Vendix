@@ -204,7 +204,8 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
   });
 
   it('the migration moves each old grouping default to the current default of its key', () => {
-    expect(moves.length).toBe(196);
+    // r11 H7: 4 unused settlement.paid.* keys left out.
+    expect(moves.length).toBe(192);
     for (const move of moves) {
       expect(puc.get(move.old_code)?.accepts_entries).toBe(false);
       expect(DEFAULT_ACCOUNT_MAPPINGS[move.key]?.code).toBe(move.new_code);
@@ -371,10 +372,14 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
       .split(/^INSERT INTO chart_of_accounts/m)
       .slice(1)
       .map((chunk) => chunk.split('ON CONFLICT DO NOTHING;')[0]);
-    expect(inserts).toHaveLength(2);
+    // 1a (37), 1a (1320, 3705) and 1b.
+    expect(inserts).toHaveLength(3);
     for (const insert of inserts) {
       expect(insert).not.toMatch(/accounting_entity_id IS NOT NULL/);
-      expect(insert).toMatch(/p\.id, \d, p\.is_active,/);
+      // r11 H5: level = parent level + 1, only under a grouping parent of the same type.
+      expect(insert).toMatch(/p\.id, p\.level \+ 1, p\.is_active,/);
+      expect(insert).toMatch(/p\.accepts_entries = FALSE/);
+      expect(insert).toMatch(/p\.account_type = a\.account_type::account_type_enum/);
       expect(insert).toMatch(
         /c\.organization_id = p\.organization_id\s+AND c\.accounting_entity_id IS NOT DISTINCT FROM p\.accounting_entity_id/,
       );
