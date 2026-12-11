@@ -116,6 +116,14 @@ export interface PlanAccount extends MatchableAccount {
   parent_name: string | null;
 }
 
+/** Meaning of the suspense account «Partidas por Clasificar» (D7). */
+const SUSPENSE_MEANING = {
+  code: SUSPENSE_ACCOUNT.code,
+  names: [SUSPENSE_ACCOUNT.name],
+  account_type: SUSPENSE_ACCOUNT.account_type,
+  nature: SUSPENSE_ACCOUNT.nature,
+};
+
 export const PLAN_ACCOUNT_SELECT = {
   id: true,
   code: true,
@@ -764,6 +772,85 @@ export class AccountMappingService {
   }
 
   /**
+   * Read-only part of `ensureSuspenseAccount`: what the plan of one
+   * accounting entity offers for the suspense account. `existing` = an active
+   * postable liability meaning «Partidas por Clasificar»; else `group` (28)
+   * and `parent` (2895 «Diversos», null = to create) plus the first free
+   * code; null = the plan cannot hold it (no grouping 28, or 2895 means
+   * something else) and the entry goes to the pending tray.
+   */
+  private async suspensePlan(
+    db: any,
+    organization_id: number,
+    accounting_entity_id: number,
+  ): Promise<
+    | { kind: 'existing'; account: PlanAccount }
+    | {
+        kind: 'create';
+        group: PlanAccount;
+        parent: PlanAccount | null;
+        free_codes: string[];
+      }
+    | null
+  > {
+    const scope = {
+      organization_id,
+      OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
+    };
+    const liabilities = toPlanAccountMap(
+      await db.chart_of_accounts.findMany({
+        where: { ...scope, code: { startsWith: '28' } },
+        select: PLAN_ACCOUNT_SELECT,
+        orderBy: { accounting_entity_id: 'desc' },
+      }),
+      accounting_entity_id,
+    );
+    const existing = [...liabilities.values()]
+      .filter((a) => matchMeaning(SUSPENSE_MEANING, a).ok)
+      .sort((a, b) => a.code.localeCompare(b.code))[0];
+    if (existing) return { kind: 'existing', account: existing };
+
+    const group = liabilities.get(SUSPENSE_ACCOUNT.grandparent_code);
+    if (!group || group.accepts_entries) return null;
+    const parent = liabilities.get(SUSPENSE_ACCOUNT.parent_code) ?? null;
+    if (
+      parent &&
+      (parent.accepts_entries ||
+        !namesMatch([SUSPENSE_ACCOUNT.parent_name], parent.name))
+    ) {
+      return null;
+    }
+    const free_codes = [SUSPENSE_ACCOUNT.code, ...SUSPENSE_ACCOUNT.alternative_codes].filter(
+      (code) => !liabilities.has(code), // Taken codes mean something else.
+    );
+    if (free_codes.length === 0) return null;
+    return { kind: 'create', group, parent, free_codes };
+  }
+
+  /**
+   * r1 H5 — the suspense account the engine WOULD use for this entity, without
+   * writing anything (Mapeos and the wizard say exactly what the engine does):
+   * the existing one, or the code it would create; null = the plan has no
+   * place for it and the entry goes to the pending tray.
+   */
+  async previewSuspenseAccount(
+    organization_id: number,
+    accounting_entity_id: number | null,
+  ): Promise<{ code: string; name: string } | null> {
+    if (accounting_entity_id == null) return null;
+    const plan = await this.suspensePlan(
+      this.prisma.withoutScope(),
+      organization_id,
+      accounting_entity_id,
+    );
+    if (!plan) return null;
+    if (plan.kind === 'existing') {
+      return { code: plan.account.code, name: plan.account.name };
+    }
+    return { code: plan.free_codes[0], name: SUSPENSE_ACCOUNT.name };
+  }
+
+  /**
    * D7 (P1 = B) — the suspense account «Partidas por Clasificar» of one
    * accounting entity, created on demand when missing:
    * 1. an active postable liability account whose name means it (any code);
@@ -778,39 +865,11 @@ export class AccountMappingService {
     organization_id: number,
     accounting_entity_id: number,
   ): Promise<PlanAccount | null> {
-    const scope = {
-      organization_id,
-      OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
-    };
-    const liabilities = toPlanAccountMap(
-      await db.chart_of_accounts.findMany({
-        where: { ...scope, code: { startsWith: '28' } },
-        select: PLAN_ACCOUNT_SELECT,
-        orderBy: { accounting_entity_id: 'desc' },
-      }),
-      accounting_entity_id,
-    );
-    const meaning = {
-      code: SUSPENSE_ACCOUNT.code,
-      names: [SUSPENSE_ACCOUNT.name],
-      account_type: SUSPENSE_ACCOUNT.account_type,
-      nature: SUSPENSE_ACCOUNT.nature,
-    };
-    const existing = [...liabilities.values()]
-      .filter((a) => matchMeaning(meaning, a).ok)
-      .sort((a, b) => a.code.localeCompare(b.code))[0];
-    if (existing) return existing;
-
-    const group = liabilities.get(SUSPENSE_ACCOUNT.grandparent_code);
-    if (!group || group.accepts_entries) return null;
-    let parent = liabilities.get(SUSPENSE_ACCOUNT.parent_code) ?? null;
-    if (
-      parent &&
-      (parent.accepts_entries ||
-        !namesMatch([SUSPENSE_ACCOUNT.parent_name], parent.name))
-    ) {
-      return null;
-    }
+    const plan = await this.suspensePlan(db, organization_id, accounting_entity_id);
+    if (!plan) return null;
+    if (plan.kind === 'existing') return plan.account;
+    const { group, free_codes } = plan;
+    let parent = plan.parent;
     const group_row = await db.chart_of_accounts.findFirst({
       where: { id: group.id },
       select: { id: true, level: true },
@@ -841,8 +900,7 @@ export class AccountMappingService {
       where: { id: parent.id },
       select: { level: true },
     });
-    for (const code of [SUSPENSE_ACCOUNT.code, ...SUSPENSE_ACCOUNT.alternative_codes]) {
-      if (liabilities.has(code)) continue; // Taken with another meaning.
+    for (const code of free_codes) {
       const created = await this.insertChartAccountOnce(db, accounting_entity_id, {
         organization_id,
         accounting_entity_id,
@@ -856,7 +914,7 @@ export class AccountMappingService {
         accepts_entries: true,
       });
       // Ours or a concurrent one: it is used only if it is the suspense account.
-      if (!created || !matchMeaning(meaning, created).ok) continue;
+      if (!created || !matchMeaning(SUSPENSE_MEANING, created).ok) continue;
       this.logger.warn(
         `Suspense account ${code} «${SUSPENSE_ACCOUNT.name}» ready for org=${organization_id} entity=${accounting_entity_id}`,
       );
@@ -927,6 +985,13 @@ export class AccountMappingService {
       effective_account_name?: string;
       /** Plain-language reason when the row is not `ok`. */
       reason_text?: string;
+      /**
+       * r1 H5 — only on rows the engine cannot post to their account: the
+       * suspense account it uses instead for this entity (null = the plan has
+       * no place for it and the entry waits in the pending tray).
+       */
+      suspense_account_code?: string | null;
+      suspense_account_name?: string | null;
       is_system_default: boolean;
     }>
   > {
@@ -999,6 +1064,10 @@ export class AccountMappingService {
       configured.map((c) => ({ mapping_key: c.mapping_key, code: c.code, origin: c.origin })),
     );
 
+    const suspense = decisions.some((d) => !d.account)
+      ? await this.previewSuspenseAccount(org_id, entity_id)
+      : null;
+
     return configured.map((c, i) => {
       const account = plan.get(c.code) ?? null;
       const decision = decisions[i];
@@ -1019,6 +1088,10 @@ export class AccountMappingService {
             effective_account_name: decision.account.name,
           }),
         ...(decision.reason_text && { reason_text: decision.reason_text }),
+        ...(!decision.account && {
+          suspense_account_code: suspense?.code ?? null,
+          suspense_account_name: suspense?.name ?? null,
+        }),
         is_system_default: DEFAULT_ACCOUNT_MAPPINGS[c.mapping_key]?.code === c.code,
       };
     });

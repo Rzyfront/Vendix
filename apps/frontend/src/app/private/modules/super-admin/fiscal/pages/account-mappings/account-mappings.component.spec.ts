@@ -13,7 +13,7 @@ import { ToastService } from '../../../../../../shared/components';
  * with the same texts as the store and organization screens.
  */
 describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
-  const SUFFIX = 'Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).';
+  const SUFFIX = 'Mientras no elijas una, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.';
   const list: AccountMapping[] = [
     { id: '1', mapping_key: 'saas_revenue.revenue', account_code: '413595', account_id: 1, source: 'default', origin: 'system', account_status: 'ok' },
     { id: '2', mapping_key: 'saas_refund.revenue', account_code: '417505', account_id: 2, source: 'partner', origin: 'user', account_status: 'ok', override_account_code: '417505', override_account_id: 2 },

@@ -295,15 +295,15 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
       @if (pendingChoiceCount() > 0) {
         <p class="step-hint" role="note">
           {{ pendingChoiceCount() }} concepto(s) requieren tu elección: elige su
-          cuenta abajo. Mientras no la elijas, sus asientos van a Partidas por
-          Clasificar (289590).
+          cuenta abajo. Mientras no la elijas, sus asientos van a la cuenta
+          transitoria Partidas por Clasificar de tu plan.
         </p>
       }
       <p class="step-hint">
         Elige subcuentas auxiliares que acepten movimientos (6 dígitos o más):
         las cuentas de agrupación, como 1105 o 5195, solo suman a sus
-        subcuentas; un concepto sin una cuenta usable va a Partidas por
-        Clasificar (289590) hasta que elijas una.
+        subcuentas; un concepto sin una cuenta usable va a la cuenta
+        transitoria Partidas por Clasificar hasta que elijas una.
       </p>
       <app-account-mappings-form
         #form

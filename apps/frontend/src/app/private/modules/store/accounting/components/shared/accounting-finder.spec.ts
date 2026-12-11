@@ -124,7 +124,7 @@ describe('accounting-finder · mapeos', () => {
     expect(mappingRowState({ mapping_key: 'k', account_id: 3 })).toBe('ok');
   });
 
-  const SUFFIX = 'Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).';
+  const SUFFIX = 'Mientras no elijas una, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.';
 
   it('el motivo se explica en palabras y dice a dónde van los asientos', () => {
     const grouping = mappingProblemLabel({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })!;
@@ -137,6 +137,28 @@ describe('accounting-finder · mapeos', () => {
       `La cuenta está inactiva. ${SUFFIX}`,
     );
     expect(mappingProblemLabel({ mapping_key: 'k', account_id: null })).toBe('Sin cuenta en el plan de cuentas');
+  });
+
+  /**
+   * r1 H5 — Como contador, la fila roja dice la transitoria que el motor usa en
+   * MI plan (la que resolvió el backend) o que el asiento queda pendiente.
+   */
+  it('r1 H5: la consecuencia usa la transitoria resuelta por el backend', () => {
+    const row = { mapping_key: 'k', account_id: 3, account_status: 'not_postable' as const };
+    expect(
+      mappingProblemLabel({ ...row, suspense_account_code: '289580', suspense_account_name: 'Partidas por Clasificar' })!.endsWith(
+        'Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289580).',
+      ),
+    ).toBeTrue();
+    expect(
+      mappingProblemLabel({ ...row, suspense_account_code: '289505', suspense_account_name: 'Partidas por clasificar' })!.endsWith(
+        'van a Partidas por clasificar (289505).',
+      ),
+    ).toBeTrue();
+    const none = mappingProblemLabel({ ...row, suspense_account_code: null })!;
+    expect(none).toContain('quedan pendientes en Contabilidad');
+    expect(none).not.toContain('289590');
+    expect(mappingProblemLabel(row)!).not.toContain('289590');
   });
 
   it('meaning_mismatch: rojo, con el texto del motor y la consecuencia', () => {

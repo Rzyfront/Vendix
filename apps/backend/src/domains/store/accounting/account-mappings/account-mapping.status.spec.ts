@@ -138,9 +138,49 @@ describe('AccountMappingService.getMappings · estado = resolvedor (S8)', () => 
         origin: 'system',
         account_status: 'missing',
         reason_text: 'la cuenta 413505 no existe en tu plan de cuentas',
+        // r1 H5: sin cuenta 28 el motor no puede crear la transitoria.
+        suspense_account_code: null,
+        suspense_account_name: null,
         is_system_default: true,
       },
     ]);
+  });
+
+  /**
+   * r1 H5 — Como contador, en una fila roja de Mapeos quiero leer la cuenta
+   * transitoria que de verdad usará el motor en MI plan (o que el asiento
+   * queda en la bandeja), no un 289590 fijo.
+   */
+  describe('r1 H5: la fila roja dice la transitoria que usa el motor', () => {
+    const KEY = 'invoice.validated.revenue';
+    const grupo28 = account(80, '28', 'Otros pasivos');
+    const diversos = account(81, '2895', 'Diversos');
+
+    it.each([
+      ['plan con 28 y 2895, sin transitoria → la que crearía (289590)', [grupo28, diversos], '289590', 'Partidas por Clasificar'],
+      ['plan con una transitoria propia de otro código → esa', [grupo28, diversos, account(82, '289505', 'Partidas por clasificar')], '289505', 'Partidas por clasificar'],
+      ['289590 significa otra cosa → 289580', [grupo28, diversos, account(83, '289590', 'Otros diversos')], '289580', 'Partidas por Clasificar'],
+    ])('%s', async (_t, plan, code, name) => {
+      const { service } = build({ rows: [], plan });
+      const [row] = await service.getMappings(1, KEY);
+      expect(row).toMatchObject({ account_status: 'missing', suspense_account_code: code, suspense_account_name: name });
+    });
+
+    it('2895 con otro significado → null (el asiento queda en la bandeja)', async () => {
+      const { service } = build({ rows: [], plan: [grupo28, account(81, '2895', 'Ingresos recibidos para terceros')] });
+      const [row] = await service.getMappings(1, KEY);
+      expect(row.suspense_account_code).toBeNull();
+    });
+
+    it('una fila usable no trae transitoria', async () => {
+      const { service } = build({
+        rows: [],
+        plan: [grupo28, diversos, account(90, '413505', 'Venta de Mercancías', { account_type: 'revenue' })],
+      });
+      const [row] = await service.getMappings(1, KEY);
+      expect(row.account_status).toBe('ok');
+      expect(row).not.toHaveProperty('suspense_account_code');
+    });
   });
 
   it('is_system_default marca las filas que siguen el código del sistema', async () => {

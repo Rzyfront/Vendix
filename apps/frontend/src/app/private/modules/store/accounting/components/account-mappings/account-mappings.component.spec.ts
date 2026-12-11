@@ -277,7 +277,7 @@ describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', 
     expect(text).not.toContain('no recibe asientos');
     expect(text).toContain('La cuenta está inactiva');
     expect(text).toContain('Sin cuenta en el plan de cuentas');
-    expect(text).toContain('van a Partidas por Clasificar (289590)');
+    expect(text).toContain('van a la cuenta transitoria Partidas por Clasificar de tu plan');
     // Concept labels, never the internal key.
     expect(text).toContain('Factura validada');
     expect(text).not.toContain('invoice.validated');
@@ -389,7 +389,7 @@ describe('AccountMappingsComponent — estado de cada fila según el motor (P1 =
     expect(text).toContain('Elegida por ti');
     expect(text).toContain('Usamos 237006 «Aportes a EPS», equivalente a la cuenta del sistema');
     expect(text).toContain('En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.');
-    expect(text).toContain('Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).');
+    expect(text).toContain('Mientras no elijas una, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.');
     expect(text).toContain('subcuenta auxiliar que acepte movimientos');
   });
 

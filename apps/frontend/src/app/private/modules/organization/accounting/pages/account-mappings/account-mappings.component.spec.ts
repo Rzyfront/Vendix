@@ -66,7 +66,7 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
     ]);
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('cuenta de agrupación');
-    expect(text).toContain('van a Partidas por Clasificar (289590)');
+    expect(text).toContain('van a la cuenta transitoria Partidas por Clasificar de tu plan');
     expect(text).toContain('Sin cuenta en el plan de cuentas');
     expect(text).toContain('1 con cuenta inválida');
     expect(text).toContain('Factura validada');
@@ -97,7 +97,7 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
     expect(text).toContain('Cuenta del sistema');
     expect(text).toContain('Elegida por ti');
     expect(text).toContain('Usamos 237006 «Aportes a EPS», equivalente a la cuenta del sistema');
-    expect(text).toContain('En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta. Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).');
+    expect(text).toContain('En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta. Mientras no elijas una, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.');
   });
 
   it('con tienda elegida envía store_id', () => {

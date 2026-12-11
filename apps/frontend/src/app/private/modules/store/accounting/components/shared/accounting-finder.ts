@@ -200,15 +200,31 @@ export interface MappingLike {
   effective_account_name?: string | null;
   /** Spanish reason sent by the backend when the row cannot be used as is. */
   reason_text?: string | null;
+  /**
+   * Suspense account the engine uses for this row in this plan (backend
+   * preview, r1 H5). `null` = the plan has no place for it: the entries stay
+   * pending. Absent = not resolved (e.g. system templates).
+   */
+  suspense_account_code?: string | null;
+  suspense_account_name?: string | null;
   is_system_default?: boolean;
 }
 
-/** Account that receives the entries while a concept has no usable account. */
-export const SUSPENSE_ACCOUNT_CODE = '289590';
-
-/** Suffix that tells the person what the engine does with a red row. */
-export const SUSPENSE_CONSEQUENCE =
-  'Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).';
+/**
+ * Suffix that tells the person what the engine does with a red row, with the
+ * suspense account the backend resolved for this plan (r1 H5): never a fixed
+ * code the engine might not use.
+ */
+export function suspenseConsequence(row: MappingLike): string {
+  if (row.suspense_account_code) {
+    const name = row.suspense_account_name || 'Partidas por Clasificar';
+    return `Mientras no elijas una, los asientos de este concepto van a ${name} (${row.suspense_account_code}).`;
+  }
+  if (row.suspense_account_code === null) {
+    return 'Tu plan no tiene dónde crear la cuenta transitoria Partidas por Clasificar (2895 «Diversos» bajo 28): mientras no elijas una, los asientos de este concepto quedan pendientes en Contabilidad.';
+  }
+  return 'Mientras no elijas una, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.';
+}
 
 /** What the person sees per row. `equivalent` counts as usable (`ok`). */
 export type MappingRowState = 'unassigned' | 'invalid' | 'ok';
@@ -244,12 +260,12 @@ export function mappingRowTone(row: MappingLike): 'error' | 'warning' | null {
 export function mappingProblemLabel(row: MappingLike): string | null {
   if (row.account_id == null && row.account_status !== 'meaning_mismatch') {
     return isBlockingMappingStatus(row.account_status)
-      ? `${row.reason_text || 'Sin cuenta en el plan de cuentas.'} ${SUSPENSE_CONSEQUENCE}`
+      ? `${row.reason_text || 'Sin cuenta en el plan de cuentas.'} ${suspenseConsequence(row)}`
       : 'Sin cuenta en el plan de cuentas';
   }
   if (!isBlockingMappingStatus(row.account_status)) return null;
   const reason = row.reason_text || mappingFallbackReason(row);
-  return `${reason} ${SUSPENSE_CONSEQUENCE}`;
+  return `${reason} ${suspenseConsequence(row)}`;
 }
 
 function mappingFallbackReason(row: MappingLike): string {

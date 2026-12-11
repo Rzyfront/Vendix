@@ -360,6 +360,9 @@ export interface AccountMapping {
   effective_account_name?: string;
   /** Spanish reason when the row cannot be used as is. */
   reason_text?: string;
+  /** Suspense account the engine uses instead (null = entries stay pending). */
+  suspense_account_code?: string | null;
+  suspense_account_name?: string | null;
   /** The row points at exactly the system default code (backend `getMappings`). */
   is_system_default?: boolean;
 }
