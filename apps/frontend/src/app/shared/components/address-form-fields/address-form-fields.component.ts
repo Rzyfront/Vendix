@@ -24,7 +24,7 @@ import {
 } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Subject, merge } from 'rxjs';
-import { debounceTime, finalize, map, startWith } from 'rxjs/operators';
+import { debounceTime, finalize, map, startWith, tap, timeout } from 'rxjs/operators';
 
 import { AddressMapPickerComponent } from '../../../private/modules/ecommerce/components/address-map-picker/address-map-picker.component';
 import {
@@ -226,6 +226,14 @@ export class AddressFormFieldsComponent {
    * emitted. Default true keeps the historical behavior for every consumer.
    */
   readonly geocodeAddress = input<boolean>(true);
+  /**
+   * Opt-in cap (ms) on a forward-geocode of the typed address. When it
+   * elapses the request is dropped and handled exactly like a geocode error
+   * (coords cleared, «No pudimos ubicar…» warning, «Ubicando…» chip off,
+   * `locatingChange` → false); a late response is never applied. Default
+   * `null` = no cap, the historical behavior for every other consumer.
+   */
+  readonly locatingTimeoutMs = input<number | null>(null);
 
   /** Emits the full form value on every change. */
   readonly addressChange = output<AddressPayload>();
@@ -234,10 +242,14 @@ export class AddressFormFieldsComponent {
   /**
    * Opt-in, purely additive (POS distance-priced shipping): emits `true` as
    * soon as an operator edit leaves the typed address waiting to be located
-   * (the 500ms debounce is armed or a forward-geocode is in flight) and
-   * `false` once it settles — success, miss, error or superseded. Emits only
-   * on change and never reports `true` while `geocodeAddress` is false. It
-   * does not alter `addressChange`/`validChange` nor their emission order.
+   * (the 500ms debounce is armed or the forward-geocode of the CURRENT
+   * address is in flight) and `false` once it settles — success, miss, error,
+   * `locatingTimeoutMs` elapsed, superseded by a confirmed pin or a new
+   * address. A superseded (stale) request never keeps it `true`. `false` is
+   * emitted only on change; `true` is re-emitted on every edit that leaves
+   * the address pending, so a listener that reset its own copy resyncs on the
+   * next keystroke. Never `true` while `geocodeAddress` is false. It does not
+   * alter `addressChange`/`validChange` nor their emission order.
    */
   readonly locatingChange = output<boolean>();
 
@@ -328,7 +340,15 @@ export class AddressFormFieldsComponent {
   );
   /** A typed change is waiting out the debounce before its forward-geocode. */
   private readonly geocodeQueued = signal(false);
-  /** Last value sent through `locatingChange` (emit-on-change only). */
+  /**
+   * `geocodeGeneration` of the newest forward-geocode still in flight, or
+   * null. `locatingChange` counts it only while it is still the current
+   * generation and no pin was confirmed: an older, slower request that will be
+   * discarded anyway never keeps the address «locating». The chip keeps using
+   * {@link locatingRequestCount}, unchanged for every consumer.
+   */
+  private inFlightGeneration: number | null = null;
+  /** Last value sent through `locatingChange`. */
   private lastLocatingEmitted = false;
   /** Set on destroy so a late `finalize` never emits on a destroyed output. */
   private outputsDestroyed = false;
@@ -597,26 +617,24 @@ export class AddressFormFieldsComponent {
       });
     });
 
-    // `locatingChange`: mark the address as pending the instant an edit arms
-    // the debounce below (NOT debounced), so a listener never reads the
-    // coordinate-less payload of a keystroke as "could not locate". Only an
-    // address `forwardGeocodeFromForm` would actually send counts.
-    merge(
-      this.form.get('address_line1')!.valueChanges,
-      this.geographyChanges,
-    )
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => {
-        this.geocodeQueued.set(this.form.dirty && this.willForwardGeocode());
-        this.syncLocating();
-      });
-
     // Re-geocode debounced on street edits or a deliberate geography change.
+    // The `tap` runs on every edit (NOT debounced) and feeds `locatingChange`:
+    // the address counts as pending the instant an edit arms the debounce, so
+    // a listener never reads the coordinate-less payload of a keystroke as
+    // "could not locate". Only an address `forwardGeocodeFromForm` would
+    // actually send counts.
     merge(
       this.form.get('address_line1')!.valueChanges,
       this.geographyChanges,
     )
-      .pipe(debounceTime(500), takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap(() => {
+          this.geocodeQueued.set(this.form.dirty && this.willForwardGeocode());
+          this.syncLocating(true);
+        }),
+        debounceTime(500),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe(() => {
         this.geocodeQueued.set(false);
         if (this.form.dirty) this.forwardGeocodeFromForm();
@@ -672,12 +690,17 @@ export class AddressFormFieldsComponent {
       !!text('country_code') && !!text('city') && !!text('state_province');
   }
 
-  /** Emits `locatingChange` when the pending/in-flight state flips. */
-  private syncLocating(): void {
+  /**
+   * Emits `locatingChange`: `false` only when the state flips; `true` also
+   * re-emitted when `reemitPending` (an edit) so a listener that reset its own
+   * copy (e.g. the POS rehydrating) can never stay out of sync.
+   */
+  private syncLocating(reemitPending = false): void {
     if (this.outputsDestroyed) return;
-    const locating = this.geocodeAddress() &&
-      (this.geocodeQueued() || this.locatingRequestCount() > 0);
-    if (locating === this.lastLocatingEmitted) return;
+    const currentInFlight = this.inFlightGeneration !== null &&
+      this.inFlightGeneration === this.geocodeGeneration && !this.pinConfirmed();
+    const locating = this.geocodeAddress() && (this.geocodeQueued() || currentInFlight);
+    if (locating === this.lastLocatingEmitted && !(locating && reemitPending)) return;
     this.lastLocatingEmitted = locating;
     this.locatingChange.emit(locating);
   }
@@ -820,6 +843,9 @@ export class AddressFormFieldsComponent {
     const generation = ++this.hydrationGeneration;
     this.municipalityRequestGeneration++;
     this.geocodeGeneration++;
+    // A new address replaces whatever the previous one was waiting for.
+    this.geocodeQueued.set(false);
+    this.syncLocating();
     const city = address.city?.trim() ?? '';
     const state = address.state_province?.trim() ?? '';
     const hint = city || state ? `Antes: ${[city, state].filter(Boolean).join(', ')}` : null;
@@ -1009,6 +1035,7 @@ export class AddressFormFieldsComponent {
     this.form.patchValue({ latitude: null, longitude: null }, { emitEvent: false });
     this.coordsSignal.set(null);
     this.clearPendingAutoMapFocus();
+    this.syncLocating();
   }
 
   private hasValidCoords(lat: number | null | undefined, lng: number | null | undefined): boolean {
@@ -1064,6 +1091,10 @@ export class AddressFormFieldsComponent {
     this.form.get('longitude')?.setValue(coords.lng);
     this.coordsSignal.set(coords);
     this.emitAddressChange();
+    // The pin IS the location: a search still in flight (or queued) no longer
+    // keeps the address «locating» — its result is discarded anyway.
+    this.geocodeQueued.set(false);
+    this.syncLocating();
   }
 
   /**
@@ -1128,14 +1159,21 @@ export class AddressFormFieldsComponent {
 
     const generation = ++this.geocodeGeneration;
     this.locatingRequestCount.update((n) => n + 1);
-    this.geocoding
-      .forward(query, { city: city || undefined, state: state || undefined })
+    this.inFlightGeneration = generation;
+    const request$ = this.geocoding
+      .forward(query, { city: city || undefined, state: state || undefined });
+    // Opt-in cap: past it the request is dropped and lands on the `error`
+    // branch below like any failed geocode; a late answer is never applied.
+    const cap = this.locatingTimeoutMs();
+    const capped$ = cap != null && cap > 0 ? request$.pipe(timeout({ first: cap })) : request$;
+    capped$
       .pipe(
         takeUntilDestroyed(this.destroyRef),
         // Runs on next/error AND on early unsubscribe (component destroyed
         // mid-flight) — the chip never gets stuck showing "Ubicando...".
         finalize(() => {
           this.locatingRequestCount.update((n) => Math.max(0, n - 1));
+          if (this.inFlightGeneration === generation) this.inFlightGeneration = null;
           this.syncLocating();
         }),
       )
