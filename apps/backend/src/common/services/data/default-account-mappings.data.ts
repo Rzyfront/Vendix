@@ -1141,8 +1141,11 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '111005',
     description: 'Bancos (cobro suscripción SaaS — plataforma Vendix)',
   },
+  // r8 H6: Vendix sells software as a service, not goods: 4170 «Otras
+  // actividades de servicios», never 4135 «Venta de mercancías» (income by
+  // activity in the financial statements and ICA).
   'saas_revenue.revenue': {
-    code: '413505',
+    code: '417005',
     description: 'Ingreso suscripción SaaS (plataforma Vendix)',
   },
   'saas_revenue.partner_payable': {
@@ -1213,6 +1216,7 @@ export const FORMER_SYSTEM_DEFAULTS: ReadonlyArray<readonly [mapping_key: string
   ['payroll.approved.sena_expense', '5110'], // 44b76b3102
   ['refund.completed.store_credit', '2335'], // b3868812b9
   ['saas_bad_debt.expense', '5295'], // 0c99920e54
+  ['saas_revenue.revenue', '4135'], // origin/develop (r8 H6)
   ['settlement.approved.bonus', '2620'], // 0c866fb716
   ['settlement.approved.severance', '2610'], // 0c866fb716
   ['settlement.approved.severance_interest', '2615'], // 0c866fb716

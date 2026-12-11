@@ -13,7 +13,7 @@
 --   1. chart_of_accounts: per accounting entity, create the auxiliary accounts
 --      (6 digits, accepts_entries = TRUE) that the new defaults point to when
 --      the entity has the parent account but not the auxiliary
---      (83 candidate codes, plus the parents 1320, 37 and 3705; r1 H2 added
+--      (84 candidate codes, plus the parents 1320, 37 and 3705; r1 H2 added
 --      the payroll auxiliaries of 5105 the former defaults 5110/5205 move to). Entities
 --      with the full current PUC get only the 16 new codes
 --      (1320, 132005, 136595, 138095, 233520, 237095, 238030, 412095, 510560, 510595, 520575,
@@ -60,9 +60,9 @@
 --   decides. Names are compared case- and accent-insensitively. Step 3 also
 --   leaves the row when its own key default exists under that grouping with
 --   a foreign name.
---   Decreto 2650 clashes (step 1b, review r3 H4 and r5 H5): the 22 codes
+--   Decreto 2650 clashes (step 1b, review r3 H4, r5 H5, r7 H19, r8 H6): the 25 codes
 --   whose Vendix name means another concept in the 2650
---   (DECRETO_2650_CLASH_CODES: 135510, 138005, 237025, 531520,
+--   (DECRETO_2650_CLASH_CODES: 135510, 138005, 237025, 417005, 531520,
 --   5105 68/69/70…) are created only in a chart that already follows
 --   the Vendix numbering (one of them carries its Vendix name); elsewhere the
 --   engine resolves the concept by meaning (equivalent or suspense account,
@@ -176,6 +176,7 @@ WITH vendix_clash_names(code, name) AS (
      ('237035', 'Aportes SENA'),
      ('251005', 'Cesantías Ley 50 de 1990'),
      ('414010', 'Restaurantes'),
+     ('417005', 'Otras Actividades de Servicios'),
      ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo'),
      ('510568', 'Aportes a EPS'),
      ('510569', 'Aportes a Pensión'),
@@ -235,6 +236,7 @@ FROM (VALUES
   ('370505', 'Utilidades Acumuladas', 'equity', 'credit', '3705'),
   ('412095', 'Otras Industrias Manufactureras', 'revenue', 'credit', '4120'),
   ('413505', 'Venta de Mercancías', 'revenue', 'credit', '4135'),
+  ('417005', 'Otras Actividades de Servicios', 'revenue', 'credit', '4170'),
   ('417505', 'Devoluciones en Ventas', 'revenue', 'debit', '4175'),
   ('417510', 'Rebajas y Descuentos en Ventas', 'revenue', 'debit', '4175'),
   ('424505', 'Utilidad en Venta de Inversiones', 'revenue', 'credit', '4245'),
@@ -319,6 +321,7 @@ JOIN chart_of_accounts p
      ('3705', 'utili'),
      ('4120', 'manuf'),
      ('4135', 'comer'),
+     ('4170', 'servi'),
      ('4175', 'devol'),
      ('4245', 'inver'),
      ('4250', 'utili'),
@@ -506,7 +509,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('layaway.completed.revenue', '4135', '413505'),
     ('payment.received.revenue', '4135', '413505'),
     ('refund.completed.revenue', '4135', '413505'),
-    ('saas_revenue.revenue', '4135', '413505'),
+    ('saas_revenue.revenue', '4135', '417005'),
     ('wallet.debit.revenue', '4135', '413505'),
     ('credit_note.accepted.sales_returns', '4175', '417505'),
     ('credit_sale.created.sales_discount', '4175', '417510'),
@@ -604,6 +607,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('280505', 'Anticipos de Clientes'),
     ('370505', 'Utilidades Acumuladas'),
     ('413505', 'Venta de Mercancías'),
+    ('417005', 'Otras Actividades de Servicios'),
     ('417505', 'Devoluciones en Ventas'),
     ('417510', 'Rebajas y Descuentos en Ventas'),
     ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo'),
@@ -874,7 +878,7 @@ WITH key_default(mapping_key, code) AS (
     ('saas_refund.revenue', '417505'),
     ('saas_revenue.cash_bank', '111005'),
     ('saas_revenue.partner_payable', '233520'),
-    ('saas_revenue.revenue', '413505'),
+    ('saas_revenue.revenue', '417005'),
     ('saas_subscription_expense.cash_bank', '111005'),
     ('saas_subscription_expense.expense', '513520'),
     ('service_deposit.bank', '111005'),
@@ -968,6 +972,7 @@ WITH key_default(mapping_key, code) AS (
     ('280505', 'Anticipos de Clientes'),
     ('370505', 'Utilidades Acumuladas'),
     ('413505', 'Venta de Mercancías'),
+    ('417005', 'Otras Actividades de Servicios'),
     ('414505', 'Transporte Terrestre'),
     ('417505', 'Devoluciones en Ventas'),
     ('417510', 'Rebajas y Descuentos en Ventas'),

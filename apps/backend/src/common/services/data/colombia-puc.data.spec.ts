@@ -246,6 +246,25 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     }
   });
 
+  // Review r8 (2026-12-11) H6 — Vendix sells software as a service: the
+  // SaaS revenue is a service income (4170), never «Venta de mercancías».
+  it('r8-2026 H6: el ingreso SaaS va a 417005 «Otras Actividades de Servicios»', () => {
+    const def = DEFAULT_ACCOUNT_MAPPINGS['saas_revenue.revenue'];
+    expect(def.code).toBe('417005');
+    expect(def.code.startsWith('4135')).toBe(false);
+    expect(puc.get('417005')).toMatchObject({ parent_code: '4170', account_type: 'revenue', accepts_entries: true });
+    expect(moves).toContainEqual({ key: 'saas_revenue.revenue', old_code: '4135', new_code: '417005' });
+  });
+
+  // Review r8 (2026-12-11) H1 — other payroll deductions are third-party
+  // liabilities (2370), never withholding at source (2365).
+  it('r8-2026 H1: las otras deducciones de nómina van a 237095, fuera de 2365', () => {
+    const def = DEFAULT_ACCOUNT_MAPPINGS['payroll.approved.withholdings'];
+    expect(def.code).toBe('237095');
+    expect(puc.get('237095')).toMatchObject({ parent_code: '2370', account_type: 'liability', accepts_entries: true });
+    expect(moves).toContainEqual({ key: 'payroll.approved.withholdings', old_code: '2365', new_code: '237095' });
+  });
+
   it('r4 H6: the initial inventory load describes the equity account it credits', () => {
     const def = DEFAULT_ACCOUNT_MAPPINGS['inventory.initial_load.equity'];
     expect(def.description).toContain(puc.get(def.code)!.name);

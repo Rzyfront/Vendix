@@ -130,7 +130,7 @@ describe('Superadmin AccountMappingsService · estado del resolvedor y caché (S
       chart_of_accounts: {
         findMany: jest.fn().mockResolvedValue([
           {
-            id: 4, code: '413505', name: 'Venta de vehículos automotores', account_type: 'revenue',
+            id: 4, code: '417005', name: 'Eliminación de desperdicios y aguas residuales', account_type: 'revenue',
             nature: 'credit', is_active: true, accepts_entries: true, accounting_entity_id: 5, parent: null,
           },
         ]),
@@ -142,11 +142,11 @@ describe('Superadmin AccountMappingsService · estado del resolvedor y caché (S
     );
     const rows = await service.getMappings('saas_revenue.revenue');
     expect(rows[0]).toMatchObject({
-      account_code: '413505',
+      account_code: '417005',
       source: 'default',
       origin: 'system',
       account_status: 'meaning_mismatch',
-      reason_text: 'en tu plan, 413505 es «Venta de vehículos automotores»: no corresponde a este concepto',
+      reason_text: 'en tu plan, 417005 es «Eliminación de desperdicios y aguas residuales»: no corresponde a este concepto',
     });
   });
 });

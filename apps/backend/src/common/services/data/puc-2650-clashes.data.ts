@@ -15,6 +15,7 @@ import { DEFAULT_ACCOUNT_MAPPINGS, RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from './de
  *   237025 / 237030 / 237035  2650: embargos / libranzas / sindicatos
  *   251005                    2650: ley laboral anterior
  *   414010                    2650: campamento y otros tipos de hospedaje (r7 H19)
+ *   417005                    2650: eliminación de desperdicios y aguas residuales (r8 H6)
  *   425005                    2650: recuperaciones, no utilidad en venta de PPE (r7 H19)
  *   5105|5205|7205 68/69/70   2650: ARP / EPS / pensiones
  *   529505                    2650: comisiones
@@ -36,6 +37,7 @@ export const DECRETO_2650_CLASH_CODES: readonly string[] = [
   '237035',
   '251005',
   '414010',
+  '417005',
   '425005',
   '510568',
   '510569',
@@ -94,7 +96,7 @@ export const PUC_PARENT_NAME_STEMS: Readonly<Record<string, string>> = {
   '2370': 'reten', '2380': 'acree', '2408': 'impue', '2412': 'indus',
   '2436': 'impue', '2505': 'salar', '2510': 'conso', '2515': 'inter',
   '2520': 'servi', '2525': 'conso', '2805': 'antic', '3105': 'suscr',
-  '3705': 'utili', '4120': 'manuf', '4135': 'comer', '4175': 'devol',
+  '3705': 'utili', '4120': 'manuf', '4135': 'comer', '4170': 'servi', '4175': 'devol',
   '4245': 'inver', '4250': 'utili', '4295': 'diver', '5105': 'perso',
   '5135': 'servi', '5160': 'depre', '5195': 'diver', '5199': 'provi',
   '5205': 'perso', '5295': 'diver', '5305': 'finan', '5310': 'perdi',
