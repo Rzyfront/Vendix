@@ -62,11 +62,21 @@ async function pickFromSelector(form: Locator, label: string, option: string): P
 async function typeManualAddress(shell: Locator): Promise<void> {
   const form = shell.locator('app-address-form-fields').filter({ visible: true }).first();
   await expect(form).toBeVisible({ timeout: 15_000 });
-  await pickFromSelector(form, 'Departamento', 'La Guajira');
-  await pickFromSelector(form, 'Ciudad', 'Riohacha');
-  const phone = form.getByPlaceholder('Teléfono de contacto');
+  // El formulario compacto del POS ya trae la ciudad de la tienda y el
+  // teléfono del cliente como chips («Riohacha, La Guajira · Colombia»); los
+  // selectores DANE solo se usan si la ciudad no viene precargada.
+  const cityChip = form.getByRole('status').filter({ hasText: 'Riohacha, La Guajira' });
+  const street = form.locator('input[placeholder="Calle y número"]').filter({ visible: true }).first();
+  await expect(street).toBeVisible({ timeout: 15_000 });
+  const preloaded = await cityChip.first().waitFor({ state: 'visible', timeout: 5_000 })
+    .then(() => true, () => false);
+  if (!preloaded) {
+    await pickFromSelector(form, 'Departamento', 'La Guajira');
+    await pickFromSelector(form, 'Ciudad', 'Riohacha');
+  }
+  const phone = form.locator('input[placeholder="Teléfono de contacto"]').filter({ visible: true }).first();
   if (await phone.isVisible().catch(() => false)) await phone.fill('3001234567');
-  await form.getByPlaceholder('Calle y número').pressSequentially(STREET, { delay: 40 });
+  await street.pressSequentially(STREET, { delay: 40 });
 }
 
 async function expectCalculatingWithoutNotice(shell: Locator): Promise<void> {
