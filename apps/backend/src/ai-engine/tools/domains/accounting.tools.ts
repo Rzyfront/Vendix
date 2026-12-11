@@ -1242,6 +1242,7 @@ export function createAccountingTools(
         // number. System defaults (240802 generado, 240804 descontable,
         // 240810 por pagar) only when the key does not resolve.
         const codeOf = async (mapping_key: string, fallback: string) => {
+          if (!context.organization_id) return fallback;
           try {
             const resolved = await deps.accountMappingService.resolve({
               organization_id: context.organization_id,
