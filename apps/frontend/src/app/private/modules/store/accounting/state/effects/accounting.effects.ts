@@ -112,7 +112,10 @@ export class AccountingEffects {
     ),
   );
 
-  // Reload accounts after mutation
+  // Reload accounts after mutation. r9 H8: also the mappings, because
+  // creating, renaming or deleting an account changes what each concept
+  // posts to (equivalent or «Partidas por Clasificar») and the suspense
+  // notice of Contabilidad counts from them.
   accountMutationSuccess$ = createEffect(() =>
     this.actions$.pipe(
       ofType(
@@ -120,7 +123,10 @@ export class AccountingEffects {
         AccountingActions.updateAccountSuccess,
         AccountingActions.deleteAccountSuccess,
       ),
-      map(() => AccountingActions.loadAccounts()),
+      switchMap(() => [
+        AccountingActions.loadAccounts(),
+        AccountingActions.loadAccountMappings({}),
+      ]),
     ),
   );
 

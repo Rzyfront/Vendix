@@ -14,6 +14,7 @@ import {
   createExpenseCategory,
   createExpenseCategorySuccess,
   deleteExpenseCategory,
+  deleteExpenseCategorySuccess,
   updateExpenseCategory,
   updateExpenseCategorySuccess,
 } from '../../state/actions/expenses.actions';
@@ -196,6 +197,14 @@ export class ExpenseCategoriesComponent {
         takeUntilDestroyed(),
       )
       .subscribe(() => this.cancelEdit());
+
+    // r9 H8: deleting the category being edited leaves create mode (saving
+    // would update a category that no longer exists).
+    this.actions$
+      .pipe(ofType(deleteExpenseCategorySuccess), takeUntilDestroyed())
+      .subscribe(({ id }) => {
+        if (this.editingId() === id) this.cancelEdit();
+      });
 
     afterNextRender(() => {
       this.columns = [

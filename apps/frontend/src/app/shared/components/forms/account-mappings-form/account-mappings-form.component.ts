@@ -25,6 +25,8 @@ export interface MappingKeyDef {
 export interface MappingRowNote {
   tone: 'success' | 'info' | 'error' | 'warning';
   text: string;
+  /** r9 H8: a change not saved yet: clock icon (never «resolved»). */
+  pending?: boolean;
 }
 
 export interface AccountMappingsValue {
@@ -77,7 +79,7 @@ export interface AccountMappingsValue {
                 [style.color]="note.tone === 'info' ? 'var(--color-info)' : null"
               >
                 <app-icon
-                  [name]="note.tone === 'success' || note.tone === 'info' ? 'check-circle' : 'alert-triangle'"
+                  [name]="note.pending ? 'clock' : note.tone === 'success' || note.tone === 'info' ? 'check-circle' : 'alert-triangle'"
                   [size]="12"
                 ></app-icon>
                 <span>{{ note.text }}</span>

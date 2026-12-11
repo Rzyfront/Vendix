@@ -351,6 +351,8 @@ function mappingFallbackReason(row: MappingLike): string {
 export interface MappingStatusLine {
   tone: 'success' | 'info' | 'error' | 'warning';
   text: string;
+  /** r9 H8: a change not saved yet (clock icon, never a verdict). */
+  pending?: boolean;
 }
 
 /**
@@ -361,6 +363,7 @@ export interface MappingStatusLine {
 export const UNSAVED_MAPPING_LINE: MappingStatusLine = {
   tone: 'info',
   text: 'Cambio sin guardar: se aplicará al guardar',
+  pending: true,
 };
 
 /**

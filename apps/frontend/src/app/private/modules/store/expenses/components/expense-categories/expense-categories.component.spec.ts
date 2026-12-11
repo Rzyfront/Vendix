@@ -128,4 +128,25 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
     expect(component.editingId()).toBe(4);
     expect(component.categoryForm.value.account_code).toBe('590505');
   });
+
+  /**
+   * r9 H8 — Como administrador, si borro la categoría que estoy editando, el
+   * formulario vuelve a «Nueva categoría» en vez de intentar guardar una
+   * categoría que ya no existe. Borrar otra no toca mi edición.
+   */
+  it('r9 H8: borrar la categoría en edición vuelve a modo crear', () => {
+    const { component, actions$ } = setup();
+    component.editCategory(row);
+    actions$.next(ExpensesActions.deleteExpenseCategorySuccess({ id: 4 }));
+    expect(component.editingId()).toBeNull();
+    expect(component.categoryForm.value.name).toBe('');
+  });
+
+  it('r9 H8: borrar otra categoría conserva la edición en curso', () => {
+    const { component, actions$ } = setup();
+    component.editCategory(row);
+    actions$.next(ExpensesActions.deleteExpenseCategorySuccess({ id: 9 }));
+    expect(component.editingId()).toBe(4);
+    expect(component.categoryForm.value.name).toBe('Arriendo');
+  });
 });

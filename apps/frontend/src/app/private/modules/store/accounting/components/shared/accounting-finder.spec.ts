@@ -211,6 +211,9 @@ describe('accounting-finder · mapeos', () => {
     const red = { mapping_key: 'k', account_code: '5195', account_id: 9, account_status: 'not_postable' as const };
     expect(mappingStatusLine(red, 12)).toEqual(UNSAVED_MAPPING_LINE);
     expect(UNSAVED_MAPPING_LINE.text).toBe('Cambio sin guardar: se aplicará al guardar');
+    // r9 H8: marked pending so every screen draws the clock, never «resolved».
+    expect(mappingStatusLine(red, 12)?.pending).toBeTrue();
+    expect(mappingStatusLine(red)?.pending).toBeUndefined();
     // Same account as saved, or nothing picked: the server's line stays.
     expect(mappingStatusLine(red, 9)).toEqual(mappingStatusLine(red));
     expect(mappingStatusLine(red, null)?.tone).toBe('error');
