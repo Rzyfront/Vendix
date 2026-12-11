@@ -53,10 +53,15 @@ export interface MappingDecision<T extends MatchableAccount = MatchableAccount> 
 }
 
 /**
- * Codes the SYSTEM itself assigns to a mapping key: the key's default and,
- * for revenue / cost-of-sales keys, the industry presets the wizard proposes.
+ * Codes the SYSTEM writes into a mapping ROW for a key: the key's default
+ * and, for revenue / cost-of-sales keys, the industry presets the wizard
+ * proposes. This is what the `origin` backfill (20270312090000) and its
+ * dry-run mark as 'system' (r7 H3): a row holding any other code was written
+ * by a person.
  */
-export function keySystemCodes(mapping_key: string): ReadonlySet<string> {
+export function keyPersistedSystemCodes(
+  mapping_key: string,
+): ReadonlySet<string> {
   const base = baseMappingKey(mapping_key);
   const codes = new Set<string>();
   const def = DEFAULT_ACCOUNT_MAPPINGS[base]?.code;
@@ -68,6 +73,18 @@ export function keySystemCodes(mapping_key: string): ReadonlySet<string> {
   if ((COST_OF_SALES_KEYS as readonly string[]).includes(base)) {
     for (const p of presets) codes.add(p.cost_of_sales);
   }
+  return codes;
+}
+
+/**
+ * Codes the SYSTEM itself assigns to a mapping key when posting: the codes it
+ * persists (`keyPersistedSystemCodes`) plus the ones it picks at posting time
+ * without writing them to the row (the retefuente auxiliary by `applies_to`).
+ * Each is judged by its own meaning.
+ */
+export function keySystemCodes(mapping_key: string): ReadonlySet<string> {
+  const base = baseMappingKey(mapping_key);
+  const codes = new Set<string>(keyPersistedSystemCodes(mapping_key));
   // r6 H2: a practiced retefuente posts on the auxiliary of its concept's
   // `applies_to` (honorarios, servicios…); each is judged by its own meaning.
   if (base === RETEFUENTE_PRACTICED_KEY) {

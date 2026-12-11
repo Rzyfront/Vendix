@@ -31,7 +31,7 @@ import {
 } from '../src/common/services/data/default-account-mappings.data';
 import {
   expectedMeaning,
-  keySystemCodes,
+  keyPersistedSystemCodes,
 } from '../src/domains/store/accounting/account-mappings/account-mapping-resolver';
 
 /** Same predicate as the backfill SQL (step 1 of the origin migration). */
@@ -41,7 +41,10 @@ export function backfillMarksSystem(mapping_key: string, code: string): boolean 
   if (!def) return false;
   // r3 H6: the 4-digit grouping only of the key default, never of a preset.
   if (code === def.code.slice(0, 4)) return true;
-  return keySystemCodes(mapping_key).has(code);
+  // r7 H3: only codes the system WRITES into rows (default and presets);
+  // the retefuente auxiliary by `applies_to` is picked at posting time and
+  // never persisted, so a row holding it was chosen by a person.
+  return keyPersistedSystemCodes(mapping_key).has(code);
 }
 
 async function main() {

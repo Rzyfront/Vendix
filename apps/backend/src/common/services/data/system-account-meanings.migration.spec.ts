@@ -78,6 +78,20 @@ describe('migrations pinned to the meaning catalog', () => {
   });
 
   /**
+   * r7 H3 — la auxiliar de retefuente por `applies_to` (236515, 236520…) la
+   * elige el motor al contabilizar y nunca se escribe en la fila: una fila de
+   * `retefuente_payable` con 236515 la eligió una persona. El backfill y su
+   * dry-run la dejan 'user'; solo el default de la clave (236525) es 'system'.
+   */
+  it('r7 H3: el backfill y el dry-run no marcan system la auxiliar de retefuente por applies_to', () => {
+    const key = 'withholding.practiced.retefuente_payable';
+    expect(backfillMarksSystem(key, DEFAULT_ACCOUNT_MAPPINGS[key].code)).toBe(true);
+    for (const code of ['236515', '236520', '236530', '236570']) {
+      expect(backfillMarksSystem(key, code)).toBe(false);
+    }
+  });
+
+  /**
    * r3 H6 — Como comercio que eligió a mano la agrupación de un preset de
    * industria, la migración no convierte mi elección en «del sistema»: solo
    * la agrupación de 4 dígitos del DEFAULT de la clave (la que sembraba el
