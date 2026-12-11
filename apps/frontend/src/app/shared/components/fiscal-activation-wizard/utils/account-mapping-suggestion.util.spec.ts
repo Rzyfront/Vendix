@@ -139,9 +139,11 @@ describe('suggestionFromPayload (r8 H4)', () => {
   });
 
   it('a payload without items is treated as a failure', () => {
-    expect(suggestionFromPayload({ data: { message: 'x' } })).toMatchObject({
-      notice: SUGGESTION_LOAD_FAILED_NOTICE,
-      items: [],
-    });
+    expect(suggestionFromPayload({ data: { message: 'x' } })).toEqual(
+      jasmine.objectContaining({
+        notice: SUGGESTION_LOAD_FAILED_NOTICE,
+        items: [],
+      }),
+    );
   });
 });
