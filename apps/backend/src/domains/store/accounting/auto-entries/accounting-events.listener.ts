@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { AutoEntryService, AutoEntryLine } from './auto-entry.service';
+import { AutoEntryService, AutoEntryLine, ExpenseEventKind } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -598,6 +598,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_kind?: ExpenseEventKind;
   }) {
     try {
       // Pass organization_id so platform-scoped expenses (store_id null, e.g.
@@ -617,6 +618,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_kind: event.expense_kind,
       });
       this.logger.log(
         `Auto-entry created for expense.approved #${event.expense_id}`,

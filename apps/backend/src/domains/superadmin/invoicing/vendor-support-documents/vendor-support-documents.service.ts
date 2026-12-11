@@ -262,6 +262,8 @@ export class VendorSupportDocumentsService {
       store_id: undefined,
       amount: Number(doc.total),
       user_id: userId ?? undefined,
+      // r8 H3: `expense_id` is this document's id, not an `expenses` row.
+      expense_kind: 'vendor_support_document' as const,
     };
 
     try {

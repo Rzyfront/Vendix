@@ -76,6 +76,12 @@ const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
  * accrual opened goes back to zero, whatever the merchant mapped it to. The
  * amount is the same expression the accrual books for that key.
  */
+/**
+ * r8 H3 — what the `expense_id` of an `expense.*` event identifies: a store
+ * expense (`expenses` row, default) or a platform vendor support document.
+ */
+export type ExpenseEventKind = 'expense' | 'vendor_support_document';
+
 type PayrollDrainSource = {
   net_pay: number;
   deductions: Record<string, unknown>;
@@ -619,14 +625,30 @@ export class AutoEntryService {
     );
   }
 
-  /** C4 — the expense category's own account, if any (null = mapping). */
-  private async expenseCategoryAccountCode(
-    expense_id: number,
-  ): Promise<string | null> {
+  /**
+   * C4 — the expense category's own account, if any (null = mapping).
+   *
+   * r8 H3: the expense is read inside the event's organization (and store,
+   * when the event carries one), never by id alone: `withoutScope` crosses
+   * tenants. A platform vendor support document reuses `expense.approved`
+   * with ITS id as `expense_id` (`expense_kind`): it is not an `expenses`
+   * row, so no category is looked up for it.
+   */
+  private async expenseCategoryAccountCode(data: {
+    expense_id: number;
+    organization_id: number;
+    store_id?: number;
+    expense_kind?: ExpenseEventKind;
+  }): Promise<string | null> {
+    if (data.expense_kind === 'vendor_support_document') return null;
     const expense = await this.prisma
       .withoutScope()
       .expenses.findFirst({
-        where: { id: expense_id },
+        where: {
+          id: data.expense_id,
+          organization_id: data.organization_id,
+          ...(data.store_id != null && { store_id: data.store_id }),
+        },
         select: { expense_categories: { select: { account_code: true } } },
       });
     return expense?.expense_categories?.account_code ?? null;
@@ -5087,6 +5109,8 @@ export class AutoEntryService {
     store_id?: number;
     amount: number;
     user_id?: number;
+    /** r8 H3: what `expense_id` identifies (default: an `expenses` row). */
+    expense_kind?: ExpenseEventKind;
     /**
      * Snapshot del proveedor/acreedor del gasto. NOTA: el modelo `expenses`
      * genérico no tiene `supplier_id` propio (confirmado — solo
@@ -5105,9 +5129,7 @@ export class AutoEntryService {
           tax_id: data.supplier.tax_id,
         }
       : undefined;
-    const category_account_code = await this.expenseCategoryAccountCode(
-      data.expense_id,
-    );
+    const category_account_code = await this.expenseCategoryAccountCode(data);
 
     const lines = await Promise.all([
       this.resolveEntityOrMappingLine({
@@ -10251,9 +10273,7 @@ export class AutoEntryService {
     amount: number;
     user_id?: number;
   }) {
-    const category_account_code = await this.expenseCategoryAccountCode(
-      data.expense_id,
-    );
+    const category_account_code = await this.expenseCategoryAccountCode(data);
     const lines: (AutoEntryLine | null)[] = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
@@ -10321,9 +10341,7 @@ export class AutoEntryService {
     amount: number;
     user_id?: number;
   }) {
-    const category_account_code = await this.expenseCategoryAccountCode(
-      data.expense_id,
-    );
+    const category_account_code = await this.expenseCategoryAccountCode(data);
     const lines: (AutoEntryLine | null)[] = [
       await this.resolveAccountLine(
         data.organization_id,

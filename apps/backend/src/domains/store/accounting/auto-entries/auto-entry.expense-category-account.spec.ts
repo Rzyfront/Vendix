@@ -91,7 +91,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     await service.onExpenseApproved(base);
     const { lines } = create.mock.calls[0][0] as any;
     expect(db.expenses.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 7 } }),
+      expect.objectContaining({ where: { id: 7, organization_id: 1, store_id: 3 } }),
     );
     expect(lines[0]).toMatchObject({ account_code: '513530', debit_amount: 120000 });
     expect(lines[1]).toMatchObject({ account_code: '220505', credit_amount: 120000 });
@@ -220,5 +220,55 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     const { service, failures } = build('513530');
     await service.onExpenseApproved(base);
     expect(failures.recordSkip).not.toHaveBeenCalled();
+  });
+  /**
+   * r8 H3 — Como contador de la plataforma, quiero que el documento soporte
+   * que apruebo no tome la cuenta de la categoría de gasto de otra
+   * organización cuyo gasto tenga el mismo id.
+   */
+  describe('lectura del gasto dentro de la organización (r8 H3)', () => {
+    const rows = [
+      // Expense #7 of ANOTHER organization (2), category on 513530.
+      { id: 7, organization_id: 2, store_id: 9, expense_categories: { account_code: '513530' } },
+    ];
+    const scoped = (db: any) =>
+      db.expenses.findFirst.mockImplementation(async ({ where }: any) =>
+        rows.find(
+          (r) =>
+            r.id === where.id &&
+            (!('organization_id' in where) || r.organization_id === where.organization_id) &&
+            (!('store_id' in where) || r.store_id === where.store_id),
+        ) ?? null,
+      );
+
+    it('choque de ids: el gasto #7 de otra organización no presta su categoría', async () => {
+      const { service, create, db } = build(null);
+      scoped(db);
+      await service.onExpenseApproved({ ...base, organization_id: 1 });
+      expect(db.expenses.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 7, organization_id: 1, store_id: 3 },
+        }),
+      );
+      const lines = create.mock.calls[0][0].lines as any[];
+      expect(lines.map((l) => l.account_code)).not.toContain('513530');
+      expect(lines.find((l) => l.debit_amount > 0).account_code).toBe(
+        DEFAULT_ACCOUNT_MAPPINGS['expense.approved.expense'].code,
+      );
+    });
+
+    it('documento soporte de la plataforma: no busca una categoría por su id', async () => {
+      const { service, create, db } = build(null);
+      scoped(db);
+      await service.onExpenseApproved({
+        expense_id: 7,
+        organization_id: 2,
+        amount: 50000,
+        expense_kind: 'vendor_support_document',
+      });
+      expect(db.expenses.findFirst).not.toHaveBeenCalled();
+      const lines = create.mock.calls[0][0].lines as any[];
+      expect(lines.map((l) => l.account_code)).not.toContain('513530');
+    });
   });
 });
