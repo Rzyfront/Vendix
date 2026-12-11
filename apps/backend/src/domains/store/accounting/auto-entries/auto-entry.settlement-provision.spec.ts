@@ -64,9 +64,13 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
     };
     const prisma = { withoutScope: () => db };
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) => {
+      resolveForPosting: jest.fn(async (_o: number, key: string) => {
         const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
         return code ? { account_code: code, source: 'default' } : null;
+      }),
+      resolve: jest.fn(async ({ mapping_key }: { mapping_key: string }) => {
+        const code = DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code;
+        return code ? { account_code: code, configured_code: code, source: 'default' } : null;
       }),
     };
     const service = new AutoEntryService(

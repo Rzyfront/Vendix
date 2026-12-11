@@ -38,7 +38,7 @@ describe('AutoEntryService — retención sufrida en venta POS de contado (QUI-5
       }),
     };
     const mapping = {
-      getMapping: jest.fn(async (_org: number, key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
         MAPPINGS[key] ? { account_code: MAPPINGS[key], source: 'default' } : null,
       ),
     };

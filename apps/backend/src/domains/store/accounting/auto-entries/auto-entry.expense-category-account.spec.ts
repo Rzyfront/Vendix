@@ -59,7 +59,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     };
     const prisma = { withoutScope: () => db };
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) => {
+      resolveForPosting: jest.fn(async (_o: number, key: string) => {
         const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
         return code ? { account_code: code, source: 'default' } : null;
       }),

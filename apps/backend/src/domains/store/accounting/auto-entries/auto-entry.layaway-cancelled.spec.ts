@@ -8,7 +8,7 @@ import { DEFAULT_ACCOUNT_MAPPINGS } from '../account-mappings/account-mapping.se
 describe('AutoEntryService.onLayawayCancelled — credit follows the refund method', () => {
   const build = () => {
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) => {
+      resolveForPosting: jest.fn(async (_o: number, key: string) => {
         const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
         return code ? { account_code: code, source: 'default' } : null;
       }),

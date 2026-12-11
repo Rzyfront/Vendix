@@ -1,3 +1,4 @@
+import { matchesWhere } from '../../../../testing/prisma-where-matcher';
 import { AccountMappingService } from './account-mapping.service';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import { getColombiaPucAccounts } from '../../../../common/services/data/colombia-puc.data';
@@ -17,9 +18,19 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
   const puc = getColombiaPucAccounts();
 
   function build(industries: string[], fiscal_scope: 'STORE' | 'ORGANIZATION' = 'STORE') {
-    const chart = puc
+    const chart: any[] = puc
       .filter((a) => a.accepts_entries)
-      .map((a, i) => ({ id: i + 1, code: a.code, name: a.name }));
+      .map((a, i) => ({
+        id: i + 1,
+        organization_id: 1,
+        accounting_entity_id: 25,
+        code: a.code,
+        name: a.name,
+        account_type: a.account_type,
+        nature: a.nature,
+        is_active: true,
+        accepts_entries: true,
+      }));
     const base = {
       stores: {
         findFirst: jest.fn().mockResolvedValue({ id: 3, industries }),
@@ -27,7 +38,7 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
       },
       chart_of_accounts: {
         findMany: jest.fn(async ({ where }: any) =>
-          chart.filter((a) => where.code.in.includes(a.code)),
+          chart.filter((a) => matchesWhere(a, where)),
         ),
       },
       accounting_account_mappings: { create: jest.fn(), update: jest.fn() },
@@ -44,8 +55,31 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
       { keys: jest.fn(), del: jest.fn() } as any,
       fiscalScope,
     );
-    return { service, base };
+    return { service, base, chart };
   }
+
+  it('r11 H1/H8: plan importado con 414010 «Campamentos»: no se propone y queda «requiere tu elección»', async () => {
+    const { service, chart } = build(['restaurant']);
+    chart.find((a) => a.code === '414010').name = 'Campamentos';
+    const result = await service.getIndustrySuggestions(1, 3);
+    expect(result.items.find((i) => i.mapping_key === 'invoice.validated.revenue')).toBeUndefined();
+    expect(result.requires_choice).toContainEqual({
+      mapping_key: 'invoice.validated.revenue',
+      proposed_code: '414010',
+      reason_text: 'en tu plan, 414010 es «Campamentos»: no corresponde a este concepto',
+    });
+  });
+
+  it('S6: con una única equivalente del concepto en el plan, se propone la equivalente', async () => {
+    const { service, chart } = build(['retail']);
+    chart.find((a) => a.code === '510568').name = 'Aportes ARP';
+    chart.push({ ...chart[0], id: 9999, code: '510590', name: 'Aportes EPS empleador', account_type: 'expense', nature: 'debit' });
+    const result = await service.getIndustrySuggestions(1, 3);
+    expect(result.items.find((i) => i.mapping_key === 'payroll.approved.health_employer')).toMatchObject({
+      account_code: '510590',
+      equivalent_of: '510568',
+    });
+  });
 
   it('restaurante: ingreso 414010 y costo 614010, el resto con los defaults', async () => {
     const { service, base } = build(['retail', 'restaurant']);
@@ -65,16 +99,16 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
       differs_from_default: false,
     });
     expect(result.items).toHaveLength(Object.keys(DEFAULT_ACCOUNT_MAPPINGS).length);
-    // Only active auxiliaries of the store's accounting entity are proposed.
+    // The plan of the store's accounting entity is read (the resolver then
+    // keeps only active auxiliaries with the expected meaning).
     expect(base.chart_of_accounts.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          accounting_entity_id: 25,
-          is_active: true,
-          accepts_entries: true,
+          OR: [{ accounting_entity_id: 25 }, { accounting_entity_id: null }],
         }),
       }),
     );
+    expect(result.requires_choice).toEqual([]);
     // Read-only: nothing is written.
     expect(base.accounting_account_mappings.create).not.toHaveBeenCalled();
     expect(base.$transaction).not.toHaveBeenCalled();
@@ -106,19 +140,22 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
 
   it('una cuenta propuesta que no existe en el PUC de la tienda no se propone', async () => {
     const { service, base } = build(['hospitality']);
-    base.chart_of_accounts.findMany.mockResolvedValueOnce([]);
+    base.chart_of_accounts.findMany.mockResolvedValue([]);
     const result = await service.getIndustrySuggestions(1, 3);
     expect(result.items).toEqual([]);
+    expect(result.requires_choice.length).toBeGreaterThan(0);
   });
 
   it('r8 H4: sin ninguna cuenta propuesta en el PUC de la contabilidad, avisa en vez de ocultar la propuesta', async () => {
     const { service, base } = build(['retail']);
-    base.chart_of_accounts.findMany.mockResolvedValueOnce([]);
+    base.chart_of_accounts.findMany.mockResolvedValue([]);
     const result = await service.getIndustrySuggestions(1, 3);
     expect(result.items).toEqual([]);
     expect(result.notice).toContain('no tiene las subcuentas auxiliares que se proponen');
     // Only accounts of the entity the save path accepts are proposed.
-    expect(base.chart_of_accounts.findMany.mock.calls[0][0].where.accounting_entity_id).toBe(25);
+    expect(base.chart_of_accounts.findMany.mock.calls[0][0].where.OR).toContainEqual({
+      accounting_entity_id: 25,
+    });
   });
 
   it('r8 H4: con cuentas propuestas no agrega el aviso', async () => {

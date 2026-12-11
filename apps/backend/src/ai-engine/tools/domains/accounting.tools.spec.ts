@@ -66,7 +66,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       },
       accountMappingService: {
         getMappings: jest.fn(),
-        getMapping: jest.fn(),
+        resolve: jest.fn(),
         bulkUpsertMappings: jest.fn(),
         resetToDefaults: jest.fn(),
       },
@@ -1453,8 +1453,9 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
     it('F-10 preview + handler happy: solo override, defaults intactos', async () => {
       const { deps, tools } = buildTools();
       deps.chartOfAccountsService.findByCode.mockResolvedValue(ACCOUNT);
-      deps.accountMappingService.getMapping.mockResolvedValue({
+      deps.accountMappingService.resolve.mockResolvedValue({
         account_code: '2408',
+        configured_code: '2408',
         source: 'default',
       });
       deps.accountMappingService.bulkUpsertMappings.mockResolvedValue([{}]);
@@ -1495,7 +1496,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
     it('F-10 clave desconocida → preview error con F-9', async () => {
       const { deps, tools } = buildTools();
       deps.chartOfAccountsService.findByCode.mockResolvedValue(ACCOUNT);
-      deps.accountMappingService.getMapping.mockResolvedValue(null);
+      deps.accountMappingService.resolve.mockResolvedValue(null);
 
       const result = await preview(tools, 'update_account_mapping', {
         mapping_key: 'inventada.clave',
@@ -1515,8 +1516,9 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         ...ACCOUNT,
         accepts_entries: false,
       });
-      deps.accountMappingService.getMapping.mockResolvedValue({
+      deps.accountMappingService.resolve.mockResolvedValue({
         account_code: '2408',
+        configured_code: '2408',
         source: 'default',
       });
 

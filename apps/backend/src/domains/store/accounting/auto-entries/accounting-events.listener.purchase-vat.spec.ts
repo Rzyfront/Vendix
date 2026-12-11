@@ -40,7 +40,7 @@ describe('AccountingEventsListener purchase VAT contribution routing', () => {
     };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       fiscal_gate as any,
       { getPlatformContext: jest.fn() } as any,
       entry_failure_service as any,

@@ -161,8 +161,13 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       withoutScope: jest.fn().mockReturnValue(unscoped),
     };
     const accountMapping = {
-      getMapping: jest.fn(async (_org: number, key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
         codes[key] ? { account_code: codes[key], source: 'default' } : null,
+      ),
+      resolve: jest.fn(async ({ mapping_key }: { mapping_key: string }) =>
+        codes[mapping_key]
+          ? { account_code: codes[mapping_key], configured_code: codes[mapping_key], source: 'default' }
+          : null,
       ),
     };
     const failures = {

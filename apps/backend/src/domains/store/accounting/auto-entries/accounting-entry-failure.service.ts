@@ -73,13 +73,20 @@ export interface AccountingEntryRetryJob {
  *                              bandeja para que el contador cree la cuenta o
  *                              corrija la de la entidad; no hay reintento
  *                              que hacer.
- * - `DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH` H1 r10 — aviso legible para el
- *                              contador: la cuenta por defecto del sistema
- *                              existe en el plan de la tienda con otro
- *                              significado (`DEFAULT_ACCOUNT_NAME_GUARD`). El
- *                              asiento NO se creó: `postAutoEntry` lanza como
- *                              con una cuenta inexistente, así que además
- *                              queda su fila de fallo con reintento.
+ * - `DETECTED_DEFAULT_EQUIVALENT` D3 — informativo: la cuenta del sistema de
+ *                              una clave significa otra cosa en el plan y el
+ *                              asiento usó la única cuenta equivalente del
+ *                              plan. Una fila por clave (`source_id` 0).
+ * - `DETECTED_ACCOUNT_SUSPENSE` P1 = B — el asiento SÍ se creó, pero una
+ *                              línea fue a la transitoria «Partidas por
+ *                              Clasificar» (289590) porque su cuenta no
+ *                              corresponde al concepto en el plan (o no
+ *                              recibe movimientos). El detalle dice el flujo,
+ *                              la clave, el motivo y cómo reclasificar. Sin
+ *                              reintento: hay que reclasificar con un asiento
+ *                              manual y elegir la cuenta en Mapeos.
+ * - `DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH` H1 r10 — histórico (filas viejas);
+ *                              ya no se emite.
  */
 export type AutoEntrySkipCause =
   | 'SKIPPED_ZERO_AMOUNT'
@@ -89,7 +96,9 @@ export type AutoEntrySkipCause =
   | 'SKIPPED_PARTIAL_COVERAGE_UNSCALABLE'
   | 'DETECTED_TAX_MISMATCH'
   | 'DETECTED_ENTITY_ACCOUNT_FALLBACK'
-  | 'DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH';
+  | 'DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH'
+  | 'DETECTED_DEFAULT_EQUIVALENT'
+  | 'DETECTED_ACCOUNT_SUSPENSE';
 
 /** Contexto mínimo para dejar rastro de una omisión sin asiento. */
 export interface AutoEntrySkipRecord {

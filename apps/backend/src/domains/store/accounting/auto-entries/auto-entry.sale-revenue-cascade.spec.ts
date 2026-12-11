@@ -57,7 +57,7 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
     };
     const prisma = { withoutScope: () => db, chart_of_accounts };
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) => {
+      resolveForPosting: jest.fn(async (_o: number, key: string) => {
         const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
         return code ? { account_code: code, source: 'default' } : null;
       }),
@@ -145,7 +145,15 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
         label: 'Ingreso venta a crédito',
       }),
     ).toEqual([
-      { account_code: DEFAULT_ACCOUNT_MAPPINGS['credit_sale.created.revenue'].code, description: 'Ingreso venta a crédito', debit_amount: 0, credit_amount: 100000 },
+      {
+        account_code: DEFAULT_ACCOUNT_MAPPINGS['credit_sale.created.revenue'].code,
+        description: 'Ingreso venta a crédito',
+        debit_amount: 0,
+        credit_amount: 100000,
+        // S1/S2: the line from the mapping carries its key so postAutoEntry
+        // validates the system code's meaning in the store's plan.
+        mapping: expect.objectContaining({ key: 'credit_sale.created.revenue' }),
+      },
     ]);
     expect(none.db.order_items.findMany).not.toHaveBeenCalled();
   });

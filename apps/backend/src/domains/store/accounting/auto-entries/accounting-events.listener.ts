@@ -35,7 +35,8 @@ export class AccountingEventsListener {
     credit_amount: number,
     store_id?: number,
   ): Promise<AutoEntryLine | null> {
-    const mapping = await this.account_mapping_service.getMapping(
+    // S4 — through the resolver: `postAutoEntry` validates the meaning.
+    const mapping = await this.account_mapping_service.resolveForPosting(
       org_id,
       mapping_key,
       store_id,
@@ -46,6 +47,7 @@ export class AccountingEventsListener {
       description,
       debit_amount,
       credit_amount,
+      mapping: { key: mapping_key, origin: mapping.origin },
     };
   }
 

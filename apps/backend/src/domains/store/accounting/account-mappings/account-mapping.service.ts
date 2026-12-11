@@ -14,10 +14,21 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 export { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
+import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import {
-  DEFAULT_ACCOUNT_MAPPINGS,
-  defaultAccountNameMismatch,
-} from '../../../../common/services/data/default-account-mappings.data';
+  decideMappingAccount,
+  equivalentPrefix,
+  expectedMeaning,
+  MappingDecision,
+  MappingOrigin,
+  MappingSource,
+} from './account-mapping-resolver';
+import {
+  MatchableAccount,
+  matchMeaning,
+  namesMatch,
+  SUSPENSE_ACCOUNT,
+} from '../../../../common/services/data/system-account-meanings.data';
 import {
   INDUSTRY_ACCOUNT_PRESETS,
   PresetIndustry,
@@ -35,20 +46,24 @@ import {
  * anything missing degrades to the raw prefix instead of breaking the catalog.
  */
 /**
- * Whether the account a mapping points to can take the automatic entry, read
- * up front so the screen flags broken rows before anyone edits them. Same
- * three failures `assertAccountsUsableForMapping` rejects on save (QUI-1112),
- * in the same order: missing from the entity's PUC, inactive, grouping.
- * `name_mismatch` only applies to `source: 'default'` rows: the system code
- * exists in the store's plan but under another meaning
- * (`DEFAULT_ACCOUNT_NAME_GUARD`), so automatic entries do not use it.
+ * Status of a Mapeos row = the decision of the single resolver
+ * (`account-mapping-resolver.ts`), the same one the engine applies:
+ * - `ok`: the engine posts to the configured account.
+ * - `equivalent`: the configured system code means something else in this
+ *   plan; the engine posts to the single equivalent (`effective_account_*`).
+ * - `meaning_mismatch`: the system code means something else and there is
+ *   no single equivalent; the engine posts to «Partidas por Clasificar».
+ * - `missing` / `inactive` / `not_postable`: the configured account cannot
+ *   take movements (user rows or system codes); the engine also posts to
+ *   «Partidas por Clasificar» (P1 = B) until the merchant picks another.
  */
 export type MappingAccountStatus =
   | 'ok'
+  | 'equivalent'
+  | 'meaning_mismatch'
   | 'missing'
   | 'inactive'
-  | 'not_postable'
-  | 'name_mismatch';
+  | 'not_postable';
 
 export function mappingAccountStatus(
   account?: { is_active: boolean; accepts_entries: boolean } | null,
@@ -59,19 +74,99 @@ export function mappingAccountStatus(
   return 'ok';
 }
 
-const MAPPED_ACCOUNT_SELECT = {
+/** Status shown on Mapeos for a resolver decision. */
+export function decisionStatus(decision: MappingDecision): MappingAccountStatus {
+  if (decision.status === 'ok') return 'ok';
+  if (decision.status === 'equivalent') return 'equivalent';
+  if (
+    decision.reason === 'missing' ||
+    decision.reason === 'inactive' ||
+    decision.reason === 'not_postable'
+  ) {
+    return decision.reason;
+  }
+  return 'meaning_mismatch';
+}
+
+export interface ConfiguredMapping {
+  account_code: string;
+  account_id?: number;
+  source: MappingSource;
+  origin: MappingOrigin;
+}
+
+export interface ResolvedMapping extends Omit<ConfiguredMapping, 'account_code'> {
+  status: MappingDecision['status'];
+  /** Account the engine uses; null = suspense («Partidas por Clasificar»). */
+  account_code: string | null;
+  account_name: string | null;
+  configured_code: string;
+  reason?: string;
+  reason_text?: string;
+}
+
+export interface PlanAccount extends MatchableAccount {
+  id: number;
+  name: string;
+  account_type: string;
+  nature: string;
+  is_active: boolean;
+  accepts_entries: boolean;
+  accounting_entity_id: number | null;
+  parent_name: string | null;
+}
+
+export const PLAN_ACCOUNT_SELECT = {
   id: true,
   code: true,
   name: true,
+  account_type: true,
+  nature: true,
   is_active: true,
   accepts_entries: true,
+  accounting_entity_id: true,
+  parent: { select: { name: true } },
 } as const;
 
-interface ResolvedMappingAccount {
-  account_code: string;
-  account_id: number;
-  description: string;
-  account_status: MappingAccountStatus;
+/** Rows of PLAN_ACCOUNT_SELECT → by code, entity account preferred. */
+export function toPlanAccountMap(
+  rows: ReadonlyArray<{
+    id: number;
+    code: string;
+    name: string;
+    account_type: string;
+    nature: string;
+    is_active: boolean;
+    accepts_entries: boolean;
+    accounting_entity_id: number | null;
+    parent?: { name: string } | null;
+  }>,
+  accounting_entity_id: number | null,
+): Map<string, PlanAccount> {
+  const map = new Map<string, PlanAccount>();
+  for (const row of rows) {
+    const current = map.get(row.code);
+    if (current && current.accounting_entity_id === accounting_entity_id) continue;
+    const { parent, ...rest } = row;
+    map.set(row.code, { ...rest, parent_name: parent?.name ?? null });
+  }
+  return map;
+}
+
+const ACCOUNT_TYPE_LABELS: Record<string, string> = {
+  asset: 'activo',
+  liability: 'pasivo',
+  equity: 'patrimonio',
+  revenue: 'ingreso',
+  expense: 'gasto o costo',
+};
+
+/** «Evento · rol» label of a mapping key, as shown on Mapeos. */
+export function mappingConceptLabel(key: string): string {
+  const def = DEFAULT_ACCOUNT_MAPPINGS[key];
+  if (!def) return key;
+  const { event } = splitMappingKey(key);
+  return `${MAPPING_EVENT_LABELS[event] ?? event} · ${def.description}`;
 }
 
 export const MAPPING_EVENT_LABELS: Record<string, string> = {
@@ -289,6 +384,14 @@ export class AccountMappingService {
       account_id: number;
       account_name: string;
       differs_from_default: boolean;
+      /** Set when the account is the plan's equivalent of this system code. */
+      equivalent_of?: string;
+    }>;
+    /** Concepts whose proposed code does not mean them in this plan. */
+    requires_choice: Array<{
+      mapping_key: string;
+      proposed_code: string;
+      reason_text: string;
     }>;
   }> {
     const base_client = this.prisma.withoutScope();
@@ -335,30 +438,54 @@ export class AccountMappingService {
       organization_id: org_id,
       store_id: effective_store_id ?? null,
     });
-    const accounts = await base_client.chart_of_accounts.findMany({
-      where: {
-        accounting_entity_id: entity.id,
-        code: { in: Array.from(new Set(Object.values(proposal))) },
-        is_active: true,
-        accepts_entries: true,
-      },
-      select: { id: true, code: true, name: true },
-    });
-    const by_code = new Map(accounts.map((a) => [a.code, a]));
+    // S6 / r11 H1, H8 — the proposal goes through the resolver: a proposed
+    // code that means something else in this plan is replaced by its single
+    // equivalent, or left out as «requires your choice» (never applied).
+    const entries = Object.entries(proposal);
+    const { decisions } = await this.decideManyInPlan(
+      org_id,
+      entity.id,
+      entries.map(([mapping_key, code]) => ({ mapping_key, code, origin: 'system' as const })),
+    );
 
-    const items = Object.entries(proposal).flatMap(([mapping_key, code]) => {
-      const account = by_code.get(code);
-      if (!account) return [];
-      return [
-        {
+    const items: Array<{
+      mapping_key: string;
+      account_code: string;
+      account_id: number;
+      account_name: string;
+      differs_from_default: boolean;
+      equivalent_of?: string;
+    }> = [];
+    const requires_choice: Array<{
+      mapping_key: string;
+      proposed_code: string;
+      reason_text: string;
+    }> = [];
+    entries.forEach(([mapping_key, code], i) => {
+      const decision = decisions[i];
+      // r8 H4: only accounts of this accounting entity (the save path rejects
+      // legacy organization-wide ones).
+      if (
+        decision.account &&
+        decision.status !== 'meaning_mismatch' &&
+        decision.account.accounting_entity_id === entity.id
+      ) {
+        items.push({
           mapping_key,
-          account_code: account.code,
-          account_id: account.id,
-          account_name: account.name,
+          account_code: decision.account.code,
+          account_id: decision.account.id as number,
+          account_name: decision.account.name,
           differs_from_default:
-            DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code !== account.code,
-        },
-      ];
+            DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code !== decision.account.code,
+          ...(decision.status === 'equivalent' && { equivalent_of: code }),
+        });
+      } else {
+        requires_choice.push({
+          mapping_key,
+          proposed_code: code,
+          reason_text: decision.reason_text ?? `la cuenta ${code} no se puede usar`,
+        });
+      }
     });
 
     // r8 H4: the proposal only uses accounts of this accounting entity (the
@@ -379,111 +506,366 @@ export class AccountMappingService {
       industry_label: INDUSTRY_ACCOUNT_PRESETS[industry].label,
       ...(notice && { notice }),
       items,
+      requires_choice,
     };
   }
 
   /**
-   * Get a single mapping with cascade resolution:
-   * 1. Store override (if store_id provided)
-   * 2. Org base (store_id = null)
-   * 3. Fallback to DEFAULT_ACCOUNT_MAPPINGS
+   * Configured row of a mapping key with cascade resolution (store override,
+   * organization base, system default) and its origin. PRIVATE on purpose:
+   * nobody may use a code without the meaning decision (`resolve` for readers,
+   * `resolveForPosting` + `createAutoEntry` for the engine). Pinned by
+   * `account-mapping.architecture.spec.ts`.
    */
-  async getMapping(
+  private async getMappingRow(
     org_id: number,
     mapping_key: string,
     store_id?: number,
-  ): Promise<{
-    account_code: string;
-    account_id?: number;
-    source: 'store' | 'organization' | 'default';
-  } | null> {
+  ): Promise<ConfiguredMapping | null> {
     const effective_store_id = await this.resolveEffectiveMappingStoreId(
       org_id,
       store_id,
     );
-    const cacheKey = `acctmap:${org_id}:${effective_store_id || 'org'}:${mapping_key}`;
-    const cached = await this.cache.get<{
-      account_code: string;
-      account_id?: number;
-      source: 'store' | 'organization' | 'default';
-    }>(cacheKey);
+    const cacheKey = `acctmap:${org_id}:${effective_store_id || 'org'}:v2:${mapping_key}`;
+    const cached = await this.cache.get<ConfiguredMapping>(cacheKey);
     if (cached) return cached;
 
     const base_client = this.prisma.withoutScope();
+    let result: ConfiguredMapping | null = null;
 
-    let result: {
-      account_code: string;
-      account_id?: number;
-      source: 'store' | 'organization' | 'default';
-    } | null = null;
-
-    // 1. Check store override
-    if (effective_store_id) {
-      const store_mapping =
-        await base_client.accounting_account_mappings.findFirst({
-          where: {
-            organization_id: org_id,
-            store_id: effective_store_id,
-            mapping_key: mapping_key,
-            is_active: true,
-          },
-          include: { account: { select: { id: true, code: true } } },
-        });
-
-      if (store_mapping) {
-        result = {
-          account_code: store_mapping.account.code,
-          account_id: store_mapping.account.id,
-          source: 'store',
-        };
-      }
+    // Store override (fiscal STORE) or organization base (fiscal ORGANIZATION).
+    const row = await base_client.accounting_account_mappings.findFirst({
+      where: {
+        organization_id: org_id,
+        store_id: effective_store_id ?? null,
+        mapping_key,
+        is_active: true,
+      },
+      select: {
+        origin: true,
+        account: { select: { id: true, code: true } },
+      },
+    });
+    if (row) {
+      result = {
+        account_code: row.account.code,
+        account_id: row.account.id,
+        source: effective_store_id ? 'store' : 'organization',
+        origin: row.origin === 'system' ? 'system' : 'user',
+      };
     }
 
-    // 2. Check org base (store_id = null)
-    if (!result && !effective_store_id) {
-      const org_mapping =
-        await base_client.accounting_account_mappings.findFirst({
-          where: {
-            organization_id: org_id,
-            store_id: null,
-            mapping_key: mapping_key,
-            is_active: true,
-          },
-          include: { account: { select: { id: true, code: true } } },
-        });
-
-      if (org_mapping) {
-        result = {
-          account_code: org_mapping.account.code,
-          account_id: org_mapping.account.id,
-          source: 'organization',
-        };
-      }
-    }
-
-    // 3. Fallback to defaults
     if (!result) {
       const default_mapping = DEFAULT_ACCOUNT_MAPPINGS[mapping_key];
       if (!default_mapping) {
         this.logger.debug(`Mapping key '${mapping_key}' not found, skipping`);
         return null;
       }
-
       result = {
         account_code: default_mapping.code,
         source: 'default',
+        origin: 'system',
       };
     }
 
-    if (result) {
-      await this.cache.set(cacheKey, result, 300_000);
-    }
-
+    await this.cache.set(cacheKey, result, 300_000);
     return result;
   }
 
   /**
-   * List all mappings (merge store overrides + org base + defaults) with source indicator.
+   * Engine entry point: the configured code and its origin. The meaning
+   * decision runs in `AutoEntryService.createAutoEntry` (where the plan of the
+   * entry's accounting entity is already loaded) with the same
+   * `decideMappingAccount`, so every posted mapping line is validated.
+   */
+  async resolveForPosting(
+    org_id: number,
+    mapping_key: string,
+    store_id?: number,
+  ): Promise<ConfiguredMapping | null> {
+    return this.getMappingRow(org_id, mapping_key, store_id);
+  }
+
+  /**
+   * Reader entry point (VAT settlement, provisions, AI tools, wizard,
+   * withholding concepts): the account the engine would post to for this key
+   * in the given accounting entity, after the meaning decision. `account_code`
+   * is null when the configured code does not mean the concept and the plan
+   * has no single equivalent (the engine would use the suspense account).
+   */
+  async resolve(params: {
+    organization_id: number;
+    mapping_key: string;
+    store_id?: number;
+    accounting_entity_id?: number | null;
+  }): Promise<ResolvedMapping | null> {
+    const configured = await this.getMappingRow(
+      params.organization_id,
+      params.mapping_key,
+      params.store_id,
+    );
+    if (!configured) return null;
+    let entity_id = params.accounting_entity_id ?? null;
+    if (entity_id == null) {
+      try {
+        const entity =
+          await this.fiscalScopeService.resolveAccountingEntityForFiscal({
+            organization_id: params.organization_id,
+            store_id: params.store_id ?? null,
+          });
+        entity_id = entity?.id ?? null;
+      } catch {
+        entity_id = null;
+      }
+    }
+    const decision = await this.decideInPlan(
+      params.organization_id,
+      entity_id,
+      params.mapping_key,
+      configured.account_code,
+      configured.origin,
+    );
+    return {
+      ...configured,
+      status: decision.status,
+      account_code: decision.account?.code ?? null,
+      configured_code: configured.account_code,
+      account_name: decision.account?.name ?? null,
+      ...(decision.reason && { reason: decision.reason }),
+      ...(decision.reason_text && { reason_text: decision.reason_text }),
+    };
+  }
+
+  /**
+   * Loads what `decideMappingAccount` needs from the plan of one accounting
+   * entity (legacy organization-wide accounts without entity included, the
+   * entity's own account wins) and decides.
+   */
+  async decideInPlan(
+    organization_id: number,
+    accounting_entity_id: number | null,
+    mapping_key: string,
+    code: string,
+    origin: MappingOrigin,
+  ): Promise<MappingDecision<PlanAccount>> {
+    const accounts = await this.loadPlanAccounts(
+      organization_id,
+      accounting_entity_id,
+      { codes: [code] },
+    );
+    const account = accounts.get(code) ?? null;
+    const first = decideMappingAccount({ mapping_key, code, origin, account });
+    if (first.status === 'ok' || origin === 'user') return first;
+    const prefix = equivalentPrefix(mapping_key, code);
+    if (!prefix) return first;
+    const candidates = await this.loadPlanAccounts(
+      organization_id,
+      accounting_entity_id,
+      { prefix },
+    );
+    return decideMappingAccount({
+      mapping_key,
+      code,
+      origin,
+      account,
+      candidates: [...candidates.values()],
+    });
+  }
+
+  /**
+   * Plan accounts (with parent name) by code list or 4-digit prefix. Entity
+   * accounts win over legacy organization-wide ones with the same code.
+   */
+  async loadPlanAccounts(
+    organization_id: number,
+    accounting_entity_id: number | null,
+    filter: { codes?: string[]; prefix?: string },
+  ): Promise<Map<string, PlanAccount>> {
+    const rows = await this.prisma.withoutScope().chart_of_accounts.findMany({
+      where: {
+        organization_id,
+        ...(accounting_entity_id != null
+          ? {
+              OR: [
+                { accounting_entity_id },
+                { accounting_entity_id: null },
+              ],
+            }
+          : { accounting_entity_id: null }),
+        ...(filter.codes && { code: { in: filter.codes } }),
+        ...(filter.prefix && { code: { startsWith: filter.prefix } }),
+      },
+      select: PLAN_ACCOUNT_SELECT,
+      orderBy: { accounting_entity_id: 'desc' },
+    });
+    return toPlanAccountMap(rows, accounting_entity_id);
+  }
+
+  /**
+   * The resolver decision for many (key, code, origin) at once against one
+   * plan: one query for the configured codes and, only when some system code
+   * does not match, one query for the equivalent candidates of their PUC
+   * accounts. Used by the Mapeos screen and the wizard proposal.
+   */
+  async decideManyInPlan(
+    organization_id: number,
+    accounting_entity_id: number | null,
+    items: ReadonlyArray<{ mapping_key: string; code: string; origin: MappingOrigin }>,
+  ): Promise<{ plan: Map<string, PlanAccount>; decisions: MappingDecision<PlanAccount>[] }> {
+    if (accounting_entity_id == null) {
+      return {
+        plan: new Map(),
+        decisions: items.map((i) =>
+          decideMappingAccount({ ...i, account: null }) as MappingDecision<PlanAccount>,
+        ),
+      };
+    }
+    const plan = await this.loadPlanAccounts(organization_id, accounting_entity_id, {
+      codes: [...new Set(items.map((i) => i.code))],
+    });
+    const first = items.map(
+      (i) => decideMappingAccount({ ...i, account: plan.get(i.code) ?? null }),
+    );
+    const prefixes = new Set<string>();
+    items.forEach((i, idx) => {
+      if (first[idx].status !== 'ok' && i.origin === 'system') {
+        const p = equivalentPrefix(i.mapping_key, i.code);
+        if (p) prefixes.add(p);
+      }
+    });
+    const by_prefix = new Map<string, PlanAccount[]>();
+    if (prefixes.size > 0) {
+      const rows = await this.prisma.withoutScope().chart_of_accounts.findMany({
+        where: {
+          organization_id,
+          OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
+          AND: [{ OR: [...prefixes].map((p) => ({ code: { startsWith: p } })) }],
+        },
+        select: PLAN_ACCOUNT_SELECT,
+        orderBy: { accounting_entity_id: 'desc' },
+      });
+      for (const account of toPlanAccountMap(rows, accounting_entity_id).values()) {
+        const p = account.code.slice(0, 4);
+        if (prefixes.has(p)) by_prefix.set(p, [...(by_prefix.get(p) ?? []), account]);
+      }
+    }
+    const decisions = items.map((i, idx) => {
+      if (first[idx].status === 'ok' || i.origin === 'user') {
+        return first[idx] as MappingDecision<PlanAccount>;
+      }
+      const p = equivalentPrefix(i.mapping_key, i.code);
+      return decideMappingAccount({
+        ...i,
+        account: plan.get(i.code) ?? null,
+        candidates: p ? by_prefix.get(p) ?? [] : [],
+      });
+    });
+    return { plan, decisions };
+  }
+
+  /**
+   * D7 (P1 = B) — the suspense account «Partidas por Clasificar» of one
+   * accounting entity, created on demand when missing:
+   * 1. an active postable liability account whose name means it (any code);
+   * 2. else 289590 (then 289580, 289570) under 2895 «Diversos» when that code
+   *    is free; 2895 is created under 28 when missing. A code already used
+   *    with another meaning is never reused.
+   * Returns null when the plan has no 28 grouping account to hang it from.
+   * `db` = the caller's client (the entry transaction when there is one).
+   */
+  async ensureSuspenseAccount(
+    db: any,
+    organization_id: number,
+    accounting_entity_id: number,
+  ): Promise<PlanAccount | null> {
+    const scope = {
+      organization_id,
+      OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
+    };
+    const liabilities = toPlanAccountMap(
+      await db.chart_of_accounts.findMany({
+        where: { ...scope, code: { startsWith: '28' } },
+        select: PLAN_ACCOUNT_SELECT,
+        orderBy: { accounting_entity_id: 'desc' },
+      }),
+      accounting_entity_id,
+    );
+    const meaning = {
+      code: SUSPENSE_ACCOUNT.code,
+      names: [SUSPENSE_ACCOUNT.name],
+      account_type: SUSPENSE_ACCOUNT.account_type,
+      nature: SUSPENSE_ACCOUNT.nature,
+    };
+    const existing = [...liabilities.values()]
+      .filter((a) => matchMeaning(meaning, a).ok)
+      .sort((a, b) => a.code.localeCompare(b.code))[0];
+    if (existing) return existing;
+
+    const group = liabilities.get(SUSPENSE_ACCOUNT.grandparent_code);
+    if (!group || group.accepts_entries) return null;
+    let parent = liabilities.get(SUSPENSE_ACCOUNT.parent_code) ?? null;
+    if (
+      parent &&
+      (parent.accepts_entries ||
+        !namesMatch([SUSPENSE_ACCOUNT.parent_name], parent.name))
+    ) {
+      return null;
+    }
+    const group_row = await db.chart_of_accounts.findFirst({
+      where: { id: group.id },
+      select: { id: true, level: true },
+    });
+    if (!parent) {
+      const created = await db.chart_of_accounts.create({
+        data: {
+          organization_id,
+          accounting_entity_id,
+          code: SUSPENSE_ACCOUNT.parent_code,
+          name: SUSPENSE_ACCOUNT.parent_name,
+          account_type: 'liability',
+          nature: 'credit',
+          parent_id: group.id,
+          level: (group_row?.level ?? 2) + 1,
+          is_active: true,
+          accepts_entries: false,
+        },
+        select: PLAN_ACCOUNT_SELECT,
+      });
+      parent = toPlanAccountMap([created], accounting_entity_id).get(created.code)!;
+    }
+    const parent_row = await db.chart_of_accounts.findFirst({
+      where: { id: parent.id },
+      select: { level: true },
+    });
+    for (const code of [SUSPENSE_ACCOUNT.code, ...SUSPENSE_ACCOUNT.alternative_codes]) {
+      if (liabilities.has(code)) continue; // Taken with another meaning.
+      const created = await db.chart_of_accounts.create({
+        data: {
+          organization_id,
+          accounting_entity_id,
+          code,
+          name: SUSPENSE_ACCOUNT.name,
+          account_type: 'liability',
+          nature: 'credit',
+          parent_id: parent.id,
+          level: (parent_row?.level ?? 3) + 1,
+          is_active: true,
+          accepts_entries: true,
+        },
+        select: PLAN_ACCOUNT_SELECT,
+      });
+      this.logger.warn(
+        `Created suspense account ${code} «${SUSPENSE_ACCOUNT.name}» for org=${organization_id} entity=${accounting_entity_id}`,
+      );
+      return toPlanAccountMap([created], accounting_entity_id).get(code)!;
+    }
+    return null;
+  }
+
+  /**
+   * List all mapping keys with the configured account, its origin and the
+   * decision of the single resolver (the same one the engine applies), so a
+   * row is green only when the engine posts to that account.
    * If prefix provided, filter by mapping_key starting with prefix.
    */
   async getMappings(
@@ -496,10 +878,18 @@ export class AccountMappingService {
       account_code: string;
       account_id?: number;
       description: string;
-      source: 'store' | 'organization' | 'default';
+      source: MappingSource;
+      origin: MappingOrigin;
       account_status: MappingAccountStatus;
-      /** Name of the account in the store's plan when it is `name_mismatch`. */
+      /** Name of the configured account in the plan (when it exists). */
       plan_account_name?: string;
+      /** Account the engine really uses when it differs (equivalent). */
+      effective_account_code?: string;
+      effective_account_id?: number;
+      effective_account_name?: string;
+      /** Plain-language reason when the row is not `ok`. */
+      reason_text?: string;
+      is_system_default: boolean;
     }>
   > {
     const base_client = this.prisma.withoutScope();
@@ -508,188 +898,92 @@ export class AccountMappingService {
       store_id,
     );
 
-    // Fetch org-level mappings only when they are the current fiscal source of
-    // truth. In fiscal STORE mode, store mappings fall back directly to
-    // defaults instead of inheriting stale org-level mappings.
-    const org_mappings = effective_store_id
-      ? []
-      : await base_client.accounting_account_mappings.findMany({
-          where: {
-            organization_id: org_id,
-            store_id: null,
-            is_active: true,
-            ...(prefix && { mapping_key: { startsWith: prefix } }),
-          },
-          include: { account: { select: MAPPED_ACCOUNT_SELECT } },
-        });
+    // Fiscal ORGANIZATION: organization rows. Fiscal STORE: that store's rows
+    // (store mappings fall back directly to the defaults, never to stale
+    // organization rows).
+    const rows = await base_client.accounting_account_mappings.findMany({
+      where: {
+        organization_id: org_id,
+        store_id: effective_store_id ?? null,
+        is_active: true,
+        ...(prefix && { mapping_key: { startsWith: prefix } }),
+      },
+      select: {
+        mapping_key: true,
+        origin: true,
+        account: { select: { id: true, code: true, name: true } },
+      },
+    });
+    const row_by_key = new Map(rows.map((r) => [r.mapping_key, r]));
 
-    // Fetch store-level mappings if store_id provided
-    let store_mappings: typeof org_mappings = [];
-    if (effective_store_id) {
-      store_mappings = await base_client.accounting_account_mappings.findMany({
-        where: {
-          organization_id: org_id,
-          store_id: effective_store_id,
-          is_active: true,
-          ...(prefix && { mapping_key: { startsWith: prefix } }),
-        },
-        include: { account: { select: MAPPED_ACCOUNT_SELECT } },
-      });
-    }
-
-    // Build org map
-    const org_map = new Map<string, ResolvedMappingAccount>();
-    for (const m of org_mappings) {
-      org_map.set(m.mapping_key, {
-        account_code: m.account.code,
-        account_id: m.account.id,
-        description: m.account.name,
-        account_status: mappingAccountStatus(m.account),
-      });
-    }
-
-    // Build store map
-    const store_map = new Map<string, ResolvedMappingAccount>();
-    for (const m of store_mappings) {
-      store_map.set(m.mapping_key, {
-        account_code: m.account.code,
-        account_id: m.account.id,
-        description: m.account.name,
-        account_status: mappingAccountStatus(m.account),
-      });
-    }
-
-    // Merge: iterate all default keys and resolve with cascade
     const all_keys = Object.keys(DEFAULT_ACCOUNT_MAPPINGS).filter(
       (key) => !prefix || key.startsWith(prefix),
     );
 
-    // Resolve account_id for the `default` cascade branch in a single query.
-    // Without this, `default` entries return `account_code` but no `account_id`,
-    // which breaks the frontend mapping selector (it binds by numeric id).
-    //
-    // We scope the lookup to the accounting_entity that the cascade would
-    // target if the user actually persisted a default value. This matches
-    // ORG vs STORE operating_scope behavior in `chart_of_accounts`.
-    const default_account_by_code = new Map<
-      string,
-      {
-        id: number;
-        name: string;
-        account_type: string;
-        nature: string;
-        is_active: boolean;
-        accepts_entries: boolean;
-      }
-    >();
+    let entity_id: number | null = null;
     try {
       const accountingEntity =
         await this.fiscalScopeService.resolveAccountingEntityForFiscal({
           organization_id: org_id,
           store_id: effective_store_id ?? null,
         });
-
-      const default_codes = Array.from(
-        new Set(all_keys.map((key) => DEFAULT_ACCOUNT_MAPPINGS[key].code)),
-      );
-
-      if (default_codes.length > 0) {
-        const default_accounts = await base_client.chart_of_accounts.findMany({
-          where: {
-            accounting_entity_id: accountingEntity.id,
-            code: { in: default_codes },
-          },
-          select: {
-            id: true,
-            code: true,
-            name: true,
-            account_type: true,
-            nature: true,
-            is_active: true,
-            accepts_entries: true,
-          },
-        });
-
-        for (const acc of default_accounts) {
-          default_account_by_code.set(acc.code, acc);
-        }
-      }
+      entity_id = accountingEntity?.id ?? null;
     } catch (err) {
-      // If accounting entity is not yet materialised (e.g. wizard still in
-      // progress before COA seed), fall back to undefined `account_id` on
-      // default entries — the frontend tolerates that.
+      // Accounting entity not materialised yet (wizard before the PUC seed):
+      // every row resolves against an empty plan (`missing`).
       this.logger.debug(
-        `Could not prefetch default chart_of_accounts ids for org=${org_id} store=${effective_store_id ?? 'org'}: ${(err as Error).message}`,
+        `Could not resolve accounting entity for org=${org_id} store=${effective_store_id ?? 'org'}: ${(err as Error).message}`,
       );
     }
 
-    // `is_system_default`: the row points at exactly the system default code.
-    // Seeded and migrated organisation rows carry the system code without
-    // the merchant having chosen it, so the fiscal wizard treats them as
-    // «follows the default» when proposing the industry accounts (r6 H2).
-    const followsSystemCode = (mapping_key: string, code: string) =>
-      DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code === code;
-
-    const result = all_keys.map((mapping_key) => {
-      // Store override takes priority
-      if (store_map.has(mapping_key)) {
-        const store_entry = store_map.get(mapping_key)!;
-        return {
-          mapping_key,
-          account_code: store_entry.account_code,
-          account_id: store_entry.account_id,
-          description: store_entry.description,
-          source: 'store' as const,
-          account_status: store_entry.account_status,
-          is_system_default: followsSystemCode(
+    const configured = all_keys.map((mapping_key) => {
+      const row = row_by_key.get(mapping_key);
+      return row
+        ? {
             mapping_key,
-            store_entry.account_code,
-          ),
-        };
-      }
-
-      // Then org base
-      if (org_map.has(mapping_key)) {
-        const org_entry = org_map.get(mapping_key)!;
-        return {
-          mapping_key,
-          account_code: org_entry.account_code,
-          account_id: org_entry.account_id,
-          description: org_entry.description,
-          source: 'organization' as const,
-          account_status: org_entry.account_status,
-          is_system_default: followsSystemCode(
+            code: row.account.code,
+            origin: (row.origin === 'system' ? 'system' : 'user') as MappingOrigin,
+            source: (effective_store_id ? 'store' : 'organization') as MappingSource,
+            description: row.account.name,
+          }
+        : {
             mapping_key,
-            org_entry.account_code,
-          ),
-        };
-      }
-
-      // Fallback to default — resolve account_id from prefetched map when the
-      // PUC code already exists in chart_of_accounts; otherwise leave it
-      // undefined (frontend will handle missing id).
-      const default_entry = DEFAULT_ACCOUNT_MAPPINGS[mapping_key];
-      const default_account = default_account_by_code.get(default_entry.code);
-      // H1 r10 — same guard as `resolveAccountLine`: a default code that
-      // means something else in this plan is not green.
-      const name_mismatch =
-        !!default_account &&
-        defaultAccountNameMismatch(default_entry.code, default_account);
-      return {
-        mapping_key,
-        account_code: default_entry.code,
-        account_id: default_account?.id,
-        description: default_entry.description,
-        source: 'default' as const,
-        account_status: name_mismatch
-          ? ('name_mismatch' as const)
-          : mappingAccountStatus(default_account),
-        ...(name_mismatch && { plan_account_name: default_account.name }),
-        is_system_default: true,
-      };
+            code: DEFAULT_ACCOUNT_MAPPINGS[mapping_key].code,
+            origin: 'system' as MappingOrigin,
+            source: 'default' as MappingSource,
+            description: DEFAULT_ACCOUNT_MAPPINGS[mapping_key].description,
+          };
     });
 
-    return result;
+    const { plan, decisions } = await this.decideManyInPlan(
+      org_id,
+      entity_id,
+      configured.map((c) => ({ mapping_key: c.mapping_key, code: c.code, origin: c.origin })),
+    );
+
+    return configured.map((c, i) => {
+      const account = plan.get(c.code) ?? null;
+      const decision = decisions[i];
+      const status = decisionStatus(decision);
+      return {
+        mapping_key: c.mapping_key,
+        account_code: c.code,
+        account_id: account?.id,
+        description: c.description,
+        source: c.source,
+        origin: c.origin,
+        account_status: status,
+        ...(account && { plan_account_name: account.name }),
+        ...(decision.status === 'equivalent' &&
+          decision.account && {
+            effective_account_code: decision.account.code,
+            effective_account_id: decision.account.id,
+            effective_account_name: decision.account.name,
+          }),
+        ...(decision.reason_text && { reason_text: decision.reason_text }),
+        is_system_default: DEFAULT_ACCOUNT_MAPPINGS[c.mapping_key]?.code === c.code,
+      };
+    });
   }
 
   /**
@@ -702,6 +996,8 @@ export class AccountMappingService {
     mapping_key: string,
     account_id: number,
     store_id?: number,
+    /** D4 — 'user' from the Mapeos selector; 'system' for wizard proposals. */
+    origin: MappingOrigin = 'user',
   ) {
     const effective_store_id = await this.resolveEffectiveMappingStoreId(
       org_id,
@@ -745,6 +1041,7 @@ export class AccountMappingService {
         where: { id: existing.id },
         data: {
           account_id: account_id,
+          origin,
           is_active: true,
           updated_at: new Date(),
         },
@@ -756,6 +1053,7 @@ export class AccountMappingService {
           store_id: effective_store_id ?? null,
           mapping_key: mapping_key,
           account_id: account_id,
+          origin,
         },
       });
     }
@@ -781,6 +1079,7 @@ export class AccountMappingService {
       id: number;
       code: string;
       name: string;
+      account_type?: string | null;
       is_active: boolean;
       accepts_entries: boolean;
     }> = await this.prisma.chart_of_accounts.findMany({
@@ -789,17 +1088,13 @@ export class AccountMappingService {
         id: true,
         code: true,
         name: true,
+        account_type: true,
         is_active: true,
         accepts_entries: true,
       },
     });
     const by_id = new Map(accounts.map((a) => [a.id, a]));
-    const conceptLabel = (key: string) => {
-      const def = DEFAULT_ACCOUNT_MAPPINGS[key];
-      if (!def) return key;
-      const { event } = splitMappingKey(key);
-      return `${MAPPING_EVENT_LABELS[event] ?? event} · ${def.description}`;
-    };
+    const conceptLabel = mappingConceptLabel;
 
     const problems: string[] = [];
     for (const m of mappings) {
@@ -817,6 +1112,19 @@ export class AccountMappingService {
         problems.push(
           `«${concept}»: la cuenta ${account.code} ${account.name} es de agrupación y no acepta movimientos`,
         );
+      } else {
+        // D6 — the merchant may pick any name, but the account must be of the
+        // accounting type the concept expects (revenue for a revenue concept…).
+        const expected = expectedMeaning(m.mapping_key, DEFAULT_ACCOUNT_MAPPINGS[m.mapping_key]?.code ?? '');
+        if (
+          expected &&
+          account.account_type &&
+          account.account_type !== expected.account_type
+        ) {
+          problems.push(
+            `«${concept}»: la cuenta ${account.code} ${account.name} es de tipo ${ACCOUNT_TYPE_LABELS[account.account_type] ?? account.account_type} y este concepto necesita una cuenta de ${ACCOUNT_TYPE_LABELS[expected.account_type]}`,
+          );
+        }
       }
     }
 
@@ -833,7 +1141,12 @@ export class AccountMappingService {
    */
   async bulkUpsertMappings(
     org_id: number,
-    mappings: Array<{ mapping_key: string; account_id: number }>,
+    mappings: Array<{
+      mapping_key: string;
+      account_id: number;
+      /** D4 — default 'user' (explicit choice); 'system' = wizard proposal. */
+      origin?: MappingOrigin;
+    }>,
     store_id?: number,
   ) {
     const effective_store_id = await this.resolveEffectiveMappingStoreId(
@@ -884,6 +1197,7 @@ export class AccountMappingService {
           where: { id: existing.id },
           data: {
             account_id: m.account_id,
+            origin: m.origin === 'system' ? 'system' : 'user',
             is_active: true,
             updated_at: new Date(),
           },
@@ -895,6 +1209,7 @@ export class AccountMappingService {
           store_id: effective_store_id ?? null,
           mapping_key: m.mapping_key,
           account_id: m.account_id,
+          origin: m.origin === 'system' ? 'system' : 'user',
         },
       });
     });

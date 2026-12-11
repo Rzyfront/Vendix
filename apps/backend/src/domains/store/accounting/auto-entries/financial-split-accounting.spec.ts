@@ -176,6 +176,10 @@ function harness() {
           id: Number(code),
           code,
           accounting_entity_id: 77,
+          // Active auxiliaries: postAutoEntry's structural check (S4) sends
+          // inactive or grouping accounts to the suspense account.
+          is_active: true,
+          accepts_entries: true,
         })),
       ),
     },
@@ -219,8 +223,15 @@ function harness() {
     }
   });
   const mapping = {
-    getMapping: jest.fn(async (_org, key) =>
-      codes[key] ? { account_code: codes[key] } : null,
+    // origin 'user': this suite pins the split arithmetic with its own short
+    // codes; the system-meaning check (S4) has its own spec.
+    resolveForPosting: jest.fn(async (_org, key) =>
+      codes[key] ? { account_code: codes[key], origin: 'user' } : null,
+    ),
+    resolve: jest.fn(async ({ mapping_key }: { mapping_key: string }) =>
+      codes[mapping_key]
+        ? { account_code: codes[mapping_key], configured_code: codes[mapping_key] }
+        : null,
     ),
   };
   const failure = {

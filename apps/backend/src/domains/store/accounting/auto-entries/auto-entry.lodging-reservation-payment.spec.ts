@@ -8,7 +8,7 @@ describe('AutoEntryService · pago en línea de una reserva hotelera (H6.6)', ()
 
   const build = () => {
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) =>
+      resolveForPosting: jest.fn(async (_o: number, key: string) =>
         CODES[key] ? { account_code: CODES[key], source: 'default' } : null,
       ),
     };
@@ -45,7 +45,7 @@ describe('AutoEntryService · pago en línea de una reserva hotelera (H6.6)', ()
     expect(dr).toMatchObject({ account_code: '1110', debit_amount: 225000, credit_amount: 0 });
     expect(cr).toMatchObject({ account_code: '2805', debit_amount: 0, credit_amount: 225000 });
     expect(arg.lines).toHaveLength(2);
-    expect(mapping.getMapping.mock.calls.map((call) => call[1])).toEqual([
+    expect(mapping.resolveForPosting.mock.calls.map((call) => call[1])).toEqual([
       'lodging.folio_payment.bank',
       'lodging.folio_payment.customer_advance',
     ]);

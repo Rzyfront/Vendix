@@ -45,7 +45,7 @@ export interface WithholdingLine {
   role: WithholdingRoleValue;
   /**
    * Mapping key (the `account_role` segment) Block C resolves via
-   * `AccountMappingService.getMapping(org, 'withholding.{role}.{type}_{suffix}')`.
+   * the mapping key `withholding.{role}.{type}_{suffix}` (resolver: validated by meaning when posting).
    * e.g. 'withholding.practiced.retefuente_payable',
    *      'withholding.suffered.reteiva_receivable'.
    */

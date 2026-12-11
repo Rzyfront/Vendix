@@ -1,0 +1,40 @@
+import { readFileSync, readdirSync, statSync } from 'fs';
+import { join } from 'path';
+
+/**
+ * S3 — no code may use a mapping code without the resolver: the old public
+ * `getMapping(` is gone and only `resolveForPosting` (engine lines, validated
+ * in createAutoEntry) or `resolve` (readers) exist. Spec files are exempt.
+ */
+describe('single account-mapping resolver (S3)', () => {
+  const SRC = join(__dirname, '../../../..');
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (name.endsWith('.ts') && !name.endsWith('.spec.ts')) files.push(full);
+    }
+  };
+  walk(SRC);
+
+  it('nobody calls getMapping( outside the resolver service', () => {
+    const offenders = files.filter((f) => /\.getMapping\(/.test(readFileSync(f, 'utf8')));
+    expect(offenders).toEqual([]);
+  });
+
+  it('resolveForPosting is only used to build engine lines that carry the mapping metadata', () => {
+    const users = files.filter((f) => /resolveForPosting\(/.test(readFileSync(f, 'utf8')));
+    expect(users.map((f) => f.replace(SRC, '')).sort()).toEqual([
+      '/domains/store/accounting/account-mappings/account-mapping.service.ts',
+      '/domains/store/accounting/auto-entries/accounting-events.listener.ts',
+      '/domains/store/accounting/auto-entries/auto-entry.service.ts',
+    ]);
+    for (const f of users.filter((u) => !u.endsWith('account-mapping.service.ts'))) {
+      const text = readFileSync(f, 'utf8');
+      const calls = text.split('resolveForPosting(').length - 1;
+      const tagged = (text.match(/mapping: \{ key: [a-z_]+, origin: [a-z_.]+\.origin \}/g) ?? []).length;
+      expect({ file: f.replace(SRC, ''), tagged: tagged >= calls }).toEqual({ file: f.replace(SRC, ''), tagged: true });
+    }
+  });
+});

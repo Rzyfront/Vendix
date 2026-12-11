@@ -7,7 +7,7 @@ import { MAPPING_EVENT_LABELS } from '../account-mappings/account-mapping.servic
 /**
  * C2 (cuentas-contables): every mapping key that AutoEntryService resolves
  * must exist in DEFAULT_ACCOUNT_MAPPINGS. A key without a default resolves to
- * null (`getMapping`), cannot be saved from Mapeos (ACC_MAPPING_002), and the
+ * null (`resolveForPosting`), cannot be saved from Mapeos (ACC_MAPPING_002), and the
  * entry is dropped with SKIPPED_MISSING_MAPPING — the flow silently leaves
  * the books. This pins the literal keys of the service against the catalog.
  *

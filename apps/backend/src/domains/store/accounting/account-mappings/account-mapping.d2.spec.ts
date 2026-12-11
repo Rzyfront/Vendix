@@ -32,8 +32,8 @@ describe('D.2 prepared disposition mappings without seed rows', () => {
       { requireFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
     );
     for (const [key, code] of Object.entries(expected)) {
-      await expect(service.getMapping(2, key, 4)).resolves.toEqual({
-        account_code: code, source: 'default',
+      await expect(service.resolveForPosting(2, key, 4)).resolves.toEqual({
+        account_code: code, source: 'default', origin: 'system',
       });
     }
     expect(base.accounting_account_mappings.findFirst).toHaveBeenCalledTimes(3);

@@ -2661,11 +2661,11 @@ export function createAccountingTools(
           args?.store_id !== undefined
             ? toPositiveInt(args.store_id) ?? undefined
             : (context.store_id ?? undefined);
-        const current = await deps.accountMappingService.getMapping(
-          context.organization_id,
+        const current = await deps.accountMappingService.resolve({
+          organization_id: context.organization_id,
           mapping_key,
           store_id,
-        );
+        });
         if (!current) {
           return writePreviewError(
             `Mapeo ${mapping_key}`,
@@ -2683,7 +2683,7 @@ export function createAccountingTools(
             {
               field: mapping_key,
               label: `Cuenta efectiva (${current.source} → ${scope})`,
-              from: `${current.account_code} (origen: ${current.source})`,
+              from: `${current.configured_code} (origen: ${current.source})`,
               to: `${account.code} ${account.name} (${scope})`,
             },
           ],
@@ -2728,11 +2728,11 @@ export function createAccountingTools(
           args?.store_id !== undefined
             ? toPositiveInt(args.store_id) ?? undefined
             : (context.store_id ?? undefined);
-        const current = await deps.accountMappingService.getMapping(
-          context.organization_id,
+        const current = await deps.accountMappingService.resolve({
+          organization_id: context.organization_id,
           mapping_key,
           store_id,
-        );
+        });
         if (!current) {
           return {
             error: `La clave "${mapping_key}" no existe en el catálogo. No se cambió nada.`,
@@ -2750,7 +2750,7 @@ export function createAccountingTools(
             accounting_entity: entity,
             updated: {
               mapping_key,
-              previous_account_code: current.account_code,
+              previous_account_code: current.configured_code,
               previous_source: current.source,
               account_code: account.code,
               account_name: account.name,

@@ -8,7 +8,16 @@ import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
-import { defaultAccountNameMismatch } from '../../../../common/services/data/default-account-mappings.data';
+import {
+  MappingOrigin,
+  decideMappingAccount,
+} from '../account-mappings/account-mapping-resolver';
+import {
+  mappingConceptLabel,
+  PLAN_ACCOUNT_SELECT,
+  toPlanAccountMap,
+} from '../account-mappings/account-mapping.service';
+import { structuralMismatch, meaningMismatchText } from '../../../../common/services/data/system-account-meanings.data';
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
@@ -137,11 +146,13 @@ export interface AutoEntryLine {
   /** FV6 fix1 (P-FV6.2 = A): centro de costo opcional de la línea. */
   cost_center_id?: number | null;
   /**
-   * H1 r10 — set by `resolveAccountLine` when the code is the SYSTEM default
-   * of this mapping key (no store/organization row). `postAutoEntry` checks
-   * it against `DEFAULT_ACCOUNT_NAME_GUARD` before posting.
+   * D3/S4 — set on every line whose code comes from a mapping key (through
+   * `AccountMappingService.resolveForPosting`). `postAutoEntry` runs the
+   * single resolver decision on it before posting: a system code that does
+   * not mean the concept in this plan goes to its single equivalent or to the
+   * suspense account «Partidas por Clasificar» with a notice (P1 = B).
    */
-  default_mapping_key?: string;
+  mapping?: { key: string; origin: MappingOrigin };
 }
 
 /**
@@ -494,7 +505,7 @@ export class AutoEntryService {
     store_id?: number,
     third_party?: AutoEntryThirdParty,
   ): Promise<AutoEntryLine | null> {
-    const mapping = await this.account_mapping_service.getMapping(
+    const mapping = await this.account_mapping_service.resolveForPosting(
       org_id,
       mapping_key,
       store_id,
@@ -506,7 +517,7 @@ export class AutoEntryService {
       debit_amount,
       credit_amount,
       ...(third_party && { third_party }),
-      ...(mapping.source === 'default' && { default_mapping_key: mapping_key }),
+      mapping: { key: mapping_key, origin: mapping.origin },
     };
   }
 
@@ -702,9 +713,9 @@ export class AutoEntryService {
    *      cuenta del RETENEDOR (2365/2367/2368). Aplicada a `suffered` debitaba
    *      un pasivo por una retención que nos practican, que es un ACTIVO
    *      (anticipo de impuesto, 1355xx). La sufrida va siempre por el mapping.
-   *   2. ELSE fall back to the dual-source mapping via
-   *      `AccountMappingService.getMapping(org, line.account_role, store_id)`,
-   *      which resolves store override → org base → DEFAULT_ACCOUNT_MAPPINGS.
+   *   2. ELSE fall back to the mapping of its role (`resolveAccountLine`):
+   *      store override → org base → DEFAULT_ACCOUNT_MAPPINGS, validated by
+   *      meaning in `postAutoEntry` (equivalent or suspense, never foreign).
    *
    * Side:
    *   - practiced (retenedor) → liability credit (2365/2367/2368) → `side='credit'`
@@ -790,19 +801,19 @@ export class AutoEntryService {
         }
       }
 
-      // 2. Fallback to the dual-source mapping key (default leaf or override).
+      // 2. Fallback to the mapping key of its role (r11 H1: through the
+      //    resolver, so a system code with another meaning in this plan is
+      //    validated in `postAutoEntry` like any other mapping line).
       if (!account_code) {
-        const mapping = await this.account_mapping_service.getMapping(
+        const line = await this.resolveAccountLine(
           organization_id,
           item.account_role,
+          desc,
+          side === 'debit' ? amount : 0,
+          side === 'credit' ? amount : 0,
           store_id,
         );
-        account_code = mapping?.account_code ?? null;
-      }
-
-      if (!account_code) {
-        // No resolvable account: skip the line (createAutoEntry would reject it).
-        out.push(null);
+        out.push(line);
         continue;
       }
 
@@ -1346,12 +1357,16 @@ export class AutoEntryService {
         ? { debit_amount: 0, credit_amount: value }
         : { debit_amount: value, credit_amount: 0 };
 
-    const default_mapping = await this.account_mapping_service.getMapping(
+    const default_mapping = await this.account_mapping_service.resolveForPosting(
       organization_id,
       default_mapping_key,
       store_id,
     );
     const default_account = default_mapping?.account_code ?? null;
+    // S4 — the default bucket is a mapping line: validated in postAutoEntry.
+    const default_meta = default_mapping
+      ? { mapping: { key: default_mapping_key, origin: default_mapping.origin } }
+      : {};
 
     // Línea única por el total — el comportamiento histórico exacto, incluida
     // la línea en cero (que NO se filtra: `postAutoEntry` sólo descarta nulls, y
@@ -1362,6 +1377,7 @@ export class AutoEntryService {
             account_code: default_account,
             description: label,
             ...amounts(revenue_total),
+            ...default_meta,
           }
         : null,
     ];
@@ -1454,6 +1470,7 @@ export class AutoEntryService {
       account_code: code,
       description: code === default_account ? label : `${label} (${code})`,
       ...amounts(cents / 100),
+      ...(code === default_account ? default_meta : {}),
     });
 
     // r5 H1 — ancla parcial (un tramo del pago): cada grupo, el default
@@ -1893,61 +1910,124 @@ export class AutoEntryService {
       );
     }
 
-    // Resolve account codes to IDs
-    const account_codes = valid_lines.map((l) => l.account_code);
-    const accounts = await db.chart_of_accounts.findMany({
-      where: {
+    // Resolve account codes to IDs (with the parent name: short PUC
+    // subaccount names such as «Nacionales» only mean something under it).
+    const loadAccounts = async (codes: string[]) =>
+      toPlanAccountMap(
+        await db.chart_of_accounts.findMany({
+          where: {
+            organization_id,
+            OR: [
+              { accounting_entity_id: accounting_entity.id },
+              { accounting_entity_id: null },
+            ],
+            code: { in: codes },
+          },
+          select: PLAN_ACCOUNT_SELECT,
+          orderBy: { accounting_entity_id: 'desc' },
+        }),
+        accounting_entity.id,
+      );
+    const account_map: Map<string, any> = await loadAccounts(
+      valid_lines.map((l) => l.account_code),
+    );
+
+    // D3/S4 + P1 = B — single resolver decision on every mapping line (and the
+    // structural check on every other line): a system code that does not mean
+    // the concept in this plan uses the plan's single equivalent; otherwise,
+    // and for any account that cannot take movements (grouping, inactive) or a
+    // mapping code missing from the plan, the line goes to the suspense
+    // account «Partidas por Clasificar» and a notice says which flow, which
+    // key, why, and how to reclassify. Never posted silently to a foreign or
+    // grouping account; the entry always posts.
+    const account_notices: Parameters<
+      AccountingEntryFailureService['recordSkip']
+    >[0][] = [];
+    for (let i = 0; i < valid_lines.length; i++) {
+      const line = valid_lines[i];
+      const account = account_map.get(line.account_code) ?? null;
+      let reason_text: string | null = null;
+      if (line.mapping) {
+        const quick = decideMappingAccount({
+          mapping_key: line.mapping.key,
+          code: line.account_code,
+          origin: line.mapping.origin,
+          account,
+        });
+        if (quick.status === 'ok') continue;
+        const decision =
+          line.mapping.origin === 'system'
+            ? await this.account_mapping_service.decideInPlan(
+                organization_id,
+                accounting_entity.id,
+                line.mapping.key,
+                line.account_code,
+                'system',
+              )
+            : quick;
+        if (decision.status === 'ok') continue;
+        if (decision.status === 'equivalent' && decision.account) {
+          account_map.set(decision.account.code, decision.account);
+          valid_lines[i] = { ...line, account_code: decision.account.code };
+          // One informative row per key (source_id 0): deduplicated.
+          account_notices.push({
+            organization_id,
+            store_id,
+            source_type: `${line.mapping.key}.equivalent`.slice(0, 50),
+            source_id: 0,
+            cause: 'DETECTED_DEFAULT_EQUIVALENT',
+            detail:
+              `«${mappingConceptLabel(line.mapping.key)}» (clave ${line.mapping.key}): ` +
+              `${decision.reason_text}. Se usa ${decision.account.code} «${decision.account.name}», ` +
+              `la cuenta equivalente de tu plan. Puedes confirmarla o cambiarla en Mapeos.`,
+          });
+          continue;
+        }
+        reason_text = decision.reason_text ?? 'la cuenta configurada no es válida';
+      } else if (account) {
+        const reason = structuralMismatch(account);
+        if (!reason) continue;
+        reason_text = meaningMismatchText(reason, line.account_code, account);
+      } else {
+        continue; // Missing non-mapping account: the error path below.
+      }
+
+      const suspense = await this.account_mapping_service.ensureSuspenseAccount(
+        db,
         organization_id,
-        OR: [
-          { accounting_entity_id: accounting_entity.id },
-          { accounting_entity_id: null },
-        ],
-        code: { in: account_codes },
-      },
-      orderBy: { accounting_entity_id: 'desc' },
-    });
-
-    const account_map = new Map<string, any>();
-    for (const account of accounts as any[]) {
-      const current = account_map.get(account.code);
-      if (!current || account.accounting_entity_id === accounting_entity.id) {
-        account_map.set(account.code, account);
+        accounting_entity.id,
+      );
+      const concept = line.mapping
+        ? `«${mappingConceptLabel(line.mapping.key)}» (clave ${line.mapping.key})`
+        : `la línea «${line.description ?? line.account_code}»`;
+      if (!suspense) {
+        const detail =
+          `Asiento ${source_type} #${source_id ?? '?'} · ${concept}: ${reason_text}. ` +
+          `No se pudo crear la cuenta transitoria «Partidas por Clasificar» en este plan ` +
+          `(falta la cuenta 28 Otros pasivos); elige la subcuenta correcta en Mapeos y reintenta.`;
+        this.logger.error(detail);
+        throw new Error(detail);
       }
-    }
-
-    // H1 r10 — a SYSTEM default code that means something else in this plan
-    // (imported 2650: 510568 = ARP, 529505 = Comisiones…) is treated as not
-    // found: same throw as a missing account below, so the event lands in the
-    // failures tray with its retry instead of posting to the wrong account.
-    // Rows the merchant chose (store/organization) are never checked.
-    for (const line of valid_lines) {
-      if (!line.default_mapping_key) continue;
-      const account = account_map.get(line.account_code);
-      if (!account || !defaultAccountNameMismatch(line.account_code, account)) {
-        continue;
-      }
-      const detail =
-        `La clave ${line.default_mapping_key} usa por defecto la cuenta ${line.account_code}, ` +
-        `pero en tu plan de cuentas esa cuenta se llama «${account.name}». ` +
-        `El asiento no se registró para no contabilizar en una cuenta ajena; ` +
-        `elige la subcuenta correcta en Mapeos.`;
-      await this.entry_failure_service.recordSkip({
+      account_map.set(suspense.code, suspense);
+      valid_lines[i] = { ...line, account_code: suspense.code };
+      const amount = Number(line.debit_amount) || Number(line.credit_amount);
+      account_notices.push({
         organization_id,
         store_id,
-        source_type: `${line.default_mapping_key}.name_mismatch`.slice(0, 50),
+        source_type: `${line.mapping?.key ?? source_type}.suspense`.slice(0, 50),
         source_id,
-        cause: 'DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH',
-        detail,
-        event_payload: event_data,
+        cause: 'DETECTED_ACCOUNT_SUSPENSE',
+        detail:
+          `Asiento ${source_type} #${source_id ?? '?'} · ${concept}: ${reason_text}. ` +
+          `Los ${amount.toFixed(2)} de «${line.description ?? ''}» se registraron en ` +
+          `${suspense.code} «${suspense.name}». Para reclasificar: elige la subcuenta correcta ` +
+          `en Contabilidad → Configuración → Mapeos (los siguientes asientos ya la usarán) y ` +
+          `traslada este saldo con un asiento manual de ${suspense.code} a esa cuenta.`,
       });
-      this.logger.error(
-        `Default account '${line.account_code}' of ${line.default_mapping_key} is '${account.name}' in this plan; auto-entry ${source_type}#${source_id} not posted`,
-      );
-      throw new Error(detail);
     }
 
     // Validate all account codes exist
-    for (const code of account_codes) {
+    for (const code of valid_lines.map((l) => l.account_code)) {
       if (!account_map.has(code)) {
         this.logger.error(
           `Account code '${code}' not found for auto-entry ${source_type}#${source_id}`,
@@ -2210,6 +2290,15 @@ export class AutoEntryService {
     const entry = transaction
       ? await writeEntry(transaction)
       : await this.prisma.$transaction(writeEntry);
+
+    // Notices of lines sent to the equivalent or the suspense account: only
+    // once the entry exists (best-effort, never throws).
+    for (const notice of account_notices) {
+      await this.entry_failure_service.recordSkip({
+        ...notice,
+        detail: `${notice.detail} Asiento ${entry_number}.`,
+      });
+    }
 
     this.logger.log(
       `Auto journal entry created: ${entry_number} for ${source_type}#${source_id} ` +
@@ -3186,13 +3275,14 @@ export class AutoEntryService {
     // total acreditado incluye la propina (pasivo, fuera de la factura) y se
     // infla con el DR 4175 del descuento (la factura va neta). Ni el monto del
     // pago (trae propina) ni total_credit sirven solos.
+    // Reader: the account the engine posted to for each key (resolver).
     const codeOf = async (key: string) =>
       (
-        await this.account_mapping_service.getMapping(
-          params.organization_id,
-          key,
-          params.store_id,
-        )
+        await this.account_mapping_service.resolve({
+          organization_id: params.organization_id,
+          mapping_key: key,
+          store_id: params.store_id,
+        })
       )?.account_code ?? null;
     const [tip_code, ...discount_codes] = await Promise.all([
       codeOf('payment.received.tip_payable'),
@@ -8672,13 +8762,6 @@ export class AutoEntryService {
     accounting_entity_id?: number,
   ): Promise<number> {
     try {
-      const mapping = await this.account_mapping_service.getMapping(
-        org_id,
-        mapping_key,
-        store_id,
-      );
-      if (!mapping) return Number.POSITIVE_INFINITY;
-
       const base = this.prisma.withoutScope();
 
       const entity = accounting_entity_id
@@ -8695,6 +8778,17 @@ export class AutoEntryService {
             store_id,
           });
       if (!entity) return Number.POSITIVE_INFINITY;
+
+      // Reader through the resolver: the provision account the engine really
+      // posts to in this entity (null = suspense → degrade to the full drain).
+      const resolved = await this.account_mapping_service.resolve({
+        organization_id: org_id,
+        mapping_key,
+        store_id,
+        accounting_entity_id: entity.id,
+      });
+      if (!resolved?.account_code) return Number.POSITIVE_INFINITY;
+      const mapping = { account_code: resolved.account_code };
 
       // The balance is read over the mapped account AND its 4-digit grouping
       // (e.g. 251005 + 2510): provisions credited to the grouping before the
@@ -9702,14 +9796,29 @@ export class AutoEntryService {
 
     if (!shipped_entry || !received_entry) return null;
 
-    const receivableMapping = await this.account_mapping_service.getMapping(
-      data.organization_id,
-      'intercompany_transfer.shipped.receivable',
-      data.from_store_id,
-    );
-    if (!receivableMapping) {
+    // The receivable account the shipped entry really used (resolver: the
+    // configured account, its equivalent, or the suspense account).
+    const receivableResolved = await this.account_mapping_service.resolve({
+      organization_id: data.organization_id,
+      mapping_key: 'intercompany_transfer.shipped.receivable',
+      store_id: data.from_store_id,
+      accounting_entity_id: shipped_entry.accounting_entity_id,
+    });
+    if (!receivableResolved) {
       throw new Error('Missing intercompany receivable mapping');
     }
+    const receivableMapping = {
+      account_code:
+        receivableResolved.account_code ??
+        (
+          await this.account_mapping_service.ensureSuspenseAccount(
+            this.prisma.withoutScope(),
+            data.organization_id,
+            shipped_entry.accounting_entity_id,
+          )
+        )?.code ??
+        receivableResolved.configured_code,
+    };
 
     const receivableAccount = await this.prisma
       .withoutScope()
@@ -10129,16 +10238,18 @@ export class AutoEntryService {
         // La liquidación normal postea DR 240802 (generado) y CR 240804
         // (descontable); resolvemos ambos códigos vía la mapping-key y sumamos
         // el lado correspondiente de las líneas que caen en esas cuentas.
-        const gen_mapping = await this.account_mapping_service.getMapping(
-          data.organization_id,
-          'vat.declaration.settled.iva_generated',
-          data.store_id,
-        );
-        const ded_mapping = await this.account_mapping_service.getMapping(
-          data.organization_id,
-          'vat.declaration.settled.iva_deductible',
-          data.store_id,
-        );
+        const gen_mapping = await this.account_mapping_service.resolve({
+          organization_id: data.organization_id,
+          mapping_key: 'vat.declaration.settled.iva_generated',
+          store_id: data.store_id,
+          accounting_entity_id: accounting_entity.id,
+        });
+        const ded_mapping = await this.account_mapping_service.resolve({
+          organization_id: data.organization_id,
+          mapping_key: 'vat.declaration.settled.iva_deductible',
+          store_id: data.store_id,
+          accounting_entity_id: accounting_entity.id,
+        });
         const gen_code = gen_mapping?.account_code;
         const ded_code = ded_mapping?.account_code;
 

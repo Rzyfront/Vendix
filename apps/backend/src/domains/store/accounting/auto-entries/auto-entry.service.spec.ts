@@ -171,7 +171,7 @@ describe('AutoEntryService credit note reversal', () => {
       ...overrides.prisma,
     };
     const accountMapping = {
-      getMapping: jest.fn(
+      resolveForPosting: jest.fn(
         async (_org: number, mapping_key: string) =>
           MAPPING_CODES[mapping_key]
             ? { account_code: MAPPING_CODES[mapping_key], source: 'default' }
@@ -357,9 +357,18 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
       }),
     };
     const accountMapping = {
-      getMapping: jest.fn(async (_org: number, mapping_key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, mapping_key: string) =>
         VAT_MAPPING_CODES[mapping_key]
           ? { account_code: VAT_MAPPING_CODES[mapping_key], source: 'default' }
+          : null,
+      ),
+      resolve: jest.fn(async ({ mapping_key }: { mapping_key: string }) =>
+        VAT_MAPPING_CODES[mapping_key]
+          ? {
+              account_code: VAT_MAPPING_CODES[mapping_key],
+              configured_code: VAT_MAPPING_CODES[mapping_key],
+              source: 'default',
+            }
           : null,
       ),
     };
@@ -571,7 +580,7 @@ describe('AutoEntryService purchase_order.received — flete asumido (C.6)', () 
 
   const build = (codes: Record<string, string> = MAPPING_CODES) => {
     const accountMapping = {
-      getMapping: jest.fn(async (_org: number, key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
         codes[key] ? { account_code: codes[key], source: 'default' } : null,
       ),
     };
@@ -697,11 +706,11 @@ describe('AutoEntryService.onPurchaseVatContributionRecognized', () => {
       purchase_vat_contributions: { findFirst, updateMany },
       accounting_entries: { findFirst: findJournal },
     })) };
-    const getMapping = jest.fn();
+    const resolveForPosting = jest.fn();
     const recordSkip = jest.fn().mockResolvedValue(undefined);
     const recordFailure = jest.fn().mockResolvedValue(undefined);
     const service = new AutoEntryService(
-      prisma as any, { getMapping } as any, {} as any, {} as any,
+      prisma as any, { resolveForPosting } as any, {} as any, {} as any,
       { recordFailure, recordSkip } as any,
     );
     const resolve = jest.spyOn(service as any, 'resolveAccountLine').mockImplementation(
@@ -711,7 +720,7 @@ describe('AutoEntryService.onPurchaseVatContributionRecognized', () => {
       }),
     );
     const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 501, status: 'posted' } as any);
-    return { service, prisma, findFirst, findJournal, updateMany, getMapping, recordSkip, recordFailure, resolve, create };
+    return { service, prisma, findFirst, findJournal, updateMany, resolveForPosting, recordSkip, recordFailure, resolve, create };
   };
 
   it('uses persisted contribution amount and supplier identity for a balanced IVA-only entry', async () => {
@@ -742,10 +751,10 @@ describe('AutoEntryService.onPurchaseVatContributionRecognized', () => {
   });
 
   it('rejects missing or foreign contribution before resolving mappings or creating a JE', async () => {
-    const { service, getMapping, resolve, create, findFirst } = build(null);
+    const { service, resolveForPosting, resolve, create, findFirst } = build(null);
     await expect(service.onPurchaseVatContributionRecognized(data)).rejects.toThrow(/not found/);
     expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 88, organization_id: 6, accounting_entity_id: 25, store_id: 10 } }));
-    expect(getMapping).not.toHaveBeenCalled();
+    expect(resolveForPosting).not.toHaveBeenCalled();
     expect(resolve).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
   });
@@ -880,7 +889,7 @@ describe('AutoEntryService postAutoEntry — omisiones instrumentadas (C.9)', ()
         fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
         ...overrides.prisma,
       } as any,
-      { getMapping: jest.fn().mockResolvedValue(null) } as any,
+      { resolveForPosting: jest.fn().mockResolvedValue(null) } as any,
       { resolveAccountingEntityForFiscal: jest.fn() } as any,
       {
         isAreaEnabled: jest.fn().mockResolvedValue(true),

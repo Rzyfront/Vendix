@@ -15,7 +15,7 @@ describe('AutoEntryService.onPaymentReceived — route collection (S11)', () => 
     };
     // account_code === mapping key, so assertions read by key.
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) => ({ account_code: key, source: 'default' })),
+      resolveForPosting: jest.fn(async (_o: number, key: string) => ({ account_code: key, source: 'default' })),
     };
     const service = new AutoEntryService(
       prisma as any,

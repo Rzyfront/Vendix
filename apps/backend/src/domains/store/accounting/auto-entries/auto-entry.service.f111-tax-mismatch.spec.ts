@@ -36,7 +36,7 @@ describe('AutoEntryService · resolveTaxLines compuerta F-111', () => {
     // bajo prueba (eso ya lo cubre account-mapping.service.spec.ts) y así
     // ninguna línea del asiento se cae por mapping ausente.
     const accountMapping = {
-      getMapping: jest
+      resolveForPosting: jest
         .fn()
         .mockResolvedValue({ account_code: 'X-TEST', source: 'default' }),
       ...overrides.accountMapping,

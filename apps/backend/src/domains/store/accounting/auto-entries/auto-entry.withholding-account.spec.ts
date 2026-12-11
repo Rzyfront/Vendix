@@ -21,7 +21,7 @@ describe('AutoEntryService.onWithholdingApplied · cuenta de la retención (C2)'
       }),
     };
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) => {
+      resolveForPosting: jest.fn(async (_o: number, key: string) => {
         const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
         return code ? { account_code: code, source: 'default' } : null;
       }),
@@ -134,7 +134,7 @@ describe('AutoEntryService.onWithholdingApplied · cuenta del concepto por entid
     const service = new AutoEntryService(
       { chart_of_accounts, withoutScope: () => ({ chart_of_accounts }) } as any,
       {
-        getMapping: jest.fn(async (_o: number, key: string) => {
+        resolveForPosting: jest.fn(async (_o: number, key: string) => {
           const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
           return code ? { account_code: code, source: 'default' } : null;
         }),
@@ -190,7 +190,7 @@ describe('AutoEntryService.onWithholdingApplied · la cuenta del concepto respet
     const service = new AutoEntryService(
       { chart_of_accounts, withoutScope: () => ({ chart_of_accounts }) } as any,
       {
-        getMapping: jest.fn(async (_o: number, key: string) => {
+        resolveForPosting: jest.fn(async (_o: number, key: string) => {
           const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
           return code ? { account_code: code, source: 'default' } : null;
         }),
