@@ -105,14 +105,48 @@ describe('FiscalStatusService · paso Mapeos contables (r5 H1)', () => {
     expect(derive(result).has('accounting_mappings')).toBe(false);
   });
 
-  it('con filas guardadas en el ámbito → cumplido, como antes', async () => {
+  /**
+   * r8 H8 — Como contador, quiero que el paso no salga «completo» por haber
+   * guardado una fila mientras otros conceptos van a Partidas por Clasificar.
+   */
+  it('r8 H8: una fila guardada no completa el paso si hay conceptos a la transitoria', async () => {
     const result = await read({
       plan: [],
       rows: [
-        { mapping_key: 'invoice.validated.revenue', origin: 'user', account: { code: '413505' } },
+        { mapping_key: 'invoice.validated.revenue', store_id: null, origin: 'user', account: { code: '413505' } },
       ],
     });
     expect(result.total).toBe(1);
+    expect(result.suspense_keys.length).toBeGreaterThan(0);
+    expect(result.complete).toBe(false);
+  });
+
+  it('r8 H8: con tienda lee la fila de la tienda y la de la organización, la tienda primero', async () => {
+    const key = 'invoice.validated.revenue';
+    const client = {
+      accounting_account_mappings: {
+        findMany: jest.fn().mockResolvedValue([
+          // Organization row on a grouping (would go to suspense)…
+          { mapping_key: key, store_id: null, origin: 'user', account: { code: '4135' } },
+          // …overridden by the store with a valid auxiliary.
+          { mapping_key: key, store_id: 9, origin: 'user', account: { code: '413505' } },
+        ]),
+      },
+      chart_of_accounts: {
+        findMany: jest.fn(async ({ where }: Row) => vendixPlan().filter((a) => matchesWhere(a, where))),
+      },
+    };
+    const service = new FiscalStatusService(
+      { withoutScope: () => client } as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+    const result = await (service as any).readAccountingMappings(client, ORG, 9, ENTITY);
+    expect(client.accounting_account_mappings.findMany.mock.calls[0][0].where).toMatchObject({
+      OR: [{ store_id: 9 }, { store_id: null }],
+    });
+    expect(result.suspense_keys).not.toContain(key);
     expect(result.complete).toBe(true);
   });
 });
