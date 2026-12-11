@@ -32,7 +32,6 @@ import { scaleBreakdownToTotal } from 'src/common/interfaces/tax-breakdown.inter
 import {
   assertEntityAccountCode,
   matchesEntityRule,
-  resolveEntityAccountCode,
   withholdingConceptAccountRule,
 } from '../accounting/shared/entity-account-code';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from 'src/common/services/data/default-account-mappings.data';
@@ -158,17 +157,13 @@ export class WithholdingTaxService {
         applies_to as keyof typeof RETEFUENTE_ACCOUNT_BY_APPLIES_TO
       ];
     if (!default_code) return { code: null };
-    const usable = await resolveEntityAccountCode(
-      this.prisma,
-      organization_id,
-      default_code,
-      rule,
-    );
-    if (!usable) return { code: null };
+    // r2 H3: missing, inactive or grouping is just another mismatch: the
+    // equivalent search and the notice run the same way as for a foreign
+    // meaning (never a silent empty account).
     return this.systemWithholdingAccount(
       organization_id,
       accounting_entity_id,
-      usable,
+      default_code,
       rule,
     );
   }
@@ -204,7 +199,13 @@ export class WithholdingTaxService {
     });
     const account = row ? { ...row, parent_name: row.parent?.name ?? null } : null;
     const match = matchSystemAccount(code, account);
-    if (match.ok) return { code };
+    if (match.ok && matchesEntityRule(code, rule)) return { code };
+    const reason = match.ok ? 'unknown_code' : match.reason;
+    const why = meaningMismatchText(reason, code, account);
+    const structural = reason === 'missing' || reason === 'inactive' || reason === 'not_postable';
+    const lead = structural
+      ? `La cuenta del sistema ${code} no se puede usar en tu plan (${why})`
+      : `La cuenta del sistema ${code} no corresponde en tu plan (${why})`;
     const meaning = SYSTEM_ACCOUNT_MEANINGS[code];
     const candidates = meaning
       ? (
@@ -220,12 +221,12 @@ export class WithholdingTaxService {
     if (equivalent && matchesEntityRule(equivalent.code, rule)) {
       return {
         code: equivalent.code,
-        notice: `La cuenta del sistema ${code} no corresponde en tu plan (${meaningMismatchText(match.reason, code, account)}); se usó ${equivalent.code} «${equivalent.name}», su equivalente.`,
+        notice: `${lead}; se usó ${equivalent.code} «${equivalent.name}», su equivalente.`,
       };
     }
     return {
       code: null,
-      notice: `La cuenta del sistema ${code} no corresponde en tu plan (${meaningMismatchText(match.reason, code, account)}); este concepto usará el mapeo de retención de su tipo (revisa Mapeos).`,
+      notice: `${lead}; este concepto usará el mapeo de retención de su tipo (revisa Mapeos).`,
     };
   }
 

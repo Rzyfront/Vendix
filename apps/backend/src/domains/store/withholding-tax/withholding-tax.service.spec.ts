@@ -556,6 +556,57 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       });
     });
 
+    /**
+     * r2 H3 — Como contador cuyo plan no tiene la auxiliar del sistema
+     * (236520), al crear un concepto de servicios sin cuenta quiero que se
+     * busque su equivalente y que el modal me diga qué pasó, igual que cuando
+     * el número existe con otro significado.
+     */
+    const without236520 = async (run: () => Promise<void>) => {
+      const findFirst = mock_prisma.chart_of_accounts.findFirst;
+      const original = findFirst.getMockImplementation()!;
+      findFirst.mockImplementation(async (args: any) =>
+        args.where.code === '236520' ? null : original(args),
+      );
+      try {
+        await run();
+      } finally {
+        findFirst.mockImplementation(original);
+      }
+    };
+    const createService = async (code: string) => {
+      const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      const result: any = await inContext(() =>
+        service.createConcept({ code, name: 'S', rate: 4, applies_to: 'service' } as any),
+      );
+      return { data: create.mock.calls[0][0].data, result };
+    };
+
+    it('r2 H3: la auxiliar del sistema no existe y hay una equivalente: la guarda y avisa', async () => {
+      await without236520(async () => {
+        mock_prisma.chart_of_accounts.findMany.mockResolvedValueOnce([
+          { code: '236525', name: 'Servicios', is_active: true, accepts_entries: true },
+        ]);
+        const { data, result } = await createService('RF-S3');
+        expect(data.account_code).toBe('236525');
+        expect(result.account_notice).toBe(
+          'La cuenta del sistema 236520 no se puede usar en tu plan (la cuenta 236520 no existe en tu plan de cuentas); se usó 236525 «Servicios», su equivalente.',
+        );
+      });
+    });
+
+    it('r2 H3: la auxiliar del sistema no existe y no hay equivalente: queda sin cuenta y avisa', async () => {
+      await without236520(async () => {
+        const { data, result } = await createService('RF-S4');
+        expect(data.account_code).toBeNull();
+        expect(result.account_notice).toBe(
+          'La cuenta del sistema 236520 no se puede usar en tu plan (la cuenta 236520 no existe en tu plan de cuentas); este concepto usará el mapeo de retención de su tipo (revisa Mapeos).',
+        );
+      });
+    });
+
     it('plan de Vendix: guarda la auxiliar del sistema sin aviso', async () => {
       const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
       (mock_prisma.withholding_concepts as any).create = create;
