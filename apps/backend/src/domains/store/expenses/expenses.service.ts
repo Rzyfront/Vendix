@@ -13,6 +13,7 @@ import { CreateExpenseCategoryDto } from './dto/create-category.dto';
 import { UpdateExpenseCategoryDto } from './dto/update-category.dto';
 import {
   assertEntityAccountCode,
+  assertOrganizationWideAccountCode,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
 } from '../accounting/shared/entity-account-code';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -468,6 +469,14 @@ export class ExpensesService {
       data.account_code,
       EXPENSE_CATEGORY_ACCOUNT_RULE,
     );
+    // r3 H8: expense categories are organization-wide: the account posts in
+    // the chart of every store, so it must be the same account in all.
+    await assertOrganizationWideAccountCode(
+      this.prisma,
+      organization_id,
+      account_code,
+      EXPENSE_CATEGORY_ACCOUNT_RULE,
+    );
     const created = await this.prisma.expense_categories.create({
       data: {
         ...data,
@@ -497,6 +506,12 @@ export class ExpensesService {
         this.prisma,
         category.organization_id,
         data.account_code,
+        EXPENSE_CATEGORY_ACCOUNT_RULE,
+      );
+      await assertOrganizationWideAccountCode(
+        this.prisma,
+        category.organization_id,
+        update.account_code,
         EXPENSE_CATEGORY_ACCOUNT_RULE,
       );
     }

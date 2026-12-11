@@ -7,6 +7,7 @@ import { UpdateFixedAssetCategoryDto } from './dto/update-category.dto';
 import {
   assertEntityAccountCode,
   FIXED_ASSET_COST_ACCOUNT_RULE,
+  assertOrganizationWideAccountCode,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
 } from '../shared/entity-account-code';
@@ -76,6 +77,13 @@ export class FixedAssetCategoriesService {
         dto.depreciation_account_code,
         FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
       );
+      // r3 H8: an organization-wide category posts in every chart.
+      await assertOrganizationWideAccountCode(
+        this.prisma,
+        organization_id,
+        out.depreciation_account_code,
+        FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+      );
     }
     if (dto.expense_account_code !== undefined) {
       out.expense_account_code = await assertEntityAccountCode(
@@ -84,12 +92,26 @@ export class FixedAssetCategoriesService {
         dto.expense_account_code,
         FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
       );
+      // r3 H8: an organization-wide category posts in every chart.
+      await assertOrganizationWideAccountCode(
+        this.prisma,
+        organization_id,
+        out.expense_account_code,
+        FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+      );
     }
     if (dto.asset_account_code !== undefined) {
       out.asset_account_code = await assertEntityAccountCode(
         this.prisma,
         organization_id,
         dto.asset_account_code,
+        FIXED_ASSET_COST_ACCOUNT_RULE,
+      );
+      // r3 H8: an organization-wide category posts in every chart.
+      await assertOrganizationWideAccountCode(
+        this.prisma,
+        organization_id,
+        out.asset_account_code,
         FIXED_ASSET_COST_ACCOUNT_RULE,
       );
     }

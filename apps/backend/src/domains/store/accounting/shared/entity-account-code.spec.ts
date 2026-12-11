@@ -4,6 +4,7 @@ import {
   assertEntityAccountCode,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
   FIXED_ASSET_COST_ACCOUNT_RULE,
+  assertOrganizationWideAccountCode,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
   matchesEntityRule,
@@ -198,5 +199,42 @@ describe('firstCategoryAccountCode (r7 H8)', () => {
     expect(
       firstCategoryAccountCode([{ categories: { account_code: '414010' } }]),
     ).toBe('414010');
+  });
+});
+
+/**
+ * r3 H8 — Como contador de una organización con planes distintos por tienda,
+ * al guardar la cuenta de una categoría de gasto (compartida por todas las
+ * tiendas) se me avisa si en el plan de otra tienda ese código es otra
+ * cuenta: así ninguna tienda contabiliza por número en una cuenta ajena.
+ */
+describe('assertOrganizationWideAccountCode (r3 H8)', () => {
+  const prismaWith = (rows: any[]) => {
+    const findMany = jest.fn().mockResolvedValue(rows);
+    return { prisma: { withoutScope: () => ({ chart_of_accounts: { findMany } }) }, findMany };
+  };
+
+  it('rechaza un código que en otro plan de la organización es otra cuenta', async () => {
+    const { prisma, findMany } = prismaWith([
+      { name: 'Arrendamientos', accounting_entity: { name: 'Tienda Centro' } },
+      { name: 'Seguros', accounting_entity: { name: 'Tienda Norte' } },
+    ]);
+    const err: any = await assertOrganizationWideAccountCode(prisma as any, 1, '513530', EXPENSE_CATEGORY_ACCOUNT_RULE).catch((e) => e);
+    expect(err.getStatus()).toBe(400);
+    expect(JSON.stringify(err.getResponse())).toContain('en Tienda Norte es «Seguros»');
+    expect(findMany.mock.calls[0][0].where).toEqual({ organization_id: 1, code: '513530' });
+  });
+
+  it('acepta el mismo nombre (sin importar tildes ni mayúsculas), un solo plan o sin código', async () => {
+    const same = prismaWith([
+      { name: 'Arrendamientos', accounting_entity: { name: 'A' } },
+      { name: 'ARRENDAMIENTOS ', accounting_entity: { name: 'B' } },
+    ]);
+    await expect(assertOrganizationWideAccountCode(same.prisma as any, 1, '513530', EXPENSE_CATEGORY_ACCOUNT_RULE)).resolves.toBeUndefined();
+    const one = prismaWith([{ name: 'Arrendamientos', accounting_entity: null }]);
+    await expect(assertOrganizationWideAccountCode(one.prisma as any, 1, '513530', EXPENSE_CATEGORY_ACCOUNT_RULE)).resolves.toBeUndefined();
+    const none = prismaWith([]);
+    await expect(assertOrganizationWideAccountCode(none.prisma as any, 1, null, EXPENSE_CATEGORY_ACCOUNT_RULE)).resolves.toBeUndefined();
+    expect(none.findMany).not.toHaveBeenCalled();
   });
 });

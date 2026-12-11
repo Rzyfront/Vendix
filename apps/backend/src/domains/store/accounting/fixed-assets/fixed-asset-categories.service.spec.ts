@@ -8,9 +8,10 @@ import { RequestContextService } from '../../../../common/context/request-contex
  * propiedades, planta y equipo (o su depreciación acumulada) no se guarda.
  */
 describe('FixedAssetCategoriesService · cuenta del activo (S12)', () => {
-  const build = (account: any) => {
+  const build = (account: any, org_charts: any[] = account ? [{ name: account.name }] : []) => {
     const prisma = {
       chart_of_accounts: { findFirst: jest.fn().mockResolvedValue(account) },
+      withoutScope: () => ({ chart_of_accounts: { findMany: jest.fn().mockResolvedValue(org_charts) } }),
       fixed_asset_categories: {
         create: jest.fn(async ({ data }: any) => ({ id: 1, ...data })),
       },
@@ -50,5 +51,20 @@ describe('FixedAssetCategoriesService · cuenta del activo (S12)', () => {
     await service.create({ name: 'Vehículos' } as any);
     expect(prisma.fixed_asset_categories.create.mock.calls[0][0].data.asset_account_code).toBeNull();
     expect(prisma.chart_of_accounts.findFirst).not.toHaveBeenCalled();
+  });
+
+  /**
+   * r3 H8 — la categoría de activo es de toda la organización: si en el plan
+   * de otra tienda el mismo código es otra cuenta, no se guarda.
+   */
+  it('r3 H8: rechaza un código que en otro plan de la organización es otra cuenta', async () => {
+    const account = { code: '152805', name: 'Autos, camionetas y camperos', is_active: true, accepts_entries: true };
+    const { service, prisma } = build(account, [
+      { name: 'Autos, camionetas y camperos', accounting_entity: { name: 'Tienda A' } },
+      { name: 'Equipo de oficina', accounting_entity: { name: 'Tienda B' } },
+    ]);
+    const err: any = await service.create({ name: 'Vehículos', asset_account_code: '152805' } as any).catch((e) => e);
+    expect(JSON.stringify(err.getResponse())).toContain('en Tienda B es «Equipo de oficina»');
+    expect(prisma.fixed_asset_categories.create).not.toHaveBeenCalled();
   });
 });

@@ -278,6 +278,48 @@ export async function assertEntityAccountCode(
   return normalized;
 }
 
+function plainName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * r3 H8 — save-time guard for an entity shared by the whole organization
+ * (expense and fixed asset categories) whose account posts in the chart of
+ * EACH accounting entity: the code must name the same account in every chart
+ * of the organization that has it. A chart without the code is fine (the
+ * entry falls back to the mapping, with notice). Never organization-wide
+ * silently: different names mean different accounts.
+ */
+export async function assertOrganizationWideAccountCode(
+  prisma: { withoutScope(): { chart_of_accounts: { findMany(args: any): Promise<any[]> } } },
+  organization_id: number,
+  code: string | null | undefined,
+  rule: EntityAccountRule,
+): Promise<void> {
+  const normalized = normalizeAccountCode(code);
+  if (!normalized) return;
+  const rows: Array<{ name: string; accounting_entity?: { name: string } | null }> =
+    await prisma.withoutScope().chart_of_accounts.findMany({
+      where: { organization_id, code: normalized },
+      select: { name: true, accounting_entity: { select: { name: true } } },
+    });
+  if (new Set(rows.map((r) => plainName(r.name))).size <= 1) return;
+  const where = rows
+    .map((r) => `en ${r.accounting_entity?.name ?? 'el plan de la organización'} es «${r.name}»`)
+    .join(', ');
+  throw new VendixHttpException(
+    ErrorCodes.ACC_ENTITY_ACCOUNT_001,
+    `${rule.entity_label} no se guardó: la cuenta ${normalized} es distinta en los planes de tu organización (${where}). ` +
+      `Elige una cuenta que sea la misma en todos, o deja la categoría sin cuenta para usar el mapeo de cada plan.`,
+    { account_code: normalized },
+  );
+}
+
 /**
  * Post-time resolution. Returns the entity code when it is still usable in
  * the entry's accounting entity, otherwise null so the caller falls back to
