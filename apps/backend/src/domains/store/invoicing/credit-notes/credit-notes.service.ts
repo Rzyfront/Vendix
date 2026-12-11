@@ -14,7 +14,10 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { InvoiceEmissionGateService } from '../services/invoice-emission-gate.service';
 import { InvoiceFlowService } from '../invoice-flow/invoice-flow.service';
 import { InvoiceCalculatorService } from '../services/invoice-calculator.service';
-import { CreditNoteBalanceService } from './credit-note-balance.service';
+import {
+  CreditNoteBalanceService,
+  LIVE_REFUND_CREDIT_NOTE_WHERE,
+} from './credit-note-balance.service';
 import { recalculateNote, type RecalculatedNote } from './recalculate-note.util';
 import {
   type NoteSourceInvoiceSnapshot,
@@ -714,10 +717,16 @@ export class CreditNotesService {
     const issue_date = dto.issue_date
       ? new Date(dto.issue_date)
       : new Date(localDateString(new Date(), await resolveStoreTimezone(this.prisma, context.store_id!)));
-    const { invoice_number, resolution_id } = await this.invoice_number_generator.generateNextNumber({
+    // POR TIENDA: la nota sigue a su factura. Se numera con la serie de la
+    // tienda de la factura origen y se guarda en esa misma tienda, de modo que
+    // la serie, el documento y el único `(store_id, tipo, número)` coinciden.
+    const note_store_id: number = related_invoice.store_id ?? context.store_id!;
+    const assigned_number = await this.invoice_number_generator.generateNextNumber({
       document_type: type,
       accounting_entity_id: related_invoice.accounting_entity_id,
+      store_id: note_store_id,
     });
+    const { invoice_number, resolution_id } = assigned_number;
 
     try {
       const note = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
@@ -725,7 +734,7 @@ export class CreditNotesService {
         const created = await tx.invoices.create({
           data: {
             organization_id: context.organization_id!,
-            store_id: context.store_id!,
+            store_id: note_store_id,
             accounting_entity_id: related_invoice.accounting_entity_id,
             fiscal_document_type: type,
             invoice_number,
@@ -840,8 +849,17 @@ export class CreditNotesService {
         related_invoice_id: related_invoice.id,
       });
       this.logger.log(`${type === 'credit_note' ? 'Credit' : 'Debit'} note ${note.invoice_number} created for invoice #${related_invoice.id}`);
+      await this.invoice_number_generator.linkRecycled?.(assigned_number, note.id);
       return note;
     } catch (error) {
+      // R5 · El consecutivo se confirmó antes de esta transacción: si la nota
+      // no llegó a crearse se libera (si sí existe, la defensa no lo libera).
+      await this.invoice_number_generator.releaseAfterFailedCreation?.(assigned_number, {
+        organization_id: context.organization_id!,
+        accounting_entity_id: related_invoice.accounting_entity_id,
+        store_id: note_store_id,
+        document_type: type,
+      });
       throw await this.throwIfDuplicateRefundLink(error, refund_link);
     }
   }
@@ -864,11 +882,7 @@ export class CreditNotesService {
         where: {
           refund_id: refund_link.refund.id,
           invoice_type: 'credit_note',
-          OR: [
-            { status: { in: ['draft', 'validated', 'sent', 'accepted'] } },
-            { credit_limit_reserved_at: { not: null } },
-            { transmission_status: { in: ['queued', 'signing', 'signed', 'submitted', 'retrying', 'error', 'contingency'] } },
-          ],
+          ...LIVE_REFUND_CREDIT_NOTE_WHERE,
         },
         select: { id: true, invoice_number: true, status: true },
       });
@@ -944,11 +958,7 @@ export class CreditNotesService {
       where: {
         refund_id: refund.id,
         invoice_type: 'credit_note',
-        OR: [
-          { status: { in: ['draft', 'validated', 'sent', 'accepted'] } },
-          { credit_limit_reserved_at: { not: null } },
-          { transmission_status: { in: ['queued', 'signing', 'signed', 'submitted', 'retrying', 'error', 'contingency'] } },
-        ],
+        ...LIVE_REFUND_CREDIT_NOTE_WHERE,
       },
       select: { id: true, invoice_number: true, status: true },
     });

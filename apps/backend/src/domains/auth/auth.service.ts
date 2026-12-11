@@ -22,6 +22,7 @@ import { PasswordResetEmailOptions } from '../../email/interfaces/branding.inter
 import * as bcrypt from 'bcrypt';
 import { LoginDto } from './dto/login.dto';
 import { RegisterOwnerDto } from './dto/register-owner.dto';
+import { buildSignupAttribution } from './utils/signup-attribution';
 import { RegisterCustomerDto } from './dto/register-customer.dto';
 import { RegisterStaffDto } from './dto/register-staff.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
@@ -711,7 +712,11 @@ export class AuthService {
       organization_name,
       phone,
       intended_plan,
+      signup_attribution,
     } = registerOwnerDto as any;
+    // OPS-37: signup source, derived server-side. Null when the client sent
+    // nothing (the column stays NULL = «sin dato» in the monthly close).
+    const signupAttribution = buildSignupAttribution(signup_attribution);
     const email = normalizeEmail(rawEmail);
 
     // Preparar datos críticos antes de la transacción
@@ -859,6 +864,12 @@ export class AuthService {
           operating_scope: resolvedScope as any,
           fiscal_scope: resolvedFiscalScope as any,
           ...(isPartnerCreation ? { is_partner: true } : {}),
+          ...(signupAttribution
+            ? {
+                signup_attribution:
+                  signupAttribution as unknown as Prisma.InputJsonValue,
+              }
+            : {}),
         },
       });
 

@@ -100,6 +100,7 @@
         placeholder="Buscar por nombre, email o documento..."
         [debounceTime]="300"
         (search)="onSearch($event)"
+        (keydown)="onSearchKeydown($event)"
         (enter)="onSearchEnter()"
         (clear)="onClear()"
       ></app-inputsearch>
@@ -265,6 +266,8 @@
     type="button"
     class="customer-result"
     [class.customer-result--establishment]="!!row.establishment"
+    [class.customer-result--active]="row.key === highlightedKey()"
+    [attr.aria-current]="row.key === highlightedKey() ? 'true' : null"
     [attr.aria-label]="
       row.establishment
         ? 'Seleccionar ' + displayName(row.customer) + ', establecimiento ' + establishmentText(row.establishment)

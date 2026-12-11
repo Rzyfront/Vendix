@@ -3,7 +3,9 @@ import {
   Component,
   DestroyRef,
   computed,
+  effect,
   inject,
+  untracked,
   input,
   output,
   signal,
@@ -632,11 +634,25 @@ type HeaderSelectionState = 'none' | 'some' | 'all';
               </div>
 
               @if (selectableCount() > 0) {
+                @if (requiresStore()) {
+                  <div class="w-full sm:w-64">
+                    <app-selector
+                      label="Tienda"
+                      size="sm"
+                      placeholder="Elige la tienda"
+                      [required]="true"
+                      [options]="storeOptions()"
+                      [value]="storeId()"
+                      [disabled]="busy()"
+                      (valueChange)="onStoreChange($event)"
+                    ></app-selector>
+                  </div>
+                }
                 <div class="flex flex-wrap items-center gap-2">
                   <app-button
                     size="sm"
                     variant="primary"
-                    [disabled]="busy() || selectedCount() === 0"
+                    [disabled]="busy() || selectedCount() === 0 || !storeReady()"
                     [loading]="applying()"
                     (clicked)="askApplyConfirmation()"
                   >
@@ -901,6 +917,25 @@ export class DianNumberingRangePanelComponent {
   private readonly dianContext = inject(DIAN_API_CONTEXT);
   private readonly destroyRef = inject(DestroyRef);
 
+  /** Guard so the store list loads once, when requiresStore() first turns true. */
+  private storesRequested = false;
+
+  constructor() {
+    effect(() => {
+      if (!this.requiresStore() || this.storesRequested) return;
+      this.storesRequested = true;
+      untracked(() => {
+        this.dianContext
+          .loadNumberingStores?.()
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: (stores) => this.stores.set(stores),
+            error: () => this.stores.set([]),
+          });
+      });
+    });
+  }
+
   /** Expuesto al template para no repetir el literal del campo opaco. */
   readonly opaqueField = OPAQUE_FIELD;
 
@@ -943,6 +978,18 @@ export class DianNumberingRangePanelComponent {
   readonly selectedKeys = signal<ReadonlySet<string>>(new Set<string>());
 
   readonly busy = computed(() => this.querying() || this.applying());
+
+  // ── Tienda (modo fiscal ORGANIZATION) ───────────────────
+
+  /** Cada numeración pertenece a una tienda: en modo organización se elige. */
+  readonly requiresStore = computed(() => !!this.dianContext.requiresNumberingStore?.());
+  readonly stores = signal<Array<{ id: number; name: string }>>([]);
+  readonly storeOptions = computed(() =>
+    this.stores().map((store) => ({ value: store.id, label: store.name })),
+  );
+  readonly storeId = signal<number | null>(null);
+  /** Sin tienda elegida no se puede aplicar cuando el modo la exige. */
+  readonly storeReady = computed(() => !this.requiresStore() || this.storeId() !== null);
 
   // ── Ambiente ────────────────────────────────────────────
   //
@@ -1310,10 +1357,15 @@ export class DianNumberingRangePanelComponent {
     );
   }
 
+  onStoreChange(value: unknown): void {
+    const id = Number(value);
+    this.storeId.set(Number.isInteger(id) && id > 0 ? id : null);
+  }
+
   applySelected(batch: DianNumberingRange[]): void {
     this.pendingBatch.set(null);
     const configId = this.configId();
-    if (!configId || this.busy()) return;
+    if (!configId || this.busy() || !this.storeReady()) return;
 
     const ranges: DianNumberingRangeApplyItem[] = [];
     for (const range of batch) {
@@ -1340,7 +1392,11 @@ export class DianNumberingRangePanelComponent {
     this.applyReport.set(null);
 
     this.api
-      .applyNumberingRanges(configId, { environment, ranges })
+      .applyNumberingRanges(configId, {
+        environment,
+        ranges,
+        ...(this.requiresStore() ? { store_id: this.storeId()! } : {}),
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response: unknown) => {

@@ -7,6 +7,10 @@ import {
 } from './flows/notification-flow-policy.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
+  RESOLUTION_THRESHOLD_EVENT,
+  type ResolutionThresholdNotice,
+} from '../invoicing/utils/resolution-threshold-notice';
+import {
   formatStoreDate,
   formatStoreTime,
   resolveTimezoneCascade,
@@ -266,6 +270,55 @@ export class OperationalNoticesListener {
           route: `/admin/customers/reviews?review_id=${event.review_id}`,
         },
       );
+    });
+  }
+
+  /**
+   * R4a · Una emisión cruzó el umbral de rango bajo (≤ 10 %) o de vencimiento
+   * (≤ 30 días) de su resolución. Llega DESPUÉS del commit de la numeración y
+   * nunca la bloquea. Un solo aviso por (resolución, umbral): se deduplica por
+   * `threshold_key` contra las notificaciones ya escritas. Reutiliza el tipo y
+   * la variante del job diario (`resolution_range_low_fiscal`, `expiring`).
+   */
+  @OnEvent(RESOLUTION_THRESHOLD_EVENT)
+  async handleResolutionThreshold(event: ResolutionThresholdNotice): Promise<void> {
+    await this.safely(RESOLUTION_THRESHOLD_EVENT, async () => {
+      if (!event?.store_id) return;
+      const type = 'resolution_range_low_fiscal';
+      const already = await this.global_prisma.notifications.findFirst({
+        where: {
+          store_id: event.store_id,
+          type,
+          data: { path: ['threshold_key'], equals: event.threshold_key },
+        },
+        select: { id: true },
+      });
+      if (already) return;
+
+      const name = `${event.prefix ?? ''}${event.resolution_number ? ` (${event.resolution_number})` : ''}`.trim();
+      const next = event.next
+        ? ` Ya está cargada la siguiente (${event.next.prefix ?? ''}${event.next.resolution_number ? ` ${event.next.resolution_number}` : ''}): ` +
+          'el sistema pasará a ella automáticamente.'
+        : ' No hay otra resolución cargada: solicita un rango nuevo en MUISCA y regístralo en Facturación → Resoluciones.';
+      const title =
+        event.kind === 'low_range' ? 'Numeración por agotarse' : 'Resolución de facturación por vencer';
+      const body =
+        event.kind === 'low_range'
+          ? `A la resolución ${name} le quedan ${event.remaining} números (${event.percent_remaining} % del rango).${next}`
+          : `La resolución ${name} vence en ${Math.max(0, event.days_left)} días (${event.valid_to.slice(0, 10)}).${next}`;
+      await this.notify(event.store_id, type, title, body, {
+        alert_type: type,
+        threshold_key: event.threshold_key,
+        ...(event.kind === 'expiring' ? { flow_variant: 'expiring' } : {}),
+        resolution_id: event.resolution_id,
+        document_type: event.document_type,
+        remaining: event.remaining,
+        percent_remaining: event.percent_remaining,
+        valid_to: event.valid_to,
+        days_left: event.days_left,
+        next_resolution_id: event.next?.resolution_id ?? null,
+        route: '/admin/invoicing/resolutions',
+      });
     });
   }
 

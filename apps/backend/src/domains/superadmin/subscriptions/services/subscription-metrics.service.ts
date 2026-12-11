@@ -8,16 +8,35 @@ const ACTIVE_STATES: Prisma.store_subscriptionsWhereInput['state'] = {
 
 const CHURN_STATES = ['cancelled', 'expired'] as const;
 
+/**
+ * A subscription counts as paid when it has at least one paid invoice with a
+ * total above $0. Trials and $0 plans (acceso exclusivo, promotional) never
+ * reach that, so they stay out of the paid churn (OPS-37: the panel showed
+ * 69 % churn in November because expiring trials were counted).
+ */
+export const PAID_SUBSCRIPTION_WHERE: Prisma.store_subscriptionsWhereInput = {
+  invoices: { some: { state: 'paid', total: { gt: 0 } } },
+};
+
 export interface MRRResult {
   value: Prisma.Decimal;
   currency: string;
   monthly_avg: Prisma.Decimal;
 }
 
-export interface ChurnResult {
+export interface ChurnCounts {
   rate_pct: number;
   cancelled_count: number;
   active_at_start: number;
+}
+
+/**
+ * Headline fields are the paid churn (subscriptions with a paid invoice above
+ * $0). `all` keeps the previous definition (every subscription, trials and $0
+ * plans included) so both can be shown side by side.
+ */
+export interface ChurnResult extends ChurnCounts {
+  all: ChurnCounts;
 }
 
 export interface ARPUResult {
@@ -37,6 +56,14 @@ export interface ActiveBreakdownResult {
   by_billing_cycle: Array<{ billing_cycle: string; count: number }>;
 }
 
+export interface SignupSourcesResult {
+  total: number;
+  /** Signups whose organization has a stored source. */
+  with_source: number;
+  /** channel → count; organizations without data land in `sin_dato`. */
+  by_channel: Array<{ channel: string; count: number }>;
+}
+
 export interface MRREvolutionPoint {
   month: string; // YYYY-MM
   mrr: Prisma.Decimal;
@@ -49,7 +76,8 @@ export interface MRREvolutionPoint {
  *      invoice counts only for the share of its service period that overlaps the
  *      window (an annual invoice adds 1/12 per month), so quarterly and annual
  *      subscriptions are not dropped because their period ends after the window.
- * Churn: cancellations in period / active subs at period start.
+ * Churn: cancellations in period / active subs at period start, over paid
+ *        subscriptions (headline) and over every subscription (`all`).
  * ARPU: MRR (monthly) / active subs at period start.
  * LTV: ARPU / churn_rate (null when churn=0).
  *
@@ -105,6 +133,18 @@ export class SubscriptionMetricsService {
 
   // ─── Churn ─────────────────────────────────────────────────────────
   async getChurnRate(periodStart: Date, periodEnd: Date): Promise<ChurnResult> {
+    const [paid, all] = await Promise.all([
+      this.countChurn(periodStart, periodEnd, PAID_SUBSCRIPTION_WHERE),
+      this.countChurn(periodStart, periodEnd),
+    ]);
+    return { ...paid, all };
+  }
+
+  private async countChurn(
+    periodStart: Date,
+    periodEnd: Date,
+    subscriptionWhere?: Prisma.store_subscriptionsWhereInput,
+  ): Promise<ChurnCounts> {
     // Cancellations within the period via subscription_events
     const cancelledEvents = await this.prisma.subscription_events.findMany({
       where: {
@@ -116,6 +156,9 @@ export class SubscriptionMetricsService {
             to_state: { in: [...CHURN_STATES] },
           },
         ],
+        ...(subscriptionWhere
+          ? { store_subscription: subscriptionWhere }
+          : {}),
       },
       select: { store_subscription_id: true },
       distinct: ['store_subscription_id'],
@@ -128,6 +171,7 @@ export class SubscriptionMetricsService {
     // OR subs currently in cancelled/expired but whose cancelled_at >= periodStart.
     const activeAtStart = await this.prisma.store_subscriptions.count({
       where: {
+        ...(subscriptionWhere ?? {}),
         OR: [
           {
             state: { in: ['active', 'trial', 'grace_soft', 'grace_hard'] },
@@ -254,6 +298,43 @@ export class SubscriptionMetricsService {
       .sort((a, b) => b.count - a.count);
 
     return { by_state, by_plan, by_billing_cycle };
+  }
+
+  // ─── Signup sources (OPS-37) ───────────────────────────────────────
+  /**
+   * Organizations created in the window grouped by
+   * `signup_attribution.channel`. Signups are a handful per month, so they
+   * are grouped in memory instead of with a raw JSON query.
+   */
+  async getSignupSources(
+    periodStart: Date,
+    periodEnd: Date,
+  ): Promise<SignupSourcesResult> {
+    const rows = await this.prisma.organizations.findMany({
+      where: { created_at: { gte: periodStart, lt: periodEnd } },
+      select: { signup_attribution: true },
+    });
+
+    const counts = new Map<string, number>();
+    let withSource = 0;
+    for (const row of rows) {
+      const attribution = row.signup_attribution as { channel?: unknown } | null;
+      const channel =
+        attribution && typeof attribution.channel === 'string'
+          ? attribution.channel
+          : null;
+      if (channel) withSource += 1;
+      const key = channel ?? 'sin_dato';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+
+    return {
+      total: rows.length,
+      with_source: withSource,
+      by_channel: [...counts.entries()]
+        .map(([channel, count]) => ({ channel, count }))
+        .sort((a, b) => b.count - a.count || a.channel.localeCompare(b.channel)),
+    };
   }
 
   // ─── MRR Evolution ─────────────────────────────────────────────────

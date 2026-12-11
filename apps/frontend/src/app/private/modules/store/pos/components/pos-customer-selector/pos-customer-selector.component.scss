@@ -314,6 +314,13 @@
     outline: 3px solid var(--color-primary);
     outline-offset: 2px;
   }
+
+  // ADENDA 6 — línea que elige Enter en el buscador.
+  &--active {
+    border-color: var(--color-primary);
+    background: var(--color-surface-hover);
+    box-shadow: inset 3px 0 0 var(--color-primary);
+  }
 }
 
 .result-name {

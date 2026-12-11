@@ -8,6 +8,7 @@ import { provideServerRendering, RenderMode, withRoutes } from '@angular/ssr';
 import { of } from 'rxjs';
 import { appConfig } from './app/app.config';
 import { VendixLandingComponent } from './app/public/landing/vendix-landing/vendix-landing.component';
+import { VENDIX_JSONLD_IN_SERVER_RENDER } from './app/public/landing/vendix-landing/vendix-landing-structured-data';
 import { PublicPlansService } from './app/public/pricing/services/public-plans.service';
 import { environment } from './environments/environment';
 import { loadMarketingPreviewPlans } from './marketing-preview-plans';
@@ -32,6 +33,8 @@ export default async (context?: { platformRef?: unknown }) => {
       provideRouter([{ path: '', pathMatch: 'full', children: [] }]),
       provideServerRendering(withRoutes([{ path: '', renderMode: RenderMode.Prerender }])),
       { provide: PublicPlansService, useValue: { list$: of(plans) } },
+      // Solo esta entrada: el HTML de la portada (vendix.online/) lleva el JSON-LD en estático.
+      { provide: VENDIX_JSONLD_IN_SERVER_RENDER, useValue: true },
     ],
   });
   return bootstrapApplication(

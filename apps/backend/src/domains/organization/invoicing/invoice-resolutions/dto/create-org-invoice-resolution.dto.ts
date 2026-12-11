@@ -30,15 +30,12 @@ import { CreateResolutionDto } from '../../../../store/invoicing/resolutions/dto
  */
 export class CreateOrgInvoiceResolutionDto extends CreateResolutionDto {
   /**
-   * Tienda a la que pertenece la resolución. **Opcional a propósito**, y ésta es
-   * la diferencia real con el carril de tienda: una organización con
-   * `fiscal_scope=ORGANIZATION` factura bajo un solo NIT consolidado y su
-   * resolución no cuelga de ninguna tienda (`store_id = null`). Sólo cuando
-   * `fiscal_scope=STORE` el servicio lo exige, y entonces valida además que la
-   * tienda pertenezca a la organización del contexto.
-   *
-   * No convertir esto en obligatorio: importaría la suposición del carril de
-   * tienda y rompería el modelo multi-tienda.
+   * Tienda dueña de la numeración. POR TIENDA (regla de Rafael): el servicio
+   * la exige en los dos modos fiscales —en ORGANIZATION la organización crea la
+   * numeración y se la asigna a UNA tienda; no existe una numeración «de la
+   * organización» compartida— y valida que la tienda sea de la organización.
+   * Queda `@IsOptional` aquí para que la ausencia vuelva con el mensaje en
+   * español del servicio y no con el genérico del validador.
    */
   @IsOptional()
   @IsInt()

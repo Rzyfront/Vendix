@@ -7,6 +7,8 @@
         <span>{{ flashMessage() }}</span>
       </div>
     }
+    <!-- pos-envio-flujo: embebido en «Pedido», el método ya se eligió en la lista. -->
+    @if (!embedded()) {
     <section class="method-section" [class.config-flash-warning]="flashSection() === 'shipping-method'">
       <div class="section-header">
         <app-icon name="truck" [size]="20" class="section-icon"></app-icon>
@@ -34,6 +36,7 @@
         </div>
       }
     </section>
+    }
 
     @if (selectedShippingMethod() && requiresAddress()) {
       <section class="address-section" [class.config-flash-warning]="flashSection() === 'address'">
@@ -126,9 +129,11 @@
             [showErrors]="showAddressErrors()"
             [allowGeolocation]="true"
             [geocodeAddress]="requiresMapPoint()"
+            [locatingTimeoutMs]="manualLocatingTimeoutMs"
             [lockedLocation]="addressScope()?.single_municipality ?? null"
             [showPostalCode]="addressScope()?.postal_code_relevant ?? true"
             (addressChange)="onAddressChange($event, clientAddressForm.form.dirty)"
+            (locatingChange)="onAddressLocatingChange($event)"
             (validChange)="onAddressValidChange($event)"
           ></app-address-form-fields>
         }
@@ -166,7 +171,7 @@
        duplica. -->
   <div class="ship-grid">
     <div class="ship-main">
-      @if (detailsInCliente() && selectedShippingMethod()) {
+      @if (detailsInCliente() && !embedded() && selectedShippingMethod()) {
         <div class="ship-collapsed" role="status">
           <span class="sw-check"><app-icon name="check" [size]="16"></app-icon></span>
           <span class="sw-label">
@@ -299,9 +304,11 @@
                 [showErrors]="showAddressErrors()"
                 [allowGeolocation]="true"
                 [geocodeAddress]="requiresMapPoint()"
+                [locatingTimeoutMs]="manualLocatingTimeoutMs"
                 [lockedLocation]="addressScope()?.single_municipality ?? null"
                 [showPostalCode]="addressScope()?.postal_code_relevant ?? true"
                 (addressChange)="onAddressChange($event)"
+                (locatingChange)="onAddressLocatingChange($event)"
                 (validChange)="onAddressValidChange($event)"
               ></app-address-form-fields>
             }
@@ -325,7 +332,7 @@
             distance. With a delivery method, a valid address is enough to
             enable it; a resolved map location is no longer required.
           -->
-          @if ((requiresAddress() && !shippingRateId() && !isCalculatingShipping() && !manualCostOverride()) ||
+          @if ((requiresAddress() && !shippingRateId() && !quoteResolving() && !manualCostOverride()) ||
               (isPickupMethod() && !!quoteError() && !manualCostOverride())) {
             <div class="no-methods-alert" role="alert">
               <app-icon name="map-pin" [size]="18" class="no-methods-icon"></app-icon>
@@ -378,7 +385,7 @@
                 }</span
               >
               }
-              @if (isCalculatingShipping()) {
+              @if (quoteResolving()) {
                 <span class="cost-calculating">
                   <span class="spinner-sm"></span>
                   <span>Calculando…</span>
@@ -493,7 +500,8 @@
             ></textarea>
           </div>
 
-          <!-- Card · Totales -->
+          <!-- Card · Totales (embebido: el Resumen del shell ya los muestra) -->
+          @if (!embedded()) {
           <div class="totals-card">
             <div class="totals-row">
               <span class="totals-label">Subtotal</span>
@@ -513,6 +521,7 @@
               <span class="totals-grand-amount">{{ totalWithShipping() | currency }}</span>
             </div>
           </div>
+          }
         } @else {
           <!-- Terminal sin método: prompt para volver a elegir uno -->
           <div class="no-methods-alert">

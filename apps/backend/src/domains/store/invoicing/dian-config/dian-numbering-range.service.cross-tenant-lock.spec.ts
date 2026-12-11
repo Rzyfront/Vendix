@@ -31,6 +31,11 @@ describe('DianNumberingRangeService — guarda entre cuentas dentro de la transa
           dian_configurations: [],
         })),
         findMany: jest.fn(async () => []),
+        // POR TIENDA: modo STORE por defecto (sin asignación que escribir).
+        findUnique: jest.fn(async () => ({ fiscal_scope: 'STORE', store_id: 1 })),
+      },
+      invoice_resolution_establishments: {
+        createMany: jest.fn(async () => ({ count: 1 })),
       },
       invoice_resolutions: {
         findMany: jest.fn(async () => []),
@@ -71,6 +76,28 @@ describe('DianNumberingRangeService — guarda entre cuentas dentro de la transa
     expect(tx.invoice_resolutions.findMany).toHaveBeenCalled();
     expect(tx.invoice_resolutions.create).toHaveBeenCalledTimes(1);
     expect(scoped_create).not.toHaveBeenCalled();
+    // La fila nace con la tienda de la configuración; en modo STORE no hay
+    // asignación aparte que escribir.
+    expect(tx.invoice_resolutions.create.mock.calls[0][0].data.store_id).toBe(1);
+    expect(tx.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+  });
+
+  it('createFromDian en ORGANIZATION: la fila nace con store_id de la tienda y se registra su asignación', async () => {
+    tx.accounting_entities.findUnique.mockResolvedValue({
+      fiscal_scope: 'ORGANIZATION',
+      store_id: null,
+    });
+
+    await (service as any).createFromDian(RANGE, 1, 3, {
+      organization_id: 1,
+      store_id: 138,
+    });
+
+    expect(tx.invoice_resolutions.create.mock.calls[0][0].data.store_id).toBe(138);
+    expect(tx.invoice_resolution_establishments.createMany).toHaveBeenCalledWith({
+      data: [{ invoice_resolution_id: 11, store_id: 138, source: 'manual' }],
+      skipDuplicates: true,
+    });
   });
 
   it('updateFromDian: la guarda y el update corren con el tx y toman el lock', async () => {

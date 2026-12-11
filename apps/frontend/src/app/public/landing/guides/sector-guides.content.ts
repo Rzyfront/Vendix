@@ -237,7 +237,7 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
     ],
   },
   'control-de-inventario': {
-    title: 'Cómo controlar el inventario de tu negocio',
+    title: 'Control de inventario: cómo llevarlo en tu negocio',
     description:
       'Cuenta, ajusta con motivo, define un stock mínimo y traslada mercancía con registro. Incluye cómo se hace en Vendix y un checklist semanal.',
     category: 'Inventario',
@@ -371,6 +371,78 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       'Tu lector de códigos y tu impresora para probarlos en la demostración.',
       'Una prueba de cinco ventas: efectivo, tarjeta, devolución, cierre de caja e impresión.',
       'El costo total a un año de cada proveedor, con equipos y salida incluidos.',
+    ],
+  },
+  'evitar-robos-en-tu-negocio': {
+    title: 'Cómo evitar robos en tu negocio: inventario y caja',
+    description:
+      'Cómo notar a tiempo faltantes de mercancía y descuadres de caja: conteos, ajustes con motivo, turnos por cajero y alertas de stock.',
+    category: 'Comercios y tiendas',
+    intro:
+      'Casi ningún negocio descubre un robo el día que pasa. Lo nota semanas después, cuando el conteo no cuadra o la plata del día no alcanza, y mientras más tarde se nota, más difícil es saber qué pasó. Esta guía te ayuda a notarlo antes: saber qué tienes, quién vendió qué y dónde aparece la diferencia.',
+    sections: [
+      {
+        heading: 'Primero, sabe qué tienes',
+        paragraphs: [
+          'Sin un inventario confiable no hay forma de saber si algo falta. Registra cada producto con su existencia real y cuenta primero lo que más se pierde: lo pequeño, lo caro y lo que se vende rápido. Haz conteos cortos y frecuentes de esos productos, en lugar de un conteo enorme una vez al año.',
+          'Si hoy llevas el inventario en un cuaderno o en Excel, el primer paso es pasarlo a un sistema donde cada venta descuente sola, para que la existencia que ves sea la que debería haber en el estante. Mira la guía de control de inventario (/guias/control-de-inventario).',
+        ],
+      },
+      {
+        heading: 'Cuando algo no cuadra, regístralo con su motivo',
+        paragraphs: [
+          'Una diferencia de inventario no siempre es robo: también hay daños, productos vencidos y errores de conteo. Lo importante es no corregir el número a mano sin dejar rastro. Cada ajuste debe decir cuánto había, cuánto quedó, el motivo y quién lo hizo.',
+          'Con el tiempo, esos motivos muestran un patrón: si los faltantes se repiten en los mismos productos, en el mismo lugar o en los mismos días, ya sabes dónde mirar.',
+        ],
+      },
+      {
+        heading: 'Que cada persona venda con su propio usuario',
+        paragraphs: [
+          'Si todos venden con la misma clave, nadie responde por nada. Dale a cada cajero o vendedor su usuario y que abra su propio turno. Así cada venta, cada descuento y cada salida de dinero queda a nombre de quien la hizo.',
+        ],
+      },
+      {
+        heading: 'Abre y cierra caja contando la plata',
+        paragraphs: [
+          'Abre el turno con una base conocida. Registra cada salida de efectivo, como una compra de hielo o un pago a un proveedor, con su motivo y en el momento. Al cerrar, cuenta el efectivo y compáralo con lo que el sistema dice que debería haber. Una diferencia pequeña y repetida en el mismo turno es una señal que vale la pena revisar con calma. La guía de cierre de caja (/guias/cierre-de-caja) explica el paso a paso.',
+        ],
+      },
+      {
+        heading: 'Revisa los reportes, no solo el total del día',
+        paragraphs: [
+          'Mira el reporte de cada turno: qué vendió cada cajero, en qué medios de pago y con qué diferencia cerró. Revisa también los movimientos de inventario de los productos que más se pierden. Diez minutos a la semana con esos reportes dicen más que cualquier sospecha.',
+        ],
+      },
+      {
+        heading: 'Alertas para no quedarte sin lo que más vendes',
+        paragraphs: [
+          'Define una existencia mínima para tus productos clave y recibe una alerta cuando bajen de ese nivel. Además de servir para comprar a tiempo, una caída rara de existencias en un producto que no se ha vendido tanto es otra señal temprana.',
+        ],
+      },
+      {
+        heading: 'Así lo comprobamos en Vendix',
+        paragraphs: [
+          'El 18 de noviembre de 2026, en la tienda de demostración de Vendix y con datos de prueba, un usuario con rol de cajero abrió su turno con una base de $200.000, hizo dos ventas en efectivo, registró una salida de $15.000 con su motivo (compra de hielo) y al cerrar contó $219.000. El sistema calculó lo mismo (base, más ventas, menos salidas) y el turno cerró con diferencia de $0. El detalle del turno muestra cada salida con el usuario y el motivo.',
+          'El 9 de diciembre de 2026, en la misma tienda de demostración, registramos sobre un producto de muestra un ajuste de inventario con el tipo robo. El detalle del ajuste guarda la cantidad anterior y la nueva, el motivo con su nota y quién lo creó y lo aprobó, con fecha y hora.',
+        ],
+      },
+      {
+        heading: 'Antes de elegir un sistema, pide que te muestren',
+        paragraphs: [
+          'Un turno de caja de un cajero, de la apertura al cierre con conteo. Una salida de efectivo con su motivo. Un ajuste de inventario con su motivo y quién lo hizo. El reporte de un turno y los movimientos de un producto. Una alerta de existencia mínima.',
+        ],
+      },
+    ],
+    checklist: [
+      'Productos que más se pierden, identificados.',
+      'Inventario inicial contado y registrado.',
+      'Un usuario por persona, sin claves compartidas.',
+      'Base de caja definida para abrir el turno.',
+      'Salidas de efectivo registradas con motivo.',
+      'Conteo de efectivo al cerrar cada turno.',
+      'Ajustes de inventario siempre con motivo.',
+      'Revisión semanal de turnos y movimientos.',
+      'Existencias mínimas definidas para los productos clave.',
     ],
   },
   'pasar-productos-excel-a-pos': {

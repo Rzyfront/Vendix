@@ -150,6 +150,10 @@ import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
 import { legacyAuditTimelineEvent } from './order-history/order-audit-diff.util';
+import {
+  buildShippingOverridePayload,
+  type PosManualShippingAudit,
+} from './order-history/shipping-override-audit.util';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
 import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
 import {
@@ -5161,6 +5165,8 @@ export class OrdersService {
     let resolvedShippingRateId: number | null = null;
     let resolvedDeliveryType: order_delivery_type_enum | null = null;
     let manualShippingCharge: Awaited<ReturnType<ShippingTaxService['chargeForRate']>> | null = null;
+    // pos-envio-flujo — datos del evento `shipping_price_overridden`.
+    let manualShippingAudit: PosManualShippingAudit | null = null;
 
     // El DTO declara que la orden deja de tener envío: entonces sí, cero.
     const dtoDropsShipment =
@@ -5341,6 +5347,10 @@ export class OrdersService {
         // Opción explícita del POS cuando no hay cotización seleccionable:
         // el importe es bruto, no lleva copia fiscal y no se reintenta cotizar.
         shippingCost = roundMoney(dto.manual_shipping_price!);
+        manualShippingAudit = {
+          calculated_cost: null,
+          manual_input: dto.manual_shipping_price!,
+        };
       } else if (method.type === 'pickup') {
         if (dto.manual_shipping_price != null) {
           throw new VendixHttpException(
@@ -5425,6 +5435,10 @@ export class OrdersService {
             null, rate.id, dto.manual_shipping_price, { store_id: storeId },
           );
           shippingCost = manualShippingCharge.gross;
+          manualShippingAudit = {
+            calculated_cost: quoted,
+            manual_input: dto.manual_shipping_price,
+          };
         }
       } else if (shippingAddressForCalc) {
         // Auto-calcular si no hay rate explícito.
@@ -6904,6 +6918,35 @@ export class OrdersService {
             from_customer_id: existingOrder.customer_id,
             to_customer_id: nextCustomerId,
           },
+        });
+      }
+
+      // pos-envio-flujo — precio de envío puesto a mano desde el editor:
+      // calculado (servidor) vs manual, costo anterior y actor. Guardar sin
+      // cambiar el envío no repite el evento.
+      if (
+        manualShippingAudit &&
+        differsByAtLeastCents(
+          Number(existingOrder.shipping_cost ?? 0),
+          Number(editorShipping),
+          1,
+        )
+      ) {
+        await this.orderHistoryService?.record(tx, {
+          orderId,
+          storeId,
+          organizationId: context?.organization_id ?? null,
+          type: 'shipping_price_overridden',
+          actorUserId: userId || null,
+          amount: Number(editorShipping),
+          payload: buildShippingOverridePayload({
+            audit: manualShippingAudit,
+            chargedCost: Number(editorShipping),
+            shippingMethodId: dto.shipping_method_id ?? null,
+            shippingRateId: resolvedShippingRateId,
+            origin: 'order_editor',
+            previousCost: Number(existingOrder.shipping_cost ?? 0),
+          }),
         });
       }
 

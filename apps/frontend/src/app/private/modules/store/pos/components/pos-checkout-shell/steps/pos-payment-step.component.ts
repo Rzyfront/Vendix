@@ -87,6 +87,7 @@ import {
   shouldSwitchCodToFreeCredit,
 } from '../../../utils/cod-free-credit.util';
 import { MultiSelectorOption } from '../../../../../../../shared/components/multi-selector/multi-selector.component';
+import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 
 /**
  * Cobro multimétodo de contado: traduce los tramos del collector al DTO del
@@ -1387,7 +1388,7 @@ export class PosPaymentStepComponent implements OnInit {
         });
         if (signature !== this.walletMultiAttemptSignature) {
           this.walletMultiAttemptSignature = signature;
-          this.walletMultiAttemptKey = crypto.randomUUID();
+          this.walletMultiAttemptKey = randomUuid();
         }
         payment_request.idempotencyKey = this.walletMultiAttemptKey;
       }

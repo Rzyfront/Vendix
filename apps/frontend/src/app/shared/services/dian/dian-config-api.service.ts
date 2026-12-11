@@ -66,6 +66,13 @@ export interface DianApiContext {
   /** Base sin barra final, relativa a `environment.apiUrl`. Ej: `store/invoicing`. */
   basePath: () => string;
   capabilities: () => DianApiCapabilities;
+  /**
+   * ORGANIZATION fiscal mode: a numbering belongs to exactly one store, so
+   * importing DIAN ranges must say which one. Absent = nothing to choose.
+   */
+  requiresNumberingStore?: () => boolean;
+  /** Stores the user can pick when `requiresNumberingStore()` is true. */
+  loadNumberingStores?: () => Observable<Array<{ id: number; name: string }>>;
 }
 
 // ── Rangos de numeración: la verdad de la DIAN vs. lo guardado ────────────
@@ -598,6 +605,8 @@ export class DianConfigApiService {
     payload: {
       environment?: DianEnvironment;
       ranges: DianNumberingRangeApplyItem[];
+      /** Required by the backend in ORGANIZATION fiscal mode. */
+      store_id?: number;
     },
   ): Observable<ApiResponse<DianNumberingRangeApplyReport>> {
     return this.http.post<ApiResponse<DianNumberingRangeApplyReport>>(

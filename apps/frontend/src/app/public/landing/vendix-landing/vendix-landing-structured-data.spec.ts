@@ -1,4 +1,8 @@
-import { buildVendixStructuredData } from './vendix-landing-structured-data';
+import { TestBed } from '@angular/core/testing';
+import {
+  buildVendixStructuredData,
+  VENDIX_JSONLD_IN_SERVER_RENDER,
+} from './vendix-landing-structured-data';
 
 type Node = Record<string, any>;
 const graph = (prices?: number[]): Node[] =>
@@ -51,5 +55,10 @@ describe('buildVendixStructuredData', () => {
     const json = JSON.stringify(buildVendixStructuredData([49900, 89900]));
     expect(json).not.toContain('aggregateRating');
     expect(json).not.toContain('"review"');
+  });
+
+  it('no activa el JSON-LD en el render de servidor salvo que lo provea la portada', () => {
+    // Solo main.marketing-preview.server.ts lo provee; el prerender neutro sirve a tenants.
+    expect(TestBed.inject(VENDIX_JSONLD_IN_SERVER_RENDER)).toBe(false);
   });
 });

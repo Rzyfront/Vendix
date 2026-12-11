@@ -85,6 +85,22 @@ export class ResolutionsController {
   }
 
   /**
+   * R5e · Consecutivos liberados de la tienda (solo lectura): qué número se
+   * liberó, por qué, de qué documento y en cuál se reutilizó. `resolution_id`
+   * opcional para el detalle de una resolución.
+   */
+  @Get('recycled-numbers')
+  @Permissions('invoicing:read')
+  async findRecycledNumbers(
+    @Query('resolution_id', new ParseIntPipe({ optional: true }))
+    resolution_id?: number,
+  ) {
+    const result =
+      await this.resolutions_service.findRecycledNumbers(resolution_id);
+    return this.response_service.success(result);
+  }
+
+  /**
    * `ParseIntPipe` en todos los `:id` de este controlador, como en
    * `DianConfigController`: sin él, `+id` sobre un identificador no numérico
    * producía `NaN` y Prisma lo rechazaba contra la columna `Int` con un 500,

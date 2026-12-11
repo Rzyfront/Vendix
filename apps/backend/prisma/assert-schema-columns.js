@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Fuente del alta (OPS-37, 20270310090000) ---
+  // Prisma nombra todas las columnas en cada SELECT de organizations: sin la
+  // migración, el login, el registro y casi todo el panel dan 500.
+  'organizations.signup_attribution',
   // --- Notificaciones por flujo (20270305090100, QUI-1196) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, la
   // pestaña Notificaciones y guardar un flujo dan 500.

@@ -1282,4 +1282,20 @@ describe('PosPaymentService.withSchedule — reserva de servicio y ajuste apagad
     const payload = await sentPayload(build(true), [serviceBooking, physical]);
     expect(payload.schedule).toEqual(slot);
   });
+
+  it('ADENDA-3 · cobrar la venta programada borra la selección (reset tras el éxito, una sola vez)', async () => {
+    const reset = jasmine.createSpy('reset');
+    const service = new PosPaymentService(
+      { post } as any,
+      { getUserId: () => 1, getStoreIdOrThrow: () => 106 } as any,
+      { isEnabled: false, getRegisterId: () => null } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { schedule: () => slot, enabled: () => true, reset } as any,
+    );
+    const payload = await sentPayload(service, [physical]);
+    expect(payload.schedule).toEqual(slot);
+    expect(reset).toHaveBeenCalledTimes(1);
+  });
 });

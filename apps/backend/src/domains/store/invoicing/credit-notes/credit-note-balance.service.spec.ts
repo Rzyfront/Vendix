@@ -321,6 +321,121 @@ describe('CreditNoteBalanceService', () => {
     });
   });
 
+  describe('credited (cobertura NC de la orden, nc-reembolso)', () => {
+    const accepted = { status: 'accepted', transmission_status: 'accepted', dian_status: 'accepted', accepted_at: NOW };
+
+    it('cuenta una NC aceptada NO ligada a reembolso que cubre el total', async () => {
+      const prior = note({
+        ...accepted,
+        refund_id: null,
+        total_amount: decimal(45000),
+        subtotal_amount: decimal(45000),
+        invoice_items: [item({ id: 172, invoice_id: 91, source_invoice_item_id: SOURCE_ITEM_ID })],
+      });
+      const harness = createHarness({ notes: [prior] });
+
+      const result = await runInStoreContext(() => harness.service.credited(PARENT_ID));
+
+      expect(result.fully_credited).toBe(true);
+      expect(result.lines.get(SOURCE_ITEM_ID)?.credited_quantity).toEqual(decimal(2));
+      expect(result.lines.get(SOURCE_ITEM_ID)?.credited_total).toEqual(decimal(45000));
+    });
+
+    it('cuenta una NC en trámite (validada) parcial y deja el remanente', async () => {
+      const harness = createHarness({ notes: [note()] });
+
+      const result = await runInStoreContext(() => harness.service.credited(PARENT_ID));
+
+      expect(result.fully_credited).toBe(false);
+      expect(result.lines.get(SOURCE_ITEM_ID)?.credited_quantity).toEqual(decimal(0.5));
+      expect(result.lines.get(SOURCE_ITEM_ID)?.credited_total).toEqual(decimal(10000));
+    });
+
+    it('rechaza bajo el bloqueo de la factura una NC nueva cuando una NC total no ligada ya la cubrió', async () => {
+      const prior = note({
+        ...accepted,
+        refund_id: null,
+        total_amount: decimal(45000),
+        subtotal_amount: decimal(45000),
+        invoice_items: [item({ id: 172, invoice_id: 91, source_invoice_item_id: SOURCE_ITEM_ID })],
+      });
+      const harness = createHarness({ notes: [prior] });
+
+      await expect(
+        runInStoreContext(() => harness.service.assertCanCreate(PARENT_ID, candidate())),
+      ).rejects.toMatchObject({
+        errorCode: ErrorCodes.INVOICING_NOTE_LIMIT_001.code,
+        message: 'La nota crédito supera el saldo acreditable disponible.',
+      });
+      expect(harness.tx.$queryRaw).toHaveBeenCalled();
+      expect(harness.tx.invoices.findMany).toHaveBeenCalled();
+    });
+
+    it('desglosa lo acreditado por NC con su reembolso ligado, con el mismo criterio de NC vigente', async () => {
+      const linkedPending = note({
+        id: 94,
+        refund_id: 77,
+        status: 'rejected',
+        transmission_status: 'rejected',
+      });
+      const rejected = note({ id: 95, refund_id: 78, status: 'rejected', transmission_status: 'rejected' });
+      const harness = createHarness({
+        notes: [linkedPending, rejected],
+        ledgers: [
+          {
+            source_id: rejected.id,
+            transmission_status: 'rejected',
+            dian_status: 'rejected',
+            sent_at: NOW,
+            accepted_at: null,
+            rejected_at: NOW,
+          },
+        ],
+      });
+
+      const result = await runInStoreContext(() => harness.service.credited(PARENT_ID));
+
+      // La rechazada NO definitiva sigue acreditando y queda en el desglose;
+      // la rechazada definitiva no aparece.
+      expect(result.notes).toHaveLength(1);
+      expect(result.notes[0]).toMatchObject({ credit_note_id: 94, refund_id: 77 });
+      expect(result.notes[0].lines.get(SOURCE_ITEM_ID)).toEqual({
+        quantity: decimal(0.5),
+        total: decimal(10000),
+      });
+      expect(result.lines.get(SOURCE_ITEM_ID)).toMatchObject({
+        invoiced_quantity: decimal(2),
+        credited_quantity: decimal(0.5),
+        credited_total: decimal(10000),
+      });
+    });
+
+    it('no cuenta una NC rechazada definitivamente ni un borrador sin reserva', async () => {
+      const rejected = note({ id: 92, status: 'rejected', transmission_status: 'rejected' });
+      const draft = note({ id: 93, status: 'draft', transmission_status: 'draft' });
+      const harness = createHarness({
+        notes: [rejected, draft],
+        ledgers: [
+          {
+            source_id: rejected.id,
+            transmission_status: 'rejected',
+            dian_status: 'rejected',
+            sent_at: NOW,
+            accepted_at: null,
+            rejected_at: NOW,
+          },
+        ],
+      });
+
+      const result = await runInStoreContext(() => harness.service.credited(PARENT_ID));
+
+      expect(result.fully_credited).toBe(false);
+      expect(result.lines.get(SOURCE_ITEM_ID)?.credited_quantity).toEqual(decimal(0));
+      expect(result.lines.get(SOURCE_ITEM_ID)?.credited_total).toEqual(decimal(0));
+      expect(result.notes).toEqual([]);
+    });
+  });
+
   it('counts accepted projection, accepted ledger, marker, and legacy validated note once per note id', async () => {
     const prior = note({
       status: 'accepted',

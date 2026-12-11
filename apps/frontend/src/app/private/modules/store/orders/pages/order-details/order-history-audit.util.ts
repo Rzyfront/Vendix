@@ -45,6 +45,7 @@ const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   order_updated: 'edits',
   customer_changed: 'edits',
   shipping_assigned: 'edits',
+  shipping_price_overridden: 'edits',
 };
 
 /** Categoría de filtro del evento; lo desconocido solo aparece en «Todo». */
@@ -223,7 +224,11 @@ export function orderEventChanges(
 }
 
 /** Motivo registrado en el evento (forzado, quitar ítems…), si existe. */
-export function orderEventReason(evt: Pick<OrderEvent, 'payload'>): string | null {
+export function orderEventReason(
+  evt: Pick<OrderEvent, 'payload'> & Partial<Pick<OrderEvent, 'event_type'>>,
+): string | null {
+  // El `reason` del precio manual es un código interno: el título ya lo dice.
+  if (evt.event_type === 'shipping_price_overridden') return null;
   const reason = evt.payload?.['reason'];
   return typeof reason === 'string' && reason.trim() ? reason.trim() : null;
 }
@@ -274,4 +279,34 @@ export function auditEventLabel(
     default:
       return null;
   }
+}
+
+/**
+ * pos-envio-flujo — título del precio de envío puesto a mano: valor cobrado y
+ * el que calculó el servidor (o «sin cálculo disponible»). Quién y cuándo los
+ * pinta la línea del historial (actor + fecha del evento). `null` para otros
+ * tipos.
+ */
+export function shippingOverrideEventLabel(
+  evt: Pick<OrderEvent, 'event_type' | 'amount' | 'payload'>,
+  formatAmount: (amount: number | string | null | undefined) => string,
+): string | null {
+  if (evt.event_type !== 'shipping_price_overridden') return null;
+  const payload = evt.payload ?? {};
+  const charged = payload['charged_cost'] ?? evt.amount;
+  const calculated = payload['calculated_cost'];
+  const calculatedText =
+    typeof calculated === 'number' || (typeof calculated === 'string' && calculated !== '')
+      ? `calculado ${formatAmount(calculated)}`
+      : 'sin cálculo disponible';
+  const chargedText =
+    typeof charged === 'number' || typeof charged === 'string'
+      ? `: ${formatAmount(charged)}`
+      : '';
+  // P2-2 r2 — sin precio escrito por el cajero: el cobro llegó con un costo
+  // distinto del que recalculó el servidor; no se rotula «a mano».
+  if (payload['reason'] === 'cost_mismatch') {
+    return `Precio de envío distinto del recalculado${chargedText} (${calculatedText})`;
+  }
+  return `Precio de envío puesto a mano${chargedText} (${calculatedText})`;
 }

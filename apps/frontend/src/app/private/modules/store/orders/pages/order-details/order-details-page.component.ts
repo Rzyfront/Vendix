@@ -59,6 +59,7 @@ import {
   ORDER_HISTORY_FILTERS,
   orderEventChanges,
   orderEventReason,
+  shippingOverrideEventLabel,
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
@@ -220,6 +221,7 @@ import {
   buildRefundNoteSourceMapping,
   buildRefundNoteRetryDto,
   matchesRefundNoteIssueResult,
+  refundNoteCandidateIds,
   refundNoteCreateFailureState,
   refundNoteCreatedState,
   refundNoteIssueFailureState,
@@ -1219,6 +1221,8 @@ export function orderEventLabel(
   if (isLodgingDepositEvent(evt)) {
     return lodgingDepositEventLabel(evt, formatAmount);
   }
+  const shippingOverride = shippingOverrideEventLabel(evt, formatAmount);
+  if (shippingOverride) return shippingOverride;
   const auditLabel = auditEventLabel(
     evt,
     orderStateLabel,
@@ -9097,41 +9101,14 @@ export class OrderDetailsPageComponent {
   readonly refundSourceChoices = signal<Record<number, number | null>>({});
   readonly refundShippingChoice = signal<number | null>(null);
 
-  readonly refundNoteCandidateIds = computed<Set<number>>(() => {
-    const ids = new Set<number>();
-    if (!this.acceptedInvoice()) return ids;
-    for (const refund of this.orderRefunds()) {
-      if (refund.state !== 'completed') continue;
-      if (!(Number(refund.amount) > 0)) continue;
-      if (!this.refundHasMappableDetail(refund)) continue;
-      if (this.refundCoveredByNote(refund)) continue;
-      ids.add(refund.id);
-    }
-    return ids;
-  });
-
-  /** El reembolso trae líneas o solo-envío: sin detalle no se sugiere nada. */
-  private refundHasMappableDetail(refund: RefundRecord): boolean {
-    return (
-      (refund.refund_items?.length ?? 0) > 0 ||
-      Number(refund.shipping_refund ?? 0) > 0
-    );
-  }
-
-  /**
-   * ¿Ya existe una NC viva que cubra este reembolso? El vínculo lo pone el
-   * backend (`invoices.refund_id`, paso A2): basta comparar ids, sin la
-   * heurística anterior de montos/fechas que fallaba con devoluciones
-   * parciales y redondeos.
-   */
-  private refundCoveredByNote(refund: RefundRecord): boolean {
-    return this.invoiceNotes().some(
-      (n) =>
-        n.invoice_type === 'credit_note' &&
-        !['cancelled', 'voided', 'rejected'].includes(n.status) &&
-        n.refund_id === refund.id,
-    );
-  }
+  /** Fuente única en backend (`pending_nc_refund_ids`); ver util. */
+  readonly refundNoteCandidateIds = computed<Set<number>>(() =>
+    refundNoteCandidateIds(
+      this.orderRefunds(),
+      this.refundCoverage()?.pending_nc_refund_ids,
+      !!this.acceptedInvoice(),
+    ),
+  );
 
   /** 1 clic: crea la NC con el detalle del reembolso y pregunta si emitirla. */
   startRefundNote(refund: RefundRecord): void {
@@ -9163,9 +9140,12 @@ export class OrderDetailsPageComponent {
     if (this.showInvoiceDetailModal()) {
       this.refundNoteState.set(null);
       this.loadInvoiceNotes();
+      this.loadRefundCoverage();
       return;
     }
     this.refundNoteState.set(nextState);
+    // La NC ligada ya cubre el reembolso: refresca el «pendiente de NC».
+    this.loadRefundCoverage();
   }
 
   onRefundNoteCreateFailed(failure: { error: string; errorCode?: string | null; details?: unknown }): void {
@@ -9247,6 +9227,7 @@ export class OrderDetailsPageComponent {
     this.refundNoteState.set(null);
     this.loadInvoiceNotes();
     this.loadRefunds();
+    this.loadRefundCoverage();
   }
 
   onRefundNoteIssueFailed(error: string): void {
