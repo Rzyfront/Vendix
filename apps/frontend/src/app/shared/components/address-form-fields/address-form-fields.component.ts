@@ -605,6 +605,12 @@ export class AddressFormFieldsComponent {
         const turnedOn = enabled && !geocodeWasEnabled;
         geocodeWasEnabled = enabled;
         if (!enabled) {
+          // Was the typed address still waiting to be located (search in
+          // flight or debounce armed) with no manual pin? Read before `++`.
+          const awaitingLocation = !this.pinConfirmed() && (
+            this.geocodeQueued() ||
+            (this.inFlightGeneration !== null && this.inFlightGeneration === this.geocodeGeneration)
+          );
           // A forward-geocode still in flight belongs to the distance-priced
           // flow: discard its late answer (no coords applied, no
           // `addressChange`) like any superseded request.
@@ -612,6 +618,17 @@ export class AddressFormFieldsComponent {
           this.addressWarning.set(null);
           this.pendingAddressWarning = false;
           this.geocodeQueued.set(false);
+          // The coordinates still in the form belong to the address BEFORE the
+          // edit being located. Same rule as `forwardGeocodeFromForm` under
+          // `geocodeAddress` false: drop them (one `addressChange` with null
+          // coords, so the caller never saves the old point with the new
+          // text) — and switching back on re-locates, since coords are gone.
+          if (awaitingLocation && this.hasValidCoords(
+            this.form.get('latitude')?.value as number | null,
+            this.form.get('longitude')?.value as number | null,
+          )) {
+            this.clearCoords();
+          }
           this.syncLocating();
           return;
         }

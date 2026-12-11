@@ -259,6 +259,58 @@ test.describe('POS · cobro: dirección escrita a mano se ubica antes del aviso'
     await expect(shell.getByText(QUOTE_NOTICE)).toHaveCount(0);
   });
 
+  test('ida y vuelta distancia → fija → distancia con la calle corregida en vuelo: «Calculando…» y cotiza la calle nueva', async ({ page }) => {
+    test.setTimeout(120_000);
+    // A: la calle original se ubica rápido. B: la corrección tarda 8 s.
+    const POINT_B = { lat: 11.5, lng: -72.92 };
+    const calls = await geocodePlan(page, [
+      { ms: 300, data: { ...RIOHACHA, precision: 'exact' } },
+      { ms: 8_000, data: { ...POINT_B, precision: 'exact' } },
+    ]);
+    const quoted: { line1?: string; lat?: number }[] = [];
+    page.on('request', (req) => {
+      if (req.method() !== 'POST' || !/\/shipping\/calculate\b/.test(req.url())) return;
+      const address = (req.postDataJSON() as { address?: { address_line1?: string; latitude?: number } })?.address;
+      quoted.push({ line1: address?.address_line1, lat: address?.latitude });
+    });
+    await openPosWithProduct(page);
+    const shell = await openCheckout(page);
+    await pedidoOption(shell, E2E.methods.distance).click();
+    await pickCustomer(page, shell, E2E.customerWithoutAddress);
+    await typeManualAddress(shell);
+
+    // A ubicada y cotizada por km.
+    await expect.poll(() => calls.length, { timeout: 5_000 }).toBe(1);
+    await expect(summaryShipping(shell)).not.toContainText('Calculando…', { timeout: 20_000 });
+    await expect(summaryShipping(shell)).not.toContainText(money(0));
+
+    // Corrige la calle: la búsqueda de B queda en vuelo.
+    const street = shell.locator('app-address-form-fields').filter({ visible: true }).first()
+      .locator('input[placeholder="Calle y número"]').filter({ visible: true }).first();
+    await street.press('End');
+    await street.press('Backspace');
+    await street.pressSequentially('5', { delay: 40 });
+    const line1B = ((await street.inputValue()) ?? '').trim();
+    await expect.poll(() => calls.length, { timeout: 5_000 }).toBe(2);
+
+    // Tarifa fija y de vuelta a distancia antes de que responda B.
+    await pickPedido(shell, E2E.methods.fixed);
+    await expect(summaryShipping(shell)).toContainText(money(E2E.fixedPrice), { timeout: 15_000 });
+    const quotedBeforeReturn = quoted.length;
+    await pickPedido(shell, E2E.methods.distance);
+
+    // Vuelve a ubicar B: «Calculando…» sin aviso, nunca el precio con el punto A.
+    await expectCalculatingWithoutNotice(shell);
+    await expect.poll(() => calls.length, { timeout: 5_000 }).toBe(3);
+    await expect(summaryShipping(shell)).not.toContainText('Calculando…', { timeout: 20_000 });
+    const afterReturn = quoted.slice(quotedBeforeReturn);
+    expect(afterReturn.filter((q) => q.line1 === line1B && q.lat === RIOHACHA.lat),
+      'nunca cotiza la calle nueva con el punto viejo').toEqual([]);
+    expect(afterReturn[afterReturn.length - 1], 'la última cotización es la de B')
+      .toEqual({ line1: line1B, lat: POINT_B.lat });
+    await expect(shell.getByText(UNLOCATED_TEXT)).toHaveCount(0);
+  });
+
   test('tarifa fija: la dirección escrita no se geocodifica ni muestra «Ubicando»', async ({ page }) => {
     const calls = await holdGeocode(page, 4_000, { ...RIOHACHA, precision: 'exact' });
     await openPosWithProduct(page);

@@ -2095,7 +2095,7 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     };
 
     /** Mounts the non-embedded step and returns the real address form. */
-    const mountManualForm = () => {
+    const mountManualForm = (availableMethods?: PosShippingMethod[]) => {
       pendingGeocodes = [];
       const geocoding = TestBed.inject(GeocodingService) as unknown as { forward: jasmine.Spy };
       geocoding.forward = jasmine.createSpy('forward').and.callFake(() => {
@@ -2103,7 +2103,7 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
         pendingGeocodes.push(subject);
         return subject.asObservable();
       });
-      mount(freshNoAddresses());
+      mount(freshNoAddresses(), availableMethods);
       component.goToShipSubStep(1);
       fixture.detectChanges();
       jasmine.clock().tick(600);
@@ -2342,6 +2342,75 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       fixture.detectChanges();
       expect(calculate).toHaveBeenCalled();
       expect(component.quoteFailure()).toBeNull();
+    });
+
+    it('r3 · ida y vuelta distancia → fija → distancia con la búsqueda en vuelo: «Calculando…» y precio de la calle nueva', () => {
+      const fixed: PosShippingMethod = { id: 75, name: 'Entrega rápida local', type: 'custom', is_active: true,
+        distance_pricing_enabled: false };
+      const { form, geocoding } = mountManualForm([firstMethod, fixed]);
+      expect(component.selectedShippingMethod()?.id).toBe(firstMethod.id);
+
+      // Dirección A ubicada y cotizada por distancia.
+      form.form.get('address_line1')!.setValue('Carrera 7 # 32-16');
+      jasmine.clock().tick(500);
+      pendingGeocodes[0].next({ lat: 11.5444, lng: -72.907, precision: 'exact' });
+      pendingGeocodes[0].complete();
+      fixture.detectChanges();
+      latestQuote().next([quote(firstMethod.id, 9000)]);
+      fixture.detectChanges();
+      expect(component.shippingCost()).toBe(9000);
+
+      // Se corrige la calle (B) y su búsqueda queda en vuelo.
+      form.form.get('address_line1')!.setValue('Carrera 7 # 70-16');
+      jasmine.clock().tick(500);
+      fixture.detectChanges();
+      expect(geocoding.forward).toHaveBeenCalledTimes(2);
+      expect(component.quoteResolving()).toBeTrue();
+
+      // Tarifa fija: el punto A deja de acompañar al texto B (no se guarda).
+      component.selectShippingMethod(fixed);
+      fixture.detectChanges();
+      expect(component.requiresMapPoint()).toBeFalse();
+      expect(form.form.get('latitude')!.value).toBeNull();
+      expect(component.address()?.address_line1).toBe('Carrera 7 # 70-16');
+      expect(component.address()?.latitude ?? null).withContext('no se persiste el punto viejo').toBeNull();
+      expect(component.address()?.longitude ?? null).toBeNull();
+      latestQuote().next([quote(fixed.id, 5000, 304)]);
+      fixture.detectChanges();
+      expect(component.shippingCost()).toBe(5000);
+      expect(component.quoteResolving()).toBeFalse();
+
+      // La respuesta tardía de B se descarta bajo tarifa fija.
+      const quotesAfterFixed = quotes.length;
+      pendingGeocodes[1].next({ lat: 11.53, lng: -72.92, precision: 'exact' });
+      pendingGeocodes[1].complete();
+      fixture.detectChanges();
+      expect(quotes.length).toBe(quotesAfterFixed);
+      expect(component.shippingCost()).toBe(5000);
+
+      // De vuelta a distancia: «Calculando…» mientras se ubica B, nunca el precio de A.
+      const callsBeforeReturn = calculate.calls.count();
+      component.selectShippingMethod(firstMethod);
+      fixture.detectChanges();
+      expect(geocoding.forward).toHaveBeenCalledTimes(3);
+      expect(component.manualAddressLocating()).toBeTrue();
+      expect(component.quoteResolving()).toBeTrue();
+      expect(component.quoteFailure()).toBeNull();
+      expect(component.canConfirm()).withContext('Cobrar deshabilitado mientras se ubica').toBeFalse();
+      expect(calculate.calls.all().slice(callsBeforeReturn).some((c) => c.args[1]?.latitude === 11.5444))
+        .withContext('nunca cotiza B con el punto A').toBeFalse();
+
+      pendingGeocodes[2].next({ lat: 11.53, lng: -72.92, precision: 'exact' });
+      pendingGeocodes[2].complete();
+      fixture.detectChanges();
+      expect(calculate.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({
+        address_line1: 'Carrera 7 # 70-16', latitude: 11.53, longitude: -72.92,
+      }));
+      latestQuote().next([quote(firstMethod.id, 12000)]);
+      fixture.detectChanges();
+      expect(component.shippingCost()).toBe(12000);
+      expect(component.quoteResolving()).toBeFalse();
+      expect(component.address()?.latitude).toBe(11.53);
     });
 
     it('tarifa fija: «ubicando» nunca cuenta como calculando', () => {

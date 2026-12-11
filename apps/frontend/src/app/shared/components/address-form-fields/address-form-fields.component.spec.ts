@@ -1149,6 +1149,98 @@ describe('AddressFormFieldsComponent — locatingChange', () => {
     expect(component.isLocatingAddress()).toBeFalse();
   });
 
+  /** Locates «Carrera 7 # 32-16» at A (11.54, -72.91) and clears the log. */
+  const locateA = async () => {
+    await render();
+    pickCity();
+    typeStreet('Carrera 7 # 32-16');
+    jasmine.clock().tick(500);
+    pending[0].next({ lat: 11.54, lng: -72.91, precision: 'exact' });
+    pending[0].complete();
+    expect(component.form.get('latitude')!.value).toBe(11.54);
+    events.length = 0;
+  };
+
+  const setGeocode = async (enabled: boolean) => {
+    fixture.componentRef.setInput('geocodeAddress', enabled);
+    fixture.detectChanges();
+    await fixture.whenStable();
+  };
+
+  it('r3 · calle editada con la búsqueda en vuelo: apagar suelta el punto viejo y reencender busca la nueva', async () => {
+    await locateA();
+    typeStreet('Carrera 7 # 70-16');
+    jasmine.clock().tick(500);
+    expect(forward).toHaveBeenCalledTimes(2);
+    events.length = 0;
+
+    await setGeocode(false);
+    // Un único addressChange con coordenadas nulas: el punto A ya no es de esta calle.
+    expect(events).toEqual(['address:none', 'locating:false']);
+    expect(component.form.get('latitude')!.value).toBeNull();
+    expect(component.form.get('longitude')!.value).toBeNull();
+
+    // La respuesta tardía (bajo tarifa fija) se descarta sin addressChange espurio.
+    pending[1].next({ lat: 11.6, lng: -72.95, precision: 'exact' });
+    pending[1].complete();
+    expect(events).toEqual(['address:none', 'locating:false']);
+    expect(component.form.get('latitude')!.value).toBeNull();
+
+    // De vuelta a distancia: busca la calle nueva y aplica su resultado.
+    events.length = 0;
+    await setGeocode(true);
+    expect(forward).toHaveBeenCalledTimes(3);
+    expect(events).toEqual(['locating:true']);
+    expect(component.form.get('latitude')!.value).toBeNull();
+    pending[2].next({ lat: 11.6, lng: -72.95, precision: 'exact' });
+    pending[2].complete();
+    expect(component.form.get('latitude')!.value).toBe(11.6);
+    expect(events).toEqual(['locating:true', 'address:coords', 'locating:false']);
+  });
+
+  it('r3 · calle editada con el debounce armado: apagar suelta el punto viejo y reencender busca la nueva', async () => {
+    await locateA();
+    typeStreet('Carrera 7 # 70-16');
+    expect(forward).toHaveBeenCalledTimes(1);
+
+    await setGeocode(false);
+    expect(component.form.get('latitude')!.value).toBeNull();
+    expect(events[events.length - 1]).toBe('locating:false');
+    expect(events).toContain('address:none');
+    jasmine.clock().tick(500);
+    expect(forward).withContext('con tarifa fija no se busca').toHaveBeenCalledTimes(1);
+
+    await setGeocode(true);
+    expect(forward).toHaveBeenCalledTimes(2);
+    pending[1].next({ lat: 11.6, lng: -72.95, precision: 'exact' });
+    pending[1].complete();
+    expect(component.form.get('latitude')!.value).toBe(11.6);
+  });
+
+  it('r3 · un pin fijado a mano se respeta al apagar y reencender', async () => {
+    await locateA();
+    typeStreet('Carrera 7 # 70-16');
+    jasmine.clock().tick(500);
+    component.onLocated({ lat: 11.7, lng: -72.8 });
+    events.length = 0;
+
+    await setGeocode(false);
+    expect(events).toEqual([]);
+    expect(component.form.get('latitude')!.value).toBe(11.7);
+    await setGeocode(true);
+    expect(forward).toHaveBeenCalledTimes(2);
+    expect(component.form.get('latitude')!.value).toBe(11.7);
+  });
+
+  it('r3 · dirección ya ubicada (sin búsqueda pendiente): apagar y reencender no la toca', async () => {
+    await locateA();
+    await setGeocode(false);
+    await setGeocode(true);
+    expect(events).toEqual([]);
+    expect(forward).toHaveBeenCalledTimes(1);
+    expect(component.form.get('latitude')!.value).toBe(11.54);
+  });
+
   it('con geocodeAddress por defecto (true) el chip sigue el contador como antes', async () => {
     await render();
     pickCity();
