@@ -364,7 +364,7 @@ export class AccountMappingsComponent {
 
   getSourceLabel(source: string): string {
     const labels: Record<string, string> = {
-      default: 'Default',
+      default: 'Sistema',
       organization: 'Organización',
       store: 'Tienda',
     };

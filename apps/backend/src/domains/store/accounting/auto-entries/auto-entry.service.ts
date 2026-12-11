@@ -5135,7 +5135,8 @@ export class AutoEntryService {
       source_type: 'expense.approved',
       source_id: data.expense_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Expense approved #${data.expense_id}`,
+      store_id: data.store_id,
+      description: `Expense approved #${data.expense_id}`,
       lines,
       user_id: data.user_id,
     });
@@ -5265,7 +5266,8 @@ export class AutoEntryService {
       source_type: 'expense.paid',
       source_id: data.expense_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Expense paid #${data.expense_id}`,
+      store_id: data.store_id,
+      description: `Expense paid #${data.expense_id}`,
       lines,
       user_id: data.user_id,
     });
@@ -6005,7 +6007,8 @@ export class AutoEntryService {
       source_type: 'order.completed',
       source_id: data.order_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Order completed #${data.order_id} - COGS`,
+      store_id: data.store_id,
+      description: `Order completed #${data.order_id} - COGS`,
       lines,
       user_id: data.user_id,
     });
@@ -6300,7 +6303,8 @@ export class AutoEntryService {
       source_type: 'production.completed',
       source_id: data.production_order_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Producción completada #${data.production_order_id} – ${data.product_name}`,
+      store_id: data.store_id,
+      description: `Producción completada #${data.production_order_id} – ${data.product_name}`,
       lines,
       user_id: data.user_id,
     });
@@ -6468,7 +6472,8 @@ export class AutoEntryService {
       source_type: 'kitchen.fired',
       source_id: data.kitchen_ticket_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Fire-to-kitchen ticket #${data.kitchen_ticket_id} – orden #${data.order_id} (${data.consumed_line_count} líneas)`,
+      store_id: data.store_id,
+      description: `Fire-to-kitchen ticket #${data.kitchen_ticket_id} – orden #${data.order_id} (${data.consumed_line_count} líneas)`,
       lines,
       user_id: data.user_id,
     });
@@ -6912,7 +6917,8 @@ export class AutoEntryService {
       source_type: reversal_source,
       source_id: data.refund_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: from_return_order
+      store_id: data.store_id,
+      description: from_return_order
         ? `Devolución (orden de devolución) #${data.refund_id}`
         : `Devolución #${data.refund_id}`,
       lines,
@@ -8557,7 +8563,8 @@ export class AutoEntryService {
       source_type: 'layaway.payment',
       source_id: data.payment_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Pago de plan separé ${data.plan_number}`,
+      store_id: data.store_id,
+      description: `Pago de plan separé ${data.plan_number}`,
       lines,
       user_id: data.user_id,
     });
@@ -8598,7 +8605,8 @@ export class AutoEntryService {
       source_type: 'layaway.completed',
       source_id: data.plan_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Plan separé completado ${data.plan_number}`,
+      store_id: data.store_id,
+      description: `Plan separé completado ${data.plan_number}`,
       lines,
       user_id: data.user_id,
     });
@@ -8673,7 +8681,8 @@ export class AutoEntryService {
       source_type: 'layaway.cancelled',
       source_id: data.plan_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Plan separé cancelado ${data.plan_number}`,
+      store_id: data.store_id,
+      description: `Plan separé cancelado ${data.plan_number}`,
       lines,
       user_id: data.user_id,
     });
@@ -8782,7 +8791,8 @@ export class AutoEntryService {
       source_type: 'dispatch_route.closed',
       source_id: data.route_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Cuadre planilla de ruta ${data.route_number}`,
+      store_id: data.store_id,
+      description: `Cuadre planilla de ruta ${data.route_number}`,
       lines,
       user_id: data.user_id,
     });
@@ -8968,7 +8978,8 @@ export class AutoEntryService {
       source_id: data.asset_id,
       ...(data.disposal_date && { entry_date: data.disposal_date }),
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Baja de activo fijo ${data.asset_number}`,
+      store_id: data.store_id,
+      description: `Baja de activo fijo ${data.asset_number}`,
       lines,
       user_id: data.user_id,
     });
@@ -9061,7 +9072,8 @@ export class AutoEntryService {
       source_type: 'withholding.applied',
       source_id: data.invoice_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Retención ${data.concept_name} - ${data.supplier_name}`,
+      store_id: data.store_id,
+      description: `Retención ${data.concept_name} - ${data.supplier_name}`,
       lines,
       user_id: data.user_id,
     });
@@ -9464,7 +9476,8 @@ export class AutoEntryService {
       source_type: 'settlement.paid',
       source_id: data.settlement_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Liquidación pagada ${data.settlement_number} - ${data.employee_name}`,
+      store_id: data.store_id,
+      description: `Liquidación pagada ${data.settlement_number} - ${data.employee_name}`,
       lines,
       user_id: data.user_id,
     });
@@ -9506,7 +9519,8 @@ export class AutoEntryService {
       source_type: 'cash_register_opened',
       source_id: data.session_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Apertura caja registradora - Sesión #${data.session_id}`,
+      store_id: data.store_id,
+      description: `Apertura caja registradora - Sesión #${data.session_id}`,
       lines,
       user_id: data.user_id,
     });
@@ -9582,7 +9596,8 @@ export class AutoEntryService {
       source_type: 'cash_register_closed',
       source_id: data.session_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Cierre caja registradora - Sesión #${data.session_id}`,
+      store_id: data.store_id,
+      description: `Cierre caja registradora - Sesión #${data.session_id}`,
       lines,
       user_id: data.user_id,
     });
@@ -9628,7 +9643,8 @@ export class AutoEntryService {
       source_type: 'cash_register_movement',
       source_id: data.movement_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `${desc} #${data.movement_id}${data.reference ? ` - ${data.reference}` : ''}`,
+      store_id: data.store_id,
+      description: `${desc} #${data.movement_id}${data.reference ? ` - ${data.reference}` : ''}`,
       lines,
       user_id: data.user_id,
     });
@@ -9683,7 +9699,8 @@ export class AutoEntryService {
       source_type: 'ar_write_off',
       source_id: data.ar_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Castigo CxC${data.document_number ? ` - Doc ${data.document_number}` : ''} #${data.ar_id}`,
+      store_id: data.store_id,
+      description: `Castigo CxC${data.document_number ? ` - Doc ${data.document_number}` : ''} #${data.ar_id}`,
       lines,
       user_id: data.user_id,
     });
@@ -9761,7 +9778,8 @@ export class AutoEntryService {
       source_type: 'ap_payment',
       source_id: data.ap_payment_id ?? data.ap_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Pago CxP${data.document_number ? ` - Doc ${data.document_number}` : ''} #${data.ap_id}`,
+      store_id: data.store_id,
+      description: `Pago CxP${data.document_number ? ` - Doc ${data.document_number}` : ''} #${data.ap_id}`,
       lines,
       user_id: data.user_id,
     });
@@ -9870,7 +9888,8 @@ export class AutoEntryService {
       source_type: 'ap_write_off',
       source_id: data.ap_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Castigo CxP${data.document_number ? ` - Doc ${data.document_number}` : ''} #${data.ap_id}`,
+      store_id: data.store_id,
+      description: `Castigo CxP${data.document_number ? ` - Doc ${data.document_number}` : ''} #${data.ap_id}`,
       lines,
       user_id: data.user_id,
     });
@@ -9913,7 +9932,8 @@ export class AutoEntryService {
       source_type: 'commission',
       source_id: data.payment_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Comisión calculada - Pago #${data.payment_id} (Regla #${data.rule_id})`,
+      store_id: data.store_id,
+      description: `Comisión calculada - Pago #${data.payment_id} (Regla #${data.rule_id})`,
       lines,
       user_id: data.user_id,
     });
@@ -9952,7 +9972,8 @@ export class AutoEntryService {
       source_type: 'wallet.credited',
       source_id: data.wallet_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Recarga wallet #${data.wallet_id} - ${data.reference_type}`,
+      store_id: data.store_id,
+      description: `Recarga wallet #${data.wallet_id} - ${data.reference_type}`,
       lines,
       user_id: data.user_id,
     });
@@ -9990,7 +10011,8 @@ export class AutoEntryService {
       source_type: 'wallet.debited',
       source_id: data.wallet_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Pago con wallet #${data.wallet_id}${data.order_id ? ` - Orden #${data.order_id}` : ''}`,
+      store_id: data.store_id,
+      description: `Pago con wallet #${data.wallet_id}${data.order_id ? ` - Orden #${data.order_id}` : ''}`,
       lines,
       user_id: data.user_id,
     });
@@ -10327,7 +10349,8 @@ export class AutoEntryService {
       source_type: 'expense.cancelled',
       source_id: data.expense_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Cancelación gasto #${data.expense_id}`,
+      store_id: data.store_id,
+      description: `Cancelación gasto #${data.expense_id}`,
       lines,
       user_id: data.user_id,
     });
