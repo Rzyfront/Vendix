@@ -108,6 +108,16 @@ describe('ManufacturingSettingsService', () => {
       });
     });
 
+    // r8 H10 — Como jefe de producción, quiero guardar otros ajustes aunque
+    // la cuenta de proceso guardada antes de la regla ya no sea válida.
+    it('r8 H10: la misma cuenta guardada no se revalida', async () => {
+      prisma.manufacturing_settings.findFirst.mockResolvedValue({ id: 9, wip_account_id: 42 });
+      prisma.chart_of_accounts.findFirst.mockResolvedValue(account({ code: '1410', accepts_entries: false }));
+      await service.update({ wip_account_id: 42, lot_required: true });
+      expect(prisma.chart_of_accounts.findFirst).not.toHaveBeenCalled();
+      expect(prisma.manufacturing_settings.update).toHaveBeenCalled();
+    });
+
     it.each([
       ['de otra clase', account({ code: '110505', name: 'Caja general' }), 'no corresponde'],
       ['de agrupación', account({ code: '1410', accepts_entries: false }), 'es de agrupación'],

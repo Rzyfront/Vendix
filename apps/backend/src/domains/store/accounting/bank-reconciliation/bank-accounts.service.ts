@@ -393,8 +393,13 @@ export class BankAccountsService {
       }
     }
 
-    // Validate chart_account_id if provided
-    if (update_dto.chart_account_id) {
+    // Validate chart_account_id only when it changes (r8 H10, same rule as
+    // `assertChangedAccountCode`): the modal always resends the current link,
+    // and a link saved before the rule must not block renaming the account.
+    if (
+      update_dto.chart_account_id &&
+      Number(update_dto.chart_account_id) !== Number(existingAccount.chart_account_id)
+    ) {
       await this.assertLedgerAccount(update_dto.chart_account_id);
     }
 

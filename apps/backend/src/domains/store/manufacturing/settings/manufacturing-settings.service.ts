@@ -76,7 +76,15 @@ export class ManufacturingSettingsService {
       }
     }
 
-    if (dto.wip_account_id != null) {
+    const existing = await this.prisma.manufacturing_settings.findFirst({
+      select: { id: true, wip_account_id: true },
+    });
+    // r8 H10: validated only when it changes (a link saved before the rule
+    // must not block saving the other settings).
+    if (
+      dto.wip_account_id != null &&
+      Number(dto.wip_account_id) !== Number(existing?.wip_account_id)
+    ) {
       await this.assertWipAccount(dto.wip_account_id);
     }
 
@@ -95,9 +103,6 @@ export class ManufacturingSettingsService {
       updated_at: new Date(),
     };
 
-    const existing = await this.prisma.manufacturing_settings.findFirst({
-      select: { id: true },
-    });
     if (existing) {
       await this.prisma.manufacturing_settings.update({
         where: { id: existing.id },

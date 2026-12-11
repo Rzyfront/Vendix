@@ -294,6 +294,8 @@ export class StorePaymentMethodsService {
       );
       await this.assertAccountingAccount(
         update_dto.custom_config as Record<string, any>,
+        (method.custom_config as Record<string, any> | null)?.accounting
+          ?.account_code,
       );
       if (providerType === 'bank_transfer') {
         const targetStoreId =
@@ -513,11 +515,20 @@ export class StorePaymentMethodsService {
    */
   private async assertAccountingAccount(
     custom_config: Record<string, any> | null | undefined,
+    /** r8 H10: the saved code; resending it unchanged is not re-validated. */
+    current_code?: unknown,
   ): Promise<void> {
     const accounting = custom_config?.accounting;
     if (!accounting || typeof accounting !== 'object') return;
     const raw = accounting.account_code;
     if (raw == null || raw === '') return;
+    if (
+      typeof raw === 'string' &&
+      typeof current_code === 'string' &&
+      raw.trim() === current_code.trim()
+    ) {
+      return;
+    }
     if (typeof raw !== 'string') {
       throw new BadRequestException(
         'La cuenta contable del medio de pago debe ser un código PUC.',

@@ -283,6 +283,21 @@ describe('StorePaymentMethodsService', () => {
       expect(data.custom_config.accounting.account_code).toBe('111005');
     });
 
+    // r8 H10 — Como admin, quiero editar un medio de pago cuya cuenta se
+    // guardó antes de la regla (1105, agrupación) sin que me bloquee.
+    it('r8 H10: reenviar la misma cuenta guardada no la revalida', async () => {
+      mockPrismaService.store_payment_methods.findFirst.mockResolvedValue({
+        ...mockStorePaymentMethod,
+        custom_config: { accounting: { account_code: '1105' } },
+        system_payment_method: { ...mockSystemPaymentMethod, type: 'cash' },
+      });
+      await service.updateStoreMethod(1, {
+        custom_config: { accounting: { account_code: '1105' }, note: 'x' },
+      } as any);
+      expect(mockPrismaService.chart_of_accounts.findFirst).not.toHaveBeenCalled();
+      expect(mockPrismaService.store_payment_methods.update).toHaveBeenCalled();
+    });
+
     it('a config without accounting keeps working and reads no account', async () => {
       await service.updateStoreMethod(1, { custom_config: { note: 'x' } } as any);
       expect(mockPrismaService.chart_of_accounts.findFirst).not.toHaveBeenCalled();

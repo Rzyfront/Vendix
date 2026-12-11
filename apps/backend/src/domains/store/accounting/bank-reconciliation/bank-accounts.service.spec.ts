@@ -113,6 +113,26 @@ describe('Accounting BankAccountsService (QUI-1061)', () => {
       expect(prisma.bank_accounts.create).toHaveBeenCalledTimes(1);
     });
 
+    // r8 H10 — Como contador, quiero renombrar una cuenta bancaria vinculada
+    // antes de la regla a 1110 (agrupación) sin que me pidan cambiar el vínculo.
+    it('r8 H10: renombrar con el mismo vínculo no lo revalida; cambiarlo sí', async () => {
+      setContext({ store_id: 20, organization_id: 1, roles: ['store_admin'] });
+      const existing = { id: 3, name: 'A', store_id: 20, chart_account_id: 7, store_assignments: [] };
+      prisma.bank_accounts.findFirst.mockResolvedValue(existing);
+      prisma.bank_accounts.update.mockResolvedValue({ ...existing, name: 'B' });
+      prisma.chart_of_accounts.findFirst.mockResolvedValue({
+        code: '1110', name: 'Bancos', is_active: true, accepts_entries: false,
+      });
+      await service.update(3, { name: 'B', chart_account_id: 7 } as any);
+      expect(prisma.chart_of_accounts.findFirst).not.toHaveBeenCalled();
+      expect(prisma.bank_accounts.update).toHaveBeenCalled();
+
+      const error: any = await service
+        .update(3, { name: 'B', chart_account_id: 8 } as any)
+        .catch((e) => e);
+      expect(error.getResponse().message).toContain('es de agrupación');
+    });
+
     it('rejects duplicate account_number inside the same store with BANK_ACCOUNT_DUPLICATE', async () => {
       setContext({ store_id: 10, organization_id: 1, roles: ['store_admin'] });
       prisma.bank_accounts.findFirst.mockResolvedValue({ id: 1 });
