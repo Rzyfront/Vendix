@@ -34,8 +34,8 @@ export interface CustomerAddressPayload {
     type?: 'shipping' | 'billing' | 'headquarters' | 'branch_office' | 'warehouse' | 'legal' | 'store_physical';
     is_primary?: boolean;
     customer_id?: number;
-    latitude?: string;
-    longitude?: string;
+    latitude?: string | null;
+    longitude?: string | null;
     /**
      * Código DANE (Divipola) del municipio → `addresses.municipality_code`.
      * Es lo que la facturación electrónica lee para `customer_address.city_code`;
