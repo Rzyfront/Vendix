@@ -395,6 +395,13 @@ export class PosShippingStepComponent {
    */
   private typedAddressLocatePending = false;
   /**
+   * `locationKey` del texto al que pertenecen las coordenadas de `address()`.
+   * Si el texto cambió y las coordenadas no, son de la dirección anterior
+   * (el formulario solo las borra cuando responde su búsqueda, y con tarifa
+   * fija ni siquiera avisa que ubica).
+   */
+  private coordsLocationKey: string | null = null;
+  /**
    * The saved address in view may be located in the background (it was
    * loaded/selected with backfill allowed, not just opened for editing).
    * Lets a later switch to a distance-priced method locate it then, since a
@@ -804,10 +811,18 @@ export class PosShippingStepComponent {
     // «Usar tarifa personalizada» (P1-1 del release #1850).
     const leavingAddressForm = !this.detailsInCliente() && this.shipSubStep() === 1 && i !== 1;
     this.shipSubStep.set(i);
-    if (leavingAddressForm && this.manualAddressLocating()) {
-      this.manualAddressLocating.set(false);
+    if (leavingAddressForm) {
       this.dropStaleTypedCoords();
-      this.typedAddressLocatePending = true;
+      // El formulario se destruye: al volver se siembra con `initialAddress`.
+      // En una venta nueva, que sea lo que el cajero ya escribió y no el
+      // formulario vacío (en una guardada u orden existente es la referencia
+      // de `freeAddressEdited` y no se toca).
+      const typed = this.address();
+      if (typed && this.isNewTypedAddress()) this.initialAddress.set(typed);
+      if (this.manualAddressLocating()) {
+        this.manualAddressLocating.set(false);
+        this.typedAddressLocatePending = true;
+      }
     }
     // Hacia «Costo» el POS termina de ubicar la dirección escrita (con su
     // propio tope): o cotiza por distancia o cae en «sin ubicar» con la
@@ -831,11 +846,18 @@ export class PosShippingStepComponent {
     const a = this.address();
     if (!a || this.addressPinConfirmed()) return;
     if (a.latitude == null && a.longitude == null) return;
-    const unlocated: AddressPayload = { ...a, latitude: null, longitude: null, geocode_precision: null };
+    if (this.locationKey(a) === this.coordsLocationKey) return;
+    const unlocated: AddressPayload = {
+      ...a, latitude: null, longitude: null, geocode_precision: null,
+      ...('has_location' in a ? { has_location: false } : {}),
+    };
     this.address.set(unlocated);
-    // Una guardada editada conserva su `initialAddress` (el texto de la
-    // libreta): es la referencia de `freeAddressEdited`.
-    if (this.addressId() == null) this.initialAddress.set(unlocated);
+    this.coordsLocationKey = null;
+    // Sin punto: la próxima llegada a «Costo» con un método por distancia la ubica.
+    this.typedAddressLocatePending = true;
+    // Una guardada editada (o la de una orden existente) conserva su
+    // `initialAddress`: es la referencia de `freeAddressEdited`.
+    if (this.isNewTypedAddress()) this.initialAddress.set(unlocated);
     this.addressGeocodePrecision.set(null);
     this.invalidateQuote();
     if (!this.manualCostOverride() && !this.isPickupMethod()) this.isCalculatingShipping.set(true);
@@ -849,6 +871,11 @@ export class PosShippingStepComponent {
    * «Costo»); el badge de precisión sigue a la vista y puede volver a
    * «Dirección» para afinar el pin.
    */
+  /** Dirección escrita desde cero en una venta nueva (sin libreta ni orden detrás). */
+  private isNewTypedAddress(): boolean {
+    return this.addressId() == null && !this.originalShipping();
+  }
+
   private locateTypedAddress(): void {
     const address = this.address();
     if (!address) return;
@@ -970,6 +997,7 @@ export class PosShippingStepComponent {
     // Whatever address was in view, its pending location no longer applies.
     this.cancelSavedAddressGeocode();
     this.typedAddressLocatePending = false;
+    this.coordsLocationKey = this.hasCoords(address) ? this.locationKey(address) : null;
     this.savedAddressBackfillAllowed = false;
     this.address.set(address);
     this.initialAddress.set(address);
@@ -1035,20 +1063,31 @@ export class PosShippingStepComponent {
         // The cashier may have switched to a different address while the
         // request was in flight — never apply a stale geocode result.
         if (this.addressId() !== id) return;
+        const current = this.address();
+        const typed = opts?.persist === false;
         // The cashier edited this address in place meanwhile: applying the
         // result would rehydrate the form with the saved text and wipe what
         // was typed. Discard it; the edited address locates on its own.
-        if (this.addressKey(this.address()) !== this.addressKey(address)) return;
+        // Una dirección escrita solo se descarta si cambió lo que la ubica
+        // (teléfono, complemento o código postal no la mueven).
+        if (typed
+          ? (!current || this.locationKey(current) !== this.locationKey(address) || this.hasCoords(current))
+          : this.addressKey(current) !== this.addressKey(address)) return;
         // El método vigente ya no cobra por distancia (p. ej. se fijó sin
         // pasar por `selectShippingMethod`): el punto no cambia el precio y
         // aplicarlo reabriría «Calculando envío…». Se descarta; un método
         // por distancia vuelve a buscarla.
         if (!this.requiresMapPoint()) return;
-        const updated: AddressPayload = { ...address, latitude: res.lat, longitude: res.lng };
+        const updated: AddressPayload = {
+          ...(typed ? current! : address), latitude: res.lat, longitude: res.lng,
+          geocode_precision: res.precision ?? null,
+        };
         this.address.set(updated);
-        // Una guardada editada a mano (persist:false) conserva el texto de la
-        // libreta como `initialAddress`: es la referencia de `freeAddressEdited`.
-        if (id == null || opts?.persist !== false) this.initialAddress.set(updated);
+        this.coordsLocationKey = this.locationKey(updated);
+        // Una guardada editada a mano (persist:false) o la de una orden
+        // existente conserva su `initialAddress`: es la referencia de
+        // `freeAddressEdited`.
+        if (!typed || this.isNewTypedAddress()) this.initialAddress.set(updated);
         this.addressGeocodePrecision.set(res.precision ?? null);
         this.invalidateQuote();
         if (!this.manualCostOverride() && !this.isPickupMethod()) this.isCalculatingShipping.set(true);
@@ -1077,6 +1116,9 @@ export class PosShippingStepComponent {
 
   /** Drops the saved-address backfill in flight: its result never applies. */
   private cancelSavedAddressGeocode(): void {
+    // La búsqueda de una dirección escrita se cancela (p. ej. tarifa fija):
+    // la próxima llegada a «Costo» con un método por distancia la retoma.
+    if (this.savedAddressGeocode && !this.savedAddressGeocode.persist) this.typedAddressLocatePending = true;
     this.savedAddressGeocode?.sub.unsubscribe();
     this.finishSavedAddressGeocode();
   }
@@ -1151,6 +1193,10 @@ export class PosShippingStepComponent {
       this.cancelSavedAddressGeocode();
     }
     this.invalidateQuote();
+    // Coordenadas nuevas (búsqueda del formulario o pin): pertenecen a este
+    // texto. Mismas coordenadas con otro texto: siguen siendo las de antes.
+    if (!this.hasCoords(payload)) this.coordsLocationKey = null;
+    else if (!this.sameCoords(payload, this.address())) this.coordsLocationKey = this.locationKey(payload);
     this.address.set(payload);
     this.addressGeocodePrecision.set(payload.geocode_precision ?? null);
     this.addressPinConfirmed.set(!!payload.pin_confirmed);
@@ -1178,6 +1224,15 @@ export class PosShippingStepComponent {
       address?.state_province, address?.country_code ?? 'CO', address?.postal_code,
       address?.phone_number,
     ].map(norm).concat([coord(address?.latitude), coord(address?.longitude)]));
+  }
+
+  private hasCoords(address: AddressPayload | null | undefined): boolean {
+    return !!address && Number.isFinite(address.latitude) && Number.isFinite(address.longitude);
+  }
+
+  private sameCoords(a: AddressPayload | null | undefined, b: AddressPayload | null | undefined): boolean {
+    return this.hasCoords(a) && this.hasCoords(b) &&
+      a!.latitude === b!.latitude && a!.longitude === b!.longitude;
   }
 
   /** Text fields that decide where the address is (what gets geocoded). */

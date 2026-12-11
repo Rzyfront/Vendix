@@ -2584,6 +2584,37 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
         expectCustomRateUsable();
       });
 
+      it('volver al método, entrar de nuevo a Dirección y pulsar «Siguiente»: la dirección escrita se ubica', () => {
+        const { form, geocoding } = mountManualForm();
+        form.form.get('address_line1')!.setValue('Carrera 7 # 32-16');
+        fixture.detectChanges();
+        expect(component.attemptPrevSubStep()).toBeTrue();
+        fixture.detectChanges();
+        jasmine.clock().tick(600);
+        expect(component.shipSubStep()).toBe(0);
+
+        expect(component.attemptNextSubStep()).toBeFalse();
+        fixture.detectChanges();
+        jasmine.clock().tick(600);
+        fixture.detectChanges();
+        expect(component.shipSubStep()).toBe(1);
+        expect(component.address()?.address_line1).toBe('Carrera 7 # 32-16');
+        expect(component.attemptNextSubStep()).toBeFalse();
+        fixture.detectChanges();
+        expect(component.shipSubStep()).toBe(2);
+        expect(component.manualAddressLocating()).toBeFalse();
+
+        expect(geocoding.forward).toHaveBeenCalled();
+        expect(geocoding.forward.calls.mostRecent().args[0]).toContain('Carrera 7 # 32-16');
+        const located = pendingGeocodes[pendingGeocodes.length - 1];
+        located.next({ lat: 11.5444, lng: -72.907, precision: 'exact' });
+        located.complete();
+        fixture.detectChanges();
+        expect(calculate.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({
+          address_line1: 'Carrera 7 # 32-16', latitude: 11.5444, longitude: -72.907,
+        }));
+      });
+
       it('pasar a tarifa fija con la búsqueda del POS en vuelo: la cancela y no reabre «Calculando…»', () => {
         const fixed: PosShippingMethod = { id: 76, name: 'Domicilio tarifa fija', type: 'custom', is_active: true,
           distance_pricing_enabled: false };
