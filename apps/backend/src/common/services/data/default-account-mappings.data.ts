@@ -11,7 +11,7 @@
  * (1105, 4135, 5195…) cannot carry journal lines. `colombia-puc.data.spec.ts`
  * pins this rule.
  *
- * The migration `20270310090000_account_mapping_defaults_to_auxiliaries`
+ * The migration `20270310085000_account_mapping_defaults_to_auxiliaries`
  * moved the old grouping defaults of existing stores to these auxiliaries.
  */
 /**

@@ -88,7 +88,7 @@ describe('QUI-565 payroll cost-center PUC backfill migration', () => {
     const auxiliariesSql = readFileSync(
       join(
         __dirname,
-        '../../../../prisma/migrations/20270310090000_account_mapping_defaults_to_auxiliaries/migration.sql',
+        '../../../../prisma/migrations/20270310085000_account_mapping_defaults_to_auxiliaries/migration.sql',
       ),
       'utf8',
     );
@@ -157,7 +157,7 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
   const sql = readFileSync(
     join(
       __dirname,
-      '../../../../prisma/migrations/20270310090000_account_mapping_defaults_to_auxiliaries/migration.sql',
+      '../../../../prisma/migrations/20270310085000_account_mapping_defaults_to_auxiliaries/migration.sql',
     ),
     'utf8',
   );

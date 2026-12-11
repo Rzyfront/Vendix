@@ -877,7 +877,7 @@ export class AutoEntryService {
    * activa y aceptar movimientos.
    *
    * POR QUÉ EL DEFAULT SIGUE EN `false`: desde la migración
-   * `20270310090000_account_mapping_defaults_to_auxiliaries` todos los defaults
+   * `20270310085000_account_mapping_defaults_to_auxiliaries` todos los defaults
    * de mapeo son auxiliares, pero un mapeo personalizado antiguo puede seguir en
    * una agrupación sin hija postable (la pantalla de Mapeos lo marca en rojo) y
    * endurecer el posteo global dejaría ese flujo sin asiento. Los overrides de

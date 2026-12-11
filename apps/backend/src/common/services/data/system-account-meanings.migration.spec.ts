@@ -75,7 +75,7 @@ describe('migrations pinned to the meaning catalog', () => {
   });
 
   it('r1 H2: el paso 3 solo mueve al default de la propia clave, nunca a una subcuenta elegida por número', () => {
-    const sql = read('20270310090000_account_mapping_defaults_to_auxiliaries');
+    const sql = read('20270310085000_account_mapping_defaults_to_auxiliaries');
     const step3 = sql.slice(sql.indexOf('-- 3. Mappings customised to another grouping account'));
     const statements = step3
       .split('\n')
@@ -102,7 +102,7 @@ describe('migrations pinned to the meaning catalog', () => {
     expect(pairsOf(former).sort()).toEqual(FORMER_SYSTEM_DEFAULTS.map(([k, c]) => `${k}=${c}`).sort());
     expect(origin).toMatch(/f\.mapping_key = m\.mapping_key AND c\.code = f\.code/);
 
-    const defaults = read('20270310090000_account_mapping_defaults_to_auxiliaries');
+    const defaults = read('20270310085000_account_mapping_defaults_to_auxiliaries');
     const moves = defaults.slice(defaults.indexOf('moves(mapping_key, old_code, new_code)'), defaults.indexOf('-- 3. Mappings customised'));
     const movePairs = new Set(pairsOf(moves));
     for (const [key, code] of FORMER_SYSTEM_DEFAULTS) {
@@ -124,7 +124,7 @@ describe('migrations pinned to the meaning catalog', () => {
   });
 
   it('S11: every parent of a created account is checked by a distinctive word of its Vendix PUC name', () => {
-    const sql = read('20270310090000_account_mapping_defaults_to_auxiliaries');
+    const sql = read('20270310085000_account_mapping_defaults_to_auxiliaries');
     const parents = new Set(
       [...sql.matchAll(/\('(\d{2,6})', '([^']+)', '(\w+)', '(\w+)', '(\d+)'\)/g)].map((m) => m[5]),
     );
@@ -150,7 +150,7 @@ describe('migrations pinned to the meaning catalog', () => {
   });
 
   it('S11: every auxiliary the defaults migration creates has the Vendix PUC name, type, nature and parent', () => {
-    const sql = read('20270310090000_account_mapping_defaults_to_auxiliaries');
+    const sql = read('20270310085000_account_mapping_defaults_to_auxiliaries');
     const rows = [...sql.matchAll(/\('(\d{2,6})', '([^']+)', '(\w+)', '(\w+)', '(\d+)'\)/g)];
     expect(rows.length).toBeGreaterThan(70);
     for (const [, code, name, type, nature, parent] of rows) {
