@@ -9841,48 +9841,23 @@ export class AutoEntryService {
 
     if (!shipped_entry || !received_entry) return null;
 
-    // The receivable account the shipped entry really used (resolver: the
-    // configured account, its equivalent, or the suspense account).
-    const receivableResolved = await this.account_mapping_service.resolve({
-      organization_id: data.organization_id,
-      mapping_key: 'intercompany_transfer.shipped.receivable',
-      store_id: data.from_store_id,
-      accounting_entity_id: shipped_entry.accounting_entity_id,
-    });
-    if (!receivableResolved) {
-      throw new Error('Missing intercompany receivable mapping');
-    }
-    const receivableMapping = {
-      account_code:
-        receivableResolved.account_code ??
-        (
-          await this.account_mapping_service.ensureSuspenseAccount(
-            this.prisma.withoutScope(),
-            data.organization_id,
-            shipped_entry.accounting_entity_id,
-          )
-        )?.code ??
-        receivableResolved.configured_code,
-    };
-
-    const receivableAccount = await this.prisma
+    // r2 H5 — the receivable is READ from the shipped entry (its debit line),
+    // never re-resolved: a Mapeos or chart edit between the posting and this
+    // read, or a suspense account that could not be created, would otherwise
+    // point the intercompany balance at an account the entry did not use.
+    const receivableLine = await this.prisma
       .withoutScope()
-      .chart_of_accounts.findFirst({
-        where: {
-          organization_id: data.organization_id,
-          code: receivableMapping.account_code,
-          OR: [
-            { accounting_entity_id: shipped_entry.accounting_entity_id },
-            { accounting_entity_id: null },
-          ],
-        },
-        orderBy: { accounting_entity_id: 'desc' },
+      .accounting_entry_lines.findFirst({
+        where: { entry_id: shipped_entry.id, debit_amount: { gt: 0 } },
+        select: { account_id: true },
+        orderBy: { id: 'asc' },
       });
-    if (!receivableAccount) {
+    if (!receivableLine) {
       throw new Error(
-        `Intercompany account ${receivableMapping.account_code} not found`,
+        `Intercompany receivable line not found in entry #${shipped_entry.id}`,
       );
     }
+    const receivableAccount = { id: receivableLine.account_id };
 
     const intercompany_transaction = await this.prisma
       .withoutScope()
