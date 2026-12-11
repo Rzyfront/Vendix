@@ -8,6 +8,7 @@ import {
   getColombiaPucAccounts,
   type PucAccountInput,
 } from './data/colombia-puc.data';
+import { forcedSeedSkips } from './data/puc-2650-clashes.data';
 
 export interface SeedChartOfAccountsParams {
   organization_id: number;
@@ -111,7 +112,27 @@ export class DefaultChartOfAccountsSeederService {
     await this.prisma.withoutScope().$transaction(
       async (tx) => {
         for (const accounting_entity_id of accounting_entity_ids) {
+          // r3 H4 — on an existing plan (force), never create a Vendix code
+          // that means another concept in a 2650 plan, nor an account under a
+          // parent that receives movements or is of another type.
+          const plan = force
+            ? await tx.chart_of_accounts.findMany({
+                where: {
+                  organization_id,
+                  accounting_entity_id:
+                    accounting_entity_id === null ? null : accounting_entity_id,
+                },
+                select: {
+                  code: true,
+                  name: true,
+                  accepts_entries: true,
+                  account_type: true,
+                },
+              })
+            : [];
+          const skips = forcedSeedSkips(accounts, plan);
           for (const account of accounts) {
+            if (skips.has(account.code)) continue;
             await this.upsertAccount(
               tx,
               organization_id,

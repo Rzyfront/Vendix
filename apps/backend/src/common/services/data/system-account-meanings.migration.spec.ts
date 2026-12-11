@@ -8,6 +8,7 @@ import {
   SALES_REVENUE_KEYS,
 } from './industry-account-presets.data';
 import { SUSPENSE_ACCOUNT, SYSTEM_ACCOUNT_MEANINGS } from './system-account-meanings.data';
+import { DECRETO_2650_CLASH_CODES } from './puc-2650-clashes.data';
 import { backfillMarksSystem } from '../../../../scripts/accounting-system-meaning-dry-run';
 
 /**
@@ -24,7 +25,7 @@ describe('migrations pinned to the meaning catalog', () => {
 
   it('S5: origin backfill marks as system exactly the defaults and presets of each key', () => {
     const sql = read('20270312090000_account_mapping_origin');
-    const block = sql.slice(sql.indexOf('system_codes(mapping_key, code)'), sql.indexOf('former_codes(mapping_key, code)'));
+    const block = sql.slice(sql.indexOf('system_codes(mapping_key, code)'), sql.indexOf('grouping_defaults(mapping_key, code)'));
     const pairs = [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => `${m[1]}=${m[2]}`).sort();
     const expected = new Set<string>();
     for (const [key, def] of Object.entries(DEFAULT_ACCOUNT_MAPPINGS)) {
@@ -58,10 +59,12 @@ describe('migrations pinned to the meaning catalog', () => {
       const block = sql.slice(sql.indexOf(from), sql.indexOf(to));
       return [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => [m[1], m[2]] as const);
     };
-    const system = pairsIn('system_codes(mapping_key, code)', 'former_codes(mapping_key, code)');
+    const system = pairsIn('system_codes(mapping_key, code)', 'grouping_defaults(mapping_key, code)');
+    const grouping = pairsIn('grouping_defaults(mapping_key, code)', 'former_codes(mapping_key, code)');
     const former = pairsIn('former_codes(mapping_key, code)', 'UPDATE accounting_account_mappings');
     const sqlMarks = (key: string, code: string) =>
-      system.some(([k, c]) => k === key && (c === code || c.slice(0, 4) === code)) ||
+      system.some(([k, c]) => k === key && c === code) ||
+      grouping.some(([k, c]) => k === key && c === code) ||
       former.some(([k, c]) => k === key && c === code);
     const keys = [...new Set([...system, ...former].map(([k]) => k)), 'payroll.approved.health_employer.administrative'];
     const codes = [...new Set([...system, ...former].flatMap(([, c]) => [c, c.slice(0, 4)])), '413595', '999999'];
@@ -72,6 +75,28 @@ describe('migrations pinned to the meaning catalog', () => {
       }
     }
     expect(diff).toEqual([]);
+  });
+
+  /**
+   * r3 H6 — Como comercio que eligió a mano la agrupación de un preset de
+   * industria, la migración no convierte mi elección en «del sistema»: solo
+   * la agrupación de 4 dígitos del DEFAULT de la clave (la que sembraba el
+   * sistema) se marca system. Y los UPDATE de la migración 085000 conservan
+   * updated_at, la señal de si una persona editó la fila.
+   */
+  it('r3 H6: el backfill no usa la agrupación de los presets y 085000 conserva updated_at', () => {
+    const sql = read('20270312090000_account_mapping_origin');
+    const block = sql.slice(sql.indexOf('grouping_defaults(mapping_key, code)'), sql.indexOf('former_codes(mapping_key, code)'));
+    const pairs = [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => `${m[1]}=${m[2]}`).sort();
+    const expected = Object.entries(DEFAULT_ACCOUNT_MAPPINGS).map(([key, def]) => `${key}=${def.code.slice(0, 4)}`).sort();
+    expect(pairs).toEqual(expected);
+    expect(sql).not.toContain('left(s.code, 4)');
+    const restaurantGrouping = INDUSTRY_ACCOUNT_PRESETS[Object.keys(INDUSTRY_ACCOUNT_PRESETS).find(
+      (k) => INDUSTRY_ACCOUNT_PRESETS[k].revenue.slice(0, 4) !== DEFAULT_ACCOUNT_MAPPINGS[SALES_REVENUE_KEYS[0]].code.slice(0, 4),
+    )!].revenue.slice(0, 4);
+    expect(backfillMarksSystem(SALES_REVENUE_KEYS[0], restaurantGrouping)).toBe(false);
+    const defaults = read('20270310085000_account_mapping_defaults_to_auxiliaries');
+    expect(defaults).not.toMatch(/updated_at = CURRENT_TIMESTAMP/);
   });
 
   it('r1 H2: el paso 3 solo mueve al default de la propia clave, nunca a una subcuenta elegida por número', () => {
@@ -162,6 +187,47 @@ describe('migrations pinned to the meaning catalog', () => {
         nature: account?.nature,
         parent: account?.parent_code,
       });
+    }
+  });
+
+  /** Pairs of a `name(code, name) AS ( VALUES … )` block of the SQL. */
+  const pairsOf = (sql: string, cte: string): Array<[string, string]> => {
+    const blocks = sql.split(`${cte}(code, name) AS (`).slice(1);
+    expect(blocks.length).toBeGreaterThan(0);
+    return blocks.flatMap((b) =>
+      [...b.slice(0, b.indexOf('\n)')).matchAll(/\('(\d+)', '([^']+)'\)/g)].map((m) => [m[1], m[2]] as [string, string]),
+    );
+  };
+
+  /**
+   * r3 H4 — Como contador con un plan del 2650, la migración no me crea
+   * 237025 «Aportes Caja de Compensación» ni los demás códigos que en el 2650
+   * significan otra cosa, salvo que mi plan ya siga la numeración de Vendix.
+   */
+  it('r3 H4: el paso 1b solo crea códigos con choque 2650 en planes con numeración Vendix', () => {
+    const sql = read('20270310085000_account_mapping_defaults_to_auxiliaries');
+    const clash = pairsOf(sql, 'vendix_clash_names');
+    expect(clash.map(([code]) => code)).toEqual([...DECRETO_2650_CLASH_CODES]);
+    for (const [code, name] of clash) expect(name).toBe(puc.get(code)?.name);
+    expect(sql).toContain('a.code NOT IN (SELECT vc.code FROM vendix_clash_names vc)');
+  });
+
+  /**
+   * r3 H5 — Como contador con un plan importado, ningún mapeo se mueve a una
+   * cuenta cuyo nombre en mi plan no es el del concepto: la guarda de nombres
+   * de los pasos 2 y 3 cubre TODOS sus destinos, con el nombre del PUC de Vendix.
+   */
+  it('r3 H5: la guarda de nombres de los pasos 2 y 3 cubre todos los destinos', () => {
+    const sql = read('20270310085000_account_mapping_defaults_to_auxiliaries');
+    const step2 = sql.slice(sql.indexOf('WITH moves(mapping_key, old_code, new_code)'), sql.indexOf('-- 3. Mappings customised'));
+    const step3 = sql.slice(sql.indexOf('WITH key_default(mapping_key, code)'));
+    const dests2 = new Set([...step2.slice(0, step2.indexOf('name_guard')).matchAll(/\('[\w.]+', '\d+', '(\d+)'\)/g)].map((m) => m[1]));
+    const dests3 = new Set([...step3.slice(0, step3.indexOf('name_guard')).matchAll(/\('[\w.]+', '(\d+)'\)/g)].map((m) => m[1]));
+    expect(dests2.size).toBeGreaterThan(50);
+    expect(dests3.size).toBeGreaterThan(50);
+    for (const [step, dests] of [[step2, dests2], [step3, dests3]] as const) {
+      const guard = new Map(pairsOf(step, 'name_guard'));
+      for (const code of dests) expect([code, guard.get(code)]).toEqual([code, puc.get(code)?.name]);
     }
   });
 });

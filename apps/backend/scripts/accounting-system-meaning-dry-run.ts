@@ -37,11 +37,11 @@ import {
 /** Same predicate as the backfill SQL (step 1 of the origin migration). */
 export function backfillMarksSystem(mapping_key: string, code: string): boolean {
   if (FORMER_SYSTEM_DEFAULTS.some(([k, c]) => k === mapping_key && c === code)) return true;
-  if (!DEFAULT_ACCOUNT_MAPPINGS[mapping_key]) return false;
-  for (const system of keySystemCodes(mapping_key)) {
-    if (code === system || code === system.slice(0, 4)) return true;
-  }
-  return false;
+  const def = DEFAULT_ACCOUNT_MAPPINGS[mapping_key];
+  if (!def) return false;
+  // r3 H6: the 4-digit grouping only of the key default, never of a preset.
+  if (code === def.code.slice(0, 4)) return true;
+  return keySystemCodes(mapping_key).has(code);
 }
 
 async function main() {
