@@ -105,11 +105,11 @@ export async function seedDefaultPuc(
         select: { id: true },
       });
 
+      // S13: an existing account belongs to the organization's plan (it may
+      // be imported or edited); the seed only creates what is missing and
+      // never rewrites its name, type, nature or hierarchy.
       if (existing) {
-        await client.chart_of_accounts.update({
-          where: { id: existing.id },
-          data: writeData,
-        });
+        continue;
       } else {
         try {
           await client.chart_of_accounts.create({
@@ -139,10 +139,8 @@ export async function seedDefaultPuc(
             if (!racy) {
               throw error;
             }
-            await client.chart_of_accounts.update({
-              where: { id: racy.id },
-              data: writeData,
-            });
+            // Created concurrently: keep it as it is (S13).
+            continue;
           } else {
             throw error;
           }
@@ -154,7 +152,7 @@ export async function seedDefaultPuc(
   }
 
   console.log(
-    `[PUC Seed] Created/updated ${accounts_created} accounts for organization ${organization_id}`,
+    `[PUC Seed] Created ${accounts_created} missing accounts for organization ${organization_id}`,
   );
 
   return { accounts_created };
