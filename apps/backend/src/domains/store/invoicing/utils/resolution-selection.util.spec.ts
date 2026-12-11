@@ -1245,6 +1245,25 @@ describe('numeración por tienda · selección', () => {
     });
   });
 
+  describe('lockResolutionForMaintenance · emisor', () => {
+    it('con `issuer`: tienda → entidad → emisor (NIT, prefijo, tipo) → resolución, como el generador', async () => {
+      const db = new FakeDb({
+        accounting_entities: [{ id: 5, organization_id: 1, tax_id: '900.123.456-7', dian_configurations: [] }],
+      });
+      await lockResolutionForMaintenance(
+        db.tx(),
+        { id: 7, accounting_entity_id: 5, document_type: 'credit_note', store_id: 10 },
+        { issuer: { accounting_entity_id: 5, prefixes: ['ncx '], document_type: 'credit_note' } },
+      );
+      expect(db.timeline.filter((e) => /^(series|issuer|row):/.test(e))).toEqual([
+        'series:invoice_resolution:5:credit_note:store:10',
+        'series:invoice_resolution:5:credit_note',
+        'issuer:numbering:900123456:ncx:credit_note',
+        'row:7',
+      ]);
+    });
+  });
+
   describe('findStoreDormantInternalSeries', () => {
     it('nunca devuelve la dormida de OTRA tienda', async () => {
       const { table } = createTable([

@@ -1409,7 +1409,7 @@ describe('InvoiceNumberGenerator', () => {
       }
     });
 
-    it('orden de candados al abrir serie nueva: tienda → entidad → resolución', async () => {
+    it('orden de candados al abrir serie nueva: tienda → entidad → emisor → resolución', async () => {
       const { service, db } = createService();
 
       await emitNote(service);
@@ -1423,6 +1423,36 @@ describe('InvoiceNumberGenerator', () => {
         [STORE_LOCK, 'invoice_resolution:77:credit_note'],
         [ROW_LOCK, RESOLUTION_ROW_LOCK_NAMESPACE, created_id],
       ]);
+      // Sin NIT legible: llave del emisor por la propia entidad.
+      expect(db.timeline.filter((e) => /^(series|issuer|row):/.test(e))).toEqual([
+        'series:invoice_resolution:77:credit_note:store:5',
+        'series:invoice_resolution:77:credit_note',
+        'issuer:numbering:entity-77:ncvs:credit_note',
+        `row:${created_id}`,
+      ]);
+      // El emisor va antes de buscar la serie dormida y de crear la nueva.
+      expect(db.timeline.indexOf('issuer:numbering:entity-77:ncvs:credit_note')).toBeLessThan(
+        db.timeline.indexOf('invoice_resolutions.create'),
+      );
+    });
+
+    it('la serie de notas que había se desactivó entre el listado y su candado: contención, sin abrir otra fuera de orden', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [noteRow({ id: 31, prefix: 'NCVS' })],
+      });
+      db.hooks.afterFindUnique = (table, row, fake) => {
+        if (table === 'invoice_resolutions' && row?.id === 31) {
+          row.is_active = false;
+          fake.row('invoice_resolutions', 31).is_active = false;
+        }
+      };
+
+      await expect(emitNote(service)).rejects.toMatchObject({
+        errorCode: 'FISCAL_NUMBERING_CONTENTION',
+      });
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      // El de la entidad nunca se toma después del de la resolución.
+      expect(db.timeline).not.toContain('series:invoice_resolution:77:credit_note');
     });
 
     it.each([
@@ -1808,6 +1838,152 @@ describe('InvoiceNumberGenerator', () => {
         .map((r) => `${r.accounting_entity_id}:${r.prefix}${r.number}`)
         .sort();
       expect(reserved).toEqual(['108:NCVS6', '108:NCVS8', '115:NCVS7']);
+    });
+
+    /**
+     * Fix2 · carrera al emitir entre entidades hermanas del mismo NIT. El
+     * candado del emisor (NIT, prefijo, tipo) —la llave de la guarda 017— va
+     * después del de la tienda y ANTES del de la resolución y de leer los
+     * números tomados, en la misma transacción que escribe la reserva.
+     */
+    const sameNitSiblings = (cursor_a: number, cursor_b: number) =>
+      createService({
+        accounting_entities: [
+          { id: 108, fiscal_scope: 'STORE', store_id: 122, organization_id: 1, tax_id: '901.111.111-1', dian_configurations: [] },
+          { id: 115, fiscal_scope: 'STORE', store_id: 138, organization_id: 1, tax_id: '901111111', dian_configurations: [] },
+        ],
+        invoice_resolutions: [
+          noteRowFor(38, 108, 122, cursor_a),
+          noteRowFor(44, 115, 138, cursor_b),
+        ],
+      });
+    const issueNote = (
+      service: InvoiceNumberGenerator,
+      accounting_entity_id: number,
+      store_id: number,
+    ) =>
+      emit(service, { accounting_entity_id, store_id, document_type: 'credit_note' });
+
+    it('mismo NIT · orden: tienda → emisor → resolución → lectura de números tomados → reserva', async () => {
+      const { service, db } = sameNitSiblings(4, 4);
+
+      await expect(issueNote(service, 108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS5' });
+
+      const t = db.timeline;
+      const store = t.indexOf('series:invoice_resolution:108:credit_note:store:122');
+      const issuer = t.indexOf('issuer:numbering:901111111:ncvs:credit_note');
+      const row = t.indexOf('row:38');
+      const firstTakenRead = t.findIndex((e) =>
+        /^(invoices|invoice_number_recycles|invoice_number_reservations)\.(findMany|findFirst)$/.test(e),
+      );
+      const reserve = t.indexOf('invoice_number_reservations.createMany');
+      // El de la tienda es el primer candado.
+      expect(t.findIndex((e) => /^(series|issuer|row):/.test(e))).toBe(store);
+      expect(store).toBeGreaterThanOrEqual(0);
+      expect(issuer).toBeGreaterThan(store);
+      expect(row).toBeGreaterThan(issuer);
+      expect(firstTakenRead).toBeGreaterThan(row);
+      expect(reserve).toBeGreaterThan(firstTakenRead);
+      // Ningún candado del emisor después del de la resolución.
+      expect(t.slice(row).some((e) => e.startsWith('issuer:'))).toBe(false);
+      // Sin abrir serie no se toma el de la entidad.
+      expect(t).not.toContain('series:invoice_resolution:108:credit_note');
+    });
+
+    it('mismo NIT · carrera: dos hermanas con NCVS cruzado emiten A LA VEZ y no repiten número', async () => {
+      const { service, db } = sameNitSiblings(4, 4);
+      db.advisoryLocks = true;
+      db.rollback = false;
+
+      const [a, b] = await Promise.all([
+        issueNote(service, 108, 122),
+        issueNote(service, 115, 138),
+      ]);
+
+      expect([a.invoice_number, b.invoice_number].sort()).toEqual(['NCVS5', 'NCVS6']);
+      const reserved = db
+        .rows('invoice_number_reservations')
+        .map((r) => `${r.prefix}${r.number}`)
+        .sort();
+      expect(reserved).toEqual(['NCVS5', 'NCVS6']);
+    });
+
+    it('mismo NIT · carrera intercalada A, B, A: nunca el mismo número', async () => {
+      const { service, db } = sameNitSiblings(4, 4);
+      db.advisoryLocks = true;
+      db.rollback = false;
+
+      const out = await Promise.all([
+        issueNote(service, 108, 122),
+        issueNote(service, 115, 138),
+        issueNote(service, 108, 122),
+      ]);
+
+      const numbers = out.map((o) => o.invoice_number);
+      expect(new Set(numbers).size).toBe(3);
+      expect([...numbers].sort()).toEqual(['NCVS5', 'NCVS6', 'NCVS7']);
+    });
+
+    it('Kava 11 / K&K (NIT distinto) · llaves del emisor distintas: emiten a la vez sin esperarse y sin saltarse números', async () => {
+      const { service, db } = createService({
+        accounting_entities: [
+          { id: 108, fiscal_scope: 'STORE', store_id: 122, organization_id: 1, tax_id: '901111111-1', dian_configurations: [{ nit: '901111111' }] },
+          { id: 115, fiscal_scope: 'STORE', store_id: 138, organization_id: 1, tax_id: '902222222-2', dian_configurations: [] },
+        ],
+        invoice_resolutions: [
+          noteRowFor(38, 108, 122, 4),
+          noteRowFor(44, 115, 138, 4),
+        ],
+      });
+      db.advisoryLocks = true;
+      db.rollback = false;
+
+      // Kava 11 se queda DENTRO de su candado del emisor hasta que K&K termine.
+      // Si compartieran llave, K&K esperaría a Kava 11 y esto no terminaría.
+      let kkDone!: () => void;
+      const kkFinished = new Promise<void>((resolve) => (kkDone = resolve));
+      db.hooks.afterIssuerLock = async (values) => {
+        if (String(values[0]).startsWith('numbering:901111111:')) {
+          await Promise.race([
+            kkFinished,
+            new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('K&K esperó el candado de Kava 11')), 2000),
+            ),
+          ]);
+        }
+      };
+
+      const kava = issueNote(service, 108, 122);
+      const kk = issueNote(service, 115, 138).then((r) => {
+        kkDone();
+        return r;
+      });
+      const [a, b] = await Promise.all([kava, kk]);
+
+      // Cada NIT numera aparte: los dos emiten su 5, ninguno salta el del otro.
+      expect(a).toMatchObject({ invoice_number: 'NCVS5', resolution_id: 38 });
+      expect(b).toMatchObject({ invoice_number: 'NCVS5', resolution_id: 44 });
+      const keys = db.issuerLocks.map((v) => v[0]);
+      expect(keys).toContain('numbering:901111111:ncvs:credit_note');
+      expect(keys).toContain('numbering:902222222:ncvs:credit_note');
+      expect(keys.filter((k) => k.startsWith('numbering:901111111:'))).toHaveLength(1);
+      expect(keys.filter((k) => k.startsWith('numbering:902222222:'))).toHaveLength(1);
+    });
+
+    it('la fila cambió de prefijo entre el listado y su candado: contención, sin leer números ni mover cursores', async () => {
+      const { service, db } = sameNitSiblings(4, 4);
+      db.hooks.afterFindUnique = (table, row, fake) => {
+        if (table === 'invoice_resolutions' && row?.id === 38) {
+          row.prefix = 'NCX';
+          fake.row('invoice_resolutions', 38).prefix = 'NCX';
+        }
+      };
+
+      await expect(issueNote(service, 108, 122)).rejects.toMatchObject({
+        errorCode: 'FISCAL_NUMBERING_CONTENTION',
+      });
+      expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
+      expect(db.rows('invoice_number_reservations')).toHaveLength(0);
     });
 
     it('ORGANIZATION · la segunda tienda recibe un prefijo derivado y nunca repite el consecutivo de la primera', async () => {

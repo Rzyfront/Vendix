@@ -555,6 +555,29 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       expect(data.current_number).toBe(7999);
     });
 
+    it('edición del rango: candado del emisor (018/017) ANTES del de la resolución, como el generador', async () => {
+      const { service, prisma } = createOrgService({ resolution: sinConsumir });
+      const unscoped = prisma.__unscoped;
+
+      await service.update(55, { range_to: 9000 } as any);
+
+      const issuerCalls = (unscoped.$executeRaw as jest.Mock).mock;
+      const raw = (unscoped.$executeRawUnsafe as jest.Mock).mock;
+      const rowLockIndex = raw.calls.findIndex((c: any[]) => c.length >= 3);
+      expect(rowLockIndex).toBeGreaterThanOrEqual(0);
+      const rowOrder = raw.invocationCallOrder[rowLockIndex];
+      // Toda llave del emisor se toma por primera vez ANTES de la resolución;
+      // las guardas la vuelven a pedir después (reentrante: no espera).
+      const before = new Set<string>();
+      issuerCalls.calls.forEach((c: any[], i: number) => {
+        if (issuerCalls.invocationCallOrder[i] < rowOrder) before.add(c[1]);
+        else expect(before.has(c[1])).toBe(true);
+      });
+      expect([...before]).toEqual([
+        `numbering:entity-${ACCOUNTING_ENTITY_ID}:dsjl:support_document`,
+      ]);
+    });
+
     it('no lo toca cuando el piso no se mueve', async () => {
       const { service, prisma } = createOrgService({ resolution: sinConsumir });
 

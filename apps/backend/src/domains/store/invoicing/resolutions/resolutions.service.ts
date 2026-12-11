@@ -710,9 +710,10 @@ export class ResolutionsService {
     const { updated, deactivated_resolution_ids } = await this.prisma
       .withoutScope()
       .$transaction(async (tx: any) => {
-        // Orden único tienda → entidad → resolución, como el generador: para
-        // una fila sin tienda se toman las llaves de las tiendas que pueden
-        // estar consumiéndola, y siempre la de la resolución (R2).
+        // Orden único tienda → entidad → emisor → resolución, como el
+        // generador: para una fila sin tienda se toman las llaves de las
+        // tiendas que pueden estar consumiéndola; el emisor (NIT, prefijo
+        // destino, tipo) de las guardas 018/017 va ANTES de la resolución (R2).
         await lockResolutionForMaintenance(
           tx,
           {
@@ -726,6 +727,11 @@ export class ResolutionsService {
               accounting_entity_id: current.accounting_entity_id,
               document_type: next_document_type,
               store_id: current.store_id ?? null,
+            },
+            issuer: {
+              accounting_entity_id: current.accounting_entity_id,
+              prefixes: [next_prefix],
+              document_type: next_document_type,
             },
           },
         );

@@ -1,7 +1,9 @@
 import {
   assertNoSameIssuerRangeOverlap,
+  lockSameIssuerNumberingPrefixes,
   sameIssuerEntityIds,
 } from './same-issuer-numbering.util';
+import { FakeDb } from './numbering-fake-db.testing';
 
 /**
  * Regla de Rafael (11-dic-2026): «No importa que diferentes tiendas tengan el
@@ -176,5 +178,37 @@ describe('same-issuer-numbering.util', () => {
     await expect(
       assertNoSameIssuerRangeOverlap(client, input()),
     ).resolves.toBeUndefined();
+  });
+
+  describe('lockSameIssuerNumberingPrefixes', () => {
+    it('toma cada llave (NIT, prefijo, tipo) una vez, en orden total NIT → prefijo, y devuelve los prefijos bajo candado', async () => {
+      const db = new FakeDb({
+        accounting_entities: [
+          { id: 5, organization_id: 1, tax_id: '902.222.222-2', dian_configurations: [{ nit: '901111111' }] },
+        ],
+      });
+      const held = await lockSameIssuerNumberingPrefixes(db.tx(), {
+        accounting_entity_id: 5,
+        prefixes: ['NCVS', ' nc05 ', 'ncvs'],
+        document_type: 'credit_note',
+      });
+      expect([...held].sort()).toEqual(['NC05', 'NCVS']);
+      expect(db.issuerLocks.map((v) => v[0])).toEqual([
+        'numbering:901111111:nc05:credit_note',
+        'numbering:901111111:ncvs:credit_note',
+        'numbering:902222222:nc05:credit_note',
+        'numbering:902222222:ncvs:credit_note',
+      ]);
+    });
+
+    it('sin NIT legible: llave por la propia entidad, nunca más amplia', async () => {
+      const db = new FakeDb({ accounting_entities: [{ id: 9, organization_id: 1, tax_id: null }] });
+      await lockSameIssuerNumberingPrefixes(db.tx(), {
+        accounting_entity_id: 9,
+        prefixes: ['NCVS'],
+        document_type: 'credit_note',
+      });
+      expect(db.issuerLocks.map((v) => v[0])).toEqual(['numbering:entity-9:ncvs:credit_note']);
+    });
   });
 });

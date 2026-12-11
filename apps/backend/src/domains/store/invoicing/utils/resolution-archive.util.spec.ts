@@ -327,9 +327,16 @@ describe('resolution-archive.util', () => {
           'El rango 1–10000000 del prefijo NCX se cruza con el de la tienda Tienda Sur, que factura con el mismo NIT; ajusta el rango o el prefijo.',
       });
       // La guarda corre bajo el candado del emisor, dentro de la transacción.
+      // Se toma primero en el orden único (antes del de la resolución) y la
+      // guarda lo vuelve a pedir (reentrante en Postgres).
       expect((tx.$executeRaw as jest.Mock).mock.calls.map((c: any[]) => c[1])).toEqual([
         'numbering:900123456:ncx:credit_note',
+        'numbering:900123456:ncx:credit_note',
       ]);
+      const rowLockOrder = (tx.$executeRawUnsafe as jest.Mock).mock.calls
+        .map((c: any[], i: number) => ({ c, order: (tx.$executeRawUnsafe as jest.Mock).mock.invocationCallOrder[i] }))
+        .find(({ c }) => c.length >= 3)!.order;
+      expect((tx.$executeRaw as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(rowLockOrder);
       expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
       expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
     });

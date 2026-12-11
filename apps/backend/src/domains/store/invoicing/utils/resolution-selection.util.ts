@@ -3,7 +3,10 @@ import {
   type FiscalDocumentType,
 } from '../fiscal-document-requirements';
 import type { EstablishmentFilter } from './establishment-resolution.util';
-import { sameIssuerEntityIds } from './same-issuer-numbering.util';
+import {
+  lockSameIssuerNumberingPrefixes,
+  sameIssuerEntityIds,
+} from './same-issuer-numbering.util';
 
 /**
  * LA regla única de selección de resolución de numeración.
@@ -253,7 +256,8 @@ export const RESOLUTION_ROW_LOCK_NAMESPACE = 0x56524553;
  * cursor o la modifica: así una fila heredada que consumen varias tiendas
  * (cada una con SU candado de tienda) queda serializada por resolución.
  *
- * ORDEN ÚNICO de candados en todo el código: tienda → entidad → resolución.
+ * ORDEN ÚNICO de candados en todo el código: tienda → entidad → emisor
+ * (NIT, prefijo, tipo) → resolución.
  */
 export async function lockResolutionRow(
   tx: any,
@@ -300,12 +304,19 @@ export async function resolutionStoreIds(
 
 /**
  * Candados para EDITAR o ARCHIVAR una resolución existente, en el orden único
- * tienda → entidad → resolución (el mismo del generador). Para una fila sin
+ * tienda → entidad → emisor → resolución (el mismo del generador). Para una fila sin
  * tienda toma la llave de cada tienda que puede estar consumiéndola, así el
  * archivado/edición se serializa con la emisión que la está sellando o usando.
  *
  * `destination`: la serie a la que la edición mueve la fila (otra tienda, tipo
  * o entidad); sus llaves entran en el mismo orden.
+ *
+ * `issuer`: llaves del emisor (NIT, prefijo, tipo) que la operación va a tomar
+ * después en sus guardas (018 y 017 con `lock_in_transaction`). Se toman AQUÍ,
+ * antes del candado de la resolución, porque el generador toma el emisor antes
+ * que la resolución: si la edición los tomara al revés, las dos transacciones
+ * podrían esperarse mutuamente. Las guardas los vuelven a pedir sin costo (el
+ * candado transaccional es reentrante).
  */
 export async function lockResolutionForMaintenance(
   tx: any,
@@ -320,6 +331,11 @@ export async function lockResolutionForMaintenance(
       accounting_entity_id: number;
       document_type: FiscalDocumentType | string;
       store_id?: number | null;
+    };
+    issuer?: {
+      accounting_entity_id: number;
+      prefixes: Array<string | null | undefined>;
+      document_type: FiscalDocumentType | string;
     };
   } = {},
 ): Promise<void> {
@@ -363,6 +379,13 @@ export async function lockResolutionForMaintenance(
   }
   for (const series of uniqueSorted(entity_series)) {
     await lockResolutionSeries(tx, { ...series, store_id: null });
+  }
+  if (opts.issuer) {
+    await lockSameIssuerNumberingPrefixes(tx, {
+      accounting_entity_id: opts.issuer.accounting_entity_id,
+      prefixes: opts.issuer.prefixes,
+      document_type: opts.issuer.document_type,
+    });
   }
   await lockResolutionRow(tx, row.id);
 }

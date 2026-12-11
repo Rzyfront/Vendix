@@ -116,12 +116,62 @@ export async function lockSameIssuerNumbering(
   tx: any,
   params: { accounting_entity_id: number; prefix: string; document_type: string },
 ): Promise<void> {
-  const { nits } = await loadIssuerNits(tx, params.accounting_entity_id);
-  await lockIssuerNumbering(tx, {
-    nits: nits.size > 0 ? nits : [`entity-${params.accounting_entity_id}`],
-    prefix: params.prefix,
+  await lockSameIssuerNumberingPrefixes(tx, {
+    accounting_entity_id: params.accounting_entity_id,
+    prefixes: [params.prefix],
     document_type: params.document_type,
   });
+}
+
+/** Prefijo normalizado (mayúsculas, sin espacios) para saber qué llave del emisor ya se tomó. */
+export const issuerLockPrefix = (value: string | null | undefined): string =>
+  normalizePrefix(value);
+
+/**
+ * Candado del emisor para VARIOS prefijos a la vez (el generador, antes de leer
+ * números tomados de cualquiera de sus candidatas). Lee los NITs una vez y toma
+ * cada llave en el orden total (NIT, prefijo): el mismo que sigue una llamada de
+ * un solo prefijo (`lockIssuerNumbering` ordena por NIT), así dos caminos nunca
+ * toman dos llaves del emisor en orden opuesto. Devuelve los prefijos
+ * (normalizados) que quedaron bajo candado.
+ */
+export async function lockSameIssuerNumberingPrefixes(
+  tx: any,
+  params: {
+    accounting_entity_id: number;
+    prefixes: Iterable<string | null | undefined>;
+    document_type: string;
+  },
+): Promise<Set<string>> {
+  const prefixes = new Set<string>();
+  for (const p of params.prefixes) prefixes.add(normalizePrefix(p));
+  if (prefixes.size === 0) return prefixes;
+  const { nits } = await loadIssuerNits(tx, params.accounting_entity_id);
+  const nit_keys =
+    nits.size > 0 ? [...nits] : [`entity-${params.accounting_entity_id}`];
+  const pairs: Array<[string, string]> = [];
+  for (const nit of nit_keys) for (const p of prefixes) pairs.push([nit, p]);
+  // Mismo orden que la llave real (`lockIssuerNumbering` la arma en minúsculas).
+  const keyOf = (p: string) => p.toLowerCase();
+  pairs.sort(([na, pa], [nb, pb]) =>
+    na < nb
+      ? -1
+      : na > nb
+        ? 1
+        : keyOf(pa) < keyOf(pb)
+          ? -1
+          : keyOf(pa) > keyOf(pb)
+            ? 1
+            : 0,
+  );
+  for (const [nit, prefix] of pairs) {
+    await lockIssuerNumbering(tx, {
+      nits: [nit],
+      prefix,
+      document_type: params.document_type,
+    });
+  }
+  return prefixes;
 }
 
 export async function assertNoSameIssuerRangeOverlap(

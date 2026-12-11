@@ -406,6 +406,33 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
     });
 
+    it('edición del rango: candado del emisor (018/017) ANTES del de la resolución, como el generador', async () => {
+      const { service, prisma } = createService({
+        resolution: resolucionConsumidaSucia,
+      });
+      const unscoped = prisma.__unscoped;
+
+      await service.update(55, { range_to: 6000 } as any);
+
+      const issuerCalls = (unscoped.$executeRaw as jest.Mock).mock;
+      expect(issuerCalls.calls.length).toBeGreaterThan(0);
+      expect(issuerCalls.calls[0][1]).toBe(
+        `numbering:entity-${ACCOUNTING_ENTITY_ID}:dsjl:support_document`,
+      );
+      const raw = (unscoped.$executeRawUnsafe as jest.Mock).mock;
+      const rowLockIndex = raw.calls.findIndex((c: any[]) => c.length >= 3);
+      expect(rowLockIndex).toBeGreaterThanOrEqual(0);
+      // Toda llave del emisor se toma por primera vez ANTES de la resolución;
+      // las guardas la vuelven a pedir después (reentrante: no espera).
+      const rowOrder = raw.invocationCallOrder[rowLockIndex];
+      const before = new Set<string>();
+      issuerCalls.calls.forEach((c: any[], i: number) => {
+        if (issuerCalls.invocationCallOrder[i] < rowOrder) before.add(c[1]);
+        else expect(before.has(c[1])).toBe(true);
+      });
+      expect(before.size).toBeGreaterThan(0);
+    });
+
     it('rechaza añadirle una clave técnica al reeditarla', async () => {
       const { service, prisma } = createService({
         resolution: {
