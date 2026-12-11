@@ -273,12 +273,58 @@ export function matchMeaning(
   // caller that did not load it (partial selects) skips the comparison, like
   // type and nature above.
   if (acc.name != null) {
-    const text = `${acc.name} ${acc.parent_name ?? ''}`;
+    // r2 H2 — the parent only lends its words to a QUALIFIER subaccount
+    // («Nacionales» under «Clientes»): one whose own words all belong to the
+    // expected name. «Hotelería» under «Hoteles y Restaurantes» is not
+    // «Restaurantes», «Rebajas y descuentos» under «Devoluciones en ventas»
+    // is not «Devoluciones».
+    const expected = meaningWords(meaning);
+    const qualifier = significantWords(acc.name).every((w) => wordIn(w, expected));
+    const text = qualifier ? `${acc.name} ${acc.parent_name ?? ''}` : acc.name;
     if (!namesMatch(meaning.names, text) && !othersSubaccountMatch(meaning, acc)) {
+      return { ok: false, reason: 'name' };
+    }
+    if (moreSpecificMeaning(meaning, acc.name)) {
       return { ok: false, reason: 'name' };
     }
   }
   return { ok: true };
+}
+
+function meaningWords(meaning: SystemAccountMeaning): ReadonlySet<string> {
+  return new Set(meaning.names.flatMap((n) => significantWords(n)));
+}
+
+/** Same tolerance as `namesMatch`: equal, or a longer form of a 4+ letter word. */
+function wordIn(word: string, expected: ReadonlySet<string>): boolean {
+  if (expected.has(word)) return true;
+  for (const e of expected) if (e.length >= 4 && word.startsWith(e)) return true;
+  return false;
+}
+
+/**
+ * r2 H2 — true when the account's own name is better explained by ANOTHER
+ * catalog concept of the same type that adds words the expected one lacks:
+ * «Intereses sobre cesantías» contains «Cesantías» but is the interest
+ * concept; «Devolución en venta de mercancías» contains «Venta de
+ * mercancías» but is a return. The other concept must explain at least as
+ * many words of the name as the expected one, so a compound name
+ * («Aportes a fondos de pensiones y/o cesantías», Decreto 2650) still means
+ * its main concept.
+ */
+function moreSpecificMeaning(meaning: SystemAccountMeaning, name: string): boolean {
+  const own = significantWords(name);
+  const expected = meaningWords(meaning);
+  const covered = (words: ReadonlySet<string>) => own.filter((w) => wordIn(w, words)).length;
+  const expectedCover = covered(expected);
+  for (const other of Object.values(SYSTEM_ACCOUNT_MEANINGS)) {
+    if (other === meaning || other.account_type !== meaning.account_type) continue;
+    if (!namesMatch(other.names, name)) continue;
+    const words = meaningWords(other);
+    if (![...words].some((w) => !wordIn(w, expected))) continue;
+    if (covered(words) >= expectedCover) return true;
+  }
+  return false;
 }
 
 /** Plain PUC nature of an account type: assets and expenses/costs are debit. */

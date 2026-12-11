@@ -208,3 +208,46 @@ describe('findEquivalentAccount (D3)', () => {
     expect(findEquivalentAccount(eps, plan, '510568')).toBeNull();
   });
 });
+
+/**
+ * r2 H2 — Como contador, quiero que la cuenta equivalente que el sistema
+ * elige en mi plan sea del mismo concepto, no una que solo contiene sus
+ * palabras: la provisión de cesantías no puede ir a «Intereses sobre
+ * cesantías», ni el ingreso de restaurante a «Hotelería».
+ */
+describe('equivalente por nombre: ni superconjunto ni palabras prestadas del padre (r2 H2)', () => {
+  const row = (code: string, name: string, account_type: string, nature: string, parent_name?: string) => ({
+    code, name, account_type, nature, is_active: true, accepts_entries: true, parent_name,
+  });
+
+  it('«Intereses sobre cesantías» no es equivalente de «Cesantías»', () => {
+    const plan = [row('510533', 'Intereses sobre cesantías', 'expense', 'debit', 'Gastos de personal')];
+    expect(findEquivalentAccount(SYSTEM_ACCOUNT_MEANINGS['510530'], plan, '510530')).toBeNull();
+    expect(matchSystemAccount('510530', plan[0])).toEqual({ ok: false, reason: 'name' });
+    // La cuenta de intereses sigue significando su propio concepto.
+    expect(matchSystemAccount('510533', plan[0])).toEqual({ ok: true });
+  });
+
+  it('«Devolución en venta de mercancías» no es «Venta de mercancías»', () => {
+    const acc = row('413505', 'Devolución en venta de mercancías', 'revenue', 'credit', 'Comercio');
+    expect(matchSystemAccount('413505', acc)).toEqual({ ok: false, reason: 'name' });
+  });
+
+  it('el padre no presta palabras a una subcuenta con concepto propio', () => {
+    const hotel = row('414005', 'Hotelería', 'revenue', 'credit', 'Hoteles y restaurantes');
+    expect(findEquivalentAccount(SYSTEM_ACCOUNT_MEANINGS['414010'], [hotel], '414010')).toBeNull();
+    const rebajas = row('417510', 'Rebajas y descuentos en ventas', 'revenue', 'debit', 'Devoluciones en ventas (DB)');
+    expect(findEquivalentAccount(SYSTEM_ACCOUNT_MEANINGS['417505'], [rebajas], '417505')).toBeNull();
+    const fondos = row('238030', 'Fondos de cesantías y/o pensiones', 'liability', 'credit', 'Acreedores varios');
+    expect(matchSystemAccount('238005', fondos)).toEqual({ ok: false, reason: 'name' });
+  });
+
+  it('sigue aceptando calificadores y nombres compuestos del 2650', () => {
+    expect(matchSystemAccount('130505', row('130505', 'Nacionales', 'asset', 'debit', 'Clientes'))).toEqual({ ok: true });
+    expect(
+      matchSystemAccount('510569', row('510570', 'Aportes a fondos de pensiones y/o cesantías', 'expense', 'debit', 'Gastos de personal')),
+    ).toEqual({ ok: true });
+    const menor = row('413515', 'Venta de mercancías al por menor', 'revenue', 'credit', 'Comercio al por mayor y al por menor');
+    expect(findEquivalentAccount(SYSTEM_ACCOUNT_MEANINGS['413505'], [menor], '413505')?.code).toBe('413515');
+  });
+});
