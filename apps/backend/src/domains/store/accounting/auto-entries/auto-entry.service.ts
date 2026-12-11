@@ -76,6 +76,14 @@ const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
  * accrual opened goes back to zero, whatever the merchant mapped it to. The
  * amount is the same expression the accrual books for that key.
  */
+/** r8 H9 — where to leave the notice when an entity's account is not used. */
+type EntityFallbackNotice = {
+  /** Mapping key the line falls back to. */
+  mapping_key: string;
+  source_id: number | null | undefined;
+  description: string;
+};
+
 /**
  * r8 H3 — what the `expense_id` of an `expense.*` event identifies: a store
  * expense (`expenses` row, default) or a platform vendor support document.
@@ -3266,6 +3274,7 @@ export class AutoEntryService {
         description: 'Accounts Receivable',
         settlement: data.settlement,
         third_party: customer_third_party,
+        source_id: data.invoice_id,
       }),
       // Plan Despacho Economía — FASE 4 paso 14. Línea de flete separada.
       // Solo se materializa si shipping_amount > 0 (idempotente con el legacy).
@@ -4403,6 +4412,8 @@ export class AutoEntryService {
       bank_account_id?: number;
     };
     third_party?: AutoEntryThirdParty;
+    /** r8 H9: invoice id, for the notice when a declared account is ignored. */
+    source_id?: number;
   }): Promise<AutoEntryLine | null> {
     const {
       organization_id,
@@ -4412,6 +4423,11 @@ export class AutoEntryService {
       settlement,
       third_party,
     } = params;
+    const notice: EntityFallbackNotice = {
+      mapping_key: this.resolveCashBankKey(settlement?.payment_method),
+      source_id: params.source_id,
+      description,
+    };
 
     const receivableLine = () =>
       this.resolveAccountLine(
@@ -4440,6 +4456,7 @@ export class AutoEntryService {
         settlement.bank_account_id,
         organization_id,
         store_id,
+        notice,
       );
       if (bank_code) return rawLine(bank_code);
       this.logger.warn(
@@ -4481,6 +4498,12 @@ export class AutoEntryService {
           `El método de pago #${settlement.store_payment_method_id} declara la cuenta '${code}', ` +
             `que no existe, está inactiva o es de agrupación en el plan de la entidad del asiento (organización #${organization_id}); ` +
             `se ignora y se resuelve por el medio de pago.`,
+        );
+        await this.recordEntityFallback(
+          organization_id,
+          store_id,
+          notice,
+          `la cuenta ${code} del método de pago #${settlement.store_payment_method_id}`,
         );
       }
     }
@@ -7806,6 +7829,11 @@ export class AutoEntryService {
           data.bank_account_id,
           data.organization_id,
           data.store_id,
+          {
+            mapping_key: this.resolveCashBankKey(payment_method_name),
+            source_id: data.payment_id,
+            description: data.description ?? `Abono ${cuota_ref}`,
+          },
         )
       : null;
     if (data.bank_account_id && !bank_code) {
@@ -7869,6 +7897,7 @@ export class AutoEntryService {
     bank_account_id: number,
     organization_id: number,
     store_id?: number | null,
+    notice?: EntityFallbackNotice,
   ): Promise<string | null> {
     const bank = await this.prisma.withoutScope().bank_accounts.findFirst({
       where: { id: bank_account_id, organization_id },
@@ -7884,26 +7913,56 @@ export class AutoEntryService {
       },
     });
     const chart = bank?.chart_account;
+    if (!chart?.code) return null; // No ledger link: the mapping decides.
     // S9 / D6: only a cash/bank auxiliary (1105/1110/1120) is used; a link
     // saved before the rule existed falls to the payment-method mapping.
-    if (
-      !chart?.code ||
-      !chart.accepts_entries ||
-      !chart.is_active ||
-      !matchesEntityRule(chart.code, BANK_ACCOUNT_LEDGER_RULE)
-    ) {
-      return null;
-    }
-    if (chart.accounting_entity_id != null) {
+    let usable =
+      !!chart.accepts_entries &&
+      !!chart.is_active &&
+      matchesEntityRule(chart.code, BANK_ACCOUNT_LEDGER_RULE);
+    if (usable && chart.accounting_entity_id != null) {
       const entry_entity = await this.entryAccountingEntityId(
         organization_id,
         store_id ?? undefined,
       );
       if (entry_entity && chart.accounting_entity_id !== entry_entity) {
-        return null;
+        usable = false;
       }
     }
-    return chart.code;
+    if (usable) return chart.code;
+    // r8 H9: never silent: the tray says the bank's account was not used.
+    await this.recordEntityFallback(
+      organization_id,
+      store_id ?? undefined,
+      notice,
+      `la cuenta ${chart.code} de la cuenta bancaria #${bank_account_id}`,
+    );
+    return null;
+  }
+
+  /**
+   * r8 H9 — the account an entity declares (bank account, payment method) was
+   * not usable and the line went to the mapping: same notice as products,
+   * categories and withholding concepts (`DETECTED_ENTITY_ACCOUNT_FALLBACK`).
+   * Best-effort; without `source_id` only the log remains.
+   */
+  private async recordEntityFallback(
+    organization_id: number,
+    store_id: number | undefined,
+    notice: EntityFallbackNotice | undefined,
+    what: string,
+  ): Promise<void> {
+    if (!notice || notice.source_id == null) return;
+    await this.entry_failure_service.recordSkip({
+      organization_id,
+      store_id: store_id ?? null,
+      source_type: `${notice.mapping_key}.fallback`.slice(0, 50),
+      source_id: notice.source_id,
+      cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+      detail:
+        `${what} no es una auxiliar activa de caja o bancos en el plan de cuentas de esta contabilidad; ` +
+        `la línea «${notice.description}» se registró en la cuenta del mapeo ${notice.mapping_key}`,
+    });
   }
 
   /**
@@ -8325,7 +8384,11 @@ export class AutoEntryService {
       data.payment_method_type === 'cash' ? 'service_deposit.cash' : 'service_deposit.bank';
     const where = this.serviceDepositTarget(data);
     const bank_code = data.bank_account_id
-      ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id, data.store_id)
+      ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id, data.store_id, {
+          mapping_key: cash_bank_key,
+          source_id: data.deposit_id,
+          description: `Anticipo ${where}`,
+        })
       : null;
     if (data.bank_account_id && !bank_code) {
       this.logger.warn(
@@ -8398,7 +8461,11 @@ export class AutoEntryService {
         : 'service_deposit.refund_bank';
     const where = this.serviceDepositTarget(data);
     const bank_code = data.bank_account_id
-      ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id, data.store_id)
+      ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id, data.store_id, {
+          mapping_key: cash_bank_key,
+          source_id: data.deposit_id,
+          description: `Devolución de anticipo ${where}`,
+        })
       : null;
     if (data.bank_account_id && !bank_code) {
       this.logger.warn(

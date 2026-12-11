@@ -53,6 +53,7 @@ describe('AutoEntryService · cuenta del medio de pago y del banco por entidad d
         ),
       },
     };
+    const failures = { recordFailure: jest.fn(), recordSkip: jest.fn() };
     // Scoped client = organization-wide reads (the pre-r4 check used it).
     const prisma = { withoutScope: () => base, chart_of_accounts: { findFirst: chartFindFirst } };
     const service = new AutoEntryService(
@@ -64,7 +65,7 @@ describe('AutoEntryService · cuenta del medio de pago y del banco por entidad d
           .mockResolvedValue({ id: ENTRY_ENTITY }),
       } as any,
       {} as any,
-      { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+      failures as any,
     );
     // The mapping line of the payment method (step 3 of the cascade).
     jest
@@ -75,7 +76,7 @@ describe('AutoEntryService · cuenta del medio de pago y del banco por entidad d
         debit_amount: args[3],
         credit_amount: args[4],
       }));
-    return { service, chartFindFirst };
+    return { service, chartFindFirst, failures };
   };
 
   const counterpart = (service: AutoEntryService, settlement: any) =>
@@ -138,5 +139,65 @@ describe('AutoEntryService · cuenta del medio de pago y del banco por entidad d
       bank_account_id: 12,
     });
     expect(line.account_code).toBe('111010');
+  });
+  /**
+   * r8 H9 — Como contador, si la cuenta del banco o del medio de pago no se
+   * pudo usar, quiero verlo en la bandeja (no solo en el log del servidor).
+   */
+  it('r8 H9: banco o medio de pago con cuenta no usable dejan aviso en la bandeja', async () => {
+    const bank = build({
+      accounts: [{ code: '111010', accounting_entity_id: SIBLING_ENTITY }],
+      bank_chart: { code: '111010', accounting_entity_id: SIBLING_ENTITY },
+    });
+    await (bank.service as any).resolveInvoiceCounterpartLine({
+      organization_id: 7,
+      store_id: 70,
+      amount: 1000,
+      description: 'Cobro',
+      settlement: { payment_method: 'bank_transfer', bank_account_id: 12 },
+      source_id: 501,
+    });
+    expect(bank.failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source_id: 501,
+        cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+        source_type: 'payment.received.bank.fallback',
+        detail: expect.stringContaining('111010 de la cuenta bancaria #12'),
+      }),
+    );
+
+    const method = build({
+      accounts: [{ code: '110510', accounting_entity_id: SIBLING_ENTITY }],
+      method_code: '110510',
+    });
+    await (method.service as any).resolveInvoiceCounterpartLine({
+      organization_id: 7,
+      store_id: 70,
+      amount: 1000,
+      description: 'Cobro',
+      settlement: { payment_method: 'bank_transfer', store_payment_method_id: 3 },
+      source_id: 502,
+    });
+    expect(method.failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source_id: 502,
+        detail: expect.stringContaining('110510 del método de pago #3'),
+      }),
+    );
+
+    // A usable account leaves no notice.
+    const ok = build({
+      accounts: [{ code: '111010', accounting_entity_id: ENTRY_ENTITY }],
+      bank_chart: { code: '111010', accounting_entity_id: ENTRY_ENTITY },
+    });
+    await (ok.service as any).resolveInvoiceCounterpartLine({
+      organization_id: 7,
+      store_id: 70,
+      amount: 1000,
+      description: 'Cobro',
+      settlement: { payment_method: 'bank_transfer', bank_account_id: 12 },
+      source_id: 503,
+    });
+    expect(ok.failures.recordSkip).not.toHaveBeenCalled();
   });
 });
