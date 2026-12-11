@@ -91,6 +91,7 @@ li {
 }
 .guide-toc,
 .guide-checklist,
+.guide-video,
 .related-guides {
   background: var(--color-surface, #fff);
   border: 1px solid var(--color-border, #dbe8e1);
@@ -120,4 +121,22 @@ section {
 }
 .skip-link:focus {
   transform: none;
+}
+
+.guide-video-link {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  font-weight: 700;
+}
+.guide-video-link img {
+  width: 100%;
+  max-width: 480px;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 0.75rem;
+}
+.guide-video-note {
+  font-weight: 400;
 }
