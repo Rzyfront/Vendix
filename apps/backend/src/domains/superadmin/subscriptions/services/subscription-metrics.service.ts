@@ -56,6 +56,14 @@ export interface ActiveBreakdownResult {
   by_billing_cycle: Array<{ billing_cycle: string; count: number }>;
 }
 
+export interface SignupSourcesResult {
+  total: number;
+  /** Signups whose organization has a stored source. */
+  with_source: number;
+  /** channel → count; organizations without data land in `sin_dato`. */
+  by_channel: Array<{ channel: string; count: number }>;
+}
+
 export interface MRREvolutionPoint {
   month: string; // YYYY-MM
   mrr: Prisma.Decimal;
@@ -290,6 +298,43 @@ export class SubscriptionMetricsService {
       .sort((a, b) => b.count - a.count);
 
     return { by_state, by_plan, by_billing_cycle };
+  }
+
+  // ─── Signup sources (OPS-37) ───────────────────────────────────────
+  /**
+   * Organizations created in the window grouped by
+   * `signup_attribution.channel`. Signups are a handful per month, so they
+   * are grouped in memory instead of with a raw JSON query.
+   */
+  async getSignupSources(
+    periodStart: Date,
+    periodEnd: Date,
+  ): Promise<SignupSourcesResult> {
+    const rows = await this.prisma.organizations.findMany({
+      where: { created_at: { gte: periodStart, lt: periodEnd } },
+      select: { signup_attribution: true },
+    });
+
+    const counts = new Map<string, number>();
+    let withSource = 0;
+    for (const row of rows) {
+      const attribution = row.signup_attribution as { channel?: unknown } | null;
+      const channel =
+        attribution && typeof attribution.channel === 'string'
+          ? attribution.channel
+          : null;
+      if (channel) withSource += 1;
+      const key = channel ?? 'sin_dato';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+
+    return {
+      total: rows.length,
+      with_source: withSource,
+      by_channel: [...counts.entries()]
+        .map(([channel, count]) => ({ channel, count }))
+        .sort((a, b) => b.count - a.count || a.channel.localeCompare(b.channel)),
+    };
   }
 
   // ─── MRR Evolution ─────────────────────────────────────────────────

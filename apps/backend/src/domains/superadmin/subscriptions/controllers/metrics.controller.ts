@@ -93,6 +93,39 @@ export class SubscriptionMetricsController {
     return this.response.success(payload, 'Subscription metrics retrieved');
   }
 
+  @Permissions('superadmin:subscriptions:read')
+  @Get('signup-sources')
+  @ApiOperation({
+    summary:
+      'Organizations created in the period grouped by signup channel (OPS-37)',
+  })
+  @ApiQuery({
+    name: 'period',
+    required: false,
+    enum: ['last_30', 'last_90', 'last_365', 'custom'],
+  })
+  @ApiQuery({ name: 'start', required: false, type: String })
+  @ApiQuery({ name: 'end', required: false, type: String })
+  async getSignupSources(
+    @Query('period') period: PeriodPreset = 'last_30',
+    @Query('start') start?: string,
+    @Query('end') end?: string,
+  ) {
+    const { periodStart, periodEnd } = this.resolvePeriod(period, start, end);
+    const sources = await this.metrics.getSignupSources(periodStart, periodEnd);
+    return this.response.success(
+      {
+        period: {
+          preset: period,
+          start: periodStart.toISOString(),
+          end: periodEnd.toISOString(),
+        },
+        ...sources,
+      },
+      'Signup sources retrieved',
+    );
+  }
+
   // ─── helpers ───────────────────────────────────────────────────────
   private resolvePeriod(
     preset: PeriodPreset,

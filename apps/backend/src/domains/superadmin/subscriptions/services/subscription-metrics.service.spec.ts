@@ -359,4 +359,36 @@ describe('SubscriptionMetricsService', () => {
       ]);
     });
   });
+
+  describe('getSignupSources (OPS-37)', () => {
+    it('groups organizations of the window by channel; without data → sin_dato', async () => {
+      prisma.organizations = {
+        findMany: jest.fn().mockResolvedValue([
+          { signup_attribution: { channel: 'organic_search' } },
+          { signup_attribution: { channel: 'organic_search' } },
+          { signup_attribution: { channel: 'direct' } },
+          { signup_attribution: null },
+          { signup_attribution: { utm_source: 'x' } },
+        ]),
+      };
+      const start = new Date('2026-12-01T05:00:00Z');
+      const end = new Date('2027-01-01T05:00:00Z');
+
+      const result = await service.getSignupSources(start, end);
+
+      expect(prisma.organizations.findMany).toHaveBeenCalledWith({
+        where: { created_at: { gte: start, lt: end } },
+        select: { signup_attribution: true },
+      });
+      expect(result).toEqual({
+        total: 5,
+        with_source: 3,
+        by_channel: [
+          { channel: 'organic_search', count: 2 },
+          { channel: 'sin_dato', count: 2 },
+          { channel: 'direct', count: 1 },
+        ],
+      });
+    });
+  });
 });

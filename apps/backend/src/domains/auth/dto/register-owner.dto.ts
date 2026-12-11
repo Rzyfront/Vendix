@@ -7,6 +7,7 @@ import {
   IsIn,
   MaxLength,
   ValidateNested,
+  IsBoolean,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
@@ -38,6 +39,65 @@ export class IntendedPlanDto {
   @IsOptional()
   @IsIn(INTENDED_PLAN_SOURCES as unknown as string[])
   source?: (typeof INTENDED_PLAN_SOURCES)[number];
+}
+
+/**
+ * OPS-37: what the browser saw on the first commercial page of the visit.
+ * Raw data only; the channel is derived server-side (utils/signup-attribution).
+ */
+export class SignupAttributionDto {
+  @ApiPropertyOptional({ example: 'google' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  utm_source?: string;
+
+  @ApiPropertyOptional({ example: 'cpc' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  utm_medium?: string;
+
+  @ApiPropertyOptional({ example: 'pos-colombia' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  utm_campaign?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  utm_term?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  utm_content?: string;
+
+  @ApiPropertyOptional({ description: 'The landing URL carried a gclid (value not sent)' })
+  @IsOptional()
+  @IsBoolean()
+  has_gclid?: boolean;
+
+  @ApiPropertyOptional({ example: 'google.com', description: 'Referrer host only' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(253)
+  referrer_host?: string;
+
+  @ApiPropertyOptional({ example: '/sectores/restaurantes', description: 'Path only, no query' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  landing_path?: string;
+
+  @ApiPropertyOptional({ example: '2026-12-08T20:00:00.000Z' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  captured_at?: string;
 }
 
 export class RegisterOwnerDto {
@@ -113,4 +173,10 @@ export class RegisterOwnerDto {
   @ValidateNested()
   @Type(() => IntendedPlanDto)
   intended_plan?: IntendedPlanDto;
+
+  @ApiPropertyOptional({ type: SignupAttributionDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SignupAttributionDto)
+  signup_attribution?: SignupAttributionDto;
 }

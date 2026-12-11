@@ -359,6 +359,64 @@ describe('AuthService - Owner Registration Flow', () => {
       expect(typeof created.config.intended_plan.chosen_at).toBe('string');
     });
 
+    it('stores the signup source on the organization with the channel derived server-side (OPS-37)', async () => {
+      const mockUser = {
+        id: 1,
+        email: validOwnerData.email,
+        first_name: 'John',
+        last_name: 'Doe',
+        email_verified: false,
+        organization_id: 1,
+        username: 'owner@test.com',
+        user_roles: [{ roles: { name: 'owner', role_permissions: [] } }],
+      };
+      mockPrismaService.organizations.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ slug: 'test-organization' });
+      mockPrismaService.users.findFirst.mockResolvedValue(null);
+      mockPrismaService.roles.findFirst.mockResolvedValue({ id: 1 });
+      mockPrismaService.organizations.create.mockResolvedValue({
+        id: 1,
+        name: 'Test Organization',
+        slug: 'test-organization',
+        email: validOwnerData.email,
+        state: 'draft',
+      });
+      mockPrismaService.users.create.mockResolvedValue(mockUser);
+      mockPrismaService.user_settings.create.mockResolvedValue({});
+      mockPrismaService.user_roles.findFirst.mockResolvedValue(null);
+      mockPrismaService.user_roles.create.mockResolvedValue({});
+      mockPrismaService.users.findUnique.mockResolvedValue(mockUser);
+      mockPrismaService.email_verification_tokens.create.mockResolvedValue({});
+      mockPrismaService.refresh_tokens.create.mockResolvedValue({});
+      mockPrismaService.login_attempts.create.mockResolvedValue({});
+      mockPrismaService.user_settings.findUnique.mockResolvedValue({
+        config: {},
+      });
+
+      await service.registerOwner(
+        {
+          ...validOwnerData,
+          signup_attribution: {
+            referrer_host: 'www.google.com',
+            landing_path: '/comparativas/software-pos-colombia',
+            // A client-sent channel is ignored: the server derives it.
+            channel: 'paid',
+          },
+        } as any,
+        clientInfo,
+      );
+
+      const data = mockPrismaService.organizations.create.mock.calls[0][0].data;
+      expect(data.signup_attribution).toMatchObject({
+        channel: 'organic_search',
+        referrer_host: 'google.com',
+        landing_path: '/comparativas/software-pos-colombia',
+        has_gclid: false,
+      });
+      expect(typeof data.signup_attribution.recorded_at).toBe('string');
+    });
+
     it('drops an unknown or inactive intended plan instead of trusting the browser', async () => {
       const mockUser = {
         id: 1,
