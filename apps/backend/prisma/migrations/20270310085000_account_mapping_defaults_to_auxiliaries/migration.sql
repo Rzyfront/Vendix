@@ -175,6 +175,8 @@ WITH vendix_clash_names(code, name) AS (
      ('237030', 'Aportes ICBF'),
      ('237035', 'Aportes SENA'),
      ('251005', 'Cesantías Ley 50 de 1990'),
+     ('414010', 'Restaurantes'),
+     ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo'),
      ('510568', 'Aportes a EPS'),
      ('510569', 'Aportes a Pensión'),
      ('510570', 'Aportes a ARL'),

@@ -236,6 +236,15 @@ describe('migrations pinned to the meaning catalog', () => {
     expect(sql).toContain('a.code NOT IN (SELECT vc.code FROM vendix_clash_names vc)');
   });
 
+  // r7 H19 — 414010 (hospedaje) y 425005 (recuperaciones) significan otra cosa
+  // en el 2650: la migración no los crea en un plan importado (PEDIDO 10).
+  it('r7 H19: 414010 y 425005 están en la lista de choques 2650 y en el paso 1b', () => {
+    expect(DECRETO_2650_CLASH_CODES).toEqual(expect.arrayContaining(['414010', '425005']));
+    const sql = read('20270310085000_account_mapping_defaults_to_auxiliaries');
+    const clash = pairsOf(sql, 'vendix_clash_names').map(([code]) => code);
+    expect(clash).toEqual(expect.arrayContaining(['414010', '425005']));
+  });
+
   // r5 H5 — 138005 es «Depositarios» y 531520 «Impuestos asumidos» en el 2650.
   it('r5 H5: 138005 y 531520 están en la lista de choques 2650 (y en el paso 1b)', () => {
     expect(DECRETO_2650_CLASH_CODES).toEqual(expect.arrayContaining(['138005', '531520']));

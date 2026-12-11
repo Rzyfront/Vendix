@@ -13,6 +13,8 @@ import { getColombiaPucAccounts } from './colombia-puc.data';
  *   236520 / 236525           2650: comisiones / servicios
  *   237025 / 237030 / 237035  2650: embargos / libranzas / sindicatos
  *   251005                    2650: ley laboral anterior
+ *   414010                    2650: campamento y otros tipos de hospedaje (r7 H19)
+ *   425005                    2650: recuperaciones, no utilidad en venta de PPE (r7 H19)
  *   5105|5205|7205 68/69/70   2650: ARP / EPS / pensiones
  *   529505                    2650: comisiones
  *   531010                    2650: venta de cartera
@@ -32,6 +34,8 @@ export const DECRETO_2650_CLASH_CODES: readonly string[] = [
   '237030',
   '237035',
   '251005',
+  '414010',
+  '425005',
   '510568',
   '510569',
   '510570',
