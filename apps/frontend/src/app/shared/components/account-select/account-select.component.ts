@@ -134,7 +134,7 @@ export interface InheritedAccountHint {
               @if (!account.accepts_entries) {
                 <span
                   class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--color-surface-hover)] text-[var(--color-text-secondary)]"
-                  title="Cuenta de agrupación: no acepta movimientos"
+                  title="Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos. Elija una subcuenta de 6 dígitos"
                   >Agrupación</span
                 >
               }
@@ -268,6 +268,16 @@ export interface InheritedAccountHint {
               </button>
             }
 
+            @if (acceptsEntriesOnly()) {
+              <p
+                class="px-3 py-2 text-[11px] text-[var(--color-text-secondary)] border-t border-border"
+              >
+                Solo se listan subcuentas (6 dígitos o más). Las cuentas de
+                agrupación, como 5195, solo suman a sus subcuentas y no reciben
+                asientos.
+              </p>
+            }
+
             @if (hasMore()) {
               <p
                 class="px-3 py-2 text-xs text-center text-[var(--color-text-secondary)] border-t border-border"
@@ -354,6 +364,14 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
   readonly storeId = input<number | null>(null);
   /** Hide grouping accounts (the ledger cannot post to them). Default `true`. */
   readonly acceptsEntriesOnly = input<boolean>(true);
+  /**
+   * Only offer accounts whose code starts with one of these prefixes (e.g.
+   * `['5', '6', '7']` for an expense category); `!NN` excludes a branch
+   * (`'!59'`). Empty = no restriction.
+   * It mirrors the backend rule of the field, so the merchant is not offered
+   * an account that saving would reject.
+   */
+  readonly allowedPrefixes = input<readonly string[]>([]);
 
   // Signal UI state (zoneless-safe: every field the template reads is a signal)
   readonly query = signal<string>('');
@@ -526,6 +544,9 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
       scope: this.scope(),
       storeId: this.storeId(),
       acceptsEntriesOnly: this.acceptsEntriesOnly(),
+      // Filtered on the server: a client-side filter over a 5-row page left
+      // the selector empty and the «Mostrando X de Y» footer wrong.
+      codePrefixes: this.allowedPrefixes(),
       limit: MAX_RESULTS,
     };
   }

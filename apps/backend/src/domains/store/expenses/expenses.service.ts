@@ -9,6 +9,12 @@ import { RequestContextService } from '../../../common/context/request-context.s
 import { CreateExpenseDto } from './dto/create-expense.dto';
 import { UpdateExpenseDto } from './dto/update-expense.dto';
 import { QueryExpenseDto } from './dto/query-expense.dto';
+import { CreateExpenseCategoryDto } from './dto/create-category.dto';
+import { UpdateExpenseCategoryDto } from './dto/update-category.dto';
+import {
+  assertEntityAccountCode,
+  EXPENSE_CATEGORY_ACCOUNT_RULE,
+} from '../accounting/shared/entity-account-code';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   DEFAULT_STORE_TIMEZONE,
@@ -412,23 +418,68 @@ export class ExpensesService {
   // --- Categories Management ---
 
   async findAllCategories() {
-    return this.prisma.expense_categories.findMany({
+    const categories = await this.prisma.expense_categories.findMany({
       where: this.prisma.organizationWhere,
       orderBy: { name: 'asc' },
     });
+    return this.withAccountNames(categories);
   }
 
-  async createCategory(data: any) {
-    const context = this.getContext();
-    return this.prisma.expense_categories.create({
+  /**
+   * r6 H9 — show «513530 · Arrendamientos», not the bare code. The store
+   * scoped `chart_of_accounts` is the PUC this store posts to (its fiscal
+   * entity plus legacy rows), the same one the save validates against.
+   */
+  private async withAccountNames<T extends { account_code: string | null }>(
+    categories: T[],
+  ): Promise<Array<T & { account_name: string | null }>> {
+    const codes = [
+      ...new Set(
+        categories
+          .map((c) => c.account_code)
+          .filter((code): code is string => !!code),
+      ),
+    ];
+    const names = new Map<string, string>();
+    if (codes.length > 0) {
+      const accounts = await this.prisma.chart_of_accounts.findMany({
+        where: { code: { in: codes } },
+        select: { code: true, name: true },
+        orderBy: [{ accepts_entries: 'desc' }, { is_active: 'desc' }],
+      });
+      for (const account of accounts) {
+        if (!names.has(account.code)) names.set(account.code, account.name);
+      }
+    }
+    return categories.map((c) => ({
+      ...c,
+      account_name: c.account_code ? (names.get(c.account_code) ?? null) : null,
+    }));
+  }
+
+  async createCategory(data: CreateExpenseCategoryDto) {
+    const organization_id = this.getContext().organization_id;
+    if (!organization_id) {
+      throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
+    }
+    const account_code = await assertEntityAccountCode(
+      this.prisma,
+      organization_id,
+      data.account_code,
+      EXPENSE_CATEGORY_ACCOUNT_RULE,
+    );
+    const created = await this.prisma.expense_categories.create({
       data: {
         ...data,
-        organization_id: context.organization_id,
+        account_code,
+        organization_id,
       },
     });
+    const [row] = await this.withAccountNames([created]);
+    return row;
   }
 
-  async updateCategory(id: number, data: any) {
+  async updateCategory(id: number, data: UpdateExpenseCategoryDto) {
     const category = await this.prisma.expense_categories.findFirst({
       where: {
         id,
@@ -440,10 +491,22 @@ export class ExpensesService {
       throw new VendixHttpException(ErrorCodes.INV_FIND_001);
     }
 
-    return this.prisma.expense_categories.update({
+    const update: UpdateExpenseCategoryDto = { ...data };
+    if (data.account_code !== undefined) {
+      update.account_code = await assertEntityAccountCode(
+        this.prisma,
+        category.organization_id,
+        data.account_code,
+        EXPENSE_CATEGORY_ACCOUNT_RULE,
+      );
+    }
+
+    const updated = await this.prisma.expense_categories.update({
       where: { id },
-      data,
+      data: update,
     });
+    const [row] = await this.withAccountNames([updated]);
+    return row;
   }
 
   async removeCategory(id: number) {

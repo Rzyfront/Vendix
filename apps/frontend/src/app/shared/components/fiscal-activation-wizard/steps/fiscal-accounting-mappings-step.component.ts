@@ -21,6 +21,30 @@ import {
 } from '../../forms/account-mappings-form/account-mappings-form.component';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { ToastService } from '../../toast/toast.service';
+import { ButtonComponent } from '../../button/button.component';
+import {
+  proposalSource,
+  suggestionFromPayload,
+  suggestionPatch,
+} from '../utils/account-mapping-suggestion.util';
+
+/** C3 — `GET …/mappings/suggestions`: proposal for the store's industry. */
+export interface AccountMappingSuggestion {
+  industry: string;
+  industry_label: string;
+  /**
+   * Present when the proposal fell back to the general accounts, when the
+   * chart has none of the proposed auxiliaries, or when it failed to load.
+   */
+  notice?: string;
+  items: Array<{
+    mapping_key: string;
+    account_code: string;
+    account_id: number;
+    account_name: string;
+    differs_from_default: boolean;
+  }>;
+}
 
 /**
  * RESPALDO — no es la fuente de verdad.
@@ -91,6 +115,7 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
   { key: 'credit_sale.created.accounts_receivable', label: 'Venta a crédito · Cuentas por Cobrar (venta a crédito)' },
   { key: 'credit_sale.created.revenue', label: 'Venta a crédito · Ingresos por Ventas (venta a crédito)' },
   { key: 'credit_sale.created.vat_payable', label: 'Venta a crédito · IVA por Pagar (venta a crédito)' },
+  { key: 'installment_payment.received.accounts_receivable', label: 'Abono a cuota de crédito · Cuentas por Cobrar (abono de cuota)' },
   { key: 'refund.completed.vat_payable', label: 'Reembolso completado · IVA por Pagar (reversa devolución)' },
   { key: 'invoice.validated.iva_payable', label: 'Factura validada · IVA por Pagar (factura)' },
   { key: 'invoice.validated.inc_payable', label: 'Factura validada · Impuesto al Consumo por Pagar (factura)' },
@@ -232,9 +257,41 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
 @Component({
   selector: 'app-fiscal-accounting-mappings-step',
   standalone: true,
-  imports: [CommonModule, AccountMappingsFormComponent],
+  imports: [CommonModule, AccountMappingsFormComponent, ButtonComponent],
   template: `
     <div class="step-body">
+      @if (suggestionChanges() > 0 || suggestionApplied()) {
+        <div class="step-suggestion" role="note">
+          <p>
+            <strong>Propuesta para {{ suggestion()?.industry_label }}:</strong>
+            @if (suggestionChanges() > 0) {
+              {{ suggestionChanges() }} cuentas por ajustar (ingresos y costo
+              de ventas de tu tipo de negocio, y conceptos en cuentas que no
+              reciben asientos). Las cuentas que personalizaste no se cambian.
+            } @else {
+              aplicada. Revisa las cuentas y continúa para guardarlas.
+            }
+          </p>
+          <app-button
+            variant="outline"
+            size="sm"
+            [disabled]="
+              submitting() || readOnlyForStore() || suggestionChanges() === 0
+            "
+            (clicked)="onApplySuggestion()"
+          >
+            {{ suggestionChanges() > 0 ? 'Aplicar propuesta' : 'Propuesta aplicada' }}
+          </app-button>
+        </div>
+      }
+      @if (suggestion()?.notice; as notice) {
+        <p class="step-hint">{{ notice }}</p>
+      }
+      <p class="step-hint">
+        Solo se pueden elegir subcuentas auxiliares (6 dígitos o más): las
+        cuentas de agrupación, como 1105 o 5195, solo suman a sus subcuentas y
+        no reciben asientos.
+      </p>
       <app-account-mappings-form
         #form
         [initialValue]="initial()"
@@ -243,6 +300,7 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
         [scope]="lookupScope()"
         [storeId]="lookupStoreId()"
         (validityChange)="onValidity($event)"
+        (valueChange)="currentMappings.set($event.mappings)"
         (applyDefaultsClicked)="onApplyDefaults()"
       ></app-account-mappings-form>
 
@@ -257,6 +315,26 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
         display: flex;
         flex-direction: column;
         gap: 1rem;
+      }
+      .step-suggestion {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.75rem 1rem;
+        border: 1px solid var(--color-border);
+        border-radius: 0.5rem;
+        background: var(--color-surface-secondary);
+        font-size: 0.85rem;
+      }
+      .step-suggestion p {
+        margin: 0;
+      }
+      .step-hint {
+        margin: 0;
+        font-size: 0.8rem;
+        color: var(--color-text-secondary);
       }
       .step-error {
         margin: 0;
@@ -280,6 +358,37 @@ export class FiscalAccountingMappingsStepComponent
   readonly initial = signal<Partial<AccountMappingsValue> | null>(null);
   readonly mappingKeys = signal<MappingKeyDef[]>(MAPPING_KEYS_FALLBACK);
   readonly existingCount = signal(0);
+  /** C3 — accounts proposed for the store's type of business. */
+  readonly suggestion = signal<AccountMappingSuggestion | null>(null);
+  /** Where each loaded mapping comes from: store/organization row or default. */
+  private readonly mappingSources = signal<Record<string, string>>({});
+  /** Live form value, so the proposal is compared with what the form holds. */
+  readonly currentMappings = signal<
+    Record<string, number | string | null>
+  >({});
+  /**
+   * H4 — what «Aplicar propuesta» writes: industry accounts only for keys
+   * that still follow the system default, plus keys stuck on an account that
+   * cannot take entries. Merchant customisations are never overwritten.
+   */
+  readonly suggestionToApply = computed(() =>
+    suggestionPatch(
+      this.suggestion()?.items ?? [],
+      this.currentMappings(),
+      this.mappingSources(),
+      this.unusableInitial(),
+    ),
+  );
+  readonly suggestionChanges = computed(
+    () => Object.keys(this.suggestionToApply()).length,
+  );
+  readonly suggestionApplied = signal(false);
+  /**
+   * Rows loaded pointing to an account that cannot take entries (grouping,
+   * inactive or missing). The step does not advance while one of them keeps
+   * that account: it would freeze a wrong account as «configured».
+   */
+  private readonly unusableInitial = signal<Record<string, number>>({});
   readonly readOnlyForStore = computed(
     () =>
       this.service.userScope() === 'store' &&
@@ -349,10 +458,20 @@ export class FiscalAccountingMappingsStepComponent
       const mappingsUrl = storeQuery
         ? `${this.mappingsUrl()}?${storeQuery}`
         : this.mappingsUrl();
-      const [mappingsRes, keysRes]: any[] = await Promise.all([
+      const suggestionsUrl = storeQuery
+        ? `${this.mappingsUrl()}/suggestions?${storeQuery}`
+        : `${this.mappingsUrl()}/suggestions`;
+      const [mappingsRes, keysRes, suggestionsRes]: any[] = await Promise.all([
         firstValueFrom(this.http.get(mappingsUrl)),
         firstValueFrom(this.http.get(this.mappingKeysUrl())),
+        // The proposal is a help, never a blocker: a failure is reported as a
+        // notice and the merchant can still pick the accounts by hand.
+        firstValueFrom(this.http.get(suggestionsUrl)).catch(() => null),
       ]);
+      this.suggestion.set(
+        suggestionFromPayload<AccountMappingSuggestion>(suggestionsRes),
+      );
+      this.suggestionApplied.set(false);
 
       const keyItems: any[] = Array.isArray(keysRes?.data)
         ? keysRes.data
@@ -375,9 +494,23 @@ export class FiscalAccountingMappingsStepComponent
           ? mappingsPayload.items
           : [];
       const initialMap: Record<string, number | string | null> = {};
+      const unusable: Record<string, number> = {};
+      const sources: Record<string, string> = {};
       mappingItems.forEach((m: any) => {
         if (m?.mapping_key) initialMap[m.mapping_key] = m.account_id ?? null;
+        if (m?.mapping_key) sources[m.mapping_key] = String(proposalSource(m));
+        if (
+          m?.mapping_key &&
+          m.account_id != null &&
+          m.account_status &&
+          m.account_status !== 'ok'
+        ) {
+          unusable[m.mapping_key] = Number(m.account_id);
+        }
       });
+      this.unusableInitial.set(unusable);
+      this.mappingSources.set(sources);
+      this.currentMappings.set(initialMap);
       // Seed the form with the full cascade (incl. `source: 'default'`
       // suggestions resolved from DEFAULT_ACCOUNT_MAPPINGS) so the user sees
       // sensible pre-filled accounts. But `existingCount` must reflect ONLY
@@ -405,6 +538,34 @@ export class FiscalAccountingMappingsStepComponent
           : 'No se pudieron cargar las claves de mapeo y los mapeos contables. Revisa tu conexión e inténtalo de nuevo.',
       );
     }
+  }
+
+  /**
+   * Fills the form with the proposal (only `suggestionToApply`, never the
+   * merchant's customised keys); the merchant reviews and saves it.
+   */
+  onApplySuggestion(): void {
+    const patch = this.suggestionToApply();
+    if (Object.keys(patch).length === 0 || this.readOnlyForStore()) return;
+    this.form().applyDefaults(patch);
+    this.suggestionApplied.set(true);
+  }
+
+  /** Keys that still hold an account that cannot take entries. */
+  private stillUnusable(value: AccountMappingsValue): string[] {
+    const unusable = this.unusableInitial();
+    return Object.keys(unusable).filter(
+      (key) => Number(value.mappings[key]) === unusable[key],
+    );
+  }
+
+  /** True when the form differs from what was loaded. */
+  private hasChanges(value: AccountMappingsValue): boolean {
+    const initial = this.initial()?.mappings ?? {};
+    return Object.entries(value.mappings).some(
+      ([key, v]) => (v ?? null) !== (initial[key] ?? null) &&
+        Number(v) !== Number(initial[key]),
+    );
   }
 
   onValidity(v: boolean): void {
@@ -458,6 +619,17 @@ export class FiscalAccountingMappingsStepComponent
       return { ref };
     }
 
+    // C3: never freeze a grouping / inactive account as «configured».
+    const pending = this.stillUnusable(form.getValue());
+    if (pending.length > 0) {
+      this.localError.set(
+        `${pending.length} concepto(s) apuntan a una cuenta de agrupación, inactiva o inexistente. ` +
+          'Elige una subcuenta auxiliar para cada uno (o aplica la propuesta) antes de continuar.',
+      );
+      this.submitting.set(false);
+      return null;
+    }
+
     // Non-readOnly path: detect "already configured" before re-PUTing.
     // The form may have been seeded from the prefill / loadData() so the
     // user clicks "Continuar" on data that is already persisted server-side.
@@ -466,7 +638,7 @@ export class FiscalAccountingMappingsStepComponent
     const seededCount = Object.values(seeded.mappings).filter(
       (v) => v !== null && v !== undefined,
     ).length;
-    if (this.existingCount() > 0 && seededCount > 0) {
+    if (this.existingCount() > 0 && seededCount > 0 && !this.hasChanges(seeded)) {
       this.toast.info(
         'Este paso ya está configurado. Avanzando al siguiente paso.',
       );

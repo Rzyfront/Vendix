@@ -7,6 +7,7 @@ import { UpdateAccountDto } from './dto/update-account.dto';
 import { QueryAccountDto } from './dto/query-account.dto';
 import { EntryLinesDelegate, withMovementFlags } from './movement-flags.util';
 import { Prisma } from '@prisma/client';
+import { codePrefixesWhere } from './code-prefixes.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 
 @Injectable()
@@ -40,10 +41,15 @@ export class ChartOfAccountsService {
       level,
       accepts_entries,
       is_active,
+      code_prefixes,
     } = query;
+    // Prefixes never narrow the hydration path: a stored value must render
+    // even if it falls outside the allowed classes.
+    const prefixes = ids?.length ? null : codePrefixesWhere(code_prefixes);
 
     return {
       accounting_entity_id: accountingEntityId,
+      ...(prefixes && { AND: [prefixes] }),
       // `ids` is the hydration path for server-search selectors: when present
       // it pins the result set, so `search` is intentionally ignored (a
       // selector never sends both).

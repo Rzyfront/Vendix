@@ -1,0 +1,147 @@
+import {
+  proposalSource,
+  SUGGESTION_LOAD_FAILED_NOTICE,
+  suggestionFromPayload,
+  suggestionPatch,
+} from './account-mapping-suggestion.util';
+
+/**
+ * H4 — «Aplicar propuesta» only fills the industry accounts of keys that
+ * still follow the system default, plus keys stuck on an account that cannot
+ * take entries. Merchant customisations are never overwritten.
+ */
+describe('suggestionPatch (H4)', () => {
+  const items = [
+    { mapping_key: 'invoice.validated.revenue', account_id: 414010, differs_from_default: true },
+    { mapping_key: 'sale.cost_of_goods', account_id: 614010, differs_from_default: true },
+    { mapping_key: 'payment.received.cash', account_id: 110505, differs_from_default: false },
+    { mapping_key: 'expense.approved.expense', account_id: 519595, differs_from_default: false },
+  ];
+
+  it('aplica la cuenta de la industria solo a conceptos que siguen el default', () => {
+    const patch = suggestionPatch(
+      items,
+      {
+        'invoice.validated.revenue': 413505,
+        'sale.cost_of_goods': 613505,
+        'payment.received.cash': 111005,
+        'expense.approved.expense': 513530,
+      },
+      {
+        'invoice.validated.revenue': 'default',
+        'sale.cost_of_goods': 'store',
+        'payment.received.cash': 'store',
+        'expense.approved.expense': 'organization',
+      },
+      {},
+    );
+    expect(patch).toEqual({ 'invoice.validated.revenue': 414010 });
+  });
+
+  it('corrige un concepto personalizado que hoy apunta a una cuenta que no recibe asientos', () => {
+    const patch = suggestionPatch(
+      items,
+      { 'expense.approved.expense': 5195, 'payment.received.cash': 111005 },
+      { 'expense.approved.expense': 'store', 'payment.received.cash': 'store' },
+      { 'expense.approved.expense': 5195 },
+    );
+    expect(patch).toEqual({
+      'invoice.validated.revenue': 414010,
+      'sale.cost_of_goods': 614010,
+      'expense.approved.expense': 519595,
+    });
+  });
+
+  it('no vuelve a proponer lo que el formulario ya tiene (propuesta aplicada o guardada)', () => {
+    const patch = suggestionPatch(
+      items,
+      { 'invoice.validated.revenue': 414010, 'sale.cost_of_goods': '614010' },
+      {},
+      {},
+    );
+    expect(patch).toEqual({});
+  });
+
+  it('si el usuario cambia a mano un concepto roto, deja de tratarlo como roto', () => {
+    const patch = suggestionPatch(
+      items.slice(3),
+      { 'expense.approved.expense': 513530 },
+      { 'expense.approved.expense': 'store' },
+      { 'expense.approved.expense': 5195 },
+    );
+    expect(patch).toEqual({});
+  });
+});
+
+/**
+ * r6 H2 — seeded and migrated organisation rows sit on exactly the system
+ * code (413505/613505) without the merchant having chosen it: the wizard
+ * must still propose the industry account (414010/614010) for them.
+ */
+describe('proposalSource (r6 H2)', () => {
+  it('una fila de organización en el código del sistema cuenta como default', () => {
+    expect(proposalSource({ source: 'organization', is_system_default: true })).toBe('default');
+    expect(proposalSource({ source: 'store', is_system_default: true })).toBe('default');
+  });
+
+  it('una fila en otro código conserva su origen y no se sobrescribe', () => {
+    expect(proposalSource({ source: 'organization', is_system_default: false })).toBe('organization');
+    expect(proposalSource({ source: 'store' })).toBe('store');
+    expect(proposalSource({})).toBe('default');
+  });
+
+  it('un restaurante con filas sembradas recibe 414010/614010 y su personalización se respeta', () => {
+    const rows = [
+      { mapping_key: 'invoice.validated.revenue', source: 'organization', is_system_default: true },
+      { mapping_key: 'sale.cost_of_goods', source: 'organization', is_system_default: true },
+      { mapping_key: 'expense.approved.expense', source: 'organization', is_system_default: false },
+    ];
+    const sources = Object.fromEntries(rows.map((r) => [r.mapping_key, proposalSource(r)]));
+    const patch = suggestionPatch(
+      [
+        { mapping_key: 'invoice.validated.revenue', account_id: 414010, differs_from_default: true },
+        { mapping_key: 'sale.cost_of_goods', account_id: 614010, differs_from_default: true },
+        { mapping_key: 'expense.approved.expense', account_id: 519595, differs_from_default: true },
+      ],
+      {
+        'invoice.validated.revenue': 413505,
+        'sale.cost_of_goods': 613505,
+        'expense.approved.expense': 513530,
+      },
+      sources,
+      {},
+    );
+    expect(patch).toEqual({
+      'invoice.validated.revenue': 414010,
+      'sale.cost_of_goods': 614010,
+    });
+  });
+});
+
+/**
+ * r8 H4 — a proposal that failed to load is not hidden silently: it becomes an
+ * empty proposal with a notice; a backend notice (chart without the proposed
+ * auxiliaries) reaches the step as is.
+ */
+describe('suggestionFromPayload (r8 H4)', () => {
+  it('a failed request (null) becomes an empty proposal with a notice', () => {
+    expect(suggestionFromPayload(null)).toEqual({
+      industry: '',
+      industry_label: '',
+      notice: SUGGESTION_LOAD_FAILED_NOTICE,
+      items: [],
+    });
+  });
+
+  it('unwraps the API envelope and keeps the backend notice', () => {
+    const body = { industry: 'retail', industry_label: 'Comercio', notice: 'sin auxiliares', items: [] };
+    expect(suggestionFromPayload({ success: true, data: body })).toBe(body);
+  });
+
+  it('a payload without items is treated as a failure', () => {
+    expect(suggestionFromPayload({ data: { message: 'x' } })).toMatchObject({
+      notice: SUGGESTION_LOAD_FAILED_NOTICE,
+      items: [],
+    });
+  });
+});

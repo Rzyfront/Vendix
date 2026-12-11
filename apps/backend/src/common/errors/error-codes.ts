@@ -5041,6 +5041,13 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'El concepto del mapeo no existe en el catálogo.',
   },
+  ACC_ENTITY_ACCOUNT_001: {
+    code: 'ACC_ENTITY_ACCOUNT_001',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta contable personalizada no se puede usar: debe existir en el plan de cuentas, estar activa, ser una subcuenta auxiliar (las cuentas de agrupación no reciben asientos) y pertenecer a la clase que corresponde.',
+    field: 'account_code',
+  },
   ACC_ACCOUNT_CODE_LOCKED: {
     code: 'ACC_ACCOUNT_CODE_LOCKED',
     httpStatus: 409,

@@ -1,4 +1,8 @@
 import {
+  assertEntityAccountCode,
+  PRODUCT_CATEGORY_ACCOUNT_RULE,
+} from '../accounting/shared/entity-account-code';
+import {
   Injectable,
   NotFoundException,
   InternalServerErrorException,
@@ -63,6 +67,14 @@ export class CategoriesService {
 
     if (createCategoryDto.is_featured !== undefined) {
       categoryData.is_featured = createCategoryDto.is_featured;
+    }
+    if (createCategoryDto.account_code !== undefined) {
+      categoryData.account_code = await assertEntityAccountCode(
+        this.prisma,
+        context.organization_id!,
+        createCategoryDto.account_code,
+        PRODUCT_CATEGORY_ACCOUNT_RULE,
+      );
     }
 
     let category;
@@ -194,6 +206,14 @@ export class CategoriesService {
     }
     if (updateCategoryDto.is_featured !== undefined) {
       updateData.is_featured = updateCategoryDto.is_featured;
+    }
+    if (updateCategoryDto.account_code !== undefined) {
+      updateData.account_code = await assertEntityAccountCode(
+        this.prisma,
+        RequestContextService.getOrganizationId()!,
+        updateCategoryDto.account_code,
+        PRODUCT_CATEGORY_ACCOUNT_RULE,
+      );
     }
     // store_id se gestiona automáticamente por el contexto de Prisma
     // if (updateCategoryDto.store_id !== undefined) {

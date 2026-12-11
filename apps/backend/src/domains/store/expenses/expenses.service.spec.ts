@@ -95,4 +95,74 @@ describe('ExpensesService date-only range (QUI-552)', () => {
       );
     });
   });
+
+  describe('findAllCategories (r6 H9)', () => {
+    it('adds the account name of the PUC the store posts to', async () => {
+      prisma.expense_categories.findMany.mockResolvedValue([
+        { id: 1, name: 'Arriendo', account_code: '513530' },
+        { id: 2, name: 'Varios', account_code: null },
+        { id: 3, name: 'Borrada', account_code: '519999' },
+      ]);
+      prisma.chart_of_accounts = {
+        findMany: jest.fn().mockResolvedValue([
+          { code: '513530', name: 'Arrendamientos' },
+        ]),
+      };
+      const rows = await service.findAllCategories();
+      expect(rows).toEqual([
+        { id: 1, name: 'Arriendo', account_code: '513530', account_name: 'Arrendamientos' },
+        { id: 2, name: 'Varios', account_code: null, account_name: null },
+        { id: 3, name: 'Borrada', account_code: '519999', account_name: null },
+      ]);
+      expect(prisma.chart_of_accounts.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { code: { in: ['513530', '519999'] } },
+        }),
+      );
+    });
+
+    it('does not read the PUC when no category has an account', async () => {
+      prisma.expense_categories.findMany.mockResolvedValue([
+        { id: 2, name: 'Varios', account_code: null },
+      ]);
+      prisma.chart_of_accounts = { findMany: jest.fn() };
+      const rows = await service.findAllCategories();
+      expect(rows).toEqual([
+        { id: 2, name: 'Varios', account_code: null, account_name: null },
+      ]);
+      expect(prisma.chart_of_accounts.findMany).not.toHaveBeenCalled();
+    });
+
+    it('the edited category comes back with its account name for the list', async () => {
+      prisma.organizationWhere = { organization_id: 12 };
+      prisma.expense_categories.findFirst = jest
+        .fn()
+        .mockResolvedValue({ id: 4, organization_id: 12, account_code: null });
+      prisma.expense_categories.update = jest
+        .fn()
+        .mockResolvedValue({ id: 4, name: 'Arriendo', account_code: null });
+      prisma.chart_of_accounts = { findMany: jest.fn() };
+      const row = await service.updateCategory(4, { name: 'Arriendo' });
+      expect(row).toEqual({
+        id: 4,
+        name: 'Arriendo',
+        account_code: null,
+        account_name: null,
+      });
+    });
+  });
+  describe('createCategory without organization context (r7 H1)', () => {
+    it('rejects with ORG_CONTEXT_001 and does not write', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        store_id: 1,
+        is_super_admin: false,
+        is_owner: false,
+      } as any);
+      prisma.expense_categories.create = jest.fn();
+      await expect(
+        service.createCategory({ name: 'Arriendo' } as any),
+      ).rejects.toMatchObject({ errorCode: 'ORG_CONTEXT_001' });
+      expect(prisma.expense_categories.create).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -1,15 +1,25 @@
-import { Component, ViewChild, TemplateRef, afterNextRender, inject, input, output } from '@angular/core';
+import { Component, ViewChild, TemplateRef, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
 import { FormBuilder, FormGroup, Validators, ReactiveFormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
-import { toSignal } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { Actions, ofType } from '@ngrx/effects';
 import { TableColumn } from '../../../../../../shared/components/table/table.component';
 import { ResponsiveDataViewComponent, ItemListCardConfig } from '../../../../../../shared/components/index';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
-import { createExpenseCategory, deleteExpenseCategory } from '../../state/actions/expenses.actions';
+import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { AccountCodeSelectComponent } from '../../../products/components/account-code-select.component';
+import {
+  createExpenseCategory,
+  createExpenseCategorySuccess,
+  deleteExpenseCategory,
+  updateExpenseCategory,
+  updateExpenseCategorySuccess,
+} from '../../state/actions/expenses.actions';
 import { selectExpenseCategories, selectExpenseCategoriesLoading } from '../../state/selectors/expenses.selectors';
 import { ExpenseCategory } from '../../interfaces/expense.interface';
+import { expenseCategoryAccountLabel } from './expense-category-account-label.util';
 
 @Component({
   selector: 'vendix-expense-categories',
@@ -19,7 +29,9 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
     ResponsiveDataViewComponent,
     ModalComponent,
     ButtonComponent,
-    InputComponent
+    InputComponent,
+    IconComponent,
+    AccountCodeSelectComponent,
   ],
   template: `
     <app-modal
@@ -33,8 +45,11 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
         
         <!-- Create Form -->
         <div class="p-4 bg-surface border border-border rounded-lg">
-          <h3 class="text-sm font-medium text-text-secondary mb-2">Nueva Categoría</h3>
-          <form [formGroup]="categoryForm" (ngSubmit)="onSubmit()" class="flex flex-col md:flex-row gap-4 items-start">
+          <h3 class="text-sm font-medium text-text-secondary mb-2">
+            {{ editingId() ? 'Editar categoría' : 'Nueva categoría' }}
+          </h3>
+          <form [formGroup]="categoryForm" (ngSubmit)="onSubmit()" class="flex flex-col gap-3">
+          <div class="flex flex-col md:flex-row gap-4 items-start">
             <div class="flex-1 w-full">
               <app-input
                 label="Nombre"
@@ -54,13 +69,29 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
                 customWrapperClass="!mt-0"
               ></app-input>
             </div>
-            <div class="pt-[28px]">
-              <app-button 
+          </div>
+            <div class="w-full">
+              <app-account-code-select
+                formControlName="account_code"
+                label="Cuenta contable (opcional)"
+                placeholder="Cuenta de gasto por defecto (mapeo)"
+                ariaLabel="Cuenta contable de la categoría"
+                [allowedPrefixes]="expenseAccountClasses"
+                helperText="Subcuenta de gasto o costo (clase 5, 6 o 7, sin 54 ni 59) donde se registran los gastos de esta categoría. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos. Si cada tienda lleva su propia contabilidad, la cuenta debe existir en el plan de cuentas de cada una; donde no exista, ese gasto usa el mapeo."
+              ></app-account-code-select>
+            </div>
+            <div class="flex justify-end gap-2">
+              @if (editingId()) {
+                <app-button variant="outline" (clicked)="cancelEdit()">
+                  Cancelar
+                </app-button>
+              }
+              <app-button
                 variant="primary"
-                (clicked)="onSubmit()" 
+                (clicked)="onSubmit()"
                 [disabled]="categoryForm.invalid || (loading() || false)"
                 class="whitespace-nowrap">
-                Agregar
+                {{ editingId() ? 'Guardar' : 'Agregar' }}
               </app-button>
             </div>
           </form>
@@ -69,7 +100,7 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
         <!-- Categories Table -->
         <div class="overflow-hidden">
           <app-responsive-data-view
-            [data]="categories() || []"
+            [data]="rows()"
             [columns]="columns"
             [cardConfig]="cardConfig"
             [loading]="loading() || false"
@@ -79,6 +110,14 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
         </div>
       
         <ng-template #actionsTemplate let-row>
+          <button
+            type="button"
+            (click)="editCategory(row)"
+            class="text-text-secondary hover:text-primary p-1 rounded transition-colors"
+            title="Editar"
+            aria-label="Editar categoría">
+            <app-icon name="pencil" [size]="18"></app-icon>
+          </button>
           <button 
             (click)="deleteCategory(row.id)"
             class="text-danger-500 hover:text-danger-700 p-1 rounded hover:bg-danger-50 transition-colors"
@@ -109,43 +148,90 @@ export class ExpenseCategoriesComponent {
 
   private fb = inject(FormBuilder);
   private store = inject(Store);
+  private actions$ = inject(Actions);
+
+  /** Same rule as the backend (EXPENSE_CATEGORY_ACCOUNT_RULE): classes 5, 6, 7 without 54 (impuesto de renta) and 59 (ganancias y pérdidas). */
+  readonly expenseAccountClasses: readonly string[] = ['5', '6', '7', '!54', '!59'];
 
   readonly categories = toSignal(this.store.select(selectExpenseCategories), { initialValue: [] });
   readonly loading = toSignal(this.store.select(selectExpenseCategoriesLoading), { initialValue: false });
 
+  /** r6 H9 — rows with «513530 · Arrendamientos» (or «Por defecto») for the table and cards. */
+  readonly rows = computed(() =>
+    (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c) })),
+  );
+
   categoryForm: FormGroup = this.fb.group({
     name: ['', [Validators.required, Validators.minLength(3)]],
-    description: ['']
+    description: [''],
+    account_code: [null as string | null],
   });
+
+  /** Category being edited; null while the form creates a new one. */
+  readonly editingId = signal<number | null>(null);
 
   @ViewChild('actionsTemplate') actionsTemplate!: TemplateRef<any>;
 
   columns: TableColumn[] = [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
-    { key: 'description', label: 'Descripción', priority: 2 }
+    { key: 'description', label: 'Descripción', priority: 2 },
+    { key: 'account_display', label: 'Cuenta contable', priority: 2 },
   ];
 
   cardConfig: ItemListCardConfig = {
     titleKey: 'name',
     subtitleKey: 'description',
+    detailKeys: [
+      { key: 'account_display', label: 'Cuenta contable', defaultValue: 'Por defecto' },
+    ],
   };
 
   constructor() {
+    // Leave edit mode only once the backend accepted the save: a rejected
+    // account (e.g. ACC_ENTITY_ACCOUNT_001) keeps what the user typed.
+    this.actions$
+      .pipe(
+        ofType(createExpenseCategorySuccess, updateExpenseCategorySuccess),
+        takeUntilDestroyed(),
+      )
+      .subscribe(() => this.cancelEdit());
+
     afterNextRender(() => {
       this.columns = [
         ...this.columns,
-        { key: 'actions', label: 'Acciones', width: '80px', align: 'center', template: this.actionsTemplate }
+        { key: 'actions', label: 'Acciones', width: '96px', align: 'center', template: this.actionsTemplate }
       ];
     });
   }
 
   onSubmit() {
-    if (this.categoryForm.valid) {
-      this.store.dispatch(createExpenseCategory({
-        category: this.categoryForm.value
-      }));
-      this.categoryForm.reset();
+    if (this.categoryForm.invalid) return;
+    const value = this.categoryForm.value;
+    const category = {
+      name: value.name,
+      description: value.description,
+      account_code: value.account_code || null,
+    };
+    const id = this.editingId();
+    if (id) {
+      this.store.dispatch(updateExpenseCategory({ id, category }));
+    } else {
+      this.store.dispatch(createExpenseCategory({ category }));
     }
+  }
+
+  editCategory(row: ExpenseCategory) {
+    this.editingId.set(row.id);
+    this.categoryForm.reset({
+      name: row.name,
+      description: row.description ?? '',
+      account_code: row.account_code ?? null,
+    });
+  }
+
+  cancelEdit() {
+    this.editingId.set(null);
+    this.categoryForm.reset({ name: '', description: '', account_code: null });
   }
 
   deleteCategory(id: number) {

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { codePrefixesWhere } from '../../../store/accounting/chart-of-accounts/code-prefixes.util';
 
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -64,10 +65,15 @@ export class OrgChartOfAccountsService {
       level,
       accepts_entries,
       is_active,
+      code_prefixes,
     } = query;
+    // Prefixes never narrow the hydration path: a stored value must render
+    // even if it falls outside the allowed classes.
+    const prefixes = ids?.length ? null : codePrefixesWhere(code_prefixes);
 
     return {
       accounting_entity_id: accountingEntityId,
+      ...(prefixes && { AND: [prefixes] }),
       ...(ids?.length
         ? { id: { in: ids } }
         : search

@@ -7,7 +7,7 @@ export interface WithholdingConcept {
   applies_to: string;
   supplier_type_filter: string;
   withholding_type?: 'retefuente' | 'reteiva' | 'reteica';
-  account_code?: string;
+  account_code?: string | null;
   is_active: boolean;
   created_at: string;
 }
@@ -41,7 +41,7 @@ export interface CreateConceptDto {
   applies_to: string;
   supplier_type_filter?: 'any' | 'gran_contribuyente' | 'regimen_simple' | 'persona_natural';
   withholding_type?: 'retefuente' | 'reteiva' | 'reteica';
-  account_code?: string;
+  account_code?: string | null;
 }
 
 export type UpdateConceptDto = Partial<CreateConceptDto> & {

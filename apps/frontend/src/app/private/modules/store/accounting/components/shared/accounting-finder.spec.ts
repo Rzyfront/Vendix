@@ -124,7 +124,7 @@ describe('accounting-finder · mapeos', () => {
 
   it('el motivo se explica en palabras, sin identificadores', () => {
     expect(mappingProblemLabel({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })).toBe(
-      'Cuenta de agrupación: no acepta movimientos',
+      'Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos. Elija una subcuenta de 6 dígitos',
     );
     expect(mappingProblemLabel({ mapping_key: 'k', account_id: 3, account_status: 'inactive' })).toBe(
       'La cuenta está inactiva',

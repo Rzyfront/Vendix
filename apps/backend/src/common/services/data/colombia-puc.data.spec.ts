@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../domains/store/accounting/account-mappings/account-mapping.service';
+import { DEFAULT_ACCOUNT_MAPPINGS } from './default-account-mappings.data';
 import { getColombiaPucAccounts, PucAccountInput } from './colombia-puc.data';
 
 /**
@@ -83,8 +83,17 @@ describe('QUI-565 payroll cost-center PUC backfill migration', () => {
       .map(([, def]) => def.code);
 
     expect(costCenterCodes.length).toBeGreaterThan(0);
+    // Cost-center defaults that moved off grouping accounts later (7205 ->
+    // 720505, 5205 -> 520506…) are created by the auxiliaries migration.
+    const auxiliariesSql = readFileSync(
+      join(
+        __dirname,
+        '../../../../prisma/migrations/20270310090000_account_mapping_defaults_to_auxiliaries/migration.sql',
+      ),
+      'utf8',
+    );
     const notCovered = [...new Set(costCenterCodes)].filter(
-      (code) => !migratedCodes.has(code),
+      (code) => !migratedCodes.has(code) && !auxiliariesSql.includes(`('${code}', '`),
     );
     expect(notCovered).toEqual([]);
   });
@@ -131,5 +140,244 @@ describe('QUI-565 payroll cost-center PUC backfill migration', () => {
       .filter((line) => !line.trim().startsWith('--'))
       .join('\n');
     expect(statements).not.toMatch(/\b(UPDATE|DELETE|TRUNCATE|DROP)\b/i);
+  });
+});
+
+/**
+ * Cuentas contables (C1): every default of an automatic-entry concept must be
+ * an AUXILIARY account that accepts movements. Grouping accounts (1105, 4135,
+ * 5195…) cannot carry journal lines; they were the cause of the «cuenta
+ * inválida» rows in Mapeos. The migration moves existing stores onto the
+ * same auxiliaries without touching posted entries.
+ */
+describe('Default mappings point to auxiliary accounts (C1)', () => {
+  const puc = new Map<string, PucAccountInput>(
+    getColombiaPucAccounts().map((a) => [a.code, a]),
+  );
+  const sql = readFileSync(
+    join(
+      __dirname,
+      '../../../../prisma/migrations/20270310090000_account_mapping_defaults_to_auxiliaries/migration.sql',
+    ),
+    'utf8',
+  );
+  const moves = [
+    ...sql.matchAll(/\('([a-z_.0-9]+)', '(\d+)', '(\d+)'\)/g),
+  ].map((m) => ({ key: m[1], old_code: m[2], new_code: m[3] }));
+
+  it('no default mapping uses a grouping account', () => {
+    const grouping = Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
+      .filter(([, def]) => !puc.get(def.code)?.accepts_entries)
+      .map(([key, def]) => `${key} -> ${def.code}`);
+    expect(grouping).toEqual([]);
+  });
+
+  it('every new auxiliary hangs from an existing PUC parent with the same type and nature', () => {
+    for (const account of puc.values()) {
+      if (!account.parent_code) continue;
+      const parent = puc.get(account.parent_code);
+      expect(parent).toBeDefined();
+      expect(account.code.startsWith(parent!.code)).toBe(true);
+    }
+    for (const code of ['132005', '136595', '233520', '238030', '510560', '510595', '520575', '520578', '720572', '720575', '720578']) {
+      const account = puc.get(code)!;
+      const parent = puc.get(account.parent_code!)!;
+      expect(account.accepts_entries).toBe(true);
+      expect(account.level).toBe(4);
+      expect([account.account_type, account.nature]).toEqual([
+        parent.account_type,
+        parent.nature,
+      ]);
+    }
+  });
+
+  it('gateway commissions default to a financial expense, not a payroll account', () => {
+    // commission.calculated comes from payment.received (card terminal /
+    // gateway fee): PUC 530515 Gastos financieros - Comisiones. 5205xx is
+    // personnel expense (sales staff commissions) and must not be used.
+    expect(DEFAULT_ACCOUNT_MAPPINGS['commission.calculated.expense'].code).toBe('530515');
+    expect(moves).toContainEqual({
+      key: 'commission.calculated.expense',
+      old_code: '5295',
+      new_code: '530515',
+    });
+  });
+
+  it('the migration moves each old grouping default to the current default of its key', () => {
+    expect(moves.length).toBe(196);
+    for (const move of moves) {
+      expect(puc.get(move.old_code)?.accepts_entries).toBe(false);
+      expect(DEFAULT_ACCOUNT_MAPPINGS[move.key]?.code).toBe(move.new_code);
+    }
+  });
+
+  it('the migration creates every auxiliary it moves mappings to, mirroring the PUC', () => {
+    const created = new Map(
+      [
+        ...sql.matchAll(
+          /\('(\d{4,})', '([^']+)', '(asset|liability|equity|revenue|expense)', '(debit|credit)', '(\d+)'\)/g,
+        ),
+      ].map((m) => [m[1], { name: m[2], type: m[3], nature: m[4], parent: m[5] }]),
+    );
+    for (const move of moves) expect(created.has(move.new_code)).toBe(true);
+    for (const [code, account] of created) {
+      const source = puc.get(code)!;
+      expect(account).toEqual({
+        name: source.name.replace(/'/g, "''"),
+        type: source.account_type,
+        nature: source.nature,
+        parent: source.parent_code,
+      });
+    }
+  });
+
+  it('r4 H6: the initial inventory load describes the equity account it credits', () => {
+    const def = DEFAULT_ACCOUNT_MAPPINGS['inventory.initial_load.equity'];
+    expect(def.description).toContain(puc.get(def.code)!.name);
+    expect(def.description).not.toContain('suscrito y pagado');
+  });
+
+  it('r8 H1: manual cash movements use a neutral clearing account, never customer advances', () => {
+    // A manual cash in/out (bank deposit, petty expense pending receipt…) has
+    // no customer behind it: debiting 2805 would create advances nobody gave.
+    const def = DEFAULT_ACCOUNT_MAPPINGS['cash_register.movement.other'];
+    expect(def.code).toBe('138095');
+    expect(def.code.startsWith('28')).toBe(false);
+    const account = puc.get('138095')!;
+    expect([account.parent_code, account.account_type, account.nature, account.level, account.accepts_entries])
+      .toEqual(['1380', 'asset', 'debit', 4, true]);
+    expect(moves).toContainEqual({
+      key: 'cash_register.movement.other',
+      old_code: '2805',
+      new_code: '138095',
+    });
+  });
+
+  it('r8 H1: the initial inventory load credits an opening balance (3705), not share capital (3105)', () => {
+    const def = DEFAULT_ACCOUNT_MAPPINGS['inventory.initial_load.equity'];
+    expect(def.code).toBe('370505');
+    expect(puc.get('370505')?.parent_code).toBe('3705');
+    expect(moves).toContainEqual({
+      key: 'inventory.initial_load.equity',
+      old_code: '3105',
+      new_code: '370505',
+    });
+    expect(sql).toMatch(/\('370505', 'Utilidades Acumuladas', 'equity', 'credit', '3705'\)/);
+  });
+
+  it('r4 H5: existing stores get the manufacturing auxiliaries the setup wizard proposes', () => {
+    for (const [code, parent] of [
+      ['412095', '4120'],
+      ['612095', '6120'],
+    ]) {
+      const row = sql.match(
+        new RegExp(`\\('${code}', '([^']+)', '(\\w+)', '(\\w+)', '(\\d+)'\\)`),
+      );
+      expect(row).not.toBeNull();
+      expect(row![4]).toBe(parent);
+      expect(puc.get(code)?.parent_code).toBe(parent);
+    }
+  });
+
+  it('step 3 prefers the current default of the key (same grouping) and mirrors the defaults', () => {
+    const block = sql.slice(
+      sql.indexOf('WITH key_default'),
+      sql.indexOf('parent_leaf(parent_code'),
+    );
+    const key_default = Object.fromEntries(
+      [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => [m[1], m[2]]),
+    );
+    expect(key_default).toEqual(
+      Object.fromEntries(
+        Object.entries(DEFAULT_ACCOUNT_MAPPINGS).map(([key, def]) => [key, def.code]),
+      ),
+    );
+    // e.g. ReteICA sufrida customised to grouping 1355 -> 135517, not 135510.
+    expect(key_default['withholding.suffered.reteica_receivable']).toBe('135517');
+    expect(sql).toMatch(/WHEN leaf\.code = kd\.code THEN 0/);
+  });
+
+  it('r3 H1: receivables and advances never default to group 14 (Inventarios)', () => {
+    const inInventory = Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
+      .filter(([key]) => /advance|receivable/.test(key))
+      .filter(([, def]) => def.code.startsWith('14'))
+      .map(([key, def]) => `${key} -> ${def.code}`);
+    expect(inInventory).toEqual([]);
+    // An advance to an employee is a receivable of group 13 (1330 Anticipos y
+    // Avances -> 133015 A Trabajadores), not inventory.
+    expect(DEFAULT_ACCOUNT_MAPPINGS['payroll.approved.advance_deduction'].code).toBe('133015');
+    expect(puc.get('133015')?.parent_code).toBe('1330');
+    expect(moves).toContainEqual({
+      key: 'payroll.approved.advance_deduction',
+      old_code: '1450',
+      new_code: '133015',
+    });
+    expect(sql).not.toMatch(/'145005'/);
+  });
+
+  it('r3 H7: step 3 prefers the "XX95 otros" child over a specific auxiliary', () => {
+    expect(sql).toMatch(/WHEN leaf\.code = kd\.code THEN 0/);
+    expect(sql).toMatch(/WHEN leaf\.code = cur\.code \|\| '95' THEN 1/);
+    expect(sql).toMatch(/WHEN leaf\.code = pl\.leaf_code THEN 2/);
+  });
+
+  it('r8 H2: steps 2 and 3 never move a mapping to a code the chart names differently (Decreto 2650)', () => {
+    // An imported 2650 chart already has 237025 as «Embargos judiciales»: the
+    // compensation-fund mapping must stay on 2370 (flagged in Mapeos), not
+    // silently move to it.
+    const guards = [...sql.matchAll(/name_guard\(code, name\) AS \(\s*VALUES([\s\S]*?)\n\)/g)].map(
+      (m) => Object.fromEntries([...m[1].matchAll(/\('(\d+)', '([^']+)'\)/g)].map((t) => [t[1], t[2]])),
+    );
+    expect(guards).toHaveLength(2);
+    expect(guards[1]).toEqual(guards[0]);
+    const guarded = Object.keys(guards[0]).sort();
+    expect(guarded).toEqual(
+      [
+        '135510', '135515', '135517', '236525', '237025', '237030', '237035', '251005', '425005',
+        '510568', '510569', '510570', '520568', '520569', '520570', '529505', '531010',
+        '720568', '720569', '720570',
+      ],
+    );
+    for (const code of guarded) expect(guards[0][code]).toBe(puc.get(code)!.name);
+
+    const norm = (col: string) =>
+      `lower(translate(btrim(${col}), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))`;
+    const step2 = sql.slice(sql.indexOf('-- 2. Mappings still on'), sql.indexOf('-- 3. Mappings customised'));
+    const step3 = sql.slice(sql.indexOf('-- 3. Mappings customised'));
+    for (const step of [step2, step3]) {
+      expect(step).toContain(`AND ${norm('leaf.name')}\n            <> ${norm('g.name')}`);
+    }
+    // Step 3 leaves the row when the key's own default under that grouping
+    // carries a foreign name (it does not fall back to XX95 / XX05).
+    expect(step3).toMatch(/own\.code = kd\.code/);
+    expect(step3).toContain(`AND ${norm('own.name')}\n            <> ${norm('g.name')}`);
+  });
+
+  it('never touches posted entries nor deletes data', () => {
+    const statements = sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+    expect(statements).not.toMatch(/\b(DELETE|TRUNCATE|DROP)\b/i);
+    expect(statements).not.toMatch(/accounting_entr(y|ies)/i);
+    expect(statements.match(/^UPDATE\s+(\w+)/gim)).toEqual([
+      'UPDATE accounting_account_mappings',
+      'UPDATE accounting_account_mappings',
+    ]);
+  });
+
+  it('r2 H6: also covers rows without entity and inherits is_active from the parent', () => {
+    const inserts = sql
+      .split(/^INSERT INTO chart_of_accounts/m)
+      .slice(1)
+      .map((chunk) => chunk.split('ON CONFLICT DO NOTHING;')[0]);
+    expect(inserts).toHaveLength(2);
+    for (const insert of inserts) {
+      expect(insert).not.toMatch(/accounting_entity_id IS NOT NULL/);
+      expect(insert).toMatch(/p\.id, \d, p\.is_active,/);
+      expect(insert).toMatch(
+        /c\.organization_id = p\.organization_id\s+AND c\.accounting_entity_id IS NOT DISTINCT FROM p\.accounting_entity_id/,
+      );
+    }
   });
 });

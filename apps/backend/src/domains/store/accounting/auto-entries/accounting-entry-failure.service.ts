@@ -63,6 +63,16 @@ export interface AccountingEntryRetryJob {
  *                              porque tampoco corresponde encolar un
  *                              reintento: no hay nada que reintentar, el
  *                              asiento ya quedó posteado y balanceado.
+ * - `DETECTED_ENTITY_ACCOUNT_FALLBACK` r3 H6 — misma excepción que la
+ *                              anterior: el asiento SÍ se creó, pero la
+ *                              cuenta propia de la entidad (p. ej. categoría
+ *                              de gasto, compartida por toda la organización)
+ *                              no es auxiliar activa en el PUC de la entidad
+ *                              contable de esta tienda, así que la línea fue
+ *                              al mapeo por defecto. Queda visible en la
+ *                              bandeja para que el contador cree la cuenta o
+ *                              corrija la de la entidad; no hay reintento
+ *                              que hacer.
  */
 export type AutoEntrySkipCause =
   | 'SKIPPED_ZERO_AMOUNT'
@@ -70,7 +80,8 @@ export type AutoEntrySkipCause =
   | 'SKIPPED_AREA_INACTIVE'
   | 'SKIPPED_MISSING_MAPPING'
   | 'SKIPPED_PARTIAL_COVERAGE_UNSCALABLE'
-  | 'DETECTED_TAX_MISMATCH';
+  | 'DETECTED_TAX_MISMATCH'
+  | 'DETECTED_ENTITY_ACCOUNT_FALLBACK';
 
 /** Contexto mínimo para dejar rastro de una omisión sin asiento. */
 export interface AutoEntrySkipRecord {

@@ -27,6 +27,19 @@ import {
   formatCents,
 } from '../../tables/utils/split-allocation.util';
 import { entryLineStoreId } from '../shared/entry-line-store';
+import {
+  ANY_POSTABLE_ACCOUNT_RULE,
+  EntityAccountRule,
+  EXPENSE_CATEGORY_ACCOUNT_RULE,
+  FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+  FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+  allocateAgainstLedger,
+  firstCategoryAccountCode,
+  matchesEntityRule,
+  normalizeAccountCode,
+  resolveEntityAccountCode,
+  withholdingConceptAccountRule,
+} from '../shared/entity-account-code';
 
 /**
  * QUI-1092: entries posted in the Vendix platform organization's own books
@@ -227,8 +240,244 @@ export class AutoEntryService {
   }
 
   /**
-   * Resolve a single account line using AccountMappingService.
+   * C6 — single account cascade for catalog entities: the entity's own
+   * account (expense category, product category, fixed-asset category…)
+   * when it is still an active auxiliary of the right class; otherwise the
+   * account mapping (store → organization → system default). Never throws:
+   * a stale entity account degrades to the mapping with a warning, so the
+   * business event always gets its entry. The entity account is checked in
+   * the PUC of the entry's accounting entity (the same one `createAutoEntry`
+   * resolves), so a code that only exists in a sibling store's entity falls
+   * back to the mapping instead of failing the entry. Order per flow is
+   * documented in `accounting/shared/entity-account-code.ts`.
    */
+  private async resolveEntityOrMappingLine(params: {
+    org_id: number;
+    entity_account_code?: string | null;
+    /** Entity of the entry when the caller already knows it. */
+    accounting_entity_id?: number | null;
+    rule: EntityAccountRule;
+    mapping_key: string;
+    description: string;
+    debit_amount: number;
+    credit_amount: number;
+    store_id?: number;
+    third_party?: AutoEntryThirdParty;
+    /**
+     * r3 H6 — business document of the entry (expense, fixed asset). When the
+     * entity account falls back to the mapping, a notice is left in the
+     * accounting failures tray under `<mapping_key>.fallback` / this id.
+     */
+    source_id?: number | null;
+  }): Promise<AutoEntryLine | null> {
+    const entity_code = normalizeAccountCode(params.entity_account_code)
+      ? await resolveEntityAccountCode(
+          this.prisma.withoutScope(),
+          params.org_id,
+          params.entity_account_code,
+          params.rule,
+          params.accounting_entity_id ??
+            (await this.entryAccountingEntityId(params.org_id, params.store_id)),
+        )
+      : null;
+    if (params.entity_account_code && !entity_code) {
+      this.logger.warn(
+        `Entity account '${params.entity_account_code}' is not usable for ${params.mapping_key} (org=${params.org_id}); falling back to the mapping`,
+      );
+      if (params.source_id != null) {
+        // Best-effort (never throws): the entry is still posted on the mapping.
+        await this.entry_failure_service.recordSkip({
+          organization_id: params.org_id,
+          store_id: params.store_id ?? null,
+          source_type: `${params.mapping_key}.fallback`.slice(0, 50),
+          source_id: params.source_id,
+          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+          detail:
+            `la cuenta ${params.entity_account_code.trim()} de la entidad no es una auxiliar activa ` +
+            `en el plan de cuentas de esta contabilidad; la línea «${params.description}» ` +
+            `se registró en la cuenta por defecto del mapeo ${params.mapping_key}`,
+        });
+      }
+    }
+    if (entity_code) {
+      return {
+        account_code: entity_code,
+        description: params.description,
+        debit_amount: params.debit_amount,
+        credit_amount: params.credit_amount,
+        ...(params.third_party && { third_party: params.third_party }),
+      };
+    }
+    return this.resolveAccountLine(
+      params.org_id,
+      params.mapping_key,
+      params.description,
+      params.debit_amount,
+      params.credit_amount,
+      params.store_id,
+      params.third_party,
+    );
+  }
+
+  /**
+   * The accounting entity `createAutoEntry` will post to when the caller
+   * does not pass one. Null when it cannot be resolved (createAutoEntry then
+   * reports the real error); the entity lookup is then organization-wide.
+   */
+  private async entryAccountingEntityId(
+    organization_id: number,
+    store_id?: number,
+  ): Promise<number | null> {
+    try {
+      const entity =
+        await this.fiscal_scope_service.resolveAccountingEntityForFiscal({
+          organization_id,
+          store_id,
+        });
+      return entity?.id ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * H2 — posted totals per account of the given entries on one side
+   * (`debit` or `credit`), ignoring voided entries. Used by reversals so they
+   * cancel the balance where it was posted.
+   */
+  private async postedLedger(
+    organization_id: number,
+    entries: Prisma.accounting_entriesWhereInput,
+    side: 'debit' | 'credit',
+  ): Promise<Map<string, number>> {
+    const amount_field = side === 'debit' ? 'debit_amount' : 'credit_amount';
+    const rows = await this.prisma.withoutScope().accounting_entry_lines.findMany({
+      where: {
+        [amount_field]: { gt: 0 },
+        entry: { organization_id, status: { not: 'voided' }, ...entries },
+      },
+      select: {
+        debit_amount: true,
+        credit_amount: true,
+        account: { select: { code: true } },
+      },
+    });
+    const ledger = new Map<string, number>();
+    for (const row of rows as any[]) {
+      const code = row.account?.code;
+      if (!code) continue;
+      ledger.set(code, (ledger.get(code) ?? 0) + Number(row[amount_field] ?? 0));
+    }
+    return ledger;
+  }
+
+  /**
+   * H2 — reversal lines: first against the posted ledger (where the original
+   * entry left the balance), then the uncovered remainder through the normal
+   * cascade. Always sums exactly `amount` on the requested side.
+   */
+  private async reversalLines(params: {
+    ledger: Map<string, number>;
+    amount: number;
+    side: 'debit' | 'credit';
+    description: string;
+    fallback: (amount: number) => Promise<AutoEntryLine | null>;
+  }): Promise<(AutoEntryLine | null)[]> {
+    const { allocations, remainder } = allocateAgainstLedger(
+      params.ledger,
+      params.amount,
+    );
+    const lines: (AutoEntryLine | null)[] = allocations.map((a) => ({
+      account_code: a.code,
+      description: params.description,
+      debit_amount: params.side === 'debit' ? a.amount : 0,
+      credit_amount: params.side === 'credit' ? a.amount : 0,
+    }));
+    if (remainder > 0) lines.push(await params.fallback(remainder));
+    return lines;
+  }
+
+  /**
+   * H2 — accumulated depreciation posted for this asset, per account: the
+   * credit lines of its depreciation entries (per-period entries are keyed by
+   * the `depreciation_entries` row, legacy ones by the asset id).
+   */
+  private async assetDepreciationLedger(
+    organization_id: number,
+    asset_id: number,
+  ): Promise<Map<string, number>> {
+    const periods = await this.prisma
+      .withoutScope()
+      .depreciation_entries.findMany({
+        where: { fixed_asset_id: asset_id },
+        select: { id: true },
+      });
+    return this.postedLedger(
+      organization_id,
+      {
+        OR: [
+          { source_type: 'depreciation.monthly', source_id: asset_id },
+          {
+            source_type: 'depreciation.period',
+            source_id: { in: periods.map((p) => p.id) },
+          },
+        ],
+      },
+      'credit',
+    );
+  }
+
+  /** C5 — the fixed-asset category's own accounts, if any (null = mapping). */
+  private async fixedAssetCategoryAccounts(asset_id: number): Promise<{
+    depreciation_account_code: string | null;
+    expense_account_code: string | null;
+  }> {
+    const asset = await this.prisma.withoutScope().fixed_assets.findFirst({
+      where: { id: asset_id },
+      select: {
+        category: {
+          select: {
+            depreciation_account_code: true,
+            expense_account_code: true,
+          },
+        },
+      },
+    });
+    return {
+      depreciation_account_code:
+        asset?.category?.depreciation_account_code ?? null,
+      expense_account_code: asset?.category?.expense_account_code ?? null,
+    };
+  }
+
+  /**
+   * H2 — where the approval of this expense left its debit. Only the expense
+   * side (debit lines) of `expense.approved`: the credit is accounts payable.
+   */
+  private expenseApprovalLedger(data: {
+    expense_id: number;
+    organization_id: number;
+  }): Promise<Map<string, number>> {
+    return this.postedLedger(
+      data.organization_id,
+      { source_type: 'expense.approved', source_id: data.expense_id },
+      'debit',
+    );
+  }
+
+  /** C4 — the expense category's own account, if any (null = mapping). */
+  private async expenseCategoryAccountCode(
+    expense_id: number,
+  ): Promise<string | null> {
+    const expense = await this.prisma
+      .withoutScope()
+      .expenses.findFirst({
+        where: { id: expense_id },
+        select: { expense_categories: { select: { account_code: true } } },
+      });
+    return expense?.expense_categories?.account_code ?? null;
+  }
+
   private async resolveAccountLine(
     org_id: number,
     mapping_key: string,
@@ -461,11 +710,18 @@ export class AutoEntryService {
     store_id?: number;
     breakdown?: WithholdingLine[];
     side: 'debit' | 'credit';
+    /**
+     * r7 H2 — business document of the entry. When a concept account is
+     * rejected and the line falls back to the mapping, a notice is left in
+     * the accounting failures tray under `<account_role>.fallback` / this id.
+     */
+    source_id?: number | null;
   }): Promise<(AutoEntryLine | null)[]> {
-    const { organization_id, store_id, breakdown, side } = params;
+    const { organization_id, store_id, breakdown, side, source_id } = params;
     if (!breakdown || breakdown.length === 0) return [];
 
     const out: (AutoEntryLine | null)[] = [];
+    let entity_id: number | null | undefined;
     for (const item of breakdown) {
       const amount = Number(item.amount || 0);
       if (amount <= 0) continue;
@@ -481,11 +737,49 @@ export class AutoEntryService {
         item.role === 'practiced' || item.role === 'self';
       let account_code: string | null = null;
       if (override_allowed && item.account_code) {
-        const exists = await this.accountCodeExistsForOrg(
-          organization_id,
-          item.account_code,
-        );
-        if (exists) account_code = item.account_code;
+        // C1/C6: the concept account must be an active AUXILIARY of the
+        // entry's accounting entity (r3 H3) AND belong to the branch of its
+        // withholding type (r7 H2: 2365 retefuente, 2367 ReteIVA, 2368
+        // ReteICA), the same rule enforced when the concept is saved. A
+        // grouping account (the legacy '2365'), one that only exists in a
+        // sibling entity, or a legacy free-text code of another branch falls
+        // through to the mapping of its type.
+        const rule = withholdingConceptAccountRule(item.withholding_type);
+        let usable = false;
+        if (matchesEntityRule(item.account_code, rule)) {
+          if (entity_id === undefined) {
+            entity_id = await this.entryAccountingEntityId(organization_id, store_id);
+          }
+          usable = await this.isPostableForEntry(
+            organization_id,
+            item.account_code,
+            entity_id,
+            rule,
+          );
+        }
+        if (usable) {
+          account_code = item.account_code;
+        } else {
+          this.logger.warn(
+            `Withholding concept ${item.concept_code} account '${item.account_code}' is not usable ` +
+              `for ${item.withholding_type} (org=${organization_id}); falling back to ${item.account_role}`,
+          );
+          if (source_id != null) {
+            // Best-effort (never throws): the entry is still posted on the mapping.
+            await this.entry_failure_service.recordSkip({
+              organization_id,
+              store_id: store_id ?? null,
+              source_type: `${item.account_role}.fallback`.slice(0, 50),
+              source_id,
+              cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+              detail:
+                `la cuenta ${item.account_code} del concepto de retención ${item.concept_code} no es ` +
+                `una auxiliar activa de ${rule.allowed_prefixes.join('/')} (rama de su tipo) en el plan ` +
+                `de cuentas de esta contabilidad; la línea «${desc}» se registró en la cuenta por ` +
+                `defecto del mapeo ${item.account_role}`,
+            });
+          }
+        }
       }
 
       // 2. Fallback to the dual-source mapping key (default leaf or override).
@@ -515,6 +809,36 @@ export class AutoEntryService {
   }
 
   /**
+   * r3 H3 — post-time check for entity overrides (withholding concept,
+   * variant/product/category revenue account): the code must be an active
+   * auxiliary in the PUC of the entry's accounting entity, or a legacy row
+   * without entity — exactly what `createAutoEntry` accepts. A code that only
+   * exists in a sibling entity falls back to the mapping instead of sending
+   * the whole entry to the failure queue. Without a resolvable entity it keeps
+   * the organization-wide check. r7 H2: `rule` narrows the allowed PUC
+   * branch (the withholding concept passes the rule of its type).
+   */
+  private async isPostableForEntry(
+    organization_id: number,
+    code: string,
+    accounting_entity_id: number | null,
+    rule: EntityAccountRule = ANY_POSTABLE_ACCOUNT_RULE,
+  ): Promise<boolean> {
+    if (!matchesEntityRule(code, rule)) return false;
+    if (!accounting_entity_id) {
+      return this.accountCodeExistsForOrg(organization_id, code, true);
+    }
+    const usable = await resolveEntityAccountCode(
+      this.prisma.withoutScope(),
+      organization_id,
+      code,
+      rule,
+      accounting_entity_id,
+    );
+    return usable !== null;
+  }
+
+  /**
    * Returns true when a raw PUC leaf code exists in `chart_of_accounts` for the
    * organization (any of its accounting entities). Used to validate a
    * per-concept withholding `account_code` override before preferring it over
@@ -525,15 +849,13 @@ export class AutoEntryService {
    * `product_variants.account_code`): además de existir, la cuenta debe estar
    * activa y aceptar movimientos.
    *
-   * OJO — POR QUÉ EL DEFAULT ES `false` Y NO SE PUEDE CAMBIAR A LA LIGERA:
-   * en `colombia-puc.data.ts` la regla es `accepts_entries = code.length >= 6`,
-   * o sea SOLO las subcuentas de nivel 4. Las cuentas de nivel 3 que el sistema
-   * usa como mapping por defecto — `4135` Ingresos, `1305` CxC, `1105` Caja,
-   * `2408` IVA — tienen `accepts_entries = false`. Activar esta comprobación de
-   * forma global tumbaría TODOS los asientos automáticos existentes. Por eso el
-   * guard se aplica ÚNICAMENTE al override que un humano escribió a mano, que
-   * es el único caso donde alguien puede teclear una cuenta de agrupación por
-   * error; el default resuelto por mapping se sigue aceptando tal cual.
+   * POR QUÉ EL DEFAULT SIGUE EN `false`: desde la migración
+   * `20270310090000_account_mapping_defaults_to_auxiliaries` todos los defaults
+   * de mapeo son auxiliares, pero un mapeo personalizado antiguo puede seguir en
+   * una agrupación sin hija postable (la pantalla de Mapeos lo marca en rojo) y
+   * endurecer el posteo global dejaría ese flujo sin asiento. Los overrides de
+   * ENTIDAD (producto, variante, concepto de retención, categorías) sí exigen
+   * auxiliar activa y, si no lo es, caen al mapeo.
    */
   private async accountCodeExistsForOrg(
     organization_id: number,
@@ -717,7 +1039,9 @@ export class AutoEntryService {
    *   1. `invoice_items.account_code`      ← SNAPSHOT al momento de facturar
    *   2. `product_variants.account_code`   ← catálogo vivo, unidad vendida
    *   3. `products.account_code`           ← catálogo vivo, producto padre
-   *   4. mapping `invoice.validated.revenue` (por defecto 4135)
+   *   4. `categories.account_code`         ← primera categoría del producto
+   *                                          (menor id) que declare cuenta (C6)
+   *   5. mapping `invoice.validated.revenue` (por defecto 413505)
    *
    * El snapshot manda sobre el catálogo A PROPÓSITO: que el producto se remapee
    * mañana NO debe reescribir un asiento ya contabilizado. El asiento tiene que
@@ -765,15 +1089,254 @@ export class AutoEntryService {
     /** `invoice_id` is a platform transmission id: no `invoice_items` to split. */
     platform_transmission?: boolean;
   }): Promise<(AutoEntryLine | null)[]> {
+    const { organization_id, invoice_id, platform_transmission } = params;
+    return this.splitRevenueByDeclaredAccount({
+      ...params,
+      side: 'credit',
+      source_ref: `Invoice #${invoice_id}`,
+      source_id: platform_transmission ? null : invoice_id,
+      load_items: platform_transmission
+        ? async () => []
+        : async () => {
+            // Se lee SIN scope y con el predicado de tenant explícito: corre
+            // dentro de un listener, donde el ALS de tienda puede estar vacío.
+            const items = await this.prisma
+              .withoutScope()
+              .invoice_items.findMany({
+                where: { invoice_id, invoice: { organization_id } },
+                select: {
+                  id: true,
+                  total_amount: true,
+                  tax_amount: true,
+                  account_code: true,
+                  product: {
+                    select: {
+                      account_code: true,
+                      product_categories: {
+                        select: {
+                          categories: { select: { account_code: true, state: true } },
+                        },
+                        orderBy: { category_id: 'asc' },
+                      },
+                    },
+                  },
+                  product_variant: { select: { account_code: true } },
+                },
+                orderBy: { id: 'asc' },
+              });
+            // Base de ingreso de la línea = total NETO de impuesto.
+            // `invoicing.service` construye `total_amount = (cantidad *
+            // precio − descuento) + tax`, así que restar `tax_amount` devuelve
+            // la base gravable con precio con o sin impuesto incluido.
+            return items.map((item) => ({
+              base: Number(item.total_amount ?? 0) - Number(item.tax_amount ?? 0),
+              declared:
+                item.account_code ??
+                item.product_variant?.account_code ??
+                item.product?.account_code ??
+                firstCategoryAccountCode(item.product?.product_categories) ??
+                null,
+            }));
+          },
+    });
+  }
+
+  /**
+   * C6 (r2 H4) — the same revenue cascade for the flows that recognize revenue
+   * without an invoice (POS direct sale, credit sale, layaway) and for the
+   * refund, which reverses it on the debit side. Per line:
+   *   variant > product > first product category with account > mapping.
+   * There is no line snapshot here (only invoices have one), so the live
+   * catalog is read. Same anchor and rounding rules as the invoice.
+   */
+  private async resolveSaleRevenueLines(params: {
+    organization_id: number;
+    store_id?: number;
+    source:
+      | { kind: 'order'; order_id?: number | null }
+      | { kind: 'layaway'; plan_id: number }
+      | { kind: 'refund'; refund_id: number };
+    revenue_total: number;
+    default_mapping_key: string;
+    label: string;
+    side?: 'credit' | 'debit';
+  }): Promise<(AutoEntryLine | null)[]> {
+    const { organization_id, source } = params;
+    const product_select = {
+      select: {
+        account_code: true,
+        product_categories: {
+          select: { categories: { select: { account_code: true, state: true } } },
+          orderBy: { category_id: 'asc' as const },
+        },
+      },
+    };
+    const cascade = (item: {
+      products?: {
+        account_code: string | null;
+        product_categories?: Array<{
+          categories: { account_code: string | null; state?: string | null } | null;
+        }>;
+      } | null;
+      product_variants?: { account_code: string | null } | null;
+    }) =>
+      item.product_variants?.account_code ??
+      item.products?.account_code ??
+      firstCategoryAccountCode(item.products?.product_categories) ??
+      null;
+
+    const load_items = async (): Promise<
+      Array<{ base: number; declared: string | null }>
+    > => {
+      const db = this.prisma.withoutScope();
+      if (source.kind === 'order') {
+        if (!source.order_id) return [];
+        const items = await db.order_items.findMany({
+          where: {
+            order_id: source.order_id,
+            // Lines cancelled (e.g. from the kitchen) are not sold revenue.
+            cancelled_at: null,
+            orders: { stores: { organization_id } },
+          },
+          select: {
+            // Gross base before discount: these flows debit the discount
+            // apart (4175), so the anchor is the gross subtotal too.
+            total_price: true,
+            products: product_select,
+            product_variants: { select: { account_code: true } },
+          },
+          orderBy: { id: 'asc' },
+        });
+        return items.map((i) => ({
+          base: Number(i.total_price ?? 0),
+          declared: cascade(i),
+        }));
+      }
+      if (source.kind === 'layaway') {
+        const items = await db.layaway_items.findMany({
+          where: {
+            layaway_plan_id: source.plan_id,
+            layaway_plan: { stores: { organization_id } },
+          },
+          select: {
+            subtotal: true,
+            products: product_select,
+            product_variants: { select: { account_code: true } },
+          },
+          orderBy: { id: 'asc' },
+        });
+        return items.map((i) => ({
+          base: Number(i.subtotal ?? 0),
+          declared: cascade(i),
+        }));
+      }
+      const items = await db.refund_items.findMany({
+        where: {
+          refund_id: source.refund_id,
+          refunds: { orders: { stores: { organization_id } } },
+        },
+        select: {
+          // `refund_amount` = net + tax (refund-calculation.service).
+          refund_amount: true,
+          tax_amount: true,
+          order_items: {
+            select: {
+              products: product_select,
+              product_variants: { select: { account_code: true } },
+            },
+          },
+        },
+        orderBy: { id: 'asc' },
+      });
+      return items.map((i) => ({
+        base: Number(i.refund_amount ?? 0) - Number(i.tax_amount ?? 0),
+        declared: i.order_items ? cascade(i.order_items) : null,
+      }));
+    };
+
+    const source_document_id =
+      source.kind === 'order'
+        ? (source.order_id ?? null)
+        : source.kind === 'layaway'
+          ? source.plan_id
+          : source.refund_id;
+    const ref =
+      source.kind === 'order'
+        ? `Order #${source.order_id ?? '-'}`
+        : source.kind === 'layaway'
+          ? `Layaway #${source.plan_id}`
+          : `Refund #${source.refund_id}`;
+    try {
+      return await this.splitRevenueByDeclaredAccount({
+        ...params,
+        side: params.side ?? 'credit',
+        source_ref: ref,
+        source_id: source_document_id,
+        // r5 H1 — POS legs and split bills anchor on a share of the order.
+        proportional_to_anchor: source.kind === 'order',
+        load_items,
+      });
+    } catch (err) {
+      // Never lose the entry over the cascade: fall back to the mapping.
+      this.logger.warn(
+        `${ref}: no se pudo aplicar la cascada de ingreso; se usa el mapeo ` +
+          `'${params.default_mapping_key}': ${(err as Error).message}`,
+      );
+      return this.splitRevenueByDeclaredAccount({
+        ...params,
+        side: params.side ?? 'credit',
+        source_ref: ref,
+        load_items: async () => [],
+      });
+    }
+  }
+
+  /**
+   * Core of the revenue cascade (see {@link resolveInvoiceRevenueLines}):
+   * groups the lines by their declared account and splits `revenue_total`
+   * among them; the default mapping takes the remainder.
+   */
+  private async splitRevenueByDeclaredAccount(params: {
+    organization_id: number;
+    store_id?: number;
+    revenue_total: number;
+    default_mapping_key: string;
+    label: string;
+    side: 'credit' | 'debit';
+    source_ref: string;
+    load_items: () => Promise<Array<{ base: number; declared: string | null }>>;
+    /**
+     * r5 H2 — business document of the entry. When a declared account is not
+     * usable, a notice is left in the accounting failures tray under
+     * `<default_mapping_key>.fallback` / this id, as expenses and fixed assets do.
+     */
+    source_id?: number | null;
+    /**
+     * r5 H1 — the anchor is only a SHARE of the document (one leg of a
+     * multi-method POS payment, one part of a split table bill), while the
+     * items are the whole order. Then every group, the default included,
+     * takes `revenue_total` in proportion to its base, so the legs add up to
+     * the same split as a single payment. Off for the invoice, whose anchor is
+     * the whole document and whose drift (freight, header discounts) belongs
+     * to the default account.
+     */
+    proportional_to_anchor?: boolean;
+  }): Promise<(AutoEntryLine | null)[]> {
     const {
       organization_id,
       store_id,
-      invoice_id,
       revenue_total,
       default_mapping_key,
       label,
-      platform_transmission,
+      side,
+      source_ref,
+      source_id,
+      proportional_to_anchor,
     } = params;
+    const amounts = (value: number) =>
+      side === 'credit'
+        ? { debit_amount: 0, credit_amount: value }
+        : { debit_amount: value, credit_amount: 0 };
 
     const default_mapping = await this.account_mapping_service.getMapping(
       organization_id,
@@ -790,80 +1353,74 @@ export class AutoEntryService {
         ? {
             account_code: default_account,
             description: label,
-            debit_amount: 0,
-            credit_amount: revenue_total,
+            ...amounts(revenue_total),
           }
         : null,
     ];
 
-    if (platform_transmission || !default_account || !(revenue_total > 0)) {
+    if (!default_account || !(revenue_total > 0)) {
       return legacy_single_line();
     }
 
-    // Se lee SIN scope y con el predicado de tenant explícito: este método corre
-    // dentro de un listener de eventos, donde el AsyncLocalStorage de contexto
-    // de tienda puede estar ya vacío. `invoice: { organization_id }` mantiene el
-    // aislamiento multi-tenant sin depender del ALS.
-    const items = await this.prisma.withoutScope().invoice_items.findMany({
-      where: { invoice_id, invoice: { organization_id } },
-      select: {
-        id: true,
-        total_amount: true,
-        tax_amount: true,
-        account_code: true,
-        product: { select: { account_code: true } },
-        product_variant: { select: { account_code: true } },
-      },
-      orderBy: { id: 'asc' },
-    });
+    const items = await params.load_items();
 
     if (items.length === 0) return legacy_single_line();
 
     // Una consulta por código distinto, no por línea: una factura de 50 líneas
     // del mismo producto valida su cuenta UNA vez.
     const postable_cache = new Map<string, boolean>();
+    let entity_id: number | null | undefined;
     const isPostable = async (code: string): Promise<boolean> => {
       const cached = postable_cache.get(code);
       if (cached !== undefined) return cached;
-      const ok = await this.accountCodeExistsForOrg(organization_id, code, true);
+      if (entity_id === undefined) {
+        entity_id = await this.entryAccountingEntityId(organization_id, store_id);
+      }
+      const ok = await this.isPostableForEntry(organization_id, code, entity_id);
       postable_cache.set(code, ok);
       if (!ok) {
         this.logger.warn(
-          `Invoice #${invoice_id}: cuenta de ingreso '${code}' inexistente, inactiva o de agrupación ` +
+          `${source_ref}: cuenta de ingreso '${code}' inexistente, inactiva o de agrupación ` +
             `en la organización #${organization_id}; esas líneas se acreditan en la cuenta por ` +
             `defecto '${default_account}'. Corrige la cuenta del producto/variante en el PUC.`,
         );
+        if (source_id != null) {
+          // Best-effort (never throws) and deduplicated per document by
+          // `recordSkip`: every leg of the same sale leaves a single notice.
+          await this.entry_failure_service.recordSkip({
+            organization_id,
+            store_id: store_id ?? null,
+            source_type: `${default_mapping_key}.fallback`.slice(0, 50),
+            source_id,
+            cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+            detail:
+              `la cuenta de ingreso ${code} (variante, producto o categoría) no es una auxiliar ` +
+              `activa en el plan de cuentas de esta contabilidad; el ingreso de ${source_ref} ` +
+              `se registró en la cuenta por defecto del mapeo ${default_mapping_key}`,
+          });
+        }
       }
       return ok;
     };
 
     const toCents = (n: number) => Math.round(Number(n || 0) * 100);
 
-    // Base de ingreso de la línea = total NETO de impuesto. `invoicing.service`
-    // construye `total_amount = (cantidad * precio − descuento) + tax`, así que
-    // restar `tax_amount` devuelve la base gravable tanto si el precio traía el
-    // impuesto incluido como si no.
     const override_base_cents = new Map<string, number>();
     let has_default_bucket = false;
+    let default_base_cents = 0;
 
     for (const item of items) {
-      const base_cents =
-        toCents(item.total_amount as any) - toCents(item.tax_amount as any);
-
-      const declared =
-        item.account_code ??
-        item.product_variant?.account_code ??
-        item.product?.account_code ??
-        null;
-
-      const trimmed = (declared ?? '').trim();
+      const base_cents = toCents(item.base);
+      const trimmed = (item.declared ?? '').trim();
 
       if (!trimmed || trimmed === default_account) {
         has_default_bucket = true;
+        default_base_cents += base_cents;
         continue;
       }
       if (!(await isPostable(trimmed))) {
         has_default_bucket = true;
+        default_base_cents += base_cents;
         continue;
       }
 
@@ -888,9 +1445,28 @@ export class AutoEntryService {
     const makeLine = (code: string, cents: number): AutoEntryLine => ({
       account_code: code,
       description: code === default_account ? label : `${label} (${code})`,
-      debit_amount: 0,
-      credit_amount: cents / 100,
+      ...amounts(cents / 100),
     });
+
+    // r5 H1 — ancla parcial (un tramo del pago): cada grupo, el default
+    // incluido, toma su parte del ancla en proporción a su base. Con una sola
+    // forma de pago Σ bases = ancla y el resultado es el del camino normal.
+    if (proportional_to_anchor) {
+      const default_weight = Math.max(0, default_base_cents);
+      const override_weights = override_cents.map((c) => Math.max(0, c));
+      const items_total =
+        default_weight + override_weights.reduce((a, b) => a + b, 0);
+      if (items_total > 0 && items_total !== revenue_cents) {
+        const allocated = AutoEntryService.allocateByLargestRemainder(
+          revenue_cents,
+          [default_weight, ...override_weights],
+        );
+        const lines = [default_account, ...override_codes]
+          .map((code, i) => makeLine(code, allocated[i]))
+          .filter((l) => l.credit_amount + l.debit_amount !== 0);
+        return lines.length > 0 ? lines : legacy_single_line();
+      }
+    }
 
     // Caso patológico: los overrides reclaman más ingreso del que la factura
     // reconoce (una línea de flete con snapshot, bases de línea que no suman el
@@ -898,7 +1474,7 @@ export class AutoEntryService {
     // ancla entre todos los grupos por resto mayor.
     if (override_total <= 0 || override_total > revenue_cents) {
       this.logger.warn(
-        `Invoice #${invoice_id}: las cuentas de ingreso propias suman ${override_total / 100} ` +
+        `${source_ref}: las cuentas de ingreso propias suman ${override_total / 100} ` +
           `y el ingreso reconocido es ${revenue_total}; se reparte proporcionalmente para no ` +
           `inventar ingreso. Revisa las cuentas de las líneas.`,
       );
@@ -919,7 +1495,7 @@ export class AutoEntryService {
       );
       const lines = codes
         .map((code, i) => makeLine(code, allocated[i]))
-        .filter((l) => l.credit_amount !== 0);
+        .filter((l) => l.credit_amount + l.debit_amount !== 0);
       // Todo el peso en cero (factura 100% descontada, p.ej.): cae al legacy.
       return lines.length > 0 ? lines : legacy_single_line();
     }
@@ -3648,14 +4224,14 @@ export class AutoEntryService {
       }
 
       lines.push(
-        await this.resolveAccountLine(
-          data.organization_id,
-          'payment.received.revenue',
-          `Venta directa${order_ref}`,
-          0,
-          subtotal,
-          data.store_id,
-        ),
+        ...(await this.resolveSaleRevenueLines({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          source: { kind: 'order', order_id: data.order_id },
+          revenue_total: subtotal,
+          default_mapping_key: 'payment.received.revenue',
+          label: `Venta directa${order_ref}`,
+        })),
       );
 
       // Plan Despacho Economía — FASE 4 paso 15. Línea separada de flete
@@ -3951,14 +4527,14 @@ export class AutoEntryService {
     }
 
     lines.push(
-      await this.resolveAccountLine(
-        data.organization_id,
-        'credit_sale.created.revenue',
-        `Ingreso venta a crédito${order_ref}`,
-        0,
-        data.subtotal_amount,
-        data.store_id,
-      ),
+      ...(await this.resolveSaleRevenueLines({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        source: { kind: 'order', order_id: data.order_id },
+        revenue_total: data.subtotal_amount,
+        default_mapping_key: 'credit_sale.created.revenue',
+        label: `Ingreso venta a crédito${order_ref}`,
+      })),
     );
 
     // Plan Despacho Economía — FASE 4. Línea separada de flete (414505). En
@@ -4059,16 +4635,22 @@ export class AutoEntryService {
           tax_id: data.supplier.tax_id,
         }
       : undefined;
+    const category_account_code = await this.expenseCategoryAccountCode(
+      data.expense_id,
+    );
 
     const lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        'expense.approved.expense',
-        'Expense',
-        data.amount,
-        0,
-        data.store_id,
-      ),
+      this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: category_account_code,
+        rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+        mapping_key: 'expense.approved.expense',
+        description: 'Expense',
+        debit_amount: data.amount,
+        credit_amount: 0,
+        store_id: data.store_id,
+        source_id: data.expense_id,
+      }),
       this.resolveAccountLine(
         data.organization_id,
         'expense.approved.accounts_payable',
@@ -5808,14 +6390,15 @@ export class AutoEntryService {
       : revenue_amount;
 
     const lines: (AutoEntryLine | null)[] = [
-      await this.resolveAccountLine(
-        data.organization_id,
-        'refund.completed.revenue',
-        'Ingresos (reversa)',
-        product_revenue_amount,
-        0,
-        data.store_id,
-      ),
+      ...(await this.resolveSaleRevenueLines({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        source: { kind: 'refund', refund_id: data.refund_id },
+        revenue_total: product_revenue_amount,
+        default_mapping_key: 'refund.completed.revenue',
+        label: 'Ingresos (reversa)',
+        side: 'debit',
+      })),
       ...(shipping_line ? [shipping_line] : []),
     ];
     if (tip > 0) {
@@ -6632,7 +7215,8 @@ export class AutoEntryService {
   }) {
     let lines: (AutoEntryLine | null)[];
     const is_initial_load = data.adjustment_type === 'initial_load';
-    // Carga inicial: la contrapartida es patrimonio (3105), no faltante/sobrante.
+    // Carga inicial: la contrapartida es patrimonio (saldo de apertura, 370505
+    // por defecto), no faltante/sobrante.
     const counter_key = is_initial_load
       ? 'inventory.initial_load.equity'
       : 'inventory.adjusted.shrinkage';
@@ -7517,8 +8101,8 @@ export class AutoEntryService {
     total_amount: number;
     user_id?: number;
   }) {
-    const lines = await Promise.all([
-      this.resolveAccountLine(
+    const lines: (AutoEntryLine | null)[] = [
+      await this.resolveAccountLine(
         data.organization_id,
         'layaway.completed.customer_advance',
         `Anticipo liquidado - separé ${data.plan_number}`,
@@ -7526,15 +8110,15 @@ export class AutoEntryService {
         0,
         data.store_id,
       ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'layaway.completed.revenue',
-        `Ingreso por venta - separé ${data.plan_number}`,
-        0,
-        data.total_amount,
-        data.store_id,
-      ),
-    ]);
+      ...(await this.resolveSaleRevenueLines({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        source: { kind: 'layaway', plan_id: data.plan_id },
+        revenue_total: data.total_amount,
+        default_mapping_key: 'layaway.completed.revenue',
+        label: `Ingreso por venta - separé ${data.plan_number}`,
+      })),
+    ];
 
     return this.createAutoEntry({
       source_type: 'layaway.completed',
@@ -7751,23 +8335,30 @@ export class AutoEntryService {
     period_date: Date;
     user_id?: number;
   }) {
+    const category = await this.fixedAssetCategoryAccounts(data.asset_id);
     const lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        'depreciation.monthly.depreciation_expense',
-        `Gasto depreciación ${data.asset_number}`,
-        data.amount,
-        0,
-        data.store_id,
-      ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'depreciation.monthly.accumulated_depreciation',
-        `Depreciación acumulada ${data.asset_number}`,
-        0,
-        data.amount,
-        data.store_id,
-      ),
+      this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: category.expense_account_code,
+        rule: FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+        mapping_key: 'depreciation.monthly.depreciation_expense',
+        description: `Gasto depreciación ${data.asset_number}`,
+        debit_amount: data.amount,
+        credit_amount: 0,
+        store_id: data.store_id,
+        source_id: data.asset_id,
+      }),
+      this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: category.depreciation_account_code,
+        rule: FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+        mapping_key: 'depreciation.monthly.accumulated_depreciation',
+        description: `Depreciación acumulada ${data.asset_number}`,
+        debit_amount: 0,
+        credit_amount: data.amount,
+        store_id: data.store_id,
+        source_id: data.asset_id,
+      }),
     ]);
 
     return this.createAutoEntry({
@@ -7808,18 +8399,36 @@ export class AutoEntryService {
     user_id?: number;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
+    // C5: reverse the same accumulated depreciation the category accrued.
+    const category = await this.fixedAssetCategoryAccounts(data.asset_id);
 
-    // DR: Reverse accumulated depreciation
+    // DR: Reverse accumulated depreciation. H2: per account, as the asset's
+    // depreciation entries credited it (an asset depreciated against the
+    // mapping before its category got an account must not leave an orphan
+    // balance); only what the ledger does not cover goes through the cascade.
     if (data.accumulated_depreciation > 0) {
       lines.push(
-        await this.resolveAccountLine(
-          data.organization_id,
-          'disposal.fixed_asset.accumulated_depreciation',
-          `Dep. acumulada baja ${data.asset_number}`,
-          data.accumulated_depreciation,
-          0,
-          data.store_id,
-        ),
+        ...(await this.reversalLines({
+          ledger: await this.assetDepreciationLedger(
+            data.organization_id,
+            data.asset_id,
+          ),
+          amount: data.accumulated_depreciation,
+          side: 'debit',
+          description: `Dep. acumulada baja ${data.asset_number}`,
+          fallback: (amount) =>
+            this.resolveEntityOrMappingLine({
+              org_id: data.organization_id,
+              entity_account_code: category.depreciation_account_code,
+              rule: FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+              mapping_key: 'disposal.fixed_asset.accumulated_depreciation',
+              description: `Dep. acumulada baja ${data.asset_number}`,
+              debit_amount: amount,
+              credit_amount: 0,
+              store_id: data.store_id,
+              source_id: data.asset_id,
+            }),
+        })),
       );
     }
 
@@ -7942,6 +8551,7 @@ export class AutoEntryService {
           store_id: data.store_id,
           breakdown: data.withholding_breakdown,
           side: 'credit',
+          source_id: data.invoice_id,
         })),
       );
     } else {
@@ -7999,6 +8609,10 @@ export class AutoEntryService {
    * Sirve para capar el drenaje de la liquidación al saldo realmente
    * provisionado y no dejar el pasivo 25xx en negativo.
    *
+   * El saldo cubre la familia de 4 dígitos de la cuenta mapeada (agrupación +
+   * auxiliares, p. ej. 2510 y 251005), para no perder lo provisionado en la
+   * agrupación antes de que los defaults pasaran a auxiliares.
+   *
    * Limitación conocida (atribución): el saldo es AGREGADO por entidad (suma de
    * TODOS los empleados), no por empleado — la causación mensual de nómina NO
    * etiqueta las líneas de provisión (2510/2515/2520/2525) por tercero, así que
@@ -8043,23 +8657,29 @@ export class AutoEntryService {
           });
       if (!entity) return Number.POSITIVE_INFINITY;
 
-      const account = await base.chart_of_accounts.findFirst({
+      // The balance is read over the mapped account AND its 4-digit grouping
+      // (e.g. 251005 + 2510): provisions credited to the grouping before the
+      // defaults moved to auxiliaries still count, so the first settlement
+      // after the migration drains them instead of booking the amount again
+      // as `provision_shortfall`. r5 H4: sibling auxiliaries (251010
+      // Cesantías Retroactivas) are a different liability and do NOT count.
+      const grouping_code = mapping.account_code.slice(0, 4);
+      const accounts = await base.chart_of_accounts.findMany({
         where: {
           organization_id: org_id,
-          code: mapping.account_code,
+          code: { in: [...new Set([mapping.account_code, grouping_code])] },
           OR: [
             { accounting_entity_id: entity.id },
             { accounting_entity_id: null },
           ],
         },
-        orderBy: { accounting_entity_id: 'desc' },
         select: { id: true },
       });
-      if (!account) return Number.POSITIVE_INFINITY;
+      if (!accounts.length) return Number.POSITIVE_INFINITY;
 
       const agg = await base.accounting_entry_lines.aggregate({
         where: {
-          account_id: account.id,
+          account_id: { in: accounts.map((a) => a.id) },
           entry: {
             accounting_entity_id: entity.id,
             status: 'posted',
@@ -9096,6 +9716,20 @@ export class AutoEntryService {
     };
   }
 
+  /**
+   * expense.refunded: the supplier gives the money of a PAID expense back
+   * (only `paid → refunded` is a valid transition). One entry that undoes the
+   * payment and the approval, so expense, payables and cash return to zero:
+   *
+   *   DR Caja/Banco            (reversa del pago)
+   *   CR Proveedores           (reversa del pago)
+   *   DR Proveedores           (reversa de la aprobación)
+   *   CR Gasto                 (donde lo debitó la aprobación)
+   *
+   * It is a single entry on purpose: `createAutoEntry` dedups by
+   * (source_type, source_id, entity), so a second `expense.refunded` entry
+   * for the same expense would be silently skipped.
+   */
   async onExpenseRefunded(data: {
     expense_id: number;
     organization_id: number;
@@ -9103,59 +9737,65 @@ export class AutoEntryService {
     amount: number;
     user_id?: number;
   }) {
-    const reversalPaymentLines = await Promise.all([
+    const category_account_code = await this.expenseCategoryAccountCode(
+      data.expense_id,
+    );
+    const lines: (AutoEntryLine | null)[] = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
         'expense.refunded.cash',
-        'Caja/Banco (Reembolso)',
-        0,
+        'Caja/Banco (Reintegro)',
         data.amount,
+        0,
         data.store_id,
       ),
       this.resolveAccountLine(
         data.organization_id,
         'expense.refunded.accounts_payable',
         'Proveedores (Reversión pago)',
-        data.amount,
         0,
+        data.amount,
         data.store_id,
       ),
-    ]);
-
-    await this.createAutoEntry({
-      source_type: 'expense.refunded',
-      source_id: data.expense_id,
-      organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Reversión pago gasto #${data.expense_id}`,
-      lines: reversalPaymentLines,
-      user_id: data.user_id,
-    });
-
-    const reversalApprovalLines = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
         'expense.refunded.accounts_payable',
         'Proveedores (Reversión aprobación)',
-        0,
-        data.amount,
-        data.store_id,
-      ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'expense.refunded.expense',
-        'Gastos Diversos (Reversión)',
         data.amount,
         0,
         data.store_id,
       ),
     ]);
+    // Credit the expense where the approval debited it, not where the
+    // category points today.
+    lines.push(
+      ...(await this.reversalLines({
+        ledger: await this.expenseApprovalLedger(data),
+        amount: data.amount,
+        side: 'credit',
+        description: 'Gastos Diversos (Reintegro)',
+        fallback: (amount) =>
+          this.resolveEntityOrMappingLine({
+            org_id: data.organization_id,
+            entity_account_code: category_account_code,
+            rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+            mapping_key: 'expense.refunded.expense',
+            description: 'Gastos Diversos (Reintegro)',
+            debit_amount: 0,
+            credit_amount: amount,
+            store_id: data.store_id,
+            source_id: data.expense_id,
+          }),
+      })),
+    );
 
     return this.createAutoEntry({
       source_type: 'expense.refunded',
       source_id: data.expense_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Reversión aprobación gasto #${data.expense_id}`,
-      lines: reversalApprovalLines,
+      store_id: data.store_id,
+      description: `Reintegro gasto #${data.expense_id}`,
+      lines,
       user_id: data.user_id,
     });
   }
@@ -9167,8 +9807,11 @@ export class AutoEntryService {
     amount: number;
     user_id?: number;
   }) {
-    const lines = await Promise.all([
-      this.resolveAccountLine(
+    const category_account_code = await this.expenseCategoryAccountCode(
+      data.expense_id,
+    );
+    const lines: (AutoEntryLine | null)[] = [
+      await this.resolveAccountLine(
         data.organization_id,
         'expense.cancelled.accounts_payable',
         'Proveedores (Cancelación)',
@@ -9176,15 +9819,26 @@ export class AutoEntryService {
         0,
         data.store_id,
       ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'expense.cancelled.expense',
-        'Gastos Diversos (Cancelación)',
-        0,
-        data.amount,
-        data.store_id,
-      ),
-    ]);
+      // H2: credit the expense where the approval debited it.
+      ...(await this.reversalLines({
+        ledger: await this.expenseApprovalLedger(data),
+        amount: data.amount,
+        side: 'credit',
+        description: 'Gastos Diversos (Cancelación)',
+        fallback: (amount) =>
+          this.resolveEntityOrMappingLine({
+            org_id: data.organization_id,
+            entity_account_code: category_account_code,
+            rule: EXPENSE_CATEGORY_ACCOUNT_RULE,
+            mapping_key: 'expense.cancelled.expense',
+            description: 'Gastos Diversos (Cancelación)',
+            debit_amount: 0,
+            credit_amount: amount,
+            store_id: data.store_id,
+            source_id: data.expense_id,
+          }),
+      })),
+    ];
 
     return this.createAutoEntry({
       source_type: 'expense.cancelled',

@@ -1,0 +1,294 @@
+import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+
+/**
+ * Custom account on a catalog entity (expense category, product category,
+ * fixed-asset category…): the merchant's own PUC account for the automatic
+ * entries of that entity. One rule for every entity, so the whole app
+ * behaves the same (C6):
+ *
+ *   - empty / null  → no override, the flow uses the account mapping;
+ *   - otherwise it must exist in the organization's PUC, be active, be an
+ *     AUXILIARY account (`accepts_entries`, never a grouping account such as
+ *     5195) and belong to one of the allowed PUC prefixes for that entity.
+ *
+ * Save-time validation throws `ACC_ENTITY_ACCOUNT_001` with an actionable
+ * message; post-time resolution (`resolveEntityAccountCode`) never throws and
+ * falls back to the mapping, so a later PUC change can never leave a business
+ * event without its journal entry.
+ */
+export interface EntityAccountRule {
+  /** Human name of the field, e.g. «La categoría de gasto». */
+  entity_label: string;
+  /**
+   * Allowed PUC prefixes (class, group or account), e.g. ['5', '6', '7'] for
+   * expenses or ['1592', '1597'] for accumulated depreciation.
+   */
+  allowed_prefixes: readonly string[];
+  /** Prefixes excluded inside the allowed ones (e.g. 4175 devoluciones). */
+  excluded_prefixes?: readonly string[];
+  /** What the allowed prefixes mean, for the error message. */
+  allowed_label: string;
+}
+
+export interface ChartAccountReader {
+  chart_of_accounts: {
+    findFirst(args: any): Promise<any>;
+  };
+}
+
+interface PostableAccountRow {
+  code: string;
+  name: string;
+  is_active: boolean;
+  accepts_entries: boolean;
+}
+
+export const EXPENSE_CATEGORY_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'La categoría de gasto',
+  allowed_prefixes: ['5', '6', '7'],
+  // 54 Impuesto de renta and 59 Ganancias y pérdidas (closing account) never
+  // receive operating expenses from a category.
+  excluded_prefixes: ['54', '59'],
+  allowed_label:
+    'una cuenta de gasto o costo (clase 5, 6 o 7, sin 54 impuesto de renta ni 59 ganancias y pérdidas)',
+};
+
+export const PRODUCT_CATEGORY_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'La categoría de producto',
+  allowed_prefixes: ['41', '42'],
+  // 4175 Devoluciones en ventas is a debit-nature contra-revenue account.
+  excluded_prefixes: ['4175'],
+  allowed_label:
+    'una cuenta de ingresos operacionales o no operacionales (41 o 42, sin 4175 devoluciones)',
+};
+
+export const FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'La cuenta de depreciación acumulada de la categoría de activo',
+  allowed_prefixes: ['1592', '1597'],
+  allowed_label:
+    'una subcuenta de depreciación o amortización acumulada (1592 o 1597)',
+};
+
+export const FIXED_ASSET_EXPENSE_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'La cuenta de gasto por depreciación de la categoría de activo',
+  allowed_prefixes: ['5160', '5165', '5260', '5265', '73'],
+  allowed_label:
+    'una cuenta de gasto por depreciación o amortización (5160, 5165, 5260, 5265) o de costos indirectos (73)',
+};
+
+/**
+ * The concept's account is the WITHHOLDER's liability (practiced / self
+ * withholding): 2365 retención en la fuente, 2367 IVA retenido, 2368 ICA
+ * retenido. Suffered withholdings always post through the mapping (1355xx).
+ */
+export const WITHHOLDING_CONCEPT_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'La cuenta del concepto de retención',
+  allowed_prefixes: ['2365', '2367', '2368'],
+  allowed_label:
+    'una subcuenta de retenciones por pagar (2365 retención en la fuente, 2367 IVA retenido o 2368 ICA retenido)',
+};
+
+/**
+ * r5 H3 — the concept's account must match its withholding type: a
+ * retefuente concept in 2368 (ICA) would leave the liability in the wrong
+ * withholding and break form 350 and the municipal ReteICA return.
+ */
+const WITHHOLDING_ACCOUNT_BY_TYPE = {
+  retefuente: { prefix: '2365', label: '2365 retención en la fuente' },
+  reteiva: { prefix: '2367', label: '2367 impuesto a las ventas retenido' },
+  reteica: { prefix: '2368', label: '2368 impuesto de industria y comercio retenido' },
+} as const;
+
+export type WithholdingConceptType = keyof typeof WITHHOLDING_ACCOUNT_BY_TYPE;
+
+/** Rule for a concept of the given type; unknown or empty type → retefuente. */
+export function withholdingConceptAccountRule(
+  withholding_type?: string | null,
+): EntityAccountRule {
+  const entry =
+    WITHHOLDING_ACCOUNT_BY_TYPE[
+      (withholding_type ?? 'retefuente') as WithholdingConceptType
+    ] ?? WITHHOLDING_ACCOUNT_BY_TYPE.retefuente;
+  return {
+    entity_label: 'La cuenta del concepto de retención',
+    allowed_prefixes: [entry.prefix],
+    allowed_label: `una subcuenta de retenciones por pagar de ${entry.label}, según el tipo del concepto`,
+  };
+}
+
+/**
+ * r3 H3 — any active auxiliary account. Used at post time for overrides that
+ * only need to be postable in the entry's accounting entity (product/variant
+ * revenue account, withholding concept).
+ */
+export const ANY_POSTABLE_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'La cuenta',
+  allowed_prefixes: [''],
+  allowed_label: 'una cuenta auxiliar activa',
+};
+
+/** True when the code belongs to the rule's allowed PUC prefixes. */
+export function matchesEntityRule(code: string, rule: EntityAccountRule): boolean {
+  return (
+    rule.allowed_prefixes.some((p) => code.startsWith(p)) &&
+    !(rule.excluded_prefixes ?? []).some((p) => code.startsWith(p))
+  );
+}
+
+/**
+ * C6 — a product may sit in several categories. The revenue cascade takes the
+ * first one (lowest category id) that declares an account, so the result is
+ * deterministic and independent of assignment order. r7 H8: an inactive or
+ * archived category no longer governs the revenue account (the flow falls to
+ * the next active category or the mapping). When the query does not select
+ * `state`, every category counts, as before.
+ */
+export function firstCategoryAccountCode(
+  product_categories?: ReadonlyArray<{
+    categories?: { account_code?: string | null; state?: string | null } | null;
+  }> | null,
+): string | null {
+  for (const link of product_categories ?? []) {
+    const state = link.categories?.state;
+    if (state != null && state !== 'active') continue;
+    const code = normalizeAccountCode(link.categories?.account_code);
+    if (code) return code;
+  }
+  return null;
+}
+
+export function normalizeAccountCode(code?: string | null): string | null {
+  const trimmed = (code ?? '').trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Why an account cannot be used as an entity override, or null if it can. */
+export function entityAccountProblem(
+  code: string,
+  account: PostableAccountRow | null | undefined,
+  rule: EntityAccountRule,
+): string | null {
+  if (!account) {
+    return `la cuenta ${code} no existe en el plan de cuentas. Créala en Contabilidad → Plan de Cuentas o elige otra`;
+  }
+  if (!account.is_active) {
+    return `la cuenta ${code} (${account.name}) está inactiva`;
+  }
+  if (!account.accepts_entries) {
+    return `la cuenta ${code} (${account.name}) es de agrupación: solo suma a sus subcuentas y no recibe asientos. Elige una subcuenta de 6 dígitos`;
+  }
+  if (!matchesEntityRule(code, rule)) {
+    return `la cuenta ${code} (${account.name}) no corresponde: debe ser ${rule.allowed_label}`;
+  }
+  return null;
+}
+
+async function readAccount(
+  prisma: ChartAccountReader,
+  organization_id: number,
+  code: string,
+  accounting_entity_id?: number | null,
+): Promise<PostableAccountRow | null> {
+  const select = { code: true, name: true, is_active: true, accepts_entries: true };
+  if (accounting_entity_id) {
+    // Post time: only the PUC of the entry's accounting entity (or the
+    // legacy rows without entity), exactly what `createAutoEntry` accepts.
+    // A code that only exists in a sibling entity must fall back to the
+    // mapping instead of leaving the business event without its entry.
+    return (
+      (await prisma.chart_of_accounts.findFirst({
+        where: { organization_id, code, accounting_entity_id },
+        select,
+      })) ??
+      (await prisma.chart_of_accounts.findFirst({
+        where: { organization_id, code, accounting_entity_id: null },
+        select,
+      }))
+    );
+  }
+  // Save time: every caller passes `StorePrismaService`, whose
+  // `chart_of_accounts` is fiscal-entity scoped (the store's entity, or the
+  // organization entity under ORGANIZATION fiscal scope, plus legacy rows
+  // without entity). So this read is already limited to the PUC the store
+  // posts to; it is never organization-wide.
+  return prisma.chart_of_accounts.findFirst({
+    where: { organization_id, code },
+    select,
+    // Entity row and legacy row may coexist; prefer the usable one.
+    orderBy: [{ accepts_entries: 'desc' }, { is_active: 'desc' }],
+  });
+}
+
+/**
+ * Save-time guard. Returns the normalized code (or null to clear the
+ * override) and throws `ACC_ENTITY_ACCOUNT_001` when it cannot be used.
+ */
+export async function assertEntityAccountCode(
+  prisma: ChartAccountReader,
+  organization_id: number,
+  code: string | null | undefined,
+  rule: EntityAccountRule,
+): Promise<string | null> {
+  const normalized = normalizeAccountCode(code);
+  if (!normalized) return null;
+  const account = await readAccount(prisma, organization_id, normalized);
+  const problem = entityAccountProblem(normalized, account, rule);
+  if (problem) {
+    throw new VendixHttpException(
+      ErrorCodes.ACC_ENTITY_ACCOUNT_001,
+      `${rule.entity_label} no se guardó: ${problem}.`,
+      { account_code: normalized },
+    );
+  }
+  return normalized;
+}
+
+/**
+ * Post-time resolution. Returns the entity code when it is still usable in
+ * the entry's accounting entity, otherwise null so the caller falls back to
+ * the account mapping.
+ */
+export async function resolveEntityAccountCode(
+  prisma: ChartAccountReader,
+  organization_id: number,
+  code: string | null | undefined,
+  rule: EntityAccountRule,
+  accounting_entity_id?: number | null,
+): Promise<string | null> {
+  const normalized = normalizeAccountCode(code);
+  if (!normalized) return null;
+  const account = await readAccount(
+    prisma,
+    organization_id,
+    normalized,
+    accounting_entity_id,
+  );
+  return entityAccountProblem(normalized, account, rule) ? null : normalized;
+}
+
+/**
+ * Reversals (expense cancelled/refunded, fixed-asset disposal) must cancel
+ * the balance where it was POSTED, not where the entity points today: a
+ * category remapped between the accrual and the reversal would otherwise
+ * leave one account with an orphan debit and the other with an orphan
+ * credit. Splits `amount` across the posted ledger (account → posted total),
+ * in account-code order, never exceeding what each account holds. Whatever
+ * the ledger does not cover (`remainder`, e.g. history posted before the
+ * ledger existed) is left to the normal cascade. Works in cents.
+ */
+export function allocateAgainstLedger(
+  ledger: ReadonlyMap<string, number>,
+  amount: number,
+): { allocations: { code: string; amount: number }[]; remainder: number } {
+  let left = Math.round(Number(amount || 0) * 100);
+  const allocations: { code: string; amount: number }[] = [];
+  for (const code of [...ledger.keys()].sort()) {
+    if (left <= 0) break;
+    const available = Math.round(Number(ledger.get(code) || 0) * 100);
+    if (available <= 0) continue;
+    const take = Math.min(available, left);
+    allocations.push({ code, amount: take / 100 });
+    left -= take;
+  }
+  return { allocations, remainder: left / 100 };
+}

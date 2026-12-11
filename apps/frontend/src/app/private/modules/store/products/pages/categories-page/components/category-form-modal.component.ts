@@ -36,6 +36,7 @@ import {
 } from '../../../interfaces';
 import { CategoriesService } from '../../../services/categories.service';
 import { ProductImageSourceModalComponent } from '../../../components/product-image-source-modal.component';
+import { AccountCodeSelectComponent } from '../../../components/account-code-select.component';
 import { dataUrlToFile } from '../../../../../../../shared/utils';
 import { extractApiErrorMessage } from '../../../../../../../core/utils';
 
@@ -51,6 +52,7 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
     TextareaComponent,
     SettingToggleComponent,
     ProductImageSourceModalComponent,
+    AccountCodeSelectComponent,
   ],
   template: `
     <app-modal
@@ -151,6 +153,15 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
             label="Categoría destacada"
             description="Dale prioridad en el inicio de la tienda online"
           ></app-setting-toggle>
+
+          <app-account-code-select
+            formControlName="account_code"
+            label="Cuenta contable de ingreso (opcional)"
+            placeholder="Cuenta de ingreso por defecto (mapeo)"
+            ariaLabel="Cuenta contable de ingreso de la categoría"
+            [allowedPrefixes]="revenueAccountPrefixes"
+            helperText="Subcuenta de ingresos (41 o 42, sin 4175 devoluciones) para las ventas de esta categoría: facturas, POS, crédito, separé y devoluciones. La cuenta del producto o de la variante manda sobre esta. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
+          ></app-account-code-select>
         </div>
       </form>
 
@@ -185,6 +196,8 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
   `,
 })
 export class CategoryFormModalComponent {
+  /** 41/42 without 4175 devoluciones: same rule as the backend (PRODUCT_CATEGORY_ACCOUNT_RULE). */
+  readonly revenueAccountPrefixes: readonly string[] = ['41', '42', '!4175'];
   readonly isOpen = input(false);
   readonly category = input<ProductCategory | null>(null);
   readonly isSubmitting = input(false);
@@ -236,6 +249,7 @@ export class CategoryFormModalComponent {
       image_url: ['', [Validators.maxLength(500)]],
       state: [true],
       is_featured: [false],
+      account_code: [null as string | null],
     });
   }
 
@@ -251,6 +265,7 @@ export class CategoryFormModalComponent {
       image_url: '',
       state: category.state ? category.state === 'active' : true,
       is_featured: !!category.is_featured,
+      account_code: category.account_code ?? null,
     });
     this.imagePreviewUrl.set(category.image_url ?? null);
     this.imageDirty.set(false);
@@ -307,6 +322,13 @@ export class CategoryFormModalComponent {
     const currentFeatured = !!this.category()?.is_featured;
     if (nextFeatured || (this.category() && nextFeatured !== currentFeatured)) {
       payload.is_featured = nextFeatured;
+    }
+
+    // Vacía ⇒ null explícito: así editar puede quitar la cuenta y la
+    // categoría vuelve al mapeo por defecto.
+    const accountCode = (raw.account_code ?? '').trim();
+    if (accountCode || this.category()?.account_code) {
+      payload.account_code = accountCode || null;
     }
 
     this.save.emit(payload);

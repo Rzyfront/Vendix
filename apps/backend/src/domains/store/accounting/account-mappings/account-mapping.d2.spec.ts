@@ -5,9 +5,9 @@ import {
 
 describe('D.2 prepared disposition mappings without seed rows', () => {
   const expected = {
-    'order_item.prepared_waste.shrinkage': '5295',
-    'order_item.prepared_reuse.inventory': '1435',
-    'order_item.prepared_disposition.cogs': '6135',
+    'order_item.prepared_waste.shrinkage': '529505',
+    'order_item.prepared_reuse.inventory': '143505',
+    'order_item.prepared_disposition.cogs': '613505',
   };
 
   it('advertises the keys and defaults in the backend catalog', () => {

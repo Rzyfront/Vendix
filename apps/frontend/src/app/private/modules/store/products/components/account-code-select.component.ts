@@ -75,6 +75,7 @@ const PUC_ACCOUNT_CODE_REGEX = /^[0-9]{4,20}$/;
       [placeholder]="placeholder()"
       [ariaLabel]="ariaLabel() || label()"
       [acceptsEntriesOnly]="true"
+      [allowedPrefixes]="allowedPrefixes()"
       [scope]="scope()"
       [inherited]="inheritedAccount()"
     />
@@ -130,6 +131,8 @@ export class AccountCodeSelectComponent implements ControlValueAccessor {
 
   readonly placeholder = input<string>('Cuenta por defecto de la organización');
   readonly disabled = input<boolean>(false);
+  /** Restrict the offered accounts to these PUC prefixes (empty = any). */
+  readonly allowedPrefixes = input<readonly string[]>([]);
 
   /**
    * Qué controlador responde el lookup del PUC.

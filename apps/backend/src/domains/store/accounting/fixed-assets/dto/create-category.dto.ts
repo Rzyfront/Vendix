@@ -30,10 +30,10 @@ export class CreateFixedAssetCategoryDto {
   @IsOptional()
   @IsString()
   @MaxLength(20)
-  depreciation_account_code?: string;
+  depreciation_account_code?: string | null;
 
   @IsOptional()
   @IsString()
   @MaxLength(20)
-  expense_account_code?: string;
+  expense_account_code?: string | null;
 }

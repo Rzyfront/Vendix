@@ -29,6 +29,10 @@ import {
 } from 'src/common/interfaces/withholding-breakdown.interface';
 import { deriveCounterpartyType } from './withholding-classification.util';
 import { scaleBreakdownToTotal } from 'src/common/interfaces/tax-breakdown.interface';
+import {
+  assertEntityAccountCode,
+  withholdingConceptAccountRule,
+} from '../accounting/shared/entity-account-code';
 
 @Injectable()
 export class WithholdingTaxService {
@@ -81,6 +85,16 @@ export class WithholdingTaxService {
       throw new VendixHttpException(ErrorCodes.WHT_CONCEPT_DUPLICATE);
     }
 
+    // H5: an active auxiliary of the withholder's liability, never a grouping
+    // account. r5 H3: the branch must match the concept's type
+    // (retefuente 2365, reteiva 2367, reteica 2368).
+    const account_code = await assertEntityAccountCode(
+      this.prisma,
+      context.organization_id!,
+      dto.account_code,
+      withholdingConceptAccountRule(dto.withholding_type),
+    );
+
     return this.prisma.withholding_concepts.create({
       data: {
         organization_id: context.organization_id,
@@ -92,14 +106,14 @@ export class WithholdingTaxService {
         applies_to: dto.applies_to as any,
         supplier_type_filter: (dto.supplier_type_filter || 'any') as any,
         withholding_type: (dto.withholding_type || 'retefuente') as any,
-        account_code: dto.account_code ?? null,
+        account_code,
         is_active: dto.is_active ?? true,
       },
     });
   }
 
   async updateConcept(id: number, dto: UpdateWithholdingConceptDto) {
-    await this.findOneConcept(id);
+    const current = await this.findOneConcept(id);
 
     const data: any = {};
     if (dto.code !== undefined) data.code = dto.code;
@@ -112,8 +126,25 @@ export class WithholdingTaxService {
       data.supplier_type_filter = dto.supplier_type_filter;
     if (dto.withholding_type !== undefined)
       data.withholding_type = dto.withholding_type;
-    if (dto.account_code !== undefined)
-      data.account_code = dto.account_code ?? null;
+    // r5 H3: the account is checked against the EFFECTIVE type, so changing
+    // only the type of a concept with its own account is checked too.
+    const account_to_check =
+      dto.account_code !== undefined
+        ? dto.account_code
+        : dto.withholding_type !== undefined
+          ? (current.account_code ?? null)
+          : undefined;
+    if (account_to_check !== undefined) {
+      const checked = await assertEntityAccountCode(
+        this.prisma,
+        RequestContextService.getContext()!.organization_id!,
+        account_to_check,
+        withholdingConceptAccountRule(
+          dto.withholding_type ?? current.withholding_type,
+        ),
+      );
+      if (dto.account_code !== undefined) data.account_code = checked;
+    }
     if (dto.is_active !== undefined) data.is_active = dto.is_active;
 
     return this.prisma.withholding_concepts.update({
@@ -393,12 +424,11 @@ export class WithholdingTaxService {
       amount: result.withholding_amount,
       role,
       account_role: buildWithholdingAccountRole(role, withholding_type),
-      // Regresión cero: el handler legacy `onWithholdingApplied` siempre postea
-      // al padre 2365 (no consulta `concept.account_code`). Pinning `account_code`
-      // aquí preserva el asiento actual (DR 5195 / CR 2365 / CR 2205) con cuentas
-      // y montos idénticos. El `account_role` queda tipado para futura expansión
-      // y queda visible en el payload del evento.
-      account_code: '2365',
+      // Cuenta del CONCEPTO (personalizable en Retenciones). Sin ella, o si no
+      // es una auxiliar activa, `AutoEntryService.resolveWithholdingLines` cae
+      // al mapeo editable `account_role` (withholding.practiced.<tipo>_payable).
+      // Antes se fijaba '2365' aquí: una cuenta de agrupación fuera del mapeo.
+      account_code: concept.account_code ?? undefined,
     };
     const scaled = scaleBreakdownToTotal(
       [{ tax_type: 'withholding', tax_amount: baseLine.amount }],
