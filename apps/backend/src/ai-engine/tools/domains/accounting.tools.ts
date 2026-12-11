@@ -1236,17 +1236,35 @@ export function createAccountingTools(
         const rows = (report.accounts as any[]).filter((a) => !a.is_parent);
         const parentRow = (report.accounts as any[]).find((a) => a.is_parent);
 
-        // Códigos según el contrato de mapeos ya vigente en
-        // `AccountMappingService` / `DEFAULT_ACCOUNT_MAPPINGS`:
-        // 240802 = IVA generado por ventas, 240804 = IVA descontable en
-        // compras, 240810 = IVA por pagar tras la liquidación.
+        // r6 H5: each row is labelled with the account the ENGINE posts to
+        // for its concept (resolver of the VAT settlement keys: the
+        // merchant's mapping, the equivalent in an imported plan…), not by
+        // number. System defaults (240802 generado, 240804 descontable,
+        // 240810 por pagar) only when the key does not resolve.
+        const codeOf = async (mapping_key: string, fallback: string) => {
+          try {
+            const resolved = await deps.accountMappingService.resolve({
+              organization_id: context.organization_id,
+              mapping_key,
+              store_id: context.store_id ?? undefined,
+            });
+            return resolved?.account_code ?? fallback;
+          } catch {
+            return fallback;
+          }
+        };
+        const [generadoCode, descontableCode, porPagarCode] = await Promise.all([
+          codeOf('vat.declaration.settled.iva_generated', '240802'),
+          codeOf('vat.declaration.settled.iva_deductible', '240804'),
+          codeOf('vat.declaration.settled.vat_payable', '240810'),
+        ]);
         const byCode = (code: string) =>
           rows.find((a) => String(a.account_code) === code);
 
-        const generado = byCode('240802');
-        const descontable = byCode('240804');
-        const porPagar = byCode('240810');
-        const known = new Set(['240802', '240804', '240810']);
+        const generado = byCode(generadoCode);
+        const descontable = byCode(descontableCode);
+        const porPagar = byCode(porPagarCode);
+        const known = new Set([generadoCode, descontableCode, porPagarCode]);
 
         const net = money(report.grand_total.closing_balance);
 
@@ -1272,7 +1290,7 @@ export function createAccountingTools(
                 : 'El grupo 2408 está en cero para el rango consultado.',
           notes:
             !generado && !descontable
-              ? 'No se encontraron las subcuentas 240802/240804 en el plan de cuentas de esta entidad; se listan las subcuentas de 2408 que sí existen.'
+              ? `No se encontraron las subcuentas de IVA generado (${generadoCode}) ni descontable (${descontableCode}) en el plan de cuentas de esta entidad; se listan las subcuentas de 2408 que sí existen.`
               : SIGN_NOTE,
         };
       }),

@@ -1727,4 +1727,59 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
     });
   });
+  /**
+   * r6 H5 — Como contador con el IVA mapeado a otra auxiliar (o un plan
+   * importado), quiero que la IA rotule «IVA generado/descontable» con la
+   * cuenta que usa el motor, no con el número 240802/240804.
+   */
+  describe('get_vat_summary (r6 H5)', () => {
+    const acc = (code: string, credit: number) => ({
+      account_code: code,
+      account_name: code,
+      total_debit: 0,
+      total_credit: credit,
+      closing_balance: credit,
+      lines: [],
+    });
+    const ledger = {
+      getSubsidiaryLedgerByAccountRange: jest.fn().mockResolvedValue({
+        accounts: [acc('240801', 1900), acc('240802', 50), acc('240805', 700)],
+        grand_total: { total_debit: 0, total_credit: 2650, closing_balance: 2650 },
+      }),
+    };
+
+    it('rotula con la cuenta resuelta de cada concepto', async () => {
+      const { tools, deps } = buildTools({ reportsService: ledger });
+      deps.accountMappingService.resolve.mockImplementation(
+        async ({ mapping_key }: { mapping_key: string }) =>
+          ({
+            'vat.declaration.settled.iva_generated': { account_code: '240801' },
+            'vat.declaration.settled.iva_deductible': { account_code: '240805' },
+            'vat.declaration.settled.vat_payable': null,
+          })[mapping_key] ?? null,
+      );
+
+      const out = await run(tools, 'get_vat_summary', {});
+
+      expect(out.iva_generado_ventas.code).toBe('240801');
+      expect(out.iva_descontable_compras.code).toBe('240805');
+      expect(out.iva_por_pagar_liquidado).toBeNull();
+      expect(out.other_2408_accounts.map((a: any) => a.code)).toEqual(['240802']);
+      expect(deps.accountMappingService.resolve).toHaveBeenCalledWith({
+        organization_id: 3,
+        mapping_key: 'vat.declaration.settled.iva_generated',
+        store_id: 7,
+      });
+    });
+
+    it('sin mapeo resoluble usa los códigos del sistema', async () => {
+      const { tools, deps } = buildTools({ reportsService: ledger });
+      deps.accountMappingService.resolve.mockResolvedValue(null);
+
+      const out = await run(tools, 'get_vat_summary', {});
+
+      expect(out.iva_generado_ventas.code).toBe('240802');
+      expect(out.iva_descontable_compras).toBeNull();
+    });
+  });
 });
