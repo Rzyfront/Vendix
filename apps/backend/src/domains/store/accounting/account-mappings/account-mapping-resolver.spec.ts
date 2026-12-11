@@ -218,3 +218,90 @@ describe('decideMappingAccount — retefuente por applies_to (r6 H2)', () => {
     expect(d).toMatchObject({ status: 'meaning_mismatch', account: null });
   });
 });
+
+/**
+ * r8 H2 — Como contador de una organización antigua cuya fila de comisiones
+ * de pasarela quedó del seed viejo en 520518 «Comisiones de Ventas», quiero
+ * que el sistema no la acepte por contener la palabra «Comisiones»: es un
+ * gasto de personal de ventas (5205), no un gasto financiero (5305).
+ */
+describe('decideMappingAccount — cuenta PUC ajena con nombre parecido (r8 H2)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { FORMER_SYSTEM_DEFAULTS } = require('../../../../common/services/data/default-account-mappings.data');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { SYSTEM_ACCOUNT_MEANINGS } = require('../../../../common/services/data/system-account-meanings.data');
+  const { samePucAccountSystemCode } = require('./account-mapping-resolver');
+
+  const KEY = 'commission.calculated.expense';
+  const acc = (code: string, name: string, extra: Record<string, unknown> = {}) => ({
+    code,
+    name,
+    account_type: 'expense',
+    nature: 'debit',
+    is_active: true,
+    accepts_entries: true,
+    ...extra,
+  });
+
+  it('520518 «Comisiones de Ventas» en la clave de pasarela no queda ok: va a 530515', () => {
+    const d = decideMappingAccount({
+      mapping_key: KEY,
+      code: '520518',
+      origin: 'system',
+      account: acc('520518', 'Comisiones de Ventas', { parent_name: 'Gastos de personal' }),
+      candidates: [acc('530515', 'Comisiones', { parent_name: 'Financieros' })],
+    });
+    expect(d.status).toBe('equivalent');
+    expect(d.account?.code).toBe('530515');
+    expect(d.reason).toBe('name');
+  });
+
+  it('sin equivalente en 5305: Partidas por Clasificar (cuenta null), nunca 520518', () => {
+    const d = decideMappingAccount({
+      mapping_key: KEY,
+      code: '520518',
+      origin: 'system',
+      account: acc('520518', 'Comisiones de Ventas'),
+      candidates: [],
+    });
+    expect(d).toMatchObject({ status: 'meaning_mismatch', account: null, reason: 'name' });
+  });
+
+  it('una cuenta del comercio (origen user) en 520518 se respeta', () => {
+    const d = decideMappingAccount({
+      mapping_key: KEY,
+      code: '520518',
+      origin: 'user',
+      account: acc('520518', 'Comisiones de Ventas'),
+    });
+    expect(d.status).toBe('ok');
+  });
+
+  it('la equivalente de un preset de industria guardada por el asistente sigue siendo válida', () => {
+    // 414010 es el preset de restaurante de la clave de ingreso; 414095 está
+    // bajo la misma cuenta PUC 4140 y se valida contra el preset.
+    expect(samePucAccountSystemCode('invoice.validated.revenue', '414095')).toBe('414010');
+    expect(expectedMeaning('invoice.validated.revenue', '414095')?.code).toBe('414010');
+  });
+
+  it('ningún default histórico fuera de la cuenta PUC del concepto queda ok aunque su nombre coincida', () => {
+    for (const [key, code] of FORMER_SYSTEM_DEFAULTS as ReadonlyArray<readonly [string, string]>) {
+      if (code.length < 6 || keySystemCodes(key).has(code)) continue;
+      if (samePucAccountSystemCode(key, code)) continue;
+      const meaning = expectedMeaning(key, code)!;
+      const d = decideMappingAccount({
+        mapping_key: key,
+        code,
+        origin: 'system',
+        // Worst case: the foreign account carries exactly the expected name.
+        account: acc(code, meaning.names[0], {
+          account_type: meaning.account_type,
+          nature: meaning.nature,
+        }),
+        candidates: [],
+      });
+      expect({ key, code, status: d.status }).toEqual({ key, code, status: 'meaning_mismatch' });
+    }
+    expect(SYSTEM_ACCOUNT_MEANINGS['530515']).toBeDefined();
+  });
+});

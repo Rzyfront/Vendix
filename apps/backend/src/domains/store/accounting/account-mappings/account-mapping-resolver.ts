@@ -113,8 +113,31 @@ export function expectedMeaning(
   const keyCodes = keySystemCodes(mapping_key);
   if (keyCodes.has(code)) return SYSTEM_ACCOUNT_MEANINGS[code] ?? null;
   const def = DEFAULT_ACCOUNT_MAPPINGS[baseMappingKey(mapping_key)]?.code;
+  // r8 H2: an equivalent lives under the same 4-digit PUC account as the
+  // system code it replaces (`findEquivalentAccount`). A code under the
+  // account of an industry preset of the key is judged against that preset.
+  const sibling = samePucAccountSystemCode(mapping_key, code);
+  if (sibling && sibling !== def) return SYSTEM_ACCOUNT_MEANINGS[sibling] ?? null;
   if (def) return SYSTEM_ACCOUNT_MEANINGS[def] ?? null;
   return SYSTEM_ACCOUNT_MEANINGS[code] ?? null;
+}
+
+/**
+ * r8 H2 — the system code of the key (default first, then presets) under the
+ * same 4-digit PUC account as `code`, or null. A system-origin row on a code
+ * outside every such account was not written as an equivalent: its number
+ * belongs to another PUC account (520518 «Comisiones» de ventas, personal, for
+ * the gateway fee 530515), so containing the expected words is not enough.
+ */
+export function samePucAccountSystemCode(
+  mapping_key: string,
+  code: string,
+): string | null {
+  const prefix = code.slice(0, 4);
+  if (prefix.length < 4) return null;
+  const def = DEFAULT_ACCOUNT_MAPPINGS[baseMappingKey(mapping_key)]?.code;
+  const ordered = [...(def ? [def] : []), ...keySystemCodes(mapping_key)];
+  return ordered.find((c) => c.slice(0, 4) === prefix) ?? null;
 }
 
 /**
@@ -164,7 +187,18 @@ export function decideMappingAccount<T extends MatchableAccount>(params: {
   // A legacy grouping code (1105…) fails the structural check and can only be
   // replaced by the equivalent of the concept.
   const meaning = expectedMeaning(mapping_key, code);
-  const match = matchMeaning(meaning, account);
+  // r8 H2 — a code that is not a system code of the key must sit under the
+  // PUC account of one (where its equivalents live). Otherwise it is another
+  // concept whatever its name says (520518 «Comisiones de Ventas» for the
+  // gateway fee): it goes to the equivalent or to the suspense account.
+  const foreignPucAccount =
+    keySystemCodes(mapping_key).size > 0 &&
+    !keySystemCodes(mapping_key).has(code) &&
+    !samePucAccountSystemCode(mapping_key, code);
+  const match: { ok: true } | { ok: false; reason: MeaningMismatchReason } =
+    foreignPucAccount
+      ? { ok: false, reason: structuralMismatch(account) ?? 'name' }
+      : matchMeaning(meaning, account);
   if (match.ok) return { status: 'ok', account, configured_code: code };
 
   const equivalent = meaning
