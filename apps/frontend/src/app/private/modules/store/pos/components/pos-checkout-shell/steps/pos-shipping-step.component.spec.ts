@@ -2442,6 +2442,92 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       expect(component.quoteResolving()).toBeFalse();
       expect(component.shippingCost()).toBe(7000);
     });
+
+    // P1-1 del release #1850: pulsar «Siguiente» con la dirección todavía
+    // ubicándose destruía el formulario y dejaba «Calculando…» para siempre,
+    // sin la opción de tarifa personalizada.
+    describe('«Siguiente» mientras la dirección se ubica', () => {
+      const typeAndAdvance = (form: AddressFormFieldsComponent, inFlight: boolean) => {
+        form.form.get('address_line1')!.setValue('Carrera 7 # 32-16');
+        fixture.detectChanges();
+        if (inFlight) jasmine.clock().tick(500);
+        expect(component.manualAddressLocating()).toBeTrue();
+        expect(component.attemptNextSubStep()).toBeFalse();
+        fixture.detectChanges();
+        expect(component.shipSubStep()).toBe(2);
+        expect(fixture.debugElement.query(By.directive(AddressFormFieldsComponent)))
+          .withContext('el formulario ya no está').toBeNull();
+      };
+      const hasCustomRateOption = () =>
+        (fixture.nativeElement as HTMLElement).textContent!.includes('Usar tarifa personalizada');
+
+      it('con el debounce armado: el POS ubica la dirección y cotiza por distancia', () => {
+        const { form, geocoding } = mountManualForm();
+        typeAndAdvance(form, false);
+
+        expect(component.manualAddressLocating()).toBeFalse();
+        expect(geocoding.forward).withContext('la búsqueda la retoma el POS').toHaveBeenCalledTimes(1);
+        expect(component.quoteResolving()).toBeTrue();
+        jasmine.clock().tick(600);
+        expect(geocoding.forward).withContext('el debounce del formulario murió con él').toHaveBeenCalledTimes(1);
+
+        pendingGeocodes[0].next({ lat: 11.5444, lng: -72.907, precision: 'exact' });
+        pendingGeocodes[0].complete();
+        fixture.detectChanges();
+        expect(calculate.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({
+          latitude: 11.5444, longitude: -72.907,
+        }));
+        latestQuote().next([quote(firstMethod.id, 9000)]);
+        fixture.detectChanges();
+        expect(component.quoteResolving()).toBeFalse();
+        expect(component.shippingCost()).toBe(9000);
+        expect(customers.updateCustomerAddress).withContext('nada se guarda en la libreta').not.toHaveBeenCalled();
+      });
+
+      it('con la búsqueda en vuelo y sin resultado: «sin ubicar» con «Usar tarifa personalizada»', () => {
+        const { form } = mountManualForm();
+        typeAndAdvance(form, true);
+        expect(pendingGeocodes.length).toBe(2);
+        expect(component.quoteResolving()).toBeTrue();
+
+        pendingGeocodes[1].next({ lat: null, lng: null });
+        pendingGeocodes[1].complete();
+        fixture.detectChanges();
+        expect(component.quoteResolving()).toBeFalse();
+        expect(component.quoteFailure()).toBe('unlocated');
+        expect(hasCustomRateOption()).toBeTrue();
+
+        // La respuesta del formulario destruido nunca aplica.
+        pendingGeocodes[0].next({ lat: 11.5444, lng: -72.907, precision: 'exact' });
+        fixture.detectChanges();
+        expect(calculate).not.toHaveBeenCalled();
+      });
+
+      it('si la ubicación nunca responde: el tope la deja en «sin ubicar» con la tarifa personalizada', () => {
+        const { form } = mountManualForm();
+        typeAndAdvance(form, false);
+        expect(component.quoteResolving()).toBeTrue();
+        expect(hasCustomRateOption()).toBeFalse();
+
+        jasmine.clock().tick(PosShippingStepComponent.SAVED_ADDRESS_GEOCODE_TIMEOUT_MS);
+        fixture.detectChanges();
+        expect(component.quoteResolving()).toBeFalse();
+        expect(component.quoteFailure()).toBe('unlocated');
+        expect(hasCustomRateOption()).toBeTrue();
+      });
+
+      it('volver al método con la dirección ubicándose no deja «Calculando…» ni busca nada', () => {
+        const { form, geocoding } = mountManualForm();
+        form.form.get('address_line1')!.setValue('Carrera 7 # 32-16');
+        fixture.detectChanges();
+        expect(component.manualAddressLocating()).toBeTrue();
+        component.goToShipSubStep(0);
+        fixture.detectChanges();
+        jasmine.clock().tick(600);
+        expect(component.manualAddressLocating()).toBeFalse();
+        expect(geocoding.forward).not.toHaveBeenCalled();
+      });
+    });
   });
 
   // ── Hotfix envío tarifa fija (Rafael, 2026-12-10, caso POS-2026-7032):

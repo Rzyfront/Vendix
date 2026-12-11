@@ -386,7 +386,7 @@ export class PosShippingStepComponent {
    * ensureSavedAddressCoords}). Only one saved address is in view at a time:
    * leaving it (another address, a new or edited one) cancels it.
    */
-  private savedAddressGeocode: { id: number; sub: Subscription } | null = null;
+  private savedAddressGeocode: { id: number | null; sub: Subscription } | null = null;
   /**
    * The saved address in view may be located in the background (it was
    * loaded/selected with backfill allowed, not just opened for editing).
@@ -790,7 +790,31 @@ export class PosShippingStepComponent {
    * signals; el colapso solo cambia el índice activo.
    */
   goToShipSubStep(i: number): void {
-    if (i >= 0 && i < this.shipSubSteps().length) this.shipSubStep.set(i);
+    if (i < 0 || i >= this.shipSubSteps().length) return;
+    // Salir del sub-paso «Dirección» destruye `app-address-form-fields`: su
+    // `locatingChange(false)` ya no llega y su geocode pendiente se cancela.
+    // Sin esto el cobro se queda en «Calculando…» para siempre y nunca ofrece
+    // «Usar tarifa personalizada» (P1-1 del release #1850).
+    const leavingAddressForm = !this.detailsInCliente() && this.shipSubStep() === 1 && i !== 1;
+    this.shipSubStep.set(i);
+    if (leavingAddressForm && this.manualAddressLocating()) {
+      this.manualAddressLocating.set(false);
+      // Hacia «Costo» el POS termina de ubicar la dirección escrita (con su
+      // propio tope): o cotiza por distancia o cae en «sin ubicar» con la
+      // tarifa personalizada. Hacia atrás (método) no se busca nada.
+      if (i > 1) this.locateTypedAddress();
+    }
+  }
+
+  /**
+   * La dirección escrita a mano se quedó sin ubicar porque el formulario se
+   * destruyó con la búsqueda pendiente: la retoma el POS con la misma ruta que
+   * las direcciones guardadas, sin guardar nada en la libreta.
+   */
+  private locateTypedAddress(): void {
+    const address = this.address();
+    if (!address) return;
+    this.ensureSavedAddressCoords(this.addressId(), address, { persist: false });
   }
 
   // ── Shipping methods ──────────────────────────────────────────────────────
@@ -931,7 +955,11 @@ export class PosShippingStepComponent {
    * simply stays without coords, exactly as it already could before this
    * feature existed; this never blocks the quote or the sale.
    */
-  private ensureSavedAddressCoords(id: number, address: AddressPayload): void {
+  private ensureSavedAddressCoords(
+    id: number | null,
+    address: AddressPayload,
+    opts?: { persist?: boolean },
+  ): void {
     // Tarifa fija (o método aún sin elegir): no se geocodifica nada.
     if (!this.requiresMapPoint()) return;
     if (address.latitude != null && address.longitude != null &&
@@ -980,6 +1008,9 @@ export class PosShippingStepComponent {
         this.addressGeocodePrecision.set(res.precision ?? null);
         this.invalidateQuote();
         if (!this.manualCostOverride() && !this.isPickupMethod()) this.isCalculatingShipping.set(true);
+        // Dirección escrita a mano (nueva o editada): el texto no está en la
+        // libreta, así que sus coordenadas nunca se guardan ahí.
+        if (id == null || opts?.persist === false) return;
         // Best-effort: a failed PATCH just means the next load re-geocodes.
         this.customersService.updateCustomerAddress(id, {
           latitude: String(res.lat),
