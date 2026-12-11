@@ -334,9 +334,13 @@ export class AddressFormFieldsComponent {
    * is still pending. Counting in-flight requests avoids that.
    */
   private readonly locatingRequestCount = signal(0);
-  /** True while a forward-geocode for the typed address is in flight. */
+  /**
+   * True while a forward-geocode for the typed address is in flight. Off
+   * under `geocodeAddress` false (its late answer is discarded anyway); with
+   * the default `true` it is the plain counter, as before.
+   */
   readonly isLocatingAddress = computed<boolean>(
-    () => this.locatingRequestCount() > 0,
+    () => this.geocodeAddress() && this.locatingRequestCount() > 0,
   );
   /** A typed change is waiting out the debounce before its forward-geocode. */
   private readonly geocodeQueued = signal(false);
@@ -601,6 +605,10 @@ export class AddressFormFieldsComponent {
         const turnedOn = enabled && !geocodeWasEnabled;
         geocodeWasEnabled = enabled;
         if (!enabled) {
+          // A forward-geocode still in flight belongs to the distance-priced
+          // flow: discard its late answer (no coords applied, no
+          // `addressChange`) like any superseded request.
+          this.geocodeGeneration++;
           this.addressWarning.set(null);
           this.pendingAddressWarning = false;
           this.geocodeQueued.set(false);

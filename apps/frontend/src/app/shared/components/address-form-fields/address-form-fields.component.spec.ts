@@ -1132,10 +1132,36 @@ describe('AddressFormFieldsComponent — locatingChange', () => {
     jasmine.clock().tick(500);
     events.length = 0;
 
+    expect(component.isLocatingAddress()).toBeTrue();
     fixture.componentRef.setInput('geocodeAddress', false);
     fixture.detectChanges();
     await fixture.whenStable();
-    expect(events).toContain('locating:false');
+    expect(events).toEqual(['locating:false']);
+    expect(component.isLocatingAddress()).withContext('chip «Ubicando…» apagado bajo tarifa fija').toBeFalse();
+    expect(fixture.nativeElement.querySelector('.address-locating-chip')).toBeNull();
+
+    // La respuesta tardía se descarta: sin coordenadas aplicadas ni `addressChange`.
+    pending[0].next({ lat: 11.54, lng: -72.91, precision: 'exact' });
+    pending[0].complete();
+    fixture.detectChanges();
+    expect(events).withContext('sin addressChange espurio').toEqual(['locating:false']);
+    expect(component.form.get('latitude')!.value).toBeNull();
+    expect(component.isLocatingAddress()).toBeFalse();
+  });
+
+  it('con geocodeAddress por defecto (true) el chip sigue el contador como antes', async () => {
+    await render();
+    pickCity();
+    typeStreet('Carrera 7 # 32-16');
+    jasmine.clock().tick(500);
+    fixture.detectChanges();
+    expect(component.isLocatingAddress()).toBeTrue();
+    expect(fixture.nativeElement.querySelector('.address-locating-chip')).not.toBeNull();
+    pending[0].next({ lat: 11.54, lng: -72.91, precision: 'exact' });
+    pending[0].complete();
+    fixture.detectChanges();
+    expect(component.isLocatingAddress()).toBeFalse();
+    expect(fixture.nativeElement.querySelector('.address-locating-chip')).toBeNull();
   });
 
   it('destruido con la búsqueda en vuelo no emite sobre la salida destruida', async () => {

@@ -8,6 +8,8 @@ import {
   openPosWithProduct,
   pedidoOption,
   pickCustomer,
+  pickPedido,
+  primaryCta,
   seedLocal,
   summaryShipping,
 } from './helpers';
@@ -105,6 +107,17 @@ async function expectCalculatingWithoutNotice(shell: Locator): Promise<void> {
   await expect(shell.getByText(QUOTE_NOTICE)).toHaveCount(0);
   await expect(shell.getByText(UNLOCATED_TEXT)).toHaveCount(0);
   await expect(shell.getByText('Define el envío para cobrar')).toHaveCount(0);
+  // Si el CTA de esta vista cobra o confirma, queda deshabilitado mientras
+  // ubica. En el paso de envío el CTA es «Continuar» (solo navega al paso
+  // Cobro, se deshabilita únicamente al procesar); ahí no hay cobro posible y
+  // el «Cobrar» del paso Cobro lo fija `confirmDisabled()` en el spec del shell.
+  const cta = primaryCta(shell.page());
+  const label = ((await cta.textContent()) ?? '').trim();
+  if (/^Continuar\b/.test(label)) {
+    test.info().annotations.push({ type: 'cta', description: 'CTA «Continuar» (navegación): sin cobro en esta vista' });
+  } else {
+    await expect(cta).toBeDisabled();
+  }
 }
 
 test.describe('POS · cobro: dirección escrita a mano se ubica antes del aviso', () => {
@@ -151,6 +164,32 @@ test.describe('POS · cobro: dirección escrita a mano se ubica antes del aviso'
     await expect(shell.getByText(QUOTE_NOTICE)).toHaveCount(0);
   });
 
+  test('geocode frenado: en el paso Cobro el CTA de cobro está deshabilitado mientras ubica y se habilita al cotizar', async ({ page }) => {
+    test.setTimeout(90_000);
+    await holdGeocode(page, 12_000, { ...RIOHACHA, precision: 'exact' });
+    await openPosWithProduct(page);
+    const shell = await openCheckout(page);
+    await pedidoOption(shell, E2E.methods.distance).click();
+    await pickCustomer(page, shell, E2E.customerWithoutAddress);
+    await typeManualAddress(shell);
+    await expectCalculatingWithoutNotice(shell);
+
+    // «Continuar» hasta que el CTA sea el del cobro (paso Cobro).
+    const cta = primaryCta(page);
+    for (let i = 0; i < 4 && /^Continuar\b/.test(((await cta.textContent()) ?? '').trim()); i++) {
+      await cta.click();
+      await page.waitForTimeout(300);
+    }
+    await expect(cta).not.toHaveText(/^\s*Continuar\b/);
+    await expect(summaryShipping(shell)).toContainText('Calculando…');
+    await expect(cta, 'no se cobra mientras ubica').toBeDisabled();
+    await expect(shell.getByText(UNLOCATED_TEXT)).toHaveCount(0);
+
+    await expect(summaryShipping(shell)).not.toContainText('Calculando…', { timeout: 20_000 });
+    await expect(summaryShipping(shell)).not.toContainText(money(0));
+    await expect(cta).toBeEnabled({ timeout: 10_000 });
+  });
+
   test('geocode colgado más de 15 s: «sin ubicar» al vencer; corregir una letra vuelve a «Calculando…» y cotiza', async ({ page }) => {
     test.setTimeout(150_000);
     const calls = await geocodePlan(page, [
@@ -185,6 +224,37 @@ test.describe('POS · cobro: dirección escrita a mano se ubica antes del aviso'
     // La búsqueda nueva responde con coordenadas: cotiza por km.
     await expect(summaryShipping(shell)).not.toContainText('Calculando…', { timeout: 20_000 });
     await expect(summaryShipping(shell)).not.toContainText(money(0));
+    await expect(shell.getByText(UNLOCATED_TEXT)).toHaveCount(0);
+    await expect(shell.getByText(QUOTE_NOTICE)).toHaveCount(0);
+  });
+
+  test('pasar a tarifa fija con el geocode en vuelo: su respuesta tardía no reabre «Calculando…» ni deja «Ubicando»', async ({ page }) => {
+    test.setTimeout(90_000);
+    const GEOCODE_MS = 8_000;
+    const calls = await holdGeocode(page, GEOCODE_MS, { ...RIOHACHA, precision: 'exact' });
+    await openPosWithProduct(page);
+    const shell = await openCheckout(page);
+    await pedidoOption(shell, E2E.methods.distance).click();
+    await pickCustomer(page, shell, E2E.customerWithoutAddress);
+    await typeManualAddress(shell);
+
+    await expectCalculatingWithoutNotice(shell);
+    await expect.poll(() => calls.length, { timeout: 5_000 }).toBe(1);
+    const sentAt = Date.now();
+
+    // Con la búsqueda en vuelo, el cajero cambia a tarifa fija.
+    await pickPedido(shell, E2E.methods.fixed);
+    await expect(summaryShipping(shell)).toContainText(money(E2E.fixedPrice), { timeout: 15_000 });
+    await expect(shell.locator('.address-locating-chip')).toHaveCount(0);
+
+    // El geocode responde (y un margen): el resumen nunca vuelve a «Calculando…».
+    const until = sentAt + GEOCODE_MS + 4_000;
+    while (Date.now() < until) {
+      await expect(summaryShipping(shell)).not.toContainText('Calculando…', { timeout: 100 });
+      await expect(shell.locator('.address-locating-chip')).toHaveCount(0, { timeout: 100 });
+      await page.waitForTimeout(150);
+    }
+    await expect(summaryShipping(shell)).toContainText(money(E2E.fixedPrice));
     await expect(shell.getByText(UNLOCATED_TEXT)).toHaveCount(0);
     await expect(shell.getByText(QUOTE_NOTICE)).toHaveCount(0);
   });

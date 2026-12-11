@@ -819,6 +819,11 @@ export class PosShippingStepComponent {
       } else {
         this.isCalculatingShipping.set(true);
       }
+      // Tarifa fija: el punto no cambia el precio, así que la búsqueda de la
+      // guardada que siga en vuelo se cancela (su respuesta tardía reabriría
+      // «Calculando envío…»). Al volver a un método por distancia se relanza
+      // abajo.
+      if (!this.requiresMapPoint()) this.cancelSavedAddressGeocode();
       // Con tarifa fija no se geocodificó la guardada; si ahora el método
       // cobra por distancia, se intenta ubicarla como antes.
       const savedId = this.addressId();
@@ -964,6 +969,11 @@ export class PosShippingStepComponent {
         // result would rehydrate the form with the saved text and wipe what
         // was typed. Discard it; the edited address locates on its own.
         if (this.addressKey(this.address()) !== this.addressKey(address)) return;
+        // El método vigente ya no cobra por distancia (p. ej. se fijó sin
+        // pasar por `selectShippingMethod`): el punto no cambia el precio y
+        // aplicarlo reabriría «Calculando envío…». Se descarta; un método
+        // por distancia vuelve a buscarla.
+        if (!this.requiresMapPoint()) return;
         const updated: AddressPayload = { ...address, latitude: res.lat, longitude: res.lng };
         this.address.set(updated);
         this.initialAddress.set(updated);
