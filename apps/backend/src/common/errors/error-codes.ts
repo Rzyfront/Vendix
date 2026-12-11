@@ -1643,6 +1643,16 @@ export const ErrorCodes = {
     devMessage:
       'La cuenta contable indicada es de agrupación y no admite movimientos; se requiere una subcuenta',
   },
+  /**
+   * S9 / D6: the override must be a revenue account (41/42, without 4175
+   * Devoluciones en ventas), the same rule as the product category.
+   */
+  PROD_ACCOUNT_CODE_TYPE_001: {
+    code: 'PROD_ACCOUNT_CODE_TYPE_001',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta contable indicada no es una cuenta de ingreso (41 o 42, sin 4175 devoluciones)',
+  },
 
   // Quotations
   QUOTE_DESTINATION_001: {

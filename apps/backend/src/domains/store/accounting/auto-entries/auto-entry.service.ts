@@ -43,6 +43,9 @@ import {
   EXPENSE_CATEGORY_ACCOUNT_RULE,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+  PRODUCT_CATEGORY_ACCOUNT_RULE,
+  BANK_ACCOUNT_LEDGER_RULE,
+  PAYMENT_METHOD_ACCOUNT_RULE,
   allocateAgainstLedger,
   firstCategoryAccountCode,
   matchesEntityRule,
@@ -1006,6 +1009,18 @@ export class AutoEntryService {
             account_name: account.name,
             reason: 'not_postable',
           },
+        );
+      }
+
+      // S9 / D6: the override replaces the revenue line, so it must be a
+      // revenue account like the product category's (41/42, without 4175).
+      if (!matchesEntityRule(code, PRODUCT_CATEGORY_ACCOUNT_RULE)) {
+        throw new VendixHttpException(
+          ErrorCodes.PROD_ACCOUNT_CODE_TYPE_001,
+          `La cuenta contable '${code}' (${account.name}) no es una cuenta de ingreso: ` +
+            `la venta del producto se registraría en ella. Elige una subcuenta de ingresos ` +
+            `(41 o 42, sin 4175 devoluciones) o deja el campo vacío para usar el ingreso por defecto.`,
+          { account_code: code, account_name: account.name, reason: 'not_revenue' },
         );
       }
     }
@@ -4108,7 +4123,12 @@ export class AutoEntryService {
         ?.account_code;
       const code = typeof configured === 'string' ? configured.trim() : '';
       if (code) {
-        if (await this.accountCodeExistsForOrg(organization_id, code, true)) {
+        // S9 / D6: the method's account receives the money, so it must be an
+        // active auxiliary of 11 Disponible; otherwise the mapping decides.
+        if (
+          matchesEntityRule(code, PAYMENT_METHOD_ACCOUNT_RULE) &&
+          (await this.accountCodeExistsForOrg(organization_id, code, true))
+        ) {
           return rawLine(code);
         }
         this.logger.warn(
@@ -7515,7 +7535,12 @@ export class AutoEntryService {
       },
     });
     const chart = bank?.chart_account;
-    return chart?.code && chart.accepts_entries && chart.is_active
+    // S9 / D6: only a cash/bank auxiliary (1105/1110/1120) is used; a link
+    // saved before the rule existed falls to the payment-method mapping.
+    return chart?.code &&
+      chart.accepts_entries &&
+      chart.is_active &&
+      matchesEntityRule(chart.code, BANK_ACCOUNT_LEDGER_RULE)
       ? chart.code
       : null;
   }

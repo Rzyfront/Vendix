@@ -82,6 +82,14 @@ describe('AutoEntryService · anticipo consumible de estaciones', () => {
     expect((create.mock.calls[0][0] as any).lines[0].account_code).toBe('1110');
   });
 
+  it('S9: un banco vinculado a una cuenta que no es de caja/bancos (519595) cae al mapeo', async () => {
+    const { service, create } = build({ chart_account: { code: '519595', accepts_entries: true, is_active: true } });
+
+    await service.onServiceDepositReceived({ ...base, payment_method_type: 'bank_transfer', bank_account_id: 8 });
+
+    expect((create.mock.calls[0][0] as any).lines[0].account_code).toBe('1110');
+  });
+
   it('el anticipo de una sesión se describe con la sesión', async () => {
     const { service, create } = build();
 

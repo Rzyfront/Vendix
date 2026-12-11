@@ -71,6 +71,48 @@ describe('Accounting BankAccountsService (QUI-1061)', () => {
       });
     });
 
+    /**
+     * S9 / D6 — Como contador en Contabilidad → Bancos, quiero que la cuenta
+     * contable que vinculo a una cuenta bancaria sea una auxiliar de caja o
+     * bancos, para que los movimientos del banco no caigan en un gasto.
+     */
+    it('S9: rejects a linked ledger account that is not 1105/1110/1120', async () => {
+      setContext({ store_id: 20, organization_id: 1, roles: ['store_admin'] });
+      prisma.bank_accounts.findFirst.mockResolvedValue(null);
+      prisma.chart_of_accounts.findFirst.mockResolvedValue({
+        code: '519595', name: 'Otros', is_active: true, accepts_entries: true,
+      });
+
+      const error: any = await service
+        .create({ name: 'B', account_number: '9', bank_name: 'X', chart_account_id: 7 } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe(ErrorCodes.ACC_ENTITY_ACCOUNT_001.code);
+      expect(error.getResponse().message).toContain(
+        'la cuenta 519595 (Otros) no corresponde: debe ser una auxiliar de caja o bancos (1105, 1110 o 1120)',
+      );
+      expect(prisma.bank_accounts.create).not.toHaveBeenCalled();
+    });
+
+    it('S9: rejects a grouping account (1110 Bancos) and accepts its auxiliary 111005', async () => {
+      setContext({ store_id: 20, organization_id: 1, roles: ['store_admin'] });
+      prisma.bank_accounts.findFirst.mockResolvedValue(null);
+      prisma.chart_of_accounts.findFirst.mockResolvedValueOnce({
+        code: '1110', name: 'Bancos', is_active: true, accepts_entries: false,
+      });
+      const error: any = await service
+        .create({ name: 'B', account_number: '9', bank_name: 'X', chart_account_id: 7 } as any)
+        .catch((e) => e);
+      expect(error.getResponse().message).toContain('es de agrupación');
+
+      prisma.chart_of_accounts.findFirst.mockResolvedValueOnce({
+        code: '111005', name: 'Moneda nacional', is_active: true, accepts_entries: true,
+      });
+      prisma.bank_accounts.create.mockResolvedValue({ id: 3, store_id: 20, store_assignments: [] });
+      await service.create({ name: 'B', account_number: '9', bank_name: 'X', chart_account_id: 8 } as any);
+      expect(prisma.bank_accounts.create).toHaveBeenCalledTimes(1);
+    });
+
     it('rejects duplicate account_number inside the same store with BANK_ACCOUNT_DUPLICATE', async () => {
       setContext({ store_id: 10, organization_id: 1, roles: ['store_admin'] });
       prisma.bank_accounts.findFirst.mockResolvedValue({ id: 1 });

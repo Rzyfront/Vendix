@@ -117,6 +117,26 @@ export function withholdingConceptAccountRule(
 }
 
 /**
+ * S9 / D6 — the ledger account linked to a bank account holds cash: an
+ * auxiliary of 1105 Caja, 1110 Bancos or 1120 Cuentas de ahorro.
+ */
+export const BANK_ACCOUNT_LEDGER_RULE: EntityAccountRule = {
+  entity_label: 'La cuenta bancaria',
+  allowed_prefixes: ['1105', '1110', '1120'],
+  allowed_label: 'una auxiliar de caja o bancos (1105, 1110 o 1120)',
+};
+
+/**
+ * S9 / D6 — the ledger account of a payment method receives the money of
+ * the payment: an auxiliary of 11 Disponible.
+ */
+export const PAYMENT_METHOD_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'El medio de pago',
+  allowed_prefixes: ['11'],
+  allowed_label: 'una auxiliar del disponible (11: caja, bancos o cuentas de ahorro)',
+};
+
+/**
  * r3 H3 — any active auxiliary account. Used at post time for overrides that
  * only need to be postable in the entry's accounting entity (product/variant
  * revenue account, withholding concept).
