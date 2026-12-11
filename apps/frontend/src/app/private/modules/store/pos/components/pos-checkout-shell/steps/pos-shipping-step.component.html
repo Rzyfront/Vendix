@@ -129,9 +129,11 @@
             [showErrors]="showAddressErrors()"
             [allowGeolocation]="true"
             [geocodeAddress]="requiresMapPoint()"
+            [locatingTimeoutMs]="manualLocatingTimeoutMs"
             [lockedLocation]="addressScope()?.single_municipality ?? null"
             [showPostalCode]="addressScope()?.postal_code_relevant ?? true"
             (addressChange)="onAddressChange($event, clientAddressForm.form.dirty)"
+            (locatingChange)="onAddressLocatingChange($event)"
             (validChange)="onAddressValidChange($event)"
           ></app-address-form-fields>
         }
@@ -302,9 +304,11 @@
                 [showErrors]="showAddressErrors()"
                 [allowGeolocation]="true"
                 [geocodeAddress]="requiresMapPoint()"
+                [locatingTimeoutMs]="manualLocatingTimeoutMs"
                 [lockedLocation]="addressScope()?.single_municipality ?? null"
                 [showPostalCode]="addressScope()?.postal_code_relevant ?? true"
                 (addressChange)="onAddressChange($event)"
+                (locatingChange)="onAddressLocatingChange($event)"
                 (validChange)="onAddressValidChange($event)"
               ></app-address-form-fields>
             }
@@ -328,7 +332,7 @@
             distance. With a delivery method, a valid address is enough to
             enable it; a resolved map location is no longer required.
           -->
-          @if ((requiresAddress() && !shippingRateId() && !isCalculatingShipping() && !manualCostOverride()) ||
+          @if ((requiresAddress() && !shippingRateId() && !quoteResolving() && !manualCostOverride()) ||
               (isPickupMethod() && !!quoteError() && !manualCostOverride())) {
             <div class="no-methods-alert" role="alert">
               <app-icon name="map-pin" [size]="18" class="no-methods-icon"></app-icon>
@@ -381,7 +385,7 @@
                 }</span
               >
               }
-              @if (isCalculatingShipping()) {
+              @if (quoteResolving()) {
                 <span class="cost-calculating">
                   <span class="spinner-sm"></span>
                   <span>Calculando…</span>
