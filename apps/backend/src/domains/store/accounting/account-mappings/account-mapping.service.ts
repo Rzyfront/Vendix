@@ -1190,6 +1190,12 @@ export class AccountMappingService {
     mappings: Array<{ mapping_key: string; account_id: number }>,
   ): Promise<void> {
     const account_ids = [...new Set(mappings.map((m) => Number(m.account_id)))];
+    // r9 H5: the plan of an accounting entity is its own accounts plus the
+    // legacy organization rows without entity (the same filter as
+    // `loadPlanAccounts`, which the screen and the engine read). A legacy row
+    // only counts while the entity has no account with that code: the engine
+    // resolves the code to the entity account, so choosing the legacy one
+    // would post somewhere else.
     const accounts: Array<{
       id: number;
       code: string;
@@ -1197,8 +1203,12 @@ export class AccountMappingService {
       account_type?: string | null;
       is_active: boolean;
       accepts_entries: boolean;
+      accounting_entity_id: number | null;
     }> = await this.prisma.chart_of_accounts.findMany({
-      where: { id: { in: account_ids }, accounting_entity_id },
+      where: {
+        id: { in: account_ids },
+        OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
+      },
       select: {
         id: true,
         code: true,
@@ -1206,9 +1216,27 @@ export class AccountMappingService {
         account_type: true,
         is_active: true,
         accepts_entries: true,
+        accounting_entity_id: true,
       },
     });
-    const by_id = new Map(accounts.map((a) => [a.id, a]));
+    const legacy_codes = accounts
+      .filter((a) => a.accounting_entity_id == null)
+      .map((a) => a.code);
+    const shadowed = new Set<string>(
+      legacy_codes.length
+        ? (
+            await this.prisma.chart_of_accounts.findMany({
+              where: { accounting_entity_id, code: { in: legacy_codes } },
+              select: { code: true },
+            })
+          ).map((a: { code: string }) => a.code)
+        : [],
+    );
+    const by_id = new Map(
+      accounts
+        .filter((a) => a.accounting_entity_id != null || !shadowed.has(a.code))
+        .map((a) => [a.id, a]),
+    );
     const conceptLabel = mappingConceptLabel;
 
     const problems: string[] = [];

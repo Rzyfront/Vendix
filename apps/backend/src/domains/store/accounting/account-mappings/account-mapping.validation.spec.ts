@@ -10,7 +10,13 @@ const ACCOUNTS = [
   { id: 2, code: '13', name: 'Deudores', is_active: true, accepts_entries: false },
   { id: 3, code: '130510', name: 'Clientes viejos', is_active: false, accepts_entries: true },
   { id: 4, code: '413595', name: 'Otros ingresos', account_type: 'revenue', is_active: true, accepts_entries: true },
-];
+].map((a) => ({ ...a, accounting_entity_id: 25 as number | null }));
+/** r9 H5: legacy organization rows without accounting entity. */
+ACCOUNTS.push(
+  { id: 5, code: '130520', name: 'Deudores varios heredados', is_active: true, accepts_entries: true, accounting_entity_id: null },
+  { id: 6, code: '130505', name: 'Clientes heredados', is_active: true, accepts_entries: true, accounting_entity_id: null },
+  { id: 7, code: '130515', name: 'Clientes de otra contabilidad', is_active: true, accepts_entries: true, accounting_entity_id: 99 },
+);
 
 function build() {
   const base = {
@@ -26,7 +32,14 @@ function build() {
     withoutScope: jest.fn().mockReturnValue(base),
     chart_of_accounts: {
       findMany: jest.fn(async ({ where }: any) =>
-        ACCOUNTS.filter((a) => where.id.in.includes(a.id)),
+        ACCOUNTS.filter((a) => {
+          if (where.id && !where.id.in.includes(a.id)) return false;
+          if (where.code && !where.code.in.includes(a.code)) return false;
+          if (where.OR) {
+            return where.OR.some((c: any) => c.accounting_entity_id === a.accounting_entity_id);
+          }
+          return !('accounting_entity_id' in where) || where.accounting_entity_id === a.accounting_entity_id;
+        }),
       ),
     },
   };
@@ -72,6 +85,34 @@ describe('AccountMappingService · validación previa del mapeo (QUI-1112)', () 
     expect(error.message).not.toMatch(/\b99\b/);
     expect(base.$transaction).not.toHaveBeenCalled();
     expect(base.accounting_account_mappings.create).not.toHaveBeenCalled();
+  });
+
+  /**
+   * r9 H5 — Como contador con un plan heredado, quiero guardar en Mapeos la
+   * auxiliar sin entidad que la pantalla me ofrece (el motor la acepta), pero
+   * no una heredada cuyo código ya tiene cuenta propia en esta contabilidad
+   * (el motor contabilizaría en la otra) ni una de otra contabilidad.
+   */
+  it('r9 H5: una auxiliar heredada sin entidad se guarda como la ofrece la pantalla', async () => {
+    const { service, base } = build();
+    await service.bulkUpsertMappings(1, [{ mapping_key: KEY, account_id: 5 }]);
+    expect(base.$transaction).toHaveBeenCalledTimes(1);
+    expect(base.accounting_account_mappings.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ mapping_key: KEY, account_id: 5 }),
+    });
+  });
+
+  it.each([
+    ['heredada con el código ya propio de la contabilidad', 6],
+    ['de otra contabilidad', 7],
+  ])('r9 H5: cuenta %s → 400 sin escribir nada', async (_c, account_id) => {
+    const { service, base } = build();
+    const error: any = await service
+      .bulkUpsertMappings(1, [{ mapping_key: KEY, account_id }])
+      .catch((e) => e);
+    expect(error.getStatus()).toBe(400);
+    expect(error.message).toContain('no existe en el plan de cuentas');
+    expect(base.$transaction).not.toHaveBeenCalled();
   });
 
   /**
