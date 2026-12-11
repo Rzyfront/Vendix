@@ -36,4 +36,10 @@ export class CreateFixedAssetCategoryDto {
   @IsString()
   @MaxLength(20)
   expense_account_code?: string | null;
+
+  /** S12: asset cost account (auxiliary 15xx, not 1592/1597); empty = mapping. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  asset_account_code?: string | null;
 }

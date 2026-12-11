@@ -11567,6 +11567,8 @@ model fixed_asset_categories {
   default_salvage_percentage  Decimal                  @default(0) @db.Decimal(5, 2)
   depreciation_account_code   String?                  @db.VarChar(20)
   expense_account_code        String?                  @db.VarChar(20)
+  /// S12: asset cost account (auxiliary 15xx, not 1592/1597) credited on disposal; null = mapping.
+  asset_account_code          String?                  @db.VarChar(20)
   is_active                   Boolean                  @default(true)
   created_at                  DateTime?                @default(now()) @db.Timestamp(6)
   updated_at                  DateTime?                @default(now()) @db.Timestamp(6)

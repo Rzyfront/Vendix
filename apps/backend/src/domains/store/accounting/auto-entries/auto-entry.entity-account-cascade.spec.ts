@@ -14,6 +14,7 @@ import { DEFAULT_ACCOUNT_MAPPINGS } from '../account-mappings/account-mapping.se
 describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
   const POSTABLE: Record<string, string> = {
     '159220': '1',
+    '152805': '1',
     '516020': '5',
     '413505': '4',
     '413510': '4',
@@ -21,7 +22,11 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
   };
 
   const build = (opts: {
-    asset_category?: { depreciation_account_code: string | null; expense_account_code: string | null } | null;
+    asset_category?: {
+      depreciation_account_code: string | null;
+      expense_account_code: string | null;
+      asset_account_code?: string | null;
+    } | null;
     invoice_items?: any[];
     /** Credit lines of the asset's depreciation entries (account → amount). */
     depreciation_ledger?: Record<string, number>;
@@ -131,6 +136,59 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
       const reversal = lines.find((l: any) => l?.description?.startsWith('Dep. acumulada baja'));
       expect(reversal).toMatchObject({ account_code: '159220', debit_amount: 400000 });
       expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
+    });
+
+    /**
+     * S12 — Como contador, quiero que la baja de un activo acredite el costo
+     * en la cuenta del activo de su categoría (p. ej. 152805 equipo de
+     * transporte) y no siempre en la del mapeo, para que el saldo de 15xx
+     * quede en cero en la cuenta donde se registró la compra.
+     */
+    const disposeAf9 = (service: AutoEntryService) =>
+      service.onFixedAssetDisposed({
+        asset_id: 9,
+        asset_number: 'AF-9',
+        organization_id: 1,
+        store_id: 2,
+        acquisition_cost: 1000000,
+        accumulated_depreciation: 400000,
+        disposal_amount: 0,
+        book_value: 600000,
+        gain_loss: -600000,
+      });
+
+    it('S12: la baja acredita el costo en la cuenta del activo de la categoría', async () => {
+      const { service, create } = build({
+        asset_category: {
+          depreciation_account_code: '159220',
+          expense_account_code: '516020',
+          asset_account_code: '152805',
+        },
+      });
+      await disposeAf9(service);
+      const { lines } = create.mock.calls[0][0] as any;
+      const cost = lines.find((l: any) => l?.description === 'Baja activo AF-9');
+      expect(cost).toMatchObject({ account_code: '152805', debit_amount: 0, credit_amount: 1000000 });
+      expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
+    });
+
+    it('S12: sin cuenta del activo en la categoría (o fuera de 15xx) la baja usa el mapeo', async () => {
+      for (const asset_account_code of [null, '159220']) {
+        const { service, create } = build({
+          asset_category: {
+            depreciation_account_code: '159220',
+            expense_account_code: '516020',
+            asset_account_code,
+          },
+        });
+        await disposeAf9(service);
+        const { lines } = create.mock.calls[0][0] as any;
+        const cost = lines.find((l: any) => l?.description === 'Baja activo AF-9');
+        expect(cost).toMatchObject({
+          account_code: DEFAULT_ACCOUNT_MAPPINGS['disposal.fixed_asset.asset_cost'].code,
+          credit_amount: 1000000,
+        });
+      }
     });
 
     it('H2: la baja reversa la depreciación por cuenta según el mayor del activo, aunque la categoría cambió', async () => {

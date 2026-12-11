@@ -69,6 +69,18 @@ export const FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE: EntityAccountRule = {
     'una subcuenta de depreciación o amortización acumulada (1592 o 1597)',
 };
 
+/**
+ * S12 — the cost of a fixed asset sits in 15 Propiedades, planta y equipo,
+ * never in its contra accounts 1592/1597 (accumulated depreciation).
+ */
+export const FIXED_ASSET_COST_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'La categoría de activo fijo',
+  allowed_prefixes: ['15'],
+  excluded_prefixes: ['1592', '1597'],
+  allowed_label:
+    'una cuenta de propiedades, planta y equipo (15, sin 1592 ni 1597 depreciación acumulada)',
+};
+
 export const FIXED_ASSET_EXPENSE_ACCOUNT_RULE: EntityAccountRule = {
   entity_label: 'La cuenta de gasto por depreciación de la categoría de activo',
   allowed_prefixes: ['5160', '5165', '5260', '5265', '73'],

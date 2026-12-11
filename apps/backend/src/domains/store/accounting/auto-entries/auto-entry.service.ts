@@ -41,6 +41,7 @@ import {
   ANY_POSTABLE_ACCOUNT_RULE,
   EntityAccountRule,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
+  FIXED_ASSET_COST_ACCOUNT_RULE,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
   PRODUCT_CATEGORY_ACCOUNT_RULE,
@@ -452,6 +453,8 @@ export class AutoEntryService {
   private async fixedAssetCategoryAccounts(asset_id: number): Promise<{
     depreciation_account_code: string | null;
     expense_account_code: string | null;
+    /** S12: asset cost account credited on disposal. */
+    asset_account_code: string | null;
   }> {
     const asset = await this.prisma.withoutScope().fixed_assets.findFirst({
       where: { id: asset_id },
@@ -460,6 +463,7 @@ export class AutoEntryService {
           select: {
             depreciation_account_code: true,
             expense_account_code: true,
+            asset_account_code: true,
           },
         },
       },
@@ -468,6 +472,7 @@ export class AutoEntryService {
       depreciation_account_code:
         asset?.category?.depreciation_account_code ?? null,
       expense_account_code: asset?.category?.expense_account_code ?? null,
+      asset_account_code: asset?.category?.asset_account_code ?? null,
     };
   }
 
@@ -8614,16 +8619,19 @@ export class AutoEntryService {
       );
     }
 
-    // CR: Remove asset cost
+    // CR: Remove asset cost. S12: category account (15xx) > mapping.
     lines.push(
-      await this.resolveAccountLine(
-        data.organization_id,
-        'disposal.fixed_asset.asset_cost',
-        `Baja activo ${data.asset_number}`,
-        0,
-        data.acquisition_cost,
-        data.store_id,
-      ),
+      await this.resolveEntityOrMappingLine({
+        org_id: data.organization_id,
+        entity_account_code: category.asset_account_code,
+        rule: FIXED_ASSET_COST_ACCOUNT_RULE,
+        mapping_key: 'disposal.fixed_asset.asset_cost',
+        description: `Baja activo ${data.asset_number}`,
+        debit_amount: 0,
+        credit_amount: data.acquisition_cost,
+        store_id: data.store_id,
+        source_id: data.asset_id,
+      }),
     );
 
     // CR: Gain on disposal (if gain_loss > 0)

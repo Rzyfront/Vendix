@@ -6,6 +6,7 @@ import { CreateFixedAssetCategoryDto } from './dto/create-category.dto';
 import { UpdateFixedAssetCategoryDto } from './dto/update-category.dto';
 import {
   assertEntityAccountCode,
+  FIXED_ASSET_COST_ACCOUNT_RULE,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
 } from '../shared/entity-account-code';
@@ -60,12 +61,13 @@ export class FixedAssetCategoriesService {
     organization_id: number,
     dto: Pick<
       UpdateFixedAssetCategoryDto,
-      'depreciation_account_code' | 'expense_account_code'
+      'depreciation_account_code' | 'expense_account_code' | 'asset_account_code'
     >,
   ) {
     const out: {
       depreciation_account_code?: string | null;
       expense_account_code?: string | null;
+      asset_account_code?: string | null;
     } = {};
     if (dto.depreciation_account_code !== undefined) {
       out.depreciation_account_code = await assertEntityAccountCode(
@@ -81,6 +83,14 @@ export class FixedAssetCategoriesService {
         organization_id,
         dto.expense_account_code,
         FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
+      );
+    }
+    if (dto.asset_account_code !== undefined) {
+      out.asset_account_code = await assertEntityAccountCode(
+        this.prisma,
+        organization_id,
+        dto.asset_account_code,
+        FIXED_ASSET_COST_ACCOUNT_RULE,
       );
     }
     return out;
@@ -100,6 +110,7 @@ export class FixedAssetCategoriesService {
         default_salvage_percentage: dto.default_salvage_percentage ?? 0,
         depreciation_account_code: accounts.depreciation_account_code ?? null,
         expense_account_code: accounts.expense_account_code ?? null,
+        asset_account_code: accounts.asset_account_code ?? null,
       },
     });
   }
