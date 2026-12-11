@@ -8,6 +8,7 @@ import {
   SALES_REVENUE_KEYS,
 } from './industry-account-presets.data';
 import { SUSPENSE_ACCOUNT, SYSTEM_ACCOUNT_MEANINGS } from './system-account-meanings.data';
+import { backfillMarksSystem } from '../../../../scripts/accounting-system-meaning-dry-run';
 
 /**
  * S5/S11/S15 — the SQL of the migrations is pinned to the code: the origin
@@ -44,6 +45,33 @@ describe('migrations pinned to the meaning catalog', () => {
       .join('\n');
     expect(statements).not.toMatch(/\b(DELETE|TRUNCATE|DROP)\b/i);
     expect(statements).not.toMatch(/accounting_entr(y|ies)/i);
+  });
+
+  /**
+   * r2 H7 — el dry-run previo al deploy mide las filas que el backfill marcará
+   * 'system': su predicado es exactamente el del SQL (defaults, presets, su
+   * agrupación de 4 dígitos y los defaults históricos), clave por clave.
+   */
+  it('r2 H7: el dry-run usa el mismo predicado que el backfill de origin', () => {
+    const sql = read('20270312090000_account_mapping_origin');
+    const pairsIn = (from: string, to: string) => {
+      const block = sql.slice(sql.indexOf(from), sql.indexOf(to));
+      return [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => [m[1], m[2]] as const);
+    };
+    const system = pairsIn('system_codes(mapping_key, code)', 'former_codes(mapping_key, code)');
+    const former = pairsIn('former_codes(mapping_key, code)', 'UPDATE accounting_account_mappings');
+    const sqlMarks = (key: string, code: string) =>
+      system.some(([k, c]) => k === key && (c === code || c.slice(0, 4) === code)) ||
+      former.some(([k, c]) => k === key && c === code);
+    const keys = [...new Set([...system, ...former].map(([k]) => k)), 'payroll.approved.health_employer.administrative'];
+    const codes = [...new Set([...system, ...former].flatMap(([, c]) => [c, c.slice(0, 4)])), '413595', '999999'];
+    const diff: string[] = [];
+    for (const key of keys) {
+      for (const code of codes) {
+        if (backfillMarksSystem(key, code) !== sqlMarks(key, code)) diff.push(`${key}=${code}`);
+      }
+    }
+    expect(diff).toEqual([]);
   });
 
   it('r1 H2: el paso 3 solo mueve al default de la propia clave, nunca a una subcuenta elegida por número', () => {
