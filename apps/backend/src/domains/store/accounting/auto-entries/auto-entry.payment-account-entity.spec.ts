@@ -141,6 +141,47 @@ describe('AutoEntryService · cuenta del medio de pago y del banco por entidad d
     expect(line.account_code).toBe('111010');
   });
   /**
+   * r9 H4 — Como contador, quiero que el cobro a un banco enlazado a una
+   * cuenta heredada sin entidad no termine en OTRA fila con el mismo código
+   * (la de mi contabilidad), que la conciliación no encuentra: si el plan del
+   * asiento tiene su propia cuenta con ese código, va al mapeo con aviso.
+   */
+  it('r9 H4: banco enlazado a una fila heredada cuyo código ya existe en la entidad → mapeo con aviso', async () => {
+    const { service, failures } = build({
+      accounts: [
+        { code: '111010', accounting_entity_id: null },
+        { code: '111010', accounting_entity_id: ENTRY_ENTITY },
+      ],
+      bank_chart: { code: '111010', accounting_entity_id: null },
+    });
+    const line = await (service as any).resolveInvoiceCounterpartLine({
+      organization_id: 7,
+      store_id: 70,
+      amount: 1000,
+      description: 'Cobro',
+      settlement: { payment_method: 'bank_transfer', bank_account_id: 12 },
+      source_id: 502,
+    });
+    expect(line.account_code).toBe('111005');
+    expect(failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({ source_id: 502, cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK' }),
+    );
+  });
+
+  it('r9 H4: banco enlazado a una fila heredada sin par en la entidad → esa cuenta', async () => {
+    const { service, failures } = build({
+      accounts: [{ code: '111010', accounting_entity_id: null }],
+      bank_chart: { code: '111010', accounting_entity_id: null },
+    });
+    const line = await counterpart(service, {
+      payment_method: 'bank_transfer',
+      bank_account_id: 12,
+    });
+    expect(line.account_code).toBe('111010');
+    expect(failures.recordSkip).not.toHaveBeenCalled();
+  });
+
+  /**
    * r8 H9 — Como contador, si la cuenta del banco o del medio de pago no se
    * pudo usar, quiero verlo en la bandeja (no solo en el log del servidor).
    */

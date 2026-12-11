@@ -8011,13 +8011,30 @@ export class AutoEntryService {
       !!chart.accepts_entries &&
       !!chart.is_active &&
       matchesEntityRule(chart.code, BANK_ACCOUNT_LEDGER_RULE);
-    if (usable && chart.accounting_entity_id != null) {
+    if (usable) {
       const entry_entity = await this.entryAccountingEntityId(
         organization_id,
         store_id ?? undefined,
       );
-      if (entry_entity && chart.accounting_entity_id !== entry_entity) {
-        usable = false;
+      if (chart.accounting_entity_id != null) {
+        if (entry_entity && chart.accounting_entity_id !== entry_entity) {
+          usable = false;
+        }
+      } else if (entry_entity) {
+        // r9 H4: a legacy row without entity is posted BY CODE, and
+        // `createAutoEntry` resolves the code to the entity's own account
+        // when it has one: another row (maybe another name) that bank
+        // reconciliation, which matches by `chart_account_id`, never finds.
+        // Then the link is not this bank's account in this plan.
+        const own = await this.prisma.withoutScope().chart_of_accounts.findFirst({
+          where: {
+            organization_id,
+            accounting_entity_id: entry_entity,
+            code: chart.code,
+          },
+          select: { id: true },
+        });
+        if (own) usable = false;
       }
     }
     if (usable) return chart.code;
