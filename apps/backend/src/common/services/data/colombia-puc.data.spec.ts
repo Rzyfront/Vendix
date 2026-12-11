@@ -215,6 +215,17 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     }
   });
 
+  // r7 H18: no default uses the 26xx provisions (payroll provisions live in
+  // 2510-2525), so the migration does not create them as postable auxiliaries.
+  it('r7 H18: step 1b creates no 26xx auxiliary', () => {
+    const created = [
+      ...sql.matchAll(
+        /\('(\d{4,})', '[^']+', '(?:asset|liability|equity|revenue|expense)', '(?:debit|credit)', '\d+'\)/g,
+      ),
+    ].map((m) => m[1]);
+    expect(created.filter((code) => code.startsWith('26'))).toEqual([]);
+  });
+
   it('the migration creates every auxiliary it moves mappings to, mirroring the PUC', () => {
     const created = new Map(
       [
