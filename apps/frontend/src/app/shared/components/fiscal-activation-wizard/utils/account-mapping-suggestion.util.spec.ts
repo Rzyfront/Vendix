@@ -1,5 +1,6 @@
 import {
   changedMappingRows,
+  mappingsStepConfirmation,
   proposalSource,
   SUGGESTION_LOAD_FAILED_NOTICE,
   suggestionFromPayload,
@@ -207,5 +208,51 @@ describe('requires_choice y filas cambiadas (S6)', () => {
     expect(changedMappingRows({ a: 7 }, { a: null }, {})).toEqual([
       { mapping_key: 'a', account_id: 7, origin: 'user' },
     ]);
+  });
+});
+
+/**
+ * r5 H1 — «Continuar» sin cambios: la regla del paso es la del backend
+ * (`prefill.accounting_mappings.complete`), nunca un conteo de filas. Una
+ * organización nueva no tiene filas (los defaults viven en código).
+ */
+describe('mappingsStepConfirmation (r5 H1)', () => {
+  const dest = 'van a Partidas por Clasificar (289590)';
+
+  it('organización nueva sin filas y paso completo → avanza como configurado', () => {
+    expect(
+      mappingsStepConfirmation({ complete: true, inherited: false, suspense_count: 0, suspense_destination: dest }),
+    ).toEqual({
+      kind: 'advance',
+      variant: 'info',
+      message: 'Este paso ya está configurado. Avanzando al siguiente paso.',
+    });
+  });
+
+  it('tienda que hereda una configuración completa sin filas → avanza (antes se bloqueaba)', () => {
+    expect(
+      mappingsStepConfirmation({ complete: true, inherited: true, suspense_count: 0, suspense_destination: dest }).kind,
+    ).toBe('advance');
+  });
+
+  it('tienda que hereda una configuración incompleta → bloquea con el motivo', () => {
+    expect(
+      mappingsStepConfirmation({ complete: false, inherited: true, suspense_count: 3, suspense_destination: dest }),
+    ).toEqual({
+      kind: 'blocked',
+      message:
+        'La configuración fiscal heredada todavía no tiene una cuenta válida para cada concepto. Complétala en los mapeos de la organización.',
+    });
+  });
+
+  it('vista propia con conceptos a la transitoria → avanza con aviso, sin decir «configurado»', () => {
+    expect(
+      mappingsStepConfirmation({ complete: false, inherited: false, suspense_count: 2, suspense_destination: dest }),
+    ).toEqual({
+      kind: 'advance',
+      variant: 'warning',
+      message:
+        '2 concepto(s) siguen sin cuenta válida: sus asientos van a Partidas por Clasificar (289590). Puedes elegirlas luego en Contabilidad → Mapeos.',
+    });
   });
 });

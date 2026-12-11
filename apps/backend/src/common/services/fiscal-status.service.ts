@@ -23,6 +23,7 @@ import {
   normalizeFiscalStatusBlock,
 } from '../interfaces/fiscal-status.interface';
 import { FiscalScopeService } from './fiscal-scope.service';
+import { mappingCoverage } from '../../domains/store/accounting/account-mappings/account-mapping-plan';
 import { FiscalStatusResolverService } from './fiscal-status-resolver.service';
 import {
   buildFiscalWizardSequence,
@@ -294,6 +295,7 @@ export class FiscalStatusService {
       client,
       organization_id,
       store_id,
+      accounting_entity_id,
     );
     const initial_inventory = await this.readInitialInventory(
       client,
@@ -400,7 +402,9 @@ export class FiscalStatusService {
       satisfied.add('default_taxes');
     }
 
-    if (sources.accounting_mappings && sources.accounting_mappings.total > 0) {
+    // r5 H1 — `complete` (see readAccountingMappings), never a row count:
+    // the defaults live in code (D4) and are not seeded.
+    if (sources.accounting_mappings?.complete) {
       satisfied.add('accounting_mappings');
     }
 
@@ -889,10 +893,20 @@ export class FiscalStatusService {
     };
   }
 
+  /**
+   * r5 H1 — the mappings step is complete when the merchant saved rows in
+   * this scope (as before) or when, without rows, every mapping key resolves
+   * to a real account of the entity's plan with the same decision the
+   * posting engine applies (`mappingCoverage`): the system defaults live in
+   * code (D4) and are not seeded, so a new organization with the Vendix PUC
+   * is complete without rows. Keys whose entries would go to «Partidas por
+   * Clasificar» are listed in `suspense_keys`.
+   */
   private async readAccountingMappings(
     client: any,
     organization_id: number,
     store_id: number | null,
+    accounting_entity_id: number | null,
   ): Promise<FiscalWizardPrefill['accounting_mappings']> {
     const mappings = await client.accounting_account_mappings.findMany({
       where: {
@@ -900,13 +914,39 @@ export class FiscalStatusService {
         store_id: store_id ?? null,
         is_active: true,
       },
-      select: { mapping_key: true },
+      select: {
+        mapping_key: true,
+        origin: true,
+        account: { select: { code: true } },
+      },
     });
+    const { suspense_keys } = await mappingCoverage(
+      client,
+      organization_id,
+      accounting_entity_id,
+      mappings
+        .filter((m: { account?: { code: string } | null }) => m.account?.code)
+        .map(
+          (m: {
+            mapping_key: string;
+            origin: string | null;
+            account: { code: string };
+          }) => ({
+            mapping_key: m.mapping_key,
+            code: m.account.code,
+            origin: m.origin === 'system' ? ('system' as const) : ('user' as const),
+          }),
+        ),
+    );
     return {
       total: mappings.length,
       mapped_keys: mappings.map(
         (mapping: { mapping_key: string }) => mapping.mapping_key,
       ),
+      suspense_keys,
+      complete:
+        mappings.length > 0 ||
+        (accounting_entity_id != null && suspense_keys.length === 0),
     };
   }
 

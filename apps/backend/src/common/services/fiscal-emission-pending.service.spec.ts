@@ -49,7 +49,7 @@ describe('FiscalEmissionPendingService', () => {
     puc: { exists: true },
     accounting_period: { id: 1, name: '2026' },
     default_taxes: { total_categories: 2 },
-    accounting_mappings: { total: 12 },
+    accounting_mappings: { total: 12, complete: true },
     payroll_config: { enabled: true, has_minimal: true },
   });
 

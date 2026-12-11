@@ -24,7 +24,6 @@ import {
   MappingSource,
 } from './account-mapping-resolver';
 import {
-  MatchableAccount,
   matchMeaning,
   namesMatch,
   SUSPENSE_ACCOUNT,
@@ -35,6 +34,19 @@ import {
   industryMappingProposal,
   pickPresetIndustry,
 } from '../../../../common/services/data/industry-account-presets.data';
+import {
+  decideManyInPlan,
+  loadPlanAccounts,
+  PLAN_ACCOUNT_SELECT,
+  PlanAccount,
+  toPlanAccountMap,
+} from './account-mapping-plan';
+
+export {
+  PLAN_ACCOUNT_SELECT,
+  toPlanAccountMap,
+} from './account-mapping-plan';
+export type { PlanAccount } from './account-mapping-plan';
 
 /**
  * Human label for the *event* half of a mapping key (everything before the
@@ -105,16 +117,6 @@ export interface ResolvedMapping extends Omit<ConfiguredMapping, 'account_code'>
   reason_text?: string;
 }
 
-export interface PlanAccount extends MatchableAccount {
-  id: number;
-  name: string;
-  account_type: string;
-  nature: string;
-  is_active: boolean;
-  accepts_entries: boolean;
-  accounting_entity_id: number | null;
-  parent_name: string | null;
-}
 
 /** Meaning of the suspense account «Partidas por Clasificar» (D7). */
 const SUSPENSE_MEANING = {
@@ -124,42 +126,6 @@ const SUSPENSE_MEANING = {
   nature: SUSPENSE_ACCOUNT.nature,
 };
 
-export const PLAN_ACCOUNT_SELECT = {
-  id: true,
-  code: true,
-  name: true,
-  account_type: true,
-  nature: true,
-  is_active: true,
-  accepts_entries: true,
-  accounting_entity_id: true,
-  parent: { select: { name: true } },
-} as const;
-
-/** Rows of PLAN_ACCOUNT_SELECT → by code, entity account preferred. */
-export function toPlanAccountMap(
-  rows: ReadonlyArray<{
-    id: number;
-    code: string;
-    name: string;
-    account_type: string;
-    nature: string;
-    is_active: boolean;
-    accepts_entries: boolean;
-    accounting_entity_id: number | null;
-    parent?: { name: string } | null;
-  }>,
-  accounting_entity_id: number | null,
-): Map<string, PlanAccount> {
-  const map = new Map<string, PlanAccount>();
-  for (const row of rows) {
-    const current = map.get(row.code);
-    if (current && current.accounting_entity_id === accounting_entity_id) continue;
-    const { parent, ...rest } = row;
-    map.set(row.code, { ...rest, parent_name: parent?.name ?? null });
-  }
-  return map;
-}
 
 const ACCOUNT_TYPE_LABELS: Record<string, string> = {
   asset: 'activo',
@@ -702,91 +668,35 @@ export class AccountMappingService {
    * Plan accounts (with parent name) by code list or 4-digit prefix. Entity
    * accounts win over legacy organization-wide ones with the same code.
    */
-  async loadPlanAccounts(
+  loadPlanAccounts(
     organization_id: number,
     accounting_entity_id: number | null,
     filter: { codes?: string[]; prefix?: string },
   ): Promise<Map<string, PlanAccount>> {
-    const rows = await this.prisma.withoutScope().chart_of_accounts.findMany({
-      where: {
-        organization_id,
-        ...(accounting_entity_id != null
-          ? {
-              OR: [
-                { accounting_entity_id },
-                { accounting_entity_id: null },
-              ],
-            }
-          : { accounting_entity_id: null }),
-        ...(filter.codes && { code: { in: filter.codes } }),
-        ...(filter.prefix && { code: { startsWith: filter.prefix } }),
-      },
-      select: PLAN_ACCOUNT_SELECT,
-      orderBy: { accounting_entity_id: 'desc' },
-    });
-    return toPlanAccountMap(rows, accounting_entity_id);
+    return loadPlanAccounts(
+      this.prisma.withoutScope(),
+      organization_id,
+      accounting_entity_id,
+      filter,
+    );
   }
 
   /**
    * The resolver decision for many (key, code, origin) at once against one
-   * plan: one query for the configured codes and, only when some system code
-   * does not match, one query for the equivalent candidates of their PUC
-   * accounts. Used by the Mapeos screen and the wizard proposal.
+   * plan (`decideManyInPlan` of `account-mapping-plan.ts`, also used by the
+   * fiscal status). Used by the Mapeos screen and the wizard proposal.
    */
-  async decideManyInPlan(
+  decideManyInPlan(
     organization_id: number,
     accounting_entity_id: number | null,
     items: ReadonlyArray<{ mapping_key: string; code: string; origin: MappingOrigin }>,
   ): Promise<{ plan: Map<string, PlanAccount>; decisions: MappingDecision<PlanAccount>[] }> {
-    if (accounting_entity_id == null) {
-      return {
-        plan: new Map(),
-        decisions: items.map((i) =>
-          decideMappingAccount({ ...i, account: null }) as MappingDecision<PlanAccount>,
-        ),
-      };
-    }
-    const plan = await this.loadPlanAccounts(organization_id, accounting_entity_id, {
-      codes: [...new Set(items.map((i) => i.code))],
-    });
-    const first = items.map(
-      (i) => decideMappingAccount({ ...i, account: plan.get(i.code) ?? null }),
+    return decideManyInPlan(
+      this.prisma.withoutScope(),
+      organization_id,
+      accounting_entity_id,
+      items,
     );
-    const prefixes = new Set<string>();
-    items.forEach((i, idx) => {
-      if (first[idx].status !== 'ok' && i.origin === 'system') {
-        const p = equivalentPrefix(i.mapping_key, i.code);
-        if (p) prefixes.add(p);
-      }
-    });
-    const by_prefix = new Map<string, PlanAccount[]>();
-    if (prefixes.size > 0) {
-      const rows = await this.prisma.withoutScope().chart_of_accounts.findMany({
-        where: {
-          organization_id,
-          OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
-          AND: [{ OR: [...prefixes].map((p) => ({ code: { startsWith: p } })) }],
-        },
-        select: PLAN_ACCOUNT_SELECT,
-        orderBy: { accounting_entity_id: 'desc' },
-      });
-      for (const account of toPlanAccountMap(rows, accounting_entity_id).values()) {
-        const p = account.code.slice(0, 4);
-        if (prefixes.has(p)) by_prefix.set(p, [...(by_prefix.get(p) ?? []), account]);
-      }
-    }
-    const decisions = items.map((i, idx) => {
-      if (first[idx].status === 'ok' || i.origin === 'user') {
-        return first[idx] as MappingDecision<PlanAccount>;
-      }
-      const p = equivalentPrefix(i.mapping_key, i.code);
-      return decideMappingAccount({
-        ...i,
-        account: plan.get(i.code) ?? null,
-        candidates: p ? by_prefix.get(p) ?? [] : [],
-      });
-    });
-    return { plan, decisions };
   }
 
   /**

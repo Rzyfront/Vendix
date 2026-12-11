@@ -135,8 +135,13 @@ export interface WizardPrefillDefaultTaxes {
 }
 
 export interface WizardPrefillAccountingMappings {
+  /** Rows saved in this scope. */
   total: number;
   mapped_keys: string[];
+  /** r5 H1 — concepts whose entries would go to Partidas por Clasificar. */
+  suspense_keys: string[];
+  /** r5 H1 — the backend's rule of the step (not a row count). */
+  complete: boolean;
 }
 
 export interface WizardPrefillInitialInventory {

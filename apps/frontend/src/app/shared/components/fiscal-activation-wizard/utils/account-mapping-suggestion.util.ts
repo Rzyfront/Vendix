@@ -124,3 +124,45 @@ export function changedMappingRows(
   }
   return rows;
 }
+
+/**
+ * r5 H1 — «Continuar» without changes. The step is complete when the backend
+ * says so (`prefill.accounting_mappings.complete`: rows saved, or every
+ * concept resolves to a real account of the plan, since the system defaults
+ * live in code and are not seeded), never by counting rows here.
+ * - inherited store view: it cannot save, so it only advances when complete;
+ * - own view: it advances, and says which entries still go to the suspense
+ *   account instead of claiming the step is configured.
+ */
+export type MappingsConfirmation =
+  | { kind: 'blocked'; message: string }
+  | { kind: 'advance'; variant: 'info' | 'warning'; message: string };
+
+export function mappingsStepConfirmation(input: {
+  complete: boolean;
+  inherited: boolean;
+  suspense_count: number;
+  /** `suspenseDestinationText` of the loaded rows («van a …»). */
+  suspense_destination: string;
+}): MappingsConfirmation {
+  if (input.complete) {
+    return {
+      kind: 'advance',
+      variant: 'info',
+      message: 'Este paso ya está configurado. Avanzando al siguiente paso.',
+    };
+  }
+  if (input.inherited) {
+    return {
+      kind: 'blocked',
+      message:
+        'La configuración fiscal heredada todavía no tiene una cuenta válida para cada concepto. Complétala en los mapeos de la organización.',
+    };
+  }
+  const count = Math.max(input.suspense_count, 1);
+  return {
+    kind: 'advance',
+    variant: 'warning',
+    message: `${count} concepto(s) siguen sin cuenta válida: sus asientos ${input.suspense_destination}. Puedes elegirlas luego en Contabilidad → Mapeos.`,
+  };
+}

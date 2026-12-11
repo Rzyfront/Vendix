@@ -31,6 +31,7 @@ import {
 } from '../../../../private/modules/store/accounting/components/shared/accounting-finder';
 import {
   changedMappingRows,
+  mappingsStepConfirmation,
   proposalSource,
   REQUIRES_CHOICE_LABEL,
   suggestionFromPayload,
@@ -618,6 +619,19 @@ export class FiscalAccountingMappingsStepComponent
     );
   }
 
+  /** r5 H1 — «Continuar» without changes, from the backend's step rule. */
+  private async confirmation(inherited: boolean) {
+    // Fresh: the PUC or another tab may have changed the plan meanwhile.
+    await this.service.loadPrefill(true).catch(() => undefined);
+    const prefill = this.service.prefill()?.accounting_mappings;
+    return mappingsStepConfirmation({
+      complete: Boolean(prefill?.complete),
+      inherited,
+      suspense_count: prefill?.suspense_keys?.length ?? 0,
+      suspense_destination: this.suspenseDestination(),
+    });
+  }
+
   /** True when the form differs from what was loaded. */
   private hasChanges(value: AccountMappingsValue): boolean {
     const initial = this.initial()?.mappings ?? {};
@@ -665,18 +679,15 @@ export class FiscalAccountingMappingsStepComponent
     this.submitting.set(true);
     this.localError.set(null);
     if (this.readOnlyForStore()) {
-      if (this.existingCount() === 0) {
-        this.localError.set(
-          'La configuración fiscal heredada todavía no tiene mapeos contables.',
-        );
+      // r5 H1 — inherited view: it cannot save, so it advances only when the
+      // backend says the step is complete (never by counting rows).
+      const confirmation = await this.confirmation(true);
+      if (confirmation.kind === 'blocked') {
+        this.localError.set(confirmation.message);
         this.submitting.set(false);
         return null;
       }
-      // The step is already configured (inherited from org-level config).
-      // Notify the user via toast and advance without re-saving.
-      this.toast.info(
-        'Este paso ya está configurado. Avanzando al siguiente paso.',
-      );
+      this.toast.info(confirmation.message);
       const ref = {
         count: this.existingCount(),
         inherited: true,
@@ -707,9 +718,14 @@ export class FiscalAccountingMappingsStepComponent
       (v) => v !== null && v !== undefined,
     ).length;
     if (!this.hasChanges(seeded)) {
-      this.toast.info(
-        'Este paso ya está configurado. Avanzando al siguiente paso.',
-      );
+      // r5 H1 — the toast says what the backend decided, not «configured»
+      // while some concept still goes to the suspense account.
+      const confirmation = await this.confirmation(false);
+      if (confirmation.kind === 'advance' && confirmation.variant === 'warning') {
+        this.toast.warning(confirmation.message);
+      } else {
+        this.toast.info(confirmation.message);
+      }
       const ref = {
         count: seededCount,
         completed_at: new Date().toISOString(),
