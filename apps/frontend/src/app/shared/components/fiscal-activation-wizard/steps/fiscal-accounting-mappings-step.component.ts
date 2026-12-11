@@ -240,7 +240,7 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
   { key: 'dispatch_route.closed.surplus', label: 'Cierre de ruta · Otros Ingresos (sobrante de ruta)' },
   { key: 'dispatch_route.closed.shortage_receivable', label: 'Cierre de ruta · Cuentas por Cobrar a Trabajadores (faltante de ruta, conductor)' },
   { key: 'cash_register.movement.cash', label: 'Movimiento de caja · Caja (movimiento manual)' },
-  { key: 'cash_register.movement.other', label: 'Movimiento de caja · Otros (movimiento manual caja)' },
+  { key: 'cash_register.movement.other', label: 'Movimiento de caja · Otros Deudores Varios (cuenta puente del movimiento manual de caja)' },
   { key: 'saas_refund.revenue', label: 'Reembolso suscripción SaaS · Devoluciones en Ventas (SaaS refund)' },
   { key: 'saas_refund.cash_bank', label: 'Reembolso suscripción SaaS · Bancos (reembolso SaaS)' },
   { key: 'saas_bad_debt.expense', label: 'Cartera incobrable SaaS · Gasto Incobrable SaaS' },
