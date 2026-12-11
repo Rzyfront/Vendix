@@ -1,6 +1,7 @@
 import { AutoEntryService } from './auto-entry.service';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../account-mappings/account-mapping.service';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../../../common/services/data/default-account-mappings.data';
+import { decideMappingAccount } from '../account-mappings/account-mapping-resolver';
 
 /**
  * C2/C6 — a practiced withholding no longer posts to a code fixed in source
@@ -356,5 +357,110 @@ describe('AutoEntryService.onWithholdingApplied · la cuenta del concepto respet
     await service.onWithholdingApplied(event('reteica', '236810'));
     expect(credit(create)).toMatchObject({ account_code: '236810' });
     expect(recordSkip).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * r7 H4 — Como contador de una entidad nueva con plan del Decreto 2650 (donde
+ * 236520 es «Comisiones»), quiero que la retención de un concepto de
+ * servicios cuya cuenta puso el SISTEMA (semilla, migración o «crear concepto»
+ * sin cuenta) no se contabilice en «Comisiones» en silencio: el motor la juzga
+ * por significado en el plan del asiento, igual que un mapeo de origen
+ * sistema. La cuenta que eligió el comercio se respeta.
+ */
+describe('AutoEntryService.onWithholdingApplied · cuenta del concepto puesta por el sistema (r7 H4)', () => {
+  const build = (account_origin: 'system' | 'user') => {
+    const chart_of_accounts = {
+      findFirst: jest.fn(async ({ where }: any) => ({ id: 1, code: where.code })),
+    };
+    const withholding_concepts = {
+      findFirst: jest.fn(async () => ({ applies_to: 'service', account_origin })),
+    };
+    const db = { chart_of_accounts, withholding_concepts };
+    const service = new AutoEntryService(
+      { ...db, withoutScope: () => db } as any,
+      {
+        resolveForPosting: jest.fn(async (_o: number, key: string) => {
+          const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
+          return code ? { account_code: code, source: 'default', origin: 'system' } : null;
+        }),
+      } as any,
+      { resolveAccountingEntityForFiscal: jest.fn() } as any,
+      {
+        isAreaEnabled: jest.fn().mockResolvedValue(true),
+        isSubflowEnabled: jest.fn().mockResolvedValue(true),
+      } as any,
+      { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+    );
+    jest.spyOn(service as any, 'entryAccountingEntityId').mockResolvedValue(10);
+    jest.spyOn(service as any, 'isPostableForEntry').mockResolvedValue(true);
+    const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
+    return { service, create };
+  };
+  const event = {
+    organization_id: 1,
+    store_id: 2,
+    invoice_id: 50,
+    base_amount: 1000000,
+    withholding_amount: 40000,
+    net_amount: 960000,
+    concept_name: 'Servicios',
+    supplier_name: 'Proveedor SAS',
+    withholding_breakdown: [
+      {
+        withholding_type: 'retefuente',
+        concept_code: 'RTE_SERV_GEN',
+        concept_id: 88,
+        rate: 0.04,
+        base: 1000000,
+        amount: 40000,
+        role: 'practiced',
+        account_role: 'withholding.practiced.retefuente_payable',
+        account_code: '236520',
+      },
+    ] as any,
+  };
+  const credit = (create: jest.SpyInstance) =>
+    (create.mock.calls[0][0] as any).lines
+      .filter(Boolean)
+      .find((l: any) => l.credit_amount === 40000);
+
+  it('origen sistema: la línea va con la clave de retefuente para que el motor la juzgue por significado', async () => {
+    const { service, create } = build('system');
+    await service.onWithholdingApplied(event);
+    expect(credit(create)).toMatchObject({
+      account_code: '236520',
+      mapping: { key: 'withholding.practiced.retefuente_payable', origin: 'system' },
+    });
+  });
+
+  it('en un plan 2650 la decisión del motor no usa «Comisiones»: usa la equivalente de Servicios', () => {
+    const parent_name = 'Retención en la fuente';
+    const account = (code: string, name: string) => ({
+      code,
+      name,
+      parent_name,
+      account_type: 'liability',
+      nature: 'credit',
+      is_active: true,
+      accepts_entries: true,
+    });
+    const decision = decideMappingAccount({
+      mapping_key: 'withholding.practiced.retefuente_payable',
+      code: '236520',
+      origin: 'system',
+      account: account('236520', 'Comisiones'),
+      candidates: [account('236520', 'Comisiones'), account('236525', 'Servicios')],
+    });
+    expect(decision.status).toBe('equivalent');
+    expect(decision.account?.code).toBe('236525');
+  });
+
+  it('origen usuario: la cuenta elegida por el comercio se usa tal cual (chequeo estructural)', async () => {
+    const { service, create } = build('user');
+    await service.onWithholdingApplied(event);
+    const line = credit(create);
+    expect(line).toMatchObject({ account_code: '236520' });
+    expect(line.mapping).toBeUndefined();
   });
 });

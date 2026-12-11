@@ -374,7 +374,8 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
 
   it('H5: updateConcept guarda una auxiliar 2365xx y vaciarla vuelve al mapeo', async () => {
     await inContext(() => service.updateConcept(9, { account_code: ' 236540 ' } as any));
-    expect(update).toHaveBeenLastCalledWith({ where: { id: 9 }, data: { account_code: '236540' } });
+    // r7 H4: a new account sent by the merchant is their choice.
+    expect(update).toHaveBeenLastCalledWith({ where: { id: 9 }, data: { account_code: '236540', account_origin: 'user' } });
     await inContext(() => service.updateConcept(9, { account_code: '' } as any));
     expect(update).toHaveBeenLastCalledWith({ where: { id: 9 }, data: { account_code: null } });
   });
@@ -402,7 +403,7 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
   it('r5 H3: un concepto reteica guarda 2368xx y rechaza 2365xx', async () => {
     conceptFindFirst.mockResolvedValue({ id: 9, withholding_type: 'reteica', account_code: null });
     await inContext(() => service.updateConcept(9, { account_code: '236805' } as any));
-    expect(update).toHaveBeenLastCalledWith({ where: { id: 9 }, data: { account_code: '236805' } });
+    expect(update).toHaveBeenLastCalledWith({ where: { id: 9 }, data: { account_code: '236805', account_origin: 'user' } });
     update.mockClear();
     const error: any = await inContext(() =>
       service.updateConcept(9, { account_code: '236540' } as any),
@@ -482,6 +483,61 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       conceptFindFirst.mockResolvedValueOnce(concept('236515'));
       await inContext(() => service.updateConcept(9, { name: 'Otro nombre' } as any));
       expect(update.mock.calls[0][0].data.account_code).toBeUndefined();
+    });
+  });
+
+  /**
+   * r7 H4 — Como contador, quiero que el sistema recuerde si la cuenta de un
+   * concepto la puso él o la elegí yo: la del sistema se vuelve a validar por
+   * significado cada vez que se contabiliza; la mía se respeta.
+   */
+  describe('r7 H4: origen de la cuenta del concepto', () => {
+    const concept = (account_code: string | null, account_origin: 'system' | 'user') => ({
+      id: 9,
+      applies_to: 'fees',
+      withholding_type: 'retefuente',
+      accounting_entity_id: 5,
+      account_code,
+      account_origin,
+    });
+
+    it('crear sin cuenta guarda la auxiliar del sistema con origen system', async () => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      await inContext(() =>
+        service.createConcept({ code: 'RF-O1', name: 'O', rate: 10, applies_to: 'fees' } as any),
+      );
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: '236515', account_origin: 'system' });
+    });
+
+    it('crear con una cuenta elegida guarda origen user', async () => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      await inContext(() =>
+        service.createConcept({ code: 'RF-O2', name: 'O', rate: 10, applies_to: 'fees', account_code: '236540' } as any),
+      );
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: '236540', account_origin: 'user' });
+    });
+
+    it('reenviar la misma cuenta (modal de edición) no la convierte en elección del comercio', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515', 'system'));
+      await inContext(() => service.updateConcept(9, { name: 'Otro', account_code: '236515' } as any));
+      expect(update.mock.calls[0][0].data.account_origin).toBeUndefined();
+    });
+
+    it('cambiar applies_to recalcula la cuenta del sistema y la deja con origen system', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515', 'system'));
+      await inContext(() => service.updateConcept(9, { applies_to: 'service' } as any));
+      expect(update.mock.calls[0][0].data).toMatchObject({ account_code: '236520', account_origin: 'system' });
+    });
+
+    it('cambiar applies_to no toca una cuenta con origen user aunque sea el número del sistema', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515', 'user'));
+      const result: any = await inContext(() => service.updateConcept(9, { applies_to: 'service' } as any));
+      expect(update.mock.calls[0][0].data.account_code).toBeUndefined();
+      expect(result.account_notice).toBeUndefined();
     });
   });
 

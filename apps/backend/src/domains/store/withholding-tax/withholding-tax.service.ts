@@ -120,6 +120,9 @@ export class WithholdingTaxService {
     // that auxiliary is not usable in this entity's chart.
     const withholding_type = dto.withholding_type || 'retefuente';
     let account_notice: string | undefined;
+    // r7 H4: who gave the account. A system account is validated by meaning
+    // every time it posts (the plan can change after today's check).
+    let account_origin: 'user' | 'system' = 'user';
     if (!account_code && withholding_type === 'retefuente') {
       const decided = await this.systemAccountForAppliesTo(
         context.organization_id!,
@@ -129,6 +132,7 @@ export class WithholdingTaxService {
       );
       account_code = decided.code;
       account_notice = decided.notice;
+      if (account_code) account_origin = 'system';
     }
 
     const created = await this.prisma.withholding_concepts.create({
@@ -143,6 +147,7 @@ export class WithholdingTaxService {
         supplier_type_filter: (dto.supplier_type_filter || 'any') as any,
         withholding_type: withholding_type as any,
         account_code,
+        account_origin,
         is_active: dto.is_active ?? true,
       },
     });
@@ -265,7 +270,9 @@ export class WithholdingTaxService {
       dto.applies_to !== undefined &&
       dto.applies_to !== current.applies_to &&
       effective_type === 'retefuente' &&
-      current.account_code
+      current.account_code &&
+      // r7 H4: an account the merchant chose is never recalculated.
+      (current as { account_origin?: string }).account_origin !== 'user'
     ) {
       const organization_id = RequestContextService.getContext()!.organization_id!;
       const accounting_entity_id =
@@ -300,6 +307,7 @@ export class WithholdingTaxService {
           rule,
         );
         data.account_code = decided.code;
+        data.account_origin = 'system';
         recalculated = true;
         account_notice =
           decided.notice ??
@@ -326,7 +334,14 @@ export class WithholdingTaxService {
           dto.withholding_type ?? current.withholding_type,
         ),
       );
-      if (dto.account_code !== undefined) data.account_code = checked;
+      if (dto.account_code !== undefined) {
+        data.account_code = checked;
+        // r7 H4: a different account sent by the merchant is their choice;
+        // the same account sent back by the edit modal keeps its origin.
+        if ((checked ?? null) !== (current.account_code ?? null)) {
+          data.account_origin = 'user';
+        }
+      }
     }
     if (dto.is_active !== undefined) data.is_active = dto.is_active;
 

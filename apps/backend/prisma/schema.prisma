@@ -11944,6 +11944,9 @@ model withholding_concepts {
   supplier_type_filter withholding_supplier_type_enum @default(any)
   withholding_type     withholding_type_enum          @default(retefuente)
   account_code         String?                        @db.VarChar(20)
+  /// r7 H4: 'system' when the system gave the account (validated by meaning
+  /// when posting), 'user' when the merchant chose it (respected).
+  account_origin       String                         @default("user") @db.VarChar(10)
   is_active            Boolean                        @default(true)
   created_at           DateTime?                      @default(now()) @db.Timestamp(6)
   updated_at           DateTime?                      @default(now()) @db.Timestamp(6)

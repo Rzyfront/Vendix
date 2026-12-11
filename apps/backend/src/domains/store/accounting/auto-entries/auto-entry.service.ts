@@ -10,6 +10,7 @@ import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interf
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import {
   MappingOrigin,
+  RETEFUENTE_PRACTICED_KEY,
   decideMappingAccount,
 } from '../account-mappings/account-mapping-resolver';
 import {
@@ -829,6 +830,36 @@ export class AutoEntryService {
       const override_allowed =
         item.role === 'practiced' || item.role === 'self';
       let account_code: string | null = null;
+
+      // r7 H4: an account the SYSTEM gave the concept (seed, migration or
+      // «crear concepto» without an account; `account_origin` 'system') is a
+      // number, not a choice: it is judged by meaning in the plan of THIS
+      // entry, like a mapping with origin 'system'. The line carries the
+      // system auxiliary of its `applies_to` and `postAutoEntry` uses it when
+      // it means that concept here, else its single equivalent, else the
+      // suspense account with a notice. An account the merchant chose
+      // (origin 'user') keeps the structural check below.
+      if (
+        override_allowed &&
+        item.account_code &&
+        item.withholding_type === 'retefuente'
+      ) {
+        const concept = await this.retefuenteConcept(
+          organization_id,
+          item.concept_id,
+        );
+        if (concept?.account_origin === 'system' && concept.system_code) {
+          out.push({
+            account_code: concept.system_code,
+            description: desc,
+            debit_amount: side === 'debit' ? amount : 0,
+            credit_amount: side === 'credit' ? amount : 0,
+            mapping: { key: RETEFUENTE_PRACTICED_KEY, origin: 'system' },
+          });
+          continue;
+        }
+      }
+
       if (override_allowed && item.account_code) {
         // C1/C6: the concept account must be an active AUXILIARY of the
         // entry's accounting entity (r3 H3) AND belong to the branch of its
@@ -932,16 +963,36 @@ export class AutoEntryService {
     organization_id: number,
     concept_id: number | undefined,
   ): Promise<string | null> {
+    return (
+      (await this.retefuenteConcept(organization_id, concept_id))
+        ?.system_code ?? null
+    );
+  }
+
+  /**
+   * r7 H4 — the concept row as the engine needs it: the system auxiliary of
+   * its `applies_to` and who gave its account (`account_origin`). Read from
+   * the row, never from the payload, so replays use the current origin.
+   */
+  private async retefuenteConcept(
+    organization_id: number,
+    concept_id: number | undefined,
+  ): Promise<{ system_code: string | null; account_origin: string } | null> {
     if (concept_id == null) return null;
     const concept = await this.prisma.withoutScope().withholding_concepts.findFirst({
       where: { id: concept_id, organization_id },
-      select: { applies_to: true },
+      select: { applies_to: true, account_origin: true },
     });
-    const applies_to = concept?.applies_to as
+    if (!concept) return null;
+    const applies_to = concept.applies_to as
       | keyof typeof RETEFUENTE_ACCOUNT_BY_APPLIES_TO
       | null
       | undefined;
-    return (applies_to && RETEFUENTE_ACCOUNT_BY_APPLIES_TO[applies_to]) || null;
+    return {
+      system_code:
+        (applies_to && RETEFUENTE_ACCOUNT_BY_APPLIES_TO[applies_to]) || null,
+      account_origin: concept.account_origin ?? 'user',
+    };
   }
 
   /**
