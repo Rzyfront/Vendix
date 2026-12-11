@@ -40,13 +40,20 @@ export type MappingSource = 'store' | 'organization' | 'default' | string;
  * seed and the migration to auxiliaries leave organisation rows on exactly
  * the system code (`is_system_default`, from backend `getMappings`) without
  * the merchant having chosen it, so those rows follow the default too and
- * receive the industry account. A row on any other code keeps its origin.
+ * receive the industry account. A row on any other code keeps its origin,
+ * and a row the merchant confirmed (origin 'user') is never proposed over.
  */
 export function proposalSource(row: {
   source?: MappingSource | null;
   is_system_default?: boolean | null;
   origin?: MappingOrigin | null;
 }): MappingSource {
+  // r7 H12: an account the merchant confirmed (origin 'user') is never
+  // replaced by the proposal, even when it is the system code (413505 kept
+  // on purpose by a restaurant).
+  if (row.origin === 'user') {
+    return row.source && row.source !== 'default' ? row.source : 'store';
+  }
   if (row.is_system_default === true || row.origin === 'system') return 'default';
   return row.source ?? 'default';
 }

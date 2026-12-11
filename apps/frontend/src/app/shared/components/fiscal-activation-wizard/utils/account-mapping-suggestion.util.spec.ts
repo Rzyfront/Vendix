@@ -92,6 +92,15 @@ describe('proposalSource (r6 H2)', () => {
     expect(proposalSource({})).toBe('default');
   });
 
+  // r7 H12: «Las cuentas que personalizaste no se cambian».
+  it('una fila que el comercio confirmó (origin user) no se propone aunque sea el código del sistema', () => {
+    expect(
+      proposalSource({ source: 'organization', is_system_default: true, origin: 'user' }),
+    ).toBe('organization');
+    expect(proposalSource({ source: 'default', is_system_default: true, origin: 'user' })).toBe('store');
+    expect(proposalSource({ source: 'store', is_system_default: true, origin: 'system' })).toBe('default');
+  });
+
   it('un restaurante con filas sembradas recibe 414010/614010 y su personalización se respeta', () => {
     const rows = [
       { mapping_key: 'invoice.validated.revenue', source: 'organization', is_system_default: true },
