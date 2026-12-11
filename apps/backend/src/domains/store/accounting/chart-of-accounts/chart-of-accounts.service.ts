@@ -468,8 +468,8 @@ export class ChartOfAccountsService {
       where: { organization_id },
       select: { mapping_key: true, account_id: true },
     });
-    const overridden = new Set(rows.map((r) => r.mapping_key));
-    const keys = new Set(
+    const overridden = new Set<string>(rows.map((r) => r.mapping_key));
+    const keys = new Set<string>(
       rows.filter((r) => r.account_id === account_id).map((r) => r.mapping_key),
     );
     for (const [key, def] of Object.entries(DEFAULT_ACCOUNT_MAPPINGS)) {
