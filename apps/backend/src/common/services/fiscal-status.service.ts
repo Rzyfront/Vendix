@@ -942,19 +942,17 @@ export class FiscalStatusService {
       client,
       organization_id,
       accounting_entity_id,
-      mappings
-        .filter((m: { account?: { code: string } | null }) => m.account?.code)
-        .map(
-          (m: {
-            mapping_key: string;
-            origin: string | null;
-            account: { code: string };
-          }) => ({
-            mapping_key: m.mapping_key,
-            code: m.account.code,
-            origin: m.origin === 'system' ? ('system' as const) : ('user' as const),
-          }),
-        ),
+      mappings.flatMap((m) =>
+        m.account?.code
+          ? [
+              {
+                mapping_key: m.mapping_key,
+                code: m.account.code,
+                origin: m.origin === 'system' ? ('system' as const) : ('user' as const),
+              },
+            ]
+          : [],
+      ),
     );
     return {
       total: mappings.length,
