@@ -1,4 +1,5 @@
 import { getColombiaPucAccounts } from './colombia-puc.data';
+import { DEFAULT_ACCOUNT_MAPPINGS, RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from './default-account-mappings.data';
 
 /**
  * r3 H4 — codes whose Vendix PUC name means ANOTHER concept in the Decreto
@@ -76,10 +77,64 @@ export function isVendixNumberedPlan(
 }
 
 /**
+ * S11 — a distinctive word (accent- and case-insensitive) of the Vendix PUC
+ * name of each parent under which an auxiliary of the defaults may be
+ * created in an existing plan. Same table as steps 1a/1b of
+ * 20270310085000_account_mapping_defaults_to_auxiliaries (pinned by
+ * system-account-meanings.migration.spec.ts). In the Decreto 2650, 2436 is
+ * «De vehículos automotores» and 4245 «Utilidad en venta de PPE»: no stem
+ * matches, so nothing is created under them.
+ */
+export const PUC_PARENT_NAME_STEMS: Readonly<Record<string, string>> = {
+  '3': 'patri', '13': 'deudo', '37': 'resul',
+  '1105': 'caja', '1110': 'banco', '1305': 'clien', '1320': 'vincu',
+  '1330': 'antic', '1355': 'contr', '1365': 'traba', '1380': 'deudo',
+  '1435': 'merca', '1520': 'maqui', '1592': 'depre', '2205': 'prove',
+  '2315': 'vincu', '2335': 'costo', '2355': 'accio', '2365': 'reten',
+  '2370': 'reten', '2380': 'acree', '2408': 'impue', '2412': 'indus',
+  '2436': 'impue', '2505': 'salar', '2510': 'conso', '2515': 'inter',
+  '2520': 'servi', '2525': 'conso', '2805': 'antic', '3105': 'suscr',
+  '3705': 'utili', '4120': 'manuf', '4135': 'comer', '4175': 'devol',
+  '4245': 'inver', '4250': 'utili', '4295': 'diver', '5105': 'perso',
+  '5135': 'servi', '5160': 'depre', '5195': 'diver', '5199': 'provi',
+  '5205': 'perso', '5295': 'diver', '5305': 'finan', '5310': 'perdi',
+  '5315': 'extra', '5395': 'diver', '6120': 'manuf', '6135': 'comer',
+  '7205': 'direc',
+};
+
+/** True when `name` carries the distinctive word of the Vendix parent `code`. */
+export function parentMeansVendix(code: string, name: string): boolean {
+  const stem = PUC_PARENT_NAME_STEMS[code];
+  return !!stem && plainName(name).includes(stem);
+}
+
+/**
+ * Codes a forced seed may create in a plan that does NOT follow the Vendix
+ * numbering (r8 H5): only the auxiliaries the system posts to by default
+ * (mapping defaults, retefuente by `applies_to`, labor retefuente), without
+ * the 2650 clash codes. Industry presets (413005, 417005, 614010…) and the
+ * rest of the Vendix catalog are not created there: their numbers mean
+ * other concepts in the 2650; the wizard and the engine resolve them by
+ * meaning (equivalent or «Partidas por Clasificar» with notice).
+ */
+export function foreignPlanSeedableCodes(): ReadonlySet<string> {
+  const codes = new Set<string>([
+    ...Object.values(DEFAULT_ACCOUNT_MAPPINGS).map((d) => d.code),
+    ...Object.values(RETEFUENTE_ACCOUNT_BY_APPLIES_TO),
+    '236505',
+  ]);
+  for (const code of DECRETO_2650_CLASH_CODES) codes.delete(code);
+  return codes;
+}
+
+/**
  * Codes of the Vendix PUC that a forced seed must NOT create in an existing
- * plan: clash codes when the plan is not Vendix-numbered, accounts whose
- * parent in the plan receives movements or is of another type, and the
- * descendants of any skipped account. Empty plan → nothing skipped.
+ * plan: accounts whose parent in the plan receives movements or is of
+ * another type, and the descendants of any skipped account. In a plan that
+ * does not follow the Vendix numbering (r8 H5, Rafael decision 10), also
+ * every code outside `foreignPlanSeedableCodes`, and any code whose parent
+ * is missing or does not carry the Vendix parent's distinctive word (same
+ * rule as the defaults migration). Empty plan → nothing skipped.
  */
 export function forcedSeedSkips(
   accounts: ReadonlyArray<{ code: string; account_type: string; parent_code?: string | null }>,
@@ -88,12 +143,19 @@ export function forcedSeedSkips(
   const skips = new Set<string>();
   if (plan.length === 0) return skips;
   const vendix = isVendixNumberedPlan(plan);
+  const seedable = vendix ? null : foreignPlanSeedableCodes();
   const by_code = new Map(plan.map((a) => [a.code, a]));
   for (const account of accounts) {
     if (by_code.has(account.code)) continue;
     const parent = account.parent_code ? by_code.get(account.parent_code) : undefined;
+    const foreignSkip =
+      !!seedable &&
+      (!seedable.has(account.code) ||
+        !account.parent_code ||
+        !parent ||
+        !parentMeansVendix(account.parent_code, parent.name));
     if (
-      (!vendix && DECRETO_2650_CLASH_CODES.includes(account.code)) ||
+      foreignSkip ||
       (account.parent_code && skips.has(account.parent_code)) ||
       (parent && (parent.accepts_entries || parent.account_type !== account.account_type))
     ) {

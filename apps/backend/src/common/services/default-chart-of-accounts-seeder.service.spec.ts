@@ -1,6 +1,10 @@
 import { DefaultChartOfAccountsSeederService } from './default-chart-of-accounts-seeder.service';
 import { getColombiaPucAccounts } from './data/colombia-puc.data';
-import { DECRETO_2650_CLASH_CODES, forcedSeedSkips } from './data/puc-2650-clashes.data';
+import {
+  DECRETO_2650_CLASH_CODES,
+  foreignPlanSeedableCodes,
+  forcedSeedSkips,
+} from './data/puc-2650-clashes.data';
 
 type PlanRow = { code: string; name?: string; accepts_entries?: boolean; account_type?: string };
 const puc = new Map(getColombiaPucAccounts().map((a) => [a.code, a]));
@@ -46,7 +50,8 @@ describe('DefaultChartOfAccountsSeederService · force solo crea faltantes (S13)
   };
 
   it('con force no actualiza ninguna cuenta existente y crea solo las que faltan', async () => {
-    const { service, chart_of_accounts } = build(['1', '11', '1105', '110505']);
+    // A plan seeded by Vendix (237025 carries its Vendix name).
+    const { service, chart_of_accounts } = build(['1', '11', '1105', '110505', '237025']);
     await service.seed({ organization_id: 1, force: true });
 
     expect(chart_of_accounts.update).not.toHaveBeenCalled();
@@ -54,10 +59,50 @@ describe('DefaultChartOfAccountsSeederService · force solo crea faltantes (S13)
     expect(created).not.toContain('110505');
     expect(created).not.toContain('1105');
     expect(created).toContain('289590');
-    // r3 H4: a plan without evidence of Vendix numbering gets none of the
-    // codes that mean another concept in the 2650.
-    expect(created).toHaveLength(getColombiaPucAccounts().length - 4 - DECRETO_2650_CLASH_CODES.length);
-    expect(created).not.toContain('237025');
+    expect(created).toHaveLength(getColombiaPucAccounts().length - 5);
+  });
+
+  it('r3 H4: un plan sin evidencia de numeración Vendix no recibe códigos con choque', async () => {
+    const { service, chart_of_accounts } = build(['1', '11', '1105', '110505']);
+    await service.seed({ organization_id: 1, force: true });
+    const created = chart_of_accounts.create.mock.calls.map((c: any) => c[0].data.code);
+    for (const code of DECRETO_2650_CLASH_CODES) expect(created).not.toContain(code);
+  });
+
+  /**
+   * r8 H5 — Como contador con un plan del Decreto 2650, quiero que «Sembrar
+   * PUC» con force no cree 243605 «Impuesto al Consumo» bajo mi 2436 «De
+   * vehículos automotores» ni 424505 bajo 4245 «Utilidad en venta de PPE»,
+   * ni códigos de Vendix que en mi plan significan otra cosa (417005,
+   * 614010, 236540…), para que el INC no se contabilice como impuesto de
+   * vehículos.
+   */
+  it('r8 H5: en un plan 2650 solo crea auxiliares del sistema bajo un padre que significa lo mismo', async () => {
+    const { service, chart_of_accounts } = build([
+      '2',
+      '24',
+      acc('2408', { name: 'Impuesto sobre las ventas por pagar' }),
+      acc('2436', { name: 'De vehículos automotores', account_type: 'liability' }),
+      acc('2365', { name: 'Retención en la fuente', account_type: 'liability' }),
+      '4',
+      '42',
+      acc('4245', { name: 'Utilidad en venta de propiedades, planta y equipo', account_type: 'revenue' }),
+      '41',
+      acc('4170', { name: 'Otras actividades de servicios comunitarios, sociales y personales', account_type: 'revenue' }),
+      '6',
+      '61',
+      acc('6140', { name: 'Hoteles y restaurantes', account_type: 'expense' }),
+    ]);
+    await service.seed({ organization_id: 1, force: true });
+    const created: string[] = chart_of_accounts.create.mock.calls.map((c: any) => c[0].data.code);
+    for (const code of ['243605', '424505', '417005', '614010', '236540', '237010', '2895', '289590']) {
+      expect({ code, created: created.includes(code) }).toEqual({ code, created: false });
+    }
+    // Auxiliaries of the defaults under a parent that means the same: yes.
+    expect(created).toEqual(expect.arrayContaining(['240802', '236515']));
+    // Nothing outside the system's own auxiliaries.
+    const allowed = foreignPlanSeedableCodes();
+    for (const code of created) expect({ code, ok: allowed.has(code) }).toEqual({ code, ok: true });
   });
 
   /**
@@ -87,6 +132,7 @@ describe('DefaultChartOfAccountsSeederService · force solo crea faltantes (S13)
 
   it('r3 H4: no cuelga cuentas de una auxiliar ni de un padre de otro tipo, ni sus descendientes', () => {
     const skips = forcedSeedSkips(getColombiaPucAccounts(), [
+      acc('237025'), // Vendix-numbered plan.
       acc('1105', { accepts_entries: true }),
       acc('2205', { account_type: 'asset' }),
     ]);

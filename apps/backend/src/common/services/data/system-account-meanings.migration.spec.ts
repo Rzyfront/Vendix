@@ -8,7 +8,7 @@ import {
   SALES_REVENUE_KEYS,
 } from './industry-account-presets.data';
 import { SUSPENSE_ACCOUNT, SYSTEM_ACCOUNT_MEANINGS } from './system-account-meanings.data';
-import { DECRETO_2650_CLASH_CODES } from './puc-2650-clashes.data';
+import { DECRETO_2650_CLASH_CODES, PUC_PARENT_NAME_STEMS } from './puc-2650-clashes.data';
 import { backfillMarksSystem } from '../../../../scripts/accounting-system-meaning-dry-run';
 
 /**
@@ -196,6 +196,13 @@ describe('migrations pinned to the meaning catalog', () => {
     // 4250 is «Utilidad en Venta de PPE» in the Vendix PUC and «Recuperaciones»
     // in the Decreto 2650: an imported plan does not get 425005 under it.
     expect(stems.get('4250')).toEqual(['utili']);
+  });
+
+  it('r8 H5: la siembra forzada usa la misma tabla de raíces de nombre del padre que la migración', () => {
+    const sql = read('20270310085000_account_mapping_defaults_to_auxiliaries');
+    const stems: Record<string, string> = {};
+    for (const m of sql.matchAll(/\('(\d+)', '([a-z]{4,5})'\)/g)) stems[m[1]] = m[2];
+    expect(PUC_PARENT_NAME_STEMS).toEqual(stems);
   });
 
   it('S11: every auxiliary the defaults migration creates has the Vendix PUC name, type, nature and parent', () => {
