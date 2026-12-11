@@ -472,10 +472,19 @@ export class AccountMappingService {
           ...(decision.status === 'equivalent' && { equivalent_of: code }),
         });
       } else {
+        // r6 H7: an account that means the concept but only exists in the
+        // organization's old plan (no accounting entity) cannot be saved for
+        // this accounting: say so instead of a generic «cannot be used».
+        const legacy =
+          decision.account && decision.status !== 'meaning_mismatch'
+            ? decision.account
+            : null;
         requires_choice.push({
           mapping_key,
           proposed_code: code,
-          reason_text: decision.reason_text ?? `la cuenta ${code} no se puede usar`,
+          reason_text: legacy
+            ? `la cuenta ${legacy.code} «${legacy.name}» está en el plan antiguo de la organización, no en el plan de esta contabilidad: créala o impórtala en este plan, o elige otra`
+            : (decision.reason_text ?? `la cuenta ${code} no se puede usar`),
         });
       }
     });

@@ -70,6 +70,17 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
     });
   });
 
+  it('r6 H7: una cuenta que coincide pero solo está en el plan antiguo de la organización explica por qué', async () => {
+    const { service, chart } = build(['retail']);
+    chart.find((a) => a.code === '519595').accounting_entity_id = null;
+    const result = await service.getIndustrySuggestions(1, 3);
+    expect(result.items.find((i) => i.mapping_key === 'expense.approved.expense')).toBeUndefined();
+    const choice = result.requires_choice.find((c) => c.mapping_key === 'expense.approved.expense');
+    expect(choice?.reason_text).toBe(
+      'la cuenta 519595 «Otros Gastos Diversos» está en el plan antiguo de la organización, no en el plan de esta contabilidad: créala o impórtala en este plan, o elige otra',
+    );
+  });
+
   it('S6: con una única equivalente del concepto en el plan, se propone la equivalente', async () => {
     const { service, chart } = build(['retail']);
     chart.find((a) => a.code === '510568').name = 'Aportes ARP';
