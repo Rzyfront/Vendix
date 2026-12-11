@@ -148,6 +148,16 @@ describe('migrations pinned to the meaning catalog', () => {
     expect(SYSTEM_ACCOUNT_MEANINGS[SUSPENSE_ACCOUNT.code].names[0]).toBe(SUSPENSE_ACCOUNT.name);
   });
 
+  // r5 H11 — 2895 y 289590 heredan is_active del padre, como en 085000.
+  it('r5 H11: 2895 y 289590 creadas heredan is_active de su padre', () => {
+    const sql = read('20270312090000_account_mapping_origin');
+    const inserts = sql.split('INSERT INTO chart_of_accounts').slice(1);
+    expect(inserts).toHaveLength(2);
+    for (const insert of inserts) {
+      expect(insert).toMatch(/p\.id, p\.level \+ 1, p\.is_active, (TRUE|FALSE),/);
+    }
+  });
+
   it('S11: every parent of a created account is checked by a distinctive word of its Vendix PUC name', () => {
     const sql = read('20270310085000_account_mapping_defaults_to_auxiliaries');
     const parents = new Set(
@@ -210,6 +220,14 @@ describe('migrations pinned to the meaning catalog', () => {
     expect(clash.map(([code]) => code)).toEqual([...DECRETO_2650_CLASH_CODES]);
     for (const [code, name] of clash) expect(name).toBe(puc.get(code)?.name);
     expect(sql).toContain('a.code NOT IN (SELECT vc.code FROM vendix_clash_names vc)');
+  });
+
+  // r5 H5 — 138005 es «Depositarios» y 531520 «Impuestos asumidos» en el 2650.
+  it('r5 H5: 138005 y 531520 están en la lista de choques 2650 (y en el paso 1b)', () => {
+    expect(DECRETO_2650_CLASH_CODES).toEqual(expect.arrayContaining(['138005', '531520']));
+    const sql = read('20270310085000_account_mapping_defaults_to_auxiliaries');
+    const clash = pairsOf(sql, 'vendix_clash_names').map(([code]) => code);
+    expect(clash).toEqual(expect.arrayContaining(['138005', '531520']));
   });
 
   /**

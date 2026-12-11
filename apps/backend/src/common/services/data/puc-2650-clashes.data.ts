@@ -9,12 +9,14 @@ import { getColombiaPucAccounts } from './colombia-puc.data';
  * meaning (single equivalent or «Partidas por Clasificar», with notice).
  *
  *   135510 / 135515 / 135517  2650: anticipo de ICA / retención en la fuente / IVA retenido
+ *   138005                    2650: depositarios (r5 H5)
  *   236520 / 236525           2650: comisiones / servicios
  *   237025 / 237030 / 237035  2650: embargos / libranzas / sindicatos
  *   251005                    2650: ley laboral anterior
  *   5105|5205|7205 68/69/70   2650: ARP / EPS / pensiones
  *   529505                    2650: comisiones
  *   531010                    2650: venta de cartera
+ *   531520                    2650: impuestos asumidos (r5 H5)
  *
  * Mirrored in 20270310085000_account_mapping_defaults_to_auxiliaries (step
  * 1b); pinned by system-account-meanings.migration.spec.ts.
@@ -23,6 +25,7 @@ export const DECRETO_2650_CLASH_CODES: readonly string[] = [
   '135510',
   '135515',
   '135517',
+  '138005',
   '236520',
   '236525',
   '237025',
@@ -37,6 +40,7 @@ export const DECRETO_2650_CLASH_CODES: readonly string[] = [
   '520570',
   '529505',
   '531010',
+  '531520',
   '720568',
   '720569',
   '720570',

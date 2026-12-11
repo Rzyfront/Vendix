@@ -60,9 +60,10 @@
 --   decides. Names are compared case- and accent-insensitively. Step 3 also
 --   leaves the row when its own key default exists under that grouping with
 --   a foreign name.
---   Decreto 2650 clashes (step 1b, review r3 H4): the 20 codes whose Vendix
---   name means another concept in the 2650 (DECRETO_2650_CLASH_CODES: 135510,
---   237025, 5105 68/69/70…) are created only in a chart that already follows
+--   Decreto 2650 clashes (step 1b, review r3 H4 and r5 H5): the 22 codes
+--   whose Vendix name means another concept in the 2650
+--   (DECRETO_2650_CLASH_CODES: 135510, 138005, 237025, 531520,
+--   5105 68/69/70…) are created only in a chart that already follows
 --   the Vendix numbering (one of them carries its Vendix name); elsewhere the
 --   engine resolves the concept by meaning (equivalent or suspense account,
 --   with notice). Dry-run on a copy of the local dev DB (r3): 384 accounts
@@ -167,6 +168,7 @@ WITH vendix_clash_names(code, name) AS (
      ('135510', 'Retención en la Fuente a Favor'),
      ('135515', 'IVA Retenido'),
      ('135517', 'ICA Retenido'),
+     ('138005', 'Deudores Varios'),
      ('236520', 'Servicios'),
      ('236525', 'Compras'),
      ('237025', 'Aportes Caja de Compensación'),
@@ -181,6 +183,7 @@ WITH vendix_clash_names(code, name) AS (
      ('520570', 'Aportes a ARL'),
      ('529505', 'Faltantes de Inventario'),
      ('531010', 'Venta de Propiedad, Planta y Equipo'),
+     ('531520', 'Indemnizaciones'),
      ('720568', 'Aportes a EPS'),
      ('720569', 'Aportes a Pensión'),
      ('720570', 'Aportes a ARL')

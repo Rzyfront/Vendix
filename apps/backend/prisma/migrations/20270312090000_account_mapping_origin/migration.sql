@@ -33,6 +33,12 @@
 --      alone (the engine picks 289580/289570 on demand).
 --   3. CHECK origin IN ('user', 'system') added NOT VALID (validated by
 --      20270312100100_account_mapping_origin_check_validate); no row change.
+-- Lock (r5 H11): step 1 runs ADD COLUMN and the backfill UPDATE in the same
+--   transaction, so the ACCESS EXCLUSIVE lock lasts the whole UPDATE (one
+--   hash-join pass, at most one row per organization/store and key). Before
+--   the deploy run `SELECT count(*) FROM accounting_account_mappings;` on prod
+--   (read-only); above ~100k rows deploy off-peak. lock_timeout only bounds
+--   the wait to take the lock.
 -- Destructive operations: none. FK/cascade risk: none.
 -- Idempotency: ADD COLUMN guarded by information_schema; INSERTs guarded by
 --   NOT EXISTS on (organization, entity IS NOT DISTINCT FROM, code) and by
@@ -697,7 +703,8 @@ INSERT INTO chart_of_accounts
    parent_id, level, is_active, accepts_entries, created_at, updated_at)
 SELECT p.organization_id, p.accounting_entity_id, '2895', 'Diversos',
        'liability'::account_type_enum, 'credit'::account_nature_enum,
-       p.id, p.level + 1, TRUE, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+       -- r5 H11: inherits is_active from 28, as 20270310085000 does.
+       p.id, p.level + 1, p.is_active, FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM chart_of_accounts p
 WHERE p.code = '28'
   AND p.accepts_entries = FALSE
@@ -719,7 +726,9 @@ INSERT INTO chart_of_accounts
    parent_id, level, is_active, accepts_entries, created_at, updated_at)
 SELECT p.organization_id, p.accounting_entity_id, '289590', 'Partidas por Clasificar',
        'liability'::account_type_enum, 'credit'::account_nature_enum,
-       p.id, p.level + 1, TRUE, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+       -- r5 H11: inherits is_active from 2895 (no active leaf under an
+       -- inactive parent); the engine then creates it on demand if needed.
+       p.id, p.level + 1, p.is_active, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM chart_of_accounts p
 WHERE p.code = '2895'
   AND p.accepts_entries = FALSE
