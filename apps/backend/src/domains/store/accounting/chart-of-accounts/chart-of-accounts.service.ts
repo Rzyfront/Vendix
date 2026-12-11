@@ -538,12 +538,19 @@ export class ChartOfAccountsService {
     code: string,
     account_id: number,
   ): Promise<string | null> {
-    const organization_id = this.getContext().organization_id!;
+    const { organization_id, store_id } = this.getContext();
     const rows = await this.prisma.accounting_account_mappings.findMany({
-      where: { organization_id },
-      select: { mapping_key: true, account_id: true },
+      where: { organization_id: organization_id! },
+      select: { mapping_key: true, account_id: true, store_id: true },
     });
-    const overridden = new Set<string>(rows.map((r) => r.mapping_key));
+    // r4 H7: a default stays in use unless the organization row or the
+    // current store's row overrides it; another store's override does not
+    // shield this store (in the organization view, only organization rows).
+    const overridden = new Set<string>(
+      rows
+        .filter((r) => r.store_id == null || (store_id != null && r.store_id === store_id))
+        .map((r) => r.mapping_key),
+    );
     const keys = new Set<string>(
       rows.filter((r) => r.account_id === account_id).map((r) => r.mapping_key),
     );
@@ -562,7 +569,8 @@ export class ChartOfAccountsService {
         `La cuenta ${code} la usan ${keys.size === 1 ? 'este concepto' : 'estos conceptos'}: ${shown}${more}. ` +
           `Si cambió su significado, revisa Contabilidad → Configuración → Mapeos: ` +
           `una cuenta del sistema que ya no corresponde se reemplaza por su equivalente ` +
-          `o los asientos van a Partidas por Clasificar (289590).`,
+          `si tu plan tiene una; si no, los asientos van a la cuenta transitoria de ` +
+          `Partidas por Clasificar (o quedan pendientes si el plan no tiene dónde crearla).`,
       );
     }
     if (entities.length > 0) {

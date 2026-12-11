@@ -1,5 +1,6 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ChartOfAccountsService } from './chart-of-accounts.service';
+import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import { natureForAccount } from './dto/create-account.dto';
 import { getColombiaPucAccounts } from '../../../../common/services/data/colombia-puc.data';
 
@@ -160,7 +161,8 @@ describe('ChartOfAccountsService · aviso al editar una cuenta usada por un conc
     const result: any = await run(() => service.update(10, { name: 'Caja menor' } as any));
     expect(prisma.chart_of_accounts.update).toHaveBeenCalled();
     expect(result.mapping_notice).toContain('La cuenta 110505 la usan estos conceptos:');
-    expect(result.mapping_notice).toContain('Partidas por Clasificar (289590)');
+    expect(result.mapping_notice).toContain('Partidas por Clasificar');
+    expect(result.mapping_notice).not.toContain('289590');
     expect(result.mapping_notice).not.toContain('parent_code');
   });
 
@@ -203,6 +205,26 @@ describe('ChartOfAccountsService · aviso al editar una cuenta usada por un conc
     ]);
     const result: any = await run(() => service.update(10, { name: 'Caja POS' } as any));
     expect(result.mapping_notice).toContain('La cuenta 110595 la usan este concepto:');
+  });
+
+  /**
+   * r4 H7 — Como contador de una tienda, si renombro la caja general, el aviso
+   * incluye los conceptos que mi tienda sigue tomando del sistema aunque otra
+   * tienda de la organización los haya personalizado.
+   */
+  it('r4 H7: la personalización de otra tienda no quita el concepto del aviso; la de la tienda actual o la organización sí', async () => {
+    // The notice shows five labels and «y N más»: compare the total.
+    const total = Object.values(DEFAULT_ACCOUNT_MAPPINGS).filter((d) => d.code === '110505').length;
+    const notice = async (store_id: number | null) => {
+      const { service } = build([caja], [
+        { mapping_key: 'payment.received.cash', account_id: 77, store_id },
+      ]);
+      const result: any = await run(() => service.update(10, { name: 'Caja menor' } as any));
+      return (result.mapping_notice ?? '') as string;
+    };
+    expect(await notice(71)).toContain(`y ${total - 5} más`);
+    expect(await notice(70)).toContain(`y ${total - 6} más`);
+    expect(await notice(null)).toContain(`y ${total - 6} más`);
   });
 });
 
