@@ -1,3 +1,5 @@
+import { InjectionToken } from '@angular/core';
+
 const VENDIX_ORIGIN = 'https://vendix.online';
 const ORGANIZATION_ID = `${VENDIX_ORIGIN}/#organization`;
 const WEBSITE_ID = `${VENDIX_ORIGIN}/#website`;
@@ -49,9 +51,24 @@ const VENDIX_CONTACT_POINT = {
 };
 
 /**
- * JSON-LD (schema.org) de Vendix para la landing. Solo se inyecta en el
- * navegador desde VendixLandingComponent: index.html y el prerender se sirven
- * también a los storefronts de los tenants, así que no puede ir en estático.
+ * Activa el JSON-LD también en el render de servidor. Solo lo provee la entrada
+ * de build de la portada (main.marketing-preview.server.ts), cuyo HTML se sirve
+ * únicamente en vendix.online/ (spa-rewrite.js → /marketing/index.html). Así el
+ * HTML que lee Google ya trae Organization y sameAs sin esperar al JavaScript
+ * (consulta de marca «vendix»). El prerender neutro de main.server.ts no lo
+ * provee, porque ese HTML también se sirve a las tiendas de los tenants.
+ */
+export const VENDIX_JSONLD_IN_SERVER_RENDER = new InjectionToken<boolean>(
+  'VENDIX_JSONLD_IN_SERVER_RENDER',
+  { providedIn: 'root', factory: () => false },
+);
+
+/**
+ * JSON-LD (schema.org) de Vendix para la landing. Lo inyecta
+ * VendixLandingComponent en el navegador y, solo en el prerender de la portada
+ * comercial, también en el servidor (VENDIX_JSONLD_IN_SERVER_RENDER). Nunca va
+ * en el index.html compartido ni en el prerender neutro: esos se sirven también
+ * a los storefronts de los tenants.
  *
  * Reglas (SEO-TECH-10): solo datos verificables de Vendix (lo que muestra la
  * página y lo publicado en su Perfil de Negocio de Google, como la sede en
