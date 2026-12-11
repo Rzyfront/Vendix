@@ -1355,6 +1355,43 @@ describe('ProductsService', () => {
     );
   });
 
+  // r5 H2 — el formulario de producto reenvía siempre account_code (y el de
+  // cada variante). Al editar, los códigos ya guardados en el producto y sus
+  // variantes no se vuelven a juzgar: un producto con una cuenta anterior a la
+  // regla de ingreso se puede editar en precio o stock.
+  describe('subcuenta PUC al editar (r5 H2)', () => {
+    it('pasa los códigos guardados del producto y sus variantes como already_stored', async () => {
+      mockAutoEntryService.validateProductAccountCodes.mockClear();
+      mockPrismaService.product_variants.findMany.mockResolvedValueOnce([
+        { account_code: '425050' },
+        { account_code: null },
+      ]);
+      await (service as any).assertAccountCodesArePostable(
+        { account_code: '110505', variants: [{ account_code: '425050' }] },
+        { id: 9, account_code: '110505' },
+      );
+      expect(mockPrismaService.product_variants.findMany).toHaveBeenCalledWith({
+        where: { product_id: 9 },
+        select: { account_code: true },
+      });
+      expect(mockAutoEntryService.validateProductAccountCodes).toHaveBeenCalledWith(
+        1,
+        ['110505', '425050'],
+        { already_stored: ['110505', '425050', null] },
+      );
+    });
+
+    it('al crear no hay códigos guardados: se juzga todo, como antes', async () => {
+      mockAutoEntryService.validateProductAccountCodes.mockClear();
+      await (service as any).assertAccountCodesArePostable({ account_code: '413505' });
+      expect(mockAutoEntryService.validateProductAccountCodes).toHaveBeenCalledWith(
+        1,
+        ['413505'],
+        { already_stored: [] },
+      );
+    });
+  });
+
   describe('findAll', () => {
     const query: ProductQueryDto = {
       page: 1,

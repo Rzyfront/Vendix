@@ -957,13 +957,24 @@ export class AutoEntryService {
    *
    * El ORDEN del reporte es el de entrada, para que el mensaje señale siempre el
    * primer código que el usuario escribió mal y no uno arbitrario del `Set`.
+   *
+   * r5 H2 — `already_stored`: códigos que el registro editado (producto o sus
+   * variantes) ya tiene guardados. No se vuelven a juzgar: el formulario
+   * reenvía siempre `account_code`, y un producto con una cuenta anterior a
+   * esta regla (p. ej. fuera de 41/42) debe poder editarse en precio o stock.
+   * Solo se exige la regla a quien escribe un código nuevo.
    */
   async validateProductAccountCodes(
     organization_id: number,
     codes: ReadonlyArray<string | null | undefined>,
+    opts: { already_stored?: ReadonlyArray<string | null | undefined> } = {},
   ): Promise<void> {
     const wanted: string[] = [];
-    const seen = new Set<string>();
+    const seen = new Set<string>(
+      (opts.already_stored ?? [])
+        .map((c) => (c ?? '').trim())
+        .filter((c) => c !== ''),
+    );
     for (const raw of codes) {
       const trimmed = (raw ?? '').trim();
       if (!trimmed || seen.has(trimmed)) continue;

@@ -403,10 +403,18 @@ export class ProductsService {
    * responsabilidad del guard/ALS, y fallar aquí convertiría un contexto
    * incompleto en un error de "cuenta contable" que no le dice nada al usuario.
    */
-  private async assertAccountCodesArePostable(payload: {
-    account_code?: string | null;
-    variants?: Array<{ account_code?: string | null } | undefined> | null;
-  }): Promise<void> {
+  private async assertAccountCodesArePostable(
+    payload: {
+      account_code?: string | null;
+      variants?: Array<{ account_code?: string | null } | undefined> | null;
+    },
+    /**
+     * r5 H2 — al editar, el producto guardado: sus códigos (y los de sus
+     * variantes) no se vuelven a juzgar. El formulario reenvía siempre
+     * `account_code`, así que la regla solo aplica a un código que cambia.
+     */
+    existing?: { id: number; account_code?: string | null },
+  ): Promise<void> {
     const organization_id = RequestContextService.getOrganizationId();
     if (!organization_id) return;
 
@@ -421,9 +429,22 @@ export class ProductsService {
     }
     if (codes.length === 0) return;
 
+    const already_stored: Array<string | null | undefined> = [];
+    if (existing) {
+      already_stored.push(existing.account_code);
+      if ((payload.variants ?? []).some((v) => v?.account_code)) {
+        const stored_variants = await this.prisma.product_variants.findMany({
+          where: { product_id: existing.id },
+          select: { account_code: true },
+        });
+        already_stored.push(...stored_variants.map((v) => v.account_code));
+      }
+    }
+
     await this.autoEntryService.validateProductAccountCodes(
       organization_id,
       codes,
+      { already_stored },
     );
   }
 
@@ -4828,7 +4849,9 @@ export class ProductsService {
       // `account_code` histórico quedó inválido (cuenta borrada o desactivada
       // después) se sigue pudiendo editar en precio, nombre o stock; sólo se le
       // exige una cuenta contabilizable a quien la está escribiendo ahora.
-      await this.assertAccountCodesArePostable(sanitizedDto);
+      // r5 H2: el formulario reenvía siempre el código; el ya guardado no se
+      // vuelve a juzgar.
+      await this.assertAccountCodesArePostable(sanitizedDto, existingProduct);
 
       sanitizedDto = await this.applyProductionSite(
         sanitizedDto,

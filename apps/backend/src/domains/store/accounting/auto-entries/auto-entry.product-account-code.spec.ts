@@ -50,4 +50,23 @@ describe('AutoEntryService.validateProductAccountCodes — regla de ingreso (S9)
     await expect(service.validateProductAccountCodes(1, ['', null, undefined])).resolves.toBeUndefined();
     expect(prisma.chart_of_accounts.findMany).not.toHaveBeenCalled();
   });
+
+  // r5 H2 — el formulario reenvía siempre account_code: un producto con una
+  // cuenta anterior a la regla (p. ej. 110505) debe poder editarse en precio o
+  // stock. Solo se juzga un código que cambia.
+  it('no vuelve a juzgar el código ya guardado en el registro editado', async () => {
+    const { service, prisma } = build([row('110505', 'Caja general')]);
+    await expect(
+      service.validateProductAccountCodes(1, ['110505'], { already_stored: ['110505'] }),
+    ).resolves.toBeUndefined();
+    expect(prisma.chart_of_accounts.findMany).not.toHaveBeenCalled();
+  });
+
+  it('un código nuevo distinto del guardado sí se juzga', async () => {
+    const { service } = build([row('110510', 'Caja menor')]);
+    const error: any = await service
+      .validateProductAccountCodes(1, ['110510'], { already_stored: ['110505'] })
+      .catch((e) => e);
+    expect(error.errorCode).toBe('PROD_ACCOUNT_CODE_TYPE_001');
+  });
 });
