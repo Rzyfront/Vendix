@@ -1,0 +1,85 @@
+-- =====================================================
+-- Retención en la fuente: cada concepto sembrado en su auxiliar de 2365
+-- =====================================================
+-- DATA IMPACT:
+-- Tables affected:
+--   withholding_concepts  UPDATE account_code only (no INSERT, no DELETE).
+--   accounting_entries / accounting_entry_lines / withholding_calculations:
+--   NOT touched (posted history stays exactly as it is).
+-- Expected row changes:
+--   Seeded retefuente concepts (RTE_COMPRAS, RTE_SERV_GEN, RTE_SERV_DEC,
+--   RTE_HONOR, RTE_HONOR_PN, RTE_ARREND, RTE_OTROS) that still have NO
+--   account (account_code IS NULL) get the 2365 auxiliary of their
+--   `applies_to`, the same map as RETEFUENTE_ACCOUNT_BY_APPLIES_TO
+--   (default-account-mappings.data.ts):
+--     purchase -> 236525 Compras, service -> 236520 Servicios,
+--     fees -> 236515 Honorarios, rent -> 236530 Arrendamientos,
+--     other -> 236570 Otras Retenciones.
+--   At most 7 rows per organization (and per accounting entity when the
+--   organization has entity-level copies of the seeded concepts).
+--   Concepts with an account set by the merchant, RTE_SALARIOS (already on
+--   236505), concepts created by the merchant with other codes, and ReteIVA /
+--   ReteICA concepts are never touched.
+-- Name guard: the auxiliary must exist, active and accepting movements, in
+--   the chart the concept posts against (its own accounting entity or the
+--   legacy rows without entity; for a concept without entity, any chart of
+--   its organization), and EVERY account with that code in that scope must
+--   carry the expected name (accent and case insensitive). Charts imported
+--   from Decreto 2650 (236520 Comisiones, 236525 Servicios...) therefore keep
+--   the concept without account, so it still falls to the editable mapping
+--   withholding.practiced.retefuente_payable.
+-- Destructive operations: none.
+-- FK/cascade risk: none (account_code is a plain VARCHAR, no FK).
+-- Idempotency: only rows with account_code IS NULL are updated; a second run
+--   finds them already set and changes nothing.
+-- Approval: decision of Rafael for review r9 H1 (PR #1836).
+
+WITH expected(applies_to, code, name) AS (
+  VALUES
+    ('purchase', '236525', 'Compras'),
+    ('service', '236520', 'Servicios'),
+    ('fees', '236515', 'Honorarios'),
+    ('rent', '236530', 'Arrendamientos'),
+    ('other', '236570', 'Otras Retenciones')
+), targets AS (
+  SELECT c.id, e.code
+  FROM withholding_concepts c
+  JOIN expected e ON e.applies_to = c.applies_to::text
+  WHERE c.account_code IS NULL
+    AND c.withholding_type = 'retefuente'
+    AND c.code IN (
+      'RTE_COMPRAS', 'RTE_SERV_GEN', 'RTE_SERV_DEC', 'RTE_HONOR',
+      'RTE_HONOR_PN', 'RTE_ARREND', 'RTE_OTROS'
+    )
+    -- The auxiliary exists and is postable in the concept's chart.
+    AND EXISTS (
+      SELECT 1 FROM chart_of_accounts a
+      WHERE a.organization_id = c.organization_id
+        AND a.code = e.code
+        AND a.is_active = TRUE
+        AND a.accepts_entries = TRUE
+        AND (
+          c.accounting_entity_id IS NULL
+          OR a.accounting_entity_id = c.accounting_entity_id
+          OR a.accounting_entity_id IS NULL
+        )
+    )
+    -- No account with that code in the same scope means something else.
+    AND NOT EXISTS (
+      SELECT 1 FROM chart_of_accounts a
+      WHERE a.organization_id = c.organization_id
+        AND a.code = e.code
+        AND (
+          c.accounting_entity_id IS NULL
+          OR a.accounting_entity_id = c.accounting_entity_id
+          OR a.accounting_entity_id IS NULL
+        )
+        AND lower(translate(btrim(a.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+            <> lower(translate(btrim(e.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+    )
+)
+UPDATE withholding_concepts w
+SET account_code = t.code, updated_at = CURRENT_TIMESTAMP
+FROM targets t
+WHERE w.id = t.id
+  AND w.account_code IS NULL;

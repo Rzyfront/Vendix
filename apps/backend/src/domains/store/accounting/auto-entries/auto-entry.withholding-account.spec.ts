@@ -1,5 +1,6 @@
 import { AutoEntryService } from './auto-entry.service';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../account-mappings/account-mapping.service';
+import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../../../common/services/data/default-account-mappings.data';
 
 /**
  * C2/C6 — a practiced withholding no longer posts to a code fixed in source
@@ -8,7 +9,7 @@ import { DEFAULT_ACCOUNT_MAPPINGS } from '../account-mappings/account-mapping.se
  * `withholding.practiced.<tipo>_payable`. The entry always balances.
  */
 describe('AutoEntryService.onWithholdingApplied · cuenta de la retención (C2)', () => {
-  const POSTABLE = new Set(['236515', '519595', '220505', '236525']);
+  const POSTABLE = new Set(['236515', '236520', '236530', '519595', '220505', '236525']);
 
   const build = () => {
     const chart_of_accounts = {
@@ -77,6 +78,34 @@ describe('AutoEntryService.onWithholdingApplied · cuenta de la retención (C2)'
     const { service, create } = build();
     await service.onWithholdingApplied(event('2365'));
     expect(lines(create)[1]).toMatchObject({ account_code: '236525', credit_amount: 25000 });
+  });
+
+  // r9 H1: the seeded concepts carry the 2365 auxiliary of their applies_to
+  // (seed, migration 20270311090000 and createConcept share the same map),
+  // so honorarios / servicios / arrendamientos no longer land in 236525.
+  it.each([
+    ['RTE_HONOR', 'fees', '236515'],
+    ['RTE_SERV_GEN', 'service', '236520'],
+    ['RTE_ARREND', 'rent', '236530'],
+    ['RTE_COMPRAS', 'purchase', '236525'],
+  ] as const)('%s (%s) acredita %s', async (concept_code, applies_to, expected) => {
+    const { service, create } = build();
+    const e = event(RETEFUENTE_ACCOUNT_BY_APPLIES_TO[applies_to]);
+    (e.withholding_breakdown[0] as any).concept_code = concept_code;
+    await service.onWithholdingApplied(e);
+    const l = lines(create);
+    expect(l[1]).toMatchObject({ account_code: expected, credit_amount: 25000 });
+    expect(l.map((x: any) => x.account_code)).not.toContain(
+      expected === '236525' ? '2365' : '236525',
+    );
+  });
+
+  it('un concepto de honorarios con cuenta personalizada (236520) se respeta', async () => {
+    const { service, create } = build();
+    const e = event('236520');
+    (e.withholding_breakdown[0] as any).concept_code = 'RTE_HONOR';
+    await service.onWithholdingApplied(e);
+    expect(lines(create)[1]).toMatchObject({ account_code: '236520', credit_amount: 25000 });
   });
 
   it('sin cuenta en el concepto usa el mapeo; el asiento cuadra', async () => {

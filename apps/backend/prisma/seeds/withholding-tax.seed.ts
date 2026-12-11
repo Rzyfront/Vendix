@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { getPrismaClient } from './shared/client';
+import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../src/common/services/data/default-account-mappings.data';
 
 /**
  * Withholding Tax (Retención en la Fuente) Seed
@@ -142,8 +143,21 @@ export async function seedWithholdingTax(
         accounting_entity_id: null,
         code: concept.code,
       },
-      select: { id: true },
+      select: { id: true, account_code: true },
     });
+
+    // Each retefuente concept credits its own auxiliary of 2365 by
+    // `applies_to` (honorarios 236515, servicios 236520, arrendamientos
+    // 236530...), never the generic "Compras" one. An explicit account
+    // (RTE_SALARIOS -> 236505) wins. A re-run never overwrites an account the
+    // merchant already set on an existing concept.
+    const default_account_code =
+      concept.account_code ??
+      ((concept.withholding_type ?? 'retefuente') === 'retefuente'
+        ? RETEFUENTE_ACCOUNT_BY_APPLIES_TO[concept.applies_to]
+        : undefined);
+    const account_code =
+      existing && existing.account_code ? undefined : default_account_code;
 
     const data = {
       name: concept.name,
@@ -154,7 +168,7 @@ export async function seedWithholdingTax(
       ...(concept.withholding_type
         ? { withholding_type: concept.withholding_type }
         : {}),
-      ...(concept.account_code ? { account_code: concept.account_code } : {}),
+      ...(account_code ? { account_code } : {}),
       is_active: true,
     };
 

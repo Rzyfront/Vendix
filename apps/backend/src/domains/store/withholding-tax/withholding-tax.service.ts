@@ -31,8 +31,10 @@ import { deriveCounterpartyType } from './withholding-classification.util';
 import { scaleBreakdownToTotal } from 'src/common/interfaces/tax-breakdown.interface';
 import {
   assertEntityAccountCode,
+  resolveEntityAccountCode,
   withholdingConceptAccountRule,
 } from '../accounting/shared/entity-account-code';
+import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from 'src/common/services/data/default-account-mappings.data';
 
 @Injectable()
 export class WithholdingTaxService {
@@ -88,12 +90,30 @@ export class WithholdingTaxService {
     // H5: an active auxiliary of the withholder's liability, never a grouping
     // account. r5 H3: the branch must match the concept's type
     // (retefuente 2365, reteiva 2367, reteica 2368).
-    const account_code = await assertEntityAccountCode(
+    const account_rule = withholdingConceptAccountRule(dto.withholding_type);
+    let account_code = await assertEntityAccountCode(
       this.prisma,
       context.organization_id!,
       dto.account_code,
-      withholdingConceptAccountRule(dto.withholding_type),
+      account_rule,
     );
+    // r9 H1: a retefuente concept saved without an account takes the 2365
+    // auxiliary of its `applies_to` (honorarios 236515, servicios 236520,
+    // arrendamientos 236530...), editable later. Left empty (→ mapping) when
+    // that auxiliary is not usable in this entity's chart.
+    const withholding_type = dto.withholding_type || 'retefuente';
+    if (!account_code && withholding_type === 'retefuente') {
+      const default_code =
+        RETEFUENTE_ACCOUNT_BY_APPLIES_TO[
+          dto.applies_to as keyof typeof RETEFUENTE_ACCOUNT_BY_APPLIES_TO
+        ];
+      account_code = await resolveEntityAccountCode(
+        this.prisma,
+        context.organization_id!,
+        default_code,
+        account_rule,
+      );
+    }
 
     return this.prisma.withholding_concepts.create({
       data: {
@@ -105,7 +125,7 @@ export class WithholdingTaxService {
         min_uvt_threshold: new Prisma.Decimal(dto.min_uvt_threshold || 0),
         applies_to: dto.applies_to as any,
         supplier_type_filter: (dto.supplier_type_filter || 'any') as any,
-        withholding_type: (dto.withholding_type || 'retefuente') as any,
+        withholding_type: withholding_type as any,
         account_code,
         is_active: dto.is_active ?? true,
       },

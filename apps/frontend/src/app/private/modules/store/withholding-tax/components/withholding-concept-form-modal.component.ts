@@ -137,7 +137,7 @@ interface ConceptFormControls {
             placeholder="Por defecto (mapeo)"
             ariaLabel="Cuenta contable de la retención del concepto"
             [allowedPrefixes]="withholdingAccountPrefixes()"
-            helperText="Subcuenta de retención por pagar del tipo elegido (2365 retefuente, 2367 ReteIVA, 2368 ReteICA). Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
+            helperText="Subcuenta del tipo elegido (2365, 2367 o 2368). Si un concepto de retefuente nuevo se crea sin cuenta, toma la de su tipo de operación (honorarios 236515, servicios 236520, arrendamientos 236530, compras 236525, otros 236570)."
           ></app-account-code-select>
         </div>
 

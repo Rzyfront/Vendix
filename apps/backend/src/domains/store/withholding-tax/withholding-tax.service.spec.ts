@@ -1,4 +1,5 @@
 import { WithholdingTaxService } from './withholding-tax.service';
+import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from 'src/common/services/data/default-account-mappings.data';
 
 /**
  * Unit tests for the calculations audit list (`findAllCalculations`).
@@ -273,6 +274,10 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
           '236540': { code: '236540', name: 'Compras', is_active: true, accepts_entries: true },
           '135515': { code: '135515', name: 'Retención en la fuente', is_active: true, accepts_entries: true },
           '236805': { code: '236805', name: 'ICA retenido', is_active: true, accepts_entries: true },
+          '236515': { code: '236515', name: 'Honorarios', is_active: true, accepts_entries: true },
+          '236520': { code: '236520', name: 'Servicios', is_active: true, accepts_entries: true },
+          '236525': { code: '236525', name: 'Compras', is_active: true, accepts_entries: true },
+          '236530': { code: '236530', name: 'Arrendamientos', is_active: true, accepts_entries: true },
         })[where.code as string] ?? null,
       ),
     },
@@ -408,5 +413,43 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     ).catch((e: any) => e);
     expect(JSON.stringify(error.getResponse())).toContain('ACC_ENTITY_ACCOUNT_001');
     expect(create).not.toHaveBeenCalled();
+  });
+
+  describe('r9 H1: un concepto retefuente nuevo sin cuenta toma la auxiliar de su applies_to', () => {
+    const createWith = async (dto: Record<string, unknown>) => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      await inContext(() =>
+        service.createConcept({ code: 'RF-N', name: 'N', rate: 4, ...dto } as any),
+      );
+      return create.mock.calls[0][0].data;
+    };
+
+    it.each([
+      ['fees', '236515'],
+      ['service', '236520'],
+      ['rent', '236530'],
+      ['purchase', '236525'],
+    ])('%s sin cuenta guarda %s', async (applies_to, expected) => {
+      expect(RETEFUENTE_ACCOUNT_BY_APPLIES_TO[applies_to as 'fees']).toBe(expected);
+      const data = await createWith({ applies_to });
+      expect(data.account_code).toBe(expected);
+    });
+
+    it('una cuenta personalizada se respeta', async () => {
+      const data = await createWith({ applies_to: 'fees', account_code: '236540' });
+      expect(data.account_code).toBe('236540');
+    });
+
+    it('si la auxiliar no existe en el plan de la entidad queda vacía (mapeo)', async () => {
+      const data = await createWith({ applies_to: 'other' });
+      expect(data.account_code).toBeNull();
+    });
+
+    it('un concepto ReteICA sin cuenta no recibe una auxiliar de 2365', async () => {
+      const data = await createWith({ applies_to: 'fees', withholding_type: 'reteica' });
+      expect(data.account_code).toBeNull();
+    });
   });
 });

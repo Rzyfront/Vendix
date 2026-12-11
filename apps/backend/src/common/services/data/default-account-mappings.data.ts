@@ -14,6 +14,26 @@
  * The migration `20270310090000_account_mapping_defaults_to_auxiliaries`
  * moved the old grouping defaults of existing stores to these auxiliaries.
  */
+/**
+ * Default auxiliary of 2365 (retención en la fuente por pagar) for each
+ * `withholding_concepts.applies_to`. Single source for the seeded concepts
+ * (`prisma/seeds/withholding-tax.seed.ts`), for a new retefuente concept saved
+ * without an account (`WithholdingTaxService.createConcept`) and for the
+ * generic `withholding.practiced.retefuente_payable` default (purchase).
+ * The migration `20270311090000_withholding_concepts_retefuente_auxiliaries`
+ * copies the same codes for existing concepts. Labor withholding (salarios)
+ * stays in 236505 (`payroll.approved.labor_withholding`).
+ */
+export const RETEFUENTE_ACCOUNT_BY_APPLIES_TO: Readonly<
+  Record<'purchase' | 'service' | 'fees' | 'rent' | 'other', string>
+> = {
+  purchase: '236525', // Compras
+  service: '236520', // Servicios
+  fees: '236515', // Honorarios
+  rent: '236530', // Arrendamientos
+  other: '236570', // Otras Retenciones
+};
+
 export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   string,
   { code: string; description: string }
@@ -627,12 +647,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   },
   // Withholding ENGINE (Block B) — dual-role routing by withholding_type.
   // practiced (retenedor, tenant buys → liability credit): 2365/2367/2368.
-  //   The generic retefuente default is 236525 (Compras); per-concept
-  //   `withholding_concepts.account_code` overrides it (e.g. 236515 honorarios,
-  //   236520 servicios, 236530 arriendos).
+  //   The generic retefuente default is 236525 (Compras); each concept carries
+  //   its own `withholding_concepts.account_code` by `applies_to`
+  //   (RETEFUENTE_ACCOUNT_BY_APPLIES_TO), which overrides it.
   // suffered (retenido, tenant sells → asset debit): 1355xx.
   'withholding.practiced.retefuente_payable': {
-    code: '236525',
+    code: RETEFUENTE_ACCOUNT_BY_APPLIES_TO.purchase,
     description: 'Retención en la Fuente por Pagar (Compras)',
   },
   'withholding.practiced.reteiva_payable': {
