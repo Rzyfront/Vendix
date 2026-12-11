@@ -101,3 +101,13 @@ test('la guía de robos no promete evitar ni eliminar robos (registro de claims)
   for (const re of [/evita(r)? (los )?robos con/i, /elimina/i, /garantiza/i, /\d+\s?%/, /reposici[oó]n autom[aá]tica/i, /antirrobo/i, /PRUEBA_AJUSTE_PENDIENTE/])
     assert.doesNotMatch(text, re, String(re));
 });
+
+test('guide videos use a valid YouTube id, a title and a caption', () => {
+  const guides = load();
+  const withVideo = Object.entries(guides).filter(([, g]) => g.video);
+  assert.deepEqual(withVideo.map(([k]) => k).sort(), ['cierre-de-caja', 'comandas-restaurantes']);
+  for (const [, g] of withVideo) {
+    assert.match(g.video.youtubeId, /^[A-Za-z0-9_-]{11}$/);
+    assert.ok(g.video.title && g.video.caption);
+  }
+});
