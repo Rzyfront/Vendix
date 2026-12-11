@@ -250,4 +250,27 @@ describe('equivalente por nombre: ni superconjunto ni palabras prestadas del pad
     const menor = row('413515', 'Venta de mercancías al por menor', 'revenue', 'credit', 'Comercio al por mayor y al por menor');
     expect(findEquivalentAccount(SYSTEM_ACCOUNT_MEANINGS['413505'], [menor], '413505')?.code).toBe('413515');
   });
+
+  /**
+   * r3 H3 — Como contador con un plan del Decreto 2650 importado, las
+   * compras, el inventario, el IVA generado, el costo de ventas y las
+   * cesantías van a mis cuentas de siempre, no a Partidas por Clasificar.
+   */
+  it('r3 H3: nombres habituales del 2650 de los conceptos de mayor volumen', () => {
+    const inv = row('143505', 'Mercancías no fabricadas por la empresa', 'asset', 'debit', 'Mercancías no fabricadas por la empresa');
+    expect(matchSystemAccount('143505', inv)).toEqual({ ok: true });
+    const iva = row('240802', 'Generado por ventas', 'liability', 'credit', 'Impuesto sobre las ventas por pagar');
+    expect(matchSystemAccount('240802', iva)).toEqual({ ok: true });
+    const ivaDescontable = row('240804', 'Descontable', 'liability', 'debit', 'Impuesto sobre las ventas por pagar');
+    expect(matchSystemAccount('240804', ivaDescontable)).toEqual({ ok: true });
+    // Generated and deductible VAT never stand for each other.
+    expect(matchSystemAccount('240802', ivaDescontable).ok).toBe(false);
+    expect(matchSystemAccount('240804', iva).ok).toBe(false);
+    const costo = row('613505', 'Mercancías vendidas', 'expense', 'debit', 'Comercio al por mayor y al por menor');
+    expect(matchSystemAccount('613505', costo)).toEqual({ ok: true });
+    const anterior = row('251005', 'Ley laboral anterior', 'liability', 'credit', 'Cesantías consolidadas');
+    const ley50 = row('251010', 'Ley 50 de 1990 y normas posteriores', 'liability', 'credit', 'Cesantías consolidadas');
+    expect(matchSystemAccount('251005', anterior).ok).toBe(false);
+    expect(findEquivalentAccount(SYSTEM_ACCOUNT_MEANINGS['251005'], [anterior, ley50], '251005')?.code).toBe('251010');
+  });
 });

@@ -67,10 +67,21 @@ export const SUSPENSE_ACCOUNT = {
  * Semantic synonyms. ARL (Administradora de Riesgos Laborales) is the legal
  * name since Ley 1562 de 2012 of the former ARP (Administradora de Riesgos
  * Profesionales): plans built on Decreto 2650 still say «riesgos
- * profesionales». Nothing else is aliased: without a verified synonym the
- * catalog fails closed.
+ * profesionales». r3 H3 adds the Decreto 2650 names of the highest-volume
+ * concepts (inventory, VAT, cost of sales, severance). Nothing else is
+ * aliased: without a verified synonym the catalog fails closed.
  */
 const SYNONYMS: Readonly<Record<string, readonly string[]>> = {
+  // r3 H3 — Decreto 2650 names of the highest-volume concepts. In the 2650
+  // the subaccount often carries only the qualifier and the parent says
+  // «Impuesto sobre las ventas por pagar» (IVA is its legal name, Estatuto
+  // Tributario art. 420); 1435 and 6135 repeat the account name.
+  '143505': ['Mercancías no fabricadas por la empresa'],
+  '240802': ['Impuesto sobre las ventas generado por ventas'],
+  '240804': ['Impuesto sobre las ventas descontable'],
+  // Ley 50 de 1990 is the current severance regime: 2650 subaccount 251010.
+  '251005': ['Ley 50 de 1990 y normas posteriores'],
+  '613505': ['Mercancías vendidas'],
   '237006': ['Aportes riesgos profesionales'],
   '510570': ['Aportes riesgos profesionales'],
   '520570': ['Aportes riesgos profesionales'],
