@@ -163,3 +163,58 @@ describe('decideMappingAccount — equivalente guardado por el asistente (r1 H1)
     expect(d.account?.code).toBe('510569');
   });
 });
+
+/**
+ * r6 H2 — Como contador, quiero que la retención practicada de honorarios de
+ * un concepto sin cuenta propia vaya a «Honorarios» (o a su equivalente, o a
+ * Partidas por Clasificar con aviso), nunca a «Compras» por número.
+ */
+describe('decideMappingAccount — retefuente por applies_to (r6 H2)', () => {
+  const KEY = 'withholding.practiced.retefuente_payable';
+  const acc = (code: string, name: string) => ({
+    code,
+    name,
+    account_type: 'liability',
+    nature: 'credit',
+    is_active: true,
+    accepts_entries: true,
+    parent_name: 'Retención en la fuente',
+  });
+
+  it('las auxiliares de cada applies_to son códigos del sistema de la clave', () => {
+    const codes = keySystemCodes(KEY);
+    for (const code of ['236515', '236520', '236525', '236530', '236570']) {
+      expect(codes.has(code)).toBe(true);
+    }
+    expect(expectedMeaning(KEY, '236515')?.names[0]).toBe('Honorarios');
+  });
+
+  it('236515 «Honorarios» en el plan: se usa', () => {
+    expect(
+      decideMappingAccount({ mapping_key: KEY, code: '236515', origin: 'system', account: acc('236515', 'Honorarios') }).status,
+    ).toBe('ok');
+  });
+
+  it('236515 con otro significado y una única equivalente: la equivalente, nunca «Compras»', () => {
+    const d = decideMappingAccount({
+      mapping_key: KEY,
+      code: '236515',
+      origin: 'system',
+      account: acc('236515', 'Salarios y pagos laborales'),
+      candidates: [acc('236525', 'Compras'), acc('236540', 'Honorarios')],
+    });
+    expect(d).toMatchObject({ status: 'equivalent' });
+    expect(d.account?.code).toBe('236540');
+  });
+
+  it('236515 con otro significado y sin equivalente: transitoria (account null)', () => {
+    const d = decideMappingAccount({
+      mapping_key: KEY,
+      code: '236515',
+      origin: 'system',
+      account: acc('236515', 'Salarios y pagos laborales'),
+      candidates: [acc('236525', 'Compras')],
+    });
+    expect(d).toMatchObject({ status: 'meaning_mismatch', account: null });
+  });
+});

@@ -35,12 +35,23 @@ import {
   withholdingConceptAccountRule,
 } from '../accounting/shared/entity-account-code';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from 'src/common/services/data/default-account-mappings.data';
+import { loadPlanAccounts } from '../accounting/account-mappings/account-mapping-plan';
 import {
   findEquivalentAccount,
   matchSystemAccount,
   meaningMismatchText,
   SYSTEM_ACCOUNT_MEANINGS,
 } from 'src/common/services/data/system-account-meanings.data';
+
+/**
+ * r6 H2 — what happens to a retefuente concept left without an account of its
+ * own: `AutoEntryService.resolveWithholdingLines` posts it on the auxiliary of
+ * its `applies_to` judged by meaning (the same decision taken here, so it
+ * ends in the suspense account with a notice), or on the retefuente mapping
+ * when the merchant chose one. Never on «Compras» by number.
+ */
+const NO_OWN_ACCOUNT_TEXT =
+  'el concepto queda sin cuenta propia: hasta que le elijas una, sus retenciones irán a Partidas por Clasificar (con aviso), o a la cuenta de retención en la fuente que elijas en Mapeos.';
 
 @Injectable()
 export class WithholdingTaxService {
@@ -178,26 +189,17 @@ export class WithholdingTaxService {
     code: string,
     rule: ReturnType<typeof withholdingConceptAccountRule>,
   ): Promise<{ code: string | null; notice?: string }> {
-    const select = {
-      code: true,
-      name: true,
-      account_type: true,
-      nature: true,
-      is_active: true,
-      accepts_entries: true,
-      parent: { select: { name: true } },
-    } as const;
-    const scope = {
-      organization_id,
-      OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
-    };
+    // r6 H3: the plan is read like the resolver reads it (`loadPlanAccounts`):
+    // an account of the concept's entity wins over a legacy organization-wide
+    // one with the same code, so the same code is never two candidates (a
+    // false ambiguity) nor the legacy row instead of the entity row.
     const base = this.prisma.withoutScope();
-    const row = await base.chart_of_accounts.findFirst({
-      where: { ...scope, code },
-      select,
-      orderBy: { accounting_entity_id: 'desc' },
-    });
-    const account = row ? { ...row, parent_name: row.parent?.name ?? null } : null;
+    const account =
+      (
+        await loadPlanAccounts(base, organization_id, accounting_entity_id, {
+          codes: [code],
+        })
+      ).get(code) ?? null;
     const match = matchSystemAccount(code, account);
     if (match.ok && matchesEntityRule(code, rule)) return { code };
     const reason = match.ok ? 'unknown_code' : match.reason;
@@ -208,12 +210,13 @@ export class WithholdingTaxService {
       : `La cuenta del sistema ${code} no corresponde en tu plan (${why})`;
     const meaning = SYSTEM_ACCOUNT_MEANINGS[code];
     const candidates = meaning
-      ? (
-          await base.chart_of_accounts.findMany({
-            where: { ...scope, code: { startsWith: meaning.code.slice(0, 4) } },
-            select,
-          })
-        ).map((a) => ({ ...a, parent_name: a.parent?.name ?? null }))
+      ? [
+          ...(
+            await loadPlanAccounts(base, organization_id, accounting_entity_id, {
+              prefix: meaning.code.slice(0, 4),
+            })
+          ).values(),
+        ]
       : [];
     const equivalent = meaning
       ? findEquivalentAccount(meaning, candidates, code)
@@ -226,7 +229,7 @@ export class WithholdingTaxService {
     }
     return {
       code: null,
-      notice: `${lead}; este concepto usará el mapeo de retención de su tipo (revisa Mapeos).`,
+      notice: `${lead}; ${NO_OWN_ACCOUNT_TEXT}`,
     };
   }
 
@@ -302,7 +305,7 @@ export class WithholdingTaxService {
           decided.notice ??
           (decided.code
             ? `La cuenta ${current.account_code} correspondía al tipo anterior; el concepto ahora usa ${decided.code}.`
-            : `La cuenta ${current.account_code} correspondía al tipo anterior; el concepto ahora usa el mapeo de retención de su tipo (revisa Mapeos).`);
+            : `La cuenta ${current.account_code} correspondía al tipo anterior; ${NO_OWN_ACCOUNT_TEXT}`);
       }
     }
     // r5 H3: the account is checked against the EFFECTIVE type, so changing

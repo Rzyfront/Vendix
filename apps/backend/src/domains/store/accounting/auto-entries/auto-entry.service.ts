@@ -18,6 +18,7 @@ import {
   toPlanAccountMap,
 } from '../account-mappings/account-mapping.service';
 import { structuralMismatch, meaningMismatchText } from '../../../../common/services/data/system-account-meanings.data';
+import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../../../common/services/data/default-account-mappings.data';
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
@@ -813,7 +814,7 @@ export class AutoEntryService {
       //    resolver, so a system code with another meaning in this plan is
       //    validated in `postAutoEntry` like any other mapping line).
       if (!account_code) {
-        const line = await this.resolveAccountLine(
+        let line = await this.resolveAccountLine(
           organization_id,
           item.account_role,
           desc,
@@ -821,6 +822,27 @@ export class AutoEntryService {
           side === 'credit' ? amount : 0,
           store_id,
         );
+        // r6 H2: the system default of the retefuente key is «Compras»
+        // (236525). A practiced retefuente of another concept (honorarios,
+        // servicios, arrendamientos…) must not land there by number: the
+        // system account is the auxiliary of the concept's `applies_to`, and
+        // `postAutoEntry` judges it by ITS meaning (`keySystemCodes`): it is
+        // used when it means that in the plan, else its single equivalent,
+        // else the suspense account with a notice. A mapping the merchant
+        // chose (origin 'user') is respected.
+        if (
+          line?.mapping?.origin === 'system' &&
+          item.role === 'practiced' &&
+          item.withholding_type === 'retefuente'
+        ) {
+          const concept_code = await this.retefuenteAppliesToCode(
+            organization_id,
+            item.concept_id,
+          );
+          if (concept_code && concept_code !== line.account_code) {
+            line = { ...line, account_code: concept_code };
+          }
+        }
         out.push(line);
         continue;
       }
@@ -833,6 +855,28 @@ export class AutoEntryService {
       });
     }
     return out;
+  }
+
+  /**
+   * r6 H2 — system auxiliary of a retefuente concept by its `applies_to`
+   * (`RETEFUENTE_ACCOUNT_BY_APPLIES_TO`: honorarios 236515, servicios 236520,
+   * arrendamientos 236530…). Read from the concept row, so every caller and
+   * every replayed payload gets it. Null without a concept or `applies_to`.
+   */
+  private async retefuenteAppliesToCode(
+    organization_id: number,
+    concept_id: number | undefined,
+  ): Promise<string | null> {
+    if (concept_id == null) return null;
+    const concept = await this.prisma.withoutScope().withholding_concepts.findFirst({
+      where: { id: concept_id, organization_id },
+      select: { applies_to: true },
+    });
+    const applies_to = concept?.applies_to as
+      | keyof typeof RETEFUENTE_ACCOUNT_BY_APPLIES_TO
+      | null
+      | undefined;
+    return (applies_to && RETEFUENTE_ACCOUNT_BY_APPLIES_TO[applies_to]) || null;
   }
 
   /**

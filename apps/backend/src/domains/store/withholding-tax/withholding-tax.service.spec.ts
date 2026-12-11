@@ -255,8 +255,9 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
   const calcFindMany = jest.fn();
   const update = jest.fn();
   const conceptFindFirst = jest.fn();
+  const candidatesQueue: any[][] = [];
 
-  const mock_prisma = {
+  const mock_prisma: any = {
     withholding_concepts: {
       count: jest.fn().mockResolvedValue(3),
       findFirst: conceptFindFirst,
@@ -268,7 +269,20 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       findFirst: jest.fn().mockResolvedValue({ name: 'Proveedor', tax_id: '9' }),
     },
     chart_of_accounts: {
-      findMany: jest.fn(async (): Promise<any[]> => []),
+      // r6 H3: the plan is read with `loadPlanAccounts` (findMany): codes go
+      // through the same table as findFirst, a prefix returns the next queued
+      // candidate list (empty by default).
+      findMany: jest.fn(async ({ where }: any): Promise<any[]> => {
+        if (Array.isArray(where?.code?.in)) {
+          const rows = await Promise.all(
+            where.code.in.map((code: string) =>
+              mock_prisma.chart_of_accounts.findFirst({ where: { code } }),
+            ),
+          );
+          return rows.filter(Boolean);
+        }
+        return candidatesQueue.shift() ?? [];
+      }),
       findFirst: jest.fn(async ({ where }: any) =>
         ({
           '2365': { code: '2365', name: 'Retención en la fuente', is_active: true, accepts_entries: false },
@@ -535,13 +549,13 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
         expect(create.mock.calls[0][0].data.account_code).toBeNull();
         expect(result.account_notice).toContain('La cuenta del sistema 236520 no corresponde en tu plan');
         expect(result.account_notice).toContain('«Comisiones»');
-        expect(result.account_notice).toContain('revisa Mapeos');
+        expect(result.account_notice).toContain('Partidas por Clasificar');
       });
     });
 
     it('plan importado con una única equivalente de «Servicios» en 2365: guarda la equivalente y avisa', async () => {
       await withCode236520('Comisiones', async () => {
-        mock_prisma.chart_of_accounts.findMany.mockResolvedValueOnce([
+        candidatesQueue.push([
           { code: '236520', name: 'Comisiones', is_active: true, accepts_entries: true },
           { code: '236525', name: 'Servicios', is_active: true, accepts_entries: true },
         ]);
@@ -586,7 +600,7 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
 
     it('r2 H3: la auxiliar del sistema no existe y hay una equivalente: la guarda y avisa', async () => {
       await without236520(async () => {
-        mock_prisma.chart_of_accounts.findMany.mockResolvedValueOnce([
+        candidatesQueue.push([
           { code: '236525', name: 'Servicios', is_active: true, accepts_entries: true },
         ]);
         const { data, result } = await createService('RF-S3');
@@ -597,12 +611,24 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       });
     });
 
+    it('r6 H3: la misma equivalente en el plan de la entidad y en el heredado no es ambigua', async () => {
+      await without236520(async () => {
+        candidatesQueue.push([
+          { code: '236525', name: 'Servicios', is_active: true, accepts_entries: true, accounting_entity_id: null },
+          { code: '236525', name: 'Servicios', is_active: true, accepts_entries: true, accounting_entity_id: 5 },
+        ]);
+        const { data, result } = await createService('RF-S5');
+        expect(data.account_code).toBe('236525');
+        expect(result.account_notice).toContain('se usó 236525 «Servicios», su equivalente');
+      });
+    });
+
     it('r2 H3: la auxiliar del sistema no existe y no hay equivalente: queda sin cuenta y avisa', async () => {
       await without236520(async () => {
         const { data, result } = await createService('RF-S4');
         expect(data.account_code).toBeNull();
         expect(result.account_notice).toBe(
-          'La cuenta del sistema 236520 no se puede usar en tu plan (la cuenta 236520 no existe en tu plan de cuentas); este concepto usará el mapeo de retención de su tipo (revisa Mapeos).',
+          'La cuenta del sistema 236520 no se puede usar en tu plan (la cuenta 236520 no existe en tu plan de cuentas); el concepto queda sin cuenta propia: hasta que le elijas una, sus retenciones irán a Partidas por Clasificar (con aviso), o a la cuenta de retención en la fuente que elijas en Mapeos.',
         );
       });
     });

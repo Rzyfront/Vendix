@@ -119,6 +119,104 @@ describe('AutoEntryService.onWithholdingApplied · cuenta de la retención (C2)'
   });
 });
 
+/**
+ * r6 H2 — Como contador, quiero que una retención de un concepto de
+ * honorarios creado sin cuenta propia se contabilice en la auxiliar de su
+ * tipo (236515), validada por significado al contabilizar, y no en «Compras».
+ */
+describe('AutoEntryService.onWithholdingApplied · concepto sin cuenta usa su applies_to (r6 H2)', () => {
+  const build = (opts: { origin: 'system' | 'user'; code?: string; applies_to?: string | null }) => {
+    const chart_of_accounts = {
+      findFirst: jest.fn(async ({ where }: any) => ({ id: 1, code: where.code })),
+    };
+    const withholding_concepts = {
+      findFirst: jest.fn(async () =>
+        opts.applies_to === undefined ? { applies_to: 'fees' } : opts.applies_to === null ? null : { applies_to: opts.applies_to },
+      ),
+    };
+    const db = { chart_of_accounts, withholding_concepts };
+    const service = new AutoEntryService(
+      { ...db, withoutScope: () => db } as any,
+      {
+        resolveForPosting: jest.fn(async (_o: number, key: string) => {
+          const code = opts.code ?? DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
+          return code ? { account_code: code, source: 'default', origin: opts.origin } : null;
+        }),
+      } as any,
+      { resolveAccountingEntityForFiscal: jest.fn() } as any,
+      {
+        isAreaEnabled: jest.fn().mockResolvedValue(true),
+        isSubflowEnabled: jest.fn().mockResolvedValue(true),
+      } as any,
+      { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+    );
+    const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
+    return { service, create, withholding_concepts };
+  };
+  const event = (role = 'practiced', withholding_type = 'retefuente') => ({
+    organization_id: 1,
+    store_id: 2,
+    invoice_id: 50,
+    base_amount: 1000000,
+    withholding_amount: 100000,
+    net_amount: 900000,
+    concept_name: 'Honorarios',
+    supplier_name: 'Contadora',
+    withholding_breakdown: [
+      {
+        withholding_type,
+        concept_code: 'RF-HON-OLD',
+        concept_id: 77,
+        rate: 0.1,
+        base: 1000000,
+        amount: 100000,
+        role,
+        account_role: `withholding.${role}.${withholding_type}_payable`,
+        account_code: null,
+      },
+    ] as any,
+  });
+  const credit = (create: jest.SpyInstance) =>
+    (create.mock.calls[0][0] as any).lines
+      .filter(Boolean)
+      .find((l: any) => l.account_role === undefined && l.credit_amount === 100000);
+
+  it('honorarios sin cuenta: 236515 con la clave del mapeo (el motor la valida por significado)', async () => {
+    const { service, create, withholding_concepts } = build({ origin: 'system' });
+    await service.onWithholdingApplied(event());
+    expect(credit(create)).toMatchObject({
+      account_code: '236515',
+      mapping: { key: 'withholding.practiced.retefuente_payable', origin: 'system' },
+    });
+    expect(withholding_concepts.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 77, organization_id: 1 } }),
+    );
+  });
+
+  it.each([
+    ['service', '236520'],
+    ['rent', '236530'],
+    ['other', '236570'],
+    ['purchase', '236525'],
+  ])('applies_to %s sin cuenta: %s', async (applies_to, expected) => {
+    const { service, create } = build({ origin: 'system', applies_to });
+    await service.onWithholdingApplied(event());
+    expect(credit(create)).toMatchObject({ account_code: expected });
+  });
+
+  it('un mapeo de retefuente elegido por el comercio se respeta', async () => {
+    const { service, create } = build({ origin: 'user', code: '236540' });
+    await service.onWithholdingApplied(event());
+    expect(credit(create)).toMatchObject({ account_code: '236540' });
+  });
+
+  it('sin concepto en la base sigue el mapeo de la clave', async () => {
+    const { service, create } = build({ origin: 'system', applies_to: null });
+    await service.onWithholdingApplied(event());
+    expect(credit(create)).toMatchObject({ account_code: '236525' });
+  });
+});
+
 describe('AutoEntryService.onWithholdingApplied · cuenta del concepto por entidad (r3 H3)', () => {
   it('una cuenta del concepto que solo existe en la entidad de otra tienda cae al mapeo', async () => {
     const findFirst = jest.fn(async ({ where }: any) => {

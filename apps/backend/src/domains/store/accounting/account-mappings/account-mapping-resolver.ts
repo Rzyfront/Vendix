@@ -13,7 +13,13 @@
  *   single equivalent of the plan is used; with none, the line goes to the
  *   suspense account «Partidas por Clasificar» with a notice (P1 = B).
  */
-import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
+import {
+  DEFAULT_ACCOUNT_MAPPINGS,
+  RETEFUENTE_ACCOUNT_BY_APPLIES_TO,
+} from '../../../../common/services/data/default-account-mappings.data';
+
+/** Mapping key of a practiced retefuente (the retenedor's liability). */
+export const RETEFUENTE_PRACTICED_KEY = 'withholding.practiced.retefuente_payable';
 import {
   COST_OF_SALES_KEYS,
   INDUSTRY_ACCOUNT_PRESETS,
@@ -61,6 +67,13 @@ export function keySystemCodes(mapping_key: string): ReadonlySet<string> {
   }
   if ((COST_OF_SALES_KEYS as readonly string[]).includes(base)) {
     for (const p of presets) codes.add(p.cost_of_sales);
+  }
+  // r6 H2: a practiced retefuente posts on the auxiliary of its concept's
+  // `applies_to` (honorarios, servicios…); each is judged by its own meaning.
+  if (base === RETEFUENTE_PRACTICED_KEY) {
+    for (const code of Object.values(RETEFUENTE_ACCOUNT_BY_APPLIES_TO)) {
+      codes.add(code);
+    }
   }
   return codes;
 }
