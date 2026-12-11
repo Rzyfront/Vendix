@@ -10,6 +10,7 @@ import {
   mappingStatusLine,
   readSessionFilters,
   suspenseNoticeText,
+  suspenseDestinationText,
   writeSessionFilters,
 } from './accounting-finder';
 import { MAPPING_GROUP_DEFINITIONS, mappingGroupFor } from './mapping-groups';
@@ -117,7 +118,11 @@ describe('accounting-finder · árbol del PUC', () => {
 
 describe('accounting-finder · mapeos', () => {
   it('estado de la fila: sin cuenta, inválida o correcta', () => {
-    expect(mappingRowState({ mapping_key: 'k', account_id: null, account_status: 'missing' })).toBe('unassigned');
+    // r3 H10: a missing system code posts to the suspense account: red, not amber.
+    expect(mappingRowState({ mapping_key: 'k', account_id: null, account_status: 'missing' })).toBe('invalid');
+    expect(mappingRowTone({ mapping_key: 'k', account_id: null, account_status: 'missing' })).toBe('error');
+    // Only a row without decision and without account is «unassigned».
+    expect(mappingRowState({ mapping_key: 'k', account_id: null })).toBe('unassigned');
     expect(mappingRowState({ mapping_key: 'k', account_id: 3, account_status: 'inactive' })).toBe('invalid');
     expect(mappingRowState({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })).toBe('invalid');
     expect(mappingRowState({ mapping_key: 'k', account_id: 3, account_status: 'ok' })).toBe('ok');
@@ -207,6 +212,37 @@ describe('accounting-finder · mapeos', () => {
     });
   });
 
+  /**
+   * r3 H1 — Como contador con un plan importado sin 510569, la fila cuyo código
+   * del sistema falta pero que el motor contabiliza en una equivalente única
+   * sale azul y usable, nunca «Sin cuenta en el plan de cuentas».
+   */
+  it('r3 H1: equivalente cuyo código del sistema falta en el plan', () => {
+    const equivalent = {
+      mapping_key: 'k',
+      account_code: '510569',
+      account_id: undefined,
+      account_status: 'equivalent' as const,
+      effective_account_code: '510570',
+      effective_account_name: 'Aportes a EPS',
+    };
+    expect(mappingRowState(equivalent)).toBe('ok');
+    expect(mappingRowTone(equivalent)).toBeNull();
+    expect(mappingProblemLabel(equivalent)).toBeNull();
+    expect(mappingStatusLine(equivalent)).toEqual({
+      tone: 'info',
+      text: 'Usamos 510570 «Aportes a EPS», equivalente a la cuenta del sistema',
+    });
+    expect(mappingMatches(equivalent, { state: 'unassigned' }, { concept: '', group_label: '', group_key: '' })).toBeFalse();
+    expect(suspenseNoticeText([equivalent])).toBeNull();
+  });
+
+  it('r3 H1: missing sin cuenta dice que no existe y a dónde van los asientos', () => {
+    const missing = { mapping_key: 'k', account_code: '510569', account_id: undefined, account_status: 'missing' as const };
+    expect(mappingProblemLabel(missing)).toBe(`La cuenta no existe en el plan de cuentas. ${SUFFIX}`);
+    expect(mappingStatusLine(missing)?.tone).toBe('error');
+  });
+
   const row = { mapping_key: 'invoice.validated.revenue', account_code: '413505', account_id: 8, description: 'Venta de mercancías', account_status: 'ok' as const };
   const texts = { concept: 'Factura validada · Ingresos', group_label: 'Facturación', group_key: 'invoicing' };
 
@@ -286,3 +322,24 @@ describe('suspenseNoticeText (r2 H6)', () => {
   });
 });
 
+
+/**
+ * r3 H10.5 — Como comercio en el asistente, el aviso dice a dónde van los
+ * asientos de un concepto sin cuenta usable en MI plan: la transitoria que
+ * resolvió el backend o, si no hay dónde crearla, que quedan pendientes.
+ */
+describe('suspenseDestinationText (r3 H10.5)', () => {
+  it('usa la transitoria resuelta, o dice que quedan pendientes si no hay', () => {
+    expect(
+      suspenseDestinationText([
+        { mapping_key: 'a', account_status: 'ok' },
+        { mapping_key: 'b', account_status: 'missing', suspense_account_code: '289590', suspense_account_name: 'Partidas por Clasificar' },
+      ]),
+    ).toBe('van a Partidas por Clasificar (289590)');
+    const none = suspenseDestinationText([{ mapping_key: 'b', account_status: 'missing', suspense_account_code: null }]);
+    expect(none).toContain('quedan pendientes en Contabilidad');
+    expect(suspenseDestinationText([{ mapping_key: 'a', account_status: 'ok' }])).toBe(
+      'van a la cuenta transitoria Partidas por Clasificar de tu plan',
+    );
+  });
+});

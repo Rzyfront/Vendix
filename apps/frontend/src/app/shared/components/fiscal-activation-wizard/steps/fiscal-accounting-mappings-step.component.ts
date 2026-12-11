@@ -24,7 +24,11 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { ToastService } from '../../toast/toast.service';
 import { ButtonComponent } from '../../button/button.component';
 import { DialogService } from '../../dialog/dialog.service';
-import { mappingStatusLine } from '../../../../private/modules/store/accounting/components/shared/accounting-finder';
+import {
+  MappingLike,
+  mappingStatusLine,
+  suspenseDestinationText,
+} from '../../../../private/modules/store/accounting/components/shared/accounting-finder';
 import {
   changedMappingRows,
   proposalSource,
@@ -295,15 +299,15 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
       @if (pendingChoiceCount() > 0) {
         <p class="step-hint" role="note">
           {{ pendingChoiceCount() }} concepto(s) requieren tu elección: elige su
-          cuenta abajo. Mientras no la elijas, sus asientos van a la cuenta
-          transitoria Partidas por Clasificar de tu plan.
+          cuenta abajo. Mientras no la elijas, sus asientos
+          {{ suspenseDestination() }}.
         </p>
       }
       <p class="step-hint">
         Elige subcuentas auxiliares que acepten movimientos (6 dígitos o más):
         las cuentas de agrupación, como 1105 o 5195, solo suman a sus
-        subcuentas; un concepto sin una cuenta usable va a la cuenta
-        transitoria Partidas por Clasificar hasta que elijas una.
+        subcuentas. Mientras un concepto no tenga una cuenta usable, sus
+        asientos {{ suspenseDestination() }}.
       </p>
       <app-account-mappings-form
         #form
@@ -402,7 +406,11 @@ export class FiscalAccountingMappingsStepComponent
   /** Accounts written by «Aplicar propuesta» (saved with origin `system` unless edited after). */
   private readonly appliedFromProposal = signal<Record<string, number>>({});
   /** Server rows as loaded: the state line of each concept comes from them. */
-  private readonly loadedRows = signal<any[]>([]);
+  private readonly loadedRows = signal<MappingLike[]>([]);
+  /** r3 H10.5 — suspense account of this plan, or the pending tray if none. */
+  readonly suspenseDestination = computed(() =>
+    suspenseDestinationText(this.loadedRows()),
+  );
   /** Concepts of the proposal that need the person's choice (never applied). */
   readonly requiresChoice = computed(
     () => this.suggestion()?.requires_choice ?? [],

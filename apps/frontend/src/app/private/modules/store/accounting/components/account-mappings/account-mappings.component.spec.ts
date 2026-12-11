@@ -269,14 +269,16 @@ describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', 
   it('marca de entrada las filas con cuenta de agrupación, inactiva o sin cuenta', async () => {
     await setup();
     const c = fixture.componentInstance;
-    expect(c.invalid_count()).toBe(2);
-    expect(c.unassigned_count()).toBe(1);
+    // r3 H10: a missing system code posts to the suspense account: invalid, not «sin asignar».
+    expect(c.invalid_count()).toBe(3);
+    expect(c.unassigned_count()).toBe(0);
     const text = fixture.nativeElement.textContent as string;
     expect(text).toContain('cuenta de agrupación');
     expect(text).toContain('subcuenta auxiliar que acepte movimientos');
     expect(text).not.toContain('no recibe asientos');
     expect(text).toContain('La cuenta está inactiva');
-    expect(text).toContain('Sin cuenta en el plan de cuentas');
+    expect(text).toContain('La cuenta no existe en el plan de cuentas');
+    expect(text).not.toContain('Sin cuenta en el plan de cuentas');
     expect(text).toContain('van a la cuenta transitoria Partidas por Clasificar de tu plan');
     // Concept labels, never the internal key.
     expect(text).toContain('Factura validada');
@@ -297,8 +299,8 @@ describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', 
     const c = fixture.componentInstance;
     c.criteria.set({ search: 'nomina aprobada' });
     expect(c.mapping_groups().map((g) => g.key)).toEqual(['payroll']);
-    c.criteria.set({ search: 'nomina aprobada', state: 'unassigned' });
-    expect(c.mapping_groups()[0].mappings.map((m) => m.account_code)).toEqual(['2505']);
+    c.criteria.set({ search: 'nomina aprobada', state: 'invalid' });
+    expect(c.mapping_groups()[0].mappings.map((m) => m.account_code)).toEqual(['510506', '2505']);
     expect(c.mapping_groups()[0].total).toBe(2);
     c.criteria.set({ class_code: '4' });
     expect(c.shown_count()).toBe(1);
@@ -309,7 +311,7 @@ describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', 
     const c = fixture.componentInstance;
     c.onAccountSelected('invoice.validated.revenue', 777);
     expect(c.rowState(mappings[1])).toBe('invalid');
-    expect(c.invalid_count()).toBe(2);
+    expect(c.invalid_count()).toBe(3);
   });
 
   it('el botón de reset se llama «Volver a las cuentas del sistema»', async () => {
@@ -317,6 +319,17 @@ describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', 
     const text = fixture.nativeElement.textContent as string;
     expect(text).toContain('Volver a las cuentas del sistema');
     expect(text).not.toContain('Restablecer Defaults');
+  });
+
+  /**
+   * r3 H10 — Como comercio, «Volver a las cuentas del sistema» (que dice que
+   * borra las cuentas que elegí) solo se habilita si elegí alguna: filas
+   * guardadas por el asistente o el backfill (`origin` system o ausente) no.
+   */
+  it('r3 H10: el reset se habilita solo por elecciones del comercio', async () => {
+    await setup();
+    // Row 0 is stored (`source: 'store'`) but nobody chose it (no `origin: 'user'`).
+    expect(fixture.componentInstance.has_custom_mappings()).toBeFalse();
   });
 
   it('colapsar y expandir grupos', async () => {
@@ -342,7 +355,8 @@ describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', 
     TestBed.resetTestingModule();
     await setup();
     expect(fixture.componentInstance.criteria()).toEqual({ group: 'payroll', state: 'invalid' });
-    expect(fixture.componentInstance.shown_count()).toBe(1);
+    // Inactive 510506 and missing 2505 (r3 H10: missing goes to the suspense account).
+    expect(fixture.componentInstance.shown_count()).toBe(2);
   });
 });
 

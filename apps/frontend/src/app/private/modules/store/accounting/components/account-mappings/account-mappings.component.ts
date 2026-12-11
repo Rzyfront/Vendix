@@ -218,9 +218,10 @@ export class AccountMappingsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((mappings) => {
         this.all_mappings.set(mappings);
-        this.has_custom_mappings.set(
-          mappings.some((m) => m.source !== 'default'),
-        );
+        // r3 H10: only the person's own choices enable «Volver a las cuentas
+        // del sistema» (its dialog says it erases the accounts you chose);
+        // rows stored by the wizard proposal or the backfill are the system's.
+        this.has_custom_mappings.set(mappings.some((m) => m.origin === 'user'));
         this.changed_mappings.set(new Map());
         this.has_changes.set(false);
       });

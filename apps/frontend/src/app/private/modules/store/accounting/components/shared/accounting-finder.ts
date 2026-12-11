@@ -227,6 +227,24 @@ export function suspenseConsequence(row: MappingLike): string {
 }
 
 /**
+ * r3 H10.5 — where the entries of a concept without a usable account go, for
+ * texts that speak about the whole plan (the wizard step): the suspense
+ * account the backend resolved, or the pending tray when the plan has no
+ * place for it. Every row of one response carries the same preview.
+ */
+export function suspenseDestinationText(rows: readonly MappingLike[]): string {
+  const previewed = rows.filter((r) => r.suspense_account_code !== undefined);
+  const named = previewed.find((r) => !!r.suspense_account_code);
+  if (named) {
+    return `van a ${named.suspense_account_name || 'Partidas por Clasificar'} (${named.suspense_account_code})`;
+  }
+  if (previewed.length > 0) {
+    return 'quedan pendientes en Contabilidad, porque tu plan no tiene dónde crear la cuenta transitoria Partidas por Clasificar (2895 «Diversos» bajo 28)';
+  }
+  return 'van a la cuenta transitoria Partidas por Clasificar de tu plan';
+}
+
+/**
  * r2 H6 — the one-line notice of the Contabilidad module, saying exactly what
  * the engine does with the blocking concepts (same rule as
  * `suspenseConsequence`): they post to the suspense account, or, when the plan
@@ -269,15 +287,24 @@ export function isBlockingMappingStatus(status: MappingAccountStatus | undefined
   return !!status && BLOCKING_STATUSES.includes(status);
 }
 
+/**
+ * r3 H1/H10 — the row state comes from the backend decision
+ * (`account_status`), never from whether the system code exists in the plan
+ * (`account_id`): an `equivalent` row whose system code is missing posts to
+ * its equivalent (`ok`), and a `missing` row posts to the suspense account or
+ * waits in the tray (`invalid`, red). Only a row without any decision (a
+ * payload with no plan to decide against) and no account is `unassigned`.
+ */
 export function mappingRowState(row: MappingLike): MappingRowState {
-  if (row.account_id == null && row.account_status !== 'meaning_mismatch') return 'unassigned';
   if (isBlockingMappingStatus(row.account_status)) return 'invalid';
-  return 'ok';
+  if (row.account_status) return 'ok';
+  return row.account_id == null ? 'unassigned' : 'ok';
 }
 
 /**
- * Border colour of a row that cannot be used: red when the engine sends it to
- * the suspense account, amber when there is simply no account in the plan.
+ * Border colour of a row that cannot be used: red when the engine cannot post
+ * to the configured account (suspense account or pending tray), amber when
+ * the row has no account and no decision yet.
  */
 export function mappingRowTone(row: MappingLike): 'error' | 'warning' | null {
   const state = mappingRowState(row);
@@ -287,12 +314,9 @@ export function mappingRowTone(row: MappingLike): 'error' | 'warning' | null {
 
 /** Short reason shown on an invalid row, with what the engine will do. */
 export function mappingProblemLabel(row: MappingLike): string | null {
-  if (row.account_id == null && row.account_status !== 'meaning_mismatch') {
-    return isBlockingMappingStatus(row.account_status)
-      ? `${row.reason_text || 'Sin cuenta en el plan de cuentas.'} ${suspenseConsequence(row)}`
-      : 'Sin cuenta en el plan de cuentas';
-  }
-  if (!isBlockingMappingStatus(row.account_status)) return null;
+  const state = mappingRowState(row);
+  if (state === 'unassigned') return 'Sin cuenta en el plan de cuentas';
+  if (state === 'ok') return null;
   const reason = row.reason_text || mappingFallbackReason(row);
   return `${reason} ${suspenseConsequence(row)}`;
 }

@@ -328,7 +328,7 @@ export class WithholdingConceptFormModalComponent {
       : this.service.createConcept(dto);
 
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (res: any) => {
+      next: (res: { data?: { account_notice?: string }; account_notice?: string } | null) => {
         this.toast.success(
           editing ? 'Concepto actualizado' : 'Concepto creado exitosamente',
         );

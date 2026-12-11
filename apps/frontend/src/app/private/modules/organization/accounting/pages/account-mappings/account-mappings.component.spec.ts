@@ -67,8 +67,10 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('cuenta de agrupación');
     expect(text).toContain('van a la cuenta transitoria Partidas por Clasificar de tu plan');
-    expect(text).toContain('Sin cuenta en el plan de cuentas');
-    expect(text).toContain('1 con cuenta inválida');
+    // r3 H10: the missing system code goes to the suspense account: invalid (red).
+    expect(text).toContain('La cuenta no existe en el plan de cuentas');
+    expect(text).not.toContain('Sin cuenta en el plan de cuentas');
+    expect(text).toContain('2 con cuenta inválida');
     expect(text).toContain('Factura validada');
     expect(text).not.toContain('invoice.validated');
   });
@@ -84,7 +86,7 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
     fixture.detectChanges();
     const c = fixture.componentInstance;
     expect(c.criteria().state).toBe('invalid');
-    expect(c.shownCount()).toBe(1);
+    expect(c.shownCount()).toBe(2);
     c.criteria.set({ search: 'salarios' });
     expect(c.groups().map((g) => g.key)).toEqual(['payroll']);
   });
