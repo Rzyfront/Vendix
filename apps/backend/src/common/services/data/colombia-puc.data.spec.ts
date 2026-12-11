@@ -372,7 +372,7 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
 
     const norm = (col: string) =>
       `lower(translate(btrim(${col}), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))`;
-    const step2 = sql.slice(sql.indexOf('-- 2. Mappings still on'), sql.indexOf('-- 3. Mappings customised'));
+    const step2 = sql.slice(sql.indexOf('-- 2b. Mappings still on'), sql.indexOf('-- 3. Mappings customised'));
     const step3 = sql.slice(sql.indexOf('-- 3. Mappings customised'));
     for (const step of [step2, step3]) {
       expect(step).toContain(`AND ${norm('leaf.name')}\n            <> ${norm('g.name')}`);

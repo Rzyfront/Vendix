@@ -226,8 +226,16 @@ describe('decideMappingAccount — retefuente por applies_to (r6 H2)', () => {
  * gasto de personal de ventas (5205), no un gasto financiero (5305).
  */
 describe('decideMappingAccount — cuenta PUC ajena con nombre parecido (r8 H2)', () => {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { FORMER_SYSTEM_DEFAULTS } = require('../../../../common/services/data/default-account-mappings.data');
+  // r9 H1: 6-digit codes of unpublished versions of this branch. They are no
+  // longer in FORMER_SYSTEM_DEFAULTS (the backfill leaves them 'user'), but a
+  // system row holding one (e.g. saved by the wizard) is still judged by the
+  // meaning of its key.
+  const UNPUBLISHED_FORMER_CODES: ReadonlyArray<readonly [string, string]> = [
+    ['cash_register.movement.other', '280505'],
+    ['commission.calculated.expense', '520518'],
+    ['inventory.initial_load.equity', '310505'],
+    ['payroll.approved.advance_deduction', '145005'],
+  ];
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { SYSTEM_ACCOUNT_MEANINGS } = require('../../../../common/services/data/system-account-meanings.data');
   const { samePucAccountSystemCode } = require('./account-mapping-resolver');
@@ -285,8 +293,9 @@ describe('decideMappingAccount — cuenta PUC ajena con nombre parecido (r8 H2)'
   });
 
   it('ningún default histórico fuera de la cuenta PUC del concepto queda ok aunque su nombre coincida', () => {
-    for (const [key, code] of FORMER_SYSTEM_DEFAULTS as ReadonlyArray<readonly [string, string]>) {
-      if (code.length < 6 || keySystemCodes(key).has(code)) continue;
+    let checked = 0;
+    for (const [key, code] of UNPUBLISHED_FORMER_CODES) {
+      if (keySystemCodes(key).has(code)) continue;
       if (samePucAccountSystemCode(key, code)) continue;
       const meaning = expectedMeaning(key, code)!;
       const d = decideMappingAccount({
@@ -301,7 +310,9 @@ describe('decideMappingAccount — cuenta PUC ajena con nombre parecido (r8 H2)'
         candidates: [],
       });
       expect({ key, code, status: d.status }).toEqual({ key, code, status: 'meaning_mismatch' });
+      checked++;
     }
+    expect(checked).toBeGreaterThan(0);
     expect(SYSTEM_ACCOUNT_MEANINGS['530515']).toBeDefined();
   });
 });

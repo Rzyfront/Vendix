@@ -55,9 +55,10 @@ export interface MappingDecision<T extends MatchableAccount = MatchableAccount> 
 /**
  * Codes the SYSTEM writes into a mapping ROW for a key: the key's default
  * and, for revenue / cost-of-sales keys, the industry presets the wizard
- * proposes. This is what the `origin` backfill (20270312090000) and its
- * dry-run mark as 'system' (r7 H3): a row holding any other code was written
- * by a person.
+ * proposes (written with origin 'system' since this release). The one-time
+ * `origin` backfill of rows that already existed does NOT use it (r9 H1): it
+ * uses the codes published versions wrote (`PUBLISHED_SYSTEM_DEFAULTS`,
+ * `FORMER_SYSTEM_DEFAULTS`), see 20270310085000 step 2a.
  */
 export function keyPersistedSystemCodes(
   mapping_key: string,

@@ -4,12 +4,20 @@
 -- DATA IMPACT:
 -- Tables affected:
 --   chart_of_accounts            INSERT only (no UPDATE, no DELETE).
---   accounting_account_mappings  UPDATE account_id only (no INSERT, no DELETE;
---                                updated_at is kept, review r3 H6: it stays
---                                the signal of a row edited by a person).
+--   accounting_account_mappings  ADD COLUMN origin (default 'user'), a
+--                                one-time UPDATE origin = 'system' (step 2a,
+--                                r9 H1) and UPDATE account_id + origin of the
+--                                rows steps 2b/3 move (no INSERT, no DELETE;
+--                                updated_at is kept, review r3 H6).
 --   accounting_entries / accounting_entry_lines: NOT touched (posted history
 --   stays exactly as it is).
 -- Expected row changes:
+--   0. (step 2a, r9 H1) origin = 'system' only for rows whose code is one the
+--      system wrote for that key in a PUBLISHED version
+--      (PUBLISHED_SYSTEM_DEFAULTS + FORMER_SYSTEM_DEFAULTS); runs only when
+--      the column is added. Steps 2b and 3 mark 'system' the rows they move.
+--      Every other row stays 'user' (C1: the merchant's choice is respected).
+--      Expected: at most one row per organization/store and mapping key.
 --   1. chart_of_accounts: per accounting entity, create the auxiliary accounts
 --      (6 digits, accepts_entries = TRUE) that the new defaults point to when
 --      the entity has the parent account but not the auxiliary
@@ -34,8 +42,8 @@
 --      grouping account (still unusable for movements) move ONLY to the
 --      current default of their own key when it hangs from that same grouping
 --      (e.g. ReteICA on 1355 -> 135517). That code is the system default of
---      the key, so the origin backfill (20270312090000) marks the row
---      'system' and the engine validates its meaning (equivalent or suspense
+--      the key, so the move marks the row 'system' (r9 H1) and the engine
+--      validates its meaning (equivalent or suspense
 --      account with notice, never a foreign account). Any other row is left
 --      as is (review r1 H2): picking a subaccount by number («XX95», the
 --      canonical auxiliary or any «XX05») would assign a concept nobody chose
@@ -73,7 +81,7 @@
 --   take the parent's level + 1. r11 H7: the unused settlement.paid.{severance,
 --   severance_interest,bonus,vacation} keys are not moved (no handler uses
 --   them). The meaning of every moved row is validated again by the engine
---   (origin backfill of 20270312090000_account_mapping_origin).
+--   (moved rows are marked origin 'system', r9 H1).
 -- Destructive operations: none.
 -- FK/cascade risk: none. New accounts reference parents of the same entity;
 --   mappings only switch account_id to an account of the same entity.
@@ -369,7 +377,320 @@ WHERE NOT EXISTS (
   )
 ON CONFLICT DO NOTHING;
 
--- 2. Mappings still on the OLD grouping default of their key.
+-- 2a. r9 H1: origin of every mapping row, set HERE (before steps 2 and 3
+--     move rows) so it reflects who wrote the row in production:
+--     'system' only for a row whose code is one the SYSTEM wrote for its key
+--     in a published version (PUBLISHED_SYSTEM_DEFAULTS: the defaults of the
+--     last published release, which the seed and the old wizard wrote; plus
+--     FORMER_SYSTEM_DEFAULTS: defaults of earlier published releases). Steps
+--     2 and 3 also mark 'system' the rows they move. Everything else stays
+--     'user' and is respected (C1): a new 6-digit default, an industry preset
+--     or a code of an unpublished version in a row was chosen by a person.
+--     The engine validates 'system' rows by the meaning of their key
+--     (equivalent or suspense account with notice, never a foreign account).
+--     Runs only when the column did not exist yet (one-time backfill); the
+--     CHECK constraint is added by 20270312090000_account_mapping_origin.
+--     r3 H12: accounting_account_mappings is read on every sale, so the
+--     ALTER gives up instead of queueing the POS behind a long reader.
+SET LOCAL lock_timeout = '5s';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'accounting_account_mappings' AND column_name = 'origin'
+  ) THEN
+    ALTER TABLE accounting_account_mappings
+      ADD COLUMN origin VARCHAR(10) NOT NULL DEFAULT 'user';
+
+    WITH published_codes(mapping_key, code) AS (
+      VALUES
+      ('ap.payment.accounts_payable', '2205'),
+      ('ap.payment.cash_bank', '1110'),
+      ('ap.write_off.accounts_payable', '2205'),
+      ('ap.write_off.other_income', '4295'),
+      ('ar.write_off.accounts_receivable', '1305'),
+      ('ar.write_off.bad_debt', '5199'),
+      ('cash_register.closed.bank', '1110'),
+      ('cash_register.closed.cash', '1105'),
+      ('cash_register.closed.shortage', '5295'),
+      ('cash_register.closed.surplus', '4295'),
+      ('cash_register.movement.cash', '1105'),
+      ('cash_register.movement.other', '2805'),
+      ('cash_register.opened.cash', '1105'),
+      ('cash_register.opened.cash_base', '1110'),
+      ('commission.calculated.expense', '5295'),
+      ('commission.calculated.payable', '2335'),
+      ('credit_note.accepted.accounts_receivable', '1305'),
+      ('credit_note.accepted.customer_refund_payable', '2805'),
+      ('credit_note.accepted.ica_payable', '2412'),
+      ('credit_note.accepted.inc_payable', '2436'),
+      ('credit_note.accepted.iva_payable', '240802'),
+      ('credit_note.accepted.sales_returns', '4175'),
+      ('credit_sale.created.accounts_receivable', '1305'),
+      ('credit_sale.created.ica_payable', '2412'),
+      ('credit_sale.created.inc_payable', '2436'),
+      ('credit_sale.created.iva_payable', '240802'),
+      ('credit_sale.created.revenue', '4135'),
+      ('credit_sale.created.sales_discount', '4175'),
+      ('credit_sale.created.shipping_income', '414505'),
+      ('credit_sale.created.vat_payable', '2408'),
+      ('depreciation.monthly.accumulated_depreciation', '1592'),
+      ('depreciation.monthly.depreciation_expense', '5199'),
+      ('dispatch_note.delivered.cogs', '6135'),
+      ('dispatch_note.delivered.inventory', '1435'),
+      ('dispatch_note.received.accounts_payable', '2205'),
+      ('dispatch_note.received.inventory', '1435'),
+      ('dispatch_note.return.cogs', '6135'),
+      ('dispatch_note.return.inventory', '1435'),
+      ('dispatch_route.closed.cash', '1105'),
+      ('dispatch_route.closed.shortage_receivable', '1365'),
+      ('dispatch_route.closed.surplus', '4295'),
+      ('dispatch_route.settlement.accounts_payable', '2205'),
+      ('dispatch_route.settlement.transport_cost', '523550'),
+      ('disposal.fixed_asset.accumulated_depreciation', '1592'),
+      ('disposal.fixed_asset.asset_cost', '1520'),
+      ('disposal.fixed_asset.cash', '1105'),
+      ('disposal.fixed_asset.gain', '4245'),
+      ('disposal.fixed_asset.loss', '5310'),
+      ('expense.approved.accounts_payable', '2205'),
+      ('expense.approved.expense', '5195'),
+      ('expense.cancelled.accounts_payable', '2205'),
+      ('expense.cancelled.expense', '5195'),
+      ('expense.paid.accounts_payable', '2205'),
+      ('expense.paid.cash', '1105'),
+      ('expense.refunded.accounts_payable', '2205'),
+      ('expense.refunded.cash', '1105'),
+      ('expense.refunded.expense', '5195'),
+      ('intercompany_transfer.received.inventory', '1435'),
+      ('intercompany_transfer.received.payable', '2355'),
+      ('intercompany_transfer.shipped.inventory', '1435'),
+      ('intercompany_transfer.shipped.receivable', '1365'),
+      ('inventory.adjusted.inventory', '1435'),
+      ('inventory.adjusted.shrinkage', '5295'),
+      ('inventory.initial_load.equity', '3105'),
+      ('invoice.validated.accounts_receivable', '1305'),
+      ('invoice.validated.ica_payable', '2412'),
+      ('invoice.validated.inc_payable', '2436'),
+      ('invoice.validated.iva_payable', '240802'),
+      ('invoice.validated.revenue', '4135'),
+      ('invoice.validated.shipping_income', '414505'),
+      ('invoice.validated.vat_payable', '2408'),
+      ('kitchen.fired.cogs', '6135'),
+      ('kitchen.fired.inventory', '1435'),
+      ('layaway.cancelled.advance', '2805'),
+      ('layaway.cancelled.forfeit_income', '4295'),
+      ('layaway.cancelled.refund', '1105'),
+      ('layaway.cancelled.refund_bank', '1110'),
+      ('layaway.cancelled.refund_wallet', '2805'),
+      ('layaway.completed.customer_advance', '2805'),
+      ('layaway.completed.revenue', '4135'),
+      ('layaway.payment.bank', '1110'),
+      ('layaway.payment.cash', '1105'),
+      ('layaway.payment.customer_advance', '2805'),
+      ('lodging.deposit.bank', '1110'),
+      ('lodging.deposit.cash', '1105'),
+      ('lodging.deposit.customer_advance', '2805'),
+      ('lodging.deposit_retained.customer_advance', '2805'),
+      ('lodging.deposit_retained.penalty_income', '4295'),
+      ('lodging.folio_payment.bank', '1110'),
+      ('lodging.folio_payment.cash', '1105'),
+      ('lodging.folio_payment.customer_advance', '2805'),
+      ('lodging.folio_settlement.customer_advance', '2805'),
+      ('lodging.folio_settlement.receivable', '1305'),
+      ('order.completed.cogs', '6135'),
+      ('order.completed.inventory', '1435'),
+      ('order_item.prepared_disposition.cogs', '6135'),
+      ('order_item.prepared_reuse.inventory', '1435'),
+      ('order_item.prepared_waste.shrinkage', '5295'),
+      ('payment.received.accounts_receivable', '1305'),
+      ('payment.received.bank', '1110'),
+      ('payment.received.cash', '1105'),
+      ('payment.received.ica_payable', '2412'),
+      ('payment.received.inc_payable', '2436'),
+      ('payment.received.iva_payable', '240802'),
+      ('payment.received.revenue', '4135'),
+      ('payment.received.sales_discount', '4175'),
+      ('payment.received.shipping_income', '414505'),
+      ('payment.received.tip_payable', '238005'),
+      ('payment.received.vat_payable', '2408'),
+      ('payment.received.wompi', '1110'),
+      ('payroll.approved.advance_deduction', '1450'),
+      ('payroll.approved.arl_expense', '510570'),
+      ('payroll.approved.arl_expense', '5110'),
+      ('payroll.approved.arl_expense.administrative', '510570'),
+      ('payroll.approved.arl_expense.operational', '720570'),
+      ('payroll.approved.arl_expense.sales', '520570'),
+      ('payroll.approved.arl_payable', '2370'),
+      ('payroll.approved.bonus_payable', '2520'),
+      ('payroll.approved.compensation_fund_expense', '510572'),
+      ('payroll.approved.compensation_fund_expense', '5110'),
+      ('payroll.approved.compensation_fund_expense.administrative', '510572'),
+      ('payroll.approved.compensation_fund_expense.operational', '7205'),
+      ('payroll.approved.compensation_fund_expense.sales', '520572'),
+      ('payroll.approved.compensation_fund_payable', '2370'),
+      ('payroll.approved.health_employer', '510568'),
+      ('payroll.approved.health_employer', '5110'),
+      ('payroll.approved.health_employer.administrative', '510568'),
+      ('payroll.approved.health_employer.operational', '720568'),
+      ('payroll.approved.health_employer.sales', '520568'),
+      ('payroll.approved.health_employer_payable', '2370'),
+      ('payroll.approved.health_payable', '2370'),
+      ('payroll.approved.icbf_expense', '510575'),
+      ('payroll.approved.icbf_expense', '5110'),
+      ('payroll.approved.icbf_expense.administrative', '510575'),
+      ('payroll.approved.icbf_expense.operational', '7205'),
+      ('payroll.approved.icbf_expense.sales', '5205'),
+      ('payroll.approved.icbf_payable', '2370'),
+      ('payroll.approved.labor_withholding', '236505'),
+      ('payroll.approved.payroll_expense', '5105'),
+      ('payroll.approved.payroll_expense.administrative', '5105'),
+      ('payroll.approved.payroll_expense.operational', '7205'),
+      ('payroll.approved.payroll_expense.sales', '5205'),
+      ('payroll.approved.pension_employer', '510569'),
+      ('payroll.approved.pension_employer', '5110'),
+      ('payroll.approved.pension_employer.administrative', '510569'),
+      ('payroll.approved.pension_employer.operational', '720569'),
+      ('payroll.approved.pension_employer.sales', '520569'),
+      ('payroll.approved.pension_employer_payable', '2380'),
+      ('payroll.approved.pension_payable', '2380'),
+      ('payroll.approved.provision_bonus', '510536'),
+      ('payroll.approved.provision_bonus', '5205'),
+      ('payroll.approved.provision_bonus.administrative', '510536'),
+      ('payroll.approved.provision_bonus.operational', '720536'),
+      ('payroll.approved.provision_bonus.sales', '520536'),
+      ('payroll.approved.provision_severance', '510530'),
+      ('payroll.approved.provision_severance', '5205'),
+      ('payroll.approved.provision_severance.administrative', '510530'),
+      ('payroll.approved.provision_severance.operational', '720530'),
+      ('payroll.approved.provision_severance.sales', '520530'),
+      ('payroll.approved.provision_severance_interest', '510533'),
+      ('payroll.approved.provision_severance_interest', '5205'),
+      ('payroll.approved.provision_severance_interest.administrative', '510533'),
+      ('payroll.approved.provision_severance_interest.operational', '720533'),
+      ('payroll.approved.provision_severance_interest.sales', '520533'),
+      ('payroll.approved.provision_vacation', '510539'),
+      ('payroll.approved.provision_vacation', '5205'),
+      ('payroll.approved.provision_vacation.administrative', '510539'),
+      ('payroll.approved.provision_vacation.operational', '720539'),
+      ('payroll.approved.provision_vacation.sales', '520539'),
+      ('payroll.approved.reimbursable_receivable', '1355'),
+      ('payroll.approved.salaries_payable', '2505'),
+      ('payroll.approved.sena_expense', '510578'),
+      ('payroll.approved.sena_expense', '5110'),
+      ('payroll.approved.sena_expense.administrative', '510578'),
+      ('payroll.approved.sena_expense.operational', '7205'),
+      ('payroll.approved.sena_expense.sales', '5205'),
+      ('payroll.approved.sena_payable', '2370'),
+      ('payroll.approved.severance_interest_payable', '2515'),
+      ('payroll.approved.severance_payable', '2510'),
+      ('payroll.approved.social_security', '5105'),
+      ('payroll.approved.social_security.administrative', '5105'),
+      ('payroll.approved.social_security.operational', '7205'),
+      ('payroll.approved.social_security.sales', '5205'),
+      ('payroll.approved.transport_subsidy', '5105'),
+      ('payroll.approved.vacation_payable', '2525'),
+      ('payroll.approved.withholdings', '2365'),
+      ('payroll.paid.bank', '1110'),
+      ('payroll.paid.health_social_payable', '2370'),
+      ('payroll.paid.pension_social_payable', '2380'),
+      ('payroll.paid.salaries_payable', '2505'),
+      ('production.completed.finished_goods', '1435'),
+      ('production.completed.ingredient_consumed', '1435'),
+      ('purchase.vat_recognized.accounts_payable', '2205'),
+      ('purchase.vat_recognized.iva_deductible', '240804'),
+      ('purchase_order.payment.accounts_payable', '2205'),
+      ('purchase_order.payment.cash_bank', '1110'),
+      ('purchase_order.payment.supplier_advance', '133005'),
+      ('purchase_order.received.accounts_payable', '2205'),
+      ('purchase_order.received.inventory', '1435'),
+      ('purchase_order.received.shipping_expense', '513550'),
+      ('refund.completed.bank_transfer', '1110'),
+      ('refund.completed.cash', '1105'),
+      ('refund.completed.ica_payable', '2412'),
+      ('refund.completed.inc_payable', '2436'),
+      ('refund.completed.iva_payable', '240802'),
+      ('refund.completed.original_payment', '1110'),
+      ('refund.completed.revenue', '4135'),
+      ('refund.completed.shipping_income_reversal', '414505'),
+      ('refund.completed.store_credit', '2335'),
+      ('refund.completed.store_credit', '2805'),
+      ('refund.completed.vat_payable', '2408'),
+      ('saas_bad_debt.expense', '5295'),
+      ('saas_bad_debt.receivable', '1305'),
+      ('saas_partner_payout.cash_bank', '1110'),
+      ('saas_partner_payout.commissions_payable', '2335'),
+      ('saas_refund.cash_bank', '1110'),
+      ('saas_refund.revenue', '4175'),
+      ('saas_revenue.cash_bank', '1110'),
+      ('saas_revenue.partner_payable', '2335'),
+      ('saas_revenue.revenue', '4135'),
+      ('saas_subscription_expense.cash_bank', '1110'),
+      ('saas_subscription_expense.expense', '5135'),
+      ('service_deposit.bank', '1110'),
+      ('service_deposit.cash', '1105'),
+      ('service_deposit.customer_advance', '2805'),
+      ('service_deposit.refund_bank', '1110'),
+      ('service_deposit.refund_cash', '1105'),
+      ('settlement.approved.bonus', '2520'),
+      ('settlement.approved.bonus', '2620'),
+      ('settlement.approved.indemnification', '5105'),
+      ('settlement.approved.pending_salary', '5105'),
+      ('settlement.approved.provision_shortfall', '5105'),
+      ('settlement.approved.salaries_payable', '2505'),
+      ('settlement.approved.severance', '2510'),
+      ('settlement.approved.severance', '2610'),
+      ('settlement.approved.severance_interest', '2515'),
+      ('settlement.approved.severance_interest', '2615'),
+      ('settlement.approved.vacation', '2525'),
+      ('settlement.approved.vacation', '2625'),
+      ('settlement.paid.bank', '1110'),
+      ('settlement.paid.bonus', '2620'),
+      ('settlement.paid.indemnification', '5105'),
+      ('settlement.paid.pending_salary', '5105'),
+      ('settlement.paid.salaries_payable', '2505'),
+      ('settlement.paid.severance', '2610'),
+      ('settlement.paid.severance_interest', '2615'),
+      ('settlement.paid.social_deductions', '2370'),
+      ('settlement.paid.vacation', '2625'),
+      ('stock_transfer.completed.inventory_destination', '1435'),
+      ('stock_transfer.completed.inventory_origin', '1435'),
+      ('support_document.accepted.accounts_payable', '2205'),
+      ('support_document.accepted.expense', '5195'),
+      ('support_document.accepted.iva_deductible', '240804'),
+      ('support_document.accepted.vat_deductible', '240804'),
+      ('support_document.accepted.withholding_payable', '2365'),
+      ('vat.declaration.settled.iva_deductible', '240804'),
+      ('vat.declaration.settled.iva_generated', '240802'),
+      ('vat.declaration.settled.vat_favor', '135520'),
+      ('vat.declaration.settled.vat_payable', '240810'),
+      ('wallet.debit.customer_advance', '2805'),
+      ('wallet.debit.revenue', '4135'),
+      ('wallet.topup.cash_bank', '1105'),
+      ('wallet.topup.customer_advance', '2805'),
+      ('withholding.applied.accounts_payable', '2205'),
+      ('withholding.applied.expense', '5195'),
+      ('withholding.applied.withholding_payable', '2365'),
+      ('withholding.late_absorbed.expense', '5315'),
+      ('withholding.practiced.retefuente_payable', '236525'),
+      ('withholding.practiced.reteica_payable', '236805'),
+      ('withholding.practiced.reteiva_payable', '236705'),
+      ('withholding.suffered.retefuente_receivable', '135510'),
+      ('withholding.suffered.reteica_receivable', '135517'),
+      ('withholding.suffered.reteiva_receivable', '135515')
+    )
+    UPDATE accounting_account_mappings m
+    SET origin = 'system'
+    FROM chart_of_accounts c, published_codes p
+    WHERE c.id = m.account_id
+      AND p.mapping_key = m.mapping_key
+      AND p.code = c.code;
+  END IF;
+END $$;
+
+-- 2b. Mappings still on the OLD grouping default of their key (marked
+--     'system': the seed wrote them, r9 H1).
 WITH moves(mapping_key, old_code, new_code) AS (
   VALUES
     ('cash_register.closed.cash', '1105', '110505'),
@@ -666,7 +987,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
   GROUP BY m.id
 )
 UPDATE accounting_account_mappings m
-SET account_id = t.leaf_id
+SET account_id = t.leaf_id, origin = 'system'
 FROM targets t
 WHERE m.id = t.mapping_id;
 
@@ -1063,6 +1384,6 @@ WITH key_default(mapping_key, code) AS (
   ORDER BY mapping_id, leaf_id
 )
 UPDATE accounting_account_mappings m
-SET account_id = t.leaf_id
+SET account_id = t.leaf_id, origin = 'system'
 FROM targets t
 WHERE m.id = t.mapping_id;

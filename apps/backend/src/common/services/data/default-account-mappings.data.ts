@@ -1191,23 +1191,23 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
  * one of them were written by the seed, not chosen by the merchant: the defaults migration
  * moves the grouping ones to the current default of the key, and the origin
  * backfill marks all of them 'system' so the engine validates their meaning.
- * The old grouping parent of the current default (`left(code, 4)`) is
- * implicit and not listed. Pinned to the SQL by
- * `system-account-meanings.migration.spec.ts`.
+ * Only PUBLISHED versions count (r9 H1): together with
+ * `PUBLISHED_SYSTEM_DEFAULTS` (the defaults of the last published version)
+ * this is everything the system ever wrote into a row in production. Pinned
+ * to the SQL by `system-account-meanings.migration.spec.ts`.
  */
 export const FORMER_SYSTEM_DEFAULTS: ReadonlyArray<readonly [mapping_key: string, code: string]> = [
+  // r9 H1: only codes of PUBLISHED versions (ancestors of origin/develop).
+  // 280505, 520518, 310505 and 145005 (b4773c55d2, 674022d2e4, 793ef966fd)
+  // never left this branch: a row holding them was chosen by a person.
   ['cash_register.movement.other', '2805'], // 0c99920e54
-  ['cash_register.movement.other', '280505'], // b4773c55d2
-  ['commission.calculated.expense', '520518'], // 674022d2e4
   ['commission.calculated.expense', '5295'], // 0c99920e54
   ['depreciation.monthly.depreciation_expense', '5199'], // 0c99920e54
   ['disposal.fixed_asset.gain', '4245'], // 0c99920e54
   ['intercompany_transfer.received.payable', '2355'], // 0c99920e54
   ['intercompany_transfer.shipped.receivable', '1365'], // 0c99920e54
   ['inventory.initial_load.equity', '3105'], // 0c99920e54
-  ['inventory.initial_load.equity', '310505'], // b4773c55d2
   ['payroll.approved.advance_deduction', '1450'], // 0c99920e54
-  ['payroll.approved.advance_deduction', '145005'], // 793ef966fd
   ['payroll.approved.arl_expense', '5110'], // 44b76b3102
   ['payroll.approved.compensation_fund_expense', '5110'], // 44b76b3102
   ['payroll.approved.health_employer', '5110'], // 44b76b3102

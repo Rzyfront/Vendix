@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { getColombiaPucAccounts } from './colombia-puc.data';
 import { DEFAULT_ACCOUNT_MAPPINGS, FORMER_SYSTEM_DEFAULTS } from './default-account-mappings.data';
+import { PUBLISHED_SYSTEM_DEFAULTS } from './published-system-defaults.data';
 import {
   COST_OF_SALES_KEYS,
   INDUSTRY_ACCOUNT_PRESETS,
@@ -23,94 +24,147 @@ const read = (name: string) => readFileSync(join(MIGRATIONS, name, 'migration.sq
 describe('migrations pinned to the meaning catalog', () => {
   const puc = new Map(getColombiaPucAccounts().map((a) => [a.code, a]));
 
-  it('S5: origin backfill marks as system exactly the defaults and presets of each key', () => {
-    const sql = read('20270312090000_account_mapping_origin');
-    const block = sql.slice(sql.indexOf('system_codes(mapping_key, code)'), sql.indexOf('grouping_defaults(mapping_key, code)'));
-    const pairs = [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => `${m[1]}=${m[2]}`).sort();
-    const expected = new Set<string>();
-    for (const [key, def] of Object.entries(DEFAULT_ACCOUNT_MAPPINGS)) {
-      expected.add(`${key}=${def.code}`);
-      if ((SALES_REVENUE_KEYS as readonly string[]).includes(key)) {
-        Object.values(INDUSTRY_ACCOUNT_PRESETS).forEach((p) => expected.add(`${key}=${p.revenue}`));
-      }
-      if ((COST_OF_SALES_KEYS as readonly string[]).includes(key)) {
-        Object.values(INDUSTRY_ACCOUNT_PRESETS).forEach((p) => expected.add(`${key}=${p.cost_of_sales}`));
-      }
-    }
-    expect(pairs).toEqual([...expected].sort());
-    // One-time backfill: only when the column is added.
-    expect(sql).toMatch(/IF NOT EXISTS \([\s\S]*column_name = 'origin'[\s\S]*\) THEN[\s\S]*ADD COLUMN origin[\s\S]*SET origin = 'system'[\s\S]*END IF;/);
-    const statements = sql
+  const DEFAULTS_SQL = '20270310085000_account_mapping_defaults_to_auxiliaries';
+  const ORIGIN_SQL = '20270312090000_account_mapping_origin';
+  const pairsIn = (sql: string, from: string, to: string) => {
+    const block = sql.slice(sql.indexOf(from), sql.indexOf(to, sql.indexOf(from)));
+    return [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => [m[1], m[2]] as const);
+  };
+  const publishedBlock = (sql: string) =>
+    pairsIn(sql, 'published_codes(mapping_key, code)', "SET origin = 'system'");
+  const withoutComments = (sql: string) =>
+    sql
       .split('\n')
       .filter((line) => !line.trim().startsWith('--'))
       .join('\n');
-    expect(statements).not.toMatch(/\b(DELETE|TRUNCATE|DROP)\b/i);
-    expect(statements).not.toMatch(/accounting_entr(y|ies)/i);
+  /** The four 6-digit «former defaults» that only existed in this branch. */
+  const UNPUBLISHED = [
+    ['cash_register.movement.other', '280505'],
+    ['commission.calculated.expense', '520518'],
+    ['inventory.initial_load.equity', '310505'],
+    ['payroll.approved.advance_deduction', '145005'],
+  ] as const;
+
+  /**
+   * r9 H1 — Como comercio que eligió a mano una auxiliar válida antes del
+   * deploy (130505, 413505, 414010 o un código que solo existió en esta
+   * rama), quiero que el backfill no la marque «del sistema», para que mis
+   * asientos sigan en mi cuenta. Solo los códigos que una versión PUBLICADA
+   * escribió para esa clave se marcan 'system', y antes de mover filas.
+   */
+  it('r9 H1: el backfill de origin marca system solo lo publicado, antes de mover filas', () => {
+    const sql = read(DEFAULTS_SQL);
+    const marked = publishedBlock(sql).map(([k, c]) => `${k}=${c}`).sort();
+    const expected = new Set<string>();
+    for (const [k, c] of [...PUBLISHED_SYSTEM_DEFAULTS, ...FORMER_SYSTEM_DEFAULTS]) expected.add(`${k}=${c}`);
+    expect(marked).toEqual([...expected].sort());
+    // One-time backfill, in the same block that adds the column.
+    expect(sql).toMatch(
+      /IF NOT EXISTS \([\s\S]*column_name = 'origin'[\s\S]*\) THEN\s+ALTER TABLE accounting_account_mappings\s+ADD COLUMN origin[\s\S]*SET origin = 'system'[\s\S]*END IF;/,
+    );
+    // Before steps 2b and 3 move rows; both mark what they move.
+    const backfillAt = sql.indexOf('published_codes(mapping_key, code)');
+    expect(backfillAt).toBeGreaterThan(0);
+    expect(backfillAt).toBeLessThan(sql.indexOf('moves(mapping_key, old_code, new_code)'));
+    expect(sql.match(/SET account_id = t\.leaf_id, origin = 'system'/g)).toHaveLength(2);
+    // 20270312090000 no longer backfills anything.
+    const origin = withoutComments(read(ORIGIN_SQL));
+    expect(origin).not.toMatch(/SET origin/);
+    expect(origin).toMatch(/ADD COLUMN IF NOT EXISTS origin/);
+    for (const text of [withoutComments(sql), origin]) {
+      expect(text).not.toMatch(/\b(DELETE|TRUNCATE|DROP)\b/i);
+      expect(text).not.toMatch(/accounting_entr(y|ies)/i);
+    }
+  });
+
+  it('r9 H1: nunca se marca system un default nuevo, un preset ni un código no publicado', () => {
+    for (const [key, code] of UNPUBLISHED) {
+      expect(FORMER_SYSTEM_DEFAULTS.some(([k, c]) => k === key && c === code)).toBe(false);
+      expect(PUBLISHED_SYSTEM_DEFAULTS.some(([k, c]) => k === key && c === code)).toBe(false);
+      expect(backfillMarksSystem(key, code)).toBe(false);
+    }
+    // Every published former default is a 4-digit code of a released commit.
+    for (const [, code] of FORMER_SYSTEM_DEFAULTS) expect(code).toMatch(/^\d{4}$/);
+    // Ejemplos de la revisión: 130505 en una fila de cartera y los presets.
+    expect(backfillMarksSystem('ar.write_off.accounts_receivable', '130505')).toBe(false);
+    const published = new Map(PUBLISHED_SYSTEM_DEFAULTS.map(([k, c]) => [k, c]));
+    let presetsChecked = 0;
+    for (const key of SALES_REVENUE_KEYS) {
+      for (const preset of Object.values(INDUSTRY_ACCOUNT_PRESETS)) {
+        if (published.get(key) === preset.revenue) continue;
+        expect({ key, code: preset.revenue, marked: backfillMarksSystem(key, preset.revenue) }).toEqual({
+          key,
+          code: preset.revenue,
+          marked: false,
+        });
+        presetsChecked++;
+      }
+    }
+    expect(presetsChecked).toBeGreaterThan(0);
+    // A current 6-digit default that was never published stays 'user'.
+    const fresh = Object.entries(DEFAULT_ACCOUNT_MAPPINGS).filter(
+      ([key, def]) => published.has(key) && published.get(key) !== def.code,
+    );
+    expect(fresh.length).toBeGreaterThan(0);
+    for (const [key, def] of fresh) expect(backfillMarksSystem(key, def.code)).toBe(false);
   });
 
   /**
    * r2 H7 — el dry-run previo al deploy mide las filas que el backfill marcará
-   * 'system': su predicado es exactamente el del SQL (defaults, presets, su
-   * agrupación de 4 dígitos y los defaults históricos), clave por clave.
+   * 'system': su predicado es el del SQL, clave por clave.
    */
   it('r2 H7: el dry-run usa el mismo predicado que el backfill de origin', () => {
-    const sql = read('20270312090000_account_mapping_origin');
-    const pairsIn = (from: string, to: string) => {
-      const block = sql.slice(sql.indexOf(from), sql.indexOf(to));
-      return [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => [m[1], m[2]] as const);
-    };
-    const system = pairsIn('system_codes(mapping_key, code)', 'grouping_defaults(mapping_key, code)');
-    const grouping = pairsIn('grouping_defaults(mapping_key, code)', 'former_codes(mapping_key, code)');
-    const former = pairsIn('former_codes(mapping_key, code)', 'UPDATE accounting_account_mappings');
-    const sqlMarks = (key: string, code: string) =>
-      system.some(([k, c]) => k === key && c === code) ||
-      grouping.some(([k, c]) => k === key && c === code) ||
-      former.some(([k, c]) => k === key && c === code);
-    const keys = [...new Set([...system, ...former].map(([k]) => k)), 'payroll.approved.health_employer.administrative'];
-    const codes = [...new Set([...system, ...former].flatMap(([, c]) => [c, c.slice(0, 4)])), '413595', '999999'];
+    const sql = read(DEFAULTS_SQL);
+    const marked = publishedBlock(sql);
+    const keys = [...new Set([...marked.map(([k]) => k), ...Object.keys(DEFAULT_ACCOUNT_MAPPINGS)])];
+    const codes = [
+      ...new Set([...marked.map(([, c]) => c), ...Object.values(DEFAULT_ACCOUNT_MAPPINGS).map((d) => d.code)]),
+      '413595',
+      '999999',
+    ];
     const diff: string[] = [];
     for (const key of keys) {
       for (const code of codes) {
-        if (backfillMarksSystem(key, code) !== sqlMarks(key, code)) diff.push(`${key}=${code}`);
+        const sqlMarks = marked.some(([k, c]) => k === key && c === code);
+        if (backfillMarksSystem(key, code) !== sqlMarks) diff.push(`${key}=${code}`);
       }
     }
     expect(diff).toEqual([]);
+    // Rows on a grouping the migration moves (step 2b) count as system too.
+    const moves = sql.slice(sql.indexOf('moves(mapping_key, old_code, new_code)'), sql.indexOf('-- 3. Mappings customised'));
+    const movePairs = [...moves.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)', '(\d+)'\)/g)];
+    expect(movePairs.length).toBeGreaterThan(0);
+    for (const [, key, old] of movePairs) {
+      expect({ key, old, marked: backfillMarksSystem(key, old, false) }).toEqual({ key, old, marked: true });
+    }
   });
 
   /**
-   * r7 H3 — la auxiliar de retefuente por `applies_to` (236515, 236520…) la
-   * elige el motor al contabilizar y nunca se escribe en la fila: una fila de
-   * `retefuente_payable` con 236515 la eligió una persona. El backfill y su
-   * dry-run la dejan 'user'; solo el default de la clave (236525) es 'system'.
+   * r7 H3 / r9 H1 — la auxiliar de retefuente por `applies_to` (236515,
+   * 236520…) la elige el motor al contabilizar y nunca se escribió en una
+   * fila publicada: una fila de `retefuente_payable` con ella la eligió una
+   * persona.
    */
   it('r7 H3: el backfill y el dry-run no marcan system la auxiliar de retefuente por applies_to', () => {
     const key = 'withholding.practiced.retefuente_payable';
-    expect(backfillMarksSystem(key, DEFAULT_ACCOUNT_MAPPINGS[key].code)).toBe(true);
+    const published = PUBLISHED_SYSTEM_DEFAULTS.find(([k]) => k === key)?.[1];
+    expect(published).toBeDefined();
+    expect(backfillMarksSystem(key, published!)).toBe(true);
     for (const code of ['236515', '236520', '236530', '236570']) {
       expect(backfillMarksSystem(key, code)).toBe(false);
     }
   });
 
   /**
-   * r3 H6 — Como comercio que eligió a mano la agrupación de un preset de
-   * industria, la migración no convierte mi elección en «del sistema»: solo
-   * la agrupación de 4 dígitos del DEFAULT de la clave (la que sembraba el
-   * sistema) se marca system. Y los UPDATE de la migración 085000 conservan
-   * updated_at, la señal de si una persona editó la fila.
+   * r3 H6 — la agrupación de un preset que el comercio eligió a mano no se
+   * marca system, y los UPDATE de 085000 conservan updated_at.
    */
   it('r3 H6: el backfill no usa la agrupación de los presets y 085000 conserva updated_at', () => {
-    const sql = read('20270312090000_account_mapping_origin');
-    const block = sql.slice(sql.indexOf('grouping_defaults(mapping_key, code)'), sql.indexOf('former_codes(mapping_key, code)'));
-    const pairs = [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => `${m[1]}=${m[2]}`).sort();
-    const expected = Object.entries(DEFAULT_ACCOUNT_MAPPINGS).map(([key, def]) => `${key}=${def.code.slice(0, 4)}`).sort();
-    expect(pairs).toEqual(expected);
-    expect(sql).not.toContain('left(s.code, 4)');
     const restaurantGrouping = INDUSTRY_ACCOUNT_PRESETS[Object.keys(INDUSTRY_ACCOUNT_PRESETS).find(
       (k) => INDUSTRY_ACCOUNT_PRESETS[k].revenue.slice(0, 4) !== DEFAULT_ACCOUNT_MAPPINGS[SALES_REVENUE_KEYS[0]].code.slice(0, 4),
     )!].revenue.slice(0, 4);
-    expect(backfillMarksSystem(SALES_REVENUE_KEYS[0], restaurantGrouping)).toBe(false);
-    const defaults = read('20270310085000_account_mapping_defaults_to_auxiliaries');
-    expect(defaults).not.toMatch(/updated_at = CURRENT_TIMESTAMP/);
+    expect(backfillMarksSystem(SALES_REVENUE_KEYS[0], restaurantGrouping, false)).toBe(false);
+    expect(read(DEFAULTS_SQL)).not.toMatch(/updated_at = CURRENT_TIMESTAMP/);
   });
 
   it('r1 H2: el paso 3 solo mueve al default de la propia clave, nunca a una subcuenta elegida por número', () => {
@@ -136,23 +190,36 @@ describe('migrations pinned to the meaning catalog', () => {
   it('r1 H2: los defaults históricos del sistema se marcan system y los de agrupación se mueven al default actual', () => {
     const pairsOf = (text: string) =>
       [...text.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'(?:, '(\d+)')?\)/g)].map((m) => m.slice(1).filter(Boolean).join('='));
-    const origin = read('20270312090000_account_mapping_origin');
-    const former = origin.slice(origin.indexOf('former_codes(mapping_key, code)'), origin.indexOf('UPDATE accounting_account_mappings'));
-    expect(pairsOf(former).sort()).toEqual(FORMER_SYSTEM_DEFAULTS.map(([k, c]) => `${k}=${c}`).sort());
-    expect(origin).toMatch(/f\.mapping_key = m\.mapping_key AND c\.code = f\.code/);
-
-    const defaults = read('20270310085000_account_mapping_defaults_to_auxiliaries');
+    const defaults = read(DEFAULTS_SQL);
+    const marked = new Set(publishedBlock(defaults).map(([k, c]) => `${k}=${c}`));
     const moves = defaults.slice(defaults.indexOf('moves(mapping_key, old_code, new_code)'), defaults.indexOf('-- 3. Mappings customised'));
     const movePairs = new Set(pairsOf(moves));
     for (const [key, code] of FORMER_SYSTEM_DEFAULTS) {
+      expect(marked.has(`${key}=${code}`)).toBe(true);
       expect(DEFAULT_ACCOUNT_MAPPINGS[key]).toBeDefined();
       expect(DEFAULT_ACCOUNT_MAPPINGS[key].code).not.toBe(code);
-      if (code.length === 4) {
-        expect(movePairs.has(`${key}=${code}=${DEFAULT_ACCOUNT_MAPPINGS[key].code}`)).toBe(true);
-      }
+      expect(movePairs.has(`${key}=${code}=${DEFAULT_ACCOUNT_MAPPINGS[key].code}`)).toBe(true);
     }
     // Ejemplo de la revisión: aportes patronales en 5110 «Honorarios».
     expect(movePairs.has('payroll.approved.health_employer=5110=510568')).toBe(true);
+  });
+
+  /**
+   * r9 H1 — Como comercio que puso un concepto de retención en 236520 antes
+   * del deploy, quiero que siga siendo mío: solo los conceptos que la
+   * migración 0311 rellena (sin cuenta y con la guarda de nombre) se marcan
+   * 'system'; 20270312110000 ya no marca nada por código.
+   */
+  it('r9 H1: el origen de los conceptos de retención se marca solo donde 0311 rellena con guarda de nombre', () => {
+    const fill = withoutComments(read('20270311090000_withholding_concepts_retefuente_auxiliaries'));
+    expect(fill).toMatch(/ADD COLUMN IF NOT EXISTS account_origin/);
+    expect(fill).toMatch(/SET account_code = t\.code, account_origin = 'system'/);
+    expect(fill).toMatch(/WHERE c\.account_code IS NULL/);
+    expect(fill.indexOf('ADD COLUMN IF NOT EXISTS account_origin')).toBeLessThan(fill.indexOf('UPDATE withholding_concepts'));
+    const origin = withoutComments(read('20270312110000_withholding_concept_account_origin'));
+    expect(origin).not.toMatch(/UPDATE withholding_concepts/);
+    expect(origin).not.toMatch(/SET account_origin/);
+    expect(origin).toMatch(/withholding_concepts_account_origin_check/);
   });
 
   it('S15: the migration creates the catalog suspense account under 2895 Diversos', () => {

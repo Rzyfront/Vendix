@@ -3,7 +3,9 @@
 -- =====================================================
 -- DATA IMPACT:
 -- Tables affected:
---   withholding_concepts  UPDATE account_code only (no INSERT, no DELETE).
+--   withholding_concepts  ADD COLUMN account_origin (default 'user', r9 H1)
+--                         and UPDATE account_code + account_origin of the
+--                         rows below (no INSERT, no DELETE).
 --   accounting_entries / accounting_entry_lines / withholding_calculations:
 --   NOT touched (posted history stays exactly as it is).
 -- Expected row changes:
@@ -32,7 +34,18 @@
 -- FK/cascade risk: none (account_code is a plain VARCHAR, no FK).
 -- Idempotency: only rows with account_code IS NULL are updated; a second run
 --   finds them already set and changes nothing.
+-- Origin (review r9 H1 of the reopening): the rows this migration fills are
+--   the only retefuente concepts whose 2365 auxiliary the SYSTEM wrote in
+--   production (the published seed left them without account and published
+--   «crear concepto» only stored the merchant's account), so they are marked
+--   account_origin = 'system' here, under the same name guard. Every other
+--   concept keeps the default 'user' (respected as chosen).
+--   20270312110000 only adds the CHECK constraint.
 -- Approval: decision of Rafael for review r9 H1 (PR #1836).
+
+ALTER TABLE withholding_concepts
+  ADD COLUMN IF NOT EXISTS account_origin VARCHAR(10) NOT NULL DEFAULT 'user';
+
 
 WITH expected(applies_to, code, name) AS (
   VALUES
@@ -79,7 +92,8 @@ WITH expected(applies_to, code, name) AS (
     )
 )
 UPDATE withholding_concepts w
-SET account_code = t.code, updated_at = CURRENT_TIMESTAMP
+SET account_code = t.code, account_origin = 'system',
+    updated_at = CURRENT_TIMESTAMP
 FROM targets t
 WHERE w.id = t.id
   AND w.account_code IS NULL;

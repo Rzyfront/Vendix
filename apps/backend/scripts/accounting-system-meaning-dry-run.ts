@@ -7,7 +7,7 @@
  * «Partidas por Clasificar» after the release.
  *
  * r2 H7 — second report: the mapping rows the `origin` backfill of
- * `20270312090000_account_mapping_origin` marks (or already marked) as
+ * `20270310085000_account_mapping_defaults_to_auxiliaries` (step 2a, r9 H1) marks (or already marked) as
  * 'system' whose account does NOT mean the concept, per organization/store.
  * After the deploy those concepts post to their equivalent or to 289590
  * instead of that account. `edited_alone` flags rows updated on their own
@@ -29,22 +29,31 @@ import {
   DEFAULT_ACCOUNT_MAPPINGS,
   FORMER_SYSTEM_DEFAULTS,
 } from '../src/common/services/data/default-account-mappings.data';
-import {
-  expectedMeaning,
-  keyPersistedSystemCodes,
-} from '../src/domains/store/accounting/account-mappings/account-mapping-resolver';
+import { PUBLISHED_SYSTEM_DEFAULTS } from '../src/common/services/data/published-system-defaults.data';
+import { expectedMeaning } from '../src/domains/store/accounting/account-mappings/account-mapping-resolver';
 
-/** Same predicate as the backfill SQL (step 1 of the origin migration). */
-export function backfillMarksSystem(mapping_key: string, code: string): boolean {
-  if (FORMER_SYSTEM_DEFAULTS.some(([k, c]) => k === mapping_key && c === code)) return true;
-  const def = DEFAULT_ACCOUNT_MAPPINGS[mapping_key];
-  if (!def) return false;
-  // r3 H6: the 4-digit grouping only of the key default, never of a preset.
-  if (code === def.code.slice(0, 4)) return true;
-  // r7 H3: only codes the system WRITES into rows (default and presets);
-  // the retefuente auxiliary by `applies_to` is picked at posting time and
-  // never persisted, so a row holding it was chosen by a person.
-  return keyPersistedSystemCodes(mapping_key).has(code);
+/**
+ * Same predicate as the origin backfill (r9 H1, 20270310085000 step 2a plus
+ * the rows its steps 2b/3 move):
+ * - the row holds a code the SYSTEM wrote for its key in a published version
+ *   (`PUBLISHED_SYSTEM_DEFAULTS` or `FORMER_SYSTEM_DEFAULTS`); or
+ * - the row is on a grouping account (`accepts_entries` false) the current
+ *   default of its key hangs from, so the migration moves it to that default
+ *   (assumes the auxiliary exists or is created; the SQL also checks it).
+ * Never a new default, an industry preset or a code of an unpublished
+ * version: those rows were written by a person.
+ */
+export function backfillMarksSystem(
+  mapping_key: string,
+  code: string,
+  accepts_entries = true,
+): boolean {
+  const pair = ([k, c]: readonly [string, string]) => k === mapping_key && c === code;
+  if (PUBLISHED_SYSTEM_DEFAULTS.some(pair)) return true;
+  if (FORMER_SYSTEM_DEFAULTS.some(pair)) return true;
+  if (accepts_entries) return false;
+  const def = DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code;
+  return !!def && def !== code && def.startsWith(code);
 }
 
 async function main() {
@@ -139,7 +148,7 @@ async function main() {
     for (const row of mapping_rows) {
       const system = has_origin.length
         ? row.origin === 'system'
-        : backfillMarksSystem(row.mapping_key, row.code);
+        : backfillMarksSystem(row.mapping_key, row.code, row.accepts_entries);
       if (!system) continue;
       const key = `${row.organization_id} | ${row.store_id ?? 'org'}`;
       const group = groups.get(key) ?? { system: 0, moved: [] };
