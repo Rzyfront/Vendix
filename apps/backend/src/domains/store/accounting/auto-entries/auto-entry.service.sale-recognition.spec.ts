@@ -200,9 +200,15 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
     );
 
   /** Asiento posteado como lo guardaría createAutoEntry, para la búsqueda. */
-  const asPostedEntry = (id: number, source_type: string, lines: any[]) => ({
+  const asPostedEntry = (
+    id: number,
+    source_type: string,
+    lines: any[],
+    description?: string,
+  ) => ({
     id,
     source_type,
+    description,
     total_credit: sum(lines, 'credit_amount'),
     accounting_entry_lines: lines.map((l) => ({
       debit_amount: l.debit_amount,
@@ -415,6 +421,138 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
     expect(createAutoEntry.mock.calls[0][0].source_type).toBe(
       'invoice.validated',
     );
+  });
+
+  describe('ingreso en Partidas por Clasificar (r6 H1)', () => {
+    // Plan importado: 4135/413505 significa otra cosa y no hay equivalente
+    // único ⇒ el motor acredita el ingreso en la transitoria 289590 (P1 = B).
+    const SUSPENSE_CODES = {
+      ...CODES,
+      'payment.received.revenue': '289590',
+      'invoice.validated.revenue': '289590',
+    };
+    const payPos = async (service: AutoEntryService) =>
+      service.onPaymentReceived({
+        payment_id: SALE.payment_id,
+        organization_id: 1,
+        store_id: 2,
+        order_id: SALE.order_id,
+        amount: SALE.total,
+        subtotal_amount: SALE.subtotal,
+        tax_amount: SALE.tax,
+        shipping_amount: SALE.shipping,
+        tax_breakdown: [{ tax_type: 'iva', tax_amount: SALE.tax }],
+      });
+
+    it('venta POS con el ingreso en 289590 + factura ⇒ la factura se omite: IVA y venta una sola vez', async () => {
+      const { service, createAutoEntry, unscoped } = build({
+        codes: SUSPENSE_CODES,
+      });
+      await payPos(service);
+      const call = createAutoEntry.mock.calls[0][0];
+      expect(call.description).toBe(`Venta POS #${SALE.payment_id}`);
+      const paymentLines = linesOf(createAutoEntry.mock.calls[0]);
+      expect(creditOn(paymentLines, '289590')).toBe(SALE.subtotal);
+      expect(paymentLines.some((l) => l.account_code.startsWith('4135'))).toBe(
+        false,
+      );
+      unscoped.accounting_entries.findMany.mockResolvedValue([
+        asPostedEntry(
+          801,
+          'payment.received',
+          paymentLines,
+          call.description as string,
+        ),
+      ]);
+
+      const result: any = await service.onInvoiceValidated(invoiceEvent);
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          skipped: true,
+          reason: 'sale_already_recognized',
+          covering_entry_ids: [801],
+        }),
+      );
+      expect(createAutoEntry).toHaveBeenCalledTimes(1);
+      const all = createAutoEntry.mock.calls.flatMap(linesOf);
+      expect(creditOn(all, '240802')).toBe(SALE.tax);
+      expect(creditOn(all, '289590')).toBe(SALE.subtotal);
+      expect(all.some((l) => l.account_code === '1305')).toBe(false);
+      expect(
+        unscoped.accounting_entries.findMany.mock.calls[0][0].select
+          .description,
+      ).toBe(true);
+    });
+
+    it('un «Recaudo factura» con la CxC en 289590 sigue sin contar como venta', async () => {
+      const { service, createAutoEntry } = build({
+        entries: [
+          {
+            id: 702,
+            source_type: 'payment.received',
+            description: `Recaudo factura - Pago #${SALE.payment_id}`,
+            total_credit: SALE.total,
+            accounting_entry_lines: [
+              { credit_amount: 0, account: { code: '1105' } },
+              { credit_amount: SALE.total, account: { code: '289590' } },
+            ],
+          },
+        ],
+      });
+
+      await service.onInvoiceValidated(invoiceEvent);
+
+      expect(createAutoEntry).toHaveBeenCalledTimes(1);
+      expect(createAutoEntry.mock.calls[0][0].source_type).toBe(
+        'invoice.validated',
+      );
+    });
+
+    it('nota crédito de esa venta ⇒ carril POS (2805), nunca una 1305 inexistente', async () => {
+      const { service, createAutoEntry } = build({
+        creditNote: {
+          related_invoice: {
+            id: SALE.invoice_id,
+            order_id: SALE.order_id,
+            accounting_status: 'not_applicable',
+            total_amount: SALE.total,
+          },
+        },
+        bySource: {
+          'payment.received': [
+            {
+              id: 801,
+              source_type: 'payment.received',
+              description: `Venta POS #${SALE.payment_id}`,
+              accounting_entry_lines: [
+                { debit_amount: SALE.total, credit_amount: 0, account: { code: '1105' } },
+                { debit_amount: 0, credit_amount: SALE.subtotal, account: { code: '289590' } },
+                { debit_amount: 0, credit_amount: SALE.shipping, account: { code: '414505' } },
+                { debit_amount: 0, credit_amount: SALE.tax, account: { code: '240802' } },
+              ],
+            },
+          ],
+        },
+      });
+
+      await service.onCreditNoteAccepted({
+        invoice_id: 77,
+        organization_id: 1,
+        store_id: 2,
+        subtotal: 5000,
+        tax_amount: 950,
+        tax_breakdown: [{ tax_type: 'iva' as const, tax_amount: 950 }],
+        total: 5950,
+      });
+
+      const lines = linesOf(createAutoEntry.mock.calls[0]);
+      expect(lines).toContainEqual(
+        expect.objectContaining({ account_code: '2805', credit_amount: 5950 }),
+      );
+      expect(lines.some((l) => l.account_code === '1305')).toBe(false);
+      expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
+    });
   });
 
   describe('cobertura parcial (A3): orden a medio pagar al aceptarse la factura', () => {

@@ -3203,6 +3203,47 @@ export class AutoEntryService {
   ];
 
   /**
+   * Lane marker of `payment.received` (review r6 H1). `onPaymentReceived`
+   * writes it as the entry description of the «sin factura» lane, the one
+   * that recognizes the sale (revenue + taxes); the invoiced lane writes
+   * «Recaudo factura - Pago #…» and only settles the receivable. The sale is
+   * detected by this ORIGIN, never by the class of the credited account: with
+   * P1 = B the revenue may sit in the suspense account (289590, a liability)
+   * when the plan has no account with the revenue meaning. Same text since
+   * develop, so historical entries are recognized too.
+   */
+  static readonly POS_SALE_ENTRY_DESCRIPTION_PREFIX = 'Venta POS #';
+
+  /**
+   * Does this posted entry recognize a sale? By origin: `credit_sale.created`,
+   * the lodging folio sale and the «Venta POS» lane of `payment.received`.
+   * A credit on class 4 stays as a fallback for entries without the marker.
+   */
+  static recognizesSale(entry: {
+    source_type?: string | null;
+    description?: string | null;
+    accounting_entry_lines?: any[] | null;
+  }): boolean {
+    if (
+      entry.source_type === 'credit_sale.created' ||
+      entry.source_type === 'lodging.folio_sale'
+    )
+      return true;
+    if (
+      entry.source_type === 'payment.received' &&
+      String(entry.description ?? '').startsWith(
+        AutoEntryService.POS_SALE_ENTRY_DESCRIPTION_PREFIX,
+      )
+    )
+      return true;
+    return (entry.accounting_entry_lines ?? []).some(
+      (line: any) =>
+        getCents(line.credit_amount ?? 0) > 0n &&
+        String(line.account?.code ?? '').startsWith('4'),
+    );
+  }
+
+  /**
    * ¿La venta que documenta esta factura ya se reconoció en el libro por otro
    * carril? Busca, para la orden de la factura:
    *
@@ -3285,6 +3326,7 @@ export class AutoEntryService {
         id: true,
         source_type: true,
         source_id: true,
+        description: true,
         total_credit: true,
         accounting_entry_lines: {
           select: {
@@ -3297,15 +3339,9 @@ export class AutoEntryService {
       orderBy: { id: 'asc' },
     });
 
-    const recognizesRevenue = (entry: any) =>
-      entry.source_type === 'credit_sale.created' ||
-      entry.source_type === 'lodging.folio_sale' ||
-      (entry.accounting_entry_lines ?? []).some(
-        (line: any) =>
-          getCents(line.credit_amount ?? 0) > 0n &&
-          String(line.account?.code ?? '').startsWith('4'),
-      );
-    const sale_entries = candidates.filter(recognizesRevenue);
+    const sale_entries = candidates.filter((entry: any) =>
+      AutoEntryService.recognizesSale(entry),
+    );
     const recognized_cents = sale_entries.reduce(
       (sum: bigint, entry: any) => sum + getCents(entry.total_credit ?? 0),
       0n,
@@ -3430,6 +3466,8 @@ export class AutoEntryService {
       },
       select: {
         id: true,
+        source_type: true,
+        description: true,
         accounting_entry_lines: {
           select: {
             debit_amount: true,
@@ -3442,18 +3480,23 @@ export class AutoEntryService {
     });
     for (const entry of entries as any[]) {
       const lines = entry.accounting_entry_lines ?? [];
-      const is_sale = lines.some(
-        (l: any) =>
-          getCents(l.credit_amount ?? 0) > 0n &&
-          String(l.account?.code ?? '').startsWith('4'),
+      // r6 H1: the sale lane by origin, not by a class-4 credit (the revenue
+      // may sit in the suspense account).
+      if (!AutoEntryService.recognizesSale(entry)) continue;
+      // Accounts credited in this entry (revenue, taxes, suspense, tip) are
+      // never the cash/bank that received the money.
+      const credited = new Set(
+        lines
+          .filter((l: any) => getCents(l.credit_amount ?? 0) > 0n)
+          .map((l: any) => String(l.account?.code ?? '')),
       );
-      if (!is_sale) continue;
       const cash = lines
         .filter((l: any) => {
           const code = String(l.account?.code ?? '');
           return (
             getCents(l.debit_amount ?? 0) > 0n &&
             code &&
+            !credited.has(code) &&
             !code.startsWith('4') &&
             !code.startsWith('1355')
           );
@@ -4490,9 +4533,10 @@ export class AutoEntryService {
       }
     }
 
+    // The «Venta POS» text is the lane marker read by `recognizesSale`.
     const description = has_invoice
       ? `Recaudo factura - Pago #${data.payment_id}${order_ref}`
-      : `Venta POS #${data.payment_id}${order_ref}`;
+      : `${AutoEntryService.POS_SALE_ENTRY_DESCRIPTION_PREFIX}${data.payment_id}${order_ref}`;
 
     return this.createAutoEntry({
       source_type: 'payment.received',
