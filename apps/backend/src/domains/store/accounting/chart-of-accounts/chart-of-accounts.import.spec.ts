@@ -1,0 +1,111 @@
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { ChartOfAccountsService } from './chart-of-accounts.service';
+
+/**
+ * S13 — Como contador con un plan propio, quiero importar mi PUC por CSV en
+ * el asistente (code, name, account_type, parent_code) y que, si edito una
+ * cuenta que usa un concepto, se me diga cuáles conceptos la usan.
+ */
+const CTX = { organization_id: 1, store_id: 70, app_type: 'STORE_ADMIN' } as any;
+const run = <T>(fn: () => Promise<T>) => RequestContextService.run(CTX, fn);
+
+function build(accounts: any[], mappings: any[] = []) {
+  const prisma: any = {
+    chart_of_accounts: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        accounts.find(
+          (a) =>
+            (where.id === undefined || a.id === where.id) &&
+            (where.code === undefined || a.code === where.code),
+        ) ?? null,
+      ),
+      create: jest.fn(async ({ data }: any) => ({ id: 99, ...data })),
+      update: jest.fn(async ({ data }: any) => ({ ...accounts[0], ...data })),
+    },
+    accounting_entry_lines: { count: jest.fn().mockResolvedValue(0) },
+    accounting_account_mappings: { findMany: jest.fn().mockResolvedValue(mappings) },
+  };
+  const fiscalScope: any = {
+    resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),
+  };
+  return { service: new ChartOfAccountsService(prisma, fiscalScope), prisma };
+}
+
+const group = { id: 5, code: '1105', name: 'Caja', level: 3, accepts_entries: false };
+
+describe('ChartOfAccountsService · importación CSV del PUC (S13)', () => {
+  it('crea con el padre por código, nivel + 1 y naturaleza derivada del tipo', async () => {
+    const { service, prisma } = build([group]);
+    await run(() =>
+      service.create({ code: '110505', name: 'Caja general', account_type: 'asset', parent_code: '1105', accepts_entries: true } as any),
+    );
+    const data = prisma.chart_of_accounts.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({ parent_id: 5, level: 4, nature: 'debit', accepts_entries: true });
+    expect(data.parent_code).toBeUndefined();
+  });
+
+  it('naturaleza crédito para pasivo, patrimonio e ingreso', async () => {
+    for (const account_type of ['liability', 'equity', 'revenue']) {
+      const { service, prisma } = build([]);
+      await run(() => service.create({ code: '9', name: 'X', account_type } as any));
+      expect(prisma.chart_of_accounts.create.mock.calls[0][0].data.nature).toBe('credit');
+    }
+  });
+
+  it('rechaza un padre que no existe, que no es prefijo o que recibe movimientos', async () => {
+    const missing: any = await run(() =>
+      build([]).service.create({ code: '110505', name: 'C', account_type: 'asset', parent_code: '1105' } as any),
+    ).catch((e) => e);
+    expect(missing.getResponse().message).toBe(
+      'La cuenta padre 1105 no existe en el plan de cuentas: impórtala antes que 110505.',
+    );
+
+    const prefix: any = await run(() =>
+      build([group]).service.create({ code: '120505', name: 'C', account_type: 'asset', parent_code: '1105' } as any),
+    ).catch((e) => e);
+    expect(prefix.getResponse().message).toContain('el código de una subcuenta empieza por el de su cuenta padre');
+
+    const postable: any = await run(() =>
+      build([{ ...group, code: '110505', name: 'Caja general', accepts_entries: true }]).service.create(
+        { code: '11050501', name: 'C', account_type: 'asset', parent_code: '110505' } as any,
+      ),
+    ).catch((e) => e);
+    expect(postable.getResponse().message).toBe(
+      'La cuenta padre 110505 (Caja general) recibe movimientos: una cuenta auxiliar no puede tener subcuentas.',
+    );
+  });
+});
+
+describe('ChartOfAccountsService · aviso al editar una cuenta usada por un concepto (S13)', () => {
+  const caja = {
+    id: 10, code: '110505', name: 'Caja general', account_type: 'asset', nature: 'debit',
+    level: 4, parent_id: 5, accounting_entity_id: 25, children: [],
+  };
+
+  it('cambiar el nombre de una cuenta del sistema devuelve los conceptos afectados', async () => {
+    const { service, prisma } = build([caja]);
+    const result: any = await run(() => service.update(10, { name: 'Caja menor' } as any));
+    expect(prisma.chart_of_accounts.update).toHaveBeenCalled();
+    expect(result.mapping_notice).toContain('La cuenta 110505 la usan estos conceptos:');
+    expect(result.mapping_notice).toContain('Partidas por Clasificar (289590)');
+    expect(result.mapping_notice).not.toContain('parent_code');
+  });
+
+  it('sin conceptos que la usen o sin cambio de significado no hay aviso', async () => {
+    const other = { ...caja, id: 11, code: '110595' };
+    const { service } = build([other]);
+    expect((await run(() => service.update(11, { name: 'Otra' } as any)) as any).mapping_notice).toBeUndefined();
+
+    const same = build([caja]);
+    expect((await run(() => same.service.update(10, { is_active: true } as any)) as any).mapping_notice).toBeUndefined();
+    expect(same.prisma.accounting_account_mappings.findMany).not.toHaveBeenCalled();
+  });
+
+  it('un mapeo explícito a la cuenta también cuenta; un default sobrescrito no', async () => {
+    const { service } = build([{ ...caja, code: '110595' }], [
+      { mapping_key: 'payment.received.cash', account_id: 10 },
+    ]);
+    const result: any = await run(() => service.update(10, { name: 'Caja POS' } as any));
+    expect(result.mapping_notice).toContain('La cuenta 110595 la usan este concepto:');
+  });
+});

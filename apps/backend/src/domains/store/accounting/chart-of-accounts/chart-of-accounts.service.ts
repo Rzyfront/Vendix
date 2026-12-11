@@ -2,7 +2,12 @@ import { Injectable, ConflictException } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
-import { CreateAccountDto } from './dto/create-account.dto';
+import {
+  CreateAccountDto,
+  natureForAccountType,
+} from './dto/create-account.dto';
+import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
+import { mappingConceptLabel } from '../account-mappings/account-mapping.service';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { QueryAccountDto } from './dto/query-account.dto';
 import { EntryLinesDelegate, withMovementFlags } from './movement-flags.util';
@@ -259,6 +264,7 @@ export class ChartOfAccountsService {
       store_id: context.store_id,
     });
     let level = 1;
+    let parent_id: number | null = create_dto.parent_id || null;
 
     // Validate parent exists and set level
     if (create_dto.parent_id) {
@@ -273,6 +279,32 @@ export class ChartOfAccountsService {
         );
       }
 
+      level = parent.level + 1;
+    } else if (create_dto.parent_code?.trim()) {
+      // S13 — CSV import: parent by code, validated as a real hierarchy.
+      const parent_code = create_dto.parent_code.trim();
+      if (!create_dto.code.startsWith(parent_code) || create_dto.code === parent_code) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_FIND_001,
+          `La cuenta ${create_dto.code} no puede estar bajo ${parent_code}: el código de una subcuenta empieza por el de su cuenta padre.`,
+        );
+      }
+      const parent = await this.prisma.chart_of_accounts.findFirst({
+        where: { code: parent_code, accounting_entity_id: accountingEntity.id },
+      });
+      if (!parent) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_FIND_001,
+          `La cuenta padre ${parent_code} no existe en el plan de cuentas: impórtala antes que ${create_dto.code}.`,
+        );
+      }
+      if (parent.accepts_entries) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_FIND_001,
+          `La cuenta padre ${parent_code} (${parent.name}) recibe movimientos: una cuenta auxiliar no puede tener subcuentas.`,
+        );
+      }
+      parent_id = parent.id;
       level = parent.level + 1;
     }
 
@@ -295,8 +327,9 @@ export class ChartOfAccountsService {
         code: create_dto.code,
         name: create_dto.name,
         account_type: create_dto.account_type as any,
-        nature: create_dto.nature as any,
-        parent_id: create_dto.parent_id || null,
+        nature: (create_dto.nature ??
+          natureForAccountType(create_dto.account_type)) as any,
+        parent_id,
         level,
         is_active: create_dto.is_active ?? true,
         accepts_entries: create_dto.accepts_entries ?? false,
@@ -381,10 +414,13 @@ export class ChartOfAccountsService {
       }
     }
 
+    // parent_code is only an import convenience of create().
+    const { parent_code: _parent_code, ...update_data } = update_dto;
+
     const updated = await this.prisma.chart_of_accounts.update({
       where: { id },
       data: {
-        ...update_dto,
+        ...update_data,
         ...(update_dto.account_type && {
           account_type: update_dto.account_type as any,
         }),
@@ -402,7 +438,53 @@ export class ChartOfAccountsService {
       },
     });
 
+    // S13: a change of meaning (name, type or nature) of an account that a
+    // concept posts to is saved, but the person is told which concepts use it:
+    // a system default stops matching and its entries go to the equivalent or
+    // to «Partidas por Clasificar».
+    const meaning_changed =
+      (update_dto.name !== undefined && update_dto.name !== account.name) ||
+      (update_dto.account_type !== undefined &&
+        update_dto.account_type !== account.account_type) ||
+      (update_dto.nature !== undefined && update_dto.nature !== account.nature);
+    if (meaning_changed) {
+      const mapping_notice = await this.affectedMappingsNotice(account.code, id);
+      if (mapping_notice) return { ...updated, mapping_notice };
+    }
+
     return updated;
+  }
+
+  /**
+   * Concepts that post to this account: explicit mappings pointing to it and
+   * system defaults with this code that the organization has not overridden.
+   */
+  private async affectedMappingsNotice(
+    code: string,
+    account_id: number,
+  ): Promise<string | null> {
+    const organization_id = this.getContext().organization_id!;
+    const rows = await this.prisma.accounting_account_mappings.findMany({
+      where: { organization_id },
+      select: { mapping_key: true, account_id: true },
+    });
+    const overridden = new Set(rows.map((r) => r.mapping_key));
+    const keys = new Set(
+      rows.filter((r) => r.account_id === account_id).map((r) => r.mapping_key),
+    );
+    for (const [key, def] of Object.entries(DEFAULT_ACCOUNT_MAPPINGS)) {
+      if (def.code === code && !overridden.has(key)) keys.add(key);
+    }
+    if (keys.size === 0) return null;
+    const labels = [...keys].sort().map((k) => `«${mappingConceptLabel(k)}»`);
+    const shown = labels.slice(0, 5).join(', ');
+    const more = labels.length > 5 ? ` y ${labels.length - 5} más` : '';
+    return (
+      `La cuenta ${code} la usan ${keys.size === 1 ? 'este concepto' : 'estos conceptos'}: ${shown}${more}. ` +
+      `Si cambió su significado, revisa Contabilidad → Configuración → Mapeos: ` +
+      `una cuenta del sistema que ya no corresponde se reemplaza por su equivalente ` +
+      `o los asientos van a Partidas por Clasificar (289590).`
+    );
   }
 
   async remove(id: number) {

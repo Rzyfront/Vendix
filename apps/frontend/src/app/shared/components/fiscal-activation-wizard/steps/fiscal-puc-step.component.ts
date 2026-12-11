@@ -224,13 +224,23 @@ export class FiscalPucStepComponent implements FiscalWizardStepHost {
       } else {
         // CSV / custom path: loop POST per row. Append ?store_id when
         // ORG_ADMIN so the org service routes the create correctly.
-        for (const row of value.rows ?? []) {
+        // S13: parents before children (code order), nature derived by the
+        // backend from the type, and only leaves (no other row under them)
+        // receive movements.
+        const rows = [...(value.rows ?? [])].sort((a, b) =>
+          a.code.localeCompare(b.code),
+        );
+        for (const row of rows) {
+          const has_children = rows.some(
+            (other) => other.code !== row.code && other.code.startsWith(row.code),
+          );
           await firstValueFrom(
             this.http.post(`${this.baseUrl()}${storeQuery}`, {
               code: row.code,
               name: row.name,
               account_type: row.account_type,
-              parent_code: row.parent_code,
+              ...(row.parent_code && { parent_code: row.parent_code }),
+              accepts_entries: !has_children,
             }),
           );
           count++;

@@ -76,6 +76,13 @@ export class AccountingEffects {
       ofType(AccountingActions.updateAccount),
       switchMap(({ id, account }) =>
         this.accounting_service.updateAccount(id, account).pipe(
+          // S13: the backend warns which concepts post to an account whose
+          // name, type or nature changed (non-blocking).
+          tap((response) => {
+            const notice = (response.data as { mapping_notice?: string } | undefined)
+              ?.mapping_notice;
+            if (notice) this.toast.warning(notice);
+          }),
           map((response) =>
             AccountingActions.updateAccountSuccess({ account: response.data }),
           ),

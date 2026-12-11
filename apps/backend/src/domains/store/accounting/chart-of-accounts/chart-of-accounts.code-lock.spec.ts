@@ -26,6 +26,7 @@ function build(entry_lines: number) {
       update: jest.fn(async ({ data }: any) => ({ ...account, ...data })),
     },
     accounting_entry_lines: { count: jest.fn().mockResolvedValue(entry_lines) },
+    accounting_account_mappings: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const fiscalScope: any = {
     resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),

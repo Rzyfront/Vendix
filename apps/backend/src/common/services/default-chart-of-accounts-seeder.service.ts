@@ -52,8 +52,8 @@ export interface SeedChartOfAccountsResult {
  * Pre-check + 409 contract:
  *   - When `force=false` (default) and at least one chart_of_accounts row
  *     already exists for any of the org's accounting entities, the service
- *     throws CHART_ALREADY_SEEDED (HTTP 409). Callers wanting to repair
- *     drift after manual edits must pass `force=true`.
+ *     throws CHART_ALREADY_SEEDED (HTTP 409). `force=true` only creates the
+ *     missing PUC accounts; it never rewrites an existing account (S13).
  */
 @Injectable()
 export class DefaultChartOfAccountsSeederService {
@@ -181,13 +181,11 @@ export class DefaultChartOfAccountsSeederService {
       select: { id: true },
     });
 
-    if (existing) {
-      await tx.chart_of_accounts.update({
-        where: { id: existing.id },
-        data: writeData,
-      });
-      return;
-    }
+    // S13: an existing account is the store's own plan. `force` only creates
+    // what is missing; it never rewrites the name, type, nature, parent or
+    // postability of an account the store already has (a custom or imported
+    // plan may give the code another meaning, and mappings/entries use it).
+    if (existing) return;
 
     try {
       await tx.chart_of_accounts.create({
@@ -223,10 +221,7 @@ export class DefaultChartOfAccountsSeederService {
         if (!racy) {
           throw error;
         }
-        await tx.chart_of_accounts.update({
-          where: { id: racy.id },
-          data: writeData,
-        });
+        // Created concurrently: keep it as it is (S13, never rewrite).
         return;
       }
       throw error;
