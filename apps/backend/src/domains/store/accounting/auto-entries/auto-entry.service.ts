@@ -134,6 +134,66 @@ export const PAYROLL_DRAINED_PAYABLES: ReadonlyArray<{
   },
 ];
 
+/**
+ * r7 H5 — descriptions of the VAT settlement lines, written by
+ * `buildVatSettlementLines` (the same texts since before this branch). A
+ * re-approval reads the OLD generated/deductible amounts by these roles, never
+ * by the account code the mapping resolves to today (it may have changed, or
+ * the original line may sit in the suspense account).
+ */
+const VAT_SETTLEMENT_LINE = {
+  generated: 'IVA Generado por Ventas (liquidación)',
+  deductible: 'IVA Descontable en Compras (liquidación)',
+  payable: 'IVA por Pagar - Liquidación',
+  favor: 'Saldo a Favor en IVA',
+} as const;
+
+/**
+ * r7 H5 — the mirror of posted lines: per account, the net balance they left
+ * (debit − credit) booked on the opposite side. Accounts that net to zero are
+ * skipped. The result always balances when the posted lines did.
+ */
+function mirrorPostedLines(
+  posted: ReadonlyArray<{
+    debit_amount: unknown;
+    credit_amount: unknown;
+    account?: { code: string } | null;
+  }>,
+  description: string,
+): AutoEntryLine[] {
+  const net = new Map<string, number>();
+  for (const l of posted) {
+    const code = l.account?.code;
+    if (!code) continue;
+    net.set(
+      code,
+      (net.get(code) ?? 0) + Number(l.debit_amount ?? 0) - Number(l.credit_amount ?? 0),
+    );
+  }
+  const lines: AutoEntryLine[] = [];
+  for (const [code, value] of net) {
+    const amount = Math.round(Math.abs(value) * 100) / 100;
+    if (amount < 0.005) continue;
+    lines.push({
+      account_code: code,
+      description,
+      debit_amount: value < 0 ? amount : 0,
+      credit_amount: value > 0 ? amount : 0,
+    });
+  }
+  return lines;
+}
+
+/**
+ * r7 H5 (same type) — description prefixes of the tip and discount lines of a
+ * sale entry (`Propina por pagar…`, `Descuento en venta…`, `Descuento venta a
+ * crédito…`), unchanged since develop.
+ */
+const SALE_LINE_ROLE = {
+  tip: 'Propina por pagar',
+  discounts: ['Descuento en venta', 'Descuento venta a crédito'],
+} as const;
+
 const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'saas_revenue',
   'saas_refund',
@@ -3490,6 +3550,7 @@ export class AutoEntryService {
         total_credit: true,
         accounting_entry_lines: {
           select: {
+            description: true,
             debit_amount: true,
             credit_amount: true,
             account: { select: { code: true } },
@@ -3529,14 +3590,33 @@ export class AutoEntryService {
       codeOf('credit_sale.created.sales_discount'),
     ]);
     const discounts = new Set(discount_codes.filter(Boolean) as string[]);
+    // r7 H5 (same type): a tip or discount line is also recognised by its ROLE
+    // (the description the engine writes, the same texts since develop), so a
+    // line that went to the suspense account (the resolver returns null) or
+    // was posted before the merchant changed the mapping still counts.
+    const isTipLine = (l: any) => {
+      const description = String(l.description ?? '');
+      return (
+        (!!tip_code && l.account?.code === tip_code) ||
+        (description.startsWith(SALE_LINE_ROLE.tip) &&
+          !description.includes('(reversa)'))
+      );
+    };
+    const isDiscountLine = (l: any) => {
+      const description = String(l.description ?? '');
+      return (
+        discounts.has(String(l.account?.code ?? '')) ||
+        SALE_LINE_ROLE.discounts.some((prefix) => description.startsWith(prefix))
+      );
+    };
     const recognized_payment_cents = sale_entries.reduce(
       (sum: bigint, entry: any) => {
         const lines = entry.accounting_entry_lines ?? [];
         const tip = lines
-          .filter((l: any) => !!tip_code && l.account?.code === tip_code)
+          .filter(isTipLine)
           .reduce((a: bigint, l: any) => a + getCents(l.credit_amount ?? 0), 0n);
         const discount = lines
-          .filter((l: any) => discounts.has(String(l.account?.code ?? '')))
+          .filter(isDiscountLine)
           .reduce((a: bigint, l: any) => a + getCents(l.debit_amount ?? 0), 0n);
         return sum + getCents(entry.total_credit ?? 0) - tip - discount;
       },
@@ -10480,6 +10560,7 @@ export class AutoEntryService {
           id: true,
           accounting_entry_lines: {
             select: {
+              description: true,
               debit_amount: true,
               credit_amount: true,
               account: { select: { code: true } },
@@ -10489,48 +10570,34 @@ export class AutoEntryService {
       });
 
       if (previous) {
-        // Reconstruir los montos VIEJOS desde las líneas del asiento original.
-        // La liquidación normal postea DR 240802 (generado) y CR 240804
-        // (descontable); resolvemos ambos códigos vía la mapping-key y sumamos
-        // el lado correspondiente de las líneas que caen en esas cuentas.
-        const gen_mapping = await this.account_mapping_service.resolve({
-          organization_id: data.organization_id,
-          mapping_key: 'vat.declaration.settled.iva_generated',
-          store_id: data.store_id,
-          accounting_entity_id: accounting_entity.id,
-        });
-        const ded_mapping = await this.account_mapping_service.resolve({
-          organization_id: data.organization_id,
-          mapping_key: 'vat.declaration.settled.iva_deductible',
-          store_id: data.store_id,
-          accounting_entity_id: accounting_entity.id,
-        });
-        const gen_code = gen_mapping?.account_code;
-        const ded_code = ded_mapping?.account_code;
-
-        const old_generated = previous.accounting_entry_lines
-          .filter((l) => gen_code && l.account?.code === gen_code)
-          .reduce((sum, l) => sum + Number(l.debit_amount), 0);
-        const old_deductible = previous.accounting_entry_lines
-          .filter((l) => ded_code && l.account?.code === ded_code)
-          .reduce((sum, l) => sum + Number(l.credit_amount), 0);
+        // r7 H5: the OLD amounts come from the lines of the original entry by
+        // their ROLE (description written by buildVatSettlementLines), never
+        // by the code the mapping resolves to today: the merchant may have
+        // changed it, or the original line may sit in the suspense account.
+        const sumByRole = (
+          description: string,
+          side: 'debit_amount' | 'credit_amount',
+        ) =>
+          previous.accounting_entry_lines
+            .filter((l) => l.description === description)
+            .reduce((sum, l) => sum + Number(l[side] ?? 0), 0);
+        const old_generated = sumByRole(VAT_SETTLEMENT_LINE.generated, 'debit_amount');
+        const old_deductible = sumByRole(VAT_SETTLEMENT_LINE.deductible, 'credit_amount');
 
         const changed =
           Math.abs(old_generated - generated) > 0.001 ||
           Math.abs(old_deductible - deductible) > 0.001;
 
         if (changed) {
-          // Corrección append-only: neto = (-viejo) + (nuevo). Cada mitad cuadra
-          // por separado (invariante de buildVatSettlementLines), así que su
-          // concatenación cuadra y createAutoEntry la acepta.
-          const reverse_old = await this.buildVatSettlementLines({
-            organization_id: data.organization_id,
-            store_id: data.store_id,
-            generated: old_generated,
-            deductible: old_deductible,
-            balance: old_generated - old_deductible,
-            reversed: true,
-          });
+          // Corrección append-only: neto = (-viejo) + (nuevo). r7 H5: «-viejo»
+          // es el ESPEJO de las líneas contabilizadas (mismas cuentas, lados
+          // invertidos), así cancela el saldo donde quedó aunque el mapeo haya
+          // cambiado. Cada mitad cuadra por separado, así que la corrección
+          // cuadra y createAutoEntry la acepta.
+          const reverse_old = mirrorPostedLines(
+            previous.accounting_entry_lines,
+            'Reversa liquidación de IVA anterior',
+          );
           const apply_new = await this.buildVatSettlementLines({
             organization_id: data.organization_id,
             store_id: data.store_id,
@@ -10656,18 +10723,42 @@ export class AutoEntryService {
       return null;
     }
 
-    const generated = Math.max(0, Number(data.generated_tax_amount || 0));
-    const deductible = Math.max(0, Number(data.deductible_tax_amount || 0));
-    const balance = generated - deductible;
-
-    const lines = await this.buildVatSettlementLines({
-      organization_id: data.organization_id,
-      store_id: data.store_id,
-      generated,
-      deductible,
-      balance,
-      reversed: true,
+    // r7 H5: the reversal is the mirror of what was POSTED for this
+    // declaration (the settlement and its correction, if any), on the same
+    // accounts: it cancels the balance where it sits even if the mapping
+    // changed since or a line went to the suspense account.
+    const posted = await this.prisma.withoutScope().accounting_entry_lines.findMany({
+      where: {
+        entry: {
+          organization_id: data.organization_id,
+          source_type: { in: ['vat_declaration', 'vat_declaration_correction'] },
+          source_id: data.declaration_id,
+          accounting_entity_id: accounting_entity.id,
+          status: { not: 'voided' },
+        },
+      },
+      select: {
+        debit_amount: true,
+        credit_amount: true,
+        account: { select: { code: true } },
+      },
     });
+    let lines: (AutoEntryLine | null)[] = mirrorPostedLines(
+      posted,
+      'Reversa liquidación de IVA',
+    );
+    if (lines.length === 0) {
+      const generated = Math.max(0, Number(data.generated_tax_amount || 0));
+      const deductible = Math.max(0, Number(data.deductible_tax_amount || 0));
+      lines = await this.buildVatSettlementLines({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        generated,
+        deductible,
+        balance: generated - deductible,
+        reversed: true,
+      });
+    }
 
     return this.createAutoEntry({
       source_type: 'vat_declaration_reversal',
@@ -10715,8 +10806,8 @@ export class AutoEntryService {
           organization_id,
           'vat.declaration.settled.iva_generated',
           reversed
-            ? 'Reversa IVA Generado por Ventas (liquidación)'
-            : 'IVA Generado por Ventas (liquidación)',
+            ? `Reversa ${VAT_SETTLEMENT_LINE.generated}`
+            : VAT_SETTLEMENT_LINE.generated,
           reversed ? 0 : generated,
           reversed ? generated : 0,
           store_id,
@@ -10731,8 +10822,8 @@ export class AutoEntryService {
           organization_id,
           'vat.declaration.settled.iva_deductible',
           reversed
-            ? 'Reversa IVA Descontable en Compras (liquidación)'
-            : 'IVA Descontable en Compras (liquidación)',
+            ? `Reversa ${VAT_SETTLEMENT_LINE.deductible}`
+            : VAT_SETTLEMENT_LINE.deductible,
           reversed ? deductible : 0,
           reversed ? 0 : deductible,
           store_id,
@@ -10748,8 +10839,8 @@ export class AutoEntryService {
           organization_id,
           'vat.declaration.settled.vat_payable',
           reversed
-            ? 'Reversa IVA por Pagar - Liquidación'
-            : 'IVA por Pagar - Liquidación',
+            ? `Reversa ${VAT_SETTLEMENT_LINE.payable}`
+            : VAT_SETTLEMENT_LINE.payable,
           reversed ? balance : 0,
           reversed ? 0 : balance,
           store_id,
@@ -10761,7 +10852,9 @@ export class AutoEntryService {
         await this.resolveAccountLine(
           organization_id,
           'vat.declaration.settled.vat_favor',
-          reversed ? 'Reversa Saldo a Favor en IVA' : 'Saldo a Favor en IVA',
+          reversed
+            ? `Reversa ${VAT_SETTLEMENT_LINE.favor}`
+            : VAT_SETTLEMENT_LINE.favor,
           reversed ? 0 : favor,
           reversed ? favor : 0,
           store_id,

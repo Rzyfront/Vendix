@@ -211,6 +211,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
     description,
     total_credit: sum(lines, 'credit_amount'),
     accounting_entry_lines: lines.map((l) => ({
+      description: l.description,
       debit_amount: l.debit_amount,
       credit_amount: l.credit_amount,
       account: { code: l.account_code },
@@ -685,6 +686,41 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       expect(creditOn(all, '238005')).toBe(2 * TIP_HALF);
       expect(netOf(all, '1305')).toBe(0);
       expect(sum(all, 'debit_amount')).toBe(sum(all, 'credit_amount'));
+    });
+
+    // r7 H5 (mismo tipo): la propina quedó en la transitoria (289590) porque
+    // 238005 no significaba «propinas» en el plan; el lector la reconoce por
+    // su rol y no la cuenta como venta.
+    it('con propina en la transitoria: lo no cubierto sigue siendo la mitad de la venta', async () => {
+      const TIP_HALF = 845;
+      const first = build();
+      await first.service.onPaymentReceived({
+        payment_id: SALE.payment_id,
+        organization_id: 1,
+        store_id: 2,
+        order_id: SALE.order_id,
+        amount: HALF + TIP_HALF,
+        subtotal_amount: SALE.subtotal / 2,
+        tax_amount: SALE.tax / 2,
+        shipping_amount: SALE.shipping / 2,
+        tip_amount: TIP_HALF,
+      });
+      const payment_lines = linesOf(first.createAutoEntry.mock.calls[0]).map((l: any) =>
+        l.account_code === '238005' ? { ...l, account_code: '289590' } : l,
+      );
+      const { 'payment.received.tip_payable': _tip, ...without_tip } = CODES;
+      const second = build({
+        codes: without_tip,
+        entries: [
+          {
+            ...asPostedEntry(700, 'payment.received', payment_lines),
+            source_id: SALE.payment_id,
+          },
+        ],
+      });
+      await second.service.onInvoiceValidated(invoiceEvent);
+      const invoice_lines = linesOf(second.createAutoEntry.mock.calls[0]);
+      expect(sum(invoice_lines, 'debit_amount')).toBe(HALF);
     });
 
     it('con retención: DR 1355 completo en la factura, el resto escala; el cobro final deja 1305 en 0', async () => {

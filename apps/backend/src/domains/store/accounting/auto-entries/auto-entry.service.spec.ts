@@ -342,18 +342,24 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
   };
 
   const createVatService = (
-    opts: { previousEntry?: any; entityId?: number } = {},
+    opts: { previousEntry?: any; entityId?: number; postedLines?: any[] } = {},
   ) => {
     const entityId = opts.entityId ?? 77;
     const accEntriesFindFirst = jest
       .fn()
       .mockResolvedValue(opts.previousEntry ?? null);
+    const linesFindMany = jest
+      .fn()
+      .mockResolvedValue(
+        opts.postedLines ?? opts.previousEntry?.accounting_entry_lines ?? [],
+      );
     const prisma = {
       accounting_entries: { findFirst: accEntriesFindFirst },
       withoutScope: () => ({
         accounting_entities: {
           findFirst: jest.fn().mockResolvedValue({ id: entityId }),
         },
+        accounting_entry_lines: { findMany: linesFindMany },
       }),
     };
     const accountMapping = {
@@ -400,27 +406,36 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
     id: number,
     generated: number,
     deductible: number,
+    codes: Partial<Record<'generated' | 'deductible' | 'payable' | 'favor', string>> = {},
   ) => {
     const balance = generated - deductible;
     const lines: any[] = [
-      { debit_amount: generated, credit_amount: 0, account: { code: '240802' } },
       {
+        description: 'IVA Generado por Ventas (liquidación)',
+        debit_amount: generated,
+        credit_amount: 0,
+        account: { code: codes.generated ?? '240802' },
+      },
+      {
+        description: 'IVA Descontable en Compras (liquidación)',
         debit_amount: 0,
         credit_amount: deductible,
-        account: { code: '240804' },
+        account: { code: codes.deductible ?? '240804' },
       },
     ];
     if (balance > 0.001) {
       lines.push({
+        description: 'IVA por Pagar - Liquidación',
         debit_amount: 0,
         credit_amount: balance,
-        account: { code: '240810' },
+        account: { code: codes.payable ?? '240810' },
       });
     } else if (balance < -0.001) {
       lines.push({
+        description: 'Saldo a Favor en IVA',
         debit_amount: -balance,
         credit_amount: 0,
-        account: { code: '135520' },
+        account: { code: codes.favor ?? '135520' },
       });
     }
     return { id, accounting_entry_lines: lines };
@@ -486,6 +501,7 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
   it('void posts the mirror reversal that nets the settlement to 0', async () => {
     const { service, createAutoEntry } = createVatService({
       previousEntry: { id: 500 },
+      postedLines: settlementEntry(500, 1900, 1140).accounting_entry_lines,
     });
 
     await service.onVatSettlementReversed({
@@ -558,6 +574,83 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
     expect(finalLedger['240802']).toBeCloseTo(2000, 3);
     expect(finalLedger['240804']).toBeCloseTo(-1000, 3);
     expect(finalLedger['240810']).toBeCloseTo(-1000, 3);
+  });
+
+  /**
+   * r7 H5 — Como contador con un plan importado, cuya liquidación de IVA
+   * original quedó en Partidas por Clasificar (289590) porque 240802 no
+   * significaba «IVA generado», quiero que re-aprobar la declaración no la
+   * vuelva a contabilizar completa: los montos viejos se leen por el rol de
+   * cada línea, y la corrección y la reversa cancelan el saldo donde quedó.
+   */
+  describe('r7 H5: la reliquidación lee el asiento anterior por rol, no por la cuenta de hoy', () => {
+    const inSuspense = () =>
+      settlementEntry(500, 1900, 1140, { generated: '289590' });
+
+    it('montos iguales con el generado en la transitoria: no hay corrección', async () => {
+      const { service, createAutoEntry } = createVatService({ previousEntry: inSuspense() });
+      await service.onVatSettlement({
+        declaration_id: 46,
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        generated_tax_amount: 1900,
+        deductible_tax_amount: 1140,
+        period_end: new Date('2026-06-30T00:00:00Z'),
+      });
+      expect(createAutoEntry.mock.calls[0][0].source_type).toBe('vat_declaration');
+    });
+
+    it('montos nuevos: la corrección reversa 289590 (donde quedó) y aplica el nuevo una sola vez', async () => {
+      const { service, createAutoEntry } = createVatService({ previousEntry: inSuspense() });
+      await service.onVatSettlement({
+        declaration_id: 47,
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        generated_tax_amount: 2000,
+        deductible_tax_amount: 1000,
+        period_end: new Date('2026-06-30T00:00:00Z'),
+      });
+      const payload = createAutoEntry.mock.calls[0][0];
+      expect(payload.source_type).toBe('vat_declaration_correction');
+      expect(balances(payload.lines)).toBe(true);
+      const ledger = netByCode([
+        ...inSuspense().accounting_entry_lines,
+        ...payload.lines,
+      ]);
+      expect(ledger['289590']).toBeCloseTo(0, 3);
+      expect(ledger['240802']).toBeCloseTo(2000, 3);
+      expect(ledger['240804']).toBeCloseTo(-1000, 3);
+      expect(ledger['240810']).toBeCloseTo(-1000, 3);
+    });
+
+    it('anular después de una corrección deja en cero todas las cuentas tocadas', async () => {
+      const original = inSuspense().accounting_entry_lines;
+      const correction = [
+        { debit_amount: 0, credit_amount: 1900, account: { code: '289590' } },
+        { debit_amount: 2000, credit_amount: 0, account: { code: '240802' } },
+        { debit_amount: 140, credit_amount: 0, account: { code: '240804' } },
+        { debit_amount: 0, credit_amount: 240, account: { code: '240810' } },
+      ];
+      const { service, createAutoEntry } = createVatService({
+        previousEntry: { id: 500 },
+        postedLines: [...original, ...correction],
+      });
+      await service.onVatSettlementReversed({
+        declaration_id: 48,
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        generated_tax_amount: 2000,
+        deductible_tax_amount: 1000,
+        period_end: new Date('2026-06-30T00:00:00Z'),
+      });
+      const payload = createAutoEntry.mock.calls[0][0];
+      expect(balances(payload.lines)).toBe(true);
+      const ledger = netByCode([...original, ...correction, ...payload.lines]);
+      for (const value of Object.values(ledger)) expect(value).toBeCloseTo(0, 3);
+    });
   });
 });
 
