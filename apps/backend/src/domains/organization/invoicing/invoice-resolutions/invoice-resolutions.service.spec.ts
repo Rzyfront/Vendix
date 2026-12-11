@@ -1366,31 +1366,69 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       });
     });
 
-    it('P3-3 · reactivar una fila SIN consumir cuyo prefijo tomó otra tienda se rechaza con 018', async () => {
+    /**
+     * Prefijo compartido (Rafael, 11-dic): la organización tiene la entidad
+     * propia y la de Tienda Sur (77). `mismoNit` decide si facturan con el
+     * mismo NIT; la fila FE 1–5000 de Sur está vigente.
+     */
+    const ENTIDAD_SUR = 77;
+    const conFeDeSur = (prisma: any, opts: { mismoNit: boolean }) => {
+      const unscoped = prisma.__unscoped;
+      const tax: Record<number, string> = {
+        [ACCOUNTING_ENTITY_ID]: '900123456-1',
+        [ENTIDAD_SUR]: opts.mismoNit ? '900123456' : '811222333-4',
+      };
+      unscoped.accounting_entities.findFirst.mockImplementation(async (args: any) =>
+        tax[args?.where?.id] !== undefined
+          ? { tax_id: tax[args.where.id], dian_configurations: [] }
+          : null,
+      );
+      unscoped.accounting_entities.findMany.mockImplementation(async (args: any) =>
+        args?.where?.organization_id === ORGANIZATION_ID
+          ? Object.entries(tax).map(([id, tax_id]) => ({ id: Number(id), tax_id }))
+          : [],
+      );
+      unscoped.invoice_resolutions.findMany.mockImplementation(async (args: any) =>
+        args?.where?.accounting_entity_id?.in?.includes(ENTIDAD_SUR) &&
+        args?.where?.document_type === 'sales_invoice' &&
+        String(args?.where?.prefix?.equals).toUpperCase() === 'FE'
+          ? [
+              {
+                id: 903,
+                prefix: 'FE',
+                document_type: 'sales_invoice',
+                accounting_entity_id: ENTIDAD_SUR,
+                store_id: SUR,
+                is_active: true,
+                archived_at: null,
+                valid_to: new Date('2099-01-01'),
+                current_number: 0,
+                range_from: 1,
+                range_to: 5000,
+                store: { id: SUR, name: 'Tienda Sur' },
+                establishments: [],
+              },
+            ]
+          : [],
+      );
+    };
+
+    it('reactivar una fila SIN consumir con el prefijo FE de otra tienda de otro NIT se guarda', async () => {
       const { service, prisma } = createOrgService({
         resolution: { ...consumidaDeNorte, current_number: 0, is_active: false },
       });
-      prisma.__unscoped.invoice_resolutions.findMany.mockImplementation(
-        async (args: any) =>
-          args?.where?.prefix === 'FE' &&
-          args?.where?.organization_id === ORGANIZATION_ID
-            ? [
-                {
-                  id: 903,
-                  prefix: 'FE',
-                  document_type: 'sales_invoice',
-                  store_id: SUR,
-                  is_active: true,
-                  archived_at: null,
-                  valid_to: new Date('2099-01-01'),
-                  current_number: 0,
-                  range_from: 1,
-                  store: { id: SUR, name: 'Tienda Sur' },
-                  establishments: [],
-                },
-              ]
-            : [],
-      );
+      conFeDeSur(prisma, { mismoNit: false });
+
+      await service.update(60, { is_active: true } as any);
+
+      expect(prisma.__unscoped.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('reactivar una fila SIN consumir cuyo rango cruza otra serie del mismo NIT se rechaza con 018', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: { ...consumidaDeNorte, current_number: 0, is_active: false },
+      });
+      conFeDeSur(prisma, { mismoNit: true });
 
       const error = await capturarError(() =>
         service.update(60, { is_active: true } as any),
@@ -1415,30 +1453,18 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
     });
 
-    it('P1-1 · el alta con un prefijo que otra tienda de la organización tiene vigente se rechaza (aunque sea otra entidad)', async () => {
+    it('el alta con el prefijo FE que otra tienda de otro NIT tiene vigente pasa (numeración independiente)', async () => {
       const { service, prisma } = createOrgService({ fiscal_scope: 'STORE' });
-      prisma.__unscoped.invoice_resolutions.findMany.mockImplementation(
-        async (args: any) =>
-          args?.where?.prefix === 'FE' &&
-          args?.where?.document_type === 'sales_invoice' &&
-          args?.where?.organization_id === ORGANIZATION_ID
-            ? [
-                {
-                  id: 902,
-                  prefix: 'FE',
-                  document_type: 'sales_invoice',
-                  store_id: SUR,
-                  is_active: true,
-                  archived_at: null,
-                  valid_to: new Date('2099-01-01'),
-                  current_number: 0,
-                  range_from: 1,
-                  store: { id: SUR, name: 'Tienda Sur' },
-                  establishments: [],
-                },
-              ]
-            : [],
-      );
+      conFeDeSur(prisma, { mismoNit: false });
+
+      await service.create(facturaVentaValida() as any);
+
+      expect(prisma.__unscoped.invoice_resolutions.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('el alta que cruza el rango de otra tienda con el mismo NIT se rechaza con 018 y mensaje claro', async () => {
+      const { service, prisma } = createOrgService({ fiscal_scope: 'STORE' });
+      conFeDeSur(prisma, { mismoNit: true });
 
       const error = await capturarError(() =>
         service.create(facturaVentaValida() as any),
@@ -1446,7 +1472,7 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
 
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
       expect(error.getResponse().message).toBe(
-        'El prefijo FE ya lo usa la tienda Tienda Sur de tu organización; usa un prefijo propio para esta tienda.',
+        'El rango 1–5000 del prefijo FE se cruza con el de la tienda Tienda Sur, que factura con el mismo NIT; ajusta el rango o el prefijo.',
       );
       expect(prisma.__unscoped.invoice_resolutions.create).not.toHaveBeenCalled();
     });

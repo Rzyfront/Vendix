@@ -31,7 +31,7 @@ import {
   restoreRecycledNumber,
   reserveInvoiceNumber,
   takeRecycledNumber,
-  takenNumbersInOrganization,
+  takenNumbersForIssuer,
 } from './invoice-number-recycle.util';
 import {
   RESOLUTION_THRESHOLD_EVENT,
@@ -630,10 +630,12 @@ export class InvoiceNumberGenerator {
         cursor + (MAX_TAKEN_NUMBER_SKIPS - skipped_taken) + 1,
       );
       // R2 + P7 · Defensa explícita: el único de la base es por tienda (y por
-      // entidad); dos tiendas o resoluciones con el mismo prefijo no quedan
-      // protegidas por él, así que se comprueba en la organización.
-      const taken = await takenNumbersInOrganization(tx, {
-        organization_id,
+      // entidad); dos tiendas o resoluciones de la MISMA entidad con el mismo
+      // prefijo no quedan protegidas por él, así que se comprueba en el emisor.
+      // Otra entidad (otro NIT) con el mismo prefijo numera aparte: no se
+      // saltan sus números (decisión de Rafael, 11-dic-2026).
+      const taken = await takenNumbersForIssuer(tx, {
+        accounting_entity_id: resolution.accounting_entity_id,
         prefix: resolution.prefix,
         from,
         to,
@@ -664,7 +666,7 @@ export class InvoiceNumberGenerator {
       read_value = target;
 
       if (pick != null) {
-        // r3 · P0: el CAS mueve el cursor; la RESERVA en la organización es la
+        // r3 · P0: el CAS mueve el cursor; la RESERVA en el emisor es la
         // que impide que otra resolución con el mismo prefijo entregue el mismo
         // número entre el CAS y el INSERT del documento. Si choca, se salta al
         // siguiente número de la ventana en vez de fallar.
@@ -680,7 +682,7 @@ export class InvoiceNumberGenerator {
         if (reservation === 'conflict') {
           this.logger.warn(
             `Resolution #${resolution.id}: ${resolution.prefix}${pick} is reserved by another resolution of ` +
-              `organization ${organization_id}; skipping it`,
+              `accounting entity ${resolution.accounting_entity_id}; skipping it`,
           );
           skipped_taken += pick - cursor + 1;
           cursor = pick;
@@ -689,7 +691,7 @@ export class InvoiceNumberGenerator {
         if (pick > from) {
           this.logger.warn(
             `Resolution #${resolution.id}: ${resolution.prefix}${from}..${resolution.prefix}${pick - 1} are already ` +
-              `taken in organization ${organization_id} (same prefix); skipped to ${resolution.prefix}${pick}`,
+              `taken in accounting entity ${resolution.accounting_entity_id} (same prefix); skipped to ${resolution.prefix}${pick}`,
           );
         }
         return { number: pick, cursor_before, range_to: ceiling };
@@ -697,7 +699,7 @@ export class InvoiceNumberGenerator {
       skipped_taken += to - cursor;
       this.logger.error(
         `Resolution #${resolution.id}: ${resolution.prefix}${from}..${resolution.prefix}${to} are all taken in ` +
-          `organization ${organization_id}; skipping them instead of issuing a duplicate`,
+          `accounting entity ${resolution.accounting_entity_id}; skipping them instead of issuing a duplicate`,
       );
       cursor = to;
     }
@@ -705,7 +707,7 @@ export class InvoiceNumberGenerator {
     throw new VendixHttpException(
       ErrorCodes.FISCAL_NUMBERING_CONTENTION,
       `Los siguientes ${MAX_TAKEN_NUMBER_SKIPS} consecutivos de ${resolution.prefix}${resolution.resolution_number} ` +
-        'ya existen en otros documentos de la organización. No se asignó numeración; revisa el cursor de la resolución.',
+        'ya existen en otros documentos del mismo emisor. No se asignó numeración; revisa el cursor de la resolución.',
       { resolution_id: resolution.id, document_type },
     );
   }

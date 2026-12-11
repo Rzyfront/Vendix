@@ -3,6 +3,7 @@ import {
   type FiscalDocumentType,
 } from '../fiscal-document-requirements';
 import type { EstablishmentFilter } from './establishment-resolution.util';
+import { sameIssuerEntityIds } from './same-issuer-numbering.util';
 
 /**
  * LA regla única de selección de resolución de numeración.
@@ -747,15 +748,17 @@ export function derivedInternalSeriesPrefixes(
  * Prefijo de la serie interna NUEVA de una tienda (sin escribir nada). Lo usan
  * el generador y la vista previa, para que anuncien lo mismo.
  *
- * Regla 3 · el prefijo es único en TODA la organización, en los dos modos: si
- * otra tienda (otra entidad en modo STORE) ya tiene `NCVS`, esta tienda no lo
- * reabre —las dos intercalarían números— y usa su prefijo derivado.
+ * Regla (Rafael, 11-dic-2026): el prefijo puede repetirse entre tiendas con
+ * NIT distinto porque cada emisor numera aparte (reserva por entidad + prefijo).
+ * Solo se evita bajo el MISMO NIT, donde las dos series internas (1–10 000 000)
+ * se cruzarían y emitirían el mismo consecutivo ante la DIAN.
  *
- * - Libre en la organización → el de siempre.
+ * - Libre en el emisor (misma entidad o entidades de la organización con el
+ *   mismo NIT) → el de siempre, aunque otra tienda de otro NIT lo use.
  * - Ocupado en la MISMA entidad y tipo en modo STORE → `prefix: null` (es la
  *   fila archivada de la propia tienda: no se reabre ni se inventa otra).
- * - Ocupado en otra entidad (STORE) o en la entidad compartida (ORGANIZATION)
- *   → el primer derivado libre en la organización.
+ * - Ocupado en otra entidad con el mismo NIT (STORE) o en la entidad
+ *   compartida (ORGANIZATION) → el primer derivado libre en la organización.
  */
 export async function pickInternalSeriesPrefix(
   client: any,
@@ -768,7 +771,8 @@ export async function pickInternalSeriesPrefix(
 ): Promise<{ prefix: string | null; derived: boolean; occupying_id: number | null }> {
   const { accounting_entity_id, document_type, default_prefix, scope } = params;
   // Sin organización conocida se cae al alcance de la entidad (comportamiento
-  // previo); el generador y la vista previa siempre la traen.
+  // previo); el generador y la vista previa siempre la traen. Los derivados se
+  // eligen libres en toda la organización (conservador: no chocan con nadie).
   const organization_where =
     scope.organization_id != null
       ? { organization_id: scope.organization_id }
@@ -784,10 +788,20 @@ export async function pickInternalSeriesPrefix(
   if (own && !scope.organization_entity) {
     return { prefix: null, derived: false, occupying_id: own.id };
   }
+  const issuer_entity_ids =
+    scope.organization_id != null
+      ? await sameIssuerEntityIds(client, {
+          organization_id: scope.organization_id,
+          accounting_entity_id,
+        })
+      : [accounting_entity_id];
   const occupying =
     own ??
     (await client.invoice_resolutions.findFirst({
-      where: { ...organization_where, prefix: default_prefix },
+      where: {
+        accounting_entity_id: { in: issuer_entity_ids },
+        prefix: default_prefix,
+      },
       select: { id: true },
     }));
   if (!occupying) {

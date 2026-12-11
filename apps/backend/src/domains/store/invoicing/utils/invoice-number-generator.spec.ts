@@ -943,8 +943,10 @@ describe('InvoiceNumberGenerator', () => {
       });
 
       it('P2-2 · liberar suelta la reserva y el número vuelve a salir de la MISMA resolución', async () => {
-        // Otra tienda de la organización con el mismo prefijo: no puede
-        // quedarse con el número liberado.
+        // Otra tienda de la organización con el mismo prefijo y OTRO emisor
+        // (entidad 78): numera aparte con su propio cursor y nunca toma el
+        // reciclado de la #9 (Rafael, 11-dic: prefijo compartido, numeración
+        // independiente).
         const { service, db } = createService({
           invoice_resolutions: [
             res({ id: 9 }),
@@ -963,7 +965,7 @@ describe('InvoiceNumberGenerator', () => {
         const assigned = await emit(service); // FE11 de la #9
         expect(assigned).toMatchObject({ invoice_number: 'FE11', resolution_id: 9 });
         expect(reservationsFor(11)).toEqual([
-          expect.objectContaining({ resolution_id: 9, organization_id: 1 }),
+          expect.objectContaining({ resolution_id: 9, accounting_entity_id: 77 }),
         ]);
 
         await service.releaseAfterFailedCreation(assigned, context);
@@ -974,18 +976,23 @@ describe('InvoiceNumberGenerator', () => {
           expect.objectContaining({ resolution_id: 9, number: 11, status: 'available' }),
         ]);
 
-        // La otra tienda NO lo toma: salta al siguiente libre de su cursor.
+        // La otra tienda (otro emisor) numera con SU cursor: su FE11 es suyo,
+        // no el reciclado de la #9 (que sigue `available`).
         await expect(
           emit(service, { accounting_entity_id: 78, store_id: 12 }),
-        ).resolves.toMatchObject({ resolution_id: 10, invoice_number: 'FE12' });
+        ).resolves.toMatchObject({ resolution_id: 10, invoice_number: 'FE11', recycle_id: null });
+        expect(db.rows('invoice_number_recycles')[0]).toMatchObject({ status: 'available' });
 
         // La misma resolución lo vuelve a dar y lo reserva otra vez.
         await expect(emit(service)).resolves.toMatchObject({
           invoice_number: 'FE11',
           resolution_id: 9,
         });
-        expect(reservationsFor(11)).toEqual([
-          expect.objectContaining({ resolution_id: 9 }),
+        expect(
+          reservationsFor(11).map((r) => [r.accounting_entity_id, r.resolution_id]).sort(),
+        ).toEqual([
+          [77, 9],
+          [78, 10],
         ]);
         expect(db.rows('invoice_number_recycles')[0]).toMatchObject({
           status: 'reused',
@@ -1043,8 +1050,8 @@ describe('InvoiceNumberGenerator', () => {
     });
   });
 
-  describe('P7 · números quemados por (organización, prefijo)', () => {
-    it('Kava 11 · salta NCVS5-7 que la DIAN aceptó con la serie de OTRA tienda y emite NCVS8', async () => {
+  describe('P7 · números quemados por (emisor, prefijo)', () => {
+    it('salta NCVS5-7 que la DIAN aceptó con otra serie del MISMO emisor y emite NCVS8', async () => {
       const { service, db } = createService({
         invoice_resolutions: [
           res({
@@ -1062,6 +1069,7 @@ describe('InvoiceNumberGenerator', () => {
           ...[1, 2, 3, 4].map((n) => ({
             id: n,
             organization_id: 1,
+            accounting_entity_id: 77,
             store_id: 5,
             resolution_id: 38,
             invoice_number: `NCVS${n}`,
@@ -1069,6 +1077,7 @@ describe('InvoiceNumberGenerator', () => {
           ...[5, 6, 7].map((n) => ({
             id: n,
             organization_id: 1,
+            accounting_entity_id: 77,
             store_id: 12,
             resolution_id: 44,
             invoice_number: `NCVS${n}`,
@@ -1082,11 +1091,41 @@ describe('InvoiceNumberGenerator', () => {
       expect(db.row('invoice_resolutions', 38).current_number).toBe(8);
     });
 
+    it('Kava 11 / Licores K&K · NCVS5-7 de OTRO emisor (otro NIT) no se saltan: emite NCVS7', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [
+          res({
+            id: 38,
+            document_type: 'credit_note',
+            prefix: 'NCVS',
+            resolution_number: 'INTERNA-NCVS',
+            technical_key: null,
+            range_to: 10_000_000,
+            current_number: 6,
+            valid_to: at(36500),
+          }),
+        ],
+        invoices: [5, 6, 7].map((n) => ({
+          id: n,
+          organization_id: 1,
+          accounting_entity_id: 78,
+          store_id: 12,
+          resolution_id: 44,
+          invoice_number: `NCVS${n}`,
+        })),
+      });
+
+      await expect(
+        emit(service, { document_type: 'credit_note', store_id: 5 }),
+      ).resolves.toMatchObject({ invoice_number: 'NCVS7', resolution_id: 38 });
+      expect(db.row('invoice_resolutions', 38).current_number).toBe(7);
+    });
+
     it('un número registrado como QUEMADO en otra resolución con el mismo prefijo no se emite', async () => {
       const { service } = createService({
         invoice_resolutions: [res({ id: 9 })],
         invoice_number_recycles: [
-          { id: 1, organization_id: 1, resolution_id: 99, prefix: 'FE', number: 11, status: 'burned', reused_at: null },
+          { id: 1, organization_id: 1, accounting_entity_id: 77, resolution_id: 99, prefix: 'FE', number: 11, status: 'burned', reused_at: null },
         ],
       });
 
@@ -1097,7 +1136,7 @@ describe('InvoiceNumberGenerator', () => {
       const { service } = createService({
         invoice_resolutions: [res({ id: 9 })],
         invoice_number_recycles: [
-          { id: 1, organization_id: 1, resolution_id: 9, prefix: 'FE', number: 11, status: 'pending_review', reused_at: null },
+          { id: 1, organization_id: 1, accounting_entity_id: 77, resolution_id: 9, prefix: 'FE', number: 11, status: 'pending_review', reused_at: null },
         ],
       });
 
@@ -1107,7 +1146,19 @@ describe('InvoiceNumberGenerator', () => {
     it('el mismo número en OTRA organización no cuenta', async () => {
       const { service } = createService({
         invoice_resolutions: [res({ id: 9 })],
-        invoices: [{ id: 1, organization_id: 2, invoice_number: 'FE11' }],
+        invoices: [{ id: 1, organization_id: 2, accounting_entity_id: 900, invoice_number: 'FE11' }],
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({ invoice_number: 'FE11' });
+    });
+
+    it('el mismo número de OTRO emisor de la organización no cuenta (numeración independiente)', async () => {
+      const { service } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+        invoices: [{ id: 1, organization_id: 1, accounting_entity_id: 78, invoice_number: 'FE11' }],
+        invoice_number_recycles: [
+          { id: 1, organization_id: 1, accounting_entity_id: 78, resolution_id: 99, prefix: 'FE', number: 11, status: 'burned', reused_at: null },
+        ],
       });
 
       await expect(emit(service)).resolves.toMatchObject({ invoice_number: 'FE11' });
@@ -1117,6 +1168,7 @@ describe('InvoiceNumberGenerator', () => {
       const taken = Array.from({ length: 150 }, (_, i) => ({
         id: i + 1,
         organization_id: 1,
+        accounting_entity_id: 77,
         invoice_number: `FE${11 + i}`,
       }));
       const { service, db } = createService({
@@ -1133,8 +1185,8 @@ describe('InvoiceNumberGenerator', () => {
       const { service, db } = createService({
         invoice_resolutions: [res({ id: 9 })],
         invoice_number_recycles: [
-          { id: 1, organization_id: 1, resolution_id: 9, prefix: 'FE', number: 5, status: 'available', reused_at: null },
-          { id: 2, organization_id: 1, resolution_id: 99, prefix: 'FE', number: 5, status: 'burned', reused_at: null },
+          { id: 1, organization_id: 1, accounting_entity_id: 77, resolution_id: 9, prefix: 'FE', number: 5, status: 'available', reused_at: null },
+          { id: 2, organization_id: 1, accounting_entity_id: 77, resolution_id: 99, prefix: 'FE', number: 5, status: 'burned', reused_at: null },
         ],
       });
 
@@ -1617,9 +1669,9 @@ describe('InvoiceNumberGenerator', () => {
       const { service, db } = createService({
         invoice_resolutions: [res({ id: 9 })],
       });
-      // Otra transacción (otra tienda, mismo prefijo) confirma su reserva de
-      // FE11 justo después de que esta leyó lo ocupado: el CAS ya movió el
-      // cursor y la reserva devuelve `conflict`.
+      // Otra transacción (otra resolución del MISMO emisor, mismo prefijo)
+      // confirma su reserva de FE11 justo después de que esta leyó lo ocupado:
+      // el CAS ya movió el cursor y la reserva devuelve `conflict`.
       const client = (service as any).prisma.withoutScope();
       const cas = client.invoice_resolutions.updateMany;
       let injected = false;
@@ -1629,7 +1681,7 @@ describe('InvoiceNumberGenerator', () => {
           db.rows('invoice_number_reservations').push({
             id: 5000,
             organization_id: 1,
-            accounting_entity_id: 78,
+            accounting_entity_id: 77,
             store_id: 12,
             resolution_id: 99,
             document_type: 'sales_invoice',
@@ -1684,16 +1736,14 @@ describe('InvoiceNumberGenerator', () => {
 
       await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS5', resolution_id: 38 });
       await expect(issue(115, 138)).resolves.toMatchObject({ invoice_number: 'NCVS6', resolution_id: 44 });
-      // Regla de Rafael: el MISMO consecutivo nunca sale dos veces en dos
-      // tiendas de la organización, aunque cada una tenga su propia serie. La
-      // tienda 122 salta el 6 que ya usó la 138. Decidido (r6, P1-1): una
-      // tienda nueva ya no puede cargar a mano el prefijo de otra tienda de la
-      // organización (`INVOICING_RESOLUTION_018`); este caso es el de datos
-      // heredados, que no se tocan y siguen sin repetir número.
-      await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS7', resolution_id: 38 });
+      // Regla de Rafael (11-dic-2026): «No importa que diferentes tiendas
+      // tengan el mismo prefijo siempre que la numeración sea independiente.»
+      // Cada emisor (entidad, NIT) numera aparte: la tienda 122 NO salta el 6
+      // que usó la 138; sigue 1, 2, 3… con su propia serie.
+      await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS6', resolution_id: 38 });
 
       expect(cursors(db)).toEqual([
-        [38, 7],
+        [38, 6],
         [44, 6],
       ]);
       expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);

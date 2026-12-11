@@ -9020,6 +9020,7 @@ model invoice_number_recycles {
   @@index([organization_id, accounting_entity_id], map: "idx_invoice_number_recycles_org_entity")
   @@index([store_id], map: "idx_invoice_number_recycles_store")
   @@index([organization_id, prefix, number], map: "idx_invoice_number_recycles_org_prefix_number")
+  @@index([accounting_entity_id, prefix, number], map: "idx_invoice_number_recycles_entity_prefix_number")
 }
 
 /// Regla 3 (revisión r2) · Reserva de un prefijo+número en la ORGANIZACIÓN.
@@ -9046,7 +9047,7 @@ model invoice_number_reservations {
   store             stores?             @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_reservations_store_fkey")
   resolution        invoice_resolutions @relation(fields: [resolution_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_reservations_resolution_fkey")
 
-  @@unique([organization_id, prefix, number], map: "invoice_number_reservations_org_prefix_number_key")
+  @@unique([accounting_entity_id, prefix, number], map: "invoice_number_reservations_entity_prefix_number_key")
   @@index([resolution_id], map: "idx_invoice_number_reservations_resolution")
 }
 

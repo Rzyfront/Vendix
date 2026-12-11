@@ -8,7 +8,7 @@ import {
   type FiscalDocumentType,
 } from '../fiscal-document-requirements';
 import { buildInternalSeriesDefaults } from './invoice-number-generator';
-import { assertPrefixNotUsedByOtherStore } from './store-prefix-ownership.util';
+import { assertNoSameIssuerRangeOverlap } from './same-issuer-numbering.util';
 import {
   ACTIVE_RESOLUTION_ORDER_BY,
   activeResolutionWhere,
@@ -261,26 +261,19 @@ export async function archiveResolutionInTx(
         },
       );
     }
-    // Regla 1: el reemplazo es de la misma tienda que la serie archivada (o de
-    // sus tiendas asignadas, si es una fila de organización); no puede tomar
-    // el prefijo que usa otra tienda de la organización.
-    let owner_store_ids: number[] = [];
-    if (fresh.store_id != null) {
-      owner_store_ids = [fresh.store_id];
-    } else {
-      const with_assignments = await tx.invoice_resolutions.findUnique({
-        where: { id: fresh.id },
-        select: { establishments: { select: { store_id: true } } },
-      });
-      owner_store_ids = (with_assignments?.establishments ?? []).map(
-        (e: { store_id: number }) => e.store_id,
-      );
-    }
-    await assertPrefixNotUsedByOtherStore(tx, {
+    // El prefijo del reemplazo puede coincidir con el de otra tienda de otro
+    // NIT; solo se rechaza si cruza su rango con otra serie del mismo NIT.
+    const replacement_defaults = buildInternalSeriesDefaults(
+      replacement_prefix,
+      now,
+    );
+    await assertNoSameIssuerRangeOverlap(tx, {
       organization_id,
+      accounting_entity_id,
       prefix: replacement_prefix,
       document_type,
-      owner_store_ids,
+      range_from: replacement_defaults.range_from,
+      range_to: replacement_defaults.range_to,
       exclude_resolution_id: fresh.id,
       now,
     });

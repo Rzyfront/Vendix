@@ -226,7 +226,8 @@ export class FakeDb {
         for (const data of rows) {
           const dup = t().find(
             (r) =>
-              r.organization_id === data.organization_id &&
+              // Único de `invoice_number_reservations`: (emisor, prefijo, número).
+              r.accounting_entity_id === data.accounting_entity_id &&
               r.prefix === data.prefix &&
               r.number === data.number,
           );

@@ -1,0 +1,189 @@
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { DIAN_HABILITATION_PREFIX } from '../dian-config/habilitation-numbering.util';
+import {
+  normalizeIssuerNit,
+  rangesOverlap,
+} from './cross-tenant-numbering-guard.util';
+
+/**
+ * Regla de Rafael (11-dic-2026): «No importa que diferentes tiendas tengan el
+ * mismo prefijo siempre que la numeración sea independiente.»
+ *
+ * - NUNCA se bloquea por prefijo. Dos tiendas con NIT distinto pueden usar el
+ *   mismo prefijo (también en series internas `NCVS`/`NDVS`…) aunque sus rangos
+ *   se crucen: cada NIT numera aparte ante la DIAN, y el generador reserva por
+ *   emisor (`accounting_entity_id` + prefijo), así que ninguna se salta los
+ *   números de la otra.
+ * - Lo único que se rechaza es que dos series del MISMO emisor (mismo NIT)
+ *   tengan el mismo prefijo y tipo con rangos que se crucen: emitirían el mismo
+ *   consecutivo ante la DIAN.
+ *
+ * «Mismo emisor» dentro de la organización = misma `accounting_entity_id`, o
+ * entidad cuyo `accounting_entities.tax_id` normalizado (sin puntos ni DV) es el
+ * mismo. Sin `tax_id`, solo la propia entidad.
+ *
+ * Cubre las series internas (sin rango DIAN), que la guarda entre cuentas
+ * (`assertNoCrossTenantNumberingOverlap`, D10) excluye a propósito, y cuenta la
+ * fila archivada si ya consumió numeración. Una fila sin consumir que no está
+ * vigente (archivada, inactiva o vencida) no cuenta: reactivarla vuelve a pasar
+ * por aquí.
+ *
+ * Excepción: el prefijo de habilitación (`SETP`). La DIAN reparte ese mismo
+ * rango de pruebas; su cruce por NIT lo sigue vigilando la guarda entre cuentas.
+ */
+export interface SameIssuerRangeInput {
+  organization_id: number;
+  /** Entidad contable (emisor) de la fila que se escribe. */
+  accounting_entity_id: number;
+  prefix: string;
+  document_type: string;
+  range_from: number;
+  range_to: number;
+  /** Fila que se edita o archiva: nunca choca consigo misma. */
+  exclude_resolution_id?: number;
+  now?: Date;
+}
+
+interface CandidateRow {
+  id: number;
+  prefix?: string | null;
+  document_type?: string | null;
+  store_id?: number | null;
+  is_active?: boolean | null;
+  archived_at?: Date | null;
+  valid_to?: Date | null;
+  current_number?: number | null;
+  range_from: number;
+  range_to: number;
+  store?: { id: number; name: string | null } | null;
+  establishments?: Array<{
+    store_id: number;
+    store?: { name: string | null } | null;
+  }> | null;
+}
+
+const normalizePrefix = (value: string | null | undefined): string =>
+  (value ?? '').trim().toUpperCase();
+
+/**
+ * Entidades contables de la organización que facturan con el mismo NIT que
+ * `accounting_entity_id` (siempre la incluye). Sin `tax_id`, solo ella.
+ */
+export async function sameIssuerEntityIds(
+  client: any,
+  params: { organization_id: number; accounting_entity_id: number },
+): Promise<number[]> {
+  const ids = new Set<number>([params.accounting_entity_id]);
+  const own = await client.accounting_entities?.findFirst?.({
+    where: { id: params.accounting_entity_id },
+    select: { tax_id: true },
+  });
+  const nit = normalizeIssuerNit(own?.tax_id);
+  if (!nit) return [...ids];
+  const siblings: Array<{ id: number; tax_id: string | null }> =
+    (await client.accounting_entities.findMany({
+      where: { organization_id: params.organization_id },
+      select: { id: true, tax_id: true },
+    })) ?? [];
+  for (const e of siblings) {
+    if (normalizeIssuerNit(e.tax_id) === nit) ids.add(e.id);
+  }
+  return [...ids];
+}
+
+export async function assertNoSameIssuerRangeOverlap(
+  client: any,
+  input: SameIssuerRangeInput,
+): Promise<void> {
+  const wanted_prefix = normalizePrefix(input.prefix);
+  if (!wanted_prefix || wanted_prefix === DIAN_HABILITATION_PREFIX) return;
+
+  const now = input.now ?? new Date();
+  const entity_ids = await sameIssuerEntityIds(client, input);
+
+  const rows: CandidateRow[] =
+    (await client.invoice_resolutions.findMany({
+      where: {
+        accounting_entity_id: { in: entity_ids },
+        document_type: input.document_type,
+        prefix: { equals: input.prefix.trim(), mode: 'insensitive' },
+        range_from: { lte: input.range_to },
+        range_to: { gte: input.range_from },
+        ...(input.exclude_resolution_id !== undefined && {
+          id: { not: input.exclude_resolution_id },
+        }),
+      },
+      select: {
+        id: true,
+        prefix: true,
+        document_type: true,
+        store_id: true,
+        is_active: true,
+        archived_at: true,
+        valid_to: true,
+        current_number: true,
+        range_from: true,
+        range_to: true,
+        store: { select: { id: true, name: true } },
+        establishments: {
+          select: { store_id: true, store: { select: { name: true } } },
+          orderBy: { store_id: 'asc' as const },
+        },
+      },
+    })) ?? [];
+
+  for (const row of rows) {
+    // Defensa: el filtro ya lo hace la base, pero un cliente parcial no.
+    if (normalizePrefix(row.prefix) !== wanted_prefix) continue;
+    if (row.document_type !== input.document_type) continue;
+    if (row.id === input.exclude_resolution_id) continue;
+    if (
+      !rangesOverlap(
+        input.range_from,
+        input.range_to,
+        row.range_from,
+        row.range_to,
+      )
+    ) {
+      continue;
+    }
+
+    const consumed =
+      typeof row.current_number === 'number' &&
+      row.current_number >= row.range_from;
+    const in_force =
+      row.archived_at == null &&
+      row.is_active === true &&
+      (row.valid_to == null || new Date(row.valid_to) >= now);
+    if (!consumed && !in_force) continue;
+
+    const names = storeNamesOf(row);
+    const owner = names.length > 0 ? `la tienda ${names.join(', ')}` : 'otra serie';
+    const prefix = input.prefix.trim();
+    throw new VendixHttpException(
+      ErrorCodes.INVOICING_RESOLUTION_018,
+      `El rango ${input.range_from}–${input.range_to} del prefijo ${prefix} se cruza con el de ${owner}, que factura con el mismo NIT; ajusta el rango o el prefijo.`,
+      {
+        resolution_id: row.id,
+        prefix,
+        document_type: input.document_type,
+        requested_range_from: input.range_from,
+        requested_range_to: input.range_to,
+        occupied_range: { from: row.range_from, to: row.range_to },
+      },
+    );
+  }
+}
+
+function storeNamesOf(row: CandidateRow): string[] {
+  const out = new Map<number, string>();
+  if (row.store_id != null) {
+    out.set(row.store_id, row.store?.name ?? `#${row.store_id}`);
+  }
+  for (const e of row.establishments ?? []) {
+    if (!out.has(e.store_id)) {
+      out.set(e.store_id, e.store?.name ?? `#${e.store_id}`);
+    }
+  }
+  return [...out.values()];
+}
