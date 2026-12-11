@@ -11,7 +11,10 @@ import { JournalEntriesService } from '../../../domains/store/accounting/journal
 import { JournalEntryFlowService } from '../../../domains/store/accounting/journal-entries/journal-entry-flow.service';
 import { ChartOfAccountsService } from '../../../domains/store/accounting/chart-of-accounts/chart-of-accounts.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
-import { AccountMappingService } from '../../../domains/store/accounting/account-mappings/account-mapping.service';
+import {
+  AccountMappingService,
+  mappingAccountTypeProblem,
+} from '../../../domains/store/accounting/account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from '../../../domains/store/accounting/auto-entries/accounting-entry-failure.service';
 import { ErrorCodes } from '../../../common/errors';
 import { ENTRY_STATUS_LABELS } from '../../../domains/store/accounting/source-documents/source-document-registry';
@@ -1240,8 +1243,15 @@ export function createAccountingTools(
         // for its concept (resolver of the VAT settlement keys: the
         // merchant's mapping, the equivalent in an imported plan…), not by
         // number. System defaults (240802 generado, 240804 descontable,
-        // 240810 por pagar) only when the key does not resolve.
-        const codeOf = async (mapping_key: string, fallback: string) => {
+        // 240810 por pagar) only without an organization to resolve against.
+        // r7 H16: when the resolver finds no valid account for the concept
+        // (the code means something else in this plan and there is no
+        // equivalent: the engine posts to the suspense account), the row is
+        // NOT labelled with the literal: it says so and points to Mapeos.
+        const codeOf = async (
+          mapping_key: string,
+          fallback: string,
+        ): Promise<string | null> => {
           if (!context.organization_id) return fallback;
           try {
             const resolved = await deps.accountMappingService.resolve({
@@ -1249,9 +1259,9 @@ export function createAccountingTools(
               mapping_key,
               store_id: context.store_id ?? undefined,
             });
-            return resolved?.account_code ?? fallback;
+            return resolved?.account_code ?? null;
           } catch {
-            return fallback;
+            return null;
           }
         };
         const [generadoCode, descontableCode, porPagarCode] = await Promise.all([
@@ -1259,13 +1269,25 @@ export function createAccountingTools(
           codeOf('vat.declaration.settled.iva_deductible', '240804'),
           codeOf('vat.declaration.settled.vat_payable', '240810'),
         ]);
-        const byCode = (code: string) =>
-          rows.find((a) => String(a.account_code) === code);
+        const byCode = (code: string | null) =>
+          code ? rows.find((a) => String(a.account_code) === code) : undefined;
 
         const generado = byCode(generadoCode);
         const descontable = byCode(descontableCode);
         const porPagar = byCode(porPagarCode);
-        const known = new Set([generadoCode, descontableCode, porPagarCode]);
+        const known = new Set(
+          [generadoCode, descontableCode, porPagarCode].filter(
+            (c): c is string => !!c,
+          ),
+        );
+        const NO_VALID_ACCOUNT = 'sin cuenta válida (revisa Mapeos)';
+        const unresolved = [
+          ['IVA generado', generadoCode],
+          ['IVA descontable', descontableCode],
+          ['IVA por pagar', porPagarCode],
+        ]
+          .filter(([, code]) => code === null)
+          .map(([label]) => label);
 
         const net = money(report.grand_total.closing_balance);
 
@@ -1289,8 +1311,9 @@ export function createAccountingTools(
               : net < 0
                 ? 'Saldo débito: hay saldo a favor en IVA.'
                 : 'El grupo 2408 está en cero para el rango consultado.',
-          notes:
-            !generado && !descontable
+          notes: unresolved.length
+            ? `${unresolved.join(', ')}: ${NO_VALID_ACCOUNT}. La cuenta del sistema no significa ese concepto en el plan de esta contabilidad y no hay una equivalente: los asientos van a Partidas por Clasificar con aviso. Se listan las subcuentas de 2408 que sí existen.`
+            : !generado && !descontable
               ? `No se encontraron las subcuentas de IVA generado (${generadoCode}) ni descontable (${descontableCode}) en el plan de cuentas de esta entidad; se listan las subcuentas de 2408 que sí existen.`
               : SIGN_NOTE,
         };
@@ -2695,8 +2718,22 @@ export function createAccountingTools(
           store_id !== undefined
             ? `override de tienda ${store_id}`
             : 'base de organización';
+        // r7 H16: the preview says what the save will do. The save rejects an
+        // account that is inactive, a grouping or of another accounting type
+        // (assertAccountsUsableForMapping, D6); it never «fails later».
+        const save_problem = account.is_active === false
+          ? `la cuenta ${account.code} ${account.name} está inactiva`
+          : !account.accepts_entries
+            ? `la cuenta ${account.code} ${account.name} es de agrupación y no acepta movimientos`
+            : mappingAccountTypeProblem(mapping_key, account);
+        if (save_problem) {
+          return writePreviewError(
+            `Mapeo ${mapping_key}`,
+            `No se puede guardar: ${save_problem}. Elige una subcuenta auxiliar activa del tipo que necesita el concepto (find_puc_account).`,
+          );
+        }
         return {
-          status: account.accepts_entries ? 'ok' : 'warning',
+          status: 'ok',
           target: `${mapping_key} → ${account.code} ${account.name}`,
           changes: [
             {
@@ -2706,14 +2743,8 @@ export function createAccountingTools(
               to: `${account.code} ${account.name} (${scope})`,
             },
           ],
-          ...(account.accepts_entries
-            ? {
-                message:
-                  'Solo se escribe el override: los defaults del sistema quedan intactos y el cambio aplica a los próximos asientos automáticos, no recontabiliza el pasado.',
-              }
-            : {
-                message: `La cuenta ${account.code} no acepta movimientos directos: la contabilización automática fallará si la usas aquí. Elige una cuenta hoja.`,
-              }),
+          message:
+            'Solo se escribe el override: los defaults del sistema quedan intactos y el cambio aplica a los próximos asientos automáticos, no recontabiliza el pasado.',
           domain: 'accounting',
         };
       },

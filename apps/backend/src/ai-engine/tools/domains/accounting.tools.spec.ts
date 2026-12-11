@@ -1510,7 +1510,9 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       ).not.toHaveBeenCalled();
     });
 
-    it('F-10 cuenta no-hoja → warning (aprobable, pero avisa)', async () => {
+    // r7 H16: the save rejects a grouping account (D6), so the preview says
+    // it cannot be saved instead of «la contabilización fallará».
+    it('F-10 cuenta no-hoja → error: no se puede guardar', async () => {
       const { deps, tools } = buildTools();
       deps.chartOfAccountsService.findByCode.mockResolvedValue({
         ...ACCOUNT,
@@ -1527,8 +1529,34 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         account_code: '240802',
       });
 
-      expect(result.status).toBe('warning');
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('No se puede guardar');
       expect(result.message).toContain('no acepta movimientos');
+      expect(result.message).not.toContain('fallará');
+    });
+
+    it('r7 H16: F-10 cuenta de otro tipo → error con el motivo del guardado', async () => {
+      const { deps, tools } = buildTools();
+      deps.chartOfAccountsService.findByCode.mockResolvedValue({
+        ...ACCOUNT,
+        code: '519595',
+        name: 'Otros gastos diversos',
+        account_type: 'expense',
+        accepts_entries: true,
+      });
+      deps.accountMappingService.resolve.mockResolvedValue({
+        account_code: '240802',
+        configured_code: '240802',
+        source: 'default',
+      });
+
+      const result = await preview(tools, 'update_account_mapping', {
+        mapping_key: 'invoice.validated.vat_payable',
+        account_code: '519595',
+      });
+
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('es de tipo gasto o costo');
     });
 
     it('F-11 preview + handler happy: borra overrides, cita claves', async () => {
@@ -1772,14 +1800,18 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
     });
 
-    it('sin mapeo resoluble usa los códigos del sistema', async () => {
+    // r7 H16: without a valid account for the concept the row is not
+    // labelled with the literal 240802 (it may mean something else here).
+    it('sin cuenta válida no rotula por número: lo dice y remite a Mapeos', async () => {
       const { tools, deps } = buildTools({ reportsService: ledger });
       deps.accountMappingService.resolve.mockResolvedValue(null);
 
       const out = await run(tools, 'get_vat_summary', {});
 
-      expect(out.iva_generado_ventas.code).toBe('240802');
+      expect(out.iva_generado_ventas).toBeNull();
       expect(out.iva_descontable_compras).toBeNull();
+      expect(out.other_2408_accounts.map((a: any) => a.code)).toContain('240802');
+      expect(out.notes).toContain('sin cuenta válida (revisa Mapeos)');
     });
   });
 });
