@@ -710,6 +710,8 @@ FROM chart_of_accounts p
 WHERE p.code = '28'
   AND p.accepts_entries = FALSE
   AND p.account_type = 'liability'::account_type_enum
+  -- r3 H13: only under the real «Otros pasivos» grouping.
+  AND lower(translate(p.name, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun')) LIKE '%otros pasivos%'
   AND NOT EXISTS (
     SELECT 1 FROM chart_of_accounts c
     WHERE c.organization_id = p.organization_id

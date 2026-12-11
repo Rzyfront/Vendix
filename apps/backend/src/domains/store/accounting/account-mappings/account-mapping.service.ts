@@ -811,7 +811,16 @@ export class AccountMappingService {
     if (existing) return { kind: 'existing', account: existing };
 
     const group = liabilities.get(SUSPENSE_ACCOUNT.grandparent_code);
-    if (!group || group.accepts_entries) return null;
+    // r3 H13: 28 must be the liability grouping «Otros pasivos» (also its
+    // meaning in the Decreto 2650); never hang 2895 from a foreign 28.
+    if (
+      !group ||
+      group.accepts_entries ||
+      group.account_type !== SUSPENSE_ACCOUNT.account_type ||
+      !namesMatch([SUSPENSE_ACCOUNT.grandparent_name], group.name)
+    ) {
+      return null;
+    }
     const parent = liabilities.get(SUSPENSE_ACCOUNT.parent_code) ?? null;
     if (
       parent &&

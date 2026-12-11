@@ -58,6 +58,7 @@ export const SUSPENSE_ACCOUNT = {
   parent_code: '2895',
   parent_name: 'Diversos',
   grandparent_code: '28',
+  grandparent_name: 'Otros Pasivos',
   alternative_codes: ['289580', '289570'] as readonly string[],
   account_type: 'liability' as const,
   nature: 'credit' as const,
