@@ -13,13 +13,11 @@ import {
 } from './helpers';
 
 /**
- * Rafael 18:18 — dirección escrita a mano con un método que cobra por
- * distancia. Mientras el formulario espera (debounce) o geocodifica la
- * dirección nueva, el cobro muestra «Calculando…» y nunca el aviso «sin
- * ubicar»; el aviso sale solo si la búsqueda terminó sin coordenadas. Con
- * tarifa fija no se geocodifica nada (hotfix envío-fijo).
- *
- * NO corrido por el autor: lo corre Estrella contra el stack local.
+ * Dirección escrita a mano con un método que cobra por distancia. Mientras el
+ * formulario espera (debounce) o geocodifica la dirección nueva, el cobro
+ * muestra «Calculando…» y nunca el aviso «sin ubicar»; el aviso sale solo si
+ * la búsqueda terminó sin coordenadas o venció el tope de 15 s. Con tarifa
+ * fija no se geocodifica nada.
  */
 
 test.use({ ignoreHTTPSErrors: true });
@@ -46,6 +44,29 @@ async function holdGeocode(
       contentType: 'application/json',
       body: JSON.stringify({ success: true, data }),
     });
+  });
+  return calls;
+}
+
+/**
+ * Responde cada geocode según su turno: `plan[i]` = retraso y datos de la
+ * llamada i (la última se repite). Un retraso mayor que el tope del POS deja
+ * la búsqueda colgada; su respuesta tardía se ignora.
+ */
+async function geocodePlan(
+  page: Page,
+  plan: { ms: number; data: { lat: number | null; lng: number | null; precision?: string } }[],
+): Promise<string[]> {
+  const calls: string[] = [];
+  await page.route(GEOCODE_FORWARD, async (route) => {
+    const step = plan[Math.min(calls.length, plan.length - 1)];
+    calls.push(route.request().url());
+    await new Promise((resolve) => setTimeout(resolve, step.ms));
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, data: step.data }),
+    }).catch(() => undefined);
   });
   return calls;
 }
@@ -86,7 +107,7 @@ async function expectCalculatingWithoutNotice(shell: Locator): Promise<void> {
   await expect(shell.getByText('Define el envío para cobrar')).toHaveCount(0);
 }
 
-test.describe('POS · cobro: dirección escrita a mano se ubica antes del aviso (Rafael 18:18)', () => {
+test.describe('POS · cobro: dirección escrita a mano se ubica antes del aviso', () => {
   test.beforeAll(() => {
     if (HAS_DEMO_CREDENTIALS) seedLocal({ industry: 'manufacturing', scheduled: false });
   });
@@ -124,6 +145,44 @@ test.describe('POS · cobro: dirección escrita a mano se ubica antes del aviso 
     await typeManualAddress(shell);
 
     await expectCalculatingWithoutNotice(shell);
+    await expect(summaryShipping(shell)).not.toContainText('Calculando…', { timeout: 20_000 });
+    await expect(summaryShipping(shell)).not.toContainText(money(0));
+    await expect(shell.getByText(UNLOCATED_TEXT)).toHaveCount(0);
+    await expect(shell.getByText(QUOTE_NOTICE)).toHaveCount(0);
+  });
+
+  test('geocode colgado más de 15 s: «sin ubicar» al vencer; corregir una letra vuelve a «Calculando…» y cotiza', async ({ page }) => {
+    test.setTimeout(150_000);
+    const calls = await geocodePlan(page, [
+      { ms: 25_000, data: { ...RIOHACHA, precision: 'exact' } },
+      { ms: 3_000, data: { ...RIOHACHA, precision: 'exact' } },
+    ]);
+    await openPosWithProduct(page);
+    const shell = await openCheckout(page);
+    await pedidoOption(shell, E2E.methods.distance).click();
+    await pickCustomer(page, shell, E2E.customerWithoutAddress);
+    await typeManualAddress(shell);
+
+    await expectCalculatingWithoutNotice(shell);
+    await expect.poll(() => calls.length, { timeout: 5_000 }).toBe(1);
+
+    // Vence el tope: aviso «sin ubicar» y el chip «Ubicando…» se apaga.
+    await expect(shell.getByText(UNLOCATED_TEXT).filter({ visible: true }).first())
+      .toBeVisible({ timeout: 20_000 });
+    await expect(summaryShipping(shell)).not.toContainText('Calculando…');
+    await expect(shell.locator('.address-locating-chip')).toHaveCount(0);
+
+    // Corrige una letra: de inmediato «Calculando…», sin aviso.
+    const street = shell.locator('app-address-form-fields').filter({ visible: true }).first()
+      .locator('input[placeholder="Calle y número"]').filter({ visible: true }).first();
+    await street.press('End');
+    await street.press('Backspace');
+    await street.pressSequentially('1', { delay: 40 });
+    await expectCalculatingWithoutNotice(shell);
+    await expect.poll(() => calls.length, { timeout: 5_000 }).toBe(2);
+    await expectCalculatingWithoutNotice(shell);
+
+    // La búsqueda nueva responde con coordenadas: cotiza por km.
     await expect(summaryShipping(shell)).not.toContainText('Calculando…', { timeout: 20_000 });
     await expect(summaryShipping(shell)).not.toContainText(money(0));
     await expect(shell.getByText(UNLOCATED_TEXT)).toHaveCount(0);
