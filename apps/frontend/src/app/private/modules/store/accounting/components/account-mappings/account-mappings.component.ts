@@ -50,6 +50,7 @@ import {
   mappingMatches,
   mappingProblemLabel,
   mappingRowState,
+  mappingRowTone,
   readSessionFilters,
   writeSessionFilters,
 } from '../shared/accounting-finder';
@@ -334,6 +335,11 @@ export class AccountMappingsComponent {
   rowState(mapping: AccountMapping): MappingRowState {
     if (this.changed_mappings().has(mapping.mapping_key)) return 'ok';
     return mappingRowState(mapping);
+  }
+
+  rowTone(mapping: AccountMapping): 'error' | 'warning' | null {
+    if (this.changed_mappings().has(mapping.mapping_key)) return null;
+    return mappingRowTone(mapping);
   }
 
   problemLabel(mapping: AccountMapping): string | null {

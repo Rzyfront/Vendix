@@ -176,7 +176,12 @@ export function collectParentIds<T extends PucAccountLike>(tree: PucNode<T>[]): 
 // ── Account mappings ─────────────────────────────────────────────────
 
 /** Same values as the backend `MappingAccountStatus`. */
-export type MappingAccountStatus = 'ok' | 'missing' | 'inactive' | 'not_postable';
+export type MappingAccountStatus =
+  | 'ok'
+  | 'missing'
+  | 'inactive'
+  | 'not_postable'
+  | 'name_mismatch';
 
 export interface MappingLike {
   mapping_key: string;
@@ -184,6 +189,8 @@ export interface MappingLike {
   account_id?: number | null;
   description?: string | null;
   account_status?: MappingAccountStatus;
+  /** Name of the account in the store's plan when `name_mismatch`. */
+  plan_account_name?: string | null;
 }
 
 /** What the person sees per row. */
@@ -193,6 +200,17 @@ export function mappingRowState(row: MappingLike): MappingRowState {
   if (row.account_id == null) return 'unassigned';
   if (row.account_status && row.account_status !== 'ok') return 'invalid';
   return 'ok';
+}
+
+/**
+ * Colour of a row that is not ok: amber when the system default exists in the
+ * plan under another name (H1 r10) or there is no account; red otherwise.
+ */
+export function mappingRowTone(row: MappingLike): 'error' | 'warning' | null {
+  const state = mappingRowState(row);
+  if (state === 'ok') return null;
+  if (state === 'unassigned' || row.account_status === 'name_mismatch') return 'warning';
+  return 'error';
 }
 
 /** Short reason shown on an invalid row. */
@@ -205,6 +223,8 @@ export function mappingProblemLabel(row: MappingLike): string | null {
       return 'Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos. Elija una subcuenta de 6 dígitos';
     case 'missing':
       return 'La cuenta no existe en el plan de cuentas';
+    case 'name_mismatch':
+      return `Esta cuenta en tu plan se llama ${row.plan_account_name ?? 'distinto'}; elige otra subcuenta`;
     default:
       return null;
   }

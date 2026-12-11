@@ -8,6 +8,7 @@ import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
+import { defaultAccountNameMismatch } from '../../../../common/services/data/default-account-mappings.data';
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
@@ -135,6 +136,12 @@ export interface AutoEntryLine {
   store_id?: number | null;
   /** FV6 fix1 (P-FV6.2 = A): centro de costo opcional de la línea. */
   cost_center_id?: number | null;
+  /**
+   * H1 r10 — set by `resolveAccountLine` when the code is the SYSTEM default
+   * of this mapping key (no store/organization row). `postAutoEntry` checks
+   * it against `DEFAULT_ACCOUNT_NAME_GUARD` before posting.
+   */
+  default_mapping_key?: string;
 }
 
 /**
@@ -499,6 +506,7 @@ export class AutoEntryService {
       debit_amount,
       credit_amount,
       ...(third_party && { third_party }),
+      ...(mapping.source === 'default' && { default_mapping_key: mapping_key }),
     };
   }
 
@@ -1905,6 +1913,37 @@ export class AutoEntryService {
       if (!current || account.accounting_entity_id === accounting_entity.id) {
         account_map.set(account.code, account);
       }
+    }
+
+    // H1 r10 — a SYSTEM default code that means something else in this plan
+    // (imported 2650: 510568 = ARP, 529505 = Comisiones…) is treated as not
+    // found: same throw as a missing account below, so the event lands in the
+    // failures tray with its retry instead of posting to the wrong account.
+    // Rows the merchant chose (store/organization) are never checked.
+    for (const line of valid_lines) {
+      if (!line.default_mapping_key) continue;
+      const account = account_map.get(line.account_code);
+      if (!account || !defaultAccountNameMismatch(line.account_code, account)) {
+        continue;
+      }
+      const detail =
+        `La clave ${line.default_mapping_key} usa por defecto la cuenta ${line.account_code}, ` +
+        `pero en tu plan de cuentas esa cuenta se llama «${account.name}». ` +
+        `El asiento no se registró para no contabilizar en una cuenta ajena; ` +
+        `elige la subcuenta correcta en Mapeos.`;
+      await this.entry_failure_service.recordSkip({
+        organization_id,
+        store_id,
+        source_type: `${line.default_mapping_key}.name_mismatch`.slice(0, 50),
+        source_id,
+        cause: 'DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH',
+        detail,
+        event_payload: event_data,
+      });
+      this.logger.error(
+        `Default account '${line.account_code}' of ${line.default_mapping_key} is '${account.name}' in this plan; auto-entry ${source_type}#${source_id} not posted`,
+      );
+      throw new Error(detail);
     }
 
     // Validate all account codes exist

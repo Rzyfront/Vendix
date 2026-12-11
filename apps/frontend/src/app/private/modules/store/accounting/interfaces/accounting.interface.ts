@@ -345,7 +345,9 @@ export interface AccountMapping {
   description: string;
   source: 'store' | 'organization' | 'default';
   /** Whether the resolved account can take the entry (backend `getMappings`). */
-  account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable';
+  account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable' | 'name_mismatch';
+  /** Name of the account in the store's plan when `name_mismatch`. */
+  plan_account_name?: string;
   /** The row points at exactly the system default code (backend `getMappings`). */
   is_system_default?: boolean;
 }

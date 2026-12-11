@@ -98,7 +98,7 @@ describe('AccountMappingService.getMappings · estado de la cuenta', () => {
     });
     // Every row carries a status, and nothing else in the contract changed.
     for (const row of rows) {
-      expect(['ok', 'missing', 'inactive', 'not_postable']).toContain(
+      expect(['ok', 'missing', 'inactive', 'not_postable', 'name_mismatch']).toContain(
         row.account_status,
       );
     }
@@ -164,5 +164,51 @@ describe('AccountMappingService.getMappings · estado de la cuenta', () => {
       source: 'default',
       is_system_default: true,
     });
+  });
+
+  it('H1 r10: default con nombre ajeno en el plan → name_mismatch con el nombre del plan', async () => {
+    const { service } = build({
+      org_mappings: [
+        {
+          // Personalizada por la tienda: no se valida contra el nombre.
+          mapping_key: 'payroll.approved.pension_employer',
+          account: {
+            ...account(7, '510570', true, true),
+            name: 'Aportes fondos de pensiones',
+          },
+        },
+      ],
+      default_accounts: [
+        {
+          ...account(5, '510568', true, true),
+          name: 'Aportes a administradoras de riesgos profesionales',
+        },
+      ],
+    });
+    const rows = await service.getMappings(1, 'payroll.approved.');
+    const by_key = new Map(rows.map((r) => [r.mapping_key, r]));
+    expect(by_key.get('payroll.approved.health_employer')).toMatchObject({
+      source: 'default',
+      account_code: '510568',
+      account_id: 5,
+      account_status: 'name_mismatch',
+      plan_account_name: 'Aportes a administradoras de riesgos profesionales',
+    });
+    expect(by_key.get('payroll.approved.pension_employer')).toMatchObject({
+      source: 'organization',
+      account_status: 'ok',
+    });
+  });
+
+  it('H1 r10: default con el nombre sembrado sigue ok', async () => {
+    const { service } = build({
+      org_mappings: [],
+      default_accounts: [
+        { ...account(5, '510568', true, true), name: 'Aportes a EPS' },
+      ],
+    });
+    const rows = await service.getMappings(1, 'payroll.approved.health_employer');
+    expect(rows[0]).toMatchObject({ account_status: 'ok' });
+    expect(rows[0]).not.toHaveProperty('plan_account_name');
   });
 });

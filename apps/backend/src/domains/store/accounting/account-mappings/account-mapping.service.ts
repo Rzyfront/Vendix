@@ -14,7 +14,10 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 export { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
-import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
+import {
+  DEFAULT_ACCOUNT_MAPPINGS,
+  defaultAccountNameMismatch,
+} from '../../../../common/services/data/default-account-mappings.data';
 import {
   INDUSTRY_ACCOUNT_PRESETS,
   PresetIndustry,
@@ -36,12 +39,16 @@ import {
  * up front so the screen flags broken rows before anyone edits them. Same
  * three failures `assertAccountsUsableForMapping` rejects on save (QUI-1112),
  * in the same order: missing from the entity's PUC, inactive, grouping.
+ * `name_mismatch` only applies to `source: 'default'` rows: the system code
+ * exists in the store's plan but under another meaning
+ * (`DEFAULT_ACCOUNT_NAME_GUARD`), so automatic entries do not use it.
  */
 export type MappingAccountStatus =
   | 'ok'
   | 'missing'
   | 'inactive'
-  | 'not_postable';
+  | 'not_postable'
+  | 'name_mismatch';
 
 export function mappingAccountStatus(
   account?: { is_active: boolean; accepts_entries: boolean } | null,
@@ -491,6 +498,8 @@ export class AccountMappingService {
       description: string;
       source: 'store' | 'organization' | 'default';
       account_status: MappingAccountStatus;
+      /** Name of the account in the store's plan when it is `name_mismatch`. */
+      plan_account_name?: string;
     }>
   > {
     const base_client = this.prisma.withoutScope();
@@ -564,7 +573,14 @@ export class AccountMappingService {
     // ORG vs STORE operating_scope behavior in `chart_of_accounts`.
     const default_account_by_code = new Map<
       string,
-      { id: number; is_active: boolean; accepts_entries: boolean }
+      {
+        id: number;
+        name: string;
+        account_type: string;
+        nature: string;
+        is_active: boolean;
+        accepts_entries: boolean;
+      }
     >();
     try {
       const accountingEntity =
@@ -586,6 +602,9 @@ export class AccountMappingService {
           select: {
             id: true,
             code: true,
+            name: true,
+            account_type: true,
+            nature: true,
             is_active: true,
             accepts_entries: true,
           },
@@ -651,13 +670,21 @@ export class AccountMappingService {
       // undefined (frontend will handle missing id).
       const default_entry = DEFAULT_ACCOUNT_MAPPINGS[mapping_key];
       const default_account = default_account_by_code.get(default_entry.code);
+      // H1 r10 — same guard as `resolveAccountLine`: a default code that
+      // means something else in this plan is not green.
+      const name_mismatch =
+        !!default_account &&
+        defaultAccountNameMismatch(default_entry.code, default_account);
       return {
         mapping_key,
         account_code: default_entry.code,
         account_id: default_account?.id,
         description: default_entry.description,
         source: 'default' as const,
-        account_status: mappingAccountStatus(default_account),
+        account_status: name_mismatch
+          ? ('name_mismatch' as const)
+          : mappingAccountStatus(default_account),
+        ...(name_mismatch && { plan_account_name: default_account.name }),
         is_system_default: true,
       };
     });

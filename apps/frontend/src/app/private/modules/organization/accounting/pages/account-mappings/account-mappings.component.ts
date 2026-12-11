@@ -27,6 +27,7 @@ import {
   mappingMatches,
   mappingProblemLabel,
   mappingRowState,
+  mappingRowTone,
   readSessionFilters,
   writeSessionFilters,
 } from '../../../../store/accounting/components/shared/accounting-finder';
@@ -181,8 +182,8 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
                       <div
                         class="grid grid-cols-1 gap-1 px-3 py-2.5 md:grid-cols-12 md:items-center md:gap-2 md:px-4"
                         [class.border-l-4]="rowState(row) !== 'ok'"
-                        [class.border-l-error]="rowState(row) === 'invalid'"
-                        [class.border-l-warning]="rowState(row) === 'unassigned'"
+                        [class.border-l-error]="rowTone(row) === 'error'"
+                        [class.border-l-warning]="rowTone(row) === 'warning'"
                       >
                         <div class="md:col-span-5">
                           <p class="text-sm font-medium text-text-primary">{{ conceptLabel(row) }}</p>
@@ -196,8 +197,8 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
                           @if (problemLabel(row); as problem) {
                             <p
                               class="mt-0.5 flex items-center gap-1 font-medium"
-                              [class.text-error]="rowState(row) === 'invalid'"
-                              [class.text-warning]="rowState(row) === 'unassigned'"
+                              [class.text-error]="rowTone(row) === 'error'"
+                              [class.text-warning]="rowTone(row) === 'warning'"
                             >
                               <app-icon name="alert-triangle" [size]="12" />
                               {{ problem }}
@@ -345,6 +346,10 @@ export class OrgAccountMappingsComponent {
 
   rowState(row: AccountMappingRow) {
     return mappingRowState(row);
+  }
+
+  rowTone(row: AccountMappingRow): 'error' | 'warning' | null {
+    return mappingRowTone(row);
   }
 
   problemLabel(row: AccountMappingRow): string | null {

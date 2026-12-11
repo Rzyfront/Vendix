@@ -209,7 +209,8 @@ export interface AccountMappingRow {
   account_name?: string | null;
   description?: string | null;
   source?: 'store' | 'organization' | 'default';
-  account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable';
+  account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable' | 'name_mismatch';
+  plan_account_name?: string | null;
 }
 
 /**

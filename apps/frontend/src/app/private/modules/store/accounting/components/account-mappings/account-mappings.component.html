@@ -196,8 +196,8 @@
               <div
                 class="md:hidden p-3 mx-2 my-1 bg-[var(--color-surface)] rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.07)]"
                 [class.border-l-4]="rowState(mapping) !== 'ok'"
-                [class.border-error]="rowState(mapping) === 'invalid'"
-                [class.border-warning]="rowState(mapping) === 'unassigned'"
+                [class.border-error]="rowTone(mapping) === 'error'"
+                [class.border-warning]="rowTone(mapping) === 'warning'"
               >
                 <div class="flex flex-col gap-2">
                   <div class="flex items-center justify-between gap-2">
@@ -229,8 +229,8 @@
                   @if (problemLabel(mapping); as problem) {
                     <p
                       class="flex items-center gap-1 text-xs font-medium"
-                      [class.text-error]="rowState(mapping) === 'invalid'"
-                      [class.text-warning]="rowState(mapping) === 'unassigned'"
+                      [class.text-error]="rowTone(mapping) === 'error'"
+                      [class.text-warning]="rowTone(mapping) === 'warning'"
                     >
                       <app-icon name="alert-triangle" [size]="12"></app-icon>
                       {{ problem }}
@@ -251,8 +251,8 @@
               <div
                 class="hidden md:grid md:grid-cols-12 gap-2 px-4 py-2.5 items-center hover:bg-[var(--color-surface-secondary)] transition-colors border-b border-border/50 last:border-b-0"
                 [class.border-l-4]="rowState(mapping) !== 'ok'"
-                [class.border-l-error]="rowState(mapping) === 'invalid'"
-                [class.border-l-warning]="rowState(mapping) === 'unassigned'"
+                [class.border-l-error]="rowTone(mapping) === 'error'"
+                [class.border-l-warning]="rowTone(mapping) === 'warning'"
               >
                 <div class="col-span-3 text-sm font-medium text-text-primary">
                   {{ getLabel(mapping.mapping_key) }}
@@ -265,8 +265,8 @@
                   @if (problemLabel(mapping); as problem) {
                     <p
                       class="mt-0.5 flex items-center gap-1 font-sans font-medium"
-                      [class.text-error]="rowState(mapping) === 'invalid'"
-                      [class.text-warning]="rowState(mapping) === 'unassigned'"
+                      [class.text-error]="rowTone(mapping) === 'error'"
+                      [class.text-warning]="rowTone(mapping) === 'warning'"
                       [attr.title]="problem"
                     >
                       <app-icon name="alert-triangle" [size]="12"></app-icon>

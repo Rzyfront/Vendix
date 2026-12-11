@@ -1196,3 +1196,78 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     description: 'Saldo a Favor en IVA',
   },
 };
+
+/**
+ * Name guard for default codes whose number means something else in plans
+ * imported from Decreto 2650 (510568 is ARP there, not EPS; 529505 is
+ * Comisiones; 237025 is Embargos judiciales; 236525 is Servicios…). When the
+ * store's plan has the code under another name, or another type/nature, the
+ * system default is NOT used: the entry follows the «account not in the plan»
+ * path and the Mapeos row shows `name_mismatch`.
+ *
+ * Single source: the same 20 codes and names as the `name_guard` CTE of
+ * migration `20270310090000_account_mapping_defaults_to_auxiliaries`, with the
+ * type/nature of `colombia-puc.data.ts`. Store/organization rows chosen by the
+ * merchant are never checked against it.
+ */
+export const DEFAULT_ACCOUNT_NAME_GUARD: Readonly<
+  Record<
+    string,
+    {
+      name: string;
+      account_type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
+      nature: 'debit' | 'credit';
+    }
+  >
+> = {
+  '135510': { name: 'Retención en la Fuente a Favor', account_type: 'asset', nature: 'debit' },
+  '135515': { name: 'IVA Retenido', account_type: 'asset', nature: 'debit' },
+  '135517': { name: 'ICA Retenido', account_type: 'asset', nature: 'debit' },
+  '236525': { name: 'Compras', account_type: 'liability', nature: 'credit' },
+  '237025': { name: 'Aportes Caja de Compensación', account_type: 'liability', nature: 'credit' },
+  '237030': { name: 'Aportes ICBF', account_type: 'liability', nature: 'credit' },
+  '237035': { name: 'Aportes SENA', account_type: 'liability', nature: 'credit' },
+  '251005': { name: 'Cesantías Ley 50 de 1990', account_type: 'liability', nature: 'credit' },
+  '425005': { name: 'Utilidad en Venta de Propiedad, Planta y Equipo', account_type: 'revenue', nature: 'credit' },
+  '510568': { name: 'Aportes a EPS', account_type: 'expense', nature: 'debit' },
+  '510569': { name: 'Aportes a Pensión', account_type: 'expense', nature: 'debit' },
+  '510570': { name: 'Aportes a ARL', account_type: 'expense', nature: 'debit' },
+  '520568': { name: 'Aportes a EPS', account_type: 'expense', nature: 'debit' },
+  '520569': { name: 'Aportes a Pensión', account_type: 'expense', nature: 'debit' },
+  '520570': { name: 'Aportes a ARL', account_type: 'expense', nature: 'debit' },
+  '529505': { name: 'Faltantes de Inventario', account_type: 'expense', nature: 'debit' },
+  '531010': { name: 'Venta de Propiedad, Planta y Equipo', account_type: 'expense', nature: 'debit' },
+  '720568': { name: 'Aportes a EPS', account_type: 'expense', nature: 'debit' },
+  '720569': { name: 'Aportes a Pensión', account_type: 'expense', nature: 'debit' },
+  '720570': { name: 'Aportes a ARL', account_type: 'expense', nature: 'debit' },
+};
+
+/** Lowercase, no accents, single spaces: the comparison form of a PUC name. */
+export function normalizeAccountName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * True when the store's account for a guarded default code means something
+ * else: its name does not contain the expected one, or its type/nature differ.
+ * Codes outside the guard always pass. Fields the caller did not load are not
+ * compared.
+ */
+export function defaultAccountNameMismatch(
+  code: string,
+  account: { name: string; account_type?: string | null; nature?: string | null },
+): boolean {
+  const guard = DEFAULT_ACCOUNT_NAME_GUARD[code];
+  if (!guard) return false;
+  if (!normalizeAccountName(account.name).includes(normalizeAccountName(guard.name))) {
+    return true;
+  }
+  if (account.account_type && account.account_type !== guard.account_type) return true;
+  if (account.nature && account.nature !== guard.nature) return true;
+  return false;
+}

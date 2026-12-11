@@ -6,6 +6,7 @@ import {
   mappingMatches,
   mappingProblemLabel,
   mappingRowState,
+  mappingRowTone,
   readSessionFilters,
   writeSessionFilters,
 } from './accounting-finder';
@@ -130,6 +131,23 @@ describe('accounting-finder · mapeos', () => {
       'La cuenta está inactiva',
     );
     expect(mappingProblemLabel({ mapping_key: 'k', account_id: null })).toBe('Sin cuenta en el plan de cuentas');
+  });
+
+  it('H1 r10: el default con nombre ajeno en el plan sale en ámbar y dice cómo se llama', () => {
+    const mismatch = {
+      mapping_key: 'payroll.approved.health_employer',
+      account_id: 5,
+      account_status: 'name_mismatch' as const,
+      plan_account_name: 'Aportes a administradoras de riesgos profesionales',
+    };
+    expect(mappingRowState(mismatch)).toBe('invalid');
+    expect(mappingRowTone(mismatch)).toBe('warning');
+    expect(mappingProblemLabel(mismatch)).toBe(
+      'Esta cuenta en tu plan se llama Aportes a administradoras de riesgos profesionales; elige otra subcuenta',
+    );
+    expect(mappingRowTone({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })).toBe('error');
+    expect(mappingRowTone({ mapping_key: 'k', account_id: null })).toBe('warning');
+    expect(mappingRowTone({ mapping_key: 'k', account_id: 3, account_status: 'ok' })).toBeNull();
   });
 
   const row = { mapping_key: 'invoice.validated.revenue', account_code: '413505', account_id: 8, description: 'Venta de mercancías', account_status: 'ok' as const };

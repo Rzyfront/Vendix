@@ -73,6 +73,13 @@ export interface AccountingEntryRetryJob {
  *                              bandeja para que el contador cree la cuenta o
  *                              corrija la de la entidad; no hay reintento
  *                              que hacer.
+ * - `DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH` H1 r10 — aviso legible para el
+ *                              contador: la cuenta por defecto del sistema
+ *                              existe en el plan de la tienda con otro
+ *                              significado (`DEFAULT_ACCOUNT_NAME_GUARD`). El
+ *                              asiento NO se creó: `postAutoEntry` lanza como
+ *                              con una cuenta inexistente, así que además
+ *                              queda su fila de fallo con reintento.
  */
 export type AutoEntrySkipCause =
   | 'SKIPPED_ZERO_AMOUNT'
@@ -81,7 +88,8 @@ export type AutoEntrySkipCause =
   | 'SKIPPED_MISSING_MAPPING'
   | 'SKIPPED_PARTIAL_COVERAGE_UNSCALABLE'
   | 'DETECTED_TAX_MISMATCH'
-  | 'DETECTED_ENTITY_ACCOUNT_FALLBACK';
+  | 'DETECTED_ENTITY_ACCOUNT_FALLBACK'
+  | 'DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH';
 
 /** Contexto mínimo para dejar rastro de una omisión sin asiento. */
 export interface AutoEntrySkipRecord {
