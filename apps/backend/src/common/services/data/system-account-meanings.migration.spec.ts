@@ -53,6 +53,32 @@ describe('migrations pinned to the meaning catalog', () => {
     expect(SYSTEM_ACCOUNT_MEANINGS[SUSPENSE_ACCOUNT.code].names[0]).toBe(SUSPENSE_ACCOUNT.name);
   });
 
+  it('S11: every parent of a created account is checked by a distinctive word of its Vendix PUC name', () => {
+    const sql = read('20270310090000_account_mapping_defaults_to_auxiliaries');
+    const parents = new Set(
+      [...sql.matchAll(/\('(\d{2,6})', '([^']+)', '(\w+)', '(\w+)', '(\d+)'\)/g)].map((m) => m[5]),
+    );
+    const stems = new Map<string, string[]>();
+    for (const m of sql.matchAll(/\('(\d+)', '([a-z]{4,5})'\)/g)) {
+      stems.set(m[1], [...(stems.get(m[1]) ?? []), m[2]]);
+    }
+    const plain = (s: string) =>
+      s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    for (const parent of parents) {
+      const name = puc.get(parent)?.name ?? '';
+      expect({ parent, stems: stems.get(parent) ?? [] }).toEqual({
+        parent,
+        stems: expect.arrayContaining([expect.any(String)]),
+      });
+      for (const stem of stems.get(parent) ?? []) {
+        expect({ parent, name, ok: plain(name).includes(stem) }).toEqual({ parent, name, ok: true });
+      }
+    }
+    // 4250 is «Utilidad en Venta de PPE» in the Vendix PUC and «Recuperaciones»
+    // in the Decreto 2650: an imported plan does not get 425005 under it.
+    expect(stems.get('4250')).toEqual(['utili']);
+  });
+
   it('S11: every auxiliary the defaults migration creates has the Vendix PUC name, type, nature and parent', () => {
     const sql = read('20270310090000_account_mapping_defaults_to_auxiliaries');
     const rows = [...sql.matchAll(/\('(\d{2,6})', '([^']+)', '(\w+)', '(\w+)', '(\d+)'\)/g)];

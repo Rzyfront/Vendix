@@ -86,6 +86,17 @@ JOIN chart_of_accounts p
   ON p.code = a.parent_code
  AND p.accepts_entries = FALSE
  AND p.account_type = a.account_type::account_type_enum
+ -- S11: the parent must mean what the Vendix PUC names it (a distinctive
+ -- word of its name, accent- and case-insensitive); otherwise the auxiliary
+ -- is not created and the engine resolves the concept (equivalent or
+ -- «Partidas por Clasificar»).
+ AND EXISTS (
+   SELECT 1 FROM (VALUES
+     ('3', 'patri')
+   ) AS ps(code, stem)
+   WHERE ps.code = a.parent_code
+     AND lower(translate(p.name, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun')) LIKE '%' || ps.stem || '%'
+ )
 WHERE NOT EXISTS (
     SELECT 1 FROM chart_of_accounts c
     WHERE c.organization_id = p.organization_id
@@ -108,6 +119,18 @@ JOIN chart_of_accounts p
   ON p.code = a.parent_code
  AND p.accepts_entries = FALSE
  AND p.account_type = a.account_type::account_type_enum
+ -- S11: the parent must mean what the Vendix PUC names it (a distinctive
+ -- word of its name, accent- and case-insensitive); otherwise the auxiliary
+ -- is not created and the engine resolves the concept (equivalent or
+ -- «Partidas por Clasificar»).
+ AND EXISTS (
+   SELECT 1 FROM (VALUES
+     ('13', 'deudo'),
+     ('37', 'resul')
+   ) AS ps(code, stem)
+   WHERE ps.code = a.parent_code
+     AND lower(translate(p.name, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun')) LIKE '%' || ps.stem || '%'
+ )
 WHERE NOT EXISTS (
     SELECT 1 FROM chart_of_accounts c
     WHERE c.organization_id = p.organization_id
@@ -203,6 +226,69 @@ JOIN chart_of_accounts p
   ON p.code = a.parent_code
  AND p.accepts_entries = FALSE
  AND p.account_type = a.account_type::account_type_enum
+ -- S11: the parent must mean what the Vendix PUC names it (a distinctive
+ -- word of its name, accent- and case-insensitive); otherwise the auxiliary
+ -- is not created and the engine resolves the concept (equivalent or
+ -- «Partidas por Clasificar»).
+ AND EXISTS (
+   SELECT 1 FROM (VALUES
+     ('1105', 'caja'),
+     ('1110', 'banco'),
+     ('1305', 'clien'),
+     ('1320', 'vincu'),
+     ('1330', 'antic'),
+     ('1355', 'contr'),
+     ('1365', 'traba'),
+     ('1380', 'deudo'),
+     ('1435', 'merca'),
+     ('1520', 'maqui'),
+     ('1592', 'depre'),
+     ('2205', 'prove'),
+     ('2315', 'vincu'),
+     ('2335', 'costo'),
+     ('2355', 'accio'),
+     ('2365', 'reten'),
+     ('2370', 'reten'),
+     ('2380', 'acree'),
+     ('2408', 'impue'),
+     ('2412', 'indus'),
+     ('2436', 'impue'),
+     ('2505', 'salar'),
+     ('2510', 'conso'),
+     ('2515', 'inter'),
+     ('2520', 'servi'),
+     ('2525', 'conso'),
+     ('2610', 'oblig'),
+     ('2615', 'oblig'),
+     ('2620', 'jubil'),
+     ('2625', 'servi'),
+     ('2805', 'antic'),
+     ('3105', 'suscr'),
+     ('3705', 'utili'),
+     ('4120', 'manuf'),
+     ('4135', 'comer'),
+     ('4175', 'devol'),
+     ('4245', 'inver'),
+     ('4250', 'utili'),
+     ('4295', 'diver'),
+     ('5105', 'perso'),
+     ('5135', 'servi'),
+     ('5160', 'depre'),
+     ('5195', 'diver'),
+     ('5199', 'provi'),
+     ('5205', 'perso'),
+     ('5295', 'diver'),
+     ('5305', 'finan'),
+     ('5310', 'perdi'),
+     ('5315', 'extra'),
+     ('5395', 'diver'),
+     ('6120', 'manuf'),
+     ('6135', 'comer'),
+     ('7205', 'direc')
+   ) AS ps(code, stem)
+   WHERE ps.code = a.parent_code
+     AND lower(translate(p.name, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun')) LIKE '%' || ps.stem || '%'
+ )
 WHERE NOT EXISTS (
     SELECT 1 FROM chart_of_accounts c
     WHERE c.organization_id = p.organization_id
