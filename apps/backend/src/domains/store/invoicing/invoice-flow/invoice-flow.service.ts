@@ -5599,7 +5599,7 @@ export class InvoiceFlowService {
    * prefijo+número (aceptado desde otra resolución, tienda o sistema). El
    * número queda QUEMADO con registro (`invoice_number_recycles`, estado
    * `burned`, quién: sistema) y el MISMO documento se renumera con el
-   * siguiente libre por (organización, prefijo) y se reenvía, sin mostrarle un
+   * siguiente libre por (emisor (NIT), prefijo) y se reenvía, sin mostrarle un
    * error al cajero. Acotado a {@link MAX_DUPLICATE_REISSUES}; agotado, sigue
    * el camino normal de rechazo. Devuelve `null` si no se reemitió.
    */

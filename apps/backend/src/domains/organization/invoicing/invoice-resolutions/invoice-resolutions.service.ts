@@ -50,7 +50,7 @@ import {
 } from '../../../store/invoicing/utils/establishment-assignment.util';
 import { archiveResolutionInTx } from '../../../store/invoicing/utils/resolution-archive.util';
 import { assertNoCrossTenantNumberingOverlap } from '../../../store/invoicing/utils/cross-tenant-numbering-guard.util';
-import { assertPrefixNotUsedByOtherStore } from '../../../store/invoicing/utils/store-prefix-ownership.util';
+import { assertNoSameIssuerRangeOverlap } from '../../../store/invoicing/utils/same-issuer-numbering.util';
 import { ArchiveResolutionDto } from '../../../store/invoicing/resolutions/dto/archive-resolution.dto';
 import { CreateOrgInvoiceResolutionDto } from './dto/create-org-invoice-resolution.dto';
 import { UpdateOrgInvoiceResolutionDto } from './dto/update-org-invoice-resolution.dto';
@@ -283,14 +283,6 @@ export class OrgInvoiceResolutionsService {
       });
 
     await this.assertPrefixFree(accounting_entity.id, dto.prefix);
-    // Regla 1: el prefijo de este tipo es de UNA tienda en la organización,
-    // también entre entidades (modo STORE) y con NIT distintos.
-    await assertPrefixNotUsedByOtherStore(this.prisma.withoutScope(), {
-      organization_id,
-      prefix: dto.prefix,
-      document_type,
-      owner_store_ids: [store_id],
-    });
 
     // POR TIENDA: la numeración es de `store_id` y de nadie más. En modo
     // ORGANIZATION se registra además su asignación (la tabla puente), y una
@@ -318,6 +310,19 @@ export class OrgInvoiceResolutionsService {
             store_id,
           });
         }
+        // El prefijo NO se bloquea entre tiendas: solo se rechaza el cruce de
+        // rangos con otra serie del mismo NIT (mismo prefijo y tipo). Dentro de
+        // la transacción y bajo el candado (NIT, prefijo, tipo) de la 017: dos
+        // altas del mismo NIT a la vez no pasan la guarda las dos.
+        await assertNoSameIssuerRangeOverlap(tx, {
+          lock_in_transaction: true,
+          organization_id,
+          accounting_entity_id: accounting_entity.id,
+          prefix: dto.prefix,
+          document_type,
+          range_from: dto.range_from,
+          range_to: dto.range_to,
+        });
         // Guarda entre cuentas: mismo NIT emisor + prefijo + tipo con rango solapado.
         await assertNoCrossTenantNumberingOverlap(tx, {
           lock_in_transaction: true,
@@ -672,28 +677,22 @@ export class OrgInvoiceResolutionsService {
       await this.assertPrefixFree(next_accounting_entity_id, next_prefix, id);
     }
 
-    // Regla 1: cambiar prefijo, tipo o tienda no puede llevar la fila al
-    // prefijo de otra tienda de la organización. Editar sin tocarlos no lo
-    // juzga (los datos heredados no se re-validan al editar la vigencia).
-    // Reactivar una fila sin consumir también se juzga: mientras estuvo
-    // inactiva otra tienda pudo tomar el prefijo, y volverían a intercalar.
+    // Cambiar prefijo, tipo, rango o tienda (entidad) no puede cruzar la fila
+    // con otra serie del mismo NIT. Editar sin tocarlos no lo juzga (los datos
+    // heredados no se re-validan al editar la vigencia). Reactivar una fila sin
+    // consumir también se juzga: mientras estuvo inactiva otra serie del mismo
+    // NIT pudo tomar ese rango. El prefijo compartido con otra tienda de otro
+    // NIT nunca bloquea.
     const reactivates_unconsumed =
       !consumed && dto.is_active === true && current.is_active !== true;
-    if (
+    // Se evalúa dentro de la transacción, bajo el candado del emisor.
+    const judge_same_issuer =
       reactivates_unconsumed ||
       next_prefix !== current.prefix ||
       next_document_type !== current.document_type ||
-      next_store_id !== (current.store_id ?? null)
-    ) {
-      await assertPrefixNotUsedByOtherStore(this.prisma.withoutScope(), {
-        organization_id: current.organization_id,
-        prefix: next_prefix,
-        document_type: next_document_type,
-        owner_store_ids:
-          next_store_id != null ? [next_store_id] : assigned_store_ids,
-        exclude_resolution_id: id,
-      });
-    }
+      next_range_from !== current.range_from ||
+      next_range_to !== current.range_to ||
+      next_accounting_entity_id !== current.accounting_entity_id;
 
     // POR TIENDA: la asignación sigue a `store_id`. La lista, si llega, debe
     // nombrar esa tienda.
@@ -718,9 +717,10 @@ export class OrgInvoiceResolutionsService {
     const { updated, deactivated_resolution_ids } = await this.prisma
       .withoutScope()
       .$transaction(async (tx: any) => {
-        // Orden único tienda → entidad → resolución (R2): las llaves de las
-        // tiendas que pueden estar consumiendo la fila y la del DESTINO
-        // (tipo/entidad/tienda resultantes), luego entidades y la resolución.
+        // Orden único tienda → entidad → emisor → resolución (R2): las llaves
+        // de las tiendas que pueden estar consumiendo la fila y la del DESTINO
+        // (tipo/entidad/tienda resultantes), luego entidades, el emisor (NIT,
+        // prefijo destino, tipo) de las guardas 018/017 y la resolución.
         await lockResolutionForMaintenance(
           tx,
           {
@@ -735,8 +735,25 @@ export class OrgInvoiceResolutionsService {
               document_type: next_document_type,
               store_id: next_store_id,
             },
+            issuer: {
+              accounting_entity_id: next_accounting_entity_id,
+              prefixes: [next_prefix],
+              document_type: next_document_type,
+            },
           },
         );
+        if (judge_same_issuer) {
+          await assertNoSameIssuerRangeOverlap(tx, {
+            lock_in_transaction: true,
+            organization_id: current.organization_id,
+            accounting_entity_id: next_accounting_entity_id,
+            prefix: next_prefix,
+            document_type: next_document_type,
+            range_from: next_range_from,
+            range_to: next_range_to,
+            exclude_resolution_id: id,
+          });
+        }
         if (
           dto.prefix !== undefined ||
           dto.range_from !== undefined ||
@@ -905,8 +922,9 @@ export class OrgInvoiceResolutionsService {
   // ---------------------------------------------------------------------------
 
   /**
-   * El prefijo pertenece a UNA fila por entidad contable, que es como la DIAN lo
-   * autoriza: por NIT.
+   * Dentro de UNA entidad contable el prefijo pertenece a una sola fila (índice
+   * único). Entre entidades —también con el mismo NIT— el prefijo puede
+   * repetirse; ahí solo se rechaza el cruce de rangos (018).
    *
    * Mira `(accounting_entity_id, prefix)` —el mismo eje del índice único
    * `invoice_resolutions_entity_prefix_uidx`, sin `document_type` y sin
@@ -949,7 +967,7 @@ export class OrgInvoiceResolutionsService {
         existing.resolution_number
       }${
         existing.is_active ? '' : ', desactivada'
-      }) en esta entidad fiscal. La DIAN autoriza el prefijo por NIT, así que no puede repetirse.`,
+      }). Ese prefijo ya está en otra resolución de esta misma entidad contable; usa otro prefijo.`,
       {
         resolution_id: existing.id,
         prefix,

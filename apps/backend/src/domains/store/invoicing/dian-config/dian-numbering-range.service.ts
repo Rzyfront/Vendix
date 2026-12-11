@@ -1109,7 +1109,11 @@ export class DianNumberingRangeService {
           range_to: range_to,
         });
 
-        // Pendiente de producto: rango autorizado por la DIAN con prefijo de otra tienda (bloquear o avisar)
+        // Regla (Rafael, 11-dic-2026): el prefijo que la DIAN autorizó se acepta
+        // aunque otra tienda de la organización use el mismo; la numeración es
+        // independiente por emisor (`accounting_entity_id` + prefijo). Solo se
+        // rechaza el cruce de rangos bajo el mismo NIT, y eso ya lo cubre la
+        // guarda de arriba (incluye las entidades hermanas con el mismo NIT).
         const created_row = await tx.invoice_resolutions.create({
           data: {
             organization_id: config.organization_id,

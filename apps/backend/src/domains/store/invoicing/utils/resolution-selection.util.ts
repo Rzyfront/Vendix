@@ -3,6 +3,10 @@ import {
   type FiscalDocumentType,
 } from '../fiscal-document-requirements';
 import type { EstablishmentFilter } from './establishment-resolution.util';
+import {
+  lockSameIssuerNumberingPrefixes,
+  sameIssuerEntityIds,
+} from './same-issuer-numbering.util';
 
 /**
  * LA regla única de selección de resolución de numeración.
@@ -252,7 +256,8 @@ export const RESOLUTION_ROW_LOCK_NAMESPACE = 0x56524553;
  * cursor o la modifica: así una fila heredada que consumen varias tiendas
  * (cada una con SU candado de tienda) queda serializada por resolución.
  *
- * ORDEN ÚNICO de candados en todo el código: tienda → entidad → resolución.
+ * ORDEN ÚNICO de candados en todo el código: tienda → entidad → emisor
+ * (NIT, prefijo, tipo) → resolución.
  */
 export async function lockResolutionRow(
   tx: any,
@@ -299,12 +304,19 @@ export async function resolutionStoreIds(
 
 /**
  * Candados para EDITAR o ARCHIVAR una resolución existente, en el orden único
- * tienda → entidad → resolución (el mismo del generador). Para una fila sin
+ * tienda → entidad → emisor → resolución (el mismo del generador). Para una fila sin
  * tienda toma la llave de cada tienda que puede estar consumiéndola, así el
  * archivado/edición se serializa con la emisión que la está sellando o usando.
  *
  * `destination`: la serie a la que la edición mueve la fila (otra tienda, tipo
  * o entidad); sus llaves entran en el mismo orden.
+ *
+ * `issuer`: llaves del emisor (NIT, prefijo, tipo) que la operación va a tomar
+ * después en sus guardas (018 y 017 con `lock_in_transaction`). Se toman AQUÍ,
+ * antes del candado de la resolución, porque el generador toma el emisor antes
+ * que la resolución: si la edición los tomara al revés, las dos transacciones
+ * podrían esperarse mutuamente. Las guardas los vuelven a pedir sin costo (el
+ * candado transaccional es reentrante).
  */
 export async function lockResolutionForMaintenance(
   tx: any,
@@ -319,6 +331,11 @@ export async function lockResolutionForMaintenance(
       accounting_entity_id: number;
       document_type: FiscalDocumentType | string;
       store_id?: number | null;
+    };
+    issuer?: {
+      accounting_entity_id: number;
+      prefixes: Array<string | null | undefined>;
+      document_type: FiscalDocumentType | string;
     };
   } = {},
 ): Promise<void> {
@@ -362,6 +379,13 @@ export async function lockResolutionForMaintenance(
   }
   for (const series of uniqueSorted(entity_series)) {
     await lockResolutionSeries(tx, { ...series, store_id: null });
+  }
+  if (opts.issuer) {
+    await lockSameIssuerNumberingPrefixes(tx, {
+      accounting_entity_id: opts.issuer.accounting_entity_id,
+      prefixes: opts.issuer.prefixes,
+      document_type: opts.issuer.document_type,
+    });
   }
   await lockResolutionRow(tx, row.id);
 }
@@ -747,15 +771,17 @@ export function derivedInternalSeriesPrefixes(
  * Prefijo de la serie interna NUEVA de una tienda (sin escribir nada). Lo usan
  * el generador y la vista previa, para que anuncien lo mismo.
  *
- * Regla 3 · el prefijo es único en TODA la organización, en los dos modos: si
- * otra tienda (otra entidad en modo STORE) ya tiene `NCVS`, esta tienda no lo
- * reabre —las dos intercalarían números— y usa su prefijo derivado.
+ * Regla (Rafael, 11-dic-2026): el prefijo puede repetirse entre tiendas con
+ * NIT distinto porque cada emisor numera aparte (reserva por entidad + prefijo).
+ * Solo se evita bajo el MISMO NIT, donde las dos series internas (1–10 000 000)
+ * se cruzarían y emitirían el mismo consecutivo ante la DIAN.
  *
- * - Libre en la organización → el de siempre.
+ * - Libre en el emisor (misma entidad o entidades de la organización con el
+ *   mismo NIT) → el de siempre, aunque otra tienda de otro NIT lo use.
  * - Ocupado en la MISMA entidad y tipo en modo STORE → `prefix: null` (es la
  *   fila archivada de la propia tienda: no se reabre ni se inventa otra).
- * - Ocupado en otra entidad (STORE) o en la entidad compartida (ORGANIZATION)
- *   → el primer derivado libre en la organización.
+ * - Ocupado en otra entidad con el mismo NIT (STORE) o en la entidad
+ *   compartida (ORGANIZATION) → el primer derivado libre en la organización.
  */
 export async function pickInternalSeriesPrefix(
   client: any,
@@ -768,7 +794,8 @@ export async function pickInternalSeriesPrefix(
 ): Promise<{ prefix: string | null; derived: boolean; occupying_id: number | null }> {
   const { accounting_entity_id, document_type, default_prefix, scope } = params;
   // Sin organización conocida se cae al alcance de la entidad (comportamiento
-  // previo); el generador y la vista previa siempre la traen.
+  // previo); el generador y la vista previa siempre la traen. Los derivados se
+  // eligen libres en toda la organización (conservador: no chocan con nadie).
   const organization_where =
     scope.organization_id != null
       ? { organization_id: scope.organization_id }
@@ -784,10 +811,20 @@ export async function pickInternalSeriesPrefix(
   if (own && !scope.organization_entity) {
     return { prefix: null, derived: false, occupying_id: own.id };
   }
+  const issuer_entity_ids =
+    scope.organization_id != null
+      ? await sameIssuerEntityIds(client, {
+          organization_id: scope.organization_id,
+          accounting_entity_id,
+        })
+      : [accounting_entity_id];
   const occupying =
     own ??
     (await client.invoice_resolutions.findFirst({
-      where: { ...organization_where, prefix: default_prefix },
+      where: {
+        accounting_entity_id: { in: issuer_entity_ids },
+        prefix: default_prefix,
+      },
       select: { id: true },
     }));
   if (!occupying) {
