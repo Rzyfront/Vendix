@@ -328,10 +328,15 @@ export class WithholdingConceptFormModalComponent {
       : this.service.createConcept(dto);
 
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => {
+      next: (res: any) => {
         this.toast.success(
           editing ? 'Concepto actualizado' : 'Concepto creado exitosamente',
         );
+        // The concept was saved; the account notice is informative only
+        // (the system account does not fit this plan: the mapping is used).
+        const notice: string | undefined =
+          res?.data?.account_notice ?? res?.account_notice;
+        if (notice) this.toast.warning(notice);
         this.saving.set(false);
         this.saved.emit();
         this.close();

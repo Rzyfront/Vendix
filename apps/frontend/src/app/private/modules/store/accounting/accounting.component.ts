@@ -19,6 +19,7 @@ import {
 } from '../../../../shared/components/sticky-header/sticky-header.component';
 import { FiscalModuleNoticeComponent } from '../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 import { AccessGateService } from '../../../../core/services/access-gate.service';
+import { MappingsSuspenseNoticeComponent } from './components/shared/mappings-suspense-notice.component';
 
 /**
  * Accounting module shell. Owns a persistent sticky-header with 11 single-purpose
@@ -32,7 +33,13 @@ import { AccessGateService } from '../../../../core/services/access-gate.service
 @Component({
   selector: 'vendix-accounting',
   standalone: true,
-  imports: [CommonModule, RouterOutlet, StickyHeaderComponent, FiscalModuleNoticeComponent],
+  imports: [
+    CommonModule,
+    RouterOutlet,
+    StickyHeaderComponent,
+    FiscalModuleNoticeComponent,
+    MappingsSuspenseNoticeComponent,
+  ],
   template: `
     <section class="accounting-shell">
       <app-sticky-header
@@ -57,6 +64,9 @@ import { AccessGateService } from '../../../../core/services/access-gate.service
       }
       <!-- F4-R7, F5-R15: light setup band under the plan notice (F4-R13). -->
       <app-fiscal-module-notice kind="setup" area="accounting" scope="store" />
+      <!-- One line, inside Contabilidad only: concepts posting to «Partidas por
+           Clasificar» until their account is chosen in Mapeos. -->
+      <vendix-mappings-suspense-notice />
 
       <div class="accounting-shell__body">
         <router-outlet></router-outlet>

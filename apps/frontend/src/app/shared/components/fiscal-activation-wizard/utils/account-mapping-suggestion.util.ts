@@ -17,6 +17,22 @@ export interface SuggestionItem {
   differs_from_default: boolean;
 }
 
+/**
+ * A concept whose system account means something else in the store's plan and
+ * has no single equivalent: it is NEVER applied, the person must choose.
+ */
+export interface SuggestionRequiresChoice {
+  mapping_key: string;
+  proposed_code: string;
+  reason_text: string;
+}
+
+/** Origin sent with each saved row (backend `origin`). */
+export type MappingOrigin = 'user' | 'system';
+
+/** Text on a row of the proposal that needs the person's choice. */
+export const REQUIRES_CHOICE_LABEL = 'Requiere tu elección';
+
 export type MappingSource = 'store' | 'organization' | 'default' | string;
 
 /**
@@ -29,8 +45,9 @@ export type MappingSource = 'store' | 'organization' | 'default' | string;
 export function proposalSource(row: {
   source?: MappingSource | null;
   is_system_default?: boolean | null;
+  origin?: MappingOrigin | null;
 }): MappingSource {
-  if (row.is_system_default === true) return 'default';
+  if (row.is_system_default === true || row.origin === 'system') return 'default';
   return row.source ?? 'default';
 }
 
@@ -39,10 +56,14 @@ export function suggestionPatch(
   current: Readonly<Record<string, number | string | null | undefined>>,
   sources: Readonly<Record<string, MappingSource | undefined>>,
   unusable: Readonly<Record<string, number>>,
+  requiresChoice: ReadonlyArray<Pick<SuggestionRequiresChoice, 'mapping_key'>> = [],
 ): Record<string, number> {
   const patch: Record<string, number> = {};
+  const skipped = new Set(requiresChoice.map((r) => r.mapping_key));
   for (const item of items) {
     const key = item.mapping_key;
+    // Defensive: a concept that requires the person's choice is never applied.
+    if (skipped.has(key)) continue;
     const value = current[key];
     if (value != null && value !== '' && Number(value) === item.account_id) {
       continue;
@@ -77,4 +98,29 @@ export function suggestionFromPayload<T extends { items: unknown[] }>(
     notice: SUGGESTION_LOAD_FAILED_NOTICE,
     items: [],
   };
+}
+
+/**
+ * B9 — «Continuar» saves ONLY the rows that changed versus what the server
+ * returned, each with its origin: `system` when the account came from the
+ * proposal and was not edited afterwards, `user` otherwise.
+ */
+export function changedMappingRows(
+  current: Readonly<Record<string, number | string | null | undefined>>,
+  loaded: Readonly<Record<string, number | string | null | undefined>>,
+  appliedFromProposal: Readonly<Record<string, number>>,
+): Array<{ mapping_key: string; account_id: number; origin: MappingOrigin }> {
+  const rows: Array<{ mapping_key: string; account_id: number; origin: MappingOrigin }> = [];
+  for (const [mapping_key, value] of Object.entries(current)) {
+    if (value === null || value === undefined || value === '') continue;
+    const account_id = Number(value);
+    const before = loaded[mapping_key];
+    if (before != null && before !== '' && Number(before) === account_id) continue;
+    rows.push({
+      mapping_key,
+      account_id,
+      origin: appliedFromProposal[mapping_key] === account_id ? 'system' : 'user',
+    });
+  }
+  return rows;
 }

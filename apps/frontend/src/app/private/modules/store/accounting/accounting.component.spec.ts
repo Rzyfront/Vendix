@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { Component, NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { Router, provideRouter } from '@angular/router';
 import { Store } from '@ngrx/store';
+import { of } from 'rxjs';
 
 import { AccountingComponent } from './accounting.component';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
@@ -36,7 +37,7 @@ describe('AccountingComponent — aviso de contabilidad automática y banda (F4)
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([{ path: '**', component: BlankPage }]),
-        { provide: Store, useValue: { dispatch: () => {} } },
+        { provide: Store, useValue: { dispatch: () => {}, select: () => of([]) } },
         { provide: VexiUiHostRegistry, useValue: { register: () => {}, unregister: () => {} } },
         {
           provide: AccessGateService,

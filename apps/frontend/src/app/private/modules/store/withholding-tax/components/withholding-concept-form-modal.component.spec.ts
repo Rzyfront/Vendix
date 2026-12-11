@@ -27,9 +27,9 @@ describe('WithholdingConceptFormModalComponent · cuenta contable del concepto (
     created_at: '2026-01-01',
   };
 
-  function setup(opts: { fail?: unknown } = {}) {
+  function setup(opts: { fail?: unknown; createResponse?: unknown } = {}) {
     const service = {
-      createConcept: jasmine.createSpy('createConcept').and.returnValue(of({})),
+      createConcept: jasmine.createSpy('createConcept').and.returnValue(of(opts.createResponse ?? {})),
       updateConcept: jasmine
         .createSpy('updateConcept')
         .and.returnValue(opts.fail ? throwError(() => opts.fail) : of({})),
@@ -37,6 +37,7 @@ describe('WithholdingConceptFormModalComponent · cuenta contable del concepto (
     const toast = {
       success: jasmine.createSpy('success'),
       error: jasmine.createSpy('error'),
+      warning: jasmine.createSpy('warning'),
     };
     TestBed.configureTestingModule({
       providers: [
@@ -79,6 +80,28 @@ describe('WithholdingConceptFormModalComponent · cuenta contable del concepto (
     component.form.patchValue({ code: 'RF-03', name: 'Honorarios', rate: 10 });
     component.onSave();
     expect('account_code' in service.createConcept.calls.mostRecent().args[0]).toBeFalse();
+  });
+
+  it('si la cuenta del sistema no corresponde en el plan, avisa sin bloquear: el concepto se guardó', () => {
+    const notice =
+      'La cuenta del sistema no corresponde en tu plan; este concepto usará el mapeo de retención (revisa Mapeos)';
+    const { fixture, component, toast } = setup({
+      createResponse: { success: true, data: { id: 1, account_notice: notice } },
+    });
+    openWith(fixture, null);
+    component.form.patchValue({ code: 'RF-04', name: 'Servicios', rate: 4 });
+    component.onSave();
+    expect(toast.success).toHaveBeenCalledWith('Concepto creado exitosamente');
+    expect(toast.warning).toHaveBeenCalledOnceWith(notice);
+    expect(component.isOpen()).toBeFalse();
+  });
+
+  it('sin aviso del backend no muestra advertencia', () => {
+    const { fixture, component, toast } = setup();
+    openWith(fixture, null);
+    component.form.patchValue({ code: 'RF-05', name: 'Honorarios', rate: 10 });
+    component.onSave();
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 
   it('editar y vaciar la cuenta envía null (vuelve al mapeo por defecto)', () => {

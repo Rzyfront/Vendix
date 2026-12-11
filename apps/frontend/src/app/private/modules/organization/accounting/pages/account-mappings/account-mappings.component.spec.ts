@@ -16,15 +16,21 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
     { mapping_key: 'invoice.validated.accounts_receivable', account_code: '130505', account_id: 1, description: 'Clientes', source: 'organization', account_status: 'ok' },
     { mapping_key: 'payroll.approved.salaries_payable', account_code: '2505', description: 'Salarios por pagar', source: 'default', account_status: 'missing' },
   ];
+  const statusRows: AccountMappingRow[] = [
+    { mapping_key: 'invoice.validated.revenue', account_code: '413505', account_id: 2, description: 'Ventas', source: 'default', origin: 'system', account_status: 'ok' },
+    { mapping_key: 'invoice.validated.accounts_receivable', account_code: '130505', account_id: 1, description: 'Clientes', source: 'organization', origin: 'user', account_status: 'ok' },
+    { mapping_key: 'payroll.approved.health_payable', account_code: '237005', account_id: 3, description: 'EPS', source: 'default', origin: 'system', account_status: 'equivalent', effective_account_code: '237006', effective_account_name: 'Aportes a EPS' },
+    { mapping_key: 'payroll.approved.salaries_payable', account_code: '510568', account_id: 4, description: 'ARP', source: 'default', origin: 'system', account_status: 'meaning_mismatch', reason_text: 'En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.' },
+  ];
   const keys = [
     { key: 'invoice.validated.revenue', label: 'Factura validada · Ingresos', description: 'Ingresos' },
     { key: 'invoice.validated.accounts_receivable', label: 'Factura validada · Cuentas por cobrar', description: 'Cuentas por cobrar' },
     { key: 'payroll.approved.salaries_payable', label: 'Nómina aprobada · Salarios por pagar', description: 'Salarios por pagar' },
   ];
 
-  function setup(storeId?: string) {
+  function setup(storeId?: string, data: AccountMappingRow[] = rows) {
     sessionStorage.removeItem('vendix:accounting-finder:mappings:organization');
-    const getMappings = jasmine.createSpy('getAccountMappings').and.returnValue(of({ success: true, data: rows }));
+    const getMappings = jasmine.createSpy('getAccountMappings').and.returnValue(of({ success: true, data }));
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -59,7 +65,8 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
       ['Nómina', 1, 1],
     ]);
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
-    expect(text).toContain('Cuenta de agrupación: no acepta movimientos');
+    expect(text).toContain('cuenta de agrupación');
+    expect(text).toContain('van a Partidas por Clasificar (289590)');
     expect(text).toContain('Sin cuenta en el plan de cuentas');
     expect(text).toContain('1 con cuenta inválida');
     expect(text).toContain('Factura validada');
@@ -80,6 +87,17 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
     expect(c.shownCount()).toBe(1);
     c.criteria.set({ search: 'salarios' });
     expect(c.groups().map((g) => g.key)).toEqual(['payroll']);
+  });
+
+  it('muestra el estado de cada fila con los textos del motor', async () => {
+    const { fixture } = setup(undefined, statusRows);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Cuenta del sistema');
+    expect(text).toContain('Elegida por ti');
+    expect(text).toContain('Usamos 237006 «Aportes a EPS», equivalente a la cuenta del sistema');
+    expect(text).toContain('En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta. Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).');
   });
 
   it('con tienda elegida envía store_id', () => {

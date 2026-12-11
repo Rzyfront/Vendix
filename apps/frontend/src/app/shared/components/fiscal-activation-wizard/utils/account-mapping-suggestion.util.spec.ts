@@ -1,4 +1,5 @@
 import {
+  changedMappingRows,
   proposalSource,
   SUGGESTION_LOAD_FAILED_NOTICE,
   suggestionFromPayload,
@@ -145,5 +146,66 @@ describe('suggestionFromPayload (r8 H4)', () => {
         items: [],
       }),
     );
+  });
+});
+
+/**
+ * P1 = B — what the person sees and saves in the wizard: concepts that
+ * require their choice are never applied, and «Continuar» saves only the rows
+ * that changed, each with its origin.
+ */
+describe('requires_choice y filas cambiadas (S6)', () => {
+  const items = [
+    { mapping_key: 'invoice.validated.revenue', account_id: 414010, differs_from_default: true },
+    { mapping_key: 'payroll.approved.health_employer', account_id: 510569, differs_from_default: true },
+  ];
+
+  it('«Aplicar propuesta» nunca aplica un concepto que requiere tu elección', () => {
+    const patch = suggestionPatch(
+      items,
+      { 'invoice.validated.revenue': 413505, 'payroll.approved.health_employer': 510568 },
+      {},
+      { 'payroll.approved.health_employer': 510568 },
+      [{ mapping_key: 'payroll.approved.health_employer' }],
+    );
+    expect(patch).toEqual({ 'invoice.validated.revenue': 414010 });
+  });
+
+  it('una fila con origen system sigue al default y recibe la cuenta de la industria', () => {
+    expect(proposalSource({ source: 'store', origin: 'system' })).toBe('default');
+    expect(proposalSource({ source: 'store', origin: 'user' })).toBe('store');
+  });
+
+  it('«Continuar» manda solo lo cambiado, con origen system si vino de la propuesta y no se editó', () => {
+    const rows = changedMappingRows(
+      {
+        'invoice.validated.revenue': 414010,
+        'sale.cost_of_goods': 614099,
+        'payment.received.cash': 110505,
+        'expense.approved.expense': null,
+      },
+      {
+        'invoice.validated.revenue': 413505,
+        'sale.cost_of_goods': 613505,
+        'payment.received.cash': 110505,
+        'expense.approved.expense': 519595,
+      },
+      { 'invoice.validated.revenue': 414010, 'sale.cost_of_goods': 614010 },
+    );
+    expect(rows).toEqual([
+      { mapping_key: 'invoice.validated.revenue', account_id: 414010, origin: 'system' },
+      // The person edited the proposed account afterwards: it is theirs.
+      { mapping_key: 'sale.cost_of_goods', account_id: 614099, origin: 'user' },
+    ]);
+  });
+
+  it('sin cambios no manda nada (nunca un PUT de todas las claves)', () => {
+    expect(changedMappingRows({ a: 1, b: '2' }, { a: 1, b: 2 }, {})).toEqual([]);
+  });
+
+  it('una clave nueva elegida a mano se manda como user', () => {
+    expect(changedMappingRows({ a: 7 }, { a: null }, {})).toEqual([
+      { mapping_key: 'a', account_id: 7, origin: 'user' },
+    ]);
   });
 });

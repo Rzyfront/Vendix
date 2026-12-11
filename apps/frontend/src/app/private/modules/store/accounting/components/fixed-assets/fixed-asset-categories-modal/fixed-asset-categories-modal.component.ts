@@ -127,6 +127,15 @@ import {
                 ></app-account-code-select>
 
                 <app-account-code-select
+                  formControlName="asset_account_code"
+                  label="Cuenta del activo (opcional)"
+                  placeholder="Por defecto (mapeo)"
+                  ariaLabel="Cuenta del activo de la categoría"
+                  [allowedPrefixes]="assetCostPrefixes"
+                  helperText="Cuenta del activo (15xx). Sin ella se usa el mapeo por defecto de la baja"
+                ></app-account-code-select>
+
+                <app-account-code-select
                   formControlName="depreciation_account_code"
                   label="Cuenta de depreciación acumulada (opcional)"
                   placeholder="Por defecto (mapeo)"
@@ -170,6 +179,8 @@ export class FixedAssetCategoriesModalComponent {
   /** Same rules as the backend (FIXED_ASSET_*_ACCOUNT_RULE). */
   readonly depreciationExpensePrefixes: readonly string[] = ['5160', '5165', '5260', '5265', '73'];
   readonly accumulatedDepreciationPrefixes: readonly string[] = ['1592', '1597'];
+  /** Auxiliaries of 15xx except 1592/1597 (accumulated depreciation). */
+  readonly assetCostPrefixes: readonly string[] = ['150', '151', '152', '153', '154', '155', '156', '157', '158'];
   readonly isOpen = input(false);
   readonly isOpenChange = output<boolean>();
   readonly categories = input<FixedAssetCategory[]>([]);
@@ -194,6 +205,7 @@ export class FixedAssetCategoriesModalComponent {
     default_depreciation_method: ['straight_line' as string, [Validators.required]],
     default_salvage_percentage: [10, [Validators.required, Validators.min(0), Validators.max(100)]],
     expense_account_code: [null as string | null],
+    asset_account_code: [null as string | null],
     depreciation_account_code: [null as string | null],
   });
 
@@ -205,6 +217,7 @@ export class FixedAssetCategoriesModalComponent {
       default_depreciation_method: 'straight_line',
       default_salvage_percentage: 10,
       expense_account_code: null,
+      asset_account_code: null,
       depreciation_account_code: null,
     });
     this.show_form = true;
@@ -218,6 +231,7 @@ export class FixedAssetCategoriesModalComponent {
       default_depreciation_method: cat.default_depreciation_method,
       default_salvage_percentage: cat.default_salvage_percentage,
       expense_account_code: cat.expense_account_code ?? null,
+      asset_account_code: cat.asset_account_code ?? null,
       depreciation_account_code: cat.depreciation_account_code ?? null,
     });
     this.show_form = true;
@@ -240,6 +254,7 @@ export class FixedAssetCategoriesModalComponent {
       default_salvage_percentage: Number(values.default_salvage_percentage),
       // Vacía ⇒ null: la categoría vuelve al mapeo por defecto.
       expense_account_code: values.expense_account_code || null,
+      asset_account_code: values.asset_account_code || null,
       depreciation_account_code: values.depreciation_account_code || null,
     };
 

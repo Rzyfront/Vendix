@@ -20,6 +20,7 @@ import { environment } from '../../../../../../../environments/environment';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { AppType } from '../../../../../../core/models/environment.enum';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 
 import { AccountMapping } from '../../interfaces/accounting.interface';
 import {
@@ -51,6 +52,8 @@ import {
   mappingProblemLabel,
   mappingRowState,
   mappingRowTone,
+  mappingStatusLine,
+  MappingStatusLine,
   readSessionFilters,
   writeSessionFilters,
 } from '../shared/accounting-finder';
@@ -133,6 +136,7 @@ export class AccountMappingsComponent {
   private toast = inject(ToastService);
   private tenantFacade = inject(TenantFacade);
   private planPaywall = inject(PlanPaywallService);
+  private dialog = inject(DialogService);
   // State signals
   readonly loading = toSignal(this.store.select(selectAccountMappingsLoading), {
     initialValue: false,
@@ -176,15 +180,11 @@ export class AccountMappingsComponent {
       const group = by_group.get(mappingGroupFor(mapping.mapping_key)!.key)!;
       group.total++;
       if (this.rowState(mapping) !== 'ok') group.problems++;
-      const matches = mappingMatches(
-        { ...mapping, account_status: this.effectiveStatus(mapping) },
-        criteria,
-        {
-          concept: this.getConceptLabel(mapping.mapping_key),
-          group_label: group.label,
-          group_key: group.key,
-        },
-      );
+      const matches = mappingMatches(mapping, criteria, {
+        concept: this.getConceptLabel(mapping.mapping_key),
+        group_label: group.label,
+        group_key: group.key,
+      });
       if (matches) group.mappings.push(mapping);
     }
     return [...by_group.values()].filter((g) => g.mappings.length > 0);
@@ -322,29 +322,19 @@ export class AccountMappingsComponent {
     return this.concept_labels()[mapping_key] || this.getLabel(mapping_key);
   }
 
-  /**
-   * A row the person already re-pointed in this session is fine: the selector
-   * only offers active accounts that accept entries.
-   */
-  private effectiveStatus(mapping: AccountMapping): AccountMapping['account_status'] {
-    return this.changed_mappings().has(mapping.mapping_key)
-      ? 'ok'
-      : mapping.account_status;
-  }
-
+  // The row state is always the server's decision (the same one the posting
+  // engine applies): after saving, the list is reloaded, never assumed `ok`.
   rowState(mapping: AccountMapping): MappingRowState {
-    if (this.changed_mappings().has(mapping.mapping_key)) return 'ok';
     return mappingRowState(mapping);
   }
 
   rowTone(mapping: AccountMapping): 'error' | 'warning' | null {
-    if (this.changed_mappings().has(mapping.mapping_key)) return null;
     return mappingRowTone(mapping);
   }
 
-  problemLabel(mapping: AccountMapping): string | null {
-    if (this.rowState(mapping) === 'ok') return null;
-    return mappingProblemLabel(mapping);
+  /** The one line under the row: what the engine does with this concept. */
+  statusLine(mapping: AccountMapping): MappingStatusLine | null {
+    return mappingStatusLine(mapping);
   }
 
   isGroupCollapsed(group_key: string): boolean {
@@ -406,17 +396,23 @@ export class AccountMappingsComponent {
       ([mapping_key, account_id]) => ({
         mapping_key,
         account_id,
+        // Picking an account in this selector is an explicit choice.
+        origin: 'user' as const,
       }),
     );
     this.store.dispatch(saveAccountMappings({ mappings }));
   }
 
-  resetMappings(): void {
-    if (
-      confirm(
-        'Esto restablecera todas las cuentas a los valores predeterminados del PUC. Desea continuar?',
-      )
-    ) {
+  async resetMappings(): Promise<void> {
+    const confirmed = await this.dialog.confirm({
+      title: 'Volver a las cuentas del sistema',
+      message:
+        'Esto borra las cuentas que elegiste y deja las cuentas del sistema en todos los conceptos. Los asientos ya contabilizados no cambian. ¿Quieres continuar?',
+      confirmText: 'Volver a las del sistema',
+      cancelText: 'Cancelar',
+      confirmVariant: 'danger',
+    });
+    if (confirmed) {
       this.store.dispatch(resetAccountMappings({}));
     }
   }

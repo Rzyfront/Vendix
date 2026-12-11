@@ -175,59 +175,117 @@ export function collectParentIds<T extends PucAccountLike>(tree: PucNode<T>[]): 
 
 // ── Account mappings ─────────────────────────────────────────────────
 
-/** Same values as the backend `MappingAccountStatus`. */
+/** Same values as the backend `MappingAccountStatus` (resolver decision). */
 export type MappingAccountStatus =
   | 'ok'
+  | 'equivalent'
+  | 'meaning_mismatch'
   | 'missing'
   | 'inactive'
-  | 'not_postable'
-  | 'name_mismatch';
+  | 'not_postable';
 
 export interface MappingLike {
   mapping_key: string;
   account_code?: string | null;
   account_id?: number | null;
   description?: string | null;
+  source?: 'store' | 'organization' | 'default';
+  /** Who chose the account: the person or the system (default/proposal). */
+  origin?: 'user' | 'system';
   account_status?: MappingAccountStatus;
-  /** Name of the account in the store's plan when `name_mismatch`. */
+  /** Name of the account in the store's plan for the row's code. */
   plan_account_name?: string | null;
+  /** Account the posting engine really uses when it is an equivalent. */
+  effective_account_code?: string | null;
+  effective_account_name?: string | null;
+  /** Spanish reason sent by the backend when the row cannot be used as is. */
+  reason_text?: string | null;
+  is_system_default?: boolean;
 }
 
-/** What the person sees per row. */
+/** Account that receives the entries while a concept has no usable account. */
+export const SUSPENSE_ACCOUNT_CODE = '289590';
+
+/** Suffix that tells the person what the engine does with a red row. */
+export const SUSPENSE_CONSEQUENCE =
+  'Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).';
+
+/** What the person sees per row. `equivalent` counts as usable (`ok`). */
 export type MappingRowState = 'unassigned' | 'invalid' | 'ok';
 
+const BLOCKING_STATUSES: MappingAccountStatus[] = [
+  'meaning_mismatch',
+  'inactive',
+  'not_postable',
+  'missing',
+];
+
+export function isBlockingMappingStatus(status: MappingAccountStatus | undefined): boolean {
+  return !!status && BLOCKING_STATUSES.includes(status);
+}
+
 export function mappingRowState(row: MappingLike): MappingRowState {
-  if (row.account_id == null) return 'unassigned';
-  if (row.account_status && row.account_status !== 'ok') return 'invalid';
+  if (row.account_id == null && row.account_status !== 'meaning_mismatch') return 'unassigned';
+  if (isBlockingMappingStatus(row.account_status)) return 'invalid';
   return 'ok';
 }
 
 /**
- * Colour of a row that is not ok: amber when the system default exists in the
- * plan under another name (H1 r10) or there is no account; red otherwise.
+ * Border colour of a row that cannot be used: red when the engine sends it to
+ * the suspense account, amber when there is simply no account in the plan.
  */
 export function mappingRowTone(row: MappingLike): 'error' | 'warning' | null {
   const state = mappingRowState(row);
   if (state === 'ok') return null;
-  if (state === 'unassigned' || row.account_status === 'name_mismatch') return 'warning';
-  return 'error';
+  return state === 'unassigned' ? 'warning' : 'error';
 }
 
-/** Short reason shown on an invalid row. */
+/** Short reason shown on an invalid row, with what the engine will do. */
 export function mappingProblemLabel(row: MappingLike): string | null {
-  if (row.account_id == null) return 'Sin cuenta en el plan de cuentas';
+  if (row.account_id == null && row.account_status !== 'meaning_mismatch') {
+    return isBlockingMappingStatus(row.account_status)
+      ? `${row.reason_text || 'Sin cuenta en el plan de cuentas.'} ${SUSPENSE_CONSEQUENCE}`
+      : 'Sin cuenta en el plan de cuentas';
+  }
+  if (!isBlockingMappingStatus(row.account_status)) return null;
+  const reason = row.reason_text || mappingFallbackReason(row);
+  return `${reason} ${SUSPENSE_CONSEQUENCE}`;
+}
+
+function mappingFallbackReason(row: MappingLike): string {
   switch (row.account_status) {
     case 'inactive':
-      return 'La cuenta está inactiva';
+      return 'La cuenta está inactiva.';
     case 'not_postable':
-      return 'Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos. Elija una subcuenta de 6 dígitos';
+      return 'Es una cuenta de agrupación: solo suma a sus subcuentas. Elige una subcuenta auxiliar que acepte movimientos.';
     case 'missing':
-      return 'La cuenta no existe en el plan de cuentas';
-    case 'name_mismatch':
-      return `Esta cuenta en tu plan se llama ${row.plan_account_name ?? 'distinto'}; elige otra subcuenta`;
+      return 'La cuenta no existe en el plan de cuentas.';
     default:
-      return null;
+      return `En tu plan, ${row.account_code ?? 'esta cuenta'} es «${row.plan_account_name ?? 'otra cuenta'}»: no corresponde a este concepto. Elige una subcuenta.`;
   }
+}
+
+export interface MappingStatusLine {
+  tone: 'success' | 'info' | 'error' | 'warning';
+  text: string;
+}
+
+/**
+ * The single line under each row: exactly what the posting engine does with
+ * the concept (same decision the backend resolver returns).
+ */
+export function mappingStatusLine(row: MappingLike): MappingStatusLine | null {
+  if (row.account_status === 'equivalent') {
+    return {
+      tone: 'info',
+      text: `Usamos ${row.effective_account_code ?? ''} «${row.effective_account_name ?? ''}», equivalente a la cuenta del sistema`,
+    };
+  }
+  const problem = mappingProblemLabel(row);
+  if (problem) return { tone: mappingRowState(row) === 'unassigned' ? 'warning' : 'error', text: problem };
+  if (mappingRowState(row) !== 'ok' || row.account_id == null) return null;
+  const is_system = row.origin ? row.origin === 'system' : row.source === 'default' || !!row.is_system_default;
+  return { tone: 'success', text: is_system ? 'Cuenta del sistema' : 'Elegida por ti' };
 }
 
 export interface MappingCriteria {

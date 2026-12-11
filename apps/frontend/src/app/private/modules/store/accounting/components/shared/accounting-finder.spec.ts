@@ -7,6 +7,7 @@ import {
   mappingProblemLabel,
   mappingRowState,
   mappingRowTone,
+  mappingStatusLine,
   readSessionFilters,
   writeSessionFilters,
 } from './accounting-finder';
@@ -123,31 +124,64 @@ describe('accounting-finder · mapeos', () => {
     expect(mappingRowState({ mapping_key: 'k', account_id: 3 })).toBe('ok');
   });
 
-  it('el motivo se explica en palabras, sin identificadores', () => {
-    expect(mappingProblemLabel({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })).toBe(
-      'Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos. Elija una subcuenta de 6 dígitos',
-    );
+  const SUFFIX = 'Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).';
+
+  it('el motivo se explica en palabras y dice a dónde van los asientos', () => {
+    const grouping = mappingProblemLabel({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })!;
+    expect(grouping).toContain('cuenta de agrupación');
+    expect(grouping).toContain('subcuenta auxiliar que acepte movimientos');
+    // B12: the engine now posts it to the suspense account, it is not «no recibe asientos».
+    expect(grouping).not.toContain('no recibe asientos');
+    expect(grouping.endsWith(SUFFIX)).toBeTrue();
     expect(mappingProblemLabel({ mapping_key: 'k', account_id: 3, account_status: 'inactive' })).toBe(
-      'La cuenta está inactiva',
+      `La cuenta está inactiva. ${SUFFIX}`,
     );
     expect(mappingProblemLabel({ mapping_key: 'k', account_id: null })).toBe('Sin cuenta en el plan de cuentas');
   });
 
-  it('H1 r10: el default con nombre ajeno en el plan sale en ámbar y dice cómo se llama', () => {
+  it('meaning_mismatch: rojo, con el texto del motor y la consecuencia', () => {
     const mismatch = {
       mapping_key: 'payroll.approved.health_employer',
+      account_code: '510568',
       account_id: 5,
-      account_status: 'name_mismatch' as const,
-      plan_account_name: 'Aportes a administradoras de riesgos profesionales',
+      account_status: 'meaning_mismatch' as const,
+      plan_account_name: 'Aportes ARP',
+      reason_text: 'En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.',
     };
     expect(mappingRowState(mismatch)).toBe('invalid');
-    expect(mappingRowTone(mismatch)).toBe('warning');
-    expect(mappingProblemLabel(mismatch)).toBe(
-      'Esta cuenta en tu plan se llama Aportes a administradoras de riesgos profesionales; elige otra subcuenta',
-    );
+    expect(mappingRowTone(mismatch)).toBe('error');
+    expect(mappingStatusLine(mismatch)).toEqual({
+      tone: 'error',
+      text: `En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta. ${SUFFIX}`,
+    });
+    // Without the account row (code null in the resolver) it is still invalid, not «unassigned».
+    expect(mappingRowState({ ...mismatch, account_id: null })).toBe('invalid');
     expect(mappingRowTone({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })).toBe('error');
     expect(mappingRowTone({ mapping_key: 'k', account_id: null })).toBe('warning');
-    expect(mappingRowTone({ mapping_key: 'k', account_id: 3, account_status: 'ok' })).toBeNull();
+  });
+
+  it('ok: «Cuenta del sistema» o «Elegida por ti» según el origen', () => {
+    const ok = { mapping_key: 'k', account_code: '110505', account_id: 3, account_status: 'ok' as const };
+    expect(mappingRowTone(ok)).toBeNull();
+    expect(mappingStatusLine({ ...ok, origin: 'system' })).toEqual({ tone: 'success', text: 'Cuenta del sistema' });
+    expect(mappingStatusLine({ ...ok, origin: 'user' })).toEqual({ tone: 'success', text: 'Elegida por ti' });
+  });
+
+  it('equivalent: azul, usable, con la cuenta que usa el motor', () => {
+    const equivalent = {
+      mapping_key: 'k',
+      account_code: '510569',
+      account_id: 9,
+      account_status: 'equivalent' as const,
+      effective_account_code: '510570',
+      effective_account_name: 'Aportes a EPS',
+    };
+    expect(mappingRowState(equivalent)).toBe('ok');
+    expect(mappingRowTone(equivalent)).toBeNull();
+    expect(mappingStatusLine(equivalent)).toEqual({
+      tone: 'info',
+      text: 'Usamos 510570 «Aportes a EPS», equivalente a la cuenta del sistema',
+    });
   });
 
   const row = { mapping_key: 'invoice.validated.revenue', account_code: '413505', account_id: 8, description: 'Venta de mercancías', account_status: 'ok' as const };

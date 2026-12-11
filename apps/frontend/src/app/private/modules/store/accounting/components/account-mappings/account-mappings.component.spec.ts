@@ -153,7 +153,7 @@ describe('AccountMappingsComponent — D.2 prepared disposition keys', () => {
     expect(saveButton.disabled).toBeFalse();
     saveButton.click();
     expect(store.dispatch).toHaveBeenCalledWith(saveAccountMappings({
-      mappings: [{ mapping_key: keys[0], account_id: 777 }],
+      mappings: [{ mapping_key: keys[0], account_id: 777, origin: 'user' }],
     }));
   });
 });
@@ -272,9 +272,12 @@ describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', 
     expect(c.invalid_count()).toBe(2);
     expect(c.unassigned_count()).toBe(1);
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Cuenta de agrupación: solo suma a sus subcuentas y no recibe asientos');
+    expect(text).toContain('cuenta de agrupación');
+    expect(text).toContain('subcuenta auxiliar que acepte movimientos');
+    expect(text).not.toContain('no recibe asientos');
     expect(text).toContain('La cuenta está inactiva');
     expect(text).toContain('Sin cuenta en el plan de cuentas');
+    expect(text).toContain('van a Partidas por Clasificar (289590)');
     // Concept labels, never the internal key.
     expect(text).toContain('Factura validada');
     expect(text).not.toContain('invoice.validated');
@@ -301,12 +304,19 @@ describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', 
     expect(c.shown_count()).toBe(1);
   });
 
-  it('elegir otra cuenta quita la marca de inválida en esa fila', async () => {
+  it('elegir otra cuenta NO marca la fila como ok hasta guardar y recargar (B11)', async () => {
     await setup();
     const c = fixture.componentInstance;
     c.onAccountSelected('invoice.validated.revenue', 777);
-    expect(c.rowState(mappings[1])).toBe('ok');
-    expect(c.invalid_count()).toBe(1);
+    expect(c.rowState(mappings[1])).toBe('invalid');
+    expect(c.invalid_count()).toBe(2);
+  });
+
+  it('el botón de reset se llama «Volver a las cuentas del sistema»', async () => {
+    await setup();
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Volver a las cuentas del sistema');
+    expect(text).not.toContain('Restablecer Defaults');
   });
 
   it('colapsar y expandir grupos', async () => {
@@ -333,5 +343,61 @@ describe('AccountMappingsComponent — buscador, filtros y cuentas inválidas', 
     await setup();
     expect(fixture.componentInstance.criteria()).toEqual({ group: 'payroll', state: 'invalid' });
     expect(fixture.componentInstance.shown_count()).toBe(1);
+  });
+});
+
+describe('AccountMappingsComponent — estado de cada fila según el motor (P1 = B)', () => {
+  let fixture: ComponentFixture<AccountMappingsComponent>;
+
+  const mappings: AccountMapping[] = [
+    { mapping_key: 'invoice.validated.accounts_receivable', account_code: '130505', account_id: 1, description: 'Clientes nacionales', source: 'default', origin: 'system', account_status: 'ok', is_system_default: true },
+    { mapping_key: 'invoice.validated.revenue', account_code: '413505', account_id: 2, description: 'Venta de mercancías', source: 'store', origin: 'user', account_status: 'ok' },
+    { mapping_key: 'payroll.approved.health_payable', account_code: '237005', account_id: 3, description: 'Aportes a EPS', source: 'default', origin: 'system', account_status: 'equivalent', effective_account_code: '237006', effective_account_name: 'Aportes a EPS' },
+    { mapping_key: 'payroll.approved.social_security', account_code: '510568', account_id: 4, description: 'Aportes ARP', source: 'default', origin: 'system', account_status: 'meaning_mismatch', plan_account_name: 'Aportes ARP', reason_text: 'En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.' },
+    { mapping_key: 'payroll.approved.salaries_payable', account_code: '2505', account_id: 5, description: 'Salarios por pagar', source: 'default', origin: 'system', account_status: 'not_postable' },
+  ];
+  const catalog = mappings.map((m) => ({ key: m.mapping_key, label: `Flujo · ${m.mapping_key}`, description: m.mapping_key }));
+
+  beforeEach(async () => {
+    sessionStorage.removeItem('vendix:accounting-finder:mappings:store');
+    await TestBed.configureTestingModule({
+      imports: [AccountMappingsComponent],
+      providers: [
+        {
+          provide: Store,
+          useValue: {
+            select: (selector: unknown) => (selector === selectAccountMappings ? of(mappings) : of(false)),
+            dispatch: jasmine.createSpy('dispatch'),
+          },
+        },
+        { provide: HttpClient, useValue: { get: () => of({ data: catalog }) } },
+        { provide: TenantFacade, useValue: { currentEnvironment: signal(null) } },
+        { provide: ToastService, useValue: { error: jasmine.createSpy('error'), success: jasmine.createSpy('success') } },
+      ],
+    }).overrideComponent(AccountMappingsComponent, {
+      set: { imports: [FormsModule, NgClass, CardStub, ButtonStub, IconStub, EmptyStateStub, AccountSelectStub, MappingFinderBarStub] },
+    }).compileComponents();
+    fixture = TestBed.createComponent(AccountMappingsComponent);
+    fixture.detectChanges();
+  });
+
+  afterEach(() => sessionStorage.removeItem('vendix:accounting-finder:mappings:store'));
+
+  it('muestra cada estado con el texto exacto', () => {
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Cuenta del sistema');
+    expect(text).toContain('Elegida por ti');
+    expect(text).toContain('Usamos 237006 «Aportes a EPS», equivalente a la cuenta del sistema');
+    expect(text).toContain('En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.');
+    expect(text).toContain('Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).');
+    expect(text).toContain('subcuenta auxiliar que acepte movimientos');
+  });
+
+  it('el equivalente cuenta como usable; mismatch y agrupación como inválidas', () => {
+    const c = fixture.componentInstance;
+    expect(c.rowState(mappings[2])).toBe('ok');
+    expect(c.rowState(mappings[3])).toBe('invalid');
+    expect(c.rowState(mappings[4])).toBe('invalid');
+    expect(c.invalid_count()).toBe(2);
   });
 });

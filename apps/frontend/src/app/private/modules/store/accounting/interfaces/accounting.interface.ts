@@ -344,10 +344,22 @@ export interface AccountMapping {
   account_id?: number;
   description: string;
   source: 'store' | 'organization' | 'default';
-  /** Whether the resolved account can take the entry (backend `getMappings`). */
-  account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable' | 'name_mismatch';
-  /** Name of the account in the store's plan when `name_mismatch`. */
+  /** Who chose the account: the person or the system (default/proposal). */
+  origin?: 'user' | 'system';
+  /**
+   * Exact decision the posting engine applies (backend resolver):
+   * `equivalent` = another account with the same meaning is used;
+   * `meaning_mismatch`/`missing`/`inactive`/`not_postable` = the entry goes to
+   * the suspense account «Partidas por Clasificar».
+   */
+  account_status?: 'ok' | 'equivalent' | 'meaning_mismatch' | 'missing' | 'inactive' | 'not_postable';
+  /** Name of the account in the store's plan for the row's code. */
   plan_account_name?: string;
+  effective_account_code?: string;
+  effective_account_id?: number;
+  effective_account_name?: string;
+  /** Spanish reason when the row cannot be used as is. */
+  reason_text?: string;
   /** The row points at exactly the system default code (backend `getMappings`). */
   is_system_default?: boolean;
 }
@@ -586,6 +598,8 @@ export interface FixedAssetCategory {
   depreciation_account_code?: string | null;
   /** Gasto por depreciación propio (subcuenta 5160xx/72xx); null = mapeo. */
   expense_account_code?: string | null;
+  /** Cuenta del activo propia (auxiliar 15xx, no 1592/1597); null = mapeo de la baja. */
+  asset_account_code?: string | null;
   is_active: boolean;
 }
 

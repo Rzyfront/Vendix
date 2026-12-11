@@ -18,14 +18,20 @@ import {
   AccountMappingsFormComponent,
   AccountMappingsValue,
   MappingKeyDef,
+  MappingRowNote,
 } from '../../forms/account-mappings-form/account-mappings-form.component';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { ToastService } from '../../toast/toast.service';
 import { ButtonComponent } from '../../button/button.component';
+import { DialogService } from '../../dialog/dialog.service';
+import { mappingStatusLine } from '../../../../private/modules/store/accounting/components/shared/accounting-finder';
 import {
+  changedMappingRows,
   proposalSource,
+  REQUIRES_CHOICE_LABEL,
   suggestionFromPayload,
   suggestionPatch,
+  SuggestionRequiresChoice,
 } from '../utils/account-mapping-suggestion.util';
 
 /** C3 — `GET …/mappings/suggestions`: proposal for the store's industry. */
@@ -43,7 +49,10 @@ export interface AccountMappingSuggestion {
     account_id: number;
     account_name: string;
     differs_from_default: boolean;
+    equivalent_of?: string;
   }>;
+  /** Concepts whose system account means something else in the plan: never applied. */
+  requires_choice?: SuggestionRequiresChoice[];
 }
 
 /**
@@ -180,10 +189,6 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
   { key: 'settlement.approved.pending_salary', label: 'Liquidación aprobada · Gastos de Personal - Salario Pendiente (causación)' },
   { key: 'settlement.approved.indemnification', label: 'Liquidación aprobada · Gastos de Personal - Indemnización (causación)' },
   { key: 'settlement.approved.salaries_payable', label: 'Liquidación aprobada · Salarios por Pagar (causación liquidación)' },
-  { key: 'settlement.paid.severance', label: 'Liquidación pagada · Cesantías Consolidadas' },
-  { key: 'settlement.paid.severance_interest', label: 'Liquidación pagada · Intereses sobre Cesantías' },
-  { key: 'settlement.paid.bonus', label: 'Liquidación pagada · Prima de Servicios por Pagar' },
-  { key: 'settlement.paid.vacation', label: 'Liquidación pagada · Vacaciones por Pagar' },
   { key: 'settlement.paid.pending_salary', label: 'Liquidación pagada · Gastos de Personal (Salario Pendiente)' },
   { key: 'settlement.paid.indemnification', label: 'Liquidación pagada · Gastos de Personal (Indemnización)' },
   { key: 'settlement.paid.social_deductions', label: 'Liquidación pagada · Retenciones y Aportes de Nómina' },
@@ -287,16 +292,25 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
       @if (suggestion()?.notice; as notice) {
         <p class="step-hint">{{ notice }}</p>
       }
+      @if (pendingChoiceCount() > 0) {
+        <p class="step-hint" role="note">
+          {{ pendingChoiceCount() }} concepto(s) requieren tu elección: elige su
+          cuenta abajo. Mientras no la elijas, sus asientos van a Partidas por
+          Clasificar (289590).
+        </p>
+      }
       <p class="step-hint">
-        Solo se pueden elegir subcuentas auxiliares (6 dígitos o más): las
-        cuentas de agrupación, como 1105 o 5195, solo suman a sus subcuentas y
-        no reciben asientos.
+        Elige subcuentas auxiliares que acepten movimientos (6 dígitos o más):
+        las cuentas de agrupación, como 1105 o 5195, solo suman a sus
+        subcuentas; un concepto sin una cuenta usable va a Partidas por
+        Clasificar (289590) hasta que elijas una.
       </p>
       <app-account-mappings-form
         #form
         [initialValue]="initial()"
         [disabled]="submitting() || readOnlyForStore()"
         [mappingKeys]="mappingKeys()"
+        [rowNotes]="rowNotes()"
         [scope]="lookupScope()"
         [storeId]="lookupStoreId()"
         (validityChange)="onValidity($event)"
@@ -350,6 +364,7 @@ export class FiscalAccountingMappingsStepComponent
   private readonly service = inject(FiscalActivationWizardService);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ToastService);
+  private readonly dialog = inject(DialogService);
 
   readonly stepId: FiscalWizardStepId = 'accounting_mappings';
   readonly valid = signal(true);
@@ -377,12 +392,46 @@ export class FiscalAccountingMappingsStepComponent
       this.currentMappings(),
       this.mappingSources(),
       this.unusableInitial(),
+      this.requiresChoice(),
     ),
   );
   readonly suggestionChanges = computed(
     () => Object.keys(this.suggestionToApply()).length,
   );
   readonly suggestionApplied = signal(false);
+  /** Accounts written by «Aplicar propuesta» (saved with origin `system` unless edited after). */
+  private readonly appliedFromProposal = signal<Record<string, number>>({});
+  /** Server rows as loaded: the state line of each concept comes from them. */
+  private readonly loadedRows = signal<any[]>([]);
+  /** Concepts of the proposal that need the person's choice (never applied). */
+  readonly requiresChoice = computed(
+    () => this.suggestion()?.requires_choice ?? [],
+  );
+  /** Line under each row: server state, or «Requiere tu elección» + reason. */
+  readonly rowNotes = computed<Record<string, MappingRowNote>>(() => {
+    const notes: Record<string, MappingRowNote> = {};
+    for (const row of this.loadedRows()) {
+      const line = row?.mapping_key ? mappingStatusLine(row) : null;
+      if (line) notes[row.mapping_key] = line;
+    }
+    const loaded = this.initial()?.mappings ?? {};
+    const current = this.currentMappings();
+    for (const item of this.requiresChoice()) {
+      // Once the person picks an account, the row is theirs: drop the note.
+      if (Number(current[item.mapping_key]) !== Number(loaded[item.mapping_key])) continue;
+      notes[item.mapping_key] = {
+        tone: 'warning',
+        text: `${REQUIRES_CHOICE_LABEL}: ${item.reason_text}`,
+      };
+    }
+    return notes;
+  });
+  readonly pendingChoiceCount = computed(
+    () =>
+      this.requiresChoice().filter(
+        (item) => this.rowNotes()[item.mapping_key]?.text.startsWith(REQUIRES_CHOICE_LABEL),
+      ).length,
+  );
   /**
    * Rows loaded pointing to an account that cannot take entries (grouping,
    * inactive or missing). The step does not advance while one of them keeps
@@ -472,6 +521,7 @@ export class FiscalAccountingMappingsStepComponent
         suggestionFromPayload<AccountMappingSuggestion>(suggestionsRes),
       );
       this.suggestionApplied.set(false);
+      this.appliedFromProposal.set({});
 
       const keyItems: any[] = Array.isArray(keysRes?.data)
         ? keysRes.data
@@ -502,12 +552,16 @@ export class FiscalAccountingMappingsStepComponent
         if (
           m?.mapping_key &&
           m.account_id != null &&
-          m.account_status &&
-          m.account_status !== 'ok'
+          // `equivalent` is used by the engine and `meaning_mismatch` goes to
+          // Partidas por Clasificar with a notice: neither blocks «Continuar».
+          (m.account_status === 'inactive' ||
+            m.account_status === 'not_postable' ||
+            m.account_status === 'missing')
         ) {
           unusable[m.mapping_key] = Number(m.account_id);
         }
       });
+      this.loadedRows.set(mappingItems);
       this.unusableInitial.set(unusable);
       this.mappingSources.set(sources);
       this.currentMappings.set(initialMap);
@@ -548,6 +602,7 @@ export class FiscalAccountingMappingsStepComponent
     const patch = this.suggestionToApply();
     if (Object.keys(patch).length === 0 || this.readOnlyForStore()) return;
     this.form().applyDefaults(patch);
+    this.appliedFromProposal.update((prev) => ({ ...prev, ...patch }));
     this.suggestionApplied.set(true);
   }
 
@@ -574,6 +629,15 @@ export class FiscalAccountingMappingsStepComponent
 
   async onApplyDefaults(): Promise<void> {
     if (this.readOnlyForStore()) return;
+    const confirmed = await this.dialog.confirm({
+      title: 'Volver a las cuentas del sistema',
+      message:
+        'Esto borra las cuentas que elegiste y deja las cuentas del sistema en todos los conceptos. Los asientos ya contabilizados no cambian. ¿Quieres continuar?',
+      confirmText: 'Volver a las del sistema',
+      cancelText: 'Cancelar',
+      confirmVariant: 'danger',
+    });
+    if (!confirmed) return;
     try {
       // Reset accepts `store_id` in the body via ResetAccountMappingDto.
       const body =
@@ -638,7 +702,7 @@ export class FiscalAccountingMappingsStepComponent
     const seededCount = Object.values(seeded.mappings).filter(
       (v) => v !== null && v !== undefined,
     ).length;
-    if (this.existingCount() > 0 && seededCount > 0 && !this.hasChanges(seeded)) {
+    if (!this.hasChanges(seeded)) {
       this.toast.info(
         'Este paso ya está configurado. Avanzando al siguiente paso.',
       );
@@ -656,16 +720,19 @@ export class FiscalAccountingMappingsStepComponent
 
     try {
       const value = form.getValue();
-      const mappings = Object.entries(value.mappings)
-        .filter(([, accountId]) => accountId !== null && accountId !== undefined)
-        .map(([mapping_key, accountId]) => ({
-          mapping_key,
-          account_id: Number(accountId),
-        }));
+      // B9: only the rows that changed versus the server, each with its
+      // origin; never a PUT of every key.
+      const mappings = changedMappingRows(
+        value.mappings,
+        this.initial()?.mappings ?? {},
+        this.appliedFromProposal(),
+      );
 
       if (mappings.length === 0) {
-        this.localError.set('Selecciona al menos un mapeo.');
-        return null;
+        // Nothing to save (e.g. a cleared row): the step is just confirmed.
+        const ref = { count: seededCount, completed_at: new Date().toISOString() };
+        await this.service.commitStep(this.stepId, ref);
+        return { ref };
       }
 
       // Org PUT accepts `store_id` via UpsertAccountMappingDto.store_id;

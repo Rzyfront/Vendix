@@ -25,9 +25,10 @@ import {
   MappingCriteria,
   hasMappingCriteria,
   mappingMatches,
-  mappingProblemLabel,
   mappingRowState,
   mappingRowTone,
+  mappingStatusLine,
+  MappingStatusLine,
   readSessionFilters,
   writeSessionFilters,
 } from '../../../../store/accounting/components/shared/accounting-finder';
@@ -194,14 +195,19 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
                         <div class="text-xs text-text-secondary md:col-span-5">
                           <span class="font-mono">{{ row.account_code || '—' }}</span>
                           {{ row.account_name || row.description || '' }}
-                          @if (problemLabel(row); as problem) {
+                          @if (statusLine(row); as line) {
                             <p
-                              class="mt-0.5 flex items-center gap-1 font-medium"
-                              [class.text-error]="rowTone(row) === 'error'"
-                              [class.text-warning]="rowTone(row) === 'warning'"
+                              class="mt-0.5 flex items-start gap-1 font-medium"
+                              [class.text-success]="line.tone === 'success'"
+                              [class.text-error]="line.tone === 'error'"
+                              [class.text-warning]="line.tone === 'warning'"
+                              [style.color]="line.tone === 'info' ? 'var(--color-info)' : null"
                             >
-                              <app-icon name="alert-triangle" [size]="12" />
-                              {{ problem }}
+                              <app-icon
+                                [name]="line.tone === 'success' || line.tone === 'info' ? 'check-circle' : 'alert-triangle'"
+                                [size]="12"
+                              />
+                              <span>{{ line.text }}</span>
                             </p>
                           }
                         </div>
@@ -352,8 +358,9 @@ export class OrgAccountMappingsComponent {
     return mappingRowTone(row);
   }
 
-  problemLabel(row: AccountMappingRow): string | null {
-    return mappingRowState(row) === 'ok' ? null : mappingProblemLabel(row);
+  /** What the posting engine does with this concept (backend resolver decision). */
+  statusLine(row: AccountMappingRow): MappingStatusLine | null {
+    return mappingStatusLine(row);
   }
 
   /** Account role half of the concept («Ingresos»); never the internal key. */

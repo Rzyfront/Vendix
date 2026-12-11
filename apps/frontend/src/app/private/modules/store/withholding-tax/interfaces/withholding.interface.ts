@@ -10,6 +10,11 @@ export interface WithholdingConcept {
   account_code?: string | null;
   is_active: boolean;
   created_at: string;
+  /**
+   * Present only on the create/update response: the system account does not
+   * fit this plan, so the concept was saved without its own account.
+   */
+  account_notice?: string;
 }
 
 export interface UvtValue {

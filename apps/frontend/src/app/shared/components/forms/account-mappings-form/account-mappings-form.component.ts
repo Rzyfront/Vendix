@@ -21,6 +21,12 @@ export interface MappingKeyDef {
   label: string;
 }
 
+/** One line under a row (state of the concept, set by the parent). */
+export interface MappingRowNote {
+  tone: 'success' | 'info' | 'error' | 'warning';
+  text: string;
+}
+
 export interface AccountMappingsValue {
   mappings: Record<string, number | string | null>;
 }
@@ -42,8 +48,8 @@ export interface AccountMappingsValue {
           Asigne una cuenta del PUC a cada operación contable.
         </p>
         <app-button variant="outline" size="sm" (clicked)="applyDefaultsClicked.emit()">
-          <app-icon slot="icon" name="zap" [size]="14"></app-icon>
-          Aplicar defaults
+          <app-icon slot="icon" name="refresh-cw" [size]="14"></app-icon>
+          Volver a las cuentas del sistema
         </app-button>
       </div>
 
@@ -62,6 +68,21 @@ export interface AccountMappingsValue {
               [storeId]="storeId()"
               placeholder="Seleccione cuenta"
             ></app-account-select>
+            @if (rowNotes()[def.key]; as note) {
+              <p
+                class="md:col-start-2 flex items-start gap-1 text-xs font-medium"
+                [class.text-success]="note.tone === 'success'"
+                [class.text-error]="note.tone === 'error'"
+                [class.text-warning]="note.tone === 'warning'"
+                [style.color]="note.tone === 'info' ? 'var(--color-info)' : null"
+              >
+                <app-icon
+                  [name]="note.tone === 'success' || note.tone === 'info' ? 'check-circle' : 'alert-triangle'"
+                  [size]="12"
+                ></app-icon>
+                <span>{{ note.text }}</span>
+              </p>
+            }
           </div>
         }
 
@@ -78,6 +99,8 @@ export class AccountMappingsFormComponent {
   readonly initialValue = input<Partial<AccountMappingsValue> | null>(null);
   readonly disabled = input<boolean>(false);
   readonly mappingKeys = input<MappingKeyDef[]>([]);
+  /** Per-key line under the row (state, «Requiere tu elección», …). */
+  readonly rowNotes = input<Record<string, MappingRowNote>>({});
   /**
    * Which controller answers the account lookup. Forwarded to every row.
    *
