@@ -172,3 +172,73 @@ describe('ChartOfAccountsService · aviso al editar una cuenta usada por un conc
     expect(result.mapping_notice).toContain('La cuenta 110595 la usan este concepto:');
   });
 });
+
+/**
+ * r3 H2 — Como contador, importar mi plan por CSV es todo o nada: con una
+ * fila mala no se crea ninguna cuenta y veo cada error por fila; sin errores,
+ * se crea todo en una transacción y reintentar no choca con lo que ya está.
+ */
+describe('ChartOfAccountsService · importación en lote (r3 H2)', () => {
+  function buildBatch(existing: any[]) {
+    let next_id = 100;
+    const tx: any = {
+      chart_of_accounts: {
+        create: jest.fn(async ({ data }: any) => ({ id: next_id++, ...data })),
+      },
+    };
+    const prisma: any = {
+      chart_of_accounts: {
+        findMany: jest.fn().mockResolvedValue(existing),
+        create: jest.fn(),
+      },
+      $transaction: jest.fn(async (fn: any) => fn(tx)),
+    };
+    const fiscalScope: any = {
+      resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),
+    };
+    return { service: new ChartOfAccountsService(prisma, fiscalScope), prisma, tx };
+  }
+
+  it('con una fila mala no escribe nada y devuelve los errores por fila', async () => {
+    const { service, prisma, tx } = buildBatch([]);
+    const err: any = await run(() =>
+      service.importAccounts({
+        accounts: [
+          { code: '1', name: 'Activo' },
+          { code: '1105', name: 'Caja', account_type: 'banana' },
+        ],
+      }),
+    ).catch((e) => e);
+    expect(err.getStatus()).toBe(400);
+    const body = err.getResponse();
+    expect(JSON.stringify(body)).toContain('no se importó ninguna cuenta');
+    expect(JSON.stringify(body)).toContain('«banana»');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(tx.chart_of_accounts.create).not.toHaveBeenCalled();
+    expect(prisma.chart_of_accounts.create).not.toHaveBeenCalled();
+  });
+
+  it('crea todo en una transacción con el id del padre recién creado y salta lo existente', async () => {
+    const existing = [{ id: 7, code: '1', name: 'Activo', level: 1, accepts_entries: false, account_type: 'asset', nature: 'debit' }];
+    const { service, prisma, tx } = buildBatch(existing);
+    const result = await run(() =>
+      service.importAccounts({
+        accounts: [
+          { code: '110505', name: 'Caja general' },
+          { code: '1', name: 'Activo' },
+          { code: '11', name: 'Disponible' },
+          { code: '1105', name: 'Caja' },
+        ],
+      }),
+    );
+    expect(result).toEqual({ created: 3, skipped: 1 });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    const data = tx.chart_of_accounts.create.mock.calls.map((c: any) => c[0].data);
+    expect(data.map((d: any) => [d.code, d.parent_id, d.level, d.accepts_entries])).toEqual([
+      ['11', 7, 2, false],
+      ['1105', 100, 3, false],
+      ['110505', 101, 4, true],
+    ]);
+    expect(data[2]).toMatchObject({ organization_id: 1, accounting_entity_id: 25, account_type: 'asset', nature: 'debit' });
+  });
+});

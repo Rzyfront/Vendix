@@ -14,6 +14,8 @@ import { EntryLinesDelegate, withMovementFlags } from './movement-flags.util';
 import { Prisma } from '@prisma/client';
 import { codePrefixesWhere } from './code-prefixes.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { ImportAccountsDto } from './dto/import-accounts.dto';
+import { planAccountImport } from './account-import.util';
 
 @Injectable()
 export class ChartOfAccountsService {
@@ -352,6 +354,71 @@ export class ChartOfAccountsService {
     });
 
     return account;
+  }
+
+  /**
+   * r3 H2 — imports a whole custom plan (CSV of the fiscal wizard) at once.
+   * Every row is validated first (`planAccountImport`): with any error nothing
+   * is written and the response lists each row with its reason. Otherwise all
+   * accounts are created in ONE transaction, parents before children, so the
+   * plan is never left half imported; codes the plan already has are skipped,
+   * so retrying the same file is idempotent.
+   */
+  async importAccounts(dto: ImportAccountsDto) {
+    const context = this.getContext();
+    const accountingEntity = await this.resolveEntity();
+    const existing = await this.prisma.chart_of_accounts.findMany({
+      where: { accounting_entity_id: accountingEntity.id },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        level: true,
+        accepts_entries: true,
+        account_type: true,
+        nature: true,
+      },
+    });
+    const plan = planAccountImport(dto.accounts, existing);
+    if (plan.errors.length > 0) {
+      const n = plan.errors.length;
+      throw new VendixHttpException(
+        ErrorCodes.ACC_VALIDATE_001,
+        n === 1
+          ? 'Una fila del archivo tiene un error: no se importó ninguna cuenta.'
+          : `${n} filas del archivo tienen errores: no se importó ninguna cuenta.`,
+        { row_errors: plan.errors.slice(0, 200), error_count: n },
+      );
+    }
+
+    const ids = new Map<string, number>(existing.map((a) => [a.code, a.id]));
+    await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        for (const account of plan.creates) {
+          const created = await tx.chart_of_accounts.create({
+            data: {
+              code: account.code,
+              name: account.name,
+              account_type: account.account_type as any,
+              nature: account.nature as any,
+              parent_id: account.parent_code
+                ? (ids.get(account.parent_code) ?? null)
+                : null,
+              level: account.level,
+              is_active: true,
+              accepts_entries: account.accepts_entries,
+              organization_id: context.organization_id!,
+              accounting_entity_id: accountingEntity.id,
+            },
+            select: { id: true },
+          });
+          ids.set(account.code, created.id);
+        }
+      },
+      { timeout: 120_000 },
+    );
+
+    return { created: plan.creates.length, skipped: plan.skipped.length };
   }
 
   async update(id: number, update_dto: UpdateAccountDto) {

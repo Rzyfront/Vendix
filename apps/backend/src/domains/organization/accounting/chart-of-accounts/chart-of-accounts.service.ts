@@ -8,6 +8,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 import { ChartOfAccountsService as StoreChartOfAccountsService } from '../../../store/accounting/chart-of-accounts/chart-of-accounts.service';
 import { CreateAccountDto } from '../../../store/accounting/chart-of-accounts/dto/create-account.dto';
+import { ImportAccountsDto } from '../../../store/accounting/chart-of-accounts/dto/import-accounts.dto';
 import { UpdateAccountDto } from '../../../store/accounting/chart-of-accounts/dto/update-account.dto';
 import { QueryAccountDto } from '../../../store/accounting/chart-of-accounts/dto/query-account.dto';
 import {
@@ -272,6 +273,17 @@ export class OrgChartOfAccountsService {
         // the ORG entity regardless of the store context pinned here.
         return this.storeChartOfAccounts.create(dto);
       },
+    );
+  }
+
+  /** r3 H2 — same routing as {@link create}: the store service resolves the entity. */
+  async importAccounts(dto: ImportAccountsDto, store_id_filter?: number) {
+    const scope = await this.orgScope.resolveEffectiveFiscalScope({
+      store_id_filter,
+    });
+    return this.orgScope.runWithStoreContext(
+      scope.store_id ?? (await this.pickPivotStoreId()),
+      () => this.storeChartOfAccounts.importAccounts(dto),
     );
   }
 

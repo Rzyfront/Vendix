@@ -15,13 +15,15 @@ import {
   ReactiveFormsModule,
 } from '@angular/forms';
 import { IconComponent } from '../../icon/icon.component';
+import { parsePucCsv, PucCsvError } from './puc-csv';
 
 export type PucSource = 'default' | 'csv';
 
 export interface PucAccountRow {
   code: string;
   name: string;
-  account_type?: string;
+  /** Normalized by `parsePucCsv` (any case, Spanish, or derived from the class). */
+  account_type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
   parent_code?: string;
 }
 
@@ -112,7 +114,9 @@ interface PucControls {
             </p>
             @if (!csvFileName()) {
               <p class="text-xs text-gray-400 mt-1">
-                Encabezados: code, name, account_type, parent_code
+                Encabezados: code, name, account_type, parent_code (tipo y
+                padre opcionales; separador coma o punto y coma; nombres con
+                comas entre comillas)
               </p>
             }
           </div>
@@ -128,6 +132,16 @@ interface PucControls {
             <p class="text-xs text-[var(--color-destructive)]">
               {{ parseError() }}
             </p>
+          }
+          @if (rowErrors().length > 0) {
+            <ul class="text-xs text-[var(--color-destructive)] space-y-0.5" role="alert">
+              @for (error of rowErrors().slice(0, 10); track error.line) {
+                <li>Línea {{ error.line }}: {{ error.message }}</li>
+              }
+              @if (rowErrors().length > 10) {
+                <li>Y {{ rowErrors().length - 10 }} línea(s) más con errores.</li>
+              }
+            </ul>
           }
 
           @if (parsedRows().length > 0) {
@@ -173,6 +187,8 @@ export class PucBootstrapFormComponent {
   readonly parsedRows = signal<PucAccountRow[]>([]);
   readonly csvFileName = signal<string>('');
   readonly parseError = signal<string>('');
+  /** r3 H2 — every invalid line of the file: nothing is imported while any remains. */
+  readonly rowErrors = signal<PucCsvError[]>([]);
 
   private readonly destroyRef = inject(DestroyRef);
 
@@ -236,59 +252,41 @@ export class PucBootstrapFormComponent {
   private readCsv(file: File): void {
     this.csvFileName.set(file.name);
     this.parseError.set('');
+    this.rowErrors.set([]);
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const text = String(reader.result ?? '');
-        const rows = this.parseCsv(text);
-        if (rows.length === 0) {
-          this.parseError.set('El archivo CSV no contiene cuentas válidas.');
-          this.parsedRows.set([]);
-          this.valid.set(false);
-        } else {
-          this.parsedRows.set(rows);
-          this.valid.set(true);
-        }
-        this.emit();
-      } catch (err) {
+        this.applyCsvText(String(reader.result ?? ''));
+      } catch {
         this.parseError.set('No se pudo leer el archivo CSV.');
         this.parsedRows.set([]);
-        this.valid.set(false);
         this.emit();
       }
     };
     reader.readAsText(file);
   }
 
-  private parseCsv(text: string): PucAccountRow[] {
-    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    if (lines.length < 2) return [];
-    const header = lines[0].split(',').map((h) => h.trim().toLowerCase());
-    const idxCode = header.indexOf('code');
-    const idxName = header.indexOf('name');
-    const idxType = header.indexOf('account_type');
-    const idxParent = header.indexOf('parent_code');
-    if (idxCode < 0 || idxName < 0) return [];
-
-    const rows: PucAccountRow[] = [];
-    for (let i = 1; i < lines.length; i++) {
-      const cells = lines[i].split(',').map((c) => c.trim());
-      const code = cells[idxCode];
-      const name = cells[idxName];
-      if (!code || !name) continue;
-      rows.push({
-        code,
-        name,
-        account_type: idxType >= 0 ? cells[idxType] || undefined : undefined,
-        parent_code: idxParent >= 0 ? cells[idxParent] || undefined : undefined,
-      });
-    }
-    return rows;
+  /**
+   * r3 H2 — parses and validates the whole file (quotes, `;`, Spanish types,
+   * type from the class). With any invalid line the step stays invalid and
+   * the lines are listed: nothing is imported until the file is fixed.
+   */
+  applyCsvText(text: string): void {
+    const { rows, errors } = parsePucCsv(text);
+    this.rowErrors.set(errors);
+    this.parsedRows.set(rows);
+    this.parseError.set(
+      rows.length === 0 && errors.length === 0
+        ? 'El archivo CSV no contiene cuentas válidas.'
+        : '',
+    );
+    this.emit();
   }
 
   private emit(): void {
     const isCsv = this.form.controls.source.value === 'csv';
-    const isValid = !isCsv || this.parsedRows().length > 0;
+    const isValid =
+      !isCsv || (this.parsedRows().length > 0 && this.rowErrors().length === 0);
     this.valid.set(isValid);
     this.validityChange.emit(isValid);
     this.valueChange.emit(this.getValue());

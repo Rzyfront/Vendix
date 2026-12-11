@@ -18,6 +18,7 @@ import {
   PucBootstrapFormComponent,
   PucBootstrapValue,
 } from '../../forms/puc-bootstrap-form/puc-bootstrap-form.component';
+import { readImportRowErrors } from '../../forms/puc-bootstrap-form/puc-csv';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 
 @Component({
@@ -222,30 +223,19 @@ export class FiscalPucStepComponent implements FiscalWizardStepHost {
           }
         }
       } else {
-        // CSV / custom path: loop POST per row. Append ?store_id when
-        // ORG_ADMIN so the org service routes the create correctly.
-        // S13: parents before children (code order), nature derived by the
-        // backend (PUC convention: class, contra-account names and parent;
-        // r2 H1), and only leaves (no other row under them)
-        // receive movements.
-        const rows = [...(value.rows ?? [])].sort((a, b) =>
-          a.code.localeCompare(b.code),
+        // r3 H2 — CSV / custom path: the whole file in ONE request. The
+        // backend validates every row first (nothing is written with any
+        // error, listed per row) and creates the plan in one transaction,
+        // parents before children, nature derived (r2 H1), auxiliaries =
+        // accounts without subaccounts. Codes already in the plan are skipped,
+        // so retrying is idempotent. `?store_id` routes ORG_ADMIN requests.
+        const res = await firstValueFrom(
+          this.http.post<{ data?: { created?: number; skipped?: number } }>(
+            `${this.baseUrl()}/import${storeQuery}`,
+            { accounts: value.rows ?? [] },
+          ),
         );
-        for (const row of rows) {
-          const has_children = rows.some(
-            (other) => other.code !== row.code && other.code.startsWith(row.code),
-          );
-          await firstValueFrom(
-            this.http.post(`${this.baseUrl()}${storeQuery}`, {
-              code: row.code,
-              name: row.name,
-              account_type: row.account_type,
-              ...(row.parent_code && { parent_code: row.parent_code }),
-              accepts_entries: !has_children,
-            }),
-          );
-          count++;
-        }
+        count = (res?.data?.created ?? 0) + (res?.data?.skipped ?? 0);
       }
 
       await this.service.loadPrefill(true);
@@ -258,7 +248,13 @@ export class FiscalPucStepComponent implements FiscalWizardStepHost {
       await this.service.commitStep(this.stepId, ref);
       return { ref };
     } catch (e) {
-      this.localError.set(parseApiError(e).userMessage);
+      const parsed = parseApiError(e);
+      const row_errors = readImportRowErrors(parsed.details);
+      this.localError.set(
+        row_errors.length > 0
+          ? `${parsed.userMessage} ${row_errors.slice(0, 5).join(' ')}${row_errors.length > 5 ? ` Y ${row_errors.length - 5} más.` : ''}`
+          : parsed.userMessage,
+      );
       return null;
     } finally {
       this.submitting.set(false);
