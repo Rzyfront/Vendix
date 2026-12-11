@@ -49,12 +49,12 @@ import {
   MappingRowState,
   hasMappingCriteria,
   mappingMatches,
-  mappingProblemLabel,
   mappingRowState,
   mappingRowTone,
   mappingStatusLine,
   MappingStatusLine,
   readSessionFilters,
+  UNSAVED_MAPPING_LINE,
   writeSessionFilters,
 } from '../shared/accounting-finder';
 import { MappingFinderBarComponent } from '../shared/mapping-finder-bar.component';
@@ -146,6 +146,8 @@ export class AccountMappingsComponent {
   // <option>s inside every one of the ~230 mapping rows.
 
   // Local state
+  /** r8 H16: «Cambio sin guardar» shows a clock, not a check (not resolved yet). */
+  readonly unsavedLine = UNSAVED_MAPPING_LINE;
   /** `mapping_key` → short account label, from the backend key catalog. */
   readonly mapping_labels = signal<Record<string, string>>({});
   /** `mapping_key` → full concept label («Factura validada · Ingresos»). */

@@ -317,8 +317,22 @@ export function mappingProblemLabel(row: MappingLike): string | null {
   const state = mappingRowState(row);
   if (state === 'unassigned') return 'Sin cuenta en el plan de cuentas';
   if (state === 'ok') return null;
-  const reason = row.reason_text || mappingFallbackReason(row);
+  const reason = row.reason_text
+    ? asSentence(row.reason_text)
+    : mappingFallbackReason(row);
   return `${reason} ${suspenseConsequence(row)}`;
+}
+
+/**
+ * The backend reason (`meaningMismatchText`) is a clause in lower case
+ * without a final stop, so it can also follow «Requiere tu elección:». Shown
+ * alone, before the consequence, it must read as a sentence (r8 H7).
+ */
+export function asSentence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return trimmed;
+  const capital = trimmed.charAt(0).toLocaleUpperCase('es') + trimmed.slice(1);
+  return /[.!?]$/.test(capital) ? capital : `${capital}.`;
 }
 
 function mappingFallbackReason(row: MappingLike): string {

@@ -240,7 +240,7 @@
                       [class.text-warning]="line.tone === 'warning'"
                     >
                       <app-icon
-                        [name]="line.tone === 'success' || line.tone === 'info' ? 'check-circle' : 'alert-triangle'"
+                        [name]="line === unsavedLine ? 'clock' : line.tone === 'success' || line.tone === 'info' ? 'check-circle' : 'alert-triangle'"
                         [size]="12"
                       ></app-icon>
                       <span>{{ line.text }}</span>
@@ -310,7 +310,7 @@
                       [class.text-warning]="line.tone === 'warning'"
                     >
                       <app-icon
-                        [name]="line.tone === 'success' || line.tone === 'info' ? 'check-circle' : 'alert-triangle'"
+                        [name]="line === unsavedLine ? 'clock' : line.tone === 'success' || line.tone === 'info' ? 'check-circle' : 'alert-triangle'"
                         [size]="12"
                       ></app-icon>
                       <span>{{ line.text }}</span>

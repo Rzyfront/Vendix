@@ -3,6 +3,7 @@ import {
   collectParentIds,
   filterAccountTree,
   highlightParts,
+  asSentence,
   mappingMatches,
   mappingProblemLabel,
   mappingRowState,
@@ -187,6 +188,23 @@ describe('accounting-finder · mapeos', () => {
     expect(mappingRowState({ ...mismatch, account_id: null })).toBe('invalid');
     expect(mappingRowTone({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })).toBe('error');
     expect(mappingRowTone({ mapping_key: 'k', account_id: null })).toBe('warning');
+  });
+
+  // r8 H7 — the backend sends `meaningMismatchText` as a lower-case clause
+  // without a final stop (exact output of the backend for a grouping code).
+  it('r8 H7: el motivo real del backend se muestra como frase antes de la consecuencia', () => {
+    const backend = 'la cuenta 5195 es de agrupación (no recibe movimientos); se necesita una subcuenta auxiliar';
+    const text = mappingProblemLabel({
+      mapping_key: 'expense.approved.expense',
+      account_code: '5195',
+      account_id: 9,
+      account_status: 'not_postable',
+      reason_text: backend,
+    })!;
+    expect(text.startsWith('La cuenta 5195 es de agrupación')).toBe(true);
+    expect(text).toContain('subcuenta auxiliar. ');
+    expect(text).not.toMatch(/auxiliar [A-ZÁÉÍÓÚ]/);
+    expect(asSentence('ya termina.')).toBe('Ya termina.');
   });
 
   it('r5 H7: cuenta elegida en pantalla y sin guardar → «Cambio sin guardar», no el veredicto viejo', () => {

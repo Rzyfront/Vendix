@@ -163,7 +163,9 @@ export function mappingsStepConfirmation(input: {
     return {
       kind: 'blocked',
       message:
-        'La configuración fiscal heredada todavía no tiene una cuenta válida para cada concepto. Complétala en los mapeos de la organización.',
+        // r8 H12: the organization's Mapeos page is read-only; the accounts
+        // are edited in the organization's fiscal setup wizard.
+        'La configuración fiscal heredada todavía no tiene una cuenta válida para cada concepto. Complétala en el asistente de configuración fiscal de la organización, paso «Mapeos contables».',
     };
   }
   const count = Math.max(input.suspense_count, 1);

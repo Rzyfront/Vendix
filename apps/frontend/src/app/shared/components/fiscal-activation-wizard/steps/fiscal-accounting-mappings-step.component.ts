@@ -429,7 +429,8 @@ export class FiscalAccountingMappingsStepComponent
       if (Number(current[item.mapping_key]) !== Number(loaded[item.mapping_key])) continue;
       notes[item.mapping_key] = {
         tone: 'warning',
-        text: `${REQUIRES_CHOICE_LABEL}: ${item.reason_text}`,
+        // r8 H7: the backend clause, closed as a sentence.
+        text: `${REQUIRES_CHOICE_LABEL}: ${item.reason_text.replace(/[.\s]*$/, '')}.`,
       };
     }
     return notes;

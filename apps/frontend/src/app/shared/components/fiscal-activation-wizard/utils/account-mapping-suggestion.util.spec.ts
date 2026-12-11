@@ -250,7 +250,7 @@ describe('mappingsStepConfirmation (r5 H1)', () => {
     ).toEqual({
       kind: 'blocked',
       message:
-        'La configuración fiscal heredada todavía no tiene una cuenta válida para cada concepto. Complétala en los mapeos de la organización.',
+        'La configuración fiscal heredada todavía no tiene una cuenta válida para cada concepto. Complétala en el asistente de configuración fiscal de la organización, paso «Mapeos contables».',
     });
   });
 

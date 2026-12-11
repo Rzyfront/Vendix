@@ -1,10 +1,20 @@
-import { Component, effect, inject, input, output } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+} from '@angular/core';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
   FormBuilder,
   FormGroup,
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms';
+import { startWith } from 'rxjs/operators';
 
 import {
   ButtonComponent,
@@ -19,6 +29,8 @@ import {
   OrgCreateConceptDto,
   OrgWithholdingConcept,
 } from '../interfaces/org-withholding.interface';
+import { AccountCodeSelectComponent } from '../../../../../store/products/components/account-code-select.component';
+import { withholdingAccountPrefixesFor } from '../../../../../store/withholding-tax/components/withholding-concept-form-modal.component';
 
 /**
  * ORG_ADMIN — Withholding concept create/edit modal.
@@ -28,7 +40,9 @@ import {
  * the backend DTO accepts (Bloque B):
  *   - `withholding_type` (retefuente | reteiva | reteica)
  *   - `supplier_type_filter` (any | gran_contribuyente | regimen_simple | persona_natural)
- *   - `account_code` (optional PUC text)
+ *   - `account_code` (optional; r8 H13: same filtered PUC selector as the
+ *     store modal, and clearing it sends null so the concept goes back to the
+ *     default mapping)
  *
  * `rate` is stored as a fraction (0-1) on the backend; the form shows a
  * percentage and converts on patch/submit, consistent with the list display.
@@ -43,6 +57,7 @@ import {
     InputComponent,
     SelectorComponent,
     SettingToggleComponent,
+    AccountCodeSelectComponent,
   ],
   template: `
     <app-modal
@@ -111,11 +126,15 @@ import {
               formControlName="applies_to"
               placeholder="Ej: compras, servicios"
             ></app-input>
-            <app-input
-              label="Cuenta PUC"
+            <app-account-code-select
               formControlName="account_code"
-              placeholder="Opcional. Ej: 236540"
-            ></app-input>
+              scope="organization"
+              label="Cuenta contable (opcional)"
+              placeholder="Por defecto (mapeo)"
+              ariaLabel="Cuenta contable de la retención del concepto"
+              [allowedPrefixes]="withholdingAccountPrefixes()"
+              helperText="Subcuenta del tipo elegido (2365, 2367 o 2368). Vacía, se usa la cuenta por defecto del mapeo."
+            ></app-account-code-select>
           </div>
 
           <!-- Active Toggle -->
@@ -173,6 +192,8 @@ export class OrgWithholdingConceptFormModalComponent {
     { value: 'persona_natural', label: 'Persona Natural' },
   ];
 
+  private readonly destroyRef = inject(DestroyRef);
+
   readonly form: FormGroup = this.fb.group({
     code: ['', [Validators.required, Validators.maxLength(50)]],
     name: ['', [Validators.required, Validators.maxLength(200)]],
@@ -181,11 +202,36 @@ export class OrgWithholdingConceptFormModalComponent {
     withholding_type: ['retefuente', [Validators.required]],
     supplier_type_filter: ['any'],
     applies_to: [''],
-    account_code: [''],
+    account_code: [null as string | null],
     is_active: [true],
   });
 
+  private readonly withholdingType = toSignal(
+    this.form.controls['withholding_type'].valueChanges.pipe(
+      startWith(this.form.controls['withholding_type'].value),
+    ),
+    { initialValue: this.form.controls['withholding_type'].value },
+  );
+
+  /** Same branch the backend accepts for the type (2365 / 2367 / 2368). */
+  readonly withholdingAccountPrefixes = computed<readonly string[]>(() =>
+    withholdingAccountPrefixesFor(this.withholdingType()),
+  );
+
   constructor() {
+    // Changing the type leaves no account of another branch behind.
+    this.form.controls['withholding_type'].valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((type: string) => {
+        const account: string | null = this.form.controls['account_code'].value;
+        if (
+          account &&
+          !withholdingAccountPrefixesFor(type).some((p) => account.startsWith(p))
+        ) {
+          this.form.controls['account_code'].setValue(null);
+        }
+      });
+
     effect(() => {
       const concept = this.concept();
       const open = this.isOpen();
@@ -200,7 +246,7 @@ export class OrgWithholdingConceptFormModalComponent {
           withholding_type: 'retefuente',
           supplier_type_filter: 'any',
           applies_to: '',
-          account_code: '',
+          account_code: null,
           is_active: true,
         });
       }
@@ -220,7 +266,7 @@ export class OrgWithholdingConceptFormModalComponent {
         withholding_type: concept.withholding_type ?? 'retefuente',
         supplier_type_filter: concept.supplier_type_filter ?? 'any',
         applies_to: concept.applies_to ?? '',
-        account_code: concept.account_code ?? '',
+        account_code: concept.account_code ?? null,
         is_active: concept.is_active ?? true,
       },
       { emitEvent: false },
@@ -260,9 +306,14 @@ export class OrgWithholdingConceptFormModalComponent {
       applies_to: raw.applies_to ? String(raw.applies_to).trim() : '',
       supplier_type_filter: raw.supplier_type_filter || 'any',
       withholding_type: raw.withholding_type || 'retefuente',
-      account_code: raw.account_code ? String(raw.account_code).trim() : undefined,
       is_active: !!raw.is_active,
     };
+    // r8 H13: clearing the account on edit sends null (back to the default
+    // mapping); on create an empty account is simply omitted.
+    const account_code = raw.account_code ? String(raw.account_code).trim() : '';
+    if (account_code || this.concept()?.account_code) {
+      payload.account_code = account_code || null;
+    }
 
     this.save.emit(payload);
   }
