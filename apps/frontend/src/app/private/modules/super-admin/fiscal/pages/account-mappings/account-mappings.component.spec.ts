@@ -16,7 +16,7 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
   const SUFFIX = 'Mientras no elijas una, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.';
   const list: AccountMapping[] = [
     { id: '1', mapping_key: 'saas_revenue.revenue', account_code: '413595', account_id: 1, source: 'default', origin: 'system', account_status: 'ok' },
-    { id: '2', mapping_key: 'saas_refund.revenue', account_code: '417505', account_id: 2, source: 'partner', origin: 'user', account_status: 'ok', override_account_code: '417505', override_account_id: 2 },
+    { id: '2', mapping_key: 'saas_refund.revenue', account_code: '417505', account_id: 2, source: 'organization', origin: 'user', account_status: 'ok', description: 'Devoluciones en ventas' },
     { id: '3', mapping_key: 'saas_bad_debt.expense', account_code: '519999', account_id: 3, source: 'default', origin: 'system', account_status: 'equivalent', effective_account_code: '519998', effective_account_name: 'Deudas de dudoso recaudo' },
     { id: '4', mapping_key: 'saas_revenue.cash_bank', account_code: '1110', account_id: 4, source: 'default', origin: 'system', account_status: 'not_postable' },
     { id: '5', mapping_key: 'saas_revenue.partner_payable', account_code: '233525', account_id: 5, source: 'default', origin: 'system', account_status: 'meaning_mismatch', reason_text: 'En tu plan, 233525 es «Otros»: no corresponde a este concepto. Elige una subcuenta.' },
@@ -66,6 +66,23 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     expect(api.resetMappingOverride).toHaveBeenCalledOnceWith('saas_refund.revenue');
     // Initial load + reload after resetting: the state is never assumed.
     expect(api.getAccountMappings).toHaveBeenCalledTimes(2);
+  });
+
+  /**
+   * r3 H9 — Como superadmin, en una clave de plataforma que tiene cuenta
+   * guardada veo «Volver a las cuentas del sistema»; en una que ya usa la del
+   * sistema no aparece. El backend no devuelve `override_*`: se decide por
+   * `source`, el campo que sí llega.
+   */
+  it('r3 H9: el reset se ofrece solo cuando hay una fila guardada', async () => {
+    const { component, api } = setup();
+    expect(component.canReset(list[1])).toBeTrue();
+    expect(component.canReset({ ...list[1], origin: 'system' })).toBeTrue();
+    expect(component.canReset(list[0])).toBeFalse();
+    expect(component.canReset(null)).toBeFalse();
+    component.openModal(list[0]);
+    await component.onReset();
+    expect(api.resetMappingOverride).not.toHaveBeenCalled();
   });
 
   it('si no se confirma, no restablece nada', async () => {

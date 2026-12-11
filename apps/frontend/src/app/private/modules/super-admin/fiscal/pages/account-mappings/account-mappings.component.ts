@@ -236,14 +236,14 @@ interface MappingStats {
             placeholder="Busca por código o nombre…"
           />
           <p class="text-xs text-text-secondary mt-1.5">
-            Por defecto: {{ selectedMapping()?.account_code }} —
-            {{ selectedMapping()?.account_name }}
+            Cuenta actual: {{ selectedMapping()?.account_code }} —
+            {{ selectedMapping()?.description }}
           </p>
         </div>
       </form>
 
       <div slot="footer" class="flex items-center justify-end gap-2">
-        @if (selectedMapping()?.override_account_code) {
+        @if (canReset(selectedMapping())) {
           <app-button
             variant="outline-danger"
             size="md"
@@ -342,7 +342,7 @@ export class AccountMappingsComponent {
       priority: 1,
     },
     {
-      key: 'account_name',
+      key: 'description',
       label: 'Nombre cuenta',
       priority: 1,
     },
@@ -382,7 +382,7 @@ export class AccountMappingsComponent {
 
   readonly cardConfig: ItemListCardConfig = {
     titleKey: 'mapping_key',
-    subtitleKey: 'account_name',
+    subtitleKey: 'description',
     avatarFallbackIcon: 'link',
     avatarShape: 'square',
     detailKeys: [
@@ -440,7 +440,7 @@ export class AccountMappingsComponent {
     // `app-account-select` hidrata el chip por id contra el backend, así que
     // basta el número: no hace falta arrastrar código ni nombre.
     this.form.reset({
-      account_id: item.override_account_id ?? item.account_id ?? null,
+      account_id: item.account_id ?? null,
     });
     this.modalOpen.set(true);
   }
@@ -480,9 +480,18 @@ export class AccountMappingsComponent {
       });
   }
 
+  /**
+   * r3 H9 — the backend returns `source: 'organization'` for a stored platform
+   * row (chosen by a person or by the system) and `'default'` when there is
+   * none: only a stored row can go back to the system account.
+   */
+  canReset(m: AccountMapping | null | undefined): boolean {
+    return !!m && (m.source ?? 'default') !== 'default';
+  }
+
   async onReset(): Promise<void> {
     const m = this.selectedMapping();
-    if (!m) return;
+    if (!this.canReset(m) || !m) return;
     const confirmed = await this.dialog.confirm({
       title: 'Volver a las cuentas del sistema',
       message: `Esto borra la cuenta elegida para ${m.mapping_key} y deja la cuenta del sistema. Los asientos ya contabilizados no cambian. ¿Quieres continuar?`,
