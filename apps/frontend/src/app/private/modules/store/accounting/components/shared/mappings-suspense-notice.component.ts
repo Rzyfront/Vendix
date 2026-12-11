@@ -76,6 +76,10 @@ export class MappingsSuspenseNoticeComponent {
   readonly text = computed(() => suspenseNoticeText(this.mappings()));
 
   constructor() {
-    this.store.dispatch(loadAccountMappings({}));
+    // r7 H19: load only when the store has no mappings yet. Reloading on every
+    // mount could answer late and wipe the unsaved edits of the Mapeos screen.
+    if (this.mappings().length === 0) {
+      this.store.dispatch(loadAccountMappings({}));
+    }
   }
 }
