@@ -111,31 +111,14 @@ export class WithholdingTaxService {
     const withholding_type = dto.withholding_type || 'retefuente';
     let account_notice: string | undefined;
     if (!account_code && withholding_type === 'retefuente') {
-      const default_code =
-        RETEFUENTE_ACCOUNT_BY_APPLIES_TO[
-          dto.applies_to as keyof typeof RETEFUENTE_ACCOUNT_BY_APPLIES_TO
-        ];
-      const usable = await resolveEntityAccountCode(
-        this.prisma,
+      const decided = await this.systemAccountForAppliesTo(
         context.organization_id!,
-        default_code,
+        accounting_entity.id,
+        dto.applies_to,
         account_rule,
       );
-      // S7 / r11 H1 — the system code is a number: it is only stored when it
-      // means the concept in this plan (an imported 2650 plan names 236520
-      // «Comisiones»); else its single equivalent, else no account of its own
-      // (the concept posts through the withholding mapping, validated by the
-      // resolver) and the response says so.
-      if (usable) {
-        const decided = await this.systemWithholdingAccount(
-          context.organization_id!,
-          accounting_entity.id,
-          usable,
-          account_rule,
-        );
-        account_code = decided.code;
-        account_notice = decided.notice;
-      }
+      account_code = decided.code;
+      account_notice = decided.notice;
     }
 
     const created = await this.prisma.withholding_concepts.create({
@@ -154,6 +137,40 @@ export class WithholdingTaxService {
       },
     });
     return account_notice ? { ...created, account_notice } : created;
+  }
+
+  /**
+   * r9 H1 / S7 / r11 H1 — the account the SYSTEM gives a retefuente concept of
+   * `applies_to` (honorarios 236515, servicios 236520…). The system code is a
+   * number: it is only used when it means the concept in this plan (an
+   * imported 2650 plan names 236520 «Comisiones»); else its single
+   * equivalent, else no account of its own (the concept posts through the
+   * withholding mapping, validated by the resolver) with a notice.
+   */
+  private async systemAccountForAppliesTo(
+    organization_id: number,
+    accounting_entity_id: number,
+    applies_to: string | null | undefined,
+    rule: ReturnType<typeof withholdingConceptAccountRule>,
+  ): Promise<{ code: string | null; notice?: string }> {
+    const default_code =
+      RETEFUENTE_ACCOUNT_BY_APPLIES_TO[
+        applies_to as keyof typeof RETEFUENTE_ACCOUNT_BY_APPLIES_TO
+      ];
+    if (!default_code) return { code: null };
+    const usable = await resolveEntityAccountCode(
+      this.prisma,
+      organization_id,
+      default_code,
+      rule,
+    );
+    if (!usable) return { code: null };
+    return this.systemWithholdingAccount(
+      organization_id,
+      accounting_entity_id,
+      usable,
+      rule,
+    );
   }
 
   /**
@@ -226,10 +243,72 @@ export class WithholdingTaxService {
       data.supplier_type_filter = dto.supplier_type_filter;
     if (dto.withholding_type !== undefined)
       data.withholding_type = dto.withholding_type;
+    const effective_type = dto.withholding_type ?? current.withholding_type;
+    // r1 H6: the account the system gave the concept for its previous
+    // `applies_to` (default code or the equivalent it stored) follows a
+    // change of `applies_to`: it is recalculated for the new one with the
+    // same meaning check as on create. An account the merchant chose is kept.
+    // The edit modals send the current account back: an unchanged account is
+    // not a new choice of the merchant.
+    const sent_account =
+      dto.account_code === undefined
+        ? undefined
+        : (dto.account_code ?? '').trim() || null;
+    let account_notice: string | undefined;
+    let recalculated = false;
+    if (
+      (sent_account === undefined || sent_account === current.account_code) &&
+      dto.applies_to !== undefined &&
+      dto.applies_to !== current.applies_to &&
+      effective_type === 'retefuente' &&
+      current.account_code
+    ) {
+      const organization_id = RequestContextService.getContext()!.organization_id!;
+      const accounting_entity_id =
+        current.accounting_entity_id ??
+        (
+          await this.fiscalScope.resolveAccountingEntityForFiscal({
+            organization_id,
+            store_id: RequestContextService.getContext()!.store_id ?? null,
+          })
+        ).id;
+      const rule = withholdingConceptAccountRule(effective_type);
+      const previous_default =
+        RETEFUENTE_ACCOUNT_BY_APPLIES_TO[
+          current.applies_to as keyof typeof RETEFUENTE_ACCOUNT_BY_APPLIES_TO
+        ];
+      const previous_system =
+        current.account_code === previous_default
+          ? previous_default
+          : (
+              await this.systemAccountForAppliesTo(
+                organization_id,
+                accounting_entity_id,
+                current.applies_to,
+                rule,
+              )
+            ).code;
+      if (current.account_code === previous_system) {
+        const decided = await this.systemAccountForAppliesTo(
+          organization_id,
+          accounting_entity_id,
+          dto.applies_to,
+          rule,
+        );
+        data.account_code = decided.code;
+        recalculated = true;
+        account_notice =
+          decided.notice ??
+          (decided.code
+            ? `La cuenta ${current.account_code} correspondía al tipo anterior; el concepto ahora usa ${decided.code}.`
+            : `La cuenta ${current.account_code} correspondía al tipo anterior; el concepto ahora usa el mapeo de retención de su tipo (revisa Mapeos).`);
+      }
+    }
     // r5 H3: the account is checked against the EFFECTIVE type, so changing
     // only the type of a concept with its own account is checked too.
-    const account_to_check =
-      dto.account_code !== undefined
+    const account_to_check = recalculated
+      ? undefined
+      : dto.account_code !== undefined
         ? dto.account_code
         : dto.withholding_type !== undefined
           ? (current.account_code ?? null)
@@ -247,10 +326,11 @@ export class WithholdingTaxService {
     }
     if (dto.is_active !== undefined) data.is_active = dto.is_active;
 
-    return this.prisma.withholding_concepts.update({
+    const updated = await this.prisma.withholding_concepts.update({
       where: { id },
       data,
     });
+    return account_notice ? { ...updated, account_notice } : updated;
   }
 
   async deactivateConcept(id: number) {

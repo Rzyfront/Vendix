@@ -417,6 +417,60 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  /**
+   * r1 H6 — Como contador, si cambio el tipo de un concepto de retención
+   * (honorarios → servicios) cuya cuenta puso el sistema, quiero que la cuenta
+   * pase a la del nuevo tipo y que el modal me lo diga; si la cuenta la elegí
+   * yo, se respeta.
+   */
+  describe('r1 H6: cambiar applies_to recalcula la cuenta que puso el sistema', () => {
+    const concept = (account_code: string | null) => ({
+      id: 9,
+      applies_to: 'fees',
+      withholding_type: 'retefuente',
+      accounting_entity_id: 5,
+      account_code,
+    });
+
+    it.each([
+      ['sin reenviar la cuenta', {}],
+      ['reenviando la misma cuenta (modal de edición)', { account_code: '236515' }],
+    ])('cuenta del sistema 236515, %s → 236520 y aviso', async (_t, extra) => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515'));
+      update.mockImplementationOnce(async ({ data }: any) => ({ id: 9, ...data }));
+      const result: any = await inContext(() =>
+        service.updateConcept(9, { applies_to: 'service', ...extra } as any),
+      );
+      expect(update.mock.calls[0][0].data).toMatchObject({ applies_to: 'service', account_code: '236520' });
+      expect(result.account_notice).toBe(
+        'La cuenta 236515 correspondía al tipo anterior; el concepto ahora usa 236520.',
+      );
+    });
+
+    it('una cuenta elegida por el comercio se respeta al cambiar el tipo', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236540'));
+      const result: any = await inContext(() =>
+        service.updateConcept(9, { applies_to: 'service', account_code: '236540' } as any),
+      );
+      expect(update.mock.calls[0][0].data.account_code).toBe('236540');
+      expect(result.account_notice).toBeUndefined();
+    });
+
+    it('si el comercio cambia tipo y cuenta a la vez, gana su cuenta', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515'));
+      await inContext(() =>
+        service.updateConcept(9, { applies_to: 'service', account_code: '236540' } as any),
+      );
+      expect(update.mock.calls[0][0].data.account_code).toBe('236540');
+    });
+
+    it('sin cambio de applies_to no toca la cuenta', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515'));
+      await inContext(() => service.updateConcept(9, { name: 'Otro nombre' } as any));
+      expect(update.mock.calls[0][0].data.account_code).toBeUndefined();
+    });
+  });
+
   describe('r9 H1: un concepto retefuente nuevo sin cuenta toma la auxiliar de su applies_to', () => {
     const createWith = async (dto: Record<string, unknown>) => {
       const create = jest.fn(async ({ data }: any) => data);
