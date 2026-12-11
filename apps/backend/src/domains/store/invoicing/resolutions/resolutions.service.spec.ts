@@ -1055,6 +1055,49 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
     });
 
+    it('la guarda 018 corre DENTRO de la transacción y tras el candado (NIT, prefijo, tipo) de la 017', async () => {
+      const { service, prisma } = createService();
+      organizacion(prisma, [deOtraTienda({ range_from: 4000, range_to: 9000 })], {
+        mismoNit: true,
+      });
+      const unscoped = prisma.__unscoped;
+
+      await capturarError(() => service.create(facturaVentaValida() as any));
+
+      expect(unscoped.$transaction).toHaveBeenCalledTimes(1);
+      const keys = (unscoped.$executeRaw as jest.Mock).mock.calls.map(
+        (c: any[]) => c[1],
+      );
+      expect(keys).toEqual(['numbering:900123456:fe:sales_invoice']);
+      const guardRead = (unscoped.invoice_resolutions.findMany as jest.Mock).mock
+        .invocationCallOrder[0];
+      expect((unscoped.$transaction as jest.Mock).mock.invocationCallOrder[0])
+        .toBeLessThan(guardRead);
+      expect((unscoped.$executeRaw as jest.Mock).mock.invocationCallOrder[0])
+        .toBeLessThan(guardRead);
+    });
+
+    it('007 · el prefijo repetido en la MISMA entidad sigue rechazado, con un texto que no contradice la regla por NIT', async () => {
+      const { service, prisma } = createService({
+        duplicate: {
+          id: 88,
+          resolution_number: '18760000000001',
+          document_type: 'sales_invoice',
+          is_active: true,
+        },
+      });
+
+      const error = await capturarError(() =>
+        service.create(facturaVentaValida() as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_007');
+      expect(error.message).toBe(
+        'Ya existe una resolución con prefijo "FE" (número 18760000000001). Ese prefijo ya está en otra resolución de esta misma entidad contable; edita esa resolución o usa otro prefijo.',
+      );
+      expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
     it('mismo NIT, mismo prefijo y rangos disjuntos: el alta pasa', async () => {
       const { service, prisma } = createService();
       organizacion(

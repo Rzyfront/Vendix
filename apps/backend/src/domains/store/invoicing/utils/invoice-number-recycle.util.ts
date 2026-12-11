@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { FiscalDocumentType } from '../fiscal-document-requirements';
+import { sameIssuerEntityIds } from './same-issuer-numbering.util';
 
 /**
  * R5 · Recuperar huecos de numeración (Rafael, 2026-12-10: «si por algún motivo
@@ -285,15 +286,19 @@ export interface ReleaseNumberInput {
  * (disponible, en revisión o quemado). Devuelve los números tomados de
  * `[from, to]`.
  *
- * Alcance por entidad, NO por organización (decisión de Rafael, 11-dic-2026):
- * dos tiendas con NIT distinto pueden compartir prefijo y cada una numera
- * 1, 2, 3… sin saltarse los números de la otra. Dentro de un mismo NIT el cruce
- * de rangos lo impide `assertNoSameIssuerRangeOverlap` al crear/editar.
+ * Alcance por EMISOR (NIT), NO por organización (decisión de Rafael,
+ * 11-dic-2026): dos tiendas con NIT distinto pueden compartir prefijo y cada
+ * una numera 1, 2, 3… sin saltarse los números de la otra. Las entidades
+ * hermanas con el MISMO NIT (`sameIssuerEntityIds`) sí se leen juntas: si sus
+ * rangos se cruzan (dato heredado o carrera), ninguna emite un número que la
+ * otra ya emitió, quemó o reservó. Sin NIT legible, solo la propia entidad.
  */
 export async function takenNumbersForIssuer(
   client: any,
   params: {
     accounting_entity_id: number;
+    /** Ya calculado por el llamador (evita releer el NIT en cada ventana). */
+    issuer_entity_ids?: number[];
     prefix: string | null | undefined;
     from: number;
     to: number;
@@ -310,10 +315,17 @@ export async function takenNumbersForIssuer(
   if (params.to < params.from) return taken;
   const names: string[] = [];
   for (let n = params.from; n <= params.to; n++) names.push(`${prefix}${n}`);
+  const issuer = {
+    in:
+      params.issuer_entity_ids ??
+      (await sameIssuerEntityIds(client, {
+        accounting_entity_id: params.accounting_entity_id,
+      })),
+  };
   const docs: Array<{ invoice_number: string | null }> =
     (await client.invoices.findMany({
       where: {
-        accounting_entity_id: params.accounting_entity_id,
+        accounting_entity_id: issuer,
         invoice_number: { in: names },
         ...(params.exclude_document_id != null
           ? { id: { not: params.exclude_document_id } }
@@ -329,7 +341,7 @@ export async function takenNumbersForIssuer(
     const records: Array<{ number: number }> =
       (await client.invoice_number_recycles.findMany({
         where: {
-          accounting_entity_id: params.accounting_entity_id,
+          accounting_entity_id: issuer,
           prefix,
           number: { gte: params.from, lte: params.to },
           status: { in: BLOCKING_RECYCLE_STATUSES },
@@ -348,7 +360,7 @@ export async function takenNumbersForIssuer(
     const reserved: Array<{ number: number }> =
       (await client.invoice_number_reservations.findMany({
         where: {
-          accounting_entity_id: params.accounting_entity_id,
+          accounting_entity_id: issuer,
           prefix,
           number: { gte: params.from, lte: params.to },
           ...(params.exclude_resolution_id != null
@@ -629,6 +641,12 @@ export async function takeRecycledNumber(
       where: { id },
       data: { status: 'burned', reused_at: null, note: note.slice(0, 500) },
     });
+  // Mismo NIT = mismo emisor ante la DIAN: el número no puede estar en un
+  // documento de ninguna entidad hermana con ese NIT.
+  const issuer_entity_ids = await sameIssuerEntityIds(tx, {
+    organization_id,
+    accounting_entity_id: resolution.accounting_entity_id,
+  });
   for (let probe = 0; probe < MAX_RECYCLE_PROBES; probe++) {
     const candidate = await tx.invoice_number_recycles.findFirst({
       where: {
@@ -647,7 +665,7 @@ export async function takeRecycledNumber(
     if (claimed.count !== 1) continue; // otro lo tomó: el siguiente
     const invoice_number = `${resolution.prefix ?? ''}${candidate.number}`;
     const holder = await tx.invoices.findFirst({
-      where: { accounting_entity_id: resolution.accounting_entity_id, invoice_number },
+      where: { accounting_entity_id: { in: issuer_entity_ids }, invoice_number },
       select: { id: true },
     });
     if (holder) {
@@ -660,6 +678,7 @@ export async function takeRecycledNumber(
     }
     const blocked = await takenNumbersForIssuer(tx, {
       accounting_entity_id: resolution.accounting_entity_id,
+      issuer_entity_ids,
       prefix: resolution.prefix,
       from: candidate.number,
       to: candidate.number,

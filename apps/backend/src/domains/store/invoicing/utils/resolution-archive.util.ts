@@ -268,6 +268,7 @@ export async function archiveResolutionInTx(
       now,
     );
     await assertNoSameIssuerRangeOverlap(tx, {
+      lock_in_transaction: true,
       organization_id,
       accounting_entity_id,
       prefix: replacement_prefix,

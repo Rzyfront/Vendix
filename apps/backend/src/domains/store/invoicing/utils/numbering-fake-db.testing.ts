@@ -54,6 +54,8 @@ export class FakeDb {
   calls: FakeCall[] = [];
   /** Cada `$executeRawUnsafe`: [sql, ...params]. */
   locks: any[][] = [];
+  /** Cada `$executeRaw` (plantilla): los valores, p. ej. la llave del emisor. */
+  issuerLocks: any[][] = [];
   private seq = 1000;
   /** `false` para probar concurrencia sin que un rollback pise a la otra transacción. */
   rollback = true;
@@ -308,6 +310,10 @@ export class FakeDb {
   /** `tx` listo para pasar a las funciones bajo prueba. */
   tx(): any {
     const tx: any = {
+      $executeRaw: async (_sql: TemplateStringsArray, ...values: any[]) => {
+        this.issuerLocks.push(values);
+        return 0;
+      },
       $executeRawUnsafe: async (...args: any[]) => {
         this.locks.push(args);
         this.hooks.onLock?.(args, this);

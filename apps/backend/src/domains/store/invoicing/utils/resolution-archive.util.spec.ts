@@ -77,6 +77,8 @@ const createClient = (
   const tax = opts.tax ?? {};
   return {
     $executeRawUnsafe: jest.fn(),
+    // Candado del emisor (NIT, prefijo, tipo) de la guarda 017.
+    $executeRaw: jest.fn(),
     accounting_entities: {
       findFirst: jest.fn(async ({ where }: any) =>
         tax[where.id] !== undefined ? { tax_id: tax[where.id] } : null,
@@ -324,6 +326,10 @@ describe('resolution-archive.util', () => {
         message:
           'El rango 1–10000000 del prefijo NCX se cruza con el de la tienda Tienda Sur, que factura con el mismo NIT; ajusta el rango o el prefijo.',
       });
+      // La guarda corre bajo el candado del emisor, dentro de la transacción.
+      expect((tx.$executeRaw as jest.Mock).mock.calls.map((c: any[]) => c[1])).toEqual([
+        'numbering:900123456:ncx:credit_note',
+      ]);
       expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
       expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
     });

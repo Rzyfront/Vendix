@@ -1376,6 +1376,20 @@ describe('InvoiceNumberGenerator', () => {
       });
     });
 
+    it('abrir la serie interna toma el candado del emisor (NIT, prefijo, tipo) de la guarda 017, por cada NIT', async () => {
+      const { service, db } = createService({
+        accounting_entities: [
+          { ...STORE_ENTITY, tax_id: '901.111.111-1', dian_configurations: [{ nit: '902222222-2' }] },
+        ],
+      });
+
+      await expect(emitNote(service)).resolves.toMatchObject({ invoice_number: 'NCVS1' });
+      expect(db.issuerLocks).toEqual([
+        ['numbering:901111111:ncvs:credit_note'],
+        ['numbering:902222222:ncvs:credit_note'],
+      ]);
+    });
+
     it('la serie recién abierta es vigente aunque el reloj avance entre el inicio de la asignación y el alta', async () => {
       jest.useFakeTimers({ now: new Date('2026-12-10T12:00:00.000Z') });
       try {
@@ -1718,9 +1732,10 @@ describe('InvoiceNumberGenerator', () => {
   describe('numeración por tienda', () => {
     it('Kava 11 · dos tiendas STORE con el mismo prefijo NCVS numeran cada una con SU serie', async () => {
       const { service, db } = createService({
+        // NIT distinto (también el de la config DIAN): emisores distintos.
         accounting_entities: [
-          { id: 108, fiscal_scope: 'STORE', store_id: 122, organization_id: 1 },
-          { id: 115, fiscal_scope: 'STORE', store_id: 138, organization_id: 1 },
+          { id: 108, fiscal_scope: 'STORE', store_id: 122, organization_id: 1, tax_id: '901111111-1', dian_configurations: [{ nit: '901111111' }] },
+          { id: 115, fiscal_scope: 'STORE', store_id: 138, organization_id: 1, tax_id: '902222222-2', dian_configurations: [] },
         ],
         invoice_resolutions: [
           noteRowFor(38, 108, 122, 4),
@@ -1752,6 +1767,47 @@ describe('InvoiceNumberGenerator', () => {
         STORE_LOCK,
         'invoice_resolution:115:credit_note:store:138',
       ]);
+    });
+
+    it('mismo NIT en dos entidades (STORE) con NCVS cruzado heredado: cada una salta lo emitido o reservado por la hermana', async () => {
+      const { service, db } = createService({
+        // Mismo NIT escrito distinto: un solo emisor ante la DIAN.
+        accounting_entities: [
+          { id: 108, fiscal_scope: 'STORE', store_id: 122, organization_id: 1, tax_id: '901.111.111-1', dian_configurations: [] },
+          { id: 115, fiscal_scope: 'STORE', store_id: 138, organization_id: 1, tax_id: '901111111', dian_configurations: [] },
+        ],
+        // Dato heredado: las dos series NCVS 1–10 000 000 se cruzan.
+        invoice_resolutions: [
+          noteRowFor(38, 108, 122, 4),
+          noteRowFor(44, 115, 138, 5),
+        ],
+        // NCVS5 ya lo emitió la hermana (entidad 115).
+        invoices: [
+          { id: 1, organization_id: 1, accounting_entity_id: 115, store_id: 138, resolution_id: 44, invoice_number: 'NCVS5' },
+        ],
+      });
+      const issue = (accounting_entity_id: number, store_id: number) =>
+        emit(service, {
+          accounting_entity_id,
+          store_id,
+          document_type: 'credit_note',
+        });
+
+      // 5 lo tiene un documento de la hermana: salta a 6.
+      await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS6', resolution_id: 38 });
+      // 6 lo reservó la hermana: salta a 7.
+      await expect(issue(115, 138)).resolves.toMatchObject({ invoice_number: 'NCVS7', resolution_id: 44 });
+      await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS8', resolution_id: 38 });
+
+      expect(cursors(db)).toEqual([
+        [38, 8],
+        [44, 7],
+      ]);
+      const reserved = db
+        .rows('invoice_number_reservations')
+        .map((r) => `${r.accounting_entity_id}:${r.prefix}${r.number}`)
+        .sort();
+      expect(reserved).toEqual(['108:NCVS6', '108:NCVS8', '115:NCVS7']);
     });
 
     it('ORGANIZATION · la segunda tienda recibe un prefijo derivado y nunca repite el consecutivo de la primera', async () => {

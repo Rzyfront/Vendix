@@ -1,8 +1,10 @@
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { DIAN_HABILITATION_PREFIX } from '../dian-config/habilitation-numbering.util';
 import {
-  normalizeIssuerNit,
+  loadIssuerNits,
+  lockIssuerNumbering,
   rangesOverlap,
+  sharesIssuerNit,
 } from './cross-tenant-numbering-guard.util';
 
 /**
@@ -19,8 +21,10 @@ import {
  *   consecutivo ante la DIAN.
  *
  * «Mismo emisor» dentro de la organización = misma `accounting_entity_id`, o
- * entidad cuyo `accounting_entities.tax_id` normalizado (sin puntos ni DV) es el
- * mismo. Sin `tax_id`, solo la propia entidad.
+ * entidad que comparte un NIT normalizado (sin puntos ni DV) de
+ * `accounting_entities.tax_id` o de `dian_configurations.nit` — la misma
+ * definición que la guarda 017 (`issuerNitsOf`). Sin NIT legible, solo la
+ * propia entidad.
  *
  * Cubre las series internas (sin rango DIAN), que la guarda entre cuentas
  * (`assertNoCrossTenantNumberingOverlap`, D10) excluye a propósito, y cuenta la
@@ -42,6 +46,12 @@ export interface SameIssuerRangeInput {
   /** Fila que se edita o archiva: nunca choca consigo misma. */
   exclude_resolution_id?: number;
   now?: Date;
+  /**
+   * Solo `true` cuando `client` es un `tx` interactivo: antes de leer toma el
+   * candado por (NIT, prefijo, tipo) de la guarda 017, para que dos altas del
+   * mismo NIT a la vez no pasen la guarda las dos.
+   */
+  lock_in_transaction?: boolean;
 }
 
 interface CandidateRow {
@@ -67,28 +77,51 @@ const normalizePrefix = (value: string | null | undefined): string =>
 
 /**
  * Entidades contables de la organización que facturan con el mismo NIT que
- * `accounting_entity_id` (siempre la incluye). Sin `tax_id`, solo ella.
+ * `accounting_entity_id` (siempre la incluye). Sin NIT legible, solo ella:
+ * nunca un alcance más amplio que el NIT.
  */
 export async function sameIssuerEntityIds(
   client: any,
-  params: { organization_id: number; accounting_entity_id: number },
+  params: { organization_id?: number | null; accounting_entity_id: number },
 ): Promise<number[]> {
   const ids = new Set<number>([params.accounting_entity_id]);
-  const own = await client.accounting_entities?.findFirst?.({
-    where: { id: params.accounting_entity_id },
-    select: { tax_id: true },
-  });
-  const nit = normalizeIssuerNit(own?.tax_id);
-  if (!nit) return [...ids];
-  const siblings: Array<{ id: number; tax_id: string | null }> =
+  const own = await loadIssuerNits(client, params.accounting_entity_id);
+  const organization_id = own.organization_id ?? params.organization_id;
+  if (own.nits.size === 0 || organization_id == null) return [...ids];
+  const siblings: Array<{
+    id: number;
+    tax_id: string | null;
+    dian_configurations?: Array<{ nit: string | null }> | null;
+  }> =
     (await client.accounting_entities.findMany({
-      where: { organization_id: params.organization_id },
-      select: { id: true, tax_id: true },
+      where: { organization_id },
+      select: {
+        id: true,
+        tax_id: true,
+        dian_configurations: { select: { nit: true } },
+      },
     })) ?? [];
   for (const e of siblings) {
-    if (normalizeIssuerNit(e.tax_id) === nit) ids.add(e.id);
+    if (sharesIssuerNit(e, own.nits)) ids.add(e.id);
   }
   return [...ids];
+}
+
+/**
+ * Candado transaccional del emisor para (prefijo, tipo): la llave de la guarda
+ * 017 por cada NIT de la entidad. Sin NIT legible, una llave por la propia
+ * entidad (mismo alcance que el resto de la regla).
+ */
+export async function lockSameIssuerNumbering(
+  tx: any,
+  params: { accounting_entity_id: number; prefix: string; document_type: string },
+): Promise<void> {
+  const { nits } = await loadIssuerNits(tx, params.accounting_entity_id);
+  await lockIssuerNumbering(tx, {
+    nits: nits.size > 0 ? nits : [`entity-${params.accounting_entity_id}`],
+    prefix: params.prefix,
+    document_type: params.document_type,
+  });
 }
 
 export async function assertNoSameIssuerRangeOverlap(
@@ -97,6 +130,10 @@ export async function assertNoSameIssuerRangeOverlap(
 ): Promise<void> {
   const wanted_prefix = normalizePrefix(input.prefix);
   if (!wanted_prefix || wanted_prefix === DIAN_HABILITATION_PREFIX) return;
+
+  if (input.lock_in_transaction) {
+    await lockSameIssuerNumbering(client, input);
+  }
 
   const now = input.now ?? new Date();
   const entity_ids = await sameIssuerEntityIds(client, input);

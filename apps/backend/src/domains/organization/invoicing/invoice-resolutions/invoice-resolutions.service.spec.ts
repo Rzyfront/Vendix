@@ -413,9 +413,12 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       expect(error).not.toBeInstanceOf(ConflictException);
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_007');
       expect(error.getStatus()).toBe(409);
+      // El texto no puede contradecir la regla nueva (el prefijo sí se repite
+      // entre entidades): solo dice que esta misma entidad ya lo tiene.
       expect(error.message).toContain(
-        'La DIAN autoriza el prefijo por NIT',
+        'Ese prefijo ya está en otra resolución de esta misma entidad contable; usa otro prefijo.',
       );
+      expect(error.message).not.toContain('no puede repetirse');
       expect((error.getResponse() as any).details).toMatchObject({
         resolution_id: 88,
         prefix: 'FE',

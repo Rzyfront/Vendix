@@ -13,14 +13,26 @@ const ORG = 94;
 const createClient = (
   rows: any[],
   tax: Record<number, string | null>,
+  dianNits: Record<number, Array<{ nit: string | null }>> = {},
 ) => ({
+  $executeRaw: jest.fn(async () => 0),
   accounting_entities: {
     findFirst: jest.fn(async ({ where }: any) =>
-      where.id in tax ? { tax_id: tax[where.id] } : null,
+      where.id in tax
+        ? {
+            organization_id: ORG,
+            tax_id: tax[where.id],
+            dian_configurations: dianNits[where.id] ?? [],
+          }
+        : null,
     ),
     findMany: jest.fn(async ({ where }: any) =>
       where.organization_id === ORG
-        ? Object.entries(tax).map(([id, tax_id]) => ({ id: Number(id), tax_id }))
+        ? Object.entries(tax).map(([id, tax_id]) => ({
+            id: Number(id),
+            tax_id,
+            dian_configurations: dianNits[Number(id)] ?? [],
+          }))
         : [],
     ),
   },
@@ -118,6 +130,43 @@ describe('same-issuer-numbering.util', () => {
       ),
     ).resolves.toBeUndefined();
     expect(client.invoice_resolutions.findMany).not.toHaveBeenCalled();
+  });
+
+  it('mismo NIT solo en la config DIAN (sin tax_id): el cruce se detecta igual que en la 017', async () => {
+    const client = createClient(
+      [ncvsDeKK()],
+      { 122: null, 138: '901111111-1' },
+      { 122: [{ nit: '901.111.111-1' }] },
+    );
+    await expect(
+      sameIssuerEntityIds(client, { organization_id: ORG, accounting_entity_id: 122 }),
+    ).resolves.toEqual([122, 138]);
+    await expect(
+      assertNoSameIssuerRangeOverlap(client, input()),
+    ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_018' });
+  });
+
+  it('dentro de una transacción toma el candado (NIT, prefijo, tipo) de la 017 antes de leer', async () => {
+    const client = createClient([], { 122: '901111111-1', 138: '902222222' });
+    await assertNoSameIssuerRangeOverlap(
+      client,
+      input({ lock_in_transaction: true, prefix: ' Ncvs ' }),
+    );
+    expect(client.$executeRaw).toHaveBeenCalledTimes(1);
+    const call = (client.$executeRaw as jest.Mock).mock.calls[0] as any[];
+    expect(call.slice(1)).toEqual(['numbering:901111111:ncvs:credit_note']);
+    expect(
+      (client.$executeRaw as jest.Mock).mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      (client.invoice_resolutions.findMany as jest.Mock).mock.invocationCallOrder[0],
+    );
+  });
+
+  it('sin NIT legible el candado es por la propia entidad, nunca más amplio', async () => {
+    const client = createClient([], { 122: null });
+    await assertNoSameIssuerRangeOverlap(client, input({ lock_in_transaction: true }));
+    const call = (client.$executeRaw as jest.Mock).mock.calls[0] as any[];
+    expect(call.slice(1)).toEqual(['numbering:entity-122:ncvs:credit_note']);
   });
 
   it('sin tax_id solo cuenta la propia entidad', async () => {

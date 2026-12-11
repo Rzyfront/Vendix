@@ -64,6 +64,75 @@ export function rangesOverlap(
 const normalizePrefix = (value: string | null | undefined): string =>
   (value ?? '').trim().toLowerCase();
 
+/** Lo que identifica a un emisor: su `tax_id` y el NIT de sus configs DIAN. */
+export interface IssuerNitSource {
+  tax_id?: string | null;
+  dian_configurations?: Array<{ nit: string | null }> | null;
+}
+
+/**
+ * Definición ÚNICA de «mismo emisor» (guardas 017 y 018): NITs normalizados de
+ * `accounting_entities.tax_id` y de `dian_configurations.nit`. Vacío si no hay
+ * ninguno legible.
+ */
+export function issuerNitsOf(
+  entity: IssuerNitSource | null | undefined,
+): Set<string> {
+  const nits = new Set<string>();
+  if (!entity) return nits;
+  const own_tax = normalizeIssuerNit(entity.tax_id);
+  if (own_tax) nits.add(own_tax);
+  for (const dc of entity.dian_configurations ?? []) {
+    const n = normalizeIssuerNit(dc.nit);
+    if (n) nits.add(n);
+  }
+  return nits;
+}
+
+/** ¿Comparten al menos un NIT emisor? */
+export function sharesIssuerNit(
+  entity: IssuerNitSource | null | undefined,
+  nits: Set<string>,
+): boolean {
+  for (const n of issuerNitsOf(entity)) if (nits.has(n)) return true;
+  return false;
+}
+
+/** NITs emisores de una entidad contable (lee `tax_id` y sus configs DIAN). */
+export async function loadIssuerNits(
+  client: any,
+  accounting_entity_id: number,
+): Promise<{ nits: Set<string>; organization_id: number | null }> {
+  const entity = await client.accounting_entities?.findFirst?.({
+    where: { id: accounting_entity_id },
+    select: {
+      organization_id: true,
+      tax_id: true,
+      dian_configurations: { select: { nit: true } },
+    },
+  });
+  return {
+    nits: issuerNitsOf(entity),
+    organization_id: entity?.organization_id ?? null,
+  };
+}
+
+/**
+ * Candado transaccional por (NIT, prefijo, tipo): la MISMA llave que toma la
+ * guarda 017. Un NIT por llave, en orden, para que dos caminos nunca se
+ * crucen. Solo dentro de un `tx` interactivo.
+ */
+export async function lockIssuerNumbering(
+  tx: any,
+  params: { nits: Iterable<string>; prefix: string; document_type: string },
+): Promise<void> {
+  const prefix_key = normalizePrefix(params.prefix);
+  for (const nit of [...params.nits].sort()) {
+    const key = `numbering:${nit}:${prefix_key}:${params.document_type}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+  }
+}
+
 export async function assertNoCrossTenantNumberingOverlap(
   prisma: any,
   params: CrossTenantNumberingParams,
@@ -85,23 +154,17 @@ export async function assertNoCrossTenantNumberingOverlap(
   });
   if (!target) return;
 
-  const nits = new Set<string>();
-  const own_tax = normalizeIssuerNit(target.tax_id);
-  if (own_tax) nits.add(own_tax);
-  for (const dc of target.dian_configurations ?? []) {
-    const n = normalizeIssuerNit(dc.nit);
-    if (n) nits.add(n);
-  }
+  const nits = issuerNitsOf(target);
   if (nits.size === 0) return;
 
   const digit_list = [...nits].sort();
 
   if (params.lock_in_transaction) {
-    const prefix_key = normalizePrefix(params.prefix);
-    for (const nit of digit_list) {
-      const key = `numbering:${nit}:${prefix_key}:${params.document_type}`;
-      await prisma.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
-    }
+    await lockIssuerNumbering(prisma, {
+      nits: digit_list,
+      prefix: params.prefix,
+      document_type: params.document_type,
+    });
   }
   // Candidatos crudos: el valor guardado puede traer DV (`900123456-7`), por eso
   // `startsWith`. La confirmación exacta se hace en memoria tras normalizar.
@@ -127,14 +190,7 @@ export async function assertNoCrossTenantNumberingOverlap(
 
   const entity_ids = new Set<number>([params.accounting_entity_id]);
   for (const c of candidates) {
-    const tax = normalizeIssuerNit(c.tax_id);
-    const matches =
-      (tax !== null && nits.has(tax)) ||
-      (c.dian_configurations ?? []).some((dc) => {
-        const n = normalizeIssuerNit(dc.nit);
-        return n !== null && nits.has(n);
-      });
-    if (matches) entity_ids.add(c.id);
+    if (sharesIssuerNit(c, nits)) entity_ids.add(c.id);
   }
 
   const wanted_prefix = normalizePrefix(params.prefix);

@@ -34,6 +34,10 @@ import {
   takenNumbersForIssuer,
 } from './invoice-number-recycle.util';
 import {
+  lockSameIssuerNumbering,
+  sameIssuerEntityIds,
+} from './same-issuer-numbering.util';
+import {
   RESOLUTION_THRESHOLD_EVENT,
   type ResolutionThresholdNotice,
 } from './resolution-threshold-notice';
@@ -570,9 +574,10 @@ export class InvoiceNumberGenerator {
    * Mueve el cursor con CAS. `exhausted` si el rango (DIAN) ya no admite otro
    * número; las series internas se amplían UNA vez antes de rendirse.
    *
-   * P7 · El siguiente número es el siguiente LIBRE por (organización, prefijo):
-   * se saltan los que ya tiene cualquier documento de la organización con ese
-   * prefijo (de cualquier resolución, tienda o serie compartida) y los
+   * P7 · El siguiente número es el siguiente LIBRE por (emisor (NIT), prefijo):
+   * se saltan los que ya tiene cualquier documento del emisor —la entidad y sus
+   * hermanas con el mismo NIT— con ese prefijo (de cualquier resolución, tienda
+   * o serie compartida) y los
    * registrados como quemados, en revisión o disponibles para reciclar. Saltar
    * un número ya tomado no quema nada: ya estaba gastado. El cursor salta de un
    * golpe con un solo CAS por ventana.
@@ -598,6 +603,12 @@ export class InvoiceNumberGenerator {
       );
     }
     const cursor_before = cursor;
+    // Mismo NIT = mismo emisor ante la DIAN: se leen juntas las entidades
+    // hermanas con ese NIT (una vez, no por ventana).
+    const issuer_entity_ids = await sameIssuerEntityIds(tx, {
+      organization_id,
+      accounting_entity_id: resolution.accounting_entity_id,
+    });
 
     // AGOTAR UNA SERIE INTERNA NO PUEDE BLOQUEAR: su rango lo pusimos nosotros.
     // Se amplía UNA vez; un rango DIAN agotado sí se salta (R1).
@@ -630,12 +641,14 @@ export class InvoiceNumberGenerator {
         cursor + (MAX_TAKEN_NUMBER_SKIPS - skipped_taken) + 1,
       );
       // R2 + P7 · Defensa explícita: el único de la base es por tienda (y por
-      // entidad); dos tiendas o resoluciones de la MISMA entidad con el mismo
-      // prefijo no quedan protegidas por él, así que se comprueba en el emisor.
-      // Otra entidad (otro NIT) con el mismo prefijo numera aparte: no se
-      // saltan sus números (decisión de Rafael, 11-dic-2026).
+      // entidad); dos tiendas o resoluciones del MISMO emisor (misma entidad o
+      // entidades hermanas con el mismo NIT) con el mismo prefijo no quedan
+      // protegidas por él, así que se comprueba en el emisor. Otra entidad con
+      // otro NIT y el mismo prefijo numera aparte: no se saltan sus números
+      // (decisión de Rafael, 11-dic-2026).
       const taken = await takenNumbersForIssuer(tx, {
         accounting_entity_id: resolution.accounting_entity_id,
+        issuer_entity_ids,
         prefix: resolution.prefix,
         from,
         to,
@@ -932,8 +945,8 @@ export class InvoiceNumberGenerator {
    * filtro de `is_active` ni vigencia.
    *
    * Corre dentro del candado del llamador (entidad, tipo, tienda). Antes de
-   * reactivar o abrir se toma además el candado (entidad, tipo) —orden único
-   * tienda → entidad → resolución—: dos tiendas de la misma entidad que abren
+   * reactivar o abrir se toma además el candado (entidad, tipo) y el del emisor
+   * (NIT, prefijo, tipo) —orden único tienda → entidad → emisor → resolución—: dos tiendas de la misma entidad que abren
    * serie a la vez no eligen el mismo prefijo. El candado de la resolución lo
    * toma después `tryCandidate`.
    */
@@ -966,6 +979,14 @@ export class InvoiceNumberGenerator {
     // 2 · Candado de la ENTIDAD (después del de la tienda, antes del de la
     // resolución).
     await lockResolutionSeries(tx, { accounting_entity_id, document_type });
+    // 2b · Candado del EMISOR (NIT, prefijo, tipo), la llave de la guarda 017:
+    // dos entidades hermanas con el mismo NIT que abren su primera serie
+    // interna a la vez no eligen las dos el mismo prefijo con rangos cruzados.
+    await lockSameIssuerNumbering(tx, {
+      accounting_entity_id,
+      prefix: default_prefix,
+      document_type,
+    });
 
     const dormant_pick = await findStoreDormantInternalSeries(tx, {
       accounting_entity_id,
@@ -1063,7 +1084,7 @@ export class InvoiceNumberGenerator {
     if (picked.prefix) {
       if (picked.derived) {
         this.logger.log(
-          `${default_prefix} is already taken in organization ${scope.organization_id ?? '?'} (store ${scope.store_id}, ` +
+          `${default_prefix} is already taken by the issuer (NIT) of organization ${scope.organization_id ?? '?'} (store ${scope.store_id}, ` +
             `entity ${accounting_entity_id}): opening its ${document_type} internal series with derived prefix ${picked.prefix}`,
         );
       }
