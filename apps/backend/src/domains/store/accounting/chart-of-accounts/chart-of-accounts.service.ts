@@ -4,7 +4,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
   CreateAccountDto,
-  natureForAccountType,
+  natureForAccount,
 } from './dto/create-account.dto';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import { mappingConceptLabel } from '../account-mappings/account-mapping.service';
@@ -265,6 +265,8 @@ export class ChartOfAccountsService {
     });
     let level = 1;
     let parent_id: number | null = create_dto.parent_id || null;
+    // r2 H1: the parent's nature feeds the derived nature of a subaccount.
+    let parent_nature: { account_type: string; nature: string } | null = null;
 
     // Validate parent exists and set level
     if (create_dto.parent_id) {
@@ -280,6 +282,7 @@ export class ChartOfAccountsService {
       }
 
       level = parent.level + 1;
+      parent_nature = parent;
     } else if (create_dto.parent_code?.trim()) {
       // S13 — CSV import: parent by code, validated as a real hierarchy.
       const parent_code = create_dto.parent_code.trim();
@@ -306,6 +309,7 @@ export class ChartOfAccountsService {
       }
       parent_id = parent.id;
       level = parent.level + 1;
+      parent_nature = parent;
     }
 
     // Validate code uniqueness within organization (handled by @@unique but give better error)
@@ -328,7 +332,11 @@ export class ChartOfAccountsService {
         name: create_dto.name,
         account_type: create_dto.account_type as any,
         nature: (create_dto.nature ??
-          natureForAccountType(create_dto.account_type)) as any,
+          natureForAccount({
+            name: create_dto.name,
+            account_type: create_dto.account_type,
+            parent: parent_nature,
+          })) as any,
         parent_id,
         level,
         is_active: create_dto.is_active ?? true,

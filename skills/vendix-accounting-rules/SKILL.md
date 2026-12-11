@@ -61,6 +61,7 @@ One rule (`account-mapping-resolver.ts`, `decideMappingAccount`) for posting, Ma
 
 - A system code that does not mean the concept in the store's plan (another name, type or nature) uses its single equivalent under the same 4-digit account; with none, the line posts to **289590 «Partidas por Clasificar»** (liability, credit, under 2895 Diversos; created on demand, alternatives 289580/289570) and the tray/Mapeos/Contabilidad say which flow, which key, why and how to reclassify. No flow stays without its entry.
 - Never post silently to a foreign, grouping or inactive account. Never compare by code alone.
+- Contra accounts of the catalog (240804 IVA descontable, 1592xx, 4175xx, 6215xx…) labeled with the plain nature of their class still match when name and type match: CSV imports and Decreto 2650 plans carry the class nature. New accounts created without `nature` get the PUC convention from `natureForAccount` (`chart-of-accounts/dto/create-account.dto.ts`: «(CR)/(DB)» marker, contra names, parent of the same type, class), pinned against the whole Vendix PUC.
 - Entity overrides follow D6 type rules: product/variant 41/42 (no 4175), bank account 1105/1110/1120, payment method 11xx, fixed-asset category 15xx (no 1592/1597) for the asset cost, manual mapping same `account_type` as the key's default.
 
 ## Validation Checklist

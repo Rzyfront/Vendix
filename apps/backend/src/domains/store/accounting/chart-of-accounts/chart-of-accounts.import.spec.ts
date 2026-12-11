@@ -1,5 +1,7 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ChartOfAccountsService } from './chart-of-accounts.service';
+import { natureForAccount } from './dto/create-account.dto';
+import { getColombiaPucAccounts } from '../../../../common/services/data/colombia-puc.data';
 
 /**
  * S13 — Como contador con un plan propio, quiero importar mi PUC por CSV en
@@ -73,6 +75,67 @@ describe('ChartOfAccountsService · importación CSV del PUC (S13)', () => {
     expect(postable.getResponse().message).toBe(
       'La cuenta padre 110505 (Caja general) recibe movimientos: una cuenta auxiliar no puede tener subcuentas.',
     );
+  });
+});
+
+/**
+ * r2 H1 — Como contador que importa su plan por CSV (sin columna de
+ * naturaleza), quiero que las cuentas correctoras (depreciación acumulada,
+ * IVA descontable, devoluciones en ventas…) queden con su naturaleza PUC y no
+ * con la de su clase, para que las compras con IVA, la depreciación, las
+ * devoluciones y los descuentos se contabilicen en su cuenta y no en
+ * Partidas por Clasificar.
+ */
+describe('natureForAccount · naturaleza PUC de una cuenta importada (r2 H1)', () => {
+  it('deriva la naturaleza de TODAS las cuentas del PUC de Vendix desde nombre, tipo y padre', () => {
+    const puc = getColombiaPucAccounts();
+    const byCode = new Map(puc.map((a) => [a.code, a]));
+    const wrong = puc
+      .filter((a) => {
+        const parent = a.parent_code ? byCode.get(a.parent_code) : null;
+        return natureForAccount({ name: a.name, account_type: a.account_type, parent }) !== a.nature;
+      })
+      .map((a) => `${a.code} ${a.name}`);
+    expect(wrong).toEqual([]);
+  });
+
+  it('correctoras de un plan Decreto 2650 sin marcas (CR)/(DB)', () => {
+    const cases: Array<[string, string, string]> = [
+      ['Depreciación acumulada', 'asset', 'credit'],
+      ['Amortización acumulada', 'asset', 'credit'],
+      ['Agotamiento acumulado', 'asset', 'credit'],
+      ['Provisiones', 'asset', 'credit'],
+      ['IVA descontable por compras', 'liability', 'debit'],
+      ['Devoluciones en ventas', 'revenue', 'debit'],
+      ['Devoluciones en compras', 'expense', 'credit'],
+      ['Pérdidas acumuladas', 'equity', 'debit'],
+      ['Provisiones', 'expense', 'debit'],
+      ['Impuesto sobre las ventas por pagar', 'liability', 'credit'],
+    ];
+    for (const [name, account_type, nature] of cases) {
+      expect([name, account_type, natureForAccount({ name, account_type })]).toEqual([name, account_type, nature]);
+    }
+  });
+
+  it('una subcuenta sin concepto propio hereda la naturaleza de su padre del mismo tipo', () => {
+    const parent = { account_type: 'asset', nature: 'credit' };
+    expect(natureForAccount({ name: 'Maquinaria y equipo', account_type: 'asset', parent })).toBe('credit');
+    expect(natureForAccount({ name: 'Maquinaria y equipo', account_type: 'expense', parent })).toBe('debit');
+  });
+
+  it('el servicio la usa al crear por CSV: 159210 bajo 1592 queda crédito', async () => {
+    const dep = { id: 6, code: '1592', name: 'Depreciación acumulada', account_type: 'asset', nature: 'credit', level: 3, accepts_entries: false };
+    const { service, prisma } = build([dep]);
+    await run(() =>
+      service.create({ code: '159210', name: 'Maquinaria y equipo', account_type: 'asset', parent_code: '1592', accepts_entries: true } as any),
+    );
+    expect(prisma.chart_of_accounts.create.mock.calls[0][0].data).toMatchObject({ parent_id: 6, nature: 'credit' });
+  });
+
+  it('una naturaleza enviada explícitamente gana sobre la derivada', async () => {
+    const { service, prisma } = build([]);
+    await run(() => service.create({ code: '9', name: 'Devoluciones en ventas', account_type: 'revenue', nature: 'credit' } as any));
+    expect(prisma.chart_of_accounts.create.mock.calls[0][0].data.nature).toBe('credit');
   });
 });
 

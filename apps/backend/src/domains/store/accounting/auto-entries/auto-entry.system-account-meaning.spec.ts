@@ -2,6 +2,9 @@ import { matchesWhere } from '../../../../testing/prisma-where-matcher';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { AutoEntryService } from './auto-entry.service';
+import { getColombiaPucAccounts } from '../../../../common/services/data/colombia-puc.data';
+import { natureOfType } from '../../../../common/services/data/system-account-meanings.data';
+import { natureForAccount } from '../chart-of-accounts/dto/create-account.dto';
 
 /**
  * S4/S15 (odd/tasks/cuentas-contables-raiz.md; Rafael P1 = B).
@@ -336,5 +339,67 @@ describe('Significado de las cuentas del sistema al contabilizar (S4, P1 = B)', 
       lines: [lines[0], { account_code: '130505', description: 'CxC', debit_amount: 0, credit_amount: 40 }],
     });
     expect(t.postedCodes()[0]).toEqual({ code: '289590', debit: 40, credit: 0 });
+  });
+
+  /**
+   * r2 H1 — Como contador con un plan propio importado por CSV (mismos nombres
+   * que el PUC de Vendix, sin columna de naturaleza), quiero que la compra con
+   * IVA, la depreciación, la nota crédito y el descuento se contabilicen en su
+   * cuenta y no en «Partidas por Clasificar».
+   * Pasos: importar el plan en el asistente, registrar cada operación y ver en
+   * el libro diario la cuenta de su concepto, sin avisos en la bandeja.
+   */
+  describe('plan propio importado por CSV: las cuentas correctoras se usan (r2 H1)', () => {
+    const FLOWS: Array<[string, string]> = [
+      ['purchase.vat_recognized.iva_deductible', '240804'],
+      ['depreciation.monthly.accumulated_depreciation', '159210'],
+      ['credit_note.accepted.sales_returns', '417505'],
+      ['payment.received.sales_discount', '417510'],
+    ];
+    const puc = new Map(getColombiaPucAccounts().map((a) => [a.code, a]));
+
+    const planned = (code: string, id: number, nature: (a: any) => string) => {
+      const a = puc.get(code)!;
+      return acc(id, code, a.name, a.account_type, nature(a));
+    };
+
+    for (const [label, natureOf] of [
+      [
+        'naturaleza derivada al importar',
+        (a: any) => natureForAccount({ name: a.name, account_type: a.account_type, parent: puc.get(a.parent_code) }),
+      ],
+      ['naturaleza de su clase (plan importado antes o 2650)', (a: any) => natureOfType(a.account_type)],
+    ] as const) {
+      it.each(FLOWS)(`${label}: %s contabiliza en %s sin transitoria`, async (key, code) => {
+        expect(DEFAULT_ACCOUNT_MAPPINGS[key].code).toBe(code);
+        const t = build({ plan: [diversos, planned(code, 20, natureOf)] });
+        await t.post(key);
+        expect(t.postedCodes()[0]).toEqual({ code, debit: 400, credit: 0 });
+        expect(t.failures.recordSkip).not.toHaveBeenCalled();
+      });
+    }
+
+    it('la regla de correctoras no acepta una cuenta ajena: nombre distinto sigue yendo a la transitoria con su motivo', async () => {
+      const t = build({ plan: [diversos, acc(20, '240804', 'IVA por pagar tarifa general', 'liability', 'credit')] });
+      await t.post('purchase.vat_recognized.iva_deductible');
+      expect(t.postedCodes()[0]).toEqual({ code: '289590', debit: 400, credit: 0 });
+    });
+
+    it('naturaleza contraria en una cuenta que no es correctora: el aviso dice qué naturaleza falta', async () => {
+      const t = build({ plan: [diversos, acc(10, '510568', 'Aportes a EPS', 'expense', 'credit')] });
+      await t.post();
+      expect(t.postedCodes()[0]).toEqual({ code: '289590', debit: 400, credit: 0 });
+      expect(t.failures.recordSkip.mock.calls[0][0].detail).toContain(
+        'en tu plan, 510568 «Aportes a EPS» tiene naturaleza crédito; este concepto necesita una cuenta de naturaleza débito',
+      );
+    });
+
+    it('tipo distinto: el aviso dice qué tipo de cuenta falta', async () => {
+      const t = build({ plan: [diversos, acc(10, '510568', 'Aportes a EPS', 'liability', 'debit')] });
+      await t.post();
+      expect(t.failures.recordSkip.mock.calls[0][0].detail).toContain(
+        'en tu plan, 510568 «Aportes a EPS» es una cuenta de pasivo; este concepto necesita una cuenta de gasto o costo',
+      );
+    });
   });
 });

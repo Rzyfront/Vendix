@@ -257,7 +257,16 @@ export function matchMeaning(
   if (acc.account_type && acc.account_type !== meaning.account_type) {
     return { ok: false, reason: 'type' };
   }
-  if (acc.nature && acc.nature !== meaning.nature) {
+  // r2 H1 — a contra account of the catalog (240804 IVA descontable, 1592xx
+  // depreciación acumulada, 4175xx devoluciones…) labeled with the plain
+  // nature of its type is the same concept: plans imported by CSV, and many
+  // Decreto 2650 plans, carry the class nature on every subaccount. Name and
+  // type still have to match, so this never accepts a foreign account.
+  if (
+    acc.nature &&
+    acc.nature !== meaning.nature &&
+    !(isContraMeaning(meaning) && acc.nature === natureOfType(meaning.account_type))
+  ) {
     return { ok: false, reason: 'nature' };
   }
   // `name` is NOT NULL in chart_of_accounts: a row always carries it. Only a
@@ -270,6 +279,16 @@ export function matchMeaning(
     }
   }
   return { ok: true };
+}
+
+/** Plain PUC nature of an account type: assets and expenses/costs are debit. */
+export function natureOfType(type: string): 'debit' | 'credit' {
+  return type === 'asset' || type === 'expense' ? 'debit' : 'credit';
+}
+
+/** A contra (corrective) account: its nature is the opposite of its type's. */
+export function isContraMeaning(meaning: SystemAccountMeaning): boolean {
+  return meaning.nature !== natureOfType(meaning.account_type);
 }
 
 /** D2 for a system code: the account must mean what the catalog says. */
@@ -301,12 +320,34 @@ export function findEquivalentAccount<T extends MatchableAccount>(
   return candidates.length === 1 ? candidates[0] : null;
 }
 
-/** Plain-language reason, Spanish UI copy. */
+const TYPE_TEXT: Readonly<Record<string, string>> = {
+  asset: 'activo',
+  liability: 'pasivo',
+  equity: 'patrimonio',
+  revenue: 'ingreso',
+  expense: 'gasto o costo',
+};
+const NATURE_TEXT: Readonly<Record<string, string>> = {
+  debit: 'débito',
+  credit: 'crédito',
+};
+
+/**
+ * Plain-language reason, Spanish UI copy. `expected` = the meaning the account
+ * was judged against (defaults to the code's catalog entry); it lets type and
+ * nature mismatches say what to fix instead of «no corresponde» (r2 H1).
+ */
 export function meaningMismatchText(
   reason: MeaningMismatchReason,
   code: string,
-  account?: { name?: string | null } | null,
+  account?: {
+    name?: string | null;
+    account_type?: string | null;
+    nature?: string | null;
+  } | null,
+  expected?: SystemAccountMeaning | null,
 ): string {
+  const meaning = expected ?? SYSTEM_ACCOUNT_MEANINGS[code];
   switch (reason) {
     case 'missing':
       return `la cuenta ${code} no existe en tu plan de cuentas`;
@@ -316,10 +357,22 @@ export function meaningMismatchText(
       return `la cuenta ${code} es de agrupación (no recibe movimientos); se necesita una subcuenta auxiliar`;
     case 'unknown_code':
       return `la cuenta ${code} no tiene un significado del sistema que se pueda validar`;
-    case 'type':
-    case 'nature':
-    case 'name':
-    default:
-      return `en tu plan, ${code} es «${account?.name ?? '?'}»: no corresponde a este concepto`;
+    case 'type': {
+      const has = TYPE_TEXT[account?.account_type ?? ''];
+      const needs = meaning && TYPE_TEXT[meaning.account_type];
+      if (has && needs) {
+        return `en tu plan, ${code} «${account?.name ?? '?'}» es una cuenta de ${has}; este concepto necesita una cuenta de ${needs}`;
+      }
+      break;
+    }
+    case 'nature': {
+      const has = NATURE_TEXT[account?.nature ?? ''];
+      const needs = meaning && NATURE_TEXT[meaning.nature];
+      if (has && needs) {
+        return `en tu plan, ${code} «${account?.name ?? '?'}» tiene naturaleza ${has}; este concepto necesita una cuenta de naturaleza ${needs}`;
+      }
+      break;
+    }
   }
+  return `en tu plan, ${code} es «${account?.name ?? '?'}»: no corresponde a este concepto`;
 }

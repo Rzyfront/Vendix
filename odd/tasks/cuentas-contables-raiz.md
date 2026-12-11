@@ -170,7 +170,7 @@ Sin `account_code` propio (no aplican): centros de costo, conceptos de nómina (
 - **S10** (PEDIDO 4; r10 H2): carga inicial de inventario: 3705 se crea como padre en planes heredados (paso 1a, con su significado validado) y 370505 está en el catálogo.
 - **S11** (PEDIDO 3; r11 H5, H7): migración `20270310090000` corregida (padre no postable, `level + 1`, nombre del padre por catálogo, sin claves muertas) y sus VALUES verificados contra el catálogo por spec.
 - **S12** (PEDIDO 5; r11 H4): cuenta del activo por categoría de activo fijo en la baja.
-- **S13** (PEDIDO 3, 5): planes propios: la importación CSV del asistente funciona (naturaleza derivada del tipo, padre por código, valida jerarquía); `seed-default` con `force` solo crea faltantes y nunca reescribe nombre/tipo/naturaleza de cuentas existentes; editar el nombre/tipo/naturaleza de una cuenta usada por un mapeo devuelve el aviso de los conceptos afectados.
+- **S13** (PEDIDO 3, 5): planes propios: la importación CSV del asistente funciona (naturaleza por convención PUC —marca (CR)/(DB), nombre de correctora, padre del mismo tipo, clase— (r2 H1), padre por código, valida jerarquía); `seed-default` con `force` solo crea faltantes y nunca reescribe nombre/tipo/naturaleza de cuentas existentes; editar el nombre/tipo/naturaleza de una cuenta usada por un mapeo devuelve el aviso de los conceptos afectados.
 - **S14** (PEDIDO 2, 6, 8): documentación: AUDITORIA.md, skills `vendix-accounting-rules` y `vendix-auto-entries` (propiedad del catálogo y del resolvedor), cuerpo del PR, consulta de dry-run de solo lectura que cuenta, por entidad contable, los códigos del sistema que no coinciden.
 
 ## Tasks

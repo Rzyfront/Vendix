@@ -225,7 +225,8 @@ export class FiscalPucStepComponent implements FiscalWizardStepHost {
         // CSV / custom path: loop POST per row. Append ?store_id when
         // ORG_ADMIN so the org service routes the create correctly.
         // S13: parents before children (code order), nature derived by the
-        // backend from the type, and only leaves (no other row under them)
+        // backend (PUC convention: class, contra-account names and parent;
+        // r2 H1), and only leaves (no other row under them)
         // receive movements.
         const rows = [...(value.rows ?? [])].sort((a, b) =>
           a.code.localeCompare(b.code),

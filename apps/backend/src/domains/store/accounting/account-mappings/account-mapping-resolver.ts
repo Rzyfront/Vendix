@@ -147,7 +147,7 @@ export function decideMappingAccount<T extends MatchableAccount>(params: {
       account: equivalent,
       configured_code: code,
       reason,
-      reason_text: meaningMismatchText(reason, code, account),
+      reason_text: meaningMismatchText(reason, code, account, meaning),
     };
   }
   return {
@@ -155,7 +155,7 @@ export function decideMappingAccount<T extends MatchableAccount>(params: {
     account: null,
     configured_code: code,
     reason,
-    reason_text: meaningMismatchText(reason, code, account),
+    reason_text: meaningMismatchText(reason, code, account, meaning),
   };
 }
 
