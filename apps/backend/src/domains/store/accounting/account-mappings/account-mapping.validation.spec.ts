@@ -9,6 +9,7 @@ const ACCOUNTS = [
   { id: 1, code: '130505', name: 'Clientes nacionales', is_active: true, accepts_entries: true },
   { id: 2, code: '13', name: 'Deudores', is_active: true, accepts_entries: false },
   { id: 3, code: '130510', name: 'Clientes viejos', is_active: false, accepts_entries: true },
+  { id: 4, code: '413595', name: 'Otros ingresos', account_type: 'revenue', is_active: true, accepts_entries: true },
 ];
 
 function build() {
@@ -71,6 +72,20 @@ describe('AccountMappingService · validación previa del mapeo (QUI-1112)', () 
     expect(error.message).not.toMatch(/\b99\b/);
     expect(base.$transaction).not.toHaveBeenCalled();
     expect(base.accounting_account_mappings.create).not.toHaveBeenCalled();
+  });
+
+  /**
+   * r4 H3 — la regla de tipo (D6) es la misma función en tienda, organización
+   * y plataforma: un ingreso como cuenta por cobrar no se guarda.
+   */
+  it('r4 H3: cuenta de tipo contrario al concepto → 400 con el motivo de tipo', async () => {
+    const { service, base } = build();
+    const error: any = await service
+      .bulkUpsertMappings(1, [{ mapping_key: KEY, account_id: 4 }])
+      .catch((e) => e);
+    expect(error.getStatus()).toBe(400);
+    expect(error.message).toContain('413595 Otros ingresos es de tipo ingreso y este concepto necesita una cuenta de activo');
+    expect(base.$transaction).not.toHaveBeenCalled();
   });
 
   it('upsertMapping individual aplica la misma validación', async () => {

@@ -59,6 +59,29 @@ describe('Superadmin AccountMappingsService.setOverride · cuenta auxiliar activ
     );
   });
 
+  /**
+   * r4 H3 — Como superadmin, si elijo para el ingreso SaaS una cuenta de
+   * activo, no se guarda y veo el mismo motivo que en Mapeos de una tienda.
+   */
+  it('r4 H3: rechaza una cuenta de tipo contrario al concepto (activo para un ingreso)', async () => {
+    const { service, base } = build({
+      id: 11, code: '110505', name: 'Caja general', account_type: 'asset', is_active: true, accepts_entries: true,
+    });
+    const error: any = await service.setOverride(KEY, 11).catch((e) => e);
+    expect(error).toMatchObject({ errorCode: 'ACC_MAPPING_001' });
+    expect(error.message).toContain('es de tipo activo y este concepto necesita una cuenta de ingreso');
+    expect(base.accounting_account_mappings.create).not.toHaveBeenCalled();
+    expect(base.chart_of_accounts.findFirst.mock.calls[0][0].select).toMatchObject({ account_type: true });
+  });
+
+  it('r4 H3: guarda una auxiliar de ingreso para un concepto de ingreso', async () => {
+    const { service, base } = build({
+      id: 12, code: '415560', name: 'Actividades de informática', account_type: 'revenue', is_active: true, accepts_entries: true,
+    });
+    await service.setOverride(KEY, 12);
+    expect(base.accounting_account_mappings.create).toHaveBeenCalled();
+  });
+
   it('una cuenta que no está en el PUC de la plataforma sigue dando ACC_FIND_001', async () => {
     const { service } = build(null);
     await expect(service.setOverride(KEY, 10)).rejects.toMatchObject({

@@ -169,6 +169,24 @@ const ACCOUNT_TYPE_LABELS: Record<string, string> = {
   expense: 'gasto o costo',
 };
 
+/**
+ * D6 (r4 H3) — one rule for every Mapeos (store, organization, platform): the
+ * person may pick any name, but the account must be of the accounting type the
+ * concept expects. Returns the reason (without the concept) or null when it fits.
+ */
+export function mappingAccountTypeProblem(
+  mapping_key: string,
+  account: { code: string; name: string; account_type?: string | null },
+): string | null {
+  const expected = expectedMeaning(
+    mapping_key,
+    DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code ?? '',
+  );
+  if (!expected || !account.account_type) return null;
+  if (account.account_type === expected.account_type) return null;
+  return `la cuenta ${account.code} ${account.name} es de tipo ${ACCOUNT_TYPE_LABELS[account.account_type] ?? account.account_type} y este concepto necesita una cuenta de ${ACCOUNT_TYPE_LABELS[expected.account_type]}`;
+}
+
 /** «Evento · rol» label of a mapping key, as shown on Mapeos. */
 export function mappingConceptLabel(key: string): string {
   const def = DEFAULT_ACCOUNT_MAPPINGS[key];
@@ -1235,16 +1253,8 @@ export class AccountMappingService {
       } else {
         // D6 — the merchant may pick any name, but the account must be of the
         // accounting type the concept expects (revenue for a revenue concept…).
-        const expected = expectedMeaning(m.mapping_key, DEFAULT_ACCOUNT_MAPPINGS[m.mapping_key]?.code ?? '');
-        if (
-          expected &&
-          account.account_type &&
-          account.account_type !== expected.account_type
-        ) {
-          problems.push(
-            `«${concept}»: la cuenta ${account.code} ${account.name} es de tipo ${ACCOUNT_TYPE_LABELS[account.account_type] ?? account.account_type} y este concepto necesita una cuenta de ${ACCOUNT_TYPE_LABELS[expected.account_type]}`,
-          );
-        }
+        const type_problem = mappingAccountTypeProblem(m.mapping_key, account);
+        if (type_problem) problems.push(`«${concept}»: ${type_problem}`);
       }
     }
 

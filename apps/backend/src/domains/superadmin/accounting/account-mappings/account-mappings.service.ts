@@ -9,6 +9,7 @@ import {
   decisionStatus,
   mappingAccountStatus,
   MappingAccountStatus,
+  mappingAccountTypeProblem,
   PLAN_ACCOUNT_SELECT,
   toPlanAccountMap,
 } from '../../../store/accounting/account-mappings/account-mapping.service';
@@ -182,6 +183,7 @@ export class AccountMappingsService {
         id: true,
         code: true,
         name: true,
+        account_type: true,
         is_active: true,
         accepts_entries: true,
       },
@@ -207,6 +209,14 @@ export class AccountMappingsService {
       throw new VendixHttpException(
         ErrorCodes.ACC_MAPPING_001,
         `No se guardó el cambio. La cuenta ${account.code} ${account.name} es de agrupación y no acepta movimientos. Elige una cuenta auxiliar activa del plan de cuentas.`,
+      );
+    }
+    // r4 H3: same type rule (D6) as the store and organization Mapeos.
+    const type_problem = mappingAccountTypeProblem(mapping_key, account);
+    if (type_problem) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_MAPPING_001,
+        `No se guardó el cambio: ${type_problem}. Elige una cuenta auxiliar activa del plan de cuentas.`,
       );
     }
 
