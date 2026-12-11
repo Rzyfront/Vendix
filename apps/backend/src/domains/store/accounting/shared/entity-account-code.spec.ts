@@ -3,6 +3,7 @@ import {
   firstCategoryAccountCode,
   assertEntityAccountCode,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
+  FIXED_ASSET_COST_ACCOUNT_RULE,
   FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
   matchesEntityRule,
@@ -156,6 +157,20 @@ describe('entity account code (C4/C6)', () => {
     expect(matchesEntityRule('720505', EXPENSE_CATEGORY_ACCOUNT_RULE)).toBe(true);
     expect(matchesEntityRule('540505', EXPENSE_CATEGORY_ACCOUNT_RULE)).toBe(false);
     expect(matchesEntityRule('590505', EXPENSE_CATEGORY_ACCOUNT_RULE)).toBe(false);
+  });
+
+  /**
+   * r3 H10.3 — Como contador, al elegir la cuenta del costo de una categoría
+   * de activo fijo solo valen las de propiedades, planta y equipo (150–158):
+   * ninguna de 159 (depreciación, amortización y agotamiento acumulados,
+   * provisiones), que son cuentas crédito. Igual que el selector de la UI.
+   */
+  it('r3 H10.3: el costo del activo no acepta ninguna 159 (tampoco 1599 provisiones)', () => {
+    expect(matchesEntityRule('152805', FIXED_ASSET_COST_ACCOUNT_RULE)).toBe(true);
+    expect(matchesEntityRule('158805', FIXED_ASSET_COST_ACCOUNT_RULE)).toBe(true);
+    for (const code of ['159220', '159605', '159705', '159805', '159905']) {
+      expect(matchesEntityRule(code, FIXED_ASSET_COST_ACCOUNT_RULE)).toBe(false);
+    }
   });
 });
 

@@ -155,6 +155,13 @@ export class CategoryListComponent {
       defaultValue: '0',
     },
     {
+      // r3 H10.4: the revenue account chosen for the category, or the mapping.
+      key: 'account_code',
+      label: 'Cuenta de ingreso',
+      priority: 3,
+      defaultValue: 'Por defecto (mapeo)',
+    },
+    {
       key: 'state',
       label: 'Estado',
       priority: 1,
@@ -233,6 +240,12 @@ export class CategoryListComponent {
     badgeTransform: (val: string) => (val === 'active' ? 'Activo' : 'Inactivo'),
     detailKeys: [
       { key: 'product_count', label: 'Productos', icon: 'package' },
+      {
+        key: 'account_code',
+        label: 'Cuenta de ingreso',
+        icon: 'book-open',
+        transform: (value: string | null) => value || 'Por defecto (mapeo)',
+      },
       {
         key: 'is_featured',
         label: 'Destacada',

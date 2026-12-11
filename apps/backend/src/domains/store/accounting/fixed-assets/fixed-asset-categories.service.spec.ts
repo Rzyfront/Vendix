@@ -40,7 +40,7 @@ describe('FixedAssetCategoriesService · cuenta del activo (S12)', () => {
       .catch((e) => e);
     expect(error.errorCode).toBe('ACC_ENTITY_ACCOUNT_001');
     expect(error.getResponse().message).toBe(
-      'La categoría de activo fijo no se guardó: la cuenta 159220 (Equipo de oficina) no corresponde: debe ser una cuenta de propiedades, planta y equipo (15, sin 1592 ni 1597 depreciación acumulada).',
+      'La categoría de activo fijo no se guardó: la cuenta 159220 (Equipo de oficina) no corresponde: debe ser una cuenta de propiedades, planta y equipo (150 a 158; las 159 son depreciación, amortización, agotamiento acumulados y provisiones).',
     );
     expect(prisma.fixed_asset_categories.create).not.toHaveBeenCalled();
   });

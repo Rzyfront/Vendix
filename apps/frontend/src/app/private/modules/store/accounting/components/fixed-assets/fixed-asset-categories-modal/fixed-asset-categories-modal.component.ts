@@ -60,6 +60,19 @@ import {
                     <span>{{ cat.default_depreciation_method === 'straight_line' ? 'Línea Recta' : 'Saldo Decreciente' }}</span>
                     <span>Residual: {{ cat.default_salvage_percentage }}%</span>
                   </div>
+                  @if (cat.asset_account_code || cat.expense_account_code || cat.depreciation_account_code) {
+                    <div class="flex flex-wrap items-center gap-x-3 mt-0.5 text-xs text-text-secondary">
+                      @if (cat.asset_account_code) {
+                        <span>Activo: {{ cat.asset_account_code }}</span>
+                      }
+                      @if (cat.expense_account_code) {
+                        <span>Gasto: {{ cat.expense_account_code }}</span>
+                      }
+                      @if (cat.depreciation_account_code) {
+                        <span>Dep. acumulada: {{ cat.depreciation_account_code }}</span>
+                      }
+                    </div>
+                  }
                 </div>
                 <div class="flex items-center gap-1 ml-2">
                   <button (click)="editCategory(cat)"
@@ -132,7 +145,7 @@ import {
                   placeholder="Por defecto (mapeo)"
                   ariaLabel="Cuenta del activo de la categoría"
                   [allowedPrefixes]="assetCostPrefixes"
-                  helperText="Cuenta del activo (15xx). Sin ella se usa el mapeo por defecto de la baja"
+                  helperText="Subcuenta de propiedades, planta y equipo (150 a 158). Vacía: la baja usa el mapeo por defecto."
                 ></app-account-code-select>
 
                 <app-account-code-select
@@ -179,7 +192,7 @@ export class FixedAssetCategoriesModalComponent {
   /** Same rules as the backend (FIXED_ASSET_*_ACCOUNT_RULE). */
   readonly depreciationExpensePrefixes: readonly string[] = ['5160', '5165', '5260', '5265', '73'];
   readonly accumulatedDepreciationPrefixes: readonly string[] = ['1592', '1597'];
-  /** Auxiliaries of 15xx except 1592/1597 (accumulated depreciation). */
+  /** 150–158, the same range as FIXED_ASSET_COST_ACCOUNT_RULE (15 without any 159). */
   readonly assetCostPrefixes: readonly string[] = ['150', '151', '152', '153', '154', '155', '156', '157', '158'];
   readonly isOpen = input(false);
   readonly isOpenChange = output<boolean>();

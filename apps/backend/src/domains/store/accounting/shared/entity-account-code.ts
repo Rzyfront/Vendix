@@ -76,9 +76,12 @@ export const FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE: EntityAccountRule = {
 export const FIXED_ASSET_COST_ACCOUNT_RULE: EntityAccountRule = {
   entity_label: 'La categoría de activo fijo',
   allowed_prefixes: ['15'],
-  excluded_prefixes: ['1592', '1597'],
+  // r3 H10.3: all of 159 are credit adjustments (accumulated depreciation,
+  // amortisation and depletion, provisions): never the asset's cost. Same
+  // range (150–158) as the selector of the category modal.
+  excluded_prefixes: ['159'],
   allowed_label:
-    'una cuenta de propiedades, planta y equipo (15, sin 1592 ni 1597 depreciación acumulada)',
+    'una cuenta de propiedades, planta y equipo (150 a 158; las 159 son depreciación, amortización, agotamiento acumulados y provisiones)',
 };
 
 export const FIXED_ASSET_EXPENSE_ACCOUNT_RULE: EntityAccountRule = {
