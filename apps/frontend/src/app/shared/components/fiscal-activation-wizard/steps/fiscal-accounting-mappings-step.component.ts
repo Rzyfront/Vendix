@@ -415,12 +415,15 @@ export class FiscalAccountingMappingsStepComponent
   /** Line under each row: server state, or «Requiere tu elección» + reason. */
   readonly rowNotes = computed<Record<string, MappingRowNote>>(() => {
     const notes: Record<string, MappingRowNote> = {};
-    for (const row of this.loadedRows()) {
-      const line = row?.mapping_key ? mappingStatusLine(row) : null;
-      if (line) notes[row.mapping_key] = line;
-    }
     const loaded = this.initial()?.mappings ?? {};
     const current = this.currentMappings();
+    for (const row of this.loadedRows()) {
+      // r5 H7 — an account picked and not saved yet: «Cambio sin guardar».
+      const line = row?.mapping_key
+        ? mappingStatusLine(row, current[row.mapping_key])
+        : null;
+      if (line) notes[row.mapping_key] = line;
+    }
     for (const item of this.requiresChoice()) {
       // Once the person picks an account, the row is theirs: drop the note.
       if (Number(current[item.mapping_key]) !== Number(loaded[item.mapping_key])) continue;
@@ -701,8 +704,13 @@ export class FiscalAccountingMappingsStepComponent
     // C3: never freeze a grouping / inactive account as «configured».
     const pending = this.stillUnusable(form.getValue());
     if (pending.length > 0) {
+      // r5 H7 — name the concepts, so the person knows which rows to fix.
+      const labels = new Map(this.mappingKeys().map((k) => [k.key, k.label]));
+      const names = pending.map((key) => labels.get(key) ?? key);
+      const listed = names.slice(0, 5).join('; ');
+      const more = names.length > 5 ? ` y ${names.length - 5} más` : '';
       this.localError.set(
-        `${pending.length} concepto(s) apuntan a una cuenta de agrupación, inactiva o inexistente. ` +
+        `Estos conceptos apuntan a una cuenta de agrupación, inactiva o inexistente: ${listed}${more}. ` +
           'Elige una subcuenta auxiliar para cada uno (o aplica la propuesta) antes de continuar.',
       );
       this.submitting.set(false);

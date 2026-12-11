@@ -335,7 +335,10 @@ export class AccountMappingsComponent {
 
   /** The one line under the row: what the engine does with this concept. */
   statusLine(mapping: AccountMapping): MappingStatusLine | null {
-    return mappingStatusLine(mapping);
+    return mappingStatusLine(
+      mapping,
+      this.changed_mappings().get(mapping.mapping_key),
+    );
   }
 
   isGroupCollapsed(group_key: string): boolean {

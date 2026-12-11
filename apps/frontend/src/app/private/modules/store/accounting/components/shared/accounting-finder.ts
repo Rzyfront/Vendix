@@ -343,7 +343,28 @@ export interface MappingStatusLine {
  * The single line under each row: exactly what the posting engine does with
  * the concept (same decision the backend resolver returns).
  */
-export function mappingStatusLine(row: MappingLike): MappingStatusLine | null {
+/** r5 H7 — a row edited on screen but not saved yet: neutral, no verdict. */
+export const UNSAVED_MAPPING_LINE: MappingStatusLine = {
+  tone: 'info',
+  text: 'Cambio sin guardar: se aplicará al guardar',
+};
+
+/**
+ * The one line under a Mapeos row. `pending_account_id` = the account picked
+ * on screen and not saved yet: the server's verdict is about the saved
+ * account, so the row says it will apply on save instead of repeating it.
+ */
+export function mappingStatusLine(
+  row: MappingLike,
+  pending_account_id?: number | string | null,
+): MappingStatusLine | null {
+  if (
+    pending_account_id != null &&
+    pending_account_id !== '' &&
+    Number(pending_account_id) !== Number(row.account_id)
+  ) {
+    return UNSAVED_MAPPING_LINE;
+  }
   if (row.account_status === 'equivalent') {
     return {
       tone: 'info',

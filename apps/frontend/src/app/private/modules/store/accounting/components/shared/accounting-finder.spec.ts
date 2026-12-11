@@ -8,6 +8,7 @@ import {
   mappingRowState,
   mappingRowTone,
   mappingStatusLine,
+  UNSAVED_MAPPING_LINE,
   readSessionFilters,
   suspenseNoticeText,
   suspenseDestinationText,
@@ -186,6 +187,15 @@ describe('accounting-finder · mapeos', () => {
     expect(mappingRowState({ ...mismatch, account_id: null })).toBe('invalid');
     expect(mappingRowTone({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })).toBe('error');
     expect(mappingRowTone({ mapping_key: 'k', account_id: null })).toBe('warning');
+  });
+
+  it('r5 H7: cuenta elegida en pantalla y sin guardar → «Cambio sin guardar», no el veredicto viejo', () => {
+    const red = { mapping_key: 'k', account_code: '5195', account_id: 9, account_status: 'not_postable' as const };
+    expect(mappingStatusLine(red, 12)).toEqual(UNSAVED_MAPPING_LINE);
+    expect(UNSAVED_MAPPING_LINE.text).toBe('Cambio sin guardar: se aplicará al guardar');
+    // Same account as saved, or nothing picked: the server's line stays.
+    expect(mappingStatusLine(red, 9)).toEqual(mappingStatusLine(red));
+    expect(mappingStatusLine(red, null)?.tone).toBe('error');
   });
 
   it('ok: «Cuenta del sistema» o «Elegida por ti» según el origen', () => {
