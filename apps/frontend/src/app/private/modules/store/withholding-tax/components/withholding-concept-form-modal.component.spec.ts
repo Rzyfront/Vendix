@@ -68,6 +68,17 @@ describe('WithholdingConceptFormModalComponent · cuenta contable del concepto (
     expect(component.withholdingAccountPrefixes()).toEqual(['2368']);
   });
 
+  it('r5 H8: al cambiar el tipo se limpia la cuenta de otra rama y se conserva la de la misma', () => {
+    const { fixture, component } = setup();
+    openWith(fixture, null);
+    component.form.patchValue({ withholding_type: 'retefuente', account_code: '236525' });
+    component.form.controls.withholding_type.setValue('reteiva');
+    expect(component.form.controls.account_code.value).toBeNull();
+    component.form.patchValue({ account_code: '236705' });
+    component.form.controls.withholding_type.setValue('reteiva');
+    expect(component.form.controls.account_code.value).toBe('236705');
+  });
+
   it('crear con una subcuenta la envía; sin cuenta no envía el campo', () => {
     const { fixture, component, service } = setup();
     openWith(fixture, null);

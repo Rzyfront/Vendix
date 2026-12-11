@@ -50,6 +50,24 @@ interface ConceptFormControls {
   is_active: FormControl<boolean>;
 }
 
+/**
+ * Same branch the backend accepts for each type
+ * (`withholdingConceptAccountRule`): retefuente 2365, reteiva 2367,
+ * reteica 2368.
+ */
+export function withholdingAccountPrefixesFor(
+  type: string | null | undefined,
+): readonly string[] {
+  switch (type) {
+    case 'reteiva':
+      return ['2367'];
+    case 'reteica':
+      return ['2368'];
+    default:
+      return ['2365'];
+  }
+}
+
 @Component({
   selector: 'app-withholding-concept-form-modal',
   standalone: true,
@@ -253,18 +271,25 @@ export class WithholdingConceptFormModalComponent {
    * (`withholdingConceptAccountRule`): retefuente 2365, reteiva 2367,
    * reteica 2368.
    */
-  readonly withholdingAccountPrefixes = computed<readonly string[]>(() => {
-    switch (this.withholdingType()) {
-      case 'reteiva':
-        return ['2367'];
-      case 'reteica':
-        return ['2368'];
-      default:
-        return ['2365'];
-    }
-  });
+  readonly withholdingAccountPrefixes = computed<readonly string[]>(() =>
+    withholdingAccountPrefixesFor(this.withholdingType()),
+  );
 
   constructor() {
+    // r5 H8 — changing the type leaves no account of another branch behind
+    // (the backend would reject it on save): clear it, keep a matching one.
+    this.form.controls.withholding_type.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((type) => {
+        const account = this.form.controls.account_code.value;
+        if (
+          account &&
+          !withholdingAccountPrefixesFor(type).some((p) => account.startsWith(p))
+        ) {
+          this.form.controls.account_code.setValue(null);
+        }
+      });
+
     // Re-hydrate the form whenever the modal opens or the edited concept changes.
     effect(() => {
       const open = this.isOpen();
