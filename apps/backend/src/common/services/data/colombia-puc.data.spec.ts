@@ -206,7 +206,8 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
   it('the migration moves each old grouping default to the current default of its key', () => {
     // r11 H7: 4 unused settlement.paid.* keys left out. r1 H2: +15 former
     // system defaults on another grouping (FORMER_SYSTEM_DEFAULTS).
-    expect(moves.length).toBe(207);
+    // r3 H11: -4 removed payroll.approved.social_security[.cost_center] keys.
+    expect(moves.length).toBe(203);
     for (const move of moves) {
       expect(puc.get(move.old_code)?.accepts_entries).toBe(false);
       expect(DEFAULT_ACCOUNT_MAPPINGS[move.key]?.code).toBe(move.new_code);
@@ -330,16 +331,13 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
       (m) => Object.fromEntries([...m[1].matchAll(/\('(\d+)', '([^']+)'\)/g)].map((t) => [t[1], t[2]])),
     );
     expect(guards).toHaveLength(2);
-    expect(guards[1]).toEqual(guards[0]);
-    const guarded = Object.keys(guards[0]).sort();
-    expect(guarded).toEqual(
-      [
-        '135510', '135515', '135517', '236525', '237025', '237030', '237035', '251005', '425005',
-        '510568', '510569', '510570', '520568', '520569', '520570', '529505', '531010',
-        '720568', '720569', '720570',
-      ],
-    );
-    for (const code of guarded) expect(guards[0][code]).toBe(puc.get(code)!.name);
+    // r3 H5: each step guards ALL its destinations (pinned one by one in
+    // system-account-meanings.migration.spec.ts), so the two lists differ;
+    // the known 2650 clashes are guarded wherever they are a destination.
+    for (const guard of guards) {
+      for (const [code, name] of Object.entries(guard)) expect(name).toBe(puc.get(code)!.name);
+    }
+    expect(Object.keys(guards[0])).toEqual(expect.arrayContaining(['237025', '510569', '510570', '251005']));
 
     const norm = (col: string) =>
       `lower(translate(btrim(${col}), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))`;

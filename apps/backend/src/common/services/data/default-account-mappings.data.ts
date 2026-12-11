@@ -105,39 +105,25 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '510506',
     description: 'Gastos de Personal',
   },
-  'payroll.approved.social_security': {
-    // 5105 (Gastos de Personal), NO 5110 (Honorarios). Los aportes patronales
-    // de seguridad social son gasto de personal; 5110 es "Honorarios" —
-    // clasificación errónea (Decreto 2650). Alineado con el seed espejo.
-    code: '510568',
-    description: 'Seguridad Social',
-  },
+  // r3 H11: the aggregate `payroll.approved.social_security[.cost_center]`
+  // keys were removed: no handler posts them (each contribution has its own
+  // key: health_employer, pension_employer, arl_expense…); a single aggregate
+  // on 510568 «Aportes a EPS» would have posted every contribution as EPS.
+  // Their rows stay in the table, unread.
   // Cost center: Administrative
   'payroll.approved.payroll_expense.administrative': {
     code: '510506',
     description: 'Gastos de Personal (Administrativo)',
-  },
-  'payroll.approved.social_security.administrative': {
-    code: '510568',
-    description: 'Seguridad Social (Administrativo)',
   },
   // Cost center: Operational (Mano de Obra Directa - Costo)
   'payroll.approved.payroll_expense.operational': {
     code: '720505',
     description: 'Mano de Obra Directa (Operacional)',
   },
-  'payroll.approved.social_security.operational': {
-    code: '720568',
-    description: 'Seguridad Social M.O.D. (Operacional)',
-  },
   // Cost center: Sales (Gastos de Personal - Ventas)
   'payroll.approved.payroll_expense.sales': {
     code: '520506',
     description: 'Gastos de Personal (Ventas)',
-  },
-  'payroll.approved.social_security.sales': {
-    code: '520568',
-    description: 'Seguridad Social (Ventas)',
   },
   'payroll.approved.salaries_payable': {
     code: '250505',

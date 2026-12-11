@@ -367,7 +367,7 @@ describe('AccountMappingsComponent — estado de cada fila según el motor (P1 =
     { mapping_key: 'invoice.validated.accounts_receivable', account_code: '130505', account_id: 1, description: 'Clientes nacionales', source: 'default', origin: 'system', account_status: 'ok', is_system_default: true },
     { mapping_key: 'invoice.validated.revenue', account_code: '413505', account_id: 2, description: 'Venta de mercancías', source: 'store', origin: 'user', account_status: 'ok' },
     { mapping_key: 'payroll.approved.health_payable', account_code: '237005', account_id: 3, description: 'Aportes a EPS', source: 'default', origin: 'system', account_status: 'equivalent', effective_account_code: '237006', effective_account_name: 'Aportes a EPS' },
-    { mapping_key: 'payroll.approved.social_security', account_code: '510568', account_id: 4, description: 'Aportes ARP', source: 'default', origin: 'system', account_status: 'meaning_mismatch', plan_account_name: 'Aportes ARP', reason_text: 'En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.' },
+    { mapping_key: 'payroll.approved.health_employer', account_code: '510568', account_id: 4, description: 'Aportes ARP', source: 'default', origin: 'system', account_status: 'meaning_mismatch', plan_account_name: 'Aportes ARP', reason_text: 'En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.' },
     { mapping_key: 'payroll.approved.salaries_payable', account_code: '2505', account_id: 5, description: 'Salarios por pagar', source: 'default', origin: 'system', account_status: 'not_postable' },
   ];
   const catalog = mappings.map((m) => ({ key: m.mapping_key, label: `Flujo · ${m.mapping_key}`, description: m.mapping_key }));
