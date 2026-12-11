@@ -77,6 +77,8 @@ describe('ChartOfAccountsService · importación CSV del PUC (S13)', () => {
       build([group]).service.create({ code: '120505', name: 'C', account_type: 'asset', parent_code: '1105' } as any),
     ).catch((e) => e);
     expect(prefix.getResponse().message).toContain('el código de una subcuenta empieza por el de su cuenta padre');
+    // r8 H16: a validation error of the parent is 400, not «not found» (404).
+    expect(prefix.getStatus()).toBe(400);
 
     const postable: any = await run(() =>
       build([{ ...group, code: '110505', name: 'Caja general', accepts_entries: true }]).service.create(
@@ -86,6 +88,7 @@ describe('ChartOfAccountsService · importación CSV del PUC (S13)', () => {
     expect(postable.getResponse().message).toBe(
       'La cuenta padre 110505 (Caja general) recibe movimientos: una cuenta auxiliar no puede tener subcuentas.',
     );
+    expect(postable.getStatus()).toBe(400);
   });
 });
 

@@ -290,7 +290,7 @@ export class ChartOfAccountsService {
       const parent_code = create_dto.parent_code.trim();
       if (!create_dto.code.startsWith(parent_code) || create_dto.code === parent_code) {
         throw new VendixHttpException(
-          ErrorCodes.ACC_FIND_001,
+          ErrorCodes.ACC_VALIDATE_001,
           `La cuenta ${create_dto.code} no puede estar bajo ${parent_code}: el código de una subcuenta empieza por el de su cuenta padre.`,
         );
       }
@@ -305,7 +305,7 @@ export class ChartOfAccountsService {
       }
       if (parent.accepts_entries) {
         throw new VendixHttpException(
-          ErrorCodes.ACC_FIND_001,
+          ErrorCodes.ACC_VALIDATE_001,
           `La cuenta padre ${parent_code} (${parent.name}) recibe movimientos: una cuenta auxiliar no puede tener subcuentas.`,
         );
       }
