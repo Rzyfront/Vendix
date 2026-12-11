@@ -17,8 +17,11 @@
 --      their key, an industry preset of that key (wizard proposal) or the old
 --      4-digit grouping default (left(default, 4)): the seed of every deploy
 --      and the setup wizard wrote those codes, the merchant did not choose
---      them. The engine validates them by meaning (equivalent or suspense,
---      never a foreign account). Every other row stays 'user' (respected).
+--      them; also the codes the system used as default in earlier versions
+--      (FORMER_SYSTEM_DEFAULTS, review r1 H2, e.g. 5110 Honorarios for
+--      payroll contributions). The engine validates them by meaning
+--      (equivalent or suspense, never a foreign account). Every other row
+--      stays 'user' (respected).
 --      Runs only when the column did not exist yet, so a re-run never turns a
 --      later explicit choice of the merchant back into 'system'.
 --      Expected: up to one row per organization/store and mapping key.
@@ -359,15 +362,55 @@ BEGIN
     ('withholding.suffered.retefuente_receivable', '135510'),
     ('withholding.suffered.reteica_receivable', '135517'),
     ('withholding.suffered.reteiva_receivable', '135515')
+    ), former_codes(mapping_key, code) AS (
+      -- r1 H2: codes the system used as default in earlier versions
+      -- (FORMER_SYSTEM_DEFAULTS): written by the seed, not by the merchant.
+      VALUES
+    ('cash_register.movement.other', '2805'),
+    ('cash_register.movement.other', '280505'),
+    ('commission.calculated.expense', '520518'),
+    ('commission.calculated.expense', '5295'),
+    ('depreciation.monthly.depreciation_expense', '5199'),
+    ('disposal.fixed_asset.gain', '4245'),
+    ('intercompany_transfer.received.payable', '2355'),
+    ('intercompany_transfer.shipped.receivable', '1365'),
+    ('inventory.initial_load.equity', '3105'),
+    ('inventory.initial_load.equity', '310505'),
+    ('payroll.approved.advance_deduction', '1450'),
+    ('payroll.approved.advance_deduction', '145005'),
+    ('payroll.approved.arl_expense', '5110'),
+    ('payroll.approved.compensation_fund_expense', '5110'),
+    ('payroll.approved.health_employer', '5110'),
+    ('payroll.approved.icbf_expense', '5110'),
+    ('payroll.approved.pension_employer', '5110'),
+    ('payroll.approved.provision_bonus', '5205'),
+    ('payroll.approved.provision_severance', '5205'),
+    ('payroll.approved.provision_severance_interest', '5205'),
+    ('payroll.approved.provision_vacation', '5205'),
+    ('payroll.approved.reimbursable_receivable', '1355'),
+    ('payroll.approved.sena_expense', '5110'),
+    ('refund.completed.store_credit', '2335'),
+    ('saas_bad_debt.expense', '5295'),
+    ('settlement.approved.bonus', '2620'),
+    ('settlement.approved.severance', '2610'),
+    ('settlement.approved.severance_interest', '2615'),
+    ('settlement.approved.vacation', '2625'),
+    ('withholding.late_absorbed.expense', '5315')
     )
     UPDATE accounting_account_mappings m
     SET origin = 'system'
     FROM chart_of_accounts c
     WHERE c.id = m.account_id
-      AND EXISTS (
-        SELECT 1 FROM system_codes s
-        WHERE s.mapping_key = m.mapping_key
-          AND (c.code = s.code OR c.code = left(s.code, 4))
+      AND (
+        EXISTS (
+          SELECT 1 FROM system_codes s
+          WHERE s.mapping_key = m.mapping_key
+            AND (c.code = s.code OR c.code = left(s.code, 4))
+        )
+        OR EXISTS (
+          SELECT 1 FROM former_codes f
+          WHERE f.mapping_key = m.mapping_key AND c.code = f.code
+        )
       );
   END IF;
 END $$;

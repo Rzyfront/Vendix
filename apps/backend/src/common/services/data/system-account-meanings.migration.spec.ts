@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { getColombiaPucAccounts } from './colombia-puc.data';
-import { DEFAULT_ACCOUNT_MAPPINGS } from './default-account-mappings.data';
+import { DEFAULT_ACCOUNT_MAPPINGS, FORMER_SYSTEM_DEFAULTS } from './default-account-mappings.data';
 import {
   COST_OF_SALES_KEYS,
   INDUSTRY_ACCOUNT_PRESETS,
@@ -23,7 +23,7 @@ describe('migrations pinned to the meaning catalog', () => {
 
   it('S5: origin backfill marks as system exactly the defaults and presets of each key', () => {
     const sql = read('20270312090000_account_mapping_origin');
-    const block = sql.slice(sql.indexOf('system_codes(mapping_key, code)'), sql.indexOf('UPDATE accounting_account_mappings'));
+    const block = sql.slice(sql.indexOf('system_codes(mapping_key, code)'), sql.indexOf('former_codes(mapping_key, code)'));
     const pairs = [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => `${m[1]}=${m[2]}`).sort();
     const expected = new Set<string>();
     for (const [key, def] of Object.entries(DEFAULT_ACCOUNT_MAPPINGS)) {
@@ -44,6 +44,48 @@ describe('migrations pinned to the meaning catalog', () => {
       .join('\n');
     expect(statements).not.toMatch(/\b(DELETE|TRUNCATE|DROP)\b/i);
     expect(statements).not.toMatch(/accounting_entr(y|ies)/i);
+  });
+
+  it('r1 H2: el paso 3 solo mueve al default de la propia clave, nunca a una subcuenta elegida por número', () => {
+    const sql = read('20270310090000_account_mapping_defaults_to_auxiliaries');
+    const step3 = sql.slice(sql.indexOf('-- 3. Mappings customised to another grouping account'));
+    const statements = step3
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+    expect(statements).not.toMatch(/parent_leaf/);
+    expect(statements).not.toMatch(/\|\|\s*'\d{2}'/);
+    expect(statements).toMatch(/AND leaf\.code = kd\.code\s+WHERE cur\.accepts_entries = FALSE/);
+    // Cada destino del paso 3 es el default de su clave, que el backfill de
+    // origin marca 'system' (el motor valida su significado).
+    const block = statements.slice(statements.indexOf('key_default(mapping_key, code)'), statements.indexOf('name_guard'));
+    const pairs = [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)];
+    expect(pairs.length).toBeGreaterThan(0);
+    for (const [, key, code] of pairs) {
+      expect(DEFAULT_ACCOUNT_MAPPINGS[key]?.code).toBe(code);
+    }
+  });
+
+  it('r1 H2: los defaults históricos del sistema se marcan system y los de agrupación se mueven al default actual', () => {
+    const pairsOf = (text: string) =>
+      [...text.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'(?:, '(\d+)')?\)/g)].map((m) => m.slice(1).filter(Boolean).join('='));
+    const origin = read('20270312090000_account_mapping_origin');
+    const former = origin.slice(origin.indexOf('former_codes(mapping_key, code)'), origin.indexOf('UPDATE accounting_account_mappings'));
+    expect(pairsOf(former).sort()).toEqual(FORMER_SYSTEM_DEFAULTS.map(([k, c]) => `${k}=${c}`).sort());
+    expect(origin).toMatch(/f\.mapping_key = m\.mapping_key AND c\.code = f\.code/);
+
+    const defaults = read('20270310090000_account_mapping_defaults_to_auxiliaries');
+    const moves = defaults.slice(defaults.indexOf('moves(mapping_key, old_code, new_code)'), defaults.indexOf('-- 3. Mappings customised'));
+    const movePairs = new Set(pairsOf(moves));
+    for (const [key, code] of FORMER_SYSTEM_DEFAULTS) {
+      expect(DEFAULT_ACCOUNT_MAPPINGS[key]).toBeDefined();
+      expect(DEFAULT_ACCOUNT_MAPPINGS[key].code).not.toBe(code);
+      if (code.length === 4) {
+        expect(movePairs.has(`${key}=${code}=${DEFAULT_ACCOUNT_MAPPINGS[key].code}`)).toBe(true);
+      }
+    }
+    // Ejemplo de la revisión: aportes patronales en 5110 «Honorarios».
+    expect(movePairs.has('payroll.approved.health_employer=5110=510568')).toBe(true);
   });
 
   it('S15: the migration creates the catalog suspense account under 2895 Diversos', () => {

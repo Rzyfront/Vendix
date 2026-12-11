@@ -204,8 +204,9 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
   });
 
   it('the migration moves each old grouping default to the current default of its key', () => {
-    // r11 H7: 4 unused settlement.paid.* keys left out.
-    expect(moves.length).toBe(192);
+    // r11 H7: 4 unused settlement.paid.* keys left out. r1 H2: +15 former
+    // system defaults on another grouping (FORMER_SYSTEM_DEFAULTS).
+    expect(moves.length).toBe(207);
     for (const move of moves) {
       expect(puc.get(move.old_code)?.accepts_entries).toBe(false);
       expect(DEFAULT_ACCOUNT_MAPPINGS[move.key]?.code).toBe(move.new_code);
@@ -283,7 +284,7 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
   it('step 3 prefers the current default of the key (same grouping) and mirrors the defaults', () => {
     const block = sql.slice(
       sql.indexOf('WITH key_default'),
-      sql.indexOf('parent_leaf(parent_code'),
+      sql.indexOf('name_guard(code, name)', sql.indexOf('WITH key_default')),
     );
     const key_default = Object.fromEntries(
       [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => [m[1], m[2]]),
@@ -295,7 +296,7 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     );
     // e.g. ReteICA sufrida customised to grouping 1355 -> 135517, not 135510.
     expect(key_default['withholding.suffered.reteica_receivable']).toBe('135517');
-    expect(sql).toMatch(/WHEN leaf\.code = kd\.code THEN 0/);
+    expect(sql).toMatch(/AND leaf\.code = kd\.code\s+WHERE cur\.accepts_entries = FALSE/);
   });
 
   it('r3 H1: receivables and advances never default to group 14 (Inventarios)', () => {
@@ -316,10 +317,9 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     expect(sql).not.toMatch(/'145005'/);
   });
 
-  it('r3 H7: step 3 prefers the "XX95 otros" child over a specific auxiliary', () => {
-    expect(sql).toMatch(/WHEN leaf\.code = kd\.code THEN 0/);
-    expect(sql).toMatch(/WHEN leaf\.code = cur\.code \|\| '95' THEN 1/);
-    expect(sql).toMatch(/WHEN leaf\.code = pl\.leaf_code THEN 2/);
+  it('r1 H2 (sustituye a r3 H7): step 3 never picks «XX95», a canonical leaf or «XX05» by number', () => {
+    expect(sql).not.toMatch(/parent_leaf/);
+    expect(sql).not.toMatch(/cur\.code \|\| '\d{2}'/);
   });
 
   it('r8 H2: steps 2 and 3 never move a mapping to a code the chart names differently (Decreto 2650)', () => {

@@ -1185,3 +1185,47 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
 // The meaning of every system code (name/type/nature) and the single matching
 // rule live in `system-account-meanings.data.ts` (D1/D2): this file only says
 // WHICH code each concept uses by default.
+
+/**
+ * r1 H2 — codes the SYSTEM used as default of a key in earlier versions (taken
+ * from the git history of this file and of `account-mapping.service.ts`; the
+ * comment is the last commit where it was still the default). Rows still on
+ * one of them were written by the seed, not chosen by the merchant: the defaults migration
+ * moves the grouping ones to the current default of the key, and the origin
+ * backfill marks all of them 'system' so the engine validates their meaning.
+ * The old grouping parent of the current default (`left(code, 4)`) is
+ * implicit and not listed. Pinned to the SQL by
+ * `system-account-meanings.migration.spec.ts`.
+ */
+export const FORMER_SYSTEM_DEFAULTS: ReadonlyArray<readonly [mapping_key: string, code: string]> = [
+  ['cash_register.movement.other', '2805'], // 0c99920e54
+  ['cash_register.movement.other', '280505'], // b4773c55d2
+  ['commission.calculated.expense', '520518'], // 674022d2e4
+  ['commission.calculated.expense', '5295'], // 0c99920e54
+  ['depreciation.monthly.depreciation_expense', '5199'], // 0c99920e54
+  ['disposal.fixed_asset.gain', '4245'], // 0c99920e54
+  ['intercompany_transfer.received.payable', '2355'], // 0c99920e54
+  ['intercompany_transfer.shipped.receivable', '1365'], // 0c99920e54
+  ['inventory.initial_load.equity', '3105'], // 0c99920e54
+  ['inventory.initial_load.equity', '310505'], // b4773c55d2
+  ['payroll.approved.advance_deduction', '1450'], // 0c99920e54
+  ['payroll.approved.advance_deduction', '145005'], // 793ef966fd
+  ['payroll.approved.arl_expense', '5110'], // 44b76b3102
+  ['payroll.approved.compensation_fund_expense', '5110'], // 44b76b3102
+  ['payroll.approved.health_employer', '5110'], // 44b76b3102
+  ['payroll.approved.icbf_expense', '5110'], // 44b76b3102
+  ['payroll.approved.pension_employer', '5110'], // 44b76b3102
+  ['payroll.approved.provision_bonus', '5205'], // 44b76b3102
+  ['payroll.approved.provision_severance', '5205'], // 44b76b3102
+  ['payroll.approved.provision_severance_interest', '5205'], // 44b76b3102
+  ['payroll.approved.provision_vacation', '5205'], // 44b76b3102
+  ['payroll.approved.reimbursable_receivable', '1355'], // 0c99920e54
+  ['payroll.approved.sena_expense', '5110'], // 44b76b3102
+  ['refund.completed.store_credit', '2335'], // b3868812b9
+  ['saas_bad_debt.expense', '5295'], // 0c99920e54
+  ['settlement.approved.bonus', '2620'], // 0c866fb716
+  ['settlement.approved.severance', '2610'], // 0c866fb716
+  ['settlement.approved.severance_interest', '2615'], // 0c866fb716
+  ['settlement.approved.vacation', '2625'], // 0c866fb716
+  ['withholding.late_absorbed.expense', '5315'], // 0c99920e54
+];

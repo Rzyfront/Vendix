@@ -11,7 +11,8 @@
 --   1. chart_of_accounts: per accounting entity, create the auxiliary accounts
 --      (6 digits, accepts_entries = TRUE) that the new defaults point to when
 --      the entity has the parent account but not the auxiliary
---      (73 candidate codes, plus the parents 1320, 37 and 3705). Entities
+--      (82 candidate codes, plus the parents 1320, 37 and 3705; r1 H2 added
+--      the payroll auxiliaries of 5105 the former defaults 5110/5205 move to). Entities
 --      with the full current PUC get only the 15 new codes
 --      (1320, 132005, 136595, 138095, 233520, 238030, 412095, 510560, 510595, 520575,
 --      520578, 612095, 720572, 720575, 720578) when their parent exists.
@@ -21,18 +22,25 @@
 --   2. accounting_account_mappings (org rows and store overrides): a row whose
 --      account is the OLD grouping default of its own mapping key (e.g.
 --      expense.approved.expense -> 5195) moves to the new auxiliary default
---      of that key in the same accounting entity (5195 -> 519595).
+--      of that key in the same accounting entity (5195 -> 519595). Review r1
+--      H2: the same for the grouping codes the system used as default in
+--      earlier versions (FORMER_SYSTEM_DEFAULTS, e.g. payroll contributions on
+--      5110 Honorarios -> 510568), which the seed wrote, not the merchant.
 --      Up to 196 keys per organization/store; rows already on an auxiliary
 --      account, or customised to another postable account, are untouched.
 --   3. accounting_account_mappings customised by the merchant to ANOTHER
---      grouping account (still unusable for movements) move, within that same
---      parent (same parent = same intent), to the current default of their
---      own key when it hangs from it (e.g. ReteICA on 1355 -> 135517), else
---      to its existing "XX95 otros" child (conservative: it does not pick a
---      specific concept the merchant did not choose, e.g. 5105 -> 510595, not
---      510506 Sueldos), else to the canonical auxiliary of the parent (e.g.
---      1110 -> 111005), else to its existing "XX05" child. If the entity has
---      no postable child the row is left as is (the Mapeos screen flags it).
+--      grouping account (still unusable for movements) move ONLY to the
+--      current default of their own key when it hangs from that same grouping
+--      (e.g. ReteICA on 1355 -> 135517). That code is the system default of
+--      the key, so the origin backfill (20270312090000) marks the row
+--      'system' and the engine validates its meaning (equivalent or suspense
+--      account with notice, never a foreign account). Any other row is left
+--      as is (review r1 H2): picking a subaccount by number («XX95», the
+--      canonical auxiliary or any «XX05») would assign a concept nobody chose
+--      without validating its meaning. Those rows keep origin 'user' on a
+--      grouping account: Mapeos shows them in red with the reason and the
+--      engine posts them to «Partidas por Clasificar» with a notice until the
+--      merchant picks the subaccount (Rafael P1 = B).
 --   Rows without accounting entity (organization rows, accounting_entity_id
 --   IS NULL) are covered too, as in 20260719170000_seed_puc_133005: steps 1a/1b
 --   create the auxiliary under the null-entity parent when missing, and steps
@@ -196,7 +204,16 @@ FROM (VALUES
   ('510506', 'Sueldos', 'expense', 'debit', '5105'),
   ('510527', 'Auxilio de Transporte', 'expense', 'debit', '5105'),
   ('510560', 'Indemnizaciones Laborales', 'expense', 'debit', '5105'),
+  ('510530', 'Cesantías', 'expense', 'debit', '5105'),
+  ('510533', 'Intereses sobre Cesantías', 'expense', 'debit', '5105'),
+  ('510536', 'Prima de Servicios', 'expense', 'debit', '5105'),
+  ('510539', 'Vacaciones', 'expense', 'debit', '5105'),
   ('510568', 'Aportes a EPS', 'expense', 'debit', '5105'),
+  ('510569', 'Aportes a Pensión', 'expense', 'debit', '5105'),
+  ('510570', 'Aportes a ARL', 'expense', 'debit', '5105'),
+  ('510572', 'Aportes a Caja de Compensación', 'expense', 'debit', '5105'),
+  ('510575', 'Aportes ICBF', 'expense', 'debit', '5105'),
+  ('510578', 'Aportes SENA', 'expense', 'debit', '5105'),
   ('510595', 'Otros Gastos de Personal', 'expense', 'debit', '5105'),
   ('513520', 'Procesamiento Electrónico de Datos', 'expense', 'debit', '5135'),
   ('513595', 'Otros Servicios', 'expense', 'debit', '5135'),
@@ -491,7 +508,23 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('payroll.approved.icbf_expense.operational', '7205', '720575'),
     ('payroll.approved.payroll_expense.operational', '7205', '720505'),
     ('payroll.approved.sena_expense.operational', '7205', '720578'),
-    ('payroll.approved.social_security.operational', '7205', '720568')
+    ('payroll.approved.social_security.operational', '7205', '720568'),
+    -- r1 H2: former system defaults on another grouping (FORMER_SYSTEM_DEFAULTS)
+    ('payroll.approved.arl_expense', '5110', '510570'),
+    ('payroll.approved.compensation_fund_expense', '5110', '510572'),
+    ('payroll.approved.health_employer', '5110', '510568'),
+    ('payroll.approved.icbf_expense', '5110', '510575'),
+    ('payroll.approved.pension_employer', '5110', '510569'),
+    ('payroll.approved.provision_bonus', '5205', '510536'),
+    ('payroll.approved.provision_severance', '5205', '510530'),
+    ('payroll.approved.provision_severance_interest', '5205', '510533'),
+    ('payroll.approved.provision_vacation', '5205', '510539'),
+    ('payroll.approved.sena_expense', '5110', '510578'),
+    ('refund.completed.store_credit', '2335', '280505'),
+    ('settlement.approved.bonus', '2620', '252005'),
+    ('settlement.approved.severance', '2610', '251005'),
+    ('settlement.approved.severance_interest', '2615', '251505'),
+    ('settlement.approved.vacation', '2625', '252505')
 ), name_guard(code, name) AS (
   VALUES
     ('135510', 'Retención en la Fuente a Favor'),
@@ -539,11 +572,10 @@ SET account_id = t.leaf_id, updated_at = CURRENT_TIMESTAMP
 FROM targets t
 WHERE m.id = t.mapping_id;
 
--- 3. Mappings customised to another grouping account: first the CURRENT
+-- 3. Mappings customised to another grouping account: ONLY to the CURRENT
 --    default of the mapping's own key when it hangs from that same grouping
---    (e.g. a ReteICA key customised to 1355 -> its own default 135517, not the
---    generic 135510), else its existing "XX95 otros" child, else the canonical
---    auxiliary of the parent, else its existing XX05 child.
+--    (e.g. a ReteICA key customised to 1355 -> its own default 135517). No
+--    subaccount is picked by number (review r1 H2): other rows stay put.
 WITH key_default(mapping_key, code) AS (
   VALUES
     ('ap.payment.accounts_payable', '220505'),
@@ -801,50 +833,6 @@ WITH key_default(mapping_key, code) AS (
     ('withholding.suffered.retefuente_receivable', '135510'),
     ('withholding.suffered.reteica_receivable', '135517'),
     ('withholding.suffered.reteiva_receivable', '135515')
-), parent_leaf(parent_code, leaf_code) AS (
-  VALUES
-    ('1105', '110505'),
-    ('1110', '111005'),
-    ('1305', '130505'),
-    ('1355', '135510'),
-    ('1365', '136595'),
-    ('1435', '143505'),
-    ('1520', '152005'),
-    ('1592', '159210'),
-    ('2205', '220505'),
-    ('2335', '233520'),
-    ('2355', '235505'),
-    ('2365', '236570'),
-    ('2370', '237005'),
-    ('2380', '238005'),
-    ('2408', '240802'),
-    ('2412', '241205'),
-    ('2436', '243605'),
-    ('2505', '250505'),
-    ('2510', '251005'),
-    ('2515', '251505'),
-    ('2520', '252005'),
-    ('2525', '252505'),
-    ('2610', '261005'),
-    ('2615', '261505'),
-    ('2620', '262005'),
-    ('2625', '262505'),
-    ('2805', '280505'),
-    ('3105', '310505'),
-    ('4135', '413505'),
-    ('4175', '417505'),
-    ('4245', '424505'),
-    ('4295', '429505'),
-    ('5105', '510506'),
-    ('5135', '513595'),
-    ('5195', '519595'),
-    ('5199', '519910'),
-    ('5205', '520506'),
-    ('5295', '529595'),
-    ('5310', '531010'),
-    ('5315', '531520'),
-    ('6135', '613505'),
-    ('7205', '720505')
 ), name_guard(code, name) AS (
   VALUES
     ('135510', 'Retención en la Fuente a Favor'),
@@ -868,27 +856,17 @@ WITH key_default(mapping_key, code) AS (
     ('720569', 'Aportes a Pensión'),
     ('720570', 'Aportes a ARL')
 ), candidates AS (
-  SELECT m.id AS mapping_id, leaf.id AS leaf_id,
-         CASE
-           WHEN leaf.code = kd.code THEN 0
-           WHEN leaf.code = cur.code || '95' THEN 1
-           WHEN leaf.code = pl.leaf_code THEN 2
-           ELSE 3
-         END AS rank
+  SELECT m.id AS mapping_id, leaf.id AS leaf_id
   FROM accounting_account_mappings m
   JOIN chart_of_accounts cur ON cur.id = m.account_id
-  LEFT JOIN parent_leaf pl ON pl.parent_code = cur.code
-  LEFT JOIN key_default kd ON kd.mapping_key = m.mapping_key
+  JOIN key_default kd ON kd.mapping_key = m.mapping_key
   JOIN chart_of_accounts leaf
     ON leaf.organization_id = cur.organization_id
    AND leaf.accounting_entity_id IS NOT DISTINCT FROM cur.accounting_entity_id
    AND leaf.parent_id = cur.id
    AND leaf.is_active = TRUE
    AND leaf.accepts_entries = TRUE
-   AND (leaf.code = kd.code
-        OR leaf.code = pl.leaf_code
-        OR leaf.code = cur.code || '95'
-        OR leaf.code = cur.code || '05')
+   AND leaf.code = kd.code
   WHERE cur.accepts_entries = FALSE
     AND NOT EXISTS (
       SELECT 1 FROM name_guard g
@@ -910,7 +888,7 @@ WITH key_default(mapping_key, code) AS (
 ), targets AS (
   SELECT DISTINCT ON (mapping_id) mapping_id, leaf_id
   FROM candidates
-  ORDER BY mapping_id, rank, leaf_id
+  ORDER BY mapping_id, leaf_id
 )
 UPDATE accounting_account_mappings m
 SET account_id = t.leaf_id, updated_at = CURRENT_TIMESTAMP
