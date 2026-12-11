@@ -139,20 +139,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '236505',
     description: 'Retención en la Fuente - Laboral',
   },
-  'payroll.paid.salaries_payable': {
-    code: '250505',
-    description: 'Salarios por Pagar',
-  },
-  // Drenaje de aportes al pagar la nómina: 2370 (EPS/ARL/SENA/ICBF/CCF) y 2380
-  // (pensión). Débitos del asiento de pago contra banco.
-  'payroll.paid.health_social_payable': {
-    code: '237005',
-    description: 'Aportes EPS/Parafiscales por Pagar',
-  },
-  'payroll.paid.pension_social_payable': {
-    code: '238030',
-    description: 'Aportes Pensión por Pagar',
-  },
+  // r7 H1: the payroll payment drains each liability with the SAME
+  // `payroll.approved.*_payable` key that credited it in the accrual
+  // (`PAYROLL_DRAINED_PAYABLES`), so each 2505/2370xx/2380xx auxiliary goes
+  // back to zero. The former payroll.paid.{salaries,health_social,
+  // pension_social}_payable keys were removed (no handler posts them; their
+  // rows stay in the table, unread).
   'payroll.paid.bank': { code: '111005', description: 'Banco' },
   'order.completed.cogs': { code: '613505', description: 'Costo de Ventas' },
   'order.completed.inventory': { code: '143505', description: 'Inventario' },
@@ -709,7 +701,7 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   // severance_interest, bonus, vacation, pending_salary, indemnification}.
   // The provisions and the pending salary are settled in
   // `settlement.approved.*`; the payment only drains `salaries_payable`
-  // (2505) against `bank` and `social_deductions`. r11 H7: the unused
+  // (2505) against `bank` and the health and pension deductions. r11 H7: the unused
   // settlement.paid.{severance,severance_interest,bonus,vacation} keys were
   // removed (no handler posts them; their rows stay in the table, unread).
   'settlement.paid.pending_salary': {
@@ -720,9 +712,17 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '510560',
     description: 'Gastos de Personal (Indemnización)',
   },
-  'settlement.paid.social_deductions': {
+  // r7 H2: the employee's health and pension deductions are separate
+  // liabilities (EPS 2370 / AFP 2380), as in `payroll.approved.health_payable`
+  // and `payroll.approved.pension_payable`. They replace the former
+  // `settlement.paid.social_deductions` key (rows stay in the table, unread).
+  'settlement.paid.health_deduction': {
     code: '237005',
-    description: 'Retenciones y Aportes de Nómina',
+    description: 'EPS - Deducción Empleado (Liquidación)',
+  },
+  'settlement.paid.pension_deduction': {
+    code: '238030',
+    description: 'AFP - Deducción Empleado (Liquidación)',
   },
   'settlement.paid.bank': {
     code: '111005',

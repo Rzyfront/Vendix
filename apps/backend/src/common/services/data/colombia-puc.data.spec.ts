@@ -207,7 +207,8 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     // r11 H7: 4 unused settlement.paid.* keys left out. r1 H2: +15 former
     // system defaults on another grouping (FORMER_SYSTEM_DEFAULTS).
     // r3 H11: -4 removed payroll.approved.social_security[.cost_center] keys.
-    expect(moves.length).toBe(203);
+    // r7 H1/H2: -4 removed payroll.paid.* and settlement.paid.social_deductions keys.
+    expect(moves.length).toBe(199);
     for (const move of moves) {
       expect(puc.get(move.old_code)?.accepts_entries).toBe(false);
       expect(DEFAULT_ACCOUNT_MAPPINGS[move.key]?.code).toBe(move.new_code);

@@ -68,6 +68,71 @@ import {
  */
 const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
 
+/**
+ * r7 H1 — liabilities that the payroll payment drains. Each one is debited
+ * with the SAME mapping key that credited it in the accrual
+ * (`buildPayrollAccrualLinesForItem`), so every 2505/2370/2380 auxiliary the
+ * accrual opened goes back to zero, whatever the merchant mapped it to. The
+ * amount is the same expression the accrual books for that key.
+ */
+type PayrollDrainSource = {
+  net_pay: number;
+  deductions: Record<string, unknown>;
+  employer_costs: Record<string, unknown>;
+};
+const positive = (value: unknown): number => Math.max(0, Number(value ?? 0));
+export const PAYROLL_DRAINED_PAYABLES: ReadonlyArray<{
+  key: string;
+  description: string;
+  amount: (item: PayrollDrainSource) => number;
+}> = [
+  {
+    key: 'payroll.approved.salaries_payable',
+    description: 'Pago nómina por pagar',
+    amount: (i) => positive(i.net_pay),
+  },
+  {
+    key: 'payroll.approved.health_payable',
+    description: 'Pago EPS empleado',
+    amount: (i) => positive(i.deductions.health),
+  },
+  {
+    key: 'payroll.approved.pension_payable',
+    description: 'Pago AFP empleado',
+    amount: (i) => positive(i.deductions.pension),
+  },
+  {
+    key: 'payroll.approved.health_employer_payable',
+    description: 'Pago EPS empleador',
+    amount: (i) => positive(i.employer_costs.health),
+  },
+  {
+    key: 'payroll.approved.pension_employer_payable',
+    description: 'Pago AFP empleador',
+    amount: (i) => positive(i.employer_costs.pension),
+  },
+  {
+    key: 'payroll.approved.arl_payable',
+    description: 'Pago ARL',
+    amount: (i) => positive(i.employer_costs.arl),
+  },
+  {
+    key: 'payroll.approved.sena_payable',
+    description: 'Pago SENA',
+    amount: (i) => positive(i.employer_costs.sena),
+  },
+  {
+    key: 'payroll.approved.icbf_payable',
+    description: 'Pago ICBF',
+    amount: (i) => positive(i.employer_costs.icbf),
+  },
+  {
+    key: 'payroll.approved.compensation_fund_payable',
+    description: 'Pago caja de compensación',
+    amount: (i) => positive(i.employer_costs.compensation_fund),
+  },
+];
+
 const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'saas_revenue',
   'saas_refund',
@@ -5636,9 +5701,11 @@ export class AutoEntryService {
    *  1. Garantiza la CAUSACIÓN (cubre el camino no-electrónico donde
    *     `payroll.dian_accepted` nunca se disparó). Si ya existe, no re-emite.
    *  2. Postea el asiento de PAGO que DRENA los pasivos causados contra banco:
-   *     DÉBITO 2505 (nómina por pagar) + 2370 (EPS/ARL/SENA/ICBF/CCF) + 2380
-   *     (pensión) === CRÉDITO 1110 (banco). Retefuente (236505) y provisiones
-   *     (25xx) NO se drenan aquí: se remiten/pagan por fuera del pago de nómina.
+   *     DÉBITO de cada pasivo (nómina por pagar, EPS, AFP, ARL, SENA, ICBF,
+   *     CCF) con la MISMA clave que lo acreditó la causación
+   *     (`PAYROLL_DRAINED_PAYABLES`, r7 H1) === CRÉDITO banco. Así cada
+   *     auxiliar 2505/2370xx/2380xx queda en cero. Retefuente (236505) y
+   *     provisiones (25xx) NO se drenan aquí: se pagan por fuera.
    *
    * El `payroll_items` del payload ya no se usa para armar el asiento — el
    * detalle se re-hidrata desde BD para garantizar que el pago drene
@@ -5702,27 +5769,23 @@ export class AutoEntryService {
       }
       const items = await this.loadPayrollAccrualItems(data.payroll_run_id);
 
-      let total_salaries = 0; // → 2505 (nómina por pagar)
-      let total_health_social = 0; // → 2370 (EPS empleado + aportes patronales EPS/ARL/SENA/ICBF/CCF)
-      let total_pension_social = 0; // → 2380 (pensión empleado + patronal)
+      // r7 H1: one total per liability, keyed like the accrual credited it.
+      const drained = new Map<string, number>();
       for (const item of items) {
-        const d = (item.deductions ?? {}) as any;
-        const ec = (item.employer_costs ?? {}) as any;
-        total_salaries += Math.max(0, Number(item.net_pay ?? 0));
-        total_health_social +=
-          Math.max(0, Number(d.health ?? 0)) +
-          Math.max(0, Number(ec.health ?? 0)) +
-          Math.max(0, Number(ec.arl ?? 0)) +
-          Math.max(0, Number(ec.sena ?? 0)) +
-          Math.max(0, Number(ec.icbf ?? 0)) +
-          Math.max(0, Number(ec.compensation_fund ?? 0));
-        total_pension_social +=
-          Math.max(0, Number(d.pension ?? 0)) +
-          Math.max(0, Number(ec.pension ?? 0));
+        const source: PayrollDrainSource = {
+          net_pay: Number(item.net_pay ?? 0),
+          deductions: (item.deductions ?? {}) as Record<string, unknown>,
+          employer_costs: (item.employer_costs ?? {}) as Record<string, unknown>,
+        };
+        for (const payable of PAYROLL_DRAINED_PAYABLES) {
+          drained.set(
+            payable.key,
+            (drained.get(payable.key) ?? 0) + payable.amount(source),
+          );
+        }
       }
 
-      const total_paid =
-        total_salaries + total_health_social + total_pension_social;
+      const total_paid = [...drained.values()].reduce((s, v) => s + v, 0);
       if (total_paid <= 0) {
         this.logger.warn(
           `Payroll paid #${data.payroll_run_id}: nada por drenar (total=0); skip pago`,
@@ -5731,37 +5794,15 @@ export class AutoEntryService {
       }
 
       const lines: (AutoEntryLine | null)[] = [];
-      if (total_salaries > 0) {
+      for (const payable of PAYROLL_DRAINED_PAYABLES) {
+        const amount = drained.get(payable.key) ?? 0;
+        if (amount <= 0) continue;
         lines.push(
           await this.resolveAccountLine(
             data.organization_id,
-            'payroll.paid.salaries_payable',
-            'Pago nómina por pagar',
-            total_salaries,
-            0,
-            data.store_id,
-          ),
-        );
-      }
-      if (total_health_social > 0) {
-        lines.push(
-          await this.resolveAccountLine(
-            data.organization_id,
-            'payroll.paid.health_social_payable',
-            'Pago aportes EPS/parafiscales',
-            total_health_social,
-            0,
-            data.store_id,
-          ),
-        );
-      }
-      if (total_pension_social > 0) {
-        lines.push(
-          await this.resolveAccountLine(
-            data.organization_id,
-            'payroll.paid.pension_social_payable',
-            'Pago aportes pensión',
-            total_pension_social,
+            payable.key,
+            payable.description,
+            amount,
             0,
             data.store_id,
           ),
@@ -9191,10 +9232,11 @@ export class AutoEntryService {
    * → no hay doble gasto cuando approved + paid ocurren ambos.
    *
    *   DR 2505 Salarios por Pagar (total devengado = gross)
-   *   CR 2370 Retenciones de Nómina (salud + pensión)
+   *   CR 2370 EPS (deducción salud del empleado)
+   *   CR 2380 AFP (deducción pensión del empleado)
    *   CR 1110 Bancos (neto)
    *
-   * Donde gross == social_deductions + net_settlement, por lo que la entrada
+   * Donde gross == salud + pensión + net_settlement, por lo que la entrada
    * balancea.
    *
    * Salvaguarda de orden de estados: la máquina exige calculated→approved→paid
@@ -9248,17 +9290,28 @@ export class AutoEntryService {
       );
     }
 
-    // CREDIT lines (deductions + bank)
-    const total_social_deductions =
-      data.health_deduction + data.pension_deduction;
-    if (total_social_deductions > 0) {
+    // CREDIT lines (deductions + bank). r7 H2: health (EPS) and pension
+    // (AFP) are separate liabilities, each with its own key.
+    if (data.health_deduction > 0) {
       lines.push(
         await this.resolveAccountLine(
           data.organization_id,
-          'settlement.paid.social_deductions',
-          desc('Retenciones Salud y Pensión'),
+          'settlement.paid.health_deduction',
+          desc('Deducción Salud (EPS)'),
           0,
-          total_social_deductions,
+          data.health_deduction,
+          data.store_id,
+        ),
+      );
+    }
+    if (data.pension_deduction > 0) {
+      lines.push(
+        await this.resolveAccountLine(
+          data.organization_id,
+          'settlement.paid.pension_deduction',
+          desc('Deducción Pensión (AFP)'),
+          0,
+          data.pension_deduction,
           data.store_id,
         ),
       );
