@@ -142,6 +142,17 @@ export const BANK_ACCOUNT_LEDGER_RULE: EntityAccountRule = {
 };
 
 /**
+ * r4 H4 — work in process of a plant (`manufacturing_settings.wip_account_id`):
+ * an auxiliary of 1410 Productos en proceso or of 71 Costos de producción.
+ */
+export const WIP_ACCOUNT_RULE: EntityAccountRule = {
+  entity_label: 'La cuenta de productos en proceso',
+  allowed_prefixes: ['1410', '71'],
+  allowed_label:
+    'una auxiliar de productos en proceso (1410) o de costos de producción (71)',
+};
+
+/**
  * S9 / D6 — the ledger account of a payment method receives the money of
  * the payment: an auxiliary of 11 Disponible.
  */
