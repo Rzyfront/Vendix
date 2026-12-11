@@ -64,8 +64,11 @@ function plainName(name: string): string {
 
 /**
  * True when the plan follows the Vendix numbering: at least one of the clash
- * codes carries its Vendix name. Without that evidence (empty of clash codes,
- * or with 2650 names) the plan is treated as foreign: conservative.
+ * codes carries its Vendix name AND none of them carries another name (r9
+ * H7: a 2650 plan completed by a forced seed has both; creating the rest of
+ * the clash codes there would leave two accounts for one concept, e.g.
+ * 510568 «Aportes a EPS» next to the 2650's 510569 «Aportes EPS»). Without
+ * that evidence the plan is treated as foreign: conservative.
  */
 export function isVendixNumberedPlan(
   plan: ReadonlyArray<{ code: string; name: string }>,
@@ -75,7 +78,11 @@ export function isVendixNumberedPlan(
       .filter((a) => DECRETO_2650_CLASH_CODES.includes(a.code))
       .map((a) => [a.code, plainName(a.name)]),
   );
-  return plan.some((a) => vendix.get(a.code) === plainName(a.name));
+  const clashes = plan.filter((a) => vendix.has(a.code));
+  return (
+    clashes.length > 0 &&
+    clashes.every((a) => vendix.get(a.code) === plainName(a.name))
+  );
 }
 
 /**

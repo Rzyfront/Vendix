@@ -361,11 +361,21 @@ WHERE NOT EXISTS (
   -- r3 H4: a code whose Vendix name means ANOTHER concept in the Decreto 2650
   -- (DECRETO_2650_CLASH_CODES, puc-2650-clashes.data.ts) is created only in a
   -- plan that follows the Vendix numbering: one where at least one of those
-  -- codes already carries its Vendix name. In any other plan the engine
-  -- resolves the concept by meaning (equivalent or suspense, with notice).
+  -- codes already carries its Vendix name and (r9 H7) none carries another
+  -- name (a 2650 plan completed by a forced seed has both). In any other
+  -- plan the engine resolves the concept by meaning (equivalent or suspense,
+  -- with notice).
   AND (
     a.code NOT IN (SELECT vc.code FROM vendix_clash_names vc)
-    OR EXISTS (
+    OR NOT EXISTS (
+      SELECT 1
+      FROM chart_of_accounts f
+      JOIN vendix_clash_names vc ON vc.code = f.code
+      WHERE f.organization_id = p.organization_id
+        AND f.accounting_entity_id IS NOT DISTINCT FROM p.accounting_entity_id
+        AND lower(translate(btrim(f.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+          <> lower(translate(vc.name, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+    ) AND EXISTS (
       SELECT 1
       FROM chart_of_accounts v
       JOIN vendix_clash_names vc ON vc.code = v.code

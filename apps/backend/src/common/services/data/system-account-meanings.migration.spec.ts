@@ -9,7 +9,7 @@ import {
   SALES_REVENUE_KEYS,
 } from './industry-account-presets.data';
 import { SUSPENSE_ACCOUNT, SYSTEM_ACCOUNT_MEANINGS } from './system-account-meanings.data';
-import { DECRETO_2650_CLASH_CODES, PUC_PARENT_NAME_STEMS } from './puc-2650-clashes.data';
+import { DECRETO_2650_CLASH_CODES, PUC_PARENT_NAME_STEMS, isVendixNumberedPlan } from './puc-2650-clashes.data';
 import { backfillMarksSystem } from '../../../../scripts/accounting-system-meaning-dry-run';
 
 /**
@@ -308,6 +308,26 @@ describe('migrations pinned to the meaning catalog', () => {
     expect(clash.map(([code]) => code)).toEqual([...DECRETO_2650_CLASH_CODES]);
     for (const [code, name] of clash) expect(name).toBe(puc.get(code)?.name);
     expect(sql).toContain('a.code NOT IN (SELECT vc.code FROM vendix_clash_names vc)');
+  });
+
+  /**
+   * r9 H7 — Como contador con un plan 2650 que el seeder forzado completó con
+   * alguna cuenta de Vendix, quiero que la migración no cree los demás
+   * códigos de choque (dos cuentas para un mismo concepto): basta UNA
+   * cuenta de choque con nombre 2650 para tratar el plan como ajeno.
+   */
+  it('r9 H7: el paso 1b exige que ningún código de choque tenga nombre ajeno, como isVendixNumberedPlan', () => {
+    const sql = read('20270310085000_account_mapping_defaults_to_auxiliaries');
+    const clause = sql.slice(sql.indexOf('a.code NOT IN (SELECT vc.code FROM vendix_clash_names vc)'));
+    expect(clause).toMatch(
+      /OR NOT EXISTS \(\s*SELECT 1\s*FROM chart_of_accounts f\s*JOIN vendix_clash_names vc ON vc\.code = f\.code[\s\S]*<> lower\(translate\(vc\.name[\s\S]*\) AND EXISTS \(/,
+    );
+    const vendix = (code: string) => ({ code, name: puc.get(code)!.name });
+    expect(isVendixNumberedPlan([vendix('510568'), vendix('237025')])).toBe(true);
+    // Mixed: one Vendix name plus the 2650 name of another clash code.
+    expect(isVendixNumberedPlan([vendix('510568'), { code: '510569', name: 'Aportes EPS' }])).toBe(false);
+    expect(isVendixNumberedPlan([{ code: '237025', name: 'Embargos judiciales' }])).toBe(false);
+    expect(isVendixNumberedPlan([])).toBe(false);
   });
 
   // r7 H19 — 414010 (hospedaje) y 425005 (recuperaciones) significan otra cosa
