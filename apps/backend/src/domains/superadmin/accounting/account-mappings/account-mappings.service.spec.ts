@@ -66,3 +66,64 @@ describe('Superadmin AccountMappingsService.setOverride · cuenta auxiliar activ
     });
   });
 });
+
+/**
+ * S8 / r11 B7 — superadmin Mapeos: same resolver status as the store screen,
+ * and a saved override invalidates the engine cache right away.
+ */
+describe('Superadmin AccountMappingsService · estado del resolvedor y caché (S8)', () => {
+  const ctx = { organization_id: 1, accounting_entity_id: 5 };
+
+  it('invalida la caché del motor al guardar y al restablecer', async () => {
+    const redis = { keys: jest.fn().mockResolvedValue(['acctmap:1:org:v2:x']), del: jest.fn() };
+    const base = {
+      chart_of_accounts: {
+        findFirst: jest.fn().mockResolvedValue({ id: 9, code: '413595', name: 'Otros', is_active: true, accepts_entries: true }),
+      },
+      accounting_account_mappings: {
+        findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 3 }),
+        create: jest.fn().mockResolvedValue({ id: 3 }),
+        delete: jest.fn(),
+      },
+    };
+    const service = new AccountMappingsService(
+      { withoutScope: () => base } as any,
+      { requirePlatformContext: jest.fn().mockResolvedValue(ctx) } as any,
+      redis as any,
+    );
+    await service.setOverride('saas_refund.revenue', 9);
+    expect(base.accounting_account_mappings.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ origin: 'user' }) }),
+    );
+    expect(redis.keys).toHaveBeenCalledWith('acctmap:1:*');
+    expect(redis.del).toHaveBeenCalledWith('acctmap:1:org:v2:x');
+    await service.resetOverride('saas_refund.revenue');
+    expect(redis.del).toHaveBeenCalledTimes(2);
+  });
+
+  it('un default con nombre ajeno en el plan de la plataforma sale meaning_mismatch', async () => {
+    const base = {
+      accounting_account_mappings: { findMany: jest.fn().mockResolvedValue([]) },
+      chart_of_accounts: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 4, code: '413505', name: 'Venta de vehículos automotores', account_type: 'revenue',
+            nature: 'credit', is_active: true, accepts_entries: true, accounting_entity_id: 5, parent: null,
+          },
+        ]),
+      },
+    };
+    const service = new AccountMappingsService(
+      { withoutScope: () => base } as any,
+      { requirePlatformContext: jest.fn().mockResolvedValue(ctx) } as any,
+    );
+    const rows = await service.getMappings('saas_revenue.revenue');
+    expect(rows[0]).toMatchObject({
+      account_code: '413505',
+      source: 'default',
+      origin: 'system',
+      account_status: 'meaning_mismatch',
+      reason_text: 'en tu plan, 413505 es «Venta de vehículos automotores»: no corresponde a este concepto',
+    });
+  });
+});

@@ -1,11 +1,22 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import Redis from 'ioredis';
+import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
   DEFAULT_ACCOUNT_MAPPINGS,
+  decisionStatus,
   mappingAccountStatus,
+  MappingAccountStatus,
+  PLAN_ACCOUNT_SELECT,
+  toPlanAccountMap,
 } from '../../../store/accounting/account-mappings/account-mapping.service';
+import {
+  decideMappingAccount,
+  equivalentPrefix,
+  MappingOrigin,
+} from '../../../store/accounting/account-mappings/account-mapping-resolver';
 
 type MappingSource = 'organization' | 'default';
 
@@ -15,6 +26,12 @@ export interface PlatformMappingRow {
   account_id?: number;
   description: string;
   source: MappingSource;
+  /** S8 — same contract as the store Mapeos screen (single resolver). */
+  origin: MappingOrigin;
+  account_status: MappingAccountStatus;
+  effective_account_code?: string;
+  effective_account_name?: string;
+  reason_text?: string;
 }
 
 @Injectable()
@@ -24,7 +41,22 @@ export class AccountMappingsService {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly platformOrg: PlatformOrgService,
+    @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
   ) {}
+
+  /**
+   * r11 B7 — the engine caches each mapping for 300 s (`acctmap:` keys of
+   * AccountMappingService); a platform override must apply right away.
+   */
+  private async invalidateCache(organization_id: number): Promise<void> {
+    if (!this.redis) return;
+    try {
+      const keys = await this.redis.keys(`acctmap:${organization_id}:*`);
+      if (keys.length > 0) await this.redis.del(...keys);
+    } catch (err) {
+      this.logger.warn(`Could not invalidate mapping cache: ${(err as Error).message}`);
+    }
+  }
 
   private async requireContext() {
     return this.platformOrg.requirePlatformContext();
@@ -46,67 +78,84 @@ export class AccountMappingsService {
         is_active: true,
         ...(prefix && { mapping_key: { startsWith: prefix } }),
       },
-      include: {
+      select: {
+        mapping_key: true,
+        origin: true,
         account: { select: { id: true, code: true, name: true } },
       },
     });
+    const row_by_key = new Map(org_mappings.map((m) => [m.mapping_key, m]));
 
-    const org_map = new Map<
-      string,
-      { account_code: string; account_id: number; description: string }
-    >();
-    for (const m of org_mappings) {
-      org_map.set(m.mapping_key, {
-        account_code: m.account.code,
-        account_id: m.account.id,
-        description: m.account.name,
-      });
-    }
-
-    const default_codes = Array.from(
-      new Set(
-        Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
-          .filter(([key]) => !prefix || key.startsWith(prefix))
-          .map(([, v]) => v.code),
-      ),
-    );
-
-    const default_account_id_by_code = new Map<string, number>();
-    if (default_codes.length > 0) {
-      const default_accounts = await base.chart_of_accounts.findMany({
-        where: {
-          accounting_entity_id: ctx.accounting_entity_id,
-          code: { in: default_codes },
-        },
-        select: { id: true, code: true },
-      });
-      for (const a of default_accounts) {
-        default_account_id_by_code.set(a.code, a.id);
-      }
-    }
-
-    return Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
+    const configured = Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
       .filter(([key]) => !prefix || key.startsWith(prefix))
       .map(([mapping_key, def]) => {
-        if (org_map.has(mapping_key)) {
-          const org_entry = org_map.get(mapping_key)!;
-          return {
-            mapping_key,
-            account_code: org_entry.account_code,
-            account_id: org_entry.account_id,
-            description: org_entry.description,
-            source: 'organization' as const,
-          };
-        }
-        const default_account_id = default_account_id_by_code.get(def.code);
-        return {
-          mapping_key,
-          account_code: def.code,
-          account_id: default_account_id,
-          description: def.description,
-          source: 'default' as const,
-        };
+        const row = row_by_key.get(mapping_key);
+        return row
+          ? {
+              mapping_key,
+              code: row.account.code,
+              description: row.account.name,
+              source: 'organization' as const,
+              origin: (row.origin === 'system' ? 'system' : 'user') as MappingOrigin,
+            }
+          : {
+              mapping_key,
+              code: def.code,
+              description: def.description,
+              source: 'default' as const,
+              origin: 'system' as MappingOrigin,
+            };
       });
+
+    // Plan of the platform entity: configured codes plus the PUC accounts
+    // that may hold an equivalent (only the 4-digit accounts of the codes).
+    const prefixes = new Set<string>();
+    for (const c of configured) {
+      const p = equivalentPrefix(c.mapping_key, c.code);
+      if (p) prefixes.add(p);
+    }
+    const plan = toPlanAccountMap(
+      await base.chart_of_accounts.findMany({
+        where: {
+          organization_id: ctx.organization_id,
+          accounting_entity_id: ctx.accounting_entity_id,
+          OR: [
+            { code: { in: [...new Set(configured.map((c) => c.code))] } },
+            ...[...prefixes].map((p) => ({ code: { startsWith: p } })),
+          ],
+        },
+        select: PLAN_ACCOUNT_SELECT,
+      }),
+      ctx.accounting_entity_id,
+    );
+    const all = [...plan.values()];
+
+    return configured.map((c) => {
+      const account = plan.get(c.code) ?? null;
+      const p = equivalentPrefix(c.mapping_key, c.code);
+      const decision = decideMappingAccount({
+        mapping_key: c.mapping_key,
+        code: c.code,
+        origin: c.origin,
+        account,
+        candidates: p ? all.filter((a) => a.code.startsWith(p)) : [],
+      });
+      return {
+        mapping_key: c.mapping_key,
+        account_code: c.code,
+        account_id: account?.id,
+        description: c.description,
+        source: c.source,
+        origin: c.origin,
+        account_status: decisionStatus(decision),
+        ...(decision.status === 'equivalent' &&
+          decision.account && {
+            effective_account_code: decision.account.code,
+            effective_account_name: decision.account.name,
+          }),
+        ...(decision.reason_text && { reason_text: decision.reason_text }),
+      };
+    });
   }
 
   /**
@@ -170,27 +219,33 @@ export class AccountMappingsService {
     });
 
     if (existing) {
-      return base.accounting_account_mappings.update({
+      const updated = await base.accounting_account_mappings.update({
         where: { id: existing.id },
         data: {
           account_id,
           accounting_entity_id: ctx.accounting_entity_id,
+          origin: 'user',
           is_active: true,
           updated_at: new Date(),
         },
       });
+      await this.invalidateCache(ctx.organization_id);
+      return updated;
     }
 
-    return base.accounting_account_mappings.create({
+    const created = await base.accounting_account_mappings.create({
       data: {
         organization_id: ctx.organization_id,
         store_id: null,
         accounting_entity_id: ctx.accounting_entity_id,
         mapping_key,
         account_id,
+        origin: 'user',
         is_active: true,
       },
     });
+    await this.invalidateCache(ctx.organization_id);
+    return created;
   }
 
   /**
@@ -218,6 +273,7 @@ export class AccountMappingsService {
     await base.accounting_account_mappings.delete({
       where: { id: existing.id },
     });
+    await this.invalidateCache(ctx.organization_id);
 
     return { mapping_key, reset: true };
   }
