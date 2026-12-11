@@ -261,6 +261,7 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('237045', 'Sindicatos', 'liability', 'credit', '2370'),
     a('237050', 'Cooperativas', 'liability', 'credit', '2370'),
     a('237055', 'Embargos Judiciales', 'liability', 'credit', '2370'),
+    a('237095', 'Otras Deducciones de Nómina', 'liability', 'credit', '2370'),
     a('2380', 'Acreedores Varios', 'liability', 'credit', '23'),
     a('238005', 'Acreedores Varios', 'liability', 'credit', '2380'),
     a('238030', 'Fondos de Cesantías y/o Pensiones', 'liability', 'credit', '2380'),

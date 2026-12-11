@@ -100,7 +100,8 @@ export const PAYROLL_DRAINED_PAYABLES: ReadonlyArray<{
   {
     key: 'payroll.approved.pension_payable',
     description: 'Pago AFP empleado',
-    amount: (i) => positive(i.deductions.pension),
+    // r8 H1: the FSP is accrued on this same payable (pension + FSP).
+    amount: (i) => positive(i.deductions.pension) + positive(i.deductions.fsp),
   },
   {
     key: 'payroll.approved.health_employer_payable',
@@ -5406,7 +5407,8 @@ export class AutoEntryService {
    * construcción en tres bloques independientes y balanceados:
    *  - Devengo: DÉBITO (gasto de personal por CC + reembolsable 1355) === total
    *    devengado; CRÉDITO (neto 2505 + EPS 2370 + pensión 2380 + retefuente
-   *    236505 + anticipo 1450 + otras deducciones 2365) === total devengado.
+   *    236505 + anticipo 1330 + otras deducciones 237095) === total devengado;
+   *    el FSP va con la pensión del empleado (238030).
    *  - Aportes patronales: DÉBITO gasto (5105/5205/7205 subcuentas) === CRÉDITO
    *    por pagar (2370/2380) por cada aporte.
    *  - Provisiones prestacionales: DÉBITO gasto === CRÉDITO pasivo 2510/2515/
@@ -5459,9 +5461,14 @@ export class AutoEntryService {
     const pension = Math.max(0, Number(d.pension ?? 0));
     const retention = Math.max(0, Number(d.retention ?? 0));
     const advance = Math.max(0, Number(d.advance_deduction ?? 0));
+    // r8 H1: the Fondo de Solidaridad Pensional is collected by the pension
+    // fund with the employee's pension (PILA), so it is credited on the same
+    // pension payable and drained with it (`PAYROLL_DRAINED_PAYABLES`). It is
+    // never a withholding at source (2365).
+    const fsp = Math.max(0, Number(d.fsp ?? 0));
     const other_ded = Math.max(
       0,
-      ded_total - (health + pension + retention + advance),
+      ded_total - (health + pension + fsp + retention + advance),
     );
 
     // ── Bloque devengo: DÉBITOS ──
@@ -5530,14 +5537,14 @@ export class AutoEntryService {
         ),
       );
     }
-    if (pension > 0) {
+    if (pension + fsp > 0) {
       lines.push(
         await this.resolveAccountLine(
           org_id,
           'payroll.approved.pension_payable',
-          'AFP empleado',
+          fsp > 0 ? 'AFP empleado (pensión y FSP)' : 'AFP empleado',
           0,
-          pension,
+          pension + fsp,
           store_id,
         ),
       );
@@ -5571,7 +5578,9 @@ export class AutoEntryService {
         await this.resolveAccountLine(
           org_id,
           'payroll.approved.withholdings',
-          'Otras deducciones',
+          // r8 H1: libranzas, embargos, cooperativas… are owed to third
+          // parties (2370), never withholdings at source (2365).
+          'Otras deducciones de nómina',
           0,
           other_ded,
           store_id,

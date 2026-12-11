@@ -131,10 +131,14 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   },
   'payroll.approved.health_payable': { code: '237005', description: 'EPS' },
   'payroll.approved.pension_payable': { code: '238030', description: 'Pension' },
-  'payroll.approved.withholdings': { code: '236570', description: 'Retenciones' },
+  // r8 H1: the employee's other deductions (libranzas, embargos, cooperativas,
+  // sindicatos) are owed to third parties: 2370, never 2365 (withholding at
+  // source, form 350). The FSP goes with the pension payable (238030).
+  'payroll.approved.withholdings': {
+    code: '237095',
+    description: 'Otras deducciones de nómina (libranzas, embargos, cooperativas)',
+  },
   // B1: segregación de retefuente laboral en 236505 (child of 2365).
-  // El resto de retenciones distintas a retención en la fuente laboral se
-  // sigue acreditando a la cuenta 2365 genérica vía `payroll.approved.withholdings`.
   'payroll.approved.labor_withholding': {
     code: '236505',
     description: 'Retención en la Fuente - Laboral',
@@ -1205,6 +1209,7 @@ export const FORMER_SYSTEM_DEFAULTS: ReadonlyArray<readonly [mapping_key: string
   ['payroll.approved.provision_severance_interest', '5205'], // 44b76b3102
   ['payroll.approved.provision_vacation', '5205'], // 44b76b3102
   ['payroll.approved.reimbursable_receivable', '1355'], // 0c99920e54
+  ['payroll.approved.withholdings', '2365'], // origin/develop (r8 H1)
   ['payroll.approved.sena_expense', '5110'], // 44b76b3102
   ['refund.completed.store_credit', '2335'], // b3868812b9
   ['saas_bad_debt.expense', '5295'], // 0c99920e54

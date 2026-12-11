@@ -13,10 +13,10 @@
 --   1. chart_of_accounts: per accounting entity, create the auxiliary accounts
 --      (6 digits, accepts_entries = TRUE) that the new defaults point to when
 --      the entity has the parent account but not the auxiliary
---      (82 candidate codes, plus the parents 1320, 37 and 3705; r1 H2 added
+--      (83 candidate codes, plus the parents 1320, 37 and 3705; r1 H2 added
 --      the payroll auxiliaries of 5105 the former defaults 5110/5205 move to). Entities
---      with the full current PUC get only the 15 new codes
---      (1320, 132005, 136595, 138095, 233520, 238030, 412095, 510560, 510595, 520575,
+--      with the full current PUC get only the 16 new codes
+--      (1320, 132005, 136595, 138095, 233520, 237095, 238030, 412095, 510560, 510595, 520575,
 --      520578, 612095, 720572, 720575, 720578) when their parent exists.
 --      412095 / 612095 (Otras Industrias Manufactureras) are not defaults:
 --      the setup wizard proposes them to manufacturing stores; no mapping is
@@ -219,6 +219,7 @@ FROM (VALUES
   ('237025', 'Aportes Caja de Compensación', 'liability', 'credit', '2370'),
   ('237030', 'Aportes ICBF', 'liability', 'credit', '2370'),
   ('237035', 'Aportes SENA', 'liability', 'credit', '2370'),
+  ('237095', 'Otras Deducciones de Nómina', 'liability', 'credit', '2370'),
   ('238005', 'Acreedores Varios', 'liability', 'credit', '2380'),
   ('238030', 'Fondos de Cesantías y/o Pensiones', 'liability', 'credit', '2380'),
   ('240802', 'IVA Generado por Ventas', 'liability', 'credit', '2408'),
@@ -449,7 +450,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('saas_partner_payout.commissions_payable', '2335', '233520'),
     ('saas_revenue.partner_payable', '2335', '233520'),
     ('intercompany_transfer.received.payable', '2355', '231505'),
-    ('payroll.approved.withholdings', '2365', '236570'),
+    ('payroll.approved.withholdings', '2365', '237095'),
     ('support_document.accepted.withholding_payable', '2365', '236570'),
     ('withholding.applied.withholding_payable', '2365', '236570'),
     ('payroll.approved.arl_payable', '2370', '237006'),
@@ -590,6 +591,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('237025', 'Aportes Caja de Compensación'),
     ('237030', 'Aportes ICBF'),
     ('237035', 'Aportes SENA'),
+    ('237095', 'Otras Deducciones de Nómina'),
     ('238030', 'Fondos de Cesantías y/o Pensiones'),
     ('240802', 'IVA Generado por Ventas'),
     ('241205', 'ICA por Pagar - Vigencia Corriente'),
@@ -842,7 +844,7 @@ WITH key_default(mapping_key, code) AS (
     ('payroll.approved.severance_payable', '251005'),
     ('payroll.approved.transport_subsidy', '510527'),
     ('payroll.approved.vacation_payable', '252505'),
-    ('payroll.approved.withholdings', '236570'),
+    ('payroll.approved.withholdings', '237095'),
     ('payroll.paid.bank', '111005'),
     ('production.completed.finished_goods', '143505'),
     ('production.completed.ingredient_consumed', '143505'),
@@ -950,6 +952,7 @@ WITH key_default(mapping_key, code) AS (
     ('237025', 'Aportes Caja de Compensación'),
     ('237030', 'Aportes ICBF'),
     ('237035', 'Aportes SENA'),
+    ('237095', 'Otras Deducciones de Nómina'),
     ('238005', 'Acreedores Varios'),
     ('238030', 'Fondos de Cesantías y/o Pensiones'),
     ('240802', 'IVA Generado por Ventas'),

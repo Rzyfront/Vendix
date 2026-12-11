@@ -136,6 +136,51 @@ describe('AutoEntryService · nómina cuadra por subcuenta entre causación y pa
     expect(after.get('237005')).toBe(0);
   });
 
+  /**
+   * r8 H1 — Como contador, quiero que el FSP de un empleado de 5 SMMLV vaya
+   * con la pensión (238030) y que una libranza vaya a 2370 «Otras deducciones
+   * de nómina», para que 2365 Retención en la fuente cuadre con el formulario
+   * 350 y los certificados de retención.
+   */
+  it('FSP y libranza: nada a 2365; el FSP va con la pensión y se drena al pagar', async () => {
+    const withFsp = {
+      ...item,
+      total_earnings: 7_000_000,
+      total_deductions: 280_000 + 280_000 + 70_000 + 150_000 + 100_000,
+      net_pay: 7_000_000 - 880_000,
+      earnings: { total: 7_000_000 },
+      deductions: {
+        health: 280_000,
+        pension: 280_000,
+        fsp: 70_000,
+        retention: 150_000,
+        other_deductions: [{ description: 'Libranza', amount: 100_000 }],
+        total: 880_000,
+      },
+    };
+    const { service, created } = build();
+    (service as any).loadPayrollAccrualItems.mockResolvedValue([withFsp]);
+    const accrual: Line[] = await (service as any).buildPayrollAccrualLinesForItem(1, 2, withFsp);
+    await service.onPayrollPaid({ payroll_run_id: 50, organization_id: 1, store_id: 2 });
+    const credits = (code: string) =>
+      accrual
+        .filter((l): l is NonNullable<Line> => !!l && l.account_code === code)
+        .reduce((s, l) => s + l.credit_amount, 0);
+    // Only the labor withholding at source lands in 2365.
+    const in2365 = accrual.filter((l) => l?.account_code.startsWith('2365'));
+    expect(in2365.map((l) => [l!.account_code, l!.credit_amount])).toEqual([['236505', 150_000]]);
+    // Employee pension + FSP, plus the employer's pension (240.000).
+    expect(credits('238030')).toBe(280_000 + 70_000 + 240_000);
+    expect(credits('237095')).toBe(100_000);
+    // The pension fund (pension + FSP) is drained by the payment.
+    const after = liabilityBalances([...accrual, ...created[0]]);
+    expect(after.get('238030')).toBe(0);
+    // The accrual still balances.
+    const debit = accrual.reduce((s, l) => s + (l?.debit_amount ?? 0), 0);
+    const credit = accrual.reduce((s, l) => s + (l?.credit_amount ?? 0), 0);
+    expect(debit).toBe(credit);
+  });
+
   it('the settlement credits health to EPS and pension to AFP, each with its own key', async () => {
     const { service, created } = build();
     await service.onSettlementPaid({

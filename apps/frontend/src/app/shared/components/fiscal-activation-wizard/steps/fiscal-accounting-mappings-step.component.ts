@@ -96,7 +96,7 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
   { key: 'payroll.approved.salaries_payable', label: 'Nómina aprobada · Salarios por Pagar' },
   { key: 'payroll.approved.health_payable', label: 'Nómina aprobada · EPS' },
   { key: 'payroll.approved.pension_payable', label: 'Nómina aprobada · Pension' },
-  { key: 'payroll.approved.withholdings', label: 'Nómina aprobada · Retenciones' },
+  { key: 'payroll.approved.withholdings', label: 'Nómina aprobada · Otras deducciones (libranzas, embargos)' },
   { key: 'payroll.approved.labor_withholding', label: 'Nómina aprobada · Retención en la Fuente - Laboral' },
   { key: 'payroll.paid.bank', label: 'Nómina pagada · Banco' },
   { key: 'order.completed.cogs', label: 'Orden completada · Costo de Ventas' },
