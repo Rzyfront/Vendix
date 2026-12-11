@@ -513,6 +513,36 @@ describe('CategoriesService', () => {
       });
     });
 
+    // r7 H7: a category shared by the organization whose account (413540)
+    // only exists in another store's plan can still be edited from this
+    // store: the unchanged account is kept without validating it again.
+    it('r7 H7: reenviar la misma cuenta no la valida contra el plan de esta tienda', async () => {
+      const existingCategory = {
+        id: 1,
+        name: 'Bebidas',
+        slug: 'bebidas',
+        store_id: null,
+        state: CategoryState.ACTIVE,
+        account_code: '413540',
+      };
+      mockPrismaService.categories.findFirst.mockResolvedValue(existingCategory);
+      mockPrismaService.categories.update.mockResolvedValue(existingCategory);
+      (mockPrismaService as any).chart_of_accounts = { findFirst: jest.fn().mockResolvedValue(null) };
+
+      await service.update(
+        1,
+        { description: 'Frías', account_code: '413540' } as UpdateCategoryDto,
+        { id: 1, organization_id: 1 },
+      );
+
+      expect((mockPrismaService as any).chart_of_accounts.findFirst).not.toHaveBeenCalled();
+      expect(mockPrismaService.categories.update.mock.calls[0][0].data).toEqual({
+        description: 'Frías',
+        account_code: '413540',
+      });
+      delete (mockPrismaService as any).chart_of_accounts;
+    });
+
     it('should throw VendixHttpException when category not found for update', async () => {
       const categoryId = 999;
       const updateCategoryDto: UpdateCategoryDto = {

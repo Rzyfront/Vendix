@@ -32,6 +32,7 @@ import { scaleBreakdownToTotal } from 'src/common/interfaces/tax-breakdown.inter
 import {
   assertEntityAccountCode,
   matchesEntityRule,
+  normalizeAccountCode,
   withholdingConceptAccountRule,
 } from '../accounting/shared/entity-account-code';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from 'src/common/services/data/default-account-mappings.data';
@@ -318,10 +319,22 @@ export class WithholdingTaxService {
     }
     // r5 H3: the account is checked against the EFFECTIVE type, so changing
     // only the type of a concept with its own account is checked too.
+    // r7 H7: an unchanged account sent back by the edit modal is not
+    // re-validated (an organization-wide concept edited from a store whose
+    // plan lacks it), unless the type changes (r5 H3).
+    const type_changed =
+      dto.withholding_type !== undefined &&
+      dto.withholding_type !== current.withholding_type;
+    const account_unchanged =
+      dto.account_code !== undefined &&
+      normalizeAccountCode(dto.account_code) ===
+        normalizeAccountCode(current.account_code);
     const account_to_check = recalculated
       ? undefined
       : dto.account_code !== undefined
-        ? dto.account_code
+        ? account_unchanged && !type_changed
+          ? undefined
+          : dto.account_code
         : dto.withholding_type !== undefined
           ? (current.account_code ?? null)
           : undefined;
@@ -342,6 +355,14 @@ export class WithholdingTaxService {
           data.account_origin = 'user';
         }
       }
+    }
+    if (
+      !recalculated &&
+      account_unchanged &&
+      !type_changed &&
+      data.account_code === undefined
+    ) {
+      data.account_code = normalizeAccountCode(dto.account_code);
     }
     if (dto.is_active !== undefined) data.is_active = dto.is_active;
 

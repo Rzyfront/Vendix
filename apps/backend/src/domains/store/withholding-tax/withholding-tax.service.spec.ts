@@ -533,6 +533,18 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       expect(update.mock.calls[0][0].data).toMatchObject({ account_code: '236520', account_origin: 'system' });
     });
 
+    it('r7 H7: reenviar la misma cuenta no la valida contra el plan de quien edita', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515', 'user'));
+      const accountsFindFirst = mock_prisma.chart_of_accounts.findFirst;
+      accountsFindFirst.mockClear();
+      await inContext(() =>
+        service.updateConcept(9, { name: 'Honorarios PJ', account_code: '236515', withholding_type: 'retefuente' } as any),
+      );
+      expect(accountsFindFirst).not.toHaveBeenCalled();
+      expect(update.mock.calls[0][0].data).toMatchObject({ name: 'Honorarios PJ', account_code: '236515' });
+      expect(update.mock.calls[0][0].data.account_origin).toBeUndefined();
+    });
+
     it('cambiar applies_to no toca una cuenta con origen user aunque sea el número del sistema', async () => {
       conceptFindFirst.mockResolvedValueOnce(concept('236515', 'user'));
       const result: any = await inContext(() => service.updateConcept(9, { applies_to: 'service' } as any));

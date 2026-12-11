@@ -1,4 +1,5 @@
 import {
+  assertChangedAccountCode,
   assertEntityAccountCode,
   PRODUCT_CATEGORY_ACCOUNT_RULE,
 } from '../accounting/shared/entity-account-code';
@@ -207,14 +208,20 @@ export class CategoriesService {
     if (updateCategoryDto.is_featured !== undefined) {
       updateData.is_featured = updateCategoryDto.is_featured;
     }
-    if (updateCategoryDto.account_code !== undefined) {
-      updateData.account_code = await assertEntityAccountCode(
-        this.prisma,
-        RequestContextService.getOrganizationId()!,
-        updateCategoryDto.account_code,
-        PRODUCT_CATEGORY_ACCOUNT_RULE,
-      );
-    }
+    // r7 H7: only a CHANGED account is validated (a store editing a category
+    // shared by the organization does not need the account in its own plan).
+    const account_code = await assertChangedAccountCode(
+      updateCategoryDto.account_code,
+      (category as { account_code?: string | null }).account_code,
+      (code) =>
+        assertEntityAccountCode(
+          this.prisma,
+          RequestContextService.getOrganizationId()!,
+          code,
+          PRODUCT_CATEGORY_ACCOUNT_RULE,
+        ),
+    );
+    if (account_code !== undefined) updateData.account_code = account_code;
     // store_id se gestiona automáticamente por el contexto de Prisma
     // if (updateCategoryDto.store_id !== undefined) {
     //   updateData.store_id = updateCategoryDto.store_id;

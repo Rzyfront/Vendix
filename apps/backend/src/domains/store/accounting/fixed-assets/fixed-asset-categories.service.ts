@@ -5,6 +5,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreateFixedAssetCategoryDto } from './dto/create-category.dto';
 import { UpdateFixedAssetCategoryDto } from './dto/update-category.dto';
 import {
+  assertChangedAccountCode,
   assertEntityAccountCode,
   FIXED_ASSET_COST_ACCOUNT_RULE,
   assertOrganizationWideAccountCode,
@@ -64,57 +65,47 @@ export class FixedAssetCategoriesService {
       UpdateFixedAssetCategoryDto,
       'depreciation_account_code' | 'expense_account_code' | 'asset_account_code'
     >,
+    /** r7 H7: on edit, the stored accounts; an unchanged one is not re-validated. */
+    current: {
+      depreciation_account_code?: string | null;
+      expense_account_code?: string | null;
+      asset_account_code?: string | null;
+    } = {},
   ) {
     const out: {
       depreciation_account_code?: string | null;
       expense_account_code?: string | null;
       asset_account_code?: string | null;
     } = {};
-    if (dto.depreciation_account_code !== undefined) {
-      out.depreciation_account_code = await assertEntityAccountCode(
-        this.prisma,
-        organization_id,
-        dto.depreciation_account_code,
-        FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
-      );
-      // r3 H8: an organization-wide category posts in every chart.
-      await assertOrganizationWideAccountCode(
-        this.prisma,
-        organization_id,
-        out.depreciation_account_code,
-        FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
-      );
-    }
-    if (dto.expense_account_code !== undefined) {
-      out.expense_account_code = await assertEntityAccountCode(
-        this.prisma,
-        organization_id,
-        dto.expense_account_code,
-        FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
-      );
-      // r3 H8: an organization-wide category posts in every chart.
-      await assertOrganizationWideAccountCode(
-        this.prisma,
-        organization_id,
-        out.expense_account_code,
-        FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
-      );
-    }
-    if (dto.asset_account_code !== undefined) {
-      out.asset_account_code = await assertEntityAccountCode(
-        this.prisma,
-        organization_id,
-        dto.asset_account_code,
-        FIXED_ASSET_COST_ACCOUNT_RULE,
-      );
-      // r3 H8: an organization-wide category posts in every chart.
-      await assertOrganizationWideAccountCode(
-        this.prisma,
-        organization_id,
-        out.asset_account_code,
-        FIXED_ASSET_COST_ACCOUNT_RULE,
-      );
-    }
+    const check = (
+      field: 'depreciation_account_code' | 'expense_account_code' | 'asset_account_code',
+      rule: Parameters<typeof assertEntityAccountCode>[3],
+    ) =>
+      assertChangedAccountCode(dto[field], current[field], async (code) => {
+        const checked = await assertEntityAccountCode(
+          this.prisma,
+          organization_id,
+          code,
+          rule,
+        );
+        // r3 H8: an organization-wide category posts in every chart.
+        await assertOrganizationWideAccountCode(
+          this.prisma,
+          organization_id,
+          checked,
+          rule,
+        );
+        return checked;
+      });
+    const depreciation = await check(
+      'depreciation_account_code',
+      FIXED_ASSET_DEPRECIATION_ACCOUNT_RULE,
+    );
+    if (depreciation !== undefined) out.depreciation_account_code = depreciation;
+    const expense = await check('expense_account_code', FIXED_ASSET_EXPENSE_ACCOUNT_RULE);
+    if (expense !== undefined) out.expense_account_code = expense;
+    const asset = await check('asset_account_code', FIXED_ASSET_COST_ACCOUNT_RULE);
+    if (asset !== undefined) out.asset_account_code = asset;
     return out;
   }
 
@@ -139,7 +130,11 @@ export class FixedAssetCategoriesService {
 
   async update(id: number, dto: UpdateFixedAssetCategoryDto) {
     const category = await this.findOne(id);
-    const accounts = await this.validateAccounts(category.organization_id, dto);
+    const accounts = await this.validateAccounts(
+      category.organization_id,
+      dto,
+      category,
+    );
 
     return this.prisma.fixed_asset_categories.update({
       where: { id },

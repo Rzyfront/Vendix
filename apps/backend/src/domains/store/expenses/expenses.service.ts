@@ -12,6 +12,7 @@ import { QueryExpenseDto } from './dto/query-expense.dto';
 import { CreateExpenseCategoryDto } from './dto/create-category.dto';
 import { UpdateExpenseCategoryDto } from './dto/update-category.dto';
 import {
+  assertChangedAccountCode,
   assertEntityAccountCode,
   assertOrganizationWideAccountCode,
   EXPENSE_CATEGORY_ACCOUNT_RULE,
@@ -501,20 +502,28 @@ export class ExpensesService {
     }
 
     const update: UpdateExpenseCategoryDto = { ...data };
-    if (data.account_code !== undefined) {
-      update.account_code = await assertEntityAccountCode(
-        this.prisma,
-        category.organization_id,
-        data.account_code,
-        EXPENSE_CATEGORY_ACCOUNT_RULE,
-      );
-      await assertOrganizationWideAccountCode(
-        this.prisma,
-        category.organization_id,
-        update.account_code,
-        EXPENSE_CATEGORY_ACCOUNT_RULE,
-      );
-    }
+    // r7 H7: only a CHANGED account is validated (a store renaming a shared
+    // category does not need the account in its own plan).
+    const account_code = await assertChangedAccountCode(
+      data.account_code,
+      (category as { account_code?: string | null }).account_code,
+      async (code) => {
+        const checked = await assertEntityAccountCode(
+          this.prisma,
+          category.organization_id,
+          code,
+          EXPENSE_CATEGORY_ACCOUNT_RULE,
+        );
+        await assertOrganizationWideAccountCode(
+          this.prisma,
+          category.organization_id,
+          checked,
+          EXPENSE_CATEGORY_ACCOUNT_RULE,
+        );
+        return checked;
+      },
+    );
+    if (account_code !== undefined) update.account_code = account_code;
 
     const updated = await this.prisma.expense_categories.update({
       where: { id },

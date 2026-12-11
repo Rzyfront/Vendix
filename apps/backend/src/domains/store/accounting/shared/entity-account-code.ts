@@ -289,6 +289,27 @@ export async function assertEntityAccountCode(
   return normalized;
 }
 
+/**
+ * r7 H7 — the account an EDIT sends for an entity that may be shared by the
+ * whole organization (expense, product and fixed-asset categories,
+ * withholding concepts). An unchanged account is not a new choice: it is kept
+ * without validating it again, because the plan of the store editing it today
+ * may not have it (it was chosen in another accounting entity) and renaming
+ * the category must not force clearing the override of every other store.
+ * A changed account goes through `validate` (the same checks as on create).
+ * Returns `undefined` when the edit does not touch the account.
+ */
+export async function assertChangedAccountCode(
+  sent: string | null | undefined,
+  current: string | null | undefined,
+  validate: (code: string | null | undefined) => Promise<string | null>,
+): Promise<string | null | undefined> {
+  if (sent === undefined) return undefined;
+  const normalized = normalizeAccountCode(sent);
+  if (normalized === normalizeAccountCode(current)) return normalized;
+  return validate(sent);
+}
+
 function plainName(name: string): string {
   return name
     .normalize('NFD')

@@ -151,6 +151,48 @@ describe('ExpensesService date-only range (QUI-552)', () => {
       });
     });
   });
+  /**
+   * r7 H7 — Como encargado de la tienda B, quiero renombrar una categoría de
+   * gasto compartida por la organización cuya cuenta (513530) solo existe en
+   * el plan de la tienda A, sin que se me pida vaciar la cuenta (eso le
+   * quitaría la cuenta también a la tienda A). Una cuenta NUEVA sí se valida.
+   */
+  describe('updateCategory desde otra entidad (r7 H7)', () => {
+    beforeEach(() => {
+      prisma.organizationWhere = { organization_id: 12 };
+      prisma.expense_categories.findFirst = jest
+        .fn()
+        .mockResolvedValue({ id: 4, organization_id: 12, account_code: '513530' });
+      prisma.expense_categories.update = jest.fn(async ({ data }: any) => ({
+        id: 4,
+        name: data.name,
+        account_code: data.account_code ?? '513530',
+      }));
+      // The plan of store B does not have 513530.
+      prisma.chart_of_accounts = {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+    });
+
+    it('renombrar reenviando la misma cuenta no la valida otra vez y la conserva', async () => {
+      await service.updateCategory(4, { name: 'Arriendo local', account_code: ' 513530 ' } as any);
+      expect(prisma.chart_of_accounts.findFirst).not.toHaveBeenCalled();
+      expect(prisma.expense_categories.update.mock.calls[0][0].data).toMatchObject({
+        name: 'Arriendo local',
+        account_code: '513530',
+      });
+    });
+
+    it('una cuenta distinta que no existe en el plan sí se rechaza', async () => {
+      const err: any = await service
+        .updateCategory(4, { account_code: '513535' } as any)
+        .catch((e) => e);
+      expect(err.errorCode).toBe('ACC_ENTITY_ACCOUNT_001');
+      expect(prisma.expense_categories.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('createCategory without organization context (r7 H1)', () => {
     it('rejects with ORG_CONTEXT_001 and does not write', async () => {
       (RequestContextService.getContext as jest.Mock).mockReturnValue({
