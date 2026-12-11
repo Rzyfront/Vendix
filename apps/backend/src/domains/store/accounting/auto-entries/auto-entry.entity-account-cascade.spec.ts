@@ -96,6 +96,14 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
       expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
     });
 
+    it('r8 H3: el activo se lee dentro de la organización del evento', async () => {
+      const { service, db } = build({ asset_category: { depreciation_account_code: '159220' } });
+      await service.onDepreciationPosted(dep);
+      expect(db.fixed_assets.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 9, organization_id: 1 } }),
+      );
+    });
+
     it('sin cuentas en la categoría (o sin categoría) usa el mapeo: 516010 / 159210', async () => {
       for (const asset_category of [
         { depreciation_account_code: null, expense_account_code: null },

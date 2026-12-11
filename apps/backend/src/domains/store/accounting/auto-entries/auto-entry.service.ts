@@ -584,14 +584,18 @@ export class AutoEntryService {
   }
 
   /** C5 — the fixed-asset category's own accounts, if any (null = mapping). */
-  private async fixedAssetCategoryAccounts(asset_id: number): Promise<{
+  private async fixedAssetCategoryAccounts(
+    asset_id: number,
+    organization_id: number,
+  ): Promise<{
     depreciation_account_code: string | null;
     expense_account_code: string | null;
     /** S12: asset cost account credited on disposal. */
     asset_account_code: string | null;
   }> {
+    // r8 H3: inside the event's organization (withoutScope crosses tenants).
     const asset = await this.prisma.withoutScope().fixed_assets.findFirst({
-      where: { id: asset_id },
+      where: { id: asset_id, organization_id },
       select: {
         category: {
           select: {
@@ -8850,7 +8854,10 @@ export class AutoEntryService {
     period_date: Date;
     user_id?: number;
   }) {
-    const category = await this.fixedAssetCategoryAccounts(data.asset_id);
+    const category = await this.fixedAssetCategoryAccounts(
+      data.asset_id,
+      data.organization_id,
+    );
     const lines = await Promise.all([
       this.resolveEntityOrMappingLine({
         org_id: data.organization_id,
@@ -8915,7 +8922,10 @@ export class AutoEntryService {
   }) {
     const lines: (AutoEntryLine | null)[] = [];
     // C5: reverse the same accumulated depreciation the category accrued.
-    const category = await this.fixedAssetCategoryAccounts(data.asset_id);
+    const category = await this.fixedAssetCategoryAccounts(
+      data.asset_id,
+      data.organization_id,
+    );
 
     // DR: Reverse accumulated depreciation. H2: per account, as the asset's
     // depreciation entries credited it (an asset depreciated against the
