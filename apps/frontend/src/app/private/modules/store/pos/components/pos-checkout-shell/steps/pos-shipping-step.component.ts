@@ -809,7 +809,8 @@ export class PosShippingStepComponent {
     // `locatingChange(false)` ya no llega y su geocode pendiente se cancela.
     // Sin esto el cobro se queda en «Calculando…» para siempre y nunca ofrece
     // «Usar tarifa personalizada» (P1-1 del release #1850).
-    const leavingAddressForm = !this.detailsInCliente() && this.shipSubStep() === 1 && i !== 1;
+    const leavingAddressForm = !this.detailsInCliente() && this.requiresAddress() &&
+      this.shipSubStep() === 1 && i !== 1;
     this.shipSubStep.set(i);
     if (leavingAddressForm) {
       this.dropStaleTypedCoords();
@@ -1081,6 +1082,7 @@ export class PosShippingStepComponent {
         const updated: AddressPayload = {
           ...(typed ? current! : address), latitude: res.lat, longitude: res.lng,
           geocode_precision: res.precision ?? null,
+          ...(typed ? { has_location: true } : {}),
         };
         this.address.set(updated);
         this.coordsLocationKey = this.locationKey(updated);
@@ -1195,6 +1197,10 @@ export class PosShippingStepComponent {
     this.invalidateQuote();
     // Coordenadas nuevas (búsqueda del formulario o pin): pertenecen a este
     // texto. Mismas coordenadas con otro texto: siguen siendo las de antes.
+    // Si una búsqueda devuelve exactamente el mismo punto para otro texto, se
+    // trata como viejo a propósito: al salir de «Dirección» el POS lo vuelve a
+    // ubicar (unos segundos más de «Calculando…», nunca un cobro con un punto
+    // que quizá no es de este texto).
     if (!this.hasCoords(payload)) this.coordsLocationKey = null;
     else if (!this.sameCoords(payload, this.address())) this.coordsLocationKey = this.locationKey(payload);
     this.address.set(payload);
@@ -1954,8 +1960,19 @@ export class PosShippingStepComponent {
 
     // Caso 2: dirección guardada EDITADA → UPDATE antes de procesar.
     if (this.addressDiffersFromSaved(a, existingId)) {
+      // Se movió la dirección (otro texto que ubica) y no quedó punto: el
+      // UPDATE borra el de la libreta, que era de la dirección anterior. Sin
+      // esto el PATCH ignora lat/lng ausentes y la próxima venta por
+      // distancia con esta guardada cobraría la distancia vieja.
+      const saved = this.cartState()?.customer?.addresses?.find((x) => x.id === existingId);
+      const updateDto: CustomerAddressPayload = { ...dto };
+      if (saved && !this.hasCoords(a) &&
+        this.locationKey(a) !== this.locationKey(this.toAddressPayload(saved))) {
+        updateDto.latitude = null;
+        updateDto.longitude = null;
+      }
       this.customersService
-        .updateCustomerAddress(existingId, dto)
+        .updateCustomerAddress(existingId, updateDto)
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: () =>

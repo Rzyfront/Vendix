@@ -364,6 +364,44 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     expect(processOrder).toHaveBeenCalled();
   });
 
+  it('una guardada movida a otra dirección sin punto: el UPDATE borra el punto viejo de la libreta', () => {
+    customers.updateCustomerAddress.and.returnValue(of({ id: 33 }));
+    const state = cart();
+    state.shippingContext = undefined;
+    state.linkedOrderId = null;
+    mount(state);
+    component.editSavedAddress(33);
+    component.onAddressChange({ ...originalAddress, address_line1: 'Calle nueva 99', latitude: null, longitude: null }, true);
+    spyOn<any>(component, 'processOrder');
+
+    (component as any).persistAddressThenProcess(
+      component.address(), (component as any).buildShippingAddress(), 'home_delivery', null,
+    );
+
+    expect(customers.updateCustomerAddress).toHaveBeenCalledWith(33,
+      jasmine.objectContaining({ address_line_1: 'Calle nueva 99', latitude: null, longitude: null }));
+  });
+
+  it('una guardada con solo otro código postal y sin punto en el formulario: el UPDATE no toca el punto', () => {
+    customers.updateCustomerAddress.and.returnValue(of({ id: 33 }));
+    const state = cart();
+    state.shippingContext = undefined;
+    state.linkedOrderId = null;
+    mount(state);
+    component.editSavedAddress(33);
+    component.onAddressChange({ ...originalAddress, postal_code: '760002', latitude: null, longitude: null }, true);
+    spyOn<any>(component, 'processOrder');
+
+    (component as any).persistAddressThenProcess(
+      component.address(), (component as any).buildShippingAddress(), 'home_delivery', null,
+    );
+
+    expect(customers.updateCustomerAddress).toHaveBeenCalled();
+    const dto = customers.updateCustomerAddress.calls.mostRecent().args[1];
+    expect('latitude' in dto).toBeFalse();
+    expect('longitude' in dto).toBeFalse();
+  });
+
   it('shows sibling accessible edit buttons for every saved address in both POS surfaces', () => {
     const state = cart();
     state.shippingContext = undefined;
@@ -2598,7 +2636,11 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
         jasmine.clock().tick(600);
         fixture.detectChanges();
         expect(component.shipSubStep()).toBe(1);
-        expect(component.address()?.address_line1).toBe('Carrera 7 # 32-16');
+        const remounted = fixture.debugElement.query(By.directive(AddressFormFieldsComponent))
+          .componentInstance as AddressFormFieldsComponent;
+        expect(remounted).not.toBe(form);
+        expect(remounted.form.get('address_line1')!.value)
+          .withContext('el formulario vuelve con lo ya escrito').toBe('Carrera 7 # 32-16');
         expect(component.attemptNextSubStep()).toBeFalse();
         fixture.detectChanges();
         expect(component.shipSubStep()).toBe(2);
