@@ -386,7 +386,14 @@ export class PosShippingStepComponent {
    * ensureSavedAddressCoords}). Only one saved address is in view at a time:
    * leaving it (another address, a new or edited one) cancels it.
    */
-  private savedAddressGeocode: { id: number | null; sub: Subscription } | null = null;
+  private savedAddressGeocode: { id: number | null; persist: boolean; sub: Subscription } | null = null;
+  /**
+   * La dirección escrita a mano quedó sin ubicar porque el cajero salió del
+   * sub-paso «Dirección» con la búsqueda pendiente (P1-1 del release #1850).
+   * La próxima llegada a «Costo» con un método por distancia la retoma el POS.
+   * Se olvida si el formulario vuelve a ubicarla o si cambia la dirección.
+   */
+  private typedAddressLocatePending = false;
   /**
    * The saved address in view may be located in the background (it was
    * loaded/selected with backfill allowed, not just opened for editing).
@@ -799,17 +806,48 @@ export class PosShippingStepComponent {
     this.shipSubStep.set(i);
     if (leavingAddressForm && this.manualAddressLocating()) {
       this.manualAddressLocating.set(false);
-      // Hacia «Costo» el POS termina de ubicar la dirección escrita (con su
-      // propio tope): o cotiza por distancia o cae en «sin ubicar» con la
-      // tarifa personalizada. Hacia atrás (método) no se busca nada.
-      if (i > 1) this.locateTypedAddress();
+      this.dropStaleTypedCoords();
+      this.typedAddressLocatePending = true;
     }
+    // Hacia «Costo» el POS termina de ubicar la dirección escrita (con su
+    // propio tope): o cotiza por distancia o cae en «sin ubicar» con la
+    // tarifa personalizada. Hacia atrás (método) no se busca nada: queda
+    // pendiente para la próxima llegada a «Costo».
+    if (i > 1 && this.typedAddressLocatePending && this.requiresMapPoint()) {
+      this.typedAddressLocatePending = false;
+      this.locateTypedAddress();
+    }
+  }
+
+  /**
+   * Mientras el formulario ubica un texto nuevo, sus coordenadas siguen
+   * siendo las de la dirección ANTERIOR (el formulario solo las borra cuando
+   * responde su búsqueda). Al destruirlo con la búsqueda pendiente se
+   * descartan aquí: cotizar con ese punto cobraría la distancia de otra
+   * dirección. Un pin confirmado a mano nunca se toca (editar el texto ya
+   * apaga la confirmación en el formulario).
+   */
+  private dropStaleTypedCoords(): void {
+    const a = this.address();
+    if (!a || this.addressPinConfirmed()) return;
+    if (a.latitude == null && a.longitude == null) return;
+    const unlocated: AddressPayload = { ...a, latitude: null, longitude: null, geocode_precision: null };
+    this.address.set(unlocated);
+    // Una guardada editada conserva su `initialAddress` (el texto de la
+    // libreta): es la referencia de `freeAddressEdited`.
+    if (this.addressId() == null) this.initialAddress.set(unlocated);
+    this.addressGeocodePrecision.set(null);
+    this.invalidateQuote();
+    if (!this.manualCostOverride() && !this.isPickupMethod()) this.isCalculatingShipping.set(true);
   }
 
   /**
    * La dirección escrita a mano se quedó sin ubicar porque el formulario se
    * destruyó con la búsqueda pendiente: la retoma el POS con la misma ruta que
-   * las direcciones guardadas, sin guardar nada en la libreta.
+   * las direcciones guardadas, sin guardar nada en la libreta. Un acierto de
+   * nivel 'street' se aplica y cotiza sin abrir el mapa (el cajero ya está en
+   * «Costo»); el badge de precisión sigue a la vista y puede volver a
+   * «Dirección» para afinar el pin.
    */
   private locateTypedAddress(): void {
     const address = this.address();
@@ -931,6 +969,7 @@ export class PosShippingStepComponent {
   private setAddress(address: AddressPayload | null, id: number | null): void {
     // Whatever address was in view, its pending location no longer applies.
     this.cancelSavedAddressGeocode();
+    this.typedAddressLocatePending = false;
     this.savedAddressBackfillAllowed = false;
     this.address.set(address);
     this.initialAddress.set(address);
@@ -943,7 +982,9 @@ export class PosShippingStepComponent {
   }
 
   /**
-   * Backfills coordinates for a saved address that has none, so a
+   * Backfills coordinates for a saved address that has none (and, with
+   * `persist:false`, locates a typed/edited address whose form was destroyed
+   * mid-search — P1-1 #1850), so a
    * distance-priced shipping method quotes against a real point instead of
    * silently bailing (`calculateShippingCost` requires `a?.city` and only
    * sends lat/lng when finite — an address book entry saved before this
@@ -965,7 +1006,8 @@ export class PosShippingStepComponent {
     if (address.latitude != null && address.longitude != null &&
       Number.isFinite(address.latitude) && Number.isFinite(address.longitude)) return;
     if (!address.address_line1 || !address.city) return;
-    if (this.savedAddressGeocode?.id === id) return;
+    const persist = opts?.persist !== false;
+    if (this.savedAddressGeocode?.id === id && this.savedAddressGeocode.persist === persist) return;
     this.cancelSavedAddressGeocode();
     this.locatingAddress.set(true);
     const country = (address.country_code ?? '').trim().toUpperCase();
@@ -1004,7 +1046,9 @@ export class PosShippingStepComponent {
         if (!this.requiresMapPoint()) return;
         const updated: AddressPayload = { ...address, latitude: res.lat, longitude: res.lng };
         this.address.set(updated);
-        this.initialAddress.set(updated);
+        // Una guardada editada a mano (persist:false) conserva el texto de la
+        // libreta como `initialAddress`: es la referencia de `freeAddressEdited`.
+        if (id == null || opts?.persist !== false) this.initialAddress.set(updated);
         this.addressGeocodePrecision.set(res.precision ?? null);
         this.invalidateQuote();
         if (!this.manualCostOverride() && !this.isPickupMethod()) this.isCalculatingShipping.set(true);
@@ -1022,7 +1066,7 @@ export class PosShippingStepComponent {
       error: () => this.finishSavedAddressGeocode(),
     });
     // A synchronous answer already finished (and cleared) it.
-    if (this.locatingAddress()) this.savedAddressGeocode = { id, sub };
+    if (this.locatingAddress()) this.savedAddressGeocode = { id, persist, sub };
   }
 
   /** The saved-address backfill answered (or failed / timed out). */
@@ -1164,6 +1208,8 @@ export class PosShippingStepComponent {
    */
   onAddressLocatingChange(locating: boolean): void {
     this.manualAddressLocating.set(locating);
+    // El formulario volvió a ubicar la dirección por su cuenta.
+    if (locating) this.typedAddressLocatePending = false;
   }
 
   onAddressValidChange(valid: boolean): void {
