@@ -226,6 +226,35 @@ export function suspenseConsequence(row: MappingLike): string {
   return 'Mientras no elijas una, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.';
 }
 
+/**
+ * r2 H6 — the one-line notice of the Contabilidad module, saying exactly what
+ * the engine does with the blocking concepts (same rule as
+ * `suspenseConsequence`): they post to the suspense account, or, when the plan
+ * has no place for it, they wait in the pending tray. Null (no notice) when
+ * nothing blocks, or when no row has an account in the plan at all: there is
+ * no chart of accounts yet and the setup notice already covers it.
+ */
+export function suspenseNoticeText(rows: readonly MappingLike[]): string | null {
+  const has_plan = rows.some(
+    (r) => r.account_id != null || !!r.plan_account_name || !!r.effective_account_code,
+  );
+  if (!has_plan) return null;
+  const blocking = rows.filter((r) => isBlockingMappingStatus(r.account_status));
+  const n = blocking.length;
+  if (n === 0) return null;
+  if (blocking.every((r) => r.suspense_account_code === null)) {
+    return n === 1
+      ? '1 concepto sin cuenta válida deja sus asientos pendientes: elige su cuenta en Mapeos'
+      : `${n} conceptos sin cuenta válida dejan sus asientos pendientes: elige sus cuentas en Mapeos`;
+  }
+  const name =
+    blocking.find((r) => r.suspense_account_name)?.suspense_account_name ||
+    'Partidas por Clasificar';
+  return n === 1
+    ? `1 concepto usa ${name}: elige su cuenta en Mapeos`
+    : `${n} conceptos usan ${name}: elige sus cuentas en Mapeos`;
+}
+
 /** What the person sees per row. `equivalent` counts as usable (`ok`). */
 export type MappingRowState = 'unassigned' | 'invalid' | 'ok';
 

@@ -9,6 +9,7 @@ import {
   mappingRowTone,
   mappingStatusLine,
   readSessionFilters,
+  suspenseNoticeText,
   writeSessionFilters,
 } from './accounting-finder';
 import { MAPPING_GROUP_DEFINITIONS, mappingGroupFor } from './mapping-groups';
@@ -246,3 +247,42 @@ describe('accounting-finder · memoria de la sesión', () => {
     expect(readSessionFilters('test', { search: '' })).toEqual({ search: '' });
   });
 });
+
+/**
+ * r2 H6 — Como contador, quiero que el aviso de una línea de Contabilidad diga
+ * lo que de verdad pasa con mis asientos: si van a Partidas por Clasificar o
+ * si quedan pendientes porque mi plan no tiene dónde crearla, y que no aparezca
+ * cuando todavía no tengo plan de cuentas (eso lo dice el aviso de
+ * configuración).
+ */
+describe('suspenseNoticeText (r2 H6)', () => {
+  const ok = { mapping_key: 'a', account_id: 1, account_status: 'ok' as const };
+  const blocked = (suspense: string | null | undefined, key = 'b') => ({
+    mapping_key: key,
+    account_status: 'missing' as const,
+    ...(suspense !== undefined && { suspense_account_code: suspense }),
+    ...(suspense && { suspense_account_name: 'Partidas por Clasificar' }),
+  });
+
+  it('con la transitoria disponible cuenta los conceptos que la usan', () => {
+    expect(suspenseNoticeText([ok, blocked('289590')])).toBe(
+      '1 concepto usa Partidas por Clasificar: elige su cuenta en Mapeos',
+    );
+    expect(suspenseNoticeText([ok, blocked('289590'), blocked('289590', 'c')])).toBe(
+      '2 conceptos usan Partidas por Clasificar: elige sus cuentas en Mapeos',
+    );
+  });
+
+  it('sin dónde crear la transitoria dice que los asientos quedan pendientes', () => {
+    expect(suspenseNoticeText([ok, blocked(null), blocked(null, 'c')])).toBe(
+      '2 conceptos sin cuenta válida dejan sus asientos pendientes: elige sus cuentas en Mapeos',
+    );
+  });
+
+  it('sin plan de cuentas (ninguna fila con cuenta) o sin bloqueos no hay aviso', () => {
+    expect(suspenseNoticeText([blocked(null), blocked(null, 'c')])).toBeNull();
+    expect(suspenseNoticeText([ok])).toBeNull();
+    expect(suspenseNoticeText([])).toBeNull();
+  });
+});
+

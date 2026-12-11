@@ -6,14 +6,15 @@ import { Store } from '@ngrx/store';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { loadAccountMappings } from '../../state/actions/accounting.actions';
 import { selectAccountMappings } from '../../state/selectors/accounting.selectors';
-import { isBlockingMappingStatus } from './accounting-finder';
+import { suspenseNoticeText } from './accounting-finder';
 
 /**
  * One-line notice (never a card) shown inside the Contabilidad module when the
- * posting engine sends concepts to «Partidas por Clasificar» because their
- * account is missing, inactive, a grouping account or means something else in
- * the plan. It links to Mapeos, where the detail of each concept lives. It is
- * deliberately NOT placed in the main dashboard.
+ * posting engine cannot use the account of some concepts (missing, inactive,
+ * grouping or another meaning in the plan): they go to «Partidas por
+ * Clasificar», or stay pending when the plan has no place for it. It links
+ * to Mapeos, where the detail of each concept lives. It is deliberately NOT
+ * placed in the main dashboard.
  */
 @Component({
   selector: 'vendix-mappings-suspense-notice',
@@ -21,14 +22,14 @@ import { isBlockingMappingStatus } from './accounting-finder';
   imports: [RouterLink, IconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (pending_count() > 0) {
+    @if (text(); as notice_text) {
       <a
         class="mappings-suspense-notice"
         data-testid="mappings-suspense-notice"
         routerLink="/admin/accounting/configuration/mappings"
       >
         <app-icon name="alert-triangle" [size]="14"></app-icon>
-        <span>{{ text() }}</span>
+        <span>{{ notice_text }}</span>
       </a>
     }
   `,
@@ -68,17 +69,11 @@ export class MappingsSuspenseNoticeComponent {
     initialValue: [],
   });
 
-  /** Concepts whose entries go to the suspense account (resolver decision). */
-  readonly pending_count = computed(
-    () => this.mappings().filter((m) => isBlockingMappingStatus(m.account_status)).length,
-  );
-
-  readonly text = computed(() => {
-    const n = this.pending_count();
-    return n === 1
-      ? '1 concepto usa Partidas por Clasificar: elige su cuenta en Mapeos'
-      : `${n} conceptos usan Partidas por Clasificar: elige sus cuentas en Mapeos`;
-  });
+  /**
+   * What the engine does with the blocking concepts (suspense account or
+   * pending tray); null hides the notice (r2 H6).
+   */
+  readonly text = computed(() => suspenseNoticeText(this.mappings()));
 
   constructor() {
     this.store.dispatch(loadAccountMappings({}));
