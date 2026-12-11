@@ -31,8 +31,13 @@ import {
   restoreRecycledNumber,
   reserveInvoiceNumber,
   takeRecycledNumber,
-  takenNumbersInOrganization,
+  takenNumbersForIssuer,
 } from './invoice-number-recycle.util';
+import {
+  issuerLockPrefix,
+  lockSameIssuerNumberingPrefixes,
+  sameIssuerEntityIds,
+} from './same-issuer-numbering.util';
 import {
   RESOLUTION_THRESHOLD_EVENT,
   type ResolutionThresholdNotice,
@@ -280,11 +285,13 @@ export class InvoiceNumberGenerator {
    * log, sin borrarla ni desactivarla y sin mover su cursor; se usa la
    * siguiente en la MISMA transacción. Bucle acotado al número de candidatas.
    *
-   * R2 · Candados en el orden único tienda → entidad → resolución. El de la
-   * resolución serializa una fila heredada que consumen varias tiendas; tras
-   * tomarlo se relee la fila y el cursor se mueve con CAS (`where
-   * current_number = leído`): si no coincide, error de contención sin
-   * reintentar a ciegas ni quemar números.
+   * R2 · Candados en el orden único tienda → entidad → emisor → resolución
+   * (la entidad solo si puede abrir serie interna; el emisor es la llave
+   * (NIT, prefijo, tipo) de la guarda 017 para todos los prefijos candidatos,
+   * tomada antes de leer números tomados). El de la resolución serializa una
+   * fila heredada que consumen varias tiendas; tras tomarlo se relee la fila y
+   * el cursor se mueve con CAS (`where current_number = leído`): si no
+   * coincide, error de contención sin reintentar a ciegas ni quemar números.
    *
    * R5 · Antes de mover el cursor se reutiliza el número liberado más bajo de
    * esa resolución.
@@ -358,6 +365,37 @@ export class InvoiceNumberGenerator {
           },
         );
 
+        // ¿Puede esta asignación abrir o reactivar la serie interna? Solo un
+        // tipo con serie interna, sin resolución pedida y sin candidatas: si las
+        // hay, una de ellas numera (la interna se amplía en vez de agotarse).
+        const default_prefix = internalSeriesPrefixFor(document_type);
+        const may_provision =
+          default_prefix !== null &&
+          !normalized.resolution_id &&
+          candidates.length === 0;
+
+        // 2 · Candado de la ENTIDAD, solo si puede abrir serie (dos tiendas de
+        // la misma entidad no eligen el mismo prefijo). Va ANTES del emisor.
+        if (may_provision) {
+          await lockResolutionSeries(tx, { accounting_entity_id, document_type });
+        }
+
+        // 3 · Candado del EMISOR (NIT, prefijo, tipo) —la llave de la guarda
+        // 017— de TODOS los prefijos que esta asignación puede leer, de una vez
+        // y en orden (NIT, prefijo), ANTES de cualquier candado de resolución y
+        // de leer números tomados. Dos entidades hermanas con el mismo NIT y
+        // rangos heredados cruzados quedan serializadas: la segunda lee los
+        // números tomados después de que la primera confirme su reserva. Con NIT
+        // distinto la llave es distinta y no se esperan.
+        const issuer_locked = await lockSameIssuerNumberingPrefixes(tx, {
+          accounting_entity_id,
+          prefixes: [
+            ...candidates.map((c) => c.row.prefix),
+            ...(may_provision ? [default_prefix] : []),
+          ],
+          document_type,
+        });
+
         const skipped: SkippedCandidate[] = [];
         for (let i = 0; i < candidates.length; i++) {
           const candidate = candidates[i];
@@ -369,6 +407,7 @@ export class InvoiceNumberGenerator {
             scope,
             now,
             skipped,
+            issuer_locked,
           });
           if (allocated) {
             return {
@@ -396,11 +435,33 @@ export class InvoiceNumberGenerator {
           });
         }
 
-        const extendable = internalSeriesPrefixFor(document_type) !== null;
-        if (extendable) {
-          // 2 · (solo al abrir/reactivar) candado de la ENTIDAD, dentro de
-          // `provisionInternalSeries`; 3 · candado de la resolución en
-          // `tryCandidate`.
+        const extendable = default_prefix !== null;
+        if (
+          extendable &&
+          !may_provision &&
+          !normalized.resolution_id &&
+          skipped.some((s) => s.reason !== 'exhausted')
+        ) {
+          // Había candidatas y otra operación las desactivó, archivó o venció
+          // entre el listado y su candado. Abrir serie ahora exigiría el candado
+          // de la entidad DESPUÉS de los del emisor y la resolución (rompe el
+          // orden único y abre la puerta a un interbloqueo): se pide reintentar,
+          // y el reintento ya no las lista y abre la serie en orden. Una serie
+          // interna agotada en el tope de la columna sigue al error de siempre
+          // (reabrirla la devolvería igual de agotada).
+          throw new VendixHttpException(
+            ErrorCodes.FISCAL_NUMBERING_CONTENTION,
+            'Otra operación cambió la serie de numeración mientras se asignaba el consecutivo. ' +
+              'No se asignó numeración; vuelve a intentarlo.',
+            {
+              document_type,
+              skipped_resolution_ids: skipped.map((s) => s.row?.id ?? null),
+            },
+          );
+        }
+        if (may_provision) {
+          // Entidad y emisor ya bajo candado (2 y 3); el de la resolución lo
+          // toma `tryCandidate` (4).
           const provisioned = await this.provisionInternalSeries(tx, {
             accounting_entity_id,
             organization_id,
@@ -413,6 +474,19 @@ export class InvoiceNumberGenerator {
             requested_resolution_id: normalized.resolution_id,
           });
           if (provisioned) {
+            // Prefijo derivado (`NC05`…): su llave del emisor no estaba en el
+            // paso 3. Se toma ahora, antes del candado de la nueva resolución.
+            // Lo eligió libre bajo la llave del prefijo base, que serializa a
+            // todo el que abre serie en este emisor.
+            if (!issuer_locked.has(issuerLockPrefix(provisioned.prefix))) {
+              for (const p of await lockSameIssuerNumberingPrefixes(tx, {
+                accounting_entity_id,
+                prefixes: [provisioned.prefix],
+                document_type,
+              })) {
+                issuer_locked.add(p);
+              }
+            }
             const allocated = await this.tryCandidate(tx, {
               candidate: { row: provisioned, kind: 'owned', seal: false },
               document_type,
@@ -421,6 +495,7 @@ export class InvoiceNumberGenerator {
               scope,
               now,
               skipped,
+              issuer_locked,
             });
             if (allocated) {
               return { ...allocated, next: null, emitting_store_id: scope.store_id };
@@ -469,11 +544,13 @@ export class InvoiceNumberGenerator {
       scope: StoreNumberingScope;
       now: Date;
       skipped: SkippedCandidate[];
+      /** Prefijos (normalizados) cuyo candado del emisor ya se tomó. */
+      issuer_locked: Set<string>;
     },
   ): Promise<Omit<AllocationOutcome, 'next'> | null> {
     const { candidate, document_type, scope, now, skipped } = params;
 
-    // 3 · Candado de la RESOLUCIÓN y relectura DESPUÉS del candado: la fila que
+    // 4 · Candado de la RESOLUCIÓN y relectura DESPUÉS del candado: la fila que
     // listó la selección pudo cambiar (otra tienda la consumió o la agotó).
     await lockResolutionRow(tx, candidate.row.id);
     const fresh = await tx.invoice_resolutions.findUnique({
@@ -487,6 +564,18 @@ export class InvoiceNumberGenerator {
         `Resolution #${candidate.row.id} (${document_type}) skipped for store ${scope.store_id}: ${unusable}`,
       );
       return null;
+    }
+
+    // El candado del emisor (3) se tomó con el prefijo LISTADO. Si la fila
+    // releída cambió de prefijo, sus números tomados no están bajo candado y
+    // tomarlo ahora iría después del de la resolución: se pide reintentar.
+    if (!params.issuer_locked.has(issuerLockPrefix(fresh.prefix))) {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_NUMBERING_CONTENTION,
+        `Otra operación cambió el prefijo de la resolución #${fresh.id} mientras se asignaba el consecutivo. ` +
+          'No se asignó numeración; vuelve a intentarlo.',
+        { resolution_id: fresh.id, document_type },
+      );
     }
 
     // PRECONDICIÓN DE LA FACTURA DE VENTA — clave técnica utilizable.
@@ -570,9 +659,10 @@ export class InvoiceNumberGenerator {
    * Mueve el cursor con CAS. `exhausted` si el rango (DIAN) ya no admite otro
    * número; las series internas se amplían UNA vez antes de rendirse.
    *
-   * P7 · El siguiente número es el siguiente LIBRE por (organización, prefijo):
-   * se saltan los que ya tiene cualquier documento de la organización con ese
-   * prefijo (de cualquier resolución, tienda o serie compartida) y los
+   * P7 · El siguiente número es el siguiente LIBRE por (emisor (NIT), prefijo):
+   * se saltan los que ya tiene cualquier documento del emisor —la entidad y sus
+   * hermanas con el mismo NIT— con ese prefijo (de cualquier resolución, tienda
+   * o serie compartida) y los
    * registrados como quemados, en revisión o disponibles para reciclar. Saltar
    * un número ya tomado no quema nada: ya estaba gastado. El cursor salta de un
    * golpe con un solo CAS por ventana.
@@ -598,6 +688,12 @@ export class InvoiceNumberGenerator {
       );
     }
     const cursor_before = cursor;
+    // Mismo NIT = mismo emisor ante la DIAN: se leen juntas las entidades
+    // hermanas con ese NIT (una vez, no por ventana).
+    const issuer_entity_ids = await sameIssuerEntityIds(tx, {
+      organization_id,
+      accounting_entity_id: resolution.accounting_entity_id,
+    });
 
     // AGOTAR UNA SERIE INTERNA NO PUEDE BLOQUEAR: su rango lo pusimos nosotros.
     // Se amplía UNA vez; un rango DIAN agotado sí se salta (R1).
@@ -630,10 +726,14 @@ export class InvoiceNumberGenerator {
         cursor + (MAX_TAKEN_NUMBER_SKIPS - skipped_taken) + 1,
       );
       // R2 + P7 · Defensa explícita: el único de la base es por tienda (y por
-      // entidad); dos tiendas o resoluciones con el mismo prefijo no quedan
-      // protegidas por él, así que se comprueba en la organización.
-      const taken = await takenNumbersInOrganization(tx, {
-        organization_id,
+      // entidad); dos tiendas o resoluciones del MISMO emisor (misma entidad o
+      // entidades hermanas con el mismo NIT) con el mismo prefijo no quedan
+      // protegidas por él, así que se comprueba en el emisor. Otra entidad con
+      // otro NIT y el mismo prefijo numera aparte: no se saltan sus números
+      // (decisión de Rafael, 11-dic-2026).
+      const taken = await takenNumbersForIssuer(tx, {
+        accounting_entity_id: resolution.accounting_entity_id,
+        issuer_entity_ids,
         prefix: resolution.prefix,
         from,
         to,
@@ -664,7 +764,7 @@ export class InvoiceNumberGenerator {
       read_value = target;
 
       if (pick != null) {
-        // r3 · P0: el CAS mueve el cursor; la RESERVA en la organización es la
+        // r3 · P0: el CAS mueve el cursor; la RESERVA en el emisor es la
         // que impide que otra resolución con el mismo prefijo entregue el mismo
         // número entre el CAS y el INSERT del documento. Si choca, se salta al
         // siguiente número de la ventana en vez de fallar.
@@ -680,7 +780,7 @@ export class InvoiceNumberGenerator {
         if (reservation === 'conflict') {
           this.logger.warn(
             `Resolution #${resolution.id}: ${resolution.prefix}${pick} is reserved by another resolution of ` +
-              `organization ${organization_id}; skipping it`,
+              `accounting entity ${resolution.accounting_entity_id}; skipping it`,
           );
           skipped_taken += pick - cursor + 1;
           cursor = pick;
@@ -689,7 +789,7 @@ export class InvoiceNumberGenerator {
         if (pick > from) {
           this.logger.warn(
             `Resolution #${resolution.id}: ${resolution.prefix}${from}..${resolution.prefix}${pick - 1} are already ` +
-              `taken in organization ${organization_id} (same prefix); skipped to ${resolution.prefix}${pick}`,
+              `taken in accounting entity ${resolution.accounting_entity_id} (same prefix); skipped to ${resolution.prefix}${pick}`,
           );
         }
         return { number: pick, cursor_before, range_to: ceiling };
@@ -697,7 +797,7 @@ export class InvoiceNumberGenerator {
       skipped_taken += to - cursor;
       this.logger.error(
         `Resolution #${resolution.id}: ${resolution.prefix}${from}..${resolution.prefix}${to} are all taken in ` +
-          `organization ${organization_id}; skipping them instead of issuing a duplicate`,
+          `accounting entity ${resolution.accounting_entity_id}; skipping them instead of issuing a duplicate`,
       );
       cursor = to;
     }
@@ -705,7 +805,7 @@ export class InvoiceNumberGenerator {
     throw new VendixHttpException(
       ErrorCodes.FISCAL_NUMBERING_CONTENTION,
       `Los siguientes ${MAX_TAKEN_NUMBER_SKIPS} consecutivos de ${resolution.prefix}${resolution.resolution_number} ` +
-        'ya existen en otros documentos de la organización. No se asignó numeración; revisa el cursor de la resolución.',
+        'ya existen en otros documentos del mismo emisor. No se asignó numeración; revisa el cursor de la resolución.',
       { resolution_id: resolution.id, document_type },
     );
   }
@@ -929,11 +1029,10 @@ export class InvoiceNumberGenerator {
    * emitiría `NC1` por segunda vez. Por eso la búsqueda de reutilización va sin
    * filtro de `is_active` ni vigencia.
    *
-   * Corre dentro del candado del llamador (entidad, tipo, tienda). Antes de
-   * reactivar o abrir se toma además el candado (entidad, tipo) —orden único
-   * tienda → entidad → resolución—: dos tiendas de la misma entidad que abren
-   * serie a la vez no eligen el mismo prefijo. El candado de la resolución lo
-   * toma después `tryCandidate`.
+   * Corre dentro de los candados del llamador, tomados en el orden único
+   * tienda → entidad → emisor (NIT, prefijo base, tipo) → resolución: dos
+   * tiendas de la misma entidad que abren serie a la vez no eligen el mismo
+   * prefijo. El candado de la resolución lo toma después `tryCandidate`.
    */
   private async provisionInternalSeries(
     tx: any,
@@ -961,9 +1060,10 @@ export class InvoiceNumberGenerator {
     const default_prefix = internalSeriesPrefixFor(document_type);
     if (!default_prefix) return null;
 
-    // 2 · Candado de la ENTIDAD (después del de la tienda, antes del de la
-    // resolución).
-    await lockResolutionSeries(tx, { accounting_entity_id, document_type });
+    // Los candados de la ENTIDAD (2) y del EMISOR del prefijo base (3) ya los
+    // tomó `generateNextNumber`, en ese orden: dos tiendas de la misma entidad,
+    // o dos entidades hermanas con el mismo NIT, que abren su primera serie a
+    // la vez no eligen las dos el mismo prefijo.
 
     const dormant_pick = await findStoreDormantInternalSeries(tx, {
       accounting_entity_id,
@@ -1061,7 +1161,7 @@ export class InvoiceNumberGenerator {
     if (picked.prefix) {
       if (picked.derived) {
         this.logger.log(
-          `${default_prefix} is already taken in organization ${scope.organization_id ?? '?'} (store ${scope.store_id}, ` +
+          `${default_prefix} is already taken by the issuer (NIT) of organization ${scope.organization_id ?? '?'} (store ${scope.store_id}, ` +
             `entity ${accounting_entity_id}): opening its ${document_type} internal series with derived prefix ${picked.prefix}`,
         );
       }

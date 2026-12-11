@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { FiscalDocumentType } from '../fiscal-document-requirements';
+import { sameIssuerEntityIds } from './same-issuer-numbering.util';
 
 /**
  * R5 · Recuperar huecos de numeración (Rafael, 2026-12-10: «si por algún motivo
@@ -276,18 +277,28 @@ export interface ReleaseNumberInput {
 }
 
 /**
- * P7 · ¿Ese prefijo+número ya está tomado en la ORGANIZACIÓN? Un número que la
- * DIAN aceptó con un prefijo —desde cualquier resolución, tienda o serie
- * compartida— queda quemado en ese prefijo. Cuenta como tomado: cualquier
- * documento de la organización con ese número (aceptado, pendiente, rechazado
- * que se corrige o descartado que lo conserva) y cualquier registro abierto
+ * P7 · ¿Ese prefijo+número ya está tomado por el EMISOR FISCAL (entidad
+ * contable)? La DIAN numera por (NIT, prefijo): un número que aceptó con un
+ * prefijo —desde cualquier resolución, tienda o serie compartida de la misma
+ * entidad— queda quemado en ese prefijo. Cuenta como tomado: cualquier
+ * documento de la entidad con ese número (aceptado, pendiente, rechazado que se
+ * corrige o descartado que lo conserva) y cualquier registro abierto
  * (disponible, en revisión o quemado). Devuelve los números tomados de
  * `[from, to]`.
+ *
+ * Alcance por EMISOR (NIT), NO por organización (decisión de Rafael,
+ * 11-dic-2026): dos tiendas con NIT distinto pueden compartir prefijo y cada
+ * una numera 1, 2, 3… sin saltarse los números de la otra. Las entidades
+ * hermanas con el MISMO NIT (`sameIssuerEntityIds`) sí se leen juntas: si sus
+ * rangos se cruzan (dato heredado o carrera), ninguna emite un número que la
+ * otra ya emitió, quemó o reservó. Sin NIT legible, solo la propia entidad.
  */
-export async function takenNumbersInOrganization(
+export async function takenNumbersForIssuer(
   client: any,
   params: {
-    organization_id: number;
+    accounting_entity_id: number;
+    /** Ya calculado por el llamador (evita releer el NIT en cada ventana). */
+    issuer_entity_ids?: number[];
     prefix: string | null | undefined;
     from: number;
     to: number;
@@ -304,10 +315,17 @@ export async function takenNumbersInOrganization(
   if (params.to < params.from) return taken;
   const names: string[] = [];
   for (let n = params.from; n <= params.to; n++) names.push(`${prefix}${n}`);
+  const issuer = {
+    in:
+      params.issuer_entity_ids ??
+      (await sameIssuerEntityIds(client, {
+        accounting_entity_id: params.accounting_entity_id,
+      })),
+  };
   const docs: Array<{ invoice_number: string | null }> =
     (await client.invoices.findMany({
       where: {
-        organization_id: params.organization_id,
+        accounting_entity_id: issuer,
         invoice_number: { in: names },
         ...(params.exclude_document_id != null
           ? { id: { not: params.exclude_document_id } }
@@ -323,7 +341,7 @@ export async function takenNumbersInOrganization(
     const records: Array<{ number: number }> =
       (await client.invoice_number_recycles.findMany({
         where: {
-          organization_id: params.organization_id,
+          accounting_entity_id: issuer,
           prefix,
           number: { gte: params.from, lte: params.to },
           status: { in: BLOCKING_RECYCLE_STATUSES },
@@ -335,14 +353,14 @@ export async function takenNumbersInOrganization(
       })) ?? [];
     for (const r of records) taken.add(r.number);
   }
-  // r3 · P0: la reserva de la organización es la garantía dura de que dos
+  // r3 · P0: la reserva del emisor es la garantía dura de que dos
   // resoluciones con el mismo prefijo no entregan el mismo número. Aquí se lee
   // para no proponer un número que otra transacción ya reservó.
   if (typeof client.invoice_number_reservations?.findMany === 'function') {
     const reserved: Array<{ number: number }> =
       (await client.invoice_number_reservations.findMany({
         where: {
-          organization_id: params.organization_id,
+          accounting_entity_id: issuer,
           prefix,
           number: { gte: params.from, lte: params.to },
           ...(params.exclude_resolution_id != null
@@ -357,30 +375,30 @@ export async function takenNumbersInOrganization(
 }
 
 /**
- * Registra el número liberado. Devuelve el id del registro o `null` si no se
- * registró (fuera de rango, nunca asignado, ya registrado, otro documento de la
- * ORGANIZACIÓN lo tiene o está quemado). Nunca lanza por un duplicado: el
- * índice único parcial ya garantiza que un número no esté abierto dos veces.
- */
-/**
- * r3 · P0 · Suelta la reserva de la organización de un prefijo+número que va a
- * volver a la bolsa. Sin esto, el número liberado seguiría "reservado" y el
- * generador lo saltaría para siempre.
+ * r3 · P0 · Suelta la reserva del emisor de un prefijo+número que va a volver a
+ * la bolsa. Sin esto, el número liberado seguiría "reservado" y el generador lo
+ * saltaría para siempre.
  */
 export async function dropInvoiceNumberReservation(
   client: any,
-  input: { organization_id: number; prefix: string | null | undefined; number: number },
+  input: { accounting_entity_id: number; prefix: string | null | undefined; number: number },
 ): Promise<void> {
   if (typeof client?.invoice_number_reservations?.deleteMany !== 'function') return;
   await client.invoice_number_reservations.deleteMany({
     where: {
-      organization_id: input.organization_id,
+      accounting_entity_id: input.accounting_entity_id,
       prefix: input.prefix ?? '',
       number: input.number,
     },
   });
 }
 
+/**
+ * Registra el número liberado. Devuelve el id del registro o `null` si no se
+ * registró (fuera de rango, nunca asignado, ya registrado, otro documento del
+ * EMISOR lo tiene o está quemado). Nunca lanza por un duplicado: el índice
+ * único parcial ya garantiza que un número no esté abierto dos veces.
+ */
 export async function releaseInvoiceNumber(
   client: any,
   input: ReleaseNumberInput,
@@ -409,10 +427,10 @@ export async function releaseInvoiceNumber(
     );
     return null;
   }
-  // P7 · Defensa por (organización, prefijo): ningún OTRO documento de la
-  // organización puede tener ese número y no puede estar quemado ni ya abierto.
-  const taken = await takenNumbersInOrganization(client, {
-    organization_id: input.organization_id,
+  // P7 · Defensa por (emisor, prefijo): ningún OTRO documento de la entidad
+  // puede tener ese número y no puede estar quemado ni ya abierto.
+  const taken = await takenNumbersForIssuer(client, {
+    accounting_entity_id: input.accounting_entity_id,
     prefix: resolution.prefix,
     from: number,
     to: number,
@@ -422,7 +440,7 @@ export async function releaseInvoiceNumber(
   });
   if (taken.has(number)) {
     logger.warn(
-      `Not releasing ${input.invoice_number}: another document or record of organization ${input.organization_id} holds it`,
+      `Not releasing ${input.invoice_number}: another document or record of accounting entity ${input.accounting_entity_id} holds it`,
     );
     return null;
   }
@@ -445,11 +463,11 @@ export async function releaseInvoiceNumber(
       },
       select: { id: true },
     });
-    // r3 · P0 · el número vuelve a la bolsa: la reserva de la organización
-    // tiene que soltarse o el generador lo seguiría saltando.
+    // r3 · P0 · el número vuelve a la bolsa: la reserva del emisor tiene que
+    // soltarse o el generador lo seguiría saltando.
     if ((input.status ?? 'available') === 'available') {
       await dropInvoiceNumberReservation(client, {
-        organization_id: input.organization_id,
+        accounting_entity_id: input.accounting_entity_id,
         prefix: resolution.prefix,
         number,
       });
@@ -468,7 +486,7 @@ export async function releaseInvoiceNumber(
 /**
  * P7b · Marca QUEMADO un prefijo+número que la DIAN ya tiene (rechazo por
  * número duplicado). Queda registrado con el documento que lo intentó y el
- * motivo; nunca vuelve a emitirse en la organización. Idempotente: si ya hay
+ * motivo; nunca vuelve a emitirse en el emisor (entidad contable). Idempotente: si ya hay
  * un registro abierto de ese número en la resolución, lo convierte en quemado.
  */
 export async function burnInvoiceNumber(
@@ -524,12 +542,14 @@ export async function burnInvoiceNumber(
 }
 
 /**
- * Regla 3 · Reserva de un prefijo+número en la ORGANIZACIÓN (revisión r2,
+ * Regla 3 · Reserva de un prefijo+número en el EMISOR FISCAL (revisión r2,
  * hallazgo 2). Corre en la MISMA transacción que mueve el cursor: el índice
- * único `(organization_id, prefix, number)` de `invoice_number_reservations`
- * es lo que impide que dos resoluciones con el mismo prefijo (dos tiendas, o
- * una serie heredada y una nueva) entreguen el mismo número a la vez, aunque
- * los documentos se inserten después en otra transacción.
+ * único `(accounting_entity_id, prefix, number)` de
+ * `invoice_number_reservations` es lo que impide que dos resoluciones de la
+ * misma entidad con el mismo prefijo (dos tiendas en modo ORGANIZATION, o una
+ * serie heredada y una nueva) entreguen el mismo número a la vez, aunque los
+ * documentos se inserten después en otra transacción. Dos entidades (NIT
+ * distinto) con el mismo prefijo numeran cada una aparte.
  *
  * `INSERT … ON CONFLICT DO NOTHING` (`createMany` + `skipDuplicates`): un
  * choque NO aborta la transacción; si la otra transacción aún no confirmó,
@@ -537,7 +557,7 @@ export async function burnInvoiceNumber(
  * - `reserved`: el número es de quien llama.
  * - `own`: ya estaba reservado por ESTA resolución (un reciclado que vuelve a
  *   salir de la resolución que lo emitió).
- * - `conflict`: lo tiene otra resolución de la organización: saltar al
+ * - `conflict`: lo tiene otra resolución del emisor: saltar al
  *   siguiente, nunca error al cajero.
  */
 export async function reserveInvoiceNumber(
@@ -579,7 +599,7 @@ export async function reserveInvoiceNumber(
   });
   if (created.count === 1) return 'reserved';
   const holder = await tx.invoice_number_reservations.findFirst({
-    where: { organization_id: input.organization_id, prefix, number: input.number },
+    where: { accounting_entity_id: input.accounting_entity_id, prefix, number: input.number },
     select: { resolution_id: true },
   });
   return holder?.resolution_id === input.resolution_id ? 'own' : 'conflict';
@@ -595,9 +615,9 @@ export const MAX_RECYCLE_PROBES = 10;
  * camino se salte el candado. La resolución ya viene filtrada como activa y
  * vigente: los reciclados de una resolución vencida no se ofrecen nunca.
  *
- * P7 · Antes de devolverlo se cruza por (organización, prefijo): si otro
- * documento de la organización lo tiene o el número está quemado/en revisión
- * en cualquier resolución, el registro se cierra y se prueba el siguiente.
+ * P7 · Antes de devolverlo se cruza por (emisor, prefijo): si otro documento
+ * de la entidad lo tiene o el número está quemado/en revisión en cualquier
+ * resolución de la entidad, el registro se cierra y se prueba el siguiente.
  */
 export async function takeRecycledNumber(
   tx: any,
@@ -621,6 +641,12 @@ export async function takeRecycledNumber(
       where: { id },
       data: { status: 'burned', reused_at: null, note: note.slice(0, 500) },
     });
+  // Mismo NIT = mismo emisor ante la DIAN: el número no puede estar en un
+  // documento de ninguna entidad hermana con ese NIT.
+  const issuer_entity_ids = await sameIssuerEntityIds(tx, {
+    organization_id,
+    accounting_entity_id: resolution.accounting_entity_id,
+  });
   for (let probe = 0; probe < MAX_RECYCLE_PROBES; probe++) {
     const candidate = await tx.invoice_number_recycles.findFirst({
       where: {
@@ -639,7 +665,7 @@ export async function takeRecycledNumber(
     if (claimed.count !== 1) continue; // otro lo tomó: el siguiente
     const invoice_number = `${resolution.prefix ?? ''}${candidate.number}`;
     const holder = await tx.invoices.findFirst({
-      where: { organization_id, invoice_number },
+      where: { accounting_entity_id: { in: issuer_entity_ids }, invoice_number },
       select: { id: true },
     });
     if (holder) {
@@ -650,8 +676,9 @@ export async function takeRecycledNumber(
       await closeBlocked(candidate.id, `blocked: document #${holder.id} holds ${invoice_number}`);
       continue;
     }
-    const blocked = await takenNumbersInOrganization(tx, {
-      organization_id,
+    const blocked = await takenNumbersForIssuer(tx, {
+      accounting_entity_id: resolution.accounting_entity_id,
+      issuer_entity_ids,
       prefix: resolution.prefix,
       from: candidate.number,
       to: candidate.number,
@@ -662,11 +689,11 @@ export async function takeRecycledNumber(
       // Quemado o en revisión en otra resolución con el mismo prefijo: no se
       // reutiliza nunca.
       logger.warn(
-        `Recycled ${invoice_number} is burned or under review elsewhere in organization ${organization_id}; not reusing it`,
+        `Recycled ${invoice_number} is burned or under review elsewhere in accounting entity ${resolution.accounting_entity_id}; not reusing it`,
       );
       await closeBlocked(
         candidate.id,
-        `blocked: another record of organization ${organization_id} holds ${invoice_number} (burned or pending_review)`,
+        `blocked: another record of accounting entity ${resolution.accounting_entity_id} holds ${invoice_number} (burned or pending_review)`,
       );
       continue;
     }
@@ -681,11 +708,11 @@ export async function takeRecycledNumber(
     });
     if (reservation === 'conflict') {
       logger.warn(
-        `Recycled ${invoice_number} is reserved by another resolution of organization ${organization_id}; not reusing it`,
+        `Recycled ${invoice_number} is reserved by another resolution of accounting entity ${resolution.accounting_entity_id}; not reusing it`,
       );
       await closeBlocked(
         candidate.id,
-        `blocked: ${invoice_number} is reserved by another resolution of organization ${organization_id}`,
+        `blocked: ${invoice_number} is reserved by another resolution of accounting entity ${resolution.accounting_entity_id}`,
       );
       continue;
     }

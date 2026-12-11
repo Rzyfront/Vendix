@@ -1700,7 +1700,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INVOICING_RESOLUTION_017:
     'El rango de numeración se cruza con otra resolución del mismo emisor, prefijo y tipo de documento. Ajusta el rango.',
   INVOICING_RESOLUTION_018:
-    'Ese prefijo ya lo usa otra tienda de tu organización; usa un prefijo propio para esta tienda.',
+    'El rango de este prefijo se cruza con el de otra tienda que factura con el mismo NIT; ajusta el rango o el prefijo.',
   INVOICING_SUPPORT_PO_001:
     'La orden de compra no tiene todos los datos obligatorios para el documento soporte. Completa los datos del proveedor y de las líneas.',
   INVOICING_SUPPORT_PO_002:

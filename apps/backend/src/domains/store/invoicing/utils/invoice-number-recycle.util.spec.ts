@@ -207,18 +207,26 @@ describe('releaseInvoiceNumber', () => {
     expect(db.rows('invoice_number_recycles')[0].released_by).toBe('system');
   });
 
-  it('P7 · otro documento de la ORGANIZACIÓN (otra entidad/tienda) con ese número: no se libera', async () => {
+  it('P7 · otro documento del MISMO emisor (otra tienda) con ese número: no se libera', async () => {
     const db = seed({
-      invoices: [{ id: 70, organization_id: 1, accounting_entity_id: 999, invoice_number: 'FE12' }],
+      invoices: [{ id: 70, organization_id: 1, accounting_entity_id: 77, store_id: 12, invoice_number: 'FE12' }],
     });
     await expect(releaseInvoiceNumber(db.tx(), input)).resolves.toBeNull();
     expect(db.rows('invoice_number_recycles')).toHaveLength(0);
   });
 
+  it('otro EMISOR de la organización (otro NIT) con FE12: no bloquea, se libera (numeración independiente)', async () => {
+    const db = seed({
+      invoices: [{ id: 70, organization_id: 1, accounting_entity_id: 999, invoice_number: 'FE12' }],
+    });
+    await expect(releaseInvoiceNumber(db.tx(), input)).resolves.not.toBeNull();
+    expect(db.rows('invoice_number_recycles')).toHaveLength(1);
+  });
+
   it('P7 · número quemado en otra resolución con el mismo prefijo: no se libera', async () => {
     const db = seed({
       invoice_number_recycles: [
-        { id: 1, organization_id: 1, resolution_id: 99, prefix: 'FE', number: 12, status: 'burned', reused_at: null },
+        { id: 1, organization_id: 1, accounting_entity_id: 77, resolution_id: 99, prefix: 'FE', number: 12, status: 'burned', reused_at: null },
       ],
     });
     await expect(releaseInvoiceNumber(db.tx(), input)).resolves.toBeNull();

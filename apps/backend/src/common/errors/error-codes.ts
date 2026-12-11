@@ -3473,15 +3473,17 @@ export const ErrorCodes = {
       'Numbering range overlaps another resolution with the same issuer NIT, prefix and document type on the platform',
   },
   /**
-   * Regla 1 de Rafael: cada tienda tiene su propia numeración. Otra tienda de la
-   * misma organización ya tiene una resolución vigente o consumida con ese
-   * prefijo y tipo de documento (aunque sea con otro NIT).
+   * Regla de Rafael (11-dic-2026): el prefijo puede repetirse entre tiendas
+   * porque la numeración es independiente por emisor. Lo que se rechaza es que
+   * otra serie del MISMO NIT (misma entidad o entidad hermana con igual
+   * `tax_id`), vigente o consumida, tenga el mismo prefijo y tipo con un rango
+   * que se cruza. Cubre también las series internas (NCVS/NDVS…).
    */
   INVOICING_RESOLUTION_018: {
     code: 'INVOICING_RESOLUTION_018',
     httpStatus: 409,
     devMessage:
-      'Another store of the same organization already uses this prefix for this document type (in force or consumed)',
+      'Numbering range overlaps another series of the same organization with the same issuer NIT, prefix and document type (in force or consumed)',
   },
   /** F8 · En modo fiscal STORE la resolución ya es de su tienda. */
   INVOICING_RESOLUTION_ESTABLISHMENT_001: {
