@@ -37,7 +37,6 @@ import {
 } from '../../invoicing/state/selectors/invoicing.selectors';
 import { InvoicingNotConfiguredComponent } from '../../invoicing/components/invoicing-not-configured/invoicing-not-configured.component';
 import { PosFiscalStatusComponent } from './pos-fiscal-status.component';
-import { DirectPrintNoticeComponent } from '../../../../../shared/components/direct-print-guide/direct-print-notice.component';
 import { PosFiscalStatus } from '../services/pos-fiscal.service';
 import { SaveRequirementsModalComponent } from '../../../../../shared/components/save-requirements-modal/save-requirements-modal.component';
 import { SaveRequirement } from '../../../../../shared/components/save-requirements-modal/save-requirements.interface';
@@ -68,6 +67,7 @@ import {
 } from '../../orders/services/store-orders.service';
 import { ShippingAddressModalComponent } from '../../orders/components/shipping-address-modal/shipping-address-modal.component';
 import { cartOptionLines } from '../models/cart.model';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
 
 @Component({
   selector: 'app-pos-order-confirmation',
@@ -84,7 +84,6 @@ import { cartOptionLines } from '../models/cart.model';
     CourierNameModalComponent,
     GenerateDispatchWizardComponent,
     ShippingAddressModalComponent,
-    DirectPrintNoticeComponent,
 ],
   template: `
     <app-modal
@@ -440,8 +439,6 @@ import { cartOptionLines } from '../models/cart.model';
           </app-button>
         </div>
 
-        <!-- QUI-951: this device prints through the browser dialog → guide. -->
-        <app-direct-print-notice></app-direct-print-notice>
       </div>
     </app-modal>
 
@@ -488,6 +485,7 @@ import { cartOptionLines } from '../models/cart.model';
         (close)="showShippingAddressModal.set(false)"
         (submitForm)="onDispatchAddressSubmit($event)"
         (submitEdit)="onDispatchAddressEdit($event)"
+        (locationSelected)="onDispatchLocationSelected($event)"
       ></app-shipping-address-modal>
     }
 
@@ -2025,6 +2023,36 @@ private authFacade = inject(AuthFacade);
           this.savingShippingAddress.set(false);
           this.toastService.error(
             err instanceof Error ? err.message : 'No se pudo asignar la dirección',
+          );
+        },
+      });
+  }
+
+  /**
+   * «Usar esta ubicación»: asigna una ubicación guardada del cliente como
+   * destino de la orden (sin crear dirección nueva) y deja seguir con la
+   * remisión. Antes el POS no escuchaba este evento y el botón no hacía nada.
+   */
+  onDispatchLocationSelected(addressId: number): void {
+    const order = this.fullDispatchOrder();
+    if (!order || this.savingShippingAddress()) return;
+    this.savingShippingAddress.set(true);
+    this.storeOrdersService
+      .updateOrderShippingAddress(String(order.id), Number(addressId))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (updated: any) => {
+          const data = updated?.data ?? updated;
+          if (data) this.fullDispatchOrder.set(data);
+          else this.refreshDispatchOrder();
+          this.savingShippingAddress.set(false);
+          this.showShippingAddressModal.set(false);
+          this.toastService.success('Ubicación asignada a la orden');
+        },
+        error: (err: unknown) => {
+          this.savingShippingAddress.set(false);
+          this.toastService.error(
+            parseApiError(err).userMessage || 'No se pudo asignar la ubicación',
           );
         },
       });

@@ -271,6 +271,8 @@ export interface Order {
   order_items?: OrderItem[];
   addresses_orders_billing_address_idToaddresses?: Address;
   addresses_orders_shipping_address_idToaddresses?: Address;
+  /** Dirección capturada al vender (JSON); la remisión la acepta. */
+  shipping_address_snapshot?: Record<string, unknown> | null;
   payments?: Payment[];
   /**
    * QUI-576 / M1 — retenciones SUFRIDAS (el cliente agente retenedor las
@@ -1321,6 +1323,10 @@ export type OrderEventType =
   | 'item_cancelled'
   | 'item_delivery_reverted'
   | 'shipping_assigned'
+  // pos-envio-flujo — precio de envío puesto a mano (POS o editor): payload
+  // con `calculated_cost` (servidor, null sin cotización), `manual_input`,
+  // `charged_cost`, `previous_cost`, `reason`, `origin`.
+  | 'shipping_price_overridden'
   | 'invoice_issued'
   | 'kitchen_fired'
   // #1512: reservas liberadas por un camino automático (vuelven con un pago tardío).

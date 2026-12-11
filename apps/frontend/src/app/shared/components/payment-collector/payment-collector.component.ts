@@ -1701,16 +1701,30 @@ export class PaymentCollectorComponent implements OnInit {
     }
   }
 
-  /** `pos-flat`: the Propina chip toggles its panel (or the suggested tip). */
-  readonly tipPanelOpen = signal<boolean>(false);
-  toggleTipChip(): void {
-    if (this.tipPolicy()?.suggested && !this.showManualTip()) {
-      this.onSuggestedTipToggle(!this.suggestedTipAccepted());
-      return;
+  /**
+   * `pos-flat`: label of the compact tip chip's edit button. Shows the custom
+   * amount once one is set; never the expanded-state title.
+   */
+  readonly tipChipEditLabel = computed<string>(() => {
+    const suggested = !!this.tipPolicy()?.suggested;
+    const amount = this.tipAmount();
+    if (amount > 0 && !this.tipFromSuggested()) {
+      return `${suggested ? 'Otro monto' : 'Propina'} · ${this.currencyFormat.format(amount)}`;
     }
-    const open = !this.tipPanelOpen();
-    this.tipPanelOpen.set(open);
-    if (open) this.tipExpanded.set(true);
+    return suggested ? 'Otro monto' : 'Agregar propina';
+  });
+
+  /** `pos-flat`: «Quitar» on the tip chip — no tip at all (suggested unchecked). */
+  clearTip(): void {
+    this.suggestedTipAccepted.set(false);
+    this.tipExpanded.set(false);
+    this.tipControl.setValue(0);
+  }
+
+  /** `pos-flat`: «Listo» / Enter closes the inline tip editor when the value is valid. */
+  confirmTipEdit(): void {
+    if (this.tipValidationError()) return;
+    this.tipExpanded.set(false);
   }
 
   /** `pos-flat`: pick the method in single mode, toggle its leg in multi. */

@@ -2543,8 +2543,40 @@ describe('CheckoutService - promotions and coupons', () => {
         }),
       );
       expect(options).toEqual([
-        { method_id: 1, method_name: 'Retiro en tienda', delivery_type: 'pickup' },
-        { method_id: 3, method_name: 'Domicilio propio', delivery_type: 'home_delivery' },
+        { method_id: 1, method_name: 'Retiro en tienda', delivery_type: 'pickup', requires_location: false },
+        { method_id: 3, method_name: 'Domicilio propio', delivery_type: 'home_delivery', requires_location: false },
+      ]);
+    });
+
+    it('getDeliveryOptions marca requires_location solo si algún método del tipo cobra por distancia', async () => {
+      storePrisma.shipping_methods.findMany.mockResolvedValue([
+        { id: 3, name: 'Domicilio fijo', type: 'own_fleet', distance_pricing_enabled: false },
+        { id: 4, name: 'Domicilio por km', type: 'own_fleet', distance_pricing_enabled: true },
+        { id: 5, name: 'Retiro en tienda', type: 'pickup', distance_pricing_enabled: null },
+      ]);
+
+      const options = await service.getDeliveryOptions();
+
+      expect(storePrisma.shipping_methods.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({ distance_pricing_enabled: true }),
+        }),
+      );
+      expect(options).toEqual([
+        { method_id: 3, method_name: 'Domicilio fijo', delivery_type: 'home_delivery', requires_location: true },
+        { method_id: 5, method_name: 'Retiro en tienda', delivery_type: 'pickup', requires_location: false },
+      ]);
+    });
+
+    it('getDeliveryOptions no pide ubicación cuando ningún método de domicilio cobra por distancia', async () => {
+      storePrisma.shipping_methods.findMany.mockResolvedValue([
+        { id: 75, name: 'Entrega rápida local', type: 'custom', distance_pricing_enabled: false },
+      ]);
+
+      const options = await service.getDeliveryOptions();
+
+      expect(options).toEqual([
+        { method_id: 75, method_name: 'Entrega rápida local', delivery_type: 'other', requires_location: false },
       ]);
     });
 

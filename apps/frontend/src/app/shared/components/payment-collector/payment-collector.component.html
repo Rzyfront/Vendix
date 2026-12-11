@@ -22,17 +22,10 @@
             </div>
           }
         </div>
-        @if (tipsOn() && mode() === 'contado') {
-          <button type="button" class="pf-tip" [class.is-on]="tipAmount() > 0 || tipPanelOpen()"
-            [attr.aria-pressed]="tipAmount() > 0 || tipPanelOpen()" (click)="toggleTipChip()">
-            <app-icon name="hand-coins" [size]="16" />
-            <span>Propina@if (tipAmount() > 0) { · {{ tipAmount() | currency }}}</span>
-          </button>
-        }
       </div>
 
-      @if (tipsOn() && mode() === 'contado' && (tipPanelOpen() || tipPolicy()?.suggested)) {
-        <ng-container *ngTemplateOutlet="tipBlock; context: { sfx: 'flat' }" />
+      @if (tipsOn() && mode() === 'contado') {
+        <ng-container *ngTemplateOutlet="tipChip" />
       }
 
       @if (noChargeActive()) {
@@ -1271,6 +1264,138 @@
     }
   }
 </div>
+
+<!--
+  POS (variant="pos-flat"): la propina vive en UN chip compacto (40-60 px).
+  - Con sugerida: casilla «Incluir propina» con el % y el monto.
+  - «Otro monto» / «Agregar propina» despliega en línea el control de monto
+    (Monto/Porcentaje, valor, mesero) y se cierra con «Listo» o Enter.
+  - «Quitar» deja la propina en cero.
+-->
+<ng-template #tipChip>
+  @if (tipPolicy()?.suggested || showManualTip()) {
+    @let sug = tipPolicy()?.suggested;
+    <section
+      class="pc-card pc-tip-card pf-tip-card"
+      [class.pc-tip-suggested]="!!sug"
+      [class.is-on]="tipAmount() > 0"
+      [class.pc-flash-target]="flashSection() === 'tip'"
+      data-testid="pos-tip-chip"
+    >
+      <div class="pf-tip-chip">
+        <app-icon name="hand-coins" [size]="18" class="pf-tip-chip-icon" />
+        @if (sug) {
+          <label class="pf-tip-chip-check">
+            <input
+              type="checkbox"
+              class="pc-tip-check-input"
+              [checked]="tipFromSuggested()"
+              (change)="onSuggestedTipToggle($any($event.target).checked)"
+            />
+            <span class="pf-tip-chip-text">
+              <span class="pf-tip-chip-title">Incluir propina</span>
+              <span class="pf-tip-chip-desc">
+                @if (sug.type === 'percentage') {
+                  {{ sug.value }} % ·
+                }
+                {{ suggestedTipAmount() | currency }}
+              </span>
+            </span>
+          </label>
+        } @else {
+          <span class="pf-tip-chip-text pf-tip-chip-grow">
+            <span class="pf-tip-chip-title">Propina</span>
+          </span>
+        }
+        @if (showManualTip()) {
+          <button
+            type="button"
+            class="pf-tip-chip-btn"
+            [class.is-on]="tipAmount() > 0 && !tipFromSuggested()"
+            [attr.aria-expanded]="tipExpanded()"
+            aria-controls="pc-tip-fields-chip"
+            (click)="tipExpanded.set(!tipExpanded())"
+          >
+            <app-icon name="pencil" [size]="14" />
+            <span>{{ tipChipEditLabel() }}</span>
+          </button>
+        }
+        @if (tipAmount() > 0) {
+          <button
+            type="button"
+            class="pf-tip-chip-x"
+            title="Quitar propina"
+            aria-label="Quitar propina"
+            (click)="clearTip()"
+          >
+            <app-icon name="x" [size]="16" />
+          </button>
+        }
+      </div>
+
+      @if (showManualTip() && tipExpanded()) {
+        <div id="pc-tip-fields-chip" class="pf-tip-edit" (keydown.escape)="tipExpanded.set(false)">
+          <div class="pc-tip-mode" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              class="pc-tip-mode-btn"
+              [class.is-active]="tipType() === 'fixed'"
+              [attr.aria-selected]="tipType() === 'fixed'"
+              (click)="setTipType('fixed')"
+            >
+              Monto
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="pc-tip-mode-btn"
+              [class.is-active]="tipType() === 'percentage'"
+              [attr.aria-selected]="tipType() === 'percentage'"
+              (click)="setTipType('percentage')"
+            >
+              Porcentaje
+            </button>
+          </div>
+          <div class="pc-tip-row">
+            <span class="pc-tip-suffix">{{ tipSuffix() }}</span>
+            <input
+              appCurrencyInput
+              [currencyDecimals]="tipType() === 'percentage' ? 2 : currencyDecimals()"
+              [formControl]="tipControl"
+              placeholder="0"
+              inputmode="decimal"
+              class="pc-input"
+              aria-label="Monto o porcentaje de propina"
+              (keydown.enter)="confirmTipEdit(); $event.preventDefault(); $event.stopPropagation()"
+            />
+            <button
+              type="button"
+              class="pf-tip-done"
+              [disabled]="!!tipValidationError()"
+              (click)="confirmTipEdit()"
+            >
+              Listo
+            </button>
+          </div>
+          @if (tipValidationError()) {
+            <p class="pc-warn">{{ tipValidationError() }}</p>
+          }
+          <label class="pc-tip-waiter">
+            <span>Mesero (opcional)</span>
+            <app-store-user-select
+              lookupMode="staff"
+              placeholder="Buscar mesero..."
+              [value]="tipWaiterId()"
+              (valueChange)="tipWaiterId.set($event)"
+              aria-label="Mesero que recibe la propina"
+            ></app-store-user-select>
+          </label>
+        </div>
+      }
+    </section>
+  }
+</ng-template>
 
 <!--
   Propina (una sola instancia por layout, vía ngTemplateOutlet), en UNA sola

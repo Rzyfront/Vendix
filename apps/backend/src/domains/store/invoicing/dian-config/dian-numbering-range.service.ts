@@ -4,6 +4,7 @@ import { emitProductionResolutionLoaded } from '@common/constants/fiscal-onboard
 
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { RequestContextService } from '../../../../common/context/request-context.service';
 import { TechnicalKeyVaultService } from '../../../../common/services/technical-key-vault.service';
 import { parsePlausibleFiscalDate } from '../../../../common/utils/fiscal-date.util';
 import { normalizeTechnicalKey } from '../fiscal-document-requirements';
@@ -498,9 +499,19 @@ export class DianNumberingRangeService {
     // lecturas de una fila que no cambia durante el lote.
     const config = await this.dian_test_service.getConfigById(config_id);
 
+    // POR TIENDA: la resolución que se crea es de UNA tienda. En modo STORE es
+    // la de la configuración; en ORGANIZATION (configuración sin tienda) la
+    // elige quien importa y se valida que sea de la organización.
+    const numbering_store_id = await this.resolveNumberingStore(
+      config,
+      query.accounting_entity_id,
+      // Desde el panel de tienda la tienda es implícita: la del contexto.
+      dto.store_id ?? RequestContextService.getContext()?.store_id ?? undefined,
+    );
+
     const context: ApplyBatchContext = {
       config_id,
-      config,
+      config: { organization_id: config.organization_id, store_id: numbering_store_id },
       nit: query.nit,
       accounting_entity_id: query.accounting_entity_id,
       ranges,
@@ -992,6 +1003,50 @@ export class DianNumberingRangeService {
   // Escritura
   // ---------------------------------------------------------------------------
 
+  /**
+   * Tienda dueña de las resoluciones importadas. Configuración de tienda →
+   * esa tienda (un `store_id` distinto se rechaza). Configuración sin tienda en
+   * una entidad de organización → la que elige quien importa, que debe ser de
+   * la organización. Sin tienda no se importa: una numeración sin tienda la
+   * terminan usando varias.
+   */
+  private async resolveNumberingStore(
+    config: { organization_id: number; store_id: number | null },
+    accounting_entity_id: number | null,
+    requested_store_id: number | undefined,
+  ): Promise<number | null> {
+    if (config.store_id != null) {
+      if (requested_store_id != null && requested_store_id !== config.store_id) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_001,
+          'Esta configuración DIAN es de una tienda: sus rangos se importan para esa misma tienda.',
+          { store_id: requested_store_id },
+        );
+      }
+      return config.store_id;
+    }
+    if (requested_store_id == null) {
+      // Sin entidad la creación ya falla con su propio mensaje más adelante.
+      if (accounting_entity_id == null) return null;
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+        'Elige la tienda a la que se le importa esta numeración: cada numeración pertenece a una sola tienda.',
+      );
+    }
+    const store = await this.prisma.withoutScope().stores.findFirst({
+      where: { id: requested_store_id, organization_id: config.organization_id },
+      select: { id: true },
+    });
+    if (!store) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+        'La tienda elegida no pertenece a tu organización.',
+        { store_id: requested_store_id },
+      );
+    }
+    return store.id;
+  }
+
   private async createFromDian(
     range: DianNumberingRange,
     config_id: number,
@@ -1054,7 +1109,8 @@ export class DianNumberingRangeService {
           range_to: range_to,
         });
 
-        return tx.invoice_resolutions.create({
+        // Pendiente de producto: rango autorizado por la DIAN con prefijo de otra tienda (bloquear o avisar)
+        const created_row = await tx.invoice_resolutions.create({
           data: {
             organization_id: config.organization_id,
             store_id: config.store_id,
@@ -1083,6 +1139,27 @@ export class DianNumberingRangeService {
             ...this.technicalKeyVault.sealForWrite(technical_key),
           },
         });
+        // POR TIENDA · en modo ORGANIZATION la tienda también queda en la
+        // asignación (misma propiedad que lee la selección del generador).
+        if (config.store_id != null) {
+          const entity = await tx.accounting_entities.findUnique({
+            where: { id: accounting_entity_id },
+            select: { fiscal_scope: true, store_id: true },
+          });
+          if (entity?.fiscal_scope === 'ORGANIZATION' && entity.store_id == null) {
+            await tx.invoice_resolution_establishments.createMany({
+              data: [
+                {
+                  invoice_resolution_id: created_row.id,
+                  store_id: config.store_id,
+                  source: 'manual',
+                },
+              ],
+              skipDuplicates: true,
+            });
+          }
+        }
+        return created_row;
       });
 
     // SIMETRÍA ESCRITURA/LECTURA: la fila nace con la entidad fiscal de la

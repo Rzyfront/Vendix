@@ -139,6 +139,16 @@ import { isMutualAgreementCashInvoice } from '../../payments/order-payment-means
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { consumeApproval } from '../../workflows/gates/approval-gate';
 import { enforceInvoiceVoidApproval } from '../invoice-approval-gate';
+import {
+  burnInvoiceNumber,
+  classifyDiscardedNumber,
+  dianVerdictFromStatus,
+  documentLeftForDian,
+  releaseDiscardedDocumentNumber,
+  type DianVerdict,
+  type DiscardEvidence,
+  type NumberRecycleReason,
+} from '../utils/invoice-number-recycle.util';
 
 /**
  * Re-export del hallazgo unificado. La definición vive en
@@ -191,6 +201,20 @@ type InvoiceStatus =
   | 'rejected'
   | 'cancelled'
   | 'voided';
+
+/**
+ * P7b · Reemisiones automáticas máximas de un mismo envío cuando la DIAN
+ * rechaza por número ya usado (cada una quema el número rechazado).
+ */
+export const MAX_DUPLICATE_REISSUES = 3;
+
+/**
+ * P7b · Texto de una regla de rechazo que dice que el NÚMERO ya existe ante la
+ * DIAN. La Regla 90 («procesado anteriormente») se trata aparte, con GetStatus:
+ * solo es duplicado si nuestro documento no está aceptado.
+ */
+export const DUPLICATE_NUMBER_RULE_TEXT =
+  /(n[uú]mero|consecutivo)[^.]{0,80}(ya (existe|fue (usado|utilizado|emitido|procesado))|duplicad|repetid)/i;
 
 const VALID_TRANSITIONS: Record<InvoiceStatus, InvoiceStatus[]> = {
   draft: ['validated', 'cancelled'],
@@ -2093,7 +2117,7 @@ export class InvoiceFlowService {
           : invoice.invoice_type === 'export_invoice'
             ? 'sales_invoice'
             : invoice.invoice_type;
-      const { invoice_number, resolution_id } =
+      const assigned_number =
         await this.invoice_number_generator.generateNextNumber({
           document_type,
           accounting_entity_id: invoice.accounting_entity_id,
@@ -2101,11 +2125,27 @@ export class InvoiceFlowService {
           // organización la resolución se elige por la tienda que emite.
           store_id: invoice.store_id,
         });
-      invoice = await this.prisma.invoices.update({
-        where: { id },
-        data: { invoice_number, resolution_id },
-        include: INVOICE_INCLUDE,
-      });
+      const { invoice_number, resolution_id } = assigned_number;
+      try {
+        invoice = await this.prisma.invoices.update({
+          where: { id },
+          data: { invoice_number, resolution_id },
+          include: INVOICE_INCLUDE,
+        });
+      } catch (error) {
+        // R5 · El número quedó confirmado pero el borrador no lo recibió.
+        await this.invoice_number_generator.releaseAfterFailedCreation?.(
+          assigned_number,
+          {
+            organization_id: invoice.organization_id,
+            accounting_entity_id: invoice.accounting_entity_id,
+            store_id: invoice.store_id ?? null,
+            document_type,
+          },
+        );
+        throw error;
+      }
+      await this.invoice_number_generator.linkRecycled?.(assigned_number, id);
       this.logger.log(
         `Invoice #${id} numbered ${invoice_number} at validate (A.1 deferred numbering)`,
       );
@@ -4474,7 +4514,11 @@ export class InvoiceFlowService {
     };
   }
 
-  async send(id: number) {
+  /**
+   * `options.duplicate_reissues` es interno (P7b): cuántas veces este envío ya
+   * se renumeró porque la DIAN tenía el número. Los llamadores no lo pasan.
+   */
+  async send(id: number, options: { duplicate_reissues?: number } = {}) {
     const invoice = await this.getInvoice(id);
     await assertNoteOriginalHasNoAcceptedRadianEvent(this.prisma, {
       note_type: invoice.invoice_type,
@@ -5025,6 +5069,26 @@ export class InvoiceFlowService {
           withholding_batches,
         });
       }
+
+      // P7b · La DIAN dice «procesado anteriormente» pero NUESTRO documento
+      // no está aceptado (respuesta legible de GetStatus): la DIAN ya tiene ese
+      // prefijo+número con otro documento. Se quema y se reemite con el
+      // siguiente libre, sin error para el cajero. No aplica al REENVÍO de un
+      // rechazado (regla DIAN: se corrige y se reenvía con el MISMO número);
+      // sí a sus reemisiones automáticas.
+      const first_send =
+        invoice.status !== 'rejected' || (options.duplicate_reissues ?? 0) > 0;
+      if (first_send && this.isLegibleNonAcceptance(status)) {
+        const reissued = await this.reissueAfterDuplicateNumber({
+          id,
+          invoice,
+          transmission_id: transmission.id,
+          provider_response,
+          detail: `Regla 90 con GetStatus=${status?.status ?? 'unknown'}`,
+          attempts: options.duplicate_reissues ?? 0,
+        });
+        if (reissued) return reissued;
+      }
     }
 
     // TIMEOUT / DIAN NO DISPONIBLE. Ya NO se declara contingencia automatica
@@ -5079,6 +5143,21 @@ export class InvoiceFlowService {
     }
 
     if (!provider_response.success) {
+      // P7b · Rechazo por número ya usado ante la DIAN: quemar y reemitir.
+      const duplicate_rule = this.extractRuleRejections(provider_response).find(
+        (r) => DUPLICATE_NUMBER_RULE_TEXT.test(r.text),
+      );
+      if (duplicate_rule) {
+        const reissued = await this.reissueAfterDuplicateNumber({
+          id,
+          invoice,
+          transmission_id: transmission.id,
+          provider_response,
+          detail: `${duplicate_rule.code}: ${duplicate_rule.text}`,
+          attempts: options.duplicate_reissues ?? 0,
+        });
+        if (reissued) return reissued;
+      }
       const rejected_fiscal_key =
         provider_response.cufe ||
         provider_response.cude ||
@@ -5504,6 +5583,103 @@ export class InvoiceFlowService {
     };
   }
 
+  /**
+   * GetStatus dio un rechazo EXPLÍCITO (código 99 con errores de validación).
+   * El 98 «en proceso», el 66 «no encontrado», cualquier otro código, un
+   * cuerpo sin código, un timeout o un parseo ilegible NO cuentan: el original
+   * todavía puede quedar aceptado, así que no se quema ni se reemite
+   * (revisión r2, hallazgo 1). Ver `dianVerdictFromStatus`.
+   */
+  private isLegibleNonAcceptance(status: StatusResponse | null): boolean {
+    return dianVerdictFromStatus(status) === 'rejected';
+  }
+
+  /**
+   * P7b · Red de seguridad: la DIAN rechazó el documento porque ya tiene ese
+   * prefijo+número (aceptado desde otra resolución, tienda o sistema). El
+   * número queda QUEMADO con registro (`invoice_number_recycles`, estado
+   * `burned`, quién: sistema) y el MISMO documento se renumera con el
+   * siguiente libre por (organización, prefijo) y se reenvía, sin mostrarle un
+   * error al cajero. Acotado a {@link MAX_DUPLICATE_REISSUES}; agotado, sigue
+   * el camino normal de rechazo. Devuelve `null` si no se reemitió.
+   */
+  private async reissueAfterDuplicateNumber(params: {
+    id: number;
+    invoice: any;
+    transmission_id: number;
+    provider_response: ProviderResponse;
+    detail: string;
+    attempts: number;
+  }): Promise<any | null> {
+    const { id, invoice, transmission_id, provider_response, detail, attempts } =
+      params;
+    if (attempts >= MAX_DUPLICATE_REISSUES) {
+      this.logger.error(
+        `Invoice #${id} (${invoice.invoice_number}): DIAN duplicate-number rejection again after ` +
+          `${attempts} reissues; leaving it rejected for manual review`,
+      );
+      return null;
+    }
+    if (!invoice.invoice_number || invoice.resolution_id == null) return null;
+    const document_type =
+      invoice.invoice_type === 'purchase_invoice'
+        ? 'support_document'
+        : invoice.invoice_type === 'export_invoice'
+          ? 'sales_invoice'
+          : invoice.invoice_type;
+
+    await this.fiscal_ledger.markRejected(transmission_id, provider_response);
+    await this.prisma.withoutScope().$transaction((tx: any) =>
+      burnInvoiceNumber(tx, {
+        organization_id: invoice.organization_id,
+        accounting_entity_id: invoice.accounting_entity_id,
+        store_id: invoice.store_id ?? null,
+        resolution_id: invoice.resolution_id,
+        document_type,
+        invoice_number: invoice.invoice_number,
+        source_document_id: id,
+        released_by_user_id: null,
+        note: detail.slice(0, 500),
+      }),
+    );
+
+    const assigned = await this.invoice_number_generator.generateNextNumber({
+      document_type,
+      accounting_entity_id: invoice.accounting_entity_id,
+      organization_id: invoice.organization_id,
+      store_id: invoice.store_id,
+    });
+    // P2-1 · El número nuevo ya se confirmó: si la fila no lo recibe, se
+    // libera en vez de quedar quemado (reserva puesta, sin documento).
+    try {
+      await this.prisma.invoices.update({
+        where: { id },
+        data: {
+          invoice_number: assigned.invoice_number,
+          resolution_id: assigned.resolution_id,
+          cufe: null,
+        },
+      });
+    } catch (error) {
+      await this.invoice_number_generator.releaseAfterFailedCreation?.(
+        assigned,
+        {
+          organization_id: invoice.organization_id,
+          accounting_entity_id: invoice.accounting_entity_id,
+          store_id: invoice.store_id ?? null,
+          document_type,
+        },
+      );
+      throw error;
+    }
+    await this.invoice_number_generator.linkRecycled?.(assigned, id);
+    this.logger.warn(
+      `Invoice #${id}: the DIAN already holds ${invoice.invoice_number} (${detail}); burned it and reissuing ` +
+        `as ${assigned.invoice_number} (attempt ${attempts + 1}/${MAX_DUPLICATE_REISSUES})`,
+    );
+    return this.send(id, { duplicate_reissues: attempts + 1 });
+  }
+
   private extractRuleRejections(
     response: ProviderResponse,
   ): { code: string; text: string }[] {
@@ -5709,7 +5885,104 @@ export class InvoiceFlowService {
         });
 
     this.logger.log(`Invoice #${id} (${updated.invoice_number}) cancelled`);
-    return updated;
+    // R5 · Nunca salió hacia la DIAN: su número vuelve a la bolsa.
+    return this.releaseDiscardedNumber(invoice, updated, 'cancelled_before_send');
+  }
+
+  /**
+   * R5b · Número de un documento descartado (cancelado o rechazo DEFINITIVO
+   * anulado), en una transacción propia. Regla (Rafael, 10-dic):
+   * - solo vuelve a la bolsa si el documento NUNCA salió hacia la DIAN, o si la
+   *   DIAN lo rechazó de forma definitiva y se descarta del todo;
+   * - si salió y no hay certeza (timeout, error de transmisión), primero se
+   *   consulta GetStatus; sin certeza NO se libera: queda `pending_review` para
+   *   revisión manual y el documento conserva su número;
+   * - aceptado (en la fila, en el ledger o por GetStatus): nunca.
+   * La regla vive en `classifyDiscardedNumber`. Nunca hace fallar el descarte:
+   * si la liberación falla, el número queda en el documento y se registra.
+   */
+  private async releaseDiscardedNumber<T extends { invoice_number?: string | null }>(
+    before: any,
+    updated: T,
+    reason: NumberRecycleReason,
+  ): Promise<T> {
+    try {
+      if (!before?.invoice_number || before.resolution_id == null) return updated;
+      const client = this.prisma.withoutScope();
+      // Ledger ordenado de la fila más antigua a la más reciente: la ÚLTIMA
+      // manda (un reenvío con timeout deja `error` en el ledger aunque la
+      // factura siga `rejected`).
+      const ledger: Array<{ transmission_status: string | null }> =
+        (await client.fiscal_transmissions?.findMany?.({
+          where: { source_type: 'invoice', source_id: before.id },
+          select: { transmission_status: true },
+          orderBy: [{ updated_at: 'asc' }, { id: 'asc' }],
+        })) ?? [];
+      let evidence: DiscardEvidence = {
+        ledger_statuses: ledger.map((t) => t.transmission_status),
+      };
+      // Si salió hacia la DIAN, SIEMPRE se consulta GetStatus: la fila y el
+      // ledger solos nunca bastan para liberar.
+      if (
+        classifyDiscardedNumber(before, reason, evidence) !== 'never' &&
+        documentLeftForDian(before, evidence)
+      ) {
+        evidence = {
+          ...evidence,
+          dian_verdict: await this.dianVerdictForDiscard(before),
+        };
+      }
+      const outcome = classifyDiscardedNumber(before, reason, evidence);
+      if (outcome === 'never') return updated;
+      const recycle_id = await client.$transaction((tx: any) =>
+        releaseDiscardedDocumentNumber(tx, before, reason, {
+          document_survives: true,
+          evidence,
+          // Sin contexto (job del sistema) lo liberó el sistema.
+          released_by_user_id: RequestContextService.getContext()?.user_id ?? null,
+        }),
+      );
+      if (recycle_id == null) return updated;
+      if (outcome === 'pending_review') {
+        this.logger.warn(
+          `Invoice #${before.id}: number ${before.invoice_number} NOT released — the DIAN status is uncertain ` +
+            `(${evidence.dian_verdict ?? 'not queried'}); marked pending_review (record #${recycle_id})`,
+        );
+        return updated;
+      }
+      this.logger.log(
+        `Invoice #${before.id}: number ${before.invoice_number} released (${reason}, recycle #${recycle_id})`,
+      );
+      return { ...updated, invoice_number: null };
+    } catch (error) {
+      this.logger.error(
+        `Invoice #${before.id}: could not release ${before.invoice_number} (${reason}): ${(error as Error)?.message ?? error}`,
+      );
+      return updated;
+    }
+  }
+
+  /**
+   * GetStatus para decidir el número de un documento descartado que salió hacia
+   * la DIAN. Solo el código 99 con errores es rechazo definitivo; el 66, el 98,
+   * otro código, un fallo, timeout o parseo ilegible es `unknown` (no se
+   * libera: queda `pending_review`).
+   */
+  private async dianVerdictForDiscard(invoice: any): Promise<DianVerdict> {
+    if (!invoice?.cufe) return 'unknown';
+    try {
+      const configuration_type = this.configurationType(String(invoice.invoice_type));
+      const provider = await this.resolver.resolve({ configuration_type });
+      if (typeof provider?.checkStatus !== 'function') return 'unknown';
+      const status = await provider.checkStatus(invoice.cufe, { configuration_type });
+      // Lista blanca por código: solo 99 con errores es rechazo definitivo.
+      return dianVerdictFromStatus(status);
+    } catch (error) {
+      this.logger.warn(
+        `GetStatus before discarding invoice #${invoice?.id} failed: ${(error as Error)?.message ?? error}`,
+      );
+      return 'unknown';
+    }
   }
 
   async void(id: number) {
@@ -5804,7 +6077,10 @@ export class InvoiceFlowService {
         });
 
     this.logger.log(`Invoice #${id} (${updated.invoice_number}) voided`);
-    return updated;
+    // R5 · Rechazo DEFINITIVO que se anula en vez de corregirse: el número
+    // vuelve a la bolsa. Un rechazado que se corrige y reenvía (`send()`)
+    // conserva su número y nunca pasa por aquí.
+    return this.releaseDiscardedNumber(invoice, updated, 'dian_rejected_voided');
   }
 
   getValidTransitions(currentStatus: string): InvoiceStatus[] {

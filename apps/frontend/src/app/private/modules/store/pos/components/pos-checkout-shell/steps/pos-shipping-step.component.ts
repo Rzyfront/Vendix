@@ -68,6 +68,7 @@ import {
 import { PaymentRequest } from '../../../models/payment.model';
 import type { PaymentLeg } from '../../../../../../../shared/components/payment-collector/payment-collector.model';
 import type { PosPaymentLeg } from '../../../services/pos-payment.service';
+import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 
 /**
  * B11 — el collector emite tramos en camelCase (`PaymentLeg`); el backend
@@ -167,6 +168,15 @@ export class PosShippingStepComponent {
   readonly editingOrderId = input<number | null>(null);
   /** The Cliente step renders delivery details from this component's template. */
   readonly detailsInCliente = input(false);
+  /**
+   * pos-envio-flujo — motor montado dentro del paso «Pedido»: el método llega
+   * elegido desde la lista del paso (`initialMethodId`), así que no se pintan
+   * las tarjetas de método ni el resumen/totales propios (el Resumen del
+   * shell ya muestra el envío). Implica `detailsInCliente`.
+   */
+  readonly embedded = input(false);
+  /** Método elegido en el paso «Pedido» (incluye recogida explícita). */
+  readonly initialMethodId = input<number | null>(null);
   readonly clientDeliveryDetails = viewChild<TemplateRef<unknown>>('clientDeliveryDetails');
   // ── Address capture (owned by shipping step according to method type) ───
   readonly address = signal<AddressPayload | null>(null);
@@ -189,6 +199,9 @@ export class PosShippingStepComponent {
     if (this.addressPinConfirmed()) {
       return { text: 'Punto confirmado en el mapa', tone: 'success', icon: 'check-circle' };
     }
+    // Tarifa fija: la precisión del punto no cambia el precio, así que no
+    // se pide confirmar nada en el mapa.
+    if (!this.requiresMapPoint()) return null;
     switch (this.addressGeocodePrecision()) {
       case 'exact':
         return { text: 'Ubicación exacta', tone: 'success', icon: 'check-circle' };
@@ -228,7 +241,11 @@ export class PosShippingStepComponent {
   private walletMultiAttemptSignature: string | null = null;
   readonly shippingRateId = signal<number | null>(null);
   readonly quoteError = signal<string | null>(null);
+  /** La última cotización falló por red/servidor (no por falta de tarifa). */
+  private readonly quoteServerFailed = signal(false);
   readonly methodsLoaded = signal(false);
+  /** P1-A r2 — la última carga de métodos falló (no es «sin métodos»). */
+  readonly methodsLoadFailed = signal(false);
   readonly originalShipping = computed(() => {
     const original = this.cartState()?.shippingContext;
     return original && (hasShipmentContext(original) || original.shippingAddressId != null ||
@@ -298,6 +315,28 @@ export class PosShippingStepComponent {
     return !!a && Number.isFinite(a.latitude) && Number.isFinite(a.longitude);
   });
 
+  /**
+   * Hotfix envío tarifa fija (Rafael, 2026-12-10): «si el cliente no usa
+   * cálculo de precio por distancia, el sistema ahí no intente calcular
+   * nada, sino que simplemente dé el precio que el cliente tiene fijado».
+   * Solo un método de domicilio con `distance_pricing_enabled === true`
+   * necesita un punto resuelto; uno de tarifa fija cotiza su zona con la
+   * dirección escrita (el backend ya ignora coords sin distancia:
+   * `ShippingCalculatorService.resolveQuoteDistances`). El mapa sigue
+   * disponible y opcional: un punto marcado se guarda, pero no bloquea.
+   */
+  readonly requiresMapPoint = computed<boolean>(() =>
+    // `false` explícito = tarifa fija. Un dato ausente (p. ej. el snapshot
+    // `original.shippingMethod` de una orden) conserva la conducta previa,
+    // igual que el checkout y el agente IA.
+    this.requiresAddress() && this.selectedShippingMethod()?.distance_pricing_enabled !== false,
+  );
+
+  /** La dirección actual basta para cotizar el método elegido. */
+  readonly hasQuotableLocation = computed<boolean>(() =>
+    !this.requiresMapPoint() || this.hasResolvedLocation(),
+  );
+
   /** Keep the missing-method reason visible for a delivery address, not only
    * during the short validation flash shown after an attempted charge. */
   readonly missingShippingMethodReason = computed<string | null>(() =>
@@ -344,6 +383,13 @@ export class PosShippingStepComponent {
   private readonly geocodingService = inject(GeocodingService);
   /** Addresses currently being backfilled by {@link ensureSavedAddressCoords}. */
   private readonly savedAddressGeocodeInFlight = new Set<number>();
+  /**
+   * The saved address in view may be located in the background (it was
+   * loaded/selected with backfill allowed, not just opened for editing).
+   * Lets a later switch to a distance-priced method locate it then, since a
+   * fixed-rate method (or none yet) skips the geocode up front.
+   */
+  private savedAddressBackfillAllowed = false;
 
   readonly currencySymbol = this.currencyService.currencySymbol;
 
@@ -365,6 +411,21 @@ export class PosShippingStepComponent {
   readonly manualShippingPrice = signal<number>(0);
   readonly manualQuotedShippingTax = signal<QuotedShippingTax | null>(null);
   readonly isCalculatingShipping = signal<boolean>(false);
+  /**
+   * Rafael 15:56 — la dirección guardada se está ubicando en el mapa (solo
+   * métodos que cobran por distancia). Mientras tanto el envío está
+   * «calculando», nunca «sin ubicar».
+   */
+  readonly locatingAddress = signal<boolean>(false);
+  /** La cotización todavía no terminó: ubicando la dirección o pidiendo la tarifa. */
+  readonly quoteResolving = computed<boolean>(
+    () => this.isCalculatingShipping() || this.locatingAddress(),
+  );
+  /**
+   * «Poner precio a mano» abrió el campo y el cajero todavía no escribió un
+   * valor: el cobro espera ese valor (P2-2, nunca regalar el envío por omisión).
+   */
+  readonly manualPriceAwaitingValue = signal<boolean>(false);
   /**
    * Paso 15b — bloque fiscal de la última cotización aceptada. Solo lo
    * escribe el handler de `calculateShippingCost`; lo limpian los cambios de
@@ -472,6 +533,19 @@ export class PosShippingStepComponent {
   readonly totalWithShipping = computed<number>(
     () => this.subtotal() + this.shippingCost(),
   );
+  /**
+   * Tarifa configurada de la tienda que cobra $0 (tipo `free`, o una tarifa
+   * de zona en cero) aplicada automáticamente a un domicilio. La UI la nombra
+   * «Envío gratis (tarifa de la tienda)» en vez de «(automático) $0».
+   */
+  readonly isFreeConfiguredRate = computed<boolean>(() =>
+    // Una orden existente sin editar muestra su valor guardado, no la tarifa vigente.
+    !(this.originalShipping() && !this.hasShippingChanges()) &&
+    this.requiresAddress() && !this.manualCostOverride() && !this.isCalculatingShipping() &&
+    this.shippingRateId() != null && this.calculatedShippingCost() === 0 &&
+    this.shippingCost() === 0,
+  );
+
   readonly shippingCostPending = computed<boolean>(() =>
     !this.manualCostOverride() && !this.shippingRateId() &&
     (this.requiresAddress() || !this.originalShipping() || this.hasShippingChanges()),
@@ -519,6 +593,30 @@ export class PosShippingStepComponent {
   readonly canConfirm = computed<boolean>(() =>
     !!this.cartState()?.items?.length && !this.getFirstValidationError(),
   );
+
+  /**
+   * pos-envio-flujo — por qué no hay envío calculado, cuando la cotización ya
+   * terminó y no hay tarifa ni precio a mano:
+   * - `unlocated`: dirección completa que no se pudo ubicar en el mapa;
+   * - `no_rate`: el método no tiene tarifa/cobertura para esa dirección;
+   * - `error`: falló la red o el servidor.
+   * `null` mientras se cotiza, con tarifa, con precio manual, sin método o
+   * mientras la dirección todavía está incompleta (eso es un dato faltante del
+   * paso, no un fallo del cálculo). Alimenta el aviso de «Cobro».
+   */
+  readonly quoteFailure = computed<'unlocated' | 'no_rate' | 'error' | null>(() => {
+    const method = this.selectedShippingMethod();
+    if (!method || this.quoteResolving() || this.manualCostOverride()) return null;
+    if (this.shippingRateId() != null) return null;
+    if (this.originalShipping() && !this.hasShippingChanges() && !this.customerChanged()) return null;
+    if (method.type !== 'pickup') {
+      const a = this.address();
+      if (!this.addressValid() || !a?.address_line1 || !a?.city) return null;
+      if (!this.hasQuotableLocation()) return 'unlocated';
+    }
+    if (!this.quoteError()) return null;
+    return this.quoteServerFailed() ? 'error' : 'no_rate';
+  });
 
   constructor() {
     this.loadShippingMethods();
@@ -574,14 +672,28 @@ export class PosShippingStepComponent {
       const methods = this.shippingMethods();
       const original = this.originalShipping();
       const selected = this.selectedShippingMethod();
+      this.initialMethodId();
       untracked(() => {
-        if (original) {
+        const picked = this.initialMethodId() != null
+          ? this.activeShippingMethods().find((m) => m.id === this.initialMethodId()) ?? null
+          : null;
+        if (picked) {
+          // pos-envio-flujo — el método llega elegido desde el paso «Pedido»
+          // (incluida la recogida, que ahí es una elección explícita).
+          if (picked.id !== selected?.id) this.selectShippingMethod(picked, { advance: false });
+        } else if (original) {
           if (!this.shippingEdited()) {
             const method = methods.find((m) => m.id === original.shippingMethodId);
             if (method) this.selectedShippingMethod.set(method);
           }
         } else if (!selected) {
-          const first = this.activeShippingMethods()[0];
+          // Hotfix remision-direccion-pos: este paso solo existe para
+          // «Domicilio». Autoseleccionar «Recoger en tienda» (si era el primer
+          // método activo) guardaba la venta como recogida y SIN dirección,
+          // aunque el cajero viera la dirección elegida. Se prefiere el primer
+          // método de envío real; recogida queda como elección explícita.
+          const active = this.activeShippingMethods();
+          const first = active.find((m) => m.type !== 'pickup') ?? active[0];
           if (first) this.selectShippingMethod(first, { advance: false, userInitiated: false });
         }
       });
@@ -629,12 +741,23 @@ export class PosShippingStepComponent {
       .getShippingMethods()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (methods) => {
-          this.shippingMethods.set(methods);
+        next: (methods) => this.adoptShippingMethods(methods),
+        error: () => {
+          this.methodsLoadFailed.set(true);
           this.methodsLoaded.set(true);
         },
-        error: () => this.methodsLoaded.set(true),
       });
+  }
+
+  /**
+   * P1-A r2 — recibe la lista de métodos que el paso «Pedido» ya cargó cuando
+   * la carga propia del motor falló: el método pulsado en «Pedido» siempre
+   * llega al motor (si no, «Pedido» esperaría para siempre sin aviso).
+   */
+  adoptShippingMethods(methods: PosShippingMethod[]): void {
+    this.shippingMethods.set(methods ?? []);
+    this.methodsLoadFailed.set(false);
+    this.methodsLoaded.set(true);
   }
 
   // ── Envío sub-wizard (navegación presentacional) ──────────────────────────
@@ -673,6 +796,14 @@ export class PosShippingStepComponent {
       } else {
         this.isCalculatingShipping.set(true);
       }
+      // Con tarifa fija no se geocodificó la guardada; si ahora el método
+      // cobra por distancia, se intenta ubicarla como antes.
+      const savedId = this.addressId();
+      const current = this.address();
+      if (savedId != null && current && this.savedAddressBackfillAllowed &&
+        !this.freeAddressEdited()) {
+        this.ensureSavedAddressCoords(savedId, current);
+      }
     }
     if (opts?.advance !== false) this.goToShipSubStep(1);
   }
@@ -685,6 +816,7 @@ export class PosShippingStepComponent {
 
   private hydrateShipping(): void {
     this.invalidateQuote();
+    this.manualPriceAwaitingValue.set(false);
     this.shippingEdited.set(false);
     this.freeAddressEdited.set(false);
     this.addressEditing.set(false);
@@ -721,6 +853,7 @@ export class PosShippingStepComponent {
     if (address) {
       const payload = this.toAddressPayload(address);
       this.setAddress(payload, address.id);
+      this.savedAddressBackfillAllowed = true;
       this.ensureSavedAddressCoords(address.id, payload);
       // La dirección principal guardada puede tener `state_province` o
       // `phone_number` nulos (columnas nullable en Prisma): abrir el
@@ -743,6 +876,7 @@ export class PosShippingStepComponent {
   }
 
   private setAddress(address: AddressPayload | null, id: number | null): void {
+    this.savedAddressBackfillAllowed = false;
     this.address.set(address);
     this.initialAddress.set(address);
     this.addressId.set(id);
@@ -767,11 +901,14 @@ export class PosShippingStepComponent {
    * feature existed; this never blocks the quote or the sale.
    */
   private ensureSavedAddressCoords(id: number, address: AddressPayload): void {
+    // Tarifa fija (o método aún sin elegir): no se geocodifica nada.
+    if (!this.requiresMapPoint()) return;
     if (address.latitude != null && address.longitude != null &&
       Number.isFinite(address.latitude) && Number.isFinite(address.longitude)) return;
     if (!address.address_line1 || !address.city) return;
     if (this.savedAddressGeocodeInFlight.has(id)) return;
     this.savedAddressGeocodeInFlight.add(id);
+    this.locatingAddress.set(true);
     const country = (address.country_code ?? '').trim().toUpperCase();
     const query = !country || country === 'CO'
       ? [address.address_line1, address.city, 'Colombia'].filter(Boolean).join(', ')
@@ -782,6 +919,7 @@ export class PosShippingStepComponent {
     }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => {
         this.savedAddressGeocodeInFlight.delete(id);
+        this.locatingAddress.set(this.savedAddressGeocodeInFlight.size > 0);
         if (res?.lat == null || res?.lng == null) return;
         // 'area' = city/neighbourhood centroid — NOT a resolved point (GAP 1,
         // 2026-09-27, mirrors the ecommerce checkout's own
@@ -810,6 +948,7 @@ export class PosShippingStepComponent {
       },
       error: () => {
         this.savedAddressGeocodeInFlight.delete(id);
+        this.locatingAddress.set(this.savedAddressGeocodeInFlight.size > 0);
       },
     });
   }
@@ -844,7 +983,8 @@ export class PosShippingStepComponent {
     this.addressEditing.set(false);
     const payload = this.toAddressPayload(address);
     this.setAddress(payload, id);
-    if (opts?.backfillCoordinates !== false) this.ensureSavedAddressCoords(id, payload);
+    this.savedAddressBackfillAllowed = opts?.backfillCoordinates !== false;
+    if (this.savedAddressBackfillAllowed) this.ensureSavedAddressCoords(id, payload);
     // Una dirección guardada distinta puede resultar igual de incompleta;
     // reabre el formulario precargado en vez de dejar el resumen sin salida.
     this.addressEditing.set(!this.addressValid());
@@ -909,6 +1049,7 @@ export class PosShippingStepComponent {
     this.quoteGeneration++;
     this.isCalculatingShipping.set(false);
     this.quoteError.set(null);
+    this.quoteServerFailed.set(false);
     if (!preserveBreakdown) {
       this.quotedShippingTax.set(null);
       this.manualQuotedShippingTax.set(null);
@@ -1073,8 +1214,9 @@ export class PosShippingStepComponent {
     } else {
       const a = this.address();
       if (!a?.city) return;
-      // A delivery method must never quote/default a rate without coordinates.
-      if (!this.hasResolvedLocation()) {
+      // A distance-priced method must never quote/default a rate without
+      // coordinates; a fixed-rate method quotes its zone from the address.
+      if (!this.hasQuotableLocation()) {
         this.calculatedShippingCost.set(null);
         this.shippingRateId.set(null);
         if (!this.manualCostOverride()) this.shippingCost.set(0);
@@ -1129,6 +1271,11 @@ export class PosShippingStepComponent {
         this.isCalculatingShipping.set(false);
         this.calculatedShippingCost.set(null);
         this.shippingRateId.set(null);
+        // P3 r2 — «Reintentar» solo cuando reintentar puede cambiar algo:
+        // red caída (0), timeout/limitación (408/429) o fallo del servidor
+        // (5xx). Un 4xx de negocio se trata como «sin cobertura».
+        const status = Number((error as { status?: unknown } | null)?.status ?? 0);
+        this.quoteServerFailed.set(status === 0 || status === 408 || status === 429 || status >= 500);
         this.quoteError.set(parseApiError(error).userMessage || (method.type === 'pickup'
           ? 'No se pudo cotizar la tarifa de recogida en tienda.'
           : 'No se pudo cotizar el método seleccionado. Intenta de nuevo.'));
@@ -1160,6 +1307,7 @@ export class PosShippingStepComponent {
     if (this.customShippingRateBlockReason()) return;
     this.invalidateQuote();
     this.manualQuoteGeneration++;
+    this.manualPriceAwaitingValue.set(true);
     this.manualCostOverride.set(true);
     this.manualShippingPrice.set(0);
     this.calculatedShippingCost.set(null);
@@ -1167,6 +1315,16 @@ export class PosShippingStepComponent {
     this.shippingCost.set(0);
     this.manualQuotedShippingTax.set(null);
     this.shippingEdited.set(true);
+  }
+
+  /**
+   * P1-3 — «Reintentar» del aviso de Cobro tras un fallo del servidor: vuelve
+   * a pedir la cotización con el mismo método y dirección (re-elegirlos no
+   * recotiza porque no cambiaron).
+   */
+  retryQuote(): void {
+    if (this.manualCostOverride()) return;
+    this.calculateShippingCost();
   }
 
   /** Leaves custom mode and explicitly asks for a fresh configured quote. */
@@ -1191,6 +1349,7 @@ export class PosShippingStepComponent {
   toggleManualCost(): void {
     // Keep the selected automatic quote so switching back restores its gross.
     this.invalidateQuote(true);
+    this.manualPriceAwaitingValue.set(false);
     this.manualCostOverride.update((value) => !value);
     const calc = this.calculatedShippingCost();
     if (this.manualCostOverride()) {
@@ -1211,6 +1370,7 @@ export class PosShippingStepComponent {
   }
 
   onShippingCostChange(value = this.shippingCost()): void {
+    this.manualPriceAwaitingValue.set(false);
     this.manualShippingPrice.set(Number(value));
     this.manualCostOverride.set(true);
     this.shippingEdited.set(true);
@@ -1282,8 +1442,9 @@ export class PosShippingStepComponent {
     // Requirement 3 (coordinator, 2026-09; owner decision 2026-10): an
     // explicit custom rate is a manual price independent of distance, so it
     // does not need a resolved map location (a valid address, checked below,
-    // is enough). Automatic rates still require the resolved location.
-    if (this.requiresAddress() && !this.hasResolvedLocation() && !explicitCustomRateWithoutTable) {
+    // is enough). Automatic distance-priced rates still require the resolved
+    // location; fixed-rate methods never do (hotfix envío tarifa fija).
+    if (!this.hasQuotableLocation() && !explicitCustomRateWithoutTable) {
       return { section: 'address', message: 'Marca la ubicación en el mapa para calcular el envío' };
     }
     if (!Number.isFinite(this.shippingCost()) || this.shippingCost() < 0) {
@@ -1409,7 +1570,7 @@ export class PosShippingStepComponent {
           });
           if (signature !== this.walletMultiAttemptSignature) {
             this.walletMultiAttemptSignature = signature;
-            this.walletMultiAttemptKey = crypto.randomUUID();
+            this.walletMultiAttemptKey = randomUuid();
           }
           paymentRequest.idempotencyKey = this.walletMultiAttemptKey ?? undefined;
         }

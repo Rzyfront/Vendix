@@ -1,0 +1,40 @@
+@if (manual()) {
+  <div class="quote-notice quote-notice--manual" [class.quote-notice--flash]="flash()" role="status">
+    <app-icon name="pencil" [size]="16"></app-icon>
+    <div class="quote-notice__body">
+      <label class="quote-notice__title" for="pos-notice-manual-shipping">Envío a mano</label>
+      <input
+        id="pos-notice-manual-shipping"
+        class="quote-notice__input"
+        appCurrencyInput
+        [ngModel]="awaitingValue() ? null : manualAmount()"
+        (ngModelChange)="onAmountInput($event)"
+        (keydown.enter)="onAmountEnter($event)"
+        aria-label="Precio de envío a mano"
+        placeholder="0"
+      />
+      <span class="quote-notice__hint">Se cobra este valor y queda registrado quién lo puso.</span>
+      @if (awaitingValue()) {
+        <span class="quote-notice__hint quote-notice__hint--missing">Escribe el valor del envío (0 si no se cobra) para poder cobrar.</span>
+      }
+    </div>
+  </div>
+} @else if (failure()) {
+  <div class="quote-notice" [class.quote-notice--flash]="flash()" role="alert">
+    <app-icon name="alert-triangle" [size]="16"></app-icon>
+    <div class="quote-notice__body">
+      <span class="quote-notice__title">No pudimos calcular el envío: {{ reason() }}</span>
+      <div class="quote-notice__actions">
+        @if (failure() === 'error') {
+          <button type="button" class="quote-notice__btn" (click)="retry.emit()">Reintentar</button>
+        }
+        @if (fixAddressAllowed()) {
+          <button type="button" class="quote-notice__btn" (click)="fixAddress.emit()">Corregir dirección</button>
+        }
+        <button type="button" class="quote-notice__btn quote-notice__btn--primary" (click)="manualPrice.emit()">
+          Poner precio a mano
+        </button>
+      </div>
+    </div>
+  </div>
+}

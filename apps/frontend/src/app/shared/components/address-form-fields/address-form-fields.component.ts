@@ -218,6 +218,14 @@ export class AddressFormFieldsComponent {
   readonly lockedLocation = input<LockedLocation | null>(null);
   /** When false AND the location is locked, the postal code field is hidden. */
   readonly showPostalCode = input<boolean>(true);
+  /**
+   * Opt-out (hotfix envío tarifa fija, 2026-12-10): when false the typed
+   * address is NOT forward-geocoded and no «No pudimos ubicar…» warning is
+   * shown — the caller's price does not depend on the point (fixed-rate
+   * shipping). The map stays available: a manually placed pin is still
+   * emitted. Default true keeps the historical behavior for every consumer.
+   */
+  readonly geocodeAddress = input<boolean>(true);
 
   /** Emits the full form value on every change. */
   readonly addressChange = output<AddressPayload>();
@@ -544,6 +552,28 @@ export class AddressFormFieldsComponent {
       .subscribe(() => {
         if (this.pinConfirmed()) this.pinConfirmed.set(false);
       });
+
+    // Geocoding switched back on (e.g. the caller moved to a distance-priced
+    // shipping method): locate an address the operator already typed.
+    let geocodeWasEnabled = this.geocodeAddress();
+    effect(() => {
+      const enabled = this.geocodeAddress();
+      untracked(() => {
+        const turnedOn = enabled && !geocodeWasEnabled;
+        geocodeWasEnabled = enabled;
+        if (!enabled) {
+          this.addressWarning.set(null);
+          this.pendingAddressWarning = false;
+          return;
+        }
+        if (turnedOn && this.form.dirty && !this.hasValidCoords(
+          this.form.get('latitude')?.value as number | null,
+          this.form.get('longitude')?.value as number | null,
+        )) {
+          this.forwardGeocodeFromForm();
+        }
+      });
+    });
 
     // Re-geocode debounced on street edits or a deliberate geography change.
     merge(
@@ -994,6 +1024,17 @@ export class AddressFormFieldsComponent {
    */
   private forwardGeocodeFromForm(): void {
     if (this.pinConfirmed()) return;
+    if (!this.geocodeAddress()) {
+      // The street changed and nobody pinned it: the previous point belongs
+      // to another address. Drop it (and any in-flight geocode) exactly like
+      // a failed geocode would, so a later switch to distance pricing never
+      // quotes — or saves — the old coordinates.
+      this.geocodeGeneration++;
+      this.addressWarning.set(null);
+      this.pendingAddressWarning = false;
+      this.clearCoords();
+      return;
+    }
 
     const line1 = ((this.form.get('address_line1')?.value as string | null) ?? '').trim();
     if (line1.length < 5) {

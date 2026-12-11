@@ -59,6 +59,7 @@ import {
   ORDER_HISTORY_FILTERS,
   orderEventChanges,
   orderEventReason,
+  shippingOverrideEventLabel,
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
@@ -1220,6 +1221,8 @@ export function orderEventLabel(
   if (isLodgingDepositEvent(evt)) {
     return lodgingDepositEventLabel(evt, formatAmount);
   }
+  const shippingOverride = shippingOverrideEventLabel(evt, formatAmount);
+  if (shippingOverride) return shippingOverride;
   const auditLabel = auditEventLabel(
     evt,
     orderStateLabel,

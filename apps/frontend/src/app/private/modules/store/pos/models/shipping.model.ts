@@ -7,6 +7,12 @@ export interface PosShippingMethod {
   display_order?: number;
   min_days?: number;
   max_days?: number;
+  /**
+   * Cobro por distancia (`shipping_methods.distance_pricing_enabled`, viene
+   * en `GET /store/shipping/methods`). Solo `true` exige punto en el mapa;
+   * un método de tarifa fija cotiza con la dirección escrita.
+   */
+  distance_pricing_enabled?: boolean | null;
 }
 
 export interface PosShippingAddress {

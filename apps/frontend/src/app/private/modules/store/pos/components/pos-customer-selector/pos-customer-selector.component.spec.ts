@@ -36,6 +36,7 @@ describe('PosCustomerSelectorComponent — una línea por establecimiento', () =
   const ana = customer(3, 'Ana', []);
   const luis = customer(4, 'Luis', []);
 
+  let enterPicks = false;
   const mount = (split: boolean, results: PosCustomer[]) => {
     service.searchCustomers.and.returnValue(
       of({ data: results, total: results.length, page: 1, limit: 10, totalPages: 1 }),
@@ -43,6 +44,7 @@ describe('PosCustomerSelectorComponent — una línea por establecimiento', () =
     fixture = TestBed.createComponent(PosCustomerSelectorComponent);
     component = fixture.componentInstance;
     fixture.componentRef.setInput('splitByEstablishment', split);
+    fixture.componentRef.setInput('enterPicksHighlighted', enterPicks);
     fixture.componentRef.setInput('initialView', 'search');
     fixture.detectChanges();
     component.onSearch('ac');
@@ -124,6 +126,33 @@ describe('PosCustomerSelectorComponent — una línea por establecimiento', () =
     expect(fixture.nativeElement.querySelector('.result-establishment')).toBeNull();
   });
 
+  it('Rafael 15:21 (4): la línea con dirección antepone su etiqueta; sin etiqueta queda como antes', () => {
+    const casa: PosCustomerAddress = {
+      ...sede(30, 'Casa', true),
+      address_line1: 'Carrera 35 con Calle 14h',
+      city: 'Riohacha',
+    };
+    const sinNombre: PosCustomerAddress = { ...sede(31, null), address_line1: 'Calle 2 # 7-15', city: 'Riohacha' };
+    mount(true, [customer(7, 'Rosa', [casa, sinNombre])]);
+
+    const texts = rowButtons().map((b) =>
+      (b.querySelector('.result-establishment-text')?.textContent ?? '').replace(/\s+/g, ' ').trim(),
+    );
+    expect(texts).toEqual(['Casa · Carrera 35 con Calle 14h, Riohacha', 'Calle 2 # 7-15, Riohacha']);
+  });
+
+  it('4b: «Volver» del buscador avisa al anfitrión (searchDismissed) y vuelve al resumen', () => {
+    mount(true, []);
+    const dismissed = jasmine.createSpy('dismissed');
+    component.searchDismissed.subscribe(dismissed);
+
+    (fixture.nativeElement.querySelector('.back-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(dismissed).toHaveBeenCalledTimes(1);
+    expect(component.view()).toBe('overview');
+  });
+
   it('la tarjeta del cliente elegido muestra la sede elegida', () => {
     mount(true, []);
     fixture.componentRef.setInput('selectedCustomer', { ...acme, preferred_address_id: 11 });
@@ -131,5 +160,103 @@ describe('PosCustomerSelectorComponent — una línea por establecimiento', () =
     fixture.detectChanges();
     const card = fixture.nativeElement.querySelector('.selected-customer') as HTMLElement;
     expect(card.textContent).toContain('Sede Sur · Calle 11, Bogotá');
+  });
+
+  it('sin el atajo (edición de orden y otros módulos) Enter solo busca: no resalta ni elige', () => {
+    mount(true, [acme, juan]);
+    const emitted: PosCustomer[] = [];
+    component.customerSelected.subscribe((c) => emitted.push(c));
+    expect(rowButtons()[0].classList).not.toContain('customer-result--active');
+    const calls = service.searchCustomers.calls.count();
+    const inputEl = fixture.nativeElement.querySelector('app-inputsearch input') as HTMLInputElement;
+    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    inputEl.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(emitted.length).toBe(0);
+    expect(service.searchCustomers.calls.count()).toBe(calls + 1);
+  });
+
+  describe('ADENDA 6 · teclado del buscador', () => {
+    beforeEach(() => (enterPicks = true));
+    afterEach(() => (enterPicks = false));
+    const input = (): HTMLInputElement =>
+      fixture.nativeElement.querySelector('app-inputsearch input') as HTMLInputElement;
+    const press = (key: string, init: KeyboardEventInit = {}): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+      input().dispatchEvent(event);
+      fixture.detectChanges();
+      return event;
+    };
+    const typed = (value: string): void => {
+      input().value = value;
+    };
+
+    it('Enter elige la primera línea resaltada (con su sede) y no deja pasar la tecla', () => {
+      mount(true, [acme, juan]);
+      typed('ac');
+      const emitted: PosCustomer[] = [];
+      component.customerSelected.subscribe((c) => emitted.push(c));
+
+      expect(rowButtons()[0].classList).toContain('customer-result--active');
+      const event = press('Enter');
+      expect(event.defaultPrevented).toBeTrue();
+      expect(emitted.length).toBe(1);
+      expect(emitted[0].preferred_address_id).toBe(10);
+    });
+
+    it('↓/↑ mueven el resaltado y Enter elige esa línea', () => {
+      mount(true, [acme, juan]);
+      typed('ac');
+      const emitted: PosCustomer[] = [];
+      component.customerSelected.subscribe((c) => emitted.push(c));
+
+      press('ArrowDown');
+      press('ArrowDown');
+      press('ArrowDown'); // tope: se queda en la última
+      expect(rowButtons()[2].classList).toContain('customer-result--active');
+      press('ArrowUp');
+      expect(rowButtons()[1].classList).toContain('customer-result--active');
+      press('Enter');
+      expect(emitted.length).toBe(1);
+      expect(emitted[0].preferred_address_id).toBe(11);
+    });
+
+    it('sin resultados Enter no elige a nadie', () => {
+      mount(true, []);
+      typed('ac');
+      const emitted: PosCustomer[] = [];
+      component.customerSelected.subscribe((c) => emitted.push(c));
+      press('Enter');
+      expect(emitted.length).toBe(0);
+    });
+
+    it('Enter sostenido (repeat) no elige dos veces', () => {
+      mount(true, [acme, juan]);
+      typed('ac');
+      const emitted: PosCustomer[] = [];
+      component.customerSelected.subscribe((c) => emitted.push(c));
+      press('Enter', { repeat: true });
+      expect(emitted.length).toBe(0);
+      const el = input(); // tras elegir, el buscador se cierra: el resto del Enter sostenido cae en él
+      press('Enter');
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }));
+      expect(emitted.length).toBe(1);
+    });
+
+    it('si el texto cambió y la búsqueda no corrió, Enter busca sin elegir; el siguiente Enter elige', () => {
+      mount(true, [acme, juan]);
+      const emitted: PosCustomer[] = [];
+      component.customerSelected.subscribe((c) => emitted.push(c));
+      service.searchCustomers.and.returnValue(
+        of({ data: [juan], total: 1, page: 1, limit: 10, totalPages: 1 }),
+      );
+      typed('juan');
+      press('Enter');
+      expect(emitted.length).toBe(0);
+      expect(service.searchCustomers).toHaveBeenCalledWith(jasmine.objectContaining({ query: 'juan' }));
+      press('Enter');
+      expect(emitted.length).toBe(1);
+      expect(emitted[0].id).toBe(2);
+    });
   });
 });

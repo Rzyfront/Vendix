@@ -250,7 +250,7 @@
               (addNewClicked)="onServiceNewAddressClicked()"
             />
 
-            @if (!use_new_address() && selected_address_id() != null && !hasResolvedCoords()) {
+            @if (!use_new_address() && selected_address_id() != null && !hasQuotableLocation()) {
               <!-- GAP 2 (2026-09-27): dirección guardada sin coords y sin
                    geocode resuelto — sin este mapa, `shippingBlockedReason()`
                    pide "Marca el punto en el mapa" pero no había ningún mapa
@@ -663,7 +663,7 @@
                   (addNewClicked)="onServiceNewAddressClicked()"
                 />
 
-                @if (!use_new_address() && selected_address_id() != null && !hasResolvedCoords()) {
+                @if (!use_new_address() && selected_address_id() != null && !hasQuotableLocation()) {
                   <!-- GAP 2 (2026-09-27): mismo hueco que en el paso de
                        entrega — sin este mapa una dirección guardada sin
                        coords no tiene forma de resolverse aquí.

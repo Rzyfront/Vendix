@@ -428,6 +428,50 @@ describe('CreditNotesService — createNote extremo a extremo (F-INC6)', () => {
     expect(note.total_amount.toString()).toBe('24500');
   });
 
+  it('POR TIENDA — numera con la serie de la tienda de la factura origen y guarda la nota en esa tienda', async () => {
+    // El servicio exige que la factura sea de la tienda del contexto; la nota
+    // se numera y se guarda con esa tienda (la de la factura origen).
+    const parent = baseParent({
+      id: 7301,
+      subtotal_amount: money(1000),
+      tax_amount: money(0),
+      total_amount: money(1000),
+      invoice_items: [
+        {
+          id: 1,
+          product_id: null,
+          product_variant_id: null,
+          description: 'Almuerzo',
+          quantity: money(1),
+          unit_price: money(1000),
+          discount_amount: money(0),
+          tax_amount: money(0),
+          total_amount: money(1000),
+          is_inclusive: false,
+          unit_code: 'NIU',
+        },
+      ],
+      invoice_taxes: [],
+    });
+    const { service, invoice_number_generator, created } = setup(parent);
+
+    await service.createCreditNote({
+      related_invoice_id: 7301,
+      reason: 'Devolución',
+      items: [noteLine(1, 1, 1000, { unit_code: 'NIU' })],
+    } as unknown as CreateCreditNoteDto);
+
+    expect(invoice_number_generator.generateNextNumber).toHaveBeenCalledWith(
+      expect.objectContaining({
+        document_type: 'credit_note',
+        accounting_entity_id: parent.accounting_entity_id,
+        store_id: STORE_ID,
+      }),
+    );
+    expect(parent.store_id).toBe(STORE_ID);
+    expect(created[0].store_id).toBe(STORE_ID);
+  });
+
   it('F-INC6 — NC PARCIAL (kernel) sobre la misma factura INC 8%: Σ líneas = subtotal, unit_price re-solved en forma BASE', async () => {
     const parent = baseParent({
       id: 7301,

@@ -388,6 +388,7 @@ export class StorePrismaService extends BasePrismaService {
 
   private readonly fiscal_entity_scoped_models = [
     'invoice_resolutions',
+    'invoice_number_recycles',
     'chart_of_accounts',
     'fiscal_periods',
     'accounting_entries',
@@ -410,6 +411,7 @@ export class StorePrismaService extends BasePrismaService {
   // they cannot carry legacy (null-entity) rows and Prisma rejects null filters.
   private readonly fiscal_entity_required_models = [
     'invoice_resolutions',
+    'invoice_number_recycles',
     'fiscal_transmissions',
     'fiscal_evidences',
     'payroll_runs',
@@ -451,6 +453,7 @@ export class StorePrismaService extends BasePrismaService {
 
   private readonly fiscal_entity_models_with_store_id = [
     'invoice_resolutions',
+    'invoice_number_recycles',
     'accounting_entries',
     'accounting_account_mappings',
     'fiscal_transmissions',
@@ -566,6 +569,7 @@ export class StorePrismaService extends BasePrismaService {
       'expense_categories', // Org scoped
       'product_tax_assignments', // Relational
       'invoice_resolutions', // Fiscal entity scoped
+      'invoice_number_recycles', // Fiscal entity scoped (R5 numeración)
       // Versiones de perfil de facturación. Scoped RELACIONALMENTE a través del
       // perfil: la tabla no tiene `store_id` a propósito, porque duplicarlo
       // permitiría que una versión declarara una tienda distinta de la de su
@@ -1582,6 +1586,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get invoice_resolutions() {
     return this.scoped_client.invoice_resolutions;
+  }
+
+  get invoice_number_recycles() {
+    return this.scoped_client.invoice_number_recycles;
   }
 
   get invoice_profiles() {

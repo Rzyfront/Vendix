@@ -11,6 +11,8 @@ import {
   selectResolutionsIncludeArchived,
 } from '../../state/selectors/invoicing.selectors';
 import * as InvoicingActions from '../../state/actions/invoicing.actions';
+import { InvoicingService, type RecycledNumber } from '../../services/invoicing.service';
+import { RecycledNumbersListComponent } from './recycled-numbers-list.component';
 import { ResolutionCreateComponent } from './resolution-create/resolution-create.component';
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 
@@ -83,6 +85,7 @@ type ResolutionStatus =
     InputsearchComponent,
     ResolutionCreateComponent,
     ResolutionsInUseCardComponent,
+    RecycledNumbersListComponent,
   ],
   template: `
     <div class="w-full">
@@ -192,6 +195,14 @@ type ResolutionStatus =
         </div>
       </app-card>
 
+      <!-- Números liberados: lista discreta de solo lectura -->
+      <div class="mt-3">
+        <vendix-recycled-numbers-list
+          [items]="recycled_numbers()"
+          [loading]="recycled_loading()"
+        ></vendix-recycled-numbers-list>
+      </div>
+
       <!-- Create/Edit Resolution Modal.
            El escáner de resoluciones por IA vive DENTRO del formulario
            compartido: es el único sitio donde sabe qué tipo de documento está
@@ -236,6 +247,7 @@ export class ResolutionsPageComponent {
   private actions$ = inject(Actions);
   private destroyRef = inject(DestroyRef);
   private dianApi = inject(DianConfigApiService);
+  private invoicingService = inject(InvoicingService);
 
   // State via toSignal (con initialValue obligatorio)
   readonly resolutions = toSignal(this.store.select(selectResolutions), {
@@ -263,6 +275,8 @@ export class ResolutionsPageComponent {
   readonly pending_toggle = signal<InvoiceResolution | null>(null);
   readonly in_use = signal<ResolutionsInUseResponse | null>(null);
   readonly in_use_loading = signal(false);
+  readonly recycled_numbers = signal<RecycledNumber[]>([]);
+  readonly recycled_loading = signal(false);
 
   // Derivados
   readonly filteredResolutions = computed(() => {
@@ -323,6 +337,7 @@ export class ResolutionsPageComponent {
     }
 
     this.loadInUse();
+    this.loadRecycled();
 
     // Tras crear, actualizar (incluye activar/desactivar) o archivar, la lista la
     // refresca el store; aquí se refresca `in-use`, que depende de lo mismo.
@@ -335,7 +350,10 @@ export class ResolutionsPageComponent {
         ),
         takeUntilDestroyed(this.destroyRef),
       )
-      .subscribe(() => this.loadInUse());
+      .subscribe(() => {
+        this.loadInUse();
+        this.loadRecycled();
+      });
 
     this.actions$
       .pipe(
@@ -367,6 +385,20 @@ export class ResolutionsPageComponent {
         );
       }
     });
+  }
+
+  private loadRecycled(): void {
+    this.recycled_loading.set(true);
+    this.invoicingService
+      .getRecycledNumbers()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.recycled_numbers.set(res.data ?? []);
+          this.recycled_loading.set(false);
+        },
+        error: () => this.recycled_loading.set(false),
+      });
   }
 
   private loadInUse(): void {

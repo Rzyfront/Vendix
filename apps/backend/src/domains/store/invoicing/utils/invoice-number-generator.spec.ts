@@ -3,7 +3,13 @@ import {
   INTERNAL_SERIES_BLOCK,
   INTERNAL_SERIES_INITIAL_RANGE,
   INTERNAL_SERIES_VALIDITY_YEARS,
+  MAX_TAKEN_NUMBER_SKIPS,
+  RESOLUTION_THRESHOLD_EVENT,
+  thresholdNoticesFor,
 } from './invoice-number-generator';
+import { RESOLUTION_ROW_LOCK_NAMESPACE } from './resolution-selection.util';
+import { RANGE_BOUND } from '../resolutions/dto/create-resolution.dto';
+import { FakeDb, type Row } from './numbering-fake-db.testing';
 
 /**
  * ClTec de 40 hexadecimales, la forma que emite la DIAN. Es load-bearing en los
@@ -13,46 +19,58 @@ import {
  */
 const VALID_CLTEC = 'fc8eac422eba16e22ffd8c6f94b3f40a6e38162c';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const at = (days: number) => new Date(Date.now() + days * DAY_MS);
+
+const STORE_LOCK = 'SELECT pg_advisory_xact_lock(hashtext($1))';
+const ROW_LOCK = 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)';
+
+/** Entidad de tienda (modo STORE) de la tienda 5, la de siempre en estos tests. */
+const STORE_ENTITY = {
+  id: 77,
+  fiscal_scope: 'STORE',
+  store_id: 5,
+  organization_id: 1,
+};
+/** Entidad consolidada de la organización 9 (modo ORGANIZATION). */
+const ORG_ENTITY = {
+  id: 77,
+  fiscal_scope: 'ORGANIZATION',
+  store_id: null,
+  organization_id: 9,
+};
+const activeStores = (organization_id: number, ids: number[]) =>
+  ids.map((id) => ({
+    id,
+    name: id === 12 ? 'Tienda Sur' : `Tienda ${id}`,
+    organization_id,
+    is_active: true,
+  }));
+
+/** Fila de resolución con los defaults de un rango DIAN de factura de venta. */
+const res = (partial: Row): Row => ({
+  accounting_entity_id: 77,
+  document_type: 'sales_invoice',
+  prefix: 'FE',
+  resolution_number: '18760000001',
+  current_number: 10,
+  range_from: 1,
+  range_to: 20,
+  technical_key: VALID_CLTEC,
+  store_id: 5,
+  ...partial,
+});
+
 describe('InvoiceNumberGenerator', () => {
-  const createService = (txOverrides: any = {}) => {
-    const resolution = {
-      id: 9,
-      prefix: 'FE',
-      current_number: 10,
-      // `range_from` is load-bearing: the generator floors the cursor at
-      // `range_from - 1`, so omitting it made the floor comparison NaN and the
-      // fixture only passed by accident.
-      range_from: 1,
-      range_to: 20,
-      technical_key: VALID_CLTEC,
-    };
-    const tx = {
-      $executeRawUnsafe: jest.fn(),
-      invoice_resolutions: {
-        findFirst: jest.fn().mockResolvedValue(resolution),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ ...resolution, current_number: 11 }),
-      },
-      // Entidad de tienda por defecto: modo STORE, sin filtro por establecimiento.
-      accounting_entities: {
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ fiscal_scope: 'STORE', store_id: 5 }),
-      },
-      stores: {
-        findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sur' }),
-      },
-      ...txOverrides,
-    };
-    const client = {
-      $transaction: jest.fn(async (cb: any) => cb(tx)),
-    };
+  const createService = (seed: Record<string, Row[]> = {}) => {
+    const db = new FakeDb({
+      accounting_entities: [STORE_ENTITY],
+      stores: activeStores(1, [5, 12]),
+      ...seed,
+    });
+    const client = db.client();
     const prisma = { withoutScope: () => client };
-    const fiscalScope = {
-      resolveAccountingEntityForFiscal: jest.fn(),
-    };
+    const fiscalScope = { resolveAccountingEntityForFiscal: jest.fn() };
 
     // Doble de la bóveda con la MISMA preferencia que el servicio real: la
     // copia cifrada manda y la plana sólo es respaldo. El generador valida por
@@ -63,137 +81,127 @@ describe('InvoiceNumberGenerator', () => {
           stored?.technical_key_encrypted ?? stored?.technical_key ?? null,
       ),
     };
+    const eventEmitter = { emit: jest.fn() };
 
-    return {
-      service: new InvoiceNumberGenerator(
-        prisma as any,
-        fiscalScope as any,
-        technicalKeyVault as any,
-      ),
-      tx,
-      fiscalScope,
-      technicalKeyVault,
-    };
+    const service = new InvoiceNumberGenerator(
+      prisma as any,
+      fiscalScope as any,
+      technicalKeyVault as any,
+      eventEmitter as any,
+    );
+    return { service, db, fiscalScope, technicalKeyVault, eventEmitter };
   };
 
+  const emit = (
+    service: InvoiceNumberGenerator,
+    params: {
+      store_id?: number;
+      document_type?: any;
+      accounting_entity_id?: number;
+      organization_id?: number;
+      resolution_id?: number;
+    } = {},
+  ) =>
+    service.generateNextNumber({
+      organization_id: 1,
+      accounting_entity_id: 77,
+      document_type: 'sales_invoice',
+      ...params,
+    });
+
+  /** Estado de los cursores, para afirmar «no se quemó ningún número». */
+  const cursors = (db: FakeDb) =>
+    db.rows('invoice_resolutions').map((r) => [r.id, r.current_number]);
+
   describe('F8 · resolución por establecimiento (modo ORGANIZATION)', () => {
-    const orgEntity = () => ({
-      accounting_entities: {
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ fiscal_scope: 'ORGANIZATION', store_id: null }),
-      },
+    const orgSeed = (rows: Row[], establishments: Row[] = []) => ({
+      accounting_entities: [ORG_ENTITY],
+      stores: activeStores(9, [11, 12, 13]),
+      invoice_resolutions: rows,
+      invoice_resolution_establishments: establishments,
     });
 
     it('numera solo con la resolución asignada a la tienda que emite', async () => {
-      const { service, tx } = createService(orgEntity());
+      const { service, db } = createService(
+        orgSeed(
+          [
+            res({ id: 9, store_id: null }),
+            res({ id: 10, store_id: null, prefix: 'OT', current_number: 0 }),
+          ],
+          [
+            { id: 1, invoice_resolution_id: 9, store_id: 12 },
+            { id: 2, invoice_resolution_id: 10, store_id: 13 },
+          ],
+        ),
+      );
 
       await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          store_id: 12,
-          document_type: 'sales_invoice',
-        }),
-      ).resolves.toEqual({ invoice_number: 'FE11', resolution_id: 9 });
-
-      expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledWith({
-        where: expect.objectContaining({
-          accounting_entity_id: 77,
-          document_type: 'sales_invoice',
-          establishments: { some: { store_id: 12 } },
-        }),
-        orderBy: { created_at: 'desc' },
+        emit(service, { organization_id: 9, store_id: 12 }),
+      ).resolves.toEqual({
+        invoice_number: 'FE11',
+        resolution_id: 9,
+        recycle_id: null,
       });
+
+      // La de la otra tienda no se toca.
+      expect(db.row('invoice_resolutions', 10).current_number).toBe(0);
+      expect(db.locks[0]).toEqual([
+        STORE_LOCK,
+        'invoice_resolution:77:sales_invoice:store:12',
+      ]);
     });
 
     it('P2-1 · dos tiendas con resoluciones distintas numeran cada una con la suya, sin cruzar consecutivos', async () => {
       // Norte (11) tiene «FN» y Sur (12) tiene «FS», de la misma entidad de
-      // organización. Base en memoria: la selección filtra por tienda y el
-      // incremento va por la fila elegida.
-      const rows = [
-        { id: 31, prefix: 'FN', current_number: 4, range_from: 1, range_to: 100, technical_key: VALID_CLTEC, store_ids: [11] },
-        { id: 32, prefix: 'FS', current_number: 500, range_from: 501, range_to: 600, technical_key: VALID_CLTEC, store_ids: [12] },
-      ];
-      const pick = (id: number) => {
-        const { store_ids, ...row } = rows.find((r) => r.id === id)!;
-        return { ...row };
-      };
-      const { service, tx } = createService({
-        ...orgEntity(),
-        invoice_resolutions: {
-          findFirst: jest.fn(async ({ where }: any) => {
-            const store_id = where.establishments?.some?.store_id;
-            const row = rows.find((r) => r.store_ids.includes(store_id));
-            return row ? pick(row.id) : null;
-          }),
-          updateMany: jest.fn(async ({ where, data }: any) => {
-            const row = rows.find((r) => r.id === where.id)!;
-            if (!(row.current_number < where.current_number.lt)) return { count: 0 };
-            row.current_number = data.current_number;
-            return { count: 1 };
-          }),
-          findUnique: jest.fn(async ({ where }: any) => pick(where.id)),
-        },
-      });
-      const emit = (store_id: number) =>
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          store_id,
-          document_type: 'sales_invoice',
-        });
+      // organización.
+      const { service, db } = createService(
+        orgSeed(
+          [
+            res({ id: 31, prefix: 'FN', current_number: 4, range_to: 100, store_id: 11 }),
+            res({ id: 32, prefix: 'FS', current_number: 500, range_from: 501, range_to: 600, store_id: 12 }),
+          ],
+        ),
+      );
+      const issue = (store_id: number) =>
+        emit(service, { organization_id: 9, store_id });
 
       const issued: string[] = [];
       for (const store_id of [11, 12, 11, 12, 12]) {
-        issued.push((await emit(store_id)).invoice_number);
+        issued.push((await issue(store_id)).invoice_number);
       }
-      // En paralelo también: cada una sigue su propio cursor.
-      const parallel = await Promise.all([emit(11), emit(12)]);
-
       expect(issued).toEqual(['FN5', 'FS501', 'FN6', 'FS502', 'FS503']);
-      expect(parallel.map((r) => r.invoice_number)).toEqual(['FN7', 'FS504']);
-      expect(rows.map((r) => r.current_number)).toEqual([7, 504]);
-      expect(
-        tx.invoice_resolutions.updateMany.mock.calls.every(
-          ([args]: any) => [31, 32].includes(args.where.id),
-        ),
-      ).toBe(true);
+      expect(cursors(db)).toEqual([
+        [31, 6],
+        [32, 503],
+      ]);
+      // Cada tienda serializa con SU llave: no se bloquean entre sí.
+      const keys = db.locks.filter((l) => l[0] === STORE_LOCK).map((l) => l[1]);
+      expect(keys).toEqual(
+        expect.arrayContaining([
+          'invoice_resolution:77:sales_invoice:store:11',
+          'invoice_resolution:77:sales_invoice:store:12',
+        ]),
+      );
     });
 
     it.each(['sales_invoice', 'support_document', 'pos_equivalent_document'])(
       'sin resolución asignada (%s) rechaza con ESTABLISHMENT_002 y no consume consecutivo',
       async (document_type) => {
-        const { service, tx } = createService({
-          ...orgEntity(),
-          invoice_resolutions: {
-            // Hay una resolución SIN asignar en la entidad, pero el filtro la
-            // excluye: la consulta con `establishments` devuelve null.
-            findFirst: jest.fn().mockResolvedValue(null),
-            updateMany: jest.fn(),
-            update: jest.fn(),
-            create: jest.fn(),
-            findUnique: jest.fn(),
-          },
-        });
+        // La entidad no tiene ninguna fila de ese tipo.
+        const { service, db } = createService(orgSeed([]));
 
-        const error = await service
-          .generateNextNumber({
-            organization_id: 1,
-            accounting_entity_id: 77,
-            store_id: 12,
-            document_type: document_type as any,
-          })
-          .catch((e: any) => e);
+        const error = await emit(service, {
+          organization_id: 9,
+          store_id: 12,
+          document_type,
+        }).catch((e: any) => e);
 
         expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_002');
         expect(error.getStatus()).toBe(403);
         const { message, details } = error.getResponse();
         // P1-2: dice por qué se bloquea y que la salida es crear y asignar una
         // resolución NUEVA (la compartida con numeración usada no se reasigna).
-        expect(message).toContain(
-          'Esta tienda (Tienda Sur) no puede emitir',
-        );
+        expect(message).toContain('Esta tienda (Tienda Sur) no puede emitir');
         expect(message).toContain('porque no tiene una resolución asignada');
         expect(message).toContain(
           'La organización debe crear una resolución nueva para esta tienda y asignársela en Organización → Facturación → Resoluciones.',
@@ -207,101 +215,119 @@ describe('InvoiceNumberGenerator', () => {
         expect(details.pending).toEqual([
           expect.objectContaining({ code: 'establishment.resolution', link }),
         ]);
-        expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledTimes(1);
-        expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
-        expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
-        expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+        expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
+        expect(db.callsOf('invoice_resolutions', 'update')).toHaveLength(0);
+        expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
       },
     );
 
-    it('sin tienda en el contexto no usa ninguna resolución', async () => {
-      const { service, tx } = createService({
-        ...orgEntity(),
-        invoice_resolutions: {
-          findFirst: jest.fn().mockResolvedValue(null),
-          updateMany: jest.fn(),
-          findUnique: jest.fn(),
-        },
-      });
+    it('una resolución de otra tienda no sirve: ESTABLISHMENT_002 sin tocar su cursor', async () => {
+      const { service, db } = createService(
+        orgSeed(
+          [res({ id: 9, store_id: null })],
+          [{ id: 1, invoice_resolution_id: 9, store_id: 13 }],
+        ),
+      );
 
-      const error = await service
-        .generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'sales_invoice',
-        })
-        .catch((e: any) => e);
+      await expect(
+        emit(service, { organization_id: 9, store_id: 12 }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_ESTABLISHMENT_002',
+      });
+      expect(cursors(db)).toEqual([[9, 10]]);
+    });
+
+    it('sin tienda en el contexto no usa ninguna resolución', async () => {
+      const { service, db } = createService(
+        orgSeed([res({ id: 9, store_id: null })]),
+      );
+
+      const error = await emit(service, { organization_id: 9 }).catch(
+        (e: any) => e,
+      );
 
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_002');
       expect(error.getResponse().message).toContain('(sin tienda)');
-      expect(tx.invoice_resolutions.findFirst.mock.calls[0][0].where).toEqual(
-        expect.objectContaining({
-          establishments: { some: { id: { lt: 0 } } },
-        }),
+      // Sin tienda atribuible no se consulta ninguna serie.
+      expect(db.callsOf('invoice_resolutions', 'findMany')).toHaveLength(0);
+      expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
+    });
+
+    it('una nota sin tienda en una entidad de organización tampoco numera ni abre serie', async () => {
+      const { service, db } = createService(orgSeed([]));
+
+      await expect(
+        emit(service, { organization_id: 9, document_type: 'credit_note' }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_ESTABLISHMENT_002',
+      });
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
+    });
+
+    it('las notas también numeran SOLO con la serie de la tienda que emite (POR TIENDA)', async () => {
+      const { service, db } = createService(
+        orgSeed([
+          res({ id: 41, document_type: 'credit_note', prefix: 'NCVS', current_number: 3, store_id: 12, technical_key: null }),
+          res({ id: 42, document_type: 'credit_note', prefix: 'NCX', current_number: 90, store_id: 13, technical_key: null }),
+        ]),
       );
-      expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+
+      await expect(
+        emit(service, {
+          organization_id: 9,
+          store_id: 12,
+          document_type: 'credit_note',
+        }),
+      ).resolves.toMatchObject({ invoice_number: 'NCVS4', resolution_id: 41 });
+
+      expect(db.row('invoice_resolutions', 42).current_number).toBe(90);
+      expect(db.locks[0]).toEqual([
+        STORE_LOCK,
+        'invoice_resolution:77:credit_note:store:12',
+      ]);
     });
 
-    it('las notas siguen numerando con la serie interna de la entidad', async () => {
-      const { service, tx } = createService(orgEntity());
-
-      await service.generateNextNumber({
-        organization_id: 1,
-        accounting_entity_id: 77,
-        store_id: 12,
-        document_type: 'credit_note',
+    it('en modo STORE la selección también es de la tienda que emite', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [
+          res({ id: 9, store_id: 5 }),
+          res({ id: 10, store_id: 12, prefix: 'FS', current_number: 100, range_to: 1000 }),
+        ],
       });
 
-      const where = tx.invoice_resolutions.findFirst.mock.calls[0][0].where;
-      expect(where).not.toHaveProperty('establishments');
-      expect(tx.accounting_entities.findUnique).not.toHaveBeenCalled();
-    });
-
-    it('en modo STORE la selección no cambia', async () => {
-      const { service, tx } = createService();
-
-      await service.generateNextNumber({
-        organization_id: 1,
-        accounting_entity_id: 77,
-        store_id: 12,
-        document_type: 'sales_invoice',
+      await expect(emit(service, { store_id: 12 })).resolves.toMatchObject({
+        invoice_number: 'FS101',
+        resolution_id: 10,
       });
-
-      const where = tx.invoice_resolutions.findFirst.mock.calls[0][0].where;
-      expect(where).not.toHaveProperty('establishments');
+      expect(db.row('invoice_resolutions', 9).current_number).toBe(10);
     });
   });
 
   it('locks and increments by accounting entity and fiscal document type', async () => {
-    const { service, tx, fiscalScope } = createService();
+    const { service, db, fiscalScope } = createService({
+      invoice_resolutions: [res({ id: 9, document_type: 'support_document' })],
+    });
 
     await expect(
-      service.generateNextNumber({
-        organization_id: 1,
-        accounting_entity_id: 77,
-        document_type: 'support_document',
-      }),
-    ).resolves.toEqual({ invoice_number: 'FE11', resolution_id: 9 });
+      emit(service, { document_type: 'support_document' }),
+    ).resolves.toEqual({
+      invoice_number: 'FE11',
+      resolution_id: 9,
+      recycle_id: null,
+    });
 
     expect(fiscalScope.resolveAccountingEntityForFiscal).not.toHaveBeenCalled();
-    expect(tx.$executeRawUnsafe).toHaveBeenCalledWith(
-      'SELECT pg_advisory_xact_lock(hashtext($1))',
-      'invoice_resolution:77:support_document',
-    );
-    expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledWith({
-      where: expect.objectContaining({
-        accounting_entity_id: 77,
-        document_type: 'support_document',
-        is_active: true,
-      }),
-      orderBy: { created_at: 'desc' },
-    });
-    expect(tx.invoice_resolutions.updateMany).toHaveBeenCalledWith({
-      where: { id: 9, current_number: { lt: 20 } },
-      // ABSOLUTE assignment, not `{ increment: 1 }`. The value written is the
-      // FLOORED cursor + 1, and only an absolute write can carry the floor. It is
-      // safe because the advisory lock above serializes allocation, so no
-      // concurrent transaction can slip between the read and this write.
+    // Por (entidad, tipo, TIENDA): la tienda de la entidad STORE es la 5; luego
+    // el candado de la resolución.
+    expect(db.locks).toEqual([
+      [STORE_LOCK, 'invoice_resolution:77:support_document:store:5'],
+      [ROW_LOCK, RESOLUTION_ROW_LOCK_NAMESPACE, 9],
+    ]);
+    // CAS: ABSOLUTE assignment, `where current_number = lo leído`. El candado
+    // serializa y el CAS cubre a quien numere por fuera de él.
+    expect(db.callsOf('invoice_resolutions', 'updateMany')[0].args).toEqual({
+      where: { id: 9, current_number: 10 },
       data: { current_number: 11 },
     });
   });
@@ -314,45 +340,31 @@ describe('InvoiceNumberGenerator', () => {
    * drifted cursor from burning the whole block.
    */
   it('floors a drifted cursor at range_from instead of emitting out-of-range numbers', async () => {
-    const { service, tx } = createService({
-      invoice_resolutions: {
-        findFirst: jest.fn().mockResolvedValue({
-          id: 9,
-          prefix: 'FE',
-          current_number: 0,
-          range_from: 990,
-          range_to: 1000,
-          technical_key: VALID_CLTEC,
-        }),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        findUnique: jest.fn().mockResolvedValue({
-          id: 9,
-          prefix: 'FE',
-          current_number: 990,
-          range_from: 990,
-          range_to: 1000,
-          technical_key: VALID_CLTEC,
-        }),
-      },
+    const { service, db } = createService({
+      invoice_resolutions: [
+        res({ id: 9, current_number: 0, range_from: 990, range_to: 1000 }),
+      ],
     });
 
-    await expect(
-      service.generateNextNumber({
-        organization_id: 1,
-        accounting_entity_id: 77,
-      }),
-    ).resolves.toEqual({ invoice_number: 'FE990', resolution_id: 9 });
+    await expect(emit(service)).resolves.toMatchObject({
+      invoice_number: 'FE990',
+      resolution_id: 9,
+    });
 
-    // First number of a drifted resolution is exactly `range_from`, not 1.
-    expect(tx.invoice_resolutions.updateMany).toHaveBeenCalledWith({
-      where: { id: 9, current_number: { lt: 1000 } },
+    // First number of a drifted resolution is exactly `range_from`, not 1; el
+    // CAS compara contra el valor LEÍDO (0).
+    expect(db.callsOf('invoice_resolutions', 'updateMany')[0].args).toEqual({
+      where: { id: 9, current_number: 0 },
       data: { current_number: 990 },
     });
   });
 
   it('resolves the fiscal accounting entity when not provided', async () => {
-    const { service, fiscalScope } = createService();
-    fiscalScope.resolveAccountingEntityForFiscal.mockResolvedValue({ id: 501 });
+    const { service, fiscalScope } = createService({
+      invoice_resolutions: [res({ id: 9, store_id: 30 })],
+      stores: activeStores(1, [30]),
+    });
+    fiscalScope.resolveAccountingEntityForFiscal.mockResolvedValue({ id: 77 });
 
     await service.generateNextNumber({
       organization_id: 1,
@@ -366,28 +378,795 @@ describe('InvoiceNumberGenerator', () => {
     });
   });
 
-  it('blocks exhausted fiscal ranges without allocating a number', async () => {
-    const { service } = createService({
-      invoice_resolutions: {
-        findFirst: jest.fn().mockResolvedValue({
-          id: 9,
-          prefix: 'FE',
-          current_number: 20,
-          range_from: 1,
-          range_to: 20,
-          technical_key: VALID_CLTEC,
-        }),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        findUnique: jest.fn(),
-      },
+  describe('R1 · salto de candidatas agotadas, vencidas o inutilizables', () => {
+    it('blocks exhausted fiscal ranges without allocating a number', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9, current_number: 20 })],
+      });
+
+      await expect(emit(service)).rejects.toMatchObject({
+        errorCode: 'FISCAL_RESOLUTION_EXHAUSTED',
+      });
+      expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
+      expect(cursors(db)).toEqual([[9, 20]]);
     });
 
-    await expect(
-      service.generateNextNumber({
+    it('agotada → pasa a la siguiente de la fila sin quemar números ni mover la agotada', async () => {
+      // La agotada vence antes, así que va primera en la fila.
+      const { service, db } = createService({
+        invoice_resolutions: [
+          res({ id: 1, prefix: 'FA', current_number: 20, valid_to: at(60) }),
+          res({ id: 2, prefix: 'FB', current_number: 0, range_from: 21, range_to: 40, valid_to: at(200) }),
+        ],
+      });
+
+      // Antes: «agotada → error aunque exista otra candidata».
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FB21',
+        resolution_id: 2,
+      });
+      expect(cursors(db)).toEqual([
+        [1, 20],
+        [2, 21],
+      ]);
+    });
+
+    it('vencida → siguiente: la que venció no entra a la fila', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [
+          res({ id: 1, prefix: 'FA', valid_from: at(-400), valid_to: at(-1) }),
+          res({ id: 2, prefix: 'FB', current_number: 5, valid_to: at(200) }),
+        ],
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FB6',
+        resolution_id: 2,
+      });
+      expect(cursors(db)).toEqual([
+        [1, 10],
+        [2, 6],
+      ]);
+    });
+
+    it('venció entre el listado y el candado: se salta con la fila releída y se usa la siguiente', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [
+          res({ id: 1, prefix: 'FA', valid_to: at(60) }),
+          res({ id: 2, prefix: 'FB', current_number: 5, valid_to: at(200) }),
+        ],
+      });
+      db.hooks.afterFindUnique = (table, row) => {
+        if (table === 'invoice_resolutions' && row?.id === 1) {
+          row.valid_to = at(-1);
+        }
+      };
+
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FB6',
+        resolution_id: 2,
+      });
+      expect(db.row('invoice_resolutions', 1).current_number).toBe(10);
+    });
+
+    it('orden determinista con 3 candidatas: vence antes → menor rango → id', async () => {
+      // Cada rango tiene un único número, así se ve el orden de consumo.
+      const { service, db } = createService({
+        invoice_resolutions: [
+          res({ id: 1, prefix: 'FA', range_from: 1, range_to: 1, current_number: 0, valid_to: at(400) }),
+          res({ id: 2, prefix: 'FB', range_from: 100, range_to: 100, current_number: 99, valid_to: at(100) }),
+          res({ id: 3, prefix: 'FC', range_from: 50, range_to: 50, current_number: 49, valid_to: at(100) }),
+        ],
+      });
+
+      const issued: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        issued.push((await emit(service)).invoice_number);
+      }
+      // Mismo vencimiento: gana el menor rango (FC 50 antes que FB 100); la de
+      // vencimiento más lejano, al final. Antes era `created_at desc`.
+      expect(issued).toEqual(['FC50', 'FB100', 'FA1']);
+      await expect(emit(service)).rejects.toMatchObject({
+        errorCode: 'FISCAL_RESOLUTION_EXHAUSTED',
+      });
+      expect(cursors(db)).toEqual([
+        [1, 1],
+        [2, 100],
+        [3, 50],
+      ]);
+    });
+
+    it('ninguna utilizable → error claro que dice qué pasó con cada una y no asigna numeración', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [
+          res({ id: 1, prefix: 'FA', resolution_number: '111', current_number: 20, valid_to: at(60) }),
+          res({ id: 2, prefix: 'FB', resolution_number: '222', valid_from: at(-400), valid_to: at(-2) }),
+        ],
+      });
+
+      const error: any = await emit(service).catch((e: any) => e);
+
+      expect(error.errorCode).toBe('FISCAL_RESOLUTION_EXHAUSTED');
+      const { message, details } = error.getResponse();
+      expect(message).toContain('FA111 agotó su rango (1-20)');
+      expect(message).toContain('FB222 venció el');
+      expect(message).toContain('No se asignó numeración');
+      expect(details.skipped).toEqual([{ resolution_id: 1, reason: 'exhausted' }]);
+      expect(details.expired_resolution_ids).toEqual([2]);
+      expect(cursors(db)).toEqual([
+        [1, 20],
+        [2, 10],
+      ]);
+    });
+
+    it('sin ninguna resolución en modo STORE: FISCAL_RESOLUTION_MISSING con la salida (MUISCA)', async () => {
+      const { service } = createService();
+
+      const error: any = await emit(service).catch((e: any) => e);
+      expect(error.errorCode).toBe('FISCAL_RESOLUTION_MISSING');
+      expect(error.getResponse().message).toContain(
+        'No queda ninguna resolución de numeración utilizable',
+      );
+      expect(error.getResponse().message).toContain('MUISCA');
+    });
+
+    it('un número ya usado en la organización se deja atrás sin duplicarlo', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+        invoices: [{ id: 1, organization_id: 1, accounting_entity_id: 77, invoice_number: 'FE11' }],
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FE12',
+      });
+      expect(db.row('invoice_resolutions', 9).current_number).toBe(12);
+    });
+
+    it('demasiados consecutivos ya usados: FISCAL_NUMBERING_CONTENTION y nada queda movido', async () => {
+      const taken = Array.from({ length: MAX_TAKEN_NUMBER_SKIPS + 5 }, (_, i) => ({
+        id: i + 1,
         organization_id: 1,
         accounting_entity_id: 77,
-      }),
-    ).rejects.toMatchObject({ errorCode: 'FISCAL_RESOLUTION_EXHAUSTED' });
+        invoice_number: `FE${11 + i}`,
+      }));
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9, range_to: 5000 })],
+        invoices: taken,
+      });
+
+      await expect(emit(service)).rejects.toMatchObject({
+        errorCode: 'FISCAL_NUMBERING_CONTENTION',
+      });
+      // La transacción se revierte: el cursor vuelve a donde estaba.
+      expect(db.row('invoice_resolutions', 9).current_number).toBe(10);
+    });
+  });
+
+  describe('R2 · rangos compartidos con candado por resolución y CAS', () => {
+    const orgSeed = (rows: Row[], extra: Record<string, Row[]> = {}) => ({
+      accounting_entities: [ORG_ENTITY],
+      stores: activeStores(9, [5, 6, 7]),
+      invoice_resolutions: rows,
+      ...extra,
+    });
+
+    it('fila multi-asignada → la consumen sus tiendas sin duplicar', async () => {
+      const { service, db } = createService(
+        orgSeed([res({ id: 9, store_id: null, current_number: 0 })], {
+          invoice_resolution_establishments: [
+            { id: 1, invoice_resolution_id: 9, store_id: 5 },
+            { id: 2, invoice_resolution_id: 9, store_id: 6 },
+          ],
+        }),
+      );
+      const issue = (store_id: number) =>
+        emit(service, { organization_id: 9, store_id });
+
+      const issued = [
+        await issue(5),
+        await issue(6),
+        await issue(5),
+        await issue(6),
+      ];
+      expect(issued.map((i) => i.invoice_number)).toEqual([
+        'FE1',
+        'FE2',
+        'FE3',
+        'FE4',
+      ]);
+      expect(new Set(issued.map((i) => i.invoice_number)).size).toBe(4);
+      expect(issued.every((i) => i.resolution_id === 9)).toBe(true);
+      // Sigue sin tienda (compartida): nadie la sella.
+      expect(db.row('invoice_resolutions', 9).store_id).toBeNull();
+      expect(db.callsOf('invoice_resolutions', 'update')).toHaveLength(0);
+    });
+
+    it('CAS: cursor cambiado entre la lectura y la escritura → no asigna y no pisa al otro', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+      });
+      // Otro proceso numera por fuera del candado justo después de la relectura
+      // (su commit no se revierte con el nuestro).
+      db.rollback = false;
+      db.hooks.afterFindUnique = (table, _row, fake) => {
+        if (table === 'invoice_resolutions') {
+          fake.row('invoice_resolutions', 9).current_number = 12;
+        }
+      };
+
+      const error: any = await emit(service).catch((e: any) => e);
+
+      expect(error.errorCode).toBe('FISCAL_NUMBERING_CONTENTION');
+      expect(error.getStatus()).toBe(409);
+      expect(error.getResponse().message).toContain(
+        'No se asignó numeración; vuelve a intentarlo.',
+      );
+      // El cursor queda donde lo dejó el otro: no se sobrescribe a 11.
+      expect(db.row('invoice_resolutions', 9).current_number).toBe(12);
+      expect(db.callsOf('invoice_resolutions', 'updateMany')[0].args).toEqual({
+        where: { id: 9, current_number: 10 },
+        data: { current_number: 11 },
+      });
+    });
+
+    it('dos tiendas emitiendo a la vez con la misma fila nunca obtienen el mismo número', async () => {
+      const { service, db } = createService(
+        orgSeed([res({ id: 9, store_id: null, current_number: 0 })], {
+          invoice_resolution_establishments: [
+            { id: 1, invoice_resolution_id: 9, store_id: 5 },
+            { id: 2, invoice_resolution_id: 9, store_id: 6 },
+          ],
+        }),
+      );
+      db.rollback = false; // sin candados reales, un rollback pisaría a la otra
+      const results = await Promise.allSettled([
+        emit(service, { organization_id: 9, store_id: 5 }),
+        emit(service, { organization_id: 9, store_id: 6 }),
+      ]);
+
+      const numbers = results
+        .filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled')
+        .map((r) => r.value.invoice_number);
+      const failures = results.filter((r) => r.status === 'rejected');
+      expect(new Set(numbers).size).toBe(numbers.length);
+      // Los perdedores del CAS fallan con contención; nunca un número repetido.
+      for (const f of failures) {
+        expect((f as PromiseRejectedResult).reason.errorCode).toBe(
+          'FISCAL_NUMBERING_CONTENTION',
+        );
+      }
+      expect(db.row('invoice_resolutions', 9).current_number).toBe(numbers.length);
+    });
+
+    it('fila sin asignación emitida por varias tiendas → compartida entre ellas', async () => {
+      const { service, db } = createService(
+        orgSeed([res({ id: 9, store_id: null, current_number: 0 })], {
+          invoices: [
+            { id: 1, accounting_entity_id: 77, invoice_number: 'OLD1', resolution_id: 9, store_id: 5 },
+            { id: 2, accounting_entity_id: 77, invoice_number: 'OLD2', resolution_id: 9, store_id: 6 },
+          ],
+        }),
+      );
+
+      const a = await emit(service, { organization_id: 9, store_id: 5 });
+      const b = await emit(service, { organization_id: 9, store_id: 6 });
+
+      expect([a.invoice_number, b.invoice_number]).toEqual(['FE1', 'FE2']);
+      expect(db.row('invoice_resolutions', 9).store_id).toBeNull();
+      // Una tienda que nunca emitió con ella no la ve.
+      await expect(
+        emit(service, { organization_id: 9, store_id: 7 }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_ESTABLISHMENT_002',
+      });
+    });
+
+    it('fila sin asignación y sin uso en una organización con varias tiendas: pide asignación, no se desperdicia', async () => {
+      const { service, db } = createService(
+        orgSeed([res({ id: 9, store_id: null, current_number: 0 })]),
+      );
+
+      const error: any = await emit(service, {
+        organization_id: 9,
+        store_id: 5,
+      }).catch((e: any) => e);
+
+      expect(error.errorCode).toBe('FISCAL_RESOLUTION_MISSING');
+      expect(error.getResponse().message).toContain('no está asignada a ninguna tienda');
+      expect(cursors(db)).toEqual([[9, 0]]);
+    });
+  });
+
+  describe('R4 · aviso de umbral tras el commit', () => {
+    const rangeRow = (over: Row = {}) =>
+      res({ id: 9, range_from: 1, range_to: 100, current_number: 88, valid_to: at(400), ...over });
+
+    it('cruzar 10 % de rango restante emite UN aviso low_range; la siguiente emisión ya no', async () => {
+      const { service, eventEmitter } = createService({
+        invoice_resolutions: [rangeRow()],
+      });
+
+      await emit(service); // 89 → quedan 11 (11 %): sin aviso
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+
+      await emit(service); // 90 → quedan 10 (10 %): cruza
+      expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+      const [event, notice] = eventEmitter.emit.mock.calls[0];
+      expect(event).toBe(RESOLUTION_THRESHOLD_EVENT);
+      expect(notice).toMatchObject({
+        kind: 'low_range',
+        threshold_key: 'resolution:9:low_range:10',
+        store_id: 5,
+        resolution_id: 9,
+        remaining: 10,
+        percent_remaining: 10,
+        next: null,
+      });
+
+      await emit(service); // 91: ya cruzó, no se repite
+      expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('el aviso nombra la siguiente resolución de la fila', async () => {
+      const { service, eventEmitter } = createService({
+        invoice_resolutions: [
+          rangeRow({ current_number: 89, valid_to: at(100) }),
+          res({ id: 10, prefix: 'FB', resolution_number: '999', range_from: 101, range_to: 200, current_number: 100, valid_to: at(300) }),
+        ],
+      });
+
+      await emit(service);
+      expect(eventEmitter.emit.mock.calls[0][1].next).toEqual({
+        resolution_id: 10,
+        prefix: 'FB',
+        resolution_number: '999',
+      });
+    });
+
+    it('a ≤ 30 días del vencimiento emite un aviso expiring con llave por fecha de vencimiento', async () => {
+      const { service, eventEmitter } = createService({
+        invoice_resolutions: [rangeRow({ current_number: 10, valid_to: at(20) })],
+      });
+
+      await emit(service);
+      await emit(service);
+
+      const notices = eventEmitter.emit.mock.calls.map((c: any[]) => c[1]);
+      expect(notices.map((n: any) => n.kind)).toEqual(['expiring', 'expiring']);
+      // Misma llave en las dos emisiones: el listener avisa una sola vez.
+      expect(new Set(notices.map((n: any) => n.threshold_key)).size).toBe(1);
+      expect(notices[0].threshold_key).toMatch(
+        /^resolution:9:expiring:\d{4}-\d{2}-\d{2}$/,
+      );
+      expect(notices[0].days_left).toBeLessThanOrEqual(30);
+    });
+
+    it('no avisa si la numeración falla (nada se confirmó)', async () => {
+      const { service, db, eventEmitter } = createService({
+        invoice_resolutions: [rangeRow({ current_number: 89 })],
+      });
+      db.hooks.afterFindUnique = (table, _row, fake) => {
+        if (table === 'invoice_resolutions') {
+          fake.row('invoice_resolutions', 9).current_number = 95;
+        }
+      };
+
+      await expect(emit(service)).rejects.toMatchObject({
+        errorCode: 'FISCAL_NUMBERING_CONTENTION',
+      });
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('un emisor que falla no rompe la numeración', async () => {
+      const { service, eventEmitter } = createService({
+        invoice_resolutions: [rangeRow({ current_number: 89 })],
+      });
+      eventEmitter.emit.mockImplementation(() => {
+        throw new Error('boom');
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FE90',
+      });
+    });
+
+    describe('thresholdNoticesFor', () => {
+      const now = new Date('2026-12-10T12:00:00Z');
+      const outcome = (row: Row, number: number, cursor_before: number | null) => ({
+        row,
+        number,
+        cursor_before,
+        next: null,
+        emitting_store_id: 5,
+      });
+      const row = (over: Row = {}) => ({
+        id: 9,
+        prefix: 'FE',
+        resolution_number: '1',
+        range_from: 1,
+        range_to: 100,
+        store_id: 5,
+        valid_to: new Date('2027-12-10T12:00:00Z'),
+        ...over,
+      });
+
+      it('rango bajo: solo la emisión que pasa de >10 % a ≤10 %', () => {
+        expect(
+          thresholdNoticesFor(outcome(row(), 89, 88), 'sales_invoice', now),
+        ).toEqual([]);
+        expect(
+          thresholdNoticesFor(outcome(row(), 90, 89), 'sales_invoice', now).map(
+            (n) => n.kind,
+          ),
+        ).toEqual(['low_range']);
+        expect(
+          thresholdNoticesFor(outcome(row(), 91, 90), 'sales_invoice', now),
+        ).toEqual([]);
+      });
+
+      it('un número reciclado (sin cursor) nunca dispara rango bajo', () => {
+        expect(
+          thresholdNoticesFor(outcome(row(), 95, null), 'sales_invoice', now),
+        ).toEqual([]);
+      });
+
+      it('vencimiento: justo a 30 días avisa; a 31 no', () => {
+        const near = row({ valid_to: new Date(now.getTime() + 30 * DAY_MS) });
+        const far = row({ valid_to: new Date(now.getTime() + 31 * DAY_MS) });
+        expect(
+          thresholdNoticesFor(outcome(near, 5, 4), 'sales_invoice', now).map(
+            (n) => n.kind,
+          ),
+        ).toEqual(['expiring']);
+        expect(
+          thresholdNoticesFor(outcome(far, 5, 4), 'sales_invoice', now),
+        ).toEqual([]);
+      });
+
+      it('las series internas de notas no avisan jamás', () => {
+        const near = row({
+          range_to: 10,
+          valid_to: new Date(now.getTime() + DAY_MS),
+        });
+        expect(
+          thresholdNoticesFor(outcome(near, 10, 9), 'credit_note', now),
+        ).toEqual([]);
+      });
+    });
+  });
+
+  describe('R5 · reciclaje de consecutivos', () => {
+    const recycle = (over: Row = {}) => ({
+      id: 1,
+      organization_id: 1,
+      resolution_id: 9,
+      accounting_entity_id: 77,
+      prefix: 'FE',
+      number: 5,
+      status: 'available',
+      reused_at: null,
+      reused_by_document_id: null,
+      ...over,
+    });
+
+    it('el número liberado se reutiliza ANTES de avanzar el cursor, el más bajo primero', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+        invoice_number_recycles: [
+          recycle({ id: 1, number: 7 }),
+          recycle({ id: 2, number: 5 }),
+        ],
+      });
+
+      await expect(emit(service)).resolves.toEqual({
+        invoice_number: 'FE5',
+        resolution_id: 9,
+        recycle_id: 2,
+      });
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FE7',
+        recycle_id: 1,
+      });
+      // Agotados los reciclados, avanza el cursor.
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FE11',
+        recycle_id: null,
+      });
+      expect(db.row('invoice_resolutions', 9).current_number).toBe(11);
+      expect(
+        db.rows('invoice_number_recycles').map((r) => r.reused_at !== null),
+      ).toEqual([true, true]);
+    });
+
+    it('reciclado de una resolución vencida no se usa', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [
+          res({ id: 9, valid_from: at(-400), valid_to: at(-1) }),
+        ],
+        invoice_number_recycles: [recycle()],
+      });
+
+      await expect(emit(service)).rejects.toMatchObject({
+        errorCode: 'FISCAL_RESOLUTION_MISSING',
+      });
+      expect(db.rows('invoice_number_recycles')[0].reused_at).toBeNull();
+    });
+
+    it('un reciclado ya en poder de otro documento no se emite dos veces', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+        invoice_number_recycles: [recycle()],
+        invoices: [{ id: 50, organization_id: 1, accounting_entity_id: 77, invoice_number: 'FE5' }],
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FE11',
+        recycle_id: null,
+      });
+      // r2·7: un reciclado bloqueado NUNCA queda `reused` sin documento; se
+      // cierra como `burned` con la nota que dice quién lo tiene.
+      const row = db.rows('invoice_number_recycles')[0];
+      expect(row.status).toBe('burned');
+      expect(row.reused_by_document_id ?? null).toBeNull();
+      expect(String(row.note)).toContain('#50');
+    });
+
+    describe('releaseAfterFailedCreation / linkRecycled', () => {
+      const context = {
+        organization_id: 1,
+        accounting_entity_id: 77,
+        store_id: 5,
+        document_type: 'sales_invoice',
+      };
+
+      it('el número tomado cuyo documento no llegó a crearse queda disponible', async () => {
+        const { service, db } = createService({
+          invoice_resolutions: [res({ id: 9 })],
+        });
+        const assigned = await emit(service); // FE11
+
+        await service.releaseAfterFailedCreation(assigned, context);
+
+        expect(db.rows('invoice_number_recycles')).toEqual([
+          expect.objectContaining({
+            resolution_id: 9,
+            prefix: 'FE',
+            number: 11,
+            reason: 'document_creation_failed',
+            reused_at: null,
+          }),
+        ]);
+        // Y el siguiente documento lo reutiliza antes de avanzar.
+        await expect(emit(service)).resolves.toMatchObject({
+          invoice_number: 'FE11',
+        });
+      });
+
+      it('P2-2 · liberar suelta la reserva y el número vuelve a salir de la MISMA resolución', async () => {
+        // Otra tienda de la organización con el mismo prefijo: no puede
+        // quedarse con el número liberado.
+        const { service, db } = createService({
+          invoice_resolutions: [
+            res({ id: 9 }),
+            res({ id: 10, accounting_entity_id: 78, store_id: 12, current_number: 10 }),
+          ],
+          accounting_entities: [
+            STORE_ENTITY,
+            { id: 78, fiscal_scope: 'STORE', store_id: 12, organization_id: 1 },
+          ],
+        });
+        const reservationsFor = (number: number) =>
+          db
+            .rows('invoice_number_reservations')
+            .filter((r) => r.prefix === 'FE' && r.number === number);
+
+        const assigned = await emit(service); // FE11 de la #9
+        expect(assigned).toMatchObject({ invoice_number: 'FE11', resolution_id: 9 });
+        expect(reservationsFor(11)).toEqual([
+          expect.objectContaining({ resolution_id: 9, organization_id: 1 }),
+        ]);
+
+        await service.releaseAfterFailedCreation(assigned, context);
+
+        // La reserva se suelta en la misma transacción que crea el `available`.
+        expect(reservationsFor(11)).toHaveLength(0);
+        expect(db.rows('invoice_number_recycles')).toEqual([
+          expect.objectContaining({ resolution_id: 9, number: 11, status: 'available' }),
+        ]);
+
+        // La otra tienda NO lo toma: salta al siguiente libre de su cursor.
+        await expect(
+          emit(service, { accounting_entity_id: 78, store_id: 12 }),
+        ).resolves.toMatchObject({ resolution_id: 10, invoice_number: 'FE12' });
+
+        // La misma resolución lo vuelve a dar y lo reserva otra vez.
+        await expect(emit(service)).resolves.toMatchObject({
+          invoice_number: 'FE11',
+          resolution_id: 9,
+        });
+        expect(reservationsFor(11)).toEqual([
+          expect.objectContaining({ resolution_id: 9 }),
+        ]);
+        expect(db.rows('invoice_number_recycles')[0]).toMatchObject({
+          status: 'reused',
+        });
+      });
+
+      it('si el número venía de un reciclado, el reciclado vuelve a la bolsa', async () => {
+        const { service, db } = createService({
+          invoice_resolutions: [res({ id: 9 })],
+          invoice_number_recycles: [recycle()],
+        });
+        const assigned = await emit(service);
+        expect(assigned.recycle_id).toBe(1);
+
+        await service.releaseAfterFailedCreation(assigned, context);
+
+        expect(db.rows('invoice_number_recycles')).toHaveLength(1);
+        expect(db.rows('invoice_number_recycles')[0].reused_at).toBeNull();
+      });
+
+      it('nunca lanza: el error original es el que se propaga', async () => {
+        const { service, db } = createService({
+          invoice_resolutions: [res({ id: 9 })],
+        });
+        const assigned = await emit(service);
+        db.rows('invoice_resolutions').length = 0; // la fila desapareció
+
+        await expect(
+          service.releaseAfterFailedCreation(assigned, context),
+        ).resolves.toBeUndefined();
+        await expect(
+          service.releaseAfterFailedCreation(null, context),
+        ).resolves.toBeUndefined();
+      });
+
+      it('linkRecycled anota el documento que reutilizó el número', async () => {
+        const { service, db } = createService({
+          invoice_resolutions: [res({ id: 9 })],
+          invoice_number_recycles: [recycle()],
+        });
+        const assigned = await emit(service);
+
+        await service.linkRecycled(assigned, 321);
+
+        expect(db.rows('invoice_number_recycles')[0].reused_by_document_id).toBe(
+          321,
+        );
+        // Sin reciclado no escribe nada.
+        const before = db.callsOf('invoice_number_recycles', 'updateMany').length;
+        await service.linkRecycled({ invoice_number: 'FE1', resolution_id: 9 }, 5);
+        expect(db.callsOf('invoice_number_recycles', 'updateMany')).toHaveLength(
+          before,
+        );
+      });
+    });
+  });
+
+  describe('P7 · números quemados por (organización, prefijo)', () => {
+    it('Kava 11 · salta NCVS5-7 que la DIAN aceptó con la serie de OTRA tienda y emite NCVS8', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [
+          res({
+            id: 38,
+            document_type: 'credit_note',
+            prefix: 'NCVS',
+            resolution_number: 'INTERNA-NCVS',
+            technical_key: null,
+            range_to: 10_000_000,
+            current_number: 6,
+            valid_to: at(36500),
+          }),
+        ],
+        invoices: [
+          ...[1, 2, 3, 4].map((n) => ({
+            id: n,
+            organization_id: 1,
+            store_id: 5,
+            resolution_id: 38,
+            invoice_number: `NCVS${n}`,
+          })),
+          ...[5, 6, 7].map((n) => ({
+            id: n,
+            organization_id: 1,
+            store_id: 12,
+            resolution_id: 44,
+            invoice_number: `NCVS${n}`,
+          })),
+        ],
+      });
+
+      await expect(
+        emit(service, { document_type: 'credit_note', store_id: 5 }),
+      ).resolves.toMatchObject({ invoice_number: 'NCVS8', resolution_id: 38 });
+      expect(db.row('invoice_resolutions', 38).current_number).toBe(8);
+    });
+
+    it('un número registrado como QUEMADO en otra resolución con el mismo prefijo no se emite', async () => {
+      const { service } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+        invoice_number_recycles: [
+          { id: 1, organization_id: 1, resolution_id: 99, prefix: 'FE', number: 11, status: 'burned', reused_at: null },
+        ],
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({ invoice_number: 'FE12' });
+    });
+
+    it('un número EN REVISIÓN (salió a la DIAN sin certeza) tampoco se emite', async () => {
+      const { service } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+        invoice_number_recycles: [
+          { id: 1, organization_id: 1, resolution_id: 9, prefix: 'FE', number: 11, status: 'pending_review', reused_at: null },
+        ],
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({ invoice_number: 'FE12' });
+    });
+
+    it('el mismo número en OTRA organización no cuenta', async () => {
+      const { service } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+        invoices: [{ id: 1, organization_id: 2, invoice_number: 'FE11' }],
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({ invoice_number: 'FE11' });
+    });
+
+    it('muchos tomados seguidos: salta por ventanas con un CAS por ventana', async () => {
+      const taken = Array.from({ length: 150 }, (_, i) => ({
+        id: i + 1,
+        organization_id: 1,
+        invoice_number: `FE${11 + i}`,
+      }));
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9, range_to: 1000 })],
+        invoices: taken,
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({ invoice_number: 'FE161' });
+      expect(db.row('invoice_resolutions', 9).current_number).toBe(161);
+      expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(2);
+    });
+
+    it('un reciclado cuyo número está quemado en otra resolución con el mismo prefijo no se reutiliza', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+        invoice_number_recycles: [
+          { id: 1, organization_id: 1, resolution_id: 9, prefix: 'FE', number: 5, status: 'available', reused_at: null },
+          { id: 2, organization_id: 1, resolution_id: 99, prefix: 'FE', number: 5, status: 'burned', reused_at: null },
+        ],
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FE11',
+        recycle_id: null,
+      });
+      // r2·7: quemado en otra resolución con el mismo prefijo → se cierra como
+      // `burned` (nunca `reused` sin documento).
+      expect(db.row('invoice_number_recycles', 1).status).toBe('burned');
+      expect(db.row('invoice_number_recycles', 1).reused_by_document_id ?? null).toBeNull();
+    });
+
+    it('dos asignaciones concurrentes no toman el mismo reciclado', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+        invoice_number_recycles: [
+          { id: 1, organization_id: 1, resolution_id: 9, prefix: 'FE', number: 5, status: 'available', reused_at: null },
+        ],
+      });
+      db.rollback = false;
+
+      const [a, b] = await Promise.allSettled([emit(service), emit(service)]);
+      const numbers = [a, b]
+        .filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled')
+        .map((r) => r.value.invoice_number);
+      expect(numbers).toContain('FE5');
+      expect(new Set(numbers).size).toBe(numbers.length);
+      expect(
+        db.rows('invoice_number_recycles').filter((r) => r.status === 'reused'),
+      ).toHaveLength(1);
+    });
   });
 
   /**
@@ -404,129 +1183,95 @@ describe('InvoiceNumberGenerator', () => {
    * rechazo de la DIAN en lo único que importa — el número perdido.
    */
   describe('precondición de clave técnica (sales_invoice)', () => {
-    const withKey = (technical_key: string | null) => {
-      const row = {
-        id: 9,
-        prefix: 'FE',
-        current_number: 10,
-        range_from: 1,
-        range_to: 20,
-        technical_key,
-      };
-      return {
-        invoice_resolutions: {
-          findFirst: jest.fn().mockResolvedValue(row),
-          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-          findUnique: jest
-            .fn()
-            .mockResolvedValue({ ...row, current_number: 11 }),
-        },
-      };
-    };
+    const withKey = (technical_key: string | null, over: Row = {}) => ({
+      invoice_resolutions: [res({ id: 9, technical_key, ...over })],
+    });
 
     it('rechaza una clave truncada SIN asignar numeración', async () => {
-      const truncated = VALID_CLTEC.slice(0, 38);
-      const { service, tx } = createService(withKey(truncated));
+      const { service, db } = createService(withKey(VALID_CLTEC.slice(0, 38)));
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'sales_invoice',
-        }),
-      ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_011' });
+      await expect(emit(service)).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_011',
+      });
 
       // Lo esencial: el cursor no se movió.
-      expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+      expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
     });
 
     /**
-     * EL CASO QUE LA VERSIÓN ANTERIOR APROBABA.
-     *
-     * Fila con la columna plana ya corregida (40 hex impecables) y la copia
-     * cifrada todavía rancia. Validar `resolution.technical_key` la daba por
-     * buena, pero `reveal()` PREFIERE la cifrada, así que el CUFE se hashaba
-     * con la vieja y la DIAN rechazaba por «CUFE mal calculado» — con el
-     * consecutivo autorizado ya gastado y un validador que había dicho que sí.
-     *
-     * La puerta tiene que mirar exactamente el valor que se va a hashear.
+     * EL CASO QUE LA VERSIÓN ANTERIOR APROBABA: fila con la columna plana ya
+     * corregida y la copia cifrada todavía rancia. `reveal()` PREFIERE la
+     * cifrada, así que la puerta tiene que mirar exactamente lo que se hashea.
      */
     it('rechaza cuando la copia cifrada —la que se hashea— está truncada, aunque la plana esté bien', async () => {
-      const row = {
-        id: 9,
-        prefix: 'FE',
-        current_number: 10,
-        range_from: 1,
-        range_to: 20,
-        technical_key: VALID_CLTEC,
-        technical_key_encrypted: VALID_CLTEC.slice(0, 38),
-      };
-      const { service, tx, technicalKeyVault } = createService({
-        invoice_resolutions: {
-          findFirst: jest.fn().mockResolvedValue(row),
-          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-          findUnique: jest
-            .fn()
-            .mockResolvedValue({ ...row, current_number: 11 }),
-        },
+      const { service, db, technicalKeyVault } = createService(
+        withKey(VALID_CLTEC, { technical_key_encrypted: VALID_CLTEC.slice(0, 38) }),
+      );
+
+      await expect(emit(service)).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_011',
       });
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'sales_invoice',
-        }),
-      ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_011' });
-
       expect(technicalKeyVault.reveal).toHaveBeenCalled();
-      expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+      expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
     });
 
     it('rechaza una resolución de venta sin clave', async () => {
-      const { service, tx } = createService(withKey(null));
+      const { service, db } = createService(withKey(null));
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'sales_invoice',
-        }),
-      ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_011' });
-      expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+      await expect(emit(service)).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_011',
+      });
+      expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
     });
 
     it('acepta la clave en mayúscula: el hex no distingue caso', async () => {
-      // Un PDF que la renderiza en mayúscula no entrega una clave distinta. Se
-      // normaliza a minúscula al guardar, así que bloquearla aquí sería un falso
-      // positivo sobre una resolución perfectamente válida.
       const { service } = createService(withKey(VALID_CLTEC.toUpperCase()));
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'sales_invoice',
-        }),
-      ).resolves.toMatchObject({ resolution_id: 9 });
+      await expect(emit(service)).resolves.toMatchObject({ resolution_id: 9 });
     });
 
     /**
      * El 14º campo del CUDE de una nota o un documento equivalente es el
      * Software-PIN, no la ClTec. Exigírsela bloquearía documentos que
-     * legítimamente no la tienen — y el primer test de este archivo emite un
-     * `support_document` sin ella.
+     * legítimamente no la tienen.
      */
     it('no exige clave a los tipos que se hashean con el Software-PIN', async () => {
-      const { service } = createService(withKey(null));
+      const { service } = createService(
+        withKey(null, { document_type: 'credit_note', prefix: 'NC' }),
+      );
 
       await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'credit_note',
-        }),
+        emit(service, { document_type: 'credit_note' }),
       ).resolves.toMatchObject({ resolution_id: 9 });
+    });
+
+    it('ClTec inutilizable en la primera candidata → se salta y se usa la siguiente (R1)', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [
+          res({ id: 1, prefix: 'FA', technical_key: 'abc', valid_to: at(60) }),
+          res({ id: 2, prefix: 'FB', current_number: 0, valid_to: at(200) }),
+        ],
+      });
+
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FB1',
+        resolution_id: 2,
+      });
+      expect(db.row('invoice_resolutions', 1).current_number).toBe(10);
+    });
+
+    it('todas las candidatas con ClTec inutilizable → INVOICING_RESOLUTION_011 de siempre', async () => {
+      const { service } = createService({
+        invoice_resolutions: [
+          res({ id: 1, prefix: 'FA', technical_key: 'abc', valid_to: at(60) }),
+          res({ id: 2, prefix: 'FB', technical_key: null, valid_to: at(200) }),
+        ],
+      });
+
+      await expect(emit(service)).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_011',
+      });
     });
   });
 
@@ -534,56 +1279,35 @@ describe('InvoiceNumberGenerator', () => {
    * SERIE INTERNA: la numeración que ponemos nosotros no puede bloquear.
    *
    * Emitir una nota exigía una fila de `invoice_resolutions` que nadie creaba
-   * nunca —no hay seed, y la pantalla de resoluciones pide los datos de una
-   * Autorización de Numeración que para una nota no existe—, así que ninguna
-   * factura se podía corregir. El bloqueo no protegía nada: la DIAN no autoriza
-   * numeración de notas (Oficio 346 de 2018) y el consecutivo es del emisor.
+   * nunca, así que ninguna factura se podía corregir. La DIAN no autoriza
+   * numeración de notas (Oficio 346 de 2018): el consecutivo es del emisor.
    *
-   * Lo que estos tests fijan no es que las notas funcionen, sino la FRONTERA:
-   * cada automatismo tiene su contraprueba en un tipo con rango autorizado. Que
+   * Cada automatismo tiene su contraprueba en un tipo con rango autorizado: que
    * el generador fabrique o amplíe numeración de una factura de venta es peor
-   * que el bloqueo que vino a quitar — son documentos emitidos fuera de la
-   * autorización, rechazados uno por uno, cada rechazo quemando un número.
+   * que el bloqueo que vino a quitar.
    */
   describe('serie interna', () => {
-    /** Fixture sin fila previa, con los dos carriles de escritura espiables. */
-    const withoutRow = (created: any = null) => {
-      const create = jest.fn().mockResolvedValue(
-        created ?? {
-          id: 31,
-          prefix: 'NCVS',
-          current_number: 0,
-          range_from: 1,
-          range_to: INTERNAL_SERIES_INITIAL_RANGE,
-          technical_key: null,
-        },
-      );
-      return {
-        invoice_resolutions: {
-          findFirst: jest.fn().mockResolvedValue(null),
-          create,
-          update: jest.fn(),
-          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-          findUnique: jest
-            .fn()
-            .mockResolvedValue({ id: 31, prefix: 'NCVS', current_number: 1 }),
-        },
-      };
-    };
+    const noteRow = (over: Row = {}) =>
+      res({
+        document_type: 'credit_note',
+        prefix: 'NC',
+        resolution_number: 'INTERNA-NC',
+        technical_key: null,
+        current_number: 7,
+        range_to: 1000,
+        ...over,
+      });
+    const emitNote = (service: InvoiceNumberGenerator, over: any = {}) =>
+      emit(service, { document_type: 'credit_note', ...over });
 
     it('abre la serie de una nota crédito cuando no hay ninguna fila', async () => {
-      const overrides = withoutRow();
-      const { service, tx } = createService(overrides);
+      const { service, db } = createService();
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'credit_note',
-        }),
-      ).resolves.toEqual({ invoice_number: 'NCVS1', resolution_id: 31 });
+      await expect(emitNote(service)).resolves.toMatchObject({
+        invoice_number: 'NCVS1',
+      });
 
-      expect(tx.invoice_resolutions.create).toHaveBeenCalledWith({
+      expect(db.callsOf('invoice_resolutions', 'create')[0].args).toEqual({
         data: expect.objectContaining({
           accounting_entity_id: 77,
           document_type: 'credit_note',
@@ -592,14 +1316,47 @@ describe('InvoiceNumberGenerator', () => {
           range_from: 1,
           range_to: 10_000_000,
           current_number: 0,
-          // Sin ClTec: el CUDE de una nota se firma con el Software-PIN, y una
-          // clave aquí haría que `invoice-flow` inyectara la equivocada.
+          // Sin ClTec: el CUDE de una nota se firma con el Software-PIN.
           technical_key: null,
-          // A la entidad contable, no a una tienda: la búsqueda de consecutivo
-          // no filtra por tienda, y sellarlo daría un `NC1` por tienda.
-          store_id: null,
+          // SIEMPRE de la tienda que emite (la de la entidad STORE): nunca NULL.
+          store_id: 5,
         }),
       });
+    });
+
+    it('la serie recién abierta es vigente aunque el reloj avance entre el inicio de la asignación y el alta', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-10T12:00:00.000Z') });
+      try {
+        const { service, db } = createService();
+        // El candado de la entidad es lento: pasa tiempo antes de crear la serie.
+        db.hooks.onLock = (args) => {
+          if (args[1] === 'invoice_resolution:77:credit_note') {
+            jest.advanceTimersByTime(50);
+          }
+        };
+
+        await expect(emitNote(service)).resolves.toMatchObject({
+          invoice_number: 'NCVS1',
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('orden de candados al abrir serie nueva: tienda → entidad → resolución', async () => {
+      const { service, db } = createService();
+
+      await emitNote(service);
+
+      const created = db.callsOf('invoice_resolutions', 'create');
+      expect(created).toHaveLength(1);
+      const created_id = db.rows('invoice_resolutions')[0].id;
+      // Dentro de la misma transacción, en este orden exacto y sin repetidos.
+      expect(db.locks).toEqual([
+        [STORE_LOCK, 'invoice_resolution:77:credit_note:store:5'],
+        [STORE_LOCK, 'invoice_resolution:77:credit_note'],
+        [ROW_LOCK, RESOLUTION_ROW_LOCK_NAMESPACE, created_id],
+      ]);
     });
 
     it.each([
@@ -610,16 +1367,13 @@ describe('InvoiceNumberGenerator', () => {
     ])(
       'abre la serie de %s con el prefijo %s y rotulo INTERNA-<prefijo>',
       async (document_type, prefix) => {
-        const { service, tx } = createService(withoutRow());
+        const { service, db } = createService();
 
-        await service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: document_type as any,
-        });
+        await emit(service, { document_type });
 
-        expect(tx.invoice_resolutions.create).toHaveBeenCalledTimes(1);
-        expect(tx.invoice_resolutions.create).toHaveBeenCalledWith({
+        const created = db.callsOf('invoice_resolutions', 'create');
+        expect(created).toHaveLength(1);
+        expect(created[0].args).toEqual({
           data: expect.objectContaining({
             document_type,
             prefix,
@@ -630,16 +1384,12 @@ describe('InvoiceNumberGenerator', () => {
     );
 
     it('abre la serie con rango 1-10.000.000, cursor en 0 y vigencia de 100 años', async () => {
-      const { service, tx } = createService(withoutRow());
+      const { service, db } = createService();
       const before = Date.now();
 
-      await service.generateNextNumber({
-        organization_id: 1,
-        accounting_entity_id: 77,
-        document_type: 'credit_note',
-      });
+      await emitNote(service);
 
-      const { data } = tx.invoice_resolutions.create.mock.calls[0][0];
+      const { data } = db.callsOf('invoice_resolutions', 'create')[0].args;
       expect(INTERNAL_SERIES_INITIAL_RANGE).toBe(10_000_000);
       expect(data.range_from).toBe(1);
       expect(data.range_to).toBe(10_000_000);
@@ -652,40 +1402,19 @@ describe('InvoiceNumberGenerator', () => {
     });
 
     it('reactiva una serie NC inactiva sin crear otra ni tocar prefijo, rango ni cursor', async () => {
-      const dormant = {
-        id: 31,
-        prefix: 'NC',
-        current_number: 7,
-        range_from: 1,
-        range_to: 1000,
-        technical_key: null,
-        is_active: false,
-      };
-      const invoice_resolutions = {
-        findFirst: jest
-          .fn()
-          .mockResolvedValueOnce(null)
-          .mockResolvedValueOnce(dormant),
-        create: jest.fn(),
-        update: jest.fn().mockResolvedValue({ ...dormant, is_active: true }),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ ...dormant, is_active: true, current_number: 8 }),
-      };
-      const { service, tx } = createService({ invoice_resolutions });
+      const { service, db } = createService({
+        invoice_resolutions: [noteRow({ id: 31, is_active: false })],
+      });
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'credit_note',
-        }),
-      ).resolves.toEqual({ invoice_number: 'NC8', resolution_id: 31 });
+      await expect(emitNote(service)).resolves.toMatchObject({
+        invoice_number: 'NC8',
+        resolution_id: 31,
+      });
 
-      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
-      expect(tx.invoice_resolutions.update).toHaveBeenCalledTimes(1);
-      const { data, where } = tx.invoice_resolutions.update.mock.calls[0][0];
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      const updates = db.callsOf('invoice_resolutions', 'update');
+      expect(updates).toHaveLength(1);
+      const { data, where } = updates[0].args;
       expect(where).toEqual({ id: 31 });
       expect(Object.keys(data).sort()).toEqual(
         ['is_active', 'valid_from', 'valid_to'].sort(),
@@ -694,314 +1423,476 @@ describe('InvoiceNumberGenerator', () => {
     });
 
     it('serie activa y vigente del usuario (NCX): numera con ella sin crear ni reactivar nada', async () => {
-      const user_series = {
-        id: 44,
-        prefix: 'NCX',
-        current_number: 4,
-        range_from: 1,
-        range_to: 500,
-        technical_key: null,
-        is_active: true,
-      };
-      const invoice_resolutions = {
-        findFirst: jest.fn().mockResolvedValue(user_series),
-        create: jest.fn(),
-        update: jest.fn(),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ ...user_series, current_number: 5 }),
-      };
-      const { service, tx } = createService({ invoice_resolutions });
+      const { service, db } = createService({
+        invoice_resolutions: [
+          noteRow({ id: 44, prefix: 'NCX', current_number: 4, range_to: 500 }),
+        ],
+      });
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'credit_note',
-        }),
-      ).resolves.toEqual({ invoice_number: 'NCX5', resolution_id: 44 });
+      await expect(emitNote(service)).resolves.toMatchObject({
+        invoice_number: 'NCX5',
+        resolution_id: 44,
+      });
 
-      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
-      expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
-      expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledTimes(1);
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      expect(db.callsOf('invoice_resolutions', 'update')).toHaveLength(0);
+      // Sin abrir serie no se toma el candado de la entidad.
+      expect(db.locks.map((l) => l[1])).not.toContain(
+        'invoice_resolution:77:credit_note',
+      );
     });
 
     it('la búsqueda de la dormida prefiere la serie activa: orderBy is_active desc, created_at desc', async () => {
-      const { service, tx } = createService(withoutRow());
+      const { service, db } = createService();
 
-      await service.generateNextNumber({
-        organization_id: 1,
-        accounting_entity_id: 77,
-        document_type: 'credit_note',
-      });
+      await emitNote(service);
 
-      const calls = tx.invoice_resolutions.findFirst.mock.calls;
-      // 1ª = activa, 2ª = dormida.
-      expect(calls[1][0].orderBy).toEqual([
-        { is_active: 'desc' },
-        { created_at: 'desc' },
-      ]);
+      const dormant = db
+        .callsOf('invoice_resolutions', 'findFirst')
+        .filter((c) => c.args.where && !('is_active' in c.args.where) && 'archived_at' in c.args.where);
+      expect(dormant.length).toBeGreaterThan(0);
+      for (const call of dormant) {
+        expect(call.args.orderBy).toEqual([
+          { is_active: 'desc' },
+          { created_at: 'desc' },
+        ]);
+        expect(call.args.where.archived_at).toBeNull();
+      }
     });
 
     it('la búsqueda de la dormida excluye las series archivadas (no se reactivan)', async () => {
-      const overrides = withoutRow();
-      const { service, tx } = createService(overrides);
-
-      await service.generateNextNumber({
-        organization_id: 1,
-        accounting_entity_id: 77,
-        document_type: 'credit_note',
+      // La archivada ocupa el prefijo NC; el de por defecto (NCVS) está libre.
+      const { service, db } = createService({
+        invoice_resolutions: [
+          noteRow({ id: 55, archived_at: new Date(), is_active: false }),
+        ],
       });
 
-      const wheres = tx.invoice_resolutions.findFirst.mock.calls.map(
-        (c: any[]) => c[0].where,
-      );
-      // activa (1ª) y dormida (2ª) filtran archivado; la del prefijo no.
-      expect(wheres[0]).toHaveProperty('archived_at', null);
-      expect(wheres[1]).toHaveProperty('archived_at', null);
-      expect(wheres[2]).not.toHaveProperty('archived_at');
-      expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+      await expect(emitNote(service)).resolves.toMatchObject({
+        invoice_number: 'NCVS1',
+      });
+
+      expect(db.callsOf('invoice_resolutions', 'update')).toHaveLength(0);
+      expect(db.row('invoice_resolutions', 55).is_active).toBe(false);
     });
 
     it('prefijo por defecto ocupado por una serie archivada: rechaza sin crear ni actualizar', async () => {
-      const invoice_resolutions = {
-        findFirst: jest
-          .fn()
-          .mockResolvedValueOnce(null) // activa
-          .mockResolvedValueOnce(null) // dormida (excluye archivadas)
-          .mockResolvedValueOnce({ id: 55, archived_at: new Date() }), // prefijo ocupado
-        create: jest.fn(),
-        update: jest.fn(),
-        updateMany: jest.fn(),
-        findUnique: jest.fn(),
-      };
-      const { service, tx } = createService({ invoice_resolutions });
-
-      const attempt = service.generateNextNumber({
-        organization_id: 1,
-        accounting_entity_id: 77,
-        document_type: 'credit_note',
+      const { service, db } = createService({
+        invoice_resolutions: [
+          noteRow({
+            id: 55,
+            prefix: 'NCVS',
+            archived_at: new Date(),
+            is_active: false,
+          }),
+        ],
       });
+
+      const attempt = emitNote(service);
       await expect(attempt).rejects.toThrow('Crea una serie de notas nueva');
       await expect(attempt).rejects.toMatchObject({
         errorCode: 'FISCAL_RESOLUTION_MISSING',
       });
 
-      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
-      expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
-      expect(tx.invoice_resolutions.findFirst.mock.calls[2][0].where).toEqual({
-        accounting_entity_id: 77,
-        document_type: 'credit_note',
-        prefix: 'NCVS',
-      });
-    });
-
-    it('si la archivada era la legacy NC y el prefijo por defecto está libre, abre la serie nueva', async () => {
-      // La dormida excluye archivadas (null); el prefijo NCVS no lo ocupa nadie.
-      const overrides = withoutRow();
-      const { service, tx } = createService(overrides);
-
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'credit_note',
-        }),
-      ).resolves.toEqual(expect.objectContaining({ resolution_id: 31 }));
-
-      expect(tx.invoice_resolutions.create).toHaveBeenCalledTimes(1);
-      expect(tx.invoice_resolutions.create.mock.calls[0][0].data.prefix).toBe(
-        'NCVS',
-      );
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      expect(db.callsOf('invoice_resolutions', 'update')).toHaveLength(0);
     });
 
     /** CONTRAPRUEBA del auto-alta. */
     it('NO fabrica numeración para una factura de venta sin resolución', async () => {
-      const { service, tx } = createService(withoutRow());
+      const { service, db } = createService();
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'sales_invoice',
-        }),
-      ).rejects.toMatchObject({ errorCode: 'FISCAL_RESOLUTION_MISSING' });
+      await expect(emit(service)).rejects.toMatchObject({
+        errorCode: 'FISCAL_RESOLUTION_MISSING',
+      });
 
-      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
     });
 
     /**
      * Pedir una resolución concreta y no encontrarla no es «no hay serie»: es
-     * que ESA fila no sirve. Abrir otra ignoraría en silencio lo que se pidió.
+     * que ESA fila no sirve. Abrir otra ignoraría lo que se pidió.
      */
     it('no abre serie cuando el llamador nombró una resolución que no apareció', async () => {
-      const { service, tx } = createService(withoutRow());
+      const { service, db } = createService();
 
       await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'credit_note',
-          resolution_id: 404,
-        }),
+        emitNote(service, { resolution_id: 404 }),
       ).rejects.toMatchObject({ errorCode: 'FISCAL_RESOLUTION_MISSING' });
 
-      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
     });
 
     /**
-     * `findFirst` filtra por `is_active` y vigencia. Una serie interna caducada
-     * no aparece, y crear otra con el MISMO prefijo reiniciaría el cursor en 1 y
-     * emitiría `NC1` por segunda vez. Dos documentos fiscales con el mismo
-     * número es peor que el bloqueo que este código quita.
+     * Una serie interna caducada no aparece como activa, y crear otra con el
+     * MISMO prefijo reiniciaría el cursor en 1 y emitiría `NC1` por segunda vez.
      */
     it('revive la serie dormida en vez de abrir una segunda con el mismo prefijo', async () => {
-      const dormant = {
-        id: 31,
-        prefix: 'NC',
-        current_number: 42,
-        range_from: 1,
-        range_to: 1000,
-        technical_key: null,
-      };
-      const invoice_resolutions = {
-        // Vacío en la búsqueda con filtros; presente en la de reutilización.
-        findFirst: jest
-          .fn()
-          .mockResolvedValueOnce(null)
-          .mockResolvedValueOnce(dormant),
-        create: jest.fn(),
-        update: jest.fn().mockResolvedValue({ ...dormant, is_active: true }),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ ...dormant, current_number: 43 }),
-      };
-      const { service, tx } = createService({ invoice_resolutions });
+      const { service, db } = createService({
+        invoice_resolutions: [
+          noteRow({
+            id: 31,
+            current_number: 42,
+            valid_from: at(-800),
+            valid_to: at(-10),
+          }),
+        ],
+      });
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'credit_note',
-        }),
-      ).resolves.toEqual({ invoice_number: 'NC43', resolution_id: 31 });
+      await expect(emitNote(service)).resolves.toMatchObject({
+        invoice_number: 'NC43',
+        resolution_id: 31,
+      });
 
-      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
-      expect(tx.invoice_resolutions.update).toHaveBeenCalledWith({
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      expect(db.callsOf('invoice_resolutions', 'update')[0].args).toEqual({
         where: { id: 31 },
         data: expect.objectContaining({ is_active: true }),
       });
     });
 
     it('amplía el rango de una nota agotada en vez de bloquear', async () => {
-      const exhausted = {
-        id: 31,
-        prefix: 'NC',
-        current_number: 1000,
-        range_from: 1,
-        range_to: 1000,
-        technical_key: null,
-      };
-      // Primer intento contra el techo viejo: nada que asignar. Segundo, ya
-      // ampliado: asigna.
-      const updateMany = jest
-        .fn()
-        .mockResolvedValueOnce({ count: 0 })
-        .mockResolvedValueOnce({ count: 1 });
-      const invoice_resolutions = {
-        findFirst: jest.fn().mockResolvedValue(exhausted),
-        create: jest.fn(),
-        update: jest.fn().mockResolvedValue({ ...exhausted, range_to: 2000 }),
-        updateMany,
-        findUnique: jest
-          .fn()
-          .mockResolvedValue({ ...exhausted, current_number: 1001 }),
-      };
-      const { service, tx } = createService({ invoice_resolutions });
+      const { service, db } = createService({
+        invoice_resolutions: [noteRow({ id: 31, current_number: 1000 })],
+      });
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'credit_note',
-        }),
-      ).resolves.toEqual({ invoice_number: 'NC1001', resolution_id: 31 });
+      await expect(emitNote(service)).resolves.toMatchObject({
+        invoice_number: 'NC1001',
+        resolution_id: 31,
+      });
 
-      expect(tx.invoice_resolutions.update).toHaveBeenCalledWith({
+      expect(db.callsOf('invoice_resolutions', 'update')[0].args).toEqual({
         where: { id: 31 },
         data: { range_to: 1000 + INTERNAL_SERIES_BLOCK },
       });
-      // El segundo intento mide contra el techo NUEVO. Repetir el viejo dejaría
-      // la fila ampliada y el documento sin numerar igualmente.
-      expect(updateMany).toHaveBeenNthCalledWith(2, {
-        where: { id: 31, current_number: { lt: 2000 } },
+      expect(db.row('invoice_resolutions', 31)).toMatchObject({
+        range_to: 2000,
+        current_number: 1001,
+      });
+      // CAS contra el cursor leído (1000), no contra un techo.
+      expect(db.callsOf('invoice_resolutions', 'updateMany')[0].args).toEqual({
+        where: { id: 31, current_number: 1000 },
         data: { current_number: 1001 },
       });
     });
 
-    /** Un segundo fallo ya no es agotamiento: el techo acaba de subir. */
-    it('no reintenta en bucle si tampoco asigna después de ampliar', async () => {
-      const invoice_resolutions = {
-        findFirst: jest.fn().mockResolvedValue({
-          id: 31,
-          prefix: 'NC',
-          current_number: 1000,
-          range_from: 1,
-          range_to: 1000,
-          technical_key: null,
-        }),
-        create: jest.fn(),
-        update: jest.fn().mockResolvedValue({}),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        findUnique: jest.fn(),
-      };
-      const { service, tx } = createService({ invoice_resolutions });
+    it('la serie en el tope del tipo de columna no se amplía más: agotada, sin bucle', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [
+          noteRow({ id: 31, current_number: RANGE_BOUND, range_to: RANGE_BOUND }),
+        ],
+      });
 
-      await expect(
-        service.generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'credit_note',
-        }),
-      ).rejects.toMatchObject({ errorCode: 'FISCAL_RESOLUTION_EXHAUSTED' });
-
-      expect(tx.invoice_resolutions.updateMany).toHaveBeenCalledTimes(2);
-      expect(tx.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+      await expect(emitNote(service)).rejects.toMatchObject({
+        errorCode: 'FISCAL_RESOLUTION_EXHAUSTED',
+      });
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      expect(
+        db
+          .callsOf('invoice_resolutions', 'update')
+          .some((c) => 'range_to' in c.args.data),
+      ).toBe(false);
+      expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
     });
 
-    /**
-     * Reportar el techo viejo describiría un agotamiento que ya no existe y
-     * mandaría a quien lea la traza a ampliar un rango que acaba de crecer.
-     */
-    it('reporta el techo ampliado, no el que acaba de quedar obsoleto', async () => {
-      const invoice_resolutions = {
-        findFirst: jest.fn().mockResolvedValue({
-          id: 31,
-          prefix: 'NC',
-          current_number: 1000,
-          range_from: 1,
-          range_to: 1000,
-          technical_key: null,
-        }),
-        create: jest.fn(),
-        update: jest.fn().mockResolvedValue({}),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        findUnique: jest.fn(),
+    it('contención del CAS tras ampliar: error de contención, no se reintenta a ciegas', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [noteRow({ id: 31, current_number: 1000 })],
+      });
+      db.hooks.afterFindUnique = (table, _row, fake) => {
+        if (table === 'invoice_resolutions') {
+          fake.row('invoice_resolutions', 31).current_number = 1003;
+        }
       };
-      const { service } = createService({ invoice_resolutions });
 
-      const error: any = await service
-        .generateNextNumber({
-          organization_id: 1,
-          accounting_entity_id: 77,
-          document_type: 'credit_note',
-        })
-        .catch((e: any) => e);
-
-      expect(error.errorCode).toBe('FISCAL_RESOLUTION_EXHAUSTED');
-      expect(error.getResponse().details).toMatchObject({ range_to: 2000 });
+      await expect(emitNote(service)).rejects.toMatchObject({
+        errorCode: 'FISCAL_NUMBERING_CONTENTION',
+      });
+      expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(1);
     });
   });
+
+  describe('P2-2 · reserva del cursor en conflicto', () => {
+    it('si otra resolución reserva el número entre la lectura y la reserva, salta al siguiente', async () => {
+      const { service, db } = createService({
+        invoice_resolutions: [res({ id: 9 })],
+      });
+      // Otra transacción (otra tienda, mismo prefijo) confirma su reserva de
+      // FE11 justo después de que esta leyó lo ocupado: el CAS ya movió el
+      // cursor y la reserva devuelve `conflict`.
+      const client = (service as any).prisma.withoutScope();
+      const cas = client.invoice_resolutions.updateMany;
+      let injected = false;
+      client.invoice_resolutions.updateMany = async (args: any) => {
+        if (!injected) {
+          injected = true;
+          db.rows('invoice_number_reservations').push({
+            id: 5000,
+            organization_id: 1,
+            accounting_entity_id: 78,
+            store_id: 12,
+            resolution_id: 99,
+            document_type: 'sales_invoice',
+            prefix: 'FE',
+            number: 11,
+          });
+        }
+        return cas(args);
+      };
+
+      await expect(emit(service)).resolves.toMatchObject({
+        invoice_number: 'FE12',
+        resolution_id: 9,
+      });
+      expect(injected).toBe(true);
+      expect(cursors(db)).toEqual([[9, 12]]);
+      // FE11 sigue siendo de la otra resolución; la #9 reservó FE12.
+      expect(
+        db
+          .rows('invoice_number_reservations')
+          .map((r) => [r.resolution_id, r.number])
+          .sort(),
+      ).toEqual([
+        [9, 12],
+        [99, 11],
+      ]);
+    });
+  });
+
+  /**
+   * POR TIENDA (regla de Rafael): «Aunque sean por org, la debe usar por
+   * tienda». Un cruce entre tiendas se ve en los números, no solo en la query.
+   */
+  describe('numeración por tienda', () => {
+    it('Kava 11 · dos tiendas STORE con el mismo prefijo NCVS numeran cada una con SU serie', async () => {
+      const { service, db } = createService({
+        accounting_entities: [
+          { id: 108, fiscal_scope: 'STORE', store_id: 122, organization_id: 1 },
+          { id: 115, fiscal_scope: 'STORE', store_id: 138, organization_id: 1 },
+        ],
+        invoice_resolutions: [
+          noteRowFor(38, 108, 122, 4),
+          noteRowFor(44, 115, 138, 5),
+        ],
+      });
+      const issue = (accounting_entity_id: number, store_id: number) =>
+        emit(service, {
+          accounting_entity_id,
+          store_id,
+          document_type: 'credit_note',
+        });
+
+      await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS5', resolution_id: 38 });
+      await expect(issue(115, 138)).resolves.toMatchObject({ invoice_number: 'NCVS6', resolution_id: 44 });
+      // Regla de Rafael: el MISMO consecutivo nunca sale dos veces en dos
+      // tiendas de la organización, aunque cada una tenga su propia serie. La
+      // tienda 122 salta el 6 que ya usó la 138. Decidido (r6, P1-1): una
+      // tienda nueva ya no puede cargar a mano el prefijo de otra tienda de la
+      // organización (`INVOICING_RESOLUTION_018`); este caso es el de datos
+      // heredados, que no se tocan y siguen sin repetir número.
+      await expect(issue(108, 122)).resolves.toMatchObject({ invoice_number: 'NCVS7', resolution_id: 38 });
+
+      expect(cursors(db)).toEqual([
+        [38, 7],
+        [44, 6],
+      ]);
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      expect(db.callsOf('invoice_resolutions', 'update')).toHaveLength(0);
+      expect(db.locks).toContainEqual([
+        STORE_LOCK,
+        'invoice_resolution:115:credit_note:store:138',
+      ]);
+    });
+
+    it('ORGANIZATION · la segunda tienda recibe un prefijo derivado y nunca repite el consecutivo de la primera', async () => {
+      const { service, db } = createService({
+        accounting_entities: [ORG_ENTITY],
+        stores: activeStores(9, [10, 138]),
+      });
+      const issue = (store_id: number) =>
+        emit(service, {
+          organization_id: 9,
+          store_id,
+          document_type: 'credit_note',
+        });
+
+      // Tienda A (10) abre la serie por defecto.
+      await expect(issue(10)).resolves.toMatchObject({ invoice_number: 'NCVS1' });
+      expect(db.callsOf('invoice_resolutions', 'create')[0].args.data).toEqual(
+        expect.objectContaining({ prefix: 'NCVS', store_id: 10, accounting_entity_id: 77 }),
+      );
+
+      // Tienda B (138 → base36 «3U»): el NCVS ya está tomado en la entidad.
+      const b = await issue(138);
+      expect(b.invoice_number).toBe('NC3U1');
+      expect(db.callsOf('invoice_resolutions', 'create')[1].args.data).toEqual(
+        expect.objectContaining({
+          prefix: 'NC3U',
+          resolution_number: 'INTERNA-NC3U',
+          store_id: 138,
+          accounting_entity_id: 77,
+        }),
+      );
+
+      // Siguientes: cada una con la suya, sin abrir más series.
+      await expect(issue(138)).resolves.toMatchObject({ invoice_number: 'NC3U2' });
+      await expect(issue(10)).resolves.toMatchObject({ invoice_number: 'NCVS2' });
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(2);
+      expect(
+        db.rows('invoice_resolutions').map((r) => [r.prefix, r.store_id, r.current_number]),
+      ).toEqual([
+        ['NCVS', 10, 2],
+        ['NC3U', 138, 2],
+      ]);
+    });
+
+    describe('serie vieja sin tienda (store_id NULL)', () => {
+      const legacy = noteRowFor(9, 77, null, 3);
+
+      it('reclamable (entidad solo de la tienda, nadie más la usó): se sella a la tienda y numera', async () => {
+        const { service, db } = createService({ invoice_resolutions: [legacy] });
+
+        await expect(
+          emit(service, { store_id: 5, document_type: 'credit_note' }),
+        ).resolves.toMatchObject({ invoice_number: 'NCVS4', resolution_id: 9 });
+
+        expect(db.callsOf('invoice_resolutions', 'update')).toHaveLength(1);
+        expect(db.callsOf('invoice_resolutions', 'update')[0].args).toEqual({
+          where: { id: 9 },
+          data: { store_id: 5 },
+        });
+        expect(db.row('invoice_resolutions', 9).store_id).toBe(5);
+        expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      });
+
+      it('ambigua en ORGANIZATION con 2 tiendas: FISCAL_RESOLUTION_MISSING, no se sella ni se numera', async () => {
+        const { service, db } = createService({
+          accounting_entities: [ORG_ENTITY],
+          stores: activeStores(9, [10, 11]),
+          invoice_resolutions: [legacy],
+        });
+
+        await expect(
+          emit(service, {
+            organization_id: 9,
+            store_id: 10,
+            document_type: 'credit_note',
+          }),
+        ).rejects.toMatchObject({ errorCode: 'FISCAL_RESOLUTION_MISSING' });
+
+        expect(db.callsOf('invoice_resolutions', 'update')).toHaveLength(0);
+        expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
+        expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      });
+
+      it('una tienda dada de baja no vuelve ambigua la serie de la única tienda que opera', async () => {
+        const { service, db } = createService({
+          accounting_entities: [ORG_ENTITY],
+          stores: [
+            ...activeStores(9, [10]),
+            { id: 11, name: 'Cerrada', organization_id: 9, is_active: false },
+          ],
+          invoice_resolutions: [legacy],
+        });
+
+        await expect(
+          emit(service, {
+            organization_id: 9,
+            store_id: 10,
+            document_type: 'credit_note',
+          }),
+        ).resolves.toMatchObject({ invoice_number: 'NCVS4', resolution_id: 9 });
+        expect(db.row('invoice_resolutions', 9).store_id).toBe(10);
+      });
+
+      it('ambigua cuando una factura de OTRA tienda ya la usó: FISCAL_RESOLUTION_MISSING', async () => {
+        const { service, db } = createService({
+          invoice_resolutions: [legacy],
+          invoices: [
+            { id: 321, accounting_entity_id: 77, invoice_number: 'NCVS1', resolution_id: 9, store_id: 6 },
+          ],
+        });
+
+        await expect(
+          emit(service, { store_id: 5, document_type: 'credit_note' }),
+        ).rejects.toMatchObject({ errorCode: 'FISCAL_RESOLUTION_MISSING' });
+
+        expect(db.callsOf('invoice_resolutions', 'update')).toHaveLength(0);
+        expect(db.callsOf('invoice_resolutions', 'updateMany')).toHaveLength(0);
+        expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      });
+    });
+
+    it('la serie dormida de OTRA tienda no se reactiva: se abre una nueva para esta tienda', async () => {
+      const { service, db } = createService({
+        accounting_entities: [ORG_ENTITY],
+        stores: activeStores(9, [10, 138]),
+        invoice_resolutions: [
+          // Inactiva y de la tienda 10; la tienda 138 emite.
+          { ...noteRowFor(7, 77, 10, 41), is_active: false },
+        ],
+      });
+
+      await expect(
+        emit(service, {
+          organization_id: 9,
+          store_id: 138,
+          document_type: 'credit_note',
+        }),
+      ).resolves.toMatchObject({ invoice_number: 'NC3U1' });
+
+      expect(db.callsOf('invoice_resolutions', 'update')).toHaveLength(0);
+      expect(db.callsOf('invoice_resolutions', 'create')[0].args.data).toEqual(
+        expect.objectContaining({ store_id: 138, prefix: 'NC3U' }),
+      );
+      // La de la tienda 10 queda intacta.
+      expect(db.row('invoice_resolutions', 7)).toMatchObject({
+        is_active: false,
+        current_number: 41,
+      });
+    });
+
+    it('la dormida PROPIA sí se reactiva y no abre otra serie', async () => {
+      const { service, db } = createService({
+        accounting_entities: [ORG_ENTITY],
+        stores: activeStores(9, [10, 138]),
+        invoice_resolutions: [
+          { ...noteRowFor(7, 77, 138, 41), prefix: 'NC3U', is_active: false },
+        ],
+      });
+
+      await expect(
+        emit(service, {
+          organization_id: 9,
+          store_id: 138,
+          document_type: 'credit_note',
+        }),
+      ).resolves.toMatchObject({ invoice_number: 'NC3U42', resolution_id: 7 });
+      expect(db.callsOf('invoice_resolutions', 'create')).toHaveLength(0);
+      expect(db.callsOf('invoice_resolutions', 'update')[0].args).toEqual({
+        where: { id: 7 },
+        data: expect.objectContaining({ is_active: true }),
+      });
+    });
+  });
+
+  /** Fila de serie interna NCVS de una tienda (o sin tienda). */
+  function noteRowFor(
+    id: number,
+    accounting_entity_id: number,
+    store_id: number | null,
+    current_number: number,
+  ): Row {
+    return res({
+      id,
+      accounting_entity_id,
+      store_id,
+      document_type: 'credit_note',
+      prefix: 'NCVS',
+      resolution_number: 'INTERNA-NCVS',
+      technical_key: null,
+      current_number,
+      range_to: 10_000_000,
+    });
+  }
 });

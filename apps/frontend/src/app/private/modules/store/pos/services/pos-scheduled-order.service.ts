@@ -100,6 +100,12 @@ export class PosScheduledOrderService {
   readonly selectedStart = signal<string | null>(null);
   /** Set by the checkout when it refuses to advance; shows the missing field. */
   readonly showValidation = signal(false);
+  /**
+   * Panel de día y franja abierto desde el chip «Programar» del encabezado de
+   * «Pedido». Se abre al activar y al tocar el chip, y se cierra al elegir la
+   * franja (queda el resumen en el chip).
+   */
+  readonly panelOpen = signal(false);
   readonly selectedDay = computed(
     () => this.days().find((d) => d.date === this.selectedDate()) ?? null,
   );
@@ -138,6 +144,7 @@ export class PosScheduledOrderService {
   activate(): void {
     this.active.set(true);
     this.showValidation.set(false);
+    this.panelOpen.set(true);
     this.loadAvailability();
   }
 
@@ -153,7 +160,13 @@ export class PosScheduledOrderService {
     this.selectedStart.set(null);
     this.loadError.set(null);
     this.showValidation.set(false);
+    this.panelOpen.set(false);
     this.clear();
+  }
+
+  /** Chip «Programar» activo: abre o cierra el panel de día y franja. */
+  togglePanel(): void {
+    this.panelOpen.update((open) => !open);
   }
 
   selectDay(date: string): void {
@@ -167,6 +180,7 @@ export class PosScheduledOrderService {
   selectSlot(s: FulfillmentSlot): void {
     if (!s.available || s.blocked_reason) return;
     this.selectedStart.set(s.start);
+    this.panelOpen.set(false);
     this.syncSchedule();
   }
 

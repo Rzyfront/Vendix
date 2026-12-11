@@ -99,9 +99,6 @@ class ShippingAddressStub {
   readonly submitEdit = output<unknown>();
 }
 
-@Component({ selector: 'app-direct-print-notice', standalone: true, template: `` })
-class DirectPrintNoticeStub {}
-
 describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-autoprint-sync)', () => {
   let component: PosOrderConfirmationComponent;
   let fixture: ComponentFixture<PosOrderConfirmationComponent>;
@@ -227,7 +224,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     })
       .overrideComponent(PosOrderConfirmationComponent, {
         set: {
-          imports: [ModalStub, ButtonStub, IconStub, InvoicingNotConfiguredStub, PosFiscalStatusStub, DispatchMethodSelectorStub, CourierNameStub, DispatchWizardStub, ShippingAddressStub, DirectPrintNoticeStub],
+          imports: [ModalStub, ButtonStub, IconStub, InvoicingNotConfiguredStub, PosFiscalStatusStub, DispatchMethodSelectorStub, CourierNameStub, DispatchWizardStub, ShippingAddressStub],
         },
       })
       .compileComponents();
@@ -268,6 +265,21 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
 
     expect((component as any).emailReceipt).toBeUndefined();
     expect(fixture.nativeElement.querySelector('[title="Enviar por Email"]')).toBeNull();
+  });
+
+  // Rafael: el pie de la confirmación ya no lleva «Imprimir sin el cuadro de
+  // impresión»; las acciones del pie (Imprimir, Factura, Ver detalle) siguen.
+  it('el pie no muestra el aviso de impresión directa y conserva sus acciones', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', sampleOrder);
+    fixture.detectChanges();
+
+    const footer: HTMLElement = fixture.nativeElement.querySelector('.confirm-footer');
+    expect(footer).not.toBeNull();
+    expect(footer.querySelector('app-direct-print-notice')).toBeNull();
+    expect(footer.textContent).not.toContain('Imprimir sin el cuadro de impresión');
+    expect(footer.querySelector('[data-testid="confirm-print"]')).not.toBeNull();
+    expect(footer.querySelector('[data-testid="confirm-detail"]')).not.toBeNull();
   });
 
   it('muestra Despachar para domicilio cobrado aunque no venga isShippingSale', () => {

@@ -177,6 +177,10 @@ import {
   type PaymentLegMethodInfo,
 } from './utils/payment-legs.util';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import {
+  buildShippingOverridePayload,
+  type PosManualShippingAudit,
+} from '../orders/order-history/shipping-override-audit.util';
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
@@ -6482,6 +6486,10 @@ export class PaymentsService {
     rate_id: number | null;
     is_inclusive: boolean | null;
     gross_cost: number;
+    /** pos-envio-flujo — solo con `manual_shipping_price`: costo que el
+     * servidor calculó para la misma tarifa/dirección (`null` si no hay tarifa
+     * o no recotiza). Alimenta el evento `shipping_price_overridden`. */
+    manual_audit: PosManualShippingAudit | null;
   }> {
     const rate_id = dto.shipping_rate_id ?? null;
     if (!rate_id) {
@@ -6528,13 +6536,21 @@ export class PaymentsService {
           // No cotización implica que el cajero fija explícitamente el monto
           // final. No se deriva impuesto ni se confía en shipping_cost del DTO.
           gross_cost: this.roundMoney(manualPrice),
+          manual_audit: { calculated_cost: null, manual_input: manualPrice },
         };
       }
+      // P2-1 — un costo de envío sin tarifa que lo respalde lo fijó quien
+      // llama (cliente de API sin `manual_shipping_price`): se audita igual,
+      // así el registro no depende de que el cliente mande el campo.
       return {
         snapshot: { ...EMPTY_SHIPPING_TAX },
         rate_id: null,
         is_inclusive: null,
         gross_cost: shipping_cost,
+        manual_audit:
+          shipping_cost > 0
+            ? { calculated_cost: null, manual_input: shipping_cost }
+            : null,
       };
     }
 
@@ -6637,6 +6653,7 @@ export class PaymentsService {
             ? pickupQuote.tax_is_inclusive ?? null
             : null,
         gross_cost: pickupQuote.cost,
+        manual_audit: null,
       };
     }
 
@@ -6660,6 +6677,10 @@ export class PaymentsService {
           rate_id: rate.id,
           is_inclusive: null,
           gross_cost: shipping_cost,
+          manual_audit: {
+            calculated_cost: null,
+            manual_input: dto.manual_shipping_price,
+          },
         };
       }
       if (!this.shippingTaxService || typeof this.shippingTaxService.chargeForRate !== 'function') {
@@ -6688,6 +6709,10 @@ export class PaymentsService {
           ? charge.reason === 'inclusive'
           : null,
         gross_cost: charge.gross,
+        manual_audit: {
+          calculated_cost: applicableCost,
+          manual_input: dto.manual_shipping_price,
+        },
       };
     }
 
@@ -6766,7 +6791,25 @@ export class PaymentsService {
           ? mode_charge.reason === 'inclusive'
           : null;
     }
-    return { snapshot, rate_id: rate.id, is_inclusive, gross_cost: shipping_cost };
+    return {
+      snapshot,
+      rate_id: rate.id,
+      is_inclusive,
+      gross_cost: shipping_cost,
+      // P2-1 — costo distinto del que el servidor calcula para la tarifa,
+      // sin `manual_shipping_price` (cliente de API): también es un precio
+      // puesto a mano y queda auditado con ambos valores.
+      // P2-2 r2 — sin `manual_shipping_price` no lo escribió el cajero: se
+      // audita como diferencia con el recálculo (`cost_mismatch`).
+      manual_audit:
+        isManualCost && expected_cost != null
+          ? {
+              calculated_cost: expected_cost,
+              manual_input: shipping_cost,
+              source: 'cost_mismatch',
+            }
+          : null,
+    };
   }
 
   /**
@@ -6917,7 +6960,12 @@ export class PaymentsService {
           { reason: 'alias_shipping_address_invalid', field: key },
         );
       }
-      return numeric;
+      // Columns are Decimal(10,8)/Decimal(11,8): store and compare the value
+      // Postgres keeps (8 decimals, half away from zero). MapLibre/Google send
+      // more decimals, which never matched the saved row and duplicated it.
+      return new Prisma.Decimal(numeric)
+        .toDecimalPlaces(8, Prisma.Decimal.ROUND_HALF_UP)
+        .toNumber();
     };
     const country = required('country_code', 3).toUpperCase();
     if (!/^[A-Z]{2,3}$/.test(country)) {
@@ -7075,6 +7123,7 @@ export class PaymentsService {
             subtotal_amount: true, tax_amount: true,
             service_session_id: true, currency: true,
             shipping_address_id: true,
+            shipping_cost: true,
             active_financial_split_id: true,
             stores: { select: { organization_id: true } },
           },
@@ -7621,6 +7670,96 @@ export class PaymentsService {
               include: { order_items: true, stores: true },
             });
           }
+        }
+
+        // Hotfix remision-direccion-pos — venta POS a domicilio con cliente
+        // formal cuya dirección llegó solo como snapshot (escrita a mano o
+        // editada en el POS, sin `shipping_address_id`). Sin la relación, la
+        // orden "no tiene dirección" para la remisión y el editor. La
+        // vinculamos a una dirección del cliente (reutiliza una idéntica si
+        // ya existe). Nunca bloquea el cobro: snapshot inválida = se omite.
+        if (
+          !aliasDeliveryAddress &&
+          dto.delivery_type === 'home_delivery' &&
+          order.shipping_address_id == null &&
+          dto.shipping_address_snapshot
+        ) {
+          let snapshotAddress: Prisma.addressesUncheckedCreateInput | null = null;
+          try {
+            snapshotAddress = this.aliasShippingAddressData(
+              dto.shipping_address_snapshot as Record<string, unknown>,
+              dtoStoreId,
+            );
+          } catch {
+            snapshotAddress = null;
+          }
+          if (snapshotAddress) {
+            const ownerUserId = order.customer_id ?? null;
+            const existingAddress = ownerUserId != null
+              ? await tx.addresses.findFirst({
+                  where: {
+                    store_id: dtoStoreId,
+                    user_id: ownerUserId,
+                    // Solo reutiliza una fila idéntica en todo lo que usan la
+                    // remisión y el mapa; si algo difiere, crea una nueva.
+                    type: 'shipping',
+                    address_line1: snapshotAddress.address_line1,
+                    address_line2: snapshotAddress.address_line2 ?? null,
+                    city: snapshotAddress.city,
+                    state_province: snapshotAddress.state_province ?? null,
+                    postal_code: snapshotAddress.postal_code ?? null,
+                    country_code: snapshotAddress.country_code,
+                    municipality_code: snapshotAddress.municipality_code ?? null,
+                    phone_number: snapshotAddress.phone_number ?? null,
+                    latitude: snapshotAddress.latitude ?? null,
+                    longitude: snapshotAddress.longitude ?? null,
+                  },
+                  select: { id: true },
+                })
+              : null;
+            const linkedAddressId = existingAddress
+              ? existingAddress.id
+              : (
+                  await tx.addresses.create({
+                    data: { ...snapshotAddress, user_id: ownerUserId },
+                    select: { id: true },
+                  })
+                ).id;
+            order = await tx.orders.update({
+              where: { id: order.id, store_id: dtoStoreId },
+              data: { shipping_address_id: linkedAddressId },
+              include: { order_items: true, stores: true },
+            });
+          }
+        }
+
+        // pos-envio-flujo — auditoría del precio de envío puesto a mano: quién
+        // (actor del contexto), valor calculado por el servidor vs manual y
+        // cuándo. Misma transacción que la orden. Cobrar un borrador cuyo
+        // envío no cambió no repite el evento.
+        if (
+          shippingTax.manual_audit &&
+          (!existingOrder ||
+            differsByAtLeastCents(
+              Number(existingOrder.shipping_cost ?? 0),
+              shippingCost,
+              1,
+            ))
+        ) {
+          await this.orderHistory?.record(tx, {
+            orderId: order.id,
+            storeId: dtoStoreId,
+            organizationId: order.stores?.organization_id ?? undefined,
+            type: 'shipping_price_overridden',
+            amount: shippingCost,
+            payload: buildShippingOverridePayload({
+              audit: shippingTax.manual_audit,
+              chargedCost: shippingCost,
+              shippingMethodId: dto.shipping_method_id ?? null,
+              shippingRateId: shippingTax.rate_id,
+              origin: 'pos',
+            }),
+          });
         }
 
         // QUI-1089 — reservas de las líneas agendadas en el carrito, en esta

@@ -1240,25 +1240,150 @@
   }
 }
 
-.pf-tip {
+.pf-tip-card {
+  padding: 4px 6px 4px 12px;
+  border-radius: 12px;
+
+  &.is-on {
+    border-color: var(--color-primary);
+  }
+}
+
+// One compact row (40-60 px with the card border): icon · check · edit · x.
+.pf-tip-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  min-width: 0;
+}
+
+.pf-tip-chip-icon {
+  flex: 0 0 auto;
+  color: var(--color-primary);
+}
+
+.pf-tip-chip-check {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+
+  .pc-tip-check-input {
+    margin: 0;
+  }
+}
+
+.pf-tip-chip-grow {
+  flex: 1 1 auto;
+}
+
+.pf-tip-chip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.pf-tip-chip-title,
+.pf-tip-chip-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-tip-chip-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.pf-tip-chip-desc {
+  font-size: 12px;
+  color: var(--color-text-secondary, var(--color-text-muted));
+}
+
+.pf-tip-chip-btn {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 6px 12px;
+  min-width: 0;
+  max-width: 55%;
+  min-height: 32px;
+  padding: 4px 12px;
   border: 1px solid var(--color-border);
   border-radius: 999px;
   background: var(--color-surface);
   color: var(--color-text-primary);
   font-size: 13px;
   font-weight: 600;
-  white-space: nowrap;
   cursor: pointer;
 
+  > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &:hover,
   &.is-on {
     border-color: var(--color-primary);
-    background: rgba(var(--color-primary-rgb), 0.1);
     color: var(--color-primary);
+  }
+
+  &.is-on {
+    background: rgba(var(--color-primary-rgb), 0.1);
+  }
+}
+
+.pf-tip-chip-x {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--color-text-secondary, var(--color-text-muted));
+  cursor: pointer;
+
+  &:hover {
+    background: var(--color-background);
+    color: var(--color-text-primary);
+  }
+}
+
+// Inline editor under the chip; it closes with «Listo» / Enter.
+.pf-tip-edit {
+  padding: 8px 6px 8px 0;
+  border-top: 1px solid var(--color-border);
+  margin-top: 4px;
+
+  .pc-tip-row {
+    margin-bottom: 0.5rem;
+  }
+}
+
+.pf-tip-done {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--color-primary);
+  color: var(--color-surface);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 }
 
@@ -1285,8 +1410,26 @@
   background: var(--color-surface);
   color: var(--color-text-primary);
   font-size: 13px;
-  white-space: nowrap;
+  line-height: 1.15;
+  text-align: center;
+  overflow: hidden;
   cursor: pointer;
+  // Long names never leave the button: at most two lines, words broken (with
+  // hyphens) when a single one does not fit, then an ellipsis; the full name
+  // stays in the button title. A narrow button switches to the short name.
+  container: pf-met / inline-size;
+
+  .pf-met-long,
+  .pf-met-short {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    max-width: 100%;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    hyphens: auto;
+  }
 
   &:hover:not(:disabled) {
     border-color: var(--color-primary);
@@ -1318,7 +1461,16 @@
       display: none;
     }
     .pf-met-short {
-      display: inline;
+      display: -webkit-box;
+    }
+  }
+
+  @container pf-met (max-width: 88px) {
+    .pf-met-long {
+      display: none;
+    }
+    .pf-met-short {
+      display: -webkit-box;
     }
   }
 }

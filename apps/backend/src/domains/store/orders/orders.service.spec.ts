@@ -4549,6 +4549,81 @@ describe('OrdersService', () => {
         },
       );
 
+      it('pos-envio-flujo: precio manual en el editor deja shipping_price_overridden con costo anterior; sin cambio no repite', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        const record = jest.fn().mockResolvedValue({ id: 1 });
+        (service as any).orderHistoryService = {
+          snapshot: jest.fn().mockResolvedValue(null),
+          record,
+          recordChanges: jest.fn().mockResolvedValue(undefined),
+        };
+        const overrideEvents = () =>
+          record.mock.calls.filter(([, evt]: any[]) => evt.type === 'shipping_price_overridden');
+        const arrangeOrder = (persistedCost: number) => {
+          mockPrismaService.orders.findFirst
+            .mockReset()
+            .mockResolvedValueOnce({
+              ...draftOrder,
+              shipping_method_id: 5,
+              shipping_rate_id: null,
+              shipping_address_id: 33,
+              shipping_cost: persistedCost.toFixed(2),
+            } as any)
+            .mockResolvedValue({
+              ...persistedOrder,
+              shipping_method_id: 5,
+              shipping_rate_id: null,
+              shipping_cost: 4000,
+              grand_total: 119 + 4000,
+            } as any);
+          mockPrismaService.shipping_methods.findFirst.mockResolvedValue({
+            id: 5, store_id: 1, type: 'own_fleet', is_active: true,
+          });
+        };
+        const manualDto = {
+          ...fullDto,
+          shipping_rate_id: undefined,
+          shipping_cost: 4000,
+          manual_shipping_price: 4000,
+        };
+        try {
+          arrangeEditableDraft();
+          arrangeProduct();
+          arrangeOrder(10);
+          await service.updateOrderFromEditor(500, manualDto);
+
+          expect(overrideEvents()).toHaveLength(1);
+          expect(overrideEvents()[0][1]).toMatchObject({
+            orderId: 500,
+            storeId: 1,
+            type: 'shipping_price_overridden',
+            amount: 4000,
+            payload: {
+              origin: 'order_editor',
+              reason: 'quote_unavailable',
+              calculated_cost: null,
+              calculated_available: false,
+              manual_input: 4000,
+              charged_cost: 4000,
+              previous_cost: 10,
+              shipping_method_id: 5,
+              shipping_rate_id: null,
+            },
+          });
+
+          record.mockClear();
+          arrangeEditableDraft();
+          arrangeProduct();
+          arrangeOrder(4000);
+          await service.updateOrderFromEditor(500, manualDto);
+          expect(overrideEvents()).toHaveLength(0);
+        } finally {
+          (service as any).orderHistoryService = undefined;
+          contextSpy.mockRestore();
+        }
+      });
+
       it('tarifa personalizada con envío configurado a pickup: exige costo de una tarifa y no cotiza', async () => {
         setupContext();
         const contextSpy = spyContext();
