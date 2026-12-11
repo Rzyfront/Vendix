@@ -292,9 +292,18 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
         item(3, 300, { variant: '413505', product: '413515', categories: ['413510'] }),
         item(4, 400, {}),
       ])).filter(Boolean);
-      const by_code = Object.fromEntries(lines.map((l: any) => [l.account_code, l.credit_amount]));
-      // 413505 is also the default mapping: the variant line and the plain line share it.
+      const by_code: Record<string, number> = {};
+      for (const l of lines as any[]) by_code[l.account_code] = (by_code[l.account_code] ?? 0) + l.credit_amount;
       expect(by_code).toEqual({ '413510': 100, '413515': 200, '413505': 700 });
+      // r2 H4: 413505 is also the default mapping, but the variant chose it:
+      // its own line (no mapping meta, never re-judged by the system meaning);
+      // the plain line is the mapping default.
+      const on_default = (lines as any[]).filter((l) => l.account_code === '413505');
+      expect(on_default).toEqual([
+        expect.objectContaining({ credit_amount: 400, mapping: expect.objectContaining({ key: 'invoice.validated.revenue' }) }),
+        expect.objectContaining({ credit_amount: 300, description: 'Ingresos (413505)' }),
+      ]);
+      expect(on_default[1].mapping).toBeUndefined();
     });
 
     it('con varias categorías gana la primera que declara cuenta', async () => {

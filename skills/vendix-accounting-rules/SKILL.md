@@ -64,6 +64,7 @@ One rule (`account-mapping-resolver.ts`, `decideMappingAccount`) for posting, Ma
 - Name match (`matchMeaning`): the parent lends its words only to a qualifier subaccount («Nacionales» under «Clientes»), and an account whose own name is explained at least as well by another catalog concept of the same type («Intereses sobre cesantías» vs «Cesantías») never matches. Compound 2650 names («Aportes a fondos de pensiones y/o cesantías») keep their main concept.
 - Contra accounts of the catalog (240804 IVA descontable, 1592xx, 4175xx, 6215xx…) labeled with the plain nature of their class still match when name and type match: CSV imports and Decreto 2650 plans carry the class nature. New accounts created without `nature` get the PUC convention from `natureForAccount` (`chart-of-accounts/dto/create-account.dto.ts`: «(CR)/(DB)» marker, contra names, parent of the same type, class), pinned against the whole Vendix PUC.
 - Entity overrides follow D6 type rules: product/variant 41/42 (no 4175), bank account 1105/1110/1120, payment method 11xx, fixed-asset category 15xx (no 1592/1597) for the asset cost, manual mapping same `account_type` as the key's default.
+- The product/variant/category revenue override is checked with the same rule when posting (`splitRevenueByDeclaredAccount`); an unusable code falls back to the mapping with `DETECTED_ENTITY_ACCOUNT_FALLBACK`. A declared code equal to the mapping default is still the merchant's choice: its own line, never re-judged by the system meaning.
 
 ## Validation Checklist
 

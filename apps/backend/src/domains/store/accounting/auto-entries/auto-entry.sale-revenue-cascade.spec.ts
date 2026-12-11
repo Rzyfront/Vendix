@@ -8,7 +8,7 @@ import { DEFAULT_ACCOUNT_MAPPINGS } from '../account-mappings/account-mapping.se
  * side), not only to the invoice.
  */
 describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', () => {
-  const POSTABLE = new Set(['413505', '414010', '413510']);
+  const POSTABLE = new Set(['413505', '414010', '413510', '110505', '417505']);
 
   /** Restaurant category → 414010; one product without account. */
   const restaurantItem = (base: number) => ({
@@ -321,5 +321,53 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
       }),
     );
     expect(failures.recordSkip.mock.calls[0][0].detail).toContain('4135');
+  });
+
+  /**
+   * r2 H4 — Como contador, quiero que la cuenta de ingreso de un producto se
+   * valide al contabilizar con la misma regla que al guardarlo (41/42 sin
+   * 4175), y que la cuenta que elegí se respete aunque coincida con la del
+   * mapeo. Pasos: un producto guardado antes con 110505 «Caja» → la venta va
+   * al ingreso del mapeo con aviso en la bandeja; un producto con 413505
+   * elegido a mano → la venta va a 413505 tal cual.
+   */
+  describe('cuenta de producto al contabilizar (r2 H4)', () => {
+    const declared = (code: string, base: number) => ({
+      ...plainItem(base),
+      products: { account_code: code, product_categories: [] },
+    });
+    const sale = (service: AutoEntryService) =>
+      resolve(service, {
+        organization_id: 1,
+        store_id: 3,
+        source: { kind: 'order', order_id: 78 },
+        revenue_total: 100000,
+        default_mapping_key: 'payment.received.revenue',
+        label: 'Venta directa',
+      });
+
+    it.each(['110505', '417505'])('una cuenta %s fuera de 41/42 (o 4175) cae al mapeo con aviso', async (code) => {
+      const { service, failures } = build([declared(code, 60000), plainItem(40000)]);
+      const lines = await sale(service);
+      expect(lines).toEqual([
+        expect.objectContaining({ account_code: '413505', credit_amount: 100000, mapping: expect.objectContaining({ key: 'payment.received.revenue' }) }),
+      ]);
+      expect(failures.recordSkip).toHaveBeenCalledWith(
+        expect.objectContaining({ cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK', source_id: 78 }),
+      );
+      expect(failures.recordSkip.mock.calls[0][0].detail).toContain(`la cuenta de ingreso ${code}`);
+      expect(failures.recordSkip.mock.calls[0][0].detail).toContain('41 o 42, sin 4175');
+    });
+
+    it('la cuenta elegida igual al default se contabiliza como elección del usuario, sin el chequeo de significado', async () => {
+      const { service, failures } = build([declared('413505', 60000), plainItem(40000)]);
+      const lines = await sale(service);
+      expect(lines).toHaveLength(2);
+      const [rest, chosen] = lines;
+      expect(rest).toMatchObject({ account_code: '413505', credit_amount: 40000, mapping: { key: 'payment.received.revenue' } });
+      expect(chosen).toMatchObject({ account_code: '413505', credit_amount: 60000, description: 'Venta directa (413505)' });
+      expect(chosen.mapping).toBeUndefined();
+      expect(failures.recordSkip).not.toHaveBeenCalled();
+    });
   });
 });

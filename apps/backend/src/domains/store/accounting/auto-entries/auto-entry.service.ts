@@ -1420,11 +1420,19 @@ export class AutoEntryService {
       if (entity_id === undefined) {
         entity_id = await this.entryAccountingEntityId(organization_id, store_id);
       }
-      const ok = await this.isPostableForEntry(organization_id, code, entity_id);
+      // r2 H4: the same rule as when the product, variant or category is
+      // saved (D6: 41/42 without 4175). A code saved before that rule (1105,
+      // 2805, 4175…) falls back to the mapping with the notice below.
+      const ok = await this.isPostableForEntry(
+        organization_id,
+        code,
+        entity_id,
+        PRODUCT_CATEGORY_ACCOUNT_RULE,
+      );
       postable_cache.set(code, ok);
       if (!ok) {
         this.logger.warn(
-          `${source_ref}: cuenta de ingreso '${code}' inexistente, inactiva o de agrupación ` +
+          `${source_ref}: cuenta de ingreso '${code}' inexistente, inactiva, de agrupación o fuera de 41/42 ` +
             `en la organización #${organization_id}; esas líneas se acreditan en la cuenta por ` +
             `defecto '${default_account}'. Corrige la cuenta del producto/variante en el PUC.`,
         );
@@ -1439,7 +1447,8 @@ export class AutoEntryService {
             cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
             detail:
               `la cuenta de ingreso ${code} (variante, producto o categoría) no es una auxiliar ` +
-              `activa en el plan de cuentas de esta contabilidad; el ingreso de ${source_ref} ` +
+              `de ingresos activa (41 o 42, sin 4175 devoluciones) en el plan de cuentas de esta ` +
+              `contabilidad; el ingreso de ${source_ref} ` +
               `se registró en la cuenta por defecto del mapeo ${default_mapping_key}`,
           });
         }
@@ -1457,7 +1466,10 @@ export class AutoEntryService {
       const base_cents = toCents(item.base);
       const trimmed = (item.declared ?? '').trim();
 
-      if (!trimmed || trimmed === default_account) {
+      // r2 H4: a declared code is the merchant's choice even when it equals
+      // the mapping default: it stays its own bucket (posted as declared, not
+      // re-judged by the system meaning of the default line).
+      if (!trimmed) {
         has_default_bucket = true;
         default_base_cents += base_cents;
         continue;
@@ -1486,11 +1498,11 @@ export class AutoEntryService {
     );
     const override_total = override_cents.reduce((a, b) => a + b, 0);
 
-    const makeLine = (code: string, cents: number): AutoEntryLine => ({
+    const makeLine = (code: string, cents: number, is_default: boolean): AutoEntryLine => ({
       account_code: code,
-      description: code === default_account ? label : `${label} (${code})`,
+      description: is_default ? label : `${label} (${code})`,
       ...amounts(cents / 100),
-      ...(code === default_account ? default_meta : {}),
+      ...(is_default ? default_meta : {}),
     });
 
     // r5 H1 — ancla parcial (un tramo del pago): cada grupo, el default
@@ -1507,7 +1519,7 @@ export class AutoEntryService {
           [default_weight, ...override_weights],
         );
         const lines = [default_account, ...override_codes]
-          .map((code, i) => makeLine(code, allocated[i]))
+          .map((code, i) => makeLine(code, allocated[i], i === 0))
           .filter((l) => l.credit_amount + l.debit_amount !== 0);
         return lines.length > 0 ? lines : legacy_single_line();
       }
@@ -1539,7 +1551,7 @@ export class AutoEntryService {
         weights,
       );
       const lines = codes
-        .map((code, i) => makeLine(code, allocated[i]))
+        .map((code, i) => makeLine(code, allocated[i], has_default_bucket && i === 0))
         .filter((l) => l.credit_amount + l.debit_amount !== 0);
       // Todo el peso en cero (factura 100% descontada, p.ej.): cae al legacy.
       return lines.length > 0 ? lines : legacy_single_line();
@@ -1551,10 +1563,10 @@ export class AutoEntryService {
     const lines: AutoEntryLine[] = [];
 
     if (remainder_cents > 0) {
-      lines.push(makeLine(default_account, remainder_cents));
+      lines.push(makeLine(default_account, remainder_cents, true));
     }
     override_codes.forEach((code, i) => {
-      lines.push(makeLine(code, override_cents[i]));
+      lines.push(makeLine(code, override_cents[i], false));
     });
 
     return lines;
