@@ -334,6 +334,10 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('281505', 'Remanentes', 'liability', 'credit', '2815'),
     a('2895', 'Diversos', 'liability', 'credit', '28'),
     a('289505', 'Otros Pasivos Diversos', 'liability', 'credit', '2895'),
+    // Transitoria del motor contable (decisión P1 = B): asientos automáticos
+    // cuya cuenta del sistema no corresponde en el plan. Ver
+    // `system-account-meanings.data.ts` (SUSPENSE_ACCOUNT).
+    a('289590', 'Partidas por Clasificar', 'liability', 'credit', '2895'),
 
     // ╔══════════════════════════════════════════════════════════════╗
     // ║  CLASE 3 — PATRIMONIO                                       ║
