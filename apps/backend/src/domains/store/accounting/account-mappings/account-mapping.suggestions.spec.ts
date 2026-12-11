@@ -81,6 +81,31 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
     });
   });
 
+  it('r1 H1: plan 2650 — lo que propone el asistente es lo que contabiliza el motor tras guardarlo', async () => {
+    const { service, chart } = build(['retail']);
+    const rename: Record<string, string> = {
+      '510568': 'Aportes a administradoras de riesgos profesionales, ARP',
+      '510569': 'Aportes a entidades promotoras de salud, EPS',
+      '510570': 'Aportes a fondos de pensiones y/o cesantías',
+    };
+    for (const a of chart) if (rename[a.code]) a.name = rename[a.code];
+    const result = await service.getIndustrySuggestions(1, 3);
+    const expected: Record<string, string> = {
+      'payroll.approved.health_employer': '510569',
+      'payroll.approved.pension_employer': '510570',
+      'payroll.approved.arl_expense': '510568',
+    };
+    for (const [key, code] of Object.entries(expected)) {
+      const item = result.items.find((i) => i.mapping_key === key);
+      expect(item).toMatchObject({ account_code: code, differs_from_default: true });
+      // «Continuar» lo guarda con origen sistema; la siguiente decisión del
+      // motor (y de Mapeos) debe quedarse en la misma cuenta.
+      const decision = await service.decideInPlan(1, 25, key, code, 'system');
+      expect(decision.status).toBe('ok');
+      expect(decision.account?.code).toBe(code);
+    }
+  });
+
   it('restaurante: ingreso 414010 y costo 614010, el resto con los defaults', async () => {
     const { service, base } = build(['retail', 'restaurant']);
     const result = await service.getIndustrySuggestions(1, 3);

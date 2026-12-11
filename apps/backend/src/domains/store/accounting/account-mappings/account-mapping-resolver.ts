@@ -15,6 +15,11 @@
  */
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import {
+  COST_OF_SALES_KEYS,
+  INDUSTRY_ACCOUNT_PRESETS,
+  SALES_REVENUE_KEYS,
+} from '../../../../common/services/data/industry-account-presets.data';
+import {
   findEquivalentAccount,
   MatchableAccount,
   matchMeaning,
@@ -42,20 +47,44 @@ export interface MappingDecision<T extends MatchableAccount = MatchableAccount> 
 }
 
 /**
- * Meaning a system code is validated against: the code's own catalog entry
- * (default or preset), else the meaning of the key's system default (a
- * seeded row that kept an old grouping code such as 1105 is judged against
- * the concept, 110505 Caja General).
+ * Codes the SYSTEM itself assigns to a mapping key: the key's default and,
+ * for revenue / cost-of-sales keys, the industry presets the wizard proposes.
+ */
+export function keySystemCodes(mapping_key: string): ReadonlySet<string> {
+  const base = baseMappingKey(mapping_key);
+  const codes = new Set<string>();
+  const def = DEFAULT_ACCOUNT_MAPPINGS[base]?.code;
+  if (def) codes.add(def);
+  const presets = Object.values(INDUSTRY_ACCOUNT_PRESETS);
+  if ((SALES_REVENUE_KEYS as readonly string[]).includes(base)) {
+    for (const p of presets) codes.add(p.revenue);
+  }
+  if ((COST_OF_SALES_KEYS as readonly string[]).includes(base)) {
+    for (const p of presets) codes.add(p.cost_of_sales);
+  }
+  return codes;
+}
+
+/**
+ * Meaning a system-origin row is validated against. It comes from the KEY,
+ * never from the code alone (review r1 H1): a code is only a number, and the
+ * same number means another concept in another plan (510569 is «Aportes a
+ * pensión» in the Vendix PUC and «Aportes EPS» in Decreto 2650). So:
+ * - the code is one the system assigns to this key (default or preset) →
+ *   its own catalog entry;
+ * - any other code (an equivalent the wizard saved, a legacy grouping such
+ *   as 1105) → the meaning of the key's system default.
+ * Keys without a system default fall back to the code's catalog entry.
  */
 export function expectedMeaning(
   mapping_key: string,
   code: string,
 ): SystemAccountMeaning | null {
-  return (
-    SYSTEM_ACCOUNT_MEANINGS[code] ??
-    SYSTEM_ACCOUNT_MEANINGS[DEFAULT_ACCOUNT_MAPPINGS[baseMappingKey(mapping_key)]?.code ?? ''] ??
-    null
-  );
+  const keyCodes = keySystemCodes(mapping_key);
+  if (keyCodes.has(code)) return SYSTEM_ACCOUNT_MEANINGS[code] ?? null;
+  const def = DEFAULT_ACCOUNT_MAPPINGS[baseMappingKey(mapping_key)]?.code;
+  if (def) return SYSTEM_ACCOUNT_MEANINGS[def] ?? null;
+  return SYSTEM_ACCOUNT_MEANINGS[code] ?? null;
 }
 
 /**
@@ -99,11 +128,13 @@ export function decideMappingAccount<T extends MatchableAccount>(params: {
     };
   }
 
+  // r1 H1: the configured account is judged against the meaning of the KEY
+  // (see `expectedMeaning`), so an equivalent saved with origin 'system' is
+  // still recognised and never re-mapped through another concept's meaning.
+  // A legacy grouping code (1105…) fails the structural check and can only be
+  // replaced by the equivalent of the concept.
   const meaning = expectedMeaning(mapping_key, code);
-  // The configured code itself must carry a catalog meaning: an unknown
-  // system code (legacy grouping 1105…) never matches, it can only be
-  // replaced by the equivalent of the concept's meaning.
-  const match = matchMeaning(SYSTEM_ACCOUNT_MEANINGS[code] ?? null, account);
+  const match = matchMeaning(meaning, account);
   if (match.ok) return { status: 'ok', account, configured_code: code };
 
   const equivalent = meaning
