@@ -119,6 +119,20 @@ export interface ResolvedMapping extends Omit<ConfiguredMapping, 'account_code'>
 
 
 /** Meaning of the suspense account «Partidas por Clasificar» (D7). */
+/**
+ * r8 H4 — parents that may hold the suspense account: 2895 «Diversos», and
+ * 2890 when the imported plan uses 2895 for something else (2890 is free in
+ * the Decreto 2650). Accepted names of an existing parent.
+ */
+const SUSPENSE_PARENT_CODES = [SUSPENSE_ACCOUNT.parent_code, '2890'] as const;
+const SUSPENSE_PARENT_NAMES = [SUSPENSE_ACCOUNT.parent_name, 'Otros'];
+/** Auxiliary codes tried under one parent: XXXX90, XXXX80, XXXX70. */
+function suspenseCodesUnder(parent_code: string): string[] {
+  return [SUSPENSE_ACCOUNT.code, ...SUSPENSE_ACCOUNT.alternative_codes].map(
+    (code) => `${parent_code}${code.slice(4)}`,
+  );
+}
+
 const SUSPENSE_MEANING = {
   code: SUSPENSE_ACCOUNT.code,
   names: [SUSPENSE_ACCOUNT.name],
@@ -711,10 +725,17 @@ export class AccountMappingService {
   /**
    * Read-only part of `ensureSuspenseAccount`: what the plan of one
    * accounting entity offers for the suspense account. `existing` = an active
-   * postable liability meaning «Partidas por Clasificar»; else `group` (28)
-   * and `parent` (2895 «Diversos», null = to create) plus the first free
-   * code; null = the plan cannot hold it (no grouping 28, or 2895 means
-   * something else) and the entry goes to the pending tray.
+   * postable liability meaning «Partidas por Clasificar» (any code of class
+   * 2); else the chain to create, each link reused when present:
+   * class 2 (liability grouping) → 28 → 2895 «Diversos» (or 2890 when 2895
+   * means something else) → first free code of that parent.
+   *
+   * r8 H4 (Rafael P9: «la transitoria existe/se crea en todos los planes,
+   * incluidos los importados»): a plan imported without 28 gets 28 «Otros
+   * Pasivos» under its class 2, and a 28 named otherwise («Pasivos diversos»)
+   * is accepted when it is a liability grouping. null only when the plan has
+   * no liability class 2, or its 28 / both parents are postable or of another
+   * type (not a PUC structure): the entry then goes to the pending tray.
    */
   private async suspensePlan(
     db: any,
@@ -724,8 +745,13 @@ export class AccountMappingService {
     | { kind: 'existing'; account: PlanAccount }
     | {
         kind: 'create';
-        group: PlanAccount;
+        /** Class 2 «Pasivo»: only read when 28 has to be created. */
+        root: PlanAccount | null;
+        /** 28, null = to create under `root`. */
+        group: PlanAccount | null;
+        /** Parent grouping, null = to create with `parent_code`. */
         parent: PlanAccount | null;
+        parent_code: string;
         free_codes: string[];
       }
     | null
@@ -736,7 +762,7 @@ export class AccountMappingService {
     };
     const liabilities = toPlanAccountMap(
       await db.chart_of_accounts.findMany({
-        where: { ...scope, code: { startsWith: '28' } },
+        where: { ...scope, code: { startsWith: '2' } },
         select: PLAN_ACCOUNT_SELECT,
         orderBy: { accounting_entity_id: 'desc' },
       }),
@@ -747,30 +773,36 @@ export class AccountMappingService {
       .sort((a, b) => a.code.localeCompare(b.code))[0];
     if (existing) return { kind: 'existing', account: existing };
 
-    const group = liabilities.get(SUSPENSE_ACCOUNT.grandparent_code);
-    // r3 H13: 28 must be the liability grouping «Otros pasivos» (also its
-    // meaning in the Decreto 2650); never hang 2895 from a foreign 28.
-    if (
-      !group ||
-      group.accepts_entries ||
-      group.account_type !== SUSPENSE_ACCOUNT.account_type ||
-      !namesMatch([SUSPENSE_ACCOUNT.grandparent_name], group.name)
-    ) {
-      return null;
+    const isLiabilityGrouping = (a: PlanAccount | undefined | null) =>
+      !!a && !a.accepts_entries && a.account_type === SUSPENSE_ACCOUNT.account_type;
+
+    let root: PlanAccount | null = null;
+    const group = liabilities.get(SUSPENSE_ACCOUNT.grandparent_code) ?? null;
+    if (group) {
+      // r3 H13 / r8 H4: never hang it from a postable 28 or one of another
+      // type; any liability grouping 28 is accepted, whatever its name.
+      if (!isLiabilityGrouping(group)) return null;
+    } else {
+      root = liabilities.get('2') ?? null;
+      if (!isLiabilityGrouping(root)) return null;
     }
-    const parent = liabilities.get(SUSPENSE_ACCOUNT.parent_code) ?? null;
-    if (
-      parent &&
-      (parent.accepts_entries ||
-        !namesMatch([SUSPENSE_ACCOUNT.parent_name], parent.name))
-    ) {
-      return null;
+
+    for (const parent_code of SUSPENSE_PARENT_CODES) {
+      const parent = liabilities.get(parent_code) ?? null;
+      if (
+        parent &&
+        (!isLiabilityGrouping(parent) ||
+          !namesMatch(SUSPENSE_PARENT_NAMES, parent.name))
+      ) {
+        continue; // Means something else: try the next parent code.
+      }
+      const free_codes = suspenseCodesUnder(parent_code).filter(
+        (code) => !liabilities.has(code), // Taken codes mean something else.
+      );
+      if (free_codes.length === 0) continue;
+      return { kind: 'create', root, group, parent, parent_code, free_codes };
     }
-    const free_codes = [SUSPENSE_ACCOUNT.code, ...SUSPENSE_ACCOUNT.alternative_codes].filter(
-      (code) => !liabilities.has(code), // Taken codes mean something else.
-    );
-    if (free_codes.length === 0) return null;
-    return { kind: 'create', group, parent, free_codes };
+    return null;
   }
 
   /**
@@ -798,12 +830,14 @@ export class AccountMappingService {
 
   /**
    * D7 (P1 = B) — the suspense account «Partidas por Clasificar» of one
-   * accounting entity, created on demand when missing:
+   * accounting entity, created on demand when missing (see `suspensePlan`):
    * 1. an active postable liability account whose name means it (any code);
-   * 2. else 289590 (then 289580, 289570) under 2895 «Diversos» when that code
-   *    is free; 2895 is created under 28 when missing. A code already used
-   *    with another meaning is never reused.
-   * Returns null when the plan has no 28 grouping account to hang it from.
+   * 2. else 289590 (then 289580, 289570) under 2895 «Diversos»; 2895 is
+   *    created under 28 when missing, and 28 «Otros Pasivos» under class 2
+   *    when the imported plan lacks it (r8 H4). When 2895 means something
+   *    else, 2890 «Diversos» takes its place. A code already used with
+   *    another meaning is never reused.
+   * Returns null only when the plan has no PUC liability structure.
    * `db` = the caller's client (the entry transaction when there is one).
    */
   async ensureSuspenseAccount(
@@ -814,38 +848,62 @@ export class AccountMappingService {
     const plan = await this.suspensePlan(db, organization_id, accounting_entity_id);
     if (!plan) return null;
     if (plan.kind === 'existing') return plan.account;
-    const { group, free_codes } = plan;
-    let parent = plan.parent;
-    const group_row = await db.chart_of_accounts.findFirst({
-      where: { id: group.id },
-      select: { id: true, level: true },
+    const { free_codes, parent_code } = plan;
+    const levelOf = async (id: number, fallback: number) =>
+      (
+        await db.chart_of_accounts.findFirst({
+          where: { id },
+          select: { id: true, level: true },
+        })
+      )?.level ?? fallback;
+    const grouping = (code: string, name: string, parent_id: number, level: number) => ({
+      organization_id,
+      accounting_entity_id,
+      code,
+      name,
+      account_type: 'liability' as const,
+      nature: 'credit' as const,
+      parent_id,
+      level,
+      is_active: true,
+      accepts_entries: false,
     });
-    if (!parent) {
-      parent = await this.insertChartAccountOnce(db, accounting_entity_id, {
-        organization_id,
+    const stillGrouping = (a: PlanAccount | null) =>
+      !!a && !a.accepts_entries && a.account_type === SUSPENSE_ACCOUNT.account_type;
+
+    let group = plan.group;
+    if (!group) {
+      const root = plan.root as PlanAccount;
+      group = await this.insertChartAccountOnce(
+        db,
         accounting_entity_id,
-        code: SUSPENSE_ACCOUNT.parent_code,
-        name: SUSPENSE_ACCOUNT.parent_name,
-        account_type: 'liability',
-        nature: 'credit',
-        parent_id: group.id,
-        level: (group_row?.level ?? 2) + 1,
-        is_active: true,
-        accepts_entries: false,
-      });
-      // A concurrent writer may have created another 2895: same checks.
+        grouping(
+          SUSPENSE_ACCOUNT.grandparent_code,
+          SUSPENSE_ACCOUNT.grandparent_name,
+          root.id,
+          (await levelOf(root.id, 1)) + 1,
+        ),
+      );
+      // A concurrent writer may have created another 28: same checks.
+      if (!stillGrouping(group)) return null;
+    }
+    let parent = plan.parent;
+    if (!parent) {
+      const g = group as PlanAccount;
+      parent = await this.insertChartAccountOnce(
+        db,
+        accounting_entity_id,
+        grouping(parent_code, SUSPENSE_ACCOUNT.parent_name, g.id, (await levelOf(g.id, 2)) + 1),
+      );
       if (
-        !parent ||
-        parent.accepts_entries ||
-        !namesMatch([SUSPENSE_ACCOUNT.parent_name], parent.name)
+        !stillGrouping(parent) ||
+        !namesMatch(SUSPENSE_PARENT_NAMES, (parent as PlanAccount).name)
       ) {
         return null;
       }
     }
-    const parent_row = await db.chart_of_accounts.findFirst({
-      where: { id: parent.id },
-      select: { level: true },
-    });
+    const p = parent as PlanAccount;
+    const parent_level = await levelOf(p.id, 3);
     for (const code of free_codes) {
       const created = await this.insertChartAccountOnce(db, accounting_entity_id, {
         organization_id,
@@ -854,8 +912,8 @@ export class AccountMappingService {
         name: SUSPENSE_ACCOUNT.name,
         account_type: 'liability',
         nature: 'credit',
-        parent_id: parent.id,
-        level: (parent_row?.level ?? 3) + 1,
+        parent_id: p.id,
+        level: parent_level + 1,
         is_active: true,
         accepts_entries: true,
       });

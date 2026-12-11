@@ -166,10 +166,10 @@ describe('AccountMappingService.getMappings · estado = resolvedor (S8)', () => 
       expect(row).toMatchObject({ account_status: 'missing', suspense_account_code: code, suspense_account_name: name });
     });
 
-    it('2895 con otro significado → null (el asiento queda en la bandeja)', async () => {
+    it('r8 H4: 2895 con otro significado → la transitoria va a 2890 «Diversos» (289090)', async () => {
       const { service } = build({ rows: [], plan: [grupo28, account(81, '2895', 'Ingresos recibidos para terceros')] });
       const [row] = await service.getMappings(1, KEY);
-      expect(row.suspense_account_code).toBeNull();
+      expect(row.suspense_account_code).toBe('289090');
     });
 
     it('una fila usable no trae transitoria', async () => {
