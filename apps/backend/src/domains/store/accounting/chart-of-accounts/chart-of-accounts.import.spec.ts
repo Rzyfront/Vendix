@@ -11,8 +11,18 @@ import { getColombiaPucAccounts } from '../../../../common/services/data/colombi
 const CTX = { organization_id: 1, store_id: 70, app_type: 'STORE_ADMIN' } as any;
 const run = <T>(fn: () => Promise<T>) => RequestContextService.run(CTX, fn);
 
-function build(accounts: any[], mappings: any[] = []) {
+function build(accounts: any[], mappings: any[] = [], users: Record<string, any[]> = {}) {
+  const named = (model: string) => ({
+    findMany: jest.fn(async () => users[model] ?? []),
+    count: jest.fn(async () => (users[model] ?? []).length),
+  });
   const prisma: any = {
+    withholding_concepts: named('withholding_concepts'),
+    expense_categories: named('expense_categories'),
+    categories: named('categories'),
+    fixed_asset_categories: named('fixed_asset_categories'),
+    products: named('products'),
+    product_variants: named('product_variants'),
     chart_of_accounts: {
       findFirst: jest.fn(async ({ where }: any) =>
         accounts.find(
@@ -162,6 +172,29 @@ describe('ChartOfAccountsService · aviso al editar una cuenta usada por un conc
     const same = build([caja]);
     expect((await run(() => same.service.update(10, { is_active: true } as any)) as any).mapping_notice).toBeUndefined();
     expect(same.prisma.accounting_account_mappings.findMany).not.toHaveBeenCalled();
+  });
+
+  /**
+   * r3 H7 — Como contador, si renombro una cuenta que eligió una categoría de
+   * gasto, un concepto de retención, una categoría de producto o de activo, o
+   * un producto, el aviso me dice cuáles la usan: esas elecciones siguen
+   * contabilizando en ella y debo revisarlas.
+   */
+  it('r3 H7: el aviso incluye conceptos de retención, categorías y productos que usan la cuenta', async () => {
+    const other = { ...caja, id: 12, code: '236540', name: 'Arrendamientos' };
+    const { service, prisma } = build([other], [], {
+      withholding_concepts: [{ name: 'Arriendo de locales' }],
+      expense_categories: [{ name: 'Arriendo' }],
+      fixed_asset_categories: [{ name: 'Locales' }],
+      products: [{ id: 1 }, { id: 2 }],
+    });
+    const result: any = await run(() => service.update(12, { name: 'Honorarios' } as any));
+    expect(result.mapping_notice).toContain('concepto de retención «Arriendo de locales»');
+    expect(result.mapping_notice).toContain('categoría de gasto «Arriendo»');
+    expect(result.mapping_notice).toContain('categoría de activo fijo «Locales»');
+    expect(result.mapping_notice).toContain('2 productos');
+    expect(result.mapping_notice).toContain('siguen contabilizando en ella');
+    expect(prisma.withholding_concepts.findMany.mock.calls[0][0].where).toEqual({ account_code: '236540' });
   });
 
   it('un mapeo explícito a la cuenta también cuenta; un default sobrescrito no', async () => {

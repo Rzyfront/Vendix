@@ -550,16 +550,80 @@ export class ChartOfAccountsService {
     for (const [key, def] of Object.entries(DEFAULT_ACCOUNT_MAPPINGS)) {
       if (def.code === code && !overridden.has(key)) keys.add(key);
     }
-    if (keys.size === 0) return null;
-    const labels = [...keys].sort().map((k) => `«${mappingConceptLabel(k)}»`);
-    const shown = labels.slice(0, 5).join(', ');
-    const more = labels.length > 5 ? ` y ${labels.length - 5} más` : '';
-    return (
-      `La cuenta ${code} la usan ${keys.size === 1 ? 'este concepto' : 'estos conceptos'}: ${shown}${more}. ` +
-      `Si cambió su significado, revisa Contabilidad → Configuración → Mapeos: ` +
-      `una cuenta del sistema que ya no corresponde se reemplaza por su equivalente ` +
-      `o los asientos van a Partidas por Clasificar (289590).`
-    );
+    const entities = await this.entitiesUsingAccount(code);
+    if (keys.size === 0 && entities.length === 0) return null;
+
+    const parts: string[] = [];
+    if (keys.size > 0) {
+      const labels = [...keys].sort().map((k) => `«${mappingConceptLabel(k)}»`);
+      const shown = labels.slice(0, 5).join(', ');
+      const more = labels.length > 5 ? ` y ${labels.length - 5} más` : '';
+      parts.push(
+        `La cuenta ${code} la usan ${keys.size === 1 ? 'este concepto' : 'estos conceptos'}: ${shown}${more}. ` +
+          `Si cambió su significado, revisa Contabilidad → Configuración → Mapeos: ` +
+          `una cuenta del sistema que ya no corresponde se reemplaza por su equivalente ` +
+          `o los asientos van a Partidas por Clasificar (289590).`,
+      );
+    }
+    if (entities.length > 0) {
+      // r3 H7: an account chosen on an entity is the person's choice: the
+      // engine keeps posting there after a rename, so the person must review it.
+      parts.push(
+        `${keys.size > 0 ? 'También la eligieron' : `La cuenta ${code} la eligieron`}: ${entities.join(', ')}. ` +
+          `Esas elecciones siguen contabilizando en ella: si cambió su significado, cámbialas en cada una.`,
+      );
+    }
+    return parts.join(' ');
+  }
+
+  /**
+   * r3 H7 — entities whose own account (chosen by the person) is `code`:
+   * withholding concepts, expense, product and fixed asset categories, and
+   * products/variants. Scoped by the store Prisma client like every read here.
+   */
+  private async entitiesUsingAccount(code: string): Promise<string[]> {
+    const names = (rows: Array<{ name: string }>, label: string) =>
+      rows.map((r) => `${label} «${r.name}»`);
+    const [concepts, expense, product_categories, asset_categories, products, variants] =
+      await Promise.all([
+        this.prisma.withholding_concepts.findMany({
+          where: { account_code: code },
+          select: { name: true },
+          take: 5,
+        }),
+        this.prisma.expense_categories.findMany({
+          where: { account_code: code },
+          select: { name: true },
+          take: 5,
+        }),
+        this.prisma.categories.findMany({
+          where: { account_code: code },
+          select: { name: true },
+          take: 5,
+        }),
+        this.prisma.fixed_asset_categories.findMany({
+          where: {
+            OR: [
+              { asset_account_code: code },
+              { expense_account_code: code },
+              { depreciation_account_code: code },
+            ],
+          },
+          select: { name: true },
+          take: 5,
+        }),
+        this.prisma.products.count({ where: { account_code: code } }),
+        this.prisma.product_variants.count({ where: { account_code: code } }),
+      ]);
+    const list = [
+      ...names(concepts, 'concepto de retención'),
+      ...names(expense, 'categoría de gasto'),
+      ...names(product_categories, 'categoría de producto'),
+      ...names(asset_categories, 'categoría de activo fijo'),
+    ];
+    if (products > 0) list.push(products === 1 ? '1 producto' : `${products} productos`);
+    if (variants > 0) list.push(variants === 1 ? '1 variante' : `${variants} variantes`);
+    return list;
   }
 
   async remove(id: number) {

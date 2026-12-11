@@ -161,9 +161,11 @@ export async function seedWithholdingTax(
     // with the catalog meaning (an imported 2650 plan names 236520
     // «Comisiones»): otherwise the concept keeps no account of its own and
     // posts through the withholding mapping of its type (resolver).
-    const meaning_ok = default_account_code
-      ? (
-          await client.chart_of_accounts.findMany({
+    // r3 H7: the concept has no accounting entity (organization-wide), so it
+    // posts in EVERY chart of the organization: the code must mean the concept
+    // in all of them that have it, not just in one.
+    const charts_with_code = default_account_code
+      ? await client.chart_of_accounts.findMany({
             where: { organization_id, code: default_account_code },
             select: {
               code: true,
@@ -175,10 +177,13 @@ export async function seedWithholdingTax(
               parent: { select: { name: true } },
             },
           })
-        ).some((a) =>
-          matchSystemAccount(default_account_code, { ...a, parent_name: a.parent?.name }).ok,
-        )
-      : false;
+      : [];
+    const meaning_ok =
+      !!default_account_code &&
+      charts_with_code.length > 0 &&
+      charts_with_code.every((a) =>
+        matchSystemAccount(default_account_code, { ...a, parent_name: a.parent?.name }).ok,
+      );
     const account_code =
       existing && existing.account_code
         ? undefined
