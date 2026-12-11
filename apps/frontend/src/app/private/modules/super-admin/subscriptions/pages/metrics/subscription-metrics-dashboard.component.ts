@@ -82,7 +82,7 @@ type PeriodPreset = 'last_30' | 'last_90' | 'last_365';
           [loading]="loading()"
         ></app-stats>
         <app-stats
-          title="Churn"
+          title="Churn (planes pagos)"
           [value]="churnFormatted()"
           [smallText]="churnSubLabel()"
           iconName="alert-triangle"
@@ -270,7 +270,11 @@ export class SubscriptionMetricsDashboardComponent implements AfterViewInit {
   readonly churnSubLabel = computed(() => {
     const m = this.metrics();
     if (!m) return undefined;
-    return `${m.churn.cancelled_count} canceladas / ${m.churn.active_at_start} activas`;
+    const paid = `${m.churn.cancelled_count} canceladas / ${m.churn.active_at_start} pagas`;
+    const all = m.churn.all;
+    return all
+      ? `${paid} · con pruebas y $0: ${all.rate_pct.toFixed(2)}%`
+      : paid;
   });
 
   readonly planBreakdown = computed(

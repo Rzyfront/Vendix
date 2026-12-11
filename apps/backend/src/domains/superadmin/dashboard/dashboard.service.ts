@@ -5,6 +5,7 @@ import {
   vendixUserWhere,
   withVendixUser,
 } from '@common/utils/vendix-user.util';
+import { PAID_SUBSCRIPTION_WHERE } from '../subscriptions/services/subscription-metrics.service';
 
 @Injectable()
 export class DashboardService {
@@ -167,18 +168,21 @@ export class DashboardService {
 
       this.prisma.store_subscriptions.count({
         where: {
+          ...PAID_SUBSCRIPTION_WHERE,
           state: 'cancelled',
           updated_at: { gte: currentMonthStart },
         },
       }),
       this.prisma.store_subscriptions.count({
         where: {
+          ...PAID_SUBSCRIPTION_WHERE,
           state: 'expired',
           updated_at: { gte: currentMonthStart },
         },
       }),
       this.prisma.store_subscriptions.count({
         where: {
+          ...PAID_SUBSCRIPTION_WHERE,
           state: { in: ['active', 'trial', 'grace_soft', 'grace_hard'] },
           created_at: { lt: currentMonthStart },
         },
@@ -265,6 +269,7 @@ export class DashboardService {
     const graceSubscriptions = graceSoftSubs + graceHardSubs;
     const suspendedSubscriptions = suspendedSubs + blockedSubs;
 
+    // Paid subscriptions only (OPS-37), same definition as the metrics page.
     const churnRate =
       activeAtMonthStart > 0
         ? Math.round(

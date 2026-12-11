@@ -72,6 +72,7 @@ export class SubscriptionMetricsController {
         rate_pct: churn.rate_pct,
         cancelled_count: churn.cancelled_count,
         active_at_start: churn.active_at_start,
+        all: churn.all,
       },
       arpu: {
         value: arpu.value.toString(),
