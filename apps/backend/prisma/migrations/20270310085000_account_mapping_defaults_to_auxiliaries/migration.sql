@@ -740,6 +740,7 @@ WITH key_default(mapping_key, code) AS (
     ('intercompany_transfer.shipped.receivable', '132005'),
     ('inventory.adjusted.inventory', '143505'),
     ('inventory.adjusted.shrinkage', '529505'),
+    ('inventory.adjusted.surplus', '429505'),
     ('inventory.initial_load.equity', '370505'),
     ('invoice.validated.accounts_receivable', '130505'),
     ('invoice.validated.ica_payable', '241205'),

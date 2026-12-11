@@ -290,6 +290,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '529505',
     description: 'Faltantes de Inventario',
   },
+  // r8 H15: a count surplus is other income (aprovechamiento), never a credit
+  // on the «Faltantes» expense.
+  'inventory.adjusted.surplus': {
+    code: '429505',
+    description: 'Sobrantes de Inventario (aprovechamientos)',
+  },
   // Fired prepared dishes already credited inventory at kitchen fire.
   // Cancellation waste only reclassifies that item's booked COGS.
   'order_item.prepared_waste.shrinkage': {

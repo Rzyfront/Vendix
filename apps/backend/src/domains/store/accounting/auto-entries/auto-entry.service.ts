@@ -7783,7 +7783,8 @@ export class AutoEntryService {
         ),
       ]);
     } else {
-      // Surplus: DR Inventory, CR Shrinkage
+      // Surplus: DR Inventory, CR other income (r8 H15: never a credit on the
+      // shrinkage expense); the initial load still credits equity.
       lines = await Promise.all([
         this.resolveAccountLine(
           data.organization_id,
@@ -7795,7 +7796,7 @@ export class AutoEntryService {
         ),
         this.resolveAccountLine(
           data.organization_id,
-          counter_key,
+          is_initial_load ? counter_key : 'inventory.adjusted.surplus',
           'Inventory Surplus',
           0,
           data.cost_amount,
