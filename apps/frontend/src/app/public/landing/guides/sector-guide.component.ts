@@ -28,6 +28,7 @@ const RELATED_GUIDES: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'cierre-de-caja', label: 'Cierre de caja diario' },
   { key: 'control-de-inventario', label: 'Control de inventario' },
   { key: 'elegir-software-pos', label: 'Cómo elegir un software POS' },
+  { key: 'evitar-robos-en-tu-negocio', label: 'Cómo evitar robos en tu negocio' },
 ];
 
 @Component({

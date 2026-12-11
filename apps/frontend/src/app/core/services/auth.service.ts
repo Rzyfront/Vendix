@@ -5,6 +5,7 @@ import { Observable, map, mergeMap } from 'rxjs';
 import { AuthFacade } from '../store/auth/auth.facade';
 import { TenantFacade } from '../store/tenant/tenant.facade';
 import { environment } from '../../../environments/environment';
+import { SignupAttributionPayload } from '../utils/signup-attribution';
 
 // Interfaces...
 export interface LoginDto {
@@ -73,6 +74,8 @@ export interface RegisterOwnerDto {
     billing_cycle?: 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'lifetime';
     source?: 'pricing' | 'trial';
   };
+  /** OPS-37: where the visit came from (channel derived by the backend). */
+  signup_attribution?: SignupAttributionPayload;
 }
 
 @Injectable({

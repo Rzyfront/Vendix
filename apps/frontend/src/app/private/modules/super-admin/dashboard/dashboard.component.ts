@@ -428,7 +428,7 @@ export class DashboardComponent implements OnInit {
         icon: 'credit-card',
         iconBgColor: 'bg-purple-100',
         iconColor: 'text-purple-600',
-        subtitle: `${data.pendingInvoices + data.overdueInvoices} pendientes &middot; ${data.churnRate}% churn`,
+        subtitle: `${data.pendingInvoices + data.overdueInvoices} pendientes &middot; ${data.churnRate}% churn (pagos)`,
       },
       {
         title: 'Organizaciones',

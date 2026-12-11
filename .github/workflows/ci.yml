@@ -869,6 +869,7 @@ jobs:
           --include='**/shared/directives/pull-to-refresh.directive.spec.ts'
           --include='**/reviews/review-summary.component.spec.ts'
           --include='**/products/utils/product.utils.spec.ts'
+          --include='**/core/utils/signup-attribution.spec.ts'
           --include='**/products/components/product-reservations/product-reservations.component.spec.ts'
           --include='**/products/utils/reserved-inventory-change.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts'

@@ -59,10 +59,11 @@ describe('PublicSeoService (VENDIX_LANDING)', () => {
       'https://vendix.online/guias/cierre-de-caja',
       'https://vendix.online/guias/control-de-inventario',
       'https://vendix.online/guias/elegir-software-pos',
+      'https://vendix.online/guias/evitar-robos-en-tu-negocio',
     ]);
     const document = new DOMParser().parseFromString(xml, 'application/xml');
     expect(document.documentElement.namespaceURI).toBe('http://www.sitemaps.org/schemas/sitemap/0.9');
-    expect(document.getElementsByTagName('loc').length).toBe(16);
+    expect(document.getElementsByTagName('loc').length).toBe(17);
     expect(document.getElementsByTagName('parsererror').length).toBe(0);
     expect(findMany).not.toHaveBeenCalled();
   });

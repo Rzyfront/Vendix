@@ -14,7 +14,10 @@ import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { CommonModule, DecimalPipe, DOCUMENT, ViewportScroller } from '@angular/common';
 import { DomSanitizer, type SafeResourceUrl } from '@angular/platform-browser';
 import { isPlatformBrowser } from '@angular/common';
-import { buildVendixStructuredData } from './vendix-landing-structured-data';
+import {
+  buildVendixStructuredData,
+  VENDIX_JSONLD_IN_SERVER_RENDER,
+} from './vendix-landing-structured-data';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { ModalComponent } from '../../../shared/components/modal/modal.component';
 import type { IconName } from '../../../shared/components/icon/icons.registry';
@@ -324,6 +327,7 @@ export class VendixLandingComponent implements OnInit {
 
   private readonly platformId = inject(PLATFORM_ID);
   private readonly isBrowser = isPlatformBrowser(this.platformId);
+  private readonly jsonLdInServerRender = inject(VENDIX_JSONLD_IN_SERVER_RENDER);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly document = inject(DOCUMENT);
   private destroyRef = inject(DestroyRef);
@@ -665,11 +669,13 @@ export class VendixLandingComponent implements OnInit {
   });
 
   /**
-   * JSON-LD de Vendix: solo en navegador (index.html/prerender sirven también a
-   * los storefronts de los tenants). Upsert de un único <script id>.
+   * JSON-LD de Vendix: en navegador y, solo en el prerender de la portada
+   * comercial, también en servidor (VENDIX_JSONLD_IN_SERVER_RENDER). El
+   * prerender neutro se sirve a los storefronts de los tenants y no lo lleva.
+   * Upsert de un único <script id>: el navegador reemplaza el del prerender.
    */
   private readonly structuredDataEffect = effect(() => {
-    if (!this.isBrowser) return;
+    if (!this.isBrowser && !this.jsonLdInServerRender) return;
     const prices = this.sellablePlans()
       .filter((p) => p.billing_cycle === 'monthly')
       .map((p) => Number(p.base_price))

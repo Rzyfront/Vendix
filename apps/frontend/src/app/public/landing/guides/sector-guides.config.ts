@@ -1,6 +1,6 @@
 import { environment } from '../../../../environments/environment';
 
-// Interruptor de vista previa: en desarrollo monta las siete guías y la sección de
+// Interruptor de vista previa: en desarrollo monta todas las guías y la sección de
 // la portada; en producción está apagado.
 export const SECTOR_GUIDES_ENABLED = environment.sectorGuidesEnabled;
 
@@ -13,6 +13,7 @@ export const SECTOR_GUIDE_KEYS: readonly string[] = [
   'control-de-inventario',
   'elegir-software-pos',
   'pasar-productos-excel-a-pos',
+  'evitar-robos-en-tu-negocio',
 ];
 
 /**
@@ -31,6 +32,8 @@ export const PUBLISHED_SECTOR_GUIDES: readonly string[] = [
   'cierre-de-caja',
   'control-de-inventario',
   'elegir-software-pos',
+  // Aprobada por Adel el 9-dic-2026 (frases de clientes de OPS-08 y búsquedas de OPS-09).
+  'evitar-robos-en-tu-negocio',
 ];
 
 /** Guías con ruta: todas en vista previa; solo las publicadas en producción. */

@@ -744,6 +744,10 @@ model organizations {
   mode                          organization_mode_enum            @default(production)
   is_partner                    Boolean                           @default(false)
   partner_settings              Json?
+  /// OPS-37: signup source captured at register-owner (channel derived
+  /// server-side + UTM/referrer host/landing path). NULL = no data (signups
+  /// before this column, mobile app, API).
+  signup_attribution            Json?
   partner_since                 DateTime?                         @db.Timestamp(6)
   has_consumed_trial            Boolean                           @default(false)
   trial_consumed_at             DateTime?                         @db.Timestamp(6)
