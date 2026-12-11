@@ -4118,6 +4118,7 @@ export class AutoEntryService {
       const bank_code = await this.resolveBankAccountChartCode(
         settlement.bank_account_id,
         organization_id,
+        store_id,
       );
       if (bank_code) return rawLine(bank_code);
       this.logger.warn(
@@ -4142,15 +4143,22 @@ export class AutoEntryService {
       if (code) {
         // S9 / D6: the method's account receives the money, so it must be an
         // active auxiliary of 11 Disponible; otherwise the mapping decides.
+        // r4 H5: checked in the PUC of the entry's accounting entity, like
+        // every entity override: a code that only exists in a sibling entity
+        // falls to the mapping instead of failing the whole entry.
         if (
-          matchesEntityRule(code, PAYMENT_METHOD_ACCOUNT_RULE) &&
-          (await this.accountCodeExistsForOrg(organization_id, code, true))
+          await this.isPostableForEntry(
+            organization_id,
+            code,
+            await this.entryAccountingEntityId(organization_id, store_id),
+            PAYMENT_METHOD_ACCOUNT_RULE,
+          )
         ) {
           return rawLine(code);
         }
         this.logger.warn(
           `El método de pago #${settlement.store_payment_method_id} declara la cuenta '${code}', ` +
-            `que no existe, está inactiva o es de agrupación en la organización #${organization_id}; ` +
+            `que no existe, está inactiva o es de agrupación en el plan de la entidad del asiento (organización #${organization_id}); ` +
             `se ignora y se resuelve por el medio de pago.`,
         );
       }
@@ -7485,6 +7493,7 @@ export class AutoEntryService {
       ? await this.resolveBankAccountChartCode(
           data.bank_account_id,
           data.organization_id,
+          data.store_id,
         )
       : null;
     if (data.bank_account_id && !bank_code) {
@@ -7538,28 +7547,51 @@ export class AutoEntryService {
    * Código PUC de la cuenta contable de un banco concreto
    * (`bank_accounts.chart_account_id`), o `null` si no tiene una que acepte
    * movimientos y esté activa. Lectura sin scope con el tenant explícito.
+   *
+   * r4 H5: la cuenta enlazada debe ser del plan de la entidad del asiento (o
+   * una fila heredada sin entidad); si es de una entidad hermana, el código no
+   * existiría donde se contabiliza y el asiento iría a la bandeja de fallos:
+   * se cae al mapeo del medio de pago, como cualquier cuenta de entidad.
    */
   private async resolveBankAccountChartCode(
     bank_account_id: number,
     organization_id: number,
+    store_id?: number | null,
   ): Promise<string | null> {
     const bank = await this.prisma.withoutScope().bank_accounts.findFirst({
       where: { id: bank_account_id, organization_id },
       select: {
         chart_account: {
-          select: { code: true, accepts_entries: true, is_active: true },
+          select: {
+            code: true,
+            accepts_entries: true,
+            is_active: true,
+            accounting_entity_id: true,
+          },
         },
       },
     });
     const chart = bank?.chart_account;
     // S9 / D6: only a cash/bank auxiliary (1105/1110/1120) is used; a link
     // saved before the rule existed falls to the payment-method mapping.
-    return chart?.code &&
-      chart.accepts_entries &&
-      chart.is_active &&
-      matchesEntityRule(chart.code, BANK_ACCOUNT_LEDGER_RULE)
-      ? chart.code
-      : null;
+    if (
+      !chart?.code ||
+      !chart.accepts_entries ||
+      !chart.is_active ||
+      !matchesEntityRule(chart.code, BANK_ACCOUNT_LEDGER_RULE)
+    ) {
+      return null;
+    }
+    if (chart.accounting_entity_id != null) {
+      const entry_entity = await this.entryAccountingEntityId(
+        organization_id,
+        store_id ?? undefined,
+      );
+      if (entry_entity && chart.accounting_entity_id !== entry_entity) {
+        return null;
+      }
+    }
+    return chart.code;
   }
 
   /**
@@ -7981,7 +8013,7 @@ export class AutoEntryService {
       data.payment_method_type === 'cash' ? 'service_deposit.cash' : 'service_deposit.bank';
     const where = this.serviceDepositTarget(data);
     const bank_code = data.bank_account_id
-      ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id)
+      ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id, data.store_id)
       : null;
     if (data.bank_account_id && !bank_code) {
       this.logger.warn(
@@ -8054,7 +8086,7 @@ export class AutoEntryService {
         : 'service_deposit.refund_bank';
     const where = this.serviceDepositTarget(data);
     const bank_code = data.bank_account_id
-      ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id)
+      ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id, data.store_id)
       : null;
     if (data.bank_account_id && !bank_code) {
       this.logger.warn(
