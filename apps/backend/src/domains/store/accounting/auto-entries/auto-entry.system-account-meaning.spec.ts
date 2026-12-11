@@ -139,7 +139,7 @@ function build(opts: {
       debit: Number(l.debit_amount),
       credit: Number(l.credit_amount),
     }));
-  return { tables, failures, post, postedCodes, service };
+  return { tables, failures, post, postedCodes, service, client };
 }
 
 const diversos = acc(4, '2895', 'Diversos', 'liability', 'credit');
@@ -229,6 +229,30 @@ describe('Significado de las cuentas del sistema al contabilizar (S4, P1 = B)', 
     });
     await t.post();
     expect(t.postedCodes()[0].code).toBe('289590');
+  });
+
+  it('r1 H4: si otro asiento crea la transitoria a la vez, la usa sin chocar ni dejar el asiento en la bandeja', async () => {
+    const t = build({ plan: [diversos, acc(10, '510568', 'Aportes ARP', 'expense', 'debit')] });
+    const chart = t.tables.chart_of_accounts;
+    const createMany = jest.fn(async ({ data, skipDuplicates }: Row) => {
+      // Otro asiento en curso insertó 289590 entre la lectura y la inserción:
+      // ON CONFLICT DO NOTHING no inserta y no aborta la transacción.
+      expect(skipDuplicates).toBe(true);
+      const [row] = data as Row[];
+      if (!chart.some((a) => a.code === row.code)) {
+        chart.push({ ...row, id: 7777 });
+      }
+      return { count: 0 };
+    });
+    (t.client.chart_of_accounts as Row).createMany = createMany;
+    (t.client.chart_of_accounts as Row).create = jest.fn(() => {
+      throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+    });
+    await t.post();
+    expect(t.postedCodes()[0]).toEqual({ code: '289590', debit: 400, credit: 0 });
+    expect(chart.filter((a) => a.code === '289590')).toHaveLength(1);
+    expect(t.tables.accounting_entry_lines[0].account_id).toBe(7777);
+    expect(t.failures.recordFailure).not.toHaveBeenCalled();
   });
 
   it('crea 2895 «Diversos» bajo 28 cuando falta, y la transitoria debajo', async () => {

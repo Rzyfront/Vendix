@@ -816,22 +816,26 @@ export class AccountMappingService {
       select: { id: true, level: true },
     });
     if (!parent) {
-      const created = await db.chart_of_accounts.create({
-        data: {
-          organization_id,
-          accounting_entity_id,
-          code: SUSPENSE_ACCOUNT.parent_code,
-          name: SUSPENSE_ACCOUNT.parent_name,
-          account_type: 'liability',
-          nature: 'credit',
-          parent_id: group.id,
-          level: (group_row?.level ?? 2) + 1,
-          is_active: true,
-          accepts_entries: false,
-        },
-        select: PLAN_ACCOUNT_SELECT,
+      parent = await this.insertChartAccountOnce(db, accounting_entity_id, {
+        organization_id,
+        accounting_entity_id,
+        code: SUSPENSE_ACCOUNT.parent_code,
+        name: SUSPENSE_ACCOUNT.parent_name,
+        account_type: 'liability',
+        nature: 'credit',
+        parent_id: group.id,
+        level: (group_row?.level ?? 2) + 1,
+        is_active: true,
+        accepts_entries: false,
       });
-      parent = toPlanAccountMap([created], accounting_entity_id).get(created.code)!;
+      // A concurrent writer may have created another 2895: same checks.
+      if (
+        !parent ||
+        parent.accepts_entries ||
+        !namesMatch([SUSPENSE_ACCOUNT.parent_name], parent.name)
+      ) {
+        return null;
+      }
     }
     const parent_row = await db.chart_of_accounts.findFirst({
       where: { id: parent.id },
@@ -839,27 +843,61 @@ export class AccountMappingService {
     });
     for (const code of [SUSPENSE_ACCOUNT.code, ...SUSPENSE_ACCOUNT.alternative_codes]) {
       if (liabilities.has(code)) continue; // Taken with another meaning.
-      const created = await db.chart_of_accounts.create({
-        data: {
-          organization_id,
-          accounting_entity_id,
-          code,
-          name: SUSPENSE_ACCOUNT.name,
-          account_type: 'liability',
-          nature: 'credit',
-          parent_id: parent.id,
-          level: (parent_row?.level ?? 3) + 1,
-          is_active: true,
-          accepts_entries: true,
-        },
-        select: PLAN_ACCOUNT_SELECT,
+      const created = await this.insertChartAccountOnce(db, accounting_entity_id, {
+        organization_id,
+        accounting_entity_id,
+        code,
+        name: SUSPENSE_ACCOUNT.name,
+        account_type: 'liability',
+        nature: 'credit',
+        parent_id: parent.id,
+        level: (parent_row?.level ?? 3) + 1,
+        is_active: true,
+        accepts_entries: true,
       });
+      // Ours or a concurrent one: it is used only if it is the suspense account.
+      if (!created || !matchMeaning(meaning, created).ok) continue;
       this.logger.warn(
-        `Created suspense account ${code} «${SUSPENSE_ACCOUNT.name}» for org=${organization_id} entity=${accounting_entity_id}`,
+        `Suspense account ${code} «${SUSPENSE_ACCOUNT.name}» ready for org=${organization_id} entity=${accounting_entity_id}`,
       );
-      return toPlanAccountMap([created], accounting_entity_id).get(code)!;
+      return created;
     }
     return null;
+  }
+
+  /**
+   * r1 H4 — creates a chart account unless it already exists and reads it
+   * back. Two entries in flight on a plan without the suspense account both
+   * try to create it: `createMany({ skipDuplicates })` is INSERT … ON CONFLICT
+   * DO NOTHING, which (unlike catching P2002) never aborts the caller's
+   * transaction; the second writer waits for the first and then reads its row.
+   */
+  private async insertChartAccountOnce(
+    db: any,
+    accounting_entity_id: number,
+    data: {
+      organization_id: number;
+      accounting_entity_id: number;
+      code: string;
+      name: string;
+      account_type: 'liability';
+      nature: 'credit';
+      parent_id: number;
+      level: number;
+      is_active: boolean;
+      accepts_entries: boolean;
+    },
+  ): Promise<PlanAccount | null> {
+    await db.chart_of_accounts.createMany({ data: [data], skipDuplicates: true });
+    const row = await db.chart_of_accounts.findFirst({
+      where: {
+        organization_id: data.organization_id,
+        accounting_entity_id: data.accounting_entity_id,
+        code: data.code,
+      },
+      select: PLAN_ACCOUNT_SELECT,
+    });
+    return row ? (toPlanAccountMap([row], accounting_entity_id).get(row.code) ?? null) : null;
   }
 
   /**
