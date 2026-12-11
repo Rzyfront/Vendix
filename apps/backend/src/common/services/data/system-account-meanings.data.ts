@@ -38,6 +38,12 @@ export interface SystemAccountMeaning {
   names: readonly string[];
   account_type: SystemAccountType;
   nature: 'debit' | 'credit';
+  /**
+   * Only for the «Otros/Otras» subaccounts (XX95…): accepted names of the
+   * PARENT. Decreto 2650 names them just «Otros» under «Diversos», so the
+   * meaning lives in the parent (review r1 H3).
+   */
+  parent_names?: readonly string[];
 }
 
 /**
@@ -96,11 +102,17 @@ function buildCatalog(): Record<string, SystemAccountMeaning> {
       // consistent build. Fail closed: the code simply has no meaning entry.
       continue;
     }
+    const parent = account.parent_code ? puc.get(account.parent_code) : undefined;
     catalog[code] = {
       code,
       names: [account.name, ...(SYNONYMS[code] ?? [])],
       account_type: account.account_type,
       nature: account.nature,
+      ...(parent &&
+        // Plain regex: buildCatalog runs at module load, before STOPWORDS.
+        /^otr[oa]s?( |$)/.test(normalizeAccountName(account.name)) && {
+          parent_names: [parent.name],
+        }),
     };
   }
   for (const code of SUSPENSE_ACCOUNT.alternative_codes) {
@@ -133,8 +145,13 @@ const STOPWORDS = new Set([
   'o', 'para', 'por', 'sobre', 'u', 'y',
 ]);
 
-/** Singular-ish stem so «pensiones» matches «pensión» and «ventas» «venta». */
+/**
+ * Singular-ish stem so «pensiones» matches «pensión» and «ventas» «venta».
+ * «otra(s)» folds into «otro»: the gender follows the noun (Otras cuentas,
+ * Otros deudores), not the meaning.
+ */
 function stem(word: string): string {
+  if (word === 'otra' || word === 'otras' || word === 'otros') return 'otro';
   if (word.length > 4 && word.endsWith('es')) return word.slice(0, -2);
   if (word.length > 3 && word.endsWith('s')) return word.slice(0, -1);
   return word;
@@ -165,6 +182,31 @@ export function namesMatch(names: readonly string[], text: string): boolean {
       )
     );
   });
+}
+
+function isOthersWord(word: string | undefined): boolean {
+  return word === 'otro';
+}
+
+/**
+ * r1 H3 — an «Otros/Otras» subaccount of an imported plan whose name carries
+ * no concept (2650: 519595 «Otros» under «Diversos», 138095 «Otras» under
+ * «Deudores varios»). It means the catalog entry only when its own name is
+ * «otros» (plus words of the Vendix name) AND its parent carries the Vendix
+ * parent name, under the same 4-digit account. Type and nature are still
+ * checked by `matchMeaning`.
+ */
+function othersSubaccountMatch(
+  meaning: SystemAccountMeaning,
+  account: MatchableAccount,
+): boolean {
+  if (!meaning.parent_names || !account.parent_name) return false;
+  if (!account.code.startsWith(meaning.code.slice(0, 4))) return false;
+  const words = significantWords(account.name);
+  const allowed = new Set(meaning.names.flatMap((n) => significantWords(n)));
+  if (!words.some(isOthersWord)) return false;
+  if (!words.every((w) => isOthersWord(w) || allowed.has(w))) return false;
+  return namesMatch(meaning.parent_names, account.parent_name);
 }
 
 export type MeaningMismatchReason =
@@ -223,7 +265,9 @@ export function matchMeaning(
   // type and nature above.
   if (acc.name != null) {
     const text = `${acc.name} ${acc.parent_name ?? ''}`;
-    if (!namesMatch(meaning.names, text)) return { ok: false, reason: 'name' };
+    if (!namesMatch(meaning.names, text) && !othersSubaccountMatch(meaning, acc)) {
+      return { ok: false, reason: 'name' };
+    }
   }
   return { ok: true };
 }

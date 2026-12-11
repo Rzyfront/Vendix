@@ -131,6 +131,54 @@ describe('matchSystemAccount (S2)', () => {
   });
 });
 
+/**
+ * Review r1 H3 — Decreto 2650 names the XX95 subaccounts just «Otros/Otras»
+ * under their parent: the system default must match there (no false red,
+ * no suspense account), and nothing else may.
+ */
+describe('matchSystemAccount — subcuentas «Otros» del 2650 (r1 H3)', () => {
+  const acc = (code: string, name: string, parent_name: string, extra: Record<string, unknown> = {}) => ({
+    code,
+    name,
+    parent_name,
+    account_type: code.startsWith('1') ? 'asset' : 'expense',
+    nature: 'debit',
+    is_active: true,
+    accepts_entries: true,
+    ...extra,
+  });
+
+  it.each([
+    ['519595', 'Otros', 'Diversos'],
+    ['529595', 'Otros', 'Diversos'],
+    ['138095', 'Otras', 'Deudores varios'],
+    ['136595', 'Otras', 'Cuentas por cobrar a trabajadores'],
+    ['510595', 'Otros', 'Gastos de personal'],
+    ['539595', 'Otros', 'Gastos diversos'],
+    ['519595', 'OTROS GASTOS', 'DIVERSOS'],
+  ])('%s «%s» bajo «%s» coincide', (code, name, parent) => {
+    expect(matchSystemAccount(code, acc(code, name, parent))).toEqual({ ok: true });
+  });
+
+  it('sigue fallando cerrado: otro padre, otro prefijo, otra palabra, otro tipo', () => {
+    // «Otros» bajo un padre con otro nombre.
+    expect(matchSystemAccount('519595', acc('519595', 'Otros', 'Gastos legales'))).toEqual({ ok: false, reason: 'name' });
+    // «Otros» sin padre cargado.
+    expect(matchSystemAccount('519595', { ...acc('519595', 'Otros', ''), parent_name: null })).toEqual({ ok: false, reason: 'name' });
+    // Una subcuenta con nombre propio bajo «Diversos» no es «otros».
+    expect(matchSystemAccount('519595', acc('519595', 'Otros elementos de aseo', 'Diversos'))).toEqual({ ok: false, reason: 'name' });
+    // Otro prefijo de 4 dígitos (5295 Diversos para el concepto de 5195).
+    expect(
+      findEquivalentAccount(SYSTEM_ACCOUNT_MEANINGS['519595'], [acc('529595', 'Otros', 'Diversos')]),
+    ).toBeNull();
+    // Mismo nombre y padre, pero otro tipo.
+    expect(matchSystemAccount('519595', acc('519595', 'Otros', 'Diversos', { account_type: 'revenue' }))).toEqual({ ok: false, reason: 'type' });
+    // Un concepto que no es «otros» no gana la regla.
+    expect(SYSTEM_ACCOUNT_MEANINGS['110505'].parent_names).toBeUndefined();
+    expect(matchSystemAccount('110505', acc('110505', 'Otros', 'Caja', { account_type: 'asset' }))).toEqual({ ok: false, reason: 'name' });
+  });
+});
+
 describe('findEquivalentAccount (D3)', () => {
   const eps = SYSTEM_ACCOUNT_MEANINGS['510568'];
   const row = (code: string, name: string) => ({
