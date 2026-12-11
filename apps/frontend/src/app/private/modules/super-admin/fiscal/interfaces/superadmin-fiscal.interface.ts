@@ -174,6 +174,19 @@ export interface AccountMapping {
   override_account_id?: number | null;
   description?: string;
   updated_at?: string;
+  /** Who chose the account: a person or the system (default/proposal). */
+  origin?: 'user' | 'system';
+  /** Decision of the backend resolver (same values as the store screen). */
+  account_status?:
+    | 'ok'
+    | 'equivalent'
+    | 'meaning_mismatch'
+    | 'missing'
+    | 'inactive'
+    | 'not_postable';
+  effective_account_code?: string | null;
+  effective_account_name?: string | null;
+  reason_text?: string | null;
 }
 
 // ─── Fiscal Periods ────────────────────────────────────────────────────────

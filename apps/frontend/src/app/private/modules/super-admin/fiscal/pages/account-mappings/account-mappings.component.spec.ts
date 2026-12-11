@@ -1,0 +1,78 @@
+import { TestBed } from '@angular/core/testing';
+import { provideZonelessChangeDetection } from '@angular/core';
+import { of } from 'rxjs';
+
+import { AccountMappingsComponent } from './account-mappings.component';
+import { AccountMapping } from '../../interfaces/superadmin-fiscal.interface';
+import { SuperadminFiscalService } from '../../services/superadmin-fiscal.service';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { ToastService } from '../../../../../../shared/components';
+
+/**
+ * Superadmin Mapeos: each row shows the state decided by the backend resolver,
+ * with the same texts as the store and organization screens.
+ */
+describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
+  const SUFFIX = 'Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).';
+  const list: AccountMapping[] = [
+    { id: '1', mapping_key: 'saas_revenue.revenue', account_code: '413595', account_id: 1, source: 'default', origin: 'system', account_status: 'ok' },
+    { id: '2', mapping_key: 'saas_refund.revenue', account_code: '417505', account_id: 2, source: 'partner', origin: 'user', account_status: 'ok', override_account_code: '417505', override_account_id: 2 },
+    { id: '3', mapping_key: 'saas_bad_debt.expense', account_code: '519999', account_id: 3, source: 'default', origin: 'system', account_status: 'equivalent', effective_account_code: '519998', effective_account_name: 'Deudas de dudoso recaudo' },
+    { id: '4', mapping_key: 'saas_revenue.cash_bank', account_code: '1110', account_id: 4, source: 'default', origin: 'system', account_status: 'not_postable' },
+    { id: '5', mapping_key: 'saas_revenue.partner_payable', account_code: '233525', account_id: 5, source: 'default', origin: 'system', account_status: 'meaning_mismatch', reason_text: 'En tu plan, 233525 es «Otros»: no corresponde a este concepto. Elige una subcuenta.' },
+  ];
+
+  function setup(dialogAnswer = true) {
+    const api = {
+      getAccountMappings: jasmine.createSpy('getAccountMappings').and.returnValue(of(list)),
+      resetMappingOverride: jasmine.createSpy('resetMappingOverride').and.returnValue(of(undefined)),
+      setMappingOverride: jasmine.createSpy('setMappingOverride').and.returnValue(of(undefined)),
+    };
+    const dialog = { confirm: jasmine.createSpy('confirm').and.resolveTo(dialogAnswer) };
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: SuperadminFiscalService, useValue: api },
+        { provide: DialogService, useValue: dialog },
+        { provide: ToastService, useValue: { success: jasmine.createSpy('success'), error: jasmine.createSpy('error') } },
+      ],
+    });
+    TestBed.overrideComponent(AccountMappingsComponent, { set: { template: '', imports: [] } });
+    const fixture = TestBed.createComponent(AccountMappingsComponent);
+    fixture.detectChanges();
+    return { fixture, component: fixture.componentInstance, api, dialog };
+  }
+
+  it('muestra los textos del motor para cada estado', () => {
+    const { component } = setup();
+    const texts = Object.fromEntries(component.rows().map((r) => [r.mapping_key, r.status_text]));
+    expect(texts['saas_revenue.revenue']).toBe('Cuenta del sistema');
+    expect(texts['saas_refund.revenue']).toBe('Elegida por ti');
+    expect(texts['saas_bad_debt.expense']).toBe('Usamos 519998 «Deudas de dudoso recaudo», equivalente a la cuenta del sistema');
+    expect(texts['saas_revenue.cash_bank']).toContain('subcuenta auxiliar que acepte movimientos');
+    expect(texts['saas_revenue.cash_bank']).toContain(SUFFIX);
+    expect(texts['saas_revenue.partner_payable']).toBe(
+      `En tu plan, 233525 es «Otros»: no corresponde a este concepto. Elige una subcuenta. ${SUFFIX}`,
+    );
+  });
+
+  it('«Volver a las cuentas del sistema» confirma y recarga la lista del servidor', async () => {
+    const { component, api, dialog } = setup();
+    component.openModal(list[1]);
+    await component.onReset();
+    expect(dialog.confirm).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ title: 'Volver a las cuentas del sistema' }),
+    );
+    expect(api.resetMappingOverride).toHaveBeenCalledOnceWith('saas_refund.revenue');
+    // Initial load + reload after resetting: the state is never assumed.
+    expect(api.getAccountMappings).toHaveBeenCalledTimes(2);
+  });
+
+  it('si no se confirma, no restablece nada', async () => {
+    const { component, api } = setup(false);
+    component.openModal(list[1]);
+    await component.onReset();
+    expect(api.resetMappingOverride).not.toHaveBeenCalled();
+    expect(api.getAccountMappings).toHaveBeenCalledTimes(1);
+  });
+});

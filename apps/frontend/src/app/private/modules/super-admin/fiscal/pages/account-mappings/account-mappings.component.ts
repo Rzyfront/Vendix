@@ -37,6 +37,8 @@ import { AccountSelectComponent } from '../../../../../../shared/components/acco
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { AccountMapping } from '../../interfaces/superadmin-fiscal.interface';
 import { SuperadminFiscalService } from '../../services/superadmin-fiscal.service';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { mappingStatusLine } from '../../../../store/accounting/components/shared/accounting-finder';
 
 const PREFIX_OPTIONS: SelectorOption[] = [
   { value: '', label: 'Todos los prefijos' },
@@ -181,7 +183,7 @@ interface MappingStats {
 
           @if (!loading() && mappings().length > 0) {
             <app-responsive-data-view
-              [data]="mappings()"
+              [data]="rows()"
               [columns]="columns"
               [cardConfig]="cardConfig"
               [actions]="actions"
@@ -245,7 +247,7 @@ interface MappingStats {
           <app-button
             variant="outline-danger"
             size="md"
-            label="Restablecer"
+            label="Volver a las cuentas del sistema"
             (clicked)="onReset()"
           />
         }
@@ -272,6 +274,7 @@ export class AccountMappingsComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly fb = inject(FormBuilder);
   private readonly toast = inject(ToastService);
+  private readonly dialog = inject(DialogService);
 
   readonly mappings = signal<AccountMapping[]>([]);
   readonly loading = signal<boolean>(false);
@@ -281,6 +284,18 @@ export class AccountMappingsComponent {
   readonly selectedMapping = signal<AccountMapping | null>(null);
 
   readonly prefixOptions: SelectorOption[] = PREFIX_OPTIONS;
+
+  /**
+   * Rows as shown: the state line is the backend resolver decision rendered by
+   * the shared helper (same D5 texts as the store and organization screens).
+   * It is never assumed `ok` after saving: the list is reloaded instead.
+   */
+  readonly rows = computed(() =>
+    this.mappings().map((m) => ({
+      ...m,
+      status_text: mappingStatusLine({ ...m, source: undefined })?.text ?? '',
+    })),
+  );
 
   readonly overrideSubtitle = computed(() => {
     const m = this.selectedMapping();
@@ -349,6 +364,11 @@ export class AccountMappingsComponent {
       },
       transform: (v: string) => v ?? 'default',
     },
+    {
+      key: 'status_text',
+      label: 'Estado',
+      priority: 2,
+    },
   ];
 
   readonly actions: TableAction[] = [
@@ -368,6 +388,7 @@ export class AccountMappingsComponent {
     detailKeys: [
       { key: 'account_code', label: 'Cuenta' },
       { key: 'source', label: 'Origen' },
+      { key: 'status_text', label: 'Estado' },
     ],
   };
 
@@ -459,9 +480,17 @@ export class AccountMappingsComponent {
       });
   }
 
-  onReset(): void {
+  async onReset(): Promise<void> {
     const m = this.selectedMapping();
     if (!m) return;
+    const confirmed = await this.dialog.confirm({
+      title: 'Volver a las cuentas del sistema',
+      message: `Esto borra la cuenta elegida para ${m.mapping_key} y deja la cuenta del sistema. Los asientos ya contabilizados no cambian. ¿Quieres continuar?`,
+      confirmText: 'Volver a la del sistema',
+      cancelText: 'Cancelar',
+      confirmVariant: 'danger',
+    });
+    if (!confirmed) return;
     this.saving.set(true);
     this.api
       .resetMappingOverride(m.mapping_key)
