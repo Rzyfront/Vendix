@@ -268,6 +268,7 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       findFirst: jest.fn().mockResolvedValue({ name: 'Proveedor', tax_id: '9' }),
     },
     chart_of_accounts: {
+      findMany: jest.fn(async (): Promise<any[]> => []),
       findFirst: jest.fn(async ({ where }: any) =>
         ({
           '2365': { code: '2365', name: 'Retención en la fuente', is_active: true, accepts_entries: false },
@@ -282,6 +283,7 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       ),
     },
   };
+  (mock_prisma as any).withoutScope = () => mock_prisma;
   const fiscalScope = {
     resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 5 }),
     // develop: getStats filtra por visibilidad de tienda según el fiscal_scope.
@@ -445,6 +447,70 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     it('si la auxiliar no existe en el plan de la entidad queda vacía (mapeo)', async () => {
       const data = await createWith({ applies_to: 'other' });
       expect(data.account_code).toBeNull();
+    });
+
+    /**
+     * S7 / r11 H1 — Como contador con plan importado (2650: 236520 =
+     * «Comisiones»), al crear un concepto de servicios sin cuenta no quiero
+     * que se guarde la cuenta del sistema por número: queda sin cuenta propia
+     * (usa el mapeo de retención) y el modal me lo dice.
+     */
+    const withCode236520 = async (name: string, run: () => Promise<void>) => {
+      const findFirst = mock_prisma.chart_of_accounts.findFirst;
+      const original = findFirst.getMockImplementation()!;
+      findFirst.mockImplementation(async (args: any) =>
+        args.where.code === '236520'
+          ? { code: '236520', name, is_active: true, accepts_entries: true }
+          : original(args),
+      );
+      try {
+        await run();
+      } finally {
+        findFirst.mockImplementation(original);
+      }
+    };
+
+    it('plan importado: 236520 «Comisiones» no se guarda y la respuesta trae el aviso', async () => {
+      await withCode236520('Comisiones', async () => {
+        const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
+        (mock_prisma.withholding_concepts as any).create = create;
+        conceptFindFirst.mockResolvedValueOnce(null);
+        const result: any = await inContext(() =>
+          service.createConcept({ code: 'RF-S', name: 'S', rate: 4, applies_to: 'service' } as any),
+        );
+        expect(create.mock.calls[0][0].data.account_code).toBeNull();
+        expect(result.account_notice).toContain('La cuenta del sistema 236520 no corresponde en tu plan');
+        expect(result.account_notice).toContain('«Comisiones»');
+        expect(result.account_notice).toContain('revisa Mapeos');
+      });
+    });
+
+    it('plan importado con una única equivalente de «Servicios» en 2365: guarda la equivalente y avisa', async () => {
+      await withCode236520('Comisiones', async () => {
+        mock_prisma.chart_of_accounts.findMany.mockResolvedValueOnce([
+          { code: '236520', name: 'Comisiones', is_active: true, accepts_entries: true },
+          { code: '236525', name: 'Servicios', is_active: true, accepts_entries: true },
+        ]);
+        const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
+        (mock_prisma.withholding_concepts as any).create = create;
+        conceptFindFirst.mockResolvedValueOnce(null);
+        const result: any = await inContext(() =>
+          service.createConcept({ code: 'RF-S2', name: 'S', rate: 4, applies_to: 'service' } as any),
+        );
+        expect(create.mock.calls[0][0].data.account_code).toBe('236525');
+        expect(result.account_notice).toContain('se usó 236525 «Servicios»');
+      });
+    });
+
+    it('plan de Vendix: guarda la auxiliar del sistema sin aviso', async () => {
+      const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      const result: any = await inContext(() =>
+        service.createConcept({ code: 'RF-H', name: 'H', rate: 4, applies_to: 'fees' } as any),
+      );
+      expect(create.mock.calls[0][0].data.account_code).toBe('236515');
+      expect(result.account_notice).toBeUndefined();
     });
 
     it('un concepto ReteICA sin cuenta no recibe una auxiliar de 2365', async () => {

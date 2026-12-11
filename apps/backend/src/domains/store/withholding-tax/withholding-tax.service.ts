@@ -31,10 +31,17 @@ import { deriveCounterpartyType } from './withholding-classification.util';
 import { scaleBreakdownToTotal } from 'src/common/interfaces/tax-breakdown.interface';
 import {
   assertEntityAccountCode,
+  matchesEntityRule,
   resolveEntityAccountCode,
   withholdingConceptAccountRule,
 } from '../accounting/shared/entity-account-code';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from 'src/common/services/data/default-account-mappings.data';
+import {
+  findEquivalentAccount,
+  matchSystemAccount,
+  meaningMismatchText,
+  SYSTEM_ACCOUNT_MEANINGS,
+} from 'src/common/services/data/system-account-meanings.data';
 
 @Injectable()
 export class WithholdingTaxService {
@@ -102,20 +109,36 @@ export class WithholdingTaxService {
     // arrendamientos 236530...), editable later. Left empty (→ mapping) when
     // that auxiliary is not usable in this entity's chart.
     const withholding_type = dto.withholding_type || 'retefuente';
+    let account_notice: string | undefined;
     if (!account_code && withholding_type === 'retefuente') {
       const default_code =
         RETEFUENTE_ACCOUNT_BY_APPLIES_TO[
           dto.applies_to as keyof typeof RETEFUENTE_ACCOUNT_BY_APPLIES_TO
         ];
-      account_code = await resolveEntityAccountCode(
+      const usable = await resolveEntityAccountCode(
         this.prisma,
         context.organization_id!,
         default_code,
         account_rule,
       );
+      // S7 / r11 H1 — the system code is a number: it is only stored when it
+      // means the concept in this plan (an imported 2650 plan names 236520
+      // «Comisiones»); else its single equivalent, else no account of its own
+      // (the concept posts through the withholding mapping, validated by the
+      // resolver) and the response says so.
+      if (usable) {
+        const decided = await this.systemWithholdingAccount(
+          context.organization_id!,
+          accounting_entity.id,
+          usable,
+          account_rule,
+        );
+        account_code = decided.code;
+        account_notice = decided.notice;
+      }
     }
 
-    return this.prisma.withholding_concepts.create({
+    const created = await this.prisma.withholding_concepts.create({
       data: {
         organization_id: context.organization_id,
         accounting_entity_id: accounting_entity.id,
@@ -130,6 +153,63 @@ export class WithholdingTaxService {
         is_active: dto.is_active ?? true,
       },
     });
+    return account_notice ? { ...created, account_notice } : created;
+  }
+
+  /**
+   * S7 — meaning check of a retefuente system default in the plan of the
+   * concept's accounting entity (legacy organization accounts included).
+   */
+  private async systemWithholdingAccount(
+    organization_id: number,
+    accounting_entity_id: number,
+    code: string,
+    rule: ReturnType<typeof withholdingConceptAccountRule>,
+  ): Promise<{ code: string | null; notice?: string }> {
+    const select = {
+      code: true,
+      name: true,
+      account_type: true,
+      nature: true,
+      is_active: true,
+      accepts_entries: true,
+      parent: { select: { name: true } },
+    } as const;
+    const scope = {
+      organization_id,
+      OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
+    };
+    const base = this.prisma.withoutScope();
+    const row = await base.chart_of_accounts.findFirst({
+      where: { ...scope, code },
+      select,
+      orderBy: { accounting_entity_id: 'desc' },
+    });
+    const account = row ? { ...row, parent_name: row.parent?.name ?? null } : null;
+    const match = matchSystemAccount(code, account);
+    if (match.ok) return { code };
+    const meaning = SYSTEM_ACCOUNT_MEANINGS[code];
+    const candidates = meaning
+      ? (
+          await base.chart_of_accounts.findMany({
+            where: { ...scope, code: { startsWith: meaning.code.slice(0, 4) } },
+            select,
+          })
+        ).map((a) => ({ ...a, parent_name: a.parent?.name ?? null }))
+      : [];
+    const equivalent = meaning
+      ? findEquivalentAccount(meaning, candidates, code)
+      : null;
+    if (equivalent && matchesEntityRule(equivalent.code, rule)) {
+      return {
+        code: equivalent.code,
+        notice: `La cuenta del sistema ${code} no corresponde en tu plan (${meaningMismatchText(match.reason, code, account)}); se usó ${equivalent.code} «${equivalent.name}», su equivalente.`,
+      };
+    }
+    return {
+      code: null,
+      notice: `La cuenta del sistema ${code} no corresponde en tu plan (${meaningMismatchText(match.reason, code, account)}); este concepto usará el mapeo de retención de su tipo (revisa Mapeos).`,
+    };
   }
 
   async updateConcept(id: number, dto: UpdateWithholdingConceptDto) {
