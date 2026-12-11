@@ -48,18 +48,23 @@ Account nature by class, common PUC codes used by Vendix and standard entries (i
 
 ## Mapping Ownership
 
-When defining a mapping key, keep these synchronized:
+- `DEFAULT_ACCOUNT_MAPPINGS` (`common/services/data/default-account-mappings.data.ts`) is the single source of the system default per key. The seed does NOT create mapping rows: an unmapped key resolves to its default in code.
+- `SYSTEM_ACCOUNT_MEANINGS` (`common/services/data/system-account-meanings.data.ts`) gives the meaning (PUC name, type, nature) of EVERY code the system chooses: defaults, industry presets, retefuente by `applies_to`, 236505 and the suspense account 289590. A new default or preset code must be in the Vendix PUC (`colombia-puc.data.ts`) so the catalog covers it (`system-account-meanings.data.spec.ts` fails otherwise).
+- `accounting_account_mappings.origin`: `'user'` (chosen by a person: respected, only structural checks) or `'system'` (default/proposal: must mean the concept in the store's plan).
+- Frontend labels/groups in the account mappings components must list the same keys.
 
-- `DEFAULT_ACCOUNT_MAPPINGS` in `account-mapping.service.ts`.
-- `MAPPING_DEFAULTS` in `default-account-mappings.seed.ts`.
-- `MAPPING_LABELS` / `GROUP_DEFINITIONS` in the frontend account mappings component.
+## System Account Meaning (resolver)
 
-Existing sources currently diverge, so always inspect all three before changing mapping logic.
+One rule (`account-mapping-resolver.ts`, `decideMappingAccount`) for posting, Mapeos, the wizard and readers:
+
+- A system code that does not mean the concept in the store's plan (another name, type or nature) uses its single equivalent under the same 4-digit account; with none, the line posts to **289590 «Partidas por Clasificar»** (liability, credit, under 2895 Diversos; created on demand, alternatives 289580/289570) and the tray/Mapeos/Contabilidad say which flow, which key, why and how to reclassify. No flow stays without its entry.
+- Never post silently to a foreign, grouping or inactive account. Never compare by code alone.
+- Entity overrides follow D6 type rules: product/variant 41/42 (no 4175), bank account 1105/1110/1120, payment method 11xx, fixed-asset category 15xx (no 1592/1597) for the asset cost, manual mapping same `account_type` as the key's default.
 
 ## Validation Checklist
 
 - Debits equal credits.
-- Account codes exist in `default-puc.seed.ts` and `chart_of_accounts`.
+- Account codes exist in `chart_of_accounts` and mean what the concept expects (`SYSTEM_ACCOUNT_MEANINGS`).
 - Fiscal period is open for `entry_date`.
 - No negative debit or credit lines.
 - At least one debit and one credit line remain after filtering zero lines.
