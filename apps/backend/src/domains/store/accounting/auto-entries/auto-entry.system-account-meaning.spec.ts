@@ -205,6 +205,49 @@ describe('Significado de las cuentas del sistema al contabilizar (S4, P1 = B)', 
     );
   });
 
+  /**
+   * r8 H11 — Como contador, si un asiento lleva dos líneas de la misma clave a
+   * Partidas por Clasificar, quiero un aviso con el total, no el monto de la
+   * última línea, para reclasificar el importe correcto.
+   */
+  it('r8 H11: dos líneas de la misma clave a la transitoria dejan un aviso con el total', async () => {
+    const t = build({ plan: [diversos, acc(10, '510568', 'Aportes ARP', 'expense', 'debit')] });
+    const resolve = (t.service as any).resolveAccountLine.bind(t.service);
+    await t.service.createAutoEntry({
+      source_type: 'payment.received',
+      source_id: 56,
+      organization_id: ORG,
+      store_id: STORE,
+      entry_date: ENTRY_DATE,
+      description: 'Dos líneas',
+      lines: [
+        await resolve(ORG, KEY, 'Línea A', 400, 0, STORE),
+        await resolve(ORG, KEY, 'Línea B', 300, 0, STORE),
+        await resolve(ORG, 'payroll.approved.health_payable', 'Contrapartida', 0, 700, STORE),
+      ],
+    });
+    const notices = t.failures.recordSkip.mock.calls
+      .map((c: any[]) => c[0])
+      .filter((n: any) => n.cause === 'DETECTED_ACCOUNT_SUSPENSE');
+    expect(notices).toHaveLength(1);
+    expect(notices[0].detail).toContain('Los 700.00 (débito)');
+    expect(notices[0].detail).toContain('«Línea A», «Línea B»');
+  });
+
+  it('r8 H11: el aviso de equivalente es por entidad contable', async () => {
+    const t = build({
+      plan: [
+        diversos,
+        acc(10, '510568', 'Aportes ARP', 'expense', 'debit'),
+        acc(11, '510569', 'Aportes a EPS', 'expense', 'debit'),
+      ],
+    });
+    await t.post();
+    expect(t.failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({ cause: 'DETECTED_DEFAULT_EQUIVALENT', source_id: ENTITY }),
+    );
+  });
+
   it('la cuenta elegida por el usuario se respeta aunque su nombre difiera', async () => {
     const t = build({
       plan: [diversos, acc(10, '510568', 'Aportes ARP', 'expense', 'debit')],

@@ -2241,6 +2241,17 @@ export class AutoEntryService {
     const account_notices: Parameters<
       AccountingEntryFailureService['recordSkip']
     >[0][] = [];
+    const suspense_groups = new Map<
+      string,
+      {
+        concept: string;
+        reason_text: string;
+        suspense: { code: string; name: string };
+        debit: number;
+        credit: number;
+        descriptions: string[];
+      }
+    >();
     for (let i = 0; i < valid_lines.length; i++) {
       const line = valid_lines[i];
       const account = account_map.get(line.account_code) ?? null;
@@ -2267,12 +2278,13 @@ export class AutoEntryService {
         if (decision.status === 'equivalent' && decision.account) {
           account_map.set(decision.account.code, decision.account);
           valid_lines[i] = { ...line, account_code: decision.account.code };
-          // One informative row per key (source_id 0): deduplicated.
+          // One informative row per key and accounting entity (r8 H11: the
+          // equivalent depends on the entity's plan): deduplicated.
           account_notices.push({
             organization_id,
             store_id,
             source_type: `${line.mapping.key}.equivalent`.slice(0, 50),
-            source_id: 0,
+            source_id: accounting_entity.id,
             cause: 'DETECTED_DEFAULT_EQUIVALENT',
             detail:
               `«${mappingConceptLabel(line.mapping.key)}» (clave ${line.mapping.key}): ` +
@@ -2302,25 +2314,45 @@ export class AutoEntryService {
         const detail =
           `Asiento ${source_type} #${source_id ?? '?'} · ${concept}: ${reason_text}. ` +
           `No se pudo crear la cuenta transitoria «Partidas por Clasificar» en este plan ` +
-          `(falta la cuenta 28 Otros pasivos); elige la subcuenta correcta en Mapeos y reintenta.`;
+          `(no tiene la clase 2 Pasivo como agrupación); elige la subcuenta correcta en Mapeos y reintenta.`;
         this.logger.error(detail);
         throw new Error(detail);
       }
       account_map.set(suspense.code, suspense);
       valid_lines[i] = { ...line, account_code: suspense.code };
-      const amount = Number(line.debit_amount) || Number(line.credit_amount);
+      // r8 H11: several lines of one key in the same entry (one per product,
+      // per tax rate…) share one notice row (same source_type/source_id):
+      // their amounts are summed so the notice says the whole amount to move.
+      const notice_type = `${line.mapping?.key ?? source_type}.suspense`.slice(0, 50);
+      const group = suspense_groups.get(notice_type) ?? {
+        concept,
+        reason_text,
+        suspense,
+        debit: 0,
+        credit: 0,
+        descriptions: [] as string[],
+      };
+      group.debit += Number(line.debit_amount) || 0;
+      group.credit += Number(line.credit_amount) || 0;
+      const label = line.description ?? '';
+      if (!group.descriptions.includes(label)) group.descriptions.push(label);
+      suspense_groups.set(notice_type, group);
+    }
+    for (const [notice_type, g] of suspense_groups) {
+      const net = Math.abs(g.debit - g.credit);
+      const side = g.debit >= g.credit ? 'débito' : 'crédito';
       account_notices.push({
         organization_id,
         store_id,
-        source_type: `${line.mapping?.key ?? source_type}.suspense`.slice(0, 50),
+        source_type: notice_type,
         source_id,
         cause: 'DETECTED_ACCOUNT_SUSPENSE',
         detail:
-          `Asiento ${source_type} #${source_id ?? '?'} · ${concept}: ${reason_text}. ` +
-          `Los ${amount.toFixed(2)} de «${line.description ?? ''}» se registraron en ` +
-          `${suspense.code} «${suspense.name}». Para reclasificar: elige la subcuenta correcta ` +
+          `Asiento ${source_type} #${source_id ?? '?'} · ${g.concept}: ${g.reason_text}. ` +
+          `Los ${net.toFixed(2)} (${side}) de «${g.descriptions.join('», «')}» se registraron en ` +
+          `${g.suspense.code} «${g.suspense.name}». Para reclasificar: elige la subcuenta correcta ` +
           `en Contabilidad → Configuración → Mapeos (los siguientes asientos ya la usarán) y ` +
-          `traslada este saldo con un asiento manual de ${suspense.code} a esa cuenta.`,
+          `traslada este saldo con un asiento manual de ${g.suspense.code} a esa cuenta.`,
       });
     }
 
