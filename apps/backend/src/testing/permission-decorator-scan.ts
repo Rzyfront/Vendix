@@ -12,6 +12,16 @@ import * as ts from 'typescript';
  * computed (e.g. `Array.from(new Set(Object.values(MAP)))`) the scan falls back
  * to requiring the module that exports it and reading the runtime value.
  * Anything still unresolvable is reported in `unresolved`, never dropped.
+ *
+ * Every other use of `Permissions`, `RequirePermissions` or `PERMISSIONS_KEY`
+ * (an aliased import such as `Permissions as Perm`, `ns.Permissions(...)`
+ * through `import * as ns`, `SetMetadata(PERMISSIONS_KEY, ...)`,
+ * `applyDecorators(Permissions(...))`, `@Permissions()` with no arguments) is
+ * also reported in `unresolved`: the scan cannot see which permission it
+ * requires. The decorator definition, the guard and the metadata readers are
+ * the only exceptions (`METADATA_FILES`). Directories named `__fixtures__` are
+ * skipped. Permissions checked inside services (`permissions.includes(...)`)
+ * are out of reach of this scan.
  */
 export interface PermissionUse {
   name: string;
@@ -25,6 +35,15 @@ export interface PermissionScan {
 }
 
 const DECORATOR_NAMES = new Set(['Permissions', 'RequirePermissions']);
+const WATCHED_NAMES = new Set([...DECORATOR_NAMES, 'PERMISSIONS_KEY']);
+/** Files (relative to `src/`) that define or read the permissions metadata. */
+const METADATA_FILES = new Set([
+  'domains/auth/decorators/permissions.decorator.ts',
+  'domains/auth/guards/permissions.guard.ts',
+  'testing/controller-permissions.ts',
+  // Vexi/Vex API catalog: reads the same metadata to advertise each endpoint.
+  'ai-engine/tools/bridge/api-catalog.service.ts',
+]);
 
 class Unresolved extends Error {}
 
@@ -41,8 +60,9 @@ export function scanPermissionDecorators(srcRoot: string): PermissionScan {
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
       const full = join(dir, entry);
-      if (statSync(full).isDirectory()) walk(full);
-      else if (
+      if (statSync(full).isDirectory()) {
+        if (entry !== '__fixtures__') walk(full);
+      } else if (
         full.endsWith('.ts') &&
         !full.endsWith('.spec.ts') &&
         !full.endsWith('.d.ts')
@@ -250,20 +270,66 @@ export function scanPermissionDecorators(srcRoot: string): PermissionScan {
 
   const uses: PermissionUse[] = [];
   const unresolved: string[] = [];
+  /** `@Permissions(...)` / `@RequirePermissions(...)` with a direct identifier. */
+  const isDirectDecorator = (call: ts.CallExpression): boolean =>
+    ts.isDecorator(call.parent) &&
+    ts.isIdentifier(call.expression) &&
+    DECORATOR_NAMES.has(call.expression.text);
+  /** Identifier positions that neither require nor hide a permission. */
+  const isNeutralIdentifier = (id: ts.Identifier): boolean => {
+    const parent = id.parent;
+    // `import { Permissions }` / `{ RequirePermissions as Permissions }` are
+    // supported; an alias to another local name is not.
+    if (ts.isImportSpecifier(parent))
+      return (
+        DECORATOR_NAMES.has(parent.name.text) ||
+        parent.name.text === 'PERMISSIONS_KEY'
+      );
+    if (ts.isExportSpecifier(parent)) return true;
+    // `const Permissions = ...`, `function Permissions()`: a definition.
+    if (
+      (ts.isVariableDeclaration(parent) ||
+        ts.isFunctionDeclaration(parent) ||
+        ts.isClassDeclaration(parent) ||
+        ts.isInterfaceDeclaration(parent) ||
+        ts.isTypeAliasDeclaration(parent) ||
+        ts.isEnumDeclaration(parent) ||
+        ts.isPropertyAssignment(parent) ||
+        ts.isPropertyDeclaration(parent) ||
+        ts.isMethodDeclaration(parent) ||
+        ts.isParameter(parent)) &&
+      parent.name === id
+    )
+      return true;
+    // Any other position (`ns.Permissions`, an argument such as
+    // `SetMetadata(PERMISSIONS_KEY, ...)`, a call outside a decorator) hides
+    // which permission is required.
+    return (
+      ts.isCallExpression(parent) &&
+      parent.expression === id &&
+      isDirectDecorator(parent)
+    );
+  };
+
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
-    if (!/@(Require)?Permissions\(/.test(text)) continue;
+    if (!/\b(?:(?:Require)?Permissions|PERMISSIONS_KEY)\b/.test(text)) continue;
+    const rel = relative(srcRoot, file);
     const sf = parse(file);
+    const at = (node: ts.Node) =>
+      `${rel}:${sf.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
+    const reported = new Set<ts.Node>();
+    const report = (node: ts.Node, why: string) => {
+      if (reported.has(node)) return;
+      reported.add(node);
+      unresolved.push(`${at(node)} ${node.getText(sf)} (${why})`);
+    };
     const visit = (node: ts.Node) => {
-      if (
-        ts.isDecorator(node) &&
-        ts.isCallExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) &&
-        DECORATOR_NAMES.has(node.expression.expression.text)
-      ) {
-        const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
-        const where = `${relative(srcRoot, file)}:${line}`;
-        for (const arg of node.expression.arguments) {
+      if (ts.isCallExpression(node) && isDirectDecorator(node)) {
+        const where = at(node.parent);
+        if (node.arguments.length === 0)
+          report(node, '@Permissions sin argumentos');
+        for (const arg of node.arguments) {
           try {
             const names = ts.isSpreadElement(arg)
               ? evaluate(arg.expression, file)
@@ -274,6 +340,23 @@ export function scanPermissionDecorators(srcRoot: string): PermissionScan {
             unresolved.push(`${where} ${arg.getText(sf)}`);
           }
         }
+      } else if (
+        ts.isIdentifier(node) &&
+        WATCHED_NAMES.has(node.text) &&
+        !METADATA_FILES.has(rel) &&
+        !isNeutralIdentifier(node)
+      ) {
+        // Report the whole enclosing call/import so the message shows the form.
+        let shown: ts.Node = node;
+        while (
+          shown.parent &&
+          (ts.isPropertyAccessExpression(shown.parent) ||
+            ts.isCallExpression(shown.parent) ||
+            ts.isImportSpecifier(shown.parent) ||
+            ts.isDecorator(shown.parent))
+        )
+          shown = shown.parent;
+        report(shown, 'forma no soportada');
       }
       ts.forEachChild(node, visit);
     };
