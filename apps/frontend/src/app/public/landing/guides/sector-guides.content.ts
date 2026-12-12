@@ -445,6 +445,62 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       'Existencias mínimas definidas para los productos clave.',
     ],
   },
+  'del-cuaderno-al-sistema': {
+    title: 'Del cuaderno al sistema: cómo empezar sin enredarte',
+    description:
+      'Pasa las ventas y el inventario de tu cuaderno a un sistema por partes: qué cargar primero, cómo vender el primer día y cómo cerrar la caja.',
+    category: 'Comercios y tiendas',
+    intro:
+      'El cuaderno funciona mientras el negocio es pequeño y tú estás siempre ahí. El problema aparece cuando quieres saber cuánto vendiste en el mes, qué producto se acaba o por qué la plata no cuadra: hay que sumar a mano y confiar en la letra de otros. Pasar a un sistema no es cambiar todo de un día para otro. Se hace por partes, y el cuaderno puede seguir a tu lado mientras te acostumbras.',
+    sections: [
+      {
+        heading: 'Empieza solo con lo que más vendes',
+        paragraphs: [
+          'No tienes que cargar todo el negocio el primer día. Escoge los 20 o 30 productos que más vendes y regístralos con su nombre y su precio. El resto lo agregas a medida que se venda.',
+          'Si ya tienes una lista en Excel, la puedes subir de una vez. Mira la guía para pasar tus productos de Excel a un POS (/guias/pasar-productos-excel-a-pos).',
+        ],
+      },
+      {
+        heading: 'Haz tus primeras ventas en el sistema, con el cuaderno al lado',
+        paragraphs: [
+          'Durante una semana, registra las ventas en el sistema y sigue anotando en el cuaderno si eso te da tranquilidad. Al final de cada día compara los dos. Cuando veas que cuadran, el cuaderno deja de ser necesario.',
+        ],
+      },
+      {
+        heading: 'Cada persona con su usuario',
+        paragraphs: [
+          'Si alguien más atiende la caja, dale su propio usuario en vez de compartir el tuyo. Así sabes quién vendió qué, y cada uno solo ve lo que necesita para su trabajo.',
+        ],
+      },
+      {
+        heading: 'Cierra la caja todos los días',
+        paragraphs: [
+          'Al final del turno, el cierre de caja te muestra cuánto se vendió en efectivo y por otros medios, y cuánto efectivo debería haber. Cuentas la plata, la escribes y el sistema te dice si cuadra: ya no tienes que sumar el cuaderno. La guía de cierre de caja (/guias/cierre-de-caja) explica el paso a paso.',
+        ],
+      },
+      {
+        heading: 'Cuando ya vendas tranquilo, ordena el inventario',
+        paragraphs: [
+          'Con las ventas al día, el siguiente paso es contar las existencias de tus productos principales y registrarlas. Desde ahí, cada venta descuenta sola y puedes ver qué se está acabando antes de que se termine. Mira la guía de control de inventario (/guias/control-de-inventario).',
+        ],
+      },
+      {
+        heading: 'Así lo comprobamos en Vendix',
+        paragraphs: [
+          'El 11 de diciembre de 2026, en la tienda de demostración de Vendix y con datos de prueba, buscamos productos por nombre en el punto de venta, hicimos una venta para llevar y la cobramos con dos medios de pago, efectivo y datáfono. La venta quedó registrada con su recibo. En el cierre de caja, el resumen del turno mostró las ventas por cada medio de pago y el efectivo que debería haber antes de contarlo.',
+          'El 18 de noviembre de 2026, en la misma tienda de demostración, cada persona entró con su propio usuario y su rol, y un cajero abrió y cerró su turno contando el efectivo.',
+        ],
+      },
+    ],
+    checklist: [
+      'Los 20 o 30 productos que más vendes, con nombre y precio.',
+      'Quién va a cobrar y con qué usuario.',
+      'Qué medios de pago recibes: efectivo, datáfono o transferencia.',
+      'El efectivo con el que abres la caja.',
+      'Una hora fija para el cierre de caja.',
+      'El cuaderno a la mano durante la primera semana, para comparar.',
+    ],
+  },
   'pasar-productos-excel-a-pos': {
     title: 'Cómo pasar tus productos de Excel a un POS paso a paso',
     description:
