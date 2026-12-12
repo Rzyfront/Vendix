@@ -84,11 +84,17 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   // Lee y además DESCARGA: GET store/vex-fiscal-log/export (XLSX con el
   // nombre de cada usuario y los valores antes/después de cada acción fiscal).
   // No escribe. Confirmación de Rafael «Para decidir». (invoicing:read también
-  // descarga el PDF de UNA factura, store/invoicing/:id/pdf, y withholding:read
-  // UN certificado, withholding-tax/orders/:orderId/certificate/:fileId/download.)
+  // descarga el PDF de UNA factura, store/invoicing/:id/pdf, que genera y
+  // guarda el PDF la primera vez (S3 + invoices.pdf_url); no altera numeración,
+  // estado DIAN ni valores. withholding:read descarga UN certificado,
+  // withholding-tax/orders/:orderId/certificate/:fileId/download.)
   'store:accounting:reports:read',
   'store:accounts_receivable:read',
   'store:accounts_payable:read',
+  // Núcleo de Retenciones del rol, pero OJO: también abre GET
+  // store/withholding-tax/certificates/employee/:employeeId (Formulario 220 de
+  // cada empleado, con salario y deducciones por mes). Queda para que Rafael lo
+  // confirme («Para decidir»).
   'withholding:read',
   // NO exogenous:read ni organization:exogenous:read: la primera descarga de
   // reports/:id/download sube el archivo a S3 y guarda file_key, y
@@ -109,6 +115,9 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   //   `overdue` las cuotas vencidas (updateMany).
   // - payroll:read: descarga el desprendible PDF de cada persona
   //   (store/payroll/{items,settlements}/:id/payslip/pdf).
+  // - organization:payroll:employees:read: listEmployees devuelve la fila
+  //   completa de cada empleado de toda la organización (salario, cuenta
+  //   bancaria, documento), igual que store:payroll:employees:read.
   'store:payroll:settlements:read',
   'store:payroll:novelties:read',
   'store:payroll:settings:read',
@@ -117,11 +126,11 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   'organization:accounting:journal_entries:read',
   'organization:accounting:fiscal_periods:read',
   'organization:accounting:account_mappings:read',
-  'organization:accounts_receivable:read',
-  'organization:accounts_payable:read',
+  // NO organization:accounts_receivable:read ni organization:accounts_payable:read:
+  // el menú Cartera de organización exige `cartera_dashboard`, que el panel por
+  // defecto del rol no trae. «Para decidir».
   'organization:exogenous:config:read',
   'organization:taxes:ica:read',
-  'organization:payroll:employees:read',
   'organization:payroll:settlements:read',
   'organization:payroll:novelties:read',
 ];
@@ -5640,11 +5649,13 @@ export async function seedPermissionsAndRoles(
       // permisos-roles F2 (12-dic-2026): su panel por defecto
       // (role-panel-defaults.util.ts) muestra facturación, contabilidad,
       // cartera, retenciones, exógena, ICA y nómina, pero el rol no podía
-      // leer ninguna: cada pantalla respondía 403. Solo `:read` cuyos
-      // handlers no escriben. Sí descargan: PDF de una factura, un
-      // certificado de retención y la bitácora fiscal de Vex (XLSX); detalle
-      // en FISCAL_SUPERVISOR_READ_GAPS_F2. Nómina que escribe o descarga por
-      // persona, exógena y consolidación quedan «Para decidir».
+      // leer ninguna: cada pantalla respondía 403. Solo `:read` sin
+      // escrituras de dinero ni fiscales. Sí descargan: PDF de una factura
+      // (genera y guarda el PDF la primera vez; no altera numeración, estado
+      // DIAN ni valores), un certificado de retención y la bitácora fiscal de
+      // Vex (XLSX); detalle en FISCAL_SUPERVISOR_READ_GAPS_F2. Nómina por
+      // persona, exógena, consolidación y Cartera de organización quedan
+      // «Para decidir».
       FISCAL_SUPERVISOR_READ_GAPS_F2.includes(p.name),
   );
 
@@ -6261,8 +6272,8 @@ export async function seedPermissionsAndRoles(
     'store:lodging:folio:charge',
     // permisos-roles F2 (12-dic-2026): lecturas que el POS en modo
     // restaurante y su panel por defecto piden y que fallaban en silencio
-    // (menú activo sin secciones, filtros vacíos, sin adiciones, impuestos y
-    // promociones, KDS y reservas). Solo leer: abrir/cerrar turno de KDS,
+    // (menú activo sin secciones, filtros vacíos, sin adiciones, impuestos,
+    // promociones y KDS). Solo leer: abrir/cerrar turno de KDS,
     // cupones, listas de precios y crear/editar reservas quedan «Para decidir».
     ...WAITER_READ_GAPS_F2,
   ];

@@ -3,11 +3,16 @@
 -- defecto piden: la pantalla respondía 403 o quedaba vacía/«sin configurar».
 -- Solo lectura u operación sin dinero: nada de configuración, borrado,
 -- anulación, precio libre, reembolsos ni escritura de nómina o datos fiscales.
--- Descargas que SÍ quedan (solo leen, no escriben):
+-- Descargas que SÍ quedan:
 --   fiscal_supervisor · invoicing:read → GET store/invoicing/:id/pdf (una
---     factura) y store/invoicing/pdf-preview;
+--     factura: genera y guarda el PDF la primera vez, S3 + invoices.pdf_url;
+--     no altera numeración, estado DIAN ni valores) y
+--     store/invoicing/pdf-preview (no persiste);
 --   fiscal_supervisor · withholding:read → GET store/withholding-tax/orders/
---     :orderId/certificate/:fileId/download (un certificado);
+--     :orderId/certificate/:fileId/download (un certificado) y GET
+--     store/withholding-tax/certificates/employee/:employeeId (Formulario 220
+--     por empleado, con salario y deducciones). Confirmación de Rafael
+--     «Para decidir»;
 --   fiscal_supervisor · store:accounting:reports:read → GET
 --     store/vex-fiscal-log/export (XLSX de la bitácora fiscal de Vex con el
 --     usuario de cada acción). Confirmación de Rafael «Para decidir».
@@ -20,7 +25,11 @@
 --     (sus GET marcan cuotas vencidas como overdue), store:payroll:employees:read
 --     (recalcula la retención), exogenous:read y organization:exogenous:read
 --     (la primera descarga sube a S3 y guarda file_key; auxiliar con nómina por
---     empleado), reports:financial:read (export de consolidación sube a S3).
+--     empleado), reports:financial:read (export de consolidación sube a S3),
+--     organization:payroll:employees:read (salario, cuenta bancaria y documento
+--     de cada empleado de la organización), organization:accounts_receivable:read
+--     y organization:accounts_payable:read (su panel por defecto no muestra
+--     Cartera de organización).
 --   waiter: store:reservations:read (XLSX de hasta 10.000 reservas con
 --     teléfono y formularios con datos personales), reservations:create/update.
 --   supervisor: store:analytics:read (exportaciones XLSX masivas),
@@ -32,7 +41,7 @@
 --
 -- DATA IMPACT:
 --   Tables affected: role_permissions (solo INSERT).
---   Expected row changes: ≤68 inserts (cashier 2, supervisor 15, employee 8, waiter 8, receptionist 5, fiscal_supervisor 25, plant_manager 2, production_planner 2, production_operator 1).
+--   Expected row changes: ≤65 inserts (cashier 2, supervisor 15, employee 8, waiter 8, receptionist 5, fiscal_supervisor 22, plant_manager 2, production_planner 2, production_operator 1).
 --     Solo roles de sistema (organization_id NULL); son globales, cubren a
 --     todas las organizaciones. Si un rol o permiso no existe, el JOIN lo
 --     omite (no falla); si el rol ya lo tiene, ON CONFLICT lo salta.
@@ -103,11 +112,8 @@ FROM (VALUES
   ('fiscal_supervisor', 'organization:accounting:journal_entries:read'),
   ('fiscal_supervisor', 'organization:accounting:fiscal_periods:read'),
   ('fiscal_supervisor', 'organization:accounting:account_mappings:read'),
-  ('fiscal_supervisor', 'organization:accounts_receivable:read'),
-  ('fiscal_supervisor', 'organization:accounts_payable:read'),
   ('fiscal_supervisor', 'organization:exogenous:config:read'),
   ('fiscal_supervisor', 'organization:taxes:ica:read'),
-  ('fiscal_supervisor', 'organization:payroll:employees:read'),
   ('fiscal_supervisor', 'organization:payroll:settlements:read'),
   ('fiscal_supervisor', 'organization:payroll:novelties:read'),
   ('plant_manager', 'store:products:read'),

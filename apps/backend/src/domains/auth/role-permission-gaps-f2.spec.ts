@@ -80,11 +80,8 @@ const ADDED_F2: Record<string, string[]> = {
     'organization:accounting:journal_entries:read',
     'organization:accounting:fiscal_periods:read',
     'organization:accounting:account_mappings:read',
-    'organization:accounts_receivable:read',
-    'organization:accounts_payable:read',
     'organization:exogenous:config:read',
     'organization:taxes:ica:read',
-    'organization:payroll:employees:read',
     'organization:payroll:settlements:read',
     'organization:payroll:novelties:read',
   ],
@@ -152,6 +149,13 @@ const PENDING_DECISION: Record<string, string[]> = {
     'organization:exogenous:read',
     // consolidation/sessions/:id/export sube un archivo a S3 en cada llamada.
     'reports:financial:read',
+    // listEmployees devuelve la fila completa de cada empleado de toda la
+    // organización: salario, cuenta bancaria, documento (como store:payroll:employees:read).
+    'organization:payroll:employees:read',
+    // El menú Cartera de organización exige `cartera_dashboard`, que el panel
+    // por defecto del rol no trae.
+    'organization:accounts_receivable:read',
+    'organization:accounts_payable:read',
   ],
 };
 
@@ -275,7 +279,7 @@ const isReadOnlyVerb = (verb: string) => verb === 'GET' || verb === 'SSE';
  */
 const SIDE_EFFECT_EXCEPTIONS: Record<string, string> = {
   'invoicing:read GET store/invoicing/:id/pdf':
-    'PDF de UNA factura ya emitida; solo lee. El cajero lo tiene desde F1.',
+    'PDF de UNA factura ya emitida: genera y guarda el PDF la primera vez (S3 + invoices.pdf_url); no altera numeración, estado DIAN ni valores. El cajero lo tiene desde F1.',
   'invoicing:read GET store/invoicing/pdf-preview':
     'Vista previa del PDF de factura con datos de muestra; no persiste.',
   'invoicing:read GET v1/credit-notes/:id/pdf':
@@ -302,6 +306,10 @@ const SIDE_EFFECT_EXCEPTIONS: Record<string, string> = {
     'Calculadora de retención: devuelve el valor, no persiste.',
   'withholding:read POST store/withholding-tax/preview':
     'Retención del carrito del POS: solo calcula, no persiste.',
+  // withholding:read también abre GET store/withholding-tax/certificates/employee/
+  // :employeeId (Formulario 220 por empleado, con salario y deducciones). No
+  // figura aquí porque es un GET sin palabra clave (H10 no lo marca); queda
+  // declarado en el seed y en el PR para que Rafael lo confirme.
   'withholding:read GET store/withholding-tax/orders/:orderId/certificate/:fileId/download':
     'Descarga UN certificado de retención recibido de una orden; solo lee.',
   'store:accounting:reports:read GET store/vex-fiscal-log/export':
@@ -433,7 +441,7 @@ describe('permisos-roles F2 · matriz de permisos agregados por rol', () => {
       .sort();
 
     expect(pairs).toEqual(expected);
-    expect(pairs).toHaveLength(68);
+    expect(pairs).toHaveLength(65);
     expect(executable).toContain(`r."organization_id" IS NULL`);
     expect(executable).toContain('ON CONFLICT ("role_id", "permission_id") DO NOTHING');
     expect(executable).toContain(`SET LOCAL lock_timeout = '5s'`);
