@@ -626,6 +626,24 @@ export function isManualPaymentPending(
   });
 }
 
+/**
+ * Puerta común para ofrecer «Emitir factura electrónica» en el detalle de la
+ * orden: la tienda emite en producción, el rol puede escribir facturas
+ * (`invoicing:write`, el permiso de `POST store/invoicing/orders/:id/emit` y
+ * `financial-accounts/:id/emit`) y la alerta fiscal de la orden lo permite.
+ * permisos-roles F2: con solo `invoicing:read` (cajero, F1) el botón no se
+ * ofrece, porque el clic respondería 403.
+ */
+export function isInvoiceEmitGateOpen(gate: {
+  emissionLive: boolean;
+  canWriteInvoices: boolean;
+  fiscalAlertCode: string | null | undefined;
+}): boolean {
+  const code = gate.fiscalAlertCode;
+  const emitAllowed = !code || resolveFiscalAlert(code).allowEmitInvoiceCta;
+  return gate.emissionLive && gate.canWriteInvoices && emitAllowed;
+}
+
 /** Con división activa los importes quedan fijados (el backend responde 409 SPLIT_ACCOUNT_LOCKED al cambiarlos). */
 export function isOrderSplitLocked(
   order: { active_financial_split_id?: number | null } | null | undefined,
@@ -8548,16 +8566,12 @@ export class OrderDetailsPageComponent {
    * `POS_EXCLUSIVE_TAX_DOUBLE` o un código desconocido quema un consecutivo
    * con base inflada (C.9 CP-pos-exclusive-tax-double-charge).
    */
-  readonly canEmitInvoice = computed(() => {
-    const code = this.order()?.fiscal_alert_code;
-    const emitAllowed = !code || resolveFiscalAlert(code).allowEmitInvoiceCta;
-    return (
+  readonly canEmitInvoice = computed(
+    () =>
       !this.order()?.active_financial_split_id &&
       this.reinvoiceable() &&
-      this.electronicEmissionLive() &&
-      emitAllowed
-    );
-  });
+      this.emitGate(),
+  );
 
   /**
    * ¿Esta tienda está habilitada para emitir facturación electrónica EN
@@ -8757,11 +8771,23 @@ export class OrderDetailsPageComponent {
 
   /** ¿Puede ofrecerse emitir? Mismo criterio que `canEmitInvoice`, sin
    *  la parte de «orden sin división ni factura vigente». */
-  private readonly emitGate = computed(() => {
-    const code = this.order()?.fiscal_alert_code;
-    const emitAllowed = !code || resolveFiscalAlert(code).allowEmitInvoiceCta;
-    return this.electronicEmissionLive() && emitAllowed;
-  });
+  private readonly emitGate = computed(() =>
+    isInvoiceEmitGateOpen({
+      emissionLive: this.electronicEmissionLive(),
+      canWriteInvoices: this.canWriteInvoices(),
+      fiscalAlertCode: this.order()?.fiscal_alert_code,
+    }),
+  );
+
+  /**
+   * permisos-roles F2: emitir una factura desde el detalle pide
+   * `invoicing:write`. Leer el estado de emisión solo pide `invoicing:read`
+   * (el cajero lo tiene desde F1), así que sin esta condición el botón
+   * aparecía y el clic respondía 403.
+   */
+  readonly canWriteInvoices = computed(() =>
+    this.hasNamedPermission('invoicing:write'),
+  );
 
   private cardEmitMode(
     key: string,

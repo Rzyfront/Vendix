@@ -59,6 +59,11 @@ export class AccountingFlowsComponent {
   readonly total_disabled_flows = signal(0);
   readonly total_entries_today = signal(0);
   readonly recent_entries = signal<any[]>([]);
+  /**
+   * permisos-roles F2: a 403 on `GET /store/settings` is a missing
+   * `store:settings:read`, not "every flow is active". Never paint fake data.
+   */
+  readonly loadError = signal<'forbidden' | 'failed' | null>(null);
 
   constructor() {
     this.loadData();
@@ -66,6 +71,7 @@ export class AccountingFlowsComponent {
 
   async loadData(): Promise<void> {
     this.loading.set(true);
+    this.loadError.set(null);
 
     try {
       const res = await firstValueFrom(this.http.get<any>(`${environment.apiUrl}/store/settings`));
@@ -79,10 +85,13 @@ export class AccountingFlowsComponent {
       this.total_active_flows.set(built.filter((f) => f.enabled).length);
       this.total_disabled_flows.set(built.filter((f) => !f.enabled).length);
       this.loading.set(false);
-    } catch {
-      const built = FLOW_DEFINITIONS.map((def) => ({ ...def, enabled: true }));
-      this.flows.set(built);
-      this.total_active_flows.set(built.length);
+    } catch (err: unknown) {
+      this.flows.set([]);
+      this.total_active_flows.set(0);
+      this.total_disabled_flows.set(0);
+      this.loadError.set(
+        (err as { status?: number } | null)?.status === 403 ? 'forbidden' : 'failed',
+      );
       this.loading.set(false);
     }
 

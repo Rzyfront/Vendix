@@ -107,11 +107,13 @@ export class AccountsPayableController {
    * QUI-647 — fuerza el barrido de vencimientos que el cron corre a diario.
    *
    * Existe porque un cron sin disparador manual no se puede verificar ni operar:
-   * si un día no corre, la única salida sería esperar 24 horas. Reutiliza el
-   * permiso de lectura de CxP — no muta nada, solo emite notificaciones.
+   * si un día no corre, la única salida sería esperar 24 horas. No muta nada,
+   * solo emite notificaciones, pero barre los pagos programados de TODAS las
+   * tiendas: pide `store:accounts_payable:schedule` (quien programa pagos) y no
+   * el de lectura, que también tiene el supervisor fiscal (permisos-roles F2).
    */
   @Post('sweep-due')
-  @Permissions('store:accounts_payable:read')
+  @Permissions('store:accounts_payable:schedule')
   async sweepDue() {
     await this.due_notifications_job.sweepDueSchedules();
     return this.response_service.success(
