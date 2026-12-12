@@ -15,7 +15,7 @@ import { DianGateReason } from '../../state/selectors/invoicing.selectors';
     <app-modal
       [(isOpen)]="isOpen"
       (cancel)="onCancel()"
-      title="Configuración DIAN requerida"
+      [title]="title()"
       size="md"
     >
       <div class="p-4 md:p-6 space-y-4">
@@ -29,19 +29,25 @@ import { DianGateReason } from '../../state/selectors/invoicing.selectors';
             <p class="text-sm text-text-primary leading-relaxed">
               {{ message() }}
             </p>
-            <p class="text-xs text-text-secondary mt-2">
-              Ve a la configuración DIAN para completar los datos antes de emitir facturas electrónicas.
-            </p>
+            @if (!isPermissionIssue()) {
+              <p class="text-xs text-text-secondary mt-2">
+                Ve a la configuración DIAN para completar los datos antes de emitir facturas electrónicas.
+              </p>
+            }
           </div>
         </div>
       </div>
 
       <div slot="footer" class="flex gap-3 justify-end w-full">
-        <app-button variant="ghost" (clicked)="onCancel()">Cancelar</app-button>
-        <app-button variant="primary" (clicked)="goToConfig()">
-          <app-icon slot="icon" name="arrow-right" [size]="14"></app-icon>
-          Ir a configuración
-        </app-button>
+        @if (isPermissionIssue()) {
+          <app-button variant="primary" (clicked)="onCancel()">Entendido</app-button>
+        } @else {
+          <app-button variant="ghost" (clicked)="onCancel()">Cancelar</app-button>
+          <app-button variant="primary" (clicked)="goToConfig()">
+            <app-icon slot="icon" name="arrow-right" [size]="14"></app-icon>
+            Ir a configuración
+          </app-button>
+        }
       </div>
     </app-modal>
   `,
@@ -52,8 +58,26 @@ export class InvoicingNotConfiguredComponent {
   readonly isOpen = model.required<boolean>();
   readonly reason = input<DianGateReason>('missing');
 
+  /**
+   * Permiso faltante: no es un problema de configuración. Ni el título ni el
+   * botón deben mandar a «Configuración DIAN», que ese usuario tampoco puede abrir.
+   */
+  readonly isPermissionIssue = computed(
+    () => this.reason() === 'no_permission',
+  );
+
+  readonly title = computed(() =>
+    this.isPermissionIssue()
+      ? 'Permiso requerido'
+      : 'Configuración DIAN requerida',
+  );
+
   readonly message = computed<string>(() => {
     switch (this.reason()) {
+      case 'no_permission':
+        // Los permisos del front se leen al iniciar sesión: si ya se lo
+        // asignaron con la sesión abierta, hay que volver a entrar.
+        return 'Tu rol no tiene permiso para facturar electrónicamente. Pídele al administrador que te lo asigne. Si ya te lo asignó, cierra sesión y vuelve a entrar.';
       // El motivo `not_enabled` sale de `enablement_status !== 'enabled'`; el
       // selector no mira el ambiente. Decir «en producción» mandaba a buscar
       // un problema de ambiente donde lo que falta es terminar la habilitación
