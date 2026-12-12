@@ -40,17 +40,21 @@ export const SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   'store:kitchen_fire:read',
   'store:kds_sessions:read',
   'store:menus:read',
-  'store:settings:read',
+  // NO store:settings:read: también abre los métodos de pago, el listado de
+  // pagos y las cuentas bancarias de la tienda. «Para decidir» (Rafael).
   'store:business_hours:read',
 ];
 
 export const EMPLOYEE_OPERATION_GAPS_F2: readonly string[] = [
-  'store:settings:read',
+  // NO store:settings:read: también abre los métodos de pago, el listado de
+  // pagos y las cuentas bancarias de la tienda. «Para decidir» (Rafael).
   'store:inventory:stock_levels:read',
   'store:promotions:read',
   'store:product_options:read',
   'store:wallets:read',
-  'store:customers:create',
+  // NO store:customers:create: también abre la carga masiva y la importación
+  // con IA de clientes (customers/bulk/*, bulk-import/customers/*,
+  // customers/ai-import/*). Separarlas exige un permiso nuevo. «Para decidir».
   'store:reservations:create',
   'store:reservations:queue:read',
 ];
@@ -81,21 +85,23 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   'store:accounting:chart_of_accounts:read',
   'store:accounting:fiscal_periods:read',
   'store:accounting:account_mappings:read',
-  // Lee y además DESCARGA: GET store/vex-fiscal-log/export (XLSX con el
-  // nombre de cada usuario y los valores antes/después de cada acción fiscal).
-  // No escribe. Confirmación de Rafael «Para decidir». (invoicing:read también
-  // descarga el PDF de UNA factura, store/invoicing/:id/pdf, que genera y
-  // guarda el PDF la primera vez (S3 + invoices.pdf_url); no altera numeración,
-  // estado DIAN ni valores. withholding:read descarga UN certificado,
-  // withholding-tax/orders/:orderId/certificate/:fileId/download.)
-  'store:accounting:reports:read',
+  // invoicing:read también descarga el PDF de UNA factura,
+  // store/invoicing/:id/pdf, que genera y guarda el PDF la primera vez (S3 +
+  // invoices.pdf_url); no altera numeración, estado DIAN ni valores.
+  // NO store:accounting:reports:read: también exporta la bitácora fiscal de
+  // Vex (GET store/vex-fiscal-log/export, XLSX con el usuario y los valores
+  // antes/después de cada acción). Sin él el rol tampoco ve los reportes
+  // contables (balance de prueba, balance general, estado de resultados,
+  // libros mayor/auxiliar, documentos sin contabilizar, conciliación de
+  // inventario). «Para decidir» (Rafael).
   'store:accounts_receivable:read',
+  // POST accounts-payable/sweep-due (barre todas las tiendas) ya no va con
+  // este permiso sino con store:accounts_payable:schedule, que el rol no tiene.
   'store:accounts_payable:read',
-  // Núcleo de Retenciones del rol, pero OJO: también abre GET
+  // NO withholding:read: también abre GET
   // store/withholding-tax/certificates/employee/:employeeId (Formulario 220 de
-  // cada empleado, con salario y deducciones por mes). Queda para que Rafael lo
-  // confirme («Para decidir»).
-  'withholding:read',
+  // cada empleado, con salario y deducciones por mes). Sin él el rol no abre
+  // Retenciones de la tienda. «Para decidir» (Rafael).
   // NO exogenous:read ni organization:exogenous:read: la primera descarga de
   // reports/:id/download sube el archivo a S3 y guarda file_key, y
   // auxiliary/:year/download trae la hoja de nómina por empleado.
@@ -5650,12 +5656,12 @@ export async function seedPermissionsAndRoles(
       // (role-panel-defaults.util.ts) muestra facturación, contabilidad,
       // cartera, retenciones, exógena, ICA y nómina, pero el rol no podía
       // leer ninguna: cada pantalla respondía 403. Solo `:read` sin
-      // escrituras de dinero ni fiscales. Sí descargan: PDF de una factura
+      // escrituras de dinero ni fiscales. Sí descarga el PDF de una factura
       // (genera y guarda el PDF la primera vez; no altera numeración, estado
-      // DIAN ni valores), un certificado de retención y la bitácora fiscal de
-      // Vex (XLSX); detalle en FISCAL_SUPERVISOR_READ_GAPS_F2. Nómina por
-      // persona, exógena, consolidación y Cartera de organización quedan
-      // «Para decidir».
+      // DIAN ni valores); detalle en FISCAL_SUPERVISOR_READ_GAPS_F2. Nómina por
+      // persona, retenciones de la tienda (Formulario 220), reportes contables
+      // con la bitácora de Vex, exógena, consolidación y Cartera de
+      // organización quedan «Para decidir».
       FISCAL_SUPERVISOR_READ_GAPS_F2.includes(p.name),
   );
 
@@ -5848,10 +5854,10 @@ export async function seedPermissionsAndRoles(
       // permisos-roles F2 (12-dic-2026): lectura de lo que su panel por
       // defecto le muestra y supervisa (clientes,
       // planillas, separados, cotizaciones, opciones de producto, mesas, KDS,
-      // menús, configuración de la tienda y horarios). Sin esto cada pantalla
-      // respondía 403. NO store:pos:access (incluye reembolsos) ni
-      // store:price-tiers:read (sin apply_pricing_tier rompe el cobro):
-      // «Para decidir».
+      // menús y horarios). Sin esto cada pantalla respondía 403. NO
+      // store:pos:access (incluye reembolsos), store:price-tiers:read (sin
+      // apply_pricing_tier rompe el cobro) ni store:settings:read (abre pagos
+      // y cuentas bancarias): «Para decidir».
       SUPERVISOR_READ_GAPS_F2.includes(p.name),
   );
 
@@ -5907,11 +5913,12 @@ export async function seedPermissionsAndRoles(
       p.name === 'store:crm_pipeline:read' ||
       p.name === 'store:crm_pipeline:manage' ||
       // permisos-roles F2 (12-dic-2026): lo que su panel por defecto usa y el
-      // cajero ya tiene: configuración de la tienda (formato de moneda en
-      // todas las pantallas), stock, promociones, opciones de producto,
-      // saldo de billetera, crear clientes y reservas, y la cola de reservas.
-      // NO store:pos:access (incluye reembolsos) ni confirmar/entregar
-      // remisiones (mueven inventario): «Para decidir».
+      // cajero ya tiene: stock, promociones, opciones de producto, saldo de
+      // billetera, crear reservas y la cola de reservas.
+      // NO store:pos:access (incluye reembolsos), confirmar/entregar
+      // remisiones (mueven inventario), store:customers:create (abre la carga
+      // masiva y la importación con IA de clientes) ni store:settings:read
+      // (abre pagos y cuentas bancarias): «Para decidir».
       EMPLOYEE_OPERATION_GAPS_F2.includes(p.name),
   );
 
