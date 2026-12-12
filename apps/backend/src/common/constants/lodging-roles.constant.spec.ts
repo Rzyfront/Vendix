@@ -19,6 +19,8 @@ describe('Hotel default roles (H0.5)', () => {
     it('Recepcionista carries every permission of the front-desk workflow', () => {
       expect([...LODGING_ROLE_PERMISSIONS[RECEPTIONIST_ROLE]].sort()).toEqual(
         [
+          'store:brands:read',
+          'store:categories:read',
           'store:customers:create',
           'store:customers:read',
           'store:customers:update',
@@ -39,10 +41,13 @@ describe('Hotel default roles (H0.5)', () => {
           'store:payment_requests:manage',
           'store:payment_requests:read',
           'store:pos:access',
+          'store:product_options:read',
           'store:products:read',
           'store:products:read:one',
           'store:products:read:slug',
           'store:products:read:store',
+          'store:promotions:read',
+          'store:taxes:read',
         ],
       );
     });

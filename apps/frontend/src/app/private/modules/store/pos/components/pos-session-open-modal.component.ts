@@ -77,8 +77,18 @@ import { extractApiErrorMessage } from '../../../../../core/utils/api-error-hand
                   </option>
                 }
               </select>
-              @if (registers().length === 0) {
-                <p class="so-empty">
+              @if (loadError() === 'forbidden') {
+                <p class="so-empty" data-testid="so-registers-forbidden">
+                  Tu rol no tiene permiso para ver las cajas registradoras.
+                  Pídele al administrador que te lo asigne.
+                </p>
+              } @else if (loadError() === 'failed') {
+                <p class="so-empty" data-testid="so-registers-failed">
+                  No se pudieron cargar las cajas registradoras. Intenta de
+                  nuevo.
+                </p>
+              } @else if (!loading() && registers().length === 0) {
+                <p class="so-empty" data-testid="so-registers-empty">
                   No hay cajas registradoras disponibles. Crea una desde
                   Configuración.
                 </p>
@@ -271,6 +281,8 @@ export class PosSessionOpenModalComponent {
   readonly registers = signal<CashRegister[]>([]);
   readonly loading = signal(false);
   readonly submitting = signal(false);
+  /** Why the register list could not load: honest copy instead of "no registers". */
+  readonly loadError = signal<'forbidden' | 'failed' | null>(null);
 
   form: FormGroup;
 
@@ -293,6 +305,7 @@ export class PosSessionOpenModalComponent {
 
   loadRegisters() {
     this.loading.set(true);
+    this.loadError.set(null);
     this.cashRegisterService.getCashRegisters().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (registers) => {
         const active = registers.filter((r) => r.is_active);
@@ -303,8 +316,16 @@ export class PosSessionOpenModalComponent {
           this.onRegisterSelected();
         }
       },
-      error: () => {
+      error: (err: { status?: number } | null) => {
         this.loading.set(false);
+        this.registers.set([]);
+        // A 403 is a missing `store:cash_registers:read`, not "no registers":
+        // say so instead of inviting the user to create one in Configuración.
+        if (err?.status === 403) {
+          this.loadError.set('forbidden');
+          return;
+        }
+        this.loadError.set('failed');
         this.toastService.error('Error al cargar las cajas registradoras');
       },
     });
