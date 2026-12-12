@@ -287,10 +287,17 @@ jobs:
       - name: Generar Prisma Client
         working-directory: apps/backend
         run: npx prisma generate
+      # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
+      # pasos de Jest): con el cliente Prisma generado, el typecheck por
+      # archivo de ts-jest pasaba los ~4 GB de heap por defecto en CADA spec
+      # de esta lista, incluso solo (medido: pico 4,2 GB y OOM; aislado:
+      # 0,2-0,5 GB y menos de 3 s). Los tipos de los specs siguen cubiertos
+      # por buildcheck:types en "Backend Build".
       - name: Jest — specs de guardia (lista fija)
         working-directory: apps/backend
         run: >-
-          npx jest --ci --runInBand --runTestsByPath
+          npx jest --ci --runInBand --config jest.isolated.config.js
+          --runTestsByPath
           src/common/workflows/contract/workflow-contract.parity.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
