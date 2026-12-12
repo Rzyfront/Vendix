@@ -48,6 +48,15 @@ export const LODGING_ROLE_PERMISSIONS: Readonly<
     'store:products:read:one',
     'store:products:read:store',
     'store:products:read:slug',
+    // permisos-roles F2 (12-dic-2026): lecturas que el POS pide al cobrar
+    // cargos extra y que fallaban en silencio (filtros de categoría y marca,
+    // adiciones, impuestos y promociones automáticas). Solo leer: cupones y
+    // listas de precios quedan «Para decidir».
+    'store:categories:read',
+    'store:brands:read',
+    'store:product_options:read',
+    'store:taxes:read',
+    'store:promotions:read',
   ],
   // Housekeeping: sees rooms and updates their cleaning status. No money.
   [HOUSEKEEPER_ROLE]: [
