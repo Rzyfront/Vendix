@@ -8,6 +8,12 @@ export interface SectorGuide {
     paragraphs: readonly string[];
   }>;
   readonly checklist: readonly string[];
+  /** Video corto del canal de Vendix que muestra el flujo (id de YouTube). */
+  readonly video?: {
+    readonly youtubeId: string;
+    readonly title: string;
+    readonly caption: string;
+  };
 }
 
 export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
@@ -73,6 +79,12 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       'Cambio o cancelación con su motivo y resultado esperado.',
       'Entorno autorizado y procedimiento de limpieza.',
     ],
+    video: {
+      youtubeId: 'Lf6BYGBBdEY',
+      title: 'Sistema POS para restaurante: mesa, cocina y cierre en 1 minuto',
+      caption:
+        'Grabado en la tienda de demostración de Vendix con datos de prueba: abrir la mesa, enviar el pedido a cocina, marcarlo listo y cerrar la mesa.',
+    },
   },
   'ventas-mayoristas-al-detal': {
     title:
@@ -235,6 +247,12 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       'Tarjeta y transferencias revisadas contra datáfono y banco.',
       'Informe de cierre impreso o archivado.',
     ],
+    video: {
+      youtubeId: 'B-XvE96AnVs',
+      title: 'Cómo cobrar en el POS con propina y pago mixto (efectivo + datáfono)',
+      caption:
+        'Grabado en la tienda de demostración de Vendix con datos de prueba: cobrar con varios medios de pago y revisar el resumen de la caja antes de cerrarla.',
+    },
   },
   'control-de-inventario': {
     title: 'Control de inventario: cómo llevarlo en tu negocio',

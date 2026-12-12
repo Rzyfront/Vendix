@@ -47,6 +47,29 @@
         }
       </section>
     }
+    @if (article.video; as video) {
+      <section class="guide-video" aria-labelledby="guide-video-title">
+        <h2 id="guide-video-title">Míralo en video</h2>
+        <a
+          class="guide-video-link"
+          [href]="'https://www.youtube.com/watch?v=' + video.youtubeId"
+          target="_blank"
+          rel="noopener"
+          data-testid="guide-video-link"
+        >
+          <img
+            [src]="'https://i.ytimg.com/vi/' + video.youtubeId + '/hqdefault.jpg'"
+            alt=""
+            width="480"
+            height="360"
+            loading="lazy"
+            decoding="async"
+          />
+          <span>{{ video.title }} <span class="guide-video-note">(abre YouTube)</span></span>
+        </a>
+        <p>{{ video.caption }}</p>
+      </section>
+    }
     <section id="preparar" class="guide-checklist">
       <h2>Lista para tu demostración</h2>
       <p>
