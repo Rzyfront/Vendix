@@ -91,7 +91,6 @@ const ADDED_F2: Record<string, string[]> = {
   production_operator: ['store:products:read'],
 };
 
-
 const MIGRATION = resolve(
   __dirname,
   '../../../prisma/migrations/20270313090000_role_permission_gaps_f2/migration.sql',

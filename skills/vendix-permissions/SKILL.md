@@ -108,7 +108,7 @@ How production really runs (`.github/workflows/deploy-backend-ec2.yml`): `prisma
 
 - between the API switch and the end of the seeds there is a window where the endpoint answers 403;
 - `seed-production.ts` logs a failing seed and keeps going (exit 1 only at the end, with the new API already live), so grants can be missing silently;
-- DB changes go through versioned migrations (global rule §6.5): traceable in `_prisma_migrations`, reproducible in local/staging DBs that only migrate.
+- DB changes go through versioned migrations (`CLAUDE.md`, «Base de datos (inviolable)»): traceable in `_prisma_migrations`, reproducible in local/staging DBs that only migrate.
 
 Rules for the migration (copy `20270313090000_role_permission_gaps_f2`, load `vendix-prisma-migrations` first):
 
@@ -127,7 +127,14 @@ Add or extend a spec (pattern: `apps/backend/src/domains/auth/role-permission-ga
 - the permission is used by a real `@Permissions`;
 - the migration grants exactly the same `(role, permission)` pairs as the seed, only to `organization_id IS NULL`, only with `INSERT … ON CONFLICT DO NOTHING`, with `lock_timeout` and `DATA IMPACT`.
 
-Then run it plus the guard, one at a time: `npm run buildcheck:test -- src/domains/auth/<spec>.spec.ts` and `src/domains/auth/permission-role-coverage.guard.spec.ts`.
+Then run it plus the guard, one at a time, from the repo root:
+
+```bash
+npm run test:path -w apps/backend -- --config jest.isolated.config.js src/domains/auth/<spec>.spec.ts
+npm run test:path -w apps/backend -- --config jest.isolated.config.js src/domains/auth/permission-role-coverage.guard.spec.ts
+```
+
+Always with `jest.isolated.config.js`: both specs import the real seed and the Prisma client, and ts-jest type-checking them exhausts the heap (`buildcheck:test` and plain `test:path` die with `Reached heap limit`); types stay covered by `buildcheck:types` in the Backend Build job.
 
 ### e. A «read» that writes or exports is not a read
 
@@ -184,7 +191,14 @@ docker exec vendix_backend npm run db:seed
 1. a used permission has no seed row and is not in `NOT_IN_SEED_ALLOWLIST`;
 2. no base role other than super_admin/owner/admin holds it and it is neither in `PENDING_DECISION` nor in `NO_BASE_ROLE_ALLOWLIST`;
 3. an allowlist entry is no longer needed (the debt only shrinks) or lacks `since`/`reason`;
-4. a decorator argument cannot be resolved.
+4. a decorator argument cannot be resolved, or `Permissions`/`RequirePermissions`/`PERMISSIONS_KEY` is used in a form the scan cannot read (`enum`, `import * as C`, templates with `${}`, conditionals, `import { Permissions as Other }`, `SetMetadata(PERMISSIONS_KEY, …)`, `applyDecorators(Permissions(…))`, `@Permissions()` with no arguments). Only the decorator definition, the guard and the metadata readers (`METADATA_FILES` in the scanner) are exempt.
+
+What it does NOT catch:
+
+- If `manager` (or any other base role) receives the permission, for example through its prefix filter, rule 2 passes even when cashier, waiter or employee lack it. The decision for those roles is covered by checklist step a and the matrix spec (step d), not by the guard.
+- Permissions checked inside services (`permissions.includes(...)`, e.g. `tier-snapshot.util.ts`, `overbooking-permission.ts`) are not decorators: the guard does not see them. Seed, grant and pin them by hand following the same checklist.
+
+The scanner itself is pinned by `src/testing/permission-decorator-scan.spec.ts` (fixtures in `src/testing/__fixtures__/permission-scan/`, skipped by the real-tree scan). Both run in **Backend Guard Specs**.
 
 The allowlists are the debt snapshot of 2026-12-12 (permisos F3). Fix the cause (seed + migration + spec) instead of adding entries.
 

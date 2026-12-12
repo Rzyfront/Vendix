@@ -111,7 +111,7 @@ const R = {
   PLATFORM_CRM:
     'Vendix Platform: solo super_admin y el rol «Comercial Vendix» de la org plataforma (platform-crm-role.seed.ts); no es rol base.',
   SUPPLIER_WRITES_ORG_ADMIN:
-    'Escritura de proveedores de tienda movida a ORG_ADMIN: el filtro del manager la excluye a propósito (seed, managerPermissions).',
+    'Escritura de proveedores de tienda movida a ORG_ADMIN: el filtro del manager la excluye a propósito (seed, managerPermissions). Hueco de front: el gerente en alcance STORE ve los botones (suppliers.component.ts:177-179) y recibe 403.',
   STORE_USERS_OWNER_ADMIN:
     'Gestión de usuarios de tienda exclusiva de owner/admin por decisión de negocio: el manager no administra usuarios (seed, managerPermissions).',
   CRM_CAMPAIGNS_SPEND_MONEY:

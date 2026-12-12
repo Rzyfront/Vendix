@@ -17,8 +17,13 @@ import {
  *
  * Como desarrollador que agrega o cambia un `@Permissions('x')`, quiero que CI
  * me frene si el permiso no está en el seed o si ningún rol base lo recibe sin
- * una decisión escrita, para que ninguna pantalla que el panel muestra responda
- * 403 (o un falso «no configurado») a cajeros, empleados o supervisores.
+ * una decisión escrita, para que ningún permiso quede solo en manos de
+ * super_admin/owner/admin sin que alguien lo haya decidido.
+ *
+ * Límite: si `manager` (u otro rol base) recibe el permiso, por ejemplo por su
+ * filtro de prefijo, este guard pasa aunque cajero, mesero o empleado no lo
+ * tengan. La decisión por rol la cubren el paso a del checklist y el spec que
+ * fija la matriz (patrón role-permission-gaps-f2.spec.ts), no este guard.
  *
  * Escanea estáticamente `src/**\/*.ts` (sin levantar Nest), corre el seed REAL
  * con el cliente falso y exige para cada permiso usado:
@@ -87,6 +92,7 @@ describe('guard de CI · cobertura de permisos por rol base (permisos F3)', () =
       unresolved,
       [
         "Usa un literal ('store:x:read') o una constante `const X = '...'` (o un array/objeto literal) declarada en el archivo o importada por ruta relativa.",
+        'No se soportan: `enum`, `import * as C` (`C.X` o `@C.Permissions`), plantillas con `${}`, condicionales, `import { Permissions as Otro }`, `SetMetadata(PERMISSIONS_KEY, …)`, `applyDecorators(Permissions(…))` ni `@Permissions()` sin argumentos.',
       ],
     );
   });
