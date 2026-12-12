@@ -8,6 +8,104 @@ import {
   RECEPTIONIST_ROLE,
 } from '../../src/common/constants/lodging-roles.constant';
 
+/**
+ * permisos-roles F2 (12-dic-2026): permisos de LECTURA u operación que cada
+ * rol base ya debía tener por su propósito y por los módulos que su panel por
+ * defecto le muestra (sin ellos la pantalla respondía 403 o quedaba vacía).
+ * Misma lista en la migración 20270313090000_role_permission_gaps_f2 y en
+ * `src/domains/auth/role-permission-gaps-f2.spec.ts`. El recepcionista lleva
+ * los suyos en LODGING_ROLE_PERMISSIONS.
+ */
+export const CASHIER_READ_GAPS_F2: readonly string[] = [
+  'store:quotations:read',
+  'store:quotations:read:one',
+];
+
+export const SUPERVISOR_READ_GAPS_F2: readonly string[] = [
+  'store:customers:read',
+  'store:analytics:read',
+  'store:dispatch_routes:read',
+  'store:dispatch_routes:read:one',
+  'store:layaway:read',
+  'store:quotations:read',
+  'store:quotations:read:one',
+  'store:product_options:read',
+  'store:tables:read',
+  'store:table_sessions:read',
+  'store:kds:read',
+  'store:menus:read',
+  'store:settings:read',
+  'store:business_hours:read',
+];
+
+export const EMPLOYEE_OPERATION_GAPS_F2: readonly string[] = [
+  'store:settings:read',
+  'store:inventory:stock_levels:read',
+  'store:promotions:read',
+  'store:product_options:read',
+  'store:wallets:read',
+  'store:customers:create',
+  'store:reservations:create',
+  'store:reservations:queue:read',
+];
+
+export const WAITER_READ_GAPS_F2: readonly string[] = [
+  'store:menus:read',
+  'store:kds:read',
+  'store:kds_sessions:read',
+  'store:categories:read',
+  'store:brands:read',
+  'store:product_options:read',
+  'store:taxes:read',
+  'store:promotions:read',
+  'store:reservations:read',
+];
+
+export const MANUFACTURING_READ_GAPS_F2 = {
+  plant_manager: ['store:products:read', 'store:inventory:locations:read'],
+  production_planner: ['store:products:read', 'store:inventory:locations:read'],
+  production_operator: ['store:products:read'],
+} as const;
+
+export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
+  // Tienda
+  'invoicing:read',
+  'store:accounting:journal_entries:read',
+  'store:accounting:chart_of_accounts:read',
+  'store:accounting:fiscal_periods:read',
+  'store:accounting:account_mappings:read',
+  'store:accounting:reports:read',
+  'store:accounts_receivable:read',
+  'store:accounts_payable:read',
+  'withholding:read',
+  'exogenous:read',
+  'store:exogenous:config:read',
+  'taxes:ica:read',
+  'store:payroll:read',
+  'store:payroll:employees:read',
+  'store:payroll:runs:read',
+  'store:payroll:settlements:read',
+  'store:payroll:novelties:read',
+  'store:payroll:advances:read',
+  'store:payroll:settings:read',
+  'payroll:read',
+  // Organización
+  'organization:accounting:chart_of_accounts:read',
+  'organization:accounting:journal_entries:read',
+  'organization:accounting:fiscal_periods:read',
+  'organization:accounting:account_mappings:read',
+  'reports:financial:read',
+  'organization:accounts_receivable:read',
+  'organization:accounts_payable:read',
+  'organization:exogenous:read',
+  'organization:exogenous:config:read',
+  'organization:taxes:ica:read',
+  'organization:payroll:employees:read',
+  'organization:payroll:runs:read',
+  'organization:payroll:settlements:read',
+  'organization:payroll:novelties:read',
+];
+
 export interface SeedPermissionsResult {
   permissionsCreated: number;
   rolesCreated: number;
@@ -5518,7 +5616,13 @@ export async function seedPermissionsAndRoles(
       p.name === 'organization:withholding:read' ||
       p.name === 'organization:payroll:read' ||
       p.name === 'organization:payroll:settings:read' ||
-      p.name === 'organization:payroll:reports:read',
+      p.name === 'organization:payroll:reports:read' ||
+      // permisos-roles F2 (12-dic-2026): su panel por defecto
+      // (role-panel-defaults.util.ts) muestra facturación, contabilidad,
+      // cartera, retenciones, exógena, ICA y nómina, pero el rol no podía
+      // leer ninguna: cada pantalla respondía 403. Solo lectura (`:read`);
+      // nada de escribir, exportar, anular, previsualizar ni presentar.
+      FISCAL_SUPERVISOR_READ_GAPS_F2.includes(p.name),
   );
 
   const fiscalSupervisorSync = await syncRolePermissions(
@@ -5706,7 +5810,15 @@ export async function seedPermissionsAndRoles(
       p.name.includes('store:customers:history:read') ||
       p.name.includes('store:email_templates:read') ||
       p.name.includes('store:reservations:write') ||
-      p.name.includes('store:settings:write'),
+      p.name.includes('store:settings:write') ||
+      // permisos-roles F2 (12-dic-2026): lectura de lo que su panel por
+      // defecto le muestra y supervisa (clientes, analítica de ventas,
+      // planillas, separados, cotizaciones, opciones de producto, mesas, KDS,
+      // menús, configuración de la tienda y horarios). Sin esto cada pantalla
+      // respondía 403. NO store:pos:access (incluye reembolsos) ni
+      // store:price-tiers:read (sin apply_pricing_tier rompe el cobro):
+      // «Para decidir».
+      SUPERVISOR_READ_GAPS_F2.includes(p.name),
   );
 
   const supervisorSync = await syncRolePermissions(
@@ -5759,7 +5871,14 @@ export async function seedPermissionsAndRoles(
       // Tareas y pipeline: solo las suyas (sin `crm_inbox:assign`).
       p.name === 'store:crm_tasks:manage' ||
       p.name === 'store:crm_pipeline:read' ||
-      p.name === 'store:crm_pipeline:manage',
+      p.name === 'store:crm_pipeline:manage' ||
+      // permisos-roles F2 (12-dic-2026): lo que su panel por defecto usa y el
+      // cajero ya tiene: configuración de la tienda (formato de moneda en
+      // todas las pantallas), stock, promociones, opciones de producto,
+      // saldo de billetera, crear clientes y reservas, y la cola de reservas.
+      // NO store:pos:access (incluye reembolsos) ni confirmar/entregar
+      // remisiones (mueven inventario): «Para decidir».
+      EMPLOYEE_OPERATION_GAPS_F2.includes(p.name),
   );
 
   const employeeSync = await syncRolePermissions(
@@ -5946,6 +6065,10 @@ export async function seedPermissionsAndRoles(
       p.name === 'store:wallets:read' ||
       // Disponibilidad de horarios al programar la entrega (ya tenía :create).
       p.name === 'store:scheduled_orders:read' ||
+      // permisos-roles F2 (12-dic-2026): su panel muestra «Cotizaciones» y el
+      // listado respondía 403. Solo leer: crear, editar y convertir llevan
+      // precios y quedan «Para decidir».
+      CASHIER_READ_GAPS_F2.includes(p.name) ||
       // NO store:layaway:create (r1 H2): LayawayService.create acepta
       // unit_price/discount_amount del cliente sin exigir
       // store:pos:price_override, y sin store:layaway:read el POS cae en una
@@ -6113,6 +6236,12 @@ export async function seedPermissionsAndRoles(
     'store:customers:read',
     // Hotelería (H3.6, D10) — "Cargo a habitación" al cerrar la mesa.
     'store:lodging:folio:charge',
+    // permisos-roles F2 (12-dic-2026): lecturas que el POS en modo
+    // restaurante y su panel por defecto piden y que fallaban en silencio
+    // (menú activo sin secciones, filtros vacíos, sin adiciones, impuestos y
+    // promociones, KDS y reservas). Solo leer: abrir/cerrar turno de KDS,
+    // cupones, listas de precios y crear/editar reservas quedan «Para decidir».
+    ...WAITER_READ_GAPS_F2,
   ];
 
   const waiterPermissions = allPermissions.filter((p) =>
@@ -6261,9 +6390,13 @@ export async function seedPermissionsAndRoles(
   > = [
     [
       plantManagerRole,
-      allPermissions
-        .filter((p) => p.name.startsWith('store:manufacturing:'))
-        .map((p) => p.name),
+      [
+        ...allPermissions
+          .filter((p) => p.name.startsWith('store:manufacturing:'))
+          .map((p) => p.name),
+        // permisos-roles F2: selector de productos de la fórmula y de bodegas.
+        ...MANUFACTURING_READ_GAPS_F2.plant_manager,
+      ],
     ],
     [
       productionPlannerRole,
@@ -6273,6 +6406,8 @@ export async function seedPermissionsAndRoles(
         'store:manufacturing:orders:create',
         'store:manufacturing:orders:update',
         'store:manufacturing:settings:read',
+        // permisos-roles F2: selector de productos de la fórmula y de bodegas.
+        ...MANUFACTURING_READ_GAPS_F2.production_planner,
       ],
     ],
     [
@@ -6281,6 +6416,8 @@ export async function seedPermissionsAndRoles(
         'store:manufacturing:formulas:read',
         'store:manufacturing:orders:read',
         'store:manufacturing:orders:update',
+        // permisos-roles F2: ver los productos de la fórmula que ejecuta.
+        ...MANUFACTURING_READ_GAPS_F2.production_operator,
       ],
     ],
   ];
