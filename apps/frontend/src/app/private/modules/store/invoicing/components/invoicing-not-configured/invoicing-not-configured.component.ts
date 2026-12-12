@@ -75,7 +75,9 @@ export class InvoicingNotConfiguredComponent {
   readonly message = computed<string>(() => {
     switch (this.reason()) {
       case 'no_permission':
-        return 'Tu rol no tiene permiso para facturar electrónicamente. Pídele al administrador que te lo asigne.';
+        // Los permisos del front se leen al iniciar sesión: si ya se lo
+        // asignaron con la sesión abierta, hay que volver a entrar.
+        return 'Tu rol no tiene permiso para facturar electrónicamente. Pídele al administrador que te lo asigne. Si ya te lo asignó, cierra sesión y vuelve a entrar.';
       // El motivo `not_enabled` sale de `enablement_status !== 'enabled'`; el
       // selector no mira el ambiente. Decir «en producción» mandaba a buscar
       // un problema de ambiente donde lo que falta es terminar la habilitación
