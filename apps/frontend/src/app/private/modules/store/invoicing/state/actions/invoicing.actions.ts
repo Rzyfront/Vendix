@@ -456,7 +456,7 @@ export const loadDianConfigsSuccess = createAction(
 );
 export const loadDianConfigsFailure = createAction(
   '[Invoicing] Load DIAN Configs Failure',
-  props<{ error: string }>(),
+  props<{ error: string; status?: number | null }>(),
 );
 
 // ── Clear State ─────────────────────────────────────────────

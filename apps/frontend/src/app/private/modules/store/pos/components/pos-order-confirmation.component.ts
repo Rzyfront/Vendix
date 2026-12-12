@@ -31,6 +31,8 @@ import { Store } from '@ngrx/store';
 import * as InvoicingActions from '../../invoicing/state/actions/invoicing.actions';
 import {
   selectDianConfigStatus,
+  selectDianConfigsError,
+  selectDianConfigsErrorStatus,
   selectDianConfigsLoading,
   DianConfigGateStatus,
   DianGateReason,
@@ -1273,6 +1275,18 @@ private authFacade = inject(AuthFacade);
     this.store.select(selectDianConfigsLoading),
     { initialValue: false },
   );
+  /**
+   * Fallo al cargar la config DIAN (red, 5xx o 403). Sin esto la compuerta
+   * veía `configured: false` y decía «No hay configuración DIAN activa».
+   */
+  readonly dianConfigsError = toSignal(
+    this.store.select(selectDianConfigsError),
+    { initialValue: null },
+  );
+  readonly dianConfigsErrorStatus = toSignal(
+    this.store.select(selectDianConfigsErrorStatus),
+    { initialValue: null },
+  );
   readonly isNotConfiguredModalOpen = signal(false);
   readonly notConfiguredReason = signal<DianGateReason>('missing');
 
@@ -1312,8 +1326,8 @@ private authFacade = inject(AuthFacade);
    *
    * Ahora sale cuando la información se necesita —al cerrarse una venta— y sólo
    * si el usuario puede leerla. Si no puede, `dianStatus()` queda en su valor
-   * inicial `configured: false`, que es exactamente el desenlace correcto: el
-   * botón «Factura» abre el modal de configuración en lugar de intentar emitir.
+   * inicial `configured: false` y el botón «Factura» abre el aviso de permiso
+   * faltante (razón `no_permission`), no el de «no hay configuración DIAN».
    */
   private dianConfigsRequested = false;
 
@@ -2109,6 +2123,9 @@ private authFacade = inject(AuthFacade);
     }
     this.creatingInvoice.set(true);
     this.restartInvoiceWatchdog(PosOrderConfirmationComponent.INVOICE_ACTION_TIMEOUT_MS);
+    // Si la carga anterior falló (no 403), este clic la vuelve a pedir y
+    // `resolveInvoiceClick` espera su resultado.
+    this.ensureDianConfigsLoaded();
     this.resolveInvoiceClick();
   }
 
@@ -2127,7 +2144,34 @@ private authFacade = inject(AuthFacade);
       return;
     }
 
-    // 2. Sin FE configurada (o sin permiso para leer la config): bloqueo.
+    // 2. Sin permiso para leer la config DIAN: la config nunca se cargó, así
+    //    que `dianStatus()` dice `configured: false`. No es «no configurado»:
+    //    se avisa del permiso faltante con su propia razón.
+    if (!this.authFacade.hasPermission('invoicing:read')) {
+      this.finishInvoiceAction();
+      this.notConfiguredReason.set('no_permission');
+      this.isNotConfiguredModalOpen.set(true);
+      return;
+    }
+
+    // 2b. La carga de la config DIAN falló: no es «no configurado». Un 403
+    //     (permiso revocado con la sesión abierta) es permiso faltante; otro
+    //     error se avisa y el siguiente clic vuelve a cargar.
+    if (this.dianConfigsError()) {
+      this.finishInvoiceAction();
+      if (this.dianConfigsErrorStatus() === 403) {
+        this.notConfiguredReason.set('no_permission');
+        this.isNotConfiguredModalOpen.set(true);
+      } else {
+        this.dianConfigsRequested = false;
+        this.toastService.warning(
+          'No se pudo consultar la configuración DIAN. Intenta de nuevo.',
+        );
+      }
+      return;
+    }
+
+    // 3. Sin FE configurada: bloqueo.
     const dian = this.dianStatus();
     if (!dian.configured) {
       this.finishInvoiceAction();
@@ -2138,7 +2182,7 @@ private authFacade = inject(AuthFacade);
 
     const status = this.fiscalStatus();
 
-    // 3. Ya emitida: NO se reemite (sería un hecho económico distinto). Se
+    // 4. Ya emitida: NO se reemite (sería un hecho económico distinto). Se
     //    reimprime el ticket con sus datos fiscales.
     if (status?.state === 'issued' || status?.state === 'contingency') {
       this.finishInvoiceAction();
@@ -2162,14 +2206,14 @@ private authFacade = inject(AuthFacade);
       return;
     }
 
-    // 4. El indicador ya está consultando: se espera esa respuesta y se decide
+    // 5. El indicador ya está consultando: se espera esa respuesta y se decide
     //    con ella (antes el clic se perdía y el botón se apagaba sin más).
     if (indicator.working()) {
       this.invoiceAwaitingStatus = true;
       return;
     }
 
-    // 5. Envío en curso: se CONSULTA, nunca se reemite — un segundo POST
+    // 6. Envío en curso: se CONSULTA, nunca se reemite — un segundo POST
     //    podría transmitir dos veces. Si no, se emite. El resultado lo avisa
     //    `onFiscalStatus`.
     this.awaitingManualEmit = true;

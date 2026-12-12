@@ -870,7 +870,10 @@ export class InvoicingEffects {
           ),
           catchError((error) =>
             this.fail(error, (f) =>
-              InvoicingActions.loadDianConfigsFailure({ error: f.message }),
+              InvoicingActions.loadDianConfigsFailure({
+                error: f.message,
+                status: (error as { status?: number } | null)?.status ?? null,
+              }),
             ),
           )
         )
