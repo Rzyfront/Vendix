@@ -332,6 +332,7 @@ PY
     fi
     echo "→ spa-rewrite.js difiere del código LIVE (respaldo en $LIVE_BACKUP)."
     node "$DIR/spa-rewrite.test.cjs"
+    node "$DIR/store-routes-drift.test.cjs"
     is_associated || die "La función no está asociada a $DIST_ID. La primera asociación se hace a mano: baseline + apply."
     echo "→ Subiendo $CODE a DEVELOPMENT (no afecta tráfico)"
     etag=$(update_function)
