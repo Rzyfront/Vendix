@@ -1,0 +1,619 @@
+/**
+ * Registro ÚNICO de decisiones de permisos por rol base que NO son una
+ * asignación en el seed. Lo leen:
+ *  - `permission-role-coverage.guard.spec.ts` (guard de CI): todo permiso usado
+ *    en `@Permissions(...)` debe existir en el seed y tenerlo algún rol base
+ *    distinto de super_admin/owner/admin, o figurar aquí.
+ *  - `role-permission-gaps-f2.spec.ts`: ningún rol recibe lo de PENDING_DECISION.
+ *
+ * Checklist completo: `skills/vendix-permissions/SKILL.md`
+ * («Adding Or Changing A Permission»).
+ */
+
+/**
+ * «Para decidir»: permisos que un rol base NO recibe todavía porque tocan
+ * dinero, precio, configuración, fiscal, datos personales o porque la «lectura»
+ * escribe o exporta. Clave = rol de sistema; un comentario encima de cada
+ * permiso dice el riesgo. Anotar aquí cuenta como decisión explícita: el guard
+ * de CI lo acepta aunque ningún rol base lo tenga. Origen: permisos-roles F2
+ * (12-dic-2026).
+ */
+export const PENDING_DECISION: Record<string, string[]> = {
+  cashier: [
+    'store:quotations:create',
+    'store:quotations:update',
+    'store:quotations:convert',
+    'invoicing:write',
+    'store:price-tiers:read',
+    'store:layaway:create',
+  ],
+  supervisor: [
+    'store:pos:access',
+    'store:price-tiers:read',
+    'store:cash_registers:movements',
+    // También protege exportaciones XLSX masivas de analítica.
+    'store:analytics:read',
+  ],
+  employee: [
+    'store:pos:access',
+    'store:dispatch_notes:confirm',
+    'store:dispatch_notes:deliver',
+  ],
+  waiter: [
+    'store:kds_sessions:create',
+    'store:kds_sessions:update',
+    'store:coupons:validate',
+    'store:price-tiers:read',
+    'store:reservations:create',
+    'store:reservations:update',
+    // Exporta un XLSX de hasta 10.000 reservas con teléfono y abre los
+    // formularios de recolección con datos personales.
+    'store:reservations:read',
+  ],
+  receptionist: [
+    'store:coupons:validate',
+    'store:price-tiers:read',
+    'store:settings:read',
+  ],
+  fiscal_supervisor: [
+    'invoicing:write',
+    'store:exogenous:preview',
+    'organization:exogenous:preview',
+    'taxes:ica:report',
+    'store:payroll:runs:manage',
+    'organization:accounts_payable:export',
+    // También protege el recálculo de la retención del empleado (escribe).
+    'store:payroll:employees:read',
+    // GET runs/:id/dian-status cambia el estado de la corrida y contabiliza
+    // retenciones; GET pila/generate y pila/flat-file anulan la planilla vigente.
+    'store:payroll:runs:read',
+    'organization:payroll:runs:read',
+    // Salarios por persona y 6 descargas XLSX/PDF (store/reports/payroll/*/export*).
+    'store:payroll:read',
+    // Desprendible PDF de cada persona (payslip/pdf).
+    'payroll:read',
+    // GET advances y advances/:id marcan como `overdue` las cuotas vencidas.
+    'store:payroll:advances:read',
+    // reports/:id/download sube a S3 y guarda file_key la primera vez;
+    // auxiliary/:year/download trae la hoja de nómina por empleado.
+    'exogenous:read',
+    'organization:exogenous:read',
+    // consolidation/sessions/:id/export sube un archivo a S3 en cada llamada.
+    'reports:financial:read',
+    // listEmployees devuelve la fila completa de cada empleado de toda la
+    // organización: salario, cuenta bancaria, documento (como store:payroll:employees:read).
+    'organization:payroll:employees:read',
+    // El menú Cartera de organización exige `cartera_dashboard`, que el panel
+    // por defecto del rol no trae.
+    'organization:accounts_receivable:read',
+    'organization:accounts_payable:read',
+  ],
+};
+
+export interface AllowlistEntry {
+  /** Fecha (AAAA-MM-DD) en que la entrada entró a la lista. */
+  since: string;
+  /** Por qué ningún rol base distinto de super_admin/owner/admin lo tiene. */
+  reason: string;
+}
+
+/** Foto de la deuda al crear el guard (permisos F3). */
+const SNAPSHOT = '2026-12-12';
+
+/** Motivos compartidos; cada uno cita la decisión que ya documenta el seed. */
+const R = {
+  SUPERADMIN_PLATFORM:
+    'Superficie de plataforma: solo super_admin (QUI-771, QUI-600-ext). Es permiso de sistema; organization/roles no deja asignarlo a un rol de organización (ORG_PERM_001).',
+  SUPERADMIN_NO_ROW:
+    'Sin fila en el seed: el endpoint es de plataforma y solo lo alcanza super_admin por el bypass del guard. Nadie más puede recibirlo hasta que exista la fila (Para decidir: crear la fila o cambiar el decorador a un permiso sembrado).',
+  TEST_CONTROLLER:
+    'Controlador de pruebas (src/test/test.controller.ts), no es superficie de producto.',
+  PLATFORM_CRM:
+    'Vendix Platform: solo super_admin y el rol «Comercial Vendix» de la org plataforma (platform-crm-role.seed.ts); no es rol base.',
+  SUPPLIER_WRITES_ORG_ADMIN:
+    'Escritura de proveedores de tienda movida a ORG_ADMIN: el filtro del manager la excluye a propósito (seed, managerPermissions).',
+  STORE_USERS_OWNER_ADMIN:
+    'Gestión de usuarios de tienda exclusiva de owner/admin por decisión de negocio: el manager no administra usuarios (seed, managerPermissions).',
+  CRM_CAMPAIGNS_SPEND_MONEY:
+    'Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin (PLAN-CRM §4.1).',
+  WORKFLOWS_DESIGN_OWNER_ADMIN:
+    'Flujos: diseñar, forzar/cancelar y administrar grupos queda para owner/admin; el gerente lee, inicia y atiende (odd flujos-ai-business §5.5).',
+  API_KEYS_CREDENTIALS:
+    'API keys: credenciales de integración, solo owner/admin (odd flujos-ai-business §5.5).',
+  RECEIVED_MATCH_HISTORY:
+    'Documentos recibidos: las asignaciones modifican historial comercial; solo owner/admin (seed, managerPermissions).',
+  RECEIVED_ORG_ADMIN:
+    'Documentos recibidos: conexiones de correo, eventos DIAN y espacio de organización requieren ORG_ADMIN; el gerente conserva read/import/review de tienda.',
+  ORG_GOVERNANCE:
+    'Gobierno de la organización (dominios, datos de la organización, roles): solo owner/admin (seed, managerPermissions).',
+  ORG_INVENTORY_ORG_ADMIN:
+    'Inventario nativo de organización (operating scope ORGANIZATION): solo ORG_ADMIN; ningún rol base de organización distinto de owner/admin lo opera.',
+} as const;
+
+/**
+ * Permisos usados en `@Permissions` que existen en el seed pero ningún rol
+ * base distinto de super_admin/owner/admin tiene, por decisión documentada.
+ * NO agregues entradas para silenciar el guard: un permiso nuevo se asigna en
+ * el seed + migración o va a PENDING_DECISION. Entrada nueva aquí solo para
+ * superficie de plataforma o una exclusión de negocio explícita, con motivo.
+ */
+export const NO_BASE_ROLE_ALLOWLIST: Record<string, AllowlistEntry> = {
+  'invoicing:received:connections:configure': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_ORG_ADMIN,
+  },
+  'invoicing:received:connections:sync': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_ORG_ADMIN,
+  },
+  'invoicing:received:events:configure': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_ORG_ADMIN,
+  },
+  'invoicing:received:events:emit': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_ORG_ADMIN,
+  },
+  'invoicing:received:match:confirm': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_MATCH_HISTORY,
+  },
+  'invoicing:received:match:revoke': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_MATCH_HISTORY,
+  },
+  'organization:domains:create': { since: SNAPSHOT, reason: R.ORG_GOVERNANCE },
+  'organization:domains:delete': { since: SNAPSHOT, reason: R.ORG_GOVERNANCE },
+  'organization:domains:read': { since: SNAPSHOT, reason: R.ORG_GOVERNANCE },
+  'organization:domains:update': { since: SNAPSHOT, reason: R.ORG_GOVERNANCE },
+  'organization:domains:verify': { since: SNAPSHOT, reason: R.ORG_GOVERNANCE },
+  'organization:inventory:adjustments:approve': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:adjustments:create': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:adjustments:delete': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:adjustments:read': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:batches:read': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:locations:create': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:locations:delete': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:locations:update': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:serial-numbers:read': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:suppliers:create': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:suppliers:delete': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:suppliers:update': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:transactions:read': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:transfers:approve': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:transfers:cancel': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:transfers:complete': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:transfers:create': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:transfers:dispatch': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:inventory:transfers:read': {
+    since: SNAPSHOT,
+    reason: R.ORG_INVENTORY_ORG_ADMIN,
+  },
+  'organization:invoicing:received:connections:configure': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_ORG_ADMIN,
+  },
+  'organization:invoicing:received:connections:sync': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_ORG_ADMIN,
+  },
+  'organization:invoicing:received:events:configure': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_ORG_ADMIN,
+  },
+  'organization:invoicing:received:events:emit': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_ORG_ADMIN,
+  },
+  'organization:invoicing:received:import': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_ORG_ADMIN,
+  },
+  'organization:invoicing:received:match:confirm': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_MATCH_HISTORY,
+  },
+  'organization:invoicing:received:match:revoke': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_MATCH_HISTORY,
+  },
+  'organization:invoicing:received:review': {
+    since: SNAPSHOT,
+    reason: R.RECEIVED_ORG_ADMIN,
+  },
+  'organization:organizations:read': {
+    since: SNAPSHOT,
+    reason: R.ORG_GOVERNANCE,
+  },
+  'organization:organizations:update': {
+    since: SNAPSHOT,
+    reason: R.ORG_GOVERNANCE,
+  },
+  'organization:roles:permissions:read': {
+    since: SNAPSHOT,
+    reason: R.ORG_GOVERNANCE,
+  },
+  'platform:crm_link:manage': { since: SNAPSHOT, reason: R.PLATFORM_CRM },
+  'platform:crm_link:read': { since: SNAPSHOT, reason: R.PLATFORM_CRM },
+  'store:crm_campaigns:send': {
+    since: SNAPSHOT,
+    reason: R.CRM_CAMPAIGNS_SPEND_MONEY,
+  },
+  'store:integrations:api_keys': {
+    since: SNAPSHOT,
+    reason: R.API_KEYS_CREDENTIALS,
+  },
+  'store:inventory:suppliers:create': {
+    since: SNAPSHOT,
+    reason: R.SUPPLIER_WRITES_ORG_ADMIN,
+  },
+  'store:inventory:suppliers:delete': {
+    since: SNAPSHOT,
+    reason: R.SUPPLIER_WRITES_ORG_ADMIN,
+  },
+  'store:inventory:suppliers:update': {
+    since: SNAPSHOT,
+    reason: R.SUPPLIER_WRITES_ORG_ADMIN,
+  },
+  'store:users:create': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },
+  'store:users:read': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },
+  'store:users:update': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },
+  'store:work_groups:manage': {
+    since: SNAPSHOT,
+    reason: R.WORKFLOWS_DESIGN_OWNER_ADMIN,
+  },
+  'store:workflows:design': {
+    since: SNAPSHOT,
+    reason: R.WORKFLOWS_DESIGN_OWNER_ADMIN,
+  },
+  'store:workflows:manage': {
+    since: SNAPSHOT,
+    reason: R.WORKFLOWS_DESIGN_OWNER_ADMIN,
+  },
+  'super_admin.settings.sync_all': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:fiscal:identity:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:fiscal:identity:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:fiscal:invoicing': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:fiscal:invoicing:profiles:delete': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:fiscal:invoicing:profiles:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:fiscal:invoicing:profiles:set_default': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:fiscal:invoicing:profiles:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:fiscal:rules:manage:create': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:fiscal:rules:manage:update': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:invoicing:received:events:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:invoicing:received:events:suspend': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:invoicing:received:events:verify': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:messaging:prices:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:messaging:prices:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:notification_sounds:create': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:notification_sounds:delete': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:notification_sounds:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:notification_sounds:update': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:roles:create': { since: SNAPSHOT, reason: R.SUPERADMIN_PLATFORM },
+  'superadmin:roles:delete': { since: SNAPSHOT, reason: R.SUPERADMIN_PLATFORM },
+  'superadmin:roles:read': { since: SNAPSHOT, reason: R.SUPERADMIN_PLATFORM },
+  'superadmin:roles:update': { since: SNAPSHOT, reason: R.SUPERADMIN_PLATFORM },
+  'superadmin:social_sales:config:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:social_sales:config:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:stores:create': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:stores:delete': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:stores:read': { since: SNAPSHOT, reason: R.SUPERADMIN_PLATFORM },
+  'superadmin:stores:update': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:events:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:fiscal:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:fiscal:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:gateway:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:gateway:test': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:gateway:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:partners:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:partners:update': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:payouts:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:payouts:update': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:plans:create': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:plans:delete': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:plans:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:plans:update': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:promotional:create': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:promotional:delete': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:promotional:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:promotional:update': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:subscriptions:update': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:system_payment_methods:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:system_payment_methods:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:tenants:dian:certificate:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:tenants:dian:promote': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:tenants:dian:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:tenants:dian:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:tenants:read': { since: SNAPSHOT, reason: R.SUPERADMIN_PLATFORM },
+  'superadmin:tenants:resolutions:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:tenants:resolutions:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:tenants:settings:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:tenants:settings:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_PLATFORM,
+  },
+  'superadmin:users:read': { since: SNAPSHOT, reason: R.SUPERADMIN_PLATFORM },
+  'superadmin:users:update': { since: SNAPSHOT, reason: R.SUPERADMIN_PLATFORM },
+};
+
+/** Permisos usados en `@Permissions` sin fila en el seed (deuda heredada). */
+export const NOT_IN_SEED_ALLOWLIST: Record<string, AllowlistEntry> = {
+  'superadmin:fiscal:accounting:create': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:accounting:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:accounting:update': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:close:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:close:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:dashboard:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:declarations:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:declarations:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:evidence:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:evidence:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:history:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:obligations:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:obligations:write': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:reports:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:fiscal:rules:read': {
+    since: SNAPSHOT,
+    reason: R.SUPERADMIN_NO_ROW,
+  },
+  'superadmin:read': { since: SNAPSHOT, reason: R.SUPERADMIN_NO_ROW },
+  'superadmin:subscriptions': { since: SNAPSHOT, reason: R.SUPERADMIN_NO_ROW },
+  'superadmin:write': { since: SNAPSHOT, reason: R.SUPERADMIN_NO_ROW },
+  'users.read': { since: SNAPSHOT, reason: R.TEST_CONTROLLER },
+};
