@@ -740,6 +740,7 @@ jobs:
           --include='**/pos/services/pos-pre-cuenta-print.service.spec.ts'
           --include='**/pos/components/pos-order-confirmation.component.spec.ts'
           --include='**/invoicing-not-configured/invoicing-not-configured.component.spec.ts'
+          --include='**/pos/components/pos-session-open-modal.component.spec.ts'
           --include='**/pos/cart/pos-cart.component.spec.ts'
           --include='**/pos/components/pos-cart-modal.component.spec.ts'
           --include='**/reservation-form-modal/reservation-form-modal.price-edit.spec.ts'
