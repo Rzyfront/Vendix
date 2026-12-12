@@ -41,7 +41,6 @@ const ADDED_F2: Record<string, string[]> = {
     'store:promotions:read',
     'store:product_options:read',
     'store:wallets:read',
-    'store:customers:create',
     'store:reservations:create',
     'store:reservations:queue:read',
   ],
@@ -246,8 +245,6 @@ const SIDE_EFFECT_EXCEPTIONS: Record<string, string> = {
     'Descarga UN certificado de retención recibido de una orden; solo lee.',
   'store:accounting:reports:read GET store/vex-fiscal-log/export':
     'H3: lectura fiscal propia del rol. XLSX de la bitácora fiscal de Vex (usuario, acción, antes/después); no escribe. Confirmación de Rafael «Para decidir».',
-  'store:accounts_payable:read POST store/accounts-payable/sweep-due':
-    'Defecto previo (ticket H7): reemite avisos de vencimiento; no devuelve datos ni toca dinero.',
   'store:kitchen_fire:read POST store/kitchen-fire/preview':
     'H4: previewFire solo lee (prepareFireContext); no dispara a cocina ni persiste.',
   'store:brands:read POST store/brands/:id/products/preview':
@@ -274,26 +271,6 @@ const SIDE_EFFECT_EXCEPTIONS: Record<string, string> = {
     'Ticket H6: operar la cola usa customers:read. Cajero y empleado ya lo tenían.',
   'store:dispatch_routes:read:one POST store/dispatch-routes/:id/tracking/positions':
     'Ticket H6: el servicio exige ser el conductor asignado (route-tracking.service.ts).',
-  'store:customers:create POST store/customers':
-    'Escritura deliberada: el empleado crea clientes (Nuevo cliente).',
-  'store:customers:create POST store/customers/resolve':
-    'Escritura deliberada: busca o crea el cliente al cobrar.',
-  'store:customers:create GET store/customers/bulk/template/download':
-    'Plantilla vacía de carga masiva; sin datos.',
-  'store:customers:create POST store/customers/bulk/upload':
-    'Ticket H5: carga masiva va con customers:create (cajero y mesero ya lo tenían).',
-  'store:customers:create POST store/customers/bulk/jobs':
-    'Ticket H5: carga masiva va con customers:create (cajero y mesero ya lo tenían).',
-  'store:customers:create POST store/bulk-import/customers/dry-run':
-    'Ticket H5: importación masiva va con customers:create (cajero y mesero ya lo tenían).',
-  'store:customers:create POST store/bulk-import/customers/apply':
-    'Ticket H5: importación masiva va con customers:create (cajero y mesero ya lo tenían).',
-  'store:customers:create POST store/customers/ai-import/analyze':
-    'Ticket H5: importación con IA va con customers:create (cajero y mesero ya lo tenían).',
-  'store:customers:create POST store/customers/ai-import/async':
-    'Ticket H5: importación con IA va con customers:create (cajero y mesero ya lo tenían).',
-  'store:customers:create POST store/customers/ai-import/commit':
-    'Ticket H5: importación con IA va con customers:create (cajero y mesero ya lo tenían).',
   'store:reservations:create POST store/reservations':
     'Escritura deliberada: el empleado agenda reservas.',
   'store:reservations:create POST store/reservations/series':
@@ -373,11 +350,48 @@ describe('permisos-roles F2 · matriz de permisos agregados por rol', () => {
       .sort();
 
     expect(pairs).toEqual(expected);
-    expect(pairs).toHaveLength(65);
+    expect(pairs).toHaveLength(64);
     expect(executable).toContain(`r."organization_id" IS NULL`);
     expect(executable).toContain('ON CONFLICT ("role_id", "permission_id") DO NOTHING');
     expect(executable).toContain(`SET LOCAL lock_timeout = '5s'`);
     expect(executable).not.toMatch(/\b(DELETE|UPDATE|TRUNCATE|DROP)\b/i);
+  });
+
+  it('la migración da a cada rol la cantidad de pares declarada en DATA IMPACT', () => {
+    const executable = readFileSync(MIGRATION, 'utf8').replace(/--[^\n]*/g, '');
+    const perRole: Record<string, number> = {};
+    for (const m of executable.matchAll(/\('([a-z_]+)', '[^']+'\)/g)) {
+      perRole[m[1]] = (perRole[m[1]] ?? 0) + 1;
+    }
+    expect(perRole).toEqual({
+      cashier: 2,
+      supervisor: 15,
+      employee: 7,
+      waiter: 8,
+      receptionist: 5,
+      fiscal_supervisor: 22,
+      plant_manager: 2,
+      production_planner: 2,
+      production_operator: 1,
+    });
+  });
+
+  it('POST accounts-payable/sweep-due (barre todas las tiendas) pide schedule, que el supervisor fiscal no tiene', async () => {
+    const sweep = controllerHandlers().filter(
+      (h) => h.verb === 'POST' && h.path === 'store/accounts-payable/sweep-due',
+    );
+    expect(sweep.map((h) => h.permissions)).toEqual([['store:accounts_payable:schedule']]);
+
+    const fake = fakeSeedClient();
+    await seedPermissionsAndRoles(fake.client as never);
+    expect(fake.permissionNamesOf('fiscal_supervisor')).not.toContain(
+      'store:accounts_payable:schedule',
+    );
+    // Quienes tenían el permiso de lectura antes de F2 siguen pudiendo forzarlo.
+    for (const role of ['owner', 'admin', 'manager']) {
+      expect({ role, held: fake.permissionNamesOf(role).includes('store:accounts_payable:schedule') })
+        .toEqual({ role, held: true });
+    }
   });
 
   it('el encabezado de la migración declara DATA IMPACT', () => {

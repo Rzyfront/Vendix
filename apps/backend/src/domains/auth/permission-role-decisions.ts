@@ -38,6 +38,9 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:pos:access',
     'store:dispatch_notes:confirm',
     'store:dispatch_notes:deliver',
+    // También abre la carga masiva y la importación con IA de clientes;
+    // separarlas exige un permiso nuevo (ticket aparte).
+    'store:customers:create',
   ],
   waiter: [
     'store:kds_sessions:create',

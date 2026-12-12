@@ -50,7 +50,9 @@ export const EMPLOYEE_OPERATION_GAPS_F2: readonly string[] = [
   'store:promotions:read',
   'store:product_options:read',
   'store:wallets:read',
-  'store:customers:create',
+  // NO store:customers:create: también abre la carga masiva y la importación
+  // con IA de clientes (customers/bulk/*, bulk-import/customers/*,
+  // customers/ai-import/*). Separarlas exige un permiso nuevo. «Para decidir».
   'store:reservations:create',
   'store:reservations:queue:read',
 ];
@@ -90,6 +92,8 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   // withholding-tax/orders/:orderId/certificate/:fileId/download.)
   'store:accounting:reports:read',
   'store:accounts_receivable:read',
+  // POST accounts-payable/sweep-due (barre todas las tiendas) ya no va con
+  // este permiso sino con store:accounts_payable:schedule, que el rol no tiene.
   'store:accounts_payable:read',
   // Núcleo de Retenciones del rol, pero OJO: también abre GET
   // store/withholding-tax/certificates/employee/:employeeId (Formulario 220 de
@@ -5909,9 +5913,10 @@ export async function seedPermissionsAndRoles(
       // permisos-roles F2 (12-dic-2026): lo que su panel por defecto usa y el
       // cajero ya tiene: configuración de la tienda (formato de moneda en
       // todas las pantallas), stock, promociones, opciones de producto,
-      // saldo de billetera, crear clientes y reservas, y la cola de reservas.
-      // NO store:pos:access (incluye reembolsos) ni confirmar/entregar
-      // remisiones (mueven inventario): «Para decidir».
+      // saldo de billetera, crear reservas y la cola de reservas.
+      // NO store:pos:access (incluye reembolsos), confirmar/entregar
+      // remisiones (mueven inventario) ni store:customers:create (abre la carga
+      // masiva y la importación con IA de clientes): «Para decidir».
       EMPLOYEE_OPERATION_GAPS_F2.includes(p.name),
   );
 

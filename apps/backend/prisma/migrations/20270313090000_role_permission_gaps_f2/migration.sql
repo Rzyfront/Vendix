@@ -16,6 +16,9 @@
 --   fiscal_supervisor · store:accounting:reports:read → GET
 --     store/vex-fiscal-log/export (XLSX de la bitácora fiscal de Vex con el
 --     usuario de cada acción). Confirmación de Rafael «Para decidir».
+-- fiscal_supervisor · store:accounts_payable:read ya NO abre POST
+--   store/accounts-payable/sweep-due (barre todas las tiendas): esa ruta pide
+--   store:accounts_payable:schedule, que el rol no tiene.
 -- «Para decidir» (NO se conceden aquí):
 --   fiscal_supervisor: store:payroll:runs:read y organization:payroll:runs:read
 --     (dian-status cambia el estado de la corrida y contabiliza retenciones;
@@ -32,6 +35,8 @@
 --     Cartera de organización).
 --   waiter: store:reservations:read (XLSX de hasta 10.000 reservas con
 --     teléfono y formularios con datos personales), reservations:create/update.
+--   employee: store:customers:create (también abre la carga masiva y la
+--     importación con IA de clientes; separarlas exige un permiso nuevo).
 --   supervisor: store:analytics:read (exportaciones XLSX masivas),
 --     store:pos:access, listas de precios. Cajero: invoicing:write, cotizaciones
 --     con precio, etc.
@@ -41,7 +46,7 @@
 --
 -- DATA IMPACT:
 --   Tables affected: role_permissions (solo INSERT).
---   Expected row changes: ≤65 inserts (cashier 2, supervisor 15, employee 8, waiter 8, receptionist 5, fiscal_supervisor 22, plant_manager 2, production_planner 2, production_operator 1).
+--   Expected row changes: ≤64 inserts (cashier 2, supervisor 15, employee 7, waiter 8, receptionist 5, fiscal_supervisor 22, plant_manager 2, production_planner 2, production_operator 1).
 --     Solo roles de sistema (organization_id NULL); son globales, cubren a
 --     todas las organizaciones. Si un rol o permiso no existe, el JOIN lo
 --     omite (no falla); si el rol ya lo tiene, ON CONFLICT lo salta.
@@ -78,7 +83,6 @@ FROM (VALUES
   ('employee', 'store:promotions:read'),
   ('employee', 'store:product_options:read'),
   ('employee', 'store:wallets:read'),
-  ('employee', 'store:customers:create'),
   ('employee', 'store:reservations:create'),
   ('employee', 'store:reservations:queue:read'),
   ('waiter', 'store:menus:read'),
