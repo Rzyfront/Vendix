@@ -2,19 +2,37 @@
 -- permisos de LECTURA (u operación evidente) que los módulos de su panel por
 -- defecto piden: la pantalla respondía 403 o quedaba vacía/«sin configurar».
 -- Solo lectura u operación sin dinero: nada de configuración, borrado,
--- anulación, precio libre, reembolsos, exportaciones, ni escritura de nómina
--- o datos fiscales. Lo dudoso quedó «Para decidir» (store:pos:access para
--- supervisor/empleado, listas de precios, cupones del mesero, cotizaciones
--- con precio, invoicing:write del cajero, store:analytics:read del supervisor
--- por sus exportaciones XLSX, store:payroll:employees:read del supervisor
--- fiscal porque recalcula la retención del empleado, etc.).
+-- anulación, precio libre, reembolsos ni escritura de nómina o datos fiscales.
+-- Descargas que SÍ quedan (solo leen, no escriben):
+--   fiscal_supervisor · invoicing:read → GET store/invoicing/:id/pdf (una
+--     factura) y store/invoicing/pdf-preview;
+--   fiscal_supervisor · withholding:read → GET store/withholding-tax/orders/
+--     :orderId/certificate/:fileId/download (un certificado);
+--   fiscal_supervisor · store:accounting:reports:read → GET
+--     store/vex-fiscal-log/export (XLSX de la bitácora fiscal de Vex con el
+--     usuario de cada acción). Confirmación de Rafael «Para decidir».
+-- «Para decidir» (NO se conceden aquí):
+--   fiscal_supervisor: store:payroll:runs:read y organization:payroll:runs:read
+--     (dian-status cambia el estado de la corrida y contabiliza retenciones;
+--     pila/generate y pila/flat-file anulan la planilla vigente),
+--     store:payroll:read (salarios por persona y 6 descargas XLSX/PDF),
+--     payroll:read (desprendible PDF por persona), store:payroll:advances:read
+--     (sus GET marcan cuotas vencidas como overdue), store:payroll:employees:read
+--     (recalcula la retención), exogenous:read y organization:exogenous:read
+--     (la primera descarga sube a S3 y guarda file_key; auxiliar con nómina por
+--     empleado), reports:financial:read (export de consolidación sube a S3).
+--   waiter: store:reservations:read (XLSX de hasta 10.000 reservas con
+--     teléfono y formularios con datos personales), reservations:create/update.
+--   supervisor: store:analytics:read (exportaciones XLSX masivas),
+--     store:pos:access, listas de precios. Cajero: invoicing:write, cotizaciones
+--     con precio, etc.
 -- Misma lista en el seed (`permissions-roles.seed.ts`, constantes *_GAPS_F2,
 -- y LODGING_ROLE_PERMISSIONS para receptionist) y la fija
 -- `src/domains/auth/role-permission-gaps-f2.spec.ts`.
 --
 -- DATA IMPACT:
 --   Tables affected: role_permissions (solo INSERT).
---   Expected row changes: ≤75 inserts (cashier 2, supervisor 13, employee 8, waiter 9, receptionist 5, fiscal_supervisor 33, plant_manager 2, production_planner 2, production_operator 1).
+--   Expected row changes: ≤68 inserts (cashier 2, supervisor 15, employee 8, waiter 8, receptionist 5, fiscal_supervisor 25, plant_manager 2, production_planner 2, production_operator 1).
 --     Solo roles de sistema (organization_id NULL); son globales, cubren a
 --     todas las organizaciones. Si un rol o permiso no existe, el JOIN lo
 --     omite (no falla); si el rol ya lo tiene, ON CONFLICT lo salta.
@@ -41,6 +59,8 @@ FROM (VALUES
   ('supervisor', 'store:tables:read'),
   ('supervisor', 'store:table_sessions:read'),
   ('supervisor', 'store:kds:read'),
+  ('supervisor', 'store:kitchen_fire:read'),
+  ('supervisor', 'store:kds_sessions:read'),
   ('supervisor', 'store:menus:read'),
   ('supervisor', 'store:settings:read'),
   ('supervisor', 'store:business_hours:read'),
@@ -60,7 +80,6 @@ FROM (VALUES
   ('waiter', 'store:product_options:read'),
   ('waiter', 'store:taxes:read'),
   ('waiter', 'store:promotions:read'),
-  ('waiter', 'store:reservations:read'),
   ('receptionist', 'store:categories:read'),
   ('receptionist', 'store:brands:read'),
   ('receptionist', 'store:product_options:read'),
@@ -75,28 +94,20 @@ FROM (VALUES
   ('fiscal_supervisor', 'store:accounts_receivable:read'),
   ('fiscal_supervisor', 'store:accounts_payable:read'),
   ('fiscal_supervisor', 'withholding:read'),
-  ('fiscal_supervisor', 'exogenous:read'),
   ('fiscal_supervisor', 'store:exogenous:config:read'),
   ('fiscal_supervisor', 'taxes:ica:read'),
-  ('fiscal_supervisor', 'store:payroll:read'),
-  ('fiscal_supervisor', 'store:payroll:runs:read'),
   ('fiscal_supervisor', 'store:payroll:settlements:read'),
   ('fiscal_supervisor', 'store:payroll:novelties:read'),
-  ('fiscal_supervisor', 'store:payroll:advances:read'),
   ('fiscal_supervisor', 'store:payroll:settings:read'),
-  ('fiscal_supervisor', 'payroll:read'),
   ('fiscal_supervisor', 'organization:accounting:chart_of_accounts:read'),
   ('fiscal_supervisor', 'organization:accounting:journal_entries:read'),
   ('fiscal_supervisor', 'organization:accounting:fiscal_periods:read'),
   ('fiscal_supervisor', 'organization:accounting:account_mappings:read'),
-  ('fiscal_supervisor', 'reports:financial:read'),
   ('fiscal_supervisor', 'organization:accounts_receivable:read'),
   ('fiscal_supervisor', 'organization:accounts_payable:read'),
-  ('fiscal_supervisor', 'organization:exogenous:read'),
   ('fiscal_supervisor', 'organization:exogenous:config:read'),
   ('fiscal_supervisor', 'organization:taxes:ica:read'),
   ('fiscal_supervisor', 'organization:payroll:employees:read'),
-  ('fiscal_supervisor', 'organization:payroll:runs:read'),
   ('fiscal_supervisor', 'organization:payroll:settlements:read'),
   ('fiscal_supervisor', 'organization:payroll:novelties:read'),
   ('plant_manager', 'store:products:read'),

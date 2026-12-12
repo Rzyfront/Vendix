@@ -34,6 +34,11 @@ export const SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   'store:tables:read',
   'store:table_sessions:read',
   'store:kds:read',
+  // El tablero KDS carga snapshot/stream (kitchen_fire:read; su único POST es
+  // `preview`, que no persiste) y el turno abierto (kds_sessions:read, todo
+  // GET). Iniciar, reenviar o cancelar platos y abrir turnos siguen fuera.
+  'store:kitchen_fire:read',
+  'store:kds_sessions:read',
   'store:menus:read',
   'store:settings:read',
   'store:business_hours:read',
@@ -59,7 +64,8 @@ export const WAITER_READ_GAPS_F2: readonly string[] = [
   'store:product_options:read',
   'store:taxes:read',
   'store:promotions:read',
-  'store:reservations:read',
+  // NO store:reservations:read: exporta un XLSX de hasta 10.000 reservas con
+  // teléfono y abre los formularios con datos personales. «Para decidir».
 ];
 
 export const MANUFACTURING_READ_GAPS_F2 = {
@@ -75,36 +81,47 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   'store:accounting:chart_of_accounts:read',
   'store:accounting:fiscal_periods:read',
   'store:accounting:account_mappings:read',
+  // Lee y además DESCARGA: GET store/vex-fiscal-log/export (XLSX con el
+  // nombre de cada usuario y los valores antes/después de cada acción fiscal).
+  // No escribe. Confirmación de Rafael «Para decidir». (invoicing:read también
+  // descarga el PDF de UNA factura, store/invoicing/:id/pdf, y withholding:read
+  // UN certificado, withholding-tax/orders/:orderId/certificate/:fileId/download.)
   'store:accounting:reports:read',
   'store:accounts_receivable:read',
   'store:accounts_payable:read',
   'withholding:read',
-  'exogenous:read',
+  // NO exogenous:read ni organization:exogenous:read: la primera descarga de
+  // reports/:id/download sube el archivo a S3 y guarda file_key, y
+  // auxiliary/:year/download trae la hoja de nómina por empleado.
+  // NO reports:financial:read (organización): consolidation/sessions/:id/export sube
+  // un archivo a S3 en cada llamada. «Para decidir».
   'store:exogenous:config:read',
   'taxes:ica:read',
-  'store:payroll:read',
-  // NO store:payroll:employees:read: también protege
-  // POST :id/fiscal-profile/calculate-semester-rate, que reescribe la
-  // retención del empleado. «Para decidir».
-  'store:payroll:runs:read',
+  // Nómina «Para decidir» (no van aquí):
+  // - store:payroll:employees:read: POST :id/fiscal-profile/calculate-semester-rate
+  //   reescribe la retención del empleado.
+  // - store:payroll:runs:read y organization:payroll:runs:read: GET
+  //   runs/:id/dian-status cambia el estado de la corrida y contabiliza
+  //   retenciones; GET pila/generate y pila/flat-file anulan la planilla vigente.
+  // - store:payroll:read: salarios por persona y 6 descargas XLSX/PDF
+  //   (store/reports/payroll/*/export*).
+  // - store:payroll:advances:read: GET advances y advances/:id marcan como
+  //   `overdue` las cuotas vencidas (updateMany).
+  // - payroll:read: descarga el desprendible PDF de cada persona
+  //   (store/payroll/{items,settlements}/:id/payslip/pdf).
   'store:payroll:settlements:read',
   'store:payroll:novelties:read',
-  'store:payroll:advances:read',
   'store:payroll:settings:read',
-  'payroll:read',
   // Organización
   'organization:accounting:chart_of_accounts:read',
   'organization:accounting:journal_entries:read',
   'organization:accounting:fiscal_periods:read',
   'organization:accounting:account_mappings:read',
-  'reports:financial:read',
   'organization:accounts_receivable:read',
   'organization:accounts_payable:read',
-  'organization:exogenous:read',
   'organization:exogenous:config:read',
   'organization:taxes:ica:read',
   'organization:payroll:employees:read',
-  'organization:payroll:runs:read',
   'organization:payroll:settlements:read',
   'organization:payroll:novelties:read',
 ];
@@ -5623,8 +5640,11 @@ export async function seedPermissionsAndRoles(
       // permisos-roles F2 (12-dic-2026): su panel por defecto
       // (role-panel-defaults.util.ts) muestra facturación, contabilidad,
       // cartera, retenciones, exógena, ICA y nómina, pero el rol no podía
-      // leer ninguna: cada pantalla respondía 403. Solo lectura (`:read`);
-      // nada de escribir, exportar, anular, previsualizar ni presentar.
+      // leer ninguna: cada pantalla respondía 403. Solo `:read` cuyos
+      // handlers no escriben. Sí descargan: PDF de una factura, un
+      // certificado de retención y la bitácora fiscal de Vex (XLSX); detalle
+      // en FISCAL_SUPERVISOR_READ_GAPS_F2. Nómina que escribe o descarga por
+      // persona, exógena y consolidación quedan «Para decidir».
       FISCAL_SUPERVISOR_READ_GAPS_F2.includes(p.name),
   );
 
