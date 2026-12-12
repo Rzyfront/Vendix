@@ -5926,6 +5926,28 @@ export async function seedPermissionsAndRoles(
       // Tareas propias y pipeline en lectura (solo sus oportunidades).
       p.name === 'store:crm_tasks:manage' ||
       p.name === 'store:crm_pipeline:read' ||
+      // permisos-cajero (hotfix 12-dic-2026): permisos que el flujo de caja
+      // del POS pide y el cajero no tenía. Solo operar: nada de configuración
+      // (sin invoicing:write/delete, perfiles fiscales, resoluciones,
+      // conexiones DIAN ni recepción de documentos). Lista fijada en
+      // `cashier-cash-flow-permissions.spec.ts` y en la migración
+      // 20270312090000_cashier_cash_flow_permissions.
+      // FE: leer la config DIAN (compuerta del botón «Factura») y el aviso de
+      // titular (holder-check). Emitir/reintentar va por store:pos:access.
+      p.name === 'invoicing:read' ||
+      // Promociones automáticas del carrito (GET /store/promotions/active).
+      p.name === 'store:promotions:read' ||
+      // Precio por lista del cliente y sus overrides (solo leer; aplicar una
+      // lista a mano sigue exigiendo store:products:apply_pricing_tier).
+      p.name === 'store:price-tiers:read' ||
+      // Grupos de opciones del producto al venderlo.
+      p.name === 'store:product_options:read' ||
+      // Saldo de billetera del cliente para pagar con ella (sin topup/adjust).
+      p.name === 'store:wallets:read' ||
+      // Disponibilidad de horarios al programar la entrega (ya tenía :create).
+      p.name === 'store:scheduled_orders:read' ||
+      // «Separado» desde el POS: crear el apartado y registrar sus abonos.
+      p.name === 'store:layaway:create' ||
       // Dominios públicos
       p.name.includes('domains.resolve') ||
       p.name.includes('domains.check') ||
