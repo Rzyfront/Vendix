@@ -149,6 +149,12 @@ export const selectDianConfigsError = createSelector(
   (state) => state.dianConfigsError,
 );
 
+/** HTTP status del último fallo al cargar la config DIAN (null si no falló). */
+export const selectDianConfigsErrorStatus = createSelector(
+  selectInvoicingState,
+  (state) => state.dianConfigsErrorStatus,
+);
+
 /**
  * Ultimo rechazo de la DIAN con sus motivos. Lo consume el detalle de factura
  * para enumerar las reglas que la DIAN nombro (`details.dian_errors[]`).

@@ -272,17 +272,20 @@ export const invoicingReducer = createReducer(
     ...state,
     dianConfigsLoading: true,
     dianConfigsError: null,
+    dianConfigsErrorStatus: null,
   })),
   on(InvoicingActions.loadDianConfigsSuccess, (state, { configs }) => ({
     ...state,
     dianConfigs: configs,
     dianConfigsLoading: false,
     dianConfigsError: null,
+    dianConfigsErrorStatus: null,
   })),
-  on(InvoicingActions.loadDianConfigsFailure, (state, { error }) => ({
+  on(InvoicingActions.loadDianConfigsFailure, (state, { error, status }) => ({
     ...state,
     dianConfigsLoading: false,
     dianConfigsError: error,
+    dianConfigsErrorStatus: status ?? null,
   })),
 
   // ── Rechazo DIAN ────────────────────────────────────────

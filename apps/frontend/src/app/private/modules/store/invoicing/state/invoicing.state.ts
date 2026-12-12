@@ -42,6 +42,8 @@ export interface InvoicingState {
   dianConfigs: DianConfig[];
   dianConfigsLoading: boolean;
   dianConfigsError: string | null;
+  /** HTTP status del fallo de carga (403 = sin permiso; otro = reintentable). */
+  dianConfigsErrorStatus: number | null;
 
   /**
    * Ultimo rechazo de la DIAN con sus motivos enumerados. Vive en el state —y
@@ -213,6 +215,7 @@ export const initialInvoicingState: InvoicingState = {
   dianConfigs: [],
   dianConfigsLoading: false,
   dianConfigsError: null,
+  dianConfigsErrorStatus: null,
   dianRejection: null,
 
   dianEvents: [],

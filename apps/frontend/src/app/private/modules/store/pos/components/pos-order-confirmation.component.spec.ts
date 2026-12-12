@@ -17,6 +17,8 @@ import { StoreOrdersService } from '../../orders/services/store-orders.service';
 import { PosFiscalStatus } from '../services/pos-fiscal.service';
 import {
   selectDianConfigStatus,
+  selectDianConfigsError,
+  selectDianConfigsErrorStatus,
   selectDianConfigsLoading,
 } from '../../invoicing/state/selectors/invoicing.selectors';
 import * as InvoicingActions from '../../invoicing/state/actions/invoicing.actions';
@@ -163,7 +165,11 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     };
 
     mockStore = {
-      select: jasmine.createSpy('select').and.returnValue(of({ configured: true, reason: null })),
+      select: jasmine.createSpy('select').and.callFake((selector: unknown) =>
+        selector === selectDianConfigsError || selector === selectDianConfigsErrorStatus
+          ? of(null)
+          : of({ configured: true, reason: null }),
+      ),
       dispatch: jasmine.createSpy('dispatch'),
     };
 
@@ -1218,6 +1224,8 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
    */
   describe('pos-venta-completada — acciones del pie', () => {
     const loading$ = new BehaviorSubject<boolean>(false);
+    const configsError$ = new BehaviorSubject<string | null>(null);
+    const configsErrorStatus$ = new BehaviorSubject<number | null>(null);
     let gate: { configured: boolean; reason: string | null; default: null };
     let indicator: {
       working: ReturnType<typeof signal<boolean>>;
@@ -1248,6 +1256,8 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       mockStore.select.and.callFake((selector: unknown) => {
         if (selector === selectDianConfigsLoading) return loading$;
         if (selector === selectDianConfigStatus) return of(gate);
+        if (selector === selectDianConfigsError) return configsError$;
+        if (selector === selectDianConfigsErrorStatus) return configsErrorStatus$;
         return of({ configured: true, reason: null });
       });
       fixture = TestBed.createComponent(PosOrderConfirmationComponent);
@@ -1273,6 +1283,8 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
 
     beforeEach(() => {
       loading$.next(false);
+      configsError$.next(null);
+      configsErrorStatus$.next(null);
       gate = { configured: true, reason: null, default: null };
       activeFiscalAreasSignal.set([]);
     });
@@ -1362,6 +1374,51 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(component.creatingInvoice()).toBe(false);
       expect(indicator.emitNow).not.toHaveBeenCalled();
       expect(mockStore.dispatch).not.toHaveBeenCalledWith(InvoicingActions.loadDianConfigs());
+    });
+
+    it('permisos-cajero r1 H4: si leer la config DIAN da 403, «Factura» avisa del permiso faltante (no_permission), no «sin configuración»', async () => {
+      gate = { configured: false, reason: 'missing', default: null };
+      configsError$.next('No tienes permiso');
+      configsErrorStatus$.next(403);
+      await open();
+
+      component.createInvoice();
+
+      expect(component.isNotConfiguredModalOpen()).toBe(true);
+      expect(component.notConfiguredReason()).toBe('no_permission');
+      expect(component.creatingInvoice()).toBe(false);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+    });
+
+    it('permisos-cajero r1 H4: si leer la config DIAN falla (500), avisa que se reintente y la segunda pulsación vuelve a cargar', async () => {
+      gate = { configured: false, reason: 'missing', default: null };
+      configsError$.next('Error del servidor');
+      configsErrorStatus$.next(500);
+      await open();
+      mockStore.dispatch.calls.reset();
+
+      component.createInvoice();
+
+      expect(component.isNotConfiguredModalOpen()).toBe(false);
+      expect(mockToastService.warning).toHaveBeenCalledWith(
+        'No se pudo consultar la configuración DIAN. Intenta de nuevo.',
+      );
+      expect(component.creatingInvoice()).toBe(false);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+
+      // Segunda pulsación: vuelve a pedir la config y espera su resultado.
+      mockStore.dispatch.and.callFake((action: { type: string }) => {
+        if (action.type === InvoicingActions.loadDianConfigs.type) {
+          configsError$.next(null);
+          configsErrorStatus$.next(null);
+          loading$.next(true);
+        }
+      });
+      component.createInvoice();
+
+      expect(mockStore.dispatch).toHaveBeenCalledWith(InvoicingActions.loadDianConfigs());
+      expect(component.creatingInvoice()).toBe(true);
+      expect(component.isNotConfiguredModalOpen()).toBe(false);
     });
 
     it('permisos-cajero: con invoicing:read y sin configuración DIAN, la razón sigue siendo missing', async () => {

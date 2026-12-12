@@ -31,6 +31,8 @@ import { Store } from '@ngrx/store';
 import * as InvoicingActions from '../../invoicing/state/actions/invoicing.actions';
 import {
   selectDianConfigStatus,
+  selectDianConfigsError,
+  selectDianConfigsErrorStatus,
   selectDianConfigsLoading,
   DianConfigGateStatus,
   DianGateReason,
@@ -1273,6 +1275,18 @@ private authFacade = inject(AuthFacade);
     this.store.select(selectDianConfigsLoading),
     { initialValue: false },
   );
+  /**
+   * Fallo al cargar la config DIAN (red, 5xx o 403). Sin esto la compuerta
+   * veía `configured: false` y decía «No hay configuración DIAN activa».
+   */
+  readonly dianConfigsError = toSignal(
+    this.store.select(selectDianConfigsError),
+    { initialValue: null },
+  );
+  readonly dianConfigsErrorStatus = toSignal(
+    this.store.select(selectDianConfigsErrorStatus),
+    { initialValue: null },
+  );
   readonly isNotConfiguredModalOpen = signal(false);
   readonly notConfiguredReason = signal<DianGateReason>('missing');
 
@@ -2109,6 +2123,9 @@ private authFacade = inject(AuthFacade);
     }
     this.creatingInvoice.set(true);
     this.restartInvoiceWatchdog(PosOrderConfirmationComponent.INVOICE_ACTION_TIMEOUT_MS);
+    // Si la carga anterior falló (no 403), este clic la vuelve a pedir y
+    // `resolveInvoiceClick` espera su resultado.
+    this.ensureDianConfigsLoaded();
     this.resolveInvoiceClick();
   }
 
@@ -2134,6 +2151,23 @@ private authFacade = inject(AuthFacade);
       this.finishInvoiceAction();
       this.notConfiguredReason.set('no_permission');
       this.isNotConfiguredModalOpen.set(true);
+      return;
+    }
+
+    // 2b. La carga de la config DIAN falló: no es «no configurado». Un 403
+    //     (permiso revocado con la sesión abierta) es permiso faltante; otro
+    //     error se avisa y el siguiente clic vuelve a cargar.
+    if (this.dianConfigsError()) {
+      this.finishInvoiceAction();
+      if (this.dianConfigsErrorStatus() === 403) {
+        this.notConfiguredReason.set('no_permission');
+        this.isNotConfiguredModalOpen.set(true);
+      } else {
+        this.dianConfigsRequested = false;
+        this.toastService.warning(
+          'No se pudo consultar la configuración DIAN. Intenta de nuevo.',
+        );
+      }
       return;
     }
 
