@@ -266,8 +266,11 @@ jobs:
   # frontend o libs (shared), sin depender de que el PR cambie specs ni del
   # tope de 25 de las regresiones. La paridad byte a byte del contrato
   # vendix.workflow/v1 cruza las tres copias (libs, backend, frontend): un PR
-  # que edite solo la del frontend debe fallar aquí. Sin prisma generate: los
-  # specs de esta lista no importan el cliente de Prisma.
+  # que edite solo la del frontend debe fallar aquí. Prisma generate porque el
+  # guard de permisos (permisos F3) corre el seed real con un cliente falso y el
+  # seed importa @prisma/client: falla si un @Permissions nuevo no está en el
+  # seed o ningún rol base lo recibe sin decisión escrita
+  # (skills/vendix-permissions/SKILL.md).
   backend-guard-specs:
     name: Backend Guard Specs
     runs-on: ubuntu-latest
@@ -281,13 +284,25 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
       - run: npm ci
+      - name: Generar Prisma Client
+        working-directory: apps/backend
+        run: npx prisma generate
+      # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
+      # pasos de Jest): con el cliente Prisma generado, el typecheck por
+      # archivo de ts-jest pasaba los ~4 GB de heap por defecto en CADA spec
+      # de esta lista, incluso solo (medido: pico 4,2 GB y OOM; aislado:
+      # 0,2-0,5 GB y menos de 3 s). Los tipos de los specs siguen cubiertos
+      # por buildcheck:types en "Backend Build".
       - name: Jest — specs de guardia (lista fija)
         working-directory: apps/backend
         run: >-
-          npx jest --ci --runInBand --runTestsByPath
+          npx jest --ci --runInBand --config jest.isolated.config.js
+          --runTestsByPath
           src/common/workflows/contract/workflow-contract.parity.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
+          src/domains/auth/permission-role-coverage.guard.spec.ts
+          src/testing/permission-decorator-scan.spec.ts
 
   # GUARDIA OBLIGATORIA (pedido de Rafael, 2026-11-24): el ícono dinámico de la
   # app instalada (PWA) por tienda. Check requerido en develop y main; el job,
