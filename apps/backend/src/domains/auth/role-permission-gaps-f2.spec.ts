@@ -32,11 +32,9 @@ const ADDED_F2: Record<string, string[]> = {
     'store:kitchen_fire:read',
     'store:kds_sessions:read',
     'store:menus:read',
-    'store:settings:read',
     'store:business_hours:read',
   ],
   employee: [
-    'store:settings:read',
     'store:inventory:stock_levels:read',
     'store:promotions:read',
     'store:product_options:read',
@@ -67,10 +65,8 @@ const ADDED_F2: Record<string, string[]> = {
     'store:accounting:chart_of_accounts:read',
     'store:accounting:fiscal_periods:read',
     'store:accounting:account_mappings:read',
-    'store:accounting:reports:read',
     'store:accounts_receivable:read',
     'store:accounts_payable:read',
-    'withholding:read',
     'store:exogenous:config:read',
     'taxes:ica:read',
     'store:payroll:settlements:read',
@@ -223,28 +219,10 @@ const SIDE_EFFECT_EXCEPTIONS: Record<string, string> = {
     'Previsualiza el formato de impresión; no persiste ni toma consecutivo.',
   'invoicing:read POST store/print-formats/render':
     'Renderiza un documento para imprimir; solo lee (métrica Prometheus en memoria).',
-  'store:settings:read POST store/print-formats/:formatType/preview':
-    'Previsualiza el formato de impresión; no persiste ni toma consecutivo.',
-  'store:settings:read POST store/print-formats/render':
-    'Renderiza un documento para imprimir; solo lee (métrica Prometheus en memoria).',
-  'store:settings:read POST store/email-templates/:eventType/preview':
-    'Renderiza el correo con variables de muestra; no persiste.',
   'taxes:ica:read POST store/taxes/ica/calculate':
     'Calculadora de ICA: devuelve el valor, no persiste.',
   'organization:taxes:ica:read POST organization/taxes/ica/calculate':
     'Calculadora de ICA: devuelve el valor, no persiste.',
-  'withholding:read POST store/withholding-tax/calculate':
-    'Calculadora de retención: devuelve el valor, no persiste.',
-  'withholding:read POST store/withholding-tax/preview':
-    'Retención del carrito del POS: solo calcula, no persiste.',
-  // withholding:read también abre GET store/withholding-tax/certificates/employee/
-  // :employeeId (Formulario 220 por empleado, con salario y deducciones). No
-  // figura aquí porque es un GET sin palabra clave (H10 no lo marca); queda
-  // declarado en el seed y en el PR para que Rafael lo confirme.
-  'withholding:read GET store/withholding-tax/orders/:orderId/certificate/:fileId/download':
-    'Descarga UN certificado de retención recibido de una orden; solo lee.',
-  'store:accounting:reports:read GET store/vex-fiscal-log/export':
-    'H3: lectura fiscal propia del rol. XLSX de la bitácora fiscal de Vex (usuario, acción, antes/después); no escribe. Confirmación de Rafael «Para decidir».',
   'store:kitchen_fire:read POST store/kitchen-fire/preview':
     'H4: previewFire solo lee (prepareFireContext); no dispara a cocina ni persiste.',
   'store:brands:read POST store/brands/:id/products/preview':
@@ -350,7 +328,7 @@ describe('permisos-roles F2 · matriz de permisos agregados por rol', () => {
       .sort();
 
     expect(pairs).toEqual(expected);
-    expect(pairs).toHaveLength(64);
+    expect(pairs).toHaveLength(60);
     expect(executable).toContain(`r."organization_id" IS NULL`);
     expect(executable).toContain('ON CONFLICT ("role_id", "permission_id") DO NOTHING');
     expect(executable).toContain(`SET LOCAL lock_timeout = '5s'`);
@@ -365,11 +343,11 @@ describe('permisos-roles F2 · matriz de permisos agregados por rol', () => {
     }
     expect(perRole).toEqual({
       cashier: 2,
-      supervisor: 15,
-      employee: 7,
+      supervisor: 14,
+      employee: 6,
       waiter: 8,
       receptionist: 5,
-      fiscal_supervisor: 22,
+      fiscal_supervisor: 20,
       plant_manager: 2,
       production_planner: 2,
       production_operator: 1,

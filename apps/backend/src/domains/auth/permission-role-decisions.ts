@@ -33,6 +33,8 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:cash_registers:movements',
     // También protege exportaciones XLSX masivas de analítica.
     'store:analytics:read',
+    // Abre los métodos de pago, el listado de pagos y las cuentas bancarias.
+    'store:settings:read',
   ],
   employee: [
     'store:pos:access',
@@ -41,6 +43,8 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // También abre la carga masiva y la importación con IA de clientes;
     // separarlas exige un permiso nuevo (ticket aparte).
     'store:customers:create',
+    // Abre los métodos de pago, el listado de pagos y las cuentas bancarias.
+    'store:settings:read',
   ],
   waiter: [
     'store:kds_sessions:create',
@@ -90,6 +94,11 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // por defecto del rol no trae.
     'organization:accounts_receivable:read',
     'organization:accounts_payable:read',
+    // Formulario 220 por empleado (certificates/employee/:employeeId), con
+    // salario y deducciones.
+    'withholding:read',
+    // Exporta la bitácora fiscal de Vex (store/vex-fiscal-log/export).
+    'store:accounting:reports:read',
   ],
 };
 
