@@ -5,14 +5,16 @@
 -- anulación, precio libre, reembolsos, exportaciones, ni escritura de nómina
 -- o datos fiscales. Lo dudoso quedó «Para decidir» (store:pos:access para
 -- supervisor/empleado, listas de precios, cupones del mesero, cotizaciones
--- con precio, invoicing:write del cajero, etc.).
+-- con precio, invoicing:write del cajero, store:analytics:read del supervisor
+-- por sus exportaciones XLSX, store:payroll:employees:read del supervisor
+-- fiscal porque recalcula la retención del empleado, etc.).
 -- Misma lista en el seed (`permissions-roles.seed.ts`, constantes *_GAPS_F2,
 -- y LODGING_ROLE_PERMISSIONS para receptionist) y la fija
 -- `src/domains/auth/role-permission-gaps-f2.spec.ts`.
 --
 -- DATA IMPACT:
 --   Tables affected: role_permissions (solo INSERT).
---   Expected row changes: ≤77 inserts (cashier 2, supervisor 14, employee 8, waiter 9, receptionist 5, fiscal_supervisor 34, plant_manager 2, production_planner 2, production_operator 1).
+--   Expected row changes: ≤75 inserts (cashier 2, supervisor 13, employee 8, waiter 9, receptionist 5, fiscal_supervisor 33, plant_manager 2, production_planner 2, production_operator 1).
 --     Solo roles de sistema (organization_id NULL); son globales, cubren a
 --     todas las organizaciones. Si un rol o permiso no existe, el JOIN lo
 --     omite (no falla); si el rol ya lo tiene, ON CONFLICT lo salta.
@@ -30,7 +32,6 @@ FROM (VALUES
   ('cashier', 'store:quotations:read'),
   ('cashier', 'store:quotations:read:one'),
   ('supervisor', 'store:customers:read'),
-  ('supervisor', 'store:analytics:read'),
   ('supervisor', 'store:dispatch_routes:read'),
   ('supervisor', 'store:dispatch_routes:read:one'),
   ('supervisor', 'store:layaway:read'),
@@ -78,7 +79,6 @@ FROM (VALUES
   ('fiscal_supervisor', 'store:exogenous:config:read'),
   ('fiscal_supervisor', 'taxes:ica:read'),
   ('fiscal_supervisor', 'store:payroll:read'),
-  ('fiscal_supervisor', 'store:payroll:employees:read'),
   ('fiscal_supervisor', 'store:payroll:runs:read'),
   ('fiscal_supervisor', 'store:payroll:settlements:read'),
   ('fiscal_supervisor', 'store:payroll:novelties:read'),

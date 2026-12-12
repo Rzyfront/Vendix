@@ -19,7 +19,6 @@ const ADDED_F2: Record<string, string[]> = {
   cashier: ['store:quotations:read', 'store:quotations:read:one'],
   supervisor: [
     'store:customers:read',
-    'store:analytics:read',
     'store:dispatch_routes:read',
     'store:dispatch_routes:read:one',
     'store:layaway:read',
@@ -75,7 +74,6 @@ const ADDED_F2: Record<string, string[]> = {
     'store:exogenous:config:read',
     'taxes:ica:read',
     'store:payroll:read',
-    'store:payroll:employees:read',
     'store:payroll:runs:read',
     'store:payroll:settlements:read',
     'store:payroll:novelties:read',
@@ -112,7 +110,13 @@ const PENDING_DECISION: Record<string, string[]> = {
     'store:price-tiers:read',
     'store:layaway:create',
   ],
-  supervisor: ['store:pos:access', 'store:price-tiers:read', 'store:cash_registers:movements'],
+  supervisor: [
+    'store:pos:access',
+    'store:price-tiers:read',
+    'store:cash_registers:movements',
+    // También protege exportaciones XLSX masivas de analítica.
+    'store:analytics:read',
+  ],
   employee: [
     'store:pos:access',
     'store:dispatch_notes:confirm',
@@ -134,6 +138,8 @@ const PENDING_DECISION: Record<string, string[]> = {
     'taxes:ica:report',
     'store:payroll:runs:manage',
     'organization:accounts_payable:export',
+    // También protege el recálculo de la retención del empleado (escribe).
+    'store:payroll:employees:read',
   ],
 };
 
@@ -210,7 +216,7 @@ describe('permisos-roles F2 · matriz de permisos agregados por rol', () => {
       .sort();
 
     expect(pairs).toEqual(expected);
-    expect(pairs).toHaveLength(77);
+    expect(pairs).toHaveLength(75);
     expect(executable).toContain(`r."organization_id" IS NULL`);
     expect(executable).toContain('ON CONFLICT ("role_id", "permission_id") DO NOTHING');
     expect(executable).toContain(`SET LOCAL lock_timeout = '5s'`);

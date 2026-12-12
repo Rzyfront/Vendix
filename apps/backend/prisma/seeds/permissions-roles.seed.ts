@@ -23,7 +23,8 @@ export const CASHIER_READ_GAPS_F2: readonly string[] = [
 
 export const SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   'store:customers:read',
-  'store:analytics:read',
+  // NO store:analytics:read: también protege exportaciones XLSX masivas
+  // (analytics.controller.ts). «Para decidir».
   'store:dispatch_routes:read',
   'store:dispatch_routes:read:one',
   'store:layaway:read',
@@ -82,7 +83,9 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   'store:exogenous:config:read',
   'taxes:ica:read',
   'store:payroll:read',
-  'store:payroll:employees:read',
+  // NO store:payroll:employees:read: también protege
+  // POST :id/fiscal-profile/calculate-semester-rate, que reescribe la
+  // retención del empleado. «Para decidir».
   'store:payroll:runs:read',
   'store:payroll:settlements:read',
   'store:payroll:novelties:read',
@@ -5812,7 +5815,7 @@ export async function seedPermissionsAndRoles(
       p.name.includes('store:reservations:write') ||
       p.name.includes('store:settings:write') ||
       // permisos-roles F2 (12-dic-2026): lectura de lo que su panel por
-      // defecto le muestra y supervisa (clientes, analítica de ventas,
+      // defecto le muestra y supervisa (clientes,
       // planillas, separados, cotizaciones, opciones de producto, mesas, KDS,
       // menús, configuración de la tienda y horarios). Sin esto cada pantalla
       // respondía 403. NO store:pos:access (incluye reembolsos) ni
