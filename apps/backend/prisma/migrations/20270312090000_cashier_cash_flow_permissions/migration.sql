@@ -3,9 +3,12 @@
 -- pulsa «Factura» y el POS dice «No hay configuración DIAN activa» porque no
 -- puede leer la config DIAN (`invoicing:read`).
 --
--- Solo operar: lectura de la config DIAN/facturas, promociones activas, listas
--- de precios, opciones de producto, saldo de billetera, disponibilidad para
--- programar y crear separados. NADA de configuración (sin invoicing:write ni
+-- Solo operar: lectura de la config DIAN/facturas, promociones activas,
+-- opciones de producto, saldo de billetera y disponibilidad para programar.
+-- NO se dan store:price-tiers:read (sin store:products:apply_pricing_tier el
+-- cobro de una presentación pistoleada falla con 403) ni store:layaway:create
+-- (precio libre por API sin store:pos:price_override): quedan «Para decidir».
+-- NADA de configuración (sin invoicing:write ni
 -- invoicing:delete, perfiles fiscales, resoluciones, conexiones DIAN ni
 -- recepción de documentos). La misma lista está en el seed
 -- (`permissions-roles.seed.ts`, filtro de cashier) y la fija
@@ -13,7 +16,7 @@
 --
 -- DATA IMPACT:
 --   Tables affected: role_permissions (solo INSERT).
---   Expected row changes: ≤7 inserts — un permiso por fila para el único rol de
+--   Expected row changes: ≤5 inserts — un permiso por fila para el único rol de
 --     sistema `cashier` (organization_id NULL; en prod roles.id = 10). Los
 --     roles de sistema son globales: cubre a todos los usuarios cajero.
 --     Si un permiso no existe en `permissions`, el JOIN lo omite (no falla);
@@ -32,11 +35,9 @@ FROM "roles" r
 JOIN "permissions" p ON p."name" IN (
   'invoicing:read',
   'store:promotions:read',
-  'store:price-tiers:read',
   'store:product_options:read',
   'store:wallets:read',
-  'store:scheduled_orders:read',
-  'store:layaway:create'
+  'store:scheduled_orders:read'
 )
 WHERE r."name" = 'cashier'
   AND r."organization_id" IS NULL

@@ -8,7 +8,7 @@ import { fakeSeedClient } from '../../testing/fake-seed-client';
  *
  * Como cajero en el POS de una tienda con facturación electrónica, quiero
  * cerrar la venta y pulsar «Factura» (y usar promociones, listas de precios,
- * opciones de producto, billetera, programación y separados) para cobrar sin
+ * opciones de producto, billetera y programación) para cobrar sin
  * pedirle al dueño que lo haga por mí.
  *
  * Fija la lista explícita de permisos del flujo de caja que el rol de sistema
@@ -40,9 +40,7 @@ const CASH_FLOW_PERMISSIONS = [
   'store:settings:read',
   'store:coupons:validate',
   'store:promotions:read',
-  'store:price-tiers:read',
   'store:wallets:read',
-  'store:layaway:create',
   // Facturación electrónica (leer config DIAN; emitir va por store:pos:access)
   'invoicing:read',
   // Programación, reservas y remisiones
@@ -59,10 +57,23 @@ const CASH_FLOW_PERMISSIONS = [
 const ADDED_BY_HOTFIX = [
   'invoicing:read',
   'store:promotions:read',
-  'store:price-tiers:read',
   'store:product_options:read',
   'store:wallets:read',
   'store:scheduled_orders:read',
+];
+
+/**
+ * Fuera de este hotfix («Para decidir»): se conserva el comportamiento de prod.
+ */
+const NOT_GRANTED_PENDING_DECISION = [
+  // Sin store:products:apply_pricing_tier, el cobro de una presentación
+  // pistoleada (applied_price_tier_id) falla con 403
+  // PRICING_TIER_PERMISSION_DENIED. Hoy el 403 de lectura deja la línea como
+  // unidad suelta y la venta pasa.
+  'store:price-tiers:read',
+  // LayawayService.create acepta unit_price/discount_amount del cliente sin
+  // validarlos ni exigir store:pos:price_override, y sin store:layaway:read
+  // el POS cae en una lista vacía tras crear el separado.
   'store:layaway:create',
 ];
 
@@ -99,6 +110,13 @@ describe('permisos-cajero · rol de sistema cashier', () => {
     expect(cashier).toContain(permission);
   });
 
+  it.each(NOT_GRANTED_PENDING_DECISION)(
+    'el seed NO da %s al cajero (Para decidir)',
+    (permission) => {
+      expect(cashier).not.toContain(permission);
+    },
+  );
+
   it.each(FORBIDDEN_FOR_CASHIER)('el seed NO da %s (configuración) al cajero', (permission) => {
     expect(cashier).not.toContain(permission);
   });
@@ -117,6 +135,10 @@ describe('permisos-cajero · rol de sistema cashier', () => {
     const granted = [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
 
     expect(granted).toEqual([...ADDED_BY_HOTFIX].sort());
+    expect(granted).toHaveLength(5);
+    for (const pending of NOT_GRANTED_PENDING_DECISION) {
+      expect(granted).not.toContain(pending);
+    }
     expect(executable).toContain(`r."name" = 'cashier'`);
     expect(executable).toContain(`r."organization_id" IS NULL`);
     expect(executable).toContain('ON CONFLICT ("role_id", "permission_id") DO NOTHING');

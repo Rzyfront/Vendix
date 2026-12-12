@@ -5937,17 +5937,19 @@ export async function seedPermissionsAndRoles(
       p.name === 'invoicing:read' ||
       // Promociones automáticas del carrito (GET /store/promotions/active).
       p.name === 'store:promotions:read' ||
-      // Precio por lista del cliente y sus overrides (solo leer; aplicar una
-      // lista a mano sigue exigiendo store:products:apply_pricing_tier).
-      p.name === 'store:price-tiers:read' ||
+      // NO store:price-tiers:read (r1 H1): sin store:products:apply_pricing_tier
+      // el cobro de una presentación pistoleada falla con 403
+      // PRICING_TIER_PERMISSION_DENIED. Queda «Para decidir».
       // Grupos de opciones del producto al venderlo.
       p.name === 'store:product_options:read' ||
       // Saldo de billetera del cliente para pagar con ella (sin topup/adjust).
       p.name === 'store:wallets:read' ||
       // Disponibilidad de horarios al programar la entrega (ya tenía :create).
       p.name === 'store:scheduled_orders:read' ||
-      // «Separado» desde el POS: crear el apartado y registrar sus abonos.
-      p.name === 'store:layaway:create' ||
+      // NO store:layaway:create (r1 H2): LayawayService.create acepta
+      // unit_price/discount_amount del cliente sin exigir
+      // store:pos:price_override, y sin store:layaway:read el POS cae en una
+      // lista vacía. Queda «Para decidir».
       // Dominios públicos
       p.name.includes('domains.resolve') ||
       p.name.includes('domains.check') ||
