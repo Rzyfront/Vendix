@@ -2,7 +2,16 @@ import { createFeatureSelector, createSelector } from '@ngrx/store';
 import { InvoicingState } from '../invoicing.state';
 import { DianConfig } from '../../interfaces/invoice.interface';
 
-export type DianGateReason = 'missing' | 'not_enabled' | 'expired_cert';
+/**
+ * `no_permission` no sale del selector (la config DIAN no se pudo leer): lo
+ * fija quien abre la compuerta cuando el usuario no tiene `invoicing:read`,
+ * para no disfrazar un permiso faltante de «no hay configuración DIAN».
+ */
+export type DianGateReason =
+  | 'missing'
+  | 'not_enabled'
+  | 'expired_cert'
+  | 'no_permission';
 
 export interface DianConfigGateStatus {
   configured: boolean;

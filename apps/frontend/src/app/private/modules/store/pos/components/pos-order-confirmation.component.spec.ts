@@ -19,6 +19,7 @@ import {
   selectDianConfigStatus,
   selectDianConfigsLoading,
 } from '../../invoicing/state/selectors/invoicing.selectors';
+import * as InvoicingActions from '../../invoicing/state/actions/invoicing.actions';
 
 @Component({ selector: 'app-modal', standalone: true, template: `<ng-content></ng-content><ng-content select="[slot=footer]"></ng-content>` })
 class ModalStub {
@@ -1346,6 +1347,31 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(component.isNotConfiguredModalOpen()).toBe(true);
       expect(component.notConfiguredReason()).toBe('no_resolution' as any);
       expect(component.creatingInvoice()).toBe(false);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+    });
+
+    it('permisos-cajero: sin invoicing:read, «Factura» avisa del permiso faltante (no_permission), no «sin configuración», y no carga ni emite', async () => {
+      mockAuthFacade.hasPermission.and.callFake((p: string) => p !== 'invoicing:read');
+      gate = { configured: false, reason: null, default: null };
+      await open();
+
+      component.createInvoice();
+
+      expect(component.isNotConfiguredModalOpen()).toBe(true);
+      expect(component.notConfiguredReason()).toBe('no_permission');
+      expect(component.creatingInvoice()).toBe(false);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+      expect(mockStore.dispatch).not.toHaveBeenCalledWith(InvoicingActions.loadDianConfigs());
+    });
+
+    it('permisos-cajero: con invoicing:read y sin configuración DIAN, la razón sigue siendo missing', async () => {
+      gate = { configured: false, reason: 'missing', default: null };
+      await open();
+
+      component.createInvoice();
+
+      expect(component.isNotConfiguredModalOpen()).toBe(true);
+      expect(component.notConfiguredReason()).toBe('missing');
       expect(indicator.emitNow).not.toHaveBeenCalled();
     });
 
