@@ -73,8 +73,6 @@ import {
 } from '../store/accounting/components/fiscal-periods/reopen-period-modal.component';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { finanzasSectionForUrl } from '../../../core/guards/panel-ui.guard';
-import { ORG_ADMIN_MENU_ITEMS } from '../../layouts/organization-admin/organization-admin-menu-items';
-import type { ModuleBlockReason } from '../../../core/services/menu-filter.service';
 
 type FiscalTab =
   | 'dashboard'
@@ -2025,30 +2023,10 @@ export class FiscalOperationsComponent {
    * in the guards.
    */
   canOpenFixRoute(route: string): boolean {
-    const isOwner = this.authFacade.isOwner();
-    if (this.fiscalScope === 'organization') {
-      return isOwner || !this.menuFilter.closedByOptOutPanel(route, ORG_ADMIN_MENU_ITEMS);
-    }
-    if (this.menuFilter.fiscalStageBlockForUrl(route)) return false;
-    if (isOwner) return true;
-    const tree = this.menuFilter.currentMenuTree();
-    if (this.menuFilter.closedByOptOutPanel(route, tree)) return false;
-    const keys = this.menuFilter.resolveKeysForRoute(route);
-    if (!keys.length) return true;
-    const blocking: readonly ModuleBlockReason[] = [
-      'industry',
-      'user_panel_ui',
-      'store_panel_ui',
-      'permission',
-    ];
-    const blocked = (key: string): boolean => {
-      const { blockedBy } = this.menuFilter.diagnoseModule(key, tree.length ? tree : undefined);
-      return blockedBy !== null && blocking.includes(blockedBy);
-    };
-    if (keys.length > 1 && this.menuFilter.routeAcceptsAnyKey(route)) {
-      return keys.some((key) => !blocked(key));
-    }
-    return !keys.some(blocked);
+    return this.menuFilter.canOpenFiscalRoute(
+      route,
+      this.fiscalScope === 'organization' ? 'organization' : 'store',
+    );
   }
 
   /** H10: who fixes a check whose screen the user cannot open. */
@@ -2351,7 +2329,7 @@ export class FiscalOperationsComponent {
       reteica: 'ReteICA',
       ica: 'ICA',
       inc: 'INC',
-      exogenous: 'Exógena',
+      exogenous: 'Reporte anual a la DIAN (exógena)',
       income_tax_precierre: 'Pre-cierre renta',
     };
     return labels[type] || this.humanize(type);

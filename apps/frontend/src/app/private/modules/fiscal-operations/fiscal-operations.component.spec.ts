@@ -38,7 +38,22 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
         : url.startsWith('/admin/cartera')
           ? ['cartera']
           : [];
+  let stubOwner = true;
+  let lastFiscalRouteScope: string | null = null;
   const menuFilterStub = {
+    // Mirrors the real `MenuFilterService.canOpenFiscalRoute` over this stub's
+    // primitives; the component must only delegate (H12, no duplicated logic).
+    canOpenFiscalRoute: (route: string, scope: 'store' | 'organization'): boolean => {
+      lastFiscalRouteScope = scope;
+      if (scope === 'organization') {
+        return stubOwner || !menuFilterStub.closedByOptOutPanel(route);
+      }
+      if (menuFilterStub.fiscalStageBlockForUrl()) return false;
+      if (stubOwner) return true;
+      if (menuFilterStub.closedByOptOutPanel(route)) return false;
+      const keys = menuFilterStub.resolveKeysForRoute(route);
+      return !keys.some((k) => blockedPanelKeys.includes(k));
+    },
     currentMenuTree: () => [],
     closedByOptOutPanel: (url: string) => closedOptOutPrefixes.some((p) => url.startsWith(p)),
     fiscalStageBlockForUrl: () => null,
@@ -51,6 +66,7 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
   };
 
   beforeEach(() => {
+    lastFiscalRouteScope = null;
     blockedPanelKeys = [];
     closedOptOutPrefixes = [];
   });
@@ -60,6 +76,7 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     tab: 'obligations' | 'declarations' | 'close' = 'obligations',
     auth: { owner?: boolean; roles?: string[]; permissions?: string[] } = { owner: true },
   ) {
+    stubOwner = !!auth.owner;
     service = jasmine.createSpyObj<FiscalOperationsService>('FiscalOperationsService', [
       'getOverview',
       'listObligations',
@@ -745,6 +762,27 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     expect(component.dueDateLabel(item)).toBe('Consulta el vencimiento en el calendario DIAN');
     expect(component.exogenousRoute).toBe('/admin/accounting/taxes/exogenous');
     expect(component.exogenousQueryParams(item)).toEqual({ year: 2026 });
+  });
+
+  it('H12: canOpenFixRoute delega en MenuFilterService.canOpenFiscalRoute (tienda)', () => {
+    setup('store', 'close', { owner: false });
+    blockedPanelKeys = ['payroll'];
+    const component = fixture.componentInstance;
+    expect(component.canOpenFixRoute('/admin/payroll/runs')).toBeFalse();
+    expect(lastFiscalRouteScope).toBe('store');
+    expect(component.canOpenFixRoute('/admin/accounting/taxes')).toBeTrue();
+  });
+
+  it('H12: canOpenFixRoute pasa el alcance organización', () => {
+    setup('organization', 'close', { owner: false });
+    expect(fixture.componentInstance.canOpenFixRoute('/org/accounting')).toBeTrue();
+    expect(lastFiscalRouteScope).toBe('organization');
+  });
+
+  it('H12: canOpenFixRoute trata plataforma como tienda', () => {
+    setup('platform', 'close', { owner: false });
+    fixture.componentInstance.canOpenFixRoute('/x');
+    expect(lastFiscalRouteScope).toBe('store');
   });
 
   it('Exógena en organización con tienda elegida agrega store_id', () => {

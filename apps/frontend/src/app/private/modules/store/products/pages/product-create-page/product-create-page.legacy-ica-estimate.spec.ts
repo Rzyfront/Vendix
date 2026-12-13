@@ -3,6 +3,7 @@ import { FormControl, FormGroup } from '@angular/forms';
 
 import {
   ProductCreatePageComponent,
+  computeHiddenTaxAssignments,
   legacyTaxChipLabel,
 } from './product-create-page.component';
 
@@ -81,5 +82,28 @@ describe('ProductCreatePageComponent · ICA legada en el estimador (C3)', () => 
     expect(legacyTaxChipLabel({ name: 'Otro', tax_type: 'other' })).toBe(
       'Otro (ya no se ofrece; se sigue cobrando hasta que lo quites)',
     );
+  });
+
+  describe('computeHiddenTaxAssignments (H12: categorías no cargaron)', () => {
+    const meta = {
+      7: { name: 'ICA Bogotá', tax_type: 'ica' },
+      1: { name: 'IVA 19%', tax_type: 'vat' },
+    };
+
+    it('cargadas: muestra solo lo asignado que el listado no trae', () => {
+      expect(
+        computeHiddenTaxAssignments([1, 7], new Set([1]), meta, 'loaded'),
+      ).toEqual([{ id: 7, label: legacyTaxChipLabel(meta[7]) }]);
+    });
+
+    it('falló la carga: el chip de ICA legada sale de la asignación propia del producto', () => {
+      expect(
+        computeHiddenTaxAssignments([1, 7], new Set(), meta, 'failed'),
+      ).toEqual([{ id: 7, label: legacyTaxChipLabel(meta[7]) }]);
+    });
+
+    it('pendiente: no muestra nada', () => {
+      expect(computeHiddenTaxAssignments([7], new Set(), meta, 'pending')).toEqual([]);
+    });
   });
 });

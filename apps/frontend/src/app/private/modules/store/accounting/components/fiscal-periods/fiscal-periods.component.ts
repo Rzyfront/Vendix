@@ -322,7 +322,7 @@ export class FiscalPeriodsComponent {
       align: 'center',
       priority: 2,
       template: this.yearLockedTpl(),
-      transform: (val: any) => (val ? 'Año cerrado' : ''),
+      transform: (val: boolean | null | undefined) => (val ? 'Año cerrado' : ''),
     },
   ]);
 
@@ -361,7 +361,7 @@ export class FiscalPeriodsComponent {
         key: 'year_locked',
         label: 'Año',
         icon: 'lock',
-        transform: (val: any) => (val ? 'Año cerrado' : '-'),
+        transform: (val: boolean | null | undefined) => (val ? 'Año cerrado' : '-'),
       },
       {
         key: 'start_date',

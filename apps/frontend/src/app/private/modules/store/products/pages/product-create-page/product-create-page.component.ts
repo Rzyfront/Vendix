@@ -319,6 +319,38 @@ export function legacyTaxChipLabel(
   return `${base} (ya no se ofrece; se sigue cobrando hasta que lo quites)`;
 }
 
+/** Shape of `product_tax_assignments` rows the page reads (C3). */
+export interface ProductTaxAssignmentLike {
+  tax_category_id?: number;
+  tax_categories?: {
+    name?: string;
+    tax_type?: string | null;
+    tax_rates?: { rate?: unknown }[];
+  } | null;
+}
+
+/**
+ * C3 (H12): chips for assigned tax categories the sales-tax list does not
+ * offer. When the categories list failed to load, nothing is known as «listed»,
+ * so only the legacy ICA assignments (identified by their own `tax_type`) get a
+ * chip; normal taxes are not mislabeled as legacy.
+ */
+export function computeHiddenTaxAssignments(
+  selectedIds: number[],
+  listedIds: Set<number>,
+  meta: Record<number, { name?: string; tax_type?: string | null }>,
+  state: 'loaded' | 'failed' | 'pending',
+): { id: number; label: string }[] {
+  if (state === 'pending') return [];
+  return selectedIds
+    .filter((id) =>
+      state === 'loaded'
+        ? !listedIds.has(id)
+        : (meta[id]?.tax_type ?? '').toLowerCase() === 'ica',
+    )
+    .map((id) => ({ id, label: legacyTaxChipLabel(meta[id]) }));
+}
+
 /**
  * QUI-1097 — options of the «Estado» selector in Crear/Editar producto.
  * «Archivado» = eliminado: it is never offered here (not even read-only).
@@ -1937,6 +1969,7 @@ export class ProductCreatePageComponent {
     >
   >({});
   private readonly taxCategoriesLoaded = signal(false);
+  private readonly taxCategoriesFailed = signal(false);
 
   /**
    * C3: categorías asignadas que el backend ya no lista (ICA y retenciones
@@ -1944,16 +1977,18 @@ export class ProductCreatePageComponent {
    * precio no cambia por mostrarlas y el estimado las sigue sumando, igual que
    * el cobro del backend (H18).
    */
-  readonly hiddenTaxAssignments = computed<{ id: number; label: string }[]>(() => {
-    if (!this.taxCategoriesLoaded()) return [];
-    const listed = new Set(this.taxCategoriesSig().map((c) => c.id));
-    const meta = this.legacyTaxCategories();
-    return (this.selectedTaxCategoryIds() || [])
-      .filter((id) => !listed.has(id))
-      .map((id) => {
-        return { id, label: legacyTaxChipLabel(meta[id]) };
-      });
-  });
+  readonly hiddenTaxAssignments = computed<{ id: number; label: string }[]>(() =>
+    computeHiddenTaxAssignments(
+      this.selectedTaxCategoryIds() || [],
+      new Set(this.taxCategoriesSig().map((c) => c.id)),
+      this.legacyTaxCategories(),
+      this.taxCategoriesLoaded()
+        ? 'loaded'
+        : this.taxCategoriesFailed()
+          ? 'failed'
+          : 'pending',
+    ),
+  );
 
   isTaxInclusive(taxId: number): boolean {
     return resolveTaxInclusive(taxId, this.taxInclusiveMap(), this.allTaxCategories);
@@ -3449,12 +3484,15 @@ export class ProductCreatePageComponent {
    * en el backend: así una ICA legada que el listado ya no trae sigue sumando
    * en el estimado lo mismo que se cobra.
    */
-  private patchLegacyTaxCategories(assignments: any[]): void {
+  private patchLegacyTaxCategories(assignments: ProductTaxAssignmentLike[]): void {
     this.legacyTaxCategories.set(
       Object.fromEntries(
         assignments
-          .filter((ta: any) => ta?.tax_category_id !== undefined)
-          .map((ta: any) => [
+          .filter(
+            (ta): ta is ProductTaxAssignmentLike & { tax_category_id: number } =>
+              ta?.tax_category_id !== undefined,
+          )
+          .map((ta) => [
             ta.tax_category_id,
             {
               name: ta.tax_categories?.name,
@@ -3943,6 +3981,7 @@ export class ProductCreatePageComponent {
       },
       error: (error: any) => {
         console.error('Error loading tax categories:', error);
+        this.taxCategoriesFailed.set(true);
         const message = extractApiErrorMessage(error);
         this.toastService.error(
           message,

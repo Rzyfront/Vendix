@@ -44,7 +44,7 @@ const MODULE_LABELS: Record<string, { label: string; icon: string }> = {
   domains: { label: 'Dominios', icon: 'globe' },
   ecommerce: { label: 'E-commerce', icon: 'shopping-bag' },
   // C4 fila 30 (Parte C) — grupos que se veían como clave en crudo.
-  exogenous: { label: 'Exógena', icon: 'file-text' },
+  exogenous: { label: 'Reporte anual a la DIAN (exógena)', icon: 'file-text' },
   expenses: { label: 'Gastos', icon: 'receipt' },
   fiscal: { label: 'Operación fiscal', icon: 'landmark' },
   ica: { label: 'Industria y comercio (ICA)', icon: 'percent' },
