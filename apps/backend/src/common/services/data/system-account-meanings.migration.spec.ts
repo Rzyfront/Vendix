@@ -9,7 +9,12 @@ import {
   SALES_REVENUE_KEYS,
 } from './industry-account-presets.data';
 import { SUSPENSE_ACCOUNT, SYSTEM_ACCOUNT_MEANINGS } from './system-account-meanings.data';
-import { DECRETO_2650_CLASH_CODES, PUC_PARENT_NAME_STEMS, isVendixNumberedPlan } from './puc-2650-clashes.data';
+import {
+  DECRETO_2650_CLASH_CODES,
+  PUC_PARENT_NAME_STEMS,
+  isVendixNumberedPlan,
+  parentMeansVendix,
+} from './puc-2650-clashes.data';
 import { backfillMarksSystem } from '../../../../scripts/accounting-system-meaning-dry-run';
 
 /**
@@ -287,6 +292,13 @@ describe('migrations pinned to the meaning catalog', () => {
     const stems: Record<string, string> = {};
     for (const m of sql.matchAll(/\('(\d+)', '([a-z]{4,5})'\)/g)) stems[m[1]] = m[2];
     expect(PUC_PARENT_NAME_STEMS).toEqual(stems);
+  });
+
+  it('2436 se reconoce por «consumo»: un 2436 «Impuesto de vehículos» del Decreto 2650 no recibe 243605', () => {
+    expect(parentMeansVendix('2436', 'Impuesto al Consumo')).toBe(true);
+    expect(parentMeansVendix('2436', 'Impuesto Nacional al Consumo')).toBe(true);
+    expect(parentMeansVendix('2436', 'Impuesto de vehículos')).toBe(false);
+    expect(parentMeansVendix('2436', 'De vehículos automotores')).toBe(false);
   });
 
   it('S11: every auxiliary the defaults migration creates has the Vendix PUC name, type, nature and parent', () => {

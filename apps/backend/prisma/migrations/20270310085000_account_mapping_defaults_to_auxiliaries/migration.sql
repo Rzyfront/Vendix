@@ -351,7 +351,7 @@ JOIN chart_of_accounts p
      ('2380', 'acree'),
      ('2408', 'impue'),
      ('2412', 'indus'),
-     ('2436', 'impue'),
+     ('2436', 'consu'),
      ('2505', 'salar'),
      ('2510', 'conso'),
      ('2515', 'inter'),

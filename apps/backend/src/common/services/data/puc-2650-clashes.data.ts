@@ -101,7 +101,7 @@ export const PUC_PARENT_NAME_STEMS: Readonly<Record<string, string>> = {
   '1435': 'merca', '1520': 'maqui', '1592': 'depre', '2205': 'prove',
   '2315': 'vincu', '2335': 'costo', '2355': 'accio', '2365': 'reten',
   '2370': 'reten', '2380': 'acree', '2408': 'impue', '2412': 'indus',
-  '2436': 'impue', '2505': 'salar', '2510': 'conso', '2515': 'inter',
+  '2436': 'consu', '2505': 'salar', '2510': 'conso', '2515': 'inter',
   '2520': 'servi', '2525': 'conso', '2805': 'antic', '3105': 'suscr',
   '3705': 'utili', '4120': 'manuf', '4135': 'comer', '4170': 'servi', '4175': 'devol',
   '4245': 'inver', '4250': 'utili', '4295': 'diver', '5105': 'perso',
