@@ -21,7 +21,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmAdsService } from '../shared/crm-ads.service';
 import { CrmAdsGroupBy, CrmAdsMetrics, CrmAdsReport, CrmAdsReportRow } from '../shared/crm-ads.interface';
-import { formatRoas } from '../shared/crm.utils';
+import { formatDateOnly, formatRoas } from '../shared/crm.utils';
 import { CrmAdsManageModalComponent } from './crm-ads-manage-modal.component';
 
 const GROUP_TABS: ScrollableTab[] = [
@@ -35,8 +35,8 @@ const EMPTY = '—';
 /**
  * Clientes → Anuncios: results of Meta «Click to WhatsApp» ads, by ad or by
  * campaign label. Attribution rule (also enforced by the API): opportunities
- * and sales (finished orders) of the customer within the window since their
- * first chat for that ad.
+ * and sales (delivered or finished orders, amount without VAT) of the customer
+ * within the window since their first chat for that ad.
  */
 @Component({
   selector: 'app-crm-ads',
@@ -69,7 +69,7 @@ const EMPTY = '—';
             [activeTab]="groupBy()"
             size="sm"
             ariaLabel="Agrupar resultados"
-            (tabChange)="setGroupBy($any($event))"
+            (tabChange)="setGroupBy($event)"
           ></app-scrollable-tabs>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <app-input
@@ -81,6 +81,7 @@ const EMPTY = '—';
             <app-input
               label="Hasta"
               type="date"
+              [error]="rangeInvalid() ? 'Debe ser igual o posterior a «Desde».' : undefined"
               [ngModel]="dateTo()"
               (ngModelChange)="setDate('to', $event)"
             ></app-input>
@@ -90,13 +91,20 @@ const EMPTY = '—';
               [min]="1"
               [max]="365"
               [ngModel]="windowDays()"
+              [error]="windowError() ?? undefined"
               (ngModelChange)="setWindow($event)"
             ></app-input>
           </div>
           <p class="text-xs text-text-secondary">
-            Se cuentan las oportunidades y ventas (pedidos finalizados) del cliente dentro de la
-            ventana desde su primer chat por ese anuncio.
+            Se cuentan las oportunidades y ventas (pedidos entregados o finalizados, monto sin IVA)
+            del cliente dentro de la ventana desde su primer chat por ese anuncio.
           </p>
+          @if (report(); as r) {
+            <p class="text-xs font-semibold text-text-primary">
+              Chats del {{ dateOnly(r.date_from) }} al {{ dateOnly(r.date_to) }} · ventana de
+              {{ r.window_days }} días
+            </p>
+          }
         </div>
 
         @if (error()) {
@@ -111,21 +119,10 @@ const EMPTY = '—';
         } @else if (loading() && !report()) {
           <div class="flex justify-center py-10"><app-spinner></app-spinner></div>
         } @else {
-          <!-- Pagination exception: aggregated report, one row per ad/campaign. -->
-          <app-responsive-data-view
-            [data]="rows()"
-            [columns]="columns()"
-            [cardConfig]="cardConfig()"
-            [loading]="loading()"
-            emptyIcon="megaphone"
-            emptyTitle="Sin resultados de anuncios"
-            emptyDescription="Cuando un cliente escriba desde un anuncio de Meta, aparecerá aquí."
-          ></app-responsive-data-view>
-
           @if (report(); as r) {
             @if (r.rows.length) {
               <dl
-                class="mt-4 grid grid-cols-2 gap-3 rounded-2xl border border-border bg-surface p-3 text-sm sm:grid-cols-4 lg:grid-cols-5"
+                class="mb-4 grid grid-cols-2 gap-3 rounded-2xl border border-border bg-surface p-3 text-sm sm:grid-cols-4 lg:grid-cols-5"
                 aria-label="Totales"
               >
                 @for (item of totals(); track item.label) {
@@ -137,6 +134,17 @@ const EMPTY = '—';
               </dl>
             }
           }
+          <!-- Pagination exception: aggregated report, one row per ad/campaign. -->
+          <app-responsive-data-view
+            [data]="rows()"
+            [columns]="columns()"
+            [cardConfig]="cardConfig()"
+            [loading]="loading()"
+            emptyIcon="megaphone"
+            emptyTitle="Sin resultados de anuncios"
+            emptyDescription="Cuando un cliente escriba desde un anuncio de Meta, aparecerá aquí."
+          ></app-responsive-data-view>
+
         }
       </app-card>
 
@@ -159,6 +167,8 @@ export class CrmAdsComponent {
   protected readonly dateFrom = signal('');
   protected readonly dateTo = signal('');
   protected readonly windowDays = signal<number>(DEFAULT_WINDOW_DAYS);
+  protected readonly windowError = signal<string | null>(null);
+  protected readonly dateOnly = formatDateOnly;
   protected readonly report = signal<CrmAdsReport | null>(null);
   protected readonly loading = signal(false);
   protected readonly error = signal<string | null>(null);
@@ -174,6 +184,10 @@ export class CrmAdsComponent {
       : [],
   );
   protected readonly rows = computed(() => this.report()?.rows ?? []);
+  /** `YYYY-MM-DD` strings compare in calendar order. */
+  protected readonly rangeInvalid = computed(
+    () => !!this.dateFrom() && !!this.dateTo() && this.dateFrom() > this.dateTo(),
+  );
 
   /** Rebuilt when the store currency resolves, so formatted amounts repaint. */
   protected readonly columns = computed<TableColumn[]>(() => {
@@ -240,8 +254,9 @@ export class CrmAdsComponent {
     void this.load();
   }
 
-  protected setGroupBy(group: CrmAdsGroupBy): void {
-    if (group === this.groupBy()) return;
+  protected setGroupBy(id: string): void {
+    const group: CrmAdsGroupBy | null = id === 'ad' || id === 'campaign' ? id : null;
+    if (!group || group === this.groupBy()) return;
     this.groupBy.set(group);
     void this.load();
   }
@@ -253,12 +268,18 @@ export class CrmAdsComponent {
 
   protected setWindow(value: unknown): void {
     const n = Number(value);
-    if (!Number.isInteger(n) || n < 1 || n > 365) return;
+    if (value === '' || value === null || !Number.isInteger(n) || n < 1 || n > 365) {
+      this.windowError.set('Escribe un número entero de 1 a 365.');
+      return;
+    }
+    this.windowError.set(null);
     this.windowDays.set(n);
     void this.load();
   }
 
   async load(): Promise<void> {
+    // An inverted range is flagged on «Hasta»; the last valid report stays.
+    if (this.rangeInvalid()) return;
     const seq = ++this.requestSeq;
     this.loading.set(true);
     this.error.set(null);
