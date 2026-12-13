@@ -6,7 +6,10 @@ import {
   type TenantTarget,
 } from '@common/context/tenant-context-runner.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
-import { resolveCiiu } from '@common/helpers/fiscal-identity.helper';
+import {
+  pickIdentityNit,
+  resolveCiiu,
+} from '@common/helpers/fiscal-identity.helper';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 
 import type { TenantDirectoryQueryDto } from './dto/tenant-directory-query.dto';
@@ -194,7 +197,8 @@ export class TenantDirectoryService {
       fiscal_identity: {
         accounting_entity_id: accountingEntityId,
         legal_name: fiscalData.legal_name ?? null,
-        nit: fiscalData.nit ?? fiscalData.tax_id ?? null,
+        // C7 (r2 H13): single NIT read rule; a blank `nit` falls back to `tax_id`.
+        nit: pickIdentityNit(fiscalData) ?? null,
         nit_dv: fiscalData.nit_dv ?? fiscalData.tax_id_dv ?? null,
         nit_type: fiscalData.nit_type ?? null,
         person_type: fiscalData.person_type ?? null,

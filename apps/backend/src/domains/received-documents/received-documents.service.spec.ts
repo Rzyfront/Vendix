@@ -338,7 +338,7 @@ describe('ReceivedDocumentsService tenant-safe persistence', () => {
     const h = makeHarness();
     const first = await h.service.importXmlWithOutcome(context, xmlFile(), 'api');
     h.baseClient.accounting_entities.findFirst.mockResolvedValueOnce({
-      id: 9, organization_id: 2, store_id: 4, tax_id: '800123456', is_active: true,
+      id: 9, organization_id: 2, store_id: 4, fiscal_scope: 'STORE', tax_id: '800123456', is_active: true,
     });
     h.baseClient.store_settings.findFirst.mockResolvedValueOnce({ settings: { fiscal_data: { nit: '800123456' } } });
     const second = await h.service.importXmlWithOutcome({ ...context, store_id: 4, accounting_entity_id: 9 }, xmlFile(), 'api');
@@ -452,7 +452,7 @@ describe('ReceivedDocumentsService tenant-safe persistence', () => {
   it('reads the store fiscal settings for a STORE accounting entity', async () => {
     const h = makeHarness();
     h.baseClient.accounting_entities.findFirst.mockResolvedValue({
-      id: 8, organization_id: 2, store_id: 3, tax_id: '800123456', is_active: true,
+      id: 8, organization_id: 2, store_id: 3, fiscal_scope: 'STORE', tax_id: '800123456', is_active: true,
     });
     h.parser.parse.mockReturnValue(normalized({ receiver_tax_id: '700.111.222-0' }));
     await h.service.importXml(context, xmlFile());
@@ -460,6 +460,26 @@ describe('ReceivedDocumentsService tenant-safe persistence', () => {
       where: { store_id: 3 }, select: { settings: true },
     });
     expect(h.baseClient.organization_settings.findFirst).not.toHaveBeenCalled();
+    expect(h.tx.received_documents.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ validation_status: 'valid' }),
+    }));
+  });
+
+  it('C7 (r2 H13): an ORGANIZATION fiscal entity validates against the organization NIT even if it carries a store_id', async () => {
+    // Same owner rule as the buyer-event enablement/payload/reservation services:
+    // the store owns the NIT only when the entity's fiscal_scope is STORE.
+    const h = makeHarness();
+    h.baseClient.accounting_entities.findFirst.mockResolvedValue({
+      id: 8, organization_id: 2, store_id: 3, fiscal_scope: 'ORGANIZATION', is_active: true,
+    });
+    await h.service.importXml(context, xmlFile());
+    expect(h.baseClient.organization_settings.findFirst).toHaveBeenCalledWith({
+      where: { organization_id: 2 }, select: { settings: true },
+    });
+    expect(h.baseClient.store_settings.findFirst).not.toHaveBeenCalled();
+    expect(h.baseClient.accounting_entities.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.objectContaining({ fiscal_scope: true }),
+    }));
     expect(h.tx.received_documents.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ validation_status: 'valid' }),
     }));

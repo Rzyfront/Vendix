@@ -50,6 +50,12 @@ export interface ReceivedDocumentsContext {
 interface Scope {
   context: ReceivedDocumentsContext;
   entity_store_id: number | null;
+  /**
+   * Store that owns the fiscal identity (NIT): the entity's store only when its
+   * fiscal_scope is STORE, otherwise null (the organization). Same owner rule as
+   * the buyer-event enablement/payload/reservation services.
+   */
+  fiscal_owner_store_id: number | null;
   store_filter?: number;
 }
 
@@ -822,7 +828,7 @@ export class ReceivedDocumentsService {
     const db = this.prisma.withoutScope();
     const entity = await db.accounting_entities.findFirst({
       where: { id: ctx.accounting_entity_id, organization_id: ctx.organization_id },
-      select: { id: true, organization_id: true, store_id: true, is_active: true },
+      select: { id: true, organization_id: true, store_id: true, fiscal_scope: true, is_active: true },
     });
     if (!entity) throw new ForbiddenException('La entidad fiscal no pertenece a la organización indicada.');
     if (!entity.is_active) throw new ForbiddenException('La entidad fiscal está inactiva.');
@@ -875,6 +881,7 @@ export class ReceivedDocumentsService {
     return {
       context: ctx,
       entity_store_id: entity.store_id,
+      fiscal_owner_store_id: entity.fiscal_scope === 'STORE' ? entity.store_id : null,
       store_filter: storeFilter,
     };
   }
@@ -1901,13 +1908,15 @@ export class ReceivedDocumentsService {
   private async expectedReceiverTaxId(scope: Scope): Promise<string | undefined> {
     try {
       const db = this.prisma.withoutScope();
-      const settingsRow = scope.entity_store_id == null
+      // C7 (r2 H13): the NIT owner follows the entity's fiscal_scope, not its store_id.
+      const ownerStoreId = scope.fiscal_owner_store_id;
+      const settingsRow = ownerStoreId == null
         ? await db.organization_settings.findFirst({
             where: { organization_id: scope.context.organization_id },
             select: { settings: true },
           })
         : await db.store_settings.findFirst({
-            where: { store_id: scope.entity_store_id },
+            where: { store_id: ownerStoreId },
             select: { settings: true },
           });
       const fiscalData = this.asObject(this.asObject(settingsRow?.settings).fiscal_data);
@@ -1916,13 +1925,13 @@ export class ReceivedDocumentsService {
       // que `readOwnerIdentityNit`; nunca la copia `accounting_entities.tax_id`.
       const columnNit = pickIdentityNit(fiscalData)
         ? undefined
-        : scope.entity_store_id == null
+        : ownerStoreId == null
           ? (await db.organizations.findUnique({
               where: { id: scope.context.organization_id },
               select: { tax_id: true },
             }))?.tax_id
           : (await db.stores.findFirst({
-              where: { id: scope.entity_store_id, organization_id: scope.context.organization_id },
+              where: { id: ownerStoreId, organization_id: scope.context.organization_id },
               select: { tax_id: true },
             }))?.tax_id;
       const { identity } = tryResolveTenantFiscalIdentity({
