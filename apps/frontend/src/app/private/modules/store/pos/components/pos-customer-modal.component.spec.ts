@@ -561,3 +561,101 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     expect(component.customerForm.controls['phone'].hasError('required')).toBeTrue();
   });
 });
+
+/**
+ * Hotfix pos-direccion-cliente (H5).
+ *
+ * Como cajero en el POS, quiero que al crear un cliente con «Creación
+ * completa» y escribirle la dirección, esa dirección llegue al pedido, para
+ * no tener que volver a escribirla (ni duplicarla en su libreta).
+ */
+describe('PosCustomerModalComponent — creación completa con dirección (hotfix H5)', () => {
+  let component: PosCustomerModalComponent;
+  let service: jasmine.SpyObj<PosCustomerService>;
+  let customers: { createCustomerAddress: jasmine.Spy };
+  let toast: jasmine.SpyObj<ToastService>;
+  const created: PosCustomer = {
+    id: 4703, email: 'mariana@test.co', first_name: 'Mariana', last_name: 'Ospina',
+    created_at: new Date(), updated_at: new Date(),
+  };
+  const typedAddress = {
+    address_line1: 'Calle 14 # 2-3', address_line2: null, city: 'Riohacha',
+    state_province: 'La Guajira', country_code: 'CO', postal_code: null,
+    phone_number: '3000000000', latitude: 11.5, longitude: -72.9, municipality_code: '44001',
+  };
+
+  beforeEach(() => {
+    service = jasmine.createSpyObj<PosCustomerService>('PosCustomerService', ['createCustomer']);
+    service.createCustomer.and.returnValue(of(created));
+    customers = { createCustomerAddress: jasmine.createSpy('createCustomerAddress') };
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']);
+    TestBed.configureTestingModule({
+      imports: [PosCustomerModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideMockStore({ initialState: { tenant: {} } }),
+        { provide: PosCustomerService, useValue: service },
+        { provide: CustomersService, useValue: customers },
+        { provide: PosQueueService, useValue: {} },
+        { provide: DocumentPrintService, useValue: {} },
+        { provide: StoreContextService, useValue: {} },
+        { provide: DialogService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        { provide: ToastService, useValue: toast },
+      ],
+    });
+    component = TestBed.createComponent(PosCustomerModalComponent).componentInstance;
+  });
+
+  const watch = () => {
+    const emitted: PosCustomer[] = [];
+    component.customerCreated.subscribe((c) => emitted.push(c));
+    return emitted;
+  };
+
+  it('emite el cliente cuando la dirección ya quedó guardada, con su id y como principal', () => {
+    const response = new Subject<{ id: number }>();
+    customers.createCustomerAddress.and.returnValue(response.asObservable());
+    const emitted = watch();
+    component.pendingFullCreateAddress.set(typedAddress);
+
+    component.onFullCreateSave({ email: created.email, first_name: 'Mariana' } as CreateCustomerRequest);
+    // Mientras se guarda la dirección, el cliente todavía no llega al carrito.
+    expect(emitted).toEqual([]);
+    expect(customers.createCustomerAddress).toHaveBeenCalledWith(jasmine.objectContaining({
+      address_line_1: 'Calle 14 # 2-3', city: 'Riohacha', customer_id: 4703,
+      is_primary: true, phone_number: '3000000000',
+    }));
+
+    response.next({ id: 9001 });
+    expect(emitted.length).toBe(1);
+    expect(emitted[0].id).toBe(4703);
+    expect(emitted[0].addresses).toEqual([jasmine.objectContaining({
+      id: 9001, address_line1: 'Calle 14 # 2-3', city: 'Riohacha',
+      state_province: 'La Guajira', phone_number: '3000000000', is_primary: true,
+    }) as unknown as PosCustomerAddress]);
+    expect(component.fullCreateLoading()).toBeFalse();
+  });
+
+  it('si guardar la dirección falla: avisa y emite el cliente sin dirección (nunca se queda colgado)', () => {
+    customers.createCustomerAddress.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    const emitted = watch();
+    component.pendingFullCreateAddress.set(typedAddress);
+
+    component.onFullCreateSave({ email: created.email, first_name: 'Mariana' } as CreateCustomerRequest);
+
+    expect(toast.warning).toHaveBeenCalledWith('Cliente creado, pero no se pudo guardar la dirección.');
+    expect(emitted).toEqual([created]);
+  });
+
+  it('sin dirección escrita: emite el cliente de inmediato, sin POST de dirección', () => {
+    const emitted = watch();
+
+    component.onFullCreateSave({ email: created.email, first_name: 'Mariana' } as CreateCustomerRequest);
+
+    expect(customers.createCustomerAddress).not.toHaveBeenCalled();
+    expect(emitted).toEqual([created]);
+  });
+});

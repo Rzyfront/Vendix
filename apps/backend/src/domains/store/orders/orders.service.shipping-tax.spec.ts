@@ -1,6 +1,7 @@
 import { OrdersService } from './orders.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { EMPTY_SHIPPING_TAX } from '../shipping/utils/shipping-tax.util';
+import { ErrorCodes } from 'src/common/errors';
 
 /**
  * `assignShipping` — copia del impuesto del envío:
@@ -23,6 +24,8 @@ describe('OrdersService.assignShipping — impuesto del envío', () => {
   beforeEach(() => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
       store_id: 1, organization_id: 1, user_id: 9,
+      // r4 — costo a mano: quien asigna tiene el permiso de precio de envío.
+      permissions: ['store:pos:shipping_price_override'],
     } as any);
     prisma = {
       $transaction: jest.fn(async (arg: any) =>
@@ -495,6 +498,8 @@ describe('OrdersService.assignShipping — propina, intacta y split (paso 5 B2)'
   beforeEach(() => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
       store_id: 1, organization_id: 1, user_id: 9,
+      // r4 — costo a mano: quien asigna tiene el permiso de precio de envío.
+      permissions: ['store:pos:shipping_price_override'],
     } as any);
     prisma = {
       $transaction: jest.fn(async (arg: any) =>
@@ -596,6 +601,8 @@ describe('OrdersService.assignShipping — bloqueo de cambio de costo con pagos 
   beforeEach(() => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
       store_id: 1, organization_id: 1, user_id: 9,
+      // r4 — costo a mano: quien asigna tiene el permiso de precio de envío.
+      permissions: ['store:pos:shipping_price_override'],
     } as any);
     prisma = {
       $transaction: jest.fn(async (arg: any) =>
@@ -647,5 +654,131 @@ describe('OrdersService.assignShipping — bloqueo de cambio de costo con pagos 
     await service.assignShipping(10, { shipping_method_id: 4, shipping_cost: 9000 });
     const data = prisma.orders.update.mock.calls[0][0].data;
     expect(data.shipping_cost).toBe(9000);
+  });
+});
+
+/**
+ * Hotfix pos-direccion-cliente (r4, MAJOR 2).
+ *
+ * Como dueño, quiero que en el detalle de la orden (`PATCH
+ * /store/orders/:id/shipping`) un usuario sin `store:pos:shipping_price_override`
+ * no pueda guardar un envío a mano que se aleje más de $49 del calculado; con
+ * el permiso se guarda y queda auditado.
+ */
+describe('OrdersService.assignShipping — permiso del precio de envío a mano (r4)', () => {
+  const MISMATCH = { errorCode: ErrorCodes.PAY_VALIDATE_001.code };
+  let service: any;
+  let prisma: any;
+  let record: jest.Mock;
+
+  const asUser = (permissions: string[]) =>
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      store_id: 1, organization_id: 1, user_id: 9, roles: ['cashier'], permissions,
+    } as any);
+  const cashier = () => asUser(['store:orders:update']);
+  const manager = () =>
+    asUser(['store:orders:update', 'store:pos:shipping_price_override']);
+  const savedCost = () => prisma.orders.update.mock.calls[0]?.[0].data.shipping_cost;
+  const overrideEvents = () =>
+    record.mock.calls.filter(([, evt]) => evt.type === 'shipping_price_overridden');
+
+  beforeEach(() => {
+    prisma = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 10, store_id: 1, state: 'created', shipping_cost: 0,
+          subtotal_amount: 10000, tax_amount: 0, discount_amount: 0,
+        }),
+        update: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ id: 10, ...data })),
+      },
+      shipping_methods: {
+        findFirst: jest.fn().mockResolvedValue({ id: 4, store_id: 1, type: 'delivery', is_active: true }),
+      },
+      shipping_rates: {
+        findFirst: jest.fn().mockResolvedValue({ id: 31, shipping_method_id: 4, type: 'flat', base_cost: 15000, is_active: true }),
+      },
+    };
+    record = jest.fn().mockResolvedValue({ id: 1 });
+    service = Object.create(OrdersService.prototype);
+    service.prisma = prisma;
+    service.eventEmitter = { emit: jest.fn() };
+    service.shippingTaxService = { snapshotForRate: jest.fn().mockResolvedValue({ ...EMPTY_SHIPPING_TAX }) };
+    service.orderHistoryService = { record };
+    service.logger = { warn: jest.fn() };
+    // El servidor calcula la tarifa 31 en $15.000 para esta orden.
+    jest.spyOn(service, 'quoteOrderShippingOptions').mockResolvedValue([{ rate_id: 31, cost: 15000 }]);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('sin permiso, $50 por encima del calculado: rechaza y no guarda', async () => {
+    cashier();
+    await expect(
+      service.assignShipping(10, { shipping_method_id: 4, shipping_rate_id: 31, shipping_cost: 15050 }),
+    ).rejects.toMatchObject(MISMATCH);
+    expect(prisma.orders.update).not.toHaveBeenCalled();
+  });
+
+  it('sin permiso, $49 por encima: guarda el calculado sin auditoría', async () => {
+    cashier();
+    await service.assignShipping(10, { shipping_method_id: 4, shipping_rate_id: 31, shipping_cost: 15049 });
+    expect(savedCost()).toBe(15000);
+    expect(overrideEvents()).toHaveLength(0);
+  });
+
+  it('sin permiso, igual al calculado: guarda normal', async () => {
+    cashier();
+    await service.assignShipping(10, { shipping_method_id: 4, shipping_rate_id: 31, shipping_cost: 15000 });
+    expect(savedCost()).toBe(15000);
+    expect(overrideEvents()).toHaveLength(0);
+  });
+
+  it('sin permiso y sin tarifa, $5.000: rechaza', async () => {
+    cashier();
+    await expect(
+      service.assignShipping(10, { shipping_method_id: 4, shipping_cost: 5000 }),
+    ).rejects.toMatchObject({
+      ...MISMATCH,
+      message: expect.stringContaining('No hay una tarifa que calcule este envío'),
+    });
+    expect(prisma.orders.update).not.toHaveBeenCalled();
+  });
+
+  it('sin permiso y sin tarifa, $30: guarda $0', async () => {
+    cashier();
+    await service.assignShipping(10, { shipping_method_id: 4, shipping_cost: 30 });
+    expect(savedCost()).toBe(0);
+  });
+
+  it('con permiso, fuera del margen: guarda lo enviado y lo audita', async () => {
+    manager();
+    await service.assignShipping(10, { shipping_method_id: 4, shipping_rate_id: 31, shipping_cost: 20000 });
+    expect(savedCost()).toBe(20000);
+    expect(overrideEvents()).toHaveLength(1);
+    expect(overrideEvents()[0][1]).toMatchObject({
+      orderId: 10, storeId: 1, amount: 20000,
+      payload: expect.objectContaining({
+        origin: 'order_api', reason: 'cashier_override',
+        calculated_cost: 15000, manual_input: 20000, charged_cost: 20000,
+        previous_cost: 0, shipping_rate_id: 31,
+      }),
+    });
+  });
+
+  it('con permiso, dentro del margen: guarda lo enviado (no se redondea)', async () => {
+    manager();
+    await service.assignShipping(10, { shipping_method_id: 4, shipping_rate_id: 31, shipping_cost: 15030 });
+    expect(savedCost()).toBe(15030);
+    expect(overrideEvents()).toHaveLength(1);
+  });
+
+  it('con permiso y sin tarifa: guarda y audita como sin cotización', async () => {
+    manager();
+    await service.assignShipping(10, { shipping_method_id: 4, shipping_cost: 5000 });
+    expect(savedCost()).toBe(5000);
+    expect(overrideEvents()[0][1].payload).toMatchObject({
+      reason: 'quote_unavailable', calculated_cost: null, charged_cost: 5000,
+    });
   });
 });
