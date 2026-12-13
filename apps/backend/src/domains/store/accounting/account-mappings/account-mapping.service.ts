@@ -28,6 +28,7 @@ import {
   MappingDecision,
   MappingOrigin,
   MappingSource,
+  userAccountMismatch,
 } from './account-mapping-resolver';
 import {
   matchMeaning,
@@ -147,6 +148,11 @@ const SUSPENSE_MEANING = {
 };
 
 
+const NATURE_LABELS: Record<string, string> = {
+  debit: 'débito',
+  credit: 'crédito',
+};
+
 const ACCOUNT_TYPE_LABELS: Record<string, string> = {
   asset: 'activo',
   liability: 'pasivo',
@@ -156,18 +162,27 @@ const ACCOUNT_TYPE_LABELS: Record<string, string> = {
 };
 
 /**
- * D6 (r4 H3) — one rule for every Mapeos (store, organization, platform): the
- * person may pick any name, but the account must be of the accounting type the
- * concept expects. Returns the reason (without the concept) or null when it fits.
+ * D6 (r4 H3, r14 H3) — one rule for every Mapeos (store, organization,
+ * platform): the person may pick any name, but the account must be of the
+ * accounting type and nature the concept expects (CONTRATO-CONTABLE §2).
+ * Returns the reason (without the concept) or null when it fits.
  */
 export function mappingAccountTypeProblem(
   mapping_key: string,
-  account: { code: string; name: string; account_type?: string | null },
+  account: {
+    code: string;
+    name: string;
+    account_type?: string | null;
+    nature?: string | null;
+  },
 ): string | null {
   const expected = mappingExpectedMeaning(mapping_key);
-  if (!expected || !account.account_type) return null;
-  if (account.account_type === expected.account_type) return null;
-  return `la cuenta ${account.code} ${account.name} es de tipo ${ACCOUNT_TYPE_LABELS[account.account_type] ?? account.account_type} y este concepto necesita una cuenta de ${ACCOUNT_TYPE_LABELS[expected.account_type]}`;
+  const mismatch = userAccountMismatch(mapping_key, account);
+  if (!expected || !mismatch) return null;
+  if (mismatch === 'type') {
+    return `la cuenta ${account.code} ${account.name} es de tipo ${ACCOUNT_TYPE_LABELS[account.account_type ?? ''] ?? account.account_type} y este concepto necesita una cuenta de ${ACCOUNT_TYPE_LABELS[expected.account_type]}`;
+  }
+  return `la cuenta ${account.code} ${account.name} tiene naturaleza ${NATURE_LABELS[account.nature ?? ''] ?? account.nature} y este concepto necesita una cuenta de naturaleza ${NATURE_LABELS[expected.nature]}`;
 }
 
 /** «Evento · rol» label of a mapping key, as shown on Mapeos. */
@@ -1312,6 +1327,7 @@ export class AccountMappingService {
       code: string;
       name: string;
       account_type?: string | null;
+      nature?: string | null;
       is_active: boolean;
       accepts_entries: boolean;
       accounting_entity_id: number | null;
@@ -1325,6 +1341,7 @@ export class AccountMappingService {
         code: true,
         name: true,
         account_type: true,
+        nature: true,
         is_active: true,
         accepts_entries: true,
         accounting_entity_id: true,

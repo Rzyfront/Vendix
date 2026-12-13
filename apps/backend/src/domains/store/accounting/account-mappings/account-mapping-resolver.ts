@@ -7,7 +7,8 @@
  * screen therefore shows exactly what the engine will do.
  *
  * - `origin = 'user'` (the merchant picked the account in Mapeos): respected
- *   in meaning; it must only exist, be active and accept movements.
+ *   in name; it must exist, be active, accept movements and be of the type and
+ *   nature of the key's meaning (CONTRATO-CONTABLE §2, r14 H3).
  * - `origin = 'system'` (system default, seeded row, wizard proposal): the
  *   account must mean what the catalog says (`matchMeaning`). Otherwise the
  *   single equivalent of the plan is used; with none, the line goes to the
@@ -25,10 +26,12 @@ import {
 } from '../../../../common/services/data/industry-account-presets.data';
 import {
   findEquivalentAccount,
+  isContraMeaning,
   MatchableAccount,
   matchMeaning,
   MeaningMismatchReason,
   meaningMismatchText,
+  natureOfType,
   structuralMismatch,
   SYSTEM_ACCOUNT_MEANINGS,
   SystemAccountMeaning,
@@ -189,6 +192,32 @@ export function mappingAllowedPrefixes(mapping_key: string): string[] {
 }
 
 /**
+ * Type and nature a merchant-chosen account must have for a key (the part of
+ * the meaning that does not depend on the name). A contra concept
+ * (depreciación acumulada, devoluciones 4175, IVA descontable) also accepts
+ * the plain nature of its type, as `matchMeaning` does for plans that label
+ * every subaccount with the class nature. `undefined` flags are not checked.
+ */
+export function userAccountMismatch(
+  mapping_key: string,
+  account: MatchableAccount | null | undefined,
+): 'type' | 'nature' | null {
+  const expected = mappingExpectedMeaning(mapping_key);
+  if (!expected || !account) return null;
+  if (account.account_type && account.account_type !== expected.account_type) {
+    return 'type';
+  }
+  if (
+    account.nature &&
+    account.nature !== expected.nature &&
+    !(isContraMeaning(expected) && account.nature === natureOfType(expected.account_type))
+  ) {
+    return 'nature';
+  }
+  return null;
+}
+
+/**
  * Pure decision. `account` = the plan account with the configured code (null
  * when missing). `candidates` = plan accounts under the same 4-digit PUC
  * account as the expected meaning (only needed when the code mismatches).
@@ -205,17 +234,12 @@ export function decideMappingAccount<T extends MatchableAccount>(params: {
 
   if (origin === 'user') {
     // The merchant may pick any name, but the account must exist, accept
-    // movements and be of the accounting type the concept expects (the same
-    // rule Mapeos applies when saving). Rows saved before that rule existed
+    // movements and be of the accounting type and nature the concept expects
+    // (the same rule Mapeos applies when saving). Rows saved before that rule existed
     // are flagged here instead of posting to a foreign account.
     const expected = mappingExpectedMeaning(mapping_key);
     const reason: MeaningMismatchReason | null =
-      structuralMismatch(account) ??
-      (account?.account_type &&
-      expected &&
-      account.account_type !== expected.account_type
-        ? 'type'
-        : null);
+      structuralMismatch(account) ?? userAccountMismatch(mapping_key, account);
     if (!reason) return { status: 'ok', account, configured_code: code };
     return {
       status: 'meaning_mismatch',

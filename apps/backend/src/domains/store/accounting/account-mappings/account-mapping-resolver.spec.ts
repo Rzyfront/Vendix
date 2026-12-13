@@ -334,3 +334,63 @@ describe('decideMappingAccount — cuenta PUC ajena con nombre parecido (r8 H2)'
     expect(SYSTEM_ACCOUNT_MEANINGS['530515']).toBeDefined();
   });
 });
+
+/**
+ * #1836 r14 H3 — CONTRATO §2: the nature of the meaning also applies to what
+ * the merchant chose (`origin = 'user'`), with the same exception for contra
+ * accounts that `matchMeaning` uses.
+ */
+describe('decideMappingAccount · naturaleza en filas del comercio (r14 H3)', () => {
+  const acct = (code: string, name: string, account_type: string, nature: string | null) => ({
+    code,
+    name,
+    account_type,
+    nature,
+    is_active: true,
+    accepts_entries: true,
+  });
+  const decide = (mapping_key: string, account: ReturnType<typeof acct>) =>
+    decideMappingAccount({ mapping_key, code: account.code, origin: 'user', account });
+
+  it('Cobro en efectivo sobre depreciación acumulada (activo, crédito) es rojo por naturaleza', () => {
+    const d = decide('payment.received.cash', acct('159210', 'Depreciación acumulada', 'asset', 'credit'));
+    expect(d).toMatchObject({ status: 'meaning_mismatch', reason: 'nature', account: null });
+    expect(d.reason_text).toContain('naturaleza crédito');
+    expect(d.reason_text).toContain('necesita una cuenta de naturaleza débito');
+  });
+
+  it('una correctora de ingreso (4175, débito) en una llave de ingreso es roja', () => {
+    expect(
+      decide('invoice.validated.revenue', acct('417505', 'Devoluciones en ventas', 'revenue', 'debit')),
+    ).toMatchObject({ status: 'meaning_mismatch', reason: 'nature' });
+  });
+
+  it('un IVA descontable (2408, débito) donde va el IVA generado es rojo', () => {
+    expect(
+      decide('invoice.validated.vat_payable', acct('240804', 'IVA descontable', 'liability', 'debit')),
+    ).toMatchObject({ status: 'meaning_mismatch', reason: 'nature' });
+  });
+
+  it('una correctora donde el significado ES correctora sigue verde (depreciación, devoluciones)', () => {
+    expect(
+      decide('depreciation.monthly.accumulated_depreciation', acct('159210', 'Depreciación acumulada', 'asset', 'credit')).status,
+    ).toBe('ok');
+    expect(
+      decide('refund.completed.revenue', acct('417505', 'Devoluciones en ventas', 'revenue', 'debit')).status,
+    ).toBe('ok');
+  });
+
+  it('un plan importado que rotula la correctora con la naturaleza simple de su tipo sigue verde', () => {
+    expect(
+      decide('depreciation.monthly.accumulated_depreciation', acct('159210', 'Depreciación acumulada', 'asset', 'debit')).status,
+    ).toBe('ok');
+    expect(
+      decide('refund.completed.revenue', acct('417505', 'Devoluciones en ventas', 'revenue', 'credit')).status,
+    ).toBe('ok');
+  });
+
+  it('una cuenta bien elegida sale verde, también sin naturaleza cargada', () => {
+    expect(decide('payment.received.cash', acct('110510', 'Caja menor', 'asset', 'debit')).status).toBe('ok');
+    expect(decide('payment.received.cash', acct('110510', 'Caja menor', 'asset', null)).status).toBe('ok');
+  });
+});
