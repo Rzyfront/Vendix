@@ -5,6 +5,7 @@ import {
   input,
   output,
 } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { AbstractControl, FormControl, ReactiveFormsModule } from '@angular/forms';
 
 import { ButtonComponent } from '../button/button.component';
@@ -84,6 +85,7 @@ export interface TaxBreakdownRow {
   host: { class: 'block' },
   imports: [
     ReactiveFormsModule,
+    RouterLink,
     ButtonComponent,
     IconComponent,
     InputComponent,
@@ -197,7 +199,7 @@ export interface TaxBreakdownRow {
         @if (taxCatalogState() === 'ok') {
           <p class="mt-2 text-xs text-warning">
             El catálogo de impuestos de la tienda está vacío. Configúralo
-            en Ajustes → Impuestos.
+            en <a routerLink="/admin/taxes" target="_blank" rel="noopener" class="font-medium text-primary hover:underline">Finanzas → Impuestos de venta</a>.
           </p>
         } @else {
           <!--
