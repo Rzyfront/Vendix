@@ -29,6 +29,15 @@ export function isOrderRefundableNow(order: RefundAvailabilityInput): boolean {
 /** What the person reads when the refund cannot open yet. */
 export function refundUnavailableMessage(order: RefundAvailabilityInput): string {
   if (order && PRE_DELIVERY_REFUND_STATES.includes(order.state)) {
+    const reason = (order.available_actions ?? []).find(
+      (action) => action.code === 'refund',
+    )?.reason;
+    if (reason === 'ORD_INVOICED_LOCKED_001') {
+      return 'La orden ya está facturada: corrígela con una nota crédito.';
+    }
+    if (reason === 'SPLIT_ACCOUNT_LOCKED') {
+      return 'La orden tiene cuentas independientes: el reembolso antes de la entrega no aplica a sus ítems.';
+    }
     return 'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem.';
   }
   return 'Esta orden no se puede reembolsar en su estado actual.';

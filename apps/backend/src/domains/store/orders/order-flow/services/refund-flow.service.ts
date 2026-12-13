@@ -72,6 +72,7 @@ import type { OrderFlowService, OrderItemCancellationType } from '../order-flow.
 import { OrderHistoryService } from '../../order-history/order-history.service';
 import { lineConsumesOwnStock } from '../../utils/resolve-line-destination.util';
 import { assertOrderNotInvoiceLocked } from '../../utils/invoice-lock.util';
+import { assertNoActiveFinancialSplit } from '../../shared/financial-split-policy';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
 // `['delivered', 'finished']`; now reuses the single source of truth in
@@ -982,6 +983,20 @@ export class RefundFlowService {
     // resultado sin el campo) es exactamente `total_refund`.
     const cashRefund = Number(calculation.cash_refund ?? calculation.total_refund);
 
+    // QUI-1210 S4 — an undelivered retail line never reached the customer:
+    // «sin devolución» would drop stock that is still in the store, so it
+    // goes back to stock (kitchen dishes keep their reuse/waste choice).
+    if (preDelivery) {
+      for (const item of calculation.items) {
+        if (item.inventory_action !== 'no_return') continue;
+        const orderItem = order.order_items.find((oi) => oi.id === item.order_item_id);
+        if (!orderItem || orderItem.delivered_at != null) continue;
+        const kitchenDish =
+          orderItem.products?.product_type === 'prepared' && orderItem.skip_kds !== true;
+        if (!kitchenDish) item.inventory_action = 'restock';
+      }
+    }
+
     // REFUND OVERHAUL — resolve missing location_id for `restock` and `write_off`
     // to the store's canonical default warehouse. Fallback chain mirrors
     // LocationsService.getDefaultLocation: stores.default_location_id → active
@@ -1020,6 +1035,7 @@ export class RefundFlowService {
     const undeliveredCancels: Array<{
       orderItemId: number;
       cancellationType?: OrderItemCancellationType;
+      refundAmount?: number;
     }> = [];
     const stockByCancelCore = new Set<number>();
     if (preDelivery) {
@@ -1041,6 +1057,7 @@ export class RefundFlowService {
         if (!refundOwnsStock) stockByCancelCore.add(orderItem.id);
         undeliveredCancels.push({
           orderItemId: orderItem.id,
+          refundAmount: Number(item.refund_amount),
           ...(firedDish
             ? {
                 cancellationType:
@@ -1150,6 +1167,7 @@ export class RefundFlowService {
           select: {
             state: true,
             grand_total: true,
+            active_financial_split_id: true,
             payments: { select: { state: true, amount: true, withheld_amount: true } },
             refunds: { select: { state: true, amount: true } },
           },
@@ -1166,6 +1184,9 @@ export class RefundFlowService {
             `Order #${orderId} changed state while refunding: retry the refund.`,
           );
         }
+        // Same guard as «Cancelar ítem»: a split account is charged per
+        // account, its lines are not removed from the order (SPLIT_ACCOUNT_LOCKED).
+        if (undeliveredCancels.length > 0) assertNoActiveFinancialSplit(fresh);
         // Re-validate the same request against the pending-aware ceiling.
         // Throws on breach; the persisted amounts stay the deterministic
         // outer breakdown (order lines are immutable once sold).

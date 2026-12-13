@@ -11,7 +11,7 @@ import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
 import { resolveKitchenMode } from '../kitchen-fire/kitchen-mode.util';
 import { Injectable, ConflictException, Logger, Optional, Inject, forwardRef, BadRequestException, NotFoundException } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
-import { assertOrderNotInvoiceLocked } from './utils/invoice-lock.util';
+import { assertOrderNotInvoiceLocked, isOrderInvoiceLocked } from './utils/invoice-lock.util';
 import { executeApplyOrderCoupon } from './utils/apply-order-coupon.util';
 import type { OrderItemOptionSnapshot } from '../product-options/option-pricing.service';
 import {
@@ -110,6 +110,7 @@ import {
   canConfirmDelivery,
   canRefund,
   REFUNDABLE_ORDER_STATES,
+  isPreDeliveryRefundState,
   orderOverpaidAfterRemoving,
   canReactivateAsRole,
   canFastTrack,
@@ -2480,7 +2481,15 @@ export class OrdersService {
       REFUNDABLE_ORDER_STATES.includes(order.state)
         ? await hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
         : false;
-    const available_actions = this.buildOrderAvailableActions(order, hasIssuedSalesInvoice, hasLiveAdvance);
+    const refundInvoiceLocked = isPreDeliveryRefundState(order.state)
+      ? await isOrderInvoiceLocked(this.prisma, id)
+      : false;
+    const available_actions = this.buildOrderAvailableActions(
+      order,
+      hasIssuedSalesInvoice,
+      hasLiveAdvance,
+      refundInvoiceLocked,
+    );
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
     );
@@ -2792,6 +2801,7 @@ export class OrdersService {
     order: any,
     hasIssuedSalesInvoice: boolean,
     hasLiveAdvance = false,
+    invoiceLocked = false,
   ): Array<{ code: string; label_key: string; enabled: boolean; reason?: string }> {
     const actions: Array<{
       code: string;
@@ -2835,6 +2845,7 @@ export class OrdersService {
       hasOrderItems: (order.order_items ?? []).length > 0,
       hasIssuedSalesInvoice,
       hasLiveDepositAdvance: hasLiveAdvance,
+      invoiceLocked,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
 

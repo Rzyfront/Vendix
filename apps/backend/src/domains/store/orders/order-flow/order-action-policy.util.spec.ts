@@ -265,6 +265,24 @@ describe('order-action-policy — canRefund', () => {
     expect(canRefund(order({ state: 'processing' })).enabled).toBe(false),
   );
 
+  it('QUI-1210: disables refund before delivery on an invoiced order, with the server reason', () =>
+    expect(
+      canRefund(order({ state: 'processing', payments: [directPayment(100)], invoiceLocked: true })),
+    ).toEqual({ enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code }),
+  );
+
+  it('QUI-1210: disables refund before delivery on a split order, with the server reason', () =>
+    expect(
+      canRefund(
+        order({ state: 'processing', payments: [directPayment(100)], active_financial_split_id: 7 } as any),
+      ),
+    ).toEqual({ enabled: false, reason: 'SPLIT_ACCOUNT_LOCKED' }),
+  );
+
+  it.each(['delivered', 'finished'])('QUI-1210: an invoiced %s order still refunds as before', (state) =>
+    expect(canRefund(order({ state, invoiceLocked: true }))).toEqual({ enabled: true }),
+  );
+
   it.each(['delivered', 'finished'])('P3-3: disables refund on %s with the guard reason when a deposit advance is live', (state) => {
     const result = canRefund(order({ state, hasLiveDepositAdvance: true } as any));
     expect(result.enabled).toBe(false);

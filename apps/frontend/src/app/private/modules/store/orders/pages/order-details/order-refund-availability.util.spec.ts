@@ -37,4 +37,19 @@ describe('isOrderRefundableNow — QUI-1210 S4.2', () => {
   it('sin orden no hay reembolso', () => {
     expect(isOrderRefundableNow(null)).toBe(false);
   });
+
+  const blocked = (reason: string) =>
+    ({
+      state: 'processing',
+      available_actions: [{ code: 'refund', label_key: 'ORD_ACTION_REFUND', enabled: false, reason }],
+    }) as unknown as Order;
+
+  it('orden facturada antes de entregar: dice que se corrige con nota crédito', () => {
+    expect(isOrderRefundableNow(blocked('ORD_INVOICED_LOCKED_001'))).toBe(false);
+    expect(refundUnavailableMessage(blocked('ORD_INVOICED_LOCKED_001'))).toContain('nota crédito');
+  });
+
+  it('orden con cuentas independientes: lo dice en lugar de pedir el saldo', () => {
+    expect(refundUnavailableMessage(blocked('SPLIT_ACCOUNT_LOCKED'))).toContain('cuentas independientes');
+  });
 });

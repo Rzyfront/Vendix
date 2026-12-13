@@ -78,6 +78,9 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   /** Resolved by the caller (async `invoices` lookup) — mirrors
    * `OrderFlowService.findBlockingSalesInvoiceForPaymentCancel`. */
   hasIssuedSalesInvoice?: boolean;
+  /** Resolved by the caller (`isOrderInvoiceLocked`) — same rule as
+   * `assertOrderNotInvoiceLocked`; read by `canRefund` before delivery. */
+  invoiceLocked?: boolean;
   /** Resolved by the caller (async `kitchen_ticket_items` lookup) — mirrors
    * `OrderFlowService.hasPendingKitchenItems`. */
   hasPendingKitchen?: boolean;
@@ -270,6 +273,14 @@ export function canRefund(order: OrderActionSnapshot): OrderActionResult {
     if (!hasSettledPayment(order)) return { enabled: false };
     if (!isOrderFullyPaid(toSettlementSnapshot(order))) {
       return { enabled: false, reason: ErrorCodes.REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001.code };
+    }
+    // The refund cancels the undelivered lines; an invoiced order corrects
+    // its lines with a credit note (server: ORD_INVOICED_LOCKED_001).
+    if (order.invoiceLocked) {
+      return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };
+    }
+    if (isFinancialSplitLocked(order)) {
+      return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
     }
   }
   return { enabled: true };

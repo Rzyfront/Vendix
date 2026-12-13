@@ -719,7 +719,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
         mockPrisma,
         expect.objectContaining({ id: 8101 }),
-        [{ orderItemId: 1 }],
+        [{ orderItemId: 1, refundAmount: 1000 }],
         'cliente no lo quiso',
       );
       // The cancel core owns the line's stock: no refund restock (no phantom units).
@@ -740,7 +740,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
         mockPrisma,
         expect.anything(),
-        [{ orderItemId: 1, cancellationType: 'after_fire_waste' }],
+        [{ orderItemId: 1, refundAmount: 1000, cancellationType: 'after_fire_waste' }],
         'cliente no lo quiso',
       );
     });
@@ -753,7 +753,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         expect.anything(),
       );
       expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
-        mockPrisma, expect.anything(), [{ orderItemId: 1 }], 'cliente no lo quiso',
+        mockPrisma, expect.anything(), [{ orderItemId: 1, refundAmount: 1000 }], 'cliente no lo quiso',
       );
     });
 
@@ -784,6 +784,30 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         } as any),
       ).rejects.toMatchObject({ errorCode: 'REFUND_PRE_DELIVERY_GATEWAY_001' });
       expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+    });
+
+    it('«sin devolución» en una línea retail ya descontada y no entregada vuelve al stock (nunca se pierde)', async () => {
+      arrange({ line: { inventory_committed: true }, action: 'no_return' });
+      await refund(1, 'no_return');
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledWith(
+        expect.objectContaining({ product_id: 77, quantity_change: 1, movement_type: 'return' }),
+        expect.anything(),
+      );
+      expect(mockPrisma.refund_items.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ inventory_action: 'restock' }),
+        }),
+      );
+    });
+
+    it('orden con cuentas independientes: no saca líneas de la orden (SPLIT_ACCOUNT_LOCKED)', async () => {
+      arrange({});
+      mockPrisma.orders.findFirst.mockResolvedValue({
+        ...(await mockPrisma.orders.findFirst()),
+        active_financial_split_id: 7,
+      });
+      await expect(refund()).rejects.toMatchObject({ errorCode: 'SPLIT_ACCOUNT_LOCKED' });
+      expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).not.toHaveBeenCalled();
     });
 
     it('orden facturada: no edita sus líneas (ORD_INVOICED_LOCKED_001)', async () => {

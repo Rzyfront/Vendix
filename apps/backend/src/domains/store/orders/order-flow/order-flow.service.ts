@@ -32,6 +32,7 @@ import {
   canCancelPaymentAsRole,
   canRefund,
   REFUNDABLE_ORDER_STATES,
+  isPreDeliveryRefundState,
   orderOverpaidAfterRemoving,
   canCancel,
   canAssignShipping,
@@ -74,7 +75,7 @@ import {
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
-import { assertOrderNotInvoiceLocked } from '../utils/invoice-lock.util';
+import { assertOrderNotInvoiceLocked, isOrderInvoiceLocked } from '../utils/invoice-lock.util';
 import { Prisma, order_delivery_type_enum, order_state_enum, payment_methods_type_enum, payments_state_enum } from '@prisma/client';
 import { createHash } from 'crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -2320,10 +2321,11 @@ export class OrderFlowService {
     // The winning state claim serializes flow/pay attempts. Re-read settled
     // payments AFTER it, before draft reservation or any new payment row.
     // m3 invariant (CP-REFUND-FLOW-REDESIGN step 2): `getOrder` carries no
-    // `refunds`, so `isOrderFullyPaid` discounts zero here — safe because
-    // this claim only admits pre-fulfillment states
-    // (draft/created/shipped/pending_payment), which can never hold a
-    // completed refund (REFUNDABLE_STATES = delivered/finished).
+    // `refunds`, so `isOrderFullyPaid` discounts zero here. QUI-1210: a
+    // pre-delivery state can now hold a completed refund, but only of a fully
+    // paid order, and that refund cancels its undelivered lines and lowers
+    // `grand_total` by the same amount — the gross settled amount still
+    // covers the new total, so the order correctly stays "already paid".
     const settledAmount = getSettledOrderAmount(order).plus(heldDepositToApply);
     if (isOrderFullyPaid(order, settledAmount)) {
       if (preClaimState && preClaimState !== 'draft') {
@@ -5213,6 +5215,9 @@ export class OrderFlowService {
         REFUNDABLE_ORDER_STATES.includes(state)
           ? await hasLiveDepositAdvance(this.prisma, orderId, order.payments ?? [])
           : undefined,
+      invoiceLocked: isPreDeliveryRefundState(state)
+        ? await isOrderInvoiceLocked(this.prisma, orderId)
+        : undefined,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
 
@@ -6902,10 +6907,16 @@ export class OrderFlowService {
   public async cancelRefundedUndeliveredLinesInTx(
     tx: Prisma.TransactionClient,
     order: any,
-    lines: ReadonlyArray<{ orderItemId: number; cancellationType?: OrderItemCancellationType }>,
+    lines: ReadonlyArray<{
+      orderItemId: number;
+      cancellationType?: OrderItemCancellationType;
+      /** Money returned for the line (net + tax) by the refund. */
+      refundAmount?: number;
+    }>,
     reason: string,
   ): Promise<() => Promise<void>> {
     const orderId: number = order.id;
+    const discountOverride = await this.resolveRefundedLinesDiscountInTx(tx, orderId, lines);
     const done: OrderItemCancelEffects[] = [];
     for (const line of lines) {
       done.push(
@@ -6919,7 +6930,12 @@ export class OrderFlowService {
       );
     }
     if (done.some((effects) => !effects.alreadyCancelled)) {
-      await this.recalcOrderTotalsFromActiveLinesInTx(tx, order, orderId);
+      await this.recalcOrderTotalsFromActiveLinesInTx(
+        tx,
+        order,
+        orderId,
+        discountOverride != null ? { discountOverride } : undefined,
+      );
     }
     return async () => {
       const cancelled = done.filter((effects) => !effects.alreadyCancelled);
@@ -6941,6 +6957,55 @@ export class OrderFlowService {
         });
       }
     };
+  }
+
+  /**
+   * QUI-1210 S4 — the order discount (header, after tax) is spread over the
+   * lines, so a refunded line returns its gross minus its share. Keeping the
+   * whole header discount after removing the line would leave the new total
+   * below what the customer still paid. The share that left with the refund
+   * (line gross − money returned) comes off the header discount, so
+   * `new grand_total = old grand_total − refunded`. `null` = no change.
+   */
+  private async resolveRefundedLinesDiscountInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    lines: ReadonlyArray<{ orderItemId: number; refundAmount?: number }>,
+  ): Promise<number | null> {
+    const withAmount = lines.filter((line) => line.refundAmount != null);
+    if (withAmount.length === 0) return null;
+    const header = await tx.orders.findFirst({
+      where: { id: orderId },
+      select: { discount_amount: true },
+    });
+    const discount = Number(header?.discount_amount ?? 0);
+    if (!(discount > 0)) return null;
+    const rows = await tx.order_items.findMany({
+      where: {
+        id: { in: withAmount.map((line) => line.orderItemId) },
+        order_id: orderId,
+        cancelled_at: null,
+      },
+      select: {
+        id: true,
+        total_price: true,
+        tax_amount_item: true,
+        quantity: true,
+        weight: true,
+        price_unit_quantity: true,
+        order_item_taxes: { select: { tax_amount: true } },
+      },
+    });
+    let share = 0;
+    for (const row of rows) {
+      const refunded = Number(
+        withAmount.find((line) => line.orderItemId === row.id)?.refundAmount ?? 0,
+      );
+      const gross = Number(row.total_price) + resolveOrderLineTaxTotal(row as any);
+      share += Math.max(0, gross - refunded);
+    }
+    const next = Math.round(Math.max(0, discount - share) * 100) / 100;
+    return next === discount ? null : next;
   }
 
   public async runOrderItemCancelEffectsAfterCommit(

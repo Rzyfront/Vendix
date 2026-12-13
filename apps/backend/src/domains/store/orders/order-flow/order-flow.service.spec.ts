@@ -2580,6 +2580,62 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
     });
   });
 
+  describe('QUI-1210 S4 — reembolso antes de entrega con descuento de orden', () => {
+    const lineRow = {
+      id: 11,
+      total_price: new Prisma.Decimal(600),
+      tax_amount_item: 0,
+      quantity: 1,
+      weight: null,
+      price_unit_quantity: null,
+      order_item_taxes: [],
+    };
+
+    it('baja del descuento de cabecera la parte que se fue con el reembolso', async () => {
+      const { service, txMock } = buildService({
+        order: { id: ORDER_ID, store_id: 4, state: 'processing', payments: [] },
+      });
+      txMock.orders.findFirst.mockResolvedValue({ discount_amount: new Prisma.Decimal(100) });
+      txMock.order_items.findMany.mockResolvedValue([lineRow]);
+      jest
+        .spyOn(service as any, 'cancelOrderItemInTx')
+        .mockResolvedValue({ orderItemId: 11, alreadyCancelled: false });
+      const recalc = jest
+        .spyOn(service as any, 'recalcOrderTotalsFromActiveLinesInTx')
+        .mockResolvedValue(undefined);
+      // Line gross 600, its share of the discount 60: the refund returned 540.
+      await service.cancelRefundedUndeliveredLinesInTx(
+        txMock as any,
+        { id: ORDER_ID, store_id: 4 },
+        [{ orderItemId: 11, refundAmount: 540 }],
+        'cliente no lo quiso',
+      );
+      expect(recalc).toHaveBeenCalledWith(txMock, expect.anything(), ORDER_ID, {
+        discountOverride: 40,
+      });
+    });
+
+    it('sin descuento de orden recalcula como antes', async () => {
+      const { service, txMock } = buildService({
+        order: { id: ORDER_ID, store_id: 4, state: 'processing', payments: [] },
+      });
+      txMock.orders.findFirst.mockResolvedValue({ discount_amount: new Prisma.Decimal(0) });
+      jest
+        .spyOn(service as any, 'cancelOrderItemInTx')
+        .mockResolvedValue({ orderItemId: 11, alreadyCancelled: false });
+      const recalc = jest
+        .spyOn(service as any, 'recalcOrderTotalsFromActiveLinesInTx')
+        .mockResolvedValue(undefined);
+      await service.cancelRefundedUndeliveredLinesInTx(
+        txMock as any,
+        { id: ORDER_ID, store_id: 4 },
+        [{ orderItemId: 11, refundAmount: 600 }],
+        'cliente no lo quiso',
+      );
+      expect(recalc).toHaveBeenCalledWith(txMock, expect.anything(), ORDER_ID, undefined);
+    });
+  });
+
   describe('QUI-1210 S3.3 — detalle de la orden con abono (allowPartialPayment)', () => {
     const freshOrderAfterRecalc = (txMock: any, fresh: Record<string, unknown>) => {
       txMock.orders.findFirst.mockImplementation((args: any) =>
