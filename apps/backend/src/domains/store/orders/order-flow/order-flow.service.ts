@@ -6514,7 +6514,12 @@ export class OrderFlowService {
      * does not block while what was paid fits in the total that remains
      * (checked on the recalculated order, inside the transaction). Table and
      * station keep refusing any charged line. */
-    opts: { allowPartialPayment?: boolean } = {},
+    opts: {
+      allowPartialPayment?: boolean;
+      /** QUI-1210 S2.4 — table: refuse, under the order lock, a line already
+       * sent to the kitchen or delivered (the pre-read can race a fire). */
+      rejectSentOrDeliveredMessage?: string;
+    } = {},
   ) {
     const allowPartialPayment = opts.allowPartialPayment === true;
     // 1. Orden debe existir en la tienda del contexto. `getOrder` lanza 404
@@ -6567,6 +6572,27 @@ export class OrderFlowService {
       await this.assertOrderItemsCancellableInTx(tx, orderId, order.store_id, {
         ignorePaid: allowPartialPayment,
       });
+      if (opts.rejectSentOrDeliveredMessage) {
+        const line = await tx.order_items.findFirst({
+          where: { id: orderItemId, order_id: orderId },
+          select: {
+            delivered_at: true,
+            inventory_consumed_at_fire: true,
+            kitchen_ticket_items: { select: { status: true } },
+          },
+        });
+        const sentOrDelivered =
+          !!line &&
+          (line.delivered_at != null ||
+            line.inventory_consumed_at_fire === true ||
+            line.kitchen_ticket_items.some((kti) => kti.status !== 'cancelled'));
+        if (sentOrDelivered) {
+          throw new VendixHttpException(
+            ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
+            opts.rejectSentOrDeliveredMessage,
+          );
+        }
+      }
       const result = await this.cancelOrderItemInTx(tx, {
         order: { ...order, id: orderId },
         orderItemId,

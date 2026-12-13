@@ -71,6 +71,7 @@ import { isOrderFullyPaid } from '../../../payments/services/payment-validator.s
 import type { OrderFlowService, OrderItemCancellationType } from '../order-flow.service';
 import { OrderHistoryService } from '../../order-history/order-history.service';
 import { lineConsumesOwnStock } from '../../utils/resolve-line-destination.util';
+import { assertOrderNotInvoiceLocked } from '../../utils/invoice-lock.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
 // `['delivered', 'finished']`; now reuses the single source of truth in
@@ -1007,12 +1008,20 @@ export class RefundFlowService {
     // QUI-432: a retail combo deducted its components; restocking them is not
     // supported yet, so reject it instead of confirming a no-op restock.
     // QUI-1210 S4 — before delivery, an undelivered line leaves the order
-    // with its refund (whole quantity only); the cancel core owns its stock,
-    // KDS and dish disposition, so the refund's own inventory step skips it.
+    // with its refund (whole quantity only) through the shared cancel core
+    // (KDS, reservation release, dish disposition). Stock ownership:
+    //  - a kitchen dish: the cancel core (reuse/waste of what was consumed);
+    //  - a retail line whose stock was already deducted (`inventory_committed`,
+    //    e.g. a POS sale whose deferred payment committed it) or that the
+    //    person writes off: the refund's own inventory step (restock/write_off),
+    //    the core only releases what is still reserved (nothing, once committed);
+    //  - any other retail line (still only reserved) with «reabastecer»: the
+    //    core releases the reservation and nothing else moves (it never left).
     const undeliveredCancels: Array<{
       orderItemId: number;
       cancellationType?: OrderItemCancellationType;
     }> = [];
+    const stockByCancelCore = new Set<number>();
     if (preDelivery) {
       for (const item of calculation.items) {
         const orderItem = order.order_items.find((oi) => oi.id === item.order_item_id);
@@ -1020,9 +1029,16 @@ export class RefundFlowService {
         if (Number(item.quantity) < Number(orderItem.quantity) - 1e-9) {
           throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_PARTIAL_LINE_001);
         }
+        const kitchenDish =
+          orderItem.products?.product_type === 'prepared' && orderItem.skip_kds !== true;
         const firedDish =
           orderItem.products?.product_type === 'prepared' &&
           orderItem.inventory_consumed_at_fire === true;
+        const refundOwnsStock =
+          !kitchenDish &&
+          !firedDish &&
+          (orderItem.inventory_committed === true || item.inventory_action === 'write_off');
+        if (!refundOwnsStock) stockByCancelCore.add(orderItem.id);
         undeliveredCancels.push({
           orderItemId: orderItem.id,
           ...(firedDish
@@ -1034,14 +1050,18 @@ export class RefundFlowService {
         });
       }
     }
-    const cancelledByRefund = new Set(undeliveredCancels.map((line) => line.orderItemId));
+    if (undeliveredCancels.length > 0) {
+      // Same freeze as «Cancelar ítem»: an invoiced order corrects its lines
+      // with a credit note, never by editing them (ORD_INVOICED_LOCKED_001).
+      await assertOrderNotInvoiceLocked(this.prisma, orderId);
+    }
     const orderFlow = undeliveredCancels.length > 0 ? await this.resolveOrderFlowService() : null;
     const orderForCancel = orderFlow ? await orderFlow.getOrder(orderId) : null;
     let afterCancelCommit: (() => Promise<void>) | null = null;
 
     for (const item of calculation.items) {
       if (item.inventory_action !== 'restock') continue;
-      if (cancelledByRefund.has(item.order_item_id)) continue;
+      if (stockByCancelCore.has(item.order_item_id)) continue;
       const orderItem = order.order_items.find((oi) => oi.id === item.order_item_id);
       if (orderItem) await assertComboRestockSupported(this.prisma, orderItem);
     }
@@ -1074,6 +1094,12 @@ export class RefundFlowService {
     // tipos de pago desconocidos, y en esos no existe processor ni endpoint de
     // aprobación, así que aparcarlos los atasca para siempre.
     const awaitsReversal = awaitsExternalReversal(dto.refund_method, paymentType);
+    // QUI-1210 S4 — the line leaves the order in this transaction; a gateway
+    // reversal resolves later and may fail, which would leave the line
+    // cancelled without the money back. Before delivery: direct methods only.
+    if (undeliveredCancels.length > 0 && awaitsReversal) {
+      throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001);
+    }
 
     // QUI-893 — gate único de caja ANTES de la tx: un reembolso que saca
     // efectivo del cajón exige la caja abierta de quien lo ejecuta. Sin este
@@ -1315,7 +1341,7 @@ export class RefundFlowService {
         }
         for (const item of calculation.items) {
           // QUI-1210 S4 — the cancel core below owns this line's stock.
-          if (cancelledByRefund.has(item.order_item_id)) continue;
+          if (stockByCancelCore.has(item.order_item_id)) continue;
           if (item.inventory_action === 'no_return') continue;
 
           const orderItem = order.order_items.find(

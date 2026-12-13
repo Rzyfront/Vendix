@@ -42,7 +42,10 @@ import {
   resolveFullTaxRowsByProductId,
 } from '../orders/utils/catalog-line-pricing.util';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
-import { tableLineRemoveBlock } from './utils/table-line-remove-block.util';
+import {
+  LINE_FIRED_OR_DELIVERED_TEXT,
+  tableLineRemoveBlock,
+} from './utils/table-line-remove-block.util';
 
 /** QUI-1210 — any settled payment charges the table account (same rule as the order seam's paid guard). */
 function hasSettledLinePayment(
@@ -1411,6 +1414,8 @@ export class TableSessionsService {
       orderItemId,
       reason,
       cancellationType,
+      // Re-checked under the order lock: a fire may land after the read above.
+      { rejectSentOrDeliveredMessage: LINE_FIRED_OR_DELIVERED_TEXT },
     );
     await this.repriceOpenAccountAfterItemChange(session.order_id);
 

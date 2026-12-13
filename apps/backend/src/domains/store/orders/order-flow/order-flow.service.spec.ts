@@ -2646,6 +2646,43 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
     });
   });
 
+  it('QUI-1210 S2.4: con rejectSentOrDeliveredMessage (mesa), una línea disparada bajo el lock se rechaza y no se escribe', async () => {
+    const { service, txMock } = buildService({
+      order: { id: ORDER_ID, store_id: 4, state: 'created', payments: [] },
+    });
+    txMock.order_items.findFirst = jest.fn().mockResolvedValue({
+      delivered_at: null,
+      inventory_consumed_at_fire: true,
+      kitchen_ticket_items: [{ status: 'pending' }],
+    });
+
+    await expect(
+      service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+        rejectSentOrDeliveredMessage: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden',
+      }),
+    ).rejects.toMatchObject({
+      errorCode: 'TABLE_SESSION_ITEM_NOT_REMOVABLE',
+      message: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden',
+    });
+    expect(txMock.order_items.update).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1210 S2.4: con la línea aún sin enviar bajo el lock, la mesa cancela como antes', async () => {
+    const { service, txMock } = buildService({
+      order: { id: ORDER_ID, store_id: 4, state: 'created', payments: [] },
+    });
+    txMock.order_items.findFirst = jest.fn().mockResolvedValue({
+      delivered_at: null,
+      inventory_consumed_at_fire: false,
+      kitchen_ticket_items: [],
+    });
+
+    await service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+      rejectSentOrDeliveredMessage: 'x',
+    });
+    expect(txMock.order_items.update).toHaveBeenCalled();
+  });
+
   it('si el pago entra después de la prelectura, el lock impide cancelar la línea', async () => {
     const { service, txMock } = buildService({
       order: { id: ORDER_ID, store_id: 4, state: 'created', payments: [] },

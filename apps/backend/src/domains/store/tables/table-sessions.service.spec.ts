@@ -3142,7 +3142,9 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       it('un plato sin enviar ni cobrar se cancela como antes', async () => {
         mockFresh({});
         await service.cancelOrderItem(83, 501, 'motivo');
-        expect((orderFlowService as any).cancelOrderItem).toHaveBeenCalledWith(9001, 501, 'motivo', undefined);
+        expect((orderFlowService as any).cancelOrderItem).toHaveBeenCalledWith(9001, 501, 'motivo', undefined, {
+          rejectSentOrDeliveredMessage: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden',
+        });
       });
 
       it('un plato con ticket de cocina vivo no se cancela y el seam no se llama', async () => {
