@@ -424,20 +424,20 @@ describe('CrmTasksService', () => {
     ).toBe('CRM_CUSTOMER_001');
   });
 
-  it('complete stamps completed_at; reopen clears it', async () => {
+  it('complete stamps completed_at and who completed it; reopen clears both', async () => {
     as('seller');
     const { service, prisma } = setup();
     const done = await service.complete(50);
     expect(prisma.crm_tasks.updateMany.mock.calls[0][0]).toEqual({
       where: { id: 50, store_id: STORE, status: { not: 'done' } },
-      data: { status: 'done', completed_at: expect.any(Date) },
+      data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: SELLER },
     });
     expect(done.status).toBe('done');
 
     await service.reopen(50);
     expect(prisma.crm_tasks.updateMany.mock.calls[1][0]).toEqual({
       where: { id: 50, store_id: STORE },
-      data: { status: 'pending', completed_at: null },
+      data: { status: 'pending', completed_at: null, completed_by_user_id: null },
     });
   });
 
@@ -912,7 +912,7 @@ describe('CrmTasksService', () => {
       });
       expect(prisma.crm_tasks.updateMany.mock.calls[1][0]).toEqual({
         where: { id: 50, store_id: STORE, status: { not: 'done' } },
-        data: { status: 'done', completed_at: expect.any(Date) },
+        data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: OWNER },
       });
       expect(task.title).toBe('Nuevo título');
       expect(pipeline.moveForTask).not.toHaveBeenCalled();
@@ -949,7 +949,7 @@ describe('CrmTasksService', () => {
       expect(pipeline.assertTaskTargetStage).toHaveBeenCalledWith(500, 103);
       expect(prisma.crm_tasks.updateMany.mock.calls[0][0]).toEqual({
         where: { id: 50, store_id: STORE, status: { not: 'done' } },
-        data: { status: 'done', completed_at: expect.any(Date) },
+        data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: SELLER },
       });
       expect(pipeline.moveForTask).toHaveBeenCalledWith(500, 103);
       expect(done).toMatchObject({
@@ -1345,6 +1345,7 @@ describe('CrmTasksService', () => {
         data: {
           status: 'done',
           completed_at: expect.any(Date),
+          completed_by_user_id: SELLER,
           outcome_note: 'Pidió la cotización por correo',
         },
       });

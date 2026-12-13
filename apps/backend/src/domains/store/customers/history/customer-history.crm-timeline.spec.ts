@@ -362,6 +362,18 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
       ]);
     });
 
+    it('the completion is told by who completed it, not by its assignee', async () => {
+      const beto = { id: 2, first_name: 'Beto', last_name: null };
+      const { service } = setup([], [{ ...completed, completed_by: beto }]);
+      const result = await service.getCrmTimeline(CUSTOMER, {
+        types: ['task'],
+        limit: 20,
+        viewer: owner,
+      });
+      const done = result.data.find((item) => item.event === 'completed');
+      expect(done?.actor).toEqual(beto);
+    });
+
     it('the follow-up says where it came from', async () => {
       const { service } = setup([], [completed, followUp]);
       const result = await service.getCrmTimeline(CUSTOMER, {

@@ -503,6 +503,7 @@ export class CustomerHistoryService {
                 outcome_note: true,
                 completed_at: true,
                 assigned_user: { select: TIMELINE_PERSON },
+                completed_by: { select: TIMELINE_PERSON },
                 previous_task: { select: { id: true, title: true } },
               },
               orderBy: { completed_at: 'desc' },
@@ -519,8 +520,9 @@ export class CustomerHistoryService {
                 amount: null,
                 currency: null,
                 ref: { kind: 'task' as const, id: row.id },
-                // Who completed it is not stored; its assignee is the closest.
-                actor: row.assigned_user,
+                // Who completed it; tasks completed before it was stored
+                // fall back to their assignee.
+                actor: row.completed_by ?? row.assigned_user,
                 event: 'completed' as const,
                 outcome_note: row.outcome_note,
                 previous_task: row.previous_task,

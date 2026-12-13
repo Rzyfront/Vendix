@@ -362,6 +362,9 @@ export class CrmTasksService {
     if (dto.status !== undefined && dto.status !== current.status) {
       state.status = dto.status;
       state.completed_at = dto.status === 'done' ? new Date() : null;
+      // QUI-1221: who completed it, for the customer activity.
+      state.completed_by_user_id =
+        dto.status === 'done' ? viewer.user_id : null;
       if (completing && outcome) state.outcome_note = outcome;
     }
     if (
