@@ -70,6 +70,12 @@ const COLUMN_JOIN_PT = 1;
 const GRID_MIN_FILL = 0.6;
 /** Rows a block without a header row needs to be a grid. */
 const GRID_MIN_ROWS_WITHOUT_HEADER = 4;
+/**
+ * A one-cell line between grid rows continues the cell above (a wrapped cell)
+ * only when it sits closer to the line above than this share of the block's
+ * row pitch; at row pitch it is a line of its own (a category subtitle).
+ */
+const WRAP_PITCH_RATIO = 0.9;
 
 /** One cell-sized run of text on a line (several pdf.js items joined). */
 export interface PdfTextSegment {
@@ -105,7 +111,9 @@ function itemHeight(item: PdfTextItem): number {
  * text height are the same cell. Items with only whitespace never arrive
  * (u4-00 drops them).
  */
-export function groupPdfTextLines(items: readonly PdfTextItem[]): PdfTextLine[] {
+export function groupPdfTextLines(
+  items: readonly PdfTextItem[],
+): PdfTextLine[] {
   const usable = items.filter(
     (i) => i.str.trim() && Number.isFinite(i.x) && Number.isFinite(i.y),
   );
@@ -114,7 +122,11 @@ export function groupPdfTextLines(items: readonly PdfTextItem[]): PdfTextLine[] 
   for (const item of usable) {
     const h = itemHeight(item);
     const last = rows[rows.length - 1];
-    if (last && Math.abs(item.y - last.y) <= LINE_Y_TOLERANCE_EM * Math.max(h, last.height)) {
+    if (
+      last &&
+      Math.abs(item.y - last.y) <=
+        LINE_Y_TOLERANCE_EM * Math.max(h, last.height)
+    ) {
       last.items.push(item);
       last.height = Math.max(last.height, h);
     } else {
@@ -133,7 +145,12 @@ export function groupPdfTextLines(items: readonly PdfTextItem[]): PdfTextLine[] 
         const gap = item.x - prev.x1;
         const em = Math.max(h, prev.height);
         if (gap < Math.max(CELL_GAP_MIN_PT, CELL_GAP_EM * em)) {
-          const glue = gap > WORD_GAP_EM * em && !prev.text.endsWith(' ') && !text.startsWith(' ') ? ' ' : '';
+          const glue =
+            gap > WORD_GAP_EM * em &&
+            !prev.text.endsWith(' ') &&
+            !text.startsWith(' ')
+              ? ' '
+              : '';
           prev.text += glue + text;
           prev.x1 = Math.max(prev.x1, x1);
           prev.height = Math.max(prev.height, h);
@@ -154,7 +171,12 @@ export function groupPdfTextLines(items: readonly PdfTextItem[]): PdfTextLine[] 
 
 // ─── Document header (clave: valor) ─────────────────────────────────────────
 
-export type DocumentHeaderKey = 'supplier' | 'nit' | 'invoice_number' | 'date' | 'total';
+export type DocumentHeaderKey =
+  | 'supplier'
+  | 'nit'
+  | 'invoice_number'
+  | 'date'
+  | 'total';
 
 export const DOCUMENT_HEADER_LABELS: Record<DocumentHeaderKey, string> = {
   supplier: 'Proveedor',
@@ -194,9 +216,10 @@ const NUM_MARK = String.raw`(?:\s*(?:n\.?\s?[º°o]\.?|no\.|no(?=\s)|n[uú]m(?:e
 const DATE_VALUE =
   /^(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[-\s](?:de\s+)?[a-záéíóú]{3,10}\.?[-\s](?:de\s+)?\d{2,4})(?![\p{N}])/iu;
 const MONEY_VALUE =
-  /^(?:(?:COP|\$|USD)\s?)?-?\$?\s?\d{1,3}(?:(?:[.,\s]\d{3})+|\d*)(?:[.,]\d{1,2})?(?![\p{N}])(?:\s?(?:COP|USD))?/iu;
+  /^(?:(?:COP|\$|USD)\s?)?-?\$?\s?\d{1,3}(?:([.,\s])\d{3}(?:\1\d{3})*|\d*)(?:[.,]\d{1,2})?(?![\p{N}])(?:\s?(?:COP|USD))?/iu;
 const NIT_VALUE = /^\d(?:[\d.\s]{4,14})\d(?:\s?-\s?\d)?(?![\p{N}])/u;
-const INVOICE_VALUE = /^(?=[\p{L}\p{N}-]*\p{N})[\p{L}\p{N}][\p{L}\p{N}-]{0,29}(?![\p{L}\p{N}])/u;
+const INVOICE_VALUE =
+  /^(?=[\p{L}\p{N}-]*\p{N})[\p{L}\p{N}][\p{L}\p{N}-]{0,29}(?![\p{L}\p{N}])/u;
 
 const HEADER_RULES: HeaderKeyRule[] = [
   {
@@ -210,7 +233,10 @@ const HEADER_RULES: HeaderKeyRule[] = [
   },
   {
     key: 'nit',
-    label: new RegExp(`${B}(?:n\\.\\s?i\\.\\s?t\\.?|nit\\.?)${NUM_MARK}(?![\\p{L}])`, 'giu'),
+    label: new RegExp(
+      `${B}(?:n\\.\\s?i\\.\\s?t\\.?|nit\\.?)${NUM_MARK}(?![\\p{L}])`,
+      'giu',
+    ),
     value: NIT_VALUE,
     pick: 'first',
   },
@@ -241,8 +267,33 @@ const HEADER_RULES: HeaderKeyRule[] = [
   },
 ];
 
+/** Lines about the buyer: their NIT is the customer's, not the supplier's. */
+const BUYER_CONTEXT = new RegExp(
+  `${B}(?:cliente|adquir(?:i?e)nte|comprador|se[ñn]or(?:es)?|facturar\\s+a|despachar\\s+a)${E}`,
+  'iu',
+);
+/** Lines about the issuer: their NIT is the supplier's. */
+const ISSUER_CONTEXT = new RegExp(
+  `${B}(?:proveedor|raz[oó]n\\s+social|emisor|vendedor)${E}`,
+  'iu',
+);
+
+/**
+ * Which NIT is the supplier's: one on an issuer line (`Proveedor: X NIT: …`)
+ * beats a bare one, and a bare one beats one on a buyer line
+ * (`Cliente: Y NIT: …`); on ties the first in the document wins.
+ */
+function nitSpecificity(lineText: string): number {
+  if (ISSUER_CONTEXT.test(lineText)) return 3;
+  if (BUYER_CONTEXT.test(lineText)) return 1;
+  return 2;
+}
+
 /** Every label of the closed list, to cut a value where the next key starts. */
-const ANY_LABEL = new RegExp(HEADER_RULES.map((r) => r.label.source).join('|'), 'giu');
+const ANY_LABEL = new RegExp(
+  HEADER_RULES.map((r) => r.label.source).join('|'),
+  'giu',
+);
 const SEPARATOR = /^\s*(?:[:#]|=)?\s*/u;
 
 interface HeaderCandidate extends DocumentHeaderPair {
@@ -283,7 +334,9 @@ function nextPairStart(text: string, from: number): number {
     for (const m of labelMatches(rule, text)) {
       if (m.index < from || m.index >= best) continue;
       const after = text.slice(m.index + m[0].length);
-      const valued = rule.value ? readValue(rule, after) != null : /^\s*[:#]\s*\S/u.test(after);
+      const valued = rule.value
+        ? readValue(rule, after) != null
+        : /^\s*[:#]\s*\S/u.test(after);
       if (valued) best = m.index;
     }
   }
@@ -307,7 +360,8 @@ function readValue(rule: HeaderKeyRule, raw: string): string | null {
  * in the next cell of the line (`Total │ $ 1.250.000`), and must look like its
  * kind (a NIT, a date, an amount, an invoice number); `Fecha de vencimiento`,
  * `Subtotal` or `Total IVA` are not the keys. One pair per key: the first one
- * in the document, except the total (the most specific label, then the last).
+ * in the document, except the total (the most specific label, then the last)
+ * and the NIT (an issuer line first, a buyer line last: `nitSpecificity`).
  */
 export class DocumentHeaderDetector {
   private readonly candidates: HeaderCandidate[] = [];
@@ -316,17 +370,42 @@ export class DocumentHeaderDetector {
   constructor(private readonly sourceId: number | string) {}
 
   /** Pairs found on one line (also used to tell form lines from table rows). */
-  static pairsOfLine(line: PdfTextLine): { rule: HeaderKeyRule; label: string; value: string }[] {
+  static pairsOfLine(
+    line: PdfTextLine,
+  ): { rule: HeaderKeyRule; label: string; value: string }[] {
     const texts = line.segments.map((s) => s.text);
-    const found: { rule: HeaderKeyRule; label: string; value: string; at: number }[] = [];
+    const found: {
+      rule: HeaderKeyRule;
+      label: string;
+      value: string;
+      at: number;
+    }[] = [];
     texts.forEach((text, segIndex) => {
       // Every label with a value of its kind; overlapping labels resolve to
       // the earliest, then the longest («Fecha factura» over «factura»).
-      const options: { rule: HeaderKeyRule; label: string; value: string; start: number; end: number }[] = [];
+      const options: {
+        rule: HeaderKeyRule;
+        label: string;
+        value: string;
+        start: number;
+        end: number;
+      }[] = [];
       for (const rule of HEADER_RULES) {
         for (const m of labelMatches(rule, text)) {
-          const value = this.valueAfter(rule, texts, segIndex, m.index + m[0].length);
-          if (value != null) options.push({ rule, label: m[0], value, start: m.index, end: m.index + m[0].length });
+          const value = this.valueAfter(
+            rule,
+            texts,
+            segIndex,
+            m.index + m[0].length,
+          );
+          if (value != null)
+            options.push({
+              rule,
+              label: m[0],
+              value,
+              start: m.index,
+              end: m.index + m[0].length,
+            });
         }
       }
       options.sort((a, b) => a.start - b.start || b.end - a.end);
@@ -334,14 +413,26 @@ export class DocumentHeaderDetector {
       for (const o of options) {
         if (o.start < reach) continue;
         reach = o.end;
-        found.push({ rule: o.rule, label: o.label, value: o.value, at: segIndex * 10_000 + o.start });
+        found.push({
+          rule: o.rule,
+          label: o.label,
+          value: o.value,
+          at: segIndex * 10_000 + o.start,
+        });
       }
     });
-    return found.sort((a, b) => a.at - b.at).map(({ rule, label, value }) => ({ rule, label, value }));
+    return found
+      .sort((a, b) => a.at - b.at)
+      .map(({ rule, label, value }) => ({ rule, label, value }));
   }
 
   /** Value of a label ending at `end` of cell `segIndex`, or null. */
-  private static valueAfter(rule: HeaderKeyRule, texts: readonly string[], segIndex: number, end: number): string | null {
+  private static valueAfter(
+    rule: HeaderKeyRule,
+    texts: readonly string[],
+    segIndex: number,
+    end: number,
+  ): string | null {
     const text = texts[segIndex];
     const rest = text.slice(end, nextPairStart(text, end));
     // Free text (supplier) inside the cell needs an explicit `:` («El
@@ -351,12 +442,14 @@ export class DocumentHeaderDetector {
       if (value != null) return value;
     }
     // Label alone in its cell (`Total` │ `$ 1.250.000`): the value is the next cell.
-    if (rest.replace(SEPARATOR, '').trim() || end + rest.length !== text.length) return null;
+    if (rest.replace(SEPARATOR, '').trim() || end + rest.length !== text.length)
+      return null;
     const next = texts[segIndex + 1];
     const after = texts[segIndex + 2];
     // A free-text value from the next cell only when that cell ends the line
     // or is followed by another label (a form, not the header row of a table).
-    const freeOk = rule.value != null || after == null || nextLabelStart(after, 0) === 0;
+    const freeOk =
+      rule.value != null || after == null || nextLabelStart(after, 0) === 0;
     if (next == null || !freeOk || nextLabelStart(next, 0) === 0) return null;
     return readValue(rule, next.slice(0, nextPairStart(next, 0)));
   }
@@ -364,6 +457,7 @@ export class DocumentHeaderDetector {
   /** Feeds the lines of one page (outside its grid blocks). */
   addLines(page: number, lines: readonly PdfTextLine[]): void {
     for (const line of lines) {
+      const lineText = line.segments.map((s) => s.text).join(' ');
       for (const pair of DocumentHeaderDetector.pairsOfLine(line)) {
         this.candidates.push({
           key: pair.rule.key,
@@ -372,7 +466,10 @@ export class DocumentHeaderDetector {
           row_ref: `${this.sourceId}:p${page}:f${line.number}`,
           page,
           extracted_by: PDF_TEXT_EXTRACTED_BY,
-          specificity: pair.rule.specificity?.(pair.label) ?? 1,
+          specificity:
+            pair.rule.key === 'nit'
+              ? nitSpecificity(lineText)
+              : (pair.rule.specificity?.(pair.label) ?? 1),
           order: this.order++,
         });
       }
@@ -382,13 +479,22 @@ export class DocumentHeaderDetector {
   /** One pair per key, in the order of `DOCUMENT_HEADER_LABELS`. */
   result(): DocumentHeaderPair[] {
     const out: DocumentHeaderPair[] = [];
-    for (const key of Object.keys(DOCUMENT_HEADER_LABELS) as DocumentHeaderKey[]) {
+    for (const key of Object.keys(
+      DOCUMENT_HEADER_LABELS,
+    ) as DocumentHeaderKey[]) {
       const rule = HEADER_RULES.find((r) => r.key === key)!;
       const all = this.candidates.filter((c) => c.key === key);
       if (!all.length) continue;
       const best = all.reduce((a, b) => {
-        if (b.specificity !== a.specificity) return b.specificity > a.specificity ? b : a;
-        return rule.pick === 'last' ? (b.order > a.order ? b : a) : b.order < a.order ? b : a;
+        if (b.specificity !== a.specificity)
+          return b.specificity > a.specificity ? b : a;
+        return rule.pick === 'last'
+          ? b.order > a.order
+            ? b
+            : a
+          : b.order < a.order
+            ? b
+            : a;
       });
       out.push({
         key: best.key,
@@ -403,7 +509,12 @@ export class DocumentHeaderDetector {
   }
 }
 
-/** `document_header` pairs as the run view fields (§3.5 `ImportDocumentHeaderField`). */
+/**
+ * `document_header` pairs as the run view fields (§3.5 `ImportDocumentHeaderField`).
+ * The view contract has no `row_ref`, so this projection drops it: whoever
+ * persists `import_tables.document_header` stores the full `DocumentHeaderPair`
+ * (§7.2 `{ key, value, row_ref }`), never this projection.
+ */
 export function documentHeaderFields(
   pairs: readonly DocumentHeaderPair[],
 ): ImportDocumentHeaderField[] {
@@ -428,7 +539,9 @@ export function detectDocumentHeader(
       number: i + 1,
       y: i,
       height: 10,
-      segments: text.split('\t').map((t) => ({ text: t.trim(), x0: 0, x1: 0, height: 10 })),
+      segments: text
+        .split('\t')
+        .map((t) => ({ text: t.trim(), x0: 0, x1: 0, height: 10 })),
     })),
   );
   return detector.result();
@@ -451,6 +564,11 @@ export interface PdfTextTable {
   extracted_by: typeof PDF_TEXT_EXTRACTED_BY;
   /** `text+image` page: Revisar offers «Mejorar con IA» (u4-06). */
   has_image: boolean;
+  /**
+   * u4-00 cut the page text at its caps: the last rows of the page may be
+   * missing; the analysis lane turns it into a warning for Revisar.
+   */
+  truncated: boolean;
   /** Deterministic reader. */
   confidence: 1;
 }
@@ -471,7 +589,9 @@ function isFormLine(line: PdfTextLine): boolean {
   const pairs = DocumentHeaderDetector.pairsOfLine(line);
   if (pairs.length) {
     const first = line.segments[0]?.text ?? '';
-    const startsWithKey = pairs.some((p) => first.toLowerCase().startsWith(p.label.toLowerCase()));
+    const startsWithKey = pairs.some((p) =>
+      first.toLowerCase().startsWith(p.label.toLowerCase()),
+    );
     if (startsWithKey) return true;
   }
   const lv = line.segments.filter((s) => isLabelValueSegment(s.text)).length;
@@ -485,7 +605,8 @@ function columnsOf(lines: readonly PdfTextLine[]): Column[] {
   const cols: Column[] = [];
   for (const span of spans) {
     const last = cols[cols.length - 1];
-    if (last && span.x0 <= last.x1 + COLUMN_JOIN_PT) last.x1 = Math.max(last.x1, span.x1);
+    if (last && span.x0 <= last.x1 + COLUMN_JOIN_PT)
+      last.x1 = Math.max(last.x1, span.x1);
     else cols.push({ ...span });
   }
   return cols;
@@ -499,42 +620,132 @@ function columnIndex(cols: readonly Column[], s: PdfTextSegment): number {
 interface GridBlock {
   lines: PdfTextLine[];
   rowLines: PdfTextLine[];
+  /** One-cell lines right after the last row: the wrap of its cell, or a footer. */
+  trailing: PdfTextLine[];
 }
 
 type BlockVerdict =
-  | { grid: true; cols: Column[]; cells: { line: PdfTextLine; cells: string[] }[] }
+  | {
+      grid: true;
+      cols: Column[];
+      cells: { line: PdfTextLine; cells: string[] }[];
+      /** Every line the table took (rows, wraps, subtitles). */
+      consumed: PdfTextLine[];
+    }
   | { grid: false };
+
+/**
+ * Typical vertical distance between two consecutive rows of a block: the
+ * median gap between row lines with nothing in between; when every row wraps,
+ * the median gap between row lines (wider than any wrap).
+ */
+function rowPitch(block: GridBlock): number {
+  const rowSet = new Set(block.rowLines);
+  const adjacent: number[] = [];
+  for (let i = 1; i < block.lines.length; i++) {
+    if (rowSet.has(block.lines[i - 1]) && rowSet.has(block.lines[i])) {
+      adjacent.push(block.lines[i].y - block.lines[i - 1].y);
+    }
+  }
+  if (adjacent.length) return median(adjacent);
+  const gaps = block.rowLines.slice(1).map((l, i) => l.y - block.rowLines[i].y);
+  return median(gaps);
+}
+
+/** Only capitals (≥ 3 letters, no lowercase): «BEBIDAS», «LÁCTEOS Y HUEVOS». */
+function isAllCaps(text: string): boolean {
+  return (text.match(/\p{Lu}/gu) ?? []).length >= 3 && !/\p{Ll}/u.test(text);
+}
+
+/**
+ * Whether a one-cell line inside a grid continues the cell above (a wrapped
+ * cell) or is a line of its own (a category subtitle such as «BEBIDAS»).
+ * Joining a subtitle into the row above would corrupt that row silently
+ * (grid cells are not flagged for review), so in doubt the line stays apart.
+ */
+function continuesCellAbove(
+  text: string,
+  cellAbove: string,
+  gapToLineAbove: number,
+  pitch: number,
+): boolean {
+  if (!cellAbove) return false;
+  if (/^\p{Ll}/u.test(text)) return true;
+  if (isAllCaps(text) && /\p{Ll}/u.test(cellAbove)) return false;
+  return gapToLineAbove < WRAP_PITCH_RATIO * pitch;
+}
 
 function judgeBlock(block: GridBlock): BlockVerdict {
   const cols = columnsOf(block.rowLines);
   if (cols.length < 2 || block.rowLines.length < 2) return { grid: false };
+  const rowSet = new Set(block.rowLines);
+  const pitch = rowPitch(block);
   const rows: { line: PdfTextLine; cells: string[] }[] = [];
   let filled = 0;
+  let lineAbove: PdfTextLine | null = null;
   for (const line of block.lines) {
-    const isRow = block.rowLines.includes(line);
-    const cells = isRow ? cols.map(() => '') : null;
-    for (const seg of line.segments) {
+    const isRow = rowSet.has(line);
+    const cells = cols.map(() => '');
+    let own = isRow;
+    if (!isRow) {
+      // One-cell line (findBlocks only lets those in between rows).
+      const seg = line.segments[0];
       const at = columnIndex(cols, seg);
       if (at < 0) return { grid: false };
-      if (cells) {
-        if (cells[at]) return { grid: false };
-        cells[at] = seg.text;
-        filled += 1;
+      const prev = rows[rows.length - 1];
+      if (!prev || !lineAbove) return { grid: false };
+      if (
+        continuesCellAbove(
+          seg.text,
+          prev.cells[at],
+          line.y - lineAbove.y,
+          pitch,
+        )
+      ) {
+        prev.cells[at] = `${prev.cells[at]} ${seg.text}`;
       } else {
-        // Continuation line (a wrapped cell): joins the cell above.
-        const prev = rows[rows.length - 1];
-        if (!prev) return { grid: false };
-        prev.cells[at] = prev.cells[at] ? `${prev.cells[at]} ${seg.text}` : seg.text;
+        own = true;
       }
     }
-    if (cells) rows.push({ line, cells });
+    if (own) {
+      for (const seg of line.segments) {
+        const at = columnIndex(cols, seg);
+        if (at < 0 || cells[at]) return { grid: false };
+        cells[at] = seg.text;
+        filled += 1;
+      }
+      rows.push({ line, cells });
+    }
+    lineAbove = line;
+  }
+  // The wrap of the last row's cell joins it; the first line that is not a
+  // wrap (a footer, a total) and everything below stay outside the table.
+  const consumed = [...block.lines];
+  for (const line of block.trailing) {
+    const seg = line.segments[0];
+    const at = columnIndex(cols, seg);
+    const prev = rows[rows.length - 1];
+    if (
+      at < 0 ||
+      !lineAbove ||
+      !continuesCellAbove(seg.text, prev.cells[at], line.y - lineAbove.y, pitch)
+    )
+      break;
+    prev.cells[at] = `${prev.cells[at]} ${seg.text}`;
+    consumed.push(line);
+    lineAbove = line;
   }
   if (rows[0].cells.some((c) => !c)) return { grid: false };
   // Without a header row, two or three aligned lines are not a table yet
   // (a receipt's «producto · valor» lines): the page stays raw.
-  if (!looksLikeHeaderRow(rows[0].cells) && rows.length < GRID_MIN_ROWS_WITHOUT_HEADER) return { grid: false };
-  if (filled < GRID_MIN_FILL * rows.length * cols.length) return { grid: false };
-  return { grid: true, cols, cells: rows };
+  if (
+    !looksLikeHeaderRow(rows[0].cells) &&
+    rows.length < GRID_MIN_ROWS_WITHOUT_HEADER
+  )
+    return { grid: false };
+  if (filled < GRID_MIN_FILL * rows.length * cols.length)
+    return { grid: false };
+  return { grid: true, cols, cells: rows, consumed };
 }
 
 /**
@@ -544,17 +755,20 @@ function judgeBlock(block: GridBlock): BlockVerdict {
  */
 function findBlocks(lines: readonly PdfTextLine[]): GridBlock[] {
   const blocks: GridBlock[] = [];
-  let current: GridBlock | null = null;
+  let current: Omit<GridBlock, 'trailing'> | null = null;
   let pending: PdfTextLine[] = [];
   let prevLine: PdfTextLine | null = null;
   const close = () => {
-    if (current && current.rowLines.length >= 2) blocks.push(current);
+    if (current && current.rowLines.length >= 2)
+      blocks.push({ ...current, trailing: pending });
     current = null;
     pending = [];
   };
   for (const line of lines) {
     const gapBreak =
-      prevLine != null && line.y - prevLine.y > BLOCK_BREAK_EM * Math.max(line.height, prevLine.height);
+      prevLine != null &&
+      line.y - prevLine.y >
+        BLOCK_BREAK_EM * Math.max(line.height, prevLine.height);
     if (gapBreak) close();
     const rowLike = line.segments.length >= 2 && !isFormLine(line);
     if (rowLike) {
@@ -588,11 +802,14 @@ function looksLikeHeaderRow(cells: readonly string[]): boolean {
 }
 
 export function rawColumnHeaders(count: number): string[] {
-  return Array.from({ length: Math.max(1, count) }, (_, i) => `Columna ${i + 1}`);
+  return Array.from(
+    { length: Math.max(1, count) },
+    (_, i) => `Columna ${i + 1}`,
+  );
 }
 
 export interface TabulatedPage {
-  tables: Omit<PdfTextTable, 'has_image'>[];
+  tables: Omit<PdfTextTable, 'has_image' | 'truncated'>[];
   /** Lines outside every grid block (where the document header is read). */
   outside: PdfTextLine[];
 }
@@ -611,23 +828,29 @@ export function tabulatePdfPage(
   const content = lines.filter((l) => l.segments.length);
   if (!content.length) return { tables: [], outside: [] };
 
-  const verdicts = findBlocks(content).map((block) => ({ block, verdict: judgeBlock(block) }));
+  const verdicts = findBlocks(content).map((block) => ({
+    block,
+    verdict: judgeBlock(block),
+  }));
   const grids = verdicts.filter((v) => v.verdict.grid);
   if (grids.length && grids.length === verdicts.length) {
     const inside = new Set<PdfTextLine>();
     const tables = grids.map(({ block, verdict }, k) => {
       if (!verdict.grid) throw new Error('grid verdict expected');
-      block.lines.forEach((l) => inside.add(l));
+      verdict.consumed.forEach((l) => inside.add(l));
       const first = verdict.cells[0].cells;
       const hasHeader = looksLikeHeaderRow(first);
       const body = hasHeader ? verdict.cells.slice(1) : verdict.cells;
       const suffix = grids.length > 1 ? `t${k + 1}` : '';
       return {
         table_key: `p${page}${suffix}`,
-        locator: grids.length > 1 ? `pág. ${page} · tabla ${k + 1}` : `pág. ${page}`,
+        locator:
+          grids.length > 1 ? `pág. ${page} · tabla ${k + 1}` : `pág. ${page}`,
         page,
         layout: 'grid' as const,
-        headers: hasHeader ? uniqueHeaders(first) : rawColumnHeaders(verdict.cols.length),
+        headers: hasHeader
+          ? uniqueHeaders(first)
+          : rawColumnHeaders(verdict.cols.length),
         rows: body.map((r) => r.cells),
         row_refs: body.map((r) => ref(r.line)),
         extracted_by: PDF_TEXT_EXTRACTED_BY,
@@ -695,6 +918,8 @@ export interface PdfTextTableMeta {
   layout: PdfTableLayout;
   extracted_by: typeof PDF_TEXT_EXTRACTED_BY;
   has_image: boolean;
+  /** The page text was cut at u4-00's caps (see `PdfTextTable.truncated`). */
+  truncated: boolean;
 }
 
 export interface PdfTextExtractorContext extends ExtractorContext {
@@ -707,7 +932,10 @@ export interface PdfTextExtractorContext extends ExtractorContext {
 }
 
 /** The slice of `DocumentPagesService` (u4-00) E2 uses. */
-export type PdfTextReader = Pick<DocumentPagesService, 'openPdf' | 'readPdfTextItems'>;
+export type PdfTextReader = Pick<
+  DocumentPagesService,
+  'openPdf' | 'readPdfTextItems'
+>;
 
 export const ZERO_AI_USAGE: Readonly<ImportAiUsage> = Object.freeze({
   total: 0,
@@ -735,7 +963,10 @@ export class PdfTextTableExtractor implements Extractor {
   }
 
   /** The whole extraction in memory (tables included). */
-  async analyze(input: ExtractorInput, ctx: PdfTextExtractorContext): Promise<PdfTextExtraction> {
+  async analyze(
+    input: ExtractorInput,
+    ctx: PdfTextExtractorContext,
+  ): Promise<PdfTextExtraction> {
     const tables: PdfTextTable[] = [];
     const box: { summary?: Omit<PdfTextExtraction, 'tables'> } = {};
     const onDocument = (d: Omit<PdfTextExtraction, 'tables'>) => {
@@ -745,11 +976,15 @@ export class PdfTextTableExtractor implements Extractor {
     for await (const table of this.tables(input, { ...ctx, onDocument })) {
       tables.push(table);
     }
-    if (!box.summary) throw new Error('PDF text extraction ended without its summary');
+    if (!box.summary)
+      throw new Error('PDF text extraction ended without its summary');
     return { ...box.summary, tables };
   }
 
-  async *extract(input: ExtractorInput, ctx: PdfTextExtractorContext): AsyncGenerator<RawTableChunk> {
+  async *extract(
+    input: ExtractorInput,
+    ctx: PdfTextExtractorContext,
+  ): AsyncGenerator<RawTableChunk> {
     for await (const table of this.tables(input, ctx)) {
       ctx.onTable?.({
         table_key: table.table_key,
@@ -758,6 +993,7 @@ export class PdfTextTableExtractor implements Extractor {
         layout: table.layout,
         extracted_by: table.extracted_by,
         has_image: table.has_image,
+        truncated: table.truncated,
       });
       let at = 0;
       do {
@@ -779,14 +1015,25 @@ export class PdfTextTableExtractor implements Extractor {
     ctx: PdfTextExtractorContext,
   ): AsyncGenerator<PdfTextTable> {
     throwIfAborted(ctx.signal);
-    const buffer = await readWholeSource(input, this.deps, IMPORT_PDF_MAX_BYTES, ctx.signal);
-    const pdf = await this.pages.openPdf(buffer, { maxPagesTotal: IMPORT_LIMITS.maxPagesTotal });
+    const buffer = await readWholeSource(
+      input,
+      this.deps,
+      IMPORT_PDF_MAX_BYTES,
+      ctx.signal,
+    );
+    const pdf = await this.pages.openPdf(buffer, {
+      maxPagesTotal: IMPORT_LIMITS.maxPagesTotal,
+    });
     const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
     const detector = new DocumentHeaderDetector(input.source_id);
     const pages: PdfTextPageResult[] = [];
     let rowCount = 0;
     try {
-      for (let from = 1; from <= pdf.page_count; from += PDF_TEXT_PAGES_PER_READ) {
+      for (
+        let from = 1;
+        from <= pdf.page_count;
+        from += PDF_TEXT_PAGES_PER_READ
+      ) {
         throwIfAborted(ctx.signal);
         const to = Math.min(pdf.page_count, from + PDF_TEXT_PAGES_PER_READ - 1);
         const read = await this.pages.readPdfTextItems(pdf, {
@@ -798,20 +1045,30 @@ export class PdfTextTableExtractor implements Extractor {
           const result: PdfTextPageResult = {
             page: page.page_number,
             mode,
-            text_chars: page.text.trim().length,
+            // Same measure `classifyPageText` decided the mode with.
+            text_chars: page.text.replace(/\s+/g, ' ').trim().length,
             has_image: mode === 'text+image',
             truncated: page.truncated,
             table_keys: [],
           };
           pages.push(result);
           if (mode === 'image') continue;
-          const tabulated = tabulatePdfPage(groupPdfTextLines(page.items), page.page_number, input.source_id);
+          const tabulated = tabulatePdfPage(
+            groupPdfTextLines(page.items),
+            page.page_number,
+            input.source_id,
+          );
           detector.addLines(page.page_number, tabulated.outside);
           for (const table of tabulated.tables) {
             rowCount += table.rows.length;
-            if (rowCount > maxRows) throw new ImportRowLimitError(rowCount, maxRows, true);
+            if (rowCount > maxRows)
+              throw new ImportRowLimitError(rowCount, maxRows, true);
             result.table_keys.push(table.table_key);
-            yield { ...table, has_image: result.has_image };
+            yield {
+              ...table,
+              has_image: result.has_image,
+              truncated: result.truncated,
+            };
           }
         }
       }
@@ -835,13 +1092,24 @@ export class PdfTextTableExtractor implements Extractor {
  * pages all have native text goes to `ready` (with zero AI) whatever the AI
  * cap of the plan; only `image` pages ask for `ai_consent`, or end in
  * `ai_unavailable` when the plan cap is 0. The estimate itself is u4-04's.
+ *
+ * PROVISIONAL (pending wiring): no analysis lane runs document extractors
+ * yet. This is the E2 side of the run-status rule, as a pure contract; the
+ * unit that connects `PdfTextTableExtractor` to the analysis lane (persisting
+ * `import_tables.layout` / `document_header` from `onTable` / `onDocument`)
+ * must call it or fold it into u4-04's estimate, never keep a second rule.
  */
 export function pdfTextLaneOutcome(
   extraction: Pick<PdfTextExtraction, 'ai_pages'>,
   plan: { aiPlanEnabled: boolean },
 ):
   | { status: 'ready'; ai_tokens: 0 }
-  | { status: 'needs_input'; reason: 'ai_consent' | 'ai_unavailable'; ai_pages: number[]; ai_tokens: 0 } {
+  | {
+      status: 'needs_input';
+      reason: 'ai_consent' | 'ai_unavailable';
+      ai_pages: number[];
+      ai_tokens: 0;
+    } {
   if (!extraction.ai_pages.length) return { status: 'ready', ai_tokens: 0 };
   return {
     status: 'needs_input',

@@ -3346,5 +3346,196 @@
       "date": "2026/12/02",
       "total": "$ 980.400"
     }
+  },
+  {
+    "id": "31-lista-precios-con-subtitulos",
+    "file": "31-lista-precios-con-subtitulos.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Código",
+              "Producto",
+              "Precio"
+            ],
+            "rows": [
+              [
+                "",
+                "GRANOS",
+                ""
+              ],
+              [
+                "C-201",
+                "Arroz blanco 500 g",
+                "$ 28.390"
+              ],
+              [
+                "C-202",
+                "Aceite girasol 1 L",
+                "$ 34.938"
+              ],
+              [
+                "C-203",
+                "Azúcar morena 1 kg",
+                "$ 31.486"
+              ],
+              [
+                "C-204",
+                "Café molido 250 g",
+                "$ 3.457"
+              ],
+              [
+                "",
+                "LÁCTEOS",
+                ""
+              ],
+              [
+                "C-205",
+                "Leche entera 1 L",
+                "$ 18.170"
+              ],
+              [
+                "C-206",
+                "Queso campesino 500 g",
+                "$ 15.325"
+              ],
+              [
+                "C-207",
+                "Mantequilla 250 g",
+                "$ 4.510"
+              ],
+              [
+                "C-208",
+                "Huevos AA x 30",
+                "$ 38.762"
+              ],
+              [
+                "",
+                "BEBIDAS",
+                ""
+              ],
+              [
+                "C-209",
+                "Gaseosa 1,5 L",
+                "$ 33.999"
+              ],
+              [
+                "C-210",
+                "Agua sin gas 600 ml",
+                "$ 28.043"
+              ],
+              [
+                "C-211",
+                "Jugo de naranja 1 L",
+                "$ 14.317"
+              ],
+              [
+                "C-212",
+                "Cerveza lata 330 ml",
+                "$ 30.710"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "32-factura-cliente-antes-que-proveedor",
+    "file": "32-factura-cliente-antes-que-proveedor.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Cliente: Minimercado La Esquina NIT: 900.111.222-3",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Proveedor: Distribuidora Andina S.A.S. NIT: 800.999.888-1",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Factura N.º DA-5512",
+                "Fecha: 07/12/2026",
+                "",
+                "",
+                ""
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "10",
+                "32.768",
+                "327.680"
+              ],
+              [
+                "2",
+                "Sal refinada 1 kg presentación institucional caja",
+                "7 und",
+                "35.518",
+                "248.626"
+              ],
+              [
+                "3",
+                "Chocolate de mesa 500 g",
+                "14",
+                "19.497",
+                "272.958"
+              ],
+              [
+                "4",
+                "Papel higiénico x 4",
+                "1",
+                "23.438",
+                "23.438"
+              ],
+              [
+                "5",
+                "Cerveza lata 330 ml presentación institucional caja",
+                "19 und",
+                "35.519",
+                "674.861"
+              ],
+              [
+                "6",
+                "Bombillo LED 9 W",
+                "7",
+                "5.319",
+                "37.233"
+              ],
+              [
+                "Total a pagar",
+                "$ 642.000",
+                "",
+                "",
+                ""
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "supplier": "Distribuidora Andina S.A.S.",
+      "nit": "800.999.888-1",
+      "invoice_number": "DA-5512",
+      "date": "07/12/2026",
+      "total": "$ 642.000"
+    }
   }
 ]

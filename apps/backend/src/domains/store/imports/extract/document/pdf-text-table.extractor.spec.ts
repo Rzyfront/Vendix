@@ -26,7 +26,10 @@ import {
  * extractor sees exactly the items production would give it.
  */
 
-const GOLDEN_DIR = path.resolve(__dirname, '../../../../../../test/fixtures/imports/golden');
+const GOLDEN_DIR = path.resolve(
+  __dirname,
+  '../../../../../../test/fixtures/imports/golden',
+);
 
 interface GoldenPage {
   page: number;
@@ -38,15 +41,24 @@ interface GoldenDoc {
   id: string;
   file: string;
   pages: GoldenPage[];
-  header: Partial<Record<'supplier' | 'nit' | 'invoice_number' | 'date' | 'total', string>>;
+  header: Partial<
+    Record<'supplier' | 'nit' | 'invoice_number' | 'date' | 'total', string>
+  >;
   total_page?: number;
 }
 interface RealPage {
   viewport: { width: number; height: number; transform: number[] };
-  items: Array<{ str: string; transform: number[]; width: number; height: number }>;
+  items: Array<{
+    str: string;
+    transform: number[];
+    width: number;
+    height: number;
+  }>;
 }
 
-const manifest: GoldenDoc[] = JSON.parse(readFileSync(path.join(GOLDEN_DIR, 'golden.manifest.json'), 'utf8'));
+const manifest: GoldenDoc[] = JSON.parse(
+  readFileSync(path.join(GOLDEN_DIR, 'golden.manifest.json'), 'utf8'),
+);
 const docById = (id: string): GoldenDoc => {
   const doc = manifest.find((d) => d.id.startsWith(id));
   if (!doc) throw new Error(`golden doc ${id} not found`);
@@ -77,14 +89,30 @@ function realPdfJsPages(files: string[]): Record<string, RealPage[]> {
       await doc.destroy();
     }
     process.stdout.write(JSON.stringify(out));`;
-  const build = path.dirname(require.resolve('pdfjs-dist/legacy/build/pdf.mjs'));
+  const build = path.dirname(
+    require.resolve('pdfjs-dist/legacy/build/pdf.mjs'),
+  );
   const modulePath = pathToFileURL(path.join(build, 'pdf.mjs')).href;
-  const worker = ['pdf.worker.mjs', 'pdf.worker.min.mjs'].map((f) => path.join(build, f)).find((f) => existsSync(f));
+  const worker = ['pdf.worker.mjs', 'pdf.worker.min.mjs']
+    .map((f) => path.join(build, f))
+    .find((f) => existsSync(f));
   if (!worker) throw new Error('pdf.js worker module not found');
   const out = execFileSync(
     process.execPath,
-    ['--input-type=module', '-e', script, modulePath, pathToFileURL(worker).href, ...files],
-    { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
+    [
+      '--input-type=module',
+      '-e',
+      script,
+      modulePath,
+      pathToFileURL(worker).href,
+      ...files,
+    ],
+    {
+      encoding: 'utf8',
+      timeout: 60_000,
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    },
   );
   return JSON.parse(out) as Record<string, RealPage[]>;
 }
@@ -112,7 +140,10 @@ class ReplayDocumentPagesService extends DocumentPagesService {
           }),
           destroy: async () => undefined,
         };
-        return { promise: Promise.resolve(document), destroy: async () => undefined };
+        return {
+          promise: Promise.resolve(document),
+          destroy: async () => undefined,
+        };
       },
     } as never;
   }
@@ -134,7 +165,10 @@ beforeAll(() => {
 }, 90_000);
 
 /** Records every method the extractor calls on the u4-00 service. */
-function spyReader(target: DocumentPagesService): { reader: PdfTextReader; calls: string[] } {
+function spyReader(target: DocumentPagesService): {
+  reader: PdfTextReader;
+  calls: string[];
+} {
   const calls: string[] = [];
   const reader = new Proxy(target, {
     get(obj, prop, receiver) {
@@ -161,10 +195,15 @@ const input = (doc: GoldenDoc): ExtractorInput => ({
 });
 const ctx = { store_id: 1, locale: 'es-CO' };
 
-async function extractDoc(id: string): Promise<{ doc: GoldenDoc; result: PdfTextExtraction; calls: string[] }> {
+async function extractDoc(
+  id: string,
+): Promise<{ doc: GoldenDoc; result: PdfTextExtraction; calls: string[] }> {
   const doc = docById(id);
   const { reader, calls } = spyReader(service);
-  const result = await new PdfTextTableExtractor(reader).analyze(input(doc), ctx);
+  const result = await new PdfTextTableExtractor(reader).analyze(
+    input(doc),
+    ctx,
+  );
   return { doc, result, calls };
 }
 
@@ -174,7 +213,13 @@ const header = (result: PdfTextExtraction) =>
 // ─── unit: lines and pages ──────────────────────────────────────────────────
 
 describe('groupPdfTextLines / tabulatePdfPage', () => {
-  const item = (str: string, x: number, y: number, width = str.length * 5) => ({ str, x, y, width, height: 10 });
+  const item = (str: string, x: number, y: number, width = str.length * 5) => ({
+    str,
+    x,
+    y,
+    width,
+    height: 10,
+  });
 
   it('joins items of one cell (small gaps) and splits cells at large gaps', () => {
     const lines = groupPdfTextLines([
@@ -183,12 +228,18 @@ describe('groupPdfTextLines / tabulatePdfPage', () => {
       item('12', 300, 100),
       item('Otra', 50, 116),
     ]);
-    expect(lines.map((l) => l.segments.map((s) => s.text))).toEqual([['Arroz blanco', '12'], ['Otra']]);
+    expect(lines.map((l) => l.segments.map((s) => s.text))).toEqual([
+      ['Arroz blanco', '12'],
+      ['Otra'],
+    ]);
     expect(lines.map((l) => l.number)).toEqual([1, 2]);
   });
 
   it('a page of running text is a one-column raw table, never dropped', () => {
-    const lines = groupPdfTextLines([item('Cordial saludo a todos.', 50, 100), item('Atentamente, el equipo.', 50, 116)]);
+    const lines = groupPdfTextLines([
+      item('Cordial saludo a todos.', 50, 100),
+      item('Atentamente, el equipo.', 50, 116),
+    ]);
     const page = tabulatePdfPage(lines, 3, 9);
     expect(page.tables).toEqual([
       expect.objectContaining({
@@ -204,13 +255,107 @@ describe('groupPdfTextLines / tabulatePdfPage', () => {
 
   it('pads raw rows with blank cells («Columna 1…N»)', () => {
     const lines = groupPdfTextLines([
-      item('Uno', 50, 100), item('dos', 200, 100), item('tres', 300, 100),
+      item('Uno', 50, 100),
+      item('dos', 200, 100),
+      item('tres', 300, 100),
       item('Largo texto que cruza todo', 50, 116, 400),
     ]);
     const [table] = tabulatePdfPage(lines, 1, 1).tables;
     expect(table.layout).toBe('raw');
     expect(table.headers).toEqual(['Columna 1', 'Columna 2', 'Columna 3']);
-    expect(table.rows).toEqual([['Uno', 'dos', 'tres'], ['Largo texto que cruza todo', '', '']]);
+    expect(table.rows).toEqual([
+      ['Uno', 'dos', 'tres'],
+      ['Largo texto que cruza todo', '', ''],
+    ]);
+  });
+
+  // Price list: Código x=60, Producto x=160, Precio x=480; rows 16 pt apart.
+  const priceRow = (y: number, code: string, name: string, price: string) => [
+    item(code, 60, y, 30),
+    item(name, 160, y, name.length * 5),
+    item(price, 480, y, 30),
+  ];
+
+  it('a category subtitle inside a grid is a row of its own, never glued to the row above', () => {
+    const lines = groupPdfTextLines([
+      ...priceRow(100, 'Código', 'Producto', 'Precio'),
+      ...priceRow(116, 'A1', 'Arroz blanco 500 g', '3.500'),
+      ...priceRow(132, 'A2', 'Aceite 1 L', '9.900'),
+      item('BEBIDAS', 160, 148, 40),
+      ...priceRow(164, 'B1', 'Gaseosa 1,5 L', '4.200'),
+      ...priceRow(180, 'B2', 'Agua 600 ml', '1.800'),
+    ]);
+    const [table] = tabulatePdfPage(lines, 1, 1).tables;
+    expect(table.layout).toBe('grid');
+    expect(table.headers).toEqual(['Código', 'Producto', 'Precio']);
+    expect(table.rows).toEqual([
+      ['A1', 'Arroz blanco 500 g', '3.500'],
+      ['A2', 'Aceite 1 L', '9.900'],
+      ['', 'BEBIDAS', ''],
+      ['B1', 'Gaseosa 1,5 L', '4.200'],
+      ['B2', 'Agua 600 ml', '1.800'],
+    ]);
+    expect(table.row_refs).toEqual([
+      '1:p1:f2',
+      '1:p1:f3',
+      '1:p1:f4',
+      '1:p1:f5',
+      '1:p1:f6',
+    ]);
+  });
+
+  it('a subtitle right under the header leaves the header intact', () => {
+    const lines = groupPdfTextLines([
+      ...priceRow(100, 'Código', 'Producto', 'Precio'),
+      item('LÁCTEOS', 160, 116, 40),
+      ...priceRow(132, 'L1', 'Leche entera 1 L', '4.300'),
+      ...priceRow(148, 'L2', 'Queso campesino', '12.900'),
+    ]);
+    const [table] = tabulatePdfPage(lines, 1, 1).tables;
+    expect(table.headers).toEqual(['Código', 'Producto', 'Precio']);
+    expect(table.rows[0]).toEqual(['', 'LÁCTEOS', '']);
+  });
+
+  it('a title-case line at row pitch is its own row; a wrap closer than the row pitch still joins', () => {
+    const lines = groupPdfTextLines([
+      ...priceRow(100, 'Código', 'Producto', 'Precio'),
+      ...priceRow(116, 'A1', 'Mesa plegable', '510.000'),
+      item('Rectangular 1,8 m', 160, 128, 60),
+      ...priceRow(144, 'A2', 'Mantel', '18.000'),
+      item('Aseo', 160, 160, 20),
+      ...priceRow(176, 'C1', 'Jabón de barra', '3.900'),
+      item('blanco x 3', 160, 188, 50),
+    ]);
+    const [table] = tabulatePdfPage(lines, 1, 1).tables;
+    expect(table.layout).toBe('grid');
+    expect(table.rows).toEqual([
+      ['A1', 'Mesa plegable Rectangular 1,8 m', '510.000'],
+      ['A2', 'Mantel', '18.000'],
+      ['', 'Aseo', ''],
+      ['C1', 'Jabón de barra blanco x 3', '3.900'],
+    ]);
+  });
+
+  it('a one-cell line at row pitch after the last row (a footer) stays outside the grid', () => {
+    const lines = groupPdfTextLines([
+      ...priceRow(100, 'Código', 'Producto', 'Precio'),
+      ...priceRow(116, 'A1', 'Arroz blanco 500 g', '3.500'),
+      ...priceRow(132, 'A2', 'Aceite 1 L', '9.900'),
+      item('Precios con IVA', 160, 148, 75),
+    ]);
+    const page = tabulatePdfPage(lines, 1, 1);
+    expect(page.tables.map((t) => [t.layout, t.rows])).toEqual([
+      [
+        'grid',
+        [
+          ['A1', 'Arroz blanco 500 g', '3.500'],
+          ['A2', 'Aceite 1 L', '9.900'],
+        ],
+      ],
+    ]);
+    expect(page.outside.map((l) => l.segments[0].text)).toEqual([
+      'Precios con IVA',
+    ]);
   });
 });
 
@@ -221,7 +366,13 @@ describe('PdfTextTableExtractor · five PDF fixtures (exact table, no AI)', () =
     const { doc, result, calls } = await extractDoc('01');
     expect(result.tables).toHaveLength(1);
     const [table] = result.tables;
-    expect(table).toMatchObject({ table_key: 'p1', locator: 'pág. 1', layout: 'grid', extracted_by: 'pdf_text', has_image: false });
+    expect(table).toMatchObject({
+      table_key: 'p1',
+      locator: 'pág. 1',
+      layout: 'grid',
+      extracted_by: 'pdf_text',
+      has_image: false,
+    });
     expect(table.headers).toEqual(['Código', 'Producto', 'Precio']);
     expect(table.rows).toEqual(doc.pages[0].tables[0].rows);
     expect(result.ai_pages).toEqual([]);
@@ -249,18 +400,31 @@ describe('PdfTextTableExtractor · five PDF fixtures (exact table, no AI)', () =
     const { doc, result, calls } = await extractDoc('13');
     expect(result.tables).toHaveLength(1);
     const [table] = result.tables;
-    expect(table).toMatchObject({ layout: 'raw', extracted_by: 'pdf_text', table_key: 'p1' });
-    expect(table.headers).toEqual(table.headers.map((_, i) => `Columna ${i + 1}`));
+    expect(table).toMatchObject({
+      layout: 'raw',
+      extracted_by: 'pdf_text',
+      table_key: 'p1',
+    });
+    expect(table.headers).toEqual(
+      table.headers.map((_, i) => `Columna ${i + 1}`),
+    );
     expect(table.rows).toEqual(doc.pages[0].tables[0].rows);
     expect(table.row_refs[0]).toBe('7:p1:f1');
     expect(calls).not.toContain('renderPdfPages');
     expect(calls).not.toContain('prepareForAi');
-    expect(result.ai_usage).toEqual({ total: 0, since_consent: 0, entries: [] });
+    expect(result.ai_usage).toEqual({
+      total: 0,
+      since_consent: 0,
+      entries: [],
+    });
   });
 
   it('letter of running text → one-column raw table', async () => {
     const { doc, result } = await extractDoc('25');
-    expect(result.tables[0]).toMatchObject({ layout: 'raw', headers: ['Columna 1'] });
+    expect(result.tables[0]).toMatchObject({
+      layout: 'raw',
+      headers: ['Columna 1'],
+    });
     expect(result.tables[0].rows).toEqual(doc.pages[0].tables[0].rows);
   });
 });
@@ -282,25 +446,53 @@ describe('DocumentHeaderDetector (clave: valor)', () => {
     ['Total a pagar: $ 1.190.000', 'total', '$ 1.190.000'],
     ['Valor total $ 2.345.678,50', 'total', '$ 2.345.678,50'],
     ['Factura N.º FE-10234', 'invoice_number', 'FE-10234'],
-    ['Factura electrónica de venta N.º SETP990000123', 'invoice_number', 'SETP990000123'],
+    [
+      'Factura electrónica de venta N.º SETP990000123',
+      'invoice_number',
+      'SETP990000123',
+    ],
     ['No. Factura: A-998', 'invoice_number', 'A-998'],
     ['Factura No. 4567', 'invoice_number', '4567'],
     ['Proveedor: Ferretería El Tornillo', 'supplier', 'Ferretería El Tornillo'],
-    ['Razón social: Lácteos del Valle Ltda', 'supplier', 'Lácteos del Valle Ltda'],
+    [
+      'Razón social: Lácteos del Valle Ltda',
+      'supplier',
+      'Lácteos del Valle Ltda',
+    ],
   ])('%s → %s = %s', (line, key, value) => {
     expect(detectDocumentHeader([line])).toEqual([
-      expect.objectContaining({ key, value, extracted_by: 'pdf_text', row_ref: '0:p1:f1' }),
+      expect.objectContaining({
+        key,
+        value,
+        extracted_by: 'pdf_text',
+        row_ref: '0:p1:f1',
+      }),
     ]);
   });
 
   it('reads the value from the next cell when the label stands alone', () => {
-    expect(header({ document_header: detectDocumentHeader(['Total a pagar\t$ 3.456.000', 'NIT\t900.888.111-4']) } as PdfTextExtraction))
-      .toEqual({ total: '$ 3.456.000', nit: '900.888.111-4' });
+    expect(
+      header({
+        document_header: detectDocumentHeader([
+          'Total a pagar\t$ 3.456.000',
+          'NIT\t900.888.111-4',
+        ]),
+      } as PdfTextExtraction),
+    ).toEqual({ total: '$ 3.456.000', nit: '900.888.111-4' });
   });
 
   it('several pairs on one line, each cut where the next key starts', () => {
-    expect(header({ document_header: detectDocumentHeader(['NIT: 900.111.222-3 Fecha: 01/12/2026 Factura N.º X-1']) } as PdfTextExtraction))
-      .toEqual({ nit: '900.111.222-3', date: '01/12/2026', invoice_number: 'X-1' });
+    expect(
+      header({
+        document_header: detectDocumentHeader([
+          'NIT: 900.111.222-3 Fecha: 01/12/2026 Factura N.º X-1',
+        ]),
+      } as PdfTextExtraction),
+    ).toEqual({
+      nit: '900.111.222-3',
+      date: '01/12/2026',
+      invoice_number: 'X-1',
+    });
   });
 
   it('ignores Fecha de vencimiento, Subtotal and Total IVA; the most specific total wins, then the last', () => {
@@ -313,34 +505,100 @@ describe('DocumentHeaderDetector (clave: valor)', () => {
       'Total a pagar\t$ 560.000',
       'Total\t1',
     ]);
-    expect(header({ document_header: pairs } as PdfTextExtraction)).toEqual({ date: '01/12/2026', total: '$ 560.000' });
+    expect(header({ document_header: pairs } as PdfTextExtraction)).toEqual({
+      date: '01/12/2026',
+      total: '$ 560.000',
+    });
     expect(pairs.find((p) => p.key === 'total')?.row_ref).toBe('0:p1:f6');
   });
 
   it('the first NIT (the issuer) wins; a key whose value does not look like its kind is not a pair', () => {
-    expect(header({ document_header: detectDocumentHeader(['NIT: 890.300.400-6', 'NIT: 901.444.555-0', 'Fecha: pendiente', 'Total\tunidades']) } as PdfTextExtraction))
-      .toEqual({ nit: '890.300.400-6' });
+    expect(
+      header({
+        document_header: detectDocumentHeader([
+          'NIT: 890.300.400-6',
+          'NIT: 901.444.555-0',
+          'Fecha: pendiente',
+          'Total\tunidades',
+        ]),
+      } as PdfTextExtraction),
+    ).toEqual({ nit: '890.300.400-6' });
+  });
+
+  it('with the buyer above, the NIT of the supplier line wins over the customer one', () => {
+    const pairs = detectDocumentHeader([
+      'Cliente: Tienda X NIT: 900.111.222-3',
+      'Proveedor: Dist ABC NIT: 800.999.888-1',
+      'Total: 50.000',
+    ]);
+    expect(
+      header({ document_header: pairs } as PdfTextExtraction),
+    ).toMatchObject({
+      supplier: 'Dist ABC',
+      nit: '800.999.888-1',
+    });
+    expect(
+      header({
+        document_header: detectDocumentHeader([
+          'Adquiriente: Minimercado NIT: 901.444.555-0',
+          'NIT: 890.300.400-6',
+        ]),
+      } as PdfTextExtraction),
+    ).toEqual({ nit: '890.300.400-6' });
+  });
+
+  it('an amount keeps one thousands separator: «1.000 200» is not one total', () => {
+    expect(
+      header({
+        document_header: detectDocumentHeader(['Total: 1.000 200']),
+      } as PdfTextExtraction),
+    ).toEqual({ total: '1.000' });
+    expect(
+      header({
+        document_header: detectDocumentHeader(['Total: $ 1 250 000']),
+      } as PdfTextExtraction),
+    ).toEqual({ total: '$ 1 250 000' });
   });
 
   it('fields of the run view keep extracted_by pdf_text and are editable (not required by E2)', () => {
-    expect(documentHeaderFields(detectDocumentHeader(['Total: 10.000']))).toEqual([
-      { key: 'total', label: 'Total', value: '10.000', extracted_by: 'pdf_text', required: false },
+    expect(
+      documentHeaderFields(detectDocumentHeader(['Total: 10.000'])),
+    ).toEqual([
+      {
+        key: 'total',
+        label: 'Total',
+        value: '10.000',
+        extracted_by: 'pdf_text',
+        required: false,
+      },
     ]);
   });
 
   it('DocumentHeaderDetector keeps the page in the row_ref', () => {
     const detector = new DocumentHeaderDetector(4);
-    detector.addLines(2, groupPdfTextLines([{ str: 'Total: 99.000', x: 50, y: 60, width: 60, height: 10 }]));
-    expect(detector.result()).toEqual([expect.objectContaining({ key: 'total', page: 2, row_ref: '4:p2:f1' })]);
+    detector.addLines(
+      2,
+      groupPdfTextLines([
+        { str: 'Total: 99.000', x: 50, y: 60, width: 60, height: 10 },
+      ]),
+    );
+    expect(detector.result()).toEqual([
+      expect.objectContaining({ key: 'total', page: 2, row_ref: '4:p2:f1' }),
+    ]);
   });
 });
 
 // ─── cap 0 (D20, S24) ───────────────────────────────────────────────────────
 
-describe('AI cap 0: PDFs with native text never need AI (D20, S24)', () => {
+// The run status itself is set by the analysis lane, not wired to E2 yet
+// (BLOQUEO in the u4-01 report): these specs pin the E2 side of that rule
+// through `pdfTextLaneOutcome`, the contract the lane must call.
+describe('AI cap 0: PDFs with native text never need AI (D20, S24) · E2 lane-outcome contract', () => {
   it('cap 0 + supplier invoice with irregular lines → raw table + document_header (NIT, date, number, total), ready, ai_usage = 0', async () => {
     const { result, calls } = await extractDoc('13');
-    expect(result.tables.map((t) => [t.layout, t.extracted_by])).toEqual([['raw', 'pdf_text']]);
+    expect(result.tables.map((t) => [t.layout, t.extracted_by])).toEqual([
+      ['raw', 'pdf_text'],
+    ]);
     expect(header(result)).toMatchObject({
       nit: '900.123.456-7',
       date: '03/12/2026',
@@ -350,16 +608,25 @@ describe('AI cap 0: PDFs with native text never need AI (D20, S24)', () => {
     const outcome = pdfTextLaneOutcome(result, { aiPlanEnabled: false });
     expect(outcome).toEqual({ status: 'ready', ai_tokens: 0 });
     expect(result.ai_usage.total).toBe(0);
-    expect(calls.every((c) => c === 'openPdf' || c === 'readPdfTextItems')).toBe(true);
+    expect(
+      calls.every((c) => c === 'openPdf' || c === 'readPdfTextItems'),
+    ).toBe(true);
   });
 
   it('cap 0: no PDF with native text goes through ai_unavailable; each one reaches ready with ai_usage = 0', async () => {
-    const textOnly = manifest.filter((d) => d.pages.every((p) => p.layout !== null));
+    const textOnly = manifest.filter((d) =>
+      d.pages.every((p) => p.layout !== null),
+    );
     expect(textOnly.length).toBeGreaterThanOrEqual(29);
     for (const doc of textOnly) {
       const { result } = await extractDoc(doc.id);
       const outcome = pdfTextLaneOutcome(result, { aiPlanEnabled: false });
-      expect({ id: doc.id, outcome, ai: result.ai_usage.total, ai_pages: result.ai_pages }).toEqual({
+      expect({
+        id: doc.id,
+        outcome,
+        ai: result.ai_usage.total,
+        ai_pages: result.ai_pages,
+      }).toEqual({
         id: doc.id,
         outcome: { status: 'ready', ai_tokens: 0 },
         ai: 0,
@@ -370,8 +637,15 @@ describe('AI cap 0: PDFs with native text never need AI (D20, S24)', () => {
     const { result: mixed } = await extractDoc('27');
     expect(mixed.ai_pages).toEqual([2]);
     expect(mixed.tables.map((t) => [t.page, t.layout])).toEqual([[1, 'grid']]);
-    expect(pdfTextLaneOutcome(mixed, { aiPlanEnabled: false })).toMatchObject({ status: 'needs_input', reason: 'ai_unavailable', ai_pages: [2] });
-    expect(pdfTextLaneOutcome(mixed, { aiPlanEnabled: true })).toMatchObject({ status: 'needs_input', reason: 'ai_consent' });
+    expect(pdfTextLaneOutcome(mixed, { aiPlanEnabled: false })).toMatchObject({
+      status: 'needs_input',
+      reason: 'ai_unavailable',
+      ai_pages: [2],
+    });
+    expect(pdfTextLaneOutcome(mixed, { aiPlanEnabled: true })).toMatchObject({
+      status: 'needs_input',
+      reason: 'ai_consent',
+    });
   });
 
   it('cap 0 + native 2-page invoice whose 2nd page has 80 characters → ready, document_header.Total from page 2, has_image, ai_usage = 0', async () => {
@@ -383,21 +657,31 @@ describe('AI cap 0: PDFs with native text never need AI (D20, S24)', () => {
     expect(result.pages[1].text_chars).toBeGreaterThanOrEqual(70);
     expect(result.pages[1].text_chars).toBeLessThanOrEqual(90);
     const total = result.document_header.find((p) => p.label === 'Total');
-    expect(total).toMatchObject({ value: '$ 3.456.000', page: 2, extracted_by: 'pdf_text' });
+    expect(total).toMatchObject({
+      value: '$ 3.456.000',
+      page: 2,
+      extracted_by: 'pdf_text',
+    });
     expect(total?.row_ref).toMatch(/^7:p2:f\d+$/);
-    expect(result.tables.find((t) => t.page === 2)).toMatchObject({ layout: 'raw', has_image: true });
+    expect(result.tables.find((t) => t.page === 2)).toMatchObject({
+      layout: 'raw',
+      has_image: true,
+    });
     expect(result.improvable_pages).toEqual([2]);
     expect(result.ai_pages).toEqual([]);
-    expect(pdfTextLaneOutcome(result, { aiPlanEnabled: false })).toEqual({ status: 'ready', ai_tokens: 0 });
+    expect(pdfTextLaneOutcome(result, { aiPlanEnabled: false })).toEqual({
+      status: 'ready',
+      ai_tokens: 0,
+    });
     expect(result.ai_usage.total).toBe(0);
   });
 });
 
 // ─── golden set: per-cell metric (§7.5) ─────────────────────────────────────
 
-describe('golden set (30 anonymized PDFs): per-cell metric', () => {
-  it('has 30 documents', () => {
-    expect(manifest).toHaveLength(30);
+describe('golden set (30+ anonymized PDFs): per-cell metric', () => {
+  it('has at least the 30 documents of §7.5', () => {
+    expect(manifest.length).toBeGreaterThanOrEqual(30);
   });
 
   it('meets §7.5: grid ≥ 99 % per cell, raw values = PDF text, layout per page, header recall ≥ 90 % (NIT, date, total)', async () => {
@@ -407,7 +691,10 @@ describe('golden set (30 anonymized PDFs): per-cell metric', () => {
     let rawOk = 0;
     let pagesOk = 0;
     let pagesTotal = 0;
-    const recall: Record<'nit' | 'date' | 'total', { expected: number; found: number }> = {
+    const recall: Record<
+      'nit' | 'date' | 'total',
+      { expected: number; found: number }
+    > = {
       nit: { expected: 0, found: 0 },
       date: { expected: 0, found: 0 },
       total: { expected: 0, found: 0 },
@@ -420,14 +707,26 @@ describe('golden set (30 anonymized PDFs): per-cell metric', () => {
       for (const page of doc.pages) {
         pagesTotal += 1;
         const got = result.tables.filter((t) => t.page === page.page);
-        const layoutOk = page.layout === null ? got.length === 0 : got.length === page.tables.length && got.every((t) => t.layout === page.layout);
+        const layoutOk =
+          page.layout === null
+            ? got.length === 0
+            : got.length === page.tables.length &&
+              got.every((t) => t.layout === page.layout);
         if (layoutOk) pagesOk += 1;
-        else misses.push(`${doc.id} p${page.page}: layout ${got.map((t) => t.layout).join(',') || 'none'} ≠ ${page.layout}`);
+        else
+          misses.push(
+            `${doc.id} p${page.page}: layout ${got.map((t) => t.layout).join(',') || 'none'} ≠ ${page.layout}`,
+          );
         page.tables.forEach((expected, k) => {
           const table = got[k];
           const cells: [string, string | undefined][] = [];
-          if (expected.headers) expected.headers.forEach((h, c) => cells.push([h, table?.headers[c]]));
-          expected.rows.forEach((row, r) => row.forEach((v, c) => cells.push([v, table?.rows[r]?.[c]])));
+          if (expected.headers)
+            expected.headers.forEach((h, c) =>
+              cells.push([h, table?.headers[c]]),
+            );
+          expected.rows.forEach((row, r) =>
+            row.forEach((v, c) => cells.push([v, table?.rows[r]?.[c]])),
+          );
           const ok = cells.filter(([want, have]) => want === have).length;
           if (page.layout === 'grid') {
             gridCells += cells.length;
@@ -436,7 +735,10 @@ describe('golden set (30 anonymized PDFs): per-cell metric', () => {
             rawCells += cells.length;
             rawOk += ok;
           }
-          if (ok !== cells.length) misses.push(`${doc.id} p${page.page} t${k + 1}: ${cells.length - ok} cells`);
+          if (ok !== cells.length)
+            misses.push(
+              `${doc.id} p${page.page} t${k + 1}: ${cells.length - ok} cells`,
+            );
         });
       }
       const found = header(result);
@@ -444,7 +746,8 @@ describe('golden set (30 anonymized PDFs): per-cell metric', () => {
         if (!doc.header[key]) continue;
         recall[key].expected += 1;
         if (found[key] === doc.header[key]) recall[key].found += 1;
-        else misses.push(`${doc.id} ${key}: ${found[key]} ≠ ${doc.header[key]}`);
+        else
+          misses.push(`${doc.id} ${key}: ${found[key]} ≠ ${doc.header[key]}`);
       }
       for (const [key, value] of Object.entries(found)) {
         const want = doc.header[key as keyof GoldenDoc['header']];
@@ -461,11 +764,29 @@ describe('golden set (30 anonymized PDFs): per-cell metric', () => {
       total_recall: recall.total.found / recall.total.expected,
     };
     const report = `${JSON.stringify(metric)}\n${misses.join('\n')}`;
-    expect({ ok: metric.grid_cell_accuracy >= 0.99, report }).toEqual({ ok: true, report });
-    expect({ ok: metric.raw_cell_accuracy === 1, report }).toEqual({ ok: true, report });
-    expect({ ok: metric.layout_accuracy === 1, report }).toEqual({ ok: true, report });
-    expect({ ok: metric.nit_recall >= 0.9 && metric.date_recall >= 0.9 && metric.total_recall >= 0.9, report }).toEqual({ ok: true, report });
-    expect({ wrongHeaderValues, report }).toEqual({ wrongHeaderValues: 0, report });
+    expect({ ok: metric.grid_cell_accuracy >= 0.99, report }).toEqual({
+      ok: true,
+      report,
+    });
+    expect({ ok: metric.raw_cell_accuracy === 1, report }).toEqual({
+      ok: true,
+      report,
+    });
+    expect({ ok: metric.layout_accuracy === 1, report }).toEqual({
+      ok: true,
+      report,
+    });
+    expect({
+      ok:
+        metric.nit_recall >= 0.9 &&
+        metric.date_recall >= 0.9 &&
+        metric.total_recall >= 0.9,
+      report,
+    }).toEqual({ ok: true, report });
+    expect({ wrongHeaderValues, report }).toEqual({
+      wrongHeaderValues: 0,
+      report,
+    });
     expect(gridCells).toBeGreaterThan(1000);
   });
 });
@@ -475,7 +796,12 @@ describe('golden set (30 anonymized PDFs): per-cell metric', () => {
 describe('PdfTextTableExtractor · Extractor contract', () => {
   it('handles pdf_text and pdf_scan sources only', () => {
     const extractor = new PdfTextTableExtractor(service);
-    const meta = { source_id: 1, file_name: 'a', mime: 'application/pdf', size_bytes: 1 };
+    const meta = {
+      source_id: 1,
+      file_name: 'a',
+      mime: 'application/pdf',
+      size_bytes: 1,
+    };
     expect(extractor.canHandle({ ...meta, format: 'pdf_text' })).toBe(true);
     expect(extractor.canHandle({ ...meta, format: 'pdf_scan' })).toBe(true);
     expect(extractor.canHandle({ ...meta, format: 'sheet' })).toBe(false);
@@ -487,36 +813,113 @@ describe('PdfTextTableExtractor · Extractor contract', () => {
     const metas: PdfTextTableMeta[] = [];
     let summary: Omit<PdfTextExtraction, 'tables'> | undefined;
     const chunks: RawTableChunk[] = [];
-    for await (const chunk of new PdfTextTableExtractor(service).extract(input(doc), {
-      ...ctx,
-      onTable: (t) => metas.push(t),
-      onDocument: (d) => (summary = d),
-    })) {
+    for await (const chunk of new PdfTextTableExtractor(service).extract(
+      input(doc),
+      {
+        ...ctx,
+        onTable: (t) => metas.push(t),
+        onDocument: (d) => (summary = d),
+      },
+    )) {
       chunks.push(chunk);
     }
     expect(metas).toEqual([
-      { table_key: 'p1', locator: 'pág. 1', page: 1, layout: 'grid', extracted_by: 'pdf_text', has_image: false },
-      { table_key: 'p2', locator: 'pág. 2', page: 2, layout: 'grid', extracted_by: 'pdf_text', has_image: false },
+      {
+        table_key: 'p1',
+        locator: 'pág. 1',
+        page: 1,
+        layout: 'grid',
+        extracted_by: 'pdf_text',
+        has_image: false,
+        truncated: false,
+      },
+      {
+        table_key: 'p2',
+        locator: 'pág. 2',
+        page: 2,
+        layout: 'grid',
+        extracted_by: 'pdf_text',
+        has_image: false,
+        truncated: false,
+      },
     ]);
-    expect(chunks.map((c) => [c.table_key, c.rows.length, c.first_row_number, c.done])).toEqual([
+    expect(
+      chunks.map((c) => [
+        c.table_key,
+        c.rows.length,
+        c.first_row_number,
+        c.done,
+      ]),
+    ).toEqual([
       ['p1', 30, 1, true],
       ['p2', 15, 1, true],
     ]);
     expect(chunks[1].rows).toEqual(doc.pages[1].tables[0].rows);
-    expect(summary).toMatchObject({ page_count: 2, ai_pages: [], improvable_pages: [], document_header: [] });
+    expect(summary).toMatchObject({
+      page_count: 2,
+      ai_pages: [],
+      improvable_pages: [],
+      document_header: [],
+    });
+  });
+
+  it('marks the tables of a page u4-00 cut at its caps as truncated', async () => {
+    const text = 'Código Producto Precio A1 Arroz blanco 3.500 A2 Aceite 9.900';
+    const reader = {
+      openPdf: async () => ({ page_count: 1, close: async () => undefined }),
+      readPdfTextItems: async () => ({
+        pages: [
+          {
+            page_number: 1,
+            text,
+            truncated: true,
+            items: [
+              { str: 'Código', x: 60, y: 100, width: 30, height: 10 },
+              { str: 'Producto', x: 160, y: 100, width: 40, height: 10 },
+              { str: 'A1', x: 60, y: 116, width: 10, height: 10 },
+              { str: 'Arroz blanco', x: 160, y: 116, width: 60, height: 10 },
+              { str: 'A2', x: 60, y: 132, width: 10, height: 10 },
+              { str: 'Aceite', x: 160, y: 132, width: 30, height: 10 },
+            ],
+          },
+        ],
+      }),
+    } as unknown as PdfTextReader;
+    const result = await new PdfTextTableExtractor(reader).analyze(
+      {
+        source_id: 3,
+        file_name: 'x.pdf',
+        mime: 'application/pdf',
+        format: 'pdf_text',
+        size_bytes: 4,
+        buffer: Buffer.from('%PDF'),
+      },
+      ctx,
+    );
+    expect(result.pages[0]).toMatchObject({ truncated: true });
+    expect(result.tables.map((t) => t.truncated)).toEqual([true]);
   });
 
   it('stops with the run row limit when the PDF has more rows than allowed', async () => {
     await expect(
-      new PdfTextTableExtractor(service).analyze(input(docById('02')), { ...ctx, maxRows: 10 }),
-    ).rejects.toMatchObject({ name: 'ImportRowLimitError', code: 'IMPORT_RUN_ROW_LIMIT' });
+      new PdfTextTableExtractor(service).analyze(input(docById('02')), {
+        ...ctx,
+        maxRows: 10,
+      }),
+    ).rejects.toMatchObject({
+      name: 'ImportRowLimitError',
+      code: 'IMPORT_RUN_ROW_LIMIT',
+    });
   });
 
   it('honours cancellation before reading', async () => {
     const controller = new AbortController();
     controller.abort();
     await expect(
-      new PdfTextTableExtractor(service).analyze(input(docById('01')), { ...ctx, signal: controller.signal }),
+      new PdfTextTableExtractor(service).analyze(input(docById('01')), {
+        ...ctx,
+        signal: controller.signal,
+      }),
     ).rejects.toMatchObject({ reason: 'cancelled' });
   });
 });

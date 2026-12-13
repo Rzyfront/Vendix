@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* eslint-disable */
 /**
- * Golden set of E2 (plan §7.5, u4-01): 30 anonymized PDF documents with native
+ * Golden set of E2 (plan §7.5, u4-01): 30+ anonymized PDF documents with native
  * text, each with the tables and the document header it must produce.
  *
  * Every value is synthetic (fake companies, NITs, names, phones): no real
@@ -576,6 +576,48 @@ function irregularItems(r, n, y0, pitch = 15) {
   add({ id: '30-variantes-en-mayusculas', pages: [{ lines, expect: { layout: 'raw' } }], header: { supplier: 'GRANOS ANDINOS S.A.S.', nit: '830.111.222-3', invoice_number: 'FV-2231', date: '2026/12/02', total: '$ 980.400' } });
 }
 
+// ── 31 price list with category subtitles inside the grid (review u4-01) ──
+{
+  const r = rng(31);
+  const header = ['Código', 'Producto', 'Precio'];
+  const cols = [{ x: 60 }, { x: 160 }, { x: 520, right: true }];
+  const sections = [
+    ['GRANOS', PRODUCTS.slice(0, 4)],
+    ['LÁCTEOS', PRODUCTS.slice(10, 14)],
+    ['BEBIDAS', PRODUCTS.slice(25, 29)],
+  ];
+  const lines = [{ y: 40, cells: [{ x: 60, t: 'Lista de precios por categoría' }] }];
+  lines.push({ y: 70, cells: header.map((t, c) => ({ x: cols[c].x, t, right: !!cols[c].right })) });
+  const rows = [];
+  let y = 86;
+  let n = 0;
+  for (const [title, products] of sections) {
+    lines.push({ y, cells: [{ x: 160, t: title }] });
+    rows.push(['', title, '']);
+    y += 16;
+    for (const p of products) {
+      const row = [`C-${String(201 + n++)}`, p, `$ ${money(1500 + r() * 40000)}`];
+      lines.push({ y, cells: row.map((t, c) => ({ x: cols[c].x, t, right: !!cols[c].right })) });
+      rows.push(row);
+      y += 16;
+    }
+  }
+  add({ id: '31-lista-precios-con-subtitulos', pages: [{ lines, expect: { layout: 'grid', tables: [{ headers: header, rows }] } }], header: {} });
+}
+
+// ── 32 invoice with the buyer above the supplier (review u4-01) ──
+{
+  const r = rng(32);
+  const lines = [
+    { y: 40, cells: [{ x: 50, t: 'Cliente: Minimercado La Esquina NIT: 900.111.222-3' }] },
+    { y: 56, cells: [{ x: 50, t: 'Proveedor: Distribuidora Andina S.A.S. NIT: 800.999.888-1' }] },
+    { y: 72, cells: [{ x: 50, t: 'Factura N.º DA-5512' }, { x: 350, t: 'Fecha: 07/12/2026' }] },
+    ...irregularItems(r, 6, 104),
+    { y: 230, cells: [{ x: 380, t: 'Total a pagar' }, { x: 560, t: '$ 642.000', right: true }] },
+  ];
+  add({ id: '32-factura-cliente-antes-que-proveedor', pages: [{ lines, expect: { layout: 'raw' } }], header: { supplier: 'Distribuidora Andina S.A.S.', nit: '800.999.888-1', invoice_number: 'DA-5512', date: '07/12/2026', total: '$ 642.000' } });
+}
+
 // ─── render ─────────────────────────────────────────────────────────────────
 function stampPng(w, h) {
   const canvas = createCanvas(Math.round(w), Math.round(h));
@@ -633,7 +675,7 @@ function render(doc) {
       ...(doc.total_page ? { total_page: doc.total_page } : {}),
     });
   }
-  if (manifest.length !== 30) throw new Error(`golden set must have 30 documents, has ${manifest.length}`);
+  if (manifest.length < 30) throw new Error(`golden set must have at least 30 documents, has ${manifest.length}`);
   fs.writeFileSync(path.join(OUT, 'golden.manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   console.log(`golden: ${manifest.length} documents`);
 })();
