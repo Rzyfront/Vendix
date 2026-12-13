@@ -141,6 +141,14 @@ describe('CrmAdsService · report (QUI-1216)', () => {
     });
   });
 
+  it('without dates the range stays the last 30 days whatever the window', async () => {
+    const { service } = setup();
+    const report = await service.report({ window_days: 90 });
+    expect(
+      (Date.parse(report.date_to) - Date.parse(report.date_from)) / 86_400_000,
+    ).toBe(29);
+  });
+
   it('defaults: 30-day window and the last 30 store-local days', async () => {
     const { service, queryRaw } = setup();
     const report = await service.report({});

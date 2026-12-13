@@ -15,7 +15,11 @@ import { Transform, Type } from 'class-transformer';
 import { MAX_AD_WINDOW_DAYS } from '../crm-ads.metrics';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_INVESTMENT = 1_000_000_000_000;
+/** Fits `DECIMAL(14,2)`. */
+const MAX_INVESTMENT = 999_999_999_999.99;
+
+const trim = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim() : value;
 
 export const CRM_AD_REPORT_GROUPS = ['ad', 'campaign'] as const;
 export type CrmAdReportGroup = (typeof CRM_AD_REPORT_GROUPS)[number];
@@ -61,6 +65,7 @@ export class UpdateCrmAdDto {
 }
 
 export class CreateCrmAdCampaignDto {
+  @Transform(trim)
   @IsString()
   @IsNotEmpty()
   @MaxLength(120)
@@ -77,6 +82,7 @@ export class CreateCrmAdCampaignDto {
 
 export class UpdateCrmAdCampaignDto {
   @IsOptional()
+  @Transform(trim)
   @IsString()
   @IsNotEmpty()
   @MaxLength(120)

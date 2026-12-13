@@ -18194,8 +18194,6 @@ model crm_quick_replies {
   @@index([store_id, is_active])
 }
 
-/// QUI-1199 D9: version history of the templates of a store, one table for
-/// the three channels. A row is written on every save, Vex apply, restore and
 /// QUI-1216: campaña-etiqueta que el dueño asigna a mano a uno o varios
 /// anuncios para agruparlos en el reporte (Meta no envía la campaña en el
 /// `referral` del webhook). `investment_amount` es la inversión manual total.
@@ -18265,6 +18263,8 @@ model crm_ad_chats {
   @@index([conversation_id])
 }
 
+/// QUI-1199 D9: version history of the templates of a store, one table for
+/// the three channels. A row is written on every save, Vex apply, restore and
 /// restore-to-factory; the first edit of an existing template captures its
 /// current content first as source `original`. The row is written right after
 /// the save, outside its transaction: a failed write is logged and the save is

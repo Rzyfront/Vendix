@@ -26,6 +26,8 @@ import {
 } from './dto/crm-ads.dto';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Without dates the report covers the last 30 store-local days. */
+const DEFAULT_RANGE_DAYS = 30;
 
 const AD_SELECT = {
   id: true,
@@ -168,7 +170,7 @@ export class CrmAdsService {
     const dateTo = query.date_to ?? localDateString(new Date(), timezone);
     const dateFrom =
       query.date_from ??
-      new Date(Date.parse(`${dateTo}T00:00:00Z`) - (windowDays - 1) * DAY_MS)
+      new Date(Date.parse(`${dateTo}T00:00:00Z`) - (DEFAULT_RANGE_DAYS - 1) * DAY_MS)
         .toISOString()
         .slice(0, 10);
     const { startDate, endDate } = resolveLocalDateRange(
