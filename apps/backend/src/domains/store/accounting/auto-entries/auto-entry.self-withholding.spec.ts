@@ -15,7 +15,13 @@ import { splitWithholdingByRole } from '../../../../common/interfaces/withholdin
  * Sin cuenta definida para la llave, la línea va a la transitoria con aviso.
  */
 describe('AutoEntryService · autorretención (r14 H1)', () => {
-  const build = (opts: { missing_keys?: string[] } = {}) => {
+  const build = (
+    opts: {
+      missing_keys?: string[];
+      mapped?: Record<string, { code: string; origin: 'user' | 'system' }>;
+      concept?: Record<string, unknown> | null;
+    } = {},
+  ) => {
     const findFirst = jest.fn(async ({ where }: any) => ({
       id: 1,
       code: where.code,
@@ -27,7 +33,14 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
     const scoped = {
       chart_of_accounts,
       invoice_items: { findMany: jest.fn().mockResolvedValue([]) },
-      withholding_concepts: { findFirst: jest.fn().mockResolvedValue(null) },
+      invoices: {
+        findFirst: jest.fn().mockResolvedValue({
+          related_invoice: { id: 12, total_amount: 1000 },
+        }),
+      },
+      withholding_concepts: {
+        findFirst: jest.fn().mockResolvedValue(opts.concept ?? null),
+      },
     };
     const recordSkip = jest.fn();
     const service = new AutoEntryService(
@@ -35,6 +48,14 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
       {
         resolveForPosting: jest.fn(async (_o: number, key: string) => {
           if (opts.missing_keys?.includes(key)) return null;
+          const chosen = opts.mapped?.[key];
+          if (chosen) {
+            return {
+              account_code: chosen.code,
+              source: chosen.origin === 'user' ? 'store' : 'default',
+              origin: chosen.origin,
+            };
+          }
           const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
           return code
             ? { account_code: code, source: 'default', origin: 'system' }
@@ -124,15 +145,181 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
     expect(credit).toMatchObject({ account_code: '236570', credit_amount: 25 });
   });
 
-  it('con cuenta de concepto, el crédito va a la auxiliar del concepto y el débito al anticipo', async () => {
-    const { service, create } = build();
+  it('L1: con cuenta de concepto origin=system, el crédito va a 236570 y nunca a la auxiliar del concepto', async () => {
+    const { service, create } = build({
+      concept: { account_origin: 'system', system_code: '236515' },
+    });
     await service.onInvoiceValidated(
       invoice([self_line({ account_code: '236515' })]),
     );
     const own = create.mock.calls
       .map((c) => c[0] as any)
       .find((c) => c.source_type === 'invoice.self_withholding');
-    expect(byCode(own)).toEqual({ '135510:D': 25, '236515:C': 25 });
+    expect(byCode(own)).toEqual({ '135510:D': 25, '236570:C': 25 });
+  });
+
+  it('L1: con cuenta de concepto origin=user, el crédito va a la cuenta que el comercio eligió en Mapeos', async () => {
+    const { service, create } = build({
+      concept: { account_origin: 'user', system_code: null },
+      mapped: {
+        'withholding.self.retefuente_payable': { code: '236571', origin: 'user' },
+      },
+    });
+    await service.onInvoiceValidated(
+      invoice([self_line({ account_code: '236515' })]),
+    );
+    const own = create.mock.calls
+      .map((c) => c[0] as any)
+      .find((c) => c.source_type === 'invoice.self_withholding');
+    expect(byCode(own)).toEqual({ '135510:D': 25, '236571:C': 25 });
+    expect(own.lines.some((l: any) => l.account_code === '236515')).toBe(false);
+  });
+
+  describe('L2 · reverso en nota crédito', () => {
+    const credit_note = (total: number) => ({
+      invoice_id: 55,
+      organization_id: 1,
+      store_id: 2,
+      subtotal: total,
+      tax_amount: 0,
+      total,
+    });
+    const prepare = (
+      ledger: { advance: number; payable: number } | null,
+      reversed: { advance: number; payable: number } = { advance: 0, payable: 0 },
+    ) => {
+      const ctx = build();
+      jest
+        .spyOn(ctx.service as any, 'findPosRecognizedSaleForCreditNote')
+        .mockResolvedValue(null);
+      jest
+        .spyOn(ctx.service as any, 'isReissueMirrorCreditNote')
+        .mockResolvedValue(false);
+      jest
+        .spyOn(ctx.service as any, 'postedLedger')
+        .mockImplementation(async (_org: any, where: any, side: any) => {
+          const original = where.source_type === 'invoice.self_withholding';
+          const src = original ? ledger : reversed;
+          if (!src) return new Map();
+          const amount = side === 'debit'
+            ? (original ? src.advance : src.payable)
+            : (original ? src.payable : src.advance);
+          const code = side === 'debit'
+            ? (original ? '135510' : '236570')
+            : (original ? '236570' : '135510');
+          return amount > 0 ? new Map([[code, amount]]) : new Map();
+        });
+      return ctx;
+    };
+
+    it('una nota crédito del 40 % reversa el 40 % de la autorretención: DR pasivo / CR anticipo', async () => {
+      const { service, create } = prepare({ advance: 25, payable: 25 });
+      await service.onCreditNoteAccepted(credit_note(400));
+      const own = create.mock.calls
+        .map((c) => c[0] as any)
+        .find((c) => c.source_type === 'credit_note.self_withholding_reversal');
+      expect(own).toBeDefined();
+      expect(own.source_id).toBe(55);
+      expect(byCode(own)).toEqual({ '236570:D': 10, '135510:C': 10 });
+    });
+
+    it('tope acumulado: dos notas que juntas superan el original no reversan más que el original', async () => {
+      // Original 25. A first note already reversed 20; a second one of 100 %
+      // would reverse 25 but only 5 remain.
+      const { service, create } = prepare(
+        { advance: 25, payable: 25 },
+        { advance: 20, payable: 20 },
+      );
+      await service.onCreditNoteAccepted(credit_note(1000));
+      const own = create.mock.calls
+        .map((c) => c[0] as any)
+        .find((c) => c.source_type === 'credit_note.self_withholding_reversal');
+      expect(byCode(own)).toEqual({ '236570:D': 5, '135510:C': 5 });
+      expect(own.description).toContain('(factura #12)');
+    });
+
+    it('con el original ya revertido por completo no se postea otro reverso', async () => {
+      const { service, create } = prepare(
+        { advance: 25, payable: 25 },
+        { advance: 25, payable: 25 },
+      );
+      await service.onCreditNoteAccepted(credit_note(1000));
+      expect(
+        create.mock.calls.some(
+          (c) => (c[0] as any).source_type === 'credit_note.self_withholding_reversal',
+        ),
+      ).toBe(false);
+    });
+
+    describe('reembolso / devolución (onRefundCompleted)', () => {
+      const refund = (over: Record<string, unknown> = {}) => ({
+        refund_id: 90,
+        organization_id: 1,
+        store_id: 2,
+        amount: 500,
+        order_id: 7,
+        effective_channel: 'cash',
+        ...over,
+      });
+      const run = async (
+        ctx: ReturnType<typeof prepare>,
+        lane: unknown,
+        data: any,
+      ) => {
+        jest
+          .spyOn(ctx.service as any, 'findPostedPosCreditNoteReversal')
+          .mockResolvedValue(lane);
+        (ctx.service as any).prisma.withoutScope = () => ({
+          invoices: {
+            findFirst: jest.fn().mockResolvedValue({ id: 12, total_amount: 1000 }),
+          },
+        });
+        await ctx.service.onRefundCompleted(data).catch(() => undefined);
+        return ctx.create.mock.calls.map((c) => c[0] as any);
+      };
+
+      it('sin carril de nota crédito POS: reversa en proporción al reembolso (50 %)', async () => {
+        const ctx = prepare({ advance: 25, payable: 25 });
+        const calls = await run(ctx, null, refund());
+        const own = calls.find(
+          (c) => c.source_type === 'refund.self_withholding_reversal',
+        );
+        expect(own).toBeDefined();
+        expect(own.source_id).toBe(90);
+        expect(byCode(own)).toEqual({ '236570:D': 12.5, '135510:C': 12.5 });
+      });
+
+      it('una devolución (return_order) usa su propio source_type', async () => {
+        const ctx = prepare({ advance: 25, payable: 25 });
+        const calls = await run(ctx, null, refund({ source: 'return_order' }));
+        expect(
+          calls.some((c) => c.source_type === 'return_order.self_withholding_reversal'),
+        ).toBe(true);
+      });
+
+      it('con carril de nota crédito POS no se revierte dos veces', async () => {
+        const ctx = prepare({ advance: 25, payable: 25 });
+        const calls = await run(
+          ctx,
+          { cents: 50000n, cash_account_code: '110505', entry_ids: [900] },
+          refund(),
+        );
+        expect(
+          calls.some((c) => String(c.source_type).includes('self_withholding_reversal')),
+        ).toBe(false);
+      });
+    });
+
+    it('sin autorretención en la factura de origen no hay asiento de reverso', async () => {
+      const { service, create } = prepare(null);
+      await service.onCreditNoteAccepted(credit_note(400));
+      expect(
+        create.mock.calls.some(
+          (c) =>
+            (c[0] as any).source_type === 'credit_note.self_withholding_reversal',
+        ),
+      ).toBe(false);
+    });
   });
 
   it('retención sufrida + autorretención: la CxC baja solo por la sufrida', async () => {

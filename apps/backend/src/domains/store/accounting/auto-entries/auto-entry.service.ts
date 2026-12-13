@@ -54,7 +54,6 @@ import {
   FIXED_ASSET_EXPENSE_ACCOUNT_RULE,
   PRODUCT_CATEGORY_ACCOUNT_RULE,
   BANK_ACCOUNT_LEDGER_RULE,
-  PAYMENT_METHOD_ACCOUNT_RULE,
   allocateAgainstLedger,
   matchesEntityRule,
   normalizeAccountCode,
@@ -221,6 +220,20 @@ const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'saas_bad_debt',
   'saas_partner_payout',
 ]);
+
+/**
+ * L7 — `<base><suffix>` as a notice `source_type` in the `VarChar(50)` column
+ * WITHOUT cutting its suffix (`.fallback`, `.equivalent`, `.payment_method`):
+ * a longer value shortens only the base, which keeps its head and ends in an
+ * 8-char hash of the full value, so the suffix survives and two distinct
+ * values never collapse into the same truncated string.
+ */
+export function fitNoticeType(base: string, suffix: string): string {
+  const full = `${base}${suffix}`;
+  if (full.length <= 50) return full;
+  const hash = createHash('sha1').update(full).digest('hex').slice(0, 8);
+  return `${base.slice(0, 50 - suffix.length - 9)}~${hash}${suffix}`;
+}
 
 /**
  * r14 H14 — `source_type` of the suspense notice of one mapping key. It must
@@ -502,7 +515,7 @@ export class AutoEntryService {
         await this.entry_failure_service.recordSkip({
           organization_id: params.org_id,
           store_id: params.store_id ?? null,
-          source_type: `${params.mapping_key}.fallback`.slice(0, 50),
+          source_type: fitNoticeType(params.mapping_key, '.fallback'),
           source_id: params.source_id,
           cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
           detail: conflict
@@ -579,7 +592,7 @@ export class AutoEntryService {
       },
     });
     const ledger = new Map<string, number>();
-    for (const row of rows as any[]) {
+    for (const row of rows) {
       const code = row.account?.code;
       if (!code) continue;
       ledger.set(code, (ledger.get(code) ?? 0) + Number(row[amount_field] ?? 0));
@@ -726,7 +739,7 @@ export class AutoEntryService {
     return expense?.expense_categories?.account_code ?? null;
   }
 
-  private async resolveAccountLine(
+  async resolveAccountLine(
     org_id: number,
     mapping_key: string,
     description: string,
@@ -1004,8 +1017,12 @@ export class AutoEntryService {
       //    and only for liability roles (QUI-576). Written positively, same
       //    criterion as `buildWithholdingAccountRole`: a future role falls to
       //    the mapping key, never to a retenedor's liability account.
-      const override_allowed =
-        item.role === 'practiced' || item.role === 'self';
+      // L1 (r15 H1): `self` (autorretención) is NEVER overridden by the
+      // concept's account: its credit always goes through the
+      // `withholding.self.<tipo>_payable` mapping (resolveAccountLine), so the
+      // merchant's choice in Mapeos governs and a concept's practiced 2365xx
+      // auxiliary is never used for it.
+      const override_allowed = item.role === 'practiced';
       let account_code: string | null = null;
 
       // r7 H4: an account the SYSTEM gave the concept (seed, migration or
@@ -1101,7 +1118,7 @@ export class AutoEntryService {
           await this.entry_failure_service.recordSkip({
             organization_id,
             store_id: store_id ?? null,
-            source_type: `${item.account_role}.fallback`.slice(0, 50),
+            source_type: fitNoticeType(item.account_role, '.fallback'),
             source_id,
             cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
             detail: conflict
@@ -1260,6 +1277,149 @@ export class AutoEntryService {
     } catch (error) {
       this.logger.error(
         `${params.source_type} #${params.source_id}: el asiento de autorretención falló ` +
+          `(queda en la bandeja de contabilidad para reintento): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+      );
+    }
+  }
+
+  private static readonly SELF_REVERSAL_SOURCES = [
+    'credit_note.self_withholding_reversal',
+    'refund.self_withholding_reversal',
+    'return_order.self_withholding_reversal',
+  ] as const;
+
+  private static selfReversalTag(original_invoice_id: number): string {
+    return `(factura #${original_invoice_id})`;
+  }
+
+  private async guardedSelfWithholdingReversal(
+    run: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await run();
+    } catch (error) {
+      this.logger.error(
+        `la reversa de autorretención no pudo prepararse: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  /**
+   * L2 — proportional reversal of the autorretención of a self-withholding
+   * invoice when a credit note / refund / return takes value back:
+   *   DR `withholding.self.<type>_payable` / CR `withholding.self.<type>_advance`
+   * It reverses the accounts where the original `invoice.self_withholding`
+   * entry left the balance (`postedLedger`), scaled by
+   * `returned_total / original_total` (capped at 1). Without that entry
+   * (invoice without self-withholding) it does nothing. Best-effort relative to
+   * the note: a failure is logged and the entry lands in the failures tray.
+   */
+  private async reverseSelfWithholdingForNote(params: {
+    organization_id: number;
+    store_id?: number;
+    accounting_entity_id?: number;
+    original_invoice_id: number;
+    original_total: number;
+    returned_total: number;
+    source_type: string;
+    source_id: number;
+    description: string;
+    user_id?: number;
+  }): Promise<void> {
+    const original_cents = getCents(params.original_total);
+    if (original_cents <= 0n) return;
+    const returned_cents = getCents(params.returned_total);
+    if (returned_cents <= 0n) return;
+    const ratio =
+      returned_cents >= original_cents
+        ? 1
+        : Number(returned_cents) / Number(original_cents);
+    const origin = {
+      source_type: 'invoice.self_withholding',
+      source_id: params.original_invoice_id,
+    };
+    const [advance, payable] = await Promise.all([
+      this.postedLedger(params.organization_id, origin, 'debit'),
+      this.postedLedger(params.organization_id, origin, 'credit'),
+    ]);
+    if (advance.size === 0 && payable.size === 0) return;
+
+    // Cumulative cap: what earlier reversals of THIS invoice already took
+    // back (tagged in their description) is never reversed again, so the sum
+    // of reversals never exceeds the original entry.
+    const tag = AutoEntryService.selfReversalTag(params.original_invoice_id);
+    const done = {
+      source_type: { in: [...AutoEntryService.SELF_REVERSAL_SOURCES] },
+      description: { contains: tag },
+    };
+    const [reversed_payable, reversed_advance] = await Promise.all([
+      this.postedLedger(params.organization_id, done, 'debit'),
+      this.postedLedger(params.organization_id, done, 'credit'),
+    ]);
+    const scale = (
+      ledger: Map<string, number>,
+      reversed: Map<string, number>,
+    ) =>
+      [...ledger.entries()]
+        .map(([code, amount]) => {
+          const remaining = Math.max(
+            0,
+            Math.round(amount * 100) -
+              Math.round((reversed.get(code) ?? 0) * 100),
+          );
+          return {
+            code,
+            cents: Math.min(remaining, Math.round(amount * ratio * 100)),
+          };
+        })
+        .filter((row) => row.cents > 0);
+    const debits = scale(payable, reversed_payable);
+    const credits = scale(advance, reversed_advance);
+    const sum = (rows: { cents: number }[]) =>
+      rows.reduce((acc, row) => acc + row.cents, 0);
+    // Keep the entry balanced: the heavier side gives the difference back
+    // (only ever lowers an amount, so the cap still holds).
+    const diff = sum(debits) - sum(credits);
+    if (diff !== 0 && debits.length > 0 && credits.length > 0) {
+      const heavier = diff > 0 ? debits : credits;
+      const target = heavier.reduce((a, b) => (b.cents > a.cents ? b : a));
+      target.cents -= Math.abs(diff);
+    }
+    const live = (rows: { code: string; cents: number }[]) =>
+      rows.filter((row) => row.cents > 0);
+    if (live(debits).length === 0 || live(credits).length === 0) return;
+
+    try {
+      await this.createAutoEntry({
+        source_type: params.source_type,
+        source_id: params.source_id,
+        organization_id: params.organization_id,
+        store_id: params.store_id,
+        accounting_entity_id: params.accounting_entity_id,
+        description: `${params.description} ${tag}`,
+        lines: [
+          ...live(debits).map((row) => ({
+            account_code: row.code,
+            description: 'Reversa autorretención (pasivo)',
+            debit_amount: row.cents / 100,
+            credit_amount: 0,
+          })),
+          ...live(credits).map((row) => ({
+            account_code: row.code,
+            description: 'Reversa autorretención (anticipo)',
+            debit_amount: 0,
+            credit_amount: row.cents / 100,
+          })),
+        ],
+        user_id: params.user_id,
+      });
+    } catch (error) {
+      this.logger.error(
+        `${params.source_type} #${params.source_id}: la reversa de autorretención falló ` +
           `(queda en la bandeja de contabilidad para reintento): ${
             error instanceof Error ? error.message : String(error)
           }`,
@@ -1462,12 +1622,33 @@ export class AutoEntryService {
 
     const rows = await this.prisma.chart_of_accounts.findMany({
       where: { organization_id, code: { in: wanted } },
-      select: { code: true, name: true, is_active: true, accepts_entries: true },
+      select: {
+        code: true,
+        name: true,
+        is_active: true,
+        accepts_entries: true,
+        accounting_entity_id: true,
+      },
     });
+    // L5: the same code may exist in the entity's plan and as a legacy row
+    // without entity (`null`); the entity's row is the one that posts, so it
+    // always wins in the lookup, whatever order the rows come in.
     const by_code = new Map<
       string,
-      { code: string; name: string; is_active: boolean; accepts_entries: boolean }
-    >(rows.map((r) => [r.code, r]));
+      {
+        code: string;
+        name: string;
+        is_active: boolean;
+        accepts_entries: boolean;
+        accounting_entity_id: number | null;
+      }
+    >();
+    for (const row of rows) {
+      const current = by_code.get(row.code);
+      if (current && current.accounting_entity_id !== null) continue;
+      if (current && row.accounting_entity_id === null) continue;
+      by_code.set(row.code, row);
+    }
 
     for (const code of wanted) {
       const account = by_code.get(code);
@@ -1802,7 +1983,7 @@ export class AutoEntryService {
           await this.entry_failure_service.recordSkip({
             organization_id,
             store_id: params.store_id ?? null,
-            source_type: `${params.default_mapping_key}.fallback`.slice(0, 50),
+            source_type: fitNoticeType(params.default_mapping_key, '.fallback'),
             source_id: source_document_id,
             cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
             detail:
@@ -1938,7 +2119,7 @@ export class AutoEntryService {
           await this.entry_failure_service.recordSkip({
             organization_id,
             store_id: store_id ?? null,
-            source_type: `${default_mapping_key}.fallback`.slice(0, 50),
+            source_type: fitNoticeType(default_mapping_key, '.fallback'),
             source_id,
             cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
             detail:
@@ -2518,7 +2699,7 @@ export class AutoEntryService {
           account_notices.push({
             organization_id,
             store_id,
-            source_type: `${line.mapping.key}.equivalent`.slice(0, 50),
+            source_type: fitNoticeType(line.mapping.key, '.equivalent'),
             source_id: accounting_entity.id,
             cause: 'DETECTED_DEFAULT_EQUIVALENT',
             detail:
@@ -2657,6 +2838,9 @@ export class AutoEntryService {
       'disposal.fixed_asset': 'auto_depreciation',
       'withholding.applied': 'auto_expense',
       'invoice.self_withholding': 'auto_invoice',
+      'credit_note.self_withholding_reversal': 'auto_invoice',
+      'refund.self_withholding_reversal': 'auto_invoice',
+      'return_order.self_withholding_reversal': 'auto_invoice',
       'withholding.late_absorbed': 'auto_expense',
       payroll_item: 'auto_payroll',
       'settlement.approved': 'auto_payroll',
@@ -2771,7 +2955,7 @@ export class AutoEntryService {
 
       await tx.accounting_entry_lines.createMany({
         data: valid_lines.map((line) => {
-          const account: any = account_map.get(line.account_code);
+          const account = account_map.get(line.account_code) as PlanAccount;
           const identity = line.third_party
             ? third_party_identities.get(`${line.third_party.type}:${line.third_party.id}`)
             : undefined;
@@ -3507,20 +3691,6 @@ export class AutoEntryService {
      * cargado vía INVOICE_INCLUDE) — PROHIBIDO resolverlo aquí por lookup.
      */
     customer?: { id: number; name?: string; tax_id?: string };
-    /**
-     * Fase 7.4 — contrapartida configurable. OMITIR ⇒ 1305 CxC, que es el
-     * comportamiento histórico y el correcto mientras el cobro se contabilice
-     * aparte en `payment.received`.
-     *
-     * PASAR ESTO SÓLO si la factura se liquida en el mismo acto y NO se va a
-     * emitir un `payment.received` por ese mismo dinero. Si se emiten los dos,
-     * el ingreso de caja se contabiliza DOS VECES.
-     */
-    settlement?: {
-      payment_method?: string;
-      store_payment_method_id?: number;
-      bank_account_id?: number;
-    };
     /** `invoice_id` is a platform `fiscal_transmissions.id` (see AutoEntryEventData). */
     platform_transmission?: boolean;
   }) {
@@ -3645,17 +3815,18 @@ export class AutoEntryService {
     const product_revenue = Math.max(0, Number(data.subtotal || 0) - shipping_amount);
 
     const lines: (AutoEntryLine | null)[] = await Promise.all([
-      // Fase 7.4 — contrapartida. Sin `settlement` resuelve 1305 CxC, idéntico
-      // al histórico.
-      this.resolveInvoiceCounterpartLine({
-        organization_id: data.organization_id,
-        store_id: data.store_id,
-        amount: accounts_receivable,
-        description: 'Accounts Receivable',
-        settlement: data.settlement,
-        third_party: customer_third_party,
-        source_id: data.invoice_id,
-      }),
+      // The sale debits the receivable (1305): the collection is booked apart
+      // in `payment.received` (DR cash/bank / CR 1305). L3: the old optional
+      // `settlement` counterpart had no caller and was removed.
+      this.resolveAccountLine(
+        data.organization_id,
+        'invoice.validated.accounts_receivable',
+        'Accounts Receivable',
+        accounts_receivable,
+        0,
+        data.store_id,
+        customer_third_party,
+      ),
       // Plan Despacho Economía — FASE 4 paso 14. Línea de flete separada.
       // Solo se materializa si shipping_amount > 0 (idempotente con el legacy).
       ...(shipping_amount > 0
@@ -3854,12 +4025,10 @@ export class AutoEntryService {
   /**
    * Does this posted entry recognize a sale? By origin: `credit_sale.created`,
    * the lodging folio sale and the «Venta POS» lane of `payment.received`.
-   * A credit on class 4 stays as a fallback for entries without the marker.
    */
   static recognizesSale(entry: {
     source_type?: string | null;
     description?: string | null;
-    accounting_entry_lines?: any[] | null;
   }): boolean {
     if (
       entry.source_type === 'credit_sale.created' ||
@@ -3873,11 +4042,8 @@ export class AutoEntryService {
       )
     )
       return true;
-    return (entry.accounting_entry_lines ?? []).some(
-      (line: any) =>
-        getCents(line.credit_amount ?? 0) > 0n &&
-        String(line.account?.code ?? '').startsWith('4'),
-    );
+    // L10 (contract §5.1): recognised by origin only; no class-4 guess.
+    return false;
   }
 
   /**
@@ -4083,6 +4249,7 @@ export class AutoEntryService {
   private async findPosRecognizedSaleForCreditNote(
     credit_note_id: number,
     organization_id: number,
+    store_id?: number,
   ): Promise<{ order_id: number; cash_account_code: string } | null> {
     const db = this.prisma.withoutScope();
     const note = await db.invoices.findFirst({
@@ -4135,6 +4302,17 @@ export class AutoEntryService {
       },
       orderBy: { id: 'asc' },
     });
+    const collection_codes = new Set<string>();
+    for (const key of new Set(
+      Object.values(AutoEntryService.PAYMENT_METHOD_MAPPING_KEYS),
+    )) {
+      const mapped = await this.account_mapping_service.resolve({
+        organization_id,
+        mapping_key: key,
+        store_id,
+      });
+      if (mapped?.account_code) collection_codes.add(mapped.account_code);
+    }
     for (const entry of entries as any[]) {
       const lines = entry.accounting_entry_lines ?? [];
       // r6 H1: the sale lane by origin, not by a class-4 credit (the revenue
@@ -4147,6 +4325,8 @@ export class AutoEntryService {
           .filter((l: any) => getCents(l.credit_amount ?? 0) > 0n)
           .map((l: any) => String(l.account?.code ?? '')),
       );
+      // L10 (contract §5.1): the cash/bank line is the one posted to an
+      // account the collection keys resolve to, never a class/prefix guess.
       const cash = lines
         .filter((l: any) => {
           const code = String(l.account?.code ?? '');
@@ -4154,8 +4334,7 @@ export class AutoEntryService {
             getCents(l.debit_amount ?? 0) > 0n &&
             code &&
             !credited.has(code) &&
-            !code.startsWith('4') &&
-            !code.startsWith('1355')
+            collection_codes.has(code)
           );
         })
         .sort((a: any, b: any) =>
@@ -4387,6 +4566,7 @@ export class AutoEntryService {
       : await this.findPosRecognizedSaleForCreditNote(
       data.invoice_id,
       data.organization_id,
+      data.store_id,
     );
     // Venta a crédito (factura de origen omitida por credit_sale.created)
     // re-emitida a nombre del cliente: la NC espejo no reversa nada. Postearla
@@ -4517,6 +4697,32 @@ export class AutoEntryService {
         source_id: data.invoice_id,
       })),
     );
+
+    // L2: a credit note over a self-withholding invoice reverses its
+    // autorretención in proportion to the note.
+    if (!data.platform_transmission) {
+      await this.guardedSelfWithholdingReversal(async () => {
+        const related = await this.prisma.withoutScope().invoices.findFirst({
+          where: { id: data.invoice_id, organization_id: data.organization_id },
+          select: {
+            related_invoice: { select: { id: true, total_amount: true } },
+          },
+        });
+        if (!related?.related_invoice) return;
+        await this.reverseSelfWithholdingForNote({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          accounting_entity_id: data.accounting_entity_id,
+          original_invoice_id: related.related_invoice.id,
+          original_total: Number(related.related_invoice.total_amount ?? 0),
+          returned_total: data.total,
+          source_type: 'credit_note.self_withholding_reversal',
+          source_id: data.invoice_id,
+          description: `Reversa autorretención nota crédito #${data.invoice_id}`,
+          user_id: data.user_id,
+        });
+      });
+    }
 
     return this.createAutoEntry({
       source_type: 'credit_note.accepted',
@@ -4774,7 +4980,7 @@ export class AutoEntryService {
         this.entry_failure_service.recordSkip({
           organization_id: notice.organization_id,
           store_id: notice.store_id ?? null,
-          source_type: `${notice.source_type}.payment_method`.slice(0, 50),
+          source_type: fitNoticeType(notice.source_type, '.payment_method'),
           source_id: notice.source_id ?? null,
           cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
           detail:
@@ -4788,170 +4994,6 @@ export class AutoEntryService {
     return payment_method
       ? 'payment.received.bank'
       : 'payment.received.cash';
-  }
-
-  /**
-   * Contrapartida del asiento de VENTA (Fase 7.4).
-   *
-   * Hoy `onInvoiceValidated` debita SIEMPRE 1305 (CxC). Eso es correcto — y
-   * sigue siendo el default — porque el cobro se contabiliza por separado en
-   * `payment.received` (DR caja / CR 1305). Debitar caja aquí ADEMÁS haría que
-   * el mismo dinero se contabilizara dos veces.
-   *
-   * Por eso la contrapartida alterna es OPT-IN explícito (`settlement`): sólo
-   * se usa cuando la factura se liquida en el mismo acto y NO va a emitirse un
-   * `payment.received` por ese dinero.
-   *
-   * ORDEN DE RESOLUCIÓN (de lo más específico a lo más genérico):
-   *   1. `bank_accounts.chart_account_id` — la cuenta PUC de ESTE banco concreto.
-   *      Es el dato más específico que existe: no "es una transferencia" sino
-   *      "entró a esta cuenta".
-   *   2. `store_payment_methods.custom_config.accounting.account_code` — override
-   *      por método de la tienda. Namespaced bajo `accounting.` y fuera de la
-   *      whitelist pública de `buildPaymentInstructions()`, así que no se filtra
-   *      al storefront.
-   *   3. switch canónico medio de pago → mapping key (`resolveCashBankKey`).
-   *   4. Sin `settlement`: CxC (1305) — el histórico. Con `settlement`, si la
-   *      clave del medio no existe se lanza un error (nunca cae a CxC).
-   *
-   * Cualquier override que no sea contabilizable se ignora con warning y se cae
-   * al siguiente escalón: la contabilidad nunca se pierde por un dato mal
-   * configurado.
-   */
-  private async resolveInvoiceCounterpartLine(params: {
-    organization_id: number;
-    store_id?: number;
-    amount: number;
-    description: string;
-    settlement?: {
-      payment_method?: string;
-      store_payment_method_id?: number;
-      bank_account_id?: number;
-    };
-    third_party?: AutoEntryThirdParty;
-    /** r8 H9: invoice id, for the notice when a declared account is ignored. */
-    source_id?: number;
-  }): Promise<AutoEntryLine | null> {
-    const {
-      organization_id,
-      store_id,
-      amount,
-      description,
-      settlement,
-      third_party,
-    } = params;
-    const notice: EntityFallbackNotice = {
-      mapping_key: this.resolveCashBankKey(settlement?.payment_method),
-      source_id: params.source_id,
-      description,
-    };
-
-    const receivableLine = () =>
-      this.resolveAccountLine(
-        organization_id,
-        'invoice.validated.accounts_receivable',
-        description,
-        amount,
-        0,
-        store_id,
-        third_party,
-      );
-
-    if (!settlement) return receivableLine();
-
-    const rawLine = (account_code: string): AutoEntryLine => ({
-      account_code,
-      description,
-      debit_amount: amount,
-      credit_amount: 0,
-      ...(third_party && { third_party }),
-    });
-
-    // 1. Cuenta PUC del banco concreto que recibió el dinero.
-    if (settlement.bank_account_id) {
-      const bank_code = await this.resolveBankAccountChartCode(
-        settlement.bank_account_id,
-        organization_id,
-        store_id,
-        notice,
-      );
-      if (bank_code) return rawLine(bank_code);
-      this.logger.warn(
-        `Cuenta bancaria #${settlement.bank_account_id} sin cuenta PUC contabilizable asociada; ` +
-          `se resuelve la contrapartida por el medio de pago.`,
-      );
-    }
-
-    // 2. Override por método de pago de la tienda. Exige `store_id`: se lee por
-    //    el cliente SIN scope, así que el predicado de tenant tiene que ir
-    //    explícito o un id ajeno leería la config de otra tienda.
-    if (settlement.store_payment_method_id && store_id) {
-      const method = await this.prisma
-        .withoutScope()
-        .store_payment_methods.findFirst({
-          where: { id: settlement.store_payment_method_id, store_id },
-          select: { custom_config: true },
-        });
-      const configured = (method?.custom_config as any)?.accounting
-        ?.account_code;
-      const code = typeof configured === 'string' ? configured.trim() : '';
-      if (code) {
-        // S9 / D6: the method's account receives the money, so it must be an
-        // active auxiliary of 11 Disponible; otherwise the mapping decides.
-        // r4 H5: checked in the PUC of the entry's accounting entity, like
-        // every entity override: a code that only exists in a sibling entity
-        // falls to the mapping instead of failing the whole entry.
-        if (
-          await this.isPostableForEntry(
-            organization_id,
-            code,
-            await this.entryAccountingEntityId(organization_id, store_id),
-            PAYMENT_METHOD_ACCOUNT_RULE,
-          )
-        ) {
-          return rawLine(code);
-        }
-        this.logger.warn(
-          `El método de pago #${settlement.store_payment_method_id} declara la cuenta '${code}', ` +
-            `que no existe, está inactiva o es de agrupación en el plan de la entidad del asiento (organización #${organization_id}); ` +
-            `se ignora y se resuelve por el medio de pago.`,
-        );
-        await this.recordEntityFallback(
-          organization_id,
-          store_id,
-          notice,
-          `la cuenta ${code} del método de pago #${settlement.store_payment_method_id}`,
-        );
-      }
-    }
-
-    // 3. Switch canónico medio de pago → mapping key.
-    const key = this.resolveCashBankKey(settlement.payment_method, {
-      organization_id,
-      store_id,
-      source_type: 'invoice.validated',
-      source_id: params.source_id,
-    });
-    const line = await this.resolveAccountLine(
-      organization_id,
-      key,
-      description,
-      amount,
-      0,
-      store_id,
-      third_party,
-    );
-
-    // 4. r13 H11: every cash/bank key has a system default, so `line` is only
-    //    null when the key itself is unknown. Never move the cash to CxC: it is
-    //    a code defect, so the handler fails (logged error) instead of posting
-    //    the collection on another account.
-    if (!line) {
-      throw new Error(
-        `La clave de mapeo '${key}' del medio de pago no existe; no se contabiliza el cobro en otra cuenta.`,
-      );
-    }
-    return line;
   }
 
   /**
@@ -5844,7 +5886,7 @@ export class AutoEntryService {
         },
       },
     });
-    return (rows as any[]).map((r) => ({
+    return rows.map((r) => ({
       payroll_item_id: r.id,
       employee_id: r.employee_id,
       primary_store_id: r.employee?.employee_stores?.[0]?.store_id ?? null,
@@ -7230,6 +7272,40 @@ export class AutoEntryService {
           transaction,
         )
       : null;
+    // L2: a refund/return of an invoiced order with autorretención reverses
+    // it in proportion to the returned value. When a POS credit note already
+    // took the lane, the note did (or will do) the reversal: not twice.
+    if (!credit_note_lane && data.order_id) {
+      await this.guardedSelfWithholdingReversal(async () => {
+      const invoice = await this.prisma.withoutScope().invoices.findFirst({
+        where: {
+          order_id: data.order_id,
+          organization_id: data.organization_id,
+          invoice_type: {
+            in: AutoEntryService.SALE_RECOGNITION_INVOICE_TYPES as any,
+          },
+          status: { notIn: ['cancelled', 'voided', 'rejected'] },
+        },
+        orderBy: { id: 'asc' },
+        select: { id: true, total_amount: true },
+      });
+      if (invoice) {
+        await this.reverseSelfWithholdingForNote({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          original_invoice_id: invoice.id,
+          original_total: Number(invoice.total_amount ?? 0),
+          returned_total: gross_amount - Number(data.tip_amount ?? 0),
+          source_type: from_return_order
+            ? 'return_order.self_withholding_reversal'
+            : 'refund.self_withholding_reversal',
+          source_id: data.refund_id,
+          description: `Reversa autorretención ${from_return_order ? 'devolución' : 'reembolso'} #${data.refund_id}`,
+          user_id: data.user_id,
+        });
+      }
+      });
+    }
     if (credit_note_lane) {
       // Σ de TODOS los refunds completados de la orden (incluye éste): los que
       // se abstuvieron no dejan asiento, así que se cuenta desde `refunds`.
@@ -8457,7 +8533,7 @@ export class AutoEntryService {
     await this.entry_failure_service.recordSkip({
       organization_id,
       store_id: store_id ?? null,
-      source_type: `${notice.mapping_key}.fallback`.slice(0, 50),
+      source_type: fitNoticeType(notice.mapping_key, '.fallback'),
       source_id: notice.source_id,
       cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
       detail:

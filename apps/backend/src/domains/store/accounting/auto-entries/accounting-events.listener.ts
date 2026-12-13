@@ -21,37 +21,6 @@ export class AccountingEventsListener {
   ) {}
 
   /**
-   * RNC-31 helper — resolve a mapping key into an AutoEntryLine. Lives on
-   * the listener (instead of reusing AutoEntryService's private method via
-   * bracket access) because the SaaS double-entry posts to two different
-   * `organization_id`s (store + Vendix platform) and the helper needs to be
-   * callable for either side.
-   */
-  private async resolveSaasLine(
-    org_id: number,
-    mapping_key: string,
-    description: string,
-    debit_amount: number,
-    credit_amount: number,
-    store_id?: number,
-  ): Promise<AutoEntryLine | null> {
-    // S4 — through the resolver: `postAutoEntry` validates the meaning.
-    const mapping = await this.account_mapping_service.resolveForPosting(
-      org_id,
-      mapping_key,
-      store_id,
-    );
-    if (!mapping) return null;
-    return {
-      account_code: mapping.account_code,
-      description,
-      debit_amount,
-      credit_amount,
-      mapping: { key: mapping_key, origin: mapping.origin },
-    };
-  }
-
-  /**
    * Gate de generación automática. Delega en FiscalGateService (fuente única
    * compartida con ModuleFlowGuard): el maestro `fiscal_status.<area>` decide,
    * `module_flows.accounting.<subflow>` refina. Resuelve la organización desde
@@ -2991,7 +2960,7 @@ export class AccountingEventsListener {
     ) {
       try {
         const lines = await Promise.all([
-          this.resolveSaasLine(
+          this.auto_entry_service.resolveAccountLine(
             event.store.organization_id,
             'saas_subscription_expense.expense',
             'Gasto suscripción SaaS Vendix',
@@ -2999,7 +2968,7 @@ export class AccountingEventsListener {
             0,
             event.store.store_id,
           ),
-          this.resolveSaasLine(
+          this.auto_entry_service.resolveAccountLine(
             event.store.organization_id,
             'saas_subscription_expense.cash_bank',
             'Pago a Vendix (suscripción)',
@@ -3035,14 +3004,14 @@ export class AccountingEventsListener {
     if (event.platform && event.platform.amount_total > 0) {
       try {
         const lines: (AutoEntryLine | null)[] = [
-          await this.resolveSaasLine(
+          await this.auto_entry_service.resolveAccountLine(
             event.platform.organization_id,
             'saas_revenue.cash_bank',
             'Cobro suscripción SaaS',
             event.platform.amount_total,
             0,
           ),
-          await this.resolveSaasLine(
+          await this.auto_entry_service.resolveAccountLine(
             event.platform.organization_id,
             'saas_revenue.revenue',
             'Ingreso suscripción SaaS',
@@ -3053,7 +3022,7 @@ export class AccountingEventsListener {
 
         if (event.platform.partner_share > 0) {
           lines.push(
-            await this.resolveSaasLine(
+            await this.auto_entry_service.resolveAccountLine(
               event.platform.organization_id,
               'saas_revenue.partner_payable',
               `Comisión partner ${event.platform.partner_organization_id ?? ''}`.trim(),

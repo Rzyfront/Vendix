@@ -208,7 +208,10 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
   ) => ({
     id,
     source_type,
-    description,
+    // L10: a POS sale is recognised by its lane marker, not by a class-4 credit.
+    description:
+      description ??
+      (source_type === 'payment.received' ? 'Venta POS #1' : undefined),
     total_credit: sum(lines, 'credit_amount'),
     accounting_entry_lines: lines.map((l) => ({
       description: l.description,
@@ -804,6 +807,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
             id: 800,
             source_type: 'payment.received',
             source_id: SALE.payment_id,
+            description: `Venta POS #${SALE.payment_id}`,
             total_credit: HALF,
             accounting_entry_lines: [
               { debit_amount: 0, credit_amount: HALF, account: { code: '4135' } },
@@ -833,6 +837,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
             id: 800,
             source_type: 'payment.received',
             source_id: SALE.payment_id,
+            description: `Venta POS #${SALE.payment_id}`,
             total_credit: SALE.total - 100,
             accounting_entry_lines: [
               {
@@ -1122,6 +1127,8 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
     };
     const posPaymentEntry = {
       id: 501,
+      source_type: 'payment.received',
+      description: `Venta POS #${SALE.payment_id}`,
       accounting_entry_lines: [
         { debit_amount: SALE.total, credit_amount: 0, account: { code: '1105' } },
         { debit_amount: 0, credit_amount: SALE.subtotal, account: { code: '4135' } },

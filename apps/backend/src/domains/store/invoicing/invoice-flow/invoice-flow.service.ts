@@ -992,6 +992,11 @@ export class InvoiceFlowService {
           customer_id,
           items,
         }),
+        // L1: no `appliesTo` on purpose. `applies_to` classifies what a
+        // PURCHASE is (purchase/service/rent/fees); the self-withholding is a
+        // quality of the issuer applied on the document aggregate, so there is
+        // no operation type to filter by (same reason `resolveSelf` takes no
+        // counterparty).
         this.withholdingFlow.resolveSelf({
           organization_id,
           store_id,

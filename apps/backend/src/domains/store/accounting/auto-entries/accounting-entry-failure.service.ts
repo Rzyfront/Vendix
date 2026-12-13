@@ -76,7 +76,8 @@ export interface AccountingEntryRetryJob {
  * - `DETECTED_DEFAULT_EQUIVALENT` D3 — informativo: la cuenta del sistema de
  *                              una clave significa otra cosa en el plan y el
  *                              asiento usó la única cuenta equivalente del
- *                              plan. Una fila por clave (`source_id` 0).
+ *                              plan. Una fila por clave y entidad contable (`source_id` =
+ *                              `accounting_entity.id` del asiento).
  * - `DETECTED_ACCOUNT_SUSPENSE` P1 = B — el asiento SÍ se creó, pero una
  *                              línea fue a la transitoria «Partidas por
  *                              Clasificar» (289590) porque su cuenta no

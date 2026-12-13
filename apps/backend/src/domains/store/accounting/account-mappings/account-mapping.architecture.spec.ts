@@ -27,7 +27,6 @@ describe('single account-mapping resolver (S3)', () => {
     const users = files.filter((f) => /resolveForPosting\(/.test(readFileSync(f, 'utf8')));
     expect(users.map((f) => f.replace(SRC, '')).sort()).toEqual([
       '/domains/store/accounting/account-mappings/account-mapping.service.ts',
-      '/domains/store/accounting/auto-entries/accounting-events.listener.ts',
       '/domains/store/accounting/auto-entries/auto-entry.service.ts',
     ]);
     for (const f of users.filter((u) => !u.endsWith('account-mapping.service.ts'))) {
@@ -36,6 +35,26 @@ describe('single account-mapping resolver (S3)', () => {
       const tagged = (text.match(/mapping: \{ key: [a-z_]+, origin: [a-z_.]+\.origin \}/g) ?? []).length;
       expect({ file: f.replace(SRC, ''), tagged: tagged >= calls }).toEqual({ file: f.replace(SRC, ''), tagged: true });
     }
+  });
+
+  /**
+   * L4 — one function that turns a mapping key into an engine line:
+   * `AutoEntryService.resolveAccountLine`. The listener (SaaS double entry on
+   * two organizations included) calls it; a second copy is forbidden.
+   */
+  it('only AutoEntryService builds a line from a mapping key (no second resolver of lines)', () => {
+    const builders = files
+      .filter((f) => /mapping:\s*\{\s*key:\s*[a-z_]+,\s*origin:/.test(readFileSync(f, 'utf8')))
+      .map((f) => f.replace(SRC, ''))
+      .filter((f) => !f.endsWith('/auto-entry.service.ts'))
+      .sort();
+    expect(builders).toEqual([]);
+    const listener = readFileSync(
+      join(SRC, 'domains/store/accounting/auto-entries/accounting-events.listener.ts'),
+      'utf8',
+    );
+    expect(listener).not.toMatch(/resolveSaasLine/);
+    expect(listener).not.toMatch(/resolveForPosting\(/);
   });
 
   /**

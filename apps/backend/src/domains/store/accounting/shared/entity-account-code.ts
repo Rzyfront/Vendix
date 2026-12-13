@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 /**
@@ -32,11 +33,13 @@ export interface EntityAccountRule {
 
 export interface ChartAccountReader {
   chart_of_accounts: {
-    findFirst(args: any): Promise<any>;
+    findFirst(
+      args: Prisma.chart_of_accountsFindFirstArgs,
+    ): Promise<PostableAccountRow | null>;
   };
 }
 
-interface PostableAccountRow {
+export interface PostableAccountRow {
   code: string;
   name: string;
   is_active: boolean;
@@ -160,16 +163,6 @@ export const WIP_ACCOUNT_RULE: EntityAccountRule = {
   allowed_prefixes: ['1410', '71'],
   allowed_label:
     'una auxiliar de productos en proceso (1410) o de costos de producción (71)',
-};
-
-/**
- * S9 / D6 — the ledger account of a payment method receives the money of
- * the payment: an auxiliary of 11 Disponible.
- */
-export const PAYMENT_METHOD_ACCOUNT_RULE: EntityAccountRule = {
-  entity_label: 'El medio de pago',
-  allowed_prefixes: ['11'],
-  allowed_label: 'una auxiliar del disponible (11: caja, bancos o cuentas de ahorro)',
 };
 
 /**
@@ -329,8 +322,19 @@ function plainName(name: string): string {
     .trim();
 }
 
+export interface ChartNameRow {
+  name: string;
+  accounting_entity?: { name: string } | null;
+}
+
 type OrganizationChartReader = {
-  withoutScope(): { chart_of_accounts: { findMany(args: any): Promise<any[]> } };
+  withoutScope(): {
+    chart_of_accounts: {
+      findMany(
+        args: Prisma.chart_of_accountsFindManyArgs,
+      ): Promise<ChartNameRow[]>;
+    };
+  };
 };
 
 /**
@@ -352,7 +356,7 @@ export async function organizationWideAccountConflict(
 ): Promise<string | null> {
   const normalized = normalizeAccountCode(code);
   if (!normalized) return null;
-  const rows: Array<{ name: string; accounting_entity?: { name: string } | null }> =
+  const rows: ChartNameRow[] =
     await prisma.withoutScope().chart_of_accounts.findMany({
       where: { organization_id, code: normalized },
       select: { name: true, accounting_entity: { select: { name: true } } },

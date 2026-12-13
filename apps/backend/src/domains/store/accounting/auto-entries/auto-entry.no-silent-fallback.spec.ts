@@ -170,32 +170,4 @@ describe('r13 H11 · sin fallback silencioso en impuestos y cobros', () => {
     expect(tax_lines[0]).toMatchObject({ account_code: '240802', credit_amount: 190 });
     expect(tax_lines[0].unresolved).toBeUndefined();
   });
-
-  it('un cobro con settlement cuya clave de medio no existe falla en vez de caer a CxC', async () => {
-    const t = build();
-    t.resolveForPosting.mockResolvedValue(null);
-    await expect(
-      (t.service as any).resolveInvoiceCounterpartLine({
-        organization_id: ORG,
-        store_id: STORE,
-        amount: 500,
-        description: 'Cobro',
-        settlement: { payment_method: 'cash' },
-        source_id: 5,
-      }),
-    ).rejects.toThrow(/payment\.received\.cash|clave de mapeo/);
-  });
-
-  it('un cobro con settlement y clave del medio configurada va a caja/banco, no a CxC', async () => {
-    const t = build();
-    const line = await (t.service as any).resolveInvoiceCounterpartLine({
-      organization_id: ORG,
-      store_id: STORE,
-      amount: 500,
-      description: 'Cobro',
-      settlement: { payment_method: 'cash' },
-      source_id: 5,
-    });
-    expect(line).toMatchObject({ account_code: '110505', debit_amount: 500 });
-  });
 });
