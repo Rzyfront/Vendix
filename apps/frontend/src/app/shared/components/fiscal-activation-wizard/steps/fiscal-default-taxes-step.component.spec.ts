@@ -1,25 +1,31 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { HttpClient } from '@angular/common/http';
+import { of } from 'rxjs';
 
 import { FiscalDefaultTaxesStepComponent } from './fiscal-default-taxes-step.component';
 import { FiscalActivationWizardService } from '../../../../core/services/fiscal-activation-wizard.service';
 
 describe('FiscalDefaultTaxesStepComponent (legacy withholding filter)', () => {
+  let http: { post: jasmine.Spy };
+  let wizard: any;
+
   function create(): any {
+    http = { post: jasmine.createSpy('post').and.returnValue(of({ data: { count: 0 } })) };
+    wizard = {
+      userScope: signal('store'),
+      lastStatus: signal(null),
+      prefill: signal(null),
+      fiscalContextKey: signal(null),
+      storeQuery: () => '',
+      storeContext: () => ({}),
+      commitStep: jasmine.createSpy('commitStep').and.resolveTo(),
+    };
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        { provide: HttpClient, useValue: {} },
-        {
-          provide: FiscalActivationWizardService,
-          useValue: {
-            userScope: signal('store'),
-            lastStatus: signal(null),
-            prefill: signal(null),
-            fiscalContextKey: signal(null),
-          },
-        },
+        { provide: HttpClient, useValue: http },
+        { provide: FiscalActivationWizardService, useValue: wizard },
       ],
     });
     return TestBed.runInInjectionContext(
@@ -77,5 +83,72 @@ describe('FiscalDefaultTaxesStepComponent (legacy withholding filter)', () => {
     expect(cmp.guessType('ICA Medellín')).toBe('ICA');
     expect(cmp.guessType('Retención en la fuente')).toBeNull();
     expect(cmp.guessType('ReteIVA')).toBeNull();
+  });
+
+  describe('H3: salesCount ignores legacy withholding rows', () => {
+    async function withPrefill(categories: any[]): Promise<any> {
+      const cmp = create();
+      wizard.prefill.set({
+        default_taxes: {
+          total_categories: categories.length,
+          total_rates: categories.length,
+          categories,
+        },
+      });
+      await cmp.loadInitial();
+      // The template is not rendered here: stub the form child.
+      cmp.form = () => ({
+        markAllTouched: () => undefined,
+        getValue: () => ({ mode: 'defaults', taxes: [] }),
+      });
+      return cmp;
+    }
+
+    it('only legacy withholdings: salesCount 0, no overwrite warning, force=false', async () => {
+      const cmp = await withPrefill([
+        cat('Retención en la fuente', 'withholding', 0.025),
+        cat('Retefuente 2.5%', null, 0.025),
+      ]);
+
+      expect(cmp.salesCount()).toBe(0);
+      expect(cmp.initial().mode).toBe('defaults');
+
+      const result = await cmp.submit();
+
+      expect(cmp.confirmForceOpen()).toBeFalse();
+      expect(http.post).toHaveBeenCalledTimes(1);
+      expect(http.post.calls.mostRecent().args[1].force).toBeFalse();
+      expect(result).not.toBeNull();
+      expect(wizard.commitStep).toHaveBeenCalled();
+    });
+
+    it('one sales tax: salesCount 1 and the overwrite warning opens', async () => {
+      const cmp = await withPrefill([
+        cat('IVA 19%', 'iva'),
+        cat('Retención en la fuente', 'withholding', 0.025),
+      ]);
+
+      expect(cmp.salesCount()).toBe(1);
+
+      const pending = cmp.submit();
+      await Promise.resolve();
+      expect(cmp.confirmForceOpen()).toBeTrue();
+
+      cmp.onCancelForce();
+      expect(await pending).toBeNull();
+      expect(http.post).not.toHaveBeenCalled();
+    });
+
+    it('inherited config with only legacy withholdings does not count as complete', async () => {
+      const cmp = await withPrefill([
+        cat('Retención en la fuente', 'withholding', 0.025),
+      ]);
+      wizard.lastStatus.set({ fiscal_scope: 'ORGANIZATION' });
+
+      expect(cmp.readOnlyForStore()).toBeTrue();
+      expect(await cmp.submit()).toBeNull();
+      expect(cmp.localError()).toContain('todavía no tiene impuestos');
+      expect(wizard.commitStep).not.toHaveBeenCalled();
+    });
   });
 });

@@ -82,7 +82,20 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
     mode: 'defaults',
     taxes: [],
   });
-  readonly existingCount = signal(0);
+  /** Default-taxes snapshot from the wizard prefill (refreshed on stale 409). */
+  private readonly prefillTaxes = signal<WizardPrefillDefaultTaxes | null>(
+    null,
+  );
+  /**
+   * H3: sales-tax categories left after dropping legacy withholding rows with
+   * the same filter the form prefill uses. `total_categories` still counts
+   * those legacy rows, so it must not drive the overwrite warning, `force` or
+   * the inherited-config check.
+   */
+  readonly salesCount = computed(() => {
+    const taxes = this.prefillTaxes();
+    return taxes ? (this.toTaxesFormValue(taxes).taxes?.length ?? 0) : 0;
+  });
   readonly readOnlyForStore = computed(
     () =>
       this.service.userScope() === 'store' &&
@@ -132,13 +145,10 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
       // No prefill or backend reported no taxes — defaults mode.
       return;
     }
-    this.existingCount.set(taxes.total_categories);
-    if (taxes.total_categories > 0) {
-      const value = this.toTaxesFormValue(taxes);
-      // A3/A5: a scope that only has legacy withholding rows stays in defaults
-      // mode instead of an empty custom list.
-      if ((value.taxes?.length ?? 0) > 0) this.initial.set(value);
-    }
+    this.prefillTaxes.set(taxes);
+    // A3/A5: a scope that only has legacy withholding rows stays in defaults
+    // mode instead of an empty custom list.
+    if (this.salesCount() > 0) this.initial.set(this.toTaxesFormValue(taxes));
   }
 
   private toTaxesFormValue(
@@ -231,7 +241,7 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
 
     if (this.readOnlyForStore()) {
       this.submitting.set(true);
-      if (this.existingCount() === 0) {
+      if (this.salesCount() === 0) {
         this.localError.set(
           'La configuración fiscal heredada todavía no tiene impuestos configurados.',
         );
@@ -239,7 +249,7 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
         return null;
       }
       const ref = {
-        count: this.existingCount(),
+        count: this.salesCount(),
         inherited: true,
         completed_at: new Date().toISOString(),
       };
@@ -254,7 +264,7 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
     // OVERWRITES the current rates. Ask for explicit confirmation first and
     // only then seed with force. If the user cancels, do nothing.
     let force = false;
-    if (value.mode === 'defaults' && this.existingCount() > 0) {
+    if (value.mode === 'defaults' && this.salesCount() > 0) {
       const confirmed = await this.askForceOverwrite();
       if (!confirmed) return null;
       force = true;
@@ -325,9 +335,8 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
       if (!confirmed) {
         // Keep the existing taxes; refresh the count so the step still commits.
         await this.service.loadPrefill(true);
-        const existing =
-          this.service.prefill()?.default_taxes?.total_categories ?? 0;
-        this.existingCount.set(existing);
+        this.prefillTaxes.set(this.service.prefill()?.default_taxes ?? null);
+        const existing = this.salesCount();
         if (existing === 0) throw error;
         return existing;
       }
