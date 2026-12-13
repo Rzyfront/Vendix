@@ -139,6 +139,7 @@
               [remoteSearch]="true"
               [required]="true"
               [disabled]="isEditMode() || isLoadingProducts()"
+              [helpText]="yieldHelpText()"
               tooltipText="El plato o sub-receta que produces con estos insumos. Su nombre es el nombre de la receta. Una receta por producto o por variante. En modo edición este campo se bloquea."
               (searchChange)="onYieldSearch($event)"
             />
@@ -217,9 +218,9 @@
       <app-card [responsive]="true" [padding]="true">
         <div class="space-y-3" data-testid="recipe-notes-section">
           <div>
-            <h3 class="text-base md:text-lg font-semibold text-text-primary">
+            <h2 class="text-base md:text-lg font-semibold text-text-primary">
               Indicaciones de preparación
-            </h3>
+            </h2>
             <p class="text-sm text-text-secondary">
               Pasos, técnica y recomendaciones para quien prepara el plato.
             </p>

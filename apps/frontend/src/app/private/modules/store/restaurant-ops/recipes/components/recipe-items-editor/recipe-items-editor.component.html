@@ -2,18 +2,17 @@
   <!-- Header row -->
   <div class="flex items-start justify-between gap-3">
     <div class="min-w-0">
-      <h3
+      <h2
         class="flex items-center gap-2 text-base md:text-lg font-semibold text-text-primary"
       >
         Ingredientes
         <span
           class="inline-flex items-center justify-center min-w-[1.5rem] h-6 px-1.5 rounded-full text-xs font-bold text-[var(--color-primary)] bg-[rgba(var(--color-primary-rgb),0.12)]"
           data-testid="recipe-items-count"
-          [attr.aria-label]="items().length + ' ingredientes'"
         >
-          {{ items().length }}
+          {{ items().length }}<span class="sr-only"> en la receta</span>
         </span>
-      </h3>
+      </h2>
       <p class="text-sm text-text-secondary">
         Insumos y sub-recetas que componen el rendimiento, con su cantidad y
         unidad.

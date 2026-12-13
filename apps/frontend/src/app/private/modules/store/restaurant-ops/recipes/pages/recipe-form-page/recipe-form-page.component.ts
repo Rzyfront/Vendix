@@ -14,7 +14,7 @@ import { forkJoin, Observable, of, Subject } from 'rxjs';
 import {
   catchError,
   debounceTime,
-  distinctUntilChanged,
+  filter,
   map,
   startWith,
   switchMap,
@@ -268,8 +268,27 @@ export class RecipeFormPageComponent implements OnInit {
   });
   /** true tras la primera respuesta (o error) de la búsqueda de productos. */
   private readonly yieldCatalogLoaded = signal(false);
+  /** Búsqueda remota en vuelo (después de la carga inicial). */
+  readonly isSearchingProducts = signal(false);
+  /** La última página llegó llena: puede haber más resultados que afinar. */
+  readonly yieldResultsTruncated = signal(false);
+  /** Ayuda bajo el selector de producto: buscando o resultados recortados. */
+  readonly yieldHelpText = computed(() => {
+    if (this.isEditMode()) return '';
+    if (this.isSearchingProducts()) return 'Buscando productos…';
+    if (this.yieldResultsTruncated()) {
+      return 'Se muestran los primeros resultados: escribe el nombre o el código para afinar.';
+    }
+    return '';
+  });
   private readonly yieldSearch$ = new Subject<string>();
   private yieldSearchStarted = false;
+  /**
+   * Último término enviado al servidor. Evita repetir la misma consulta (el
+   * selector emite '' cada vez que se abre) y se limpia si la consulta falla,
+   * para que reabrir el panel la reintente.
+   */
+  private lastYieldTerm: string | null = null;
   /** Optional safe internal route to return to after save/reactivate/cancel. */
   private readonly returnUrl = signal<string | null>(null);
 
@@ -587,7 +606,9 @@ export class RecipeFormPageComponent implements OnInit {
    * en lote aparece una sola vez). Sin `include_variants`, `product_variants`
    * llega vacío y el expansor degradaría a ofrecer la base: lo prohibido.
    */
-  private searchYieldProducts(term: string): Observable<SelectorOption[]> {
+  private searchYieldProducts(
+    term: string,
+  ): Observable<{ options: SelectorOption[]; truncated: boolean }> {
     const search = term.trim();
     const base: ProductQueryDto = {
       limit: YIELD_SEARCH_LIMIT,
@@ -600,13 +621,20 @@ export class RecipeFormPageComponent implements OnInit {
       this.productsService.getProducts({ ...base, is_batch_produced: true }),
     ]).pipe(
       map(([prepared, batch]) => {
+        const preparedRows = prepared.data ?? [];
+        const batchRows = batch.data ?? [];
         const byId = new Map<number, Product>();
-        for (const p of [...(prepared.data ?? []), ...(batch.data ?? [])]) {
+        for (const p of [...preparedRows, ...batchRows]) {
           if (!byId.has(p.id)) byId.set(p.id, p);
         }
-        return this.buildYieldOptions(
-          Array.from(byId.values()).filter(isYieldCandidate),
-        );
+        return {
+          options: this.buildYieldOptions(
+            Array.from(byId.values()).filter(isYieldCandidate),
+          ),
+          truncated:
+            preparedRows.length >= YIELD_SEARCH_LIMIT ||
+            batchRows.length >= YIELD_SEARCH_LIMIT,
+        };
       }),
     );
   }
@@ -620,20 +648,26 @@ export class RecipeFormPageComponent implements OnInit {
       .pipe(
         debounceTime(YIELD_SEARCH_DEBOUNCE_MS),
         map((term) => term.trim()),
-        distinctUntilChanged(),
-        switchMap((term) =>
-          this.searchYieldProducts(term).pipe(catchError(() => of(null))),
-        ),
+        filter((term) => term !== this.lastYieldTerm),
+        switchMap((term) => {
+          this.lastYieldTerm = term;
+          if (this.yieldCatalogLoaded()) this.isSearchingProducts.set(true);
+          return this.searchYieldProducts(term).pipe(catchError(() => of(null)));
+        }),
         takeUntilDestroyed(this.destroyRef),
       )
-      .subscribe((options) => {
-        if (options == null) {
+      .subscribe((result) => {
+        if (result == null) {
+          // Sin `lastYieldTerm`, reabrir el panel o repetir el término reintenta.
+          this.lastYieldTerm = null;
           this.toastService.error(
             'No se pudieron cargar los productos preparados',
           );
         } else {
-          this.yieldSearchResults.set(options);
+          this.yieldSearchResults.set(result.options);
+          this.yieldResultsTruncated.set(result.truncated);
         }
+        this.isSearchingProducts.set(false);
         this.isLoadingProducts.set(false);
         this.yieldCatalogLoaded.set(true);
       });
@@ -653,8 +687,10 @@ export class RecipeFormPageComponent implements OnInit {
 
   /**
    * El plato del atajo no está en la página cargada: se pide su detalle y se
-   * acepta solo si es candidato y la clave pedida existe entre sus opciones
-   * (un plato con variantes nunca ofrece su base).
+   * acepta solo si está activo (igual que el listado, que pide
+   * `state: active`), es candidato y la clave pedida existe entre sus
+   * opciones (un plato con variantes nunca ofrece su base). Si mientras tanto
+   * el usuario ya eligió un producto a mano, su elección manda.
    */
   private lookupPendingYield(pending: string): void {
     const parsed = this.parseYieldSelection(pending);
@@ -667,8 +703,11 @@ export class RecipeFormPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (product) => {
+          if (this.userPickedYield()) return;
           const options =
-            product != null && isYieldCandidate(product)
+            product != null &&
+            product.state === ProductState.ACTIVE &&
+            isYieldCandidate(product)
               ? this.buildYieldOptions([product])
               : [];
           const match = options.find(
@@ -680,8 +719,16 @@ export class RecipeFormPageComponent implements OnInit {
             this.rejectPendingYield();
           }
         },
-        error: () => this.rejectPendingYield(),
+        error: () => {
+          if (!this.userPickedYield()) this.rejectPendingYield();
+        },
       });
+  }
+
+  /** El usuario ya eligió un producto a mano (el atajo no debe pisarlo). */
+  private userPickedYield(): boolean {
+    const control = this.form.controls.yield_selection;
+    return control.dirty && control.value != null;
   }
 
   private rejectPendingYield(): void {

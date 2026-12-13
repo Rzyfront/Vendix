@@ -1,6 +1,6 @@
-import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
-import { of } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 
 import { DialogService, ToastService } from '../../../../../../../shared/components/index';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -19,6 +19,9 @@ import {
  * QUI-1212: editor de recetas en dos paneles. Cubre el layout (S1, S3, S4),
  * el selector de producto con búsqueda remota (S2) y que crear y editar
  * siguen enviando exactamente el mismo payload (S5).
+ *
+ * El arnés de Karma es zoneless (sin zone-testing): el tiempo del debounce se
+ * controla con el reloj de Jasmine, no con `fakeAsync`.
  */
 describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
   let fixture: ComponentFixture<RecipeFormPageComponent>;
@@ -35,6 +38,7 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
       name: 'Plato',
       sku: null,
       stock_unit: 'und',
+      state: 'active',
       product_type: 'prepared',
       is_batch_produced: false,
       product_variants: [],
@@ -103,7 +107,16 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
   const root = () => fixture.nativeElement as HTMLElement;
   const cmp = () => fixture.componentInstance;
 
+  /** Avanza el reloj de Jasmine (debounce, halo del editor) y renderiza. */
+  const advance = (ms: number) => {
+    jasmine.clock().tick(ms);
+    fixture.detectChanges();
+  };
+
+  afterEach(() => jasmine.clock().uninstall());
+
   beforeEach(() => {
+    jasmine.clock().install();
     getProducts = jasmine.createSpy('getProducts').and.returnValue(page([]));
     getProductById = jasmine.createSpy('getProductById');
     create = jasmine.createSpy('create').and.returnValue(of({ id: 41 }));
@@ -113,9 +126,9 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
   });
 
   describe('layout (S1, S3, S4)', () => {
-    it('renders configuration first and ingredients with notes in the second panel', fakeAsync(() => {
+    it('renders configuration first and ingredients with notes in the second panel', () => {
       setup();
-      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
       fixture.detectChanges();
 
       const grid = root().querySelector('[data-testid="recipe-editor-grid"]');
@@ -136,18 +149,20 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
       // Notes go BELOW the ingredients inside the right panel.
       const editor = right.querySelector('app-recipe-items-editor')!;
       expect(editor.compareDocumentPosition(notes!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    }));
+    });
 
-    it('adds and removes ingredients inside the right panel and shows the count', fakeAsync(() => {
+    it('adds and removes ingredients inside the right panel and shows the count', () => {
       setup();
-      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
       fixture.detectChanges();
       const right = root().querySelector('[data-testid="recipe-items-panel"]')!;
-      const count = () => right.querySelector('[data-testid="recipe-items-count"]')?.textContent?.trim();
+      // Visible number first; the sr-only suffix completes it for screen readers.
+      const count = () =>
+        (right.querySelector('[data-testid="recipe-items-count"]')?.textContent ?? '').trim().split(/\s+/)[0];
       expect(count()).toBe('0');
 
       (right.querySelector('[data-testid="recipe-add-item"] button') as HTMLButtonElement).click();
-      tick(350);
+      advance(350);
       fixture.detectChanges();
       expect(right.querySelectorAll('[data-testid="recipe-item-row"]').length).toBe(1);
       expect(count()).toBe('1');
@@ -156,11 +171,11 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
       fixture.detectChanges();
       expect(right.querySelectorAll('[data-testid="recipe-item-row"]').length).toBe(0);
       expect(count()).toBe('0');
-    }));
+    });
   });
 
   describe('product selector with remote search (S2)', () => {
-    it('loads the first page from the server with both candidate filters and merges by id', fakeAsync(() => {
+    it('loads the first page from the server with both candidate filters and merges by id', () => {
       const shared = product({ id: 1, name: 'Arepa', sku: 'ARE-1', is_batch_produced: true });
       const withVariants = product({
         id: 2,
@@ -174,7 +189,7 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
 
       setup();
       expect(cmp().isLoadingProducts()).toBeTrue();
-      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
       fixture.detectChanges();
 
       expect(getProducts).toHaveBeenCalledTimes(2);
@@ -185,51 +200,134 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
       expect(cmp().yieldOptions().map((o) => o.value)).toEqual(['1', '2:21', '3']);
       expect(cmp().isLoadingProducts()).toBeFalse();
 
+      // The real searchable selector is wired in remote mode.
       const selector = root().querySelector('app-selector[formcontrolname="yield_selection"]')!;
-      expect(selector.textContent).not.toContain('Selecciona un plato');
-    }));
+      expect(selector.textContent).toContain('Busca un plato o sub-receta');
+    });
 
-    it('searches the server by the typed term (name or code) after the debounce', fakeAsync(() => {
+    it('tells the user to refine when a page comes back full', () => {
+      const many = Array.from({ length: YIELD_SEARCH_LIMIT }, (_, i) =>
+        product({ id: 100 + i, name: `Plato ${i}` }),
+      );
+      getProducts.and.callFake((q: { product_type?: string }) =>
+        q.product_type === 'prepared' ? page(many) : page([]),
+      );
       setup();
-      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
+
+      expect(cmp().yieldOptions().length).toBe(YIELD_SEARCH_LIMIT);
+      const selector = root().querySelector('app-selector[formcontrolname="yield_selection"]')!;
+      expect(selector.textContent).toContain('escribe el nombre o el código para afinar');
+    });
+
+    it('retries the same term after a failed search', () => {
+      getProducts.and.returnValue(throwError(() => new Error('network')));
+      setup();
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
+      expect(cmp().yieldOptions()).toEqual([]);
+
+      getProducts.calls.reset();
+      getProducts.and.returnValue(page([product({ id: 4, name: 'Ajiaco' })]));
+      // Reopening the panel emits '' again: it must not be swallowed.
+      cmp().onYieldSearch('');
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
+
+      expect(getProducts).toHaveBeenCalledTimes(2);
+      expect(cmp().yieldOptions().map((o) => o.value)).toEqual(['4']);
+    });
+
+    it('does not repeat the query when the panel reopens with the same term', () => {
+      setup();
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
+      getProducts.calls.reset();
+      cmp().onYieldSearch('');
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
+      expect(getProducts).not.toHaveBeenCalled();
+    });
+
+    it('searches the server by the typed term (name or code) after the debounce', () => {
+      setup();
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
       getProducts.calls.reset();
       getProducts.and.returnValue(page([product({ id: 8, name: 'Lasaña', sku: 'LAS-8' })]));
 
       cmp().onYieldSearch('la');
       cmp().onYieldSearch('LAS-8');
-      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
       fixture.detectChanges();
 
       expect(getProducts).toHaveBeenCalledTimes(2);
       expect(getProducts.calls.allArgs().every(([q]) => q.search === 'LAS-8')).toBeTrue();
       expect(cmp().yieldOptions().map((o) => o.value)).toEqual(['8']);
-    }));
+    });
 
-    it('preselects a KDS deep-link dish that is not on the first page by reading its detail', fakeAsync(() => {
+    it('preselects a KDS deep-link dish that is not on the first page by reading its detail', () => {
       getProductById.and.returnValue(
         of(product({ id: 77, name: 'Sopa', product_variants: [{ id: 5, name: 'Grande' }] as never })),
       );
       setup({ query: { product_id: '77', product_variant_id: '5' } });
-      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
       fixture.detectChanges();
 
       expect(getProductById).toHaveBeenCalledWith(77);
       expect(cmp().form.controls.yield_selection.value).toBe('77:5');
       expect(cmp().yieldOptions()[0].label).toBe('Sopa — Grande');
       expect(cmp().submitError()).toBeNull();
-    }));
+    });
 
-    it('rejects a deep-link to the base of a variantized dish', fakeAsync(() => {
+    it('preselects a KDS deep-link dish already on the first page without reading its detail', () => {
+      getProducts.and.callFake((q: { product_type?: string }) =>
+        q.product_type === 'prepared' ? page([product({ id: 15, name: 'Bandeja' })]) : page([]),
+      );
+      setup({ query: { product_id: '15' } });
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
+
+      expect(getProductById).not.toHaveBeenCalled();
+      expect(cmp().form.controls.yield_selection.value).toBe('15');
+      expect(cmp().submitError()).toBeNull();
+    });
+
+    it('rejects a deep-link to an inactive dish', () => {
+      getProductById.and.returnValue(of(product({ id: 77, name: 'Sopa', state: 'inactive' as never })));
+      setup({ query: { product_id: '77' } });
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
+
+      expect(cmp().form.controls.yield_selection.value).toBeNull();
+      expect(cmp().submitError()).toContain('No se pudo preseleccionar');
+    });
+
+    it('keeps a manual pick when the deep-link detail answers later', () => {
+      getProducts.and.callFake((q: { product_type?: string }) =>
+        q.product_type === 'prepared' ? page([product({ id: 16, name: 'Caldo' })]) : page([]),
+      );
+      const detail$ = new Subject<Product>();
+      getProductById.and.returnValue(detail$);
+      setup({ query: { product_id: '77' } });
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
+      expect(getProductById).toHaveBeenCalledWith(77);
+
+      const control = cmp().form.controls.yield_selection;
+      control.setValue('16');
+      control.markAsDirty();
+      detail$.next(product({ id: 77, name: 'Sopa' }));
+      detail$.complete();
+      fixture.detectChanges();
+
+      expect(control.value).toBe('16');
+      expect(cmp().submitError()).toBeNull();
+    });
+
+    it('rejects a deep-link to the base of a variantized dish', () => {
       getProductById.and.returnValue(
         of(product({ id: 77, name: 'Sopa', product_variants: [{ id: 5, name: 'Grande' }] as never })),
       );
       setup({ query: { product_id: '77' } });
-      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
       fixture.detectChanges();
 
       expect(cmp().form.controls.yield_selection.value).toBeNull();
       expect(cmp().submitError()).toContain('No se pudo preseleccionar');
-    }));
+    });
 
     it('edit mode shows the locked recipe product without loading the catalog', () => {
       setup({ id: '9', query: { mode: 'edit' } });
@@ -242,15 +340,30 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
       const selector = root().querySelector('app-selector[formcontrolname="yield_selection"]')!;
       expect(selector.textContent).toContain('Lasaña');
     });
+
+    it('view then Editar opens the two-panel form without loading the catalog', () => {
+      setup({ id: '9' });
+      fixture.detectChanges();
+      expect(cmp().isViewing()).toBeTrue();
+      expect(root().querySelector('[data-testid="recipe-editor-grid"]')).toBeNull();
+
+      cmp().onHeaderAction('edit');
+      fixture.detectChanges();
+
+      expect(getProducts).not.toHaveBeenCalled();
+      expect(root().querySelector('[data-testid="recipe-editor-grid"]')).not.toBeNull();
+      const selector = root().querySelector('app-selector[formcontrolname="yield_selection"]')!;
+      expect(selector.textContent).toContain('Lasaña');
+    });
   });
 
   describe('same payload (S5)', () => {
-    it('create sends the same recipe and items payload as before', fakeAsync(() => {
+    it('create sends the same recipe and items payload as before', () => {
       getProducts.and.callFake((q: { product_type?: string }) =>
         q.product_type === 'prepared' ? page([product({ id: 12, name: 'Arepa' })]) : page([]),
       );
       setup();
-      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
       fixture.detectChanges();
 
       cmp().form.patchValue({
@@ -262,7 +375,7 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
         is_active: true,
       });
       (root().querySelector('[data-testid="recipe-add-item"] button') as HTMLButtonElement).click();
-      tick(350);
+      advance(350);
       cmp().itemsArray.at(0).patchValue({ component_product_id: 501, quantity: 1.5, notes: '  sin sal ' });
       cmp().submit();
 
@@ -286,7 +399,7 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
           notes: 'sin sal',
         },
       ]);
-    }));
+    });
 
     it('edit sends the same update and items payload as before', () => {
       setup({ id: '9', query: { mode: 'edit' } });
