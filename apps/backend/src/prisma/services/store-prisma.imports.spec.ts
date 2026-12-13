@@ -10,6 +10,7 @@ import {
   describeDestructiveE2E,
 } from '../../testing/destructive-e2e.guard';
 import { StorePrismaService } from './store-prisma.service';
+import { nextImportRunNumber } from '../../domains/store/imports/runs/import-run-number';
 
 /**
  * Tablas del importador universal v2 (ODD importador-universal §4, u1-01).
@@ -26,8 +27,9 @@ import { StorePrismaService } from './store-prisma.service';
  *    vuelve a aplicar las dos migraciones reales encima de la base ya migrada
  *    (idempotencia), y prueba FKs compuestas, únicos, el índice parcial de
  *    fusión de ítems, tamaños de `row_ref`/`group_key`, el enum y el
- *    correlativo por tienda. Todo corre dentro de UNA transacción que se
- *    revierte al final: no deja filas.
+ *    correlativo por tienda (con el helper de producción). Las filas corren
+ *    dentro de UNA transacción que se revierte al final; el esquema aplicado
+ *    sí queda (base desechable).
  */
 const IMPORT_MODELS = [
   'import_runs',
@@ -136,20 +138,6 @@ function pgConnectionString(url: string): string {
   return parsed.toString();
 }
 
-/**
- * Asignación del «#N» de §4.6: candado por tienda en una sentencia PREVIA y
- * luego max + 1, en la misma transacción que crea el run. El candado no puede
- * ir en un CTE de la misma sentencia: en READ COMMITTED la foto de datos se
- * toma antes de esperar el candado y dos altas concurrentes leerían el mismo
- * MAX. `UNIQUE (store_id, number)` es la red.
- */
-const LOCK_RUN_NUMBER_SQL = `SELECT pg_advisory_xact_lock(hashtext('import-run-number:' || ($1::int)::text))`;
-const ALLOCATE_RUN_SQL = `
-  INSERT INTO import_runs (store_id, organization_id, user_id, number)
-  SELECT $1::int, $2::int, $3::int, COALESCE(MAX(r.number), 0) + 1
-  FROM import_runs r WHERE r.store_id = $1::int
-  RETURNING id, public_id, number`;
-
 describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
   jest.setTimeout(60_000);
 
@@ -178,11 +166,20 @@ describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
     return res.rows[0] as T;
   }
 
+  /** Asigna el «#N» con el MISMO helper y SQL que `ImportRunsService`. */
   async function newRun(store: { id: number; org: number }) {
-    await db.query(LOCK_RUN_NUMBER_SQL, [store.id]);
+    const number = await nextImportRunNumber(
+      {
+        $executeRawUnsafe: (sql, ...values) => db.query(sql, values),
+        $queryRawUnsafe: async <T>(sql: string, ...values: unknown[]) =>
+          (await db.query(sql, values)).rows as T,
+      },
+      store.id,
+    );
     return one<{ id: number; public_id: string; number: number }>(
-      ALLOCATE_RUN_SQL,
-      [store.id, store.org, userId],
+      `INSERT INTO import_runs (store_id, organization_id, user_id, number)
+       VALUES ($1, $2, $3, $4) RETURNING id, public_id, number`,
+      [store.id, store.org, userId, number],
     );
   }
 
@@ -245,6 +242,8 @@ describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
 
     // Idempotencia: se aplican DOS veces seguidas dentro del spec (así ocurre
     // aunque la base no las trajera de `migrate deploy`); ninguna falla.
+    // OJO: este DDL y los valores del enum SÍ quedan en la base (por eso el
+    // guard exige una base desechable); solo las filas se revierten.
     for (let pass = 0; pass < 2; pass++) {
       await db.query(`BEGIN; ${TABLES_MIGRATION_SQL}; COMMIT;`);
       await db.query(ENUM_MIGRATION_SQL);

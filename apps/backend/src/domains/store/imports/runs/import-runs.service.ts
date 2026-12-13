@@ -29,6 +29,7 @@ import {
   type ImportAnalyzeJobData,
 } from '../analysis/import-analyze.types';
 import { ImportRunLimitsService } from './import-run-limits.service';
+import { nextImportRunNumber } from './import-run-number';
 import {
   IMPORT_RUN_IMMEDIATE_CANCEL_STATUSES,
   initialImportStageProgress,
@@ -86,34 +87,22 @@ export class ImportRunsService {
 
   /**
    * Inserts the run with the next per-store `number` (the «#N» of the UI,
-   * UNIQUE (store_id, number), §4.6). Two concurrent creations may read the
-   * same MAX; the loser hits the unique index (P2002) and retries with a fresh
-   * MAX, so the number stays correlative without leaving the scoped client.
+   * UNIQUE (store_id, number), §4.6): the store's advisory lock and max + 1 in
+   * the same transaction as the INSERT, so concurrent creations of one store
+   * (UI and Vex, two tabs) are serialized instead of colliding. Inside the
+   * transaction there is no automatic scoping (§4.5): `store_id` is explicit
+   * in the lock, the MAX and the row.
    */
   private async createWithNextNumber(
+    storeId: number,
     data: (number: number) => Record<string, unknown>,
   ): Promise<ImportRunRow> {
-    const maxAttempts = 5;
-    for (let attempt = 1; ; attempt++) {
-      const agg = (await this.prisma.import_runs.aggregate({
-        _max: { number: true },
-      })) as { _max: { number: number | null } };
-      const next = (agg._max.number ?? 0) + 1;
-      try {
-        return (await this.prisma.import_runs.create({
-          data: data(next),
-        })) as ImportRunRow;
-      } catch (error) {
-        const e = error as { code?: string; meta?: { target?: unknown } };
-        const target = e.meta?.target;
-        const numberConflict =
-          e.code === 'P2002' &&
-          (Array.isArray(target)
-            ? target.includes('number')
-            : String(target ?? '').includes('number'));
-        if (!numberConflict || attempt >= maxAttempts) throw error;
-      }
-    }
+    return this.prisma.withoutScope().$transaction(async (tx) => {
+      const number = await nextImportRunNumber(tx, storeId);
+      return (await tx.import_runs.create({
+        data: { ...data(number), store_id: storeId },
+      })) as unknown as ImportRunRow;
+    });
   }
 
   // ─── HTTP flows ─────────────────────────────────────────────────────────
@@ -126,7 +115,7 @@ export class ImportRunsService {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_RATE_LIMITED);
     }
 
-    const run = await this.createWithNextNumber((number) => ({
+    const run = await this.createWithNextNumber(ctx.store_id, (number) => ({
       number,
       organization_id: ctx.organization_id,
       user_id: ctx.user_id,

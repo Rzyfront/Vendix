@@ -2853,9 +2853,10 @@ model import_runs {
   public_id                 String               @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   store_id                  Int
   organization_id           Int
-  // «Importación #N»: correlativo por tienda (max + 1 al crear el run). Dos
-  // altas concurrentes se ordenan con un candado por tienda tomado en una
-  // sentencia previa, o reintentando ante el choque con UNIQUE (store_id, number).
+  // «Importación #N»: correlativo por tienda. Se asigna al crear el run con
+  // pg_advisory_xact_lock(hashtext('import-run-number:' || store_id)) en una
+  // sentencia previa y luego max + 1, en la misma transacción
+  // (imports/runs/import-run-number.ts). UNIQUE (store_id, number) es la red.
   number                    Int
   user_id                   Int
   // importer | vex (la «Vía» de §2.6).
@@ -3130,7 +3131,8 @@ model import_run_items {
   effects         import_run_effects[]
 
   @@unique([id, run_id])
-  // Resto de acciones (stock_set, posted, provisioned, price_set, linked).
+  // Un ítem por (entidad, acción) en el run. Para created/updated rige además
+  // el único parcial (run_id, entity, entity_id) de la migración: la fusión.
   @@unique([run_id, entity, entity_id, action])
   @@index([run_id])
   @@index([store_id, entity, entity_id])
