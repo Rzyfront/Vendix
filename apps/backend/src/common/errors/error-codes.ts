@@ -10199,6 +10199,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe una campaña con ese nombre.',
   },
+  CRM_AD_004: {
+    code: 'CRM_AD_004',
+    httpStatus: 400,
+    devMessage: 'La fecha «Desde» no puede ser posterior a «Hasta».',
+  },
   // QUI-1218 · Link de pago y cotización desde el chat.
   CRM_CHAT_PAYMENT_001: {
     code: 'CRM_CHAT_PAYMENT_001',

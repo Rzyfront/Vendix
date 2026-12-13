@@ -141,6 +141,14 @@ describe('CrmAdsService · report (QUI-1216)', () => {
     });
   });
 
+  it('rejects a range whose start is after its end, without querying', async () => {
+    const { service, queryRaw } = setup();
+    await expect(
+      service.report({ date_from: '2026-12-10', date_to: '2026-12-01' }),
+    ).rejects.toMatchObject({ errorCode: 'CRM_AD_004' });
+    expect(queryRaw).not.toHaveBeenCalled();
+  });
+
   it('without dates the range stays the last 30 days whatever the window', async () => {
     const { service } = setup();
     const report = await service.report({ window_days: 90 });

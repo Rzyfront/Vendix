@@ -173,6 +173,7 @@ export class CrmAdsService {
       new Date(Date.parse(`${dateTo}T00:00:00Z`) - (DEFAULT_RANGE_DAYS - 1) * DAY_MS)
         .toISOString()
         .slice(0, 10);
+    if (dateFrom > dateTo) throw new VendixHttpException(ErrorCodes.CRM_AD_004);
     const { startDate, endDate } = resolveLocalDateRange(
       { date_from: dateFrom, date_to: dateTo },
       timezone,
