@@ -24,6 +24,7 @@ import {
 } from './tabular-limits';
 import { TabularExtractorRegistry } from './tabular-extractors';
 import { countWorkbookRows, fingerprintInWorker } from './xlsx.extractor';
+import { zipTabularEntries } from './zip.extractor';
 
 /** Same extension rule as `computeBulkFileFingerprint` (C4). */
 const SPREADSHEET_EXTENSION = /\.(xlsx|xlsm|xls|csv|ods)$/i;
@@ -48,6 +49,8 @@ export interface ImportSourceVerification {
   tables: VerifiedTable[];
   /** `null` when rows are only known after reading (PDF, photos, free text, bank). */
   row_count_estimate: number | null;
+  /** A workbook sheet went past the count cap: `row_count_estimate` is a lower bound. */
+  row_count_lower_bound: boolean;
   /** C4 · comparable with `bulk_upload_logs.file_hash`; null above 10.000 rows. */
   content_fingerprint: string | null;
   row_limit?: ImportRowLimit;
@@ -67,7 +70,7 @@ export interface VerifyImportSourceOptions {
 }
 
 /** Classes whose rows are counted now; the rest are known after reading. */
-const COUNTED_BY_EXTRACTION = new Set(['sheet', 'json', 'docx', 'xml', 'zip']);
+const COUNTED_BY_EXTRACTION = new Set(['sheet', 'json', 'docx', 'xml']);
 
 /**
  * Verifies one stored source while the run stays `uploaded`. Workbooks are
@@ -92,6 +95,7 @@ export async function verifyImportSource(
     format: detected?.format ?? null,
     tables: [],
     row_count_estimate: null,
+    row_count_lower_bound: false,
     content_fingerprint: null,
   };
   if (!detected) {
@@ -113,13 +117,17 @@ export async function verifyImportSource(
     let rows: number | null = null;
     let fingerprint: string | null = null;
     let fingerprintDone = false;
+    let lowerBound = false;
 
     if (isWorkbook) {
       const counted = await countWorkbookRows(input.buffer, fileName, options);
       tables = counted.tables;
       rows = counted.rows;
+      lowerBound = counted.truncated;
       fingerprint = counted.content_fingerprint;
       fingerprintDone = true;
+    } else if (detected.detected_class === 'zip') {
+      ({ tables, rows, lowerBound } = await countZip(input.buffer, options));
     } else if (COUNTED_BY_EXTRACTION.has(detected.detected_class)) {
       ({ tables, rows } = await countByExtraction(input.buffer, fileName, detected, options));
     }
@@ -131,11 +139,13 @@ export async function verifyImportSource(
         ? await fingerprintInWorker(input.buffer, fileName, options)
         : sha256Hex(input.buffer);
     }
-    const limit = rows === null ? undefined : importRowLimit(rows);
+    const limit =
+      rows === null ? undefined : importRowLimit(rows, { atLeast: lowerBound });
     return {
       ...base,
       tables,
       row_count_estimate: rows,
+      row_count_lower_bound: lowerBound,
       content_fingerprint: fingerprint,
       ...(limit ? { row_limit: limit } : {}),
     };
@@ -207,4 +217,45 @@ async function countByExtraction(
     rows += dataRows;
   }
   return { tables, rows: onlyFreeText ? null : rows };
+}
+
+/**
+ * Cheap count of a ZIP: the same guarded entries as the extractor; a
+ * workbook entry is counted in the parse thread (`countWorkbookRows`, no row
+ * arrays) and any other entry streams through its extractor keeping counts.
+ * Tables are named `z<n>-<key>` like the extractor's.
+ */
+async function countZip(
+  buffer: Buffer,
+  options: VerifyImportSourceOptions,
+): Promise<{ tables: VerifiedTable[]; rows: number | null; lowerBound: boolean }> {
+  const tables: VerifiedTable[] = [];
+  let rows = 0;
+  let counted = false;
+  let lowerBound = false;
+  let index = 0;
+  for await (const entry of zipTabularEntries(buffer, undefined, options.signal)) {
+    const isWorkbook =
+      entry.detected.detected_class === 'sheet' && entry.detected.sheetFormat !== 'csv';
+    let part: { tables: VerifiedTable[]; rows: number | null };
+    if (isWorkbook) {
+      const workbook = await countWorkbookRows(entry.data, entry.name, options);
+      part = workbook;
+      lowerBound ||= workbook.truncated;
+    } else {
+      part = await countByExtraction(entry.data, entry.name, entry.detected, options);
+    }
+    index++;
+    if (part.rows === null) continue;
+    counted = true;
+    rows += part.rows;
+    for (const t of part.tables) {
+      tables.push({
+        table_key: `z${index}-${t.table_key}`,
+        locator: `${entry.name} · ${t.locator}`,
+        rows: t.rows,
+      });
+    }
+  }
+  return { tables, rows: counted || index === 0 ? rows : null, lowerBound };
 }

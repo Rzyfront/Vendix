@@ -1,6 +1,7 @@
 import { CsvStreamExtractor, countDelimitedRows } from './csv-stream.extractor';
 import { decodeTextStream } from './byte-source';
 import { ImportExtractError, ImportRowLimitError } from './tabular-limits';
+import { TabularExtractorRegistry } from './tabular-extractors';
 import type { TabularExtractWarning } from './tabular-extract.types';
 import { collect, csvText, lazyCsv, rowsOf } from './tabular.fixtures-spec';
 
@@ -85,6 +86,19 @@ describe('CsvStreamExtractor (u1-04, §12.2 «una página»)', () => {
     }
   });
 
+  it('Windows-1252 whose first 64 KB are ASCII: a later «Ñ» stays «Ñ», never «�»', async () => {
+    const header = Buffer.from('CODIGO;NOMBRE;DESCRIPCION\n', 'latin1');
+    const ascii: string[] = [];
+    for (let i = 1; ascii.join('').length < 70 * 1024; i++) {
+      ascii.push(`C${i};CLIENTE ${i};SIN TILDES\n`);
+    }
+    const tail = Buffer.from('C999999;Muñoz;PIÑA\n', 'latin1');
+    const buffer = Buffer.concat([header, Buffer.from(ascii.join(''), 'latin1'), tail]);
+    const rows = rowsOf(await collect(new CsvStreamExtractor().extract(input(buffer), ctx)));
+    expect(rows[rows.length - 1]).toEqual(['C999999', 'Muñoz', 'PIÑA']);
+    expect(rows.flat().join('')).not.toContain('\ufffd');
+  });
+
   it('fails a line longer than 64 KB with a clear message', async () => {
     const text = `a,b\n1,${'x'.repeat(70 * 1024)}\n`;
     const error = await collect(new CsvStreamExtractor().extract(input(Buffer.from(text)), ctx)).catch(
@@ -137,5 +151,15 @@ describe('CsvStreamExtractor (u1-04, §12.2 «una página»)', () => {
     expect(e.canHandle(input(Buffer.alloc(0), 'a.tsv'))).toBe(true);
     expect(e.canHandle({ ...input(Buffer.alloc(0), 'a.xlsx'), mime: 'application/vnd.ms-excel' })).toBe(false);
     expect(e.canHandle({ ...input(Buffer.alloc(0)), format: 'text' })).toBe(false);
+    // The detected type decides: a workbook saved as `.csv` is not CSV.
+    const xlsxAsCsv = {
+      ...input(Buffer.alloc(0), 'reporte.csv'),
+      mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    };
+    expect(e.canHandle(xlsxAsCsv)).toBe(false);
+    expect(new TabularExtractorRegistry().pick(xlsxAsCsv)?.key).toBe('xlsx');
+    expect(new TabularExtractorRegistry().pick(input(Buffer.alloc(0), 'datos.txt'))?.key).toBe(
+      'csv-stream',
+    );
   });
 });

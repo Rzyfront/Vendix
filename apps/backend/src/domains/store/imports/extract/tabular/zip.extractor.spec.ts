@@ -79,6 +79,26 @@ describe('ZipExtractor (u1-04, §3.1 etapa 2, D19)', () => {
     });
   });
 
+  it('an entry declaring more than every tabular cap is refused (or skipped) without inflating it', async () => {
+    const big = IMPORT_LIMITS.maxBytesByFormat.sheet + 1;
+    const csvTooBig = buildHandZip([
+      { name: 'ventas.csv', data: Buffer.from('a,b\n1,2\n'), declaredSize: big },
+    ]);
+    await expect(collect(extractor().extract(input(csvTooBig), ctx))).rejects.toMatchObject({
+      reason: 'file_too_large',
+    });
+    const warnings: TabularExtractWarning[] = [];
+    const videoTooBig = buildHandZip([
+      { name: 'clientes.csv', data: Buffer.from('nit,nombre\n1,Ana\n') },
+      { name: 'video.mp4', data: Buffer.from('x'), declaredSize: big },
+    ]);
+    const chunks = await collect(
+      extractor().extract(input(videoTooBig), { ...ctx, onWarning: (w) => warnings.push(w) }),
+    );
+    expect(rowsOf(chunks)).toEqual([['nit', 'nombre'], ['1', 'Ana']]);
+    expect(warnings).toEqual([expect.objectContaining({ code: 'zip_entry_skipped', locator: 'video.mp4' })]);
+  });
+
   it('refuses nested archives and more tables than files per run', async () => {
     const nested = zipOf({ 'a.csv': 'x,y\n1,2\n', 'otro.zip': zipOf({ 'b.csv': 'x\n1\n' }) });
     await expect(collect(extractor().extract(input(nested), ctx))).rejects.toMatchObject({

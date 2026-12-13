@@ -47,10 +47,12 @@ export function buildWideXlsx(
   rows: number,
   cols: number,
   sheets = 1,
-  options: { dimension?: boolean } = {},
+  /** `dimensionRows`: rows the `<dimension>` declares (Excel counts formatted empty cells). */
+  options: { dimension?: boolean; dimensionRows?: number } = {},
 ): { buffer: Buffer; xmlBytes: number } {
-  const dimension = options.dimension
-    ? `<dimension ref="A1:${columnLetter(cols - 1)}${rows + 1}"/>`
+  const declaredRows = options.dimensionRows ?? (options.dimension ? rows + 1 : 0);
+  const dimension = declaredRows
+    ? `<dimension ref="A1:${columnLetter(cols - 1)}${declaredRows}"/>`
     : '';
   const parts: string[] = [
     `${XML_HEAD}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${dimension}<sheetData>`,

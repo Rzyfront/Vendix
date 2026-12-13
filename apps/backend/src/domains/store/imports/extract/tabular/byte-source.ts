@@ -85,8 +85,10 @@ export interface SniffedEncoding {
 
 /**
  * UTF-8 / UTF-16 by BOM; otherwise UTF-8 when the sample decodes strictly,
- * else Windows-1252 (Excel's «CSV» on Windows). Same rule as
- * `SheetParserService` for CSV.
+ * else Windows-1252 (Excel's «CSV» on Windows). The sample is only a first
+ * guess: `decodeTextStream` and `decodeText` keep checking UTF-8 strictly
+ * over the WHOLE source, like `SheetParserService` (which decodes the full
+ * buffer with `fatal: true` and falls back to windows-1252).
  */
 export function sniffEncoding(sample: Buffer): SniffedEncoding {
   if (sample[0] === 0xef && sample[1] === 0xbb && sample[2] === 0xbf) {
@@ -116,41 +118,83 @@ export function sniffEncoding(sample: Buffer): SniffedEncoding {
   }
 }
 
+function isAscii(bytes: Buffer): boolean {
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] >= 0x80) return false;
+  return true;
+}
+
+/**
+ * Streaming decoder of a source without BOM guessed as UTF-8: it decodes
+ * strictly and, at the first invalid byte, switches to Windows-1252 for the
+ * rest when everything decoded before was ASCII (identical in both, so the
+ * text already handed out stays right: a cp1252 «Ñ» after 64 KB of ASCII is
+ * «Ñ», never «�»). A genuinely mixed file (valid UTF-8 accents, then an
+ * invalid byte) keeps UTF-8 with U+FFFD for the bad bytes.
+ */
+class StrictUtf8Decoder {
+  private decoder: TextDecoder = new TextDecoder('utf-8', { fatal: true });
+  private asciiSoFar = true;
+  private strict = true;
+
+  decode(bytes: Buffer, stream: boolean): string {
+    if (!this.strict) return this.decoder.decode(bytes, { stream });
+    try {
+      const text = this.decoder.decode(bytes, { stream });
+      if (this.asciiSoFar) this.asciiSoFar = isAscii(bytes);
+      return text;
+    } catch {
+      this.strict = false;
+      this.decoder = this.asciiSoFar
+        ? new TextDecoder('windows-1252')
+        : new TextDecoder('utf-8');
+      return this.decoder.decode(bytes, { stream });
+    }
+  }
+}
+
+function decoderFor(encoding: TextEncodingName, bom: number): {
+  decode(bytes: Buffer, stream: boolean): string;
+} {
+  if (encoding === 'utf-8' && bom === 0) return new StrictUtf8Decoder();
+  const decoder = new TextDecoder(encoding);
+  return { decode: (bytes, stream) => decoder.decode(bytes, { stream }) };
+}
+
 /** Decodes a byte stream to text pieces, streaming (multi-byte safe). */
 export async function* decodeTextStream(
   bytes: AsyncIterable<Buffer>,
 ): AsyncGenerator<string> {
-  let decoder: TextDecoder | null = null;
+  let decoder: ReturnType<typeof decoderFor> | null = null;
   let pending: Buffer | null = Buffer.alloc(0);
   for await (const piece of bytes) {
     if (!decoder) {
       pending = Buffer.concat([pending!, piece]);
       if (pending.length < SNIFF_BYTES) continue;
       const { encoding, bom } = sniffEncoding(pending);
-      decoder = new TextDecoder(encoding);
-      const text = decoder.decode(pending.subarray(bom), { stream: true });
+      decoder = decoderFor(encoding, bom);
+      const text = decoder.decode(pending.subarray(bom), true);
       pending = null;
       if (text) yield text;
       continue;
     }
-    const text = decoder.decode(piece, { stream: true });
+    const text = decoder.decode(piece, true);
     if (text) yield text;
   }
   if (!decoder) {
     if (!pending || pending.length === 0) return;
     const { encoding, bom } = sniffEncoding(pending);
-    const text = new TextDecoder(encoding).decode(pending.subarray(bom));
+    const text = decoderFor(encoding, bom).decode(pending.subarray(bom), false);
     if (text) yield text;
     return;
   }
-  const tail = decoder.decode();
+  const tail = decoder.decode(Buffer.alloc(0), false);
   if (tail) yield tail;
 }
 
 /** Decodes a whole (bounded) buffer with the same rule. */
 export function decodeText(buffer: Buffer): string {
   const { encoding, bom } = sniffEncoding(buffer.subarray(0, SNIFF_BYTES));
-  return new TextDecoder(encoding).decode(buffer.subarray(bom));
+  return decoderFor(encoding, bom).decode(buffer.subarray(bom), false);
 }
 
 // ─── Delimiters ─────────────────────────────────────────────────────────────

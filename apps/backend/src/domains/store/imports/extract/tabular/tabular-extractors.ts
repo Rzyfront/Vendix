@@ -29,8 +29,8 @@ export class TabularExtractorRegistry {
   constructor(deps: TabularExtractorDeps = {}, options: TabularExtractorOptions = {}) {
     const parse = { semaphore: options.semaphore };
     this.extractors = [
-      new CsvStreamExtractor(deps),
       new XlsxWorkerExtractor(deps, parse),
+      new CsvStreamExtractor(deps),
       new DocxExtractor(deps, parse),
       new TextExtractor(deps),
       new JsonExtractor(deps),

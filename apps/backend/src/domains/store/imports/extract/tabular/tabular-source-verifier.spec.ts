@@ -56,6 +56,31 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
       expect(result.row_limit).toMatchObject({ rows: 73_412, max: 50_000, can_split: null });
     });
 
+    it('an xlsx whose <dimension> declares 200.000 rows but has 30 → 30 rows, no row_limit', async () => {
+      const { buffer } = buildWideXlsx(30, 2, 1, { dimensionRows: 200_000 });
+      const result = await verifyImportSource({ buffer, file_name: 'clientes.xlsx' }, options());
+      expect(result.row_count_estimate).toBe(30);
+      expect(result.row_count_lower_bound).toBe(false);
+      expect(result.row_limit).toBeUndefined();
+    });
+
+    it('a ZIP with a workbook and a CSV is counted entry by entry (workbook in the parse thread)', async () => {
+      const zip = new AdmZip();
+      zip.addFile('productos.xlsx', buildXlsx({ Hoja1: [['sku'], ['A1'], ['A2']] }));
+      zip.addFile('clientes.csv', csv(4));
+      const result = await verifyImportSource(
+        { buffer: zip.toBuffer(), file_name: 'export.zip' },
+        options(),
+      );
+      expect(result.format).toBe('zip');
+      // AdmZip writes entries in name order.
+      expect(result.tables).toEqual([
+        { table_key: 'z1-s1', locator: 'clientes.csv · clientes.csv', rows: 4 },
+        { table_key: 'z2-s1', locator: 'productos.xlsx · Hoja1', rows: 2 },
+      ]);
+      expect(result.row_count_estimate).toBe(6);
+    });
+
     it('more than 100.000 rows → can_split false with its reason', async () => {
       const result = await verifyImportSource(
         { buffer: csv(120_000), file_name: 'grande.csv' },

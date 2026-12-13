@@ -8,7 +8,8 @@
  *   { type: 'chunk', chunk }         one RawTableChunk (≤ chunkRows rows);
  *                                     the thread WAITS for 'ack' before the next
  *   { type: 'warning', warning }     no ack
- *   { type: 'row_limit', rows }      data rows above the cap; the thread stops
+ *   { type: 'row_limit', rows, at_least } data rows above the cap (`at_least`:
+ *                                     a lower bound); the thread stops
  *   { type: 'fail', reason, message } readable failure for the person
  *   { type: 'done', payload, peak_heap_bytes }
  *
@@ -65,7 +66,7 @@ function done(payload) {
   parentPort.postMessage({ type: 'done', payload, peak_heap_bytes: peak });
 }
 function fail(reason, message) { parentPort.postMessage({ type: 'fail', reason, message }); }
-function rowLimit(rows) { parentPort.postMessage({ type: 'row_limit', rows }); }
+function rowLimit(rows, atLeast) { parentPort.postMessage({ type: 'row_limit', rows, at_least: !!atLeast }); }
 
 const blank = (v) => v == null || String(v).trim() === '';
 const isBlankRow = (row) => row.every(blank);
@@ -105,6 +106,58 @@ function fingerprintOf(XLSX, buffer, fileName) {
 }
 
 // ── Workbooks ──────────────────────────────────────────────────────────────
+const BOMB_MESSAGE = 'Este archivo comprimido declara un contenido mucho mayor del que realmente trae (posible archivo malicioso). No lo podemos abrir.';
+
+/**
+ * ZIP workbooks (xlsx, ods): SheetJS inflates every part WITHOUT an output
+ * cap (with native zlib it ignores the declared size) and the heap limit
+ * does not bound zlib's external buffers. So, before SheetJS, every entry is
+ * inflated here with an output cap equal to the size it declares (the parent
+ * already checked the declared total ≤ IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES):
+ * one that expands past it, or to another size, is a bomb. One entry at a
+ * time, its output dropped at once. Returns a failure or null.
+ */
+function zipWorkbookBomb() {
+  if (!(bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04)) return null;
+  const AdmZip = require(paths.admZip);
+  const zlib = require('node:zlib');
+  let entries;
+  try {
+    entries = new AdmZip(bytes).getEntries();
+  } catch (e) {
+    return { reason: 'unreadable', message: 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.' };
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory) continue;
+    const declared = Math.max(0, Number(entry.header.size) || 0);
+    const method = Number(entry.header.method);
+    const raw = entry.getCompressedData();
+    let size;
+    if (method === 0) {
+      size = raw.length;
+    } else if (method === 8) {
+      try {
+        size = zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, declared) }).length;
+      } catch (err) {
+        if (err && err.code === 'ERR_BUFFER_TOO_LARGE') return { reason: 'zip_bomb', message: BOMB_MESSAGE };
+        return { reason: 'unreadable', message: 'No pudimos leer la hoja de cálculo: su contenido comprimido está dañado. Vuelve a guardarla.' };
+      }
+    } else {
+      continue; // SheetJS refuses it itself as unreadable.
+    }
+    if (size !== declared) return { reason: 'zip_bomb', message: BOMB_MESSAGE };
+  }
+  return null;
+}
+
+/** Runs the bomb check; true when it already failed the parse. */
+function failOnBomb() {
+  const bomb = zipWorkbookBomb();
+  if (!bomb) return false;
+  fail(bomb.reason, bomb.message);
+  return true;
+}
+
 function readWorkbook(XLSX, sheetRows) {
   try {
     return XLSX.read(bytes, { type: 'buffer', dense: true, sheetRows });
@@ -131,19 +184,23 @@ function rangeOf(XLSX, ws, locator) {
   return range;
 }
 
-/** Non-blank rows of a sheet, walking the dense cells: no row arrays built. */
+/**
+ * Non-blank rows of a sheet, walking the dense cells (no row arrays built),
+ * and the index of the last row with a value.
+ */
 function countSheet(XLSX, ws, range) {
   const data = ws['!data'];
   let n = 0;
+  let last = -1;
   if (data) {
     for (let r = range.s.r; r <= range.e.r; r++) {
       const row = data[r];
       if (!row) continue;
       for (let c = range.s.c; c <= range.e.c && c < row.length; c++) {
-        if (cellHasValue(row[c])) { n++; break; }
+        if (cellHasValue(row[c])) { n++; last = r; break; }
       }
     }
-    return n;
+    return { n, last };
   }
   for (let r = range.s.r; r <= range.e.r; r += CHUNK) {
     const block = XLSX.utils.sheet_to_json(ws, {
@@ -152,14 +209,7 @@ function countSheet(XLSX, ws, range) {
     });
     n += block.length;
   }
-  return n;
-}
-
-/** Rows a truncated sheet declares (!fullref), an upper bound. */
-function declaredRows(XLSX, ws) {
-  if (!ws['!fullref']) return 0;
-  const full = XLSX.utils.decode_range(ws['!fullref']);
-  return full.e.r - full.s.r + 1;
+  return { n, last: n > 0 ? range.e.r : -1 };
 }
 
 function visibleSheets(XLSX, wb) {
@@ -186,13 +236,13 @@ function countWorkbook(XLSX, wb) {
   for (const s of visibleSheets(XLSX, wb)) {
     const range = rangeOf(XLSX, s.ws, s.name);
     if (!range) continue;
-    let nonBlank = countSheet(XLSX, s.ws, range);
-    // Cut by sheetRows: the declared size (!fullref) when the file has one,
-    // otherwise the rows read are a lower bound.
-    if (s.ws['!fullref'] || (opts.sheetRows && range.e.r + 1 >= opts.sheetRows)) {
-      truncated = true;
-      nonBlank = Math.max(nonBlank, declaredRows(XLSX, s.ws));
-    }
+    const counted = countSheet(XLSX, s.ws, range);
+    const nonBlank = counted.n;
+    // Cut by sheetRows only when the LAST row read still has a value: more
+    // rows may follow and the count is a lower bound. The declared size
+    // (<dimension>, '!fullref') is never used: Excel counts formatted empty
+    // cells in it, so a 30-row sheet may declare 200.000 rows.
+    if (opts.sheetRows && counted.last >= opts.sheetRows - 1) truncated = true;
     if (nonBlank === 0) continue;
     const rows = Math.max(0, nonBlank - 1);
     tables.push({ table_key: s.table_key, locator: s.name, rows });
@@ -202,16 +252,17 @@ function countWorkbook(XLSX, wb) {
 }
 
 async function xlsxExtract() {
+  if (failOnBomb()) return;
   const XLSX = require(paths.xlsx);
   const wb = readWorkbook(XLSX, opts.sheetRows);
   if (!wb) return fail('unreadable', 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.');
   sampleHeap();
   const counted = countWorkbook(XLSX, wb);
-  if (counted.truncated || counted.total > opts.maxRows) return rowLimit(counted.total);
+  if (counted.truncated || counted.total > opts.maxRows) return rowLimit(counted.total, counted.truncated);
   for (const s of visibleSheets(XLSX, wb)) {
     const range = rangeOf(XLSX, s.ws, s.name);
     if (!range) continue;
-    if (countSheet(XLSX, s.ws, range) === 0) continue;
+    if (countSheet(XLSX, s.ws, range).n === 0) continue;
     for (let r = range.s.r; r <= range.e.r; r += CHUNK) {
       const end = Math.min(r + CHUNK - 1, range.e.r);
       const rows = XLSX.utils.sheet_to_json(s.ws, {
@@ -227,6 +278,7 @@ async function xlsxExtract() {
 }
 
 function xlsxCount() {
+  if (failOnBomb()) return;
   const XLSX = require(paths.xlsx);
   let wb = readWorkbook(XLSX, opts.sheetRows);
   if (!wb) return fail('unreadable', 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.');
@@ -241,6 +293,7 @@ function xlsxCount() {
 }
 
 function fingerprintOnly() {
+  if (failOnBomb()) return;
   const XLSX = require(paths.xlsx);
   done({ content_fingerprint: fingerprintOf(XLSX, bytes, opts.fileName) });
 }

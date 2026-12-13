@@ -208,6 +208,11 @@ function mapCsvError(error: unknown, locator: string): Error {
 }
 
 const CSV_EXTENSIONS = ['csv', 'tsv'];
+const CSV_MIMES = ['text/csv', 'application/csv', 'text/tab-separated-values'];
+
+/** Mime of a workbook (xlsx, xlsm, ods, xls). */
+export const isWorkbookMime = (mime: string): boolean =>
+  mime.includes('spreadsheet') || mime === 'application/vnd.ms-excel';
 
 /** Extractor `csv-stream` (§3.1 etapa 2): CSV / TSV / delimited `.txt`. */
 export class CsvStreamExtractor implements TabularExtractor {
@@ -215,10 +220,15 @@ export class CsvStreamExtractor implements TabularExtractor {
 
   constructor(private readonly deps: TabularExtractorDeps = {}) {}
 
+  /**
+   * The detected type decides, the extension only breaks ties: a workbook
+   * saved as `.csv` (mime of a spreadsheet) goes to the xlsx extractor.
+   */
   canHandle(src: ImportSourceMeta): boolean {
     if (src.format !== 'sheet') return false;
-    const ext = fileExtension(src.file_name);
-    return CSV_EXTENSIONS.includes(ext) || src.mime === 'text/csv';
+    if (CSV_MIMES.includes(src.mime)) return true;
+    if (isWorkbookMime(src.mime)) return false;
+    return CSV_EXTENSIONS.includes(fileExtension(src.file_name));
   }
 
   async *extract(
@@ -226,7 +236,10 @@ export class CsvStreamExtractor implements TabularExtractor {
     ctx: TabularExtractorContext,
   ): AsyncGenerator<RawTableChunk> {
     const delimiter =
-      fileExtension(input.file_name) === 'tsv' ? ('\t' as const) : undefined;
+      fileExtension(input.file_name) === 'tsv' ||
+      input.mime === 'text/tab-separated-values'
+        ? ('\t' as const)
+        : undefined;
     yield* extractDelimitedText(
       decodeTextStream(openByteSource(input, this.deps, ctx.signal)),
       { table_key: 's1', locator: input.file_name || 'CSV', delimiter },

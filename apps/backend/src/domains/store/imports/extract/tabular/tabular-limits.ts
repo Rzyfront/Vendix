@@ -111,7 +111,10 @@ export const IMPORT_REMOVE_FILE_LABEL = 'Quitar archivo';
  * `can_split` is `null` while the rows fit two parts (u2-10 decides it when
  * stage 5 closes) and `false`, with its reason, above `IMPORT_SPLIT_MAX_ROWS`.
  */
-export function importRowLimit(rows: number): ImportRowLimit | undefined {
+export function importRowLimit(
+  rows: number,
+  count: ImportRowCount = {},
+): ImportRowLimit | undefined {
   if (!Number.isFinite(rows) || rows <= IMPORT_MAX_ROWS) return undefined;
   if (rows <= IMPORT_SPLIT_MAX_ROWS) {
     return {
@@ -126,7 +129,7 @@ export function importRowLimit(rows: number): ImportRowLimit | undefined {
     max: IMPORT_MAX_ROWS,
     split_max: IMPORT_SPLIT_MAX_ROWS,
     can_split: false,
-    reason: importRowLimitMessage(rows),
+    reason: importRowLimitMessage(rows, count),
   };
 }
 
@@ -138,13 +141,21 @@ export function importRunRowLimit(
   return importRowLimit(total);
 }
 
+/** How a row count was obtained. */
+export interface ImportRowCount {
+  /** The read stopped at its cap: `rows` is a lower bound («más de N»). */
+  atLeast?: boolean;
+  /** Cap shown in the message; `IMPORT_MAX_ROWS` by default. */
+  max?: number;
+}
+
 /** Copy of §14.9 (`row_limit`), with the real count. */
-export function importRowLimitMessage(rows: number): string {
-  const count = formatImportCount(rows);
+export function importRowLimitMessage(rows: number, count: ImportRowCount = {}): string {
+  const shown = `${count.atLeast ? 'más de ' : ''}${formatImportCount(rows)}`;
   if (rows > IMPORT_SPLIT_MAX_ROWS) {
-    return `Tu archivo tiene ${count} filas; es más de lo que podemos dividir. Reduce el archivo y vuelve a subirlo`;
+    return `Tu archivo tiene ${shown} filas; es más de lo que podemos dividir. Reduce el archivo y vuelve a subirlo`;
   }
-  return `Tu archivo tiene ${count} filas; el máximo por importación es ${formatImportCount(IMPORT_MAX_ROWS)}`;
+  return `Tu archivo tiene ${shown} filas; el máximo por importación es ${formatImportCount(count.max ?? IMPORT_MAX_ROWS)}`;
 }
 
 /** Offers that go with the message: split (≤ 100.000) and remove the file. */
@@ -167,10 +178,12 @@ export class ImportRowLimitError extends Error {
   constructor(
     readonly rows: number,
     readonly max: number = IMPORT_MAX_ROWS,
+    /** `rows` is a lower bound (the read stopped at its cap). */
+    readonly atLeast = false,
   ) {
-    super(importRowLimitMessage(rows));
+    super(importRowLimitMessage(rows, { atLeast, max }));
     this.name = 'ImportRowLimitError';
-    this.row_limit = importRowLimit(rows) ?? {
+    this.row_limit = importRowLimit(rows, { atLeast }) ?? {
       rows,
       max,
       split_max: IMPORT_SPLIT_MAX_ROWS,

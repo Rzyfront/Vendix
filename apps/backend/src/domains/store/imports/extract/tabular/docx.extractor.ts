@@ -44,7 +44,8 @@ export class DocxExtractor implements TabularExtractor {
   canHandle(src: ImportSourceMeta): boolean {
     return (
       src.format === 'text' &&
-      (src.mime === DOCX_MIME || fileExtension(src.file_name) === 'docx')
+      (src.mime === DOCX_MIME ||
+        (fileExtension(src.file_name) === 'docx' && !src.mime.startsWith('text/')))
     );
   }
 

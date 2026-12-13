@@ -1,4 +1,7 @@
-import { detectImportFile } from '@common/ai-ingest/ingest-file.detector';
+import {
+  DetectedImportFile,
+  detectImportFile,
+} from '@common/ai-ingest/ingest-file.detector';
 import { IMPORT_LIMITS, IMPORT_MAX_ROWS } from '../../contracts/import-decisions';
 import type {
   ExtractorInput,
@@ -52,14 +55,88 @@ const isNoise = (name: string): boolean =>
 
 export type ExtractorResolver = (meta: ImportSourceMeta) => TabularExtractor | null;
 
+/** Largest size a tabular entry may have (largest tabular class cap). */
+const MAX_TABULAR_ENTRY_BYTES = Math.max(
+  ...[...TABULAR_ENTRY_CLASSES].map((c) => importMaxBytesFor(c)),
+);
+
+function entryTooLarge(name: string): ImportExtractError {
+  return new ImportExtractError(
+    'file_too_large',
+    `«${name}» es más grande de lo permitido para su tipo. Súbelo aparte o divídelo.`,
+  );
+}
+
+/** One tabular entry of a ZIP, already inflated, checked and detected. */
+export interface ZipTabularEntry {
+  name: string;
+  data: Buffer;
+  detected: DetectedImportFile;
+}
+
+/**
+ * The tabular entries of a ZIP, one inflated at a time, after every guard:
+ * the central directory is checked before inflating anything (declared total
+ * ≤ `IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES`, at most `maxFilesPerRun` tabular
+ * entries by name), an entry declaring more than the largest tabular class
+ * cap is refused (or skipped, when its name is not tabular) WITHOUT inflating
+ * it, each entry inflates with an output cap equal to its declared size (a
+ * lying header is a bomb) and nested archives are refused. Shared by the
+ * extractor and the cheap count of `uploaded`.
+ */
+export async function* zipTabularEntries(
+  buffer: Buffer,
+  onWarning: TabularExtractorContext['onWarning'],
+  signal?: AbortSignal,
+): AsyncGenerator<ZipTabularEntry> {
+  const entries = readZipDirectory(buffer).filter(
+    (e) => !e.isDirectory && !isNoise(e.name),
+  );
+  assertZipDeclaredFits(entries);
+
+  // File count by name first: nothing is inflated for a ZIP with too many.
+  const tabularByName = entries.filter((e) => TABULAR_ENTRY_NAME.test(e.name));
+  if (tabularByName.length > IMPORT_LIMITS.maxFilesPerRun) {
+    throw tooManyFiles();
+  }
+
+  const skipped = (name: string) =>
+    onWarning?.({
+      code: 'zip_entry_skipped',
+      locator: name,
+      message: `«${name}» no es una tabla y no se importa desde el ZIP. Súbelo aparte si lo necesitas.`,
+    });
+
+  let tables = 0;
+  for (const item of entries) {
+    throwIfAborted(signal);
+    if (NESTED_ARCHIVE_NAME.test(item.name)) throw nestedArchive(item.name);
+    if (item.declared > MAX_TABULAR_ENTRY_BYTES) {
+      // Over every tabular cap: never inflated (it could not be read anyway).
+      if (TABULAR_ENTRY_NAME.test(item.name)) throw entryTooLarge(item.name);
+      skipped(item.name);
+      continue;
+    }
+    const data = inflateZipEntry(item, MAX_TABULAR_ENTRY_BYTES);
+    const detected = detectImportFile({ buffer: data, originalName: item.name });
+    if (detected?.detected_class === 'zip') throw nestedArchive(item.name);
+    if (!detected || !TABULAR_ENTRY_CLASSES.has(detected.detected_class)) {
+      skipped(item.name);
+      continue;
+    }
+    if (++tables > IMPORT_LIMITS.maxFilesPerRun) throw tooManyFiles();
+    if (data.length > importMaxBytesFor(detected.detected_class)) {
+      throw entryTooLarge(item.name);
+    }
+    yield { name: item.name, data, detected };
+  }
+}
+
 /**
  * Extractor `zip` (§3.1 etapa 2): a ZIP of tabular files (CSV, Excel, JSON,
- * Word, XML exported together by another system, D19). Before inflating
- * anything the central directory is checked: declared total ≤
- * `IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES` and at most `maxFilesPerRun` tabular
- * entries. Each entry is inflated with an output cap equal to its declared
- * size (a lying header is a bomb) and handed to the extractor of its detected
- * class; nested archives are refused. Tables are renamed `z<n>-<key>` (valid
+ * Word, XML exported together by another system, D19). Entries come from
+ * `zipTabularEntries` (every guard before and while inflating) and each one
+ * goes to the extractor of its detected class. Tables are renamed `z<n>-<key>` (valid
  * opaque `table_key` for `importSheetRowRef`) with locator `<entry> · <table>`,
  * and the row cap is shared by all entries.
  * Images and PDF inside a ZIP are skipped with a warning (serials and images
@@ -87,46 +164,18 @@ export class ZipExtractor implements TabularExtractor {
       IMPORT_LIMITS.maxBytesByFormat.zip,
       ctx.signal,
     );
-    const entries = readZipDirectory(buffer).filter(
-      (e) => !e.isDirectory && !isNoise(e.name),
-    );
-    assertZipDeclaredFits(entries);
-
-    // File count by name first: nothing is inflated for a ZIP with too many.
-    const tabularByName = entries.filter((e) => TABULAR_ENTRY_NAME.test(e.name));
-    if (tabularByName.length > IMPORT_LIMITS.maxFilesPerRun) {
-      throw tooManyFiles();
-    }
-
     const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
     let dataRows = 0;
-    let tables = 0;
     let index = 0;
     // One entry inflated at a time: memory holds a single entry.
-    for (const item of entries) {
-      throwIfAborted(ctx.signal);
-      if (NESTED_ARCHIVE_NAME.test(item.name)) throw nestedArchive(item.name);
-      const data = inflateZipEntry(item, IMPORT_LIMITS.xlsxMaxUncompressedBytes);
-      const detected = detectImportFile({ buffer: data, originalName: item.name });
-      if (detected?.detected_class === 'zip') throw nestedArchive(item.name);
-      if (!detected || !TABULAR_ENTRY_CLASSES.has(detected.detected_class)) {
-        ctx.onWarning?.({
-          code: 'zip_entry_skipped',
-          locator: item.name,
-          message: `«${item.name}» no es una tabla y no se importa desde el ZIP. Súbelo aparte si lo necesitas.`,
-        });
-        continue;
-      }
-      if (++tables > IMPORT_LIMITS.maxFilesPerRun) throw tooManyFiles();
-      if (data.length > importMaxBytesFor(detected.detected_class)) {
-        throw new ImportExtractError(
-          'file_too_large',
-          `«${item.name}» es más grande de lo permitido para su tipo. Súbelo aparte o divídelo.`,
-        );
-      }
+    for await (const { name, data, detected } of zipTabularEntries(
+      buffer,
+      ctx.onWarning,
+      ctx.signal,
+    )) {
       const meta: ImportSourceMeta = {
         source_id: input.source_id,
-        file_name: item.name,
+        file_name: name,
         mime: detected.mime,
         format: detected.format,
         size_bytes: data.length,
@@ -155,12 +204,12 @@ export class ZipExtractor implements TabularExtractor {
           yield {
             ...chunk,
             table_key: `z${index}-${chunk.table_key}`,
-            locator: `${item.name} · ${chunk.locator}`,
+            locator: `${name} · ${chunk.locator}`,
           };
         }
       } catch (error) {
         if (error instanceof ImportRowLimitError) {
-          throw new ImportRowLimitError(before + error.rows, maxRows);
+          throw new ImportRowLimitError(before + error.rows, maxRows, error.atLeast);
         }
         throw error;
       }

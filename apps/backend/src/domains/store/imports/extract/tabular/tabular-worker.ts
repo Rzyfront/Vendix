@@ -44,7 +44,7 @@ export interface TabularWorkerOutcome {
 type WorkerMessage =
   | { type: 'chunk'; chunk: RawTableChunk }
   | { type: 'warning'; warning: TabularExtractWarning }
-  | { type: 'row_limit'; rows: number }
+  | { type: 'row_limit'; rows: number; at_least?: boolean }
   | { type: 'fail'; reason: ImportExtractReason; message: string }
   | {
       type: 'done';
@@ -101,6 +101,10 @@ export async function* runTabularWorker(
   };
   const onAbort = () => {
     failure ??= new ImportExtractError('cancelled', 'La importación se canceló.');
+    // A consumer stuck in its `yield` must not keep the process slot: the
+    // thread ends and the slot is freed now (`release` is idempotent).
+    void worker?.terminate().catch(() => undefined);
+    release();
     notify();
   };
   try {
@@ -188,7 +192,7 @@ export async function* runTabularWorker(
           typeof job.options?.maxRows === 'number'
             ? job.options.maxRows
             : undefined;
-        throw new ImportRowLimitError(message.rows, cap);
+        throw new ImportRowLimitError(message.rows, cap, !!message.at_least);
       }
       if (message.type === 'fail') {
         throw new ImportExtractError(message.reason, message.message);

@@ -170,6 +170,40 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     expect(acquire).not.toHaveBeenCalled();
   });
 
+  it('a lying header inside an xlsx (5 MB part declared as 1 KB) is a ZIP bomb, refused before SheetJS', async () => {
+    const bomb = buildHandZip([
+      { name: '[Content_Types].xml', data: Buffer.from('<Types/>') },
+      { name: 'xl/workbook.xml', data: Buffer.from('<workbook/>') },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        data: Buffer.alloc(5 * 1024 * 1024, 0x41),
+        declaredSize: 1024,
+      },
+    ]);
+    const error = await collect(new XlsxWorkerExtractor().extract(input(bomb), ctx)).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ImportExtractError);
+    expect((error as ImportExtractError).reason).toBe('zip_bomb');
+    expect((error as Error).message).toContain('posible archivo malicioso');
+  });
+
+  it('a <dimension> inflated by formatted empty cells (30 rows, 200.000 declared) reads its 30 rows', async () => {
+    const { buffer } = buildWideXlsx(30, 2, 1, { dimensionRows: 200_000 });
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer), ctx));
+    expect(rowsOf(chunks)).toHaveLength(31);
+  });
+
+  it('a sheet cut at its read cap reports a lower bound: «más de N filas»', async () => {
+    const { buffer } = buildWideXlsx(500, 2);
+    const error = await collect(
+      new XlsxWorkerExtractor().extract(input(buffer), { ...ctx, maxRows: 100 }),
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ImportRowLimitError);
+    expect((error as ImportRowLimitError).atLeast).toBe(true);
+    expect((error as Error).message).toMatch(/^Tu archivo tiene más de \d+ filas; el máximo por importación es 100$/);
+  });
+
   it('rejects a workbook with more than 20 sheets before parsing', async () => {
     const { buffer } = buildWideXlsx(1, 2, 21);
     const error = await collect(

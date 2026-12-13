@@ -11,6 +11,7 @@ import type {
 } from '../../contracts/import-target-handler.types';
 import type { RawTableChunk } from '../../contracts/imports-contract';
 import { readWholeSource } from './byte-source';
+import { isWorkbookMime } from './csv-stream.extractor';
 import type { ImportParseSemaphore } from './parse-semaphore';
 import {
   IMPORT_FINGERPRINT_MAX_ROWS,
@@ -56,8 +57,11 @@ export interface XlsxRunOptions {
 /**
  * Cheap count of a workbook (stage 0 verification, run still `uploaded`):
  * in the parse thread, rows are counted on the dense cells without building
- * row arrays, up to `sheetRowCap(IMPORT_SPLIT_MAX_ROWS)` per sheet (beyond
- * that `!fullref` gives the declared size and `truncated` is set). The C4
+ * row arrays, up to `sheetRowCap(IMPORT_SPLIT_MAX_ROWS)` per sheet. When the
+ * last row read still has a value, `truncated` is set and `rows` is a lower
+ * bound (the declared `<dimension>` is never trusted: it counts formatted
+ * empty cells). ZIP workbooks are checked against a lying header in the
+ * thread before SheetJS inflates them. The C4
  * fingerprint is computed in the SAME thread, never in the job's.
  */
 export async function countWorkbookRows(
@@ -120,14 +124,12 @@ export class XlsxWorkerExtractor implements TabularExtractor {
     private readonly options: XlsxRunOptions = {},
   ) {}
 
+  /** The detected mime decides; the extension only when the mime says nothing. */
   canHandle(src: ImportSourceMeta): boolean {
     if (src.format !== 'sheet') return false;
-    const ext = fileExtension(src.file_name);
-    return (
-      WORKBOOK_EXTENSIONS.includes(ext) ||
-      src.mime.includes('spreadsheet') ||
-      src.mime === 'application/vnd.ms-excel'
-    );
+    if (isWorkbookMime(src.mime)) return true;
+    if (src.mime.startsWith('text/') || src.mime === 'application/csv') return false;
+    return WORKBOOK_EXTENSIONS.includes(fileExtension(src.file_name));
   }
 
   async *extract(
