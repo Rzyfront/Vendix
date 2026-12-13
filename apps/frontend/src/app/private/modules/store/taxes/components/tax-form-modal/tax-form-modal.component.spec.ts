@@ -93,12 +93,12 @@ describe('TaxFormModalComponent — sin retenciones (A3)', () => {
     expect(component.isOpen()).withContext('el modal sigue abierto').toBeTrue();
   });
 
-  it('C3: muestra el aviso del ICA con enlace a Tarifas ICA', async () => {
+  it('C3: muestra el aviso del ICA con enlace a Tarifas de industria y comercio (ICA)', async () => {
     await setup(null);
     const notice = document.querySelector('[data-testid="ica-notice"]') as HTMLElement;
     expect(notice).withContext('aviso ICA visible').not.toBeNull();
     expect(notice.textContent!.replace(/\s+/g, ' ').trim()).toBe(
-      'El ICA no se cobra en el precio: lo paga el negocio. Consulta tu tarifa en Retenciones y declaraciones › Tarifas ICA',
+      'El ICA no se cobra en el precio: lo paga el negocio. Consulta tu tarifa en Retenciones y declaraciones › Tarifas de industria y comercio (ICA)',
     );
     const link = notice.querySelector('a') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/admin/accounting/taxes/ica');

@@ -157,7 +157,7 @@ interface TaxFormControls {
               target="_blank"
               rel="noopener"
               class="font-medium text-primary hover:underline"
-              >Retenciones y declaraciones › Tarifas ICA</a
+              >Retenciones y declaraciones › Tarifas de industria y comercio (ICA)</a
             ></span
           >
         </p>
