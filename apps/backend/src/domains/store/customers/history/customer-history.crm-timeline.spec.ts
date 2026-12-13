@@ -374,6 +374,20 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
       expect(done?.actor).toEqual(beto);
     });
 
+    it('the outcome note only travels on the completion, not on the creation', async () => {
+      const { service } = setup([], [completed]);
+      const result = await service.getCrmTimeline(CUSTOMER, {
+        types: ['task'],
+        limit: 20,
+        viewer: owner,
+      });
+      const created = result.data.find(
+        (item) => item.ref.id === 62 && item.event === 'created',
+      );
+      expect(created).toBeDefined();
+      expect(created).not.toHaveProperty('outcome_note');
+    });
+
     it('the follow-up says where it came from', async () => {
       const { service } = setup([], [completed, followUp]);
       const result = await service.getCrmTimeline(CUSTOMER, {

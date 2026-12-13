@@ -38,7 +38,7 @@ export interface CrmTimelineItem {
   /**
    * QUI-1221 · Tasks: `created` (at `created_at`) or `completed` (at
    * `completed_at`, with the outcome note); a follow-up names the task it
-   * came from.
+   * came from. `outcome_note` only travels on `completed`.
    */
   event?: 'created' | 'completed';
   outcome_note?: string | null;
@@ -455,7 +455,6 @@ export class CustomerHistoryService {
                 title: true,
                 status: true,
                 due_at: true,
-                outcome_note: true,
                 created_at: true,
                 assigned_user: { select: TIMELINE_PERSON },
                 created_by: { select: TIMELINE_PERSON },
@@ -478,7 +477,6 @@ export class CustomerHistoryService {
                 ref: { kind: 'task' as const, id: row.id },
                 actor: row.created_by,
                 event: 'created' as const,
-                outcome_note: row.outcome_note,
                 previous_task: row.previous_task,
                 due_at: row.due_at,
               })),
