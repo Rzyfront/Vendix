@@ -137,11 +137,16 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
   let service: any;
   let record: jest.Mock;
 
-  const tx = (persistedShippingCost = 0) => {
+  const tx = (
+    persistedShippingCost = 0,
+    persisted: Record<string, unknown> = {},
+  ) => {
     const order = {
       id: 41, order_number: 'POS-41', state: 'draft',
       subtotal_amount: 10000, tax_amount: 0,
       shipping_cost: persistedShippingCost,
+      shipping_rate_id: null, shipping_address_id: null, customer_id: null,
+      ...persisted,
     };
     return {
       orders: {
@@ -168,6 +173,9 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
         findFirst: jest.fn().mockResolvedValue({
           id: 9, shipping_method_id: 5, type: 'flat', base_cost: 15000,
         }),
+      },
+      addresses: {
+        findFirst: jest.fn().mockResolvedValue({ country_code: 'CO', city: 'Bogotá' }),
       },
     };
   };
@@ -197,6 +205,8 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
       chargeForRate: jest.fn(),
     };
     jest.spyOn(service, 'orderHasSerializedItems').mockResolvedValue(false);
+    // Borrador nuevo: el número de orden no es lo que se prueba.
+    jest.spyOn(service, 'generateOrderNumber').mockResolvedValue('POS-99');
     jest.spyOn(service, 'buildPosOrderItem').mockResolvedValue({
       product_name: 'Artículo', quantity: 1, total_price: 10000, tax_amount_item: 0,
     });
@@ -263,7 +273,7 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
     });
 
     it('cajero cobrando un borrador con el envío ya guardado: no se rechaza', async () => {
-      const client = tx(9000);
+      const client = tx(9000, { shipping_rate_id: 9 });
       await service.createOrUpdateOrderFromPos(client, withRate(9000), cashier);
       expect(charged(client)).toBe(9000);
     });
@@ -342,5 +352,165 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
       ).rejects.toMatchObject(MISMATCH);
       expect(client.orders.update).not.toHaveBeenCalled();
     });
+  });
+
+  /**
+   * r3 — Como dueño en el POS, quiero que un cajero sin permiso no cobre un
+   * envío inventado eligiendo una tarifa que el servidor no puede recalcular
+   * (por peso, por precio, por distancia o de transportadora sin dirección).
+   */
+  describe('tarifa no flat que el servidor no puede recotizar', () => {
+    const NO_QUOTE = {
+      errorCode: ErrorCodes.PAY_VALIDATE_001.code,
+      message: expect.stringContaining('No se pudo calcular el envío de esta tarifa'),
+    };
+    const calculatedRate = (client: ReturnType<typeof tx>) => {
+      client.shipping_rates.findFirst.mockResolvedValue({
+        id: 9, shipping_method_id: 5, type: 'weight_based', base_cost: 0,
+      });
+      return client;
+    };
+    const noAddress = (shipping_cost: number) =>
+      dto({ shipping_rate_id: 9, shipping_cost });
+
+    beforeEach(() => {
+      service.shippingCalculatorService.quoteRateGross.mockResolvedValue(null);
+    });
+
+    it('cajero sin permiso, $12.000 sin dirección: rechaza con mensaje claro', async () => {
+      const client = calculatedRate(tx());
+      await expect(
+        service.createOrUpdateOrderFromPos(client, noAddress(12000), cashier),
+      ).rejects.toMatchObject(NO_QUOTE);
+      expect(client.orders.update).not.toHaveBeenCalled();
+    });
+
+    it('cajero sin permiso, $50 (fuera del margen): rechaza', async () => {
+      await expect(
+        service.createOrUpdateOrderFromPos(calculatedRate(tx()), noAddress(50), cashier),
+      ).rejects.toMatchObject(NO_QUOTE);
+    });
+
+    it('cajero sin permiso, $49 (dentro del margen): cobra $0', async () => {
+      const client = calculatedRate(tx());
+      await service.createOrUpdateOrderFromPos(client, noAddress(49), cashier);
+      expect(charged(client)).toBe(0);
+    });
+
+    it('admin con permiso, $12.000: cobra lo enviado', async () => {
+      const client = calculatedRate(tx());
+      await service.createOrUpdateOrderFromPos(client, noAddress(12000), admin);
+      expect(charged(client)).toBe(12000);
+    });
+
+    it('admin con permiso, $30 (dentro del margen): cobra lo enviado', async () => {
+      const client = calculatedRate(tx());
+      await service.createOrUpdateOrderFromPos(client, noAddress(30), admin);
+      expect(charged(client)).toBe(30);
+    });
+
+    it('cajero sin permiso no puede guardar un borrador nuevo con ese costo inventado', async () => {
+      const client = calculatedRate(tx());
+      await expect(
+        service.createOrUpdateOrderFromPos(
+          client,
+          dto({
+            order_id: undefined, is_draft: true, requires_payment: false,
+            shipping_rate_id: 9, shipping_cost: 12000,
+          }),
+          cashier,
+        ),
+      ).rejects.toMatchObject(NO_QUOTE);
+      expect(client.orders.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('borrador nuevo guardado por un cajero sin permiso', () => {
+    it('con tarifa flat y un costo inventado: rechaza y no guarda', async () => {
+      const client = tx();
+      await expect(
+        service.createOrUpdateOrderFromPos(
+          client,
+          dto({
+            order_id: undefined, is_draft: true, requires_payment: false,
+            shipping_rate_id: 9, shipping_cost: 40000,
+            shipping_address_snapshot: { country_code: 'CO', city: 'Bogotá' },
+          }),
+          cashier,
+        ),
+      ).rejects.toMatchObject(MISMATCH);
+      expect(client.orders.create).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * r3 — la exención de «envío ya guardado» solo vale si el cobro conserva la
+   * tarifa, la dirección y el cliente de la orden adoptada.
+   */
+  describe('exención del borrador adoptado', () => {
+    const saved = { shipping_rate_id: 9, shipping_address_id: 70, customer_id: 20 };
+    const adopted = (overrides: Record<string, unknown> = {}) => dto({
+      shipping_rate_id: 9, shipping_cost: 9000,
+      shipping_address_id: 70, customer_id: 20, ...overrides,
+    });
+
+    it('misma tarifa, dirección y cliente: cobra el envío guardado', async () => {
+      const client = tx(9000, saved);
+      await service.createOrUpdateOrderFromPos(client, adopted(), cashier);
+      expect(charged(client)).toBe(9000);
+    });
+
+    it('cambió la tarifa: aplica la regla normal y rechaza', async () => {
+      await expect(
+        service.createOrUpdateOrderFromPos(
+          tx(9000, saved), adopted({ shipping_rate_id: 10 }), cashier,
+        ),
+      ).rejects.toMatchObject(MISMATCH);
+    });
+
+    it('cambió la dirección: aplica la regla normal y rechaza', async () => {
+      await expect(
+        service.createOrUpdateOrderFromPos(
+          tx(9000, saved), adopted({ shipping_address_id: 71 }), cashier,
+        ),
+      ).rejects.toMatchObject(MISMATCH);
+    });
+
+    it('cambió el cliente: aplica la regla normal y rechaza', async () => {
+      await expect(
+        service.createOrUpdateOrderFromPos(
+          tx(9000, saved), adopted({ customer_id: 21 }), cashier,
+        ),
+      ).rejects.toMatchObject(MISMATCH);
+    });
+  });
+});
+
+/**
+ * r3 — Como cajero en el POS, quiero saber si el servidor cobró un envío
+ * distinto al que mandé (ajuste dentro del margen de $49), para cuadrar el
+ * total y el vuelto.
+ */
+describe('PaymentsService — shipping_cost_adjusted en la respuesta del cobro', () => {
+  const service: any = Object.create(PaymentsService.prototype);
+
+  it('envío cobrado distinto del enviado: devuelve { sent, charged }', () => {
+    expect(
+      service.posShippingCostAdjustment({ shipping_cost: 8549 }, { shipping_cost: '8500.00' }),
+    ).toEqual({ sent: 8549, charged: 8500 });
+  });
+
+  it('envío igual al enviado: null', () => {
+    expect(
+      service.posShippingCostAdjustment({ shipping_cost: 8500 }, { shipping_cost: 8500 }),
+    ).toBeNull();
+  });
+
+  it('cobro de mesa: null', () => {
+    expect(
+      service.posShippingCostAdjustment(
+        { shipping_cost: 100, table_session_id: 4 }, { shipping_cost: 0 },
+      ),
+    ).toBeNull();
   });
 });

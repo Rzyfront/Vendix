@@ -3377,11 +3377,18 @@ export class PaymentsService {
           );
         }
 
+        const draftShippingAdjusted = this.posShippingCostAdjustment(
+          createPosPaymentDto,
+          result.order,
+        );
         return {
           success: true,
           order: result.order,
           message: 'Draft saved successfully',
           _isDraft: true,
+          ...(draftShippingAdjusted
+            ? { shipping_cost_adjusted: draftShippingAdjusted }
+            : {}),
         };
       }
 
@@ -3464,6 +3471,16 @@ export class PaymentsService {
 
       // Interno del fan-out post-commit (2a): no es parte del contrato HTTP.
       delete (result as any)._leg_payments;
+
+      // r3 — dentro del margen se cobró el envío calculado y no el enviado:
+      // la respuesta lo dice para que la caja pueda avisarlo.
+      const shippingAdjusted = this.posShippingCostAdjustment(
+        createPosPaymentDto,
+        result?.order,
+      );
+      if (shippingAdjusted) {
+        (result as any).shipping_cost_adjusted = shippingAdjusted;
+      }
 
       return result;
   }
@@ -3811,10 +3828,15 @@ export class PaymentsService {
    * - sin permiso y a ≤ `MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE` del
    *   calculado ⇒ el calculado (redondeo);
    * - sin permiso y más lejos ⇒ rechaza el cobro.
+   *
+   * r3 — `calculated = null`: la tarifa no es `flat` y el servidor no la
+   * puede recotizar (sin dirección con país, fuera de las opciones,
+   * `carrier_calculated`). Sin permiso cuenta como $0 calculado: dentro del
+   * margen se cobra $0 y más lejos se rechaza con un mensaje que lo explica.
    */
   private resolveUnauthorizedShippingCost(
     sent: number,
-    calculated: number,
+    calculated: number | null,
     guard: PosShippingPriceGuard,
   ): number {
     if (guard.can_override_price) return sent;
@@ -3824,7 +3846,19 @@ export class PaymentsService {
     ) {
       return sent;
     }
-    const diff = Math.abs(this.roundMoney(sent - calculated));
+    const diff = Math.abs(this.roundMoney(sent - (calculated ?? 0)));
+    if (diff > MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE && calculated == null) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_VALIDATE_001,
+        `No se pudo calcular el envío de esta tarifa para la dirección, así que no se puede cobrar ${sent}. ` +
+          'Revisa la dirección de entrega o pide a un usuario con permiso que ponga el precio a mano.',
+        {
+          expected_shipping_cost: null,
+          client_shipping_cost: sent,
+          max_allowed_diff: MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE,
+        },
+      );
+    }
     if (diff > MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE) {
       throw new VendixHttpException(
         ErrorCodes.PAY_VALIDATE_001,
@@ -3837,7 +3871,48 @@ export class PaymentsService {
         },
       );
     }
-    return calculated;
+    return calculated ?? 0;
+  }
+
+  /**
+   * Hotfix pos-direccion-cliente (r3) — `{ sent, charged }` cuando el envío
+   * guardado en la orden no es el `shipping_cost` que mandó la caja (ajuste
+   * al calculado dentro del margen); `null` si coinciden o no aplica (mesa).
+   */
+  private posShippingCostAdjustment(
+    dto: CreatePosPaymentDto,
+    order: { shipping_cost?: unknown } | null | undefined,
+  ): { sent: number; charged: number } | null {
+    if (dto.table_id != null || dto.table_session_id != null) return null;
+    if (dto.shipping_cost == null || order?.shipping_cost == null) return null;
+    const sent = this.roundMoney(Number(dto.shipping_cost));
+    const charged = this.roundMoney(Number(order.shipping_cost));
+    if (!Number.isFinite(sent) || !Number.isFinite(charged)) return null;
+    return differsByAtLeastCents(sent, charged, 1) ? { sent, charged } : null;
+  }
+
+  /**
+   * Hotfix pos-direccion-cliente (r3) — el cobro conserva la tarifa, la
+   * dirección de envío y el cliente que tenía guardados la orden adoptada.
+   */
+  private samePosShippingContext(
+    dto: Pick<
+      CreatePosPaymentDto,
+      'shipping_rate_id' | 'shipping_address_id' | 'customer_id'
+    >,
+    order: {
+      shipping_rate_id?: number | null;
+      shipping_address_id?: number | null;
+      customer_id?: number | null;
+    },
+  ): boolean {
+    const id = (value: unknown): number | null =>
+      value == null ? null : Number(value);
+    return (
+      id(dto.shipping_rate_id) === id(order.shipping_rate_id) &&
+      id(dto.shipping_address_id) === id(order.shipping_address_id) &&
+      id(dto.customer_id) === id(order.customer_id)
+    );
   }
 
   /**
@@ -6845,15 +6920,24 @@ export class PaymentsService {
     // r2 — costo distinto del recalculado sin `manual_shipping_price`: sin
     // el permiso, más del margen rechaza y dentro del margen cobra el
     // calculado (deja de ser costo manual).
+    // r3 — sin costo esperado (tarifa calculada que no recotiza) cualquier
+    // costo > 0 es un precio puesto a mano: misma regla, con $0 calculado.
     const charged_cost =
-      expected_cost != null &&
-      differsByAtLeastCents(shipping_cost, expected_cost, 1)
-        ? this.resolveUnauthorizedShippingCost(
-            shipping_cost,
-            expected_cost,
-            price_guard,
-          )
-        : shipping_cost;
+      expected_cost == null
+        ? shipping_cost > 0
+          ? this.resolveUnauthorizedShippingCost(
+              shipping_cost,
+              null,
+              price_guard,
+            )
+          : shipping_cost
+        : differsByAtLeastCents(shipping_cost, expected_cost, 1)
+          ? this.resolveUnauthorizedShippingCost(
+              shipping_cost,
+              expected_cost,
+              price_guard,
+            )
+          : shipping_cost;
     const isManualCost =
       expected_cost == null ||
       differsByAtLeastCents(charged_cost, expected_cost, 1);
@@ -7217,6 +7301,8 @@ export class PaymentsService {
             service_session_id: true, currency: true,
             shipping_address_id: true,
             shipping_cost: true,
+            shipping_rate_id: true,
+            customer_id: true,
             active_financial_split_id: true,
             stores: { select: { organization_id: true } },
           },
@@ -7516,9 +7602,13 @@ export class PaymentsService {
               user,
               SHIPPING_PRICE_OVERRIDE_PERMISSION,
             ),
-            persisted_cost: existingOrder
-              ? this.roundMoney(Number(existingOrder.shipping_cost ?? 0))
-              : null,
+            // r3 — la exención del envío ya guardado solo vale si la tarifa,
+            // la dirección y el cliente siguen siendo los de esa orden.
+            persisted_cost:
+              existingOrder &&
+              this.samePosShippingContext(dto, existingOrder)
+                ? this.roundMoney(Number(existingOrder.shipping_cost ?? 0))
+                : null,
           },
         );
         const shippingCost = shippingTax.gross_cost;
