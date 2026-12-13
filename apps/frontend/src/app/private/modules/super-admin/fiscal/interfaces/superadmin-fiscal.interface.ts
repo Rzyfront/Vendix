@@ -181,6 +181,11 @@ export interface AccountMapping {
   plan_account_name?: string | null;
   effective_account_code?: string | null;
   effective_account_name?: string | null;
+  /** Id of the account the engine really uses (differs from `account_id` in `equivalent` rows). */
+  effective_account_id?: number | null;
+  /** Human label of the concept (preferred over the technical `mapping_key`). */
+  concept_label?: string;
+  account_name?: string | null;
   reason_text?: string | null;
   /** PUC classes the account picker may offer for this key (empty = any). */
   allowed_prefixes?: string[];

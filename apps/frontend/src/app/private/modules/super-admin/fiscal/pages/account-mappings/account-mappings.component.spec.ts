@@ -67,12 +67,12 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     expect(col?.badgeConfig?.colorFn?.('x', { status_tone: 'error' })).toBe('var(--color-error)');
   });
 
-  it('«Volver a las cuentas del sistema» confirma y recarga la lista del servidor', async () => {
+  it('«Volver a la cuenta del sistema» confirma y recarga la lista del servidor', async () => {
     const { component, api, dialog } = setup();
     component.openModal(list[1]);
     await component.onReset();
     expect(dialog.confirm).toHaveBeenCalledOnceWith(
-      jasmine.objectContaining({ title: 'Volver a las cuentas del sistema' }),
+      jasmine.objectContaining({ title: 'Volver a la cuenta del sistema' }),
     );
     expect(api.resetMappingOverride).toHaveBeenCalledOnceWith('saas_refund.revenue');
     // Initial load + reload after resetting: the state is never assumed.
@@ -81,7 +81,7 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
 
   /**
    * r3 H9 — Como superadmin, en una clave de plataforma que tiene cuenta
-   * guardada veo «Volver a las cuentas del sistema»; en una que ya usa la del
+   * guardada veo «Volver a la cuenta del sistema»; en una que ya usa la del
    * sistema no aparece. El backend no devuelve `override_*`: se decide por
    * `source`, el campo que sí llega.
    */
@@ -150,5 +150,63 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     list.pop();
     expect(rows.find((r) => r.mapping_key === 'saas_x.expense')?.description).toBe('Embargos');
     expect(rows.find((r) => r.mapping_key === 'saas_refund.revenue')?.description).toBe('Devoluciones en ventas');
+  });
+
+  describe('L42-L45', () => {
+    const base = { source: 'default' as const, origin: 'system' as const };
+    const eq: AccountMapping = { ...base, id: 'e', mapping_key: 'k.eq', account_code: '519999', account_id: 3, account_status: 'equivalent', effective_account_id: 30, effective_account_code: '519998', effective_account_name: 'Deudas de dudoso recaudo' };
+    const mm: AccountMapping = { ...base, id: 'm', mapping_key: 'k.mm', account_code: '233525', account_id: 5, account_status: 'meaning_mismatch', effective_account_id: 50 };
+    const ms: AccountMapping = { ...base, id: 's', mapping_key: 'k.ms', account_code: '1110', account_id: 6, account_status: 'missing' };
+
+    it('L42 equivalent: precarga la cuenta efectiva y Guardar está deshabilitado hasta cambiarla', () => {
+      const { component } = setup();
+      component.openModal(eq);
+      expect(component.form.controls.account_id.value).toBe(30);
+      expect(component.saveDisabled()).toBeTrue();
+      component.form.controls.account_id.setValue(31);
+      expect(component.saveDisabled()).toBeFalse();
+    });
+
+    it('L42 meaning_mismatch y missing: no precargan nada', () => {
+      const { component } = setup();
+      component.openModal(mm);
+      expect(component.form.controls.account_id.value).toBeNull();
+      expect(component.saveDisabled()).toBeTrue();
+      component.openModal(ms);
+      expect(component.form.controls.account_id.value).toBeNull();
+      component.form.controls.account_id.setValue(7);
+      expect(component.saveDisabled()).toBeFalse();
+    });
+
+    it('L42: la columna muestra la cuenta efectiva y su nombre del plan', () => {
+      const { component } = setup();
+      component['mappings'].set([eq]);
+      const row = component.rows()[0] as unknown as Record<string, string>;
+      expect(row['shown_account_code']).toBe('519998');
+      expect(row['description']).toBe('Deudas de dudoso recaudo');
+      expect(component.columns.some((c) => c.key === 'shown_account_code')).toBeTrue();
+    });
+
+    it('L43: concepto, subtítulo y toast usan concept_label y caen a mapping_key', () => {
+      const { component, api } = setup();
+      const toast = TestBed.inject(ToastService) as unknown as { success: jasmine.Spy };
+      component['mappings'].set([{ ...ms, concept_label: 'Ingreso por suscripción' }, eq]);
+      const rows = component.rows() as unknown as Record<string, string>[];
+      expect(rows[0]['concept_label']).toBe('Ingreso por suscripción');
+      expect(rows[1]['concept_label']).toBe('k.eq');
+      expect(component.columns[0].key).toBe('concept_label');
+      component.openModal({ ...ms, concept_label: 'Ingreso por suscripción' });
+      expect(component.overrideSubtitle()).toBe('Concepto: Ingreso por suscripción');
+      component.form.controls.account_id.setValue(7);
+      component.onSubmit();
+      expect(api.setMappingOverride).toHaveBeenCalledWith('k.ms', 7);
+      expect(toast.success).toHaveBeenCalledWith('Cuenta guardada para «Ingreso por suscripción».');
+    });
+
+    it('L45: el badge de origen usa tokens del tema, sin hex', () => {
+      const { component } = setup();
+      const map = component.columns.find((c) => c.key === 'source')?.badgeConfig?.colorMap as Record<string, string>;
+      expect(Object.values(map).every((v) => v.startsWith('var(--color-'))).toBeTrue();
+    });
   });
 });
