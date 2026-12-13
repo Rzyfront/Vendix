@@ -3,7 +3,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import {
-  CompleteCrmTaskMove,
+  CompleteCrmTaskBody,
   CrmBoard,
   CrmBoardQuery,
   CrmNote,
@@ -289,12 +289,14 @@ export class CrmService {
   }
 
   /**
-   * Marks the task done. `move` (only for a task that moves nothing by
-   * itself) also moves that open opportunity of its customer to that stage.
+   * Marks the task done. `opportunity_id` + `move_to_stage_id` (only for a
+   * task that moves nothing by itself) also move that open opportunity of its
+   * customer to that stage; `outcome_note` and `next_task` are saved in the
+   * same step (all or nothing).
    */
-  completeTask(id: number, move?: CompleteCrmTaskMove): Observable<CrmTask> {
+  completeTask(id: number, body?: CompleteCrmTaskBody): Observable<CrmTask> {
     return this.http
-      .post<ApiResponse<CrmTask>>(`${this.base}/crm/tasks/${id}/complete`, move ?? {})
+      .post<ApiResponse<CrmTask>>(`${this.base}/crm/tasks/${id}/complete`, body ?? {})
       .pipe(map((r) => r.data));
   }
 

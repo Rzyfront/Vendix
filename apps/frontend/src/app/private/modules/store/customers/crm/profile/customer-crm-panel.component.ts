@@ -60,6 +60,7 @@ import {
   supportLine,
   taskCompletedMessage,
   taskMoveLine,
+  timelineStatusLabel,
 } from '../shared/crm.utils';
 import { CrmAutomaticBadgeComponent } from '../shared/crm-automatic-badge.component';
 import { CrmTagsManagerModalComponent } from '../shared/crm-tags-manager-modal.component';
@@ -342,6 +343,12 @@ const EMAIL_STATUS_CHIP =
                           }
                           @if (isSupporter(task)) {
                             <app-badge variant="info" size="xs">Apoyo</app-badge>
+                          }
+                          @if (task.previous_task; as previous) {
+                            <span class="inline-flex items-center gap-1">
+                              <app-icon name="git-branch" [size]="12"></app-icon>
+                              Viene de «{{ previous.title }}»
+                            </span>
                           }
                           @if (task.is_overdue) {
                             <app-badge variant="error" size="xs">Vencida</app-badge>
@@ -748,14 +755,17 @@ const EMAIL_STATUS_CHIP =
                     <span class="text-xs text-text-secondary">{{ dateTime(item.at) }}</span>
                   </div>
                   <div class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-text-secondary">
-                    @if (item.status) {
-                      <app-badge variant="neutral" size="xs">{{ item.status }}</app-badge>
+                    @if (timelineStatus(item); as label) {
+                      <app-badge variant="neutral" size="xs">{{ label }}</app-badge>
                     }
                     @if (item.amount !== null) {
                       <span class="font-bold">{{ +item.amount | currency }}</span>
                     }
                     @if (item.actor) {
                       <span>· {{ name(item.actor) }}</span>
+                    }
+                    @if (item.due_at) {
+                      <span>· Vence {{ storeDateTime(item.due_at) }}</span>
                     }
                   </div>
                   @if (item.summary) {
@@ -1008,6 +1018,10 @@ export class CustomerCrmPanelComponent {
 
   protected readonly name = personName;
   protected readonly dateTime = formatDateTime;
+  protected readonly timelineStatus = timelineStatusLabel;
+  /** Store time zone (QUI-1221: due date of a task in the activity). */
+  protected readonly storeDateTime = (value: string) =>
+    formatStoreDateTime(value, this.settings.timezone());
   protected readonly moveLine = taskMoveLine;
   protected readonly supportLine = supportLine;
   protected readonly subject = emailSubjectLabel;
