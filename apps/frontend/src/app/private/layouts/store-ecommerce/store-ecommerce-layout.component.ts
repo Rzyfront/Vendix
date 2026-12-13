@@ -653,7 +653,7 @@ export class StoreEcommerceLayoutComponent {
   onCartLeave(): void {
     if (!this.canHover()) return;
     // Zoneless: setTimeout valido para debounce real (300ms evita parpadeo del dropdown).
-    // La mutacion del signal show_cart_dropdown dispara CD automaticamente.
+    // La mutacion del signal show_cart_dropdown dispara CD automáticamente.
     this.close_timer = setTimeout(() => {
       this.show_cart_dropdown.set(false);
     }, 300);

@@ -554,3 +554,40 @@ describe('AccountMappingsComponent — r13 H8/H9/H13/H2', () => {
     expect(c.mapping_groups().reduce((n, g) => n + g.problems, 0)).toBe(1);
   });
 });
+
+describe('AccountMappingsComponent — r11 H16 template real (allowedPrefixes y clearable)', () => {
+  const rows: AccountMapping[] = [
+    { mapping_key: 'invoice.validated.revenue', account_code: '413505', account_id: 1, description: 'Ventas', source: 'store', account_status: 'ok' },
+  ];
+
+  it('el template real pasa allowedPrefixes del catálogo y clearable=false al selector', async () => {
+    const store = {
+      select: jasmine.createSpy('select').and.callFake((selector: unknown) =>
+        selector === selectAccountMappings ? of(rows) : of(false),
+      ),
+      dispatch: jasmine.createSpy('dispatch'),
+    };
+    await TestBed.configureTestingModule({
+      imports: [AccountMappingsComponent],
+      providers: [
+        { provide: Store, useValue: store },
+        {
+          provide: HttpClient,
+          useValue: {
+            get: () => of({ data: [{ key: 'invoice.validated.revenue', label: 'Factura validada · Ingresos', description: 'Ventas', allowed_prefixes: ['4'] }] }),
+          },
+        },
+        { provide: TenantFacade, useValue: { currentEnvironment: signal(null) } },
+        { provide: AuthFacade, useValue: { fiscalScope: signal('STORE') } },
+        { provide: ToastService, useValue: { error: jasmine.createSpy('error'), success: jasmine.createSpy('success') } },
+      ],
+    }).overrideComponent(AccountMappingsComponent, {
+      set: { imports: [FormsModule, NgClass, CardStub, ButtonStub, IconStub, EmptyStateStub, AccountSelectStub, MappingFinderBarStub] },
+    }).compileComponents();
+    const fixture = TestBed.createComponent(AccountMappingsComponent);
+    fixture.detectChanges();
+    const select = fixture.debugElement.query(By.directive(AccountSelectStub)).componentInstance as AccountSelectStub;
+    expect(select.allowedPrefixes()).toEqual(['4']);
+    expect(select.clearable()).toBeFalse();
+  });
+});

@@ -310,6 +310,22 @@ describe('accounting-finder · mapeos', () => {
     expect(mappingMatches(row, { search: 'nómina' }, texts)).toBeFalse();
   });
 
+  it('r15 H8: busca por lo que muestra la fila y filtra la clase por el código mostrado', () => {
+    const eq = {
+      mapping_key: 'k',
+      account_code: '510569',
+      account_status: 'equivalent' as const,
+      effective_account_code: '237006',
+      effective_account_name: 'Aportes a EPS',
+      plan_account_name: 'Salud por pagar',
+    };
+    for (const search of ['237006', 'aportes a eps', 'salud por pagar']) {
+      expect(mappingMatches(eq, { search }, texts)).withContext(search).toBeTrue();
+    }
+    expect(mappingMatches(eq, { class_code: '2' }, texts)).toBeTrue();
+    expect(mappingMatches(eq, { class_code: '5' }, texts)).toBeFalse();
+  });
+
   it('combina flujo, estado y clase PUC', () => {
     expect(mappingMatches(row, { group: 'invoicing', state: 'ok', class_code: '4' }, texts)).toBeTrue();
     expect(mappingMatches(row, { group: 'payroll' }, texts)).toBeFalse();
@@ -372,8 +388,12 @@ describe('suspenseNoticeText (r2 H6)', () => {
     );
   });
 
-  it('sin plan de cuentas (ninguna fila con cuenta) o sin bloqueos no hay aviso', () => {
-    expect(suspenseNoticeText([blocked(null), blocked(null, 'c')])).toBeNull();
+  it('r15 H10: un plan de otra numeración con todas las filas missing muestra el aviso', () => {
+    const text = suspenseNoticeText([blocked(null), blocked(null, 'c')]);
+    expect(text).toContain('2 conceptos');
+  });
+
+  it('sin bloqueos no hay aviso', () => {
     expect(suspenseNoticeText([ok])).toBeNull();
     expect(suspenseNoticeText([])).toBeNull();
   });

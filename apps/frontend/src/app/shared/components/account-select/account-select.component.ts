@@ -273,8 +273,8 @@ export interface InheritedAccountHint {
                 class="px-3 py-2 text-xs text-[var(--color-text-secondary)] border-t border-border"
               >
                 Solo se listan subcuentas que aceptan movimientos. Las cuentas de
-                agrupación, como 5195, solo suman a sus subcuentas y no reciben
-                asientos.
+                agrupación@if (groupingExample(); as example) {, como {{ example }},}
+                solo suman a sus subcuentas y no reciben asientos.
               </p>
             }
 
@@ -374,6 +374,15 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
    * an account that saving would reject.
    */
   readonly allowedPrefixes = input<readonly string[]>([]);
+
+  /**
+   * Example of a grouping account for the footer, taken from the allowed
+   * prefixes (first 4-digit one, the PUC grouping level). None = no example.
+   */
+  readonly groupingExample = computed(
+    () =>
+      this.allowedPrefixes().find((p) => /^\d{4}$/.test(p.trim()))?.trim() ?? null,
+  );
 
   // Signal UI state (zoneless-safe: every field the template reads is a signal)
   readonly query = signal<string>('');

@@ -282,17 +282,13 @@ export function suspenseDestinationText(rows: readonly MappingLike[]): string {
  * the engine does with the blocking concepts (same rule as
  * `suspenseConsequence`): they post to the suspense account, or, when the plan
  * has no place for it, they wait in the pending tray. Null (no notice) when
- * nothing blocks, or when no row has an account in the plan at all: there is
- * no chart of accounts yet and the setup notice already covers it.
+ * nothing blocks. r15 H10: a plan with another numbering (no row resolves to an
+ * account) still shows it: everything goes to the suspense account.
  */
 export function suspenseNoticeText(
   rows: readonly MappingLike[],
   options: MappingStatusOptions = {},
 ): string | null {
-  const has_plan = rows.some(
-    (r) => r.account_id != null || !!r.plan_account_name || !!r.effective_account_code,
-  );
-  if (!has_plan) return null;
   // r14 H12: a member that follows its canonical key inherits its red; only the
   // canonical row counts (same figure as the wizard).
   const blocking = rows.filter(
@@ -497,12 +493,26 @@ export function mappingMatches(
   if (criteria.state && mappingRowState(row) !== criteria.state) return false;
   // r14 H12: the problem filters list what the counts count (canonical rows).
   if (criteria.state && criteria.state !== 'ok' && !countsAsProblem(row)) return false;
-  if (criteria.class_code && pucClassOf(row.account_code) !== criteria.class_code) return false;
+  // r15 H8: the class filters by the code the row shows (the equivalent's, when used).
+  const shown_code =
+    row.account_status === 'equivalent' && row.effective_account_code
+      ? row.effective_account_code
+      : row.account_code;
+  if (criteria.class_code && pucClassOf(shown_code) !== criteria.class_code) return false;
   const search = normalizeText(criteria.search);
   if (!search) return true;
-  return [texts.concept, texts.group_label, row.account_code, row.description].some((value) =>
-    normalizeText(value).includes(search),
-  );
+  // r15 H8: also search what the row shows (effective account and plan name).
+  return [
+    texts.concept,
+    texts.group_label,
+    row.account_code,
+    row.description,
+    shown_code,
+    row.effective_account_code,
+    row.effective_account_name,
+    row.plan_account_name,
+    row.account_name,
+  ].some((value) => normalizeText(value).includes(search));
 }
 
 // ── Session memory ───────────────────────────────────────────────────

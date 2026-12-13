@@ -87,14 +87,21 @@ export class MappingsSuspenseNoticeComponent {
   /** r14 H8: with `fiscal_scope=ORGANIZATION` the store only consults the mappings. */
   readonly read_only = computed(() => this.authFacade.fiscalScope() === 'ORGANIZATION');
 
+  /** r11 H16: without `account_mappings:read` the screen cannot load them, so no notice. */
+  private readonly can_read = computed(() =>
+    this.authFacade.hasPermission('store:accounting:account_mappings:read'),
+  );
+
   readonly text = computed(() =>
-    suspenseNoticeText(this.mappings(), { readOnly: this.read_only() }),
+    this.can_read()
+      ? suspenseNoticeText(this.mappings(), { readOnly: this.read_only() })
+      : null,
   );
 
   constructor() {
     // r7 H19: load only when the store has no mappings yet. Reloading on every
     // mount could answer late and wipe the unsaved edits of the Mapeos screen.
-    if (this.mappings().length === 0) {
+    if (this.can_read() && this.mappings().length === 0) {
       this.store.dispatch(loadAccountMappings({}));
     }
   }
