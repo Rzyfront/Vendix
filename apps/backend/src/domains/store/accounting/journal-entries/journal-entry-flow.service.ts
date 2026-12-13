@@ -220,6 +220,177 @@ export async function voidEntryWithReversal(
   return { voided_entry, reversal_entry };
 }
 
+/** What `resolveVoidPlacement` reads of the entry being voided. */
+export interface VoidPlacementEntry {
+  entry_number: string;
+  entry_date: Date;
+  accounting_entity_id: number | null;
+  total_debit: unknown;
+  fiscal_period: { name: string; status: string };
+}
+
+/** Where a reversal is booked when the original's month is not open. */
+export interface VoidPlacement {
+  fiscal_period_id: number;
+  entry_date: Date;
+  description_suffix: string;
+}
+
+/**
+ * Client `resolveVoidPlacement` reads with: the scoped service or a caller's
+ * transaction. Both reads filter by `accounting_entity_id` (unique id), so
+ * they are unambiguous without the store scope.
+ */
+export interface VoidPlacementReader {
+  tax_declaration_drafts: { findFirst(args: any): Promise<any> };
+  fiscal_periods: { findFirst(args: any): Promise<any> };
+}
+
+/** Why a void of a closed month needs the accountant (ACC_CONFLICT_001). */
+export type VoidPlacementBlockReason =
+  | 'closed_period_other_year'
+  | 'declaration_presented'
+  | 'no_open_period';
+
+/**
+ * P-FQ6.2 B (Q39 · DT-77): voiding an entry of a closed month never changes
+ * that month. The reversal is booked in the open period of today only when
+ * the entry is of the current year and no declaration covering its date was
+ * presented; otherwise the void stops with «Requiere decisión del contador»
+ * and the impact in view. Open month: the reversal stays in the same period.
+ */
+export async function resolveVoidPlacement(
+  entry: VoidPlacementEntry,
+  db: VoidPlacementReader,
+): Promise<VoidPlacement | null> {
+  const period = entry.fiscal_period;
+  if (period.status === 'open') return null;
+
+  const now = new Date();
+  const entry_year = new Date(entry.entry_date).getUTCFullYear();
+  const amount = Number(entry.total_debit);
+  const impact = {
+    entry_number: entry.entry_number,
+    closed_period: period.name,
+    amount,
+  };
+
+  if (entry_year !== now.getUTCFullYear()) {
+    throw new VendixHttpException(
+      ErrorCodes.ACC_CONFLICT_001,
+      `Requiere decisión del contador: el asiento ${entry.entry_number} es de ${period.name}, ` +
+        `un mes cerrado de ${entry_year}. Anularlo cambiaría los estados financieros de ese año ` +
+        `por ${formatMoney(amount)}. Registra el ajuste con un asiento manual en el periodo abierto.`,
+      { reason: 'closed_period_other_year', ...impact },
+    );
+  }
+
+  const declaration = entry.accounting_entity_id
+    ? await db.tax_declaration_drafts.findFirst({
+        where: {
+          accounting_entity_id: entry.accounting_entity_id,
+          status: { in: ['submitted', 'accepted', 'paid'] },
+          period_start: { lte: entry.entry_date },
+          period_end: { gte: startOfUtcDay(entry.entry_date) },
+        },
+        select: {
+          declaration_type: true,
+          period_start: true,
+          period_end: true,
+        },
+      })
+    : null;
+  if (declaration) {
+    const label =
+      DECLARATION_LABELS[declaration.declaration_type] ??
+      declaration.declaration_type;
+    const range = `${formatDay(declaration.period_start)} al ${formatDay(declaration.period_end)}`;
+    throw new VendixHttpException(
+      ErrorCodes.ACC_CONFLICT_001,
+      `Requiere decisión del contador: el asiento ${entry.entry_number} es de ${period.name}, ` +
+        `un mes cerrado, y la declaración de ${label} del ${range} ya se presentó. ` +
+        `Anularlo cambiaría cifras ya declaradas por ${formatMoney(amount)}. ` +
+        `Registra el ajuste con un asiento manual en el periodo abierto o corrige la declaración.`,
+      {
+        reason: 'declaration_presented',
+        declaration: `${label} del ${range}`,
+        ...impact,
+      },
+    );
+  }
+
+  const open_period = entry.accounting_entity_id
+    ? await db.fiscal_periods.findFirst({
+        where: {
+          accounting_entity_id: entry.accounting_entity_id,
+          status: 'open',
+          start_date: { lte: now },
+          end_date: { gte: startOfUtcDay(now) },
+        },
+        select: { id: true, name: true },
+      })
+    : null;
+  if (!open_period) {
+    throw new VendixHttpException(
+      ErrorCodes.ACC_CONFLICT_001,
+      `El mes ${period.name} está cerrado y no hay un periodo abierto para hoy donde registrar ` +
+        `la anulación del asiento ${entry.entry_number}. Crea o abre el periodo del mes actual y vuelve a anular.`,
+      { reason: 'no_open_period', ...impact },
+    );
+  }
+
+  return {
+    fiscal_period_id: open_period.id,
+    entry_date: now,
+    description_suffix: `(registrada en ${open_period.name}: ${period.name} está cerrado)`,
+  };
+}
+
+/**
+ * Same decision as `resolveVoidPlacement`, without throwing: the blocks of
+ * P-FQ6.2 B (ACC_CONFLICT_001 with its `reason`) come back as `{ blocked }`
+ * so a caller inside a transaction (the import undo, u3-02) decides before
+ * writing. Any other error is rethrown.
+ */
+export async function tryResolveVoidPlacement(
+  entry: VoidPlacementEntry,
+  db: VoidPlacementReader,
+): Promise<
+  | { placement: VoidPlacement | null; blocked?: undefined }
+  | { placement?: undefined; blocked: VoidPlacementBlockReason; message: string }
+> {
+  try {
+    return { placement: await resolveVoidPlacement(entry, db) };
+  } catch (error) {
+    const block = voidPlacementBlock(error);
+    if (!block) throw error;
+    return block;
+  }
+}
+
+const VOID_PLACEMENT_BLOCK_REASONS: readonly VoidPlacementBlockReason[] = [
+  'closed_period_other_year',
+  'declaration_presented',
+  'no_open_period',
+];
+
+function voidPlacementBlock(
+  error: unknown,
+): { blocked: VoidPlacementBlockReason; message: string } | null {
+  if (!(error instanceof VendixHttpException)) return null;
+  if (error.errorCode !== ErrorCodes.ACC_CONFLICT_001.code) return null;
+  const body = error.getResponse() as {
+    message?: unknown;
+    details?: { reason?: unknown };
+  };
+  const reason = body?.details?.reason as VoidPlacementBlockReason;
+  if (!VOID_PLACEMENT_BLOCK_REASONS.includes(reason)) return null;
+  return {
+    blocked: reason,
+    message: typeof body.message === 'string' ? body.message : error.message,
+  };
+}
+
 @Injectable()
 export class JournalEntryFlowService {
   private readonly logger = new Logger(JournalEntryFlowService.name);
@@ -352,104 +523,16 @@ export class JournalEntryFlowService {
   }
 
   /**
-   * P-FQ6.2 B (Q39 · DT-77): voiding an entry of a closed month never changes
-   * that month. The reversal is booked in the open period of today only when
-   * the entry is of the current year and no declaration covering its date was
-   * presented; otherwise the void stops with «Requiere decisión del contador»
-   * and the impact in view. Open month: the reversal stays in the same period.
+   * P-FQ6.2 B: where the reversal of `entry` is booked (see the exported
+   * `resolveVoidPlacement`). `db` is additive (u3-02): a caller already inside
+   * a transaction passes its `tx` so the reads see the same snapshot; without
+   * it the scoped client is used, as before.
    */
-  private async resolveVoidPlacement(entry: {
-    entry_number: string;
-    entry_date: Date;
-    accounting_entity_id: number | null;
-    total_debit: unknown;
-    fiscal_period: { name: string; status: string };
-  }): Promise<{
-    fiscal_period_id: number;
-    entry_date: Date;
-    description_suffix: string;
-  } | null> {
-    const period = entry.fiscal_period;
-    if (period.status === 'open') return null;
-
-    const now = new Date();
-    const entry_year = new Date(entry.entry_date).getUTCFullYear();
-    const amount = Number(entry.total_debit);
-    const impact = {
-      entry_number: entry.entry_number,
-      closed_period: period.name,
-      amount,
-    };
-
-    if (entry_year !== now.getUTCFullYear()) {
-      throw new VendixHttpException(
-        ErrorCodes.ACC_CONFLICT_001,
-        `Requiere decisión del contador: el asiento ${entry.entry_number} es de ${period.name}, ` +
-          `un mes cerrado de ${entry_year}. Anularlo cambiaría los estados financieros de ese año ` +
-          `por ${formatMoney(amount)}. Registra el ajuste con un asiento manual en el periodo abierto.`,
-        { reason: 'closed_period_other_year', ...impact },
-      );
-    }
-
-    const declaration = entry.accounting_entity_id
-      ? await this.prisma.tax_declaration_drafts.findFirst({
-          where: {
-            accounting_entity_id: entry.accounting_entity_id,
-            status: { in: ['submitted', 'accepted', 'paid'] },
-            period_start: { lte: entry.entry_date },
-            period_end: { gte: startOfUtcDay(entry.entry_date) },
-          },
-          select: {
-            declaration_type: true,
-            period_start: true,
-            period_end: true,
-          },
-        })
-      : null;
-    if (declaration) {
-      const label =
-        DECLARATION_LABELS[declaration.declaration_type] ??
-        declaration.declaration_type;
-      const range = `${formatDay(declaration.period_start)} al ${formatDay(declaration.period_end)}`;
-      throw new VendixHttpException(
-        ErrorCodes.ACC_CONFLICT_001,
-        `Requiere decisión del contador: el asiento ${entry.entry_number} es de ${period.name}, ` +
-          `un mes cerrado, y la declaración de ${label} del ${range} ya se presentó. ` +
-          `Anularlo cambiaría cifras ya declaradas por ${formatMoney(amount)}. ` +
-          `Registra el ajuste con un asiento manual en el periodo abierto o corrige la declaración.`,
-        {
-          reason: 'declaration_presented',
-          declaration: `${label} del ${range}`,
-          ...impact,
-        },
-      );
-    }
-
-    const open_period = entry.accounting_entity_id
-      ? await this.prisma.fiscal_periods.findFirst({
-          where: {
-            accounting_entity_id: entry.accounting_entity_id,
-            status: 'open',
-            start_date: { lte: now },
-            end_date: { gte: startOfUtcDay(now) },
-          },
-          select: { id: true, name: true },
-        })
-      : null;
-    if (!open_period) {
-      throw new VendixHttpException(
-        ErrorCodes.ACC_CONFLICT_001,
-        `El mes ${period.name} está cerrado y no hay un periodo abierto para hoy donde registrar ` +
-          `la anulación del asiento ${entry.entry_number}. Crea o abre el periodo del mes actual y vuelve a anular.`,
-        { reason: 'no_open_period', ...impact },
-      );
-    }
-
-    return {
-      fiscal_period_id: open_period.id,
-      entry_date: now,
-      description_suffix: `(registrada en ${open_period.name}: ${period.name} está cerrado)`,
-    };
+  resolveVoidPlacement(
+    entry: VoidPlacementEntry,
+    db?: VoidPlacementReader,
+  ): Promise<VoidPlacement | null> {
+    return resolveVoidPlacement(entry, db ?? this.prisma);
   }
 
   getValidTransitions(current_status: string): EntryStatus[] {
