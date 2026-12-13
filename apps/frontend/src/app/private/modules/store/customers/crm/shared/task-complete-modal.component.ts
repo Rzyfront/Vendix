@@ -35,7 +35,6 @@ import {
 interface PendingCompletion {
   task: CrmTask;
   resolve: (task: CrmTask | null) => void;
-  reject: (error: unknown) => void;
 }
 
 /** A segment offered when completing a task; `hint` names why it is suggested. */
@@ -67,8 +66,9 @@ const TASK_TITLE_MAX = 200;
  *   in the customer history as coming from this task.
  *
  * `complete(task)` drives the whole step and answers the completed task, or
- * `null` when the person closed the dialog (nothing happened). API errors
- * are thrown, so each caller keeps its own error toast.
+ * `null` when the person closed the dialog (nothing happened). When the API
+ * rejects the step the dialog stays open with what was typed and shows the
+ * error, so the person can fix it, retry or cancel.
  */
 @Component({
   selector: 'app-crm-task-complete-modal',
@@ -201,6 +201,7 @@ const TASK_TITLE_MAX = 200;
                 <app-store-user-select
                   placeholder="Buscar persona del equipo..."
                   lookupMode="staff"
+                  [disabled]="busy()"
                   [value]="nextAssignee()"
                   [valueLabel]="nextAssigneeLabel()"
                   (valueChange)="nextAssignee.set($event)"
@@ -213,6 +214,10 @@ const TASK_TITLE_MAX = 200;
             }
           }
         </div>
+
+        @if (submitError(); as message) {
+          <p role="alert" class="text-sm text-[var(--color-error)]">{{ message }}</p>
+        }
       </div>
 
       <div slot="footer" class="flex flex-wrap justify-end gap-3">
@@ -279,6 +284,8 @@ export class TaskCompleteModalComponent {
   /** Which button is completing the task, so the dialog cannot close meanwhile. */
   protected readonly submitting = signal<'move' | 'close' | null>(null);
   protected readonly busy = computed(() => this.submitting() !== null);
+  /** Why the API rejected the last attempt; the dialog stays open meanwhile. */
+  protected readonly submitError = signal<string | null>(null);
   private pending: PendingCompletion | null = null;
 
   protected readonly selectedOpportunity = computed(
@@ -368,9 +375,10 @@ export class TaskCompleteModalComponent {
     this.segmentChoices.set(segments);
     this.segmentId.set(null);
     this.submitting.set(null);
+    this.submitError.set(null);
     this.isOpen.set(true);
-    return new Promise<CrmTask | null>((resolve, reject) => {
-      this.pending = { task, resolve, reject };
+    return new Promise<CrmTask | null>((resolve) => {
+      this.pending = { task, resolve };
     });
   }
 
@@ -412,18 +420,25 @@ export class TaskCompleteModalComponent {
       ...this.extras(),
     };
     this.submitting.set(move ? 'move' : 'close');
+    this.submitError.set(null);
+    let completed: CrmTask;
     try {
-      const completed = await firstValueFrom(
+      completed = await firstValueFrom(
         Object.keys(body).length
           ? this.crm.completeTask(pending.task.id, body)
           : this.crm.completeTask(pending.task.id),
       );
+    } catch (error) {
+      // Nothing was saved (one transaction): keep the dialog and what was typed.
+      this.submitError.set(parseApiError(error).userMessage);
+      this.submitting.set(null);
+      return;
+    }
+    try {
       if (segmentId && customerId) {
         await this.addToSegment(customerId, segmentId, pending.task.id);
       }
       pending.resolve(completed);
-    } catch (error) {
-      pending.reject(error);
     } finally {
       this.pending = null;
       this.submitting.set(null);
@@ -466,6 +481,7 @@ export class TaskCompleteModalComponent {
   private finish(): void {
     this.isOpen.set(false);
     this.task.set(null);
+    this.submitError.set(null);
     this.outcomeNote.set('');
     this.createNext.set(false);
     this.opportunities.set([]);

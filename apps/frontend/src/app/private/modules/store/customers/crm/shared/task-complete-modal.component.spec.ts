@@ -79,6 +79,8 @@ interface DialogInternals {
   nextAssignee: WritableSignal<number | null>;
   nextAssigneeLabel: Signal<string | null>;
   extrasValid: Signal<boolean>;
+  submitting: Signal<'move' | 'close' | null>;
+  submitError: Signal<string | null>;
   closeLabel: Signal<string>;
   setCreateNext(on: boolean): void;
   selectOpportunity(id: number | null): void;
@@ -303,19 +305,41 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
     });
   });
 
-  it('an API error is thrown to the caller and the dialog closes', async () => {
+  it('an API error keeps the dialog open with what was typed and shows the message', async () => {
     open = [opportunity(50, 'Cotización X')];
-    crm.completeTask.and.returnValue(throwError(() => new Error('CRM_TASK_002')));
-    const caught = fixture.componentInstance.complete(task()).then(
-      () => null,
-      (error: unknown) => error,
+    crm.completeTask.and.returnValue(
+      throwError(() => ({ error: { message: 'La tarea ya estaba completada' } })),
     );
+    let settled = false;
+    const result = fixture.componentInstance.complete(task()).then((value) => {
+      settled = true;
+      return value;
+    });
     await settle();
 
+    dialog().outcomeNote.set('Pidió la cotización');
+    dialog().setCreateNext(true);
+    dialog().nextTitle.set('Enviar cotización');
     dialog().stageId.set(12);
     await dialog().submit(true);
-    expect(((await caught) as Error).message).toBe('CRM_TASK_002');
+    await settle();
+
+    expect(dialog().isOpen()).toBeTrue();
+    expect(dialog().submitting()).toBeNull();
+    expect(dialog().outcomeNote()).toBe('Pidió la cotización');
+    expect(dialog().createNext()).toBeTrue();
+    expect(dialog().nextTitle()).toBe('Enviar cotización');
+    expect(dialog().stageId()).toBe(12);
+    expect(dialog().submitError()).toBeTruthy();
+    expect(text()).toContain(dialog().submitError()!);
+    expect(settled).toBeFalse();
+
+    // Retrying after fixing it completes and closes; the error goes away.
+    crm.completeTask.and.callFake((id: number) => of(task({ id, status: 'done' })));
+    await dialog().submit(true);
+    expect((await result)?.status).toBe('done');
     expect(dialog().isOpen()).toBeFalse();
+    expect(dialog().submitError()).toBeNull();
   });
 
   describe('segment the customer when completing (QUI-1135)', () => {
