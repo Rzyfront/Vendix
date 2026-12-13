@@ -151,6 +151,11 @@ export function mappingsStepConfirmation(input: {
   suspense_count: number;
   /** `suspenseDestinationText` of the loaded rows («van a …»). */
   suspense_destination: string;
+  /**
+   * Scope of the person finishing the step. In the organization panel the
+   * Mapeos page is read-only, so the accounts are chosen here, in the wizard.
+   */
+  scope?: 'organization' | 'store';
 }): MappingsConfirmation {
   if (input.complete) {
     return {
@@ -169,6 +174,13 @@ export function mappingsStepConfirmation(input: {
     };
   }
   const count = Math.max(input.suspense_count, 1);
+  if (input.scope === 'organization') {
+    return {
+      kind: 'advance',
+      variant: 'warning',
+      message: `${count} concepto(s) siguen sin cuenta válida: sus asientos ${input.suspense_destination}. Puedes elegirlas luego volviendo a este paso del asistente fiscal; Contabilidad → Mapeos solo las muestra.`,
+    };
+  }
   return {
     kind: 'advance',
     variant: 'warning',

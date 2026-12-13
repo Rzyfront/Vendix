@@ -190,6 +190,30 @@ describe('accounting-finder · mapeos', () => {
     expect(mappingRowTone({ mapping_key: 'k', account_id: null })).toBe('warning');
   });
 
+  it('solo lectura: dice qué pasa sin pedir elegir; el texto editable no cambia', () => {
+    const row = {
+      mapping_key: 'payroll.approved.health_employer',
+      account_code: '510568',
+      account_id: 5,
+      account_status: 'meaning_mismatch' as const,
+      reason_text: 'En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.',
+    };
+    expect(mappingStatusLine(row, undefined, { readOnly: true })).toEqual({
+      tone: 'error',
+      text: 'En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Mientras no tenga una cuenta válida, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.',
+    });
+    expect(mappingStatusLine({ ...row, suspense_account_code: '289590', suspense_account_name: 'Partidas por Clasificar' }, undefined, { readOnly: true })?.text)
+      .toContain('Mientras no tenga una cuenta válida, los asientos de este concepto van a Partidas por Clasificar (289590).');
+    expect(mappingStatusLine({ ...row, suspense_account_code: null }, undefined, { readOnly: true })?.text)
+      .toContain('mientras no tenga una cuenta válida, los asientos de este concepto quedan pendientes en Contabilidad.');
+    // Default (editable) mode keeps the exact text.
+    expect(mappingStatusLine(row)?.text).toBe(
+      `En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta. ${SUFFIX}`,
+    );
+    expect(mappingStatusLine({ ...row, suspense_account_code: '289590', suspense_account_name: 'Partidas por Clasificar' })?.text)
+      .toContain('Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).');
+  });
+
   // r8 H7 — the backend sends `meaningMismatchText` as a lower-case clause
   // without a final stop (exact output of the backend for a grouping code).
   it('r8 H7: el motivo real del backend se muestra como frase antes de la consecuencia', () => {

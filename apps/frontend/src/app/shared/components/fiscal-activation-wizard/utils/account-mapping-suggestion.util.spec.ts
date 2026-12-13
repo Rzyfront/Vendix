@@ -264,4 +264,21 @@ describe('mappingsStepConfirmation (r5 H1)', () => {
         '2 concepto(s) siguen sin cuenta válida: sus asientos van a Partidas por Clasificar (289590). Puedes elegirlas luego en Contabilidad → Mapeos.',
     });
   });
+
+  it('alcance organización: manda a este paso del asistente, no a Mapeos (solo lectura)', () => {
+    expect(
+      mappingsStepConfirmation({ complete: false, inherited: false, suspense_count: 2, suspense_destination: dest, scope: 'organization' }),
+    ).toEqual({
+      kind: 'advance',
+      variant: 'warning',
+      message:
+        '2 concepto(s) siguen sin cuenta válida: sus asientos van a Partidas por Clasificar (289590). Puedes elegirlas luego volviendo a este paso del asistente fiscal; Contabilidad → Mapeos solo las muestra.',
+    });
+  });
+
+  it('alcance tienda explícito mantiene el texto de siempre', () => {
+    expect(
+      mappingsStepConfirmation({ complete: false, inherited: false, suspense_count: 2, suspense_destination: dest, scope: 'store' }).message,
+    ).toContain('Puedes elegirlas luego en Contabilidad → Mapeos.');
+  });
 });

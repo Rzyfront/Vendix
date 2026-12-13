@@ -1,5 +1,5 @@
 import { Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { of } from 'rxjs';
 import { catchError, switchMap } from 'rxjs/operators';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -56,6 +56,7 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
     EmptyStateComponent,
     IconComponent,
     MappingFinderBarComponent,
+    RouterLink,
     StatsComponent,
   ],
   template: `
@@ -102,6 +103,15 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
       @if (errorMessage(); as msg) {
         <app-alert-banner variant="danger" heading="No se pudo cargar el mapeo de cuentas">
           {{ msg }}
+        </app-alert-banner>
+      }
+
+      @if (invalidCount() + unassignedCount() > 0) {
+        <app-alert-banner variant="info" heading="Estas cuentas se corrigen en el asistente fiscal">
+          Esta pantalla solo muestra los mapeos. Para cambiar una cuenta, ve al
+          paso «Mapeos contables» del
+          <a routerLink="/admin/fiscal/wizard" class="font-medium underline">asistente de configuración fiscal</a>.
+          Si el mapeo es de una tienda, se corrige en Contabilidad → Mapeos de esa tienda.
         </app-alert-banner>
       }
 
@@ -360,7 +370,7 @@ export class OrgAccountMappingsComponent {
 
   /** What the posting engine does with this concept (backend resolver decision). */
   statusLine(row: AccountMappingRow): MappingStatusLine | null {
-    return mappingStatusLine(row);
+    return mappingStatusLine(row, undefined, { readOnly: true });
   }
 
   /** Account role half of the concept («Ingresos»); never the internal key. */

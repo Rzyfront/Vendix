@@ -215,15 +215,25 @@ export interface MappingLike {
  * suspense account the backend resolved for this plan (r1 H5): never a fixed
  * code the engine might not use.
  */
-export function suspenseConsequence(row: MappingLike): string {
+export function suspenseConsequence(row: MappingLike, options: MappingStatusOptions = {}): string {
+  // A read-only screen cannot pick an account: it states what happens, not what to do.
+  const until = options.readOnly ? 'Mientras no tenga una cuenta válida' : 'Mientras no elijas una';
   if (row.suspense_account_code) {
     const name = row.suspense_account_name || 'Partidas por Clasificar';
-    return `Mientras no elijas una, los asientos de este concepto van a ${name} (${row.suspense_account_code}).`;
+    return `${until}, los asientos de este concepto van a ${name} (${row.suspense_account_code}).`;
   }
   if (row.suspense_account_code === null) {
-    return 'Tu plan no tiene dónde crear la cuenta transitoria Partidas por Clasificar (2895 «Diversos» bajo 28): mientras no elijas una, los asientos de este concepto quedan pendientes en Contabilidad.';
+    return `Tu plan no tiene dónde crear la cuenta transitoria Partidas por Clasificar (2895 «Diversos» bajo 28): ${until.charAt(0).toLowerCase()}${until.slice(1)}, los asientos de este concepto quedan pendientes en Contabilidad.`;
   }
-  return 'Mientras no elijas una, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.';
+  return `${until}, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.`;
+}
+
+/**
+ * `readOnly`: the screen only shows the state (organization Mapeos); the
+ * texts then never ask the person to choose an account there.
+ */
+export interface MappingStatusOptions {
+  readOnly?: boolean;
 }
 
 /**
@@ -313,14 +323,17 @@ export function mappingRowTone(row: MappingLike): 'error' | 'warning' | null {
 }
 
 /** Short reason shown on an invalid row, with what the engine will do. */
-export function mappingProblemLabel(row: MappingLike): string | null {
+export function mappingProblemLabel(row: MappingLike, options: MappingStatusOptions = {}): string | null {
   const state = mappingRowState(row);
   if (state === 'unassigned') return 'Sin cuenta en el plan de cuentas';
   if (state === 'ok') return null;
-  const reason = row.reason_text
+  let reason = row.reason_text
     ? asSentence(row.reason_text)
     : mappingFallbackReason(row);
-  return `${reason} ${suspenseConsequence(row)}`;
+  if (options.readOnly) {
+    reason = reason.replace(/\s*Elige una subcuenta( auxiliar)?[^.]*\.$/, '');
+  }
+  return `${reason} ${suspenseConsequence(row, options)}`;
 }
 
 /**
@@ -374,6 +387,7 @@ export const UNSAVED_MAPPING_LINE: MappingStatusLine = {
 export function mappingStatusLine(
   row: MappingLike,
   pending_account_id?: number | string | null,
+  options: MappingStatusOptions = {},
 ): MappingStatusLine | null {
   if (
     pending_account_id != null &&
@@ -388,7 +402,7 @@ export function mappingStatusLine(
       text: `Usamos ${row.effective_account_code ?? ''} «${row.effective_account_name ?? ''}», equivalente a la cuenta del sistema`,
     };
   }
-  const problem = mappingProblemLabel(row);
+  const problem = mappingProblemLabel(row, options);
   if (problem) return { tone: mappingRowState(row) === 'unassigned' ? 'warning' : 'error', text: problem };
   if (mappingRowState(row) !== 'ok' || row.account_id == null) return null;
   const is_system = row.origin ? row.origin === 'system' : row.source === 'default' || !!row.is_system_default;

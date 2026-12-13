@@ -633,6 +633,7 @@ export class FiscalAccountingMappingsStepComponent
       inherited,
       suspense_count: prefill?.suspense_keys?.length ?? 0,
       suspense_destination: this.suspenseDestination(),
+      scope: this.service.userScope() === 'organization' ? 'organization' : 'store',
     });
   }
 

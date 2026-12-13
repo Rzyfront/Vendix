@@ -99,7 +99,27 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
     expect(text).toContain('Cuenta del sistema');
     expect(text).toContain('Elegida por ti');
     expect(text).toContain('Usamos 237006 «Aportes a EPS», equivalente a la cuenta del sistema');
-    expect(text).toContain('En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta. Mientras no elijas una, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.');
+    expect(text).toContain('En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Mientras no tenga una cuenta válida, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.');
+    expect(text).not.toContain('Mientras no elijas una');
+    expect(text).not.toContain('Elige una subcuenta');
+  });
+
+  it('en solo lectura explica dónde se corrige y enlaza al asistente fiscal', async () => {
+    const { fixture } = setup(undefined, statusRows);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('paso «Mapeos contables»');
+    const link = el.querySelector('a[href="/admin/fiscal/wizard"]');
+    expect(link).not.toBeNull();
+  });
+
+  it('sin filas con problema no muestra el aviso de dónde corregir', async () => {
+    const ok = statusRows.filter((r) => r.account_status === 'ok');
+    const { fixture } = setup(undefined, ok);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('a[href="/admin/fiscal/wizard"]')).toBeNull();
   });
 
   it('con tienda elegida envía store_id', () => {
