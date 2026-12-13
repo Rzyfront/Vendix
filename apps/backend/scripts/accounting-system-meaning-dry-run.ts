@@ -1,6 +1,10 @@
 /**
- * READ-ONLY dry-run of the migration
- * `20270310085000_account_mapping_defaults_to_auxiliaries`.
+ * READ-ONLY dry-run of the migrations
+ * `20270310085000_account_mapping_defaults_to_auxiliaries`, then
+ * `20270311090000_withholding_concepts_retefuente_auxiliaries` (retefuente
+ * concepts get their 2365 auxiliary) and `20270312090000_account_mapping_origin`
+ * (2895 / 289590 «Partidas por Clasificar» suspense), replayed in that order on
+ * the same in-memory chart.
  *
  * How it stays faithful: the script never runs the migration (its SQL writes,
  * so it cannot live in a READ ONLY transaction). Instead it
@@ -38,8 +42,10 @@ import {
 import { PUBLISHED_SYSTEM_DEFAULTS } from '../src/common/services/data/published-system-defaults.data';
 
 const MIGRATION = '20270310085000_account_mapping_defaults_to_auxiliaries';
+const MIGRATION_WITHHOLDING = '20270311090000_withholding_concepts_retefuente_auxiliaries';
+const MIGRATION_SUSPENSE = '20270312090000_account_mapping_origin';
 
-interface Acc {
+export interface Acc {
   id: number;
   org: number;
   ent: number | null;
@@ -52,7 +58,7 @@ interface Acc {
   active: boolean;
   accepts: boolean;
 }
-interface Map_ {
+export interface Map_ {
   id: number;
   org: number;
   store: number | null;
@@ -155,7 +161,103 @@ export function parseMigration(sql: string): ParsedMigration {
   };
 }
 
-class Chart {
+interface Concept {
+  id: number;
+  org: number;
+  ent: number | null;
+  code: string;
+  applies_to: string;
+  type: string;
+  account_code: string | null;
+}
+
+/** Parsed value tables of 20270311090000 (expected auxiliaries and seeded concept codes). */
+export function parseWithholdingMigration(sql: string): {
+  expected: string[][];
+  concept_codes: string[];
+} {
+  const expected = tuples(between(sql, 'WITH expected(applies_to, code, name) AS (', '), targets AS')).filter(
+    (t) => t.length === 3,
+  );
+  const list = between(sql, 'AND c.code IN (', ')');
+  const concept_codes = [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  return { expected, concept_codes };
+}
+
+/** Same translate() + lower() + btrim() comparison the SQL applies to names. */
+const sameName = (a: string, b: string) => norm(a) === norm(b);
+
+/** Step of 20270311090000: concepts that would get their 2365 auxiliary. */
+export function replayWithholding(
+  parsed: { expected: string[][]; concept_codes: string[] },
+  chart: Chart,
+  concepts: Concept[],
+  mappings: Map_[],
+  fiscalScopeByOrg: Map<number, string>,
+  storeByEntity: Map<number, number | null>,
+): { filled: Map<string, number>; skipped: Map<string, number> } {
+  const filled = new Map<string, number>();
+  const skipped = new Map<string, number>();
+  const expectedByApplies = new Map(parsed.expected.map(([applies, code, name]) => [applies, { code, name }]));
+  const inScope = (a: Acc, c: Concept) => c.ent == null || a.ent === c.ent || a.ent == null;
+  for (const c of concepts) {
+    if (c.account_code != null || c.type !== 'retefuente' || !parsed.concept_codes.includes(c.code)) continue;
+    const e = expectedByApplies.get(c.applies_to);
+    if (!e) continue;
+    const sameCode = chart.all().filter((a) => a.org === c.org && a.code === e.code && inScope(a, c));
+    if (!sameCode.some((a) => a.active && a.accepts)) {
+      bump(skipped, 'auxiliary_missing_or_not_postable');
+      continue;
+    }
+    const scope = fiscalScopeByOrg.get(c.org);
+    const entityStore = c.ent != null ? storeByEntity.get(c.ent) ?? null : null;
+    const merchantMapping = mappings.some(
+      (m) =>
+        m.org === c.org &&
+        m.key === 'withholding.practiced.retefuente_payable' &&
+        m.active &&
+        m.origin === 'user' &&
+        (scope === 'ORGANIZATION' ? m.store == null : entityStore != null ? m.store === entityStore : true),
+    );
+    if (merchantMapping) {
+      bump(skipped, 'merchant_mapping_governs');
+      continue;
+    }
+    if (sameCode.some((a) => !sameName(a.name, e.name))) {
+      bump(skipped, 'code_means_something_else');
+      continue;
+    }
+    c.account_code = e.code;
+    bump(filled, e.code);
+  }
+  return { filled, skipped };
+}
+
+/** Steps 2a/2b of 20270312090000: 2895 «Diversos» and 289590 «Partidas por Clasificar». */
+export function replaySuspense(chart: Chart): { created2895: number; created289590: number } {
+  const norm2 = (s: string) => norm(s.replace(/^\s+|\s+$/g, ''));
+  const has = (p: Acc, pred: (c: Acc) => boolean) =>
+    chart.all().some((c) => c.org === p.org && c.ent === p.ent && pred(c));
+  const to2895: Acc[] = [];
+  for (const p of chart.all()) {
+    if (p.code !== '28' || p.accepts || p.type !== 'liability') continue;
+    if (!norm(p.name).includes('otros pasivos')) continue;
+    if (has(p, (c) => c.code === '2895')) continue;
+    to2895.push({ ...p, id: chart.nextId(), code: '2895', name: 'Diversos', nature: 'credit', parent_id: p.id, level: p.level + 1, accepts: false });
+  }
+  to2895.forEach((a) => chart.add(a));
+  const to289590: Acc[] = [];
+  for (const p of chart.all()) {
+    if (p.code !== '2895' || p.accepts || p.type !== 'liability') continue;
+    if (!norm2(p.name).includes('diversos')) continue;
+    if (has(p, (c) => c.code === '289590' || norm2(c.name).includes('partidas por clasificar'))) continue;
+    to289590.push({ ...p, id: chart.nextId(), code: '289590', name: 'Partidas por Clasificar', nature: 'credit', parent_id: p.id, level: p.level + 1, accepts: true });
+  }
+  to289590.forEach((a) => chart.add(a));
+  return { created2895: to2895.length, created289590: to289590.length };
+}
+
+export class Chart {
   rows = new Map<number, Acc>();
   private byPlan = new Map<string, Map<string, Acc>>();
   private children = new Map<number, Acc[]>();
@@ -265,6 +367,9 @@ async function main() {
   let hasOrigin = false;
   const chart = new Chart();
   const mappings: Map_[] = [];
+  const concepts: Concept[] = [];
+  const fiscalScopeByOrg = new Map<number, string>();
+  const storeByEntity = new Map<number, number | null>();
   try {
     await client.query('BEGIN TRANSACTION READ ONLY');
     const { rows: col } = await client.query(
@@ -311,6 +416,26 @@ async function main() {
         origin: r.origin,
         created_at: r.created_at,
         updated_at: r.updated_at,
+      });
+    }
+    const { rows: orgs } = await client.query(`SELECT id, fiscal_scope::text AS fiscal_scope FROM organizations`);
+    orgs.forEach((r) => fiscalScopeByOrg.set(r.id, r.fiscal_scope));
+    const { rows: ents } = await client.query(`SELECT id, store_id FROM accounting_entities`);
+    ents.forEach((r) => storeByEntity.set(r.id, r.store_id));
+    const { rows: wc } = await client.query(
+      `SELECT id, organization_id, accounting_entity_id, code, applies_to::text AS applies_to,
+              withholding_type::text AS withholding_type, account_code
+         FROM withholding_concepts`,
+    );
+    for (const r of wc) {
+      concepts.push({
+        id: r.id,
+        org: r.organization_id,
+        ent: r.accounting_entity_id,
+        code: r.code,
+        applies_to: r.applies_to,
+        type: r.withholding_type,
+        account_code: r.account_code,
       });
     }
     await client.query('ROLLBACK');
@@ -495,6 +620,25 @@ async function main() {
     `Total system rows not matching: ${rowsTotal} in ${groups.size} org/store scopes, ${orgs.size} organizations (edited alone: ${aloneTotal})`,
   );
   console.log(`Total mappings in table (for the lock note): ${mappings.length}`);
+
+  // 20270311090000: retefuente concepts, replayed on the chart after 20270310085000.
+  const wParsed = parseWithholdingMigration(
+    readFileSync(join(__dirname, '..', 'prisma', 'migrations', MIGRATION_WITHHOLDING, 'migration.sql'), 'utf8'),
+  );
+  const w = replayWithholding(wParsed, chart, concepts, mappings, fiscalScopeByOrg, storeByEntity);
+  console.log('');
+  console.log(`Migration ${MIGRATION_WITHHOLDING} (replayed in memory)`);
+  console.log(`  withholding_concepts loaded: ${concepts.length}`);
+  console.log(`  concepts that get account_code + account_origin='system': ${total(w.filled)} (${fmt(w.filled)})`);
+  console.log(`  seeded concepts left without account, by reason: ${fmt(w.skipped)}`);
+
+  // 20270312090000: suspense account per chart.
+  const sus = replaySuspense(chart);
+  console.log('');
+  console.log(`Migration ${MIGRATION_SUSPENSE} (replayed in memory)`);
+  console.log(`  2895 «Diversos» to create (under an existing grouping 28): ${sus.created2895}`);
+  console.log(`  289590 «Partidas por Clasificar» to create: ${sus.created289590}`);
+  console.log('  accounting_account_mappings rows changed: 0 (CHECK constraint only)');
 }
 
 if (require.main === module) {
