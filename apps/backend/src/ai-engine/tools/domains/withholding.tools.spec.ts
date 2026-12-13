@@ -1,5 +1,7 @@
 import { createWithholdingTools, WithholdingToolDeps } from './withholding.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { AIToolRegistry } from '../ai-tool-registry';
+import { RequestContextService } from '../../../common/context/request-context.service';
 
 /**
  * F-39/F-41 — Spec de contrato de la familia withholding (patrón canónico T4).
@@ -1257,6 +1259,68 @@ describe('withholding.tools · contrato canónico T4', () => {
         expect(answer.error).toContain('Contabilidad → Retenciones y declaraciones');
         expect(deps.taxesService.update).not.toHaveBeenCalled();
       },
+    );
+  });
+
+  // H4 (impuestos-venta): through the real registry the schema enum rejects a
+  // withholding before preview/handler run, so the guidance the model needs
+  // must live in the parameter description it sees.
+  describe('tax_type de retención por el registro real (H4)', () => {
+    const storeCtx = {
+      user_id: 3,
+      store_id: STORE_ID,
+      organization_id: ORG_ID,
+      app_type: 'STORE_ADMIN',
+      permissions: ['store:taxes:create', 'store:taxes:update'],
+      roles: ['owner'],
+    };
+
+    function registryWith(deps = baseDeps()) {
+      const confirmations = {
+        issue: jest.fn().mockResolvedValue('tok'),
+        redeem: jest.fn().mockResolvedValue('ok'),
+      };
+      const registry = new AIToolRegistry(confirmations as any);
+      registry.registerMany(
+        createWithholdingTools(deps).filter((tool) =>
+          ['create_tax_category', 'update_tax_category'].includes(tool.name),
+        ),
+      );
+      return { registry, deps, confirmations };
+    }
+
+    it.each([
+      [
+        'create_tax_category',
+        { name: 'Retefuente', type: 'percentage', rate: 2.5, tax_type: 'withholding' },
+      ],
+      ['update_tax_category', { category_id: 9, tax_type: 'withholding' }],
+    ])(
+      '%s: falla en validación, no llega al servicio y la descripción guía al modelo',
+      (name, args) =>
+        RequestContextService.runIsolated(storeCtx as any, async () => {
+          const { registry, deps, confirmations } = registryWith();
+
+          const definition = registry
+            .getAllDefinitions()
+            .find((def) => def.function.name === name);
+          const taxType = (definition!.function.parameters as any).properties.tax_type;
+          expect(taxType.enum).toEqual(['iva', 'inc', 'ica']);
+          expect(taxType.description).toContain('Solo acepta iva, inc o ica');
+          expect(taxType.description).toContain(
+            'las retenciones (retefuente, reteIVA, reteICA) se configuran en Contabilidad → Retenciones y declaraciones',
+          );
+
+          const answer = JSON.parse(await registry.executeTool(name, args));
+          expect(answer.error).toBe(
+            'El campo "tax_type" tiene un valor no válido ("withholding"). Valores esperados: "iva", "inc", "ica".',
+          );
+          expect(answer.next_step).toContain(`los campos de "${name}"`);
+          expect(deps.taxesService.create).not.toHaveBeenCalled();
+          expect(deps.taxesService.update).not.toHaveBeenCalled();
+          expect(deps.taxesService.findOne).not.toHaveBeenCalled();
+          expect(confirmations.issue).not.toHaveBeenCalled();
+        }) as Promise<void>,
     );
   });
 });

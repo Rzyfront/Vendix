@@ -1498,7 +1498,7 @@ export function createWithholdingTools(
             type: 'string',
             enum: [...SALES_TAX_FISCAL_TYPES],
             description:
-              'Clasificación fiscal OBLIGATORIA: a qué impuesto de venta pertenece (iva, inc o ica).',
+              'Clasificación fiscal OBLIGATORIA: a qué impuesto de venta pertenece. Solo acepta iva, inc o ica; las retenciones (retefuente, reteIVA, reteICA) se configuran en Contabilidad → Retenciones y declaraciones.',
           },
           description: {
             type: 'string',
@@ -1526,6 +1526,9 @@ export function createWithholdingTools(
         // Anti-`?? 'iva'`: el default vive en el servicio por compatibilidad
         // con llamadas viejas; la vía agéntica lo exige explícito y falla
         // antes de validar el DTO, para que el mensaje culpe al campo.
+        // Defense in depth: the registry validates args against the schema
+        // enum before preview/handler run, so this branch is only reached by
+        // direct callers (e.g. specs) that bypass AIToolRegistry.
         if (isWithholdingTaxType(args.tax_type)) {
           return {
             status: 'error',
@@ -1599,6 +1602,9 @@ export function createWithholdingTools(
         };
       },
       handler: async (args, context: ToolExecutionContext) => {
+        // Defense in depth: the registry validates args against the schema
+        // enum before preview/handler run, so this branch is only reached by
+        // direct callers (e.g. specs) that bypass AIToolRegistry.
         if (isWithholdingTaxType(args.tax_type)) {
           return writeToolError(
             WITHHOLDING_NOT_SALES_TAX_MESSAGE,
@@ -1690,7 +1696,7 @@ export function createWithholdingTools(
             type: 'string',
             enum: [...SALES_TAX_FISCAL_TYPES],
             description:
-              'Nueva clasificación fiscal de venta: iva, inc o ica (re-rutea PUC y declaración).',
+              'Nueva clasificación fiscal de venta (re-rutea PUC y declaración). Solo acepta iva, inc o ica; las retenciones (retefuente, reteIVA, reteICA) se configuran en Contabilidad → Retenciones y declaraciones.',
           },
           is_inclusive: { type: 'boolean' },
           is_compound: { type: 'boolean' },
@@ -1712,6 +1718,9 @@ export function createWithholdingTools(
               'category_id inválido: debe ser un entero positivo. Obtén el id con list_tax_categories (F-47).',
           };
         }
+        // Defense in depth: the registry validates args against the schema
+        // enum before preview/handler run, so this branch is only reached by
+        // direct callers (e.g. specs) that bypass AIToolRegistry.
         if (isWithholdingTaxType(args.tax_type)) {
           return {
             status: 'error',
@@ -1822,6 +1831,9 @@ export function createWithholdingTools(
             'Obtén el id con list_tax_categories (F-47).',
           );
         }
+        // Defense in depth: the registry validates args against the schema
+        // enum before preview/handler run, so this branch is only reached by
+        // direct callers (e.g. specs) that bypass AIToolRegistry.
         if (isWithholdingTaxType(args.tax_type)) {
           return writeToolError(
             WITHHOLDING_NOT_SALES_TAX_MESSAGE,
