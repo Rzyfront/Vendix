@@ -168,10 +168,10 @@ export interface MaskContext {
 
 // Private-use sentinels hold a detected value while later detectors run, so
 // a marker is never re-read (its digits, its letters). No digit, no letter.
-const HOLD_OPEN = '';
-const HOLD_CLOSE = '';
+const HOLD_OPEN = '\uE000';
+const HOLD_CLOSE = '\uE001';
 const HOLD_BASE = 0xe100;
-const HOLD = /([-])/g;
+const HOLD = /\uE000([\uE100-\uF8FF])\uE001/g;
 
 /** Tokens that may hold an e-mail: anything between spaces and delimiters. */
 const EMAIL_TOKEN = /[^\s,;|<>()[\]"']+/g;
@@ -180,6 +180,8 @@ const EMAIL_TOKEN = /[^\s,;|<>()[\]"']+/g;
  * and optional area code in parentheses («(300) 1234567»).
  */
 const DIGIT_RUN = /(?:\+\s?)?(?:\(\d{1,4}\)\s?)?\d+(?:[.\- ]\d+)*/g;
+/** A figure written with dot thousands groups («1.250.000»). */
+const THOUSANDS_GROUPS = /^\d{1,3}(?:\.\d{3})+$/;
 /** Explicit document prefix right before a number («NIT 900…», «C.C. 52…»). */
 const DOC_PREFIX =
   /(?<![\p{L}\d])(nit|c\.?\s?c|c\.?\s?e|t\.?\s?i|pp|pasaporte)(\.?:?\s*(?:no\.?\s*|n[°º]\.?\s*)?)(\d(?:[.\- ]?\d){4,19}(?:\s?-\s?\d)?|[a-z]{1,3}\d{4,14})(?![\p{L}\d])/giu;
@@ -278,7 +280,9 @@ class UnitMasker {
 
   private maskPrefixedDocuments(text: string): string {
     return text.replace(DOC_PREFIX, (_m, prefix: string, sep: string, num: string) => {
-      const digits = /^[a-z]/i.test(num) ? alnumCount(num) : digitCount(num);
+      // `<n>` is always the count of digits («Pasaporte AB123456» →
+      // `[NIT-6]`), never a letter or a digit of the value.
+      const digits = digitCount(num);
       return `${prefix}${sep}${this.hold('doc', num, digits)}`;
     });
   }
@@ -316,6 +320,8 @@ class UnitMasker {
     // NIT with DV: ≥ 6 digits, a hyphen and one digit («900.123.456-7»).
     const dv = /^(\d[\d. ]*\d)\s?-\s?\d$/.exec(run);
     if (dv && digitCount(dv[1]) >= 6 && digitCount(dv[1]) <= 10) return 'doc';
+    // Thousands groups («1.250.000») are a figure, never a phone.
+    if (THOUSANDS_GROUPS.test(run)) return 'num';
     if (!(semantic && CODE_SEMANTICS.has(semantic)) && isPhoneRun(run, digits))
       return 'phone';
     return 'num';
@@ -458,7 +464,13 @@ function isPhoneRun(run: string, digits: number): boolean {
   return !plus && digits === 7;
 }
 
-/** Whether a value is a person name for the column rule (≥ 30 %, rule 3). */
+/**
+ * Whether a value counts as a person name for the column rule (≥ 30 %, rule
+ * 3). In catalog columns (product, brand…) a value counts only with two or
+ * more dictionary words («Juan Pérez»): «Arroz Diana» or «Café Gloria» is
+ * still masked by value (`[NOMBRE]`), but never adds up to hiding the whole
+ * product column, the main signal K needs.
+ */
 export function isPersonNameValue(
   value: string,
   semantic?: ImportSemanticType | null,
@@ -466,7 +478,10 @@ export function isPersonNameValue(
   const text = value.trim();
   if (!text || !isPersonNameText(text)) return false;
   if (semantic && CATALOG_SEMANTICS.has(semantic))
-    return nameWords(text).filter((w) => !NAME_PARTICLES.has(w)).length > 1;
+    return (
+      nameWords(text).filter((w) => !NAME_PARTICLES.has(w) && isDictionaryName(w))
+        .length >= 2
+    );
   return true;
 }
 

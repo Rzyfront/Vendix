@@ -8,6 +8,8 @@ import {
   ValueMasker,
   classifierColumnMask,
   isClassifierSafeText,
+  isPersonNameValue,
+  isPersonalColumn,
   maskClassifierCell,
   maskClassifierText,
   maskTableForReader,
@@ -196,6 +198,36 @@ describe('correcciones de la revisión 1 (u2-01)', () => {
     expect(isClassifierSafeText('¿A qué campo va la columna "Saldo Juan Pérez"?')).toBe(false);
     expect(isClassifierSafeText('Ventas juan@x.co')).toBe(false);
     expect(isClassifierSafeText('Columna #1')).toBe(false);
+  });
+});
+
+describe('correcciones de la revisión 2 (u2-01)', () => {
+  it('cifra con puntos de miles en columna sin tipo → [NUM-<n>], nunca [TELEFONO]', () => {
+    expect(maskClassifierCell('1.250.000', null)).toBe('[NUM-7]');
+    expect(maskClassifierCell('Saldo 1.250.000', 'text')).toBe('Saldo [NUM-7]');
+    // A bare 7-digit series is still a landline (§3.4 table).
+    expect(maskClassifierCell('7654321', 'text')).toBe('[TELEFONO]');
+  });
+
+  it('pasaporte alfanumérico: <n> es la cantidad de dígitos, sin letras ni dígitos del valor', () => {
+    const out = maskClassifierCell('Pasaporte AB123456', 'text');
+    expect(out).toBe('Pasaporte [NIT-6]');
+    expect(out).not.toContain('AB');
+    expect(digitsOutsideCounts(out)).toBe('');
+  });
+
+  it('columna de producto: «Arroz Diana» se enmascara por valor pero no cuenta para el 30 %', () => {
+    expect(maskClassifierCell('Arroz Diana', 'product_name')).toBe('[NOMBRE]');
+    expect(isPersonNameValue('Arroz Diana', 'product_name')).toBe(false);
+    expect(isPersonNameValue('Juan Pérez', 'product_name')).toBe(true);
+    expect(isPersonNameValue('Arroz Diana', 'text')).toBe(true);
+    const products = ['Arroz Diana', 'Café Gloria', 'Galletas Ramo', 'Leche Alquería', 'Aceite 1 L'];
+    const rows: NormalizedRow[] = products.map((raw, i) => ({
+      row_number: i + 1,
+      cells: [{ raw, value: raw }],
+    }));
+    const col = (semantic: NormalizedColumn['semantic']) => ({ index: 0, semantic, personal: false });
+    expect(isPersonalColumn(col('product_name'), rows)).toBe(false);
   });
 });
 
