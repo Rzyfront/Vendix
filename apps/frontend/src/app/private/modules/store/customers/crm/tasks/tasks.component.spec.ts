@@ -185,4 +185,41 @@ describe('TasksComponent — «Todas» tab and «Personas» filter', () => {
     ).find((span) => span.textContent?.includes('Resultado:'));
     expect(note?.classList).toContain('line-clamp-2');
   });
+
+  it('QUI-1221 · a reopened task no longer shows the result of its previous completion', async () => {
+    const ana = person(7, 'Ana');
+    await render(['store:crm_tasks:manage']);
+    crm.tasksToday.and.returnValue(
+      of({
+        overdue: [],
+        today: [
+          {
+            id: 64,
+            title: 'Llamar otra vez',
+            description: null,
+            status: 'pending',
+            due_at: null,
+            is_overdue: false,
+            completed_at: null,
+            customer: null,
+            assigned_user: ana,
+            created_by: ana,
+            opportunity: null,
+            outcome_note: 'No contestó',
+            previous_task: null,
+            conversation_id: null,
+            created_at: '2026-10-31T09:00:01Z',
+          },
+        ],
+        counts: { overdue: 0, today: 1, upcoming_week: 0 },
+      }),
+    );
+    page().tab.set('open');
+    await settle();
+    page().tab.set('today');
+    await settle();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Llamar otra vez');
+    expect(text).not.toContain('Resultado:');
+  });
 });
