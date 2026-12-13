@@ -34,6 +34,25 @@ export function assertSalesTaxType(
 }
 
 /**
+ * Withholding values of the Prisma enum, typed without a cast. Mirrors
+ * `WITHHOLDING_TAX_TYPES` (product-tax-combination.util), which is `string[]`.
+ */
+const WITHHOLDING_TAX_TYPE_ENUMS: tax_type_enum[] = [
+  'withholding',
+  'reteiva',
+  'reteica',
+];
+
+/**
+ * Message for a name clash with a hidden legacy withholding category: the DB
+ * forbids two categories with the same name in a scope, and the legacy row is
+ * no longer listed, so the user must pick another name. Shared by the store and
+ * organization taxes services.
+ */
+export const LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE =
+  'Ya existe una retención antigua con ese nombre. Usa otro nombre para el impuesto de venta.';
+
+/**
  * Prisma filter that keeps sales taxes only. Untyped rows mean IVA, and SQL
  * `NOT IN` drops NULLs, so they are kept explicitly.
  */
@@ -43,7 +62,7 @@ export function salesTaxTypeWhere(): {
   return {
     OR: [
       { tax_type: null },
-      { tax_type: { notIn: WITHHOLDING_TAX_TYPES as tax_type_enum[] } },
+      { tax_type: { notIn: WITHHOLDING_TAX_TYPE_ENUMS } },
     ],
   };
 }

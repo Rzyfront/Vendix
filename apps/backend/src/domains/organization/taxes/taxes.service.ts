@@ -14,7 +14,9 @@ import {
 } from '../../store/taxes/utils/tax-category-persistence.util';
 import {
   assertSalesTaxType,
+  isWithholdingTaxType,
   salesTaxTypeWhere,
+  LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE,
 } from '../../store/taxes/utils/sales-tax-type.util';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -23,6 +25,10 @@ import {
   FiscalScopeService,
   OrganizationFiscalScope,
 } from '@common/services/fiscal-scope.service';
+
+/** Name clash with a visible category of the same scope. */
+const NAME_CONFLICT_MESSAGE =
+  'Ya existe una categoría con ese nombre. Usa otro nombre para el impuesto de venta.';
 
 /**
  * Organization-level twin of the store TaxesService.
@@ -103,15 +109,42 @@ export class OrgTaxesService {
       where: target.store_id
         ? { name: dto.name, store_id: target.store_id }
         : { name: dto.name, organization_id: target.organization_id, store_id: null },
-      select: { id: true },
+      select: { id: true, tax_type: true },
     });
     if (legacy) {
+      // Same text as the store service when the clash is a hidden legacy
+      // withholding; a visible sales tax with that name gets the generic one.
       throw new VendixHttpException(
         ErrorCodes.SYS_CONFLICT_001,
-        'Ya existe una categoría con ese nombre. Usa otro nombre para el impuesto de venta.',
+        isWithholdingTaxType(legacy.tax_type)
+          ? LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE
+          : NAME_CONFLICT_MESSAGE,
       );
     }
 
+    try {
+      return await this.createCategory(dto, target, is_inclusive);
+    } catch (error) {
+      // The findFirst + create pair is not atomic: a concurrent create with the
+      // same name hits the unique index. Answer with the same 409 as above.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_CONFLICT_001,
+          NAME_CONFLICT_MESSAGE,
+        );
+      }
+      throw error;
+    }
+  }
+
+  private createCategory(
+    dto: CreateTaxCategoryDto,
+    target: { store_id: number | null; organization_id: number },
+    is_inclusive: boolean,
+  ) {
     return this.prisma.withoutScope().tax_categories.create({
       data: {
         name: dto.name,

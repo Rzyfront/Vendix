@@ -28,6 +28,7 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   assertSalesTaxType,
   salesTaxTypeWhere,
+  LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE,
 } from './utils/sales-tax-type.util';
 import {
   FiscalScopeService,
@@ -309,7 +310,7 @@ export class TaxesService {
       if (legacy) {
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
-          'Ya existe una retención antigua con ese nombre. Usa otro nombre para el impuesto de venta.',
+          LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE,
         );
       }
     }
@@ -386,12 +387,12 @@ export class TaxesService {
             where: {
               organization_id: context.organization_id,
               store_id: null,
-              ...salesTaxTypeWhere(),
+              AND: [salesTaxTypeWhere()],
             },
             include: { tax_rates: true },
           })
         : await this.prisma.tax_categories.findMany({
-            where: salesTaxTypeWhere(),
+            where: { AND: [salesTaxTypeWhere()] },
             include: { tax_rates: true },
           });
     return computeTaxStats(categories);
