@@ -180,9 +180,9 @@ const MAX_SUGGESTIONS = 8;
               type="button"
               class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-primary hover:bg-primary/10 disabled:opacity-50"
               aria-label="Enviar cotización"
-              [title]="windowClosed() ? windowClosedHint : 'Enviar cotización'"
+              [title]="quoteHint()"
               data-testid="quotation-button"
-              [disabled]="sending() || windowClosed()"
+              [disabled]="sending() || windowClosed() || !conversation().customer"
               (click)="quotationOpen.set(true)"
             >
               <app-icon name="file-plus" [size]="16"></app-icon>
@@ -245,6 +245,7 @@ const MAX_SUGGESTIONS = 8;
     @if (quotationOpen()) {
       <app-quotation-form-modal
         [initialCustomer]="conversation().customer"
+        [customerLocked]="true"
         [saving]="quoting()"
         (save)="createAndShareQuotation($event)"
         (close)="quotationOpen.set(false)"
@@ -310,11 +311,24 @@ export class MessageComposerComponent {
     () => !this.textDisabled() && this.draft().trim().length > 0,
   );
 
-  /** Creating a quotation is the quotations module's permission. */
+  /**
+   * Creating a quotation and sending it (status `sent`) are the quotations
+   * module's `create` and `update`; the backend checks `update` on share.
+   */
   protected readonly canQuote = computed(
     () =>
-      this.auth.hasPermission('store:quotations:create') || this.auth.isOwner(),
+      this.auth.isOwner() ||
+      (this.auth.hasPermission('store:quotations:create') &&
+        this.auth.hasPermission('store:quotations:update')),
   );
+
+  protected readonly quoteHint = computed(() => {
+    if (this.windowClosed()) return this.windowClosedHint;
+    if (!this.conversation().customer) {
+      return 'Vincula un cliente a la conversación para enviarle una cotización';
+    }
+    return 'Enviar cotización';
+  });
 
   protected readonly slash = computed(() =>
     this.textDisabled() ? null : slashToken(this.draft()),

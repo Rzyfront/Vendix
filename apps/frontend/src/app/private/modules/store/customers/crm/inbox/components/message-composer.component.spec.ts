@@ -53,7 +53,11 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
         ),
     };
     const inbox = { send: jasmine.createSpy('send'), addNote: jasmine.createSpy('addNote') };
-    const permissions = options.permissions ?? ['store:crm_inbox:manage', 'store:quotations:create'];
+    const permissions = options.permissions ?? [
+      'store:crm_inbox:manage',
+      'store:quotations:create',
+      'store:quotations:update',
+    ];
     const auth = {
       hasPermission: (permission: string) => permissions.includes(permission),
       isOwner: () => false,
@@ -178,6 +182,24 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
     await settle(seller.fixture);
     expect(seller.host.querySelector('[data-testid="payment-link-button"]')).not.toBeNull();
     expect(seller.host.querySelector('[data-testid="quotation-button"]')).toBeNull();
+  });
+
+  it('creating a quotation without permission to send it (update) hides the button', async () => {
+    const { fixture, host } = setup({
+      permissions: ['store:crm_inbox:manage', 'store:quotations:create'],
+    });
+    await settle(fixture);
+    expect(host.querySelector('[data-testid="quotation-button"]')).toBeNull();
+  });
+
+  it('a conversation without customer disables the quotation button with the reason', async () => {
+    const { fixture, host } = setup({ conversation: conversation({ customer: null }) });
+    await settle(fixture);
+    const quotation = host.querySelector('[data-testid="quotation-button"]') as HTMLButtonElement;
+    expect(quotation.disabled).toBeTrue();
+    expect(quotation.title).toBe('Vincula un cliente a la conversación para enviarle una cotización');
+    const payment = host.querySelector('[data-testid="payment-link-button"]') as HTMLButtonElement;
+    expect(payment.disabled).toBeFalse();
   });
 });
 

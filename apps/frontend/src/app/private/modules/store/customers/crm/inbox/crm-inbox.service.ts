@@ -14,7 +14,6 @@ import {
   CrmPaymentLinkResult,
   CrmQuickReply,
   CrmQuickReplyInput,
-  CrmQuickReplyVariable,
   CrmQuotationShareResult,
   SendCrmMessageRequest,
 } from './crm-inbox.interface';
@@ -177,12 +176,6 @@ export class CrmQuickRepliesService {
     const params = onlyActive ? new HttpParams().set('active', 'true') : undefined;
     return this.http
       .get<ApiResponse<CrmQuickReply[]>>(this.baseUrl, { params })
-      .pipe(map((response) => response.data));
-  }
-
-  variables(): Observable<CrmQuickReplyVariable[]> {
-    return this.http
-      .get<ApiResponse<CrmQuickReplyVariable[]>>(`${this.baseUrl}/variables`)
       .pipe(map((response) => response.data));
   }
 

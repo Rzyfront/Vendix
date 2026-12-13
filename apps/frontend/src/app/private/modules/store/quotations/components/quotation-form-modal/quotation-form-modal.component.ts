@@ -227,6 +227,7 @@ function taxEntriesFromAssignments(assignments: any[] | null | undefined): Quota
               <div class="flex items-center justify-between rounded-md px-3 py-2 text-sm"
                    style="background: var(--color-background); border: 1px solid var(--color-border);">
                 <span>{{ displayName(selectedCustomer()) }}</span>
+                @if (!customerLocked()) {
                 <button
                   type="button"
                   aria-label="Quitar cliente"
@@ -236,6 +237,7 @@ function taxEntriesFromAssignments(assignments: any[] | null | undefined): Quota
                 >
                   <app-icon name="x" [size]="16"></app-icon>
                 </button>
+                }
               </div>
             } @else {
               <div class="relative">
@@ -615,6 +617,8 @@ export class QuotationFormModalComponent implements OnInit {
    * inbox). Ignored when editing: the quotation brings its own customer.
    */
   readonly initialCustomer = input<{ id: number; first_name?: string | null; last_name?: string | null } | null>(null);
+  /** QUI-1218 · From the inbox the customer is the conversation's: it cannot be removed or changed. */
+  readonly customerLocked = input(false);
 
   /** Output: emits the DTO when the user clicks save */
   readonly save = output<QuotationFormSaveDto>();
@@ -1097,6 +1101,7 @@ export class QuotationFormModalComponent implements OnInit {
   }
 
   removeCustomer(): void {
+    if (this.customerLocked()) return;
     this.selectedCustomer.set(null);
     this.customerLocations.set([]);
     this.selectedLocationId.set(null);

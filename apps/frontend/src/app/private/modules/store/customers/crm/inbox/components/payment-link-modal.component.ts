@@ -110,6 +110,10 @@ type PaymentSource = 'amount' | 'order';
               <p class="text-sm text-[var(--color-text-secondary)]">
                 Se cobrará el saldo pendiente: <strong>{{ order.remaining_balance | currency }}</strong>
               </p>
+              <p class="text-xs text-[var(--color-text-secondary)]" data-testid="order-payment-notice">
+                Cuando el cliente pague, el chat mostrará «Pago recibido», pero el pago no se
+                registra solo en el pedido: regístralo en el pedido.
+              </p>
             }
           }
         }

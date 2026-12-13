@@ -362,11 +362,6 @@ export interface CrmQuickReplyInput {
   is_active: boolean;
 }
 
-export interface CrmQuickReplyVariable {
-  key: string;
-  label: string;
-}
-
 export interface CrmPayableOrder {
   id: number;
   order_number: string;
@@ -384,8 +379,9 @@ export interface CrmPaymentLinkRequest {
 }
 
 export interface CrmPaymentLinkResult {
-  payment_request_id: number;
-  url: string;
+  /** Null only for a retry whose original request is no longer readable. */
+  payment_request_id: number | null;
+  url: string | null;
   message: CrmMessage;
 }
 
