@@ -368,7 +368,8 @@ export class ChartOfAccountsService {
   }
 
   /**
-   * r3 H2 — imports a whole custom plan (CSV of the fiscal wizard) at once.
+   * r3 H2 — imports a whole custom plan at once. It has no HTTP endpoint of
+   * its own: the Importador (u3-09) consumes it (CONTRATO-CONTABLE §4b).
    * Every row is validated first (`planAccountImport`): with any error nothing
    * is written and the response lists each row with its reason. Otherwise all
    * accounts are created in ONE transaction, parents before children, so the

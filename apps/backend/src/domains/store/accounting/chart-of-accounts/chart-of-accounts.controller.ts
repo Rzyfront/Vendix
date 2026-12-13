@@ -22,7 +22,6 @@ import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { QueryAccountDto } from './dto/query-account.dto';
 import { SeedDefaultChartDto } from './dto/seed-default-chart.dto';
-import { ImportAccountsDto } from './dto/import-accounts.dto';
 
 @Controller('store/accounting/chart-of-accounts')
 @UseGuards(PermissionsGuard)
@@ -94,15 +93,6 @@ export class ChartOfAccountsController {
       result,
       'Default chart of accounts seeded successfully',
     );
-  }
-
-  /** r3 H2 — whole custom plan (CSV) in one validated transaction. */
-  @Post('import')
-  @Permissions('store:accounting:chart_of_accounts:create')
-  @HttpCode(HttpStatus.CREATED)
-  async importAccounts(@Body() body: ImportAccountsDto) {
-    const result = await this.chart_of_accounts_service.importAccounts(body);
-    return this.response_service.created(result, 'Chart of accounts imported');
   }
 
   // --- Parameter routes ---

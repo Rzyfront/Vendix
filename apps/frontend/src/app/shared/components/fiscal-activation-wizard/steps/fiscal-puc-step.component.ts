@@ -14,11 +14,7 @@ import { environment } from '../../../../../environments/environment';
 import { FiscalActivationWizardService } from '../../../../core/services/fiscal-activation-wizard.service';
 import { FiscalWizardStepId } from '../../../../core/models/fiscal-status.model';
 import { FiscalWizardStepHost } from '../wizard-step.contract';
-import {
-  PucBootstrapFormComponent,
-  PucBootstrapValue,
-} from '../../forms/puc-bootstrap-form/puc-bootstrap-form.component';
-import { readImportRowErrors } from '../../forms/puc-bootstrap-form/puc-csv';
+import { PucBootstrapFormComponent } from '../../forms/puc-bootstrap-form/puc-bootstrap-form.component';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 
 @Component({
@@ -29,9 +25,7 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
     <div class="step-body">
       <app-puc-bootstrap-form
         #form
-        [initialValue]="initial()"
         [disabled]="submitting() || readOnlyForStore()"
-        (validityChange)="onValidity($event)"
       ></app-puc-bootstrap-form>
 
       @if (pucExists()) {
@@ -90,14 +84,10 @@ export class FiscalPucStepComponent implements FiscalWizardStepHost {
   readonly valid = signal(true);
   readonly submitting = signal(false);
   readonly localError = signal<string | null>(null);
-  readonly initial = signal<Partial<PucBootstrapValue> | null>({
-    source: 'default',
-    rows: [],
-  });
   /**
    * True when the chart of accounts already exists. Seeded from the prefill
-   * snapshot — no GET needed. The PUC bootstrap form has its own internal
-   * `rows` state; this signal is only a UX hint surfaced in the template.
+   * snapshot — no GET needed. This signal is only a UX hint surfaced in the
+   * template.
    */
   readonly pucExists = signal(false);
   readonly pucPostableCount = signal(0);
@@ -133,15 +123,10 @@ export class FiscalPucStepComponent implements FiscalWizardStepHost {
     // Replaces the previous N+1 GET against `/accounting/chart-of-accounts`.
     // The prefill snapshot already reports `exists` + the postable count —
     // that's all the template uses to render the "ya tienes N cuentas"
-    // hint. The canonical POST `/seed-default` and per-row POSTs in
-    // submit() are still the write paths.
+    // hint. The canonical POST `/seed-default` in submit() is the write path.
     const puc = this.service.prefill()?.puc;
     this.pucExists.set(puc?.exists ?? false);
     this.pucPostableCount.set(puc?.postable_accounts ?? 0);
-  }
-
-  onValidity(v: boolean): void {
-    this.valid.set(v);
   }
 
   async submit(): Promise<{ ref: Record<string, unknown> } | null> {
@@ -161,10 +146,9 @@ export class FiscalPucStepComponent implements FiscalWizardStepHost {
       this.submitting.set(false);
       return { ref };
     }
-    // For ORG_ADMIN custom-row POSTs, the backend resolves `store_id` only
-    // from `?store_id=` query. Block early if no target store has been
-    // chosen and the user is going down the custom path on an
-    // operating_scope=STORE org.
+    // For ORG_ADMIN on an operating_scope=STORE org the backend resolves
+    // `store_id` only from the `?store_id=` query: block early if no target
+    // store has been chosen.
     if (
       this.service.userScope() === 'organization' &&
       this.service.fiscalDataOwner() === 'store' &&
@@ -180,62 +164,44 @@ export class FiscalPucStepComponent implements FiscalWizardStepHost {
       const value = form.getValue();
       let count = 0;
 
-      // ORG-level seed-default is purely organization-scoped (chart owned by
-      // the org); store_id is intentionally omitted here. Custom-row POSTs
-      // need `?store_id=` so the org service can pin per-store accounts when
+      // `?store_id=` lets the org service pin per-store accounts when
       // operating_scope=STORE.
       const storeQuery = this.service.storeQuery();
 
-      if (value.source === 'default') {
-        if (this.pucExists()) {
+      if (this.pucExists()) {
+        count = this.pucPostableCount();
+      } else {
+        try {
+          const res: any = await firstValueFrom(
+            this.http.post(`${this.baseUrl()}/seed-default${storeQuery}`, {
+              force: false,
+              ...this.service.storeContext(),
+            }),
+          );
+          const payload = res?.data ?? res;
+          count =
+            typeof payload?.count === 'number'
+              ? payload.count
+              : typeof payload?.accounts_processed === 'number'
+                ? payload.accounts_processed
+                : Array.isArray(payload?.accounts)
+                  ? payload.accounts.length
+                  : 0;
+        } catch (error: any) {
+          const parsed = parseApiError(error);
+          if (parsed.errorCode !== 'CHART_ALREADY_SEEDED') {
+            throw error;
+          }
+          // Backend says the chart is already seeded even though the
+          // prefill said otherwise (concurrent write / stale snapshot).
+          // Refresh the prefill and reuse the postable count.
+          await this.service.loadPrefill(true);
+          this.loadFromPrefill();
           count = this.pucPostableCount();
-        } else {
-          try {
-            const res: any = await firstValueFrom(
-              this.http.post(`${this.baseUrl()}/seed-default${storeQuery}`, {
-                force: false,
-                ...this.service.storeContext(),
-              }),
-            );
-            const payload = res?.data ?? res;
-            count =
-              typeof payload?.count === 'number'
-                ? payload.count
-                : typeof payload?.accounts_processed === 'number'
-                  ? payload.accounts_processed
-                  : Array.isArray(payload?.accounts)
-                    ? payload.accounts.length
-                    : 0;
-          } catch (error: any) {
-            const parsed = parseApiError(error);
-            if (parsed.errorCode !== 'CHART_ALREADY_SEEDED') {
-              throw error;
-            }
-            // Backend says the chart is already seeded even though the
-            // prefill said otherwise (concurrent write / stale snapshot).
-            // Refresh the prefill and reuse the postable count.
-            await this.service.loadPrefill(true);
-            this.loadFromPrefill();
-            count = this.pucPostableCount();
-            if (count === 0) {
-              throw error;
-            }
+          if (count === 0) {
+            throw error;
           }
         }
-      } else {
-        // r3 H2 — CSV / custom path: the whole file in ONE request. The
-        // backend validates every row first (nothing is written with any
-        // error, listed per row) and creates the plan in one transaction,
-        // parents before children, nature derived (r2 H1), auxiliaries =
-        // accounts without subaccounts. Codes already in the plan are skipped,
-        // so retrying is idempotent. `?store_id` routes ORG_ADMIN requests.
-        const res = await firstValueFrom(
-          this.http.post<{ data?: { created?: number; skipped?: number } }>(
-            `${this.baseUrl()}/import${storeQuery}`,
-            { accounts: value.rows ?? [] },
-          ),
-        );
-        count = (res?.data?.created ?? 0) + (res?.data?.skipped ?? 0);
       }
 
       await this.service.loadPrefill(true);
@@ -248,13 +214,7 @@ export class FiscalPucStepComponent implements FiscalWizardStepHost {
       await this.service.commitStep(this.stepId, ref);
       return { ref };
     } catch (e) {
-      const parsed = parseApiError(e);
-      const row_errors = readImportRowErrors(parsed.details);
-      this.localError.set(
-        row_errors.length > 0
-          ? `${parsed.userMessage} ${row_errors.slice(0, 5).join(' ')}${row_errors.length > 5 ? ` Y ${row_errors.length - 5} más.` : ''}`
-          : parsed.userMessage,
-      );
+      this.localError.set(parseApiError(e).userMessage);
       return null;
     } finally {
       this.submitting.set(false);

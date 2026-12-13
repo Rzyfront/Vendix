@@ -22,7 +22,6 @@ import { CreateAccountDto } from '../../../store/accounting/chart-of-accounts/dt
 import { UpdateAccountDto } from '../../../store/accounting/chart-of-accounts/dto/update-account.dto';
 import { QueryAccountDto } from '../../../store/accounting/chart-of-accounts/dto/query-account.dto';
 import { SeedDefaultChartDto } from '../../../store/accounting/chart-of-accounts/dto/seed-default-chart.dto';
-import { ImportAccountsDto } from '../../../store/accounting/chart-of-accounts/dto/import-accounts.dto';
 import { DefaultChartOfAccountsSeederService } from '../../../../common/services/default-chart-of-accounts-seeder.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -122,19 +121,6 @@ export class OrgChartOfAccountsController {
     const store_id = storeIdRaw ? +storeIdRaw : undefined;
     const result = await this.chartOfAccounts.findOne(id, store_id);
     return this.responseService.success(result);
-  }
-
-  /** r3 H2 — whole custom plan (CSV) in one validated transaction. */
-  @Post('import')
-  @Permissions('organization:accounting:chart_of_accounts:create')
-  @HttpCode(HttpStatus.CREATED)
-  async importAccounts(
-    @Body() dto: ImportAccountsDto,
-    @Query('store_id') storeIdRaw?: string,
-  ) {
-    const store_id = storeIdRaw ? +storeIdRaw : undefined;
-    const result = await this.chartOfAccounts.importAccounts(dto, store_id);
-    return this.responseService.created(result, 'Chart of accounts imported');
   }
 
   @Post()

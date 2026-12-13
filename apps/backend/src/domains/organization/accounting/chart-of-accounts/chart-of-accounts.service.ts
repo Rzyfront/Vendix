@@ -276,7 +276,10 @@ export class OrgChartOfAccountsService {
     );
   }
 
-  /** r3 H2 — same routing as {@link create}: the store service resolves the entity. */
+  /**
+   * r3 H2 — same routing as {@link create}: the store service resolves the entity.
+   * No HTTP endpoint of its own: the Importador (u3-09) consumes it.
+   */
   async importAccounts(dto: ImportAccountsDto, store_id_filter?: number) {
     const scope = await this.orgScope.resolveEffectiveFiscalScope({
       store_id_filter,
