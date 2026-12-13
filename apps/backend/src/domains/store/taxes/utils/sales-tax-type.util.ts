@@ -58,23 +58,36 @@ export function assertSalesTaxType(
 export const LEGACY_WITHHOLDING_FROZEN_MESSAGE =
   'Esta retención antigua no se puede editar como impuesto de venta. Conviértela a IVA o INC indicando la tarifa, o configura las retenciones en Contabilidad → Retenciones y declaraciones.';
 
+/** Message for a PATCH on a legacy ICA category that is not a conversion. */
+export const LEGACY_ICA_FROZEN_MESSAGE =
+  'Este ICA antiguo no se puede editar como impuesto de venta. Conviértelo a IVA o INC indicando la tarifa nueva. El ICA lo paga el negocio: consulta tu tarifa en Retenciones y declaraciones → Tarifas ICA.';
+
 /**
- * H3: a legacy withholding category (hidden, kept untouched in the DB) is
- * frozen for `update`. The only accepted PATCH is an explicit conversion to a
- * sales type (iva/inc) that carries its `rate`, so the old withholding
- * percentage is never kept under a sales type. Archive/restore are separate
- * endpoints and stay allowed. Shared by the store and organization services
- * (Vex `update_tax_category` goes through the store one).
+ * H3 (Parte A) + H2 (Parte C, C3): a legacy non-sales category (withholding or
+ * ICA, hidden and kept untouched in the DB) is frozen for `update`. The only
+ * accepted PATCH is an explicit conversion to a sales type (iva/inc) that
+ * carries its `rate`, so the old withholding/ICA percentage is never kept
+ * under a sales type. Renaming or re-rating it without converting is rejected.
+ * ICA answers `TAX_ICA_NOT_SALES_TAX_001`; withholdings keep their own code.
+ * Archive/restore are separate endpoints and stay allowed. Shared by the store
+ * and organization services (Vex `update_tax_category` goes through the store
+ * one).
  */
 export function assertLegacyWithholdingUpdate(
   currentTaxType: string | null | undefined,
   dto: { tax_type?: string | null; rate?: number | null },
 ): void {
-  if (!isWithholdingTaxType(currentTaxType)) return;
+  if (!isNonSalesTaxType(currentTaxType)) return;
   // C3: ICA is no longer a valid conversion target (it is not a sales tax).
   const convertsToSalesTax = !!dto.tax_type && !isNonSalesTaxType(dto.tax_type);
   const hasRate = dto.rate !== undefined && dto.rate !== null;
   if (convertsToSalesTax && hasRate) return;
+  if (currentTaxType === 'ica') {
+    throw new VendixHttpException(
+      ErrorCodes.TAX_ICA_NOT_SALES_TAX_001,
+      LEGACY_ICA_FROZEN_MESSAGE,
+    );
+  }
   throw new VendixHttpException(
     ErrorCodes.TAX_WITHHOLDING_NOT_SALES_TAX_001,
     LEGACY_WITHHOLDING_FROZEN_MESSAGE,

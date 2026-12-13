@@ -50,6 +50,17 @@ function expectIcaRejected(error: any) {
   expect(body).toContain(ICA_MESSAGE);
 }
 
+const LEGACY_ICA_FROZEN =
+  'Este ICA antiguo no se puede editar como impuesto de venta. Conviértelo a IVA o INC indicando la tarifa nueva. El ICA lo paga el negocio: consulta tu tarifa en Retenciones y declaraciones → Tarifas ICA.';
+
+// H2 (C3): a legacy ICA row is frozen like the legacy withholdings.
+function expectLegacyIcaFrozen(error: any) {
+  expect(error.status).toBe(400);
+  const body = JSON.stringify(error.getResponse());
+  expect(body).toContain('TAX_ICA_NOT_SALES_TAX_001');
+  expect(body).toContain(LEGACY_ICA_FROZEN);
+}
+
 function expectRejected(error: any) {
   expect(error.status).toBe(400);
   const body = error.getResponse();
@@ -182,6 +193,43 @@ describe('TaxesService (tienda) — retenciones no son impuestos de venta', () =
     await service.remove(7, {});
     await service.restore(7, {});
     expect(prisma.tax_categories.update).toHaveBeenCalledTimes(2);
+  });
+
+  // H2 (C3): a legacy ICA row only accepts an explicit conversion to iva/inc
+  // carrying its new rate; renaming or re-rating it is rejected.
+  it('H2: ICA legada a IVA sin tarifa ⇒ 400 y no escribe', async () => {
+    prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'ica', tax_rates: [] });
+    const error = await service.update(7, { tax_type: TaxFiscalType.IVA } as any, {}).catch((e) => e);
+    expectLegacyIcaFrozen(error);
+    expect(prisma.tax_categories.update).not.toHaveBeenCalled();
+    expect(prisma.tax_rates.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('H2: ICA legada a IVA con tarifa nueva está permitida', async () => {
+    prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'ica', tax_rates: [] });
+    await service.update(7, { tax_type: TaxFiscalType.IVA, rate: 19 } as any, {});
+    expect(prisma.tax_categories.update.mock.calls[0][0].data).toEqual({ tax_type: 'iva' });
+    expect(prisma.tax_rates.updateMany).toHaveBeenCalledWith({
+      where: { tax_category_id: 7 },
+      data: { rate: 0.19 },
+    });
+  });
+
+  it('H2: renombrar una ICA legada sin convertirla ⇒ 400 y no escribe', async () => {
+    prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'ica', tax_rates: [] });
+    const error = await service.update(7, { name: 'ICA renombrada' } as any, {}).catch((e) => e);
+    expectLegacyIcaFrozen(error);
+    expect(prisma.tax_categories.update).not.toHaveBeenCalled();
+  });
+
+  it('H2: cambiar la tarifa de una ICA legada sin convertirla ⇒ 400 y no escribe', async () => {
+    prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'ica', tax_rates: [] });
+    const error = await service
+      .update(7, { tax_type: TaxFiscalType.ICA, rate: 1.2 } as any, {})
+      .catch((e) => e);
+    expectLegacyIcaFrozen(error);
+    expect(prisma.tax_categories.update).not.toHaveBeenCalled();
+    expect(prisma.tax_rates.updateMany).not.toHaveBeenCalled();
   });
 
   it('H11b: un create concurrente que choca con el índice único (P2002) ⇒ 409 con el mismo texto que organización', async () => {
@@ -346,6 +394,43 @@ describe('OrgTaxesService — retenciones no son impuestos de venta', () => {
     await service.remove(7, {});
     await service.restore(7, {});
     expect(base.tax_categories.update).toHaveBeenCalledTimes(2);
+  });
+
+  // H2 (C3): a legacy ICA row only accepts an explicit conversion to iva/inc
+  // carrying its new rate; renaming or re-rating it is rejected.
+  it('H2: ICA legada a IVA sin tarifa ⇒ 400 y no escribe', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'ica', tax_rates: [] });
+    const error = await service.update(7, { tax_type: TaxFiscalType.IVA } as any, {}).catch((e) => e);
+    expectLegacyIcaFrozen(error);
+    expect(base.tax_categories.update).not.toHaveBeenCalled();
+    expect(base.tax_rates.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('H2: ICA legada a IVA con tarifa nueva está permitida', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'ica', tax_rates: [] });
+    await service.update(7, { tax_type: TaxFiscalType.IVA, rate: 19 } as any, {});
+    expect(base.tax_categories.update.mock.calls[0][0].data).toEqual({ tax_type: 'iva' });
+    expect(base.tax_rates.updateMany).toHaveBeenCalledWith({
+      where: { tax_category_id: 7 },
+      data: { rate: 0.19 },
+    });
+  });
+
+  it('H2: renombrar una ICA legada sin convertirla ⇒ 400 y no escribe', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'ica', tax_rates: [] });
+    const error = await service.update(7, { name: 'ICA renombrada' } as any, {}).catch((e) => e);
+    expectLegacyIcaFrozen(error);
+    expect(base.tax_categories.update).not.toHaveBeenCalled();
+  });
+
+  it('H2: cambiar la tarifa de una ICA legada sin convertirla ⇒ 400 y no escribe', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'ica', tax_rates: [] });
+    const error = await service
+      .update(7, { tax_type: TaxFiscalType.ICA, rate: 1.2 } as any, {})
+      .catch((e) => e);
+    expectLegacyIcaFrozen(error);
+    expect(base.tax_categories.update).not.toHaveBeenCalled();
+    expect(base.tax_rates.updateMany).not.toHaveBeenCalled();
   });
 
   it('H11c: crear con el nombre de un impuesto de venta ARCHIVADO lo revive con los datos nuevos', async () => {
