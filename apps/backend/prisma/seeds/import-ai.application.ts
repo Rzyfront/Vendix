@@ -47,9 +47,8 @@ export const IMPORT_CLASSIFIER_APPLICATION = {
     // One POST and one table.
     timeout_ms: 3000,
     total_timeout_ms: 10000,
-    // Q1 = B: calls per store per UTC day; calls per UTC month for the whole
-    // platform, alerting at this share of it. `null` or 0 = no cap.
-    daily_calls_per_store: 200,
+    // Calls per UTC month for the whole platform, alerting at this share of
+    // it. `null` or 0 = no cap. No per-store daily cap (D1/D3).
     monthly_calls_global: 100000,
     global_alert_ratio: 0.8,
   },

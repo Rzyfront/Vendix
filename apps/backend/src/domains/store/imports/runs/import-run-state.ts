@@ -1,44 +1,22 @@
-import type {
-  ImportRunStatus,
-  StageProgress,
+import {
+  IMPORT_RUN_TRANSITIONS,
+  canTransitionImportRunStatus,
+  type ImportRunStatus,
+  type StageProgress,
 } from '../contracts/imports-contract';
 
 /**
- * State machine of `import_runs.status` (odd/tasks/importador-universal.md
- * §2.2, §5 Cancelación, §9). The ONE table of allowed moves: every writer of
- * the status goes through `ImportRunsService.transition`, which applies it as
- * a compare-and-set (`updateMany where status in <allowed sources>`), so two
- * actors racing (the analysis worker and a user cancelling) never both win.
- *
- * - `uploaded`     → the run exists, analysis is queued.
- * - `analyzing`    → stages 1–6 running (also a re-analysis from the preview).
- * - `needs_input`  → the preview waits for decision cards (§3.3, §4.3).
- * - `ready`        → the preview can be confirmed.
- * - `applying`     → the load job runs (f0-13); `partial` can resume it.
- * - `reverting`    → undo running (f1-19).
- * - `failed`, `cancelled`, `reverted`, `expired` are final.
+ * State machine of `import_runs.status`. The ONE adjacency table lives in the
+ * shared contract (§13.2, `IMPORT_RUN_NODE_TRANSITIONS`, with its
+ * reason-level guard `checkImportRunTransition`); this module only re-exports
+ * its status-level projection. Every writer of the status goes through
+ * `ImportRunsService.transition`, which applies it as a compare-and-set
+ * (`updateMany where status in <allowed sources>`), so two actors racing
+ * never both win.
  */
-export const IMPORT_RUN_TRANSITIONS: Readonly<
-  Record<ImportRunStatus, readonly ImportRunStatus[]>
-> = {
-  uploaded: ['analyzing', 'cancelled', 'failed', 'expired'],
-  analyzing: ['needs_input', 'ready', 'failed', 'cancelled'],
-  needs_input: ['analyzing', 'ready', 'cancelled', 'expired'],
-  ready: ['analyzing', 'needs_input', 'applying', 'cancelled', 'expired'],
-  applying: ['completed', 'partial', 'failed'],
-  completed: ['reverting'],
-  partial: ['applying', 'reverting'],
-  reverting: ['reverted', 'partial', 'failed'],
-  failed: [],
-  cancelled: [],
-  reverted: [],
-  expired: [],
-};
+export { IMPORT_RUN_TRANSITIONS };
 
-export const canTransitionImportRun = (
-  from: ImportRunStatus,
-  to: ImportRunStatus,
-): boolean => IMPORT_RUN_TRANSITIONS[from]?.includes(to) ?? false;
+export const canTransitionImportRun = canTransitionImportRunStatus;
 
 /** Statuses from which `to` is reachable. */
 export const importRunSourcesOf = (to: ImportRunStatus): ImportRunStatus[] =>

@@ -3,15 +3,17 @@ import {
   isImportMovementKind,
   isImportRunStatus,
   isImportTargetKey,
-  type ImportAiUsage,
   type ImportFormatClass,
   type ImportRunContext,
-  type ImportRunOrigin,
   type ImportRunStatus,
-  type ImportRunView,
-  type ImportSourceView,
   type StageProgress,
 } from '../contracts/imports-contract';
+import type {
+  ImportAiUsageF0 as ImportAiUsage,
+  ImportRunOriginF0 as ImportRunOrigin,
+  ImportRunViewF0 as ImportRunView,
+  ImportSourceViewF0 as ImportSourceView,
+} from '../contracts/imports-f0-legacy.types';
 
 /** Row of `import_runs` as this module reads it (numeric ids stay inside). */
 export interface ImportRunRow {

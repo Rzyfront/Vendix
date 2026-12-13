@@ -14,11 +14,13 @@ import {
   IMPORT_PERMISSIONS,
   importRunRequestId,
   type ImportRunContext,
-  type ImportRunOrigin,
   type ImportRunStatus,
-  type ImportRunView,
   type StageProgress,
 } from '../contracts/imports-contract';
+import type {
+  ImportRunOriginF0 as ImportRunOrigin,
+  ImportRunViewF0 as ImportRunView,
+} from '../contracts/imports-f0-legacy.types';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   IMPORT_ANALYZE_JOB_NAME,

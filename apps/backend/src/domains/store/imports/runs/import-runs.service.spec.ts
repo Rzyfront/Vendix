@@ -420,16 +420,22 @@ describe('ImportRunsService', () => {
       for (const status of ['failed', 'cancelled', 'reverted', 'expired'] as const) {
         expect(IMPORT_RUN_TRANSITIONS[status]).toEqual([]);
       }
-      // Los terminales «completed» y «partial» solo admiten deshacer o continuar.
+      // «completed» solo admite deshacer (por pasos o atómico al reemplazar).
       expect(IMPORT_RUN_TERMINAL_STATUSES).toContain('completed');
-      expect(IMPORT_RUN_TRANSITIONS.completed).toEqual(['reverting']);
+      expect([...IMPORT_RUN_TRANSITIONS.completed].sort()).toEqual(
+        ['partially_reverted', 'reverted', 'reverting'],
+      );
     });
 
-    it('nunca se carga sin pasar por la vista previa ni se cancela una carga en curso', () => {
+    it('nunca se carga sin pasar por la vista previa y la cola', () => {
       expect(canTransitionImportRun('uploaded', 'applying')).toBe(false);
       expect(canTransitionImportRun('analyzing', 'applying')).toBe(false);
-      expect(canTransitionImportRun('ready', 'applying')).toBe(true);
-      expect(canTransitionImportRun('applying', 'cancelled')).toBe(false);
+      expect(canTransitionImportRun('ready', 'applying')).toBe(false);
+      expect(canTransitionImportRun('ready', 'queued')).toBe(true);
+      expect(canTransitionImportRun('queued', 'applying')).toBe(true);
+      // applying → cancelled existe solo con pages_done = 0 (guard del contrato).
+      expect(canTransitionImportRun('applying', 'cancelled')).toBe(true);
+      expect(canTransitionImportRun('reverting', 'failed')).toBe(false);
     });
 
     it('transition es compare-and-set: solo gana quien encuentra el estado de origen', async () => {

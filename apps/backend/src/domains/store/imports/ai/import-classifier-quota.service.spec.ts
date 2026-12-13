@@ -91,7 +91,7 @@ describe('ImportClassifierQuotaService', () => {
     expect(result).toEqual({
       allowed: true,
       reason: null,
-      store: { used: 0, cap: 200 },
+      store: { used: 0, cap: null },
       global: { used: 0, cap: 100_000 },
     });
     expect(redis.values.size).toBe(0);
@@ -113,29 +113,23 @@ describe('ImportClassifierQuotaService', () => {
     );
   });
 
-  it('al tope diario de la tienda degrada sin error y otra tienda sigue', async () => {
+  it('D1/D3: no hay tope diario por tienda, aunque la metadata vieja lo traiga', async () => {
     const { service } = build({ daily_calls_per_store: 2 });
     await service.recordSuccess(12, 'a', { now: NOW });
     await service.recordSuccess(12, 'b', { now: NOW });
+    await service.recordSuccess(12, 'c', { now: NOW });
 
     await expect(service.check(12, NOW)).resolves.toMatchObject({
-      allowed: false,
-      reason: 'store_daily_cap',
-      store: { used: 2, cap: 2 },
-    });
-    await expect(service.check(13, NOW)).resolves.toMatchObject({
       allowed: true,
+      reason: null,
+      store: { used: 3, cap: null },
     });
-    // Next UTC day starts again.
-    await expect(
-      service.check(12, new Date('2026-12-08T00:00:01Z')),
-    ).resolves.toMatchObject({ allowed: true, store: { used: 0 } });
+    expect(await service.limits()).not.toHaveProperty('dailyPerStore');
   });
 
   it('al techo global mensual degrada a todas las tiendas', async () => {
     const { service } = build({
       monthly_calls_global: 3,
-      daily_calls_per_store: 100,
     });
     await service.recordSuccess(1, 'a', { now: NOW });
     await service.recordSuccess(2, 'b', { now: NOW });
@@ -152,7 +146,6 @@ describe('ImportClassifierQuotaService', () => {
     const { service, alerts } = build({
       monthly_calls_global: 10,
       global_alert_ratio: 0.8,
-      daily_calls_per_store: null,
     });
     for (let i = 1; i <= 7; i++)
       await service.recordSuccess(1, `r${i}`, { now: NOW });
@@ -182,21 +175,17 @@ describe('ImportClassifierQuotaService', () => {
   });
 
   it('metadata nula o 0 quita el tope; valores inválidos usan el valor por defecto', async () => {
-    const unlimited = build({
-      daily_calls_per_store: 0,
-      monthly_calls_global: null,
-    });
+    const unlimited = build({ monthly_calls_global: null });
     await expect(unlimited.service.check(1, NOW)).resolves.toMatchObject({
       allowed: true,
       store: { cap: null },
       global: { cap: null },
     });
     const invalid = build({
-      daily_calls_per_store: 'mucho',
+      monthly_calls_global: 'mucho',
       global_alert_ratio: 3,
     });
     expect(await invalid.service.limits()).toEqual({
-      dailyPerStore: 200,
       monthlyGlobal: 100_000,
       alertRatio: 0.8,
     });
@@ -220,7 +209,6 @@ describe('ImportClassifierQuotaService', () => {
       new Error('db'),
     );
     expect(await service.limits()).toEqual({
-      dailyPerStore: 200,
       monthlyGlobal: 100_000,
       alertRatio: 0.8,
     });

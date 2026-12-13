@@ -1,11 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
   IMPORT_PROGRESS_EVENT,
-  type ImportProgressEvent,
   type ImportRowCounts,
   type ImportRunStatus,
   type StageProgress,
 } from '../contracts/imports-contract';
+import type { ImportProgressEventF0 as ImportProgressEvent } from '../contracts/imports-f0-legacy.types';
 import { NotificationsSseService } from '../../notifications/notifications-sse.service';
 import type { SseNotificationPayload } from '../../notifications/interfaces/notification-events.interface';
 import { IMPORT_PROGRESS_TUNING } from './import-progress.constants';

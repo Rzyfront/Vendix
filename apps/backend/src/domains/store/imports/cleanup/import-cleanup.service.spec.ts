@@ -17,7 +17,7 @@ import { undoWindowCutoff } from '../contracts/import-decisions';
 const NOW = new Date('2026-12-07T12:00:00.000Z');
 const H24_AGO = new Date('2026-12-06T12:00:00.000Z');
 const D7_AGO = new Date('2026-11-30T12:00:00.000Z');
-const D30_AGO = new Date('2026-11-07T12:00:00.000Z');
+const H72_AGO = new Date('2026-12-04T12:00:00.000Z');
 
 function build() {
   const db = {
@@ -187,7 +187,7 @@ describe('ImportCleanupService', () => {
     });
   });
 
-  describe('archivo original (Q5, 30 días)', () => {
+  describe('archivo original (D5, 72 h como máximo)', () => {
     it('borra de S3 solo bajo imports/ y marca deleted_at únicamente lo borrado', async () => {
       const { db, s3, service } = build();
       db.import_sources.findMany.mockResolvedValue([
@@ -209,7 +209,7 @@ describe('ImportCleanupService', () => {
       expect(db.import_sources.findMany.mock.calls[0][0].where).toEqual({
         id: { gt: 0 },
         deleted_at: null,
-        created_at: { lte: D30_AGO },
+        created_at: { lte: H72_AGO },
         s3_key: { startsWith: 'imports/' },
         run: { status: { notIn: ['applying', 'reverting'] } },
       });
