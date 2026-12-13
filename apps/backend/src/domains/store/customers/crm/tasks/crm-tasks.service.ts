@@ -365,7 +365,9 @@ export class CrmTasksService {
       // QUI-1221: who completed it, for the customer activity.
       state.completed_by_user_id =
         dto.status === 'done' ? viewer.user_id : null;
-      if (completing && outcome) state.outcome_note = outcome;
+      // Each completion writes its own note (or clears it): an old note of a
+      // reopened task is never shown as written by who completes it again.
+      if (completing) state.outcome_note = outcome;
     }
     if (
       dto.move_to_stage_id !== undefined &&

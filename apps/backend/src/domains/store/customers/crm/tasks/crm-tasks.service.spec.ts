@@ -430,7 +430,7 @@ describe('CrmTasksService', () => {
     const done = await service.complete(50);
     expect(prisma.crm_tasks.updateMany.mock.calls[0][0]).toEqual({
       where: { id: 50, store_id: STORE, status: { not: 'done' } },
-      data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: SELLER },
+      data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: SELLER, outcome_note: null },
     });
     expect(done.status).toBe('done');
 
@@ -912,7 +912,7 @@ describe('CrmTasksService', () => {
       });
       expect(prisma.crm_tasks.updateMany.mock.calls[1][0]).toEqual({
         where: { id: 50, store_id: STORE, status: { not: 'done' } },
-        data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: OWNER },
+        data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: OWNER, outcome_note: null },
       });
       expect(task.title).toBe('Nuevo título');
       expect(pipeline.moveForTask).not.toHaveBeenCalled();
@@ -949,7 +949,7 @@ describe('CrmTasksService', () => {
       expect(pipeline.assertTaskTargetStage).toHaveBeenCalledWith(500, 103);
       expect(prisma.crm_tasks.updateMany.mock.calls[0][0]).toEqual({
         where: { id: 50, store_id: STORE, status: { not: 'done' } },
-        data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: SELLER },
+        data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: SELLER, outcome_note: null },
       });
       expect(pipeline.moveForTask).toHaveBeenCalledWith(500, 103);
       expect(done).toMatchObject({
@@ -1353,11 +1353,26 @@ describe('CrmTasksService', () => {
       expect(done).not.toHaveProperty('next_task');
     });
 
-    it('a blank note is not saved', async () => {
+    it('a blank note is saved as no note', async () => {
       as('seller');
       const { service, prisma } = chain();
       await service.complete(50, { outcome_note: '   ' });
-      expect(prisma.crm_tasks.updateMany.mock.calls[0][0].data).not.toHaveProperty('outcome_note');
+      expect(prisma.crm_tasks.updateMany.mock.calls[0][0].data.outcome_note).toBeNull();
+    });
+
+    it('reopened and completed again without a note, the old note does not stay as if just written', async () => {
+      // Reopening keeps the note (the dialog shows it to whoever completes it
+      // again); each completion writes what was sent, or clears it.
+      as('owner');
+      const { service, prisma } = chain({
+        task: { status: 'pending', completed_at: null, outcome_note: 'No contestó' },
+      });
+      await service.complete(50, {});
+      expect(prisma.crm_tasks.updateMany.mock.calls[0][0].data).toMatchObject({
+        status: 'done',
+        completed_by_user_id: expect.any(Number),
+        outcome_note: null,
+      });
     });
 
     it('creates the follow-up with the same customer, opportunity and assignee, pointing back', async () => {
