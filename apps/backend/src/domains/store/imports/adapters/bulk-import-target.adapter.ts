@@ -13,7 +13,6 @@ import type {
   BulkPreparedRow,
 } from '../../bulk-import/bulk-import.types';
 import type {
-  ImportTargetHandler,
   ImportValidateScope,
 } from '../contracts/import-target-handler.types';
 import type {
@@ -21,13 +20,16 @@ import type {
   FieldSpecType,
   ImportRowIssue,
   ImportRowValidation,
-  ImportRunItem,
   ImportStagingRow,
   ImportTargetKey,
   MovementKind,
   RelationSpec,
-  RevertOutcome,
 } from '../contracts/imports-contract';
+import type {
+  ImportRunItemF0 as ImportRunItem,
+  ImportTargetHandlerF0 as ImportTargetHandler,
+  RevertOutcomeF0 as RevertOutcome,
+} from '../contracts/imports-f0-legacy.types';
 
 /** A row elsewhere that makes a created record "already used" (§9.2). */
 export interface ImportTargetDependent {

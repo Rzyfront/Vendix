@@ -1,4 +1,5 @@
 import type { ImportTargetHandler } from '../contracts/import-target-handler.types';
+import type { ImportTargetHandlerF0 } from '../contracts/imports-f0-legacy.types';
 import {
   IMPORT_TARGET_MOVEMENTS,
   IMPORT_TARGET_PERMISSIONS,
@@ -224,5 +225,67 @@ describe('ImportTargetRegistry', () => {
       'suppliers',
       'products',
     ]);
+  });
+
+  it('rejects a v2 handler whose permissions differ from the §5.5 table', () => {
+    const suppliers = fakeTarget('suppliers');
+    const diverging = {
+      ...suppliers,
+      revertPermission: ['store:inventory:suppliers:create'],
+    } as ImportTargetHandler;
+    expect(() => registry.register(diverging)).toThrow(
+      'target "suppliers" declares a revertPermission different from §5.5',
+    );
+    expect(registry.has('suppliers')).toBe(false);
+  });
+
+  describe('F0 adapters (coexistence with the legacy importers, D4)', () => {
+    const fakeF0 = (
+      key: ImportTargetKey,
+      requiredPermission: string,
+      dependsOn: ImportTargetKey[] = [],
+    ): ImportTargetHandlerF0 =>
+      ({
+        key,
+        entity: key,
+        movements: ['create', 'upsert'],
+        requiredPermission,
+        fields: [],
+        relations: [],
+        dependsOn,
+        matchKeys: [],
+        dryRun: jest.fn(),
+        applyPage: jest.fn(),
+        validateRows: jest.fn(),
+        snapshotBefore: jest.fn(),
+        computeAfterHashes: jest.fn(),
+        revert: jest.fn(),
+      }) as unknown as ImportTargetHandlerF0;
+
+    it('registers an F0 adapter with its single permission and orders it with v2 targets', () => {
+      registry.registerF0(fakeF0('customers', 'store:customers:create'));
+      registry.register(fakeTarget('memberships', ['customers']));
+      expect(registry.loadOrder(['memberships', 'customers'])).toEqual([
+        'customers',
+        'memberships',
+      ]);
+      expect(registry.require('customers').requiredPermission).toBe(
+        'store:customers:create',
+      );
+    });
+
+    it('rejects an F0 adapter without requiredPermission', () => {
+      expect(() => registry.registerF0(fakeF0('customers', ''))).toThrow(
+        'Import target "customers": F0 handler has no requiredPermission',
+      );
+      expect(registry.has('customers')).toBe(false);
+    });
+
+    it('rejects an F0 adapter for a key already registered', () => {
+      registry.register(fakeTarget('customers'));
+      expect(() =>
+        registry.registerF0(fakeF0('customers', 'store:customers:create')),
+      ).toThrow('Import target "customers" is already registered');
+    });
   });
 });

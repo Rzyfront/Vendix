@@ -60,6 +60,7 @@ import {
   type ImportSourceView,
   type ImportTargetKey,
   type MovementKind,
+  type RawTableChunk,
 } from './imports-contract';
 import {
   CLASSIFIER_SAMPLE_ROWS,
@@ -320,7 +321,20 @@ describe('imports contracts v2 · máquina de estados (§13.2)', () => {
     ['applying → ready with completed_at set', at('applying'), at('ready'), { completed_at: DONE }, 'continuation_keeps_partial'],
     ['queued → cancelled in a continuation', at('queued'), at('cancelled'), { completed_at: DONE, pages_done: 3 }, 'continuation_keeps_partial'],
     ['needs_input(approval) → expired in a continuation', at('needs_input', 'approval'), at('expired'), { completed_at: DONE }, 'continuation_keeps_partial'],
-    ['queued → partial without continuation', at('queued'), at('partial'), {}, 'nothing_applied'],
+    ['queued → partial with nothing applied and no continuation', at('queued'), at('partial'), {}, 'nothing_applied'],
+    ['queued → cancelled without continuation', at('queued'), at('cancelled'), {}, true],
+    ['queued → ready (120 attempts) without continuation', at('queued'), at('ready'), {}, true],
+    ['queued with pages applied (approval resumed) → partial', at('queued'), at('partial'), { pages_done: 2 }, true],
+    ['queued with pages applied → cancelled', at('queued'), at('cancelled'), { pages_done: 2 }, 'pages_already_applied'],
+    ['queued with pages applied → ready', at('queued'), at('ready'), { pages_done: 2 }, 'pages_already_applied'],
+    ['applying → needs_input(approval)', at('applying'), at('needs_input', 'approval'), { pages_done: 2 }, true],
+    ['needs_input(approval) → queued', at('needs_input', 'approval'), at('queued'), { pages_done: 2 }, true],
+    ['needs_input(approval) → partial with pages applied (first time)', at('needs_input', 'approval'), at('partial'), { pages_done: 2 }, true],
+    ['needs_input(approval) → cancelled with nothing applied', at('needs_input', 'approval'), at('cancelled'), {}, true],
+    ['a failed run never has completed_at', at('applying'), at('failed'), { completed_at: DONE, failure_code: 'apply_nothing_applied' }, 'pages_already_applied'],
+    ['uploaded → failed with failure_code', at('uploaded'), at('failed'), { failure_code: 'upload_unverified' }, true],
+    ['needs_input(ai_consent) → analyzing', at('needs_input', 'ai_consent'), at('analyzing'), {}, true],
+    ['analyzing → needs_input(decisions) (row_limit)', at('analyzing'), at('needs_input', 'decisions'), {}, true],
     ['applying → partial with nothing applied', at('applying'), at('partial'), {}, 'nothing_applied'],
     ['completed → reverted without replaced', at('completed'), at('reverted'), { completed_at: DONE }, 'replace_reason_required'],
     ['partial → completed without close reason', at('partial'), at('completed'), { completed_at: DONE }, 'close_reason_required'],
@@ -339,6 +353,108 @@ describe('imports contracts v2 · máquina de estados (§13.2)', () => {
     expect(checkImportRunTransition(at('applying'), at('partial'), ctx({ pages_done: 2 }))).toEqual({ ok: true, sets_completion: true });
     expect(checkImportRunTransition(at('applying'), at('completed'), ctx({ pages_done: 2 }))).toEqual({ ok: true, sets_completion: true });
     expect(checkImportRunTransition(at('applying'), at('partial'), ctx({ pages_done: 5, completed_at: DONE }))).toEqual({ ok: true, sets_completion: false });
+  });
+
+  it('queued with pages applied and no completed_at fixes the completion on partial', () => {
+    expect(checkImportRunTransition(at('queued'), at('partial'), ctx({ pages_done: 2 }))).toEqual({ ok: true, sets_completion: true });
+  });
+
+  type Step = [ImportRunPosition, Partial<ImportRunTransitionContext>];
+  const chains: [string, ImportRunPosition, Step[]][] = [
+    ['applying → needs_input(approval) → queued → applying', at('applying'), [
+      [at('needs_input', 'approval'), { pages_done: 2 }],
+      [at('queued'), { pages_done: 2 }],
+      [at('applying'), { pages_done: 2 }],
+    ]],
+    ['applying → needs_input(approval) → queued → (Detener) → partial', at('applying'), [
+      [at('needs_input', 'approval'), { pages_done: 2 }],
+      [at('queued'), { pages_done: 2 }],
+      [at('partial'), { pages_done: 2 }],
+    ]],
+    ['partial → queued → (120 intentos) → partial', at('partial'), [
+      [at('queued'), { completed_at: DONE, pages_done: 3 }],
+      [at('partial'), { completed_at: DONE, pages_done: 3 }],
+    ]],
+    ['partial → queued → cancelar → partial', at('partial'), [
+      [at('queued'), { completed_at: DONE, pages_done: 3 }],
+      [at('partial'), { completed_at: DONE, pages_done: 3 }],
+    ]],
+    ['partial → … → needs_input(approval) → (vence en undo_until) → partial', at('partial'), [
+      [at('queued'), { completed_at: DONE, pages_done: 3 }],
+      [at('applying'), { completed_at: DONE, pages_done: 3 }],
+      [at('needs_input', 'approval'), { completed_at: DONE, pages_done: 4 }],
+      [at('partial'), { completed_at: DONE, pages_done: 4 }],
+    ]],
+  ];
+
+  it.each(chains)('chain %s is accepted and keeps «Deshacer» (completed_at untouched)', (_label, start, steps) => {
+    let from = start;
+    for (const [to, over] of steps) {
+      const result = checkImportRunTransition(from, to, ctx(over));
+      expect(result.ok).toBe(true);
+      if (result.ok && over.completed_at) expect(result.sets_completion).toBe(false);
+      from = to;
+    }
+  });
+
+  it('a continuation stuck in queued cannot be cancelled nor sent back to ready', () => {
+    const cont = ctx({ completed_at: DONE, pages_done: 3 });
+    expect(checkImportRunTransition(at('queued'), at('cancelled'), cont)).toEqual({ ok: false, rejection: 'continuation_keeps_partial' });
+    expect(checkImportRunTransition(at('queued'), at('ready'), cont)).toEqual({ ok: false, rejection: 'continuation_keeps_partial' });
+  });
+
+  /**
+   * Independent copy of the §13.2 table, written by hand (NOT derived from
+   * IMPORT_RUN_NODE_TRANSITIONS). «revisión» = ready | needs_input:decisions;
+   * needs_input:ai_quota → «revisión» is needs_input:decisions only (accepted
+   * criterion: ai_quota never goes straight to ready); ai_consent →
+   * needs_input:ai_quota is read_at_reset (§8.5); the «Reemplazar» edges
+   * (completed | partial | partially_reverted → partially_reverted | reverted).
+   */
+  const EXPECTED_13_2: Record<ImportRunNode, ImportRunNode[]> = {
+    uploaded: ['analyzing', 'cancelled', 'failed', 'expired'],
+    analyzing: [
+      'needs_input:decisions', 'needs_input:ai_consent', 'needs_input:ai_quota',
+      'needs_input:ai_unavailable', 'needs_input:subscription_state', 'ready', 'failed', 'cancelled',
+    ],
+    'needs_input:decisions': ['ready', 'analyzing', 'cancelled', 'expired'],
+    'needs_input:ai_consent': ['analyzing', 'ready', 'needs_input:decisions', 'needs_input:ai_quota', 'cancelled', 'expired'],
+    'needs_input:ai_quota': ['analyzing', 'needs_input:decisions', 'cancelled', 'expired'],
+    'needs_input:ai_unavailable': ['ready', 'needs_input:decisions', 'cancelled', 'expired'],
+    'needs_input:subscription_state': ['ready', 'needs_input:decisions', 'analyzing', 'cancelled', 'expired'],
+    'needs_input:approval': ['queued', 'partial', 'cancelled', 'expired'],
+    ready: ['queued', 'analyzing', 'needs_input:decisions', 'cancelled', 'expired'],
+    queued: ['applying', 'ready', 'cancelled', 'partial'],
+    applying: ['completed', 'partial', 'failed', 'ready', 'cancelled', 'needs_input:approval'],
+    partial: ['queued', 'reverting', 'completed', 'partially_reverted', 'reverted'],
+    completed: ['reverting', 'partially_reverted', 'reverted'],
+    partially_reverted: ['reverting', 'partially_reverted', 'reverted'],
+    reverting: ['completed', 'partial', 'partially_reverted', 'reverted'],
+    reverted: [],
+    cancelled: [],
+    expired: [],
+    failed: [],
+  };
+
+  const ALL_NODES = Object.keys(EXPECTED_13_2) as ImportRunNode[];
+  const nodePosition = (node: ImportRunNode): ImportRunPosition => {
+    const [status, reason] = node.split(':');
+    return at(status as ImportRunStatus, reason);
+  };
+
+  it('the node set is exactly the statuses plus one node per needs_input reason', () => {
+    expect([...ALL_NODES].sort()).toEqual(Object.keys(IMPORT_RUN_NODE_TRANSITIONS).sort());
+  });
+
+  const pairs = ALL_NODES.flatMap((from) =>
+    ALL_NODES.map((to) => [from, to, EXPECTED_13_2[from].includes(to)] as const),
+  );
+
+  it.each(pairs)('%s → %s allowed by §13.2: %s', (from, to, allowed) => {
+    expect(IMPORT_RUN_NODE_TRANSITIONS[from].includes(to)).toBe(allowed);
+    const result = checkImportRunTransition(nodePosition(from), nodePosition(to), ctx({}));
+    if (!allowed) expect(result).toEqual({ ok: false, rejection: 'edge_not_allowed' });
+    else expect(result).not.toEqual({ ok: false, rejection: 'edge_not_allowed' });
   });
 
   it('every node edge of the table is reachable by the guard with a valid context', () => {
@@ -398,7 +514,12 @@ describe('imports contracts v2 · catálogos (§5)', () => {
       expect(isImportTargetKey(key)).toBe(true);
       expect(entry!.label_key).toBe(`imports.deferred.${key}`);
       expect(entry!.route.startsWith('/admin/')).toBe(true);
+      (entry!.extra_routes ?? []).forEach((r) => expect(r.startsWith('/admin/')).toBe(true));
     }
+    // Real frontend routes (store_admin.routes.ts: inventory/serials, orders → dispatch-notes).
+    expect(IMPORT_DEFERRED_KINDS.serial_numbers?.route).toBe('/admin/inventory/serials');
+    expect(IMPORT_DEFERRED_KINDS.document_lines?.route).toBe('/admin/inventory/pop');
+    expect(IMPORT_DEFERRED_KINDS.document_lines?.extra_routes).toEqual(['/admin/orders/dispatch-notes']);
     expect(IMPORT_UNSUPPORTED_KINDS).toContain('payroll_history');
     const contract = read(SHARED_FILES[0].canonical);
     expect(contract.match(/export const IMPORT_UNSUPPORTED_KINDS\b/g)).toHaveLength(1);
@@ -632,14 +753,16 @@ describe('imports contracts v2 · permisos (§5.5)', () => {
     }
     expect([...(IMPORT_TARGET_PERMISSIONS[target].revert ?? [])].sort()).toEqual([...own].sort());
     if (target === 'price_tier_overrides') {
-      expect(importCanRevert(target, [R, 'store:price-tiers:delete'], { action: 'created' })).toBe(true);
-      expect(importCanRevert(target, [R, 'store:price-tiers:update'], { action: 'updated' })).toBe(true);
-      expect(importCanRevert(target, [R, 'store:price-tiers:update'], { action: 'created' })).toBe(false);
+      expect(importCanRevert(target, [R, 'store:price-tiers:delete'], { action: 'created', is_author: true })).toBe(true);
+      expect(importCanRevert(target, [R, 'store:price-tiers:update'], { action: 'updated', is_author: true })).toBe(true);
+      expect(importCanRevert(target, [R, 'store:price-tiers:update'], { action: 'created', is_author: true })).toBe(false);
       return;
     }
-    expect(importCanRevert(target, [R, ...own])).toBe(true);
-    expect(importCanRevert(target, own)).toBe(false);
-    own.forEach((missing) => expect(importCanRevert(target, [R, ...own.filter((p) => p !== missing)])).toBe(false));
+    expect(importCanRevert(target, [R, ...own], { is_author: true })).toBe(true);
+    expect(importCanRevert(target, own, { is_author: true })).toBe(false);
+    own.forEach((missing) =>
+      expect(importCanRevert(target, [R, ...own.filter((p) => p !== missing)], { is_author: true })).toBe(false),
+    );
   });
 
   it('only :create of suppliers, recipes, employees and services cannot revert (403)', () => {
@@ -648,13 +771,20 @@ describe('imports contracts v2 · permisos (§5.5)', () => {
     expect(importCanRevert('employees', [R, 'store:payroll:employees:bulk:upload'])).toBe(false);
     expect(importCanRevert('services', [R, 'store:products:create'])).toBe(false);
     // Declared exception: stock compensation is a new adjustment.
-    expect(importCanRevert('inventory_adjustments', [R, 'store:inventory:adjustments:create'])).toBe(true);
+    expect(importCanRevert('inventory_adjustments', [R, 'store:inventory:adjustments:create'], { is_author: true })).toBe(true);
   });
 
   it('another person\'s run also needs store:imports:read', () => {
     const perms = [R, 'store:customers:update'];
     expect(importCanRevert('customers', perms, { is_author: false })).toBe(false);
     expect(importCanRevert('customers', [...perms, IMPORT_PERMISSIONS.read], { is_author: false })).toBe(true);
+  });
+
+  it('importCanRevert is closed by default: without is_author it also needs store:imports:read', () => {
+    const perms = [R, 'store:customers:update'];
+    expect(importCanRevert('customers', perms)).toBe(false);
+    expect(importCanRevert('customers', [...perms, IMPORT_PERMISSIONS.read])).toBe(true);
+    expect(importCanRevert('customers', perms, { is_author: true })).toBe(true);
   });
 
   it('assertPermissions denies an undefined or empty list', () => {
@@ -679,6 +809,35 @@ describe('imports contracts v2 · permisos (§5.5)', () => {
         movements: ['create'],
         requiredPermission: { create: ['store:products:create'] },
         revertPermission: ['store:products:update'],
+      }),
+    ).toEqual([]);
+  });
+
+  it('a handler whose permissions differ from §5.5 is not valid (one table, no divergence)', () => {
+    expect(
+      importHandlerPermissionProblems({
+        key: 'suppliers',
+        movements: ['update'],
+        requiredPermission: { update: ['store:inventory:suppliers:create'] },
+        revertPermission: ['store:inventory:suppliers:create'],
+      }),
+    ).toEqual([
+      'movement "update" of "suppliers" declares a requiredPermission different from §5.5',
+      'target "suppliers" declares a revertPermission different from §5.5',
+    ]);
+    expect(
+      importHandlerPermissionProblems({
+        key: 'suppliers',
+        movements: ['update'],
+        requiredPermission: { update: ['store:inventory:suppliers:update', 'store:inventory:suppliers:create'] },
+        revertPermission: ['store:inventory:suppliers:update'],
+      }),
+    ).toEqual([]);
+    expect(
+      importHandlerPermissionProblems({
+        key: 'document_lines',
+        movements: ['document_lines'],
+        requiredPermission: { document_lines: ['store:dispatch_notes:create'] },
       }),
     ).toEqual([]);
   });
@@ -819,7 +978,7 @@ describe('imports contracts v2 · formas (§3.5, §14.12)', () => {
     expect(importHandlerPermissionProblems(handler)).toEqual([]);
     const rows = await handler.applyPage([], { tx: {} as ApplyCtx['tx'], snapshot, run_public_id: 'p' });
     expect(rows[0].status).toBe('created');
-    const chunks = [];
+    const chunks: RawTableChunk[] = [];
     for await (const chunk of extractor.extract(
       { source_id: 1, file_name: 'a.csv', mime: 'text/csv', format: 'sheet', size_bytes: 3 },
       { store_id: 1, locale: 'es-CO' },

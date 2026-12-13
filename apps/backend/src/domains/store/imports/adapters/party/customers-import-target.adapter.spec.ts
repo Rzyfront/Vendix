@@ -3,9 +3,11 @@ import type { StorePrismaService } from '../../../../../prisma/services/store-pr
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
 import { BULK_ENTITY_PROFILES } from '../../../bulk-import/services/bulk-column-mapper.service';
 import type {
-  ImportRunItem,
   ImportStagingRow,
 } from '../../contracts/imports-contract';
+import type {
+  ImportRunItemF0 as ImportRunItem,
+} from '../../contracts/imports-f0-legacy.types';
 import { CustomersImportTargetAdapter } from './customers-import-target.adapter';
 
 /**

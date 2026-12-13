@@ -353,10 +353,12 @@ export function checkImportRunTransition(
       return { ok: false, rejection: 'failure_code_required' };
     }
   }
+  // From `queued`, `applying` or `needs_input:approval`, `partial` needs
+  // applied pages or a continuation: a run approved after applying pages
+  // (`applying → needs_input:approval → queued`) has `pages_done > 0` and no
+  // `completed_at` yet, and stopping it or exhausting its lock attempts must
+  // keep what it wrote (`sets_completion` fixes `completed_at` here).
   if (b === 'partial' && CONTINUATION_SOURCES.includes(a)) {
-    if (a === 'queued' && !continuation) {
-      return { ok: false, rejection: 'nothing_applied' };
-    }
     if (!applied && !continuation) {
       return { ok: false, rejection: 'nothing_applied' };
     }
@@ -790,7 +792,11 @@ export function importRevertPermissions(
   return [IMPORT_PERMISSIONS.revert, ...own];
 }
 
-/** «Deshacer» of `target` for `granted`; other people's runs also need `:read` (§11.1). */
+/**
+ * «Deshacer» of `target` for `granted`; other people's runs also need `:read`
+ * (§11.1). Closed by default: without `is_author: true` the caller is treated
+ * as not the author and `:read` is required too.
+ */
 export function importCanRevert(
   target: ImportTargetKey,
   granted: readonly string[],
@@ -799,7 +805,7 @@ export function importCanRevert(
   const required = importRevertPermissions(target, options.action);
   if (!required) return false;
   const all =
-    options.is_author === false ? [...required, IMPORT_PERMISSIONS.read] : required;
+    options.is_author === true ? required : [...required, IMPORT_PERMISSIONS.read];
   return importPermissionsSatisfied(granted, all);
 }
 
@@ -811,10 +817,15 @@ export interface ImportHandlerPermissionDeclaration {
   revertPermission?: readonly string[] | null;
 }
 
+const sameList = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((p) => b.includes(p)) && b.every((p) => a.includes(p));
+
 /**
  * Problems that keep a handler out of the registry (§3.5): a movement outside
  * the target catalogue, a movement without a permission list or with an empty
- * one, or a writing target without `revertPermission`. Empty array = valid.
+ * one, a writing target without `revertPermission`, or a declaration that
+ * differs from `IMPORT_TARGET_PERMISSIONS` (§5.5, the one table: the handler,
+ * the service and the UI never diverge). Empty array = valid.
  */
 export function importHandlerPermissionProblems(
   handler: ImportHandlerPermissionDeclaration,
@@ -834,13 +845,24 @@ export function importHandlerPermissionProblems(
       declared && typeof declared === 'object' ? declared[movement] : undefined;
     if (!Array.isArray(list) || list.length === 0) {
       problems.push(`movement "${movement}" of "${handler.key}" has no requiredPermission`);
+      continue;
+    }
+    const entry = IMPORT_TARGET_PERMISSIONS[handler.key];
+    const own = entry.load[movement];
+    const expected = entry.load_any_of ?? (own ? [own] : []);
+    if (expected.length > 0 && !expected.some((table) => sameList(list, table))) {
+      problems.push(
+        `movement "${movement}" of "${handler.key}" declares a requiredPermission different from §5.5`,
+      );
     }
   }
-  const writes = IMPORT_TARGET_PERMISSIONS[handler.key].revert !== null;
-  if (writes) {
+  const tableRevert = IMPORT_TARGET_PERMISSIONS[handler.key].revert;
+  if (tableRevert !== null) {
     const revert = handler.revertPermission;
     if (!Array.isArray(revert) || revert.length === 0) {
       problems.push(`target "${handler.key}" has no revertPermission`);
+    } else if (!sameList(revert, tableRevert)) {
+      problems.push(`target "${handler.key}" declares a revertPermission different from §5.5`);
     }
   }
   return problems;
@@ -870,6 +892,8 @@ export interface ImportDeferredKindEntry {
   label_key: string;
   /** Frontend route of today's «Carga con plantilla» for this data. */
   route: string;
+  /** Other modules that also take this data today (e.g. dispatch notes). */
+  extra_routes?: readonly string[];
   /** Unit that removes the key when its handler is integrated. */
   unit: string;
 }
@@ -890,6 +914,7 @@ export const IMPORT_DEFERRED_KINDS: Readonly<
   document_lines: {
     label_key: 'imports.deferred.document_lines',
     route: '/admin/inventory/pop',
+    extra_routes: ['/admin/orders/dispatch-notes'],
     unit: 'u3-16',
   },
   serial_numbers: {
@@ -914,6 +939,7 @@ export const IMPORT_DEFERRED_KINDS: Readonly<
   },
   org_inventory_adjustments: {
     label_key: 'imports.deferred.org_inventory_adjustments',
+    /** Organization panel (org_admin.routes.ts → inventory → adjustments). */
     route: '/admin/inventory/adjustments',
     unit: 'u3-19',
   },

@@ -5,9 +5,11 @@ import type {
   BulkPreparedRow,
 } from '../../bulk-import/bulk-import.types';
 import type {
-  ImportRunItem,
   ImportStagingRow,
 } from '../contracts/imports-contract';
+import type {
+  ImportRunItemF0 as ImportRunItem,
+} from '../contracts/imports-f0-legacy.types';
 import { Prisma } from '@prisma/client';
 import { Logger } from '@nestjs/common';
 import {
