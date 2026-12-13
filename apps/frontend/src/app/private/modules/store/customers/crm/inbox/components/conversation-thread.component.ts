@@ -15,7 +15,7 @@ import {
   IconComponent,
 } from '../../../../../../../shared/components';
 import { CrmAdRef, CrmConversation, CrmMessage } from '../crm-inbox.interface';
-import { adLabel } from '../../shared/crm.utils';
+import { adLabel, safeAdUrl } from '../../shared/crm.utils';
 import {
   CHANNEL_META,
   CONVERSATION_STATUS_META,
@@ -93,10 +93,10 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
               {{ assignee() || 'Sin asignar' }}
             </span>
             @if (c.ad; as ad) {
-              @if (ad.source_url) {
+              @if (adUrl(ad.source_url); as url) {
                 <a
                   class="inline-flex min-w-0 max-w-full items-center gap-1 font-semibold text-primary hover:underline"
-                  [href]="ad.source_url"
+                  [href]="url"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -416,6 +416,8 @@ export class ConversationThreadComponent {
   protected adName(ad: CrmAdRef): string {
     return adLabel(ad);
   }
+
+  protected readonly adUrl = safeAdUrl;
 
   protected readonly windowLabel = computed(() => {
     const c = this.conversation();

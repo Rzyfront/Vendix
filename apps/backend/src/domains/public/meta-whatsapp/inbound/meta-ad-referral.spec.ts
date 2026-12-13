@@ -30,6 +30,16 @@ describe('parseMetaAdReferral (QUI-1216)', () => {
     ).toBeNull();
     expect(parseMetaAdReferral({ referral: { source_type: 'ad' } })).toBeNull();
   });
+
+  it('keeps the ad link only when it is http or https', () => {
+    const urlOf = (source_url: unknown) =>
+      parseMetaAdReferral({ referral: { source_type: 'ad', source_id: '1', source_url } })
+        ?.source_url;
+    expect(urlOf('http://fb.me/x')).toBe('http://fb.me/x');
+    expect(urlOf('javascript:alert(1)')).toBeNull();
+    expect(urlOf('data:text/html,hola')).toBeNull();
+    expect(urlOf('fb.me/sin-esquema')).toBeNull();
+  });
 });
 
 describe('captureMetaAdReferral (QUI-1216)', () => {

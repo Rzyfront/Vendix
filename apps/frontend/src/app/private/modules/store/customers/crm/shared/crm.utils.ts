@@ -206,6 +206,17 @@ export function adLabel(ad: { headline: string | null; source_id: string }): str
   return ad.headline?.trim() || `Anuncio ${ad.source_id}`;
 }
 
+/** The ad link only when it is an http(s) URL; anything else gets no link. */
+export function safeAdUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 /** `3.25` -> «3,25x»; `null` (no investment) -> «—», never 0. */
 export function formatRoas(roas: string | number | null | undefined): string {
   if (roas === null || roas === undefined || roas === '') return '—';

@@ -56,6 +56,7 @@ import {
   CRM_SOURCE_LABELS,
   CRM_TIMELINE_META,
   adLabel,
+  safeAdUrl,
   crmCanSeeAll,
   formatDateTime,
   isTaskSupporter,
@@ -187,8 +188,8 @@ const EMAIL_STATUS_CHIP =
                   @if (adDate(ad.at); as when) {
                     <span>· {{ when }}</span>
                   }
-                  @if (ad.source_url) {
-                    <a class="font-semibold text-primary hover:underline" [href]="ad.source_url" target="_blank" rel="noopener noreferrer">Ver anuncio</a>
+                  @if (adUrl(ad.source_url); as url) {
+                    <a class="font-semibold text-primary hover:underline" [href]="url" target="_blank" rel="noopener noreferrer">Ver anuncio</a>
                   }
                 </div>
               </div>
@@ -1049,6 +1050,7 @@ export class CustomerCrmPanelComponent {
 
   protected readonly name = personName;
   protected readonly dateTime = formatDateTime;
+  protected readonly adUrl = safeAdUrl;
   protected readonly timelineStatus = timelineStatusLabel;
   /** Store time zone (QUI-1221: due date of a task in the activity). */
   protected readonly storeDateTime = (value: string) =>

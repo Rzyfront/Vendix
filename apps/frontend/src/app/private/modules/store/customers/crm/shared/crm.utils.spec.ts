@@ -1,4 +1,4 @@
-import { adLabel, formatRoas } from './crm.utils';
+import { adLabel, formatRoas, safeAdUrl } from './crm.utils';
 
 describe('CRM ads helpers (QUI-1216)', () => {
   it('labels an ad by headline or «Anuncio <source_id>»', () => {
@@ -12,5 +12,14 @@ describe('CRM ads helpers (QUI-1216)', () => {
     expect(formatRoas(null)).toBe('—');
     expect(formatRoas(undefined)).toBe('—');
     expect(formatRoas('0')).toBe('0,00x');
+  });
+
+  it('links an ad only through an http(s) URL', () => {
+    expect(safeAdUrl('https://fb.me/x')).toBe('https://fb.me/x');
+    expect(safeAdUrl('http://fb.me/x')).toBe('http://fb.me/x');
+    expect(safeAdUrl('javascript:alert(1)')).toBeNull();
+    expect(safeAdUrl('data:text/html,hola')).toBeNull();
+    expect(safeAdUrl('fb.me/x')).toBeNull();
+    expect(safeAdUrl(null)).toBeNull();
   });
 });

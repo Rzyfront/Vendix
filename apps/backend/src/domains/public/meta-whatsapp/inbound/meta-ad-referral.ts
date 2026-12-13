@@ -24,6 +24,18 @@ const text = (value: unknown, max: number): string | null => {
   return trimmed ? trimmed.slice(0, max) : null;
 };
 
+/** The ad link only when it is a well-formed http(s) URL; it ends in an href. */
+const httpUrl = (value: unknown): string | null => {
+  const url = text(value, 1000);
+  if (!url) return null;
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+};
+
 /**
  * The ad referral of an inbound message, or null when the message has none or
  * it is not an ad (Meta also sends `source_type: "post"` for page posts).
@@ -40,7 +52,7 @@ export function parseMetaAdReferral(message: unknown): MetaAdReferral | null {
     source_type: sourceType,
     headline: text(raw.headline, 300),
     body: text(raw.body, 5000),
-    source_url: text(raw.source_url, 1000),
+    source_url: httpUrl(raw.source_url),
     ctwa_clid: text(raw.ctwa_clid, 255),
   };
 }
