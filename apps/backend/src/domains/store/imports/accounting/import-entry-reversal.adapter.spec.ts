@@ -201,15 +201,62 @@ describe('ImportEntryReversalAdapter', () => {
     expect(lines[1]).toEqual(
       expect.objectContaining({ account_id: 12, debit_amount: 100, credit_amount: 0 }),
     );
-    // The numbering lock of the entity is taken before writing.
-    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    // The numbering lock of the entity, then the row lock of the entry, both
+    // scoped by organization, are taken before writing.
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(2);
     const lockSql = tx.$executeRaw.mock.calls[0][0];
     expect(lockSql.sql).toContain('pg_advisory_xact_lock(hashtext(');
     expect(lockSql.sql).toContain('"organization_id" =');
     expect(lockSql.values).toEqual([entryNumberLockKey(ENTITY), ENTITY, ORG]);
-    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+    const rowSql = tx.$executeRaw.mock.calls[1][0];
+    expect(rowSql.sql).toContain('FROM accounting_entries');
+    expect(rowSql.sql).toContain('FOR UPDATE');
+    expect(rowSql.sql).toContain('"organization_id" =');
+    expect(rowSql.values).toEqual([70, ENTITY, ORG]);
+    expect(tx.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(
       tx.accounting_entries.update.mock.invocationCallOrder[0],
     );
+  });
+
+  it('«Anular» commits while the undo waits on the row lock (Read Committed): the read after the lock sees voided, no second reversal', async () => {
+    const entry = baseEntry();
+    const tx = mockTx({ entry });
+    // «Anular» from the UI takes no numbering lock: only the row lock makes
+    // the undo wait for it. Under Read Committed the next read then sees its
+    // committed void and reversal.
+    tx.$executeRaw.mockImplementation(async (query: { sql: string }) => {
+      if (query.sql.includes('FOR UPDATE')) {
+        entry.status = 'voided';
+        tx.accounting_entries.findFirst.mockImplementation(async ({ where }: any) =>
+          where.reversal_of_entry_id !== undefined ? { id: 88 } : entry,
+        );
+      }
+      return 1;
+    });
+
+    const result = await adapter.revert(input, ctxOf(tx));
+
+    expect(result).toEqual({
+      status: 'reverted',
+      reason: 'already_reverted',
+      compensation: { ref_table: 'accounting_entries', ref_id: 88 },
+    });
+    expectNoWrites(tx);
+    // The decision read comes after the row lock.
+    const rowLockOrder = tx.$executeRaw.mock.invocationCallOrder[1];
+    expect(tx.accounting_entries.findFirst.mock.invocationCallOrder.some((o: number) => o > rowLockOrder)).toBe(true);
+  });
+
+  it('row of the entry not found at lock time: not_found, nothing written', async () => {
+    const tx = mockTx();
+    tx.$executeRaw.mockImplementation(async (query: { sql: string }) =>
+      query.sql.includes('FOR UPDATE') ? 0 : 1,
+    );
+    expect(await adapter.revert(input, ctxOf(tx))).toEqual({
+      status: 'not_applicable',
+      reason: 'not_found',
+    });
+    expectNoWrites(tx);
   });
 
   it('open period: the reversal date falls inside the fiscal period loaded with the entry (last day of the month)', async () => {
@@ -719,6 +766,8 @@ class FakeDb {
   private locks = new Map<string, Promise<void>>();
   /** Runs once before the next insert (another writer committing). */
   beforeInsert: (() => void) | null = null;
+  /** Runs once before the next row lock (a writer without the numbering lock). */
+  beforeRowLock: (() => void) | null = null;
   honorLocks = true;
 
   private tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -848,9 +897,25 @@ class FakeDb {
       bank_reconciliation_matches: { findFirst: async () => null },
       tax_declaration_drafts: { findFirst: async () => null },
       fiscal_periods: { findFirst: async () => null },
-      async $executeRaw(query: { values: unknown[] }) {
+      async $executeRaw(query: { sql: string; values: unknown[] }) {
         // A statement: it would take the snapshot if it were the first one.
-        db.snapshotOf(state);
+        const snapshot = db.snapshotOf(state);
+        if (query.sql.includes('FOR UPDATE')) {
+          await db.tick();
+          if (db.beforeRowLock) {
+            const hook = db.beforeRowLock;
+            db.beforeRowLock = null;
+            hook();
+          }
+          const [entryId, entityId, orgId] = query.values as [number, number, number];
+          const row = db.entries.find(
+            (e) => e.id === entryId && e.accounting_entity_id === entityId && e.organization_id === orgId,
+          );
+          if (!row) return 0;
+          // Row updated by a transaction committed after our snapshot: 40001.
+          if (db.versions.get(entryId) !== snapshot.versions.get(entryId)) db.fail(P2034);
+          return 1;
+        }
         const [key, entityId, orgId] = query.values as [string, number, number];
         if (orgId !== ORG || entityId !== ENTITY) return 0;
         if (db.honorLocks) {
@@ -975,7 +1040,27 @@ describe('ImportEntryReversalAdapter · numbering under concurrency (Serializabl
     expect(db.failures).toEqual([]);
   });
 
-  it('two concurrent undos of the same entry: the second fails with P2034 on the void and its retry returns already_reverted', async () => {
+  it('«Anular» (no numbering lock) voids the entry after our snapshot: the row lock fails with P2034 and the retry returns already_reverted', async () => {
+    const db = seeded();
+    db.beforeRowLock = () => {
+      const row = db.entries.find((e) => e.id === 70);
+      row.status = 'voided';
+      (db as any).versions.set(70, 1);
+      db.seed({ id: 500, organization_id: ORG, accounting_entity_id: ENTITY, entry_number: number(42), status: 'posted', source_type: 'reversal', reversal_of_entry_id: 70 });
+    };
+
+    const result = await revertIn(db, 70);
+
+    expect(result).toEqual({
+      status: 'reverted',
+      reason: 'already_reverted',
+      compensation: { ref_table: 'accounting_entries', ref_id: 500 },
+    });
+    expect(db.failures).toEqual([P2034]);
+    expect(db.entries.filter((e) => e.source_type === 'reversal')).toHaveLength(1);
+  });
+
+  it('two concurrent undos of the same entry: the second fails with P2034 on the row lock and its retry returns already_reverted', async () => {
     const db = seeded();
     const [a, b] = await Promise.all([revertIn(db, 70), revertIn(db, 70)]);
     const reasons = [a, b].map((r) => (r as any).reason ?? 'new').sort();

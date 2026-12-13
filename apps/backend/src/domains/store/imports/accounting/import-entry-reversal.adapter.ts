@@ -251,6 +251,11 @@ export function entryNumberLockKey(accounting_entity_id: number): string {
  * no snapshot). Checked on Postgres 15 with two Serializable sessions whose
  * first statement was this lock: the waiter read the old maximum and failed
  * with 40001 (not 23505); under Read Committed it read the new maximum.
+ * Reproduce: table `n(entity int, num int, unique (entity, num))`; A and B
+ * each run `BEGIN ISOLATION LEVEL <iso>; SELECT
+ * pg_advisory_xact_lock(hashtext('je-number:1'));` (B waits), then A runs
+ * `INSERT INTO n SELECT 1, coalesce(max(num), 0) + 1 FROM n WHERE entity = 1`
+ * and commits; B runs the same insert.
  */
 export async function lockEntryNumbering(
   tx: Prisma.TransactionClient,
@@ -263,6 +268,44 @@ export async function lockEntryNumbering(
     importScopedSql`SELECT pg_advisory_xact_lock(hashtext(${entryNumberLockKey(accounting_entity_id)}::text))
       FROM accounting_entities
       WHERE id = ${accounting_entity_id} AND ${tenantSql({ organization_id })}`,
+  );
+  return rows > 0;
+}
+
+/**
+ * Row lock of the entry (`SELECT … FOR UPDATE`), scoped by organization and
+ * entity: no row means no lock and `false`. It makes the second read of
+ * `revert` safe whatever the caller's isolation level, also against writers
+ * that never take the numbering lock («Anular» from the UI, payroll):
+ * - Read Committed: it waits for a concurrent void to commit, and the read
+ *   that follows sees `voided` (→ `already_reverted`, no second reversal);
+ * - Serializable: a row updated by a transaction committed after the
+ *   snapshot fails with 40001 (`P2034`) and `withEntryReversalRetry` decides
+ *   again with a fresh snapshot.
+ * Without it, under Read Committed the unconditional `update where { id }` of
+ * `voidEntryWithReversal` would void the entry again and book a second
+ * reversal.
+ *
+ * Reproduce on Postgres (two psql sessions on a scratch table
+ * `e(id int primary key, status text)` with row `(70, 'posted')`): A runs
+ * `BEGIN ISOLATION LEVEL <iso>; SELECT status FROM e WHERE id = 70;`, B runs
+ * `BEGIN; UPDATE e SET status = 'voided' WHERE id = 70;`, A runs
+ * `SELECT 1 FROM e WHERE id = 70 FOR UPDATE;` (waits), B commits. Read
+ * Committed: A's next read returns `voided`. Serializable: A's lock fails
+ * with 40001 «could not serialize access due to concurrent update».
+ */
+export async function lockEntryRow(
+  tx: Prisma.TransactionClient,
+  organization_id: number,
+  accounting_entity_id: number,
+  entry_id: number,
+): Promise<boolean> {
+  const rows = await importScopedExecuteRaw(
+    tx,
+    importScopedSql`SELECT 1 FROM accounting_entries
+      WHERE id = ${entry_id} AND accounting_entity_id = ${accounting_entity_id}
+        AND ${tenantSql({ organization_id })}
+      FOR UPDATE`,
   );
   return rows > 0;
 }
@@ -298,8 +341,10 @@ export class ImportEntryReversalAdapter {
    * and `P2034` propagate, because Postgres aborts the transaction on them and
    * nothing can be retried inside it. The caller opens the transaction that
    * calls `revert` inside `withEntryReversalRetry((attempt) =>
-   * prisma.$transaction((tx) => adapter.revert(input, { ...ctx, tx, attempt })))`,
-   * passing its `IMPORT_LIMITS` backoff as `delays_ms` (one retry by
+   * prisma.$transaction((tx) => adapter.revert(input, { ...ctx, tx, attempt }),
+   * { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }))`
+   * (the item's isolation, §6.6; the row lock keeps a single reversal under
+   * Read Committed too), passing its `IMPORT_LIMITS` backoff as `delays_ms` (one retry by
    * default), so a concurrent reversal of the same entity or entry comes back
    * with the next number or `already_reverted` instead of failing the item.
    * «Reemplazar» (u3-10) included: it wraps the load's own transaction.
@@ -319,17 +364,17 @@ export class ImportEntryReversalAdapter {
     let entry = await this.loadEntry(input, tx);
     if (!entry) return { status: 'not_applicable', reason: 'not_found' };
 
-    // Numbering lock (§6.6 step 5), then a second read. Under Read Committed
-    // the second read sees a void committed while waiting. Under the item's
-    // Serializable it returns the same snapshot: a concurrent void or number
-    // makes the write below fail with P2034 and the caller's retry decides
-    // again (see `withEntryReversalRetry`).
+    // Numbering lock (§6.6 step 5) and row lock of the entry, then a second
+    // read. The row lock waits for any writer of the entry, «Anular» included
+    // (it does not take the numbering lock), so the decision does not depend
+    // on the caller's isolation level: under Read Committed the second read
+    // sees a void committed while waiting; under Serializable the row lock
+    // (or the write below) fails with P2034 and the caller's retry decides
+    // again (see `withEntryReversalRetry` and `lockEntryRow`).
     if (entry.accounting_entity_id != null && entry.status === 'posted') {
-      const locked = await lockEntryNumbering(
-        tx,
-        input.organization_id,
-        entry.accounting_entity_id,
-      );
+      const locked =
+        (await lockEntryNumbering(tx, input.organization_id, entry.accounting_entity_id)) &&
+        (await lockEntryRow(tx, input.organization_id, entry.accounting_entity_id, entry.id));
       if (!locked) return { status: 'not_applicable', reason: 'not_found' };
       entry = await this.loadEntry(input, tx);
       if (!entry) return { status: 'not_applicable', reason: 'not_found' };
