@@ -66,6 +66,8 @@ One rule (`account-mapping-resolver.ts`, `decideMappingAccount`) for posting, Ma
 - Entity overrides follow D6 type rules: product/variant 41/42 (no 4175), bank account 1105/1110/1120, payment method 11xx, fixed-asset category 15xx (no 1592/1597) for the asset cost, manual mapping same `account_type` as the key's default.
 - The product/variant/category revenue override is checked with the same rule when posting (`splitRevenueByDeclaredAccount`); an unusable code falls back to the mapping with `DETECTED_ENTITY_ACCOUNT_FALLBACK`. A declared code equal to the mapping default is still the merchant's choice: its own line, never re-judged by the system meaning.
 
+- Account cascade per flow (sale revenue: variant > product > category > mapping with the next-postable-level rule; expense, asset, withholding, collection): see «Account Cascade» in `vendix-auto-entries`. Never a silent fallback: every skipped level leaves a notice, and a tax type without a key goes to 289590.
+
 ## Validation Checklist
 
 - Debits equal credits.

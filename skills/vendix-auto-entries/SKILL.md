@@ -45,6 +45,17 @@ Accounting failures are logged in listeners and must not roll back the already-c
 
 Mapping key convention: `{event}.{account_role}`. Cost-center variants use `{event}.{role}.{cost_center}`.
 
+## Account Cascade (entity account > mapping)
+
+One rule: the most specific account the entity declares wins, but only if it is postable in the PUC of the entry's accounting entity (exists, active, auxiliary, allowed prefix). Otherwise the line leaves a `DETECTED_ENTITY_ACCOUNT_FALLBACK` notice and goes to the next level; the mapping (store > organization > system default) is always last, and the resolver/suspense rules above still apply to it. Never a silent fallback.
+
+- **Sale revenue** (`resolveInvoiceRevenueLines`, `resolveSaleRevenueLines`, `splitRevenueByDeclaredAccount`): invoice line snapshot (invoice only) > variant > product > first product category with an account > mapping (`invoice.validated.revenue`, `payment.received.revenue`, `credit_sale.created.revenue`, `layaway.completed.revenue`). An unusable level leaves a notice and the NEXT postable level is tried; only if none is usable the line goes to the mapping. If reading the items fails twice, all the revenue goes to the mapping with a notice carrying the document id.
+- **Refund** does not use the cascade: it debits `refund.completed.revenue` (417505) with the net-of-tax base (shipping apart).
+- **Expense**: expense category > mapping `expense.*.expense`. **Fixed asset**: asset category > `depreciation.monthly.*` / `disposal.fixed_asset.*`. Reversals use the account where the original entry posted.
+- **Withholding**: withholding concept > mapping `withholding.practiced.<type>_payable`.
+- **Collection counterpart** (`resolveInvoiceCounterpartLine`): bank account > store payment method account > cash/bank mapping of the method; with a settlement it never falls to CxC (a missing key is an error).
+- **Typed taxes** (`resolveTaxLines`): `<prefix>.<tax_type>_<suffix>`; a type with no key (icui, ibua) goes to 289590 with a notice (`AutoEntryLine.unresolved`), never to the IVA key.
+
 ## Listener Events
 
 Source of truth (the list grows often): `grep -n "@OnEvent(" apps/backend/src/domains/store/accounting/auto-entries/accounting-events.listener.ts`. Non-obvious cases:
