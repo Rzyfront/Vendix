@@ -26,6 +26,11 @@ interface LifecycleOptions {
    * accounting entity, the period is read only within it.
    */
   accountingEntityId?: number | null;
+  /**
+   * C1 (r5 H1) — sesión de Operación fiscal que la reapertura ya está
+   * resolviendo por su cuenta: no se reabre aquí (el llamador la actualiza).
+   */
+  exceptSessionId?: number | null;
 }
 
 const PERIOD_INCLUDE = {
@@ -82,6 +87,92 @@ export async function findLockedYear(
     select: { id: true, period_year: true },
   });
   return locked ? locked.period_year : null;
+}
+
+/** Día UTC (00:00:00.000) de una fecha: la misma normalización del motor automático. */
+function utcDay(date: Date): Date {
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
+  );
+}
+
+export type ClosedPeriodCovering =
+  | { kind: 'period'; id: number; name: string }
+  | { kind: 'year'; year: number };
+
+/**
+ * C1 (r5 H1) — ÚNICA lectura de "¿esta fecha está cerrada?" para quien no
+ * contabiliza (facturación). Replica la regla del motor automático
+ * (`AutoEntryService`): organización, entidad propia o sin entidad, mes
+ * `closed` que cubre el día UTC (la fila con entidad gana), más el año con
+ * cierre anual (bloqueado aunque no exista el mes).
+ */
+export async function findClosedPeriodCovering(
+  client: Pick<
+    Prisma.TransactionClient,
+    'fiscal_periods' | 'fiscal_close_sessions'
+  >,
+  params: {
+    organization_id: number;
+    accounting_entity_id: number;
+    date: Date;
+  },
+): Promise<ClosedPeriodCovering | null> {
+  const day = utcDay(params.date);
+  const period = await client.fiscal_periods.findFirst({
+    where: {
+      organization_id: params.organization_id,
+      OR: [
+        { accounting_entity_id: params.accounting_entity_id },
+        { accounting_entity_id: null },
+      ],
+      status: 'closed',
+      start_date: { lte: day },
+      end_date: { gte: day },
+    },
+    orderBy: { accounting_entity_id: 'desc' },
+    select: { id: true, name: true },
+  });
+  if (period) return { kind: 'period', id: period.id, name: period.name };
+  const year = await findLockedYear(client, params.accounting_entity_id, [
+    day.getUTCFullYear(),
+  ]);
+  return year != null ? { kind: 'year', year } : null;
+}
+
+/**
+ * C1 (r5 H1) — guardia de facturación: rechaza con `FISCAL_ACCOUNTING_BLOCKED`
+ * cuando el mes (o el año) de la fecha está cerrado en Contabilidad.
+ */
+export async function assertFiscalDateOpenForInvoicing(
+  client: Pick<
+    Prisma.TransactionClient,
+    'fiscal_periods' | 'fiscal_close_sessions'
+  >,
+  params: {
+    organization_id: number;
+    accounting_entity_id: number;
+    issue_date: Date;
+    action: string;
+  },
+): Promise<void> {
+  const closed = await findClosedPeriodCovering(client, {
+    organization_id: params.organization_id,
+    accounting_entity_id: params.accounting_entity_id,
+    date: params.issue_date,
+  });
+  if (!closed) return;
+  throw new VendixHttpException(
+    ErrorCodes.FISCAL_ACCOUNTING_BLOCKED,
+    `Cannot ${params.action} fiscal document because the fiscal period is closed.`,
+    {
+      accounting_entity_id: params.accounting_entity_id,
+      ...(closed.kind === 'period'
+        ? { fiscal_period_id: closed.id, fiscal_period_name: closed.name }
+        : { locked_year: closed.year }),
+      issue_date: utcDay(params.issue_date).toISOString().split('T')[0],
+    },
+  );
 }
 
 function yearLockedError(year: number) {
@@ -492,6 +583,33 @@ export class FiscalPeriodLifecycleService {
         where: { id: periodId },
         include: PERIOD_INCLUDE,
       });
+      // C1 (r5 H1): un solo cierre. Las sesiones de Operación fiscal no
+      // anuales que dependen de este mes dejan de figurar como cerradas, en
+      // la misma transacción y con la misma auditoría. El año nunca se toca.
+      const reopenedSessions = await tx.fiscal_close_sessions.findMany({
+        where: {
+          accounting_entity_id: period.accounting_entity_id,
+          status: 'closed',
+          close_type: { not: 'annual' },
+          period_start: { lte: period.end_date },
+          period_end: { gte: period.start_date },
+          ...(options.exceptSessionId != null
+            ? { id: { not: options.exceptSessionId } }
+            : {}),
+        },
+        select: { id: true },
+      });
+      const reopenedSessionIds = reopenedSessions.map((row) => row.id);
+      if (reopenedSessionIds.length > 0) {
+        await tx.fiscal_close_sessions.updateMany({
+          where: { id: { in: reopenedSessionIds }, status: 'closed' },
+          data: {
+            status: 'reopened',
+            reopened_at: new Date(),
+            reopen_reason: options.reason.trim(),
+          },
+        });
+      }
       const actor = options.actorUserId ?? RequestContextService.getUserId();
       await this.audit(
         tx,
@@ -502,7 +620,11 @@ export class FiscalPeriodLifecycleService {
           event_type: 'fiscal_period_reopened',
           previous_status: 'closed',
           new_status: 'open',
-          metadata: { reason: options.reason.trim(), source: options.source },
+          metadata: {
+            reason: options.reason.trim(),
+            source: options.source,
+            reopened_close_session_ids: reopenedSessionIds,
+          },
         },
       );
       return reopened;

@@ -568,6 +568,9 @@ describe('InvoicingService.createInvoiceFromContract (integración con motor rea
     normalInvoice.prisma.fiscal_close_sessions = {
       findFirst: jest.fn(async () => null),
     };
+    normalInvoice.prisma.fiscal_periods = {
+      findFirst: jest.fn(async () => null),
+    };
     normalInvoice.prisma.invoices.findFirst.mockResolvedValue({
       id: 201,
       contract_id: null,

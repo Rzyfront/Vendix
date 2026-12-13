@@ -639,6 +639,18 @@ export class FiscalCloseService {
       throw new BadRequestException('Fiscal close must be approved or ready');
     }
 
+    // C1/C5 (r5 H2): el cierre anual es irreversible (C. Comercio art. 57):
+    // solo dueño o admin (superadmin de plataforma queda fuera de la regla).
+    // Se valida antes de evaluar controles; el cierre mensual sigue abierto
+    // al contador. Toda puerta (tienda, organización, Vex) pasa por aquí.
+    if (
+      session.close_type === 'annual' &&
+      !RequestContextService.isSuperAdmin() &&
+      !RequestContextService.isOwnerOrAdmin()
+    ) {
+      throw new VendixHttpException(ErrorCodes.FISCAL_ANNUAL_CLOSE_FORBIDDEN);
+    }
+
     // Re-validación en caliente: entre approve y close pueden entrar asientos
     // draft u otros cambios que invaliden los resultados persistidos. Se reusa
     // runChecks (evalúa + persiste y preserva overrides manuales auditados)
@@ -798,6 +810,7 @@ export class FiscalCloseService {
               reason: dto.reason,
               source,
               storeId: session.store_id,
+              exceptSessionId: session.id,
             });
           }
         } else {

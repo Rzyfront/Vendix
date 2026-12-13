@@ -973,6 +973,7 @@ describe('FiscalCloseService · C1 correcciones del verificador', () => {
       ),
     );
     jest.spyOn(service, 'runChecks').mockResolvedValue({ checks: [] } as any);
+    jest.spyOn(RequestContextService, 'isOwnerOrAdmin').mockReturnValue(true);
     const error: any = await service.close([context], 10).catch((e) => e);
     expect(error.errorCode).toBe('FISCAL_PERIOD_YEAR_MONTHS_OPEN');
     expect(JSON.stringify(error.getResponse())).toContain('year_months_closed');
@@ -991,6 +992,7 @@ describe('FiscalCloseService · C1 correcciones del verificador', () => {
     };
     const { service, tx } = build(annual);
     jest.spyOn(service, 'runChecks').mockResolvedValue({ checks: [] } as any);
+    jest.spyOn(RequestContextService, 'isOwnerOrAdmin').mockReturnValue(true);
     const closed: any = await service.close([context], 10);
     expect(closed.status).toBe('closed');
     expect(tx.fiscal_periods.findMany).toHaveBeenCalled();
@@ -1216,6 +1218,7 @@ describe('FiscalCloseService · C1 r1 (cobertura, año completo, updates condici
   it('H2: closing the year with a missing month is rejected with FISCAL_PERIOD_YEAR_MONTHS_OPEN', async () => {
     const { service, tx, lifecycle } = build(annualSession, yearMonths([7]));
     jest.spyOn(service, 'runChecks').mockResolvedValue({ checks: [] } as any);
+    jest.spyOn(RequestContextService, 'isOwnerOrAdmin').mockReturnValue(true);
 
     const error: any = await service.close([context], 10).catch((e) => e);
 
@@ -1239,6 +1242,7 @@ describe('FiscalCloseService · C1 r1 (cobertura, año completo, updates condici
   it('H2: with the 12 months covered and closed the year closes without touching months', async () => {
     const { service, lifecycle } = build(annualSession, yearMonths());
     jest.spyOn(service, 'runChecks').mockResolvedValue({ checks: [] } as any);
+    jest.spyOn(RequestContextService, 'isOwnerOrAdmin').mockReturnValue(true);
 
     const closed: any = await service.close([context], 10);
 

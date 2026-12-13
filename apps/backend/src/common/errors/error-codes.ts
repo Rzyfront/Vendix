@@ -4767,6 +4767,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Este control no se puede aprobar a mano; hay que arreglarlo.',
   },
+  /** C1/C5 (Parte C, r5 H2) — el cierre anual es irreversible: solo dueño o admin. */
+  FISCAL_ANNUAL_CLOSE_FORBIDDEN: {
+    code: 'FISCAL_ANNUAL_CLOSE_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño o un administrador puede cerrar el año. El cierre anual es irreversible (C. Comercio art. 57): hazlo después de que la asamblea apruebe los estados financieros.',
+  },
   /** C1 (Parte C, r1 H17) — la sesión cambió de estado en paralelo. */
   FISCAL_CLOSE_SESSION_STATE_CHANGED: {
     code: 'FISCAL_CLOSE_SESSION_STATE_CHANGED',

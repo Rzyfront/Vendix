@@ -71,6 +71,9 @@ describe('FiscalPeriodLifecycleService · C1', () => {
         findFirst: jest
           .fn()
           .mockResolvedValue(overrides.yearLocked ? { id: 1, period_year: 2026 } : null),
+        // r5 H1: la reapertura pasa a `reopened` las sesiones que cubren el mes.
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       fiscal_operation_events: { create: jest.fn().mockResolvedValue({}) },
     };
@@ -266,7 +269,11 @@ describe('FiscalPeriodLifecycleService · C1', () => {
           resource_type: 'fiscal_period',
           resource_id: 6,
           actor_user_id: 9,
-          metadata: { reason: REASON, source: 'organization' },
+          metadata: {
+            reason: REASON,
+            source: 'organization',
+            reopened_close_session_ids: [],
+          },
         }),
       });
     });

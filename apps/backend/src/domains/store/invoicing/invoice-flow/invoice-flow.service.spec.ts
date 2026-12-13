@@ -118,6 +118,7 @@ describe('InvoiceFlowService support documents', () => {
       fiscal_close_sessions: {
         findFirst: jest.fn().mockResolvedValue(null),
       },
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
       // `send()` resolves the tenant timezone to build IssueDate/IssueTime.
       // Returning null exercises the documented fallback to America/Bogota.
       store_settings: {
@@ -559,13 +560,11 @@ describe('InvoiceFlowService support documents', () => {
           findFirst: jest.fn().mockResolvedValue(supportDocument),
           update: jest.fn(),
         },
-        fiscal_close_sessions: {
-          findFirst: jest.fn().mockResolvedValue({
-            id: 300,
-            period_year: 2026,
-            period_month: 3,
-            closed_at: new Date('2026-04-05T00:00:00.000Z'),
-          }),
+        // r5 H1: el cierre es el de Contabilidad (`fiscal_periods`).
+        fiscal_periods: {
+          findFirst: jest
+            .fn()
+            .mockResolvedValue({ id: 300, name: '2026-03' }),
         },
       },
     });
