@@ -148,5 +148,15 @@ describe('AuthGuard — admin environments', () => {
       expect(await activate('/admin/dashboard')).not.toBeTrue();
       expect(logout).not.toHaveBeenCalled();
     });
+
+    // C5 (Parte C): `accountant` cuenta como rol de admin, igual que fiscal_supervisor.
+    it('admits the accountant role and does not treat accountant+carrier as carrier-only', async () => {
+      roles = ['accountant'];
+      expect(await activate('/admin/dashboard')).toBeTrue();
+      roles = ['accountant', 'carrier'];
+      expect(await activate('/admin/dashboard')).toBeTrue();
+      roles = ['carrier'];
+      expect(await activate('/admin/dashboard')).not.toBeTrue();
+    });
   });
 });

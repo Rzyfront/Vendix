@@ -100,6 +100,32 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // Exporta la bitácora fiscal de Vex (store/vex-fiscal-log/export).
     'store:accounting:reports:read',
   ],
+  // C5 (Parte C): rol `accountant` (Contador). Lo que NO recibe a propósito
+  // (la lista completa de grupos excluidos está en ACCOUNTANT_PERMISSIONS, seed).
+  accountant: [
+    // Escrituras de facturación: el contador lee, no emite ni edita.
+    'invoicing:write',
+    // Identidad y estado fiscal: solo lectura (punto 7, fuera de alcance).
+    'store:settings:fiscal_data:write',
+    'store:settings:fiscal_status:write',
+    // Cuentas por defecto y mapeos: #1836 gobierna quién escribe ahí.
+    'store:accounting:account_mappings:create',
+    'store:accounting:account_mappings:update',
+    'store:accounting:chart_of_accounts:create',
+    'store:accounting:chart_of_accounts:update',
+    // Configuración general de la tienda (decisión del 12-dic): abre métodos de
+    // pago, listado de pagos y cuentas bancarias.
+    'store:settings:read',
+    // Usuarios y roles de la tienda.
+    'store:users:read',
+    'store:users:create',
+    'store:users:update',
+    // Borrados: el contador no borra datos maestros ni fiscales.
+    'withholding:delete',
+    'store:taxes:delete',
+    'store:accounting:journal_entries:delete',
+    'store:accounting:fiscal_periods:delete',
+  ],
 };
 
 export interface AllowlistEntry {
