@@ -17,7 +17,7 @@ import type { FiscalArea } from '../../../core/models/fiscal-status.model';
  * H16 (Parte C) — the real accountant menu. Runs the real STORE_ADMIN tree
  * through the real `MenuFilterService` with the accountant's seeded panel keys
  * (role-panel-defaults.util.ts) and permissions (migration
- * 20270316090000_accountant_role): no Usuarios, Roles, Suscripción or Pagos,
+ * 20270316091000_accountant_role): no Usuarios, Roles, Suscripción or Pagos,
  * and the accounting and fiscal modules they work in.
  */
 const ACCOUNTANT_PANEL_KEYS = [
@@ -33,7 +33,7 @@ const ACCOUNTANT_PANEL_KEYS = [
 ];
 
 // Hand copy of `ACCOUNTANT_PERMISSIONS` (apps/backend/prisma/seeds/permissions-roles.seed.ts,
-// same list as migration 20270316090000_accountant_role). It cannot be imported:
+// same list as migration 20270316091000_accountant_role). It cannot be imported:
 // the seed file pulls in Prisma and the backend, which the Karma/Angular build
 // does not bundle, and libs/shared-types is not a place for seed data. Keep both in sync.
 const ACCOUNTANT_PERMISSIONS = [

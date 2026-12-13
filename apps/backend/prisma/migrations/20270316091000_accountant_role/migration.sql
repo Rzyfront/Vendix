@@ -7,7 +7,9 @@
 -- withholding:read ni store:accounting:reports:read, decisión del 12-dic 18:19)
 -- ni supervisor/employee (sin store:settings:read).
 -- Excluidos a propósito: usuarios y roles, suscripciones/planes/pagos,
--- store:settings:*, escrituras de facturación, todo :delete, escrituras de
+-- store:settings:* salvo la lectura de identidad y estado fiscal
+-- (store:settings:fiscal_data:read y store:settings:fiscal_status:read),
+-- escrituras de facturación, todo :delete, la escritura de consolidación, escrituras de
 -- fiscal_data/fiscal_status, escrituras de cuentas y mapeos (#1836), cartera de
 -- pagos, nómina y organization:* salvo el par de organización de la exógena
 -- (organization:exogenous:read/preview, reglas de Luna 13-dic: exógena,

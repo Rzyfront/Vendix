@@ -148,8 +148,10 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
  * (asientos, períodos, conciliación, presupuestos, activos, retenciones,
  * exógena, declaraciones y cierre). Lista literal: sin prefijos ni `includes`.
  * Excluidos a propósito (ver PENDING_DECISION.accountant): usuarios y roles,
- * suscripciones/planes/pagos, `store:settings:*`, escrituras de facturación,
- * todo `:delete`, escrituras de identidad/estado fiscal, escrituras de cuentas
+ * suscripciones/planes/pagos, `store:settings:*` salvo la lectura de
+ * identidad y estado fiscal (`store:settings:fiscal_data:read` y
+ * `store:settings:fiscal_status:read`), escrituras de facturación, todo
+ * `:delete`, la escritura de consolidación, escrituras de identidad/estado fiscal, escrituras de cuentas
  * y mapeos (#1836), cartera de pagos, nómina y `organization:*` salvo el par
  * de organización de la exógena (`organization:exogenous:read/preview`, reglas
  * de Luna del 13-dic: exógena, reportes financieros y `taxes:ica:report`

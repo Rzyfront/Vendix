@@ -299,7 +299,7 @@ const EMPLOYEE_SNAPSHOT: string[] = [
 
 const MIGRATION = resolve(
   __dirname,
-  '../../../prisma/migrations/20270316090000_accountant_role/migration.sql',
+  '../../../prisma/migrations/20270316091000_accountant_role/migration.sql',
 );
 
 const FORBIDDEN_PREFIXES = [
