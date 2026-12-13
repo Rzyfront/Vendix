@@ -150,6 +150,7 @@ export class IcaService {
       resolveCiiu({
         fiscal_data: (await loadOrgData())?.fiscal_data,
         ciiu_code: organization?.ciiu_code,
+        ica_ciiu_code: (await loadOrgData())?.ica?.ciiu_code,
       });
 
     const base = {

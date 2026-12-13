@@ -114,6 +114,20 @@ describe('IcaService (store)', () => {
       global_prisma.organization_settings.findUnique.mockResolvedValue(null);
       expect((await service.resolveStoreIcaContext(1)).ciiu_code).toBe(B);
     });
+
+    it('la organización también lee el legado settings.ica.ciiu_code (último respaldo)', async () => {
+      store_row.ciiu_code = null;
+      settings_row = { settings: { fiscal_data: { legal_name: 'X' } } };
+      global_prisma.organization_settings.findUnique.mockResolvedValue({
+        settings: { fiscal_data: {}, ica: { ciiu_code: C } },
+      });
+      global_prisma.organizations.findUnique.mockResolvedValue({
+        ciiu_code: null,
+        fiscal_responsibilities: [],
+        name: 'Org',
+      });
+      expect((await service.resolveStoreIcaContext(1)).ciiu_code).toBe(C);
+    });
   });
 
   it('una tienda sin municipio no lanza en el contexto: queda pendiente con nombre legible', async () => {

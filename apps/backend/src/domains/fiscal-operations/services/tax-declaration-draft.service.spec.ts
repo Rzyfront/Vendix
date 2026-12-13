@@ -2636,6 +2636,15 @@ describe('TaxDeclarationDraftService ICA calculation (multi-store, multi-municip
         ),
       ).toBe(A);
     });
+
+    it('la organización también lee el legado settings.ica.ciiu_code (último respaldo)', async () => {
+      expect(
+        await ciiuUsed(
+          { ciiu_code: null, store_settings: null },
+          { ciiu_code: null, organization_settings: { settings: { fiscal_data: {}, ica: { ciiu_code: C } } } },
+        ),
+      ).toBe(C);
+    });
   });
 
   it('ICA excludes drafts, includes POS equivalents with their adjustment notes and credits suffered ReteICA', async () => {

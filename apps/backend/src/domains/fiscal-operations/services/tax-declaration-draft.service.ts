@@ -1961,6 +1961,8 @@ export class TaxDeclarationDraftService {
       fiscal_data: (organization?.organization_settings?.settings as any)
         ?.fiscal_data,
       ciiu_code: organization?.ciiu_code,
+      ica_ciiu_code: (organization?.organization_settings?.settings as any)
+        ?.ica?.ciiu_code,
     });
 
     // Resolución de tiendas a iterar:
