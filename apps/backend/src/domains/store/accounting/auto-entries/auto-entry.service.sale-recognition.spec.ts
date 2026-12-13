@@ -31,7 +31,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
     'credit_sale.created.shipping_income': '414505',
     'credit_sale.created.iva_payable': '240802',
     'credit_sale.created.vat_payable': '2408',
-    'refund.completed.revenue': '4135',
+    'refund.completed.revenue': '4175',
     'refund.completed.cash': '1105',
     'refund.completed.iva_payable': '240802',
     'refund.completed.vat_payable': '2408',
@@ -378,6 +378,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
     const where = unscoped.accounting_entries.findMany.mock.calls[0][0].where;
     expect(where.OR).toEqual([
       { source_type: 'credit_sale.created', source_id: SALE.order_id },
+      { source_type: 'lodging.folio_sale', source_id: SALE.order_id },
     ]);
   });
 
@@ -899,7 +900,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       refund_method: 'cash',
     };
 
-    it('reversa la base neta del envío contra 414505 y el resto contra 4135', async () => {
+    it('reversa la base neta del envío contra 414505 y el resto contra devoluciones 4175', async () => {
       const { service, createAutoEntry } = build();
 
       await service.onRefundCompleted(refund);
@@ -914,7 +915,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       );
       expect(lines).toContainEqual(
         expect.objectContaining({
-          account_code: '4135',
+          account_code: '4175',
           debit_amount: 5000,
           credit_amount: 0,
         }),
@@ -925,20 +926,28 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
     });
 
-    it('FALLBACK: la organización no tiene la cuenta 414505 ⇒ todo contra el ingreso, como antes', async () => {
+    it('la cuenta 414505 no existe en el plan ⇒ la línea sigue por el mapeo (postAutoEntry decide la transitoria con aviso)', async () => {
       const { service, createAutoEntry } = build({ chartAccount: null });
 
       await service.onRefundCompleted(refund);
 
       const lines = linesOf(createAutoEntry.mock.calls[0]);
-      expect(lines.some((l) => l.account_code === '414505')).toBe(false);
       expect(lines).toContainEqual(
-        expect.objectContaining({ account_code: '4135', debit_amount: 6000 }),
+        expect.objectContaining({
+          account_code: '414505',
+          debit_amount: 1000,
+          mapping: expect.objectContaining({
+            key: 'refund.completed.shipping_income_reversal',
+          }),
+        }),
+      );
+      expect(lines).toContainEqual(
+        expect.objectContaining({ account_code: '4175', debit_amount: 5000 }),
       );
       expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
     });
 
-    it('FALLBACK: la clave no resuelve ⇒ todo contra el ingreso', async () => {
+    it('FALLBACK: la clave no resuelve ⇒ todo contra devoluciones', async () => {
       const codes = { ...CODES };
       delete codes['refund.completed.shipping_income_reversal'];
       const { service, createAutoEntry } = build({ codes });
@@ -947,7 +956,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
 
       const lines = linesOf(createAutoEntry.mock.calls[0]);
       expect(lines).toContainEqual(
-        expect.objectContaining({ account_code: '4135', debit_amount: 6000 }),
+        expect.objectContaining({ account_code: '4175', debit_amount: 6000 }),
       );
       expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
     });
@@ -966,7 +975,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       const lines = linesOf(createAutoEntry.mock.calls[0]);
       expect(lines.some((l) => l.account_code === '414505')).toBe(false);
       expect(lines).toContainEqual(
-        expect.objectContaining({ account_code: '4135', debit_amount: 5000 }),
+        expect.objectContaining({ account_code: '4175', debit_amount: 5000 }),
       );
     });
   });
@@ -1258,8 +1267,8 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       const { service, createAutoEntry } = build({
         ...ncLane,
         refunds: [
-          { id: 30, amount: 5950 },
-          { id: 31, amount: 5950 },
+          { id: 30, amount: 5950, subtotal_refund: 5000, tax_refund: 950 },
+          { id: 31, amount: 5950, subtotal_refund: 5000, tax_refund: 950 },
         ],
       });
 
@@ -1269,8 +1278,9 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       });
 
       const lines = linesOf(createAutoEntry.mock.calls[0]);
+      // A sales return debits the returns key (refund.completed.revenue).
       expect(lines).toContainEqual(
-        expect.objectContaining({ account_code: '4135', debit_amount: 5000 }),
+        expect.objectContaining({ account_code: CODES['refund.completed.revenue'], debit_amount: 5000 }),
       );
       expect(sum(lines, 'debit_amount')).toBe(sum(lines, 'credit_amount'));
     });

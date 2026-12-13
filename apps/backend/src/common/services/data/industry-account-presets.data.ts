@@ -28,7 +28,6 @@ export const SALES_REVENUE_KEYS = [
   'invoice.validated.revenue',
   'payment.received.revenue',
   'credit_sale.created.revenue',
-  'refund.completed.revenue',
   'layaway.completed.revenue',
   'wallet.debit.revenue',
 ] as const;

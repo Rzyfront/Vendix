@@ -180,8 +180,8 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     description: 'Reversa costo de ventas (devolución)',
   },
   'refund.completed.revenue': {
-    code: '413505',
-    description: 'Ingresos (reversa)',
+    code: '417505',
+    description: 'Devoluciones en Ventas (reversa)',
   },
   'refund.completed.cash': { code: '110505', description: 'Caja/Banco' },
   // REFUND OVERHAUL — per-method credit-side routing (plan docs/plans/refund-modal-overhaul.md

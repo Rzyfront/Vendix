@@ -1531,8 +1531,9 @@ export class AutoEntryService {
 
   /**
    * C6 (r2 H4) — the same revenue cascade for the flows that recognize revenue
-   * without an invoice (POS direct sale, credit sale, layaway) and for the
-   * refund, which reverses it on the debit side. Per line:
+   * without an invoice (POS direct sale, credit sale, layaway). A refund is a
+   * sales return and debits its own returns key (4175), like the credit note.
+   * Per line:
    *   variant > product > first product category with account > mapping.
    * There is no line snapshot here (only invoices have one), so the live
    * catalog is read. Same anchor and rounding rules as the invoice.
@@ -1542,8 +1543,7 @@ export class AutoEntryService {
     store_id?: number;
     source:
       | { kind: 'order'; order_id?: number | null }
-      | { kind: 'layaway'; plan_id: number }
-      | { kind: 'refund'; refund_id: number };
+      | { kind: 'layaway'; plan_id: number };
     revenue_total: number;
     default_mapping_key: string;
     label: string;
@@ -1600,60 +1600,30 @@ export class AutoEntryService {
           declared: cascade(i),
         }));
       }
-      if (source.kind === 'layaway') {
-        const items = await db.layaway_items.findMany({
-          where: {
-            layaway_plan_id: source.plan_id,
-            layaway_plan: { stores: { organization_id } },
-          },
-          select: {
-            subtotal: true,
-            products: product_select,
-            product_variants: { select: { account_code: true } },
-          },
-          orderBy: { id: 'asc' },
-        });
-        return items.map((i) => ({
-          base: Number(i.subtotal ?? 0),
-          declared: cascade(i),
-        }));
-      }
-      const items = await db.refund_items.findMany({
+      const items = await db.layaway_items.findMany({
         where: {
-          refund_id: source.refund_id,
-          refunds: { orders: { stores: { organization_id } } },
+          layaway_plan_id: source.plan_id,
+          layaway_plan: { stores: { organization_id } },
         },
         select: {
-          // `refund_amount` = net + tax (refund-calculation.service).
-          refund_amount: true,
-          tax_amount: true,
-          order_items: {
-            select: {
-              products: product_select,
-              product_variants: { select: { account_code: true } },
-            },
-          },
+          subtotal: true,
+          products: product_select,
+          product_variants: { select: { account_code: true } },
         },
         orderBy: { id: 'asc' },
       });
       return items.map((i) => ({
-        base: Number(i.refund_amount ?? 0) - Number(i.tax_amount ?? 0),
-        declared: i.order_items ? cascade(i.order_items) : null,
+        base: Number(i.subtotal ?? 0),
+        declared: cascade(i),
       }));
     };
 
     const source_document_id =
-      source.kind === 'order'
-        ? (source.order_id ?? null)
-        : source.kind === 'layaway'
-          ? source.plan_id
-          : source.refund_id;
+      source.kind === 'order' ? (source.order_id ?? null) : source.plan_id;
     const ref =
       source.kind === 'order'
         ? `Order #${source.order_id ?? '-'}`
-        : source.kind === 'layaway'
-          ? `Layaway #${source.plan_id}`
-          : `Refund #${source.refund_id}`;
+        : `Layaway #${source.plan_id}`;
     try {
       return await this.splitRevenueByDeclaredAccount({
         ...params,
@@ -7112,16 +7082,22 @@ export class AutoEntryService {
       ? Math.round((revenue_amount - shipping_line.debit_amount) * 100) / 100
       : revenue_amount;
 
+    // A refund is a sales return: like the credit note, it debits the returns
+    // account (4175) of its key, never the revenue account of the product, so
+    // the income statement keeps gross revenue and returns apart.
     const lines: (AutoEntryLine | null)[] = [
-      ...(await this.resolveSaleRevenueLines({
-        organization_id: data.organization_id,
-        store_id: data.store_id,
-        source: { kind: 'refund', refund_id: data.refund_id },
-        revenue_total: product_revenue_amount,
-        default_mapping_key: 'refund.completed.revenue',
-        label: 'Ingresos (reversa)',
-        side: 'debit',
-      })),
+      ...(product_revenue_amount > 0
+        ? [
+            await this.resolveAccountLine(
+              data.organization_id,
+              'refund.completed.revenue',
+              'Devoluciones en ventas (reversa)',
+              product_revenue_amount,
+              0,
+              data.store_id,
+            ),
+          ]
+        : []),
       ...(shipping_line ? [shipping_line] : []),
     ];
     if (tip > 0) {

@@ -280,20 +280,6 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
       expect(Math.round((totals['414010'] + totals['413505']) * 100)).toBe(100000);
       expect(Math.abs(totals['414010'] - 333.33)).toBeLessThanOrEqual(0.02);
     });
-
-    it('la devolución conserva el reparto exacto por base (no es un tramo)', async () => {
-      const { service } = build([restaurantItem(60000), plainItem(40000)]);
-      const lines = await resolve(service, {
-        organization_id: 1,
-        source: { kind: 'refund', refund_id: 8 },
-        revenue_total: 100500,
-        default_mapping_key: 'refund.completed.revenue',
-        label: 'Ingresos (reversa)',
-        side: 'debit',
-      });
-      const byCode = Object.fromEntries(lines.map((l: any) => [l.account_code, l.debit_amount]));
-      expect(byCode).toEqual({ '414010': 60000, '413505': 40500 });
-    });
   });
 
   it('r5 H2: una cuenta de ingreso inutilizable deja aviso en la bandeja de fallos', async () => {
