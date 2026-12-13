@@ -40,7 +40,13 @@ const baseEntry = (overrides: Record<string, unknown> = {}) => ({
   source_document_type: null,
   source_document_id: null,
   source_reference: null,
-  fiscal_period: { id: 1, name: 'Enero 2027', status: 'open' },
+  fiscal_period: {
+    id: 1,
+    name: 'Enero 2027',
+    status: 'open',
+    start_date: new Date('2027-01-01T00:00:00.000Z'),
+    end_date: new Date('2027-01-31T23:59:59.999Z'),
+  },
   accounting_entry_lines: [
     {
       account_id: 11,
@@ -195,18 +201,75 @@ describe('ImportEntryReversalAdapter', () => {
     );
   });
 
-  it('open period: the reversal date falls inside the original fiscal period', async () => {
-    const period = {
-      id: 1,
-      start: new Date('2027-01-01T00:00:00.000Z'),
-      end: new Date('2027-01-31T23:59:59.999Z'),
-    };
+  it('open period: the reversal date falls inside the fiscal period loaded with the entry (last day of the month)', async () => {
+    // Cut-off on the last day of January while today is March: a reversal
+    // dated today would fall outside the entry's period.
+    const tx = mockTx({ entry: baseEntry({ entry_date: new Date('2027-01-31T00:00:00.000Z') }) });
+    await adapter.revert(input, ctxOf(tx));
+
+    // The period the adapter read with the entry (select of the first read).
+    const firstRead = tx.accounting_entries.findFirst.mock.calls[0][0];
+    expect(firstRead.select.fiscal_period.select).toEqual(
+      expect.objectContaining({ id: true, start_date: true, end_date: true }),
+    );
+    const loaded = await tx.accounting_entries.findFirst.mock.results[0].value;
+    const created = tx.accounting_entries.create.mock.calls[0][0].data;
+    expect(created.fiscal_period_id).toBe(loaded.fiscal_period.id);
+    expect(created.entry_date.getTime()).toBeGreaterThanOrEqual(loaded.fiscal_period.start_date.getTime());
+    expect(created.entry_date.getTime()).toBeLessThanOrEqual(loaded.fiscal_period.end_date.getTime());
+    expect(created.entry_date.getTime()).not.toBe(new Date('2027-03-10T15:00:00.000Z').getTime());
+  });
+
+  it('open period, stock entry of §9.4 (auto_inventory): same date, period, store and source document', async () => {
+    const stockEntry = baseEntry({
+      id: 90,
+      entry_number: 'AE-2027-000020',
+      entry_type: 'auto_inventory',
+      description: 'Ajuste de inventario ADJ-00031',
+      source_document_type: 'inventory_adjustment',
+      source_document_id: 31,
+      source_reference: 'ADJ-00031',
+      entry_date: new Date('2027-02-03T00:00:00.000Z'),
+      fiscal_period_id: 2,
+      fiscal_period: {
+        id: 2,
+        name: 'Febrero 2027',
+        status: 'open',
+        start_date: new Date('2027-02-01T00:00:00.000Z'),
+        end_date: new Date('2027-02-28T23:59:59.999Z'),
+      },
+    });
+    const tx = mockTx({ entry: stockEntry });
+    const result = await adapter.revert({ ...input, entry_id: 90 }, ctxOf(tx));
+
+    expect(result.status).toBe('reverted');
+    const created = tx.accounting_entries.create.mock.calls[0][0].data;
+    expect(created).toEqual(
+      expect.objectContaining({
+        entry_type: 'auto_inventory',
+        fiscal_period_id: 2,
+        store_id: 2,
+        reversal_of_entry_id: 90,
+        source_document_type: 'inventory_adjustment',
+        source_document_id: 31,
+        source_reference: 'ADJ-00031',
+      }),
+    );
+    expect(created.entry_date.getTime()).toBe(stockEntry.entry_date.getTime());
+    const lines = tx.accounting_entry_lines.createMany.mock.calls[0][0].data;
+    expect(lines.map((l: any) => [l.debit_amount, l.credit_amount])).toEqual([
+      [0, 100],
+      [100, 0],
+    ]);
+  });
+
+  it('without a reason the reversal names the undo that generated it', async () => {
     const tx = mockTx();
     await adapter.revert(input, ctxOf(tx));
     const created = tx.accounting_entries.create.mock.calls[0][0].data;
-    expect(created.fiscal_period_id).toBe(period.id);
-    expect(created.entry_date.getTime()).toBeGreaterThanOrEqual(period.start.getTime());
-    expect(created.entry_date.getTime()).toBeLessThanOrEqual(period.end.getTime());
+    expect(created.description).toBe(
+      'Reversal of AE-2027-000010: Saldos iniciales Motivo: Reversión de importación #rv_test',
+    );
   });
 
   it('closed month of the current year without declaration: the reversal is booked in the open period of today', async () => {
@@ -244,13 +307,19 @@ describe('ImportEntryReversalAdapter', () => {
     expectNoWrites(tx);
   });
 
-  it('closed month without an open period today: blocked period_closed', async () => {
+  it('closed month without an open period today: blocked period_closed with the undo copy, not «Anular»', async () => {
     const tx = mockTx({
       entry: baseEntry({ fiscal_period: { id: 1, name: 'Enero 2027', status: 'closing' } }),
       open_period: null,
     });
     const result = await adapter.revert(input, ctxOf(tx));
-    expect(result).toEqual(expect.objectContaining({ status: 'blocked', reason: 'period_closed' }));
+    expect(result).toEqual({
+      status: 'blocked',
+      reason: 'period_closed',
+      message:
+        'El mes Enero 2027 está cerrado y no hay un periodo abierto para hoy donde registrar la reversión ' +
+        'del asiento AE-2027-000010. Crea o abre el periodo del mes actual y vuelve a deshacer.',
+    });
     expectNoWrites(tx);
   });
 
@@ -261,6 +330,9 @@ describe('ImportEntryReversalAdapter', () => {
     expect(result).toEqual({
       status: 'blocked',
       reason: 'declaration_presented',
+      message:
+        'La declaración que cubre la fecha del asiento AE-2027-000010 ya se presentó. ' +
+        'Deshacerlo cambiaría cifras ya declaradas; corrige la declaración o registra el ajuste con un asiento manual.',
       ref: { ref_table: 'tax_declaration_drafts', ref_id: 501 },
     });
     expect(tx.tax_declaration_drafts.findFirst).toHaveBeenCalledWith({
@@ -332,6 +404,14 @@ describe('ImportEntryReversalAdapter', () => {
       await adapter.revert({ ...input, accounting_entity_id: 78 }, ctxOf(otherEntity)),
     ).toEqual({ status: 'not_applicable', reason: 'not_found' });
     expectNoWrites(otherEntity);
+
+    // The entity is required: without it nothing is read nor written.
+    const noEntity = mockTx();
+    expect(
+      await adapter.revert({ ...input, accounting_entity_id: 0 }, ctxOf(noEntity)),
+    ).toEqual({ status: 'not_applicable', reason: 'not_found' });
+    expect(noEntity.accounting_entries.findFirst).not.toHaveBeenCalled();
+    expectNoWrites(noEntity);
   });
 
   it('entity not of the organization at lock time: not_found, nothing written', async () => {
@@ -503,20 +583,45 @@ describe('resolveVoidPlacement with db = tx and without db', () => {
   });
 });
 
-// ─── Numbering under concurrency (in-memory database) ──────────────────────
+
+// ─── Numbering under concurrency (in-memory Serializable database) ─────────
+
+const P2002 = 'P2002';
+const P2034 = 'P2034';
+
+interface TxState {
+  /** Committed rows as of the first statement (Serializable snapshot). */
+  snapshot: { entries: any[]; lines: any[]; versions: Map<number, number> } | null;
+  updated: Map<number, any>;
+  inserted: any[];
+  lines: any[];
+  releases: Array<() => void>;
+}
 
 /**
- * Small in-memory stand-in for Postgres: per-transaction undo log (rollback
- * on error), advisory locks held until the transaction ends, the unique
- * index `accounting_entries_entity_number_uidx` (P2002) and an async yield in
- * every read and write so two transactions interleave.
+ * Small in-memory stand-in for Postgres under the undo's `Serializable`
+ * transaction (§6.6, §9.5):
+ * - the snapshot is taken by the first statement and every later read uses
+ *   it, also after waiting for the advisory lock;
+ * - writes stay private until commit (rollback = discard);
+ * - updating a row another transaction committed after the snapshot, or
+ *   inserting an `entry_number` (`accounting_entries_entity_number_uidx`)
+ *   committed by a transaction the snapshot cannot see, fails with 40001
+ *   (`P2034`), as Postgres does; a clash with a visible row is `P2002`;
+ * - first committer wins: a commit that conflicts with an earlier one fails
+ *   with `P2034`;
+ * - advisory locks are held until the transaction ends, after its commit.
+ * Every read and write yields so transactions interleave.
  */
 class FakeDb {
   entries: any[] = [];
   lines: any[] = [];
+  /** Codes of every failed transaction (none may reach the caller). */
+  failures: string[] = [];
+  private versions = new Map<number, number>();
   private nextId = 1000;
   private locks = new Map<string, Promise<void>>();
-  /** Runs once before the next insert (to simulate another writer). */
+  /** Runs once before the next insert (another writer committing). */
   beforeInsert: (() => void) | null = null;
   honorLocks = true;
 
@@ -524,20 +629,58 @@ class FakeDb {
 
   seed(entry: any) {
     this.entries.push(entry);
+    this.versions.set(entry.id, 0);
   }
 
   async transaction<T>(fn: (tx: any) => Promise<T>): Promise<T> {
-    const undo: Array<() => void> = [];
-    const releases: Array<() => void> = [];
-    const tx = this.client(undo, releases);
+    const state: TxState = { snapshot: null, updated: new Map(), inserted: [], lines: [], releases: [] };
     try {
-      return await fn(tx);
+      const result = await fn(this.client(state));
+      this.commit(state);
+      return result;
     } catch (error) {
-      undo.reverse().forEach((u) => u());
+      this.failures.push((error as { code?: string }).code ?? 'error');
       throw error;
     } finally {
-      releases.forEach((r) => r());
+      state.releases.forEach((release) => release());
     }
+  }
+
+  private fail(code: string): never {
+    throw Object.assign(new Error(code === P2034 ? 'could not serialize access' : 'Unique constraint failed'), { code });
+  }
+
+  private snapshotOf(state: TxState) {
+    if (!state.snapshot) {
+      state.snapshot = {
+        entries: this.entries.map((row) => ({ ...row })),
+        lines: [...this.lines],
+        versions: new Map(this.versions),
+      };
+    }
+    return state.snapshot;
+  }
+
+  private numberClash(row: any, data: any) {
+    return row.accounting_entity_id === data.accounting_entity_id && row.entry_number === data.entry_number;
+  }
+
+  /** Synchronous: nothing interleaves inside a commit. */
+  private commit(state: TxState) {
+    const snapshot = state.snapshot;
+    if (!snapshot) return;
+    for (const id of state.updated.keys()) {
+      if (this.versions.get(id) !== snapshot.versions.get(id)) this.fail(P2034);
+    }
+    for (const row of state.inserted) {
+      if (this.entries.some((e) => this.numberClash(e, row))) this.fail(P2034);
+    }
+    for (const [id, data] of state.updated) {
+      Object.assign(this.entries.find((e) => e.id === id), data);
+      this.versions.set(id, (this.versions.get(id) ?? 0) + 1);
+    }
+    for (const row of state.inserted) this.seed({ ...row });
+    this.lines.push(...state.lines);
   }
 
   private matches(row: any, where: any): boolean {
@@ -549,13 +692,14 @@ class FakeDb {
     });
   }
 
-  private client(undo: Array<() => void>, releases: Array<() => void>) {
+  private client(state: TxState) {
     const db = this;
     return {
       accounting_entries: {
         async findFirst({ where, orderBy }: any) {
           await db.tick();
-          const rows = db.entries.filter((row) => db.matches(row, where));
+          const snapshot = db.snapshotOf(state);
+          const rows = [...snapshot.entries, ...state.inserted].filter((row) => db.matches(row, where));
           if (orderBy?.entry_number === 'desc') {
             rows.sort((a, b) => (a.entry_number < b.entry_number ? 1 : -1));
           } else {
@@ -565,43 +709,43 @@ class FakeDb {
           if (!row) return null;
           return {
             ...row,
-            accounting_entry_lines: db.lines.filter((line) => line.entry_id === row.id),
+            accounting_entry_lines: [...snapshot.lines, ...state.lines].filter((line) => line.entry_id === row.id),
           };
         },
         async update({ where, data }: any) {
           await db.tick();
-          const row = db.entries.find((e) => e.id === where.id);
-          const before = { ...row };
+          const snapshot = db.snapshotOf(state);
+          // Committed by another transaction after our snapshot: 40001.
+          if (db.versions.get(where.id) !== snapshot.versions.get(where.id)) db.fail(P2034);
+          const row = snapshot.entries.find((e) => e.id === where.id);
           Object.assign(row, data);
-          undo.push(() => Object.assign(row, before));
+          state.updated.set(where.id, { ...(state.updated.get(where.id) ?? {}), ...data });
           return { ...row };
         },
         async create({ data }: any) {
           await db.tick();
+          const snapshot = db.snapshotOf(state);
           if (db.beforeInsert) {
             const hook = db.beforeInsert;
             db.beforeInsert = null;
             hook();
           }
-          const clash = db.entries.some(
-            (e) =>
-              e.accounting_entity_id === data.accounting_entity_id &&
-              e.entry_number === data.entry_number,
-          );
-          if (clash) {
-            throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+          if (state.inserted.some((row) => db.numberClash(row, data))) db.fail(P2002);
+          const committed = db.entries.find((row) => db.numberClash(row, data));
+          if (committed) {
+            const visible = snapshot.entries.some((row) => row.id === committed.id);
+            db.fail(visible ? P2002 : P2034);
           }
           const row = { id: db.nextId++, ...data };
-          db.entries.push(row);
-          undo.push(() => db.entries.splice(db.entries.indexOf(row), 1));
+          state.inserted.push(row);
           return { ...row };
         },
       },
       accounting_entry_lines: {
         async createMany({ data }: any) {
           await db.tick();
-          db.lines.push(...data);
-          undo.push(() => data.forEach((line: any) => db.lines.splice(db.lines.indexOf(line), 1)));
+          db.snapshotOf(state);
+          state.lines.push(...data);
           return { count: data.length };
         },
       },
@@ -609,16 +753,17 @@ class FakeDb {
       tax_declaration_drafts: { findFirst: async () => null },
       fiscal_periods: { findFirst: async () => null },
       async $executeRaw(query: { values: unknown[] }) {
+        // A statement: it would take the snapshot if it were the first one.
+        db.snapshotOf(state);
         const [key, entityId, orgId] = query.values as [string, number, number];
-        const exists = db.entries.length >= 0 && orgId === ORG && entityId === ENTITY;
-        if (!exists) return 0;
+        if (orgId !== ORG || entityId !== ENTITY) return 0;
         if (db.honorLocks) {
           const previous = db.locks.get(key) ?? Promise.resolve();
           let release!: () => void;
           const mine = new Promise<void>((resolve) => (release = resolve));
           db.locks.set(key, previous.then(() => mine));
           await previous;
-          releases.push(release);
+          state.releases.push(release);
         }
         return 1;
       },
@@ -626,17 +771,17 @@ class FakeDb {
   }
 }
 
-describe('ImportEntryReversalAdapter · numbering under concurrency', () => {
+describe('ImportEntryReversalAdapter · numbering under concurrency (Serializable)', () => {
   const adapter = new ImportEntryReversalAdapter();
   const year = new Date().getFullYear();
   const number = (n: number) => `AE-${year}-${String(n).padStart(6, '0')}`;
 
-  const seeded = () => {
+  const seeded = (ids: number[] = [70, 80]) => {
     const db = new FakeDb();
     const period = { id: 1, name: 'Periodo', status: 'open' };
-    for (const id of [70, 80]) {
+    ids.forEach((id, index) => {
       db.seed({
-        ...baseEntry({ id, entry_number: number(id === 70 ? 40 : 41) }),
+        ...baseEntry({ id, entry_number: number(40 + index) }),
         accounting_entry_lines: undefined,
         fiscal_period: period,
       });
@@ -644,45 +789,66 @@ describe('ImportEntryReversalAdapter · numbering under concurrency', () => {
         { entry_id: id, account_id: 11, description: 'Caja', debit_amount: 100, credit_amount: 0, store_id: 2 },
         { entry_id: id, account_id: 12, description: null, debit_amount: 0, credit_amount: 100, store_id: 2 },
       );
-    }
+    });
     return db;
   };
 
-  const revertIn = (db: FakeDb, entry_id: number) =>
-    withEntryReversalRetry(() =>
-      db.transaction((tx) =>
-        adapter.revert({ entry_id, organization_id: ORG, user_id: 9 }, ctxOf(tx)),
-      ),
+  const once = (db: FakeDb, entry_id: number) =>
+    db.transaction((tx) =>
+      adapter.revert({ entry_id, organization_id: ORG, accounting_entity_id: ENTITY, user_id: 9 }, ctxOf(tx)),
     );
+  const revertIn = (db: FakeDb, entry_id: number, delays_ms: number[] = [0]) =>
+    withEntryReversalRetry(() => once(db, entry_id), { delays_ms });
 
-  it('two concurrent reversals of the same entity get consecutive numbers without P2002', async () => {
+  const reversalNumbers = (db: FakeDb) =>
+    db.entries
+      .filter((e) => e.source_type === 'reversal')
+      .map((e) => e.entry_number)
+      .sort();
+
+  it('two concurrent reversals of the same entity: the snapshot predates the lock, the second attempt fails with P2034 and the retry gives consecutive numbers, never P2002', async () => {
     const db = seeded();
     const [a, b] = await Promise.all([revertIn(db, 70), revertIn(db, 80)]);
 
     expect(a.status).toBe('reverted');
     expect(b.status).toBe('reverted');
-    const reversals = db.entries
-      .filter((e) => e.source_type === 'reversal')
-      .map((e) => e.entry_number)
-      .sort();
-    expect(reversals).toEqual([number(42), number(43)]);
+    expect(reversalNumbers(db)).toEqual([number(42), number(43)]);
     expect(db.entries.filter((e) => e.status === 'voided').map((e) => e.id).sort()).toEqual([70, 80]);
+    // What really happened: one serialization failure absorbed by the retry.
+    expect(db.failures).toEqual([P2034]);
   });
 
-  it('control: without the lock the same interleaving collides on the number', async () => {
+  it('without the retry the same interleaving surfaces P2034: the lock alone does not refresh the snapshot', async () => {
     const db = seeded();
-    db.honorLocks = false;
-    const results = await Promise.allSettled([
-      db.transaction((tx) => adapter.revert({ entry_id: 70, organization_id: ORG }, ctxOf(tx))),
-      db.transaction((tx) => adapter.revert({ entry_id: 80, organization_id: ORG }, ctxOf(tx))),
-    ]);
-    expect(results.some((r) => r.status === 'rejected' && (r.reason as any).code === 'P2002')).toBe(true);
+    const results = await Promise.allSettled([once(db, 70), once(db, 80)]);
+
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason.code).toBe(P2034);
+    expect(reversalNumbers(db)).toEqual([number(42)]);
+    // The failed attempt left nothing behind.
+    expect(db.entries.filter((e) => e.status === 'voided')).toHaveLength(1);
+    expect(db.lines).toHaveLength(6);
   });
 
-  it('a manual entry numbered between the read and the insert: one retry and the next number', async () => {
+  it('three concurrent reversals need the retry budget: one retry may run out, the engine budget gets consecutive numbers', async () => {
+    const short = seeded([70, 80, 90]);
+    const results = await Promise.allSettled([70, 80, 90].map((id) => revertIn(short, id, [0])));
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(rejected.length).toBeGreaterThan(0);
+    expect(rejected.every((r) => r.reason.code === P2034)).toBe(true);
+
+    const budget = seeded([70, 80, 90]);
+    const done = await Promise.all([70, 80, 90].map((id) => revertIn(budget, id, [0, 0, 0])));
+    expect(done.map((r) => r.status)).toEqual(['reverted', 'reverted', 'reverted']);
+    expect(reversalNumbers(budget)).toEqual([number(43), number(44), number(45)]);
+    expect(budget.failures.every((code) => code === P2034)).toBe(true);
+  });
+
+  it('a manual entry committed between the snapshot and the insert: P2034, one retry and the next number', async () => {
     const db = seeded();
-    // Another writer (manual «Nuevo asiento», no lock) takes AE-…-000042
-    // right before our insert.
+    // Another writer (manual «Nuevo asiento», no lock) commits AE-…-000042
+    // after our snapshot and before our insert.
     db.beforeInsert = () =>
       db.seed({ id: 999, organization_id: ORG, accounting_entity_id: ENTITY, entry_number: number(42), status: 'posted' });
 
@@ -690,10 +856,10 @@ describe('ImportEntryReversalAdapter · numbering under concurrency', () => {
 
     expect(result.status).toBe('reverted');
     expect((result as any).reversal_entry_number).toBe(number(43));
+    expect(db.failures).toEqual([P2034]);
     const reversals = db.entries.filter((e) => e.source_type === 'reversal');
     expect(reversals).toHaveLength(1);
     expect(reversals[0].reversal_of_entry_id).toBe(70);
-    // The failed attempt left nothing behind (rolled back).
     expect(db.lines.filter((l) => l.entry_id === reversals[0].id)).toHaveLength(2);
     expect(db.lines).toHaveLength(6);
   });
@@ -710,25 +876,27 @@ describe('ImportEntryReversalAdapter · numbering under concurrency', () => {
       compensation: { ref_table: 'accounting_entries', ref_id: (first as any).compensation.ref_id },
     });
     expect(db.entries.filter((e) => e.source_type === 'reversal')).toHaveLength(1);
+    expect(db.failures).toEqual([]);
   });
 
-  it('two concurrent undos of the same entry create a single reversal', async () => {
+  it('two concurrent undos of the same entry: the second fails with P2034 on the void and its retry returns already_reverted', async () => {
     const db = seeded();
     const [a, b] = await Promise.all([revertIn(db, 70), revertIn(db, 70)]);
     const reasons = [a, b].map((r) => (r as any).reason ?? 'new').sort();
     expect(reasons).toEqual(['already_reverted', 'new']);
     expect(db.entries.filter((e) => e.source_type === 'reversal')).toHaveLength(1);
+    expect(db.failures).toEqual([P2034]);
   });
 });
 
 describe('withEntryReversalRetry', () => {
-  it('retries once on P2002 or P2034 and propagates a second failure or any other error', async () => {
-    const p2034 = Object.assign(new Error('serialization'), { code: 'P2034' });
+  it('retries once by default on P2002 or P2034 and propagates a second failure or any other error', async () => {
+    const p2034 = Object.assign(new Error('serialization'), { code: P2034 });
     const once = jest.fn().mockRejectedValueOnce(p2034).mockResolvedValueOnce('ok');
     await expect(withEntryReversalRetry(once)).resolves.toBe('ok');
     expect(once).toHaveBeenCalledTimes(2);
 
-    const p2002 = Object.assign(new Error('unique'), { code: 'P2002' });
+    const p2002 = Object.assign(new Error('unique'), { code: P2002 });
     const twice = jest.fn().mockRejectedValue(p2002);
     await expect(withEntryReversalRetry(twice)).rejects.toBe(p2002);
     expect(twice).toHaveBeenCalledTimes(2);
@@ -739,5 +907,28 @@ describe('withEntryReversalRetry', () => {
     expect(never).toHaveBeenCalledTimes(1);
 
     expect(isEntryReversalRetryable({ code: 'P2025' })).toBe(false);
+  });
+
+  it('the engine budget: one attempt per delay plus the first, waiting each delay', async () => {
+    jest.useFakeTimers();
+    try {
+      const p2034 = Object.assign(new Error('serialization'), { code: P2034 });
+      const attempt = jest.fn().mockRejectedValue(p2034);
+      const warn = jest.fn();
+      const run = withEntryReversalRetry(attempt, { delays_ms: [2000, 4000], logger: { warn } });
+      const settled = run.catch((error) => error);
+
+      await jest.advanceTimersByTimeAsync(1999);
+      expect(attempt).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(attempt).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(4000);
+      expect(attempt).toHaveBeenCalledTimes(3);
+      expect(await settled).toBe(p2034);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenLastCalledWith('import entry reversal: P2034, retry 2 of 2');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
