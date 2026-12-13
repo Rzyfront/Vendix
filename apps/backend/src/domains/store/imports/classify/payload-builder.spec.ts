@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import {
   CHAT_COMPLETIONS_ENDPOINT,
+  CLASSIFIER_ALLOWED_HOSTS,
   ClassifierClientService,
   DECISIONS_ENDPOINT,
 } from '../../../../ai-engine/classifier/classifier-client.service';
@@ -327,7 +328,7 @@ describe('ClassifierClientService.askPayload (K)', () => {
     },
   } as const;
 
-  function appRow(provider: string, model = 'openai/gpt-4o-mini') {
+  function appRow(provider: string, model = 'openai/gpt-4o-mini', baseUrl: string | null = null) {
     return {
       key: 'import_classifier',
       is_active: true,
@@ -337,7 +338,7 @@ describe('ClassifierClientService.askPayload (K)', () => {
       config: {
         provider,
         model_id: model,
-        base_url: null,
+        base_url: baseUrl,
         api_key_ref: 'sk-spec',
         is_active: true,
       },
@@ -407,20 +408,65 @@ describe('ClassifierClientService.askPayload (K)', () => {
     expect(JSON.parse(init.body).provider).toEqual({ data_collection: 'deny' });
   });
 
-  it('proveedor sin el parámetro → K se llama igual, con la carga enmascarada y sin provider', async () => {
-    const http = jest.fn().mockResolvedValue(reply('{"target":"suppliers"}'));
+  it('la etiqueta del proveedor no decide: si el destino es openrouter.ai se pide no retención', async () => {
+    const http = jest.fn().mockResolvedValue(reply('{"target":"customers"}'));
     const { client: k } = client(appRow('openai'), http);
+    const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, payload(), {
+      label: 'import_target',
+      questions: QUESTIONS,
+    });
+    expect(http.mock.calls[0][0]).toBe(CHAT_COMPLETIONS_ENDPOINT);
+    expect(JSON.parse(http.mock.calls[0][1].body).provider).toEqual({ data_collection: 'deny' });
+    expect(res.retention).toBe('requested');
+  });
+
+  it('OpenRouter sin endpoint para la política (404) → la misma carga enmascarada se repite sin provider', async () => {
+    const http = jest
+      .fn()
+      .mockResolvedValueOnce({ status: 404, json: async () => ({}) })
+      .mockResolvedValueOnce(reply('{"target":"suppliers"}'));
+    const { client: k } = client(appRow('openrouter'), http);
     const p = payload();
     const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, p, {
       label: 'import_target',
       questions: QUESTIONS,
     });
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(http.mock.calls[0][1].body).provider).toEqual({ data_collection: 'deny' });
+    const second = JSON.parse(http.mock.calls[1][1].body);
+    expect(second).not.toHaveProperty('provider');
+    expect(second.messages[1].content).toBe(serializeClassifierPayload(p));
     expect(res.answers.target.value).toBe('suppliers');
     expect(res.reason).toBeUndefined();
     expect(res.retention).toBe('not_supported');
-    const body = JSON.parse(http.mock.calls[0][1].body);
-    expect(body).not.toHaveProperty('provider');
-    expect(body.messages[1].content).toBe(serializeClassifierPayload(p));
+  });
+
+  it('proveedor sin el parámetro (host distinto de OpenRouter) → K se llama igual, con la carga enmascarada y sin provider', async () => {
+    // Today only openrouter.ai is admitted; widening the allow-list to a
+    // provider without the parameter must keep K working (best effort).
+    const hosts = CLASSIFIER_ALLOWED_HOSTS as string[];
+    hosts.push('llm.example.com');
+    try {
+      const http = jest.fn().mockResolvedValue(reply('{"target":"suppliers"}'));
+      const { client: k } = client(
+        appRow('custom', 'openai/gpt-4o-mini', 'https://llm.example.com'),
+        http,
+      );
+      const p = payload();
+    const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, p, {
+      label: 'import_target',
+      questions: QUESTIONS,
+    });
+      expect(http.mock.calls[0][0]).toBe('https://llm.example.com/api/v1/chat/completions');
+      expect(res.answers.target.value).toBe('suppliers');
+      expect(res.reason).toBeUndefined();
+      expect(res.retention).toBe('not_supported');
+      const body = JSON.parse(http.mock.calls[0][1].body);
+      expect(body).not.toHaveProperty('provider');
+      expect(body.messages[1].content).toBe(serializeClassifierPayload(p));
+    } finally {
+      hosts.pop();
+    }
   });
 
   it('una carga útil que no salió del constructor no se envía (invalid_request, 0 llamadas)', async () => {
@@ -464,10 +510,24 @@ describe('ClassifierClientService.askPayload (K)', () => {
     expect(http).not.toHaveBeenCalled();
   });
 
+  it('ask con un perfil import_* se rechaza sin I/O: el texto libre nunca llega a K', async () => {
+    const http = jest.fn();
+    const { client: k, prisma } = client(appRow('openrouter'), http);
+    const res = await k.ask(IMPORT_CLASSIFIER_PROFILE, {
+      label: 'import_target',
+      state: 'Juan Pérez juan@x.co 3001234567',
+      questions: QUESTIONS,
+    });
+    expect(res.reason).toBe('invalid_request');
+    expect(http).not.toHaveBeenCalled();
+    expect(prisma.ai_engine_applications.findUnique).not.toHaveBeenCalled();
+  });
+
   it('el ask genérico (Vex) no cambia: sin provider en el cuerpo', async () => {
     const http = jest.fn().mockResolvedValue(reply('{"target":"customers"}'));
-    const { client: k } = client(appRow('openrouter'), http);
-    const res = await k.ask(IMPORT_CLASSIFIER_PROFILE, {
+    const { client: k } = client({ ...appRow('openrouter'), key: 'vex_classifier' }, http);
+    const vexLike = { ...IMPORT_CLASSIFIER_PROFILE, appKey: 'vex_classifier' };
+    const res = await k.ask(vexLike, {
       label: 'x',
       state: 'estado',
       instructions: 'i',
@@ -491,14 +551,17 @@ describe('ClassifierClientService.askPayload (K)', () => {
       endSpan: jest.fn((...args: unknown[]) => spans.push(args)),
     };
     const { client: k, prisma } = client(appRow('openrouter'), http, trace);
-    const logSpy = jest.spyOn((k as any).logger, 'debug');
+    const logger = (k as any).logger;
+    const logSpies = (['debug', 'log', 'warn', 'error'] as const).map((level) =>
+      jest.spyOn(logger, level).mockImplementation(() => undefined),
+    );
     const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, payload(), {
       label: 'import_target',
       questions: QUESTIONS,
     });
     expect(res.reason).toBe('invalid_response');
     expect(http).toHaveBeenCalledTimes(2);
-    const observed = JSON.stringify([spans, logSpy.mock.calls, res]);
+    const observed = JSON.stringify([spans, logSpies.map((spy) => spy.mock.calls), res]);
     for (const value of fixtureRows.flat()) expect(observed).not.toContain(value);
     // K never writes ai_engine_logs: the only table it touches is the app row.
     expect(Object.keys(prisma)).toEqual(['ai_engine_applications']);
