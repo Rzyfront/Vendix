@@ -1,107 +1,63 @@
-import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
-import type { AccessCheckResult } from '../../subscriptions/types/access.types';
+// Only the class token is used: the pool is a fake below.
+jest.mock('../../subscriptions/services/ai-pool.service', () => ({
+  AiPoolService: class AiPoolService {},
+}));
+
+import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 import { IMPORT_FORMATS_ALL_PLANS } from '../contracts/import-decisions';
+import { IMPORT_FORMAT_CLASSES } from '../contracts/imports-contract';
 import { ImportPlanCapabilitiesService } from './import-plan-capabilities.service';
 
-function access(result: Partial<AccessCheckResult> | Error) {
-  const canUseAIFeature = jest.fn(async () => {
-    if (result instanceof Error) throw result;
-    return {
-      allowed: false,
-      mode: 'block',
-      severity: 'blocker',
-      subscription_state: 'active',
-      plan_id: 1,
-      has_record: true,
-      ...result,
-    } as AccessCheckResult;
-  });
-  return {
-    service: new ImportPlanCapabilitiesService({
-      canUseAIFeature,
-    } as unknown as SubscriptionAccessService),
-    canUseAIFeature,
-  };
+function withPool(getStatus: jest.Mock) {
+  return new ImportPlanCapabilitiesService({
+    getStatus,
+  } as unknown as AiPoolService);
 }
 
-describe('ImportPlanCapabilitiesService (Q3 = B)', () => {
-  it('plan con IA: hojas, CSV, JSON, texto, PDF, imágenes y clasificación con IA', async () => {
-    const { service, canUseAIFeature } = access({
-      allowed: true,
-      mode: 'allow',
-    });
-    const caps = await service.forStore(5);
+const status = (monthCap: number) => ({
+  tier: monthCap > 0 ? 'starter' : null,
+  windows: [
+    { key: 'window', tokens_cap: monthCap > 0 ? 10 : 0, tokens_used: 0 },
+    { key: 'week', tokens_cap: monthCap > 0 ? 100 : 0, tokens_used: 0 },
+    { key: 'month', tokens_cap: monthCap, tokens_used: 0 },
+  ],
+});
 
-    expect(canUseAIFeature).toHaveBeenCalledWith(5, 'text_generation');
-    expect(caps).toEqual({
-      ai_included: true,
-      ai_quota_exhausted: false,
-      ai_reason: null,
-      formats: {
-        sheet: true,
-        json: true,
-        text: true,
-        pdf: true,
-        image: true,
-        xml: true,
-        zip: true,
-        bank: true,
-      },
-      ai_classification: true,
-      llm_extraction: true,
-    });
+describe('ImportPlanCapabilitiesService (D3: un solo nivel, u1-02)', () => {
+  it.each([
+    ['Starter (pool chico)', 1_000_000],
+    ['Pro', 20_000_000],
+    ['plan sin IA (tope 0)', 0],
+  ])('todo plan → todo formato, clasificador y lector: %s', async (_label, cap) => {
+    const caps = await withPool(jest.fn(async () => status(cap))).forStore(5);
+
+    for (const format of IMPORT_FORMAT_CLASSES) expect(caps.formats[format]).toBe(true);
+    expect(IMPORT_FORMAT_CLASSES.length).toBe(IMPORT_FORMATS_ALL_PLANS.length);
+    expect(caps.ai_classification).toBe(true);
+    expect(caps.llm_extraction).toBe(true);
+    expect(caps).not.toHaveProperty('ai_included');
   });
 
-  it('plan sin IA: todos los formatos (D3), sin clasificador ni LLM, con el código del CTA', async () => {
-    const { service } = access({ reason: 'SUBSCRIPTION_005' });
-    const caps = await service.forStore(5);
+  it('ai_plan_enabled = la ventana mensual tiene tope > 0', async () => {
+    const getStatus = jest.fn(async () => status(1_000_000));
+    expect((await withPool(getStatus).forStore(5)).ai_plan_enabled).toBe(true);
+    expect(getStatus).toHaveBeenCalledWith(5);
 
-    for (const format of IMPORT_FORMATS_ALL_PLANS)
-      expect(caps.formats[format as 'sheet']).toBe(true);
-    // D3: PDF e imágenes también en planes sin IA (un solo nivel de formatos).
-    expect(caps.formats.pdf).toBe(true);
-    expect(caps.formats.image).toBe(true);
-    expect(caps).toMatchObject({
-      ai_included: false,
-      ai_reason: 'SUBSCRIPTION_005',
-      ai_classification: false,
-      llm_extraction: false,
-    });
+    expect(
+      (await withPool(jest.fn(async () => status(0))).forStore(5)).ai_plan_enabled,
+    ).toBe(false);
   });
 
-  it('cuota del periodo agotada: el plan sigue incluyendo IA y el LLM queda en espera', async () => {
-    const { service } = access({
-      reason: 'SUBSCRIPTION_006',
-      severity: 'critical',
-    });
-    const caps = await service.forStore(5);
-
-    expect(caps).toMatchObject({
-      ai_included: true,
-      ai_quota_exhausted: true,
-      ai_reason: null,
-      ai_classification: true,
-      llm_extraction: true,
-    });
-    expect(caps.formats.pdf).toBe(true);
-  });
-
-  it('suscripción bloqueada o ilegible: sin IA, el importador determinista sigue disponible', async () => {
-    const blocked = await access({
-      reason: 'SUBSCRIPTION_008',
-    }).service.forStore(5);
-    expect(blocked).toMatchObject({
-      ai_included: false,
-      ai_reason: 'SUBSCRIPTION_008',
-    });
-    expect(blocked.formats.sheet).toBe(true);
-
-    const broken = await access(new Error('boom')).service.forStore(5);
-    expect(broken).toMatchObject({
-      ai_included: false,
-      ai_reason: 'SUBSCRIPTION_INTERNAL_ERROR',
-      ai_classification: false,
-    });
-    expect(broken.formats.text).toBe(true);
+  it('pool ilegible (sin suscripción o Redis caído): ai_plan_enabled true y nunca lanza', async () => {
+    expect(
+      (await withPool(jest.fn(async () => null)).forStore(5)).ai_plan_enabled,
+    ).toBe(true);
+    const broken = await withPool(
+      jest.fn(async () => {
+        throw new Error('redis down');
+      }),
+    ).forStore(5);
+    expect(broken.ai_plan_enabled).toBe(true);
+    expect(broken.formats.pdf).toBe(true);
   });
 });

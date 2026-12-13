@@ -2,10 +2,9 @@ import {
   BATCH_CLASSIFIER_DEFAULTS,
   ClassifierProfile,
 } from '../../../../ai-engine/classifier/classifier-client.service';
-import type { AIFeatureKey } from '../../subscriptions/types/access.types';
 
 /**
- * AI pieces of the universal importer (plan §2.3, §6.2, §12.3 Q1/Q3).
+ * AI pieces of the universal importer (plan §2.3, §6.2, §8 · D1/D3/D14).
  *
  * The seed rows live in `prisma/seeds/import-ai.application.ts` and repeat
  * these values as literals (seeds cannot import `src/`);
@@ -16,15 +15,18 @@ import type { AIFeatureKey } from '../../subscriptions/types/access.types';
 export const IMPORT_CLASSIFIER_APP_KEY = 'import_classifier';
 
 /**
- * Generic L level: PDF, images and free text → raw tables (F2, f2-01).
- * Category `async_queue`, like every scanner (plan §6.2).
+ * Generic L level: PDF, images and free text → raw tables (u4-02).
+ * Category `async_queue`, but called with `planGate: 'state_only'` (it is in
+ * `IMPORT_STATE_ONLY_APPS`): subscription state + store pool, never the plan
+ * feature gate nor `async_queue` units (plan §8.2, D3).
  */
 export const IMPORT_DOCUMENT_EXTRACT_APP_KEY = 'import_document_extract';
 
 /**
  * Every engine application the importer extracts with. All of them are
- * `async_queue` (1 plan unit per run `requestId`, real tokens to the pool).
- * F1 reuses the E1–E3 scanners (Q10 = B); the generic one arrives in F2.
+ * `async_queue` with the real tokens of every call charged to the store pool
+ * (D1). Only the importer's own apps (`IMPORT_STATE_ONLY_APPS`) skip the
+ * plan feature gate and its units (D3); the scanners keep their gate.
  */
 export const IMPORT_EXTRACTION_APP_KEYS: readonly string[] = [
   'customer_import_ocr',
@@ -41,10 +43,11 @@ export const IMPORT_CLASSIFIER_PROFILE: ClassifierProfile = {
 };
 
 /**
- * Q1 = B · Monthly platform ceiling of classifier calls (all stores) and the
- * share of it that raises the alert. Provisional; overridable in the
- * `import_classifier` metadata (`monthly_calls_global`, `global_alert_ratio`).
- * There is no per-store daily cap (D1/D3).
+ * Monthly platform ceiling of classifier calls (all stores) and the share of
+ * it that raises the alert. It only ALERTS, it never cuts (D1/D3): every
+ * call is charged to the store pool. Overridable in the `import_classifier`
+ * metadata (`monthly_calls_global`, `global_alert_ratio`). There is no
+ * per-store daily cap.
  */
 export const IMPORT_CLASSIFIER_GLOBAL_MONTHLY_CALLS_DEFAULT = 100_000;
 export const IMPORT_CLASSIFIER_GLOBAL_ALERT_RATIO_DEFAULT = 0.8;
@@ -56,10 +59,8 @@ export const IMPORT_CLASSIFIER_QUOTA_METADATA = {
 } as const;
 
 /**
- * Q3 = B · The subscription feature that means «plan with AI» for the
- * importer: `text_generation`, the legacy key of the platform capability
- * `module_ai` («IA en los módulos: textos, extracción de documentos…»).
- * Not `async_queue`: every new plan gets it as engine configuration
- * (`AI_ENGINE_PLAN_DEFAULTS`), so it does not tell plans apart.
+ * D1 · Estimate of a classifier call whose provider did not report usage:
+ * `⌈characters / 4⌉ + 50` tokens per request, marked `estimated: true`
+ * (plan §8.2).
  */
-export const IMPORT_AI_PLAN_FEATURE: AIFeatureKey = 'text_generation';
+export const IMPORT_CLASSIFIER_ESTIMATE_OVERHEAD_TOKENS = 50;

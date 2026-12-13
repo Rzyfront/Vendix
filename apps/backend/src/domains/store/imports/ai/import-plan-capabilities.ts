@@ -5,74 +5,52 @@ import {
 } from '../contracts/imports-contract';
 
 /**
- * Q3 = B · THE single capability map of the importer by plan (plan §6.3):
- * sheets, CSV, JSON, text and `.docx` on every plan; PDF, images and AI
- * classification (K level) and LLM extraction (L level) only on plans with
- * AI. The format lists come from `import-decisions.ts`; nothing else decides
- * what a plan may import.
- *
- * Format classes not listed by Q3 (`xml`, `zip`, `bank`) belong to later
- * phases and stay off until their unit adds them to `import-decisions.ts`.
+ * D3 · ONE capability level for every plan (plan §8.1): every format class,
+ * the classifier (K) and the LLM reader (L). There is no plan gate on
+ * formats, destinations or AI levels: what limits a store is the permission
+ * of the role (security) and its AI pool (cost, D1). The format list comes
+ * from `import-decisions.ts`.
  */
-
-export const IMPORT_PLAN_CAPABILITY_MAP = {
-  allPlans: {
-    formats: IMPORT_FORMATS_ALL_PLANS,
-    aiClassification: false,
-    llmExtraction: false,
-  },
-  aiPlans: {
-    // D3 (u0-03): one capability level for formats; the AI flags of this map
-    // are reworked by their own unit.
-    formats: IMPORT_FORMATS_ALL_PLANS,
-    aiClassification: true,
-    llmExtraction: true,
-  },
+export const IMPORT_PLAN_CAPABILITIES = {
+  formats: IMPORT_FORMATS_ALL_PLANS,
+  aiClassification: true,
+  llmExtraction: true,
 } as const;
 
-/** The AI state of a store's plan, as read from the subscription. */
+/** What the store's subscription says about AI, as read from its pool. */
 export interface ImportPlanAiState {
-  /** The plan includes AI (Q3). */
-  included: boolean;
-  /** Included, but the period quota is used up (`SUBSCRIPTION_006`). */
-  quotaExhausted: boolean;
-  /** Subscription code that explains `included: false` (CTA of plan). */
-  reason: string | null;
+  /**
+   * The monthly AI window of the plan has `tokens_cap > 0`. `true` when the
+   * pool cannot be read (fail-open, plan §8.3).
+   */
+  planEnabled: boolean;
 }
 
 export interface ImportPlanCapabilities {
-  ai_included: boolean;
   /**
-   * LLM work waits («En espera de IA», §6.3) while this is true. The
-   * classifier is not charged to the plan (Q1 = B), so it does not care.
+   * `false` only when the monthly AI cap of the plan is 0 (§8.3): photos and
+   * scans will be typed by hand (D20). Informative; it never blocks a format.
    */
-  ai_quota_exhausted: boolean;
-  /** Why AI is not included (`SUBSCRIPTION_005`…), else `null`. */
-  ai_reason: string | null;
-  /** Format class → may this store import it. */
+  ai_plan_enabled: boolean;
+  /** Format class → may this store import it (always `true`, D3). */
   formats: Record<ImportFormatClass, boolean>;
-  /** K level: the external classifier may be asked. */
+  /** K level: the external classifier may be asked (charged to the pool). */
   ai_classification: boolean;
-  /** L level: PDF, images and free text through an LLM. */
+  /** L level: PDF, images and free text through an LLM (charged to the pool). */
   llm_extraction: boolean;
 }
 
 export function resolveImportPlanCapabilities(
   ai: ImportPlanAiState,
 ): ImportPlanCapabilities {
-  const tier = ai.included
-    ? IMPORT_PLAN_CAPABILITY_MAP.aiPlans
-    : IMPORT_PLAN_CAPABILITY_MAP.allPlans;
-  const allowed = new Set<string>(tier.formats);
+  const allowed = new Set<string>(IMPORT_PLAN_CAPABILITIES.formats);
   const formats = Object.fromEntries(
     IMPORT_FORMAT_CLASSES.map((format) => [format, allowed.has(format)]),
   ) as Record<ImportFormatClass, boolean>;
   return {
-    ai_included: ai.included,
-    ai_quota_exhausted: ai.included && ai.quotaExhausted,
-    ai_reason: ai.included ? null : ai.reason,
+    ai_plan_enabled: ai.planEnabled,
     formats,
-    ai_classification: tier.aiClassification,
-    llm_extraction: tier.llmExtraction,
+    ai_classification: IMPORT_PLAN_CAPABILITIES.aiClassification,
+    llm_extraction: IMPORT_PLAN_CAPABILITIES.llmExtraction,
   };
 }

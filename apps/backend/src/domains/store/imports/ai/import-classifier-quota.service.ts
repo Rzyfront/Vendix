@@ -3,80 +3,154 @@ import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { PlatformAlertService } from '../../../../common/platform-alerts/platform-alert.service';
+import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
+import type { AiPoolWindowKey } from '../../subscriptions/types/ai-pool';
+import type { ClassifierUsage } from '../../../../ai-engine/classifier/classifier-client.service';
 import {
   IMPORT_CLASSIFIER_APP_KEY,
+  IMPORT_CLASSIFIER_ESTIMATE_OVERHEAD_TOKENS,
   IMPORT_CLASSIFIER_GLOBAL_ALERT_RATIO_DEFAULT,
   IMPORT_CLASSIFIER_GLOBAL_MONTHLY_CALLS_DEFAULT,
   IMPORT_CLASSIFIER_QUOTA_METADATA,
 } from './import-ai.constants';
 
 /**
- * Q1 = B · Caps of the importer classifier (K level), paid by Vendix and
- * never charged to the plan. D1/D3 (u0-03): there is NO daily cap per store;
- * the per-store daily counter is kept only as information. The monthly
- * platform ceiling alerts when it gets close. Pattern `vendix-redis-quota`:
- * UTC period keys, read-only check before the call, idempotent consumption
- * (Lua + request-id dedup) only after a successful call.
+ * D1/D3 (plan §8.1–§8.2, u1-02) · The classifier K is charged to the AI pool
+ * of the store, like every other AI of the store. The only limit of a store
+ * is its pool: there is NO daily cap per store and no plan gate.
  *
- * At the global cap `check()` answers `allowed: false` and the caller degrades to
- * U (the user decides) without an error: the import is never blocked.
+ * The classifier calls OpenRouter outside `AIEngineService`, so the engine
+ * never charges it; this service is the API the cascade (u2-02, owner of the
+ * K charge, once per call) uses:
+ *
+ * - `check(storeId)` before every call: `AiPoolService.check`. Paused pool →
+ *   `allowed: false` and the cascade degrades the table to U («Elige tú»)
+ *   without an error. Never throws. The L batches (u4-02/u4-05) use the same
+ *   read before each batch.
+ * - `charge(storeId, key, usage)` after every call that was sent:
+ *   `AiPoolService.consume(storeId, tokens, 'import-run-<id>:k:<rev>:<attempt>:<n>:pool')`.
+ *   Every provider call is billed (a retry of the job is a new attempt and a
+ *   new entry); a replay of the same id is charged once by the pool. Without
+ *   `usage` an estimate (characters / 4 + 50 per request) is charged and
+ *   marked `estimated: true`.
+ *
+ * The monthly platform ceiling of classifier calls (all stores) only ALERTS:
+ * it never cuts a call. Its counter lives in Redis under UTC month keys.
  */
 
-export type ImportClassifierQuotaDenial =
-  | 'global_monthly_cap'
-  | 'quota_unavailable';
-
-export interface ImportClassifierQuotaCounter {
-  used: number;
-  /** `null` = unlimited. */
-  cap: number | null;
-}
+export type ImportClassifierQuotaDenial = 'pool_paused' | 'invalid_store';
 
 export interface ImportClassifierQuotaCheck {
   allowed: boolean;
   reason: ImportClassifierQuotaDenial | null;
-  store: ImportClassifierQuotaCounter;
-  global: ImportClassifierQuotaCounter;
+  /** Who pays when allowed: the plan windows or an active top-up. */
+  source: 'plan' | 'topup';
+  /** Window that paused the pool (`allowed: false`), else `null`. */
+  window: AiPoolWindowKey | null;
+  /** When the paused window renews, else `null`. */
+  resets_at: string | null;
 }
 
 export interface ImportClassifierQuotaLimits {
+  /** Classifier calls per UTC month for the whole platform; `null` = no line. */
   monthlyGlobal: number | null;
   alertRatio: number;
 }
 
-export interface ImportClassifierRecordOptions {
-  /** Positive integer; fractional values are floored. Default 1. */
-  units?: number;
-  now?: Date;
+/** Identity of ONE classifier call inside a run (pool dedup id). */
+export interface ImportClassifierCallKey {
+  /** `import_runs.public_id`. */
+  runPublicId: string;
+  /** `import_runs.revision` when the analysis started. */
+  revision: number;
+  /** Attempt of the analysis job (BullMQ `attemptsMade + 1`). */
+  attempt: number;
+  /** Ordinal of the call inside that analysis attempt (0, 1, 2…). */
+  call: number;
 }
 
-const DAY_TTL_SECONDS = 48 * 60 * 60;
+export interface ImportClassifierUsageInput {
+  /** `ClassifierBatchResult.usage` of the call, when the client returned it. */
+  usage?: Pick<ClassifierUsage, 'requests' | 'total_tokens' | 'partial'> | null;
+  /** Characters of the payload sent (for the estimate when usage is missing). */
+  promptChars: number;
+  /** Characters of the answer received, if any. */
+  completionChars?: number;
+}
+
+export interface ImportClassifierCharge {
+  /** Tokens charged to the store pool. */
+  tokens: number;
+  /** `true` when the provider did not report (all) the usage. */
+  estimated: boolean;
+}
+
 const MONTH_TTL_SECONDS = 40 * 24 * 60 * 60;
 const LIMITS_TTL_MS = 60_000;
-
-/** `YYYY-MM-DD` (UTC). */
-export function classifierDayPeriod(now: Date): string {
-  return now.toISOString().slice(0, 10);
-}
 
 /** `YYYY-MM` (UTC). */
 export function classifierMonthPeriod(now: Date): string {
   return now.toISOString().slice(0, 7);
 }
 
-export function importClassifierStoreKey(storeId: number, now: Date): string {
-  return `import:classifier:${storeId}:${classifierDayPeriod(now)}`;
-}
-
 export function importClassifierGlobalKey(now: Date): string {
   return `import:classifier:global:${classifierMonthPeriod(now)}`;
 }
 
-export function importClassifierDedupKey(storeId: number, now: Date): string {
-  return `import:classifier:dedup:${storeId}:${classifierDayPeriod(now)}`;
+/** One marker per charged call: the platform counter counts it once. */
+export function importClassifierSeenKey(dedupId: string): string {
+  return `import:classifier:seen:${dedupId}`;
 }
 
-/** A cap from metadata: integer > 0, `null` / `<= 0` = unlimited, else default. */
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+/**
+ * Pool dedup id of one classifier call:
+ * `import-run-<public_id>:k:<revision>:<attempt>:<n>:pool` (plan §8.2).
+ * Throws on a malformed key: charging without a stable id is a bug.
+ */
+export function importClassifierPoolDedupId(key: ImportClassifierCallKey): string {
+  const id = typeof key?.runPublicId === 'string' ? key.runPublicId.trim() : '';
+  if (
+    !id ||
+    /[\s:]/.test(id) ||
+    !isNonNegativeInt(key.revision) ||
+    !isNonNegativeInt(key.attempt) ||
+    !isNonNegativeInt(key.call)
+  ) {
+    throw new Error('ImportClassifierQuotaService: invalid classifier call key');
+  }
+  return `import-run-${id}:k:${key.revision}:${key.attempt}:${key.call}:pool`;
+}
+
+/**
+ * Tokens of one classifier call. Real usage when the provider reported the
+ * total of every request; otherwise the estimate (`⌈chars / 4⌉ + 50` per
+ * request), never below the partial total that was reported.
+ */
+export function importClassifierTokens(
+  input: ImportClassifierUsageInput,
+): ImportClassifierCharge {
+  const usage = input.usage ?? null;
+  const total =
+    typeof usage?.total_tokens === 'number' && Number.isFinite(usage.total_tokens)
+      ? Math.max(0, Math.floor(usage.total_tokens))
+      : 0;
+  if (usage && total > 0 && !usage.partial) {
+    return { tokens: total, estimated: false };
+  }
+  const chars =
+    Math.max(0, Math.floor(Number(input.promptChars) || 0)) +
+    Math.max(0, Math.floor(Number(input.completionChars) || 0));
+  const requests = Math.max(1, Math.floor(Number(usage?.requests) || 0));
+  const perRequest =
+    Math.ceil(chars / 4) + IMPORT_CLASSIFIER_ESTIMATE_OVERHEAD_TOKENS;
+  return { tokens: Math.max(total, perRequest * requests), estimated: true };
+}
+
+/** A cap from metadata: integer > 0, `null` / `<= 0` = no line, else default. */
 function capFrom(value: unknown, fallback: number): number | null {
   if (value === null) return null;
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -108,28 +182,21 @@ export function importClassifierLimitsFrom(
 }
 
 /**
- * KEYS: store counter, global counter, dedup set.
- * ARGV: request id, units, day TTL, month TTL.
- * Returns `{store, global}` after the increment, or `{-1, -1}` on a replay.
+ * KEYS: global month counter, seen marker of the call.
+ * ARGV: month TTL.
+ * Returns the counter after the increment, or -1 on a replayed call.
  */
-const CONSUME_SCRIPT = `
-if redis.call('SISMEMBER', KEYS[3], ARGV[1]) == 1 then return {-1, -1} end
-redis.call('SADD', KEYS[3], ARGV[1])
-redis.call('EXPIRE', KEYS[3], ARGV[3])
-local s = redis.call('INCRBY', KEYS[1], ARGV[2])
-redis.call('EXPIRE', KEYS[1], ARGV[3])
-local g = redis.call('INCRBY', KEYS[2], ARGV[2])
-redis.call('EXPIRE', KEYS[2], ARGV[4])
-return {s, g}
+const COUNT_SCRIPT = `
+if redis.call('SET', KEYS[2], '1', 'NX', 'EX', ARGV[1]) then
+  local g = redis.call('INCR', KEYS[1])
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+  return g
+end
+return -1
 `;
 
 function isStoreId(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0;
-}
-
-function countOf(raw: string | null | undefined): number {
-  const n = Number(raw ?? 0);
-  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 @Injectable()
@@ -143,6 +210,7 @@ export class ImportClassifierQuotaService {
   constructor(
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly prisma: GlobalPrismaService,
+    private readonly pool: AiPoolService,
     @Optional() private readonly alerts?: PlatformAlertService,
   ) {}
 
@@ -170,134 +238,133 @@ export class ImportClassifierQuotaService {
   }
 
   /**
-   * Read-only pre-check before a classifier call. Never throws and never
-   * increments. Fails closed (`quota_unavailable`): without Redis the caller
-   * degrades to U instead of spending without a cap.
+   * Read-only pre-check before an AI call of the importer: the store pool.
+   * Never throws and never consumes. Fail-open like the pool itself (and the
+   * engine): an unreadable pool lets the call go.
    */
-  async check(
-    storeId: number,
-    now = new Date(),
-  ): Promise<ImportClassifierQuotaCheck> {
-    const limits = await this.limits();
-    const empty: ImportClassifierQuotaCheck = {
-      allowed: false,
-      reason: 'quota_unavailable',
-      store: { used: 0, cap: null },
-      global: { used: 0, cap: limits.monthlyGlobal },
-    };
-    if (!isStoreId(storeId)) return empty;
-
-    let storeUsed: number;
-    let globalUsed: number;
+  async check(storeId: number, now = new Date()): Promise<ImportClassifierQuotaCheck> {
+    if (!isStoreId(storeId)) {
+      return {
+        allowed: false,
+        reason: 'invalid_store',
+        source: 'plan',
+        window: null,
+        resets_at: null,
+      };
+    }
     try {
-      const [storeRaw, globalRaw] = await this.redis.mget(
-        importClassifierStoreKey(storeId, now),
-        importClassifierGlobalKey(now),
-      );
-      storeUsed = countOf(storeRaw);
-      globalUsed = countOf(globalRaw);
+      const decision = await this.pool.check(storeId, now);
+      if (decision.allowed) {
+        return {
+          allowed: true,
+          reason: null,
+          source: decision.source,
+          window: null,
+          resets_at: null,
+        };
+      }
+      return {
+        allowed: false,
+        reason: 'pool_paused',
+        source: 'plan',
+        window: decision.blockedBy?.key ?? null,
+        resets_at: decision.blockedBy?.resets_at ?? null,
+      };
     } catch (err) {
       this.logger.warn(
-        `IMPORT_CLASSIFIER_QUOTA_UNAVAILABLE store=${storeId}: ${(err as Error)?.message}`,
+        `IMPORT_AI_POOL_CHECK_FAILED (fail-open) store=${storeId}: ${(err as Error)?.message}`,
       );
-      return empty;
+      return { allowed: true, reason: null, source: 'plan', window: null, resets_at: null };
     }
-
-    const store = { used: storeUsed, cap: null };
-    const global = { used: globalUsed, cap: limits.monthlyGlobal };
-    const reason: ImportClassifierQuotaDenial | null =
-      global.cap !== null && global.used >= global.cap
-        ? 'global_monthly_cap'
-        : null;
-    return { allowed: reason === null, reason, store, global };
   }
 
   /**
-   * Counts a SUCCESSFUL classifier call against both counters, once per
-   * `requestId` (a replay of the same id counts nothing). Redis failures are
-   * logged and swallowed: the call already happened. A missing `requestId`
-   * is a programming error and throws.
+   * Charges ONE classifier call that was sent to the provider (answered or
+   * not: the provider bills it) to the store pool. Idempotent per call key:
+   * the pool dedups the id, so replaying the same call charges nothing more;
+   * a new attempt of the job is a new key and is charged. Also counts the
+   * call against the monthly platform line (alert only). Pool or Redis
+   * failures are logged by the pool and swallowed: the call already happened.
    */
-  async recordSuccess(
+  async charge(
     storeId: number,
-    requestId: string,
-    options: ImportClassifierRecordOptions = {},
-  ): Promise<void> {
-    if (typeof requestId !== 'string' || requestId.trim() === '') {
-      throw new Error(
-        'ImportClassifierQuotaService.recordSuccess requires a requestId',
-      );
-    }
+    key: ImportClassifierCallKey,
+    input: ImportClassifierUsageInput,
+    now = new Date(),
+  ): Promise<ImportClassifierCharge> {
+    const dedupId = importClassifierPoolDedupId(key);
+    const charge = importClassifierTokens(input);
     if (!isStoreId(storeId)) {
-      this.logger.warn(
-        `IMPORT_CLASSIFIER_QUOTA_BAD_STORE store=${String(storeId)}`,
-      );
-      return;
+      this.logger.warn(`IMPORT_CLASSIFIER_CHARGE_BAD_STORE store=${String(storeId)}`);
+      return { tokens: 0, estimated: charge.estimated };
     }
-    const units = Math.floor(options.units ?? 1);
-    if (!Number.isFinite(units) || units < 1) return;
-    const now = options.now ?? new Date();
-
-    let result: unknown;
     try {
-      result = await this.redis.eval(
-        CONSUME_SCRIPT,
-        3,
-        importClassifierStoreKey(storeId, now),
-        importClassifierGlobalKey(now),
-        importClassifierDedupKey(storeId, now),
-        requestId,
-        String(units),
-        String(DAY_TTL_SECONDS),
-        String(MONTH_TTL_SECONDS),
-      );
+      await this.pool.consume(storeId, charge.tokens, dedupId, now);
     } catch (err) {
       this.logger.warn(
-        `IMPORT_CLASSIFIER_QUOTA_CONSUME_FAILED store=${storeId}: ${(err as Error)?.message}`,
+        `IMPORT_CLASSIFIER_POOL_CONSUME_FAILED store=${storeId}: ${(err as Error)?.message}`,
+      );
+    }
+    if (charge.estimated) {
+      this.logger.log(
+        `IMPORT_CLASSIFIER_USAGE_ESTIMATED store=${storeId} tokens=${charge.tokens}`,
+      );
+    }
+    await this.countPlatformCall(dedupId, now);
+    return charge;
+  }
+
+  /** Monthly platform line: counts once per call, alerts on crossing. Never throws. */
+  private async countPlatformCall(dedupId: string, now: Date): Promise<void> {
+    let after: number;
+    try {
+      const result = await this.redis.eval(
+        COUNT_SCRIPT,
+        2,
+        importClassifierGlobalKey(now),
+        importClassifierSeenKey(dedupId),
+        String(MONTH_TTL_SECONDS),
+      );
+      after = Number(result);
+    } catch (err) {
+      this.logger.warn(
+        `IMPORT_CLASSIFIER_GLOBAL_COUNT_FAILED: ${(err as Error)?.message}`,
       );
       return;
     }
-    if (!Array.isArray(result) || result.length < 2) return;
-    const storeAfter = Number(result[0]);
-    const globalAfter = Number(result[1]);
-    if (storeAfter < 0 || globalAfter < 0) return; // replayed request id
-
-    const limits = await this.limits();
-    this.observeCrossings(now, units, globalAfter, limits);
+    if (!Number.isFinite(after) || after < 0) return; // replayed call
+    this.observeCrossings(now, after, await this.limits());
   }
 
-  /** Logs / alerts exactly once per period: when a counter crosses a line. */
+  /** Logs / alerts exactly once per month: when the counter crosses a line. */
   private observeCrossings(
     now: Date,
-    units: number,
-    globalAfter: number,
+    after: number,
     limits: ImportClassifierQuotaLimits,
   ): void {
-    const crossed = (after: number, line: number) =>
-      after >= line && after - units < line;
-
+    const crossed = (line: number) => after >= line && after - 1 < line;
     const cap = limits.monthlyGlobal;
     if (cap === null) return;
     const month = classifierMonthPeriod(now);
-    if (crossed(globalAfter, cap)) {
+    if (crossed(cap)) {
       this.raise(
         'critical',
         'IMPORT_CLASSIFIER_GLOBAL_CEILING_REACHED',
         month,
-        globalAfter,
+        after,
         cap,
         'El clasificador del importador llegó al techo mensual de la plataforma',
-        'Las importaciones siguen funcionando, pero sin clasificador: cada tienda decide a mano hasta el próximo mes o hasta subir el techo.',
+        'Las importaciones siguen usando el clasificador (no se corta): cada llamada se cobra al saldo de IA de la tienda. Revisa el gasto de la cuenta de la plataforma o sube el techo.',
       );
-    } else if (crossed(globalAfter, Math.ceil(cap * limits.alertRatio))) {
+    } else if (crossed(Math.ceil(cap * limits.alertRatio))) {
       this.raise(
         'warning',
         'IMPORT_CLASSIFIER_GLOBAL_CEILING_NEAR',
         month,
-        globalAfter,
+        after,
         cap,
         'El clasificador del importador se acerca al techo mensual de la plataforma',
-        'Al llegar al techo, las importaciones seguirán sin clasificador (decisión manual).',
+        'Es solo un aviso: al llegar al techo el clasificador sigue funcionando.',
       );
     }
   }

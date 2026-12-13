@@ -20,15 +20,16 @@ import { ai_model_type_enum } from '@prisma/client';
  * `IMPORT_CLASSIFIER_PROFILE`). No model is fixed: it comes from
  * `config.model_id` (JEV through the Decisions API by default, any other
  * model through strict JSON). Called with direct `fetch`, never through
- * `AIEngineService`: it consumes no plan quota (Q1 = B) and is bounded by
- * its own caps in `metadata`.
+ * `AIEngineService`; every call is charged to the store AI pool by the
+ * importer (D1, `ImportClassifierQuotaService`). The monthly platform line in
+ * `metadata` only alerts, it never cuts (D3).
  */
 export const IMPORT_CLASSIFIER_APPLICATION = {
   key: 'import_classifier',
   ai_feature_category: 'text_generation',
   name: 'Clasificador del Importador',
   description:
-    'Decide a qué módulo va cada tabla importada, el tipo de movimiento y las columnas que las reglas no reconocieron. Solo ve encabezados y hasta 5 filas de muestra enmascaradas. Lo asume Vendix (no consume la cuota del plan) con un tope diario por tienda y un techo mensual de la plataforma; apagado, sin modelo o al llegar a un tope, la persona decide a mano y la importación sigue.',
+    'Decide a qué módulo va cada tabla importada, el tipo de movimiento y las columnas que las reglas no reconocieron. Solo ve encabezados y hasta 5 filas de muestra enmascaradas. Cada llamada descuenta sus tokens del saldo de IA de la tienda, en todos los planes; apagado, sin modelo o con el saldo agotado, la persona decide a mano y la importación sigue.',
   output_format: 'json',
   model_type: 'text' as ai_model_type_enum,
   temperature: null,
@@ -47,8 +48,9 @@ export const IMPORT_CLASSIFIER_APPLICATION = {
     // One POST and one table.
     timeout_ms: 3000,
     total_timeout_ms: 10000,
-    // Calls per UTC month for the whole platform, alerting at this share of
-    // it. `null` or 0 = no cap. No per-store daily cap (D1/D3).
+    // Calls per UTC month for the whole platform: an ALERT line at this share
+    // of it and at 100 %, never a cut. `null` or 0 = no line. No per-store
+    // daily cap (D1/D3).
     monthly_calls_global: 100000,
     global_alert_ratio: 0.8,
   },
@@ -57,18 +59,17 @@ export const IMPORT_CLASSIFIER_APPLICATION = {
 };
 
 /**
- * L level (generic, F2): PDF pages, images and free text → raw tables.
- * `async_queue` like every scanner: 1 plan unit per run `requestId` and the
- * real tokens to the AI pool (plan §6.2). F1 extracts with the E1–E3
- * scanners (`customer_import_ocr`, `member_roster_ocr`,
- * `inventory_count_ocr`).
+ * L level (generic, u4-02): PDF pages, images and free text → raw tables.
+ * Category `async_queue`, called with `planGate: 'state_only'` (plan §8.2):
+ * subscription state + store pool, never the plan feature gate nor plan
+ * units; the real tokens of every call go to the store AI pool (D1/D3).
  */
 export const IMPORT_DOCUMENT_EXTRACT_APPLICATION = {
   key: 'import_document_extract',
   ai_feature_category: 'async_queue',
   name: 'Extractor de Tablas del Importador',
   description:
-    'Convierte páginas de PDF, fotos y texto libre en tablas (encabezados y filas) para el Importador. Solo transcribe lo visible; no decide a qué módulo va cada tabla. Consume 1 uso del plan por importación y los tokens reales del saldo de IA.',
+    'Convierte páginas de PDF, fotos y texto libre en tablas (encabezados y filas) para el Importador. Solo transcribe lo visible; no decide a qué módulo va cada tabla. Descuenta los tokens reales de cada lectura del saldo de IA de la tienda, en todos los planes.',
   output_format: 'json',
   // Vision-capable text-output model, like the other scanners.
   model_type: 'text' as ai_model_type_enum,
