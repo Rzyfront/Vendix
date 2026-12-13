@@ -340,6 +340,9 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
   it('turns a heap overflow of the thread into a readable error', async () => {
     // 2M dense cells: far beyond 16 MB on any platform (20.000 × 20 fit on
     // Linux under aggressive GC, so the overflow was not deterministic).
+    // Both caps sit above the fixture: with `sheetRows` below its rows the
+    // read is cut and, where the cut part fits the heap (Linux CI), the parse
+    // ends in ImportRowLimitError instead of the overflow under test.
     const { buffer } = buildWideXlsx(50_000, 40);
     const error = await collect(
       runTabularWorker({
@@ -347,7 +350,7 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
         bytes: buffer,
         heapMb: 16,
         semaphore: new ImportParseSemaphore(1),
-        options: { sheetRows: 30_000, maxRows: 50_000 },
+        options: { sheetRows: 60_000, maxRows: 100_000 },
       }),
     ).catch((e: unknown) => e);
     expect((error as ImportExtractError).reason).toBe('parse_out_of_memory');
