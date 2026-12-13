@@ -235,11 +235,12 @@ export interface ClassifierBatchResult<Q extends ClassifierQuestions> {
   usage: ClassifierUsage;
   latency_ms: number;
   /**
-   * `askPayload` only (D14, §3.4 rule 10): `requested` when the body asked
-   * OpenRouter not to retain data (`provider.data_collection: 'deny'`) and
-   * OpenRouter answered with it; `not_supported` when the endpoint host is
-   * not OpenRouter, or OpenRouter found no endpoint matching that data policy
-   * (HTTP 404) and the same masked call was repeated once without the field.
+   * `askPayload` only (D14, §3.4 rule 10): `requested` when the body sent to
+   * OpenRouter asked it not to retain data (`provider.data_collection:
+   * 'deny'`), whatever the outcome of the call; `not_supported` when the
+   * endpoint host is not OpenRouter, or OpenRouter answered 404 «no endpoints
+   * found matching your data policy» and the same masked call was repeated
+   * once without the field.
    * Best effort, never a gate. Absent on `ask`.
    */
   retention?: ClassifierRetention;
@@ -404,7 +405,33 @@ interface CallBudget {
 
 type AttemptResult =
   | { ok: true; body: unknown }
-  | { ok: false; reason: ClassifierDegradation; retryable: boolean; status?: number };
+  | {
+      ok: false;
+      reason: ClassifierDegradation;
+      retryable: boolean;
+      status?: number;
+      /** 404 whose error says no endpoint matches the data policy (D14). */
+      dataPolicyRejected?: boolean;
+    };
+
+/**
+ * OpenRouter's 404 when no provider endpoint accepts `data_collection: 'deny'`
+ * («No endpoints found matching your data policy»). Any other 404 (unknown
+ * model, wrong path) is a plain HTTP error: no second POST.
+ */
+const DATA_POLICY_404 = /data[\s_-]*(policy|collection)/i;
+
+/** Reads only the error message of a 404 body; never logged nor returned. */
+async function isDataPolicy404(res: ClassifierHttpResponse): Promise<boolean> {
+  try {
+    const body = record(await res.json());
+    const error = record(body?.error);
+    const message = typeof error?.message === 'string' ? error.message : '';
+    return DATA_POLICY_404.test(message.slice(0, 500));
+  } catch {
+    return false;
+  }
+}
 
 const MIN_TIMEOUT_MS = 100;
 const MAX_JSON_MODE_REJECTIONS = 100;
@@ -674,7 +701,12 @@ export class ClassifierClientService {
     request: ClassifierPayloadRequest<Q>,
     options: ClassifierAskOptions = {},
   ): Promise<ClassifierBatchResult<Q>> {
-    if (!isBuiltClassifierPayload(payload) || !hasOnlySafeTexts(request))
+    if (
+      !isBuiltClassifierPayload(payload) ||
+      !hasOnlySafeTexts(request) ||
+      // Question ids travel inside the payload as written: app copy only.
+      !payload.questions.every((q) => isClassifierSafeText(q.id))
+    )
       return this.refuse(profile, request as ClassifierRequest<Q>);
     let state: string;
     try {
@@ -1045,8 +1077,8 @@ export class ClassifierClientService {
 
   /**
    * Best-effort no retention (§3.4 rule 10, never a gate): when OpenRouter
-   * answers 404 to a body that asks `data_collection: 'deny'` (no endpoint
-   * matches that data policy), the same masked body is sent once more
+   * answers 404 «no endpoints found matching your data policy» to a body that
+   * asks `data_collection: 'deny'`, the same masked body is sent once more
    * without the field and the policy stays dropped for the rest of the call.
    * Without `deny` this is exactly `send`.
    */
@@ -1057,7 +1089,7 @@ export class ClassifierClientService {
     policy: RetentionPolicy,
   ): Promise<AttemptResult> {
     const attempt = await this.send(s, body(policy.deny), budget);
-    if (!attempt.ok && policy.deny && attempt.status === 404) {
+    if (!attempt.ok && policy.deny && attempt.dataPolicyRejected) {
       policy.deny = false;
       policy.dropped = true;
       return this.send(s, body(false), budget);
@@ -1114,6 +1146,9 @@ export class ClassifierClientService {
           reason: 'http_error',
           status: res.status,
           retryable: res.status === 429 || res.status >= 500,
+          ...(res.status === 404 && (await isDataPolicy404(res))
+            ? { dataPolicyRejected: true }
+            : {}),
         };
       }
       try {

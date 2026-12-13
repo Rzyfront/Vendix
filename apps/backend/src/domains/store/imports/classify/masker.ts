@@ -174,7 +174,11 @@ const HOLD_BASE = 0xe100;
 const HOLD = /\uE000([\uE100-\uF8FF])\uE001/g;
 
 /** Tokens that may hold an e-mail: anything between spaces and delimiters. */
-const EMAIL_TOKEN = /[^\s,;|<>()[\]"']+/g;
+const EMAIL_TOKEN = /[^\s,;|<>()[\]"'\uE000-\uF8FF]+/g;
+/** Private-use characters already in the input (escaped before masking). */
+const PRIVATE_USE_RUN = /[\uE000-\uF8FF]+/g;
+/** An L marker already written in the input («[NOM#1]» typed by the user). */
+const INPUT_READER_MARKER = /\[(DOC|NUM|EMAIL|TEL|NOM)#(\d{1,6})\]/g;
 /**
  * A run of digits joined by single `.`, `-` or space, optional leading `+`
  * and optional area code in parentheses («(300) 1234567»).
@@ -204,22 +208,35 @@ function alnumCount(text: string): number {
 /** Most values one unit may hold (bounded by the private-use range). */
 const MAX_HELD = 0xf8ff - HOLD_BASE;
 
-class UnitMasker {
-  private readonly held: { kind: MaskKind; original: string; digits: number }[] = [];
+/** `literal`: input text kept verbatim (escaped private-use characters). */
+type HeldKind = MaskKind | 'literal';
 
+class UnitMasker {
+  private readonly held: { kind: HeldKind; original: string; digits: number }[] = [];
+
+  /**
+   * @param escapeReaderMarkers L only: a marker-shaped literal of the input
+   *   («[NOM#1]») becomes a value of the batch, so `restore` gives it back
+   *   as written instead of the value of the batch's own marker.
+   */
   constructor(
     private readonly ctx: MaskContext,
     private readonly token: Tokenizer,
+    private readonly escapeReaderMarkers = false,
   ) {}
+
+  private emit(kind: HeldKind, original: string, digits: number): string {
+    return kind === 'literal' ? original : this.token(kind, original, digits);
+  }
 
   /**
    * Replaces a detected value by a sentinel. The marker itself is created in
    * `release`, left to right, so reader markers are numbered by position.
    */
-  private hold(kind: MaskKind, original: string, digits: number): string {
+  private hold(kind: HeldKind, original: string, digits: number): string {
     if (this.held.length >= MAX_HELD) {
       // Pathological input: mask the rest of the value as one series/name.
-      return this.token(kind, original, digits);
+      return this.emit(kind, original, digits);
     }
     this.held.push({ kind, original, digits });
     return `${HOLD_OPEN}${String.fromCharCode(HOLD_BASE + this.held.length - 1)}${HOLD_CLOSE}`;
@@ -228,8 +245,23 @@ class UnitMasker {
   private release(text: string): string {
     return text.replace(HOLD, (_, ch: string) => {
       const entry = this.held[ch.charCodeAt(0) - HOLD_BASE];
-      return entry ? this.token(entry.kind, entry.original, entry.digits) : '';
+      return entry ? this.emit(entry.kind, entry.original, entry.digits) : '';
     });
+  }
+
+  /**
+   * Input that could be taken for masking machinery is held first: private-
+   * use characters (the sentinels) come back verbatim, and in L a literal
+   * marker becomes a value of the batch. The restored text equals the
+   * original (rule 6) and no sentinel of the input is ever released.
+   */
+  private escapeInput(core: string): string {
+    let out = core.replace(PRIVATE_USE_RUN, (run) => this.hold('literal', run, 0));
+    if (this.escapeReaderMarkers)
+      out = out.replace(INPUT_READER_MARKER, (marker, prefix: string) =>
+        this.hold(readerKindOf(prefix), marker, 0),
+      );
+    return out;
   }
 
   /** One unit: a cell, a free-text segment or a header. */
@@ -238,7 +270,7 @@ class UnitMasker {
     const trail = unit.length > lead.length ? (/\s*$/.exec(unit)?.[0] ?? '') : '';
     const core = unit.slice(lead.length, unit.length - trail.length);
     if (!core) return unit;
-    return `${lead}${this.maskCore(core)}${trail}`;
+    return `${lead}${this.release(this.maskCore(this.escapeInput(core)))}${trail}`;
   }
 
   private maskCore(core: string): string {
@@ -248,13 +280,11 @@ class UnitMasker {
       const value = labeled[3];
       const valueTrail = /\s*$/.exec(value)?.[0] ?? '';
       const name = value.slice(0, value.length - valueTrail.length);
-      return this.release(
-        `${this.maskSpans(labeled[1])}:${labeled[2]}${this.hold('name', name, 0)}${valueTrail}`,
-      );
+      return `${this.maskSpans(labeled[1])}:${labeled[2]}${this.hold('name', name, 0)}${valueTrail}`;
     }
     // A whole-unit name (1–4 words, no digits): one marker for all of it.
-    if (this.isNameUnit(core)) return this.release(this.hold('name', core, 0));
-    return this.release(this.maskSpans(core));
+    if (this.isNameUnit(core)) return this.hold('name', core, 0);
+    return this.maskSpans(core);
   }
 
   /** Detectors over a text that is not a whole name. */
@@ -342,6 +372,8 @@ class UnitMasker {
       });
     }
     const spans: [number, number][] = [];
+    // «Ferretería San José» is a company: its given name is not a person.
+    const loneNames = this.loneNamesMasked() && !isCompanyText(text);
     const gapIsSpace = (a: number, b: number) =>
       /^\s+$/.test(text.slice(words[a].end, words[b].start));
     let i = 0;
@@ -373,12 +405,15 @@ class UnitMasker {
       }
       const prev = i > 0 && gapIsSpace(i - 1, i) ? words[i - 1].folded : null;
       const several = names.length >= 2;
+      // One given name: after a person cue, or alone with a capital in a
+      // typed column that is not a catalog («Gracias Carlos por la compra»
+      // in Observaciones). Free text keeps «Arroz Diana 500 g».
       const cued =
         names.length === 1 &&
-        prev !== null &&
-        PERSON_CUES.has(prev) &&
         PERSON_GIVEN_NAMES.has(names[0]) &&
-        !CATALOG_NAME_WORDS.has(names[0]);
+        !CATALOG_NAME_WORDS.has(names[0]) &&
+        ((prev !== null && PERSON_CUES.has(prev)) ||
+          (loneNames && isCapitalizedWord(text, words[i].start)));
       if (several || cued) {
         // Out-of-dictionary surnames right after the run («Juan Pérez
         // Yepes») and given names right before it, unless that word opens
@@ -416,16 +451,50 @@ class UnitMasker {
     return out;
   }
 
+  /** A lone given name inside a longer text masks in this column. */
+  private loneNamesMasked(): boolean {
+    const semantic = this.ctx.semantic ?? null;
+    return (
+      !!semantic &&
+      semantic !== 'company_name' &&
+      !CATALOG_SEMANTICS.has(semantic) &&
+      !CODE_SEMANTICS.has(semantic)
+    );
+  }
+
   /** §3.4 name rule for a whole unit (cell or segment). */
   private isNameUnit(text: string): boolean {
-    if (text.includes(HOLD_OPEN) || !isPersonNameText(text)) return false;
+    if (text.includes(HOLD_OPEN)) return false;
     const semantic = this.ctx.semantic ?? null;
-    if (semantic && CATALOG_SEMANTICS.has(semantic)) {
+    const catalog = !!semantic && CATALOG_SEMANTICS.has(semantic);
+    if (isPersonNameText(text)) {
+      if (!catalog) return true;
       const words = nameWords(text).filter((w) => !NAME_PARTICLES.has(w));
-      if (words.length === 1) return false;
+      return words.length !== 1;
     }
-    return true;
+    // §3.4: 2 to 4 capitalized words with a dictionary given name are a name
+    // even when that given name is also a catalog word («Luz Marina»).
+    return !catalog && isCapitalizedGivenNameUnit(text);
   }
+}
+
+function readerKindOf(prefix: string): MaskKind {
+  const entry = Object.entries(READER_MARKER_PREFIX).find(([, p]) => p === prefix);
+  return (entry?.[0] as MaskKind | undefined) ?? 'name';
+}
+
+/**
+ * 2–4 words (particles aside), every one with a capital initial, one of them
+ * a dictionary given name, no digit, no `@`, no company word.
+ */
+function isCapitalizedGivenNameUnit(text: string): boolean {
+  if (/[\d@]/.test(text) || isCompanyText(text)) return false;
+  const words = [...text.matchAll(LETTER_WORD)]
+    .map((m) => ({ at: m.index ?? 0, folded: nameWords(m[0]).join('') }))
+    .filter((w) => !NAME_PARTICLES.has(w.folded));
+  if (words.length < 2 || words.length > 4) return false;
+  if (!words.every((w) => isCapitalizedWord(text, w.at))) return false;
+  return words.some((w) => PERSON_GIVEN_NAMES.has(w.folded));
 }
 
 /** Longest run of words one name marker covers (4 names + particles). */
@@ -490,9 +559,10 @@ function maskUnit(
   ctx: MaskContext,
   token: Tokenizer,
   maxChars = Number.POSITIVE_INFINITY,
+  escapeReaderMarkers = false,
 ): string {
   const unit = text.length > maxChars ? text.slice(0, maxChars) : text;
-  return new UnitMasker(ctx, token).mask(unit);
+  return new UnitMasker(ctx, token, escapeReaderMarkers).mask(unit);
 }
 
 // ─── Free text segmentation ─────────────────────────────────────────────────
@@ -522,12 +592,13 @@ function maskFree(
   text: string,
   token: Tokenizer,
   maxChars = Number.POSITIVE_INFINITY,
+  escapeReaderMarkers = false,
 ): string {
   return splitFreeTextSegments(text)
     .map((part) =>
       part.separator
         ? part.text
-        : maskUnit(part.text, { semantic: null }, token, maxChars),
+        : maskUnit(part.text, { semantic: null }, token, maxChars, escapeReaderMarkers),
     )
     .join('');
 }
@@ -669,13 +740,13 @@ export class ValueMasker {
 
   /** Free text (pasted text, `.txt`, native page text) masked by segment. */
   maskText(text: string): string {
-    return maskFree(text, this.#token);
+    return maskFree(text, this.#token, Number.POSITIVE_INFINITY, true);
   }
 
   /** One cell of a column sent to L (rule 5), masked by value. */
   maskCell(value: string, semantic?: ImportSemanticType | null): string {
     if (!value.trim()) return value;
-    return maskUnit(value, { semantic }, this.#token);
+    return maskUnit(value, { semantic }, this.#token, Number.POSITIVE_INFINITY, true);
   }
 
   /** Markers back to the values of this batch. */

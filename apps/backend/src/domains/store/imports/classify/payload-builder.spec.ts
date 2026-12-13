@@ -423,7 +423,12 @@ describe('ClassifierClientService.askPayload (K)', () => {
   it('OpenRouter sin endpoint para la política (404) → la misma carga enmascarada se repite sin provider', async () => {
     const http = jest
       .fn()
-      .mockResolvedValueOnce({ status: 404, json: async () => ({}) })
+      .mockResolvedValueOnce({
+        status: 404,
+        json: async () => ({
+          error: { code: 404, message: 'No endpoints found matching your data policy (Zero data retention)' },
+        }),
+      })
       .mockResolvedValueOnce(reply('{"target":"suppliers"}'));
     const { client: k } = client(appRow('openrouter'), http);
     const p = payload();
@@ -441,6 +446,21 @@ describe('ClassifierClientService.askPayload (K)', () => {
     expect(res.retention).toBe('not_supported');
   });
 
+  it('un 404 por otra causa (modelo inexistente) no repite la llamada ni culpa a la política', async () => {
+    const http = jest.fn().mockResolvedValue({
+      status: 404,
+      json: async () => ({ error: { code: 404, message: 'No endpoints found for openai/gpt-x.' } }),
+    });
+    const { client: k } = client(appRow('openrouter'), http);
+    const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, payload(), {
+      label: 'import_target',
+      questions: QUESTIONS,
+    });
+    expect(http).toHaveBeenCalledTimes(1);
+    expect(res.reason).toBe('http_error');
+    expect(res.retention).toBe('requested');
+  });
+
   it('proveedor sin el parámetro (host distinto de OpenRouter) → K se llama igual, con la carga enmascarada y sin provider', async () => {
     // Today only openrouter.ai is admitted; widening the allow-list to a
     // provider without the parameter must keep K working (best effort).
@@ -453,10 +473,10 @@ describe('ClassifierClientService.askPayload (K)', () => {
         http,
       );
       const p = payload();
-    const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, p, {
-      label: 'import_target',
-      questions: QUESTIONS,
-    });
+      const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, p, {
+        label: 'import_target',
+        questions: QUESTIONS,
+      });
       expect(http.mock.calls[0][0]).toBe('https://llm.example.com/api/v1/chat/completions');
       expect(res.answers.target.value).toBe('suppliers');
       expect(res.reason).toBeUndefined();
@@ -504,6 +524,22 @@ describe('ClassifierClientService.askPayload (K)', () => {
     const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, payload(), {
       label: 'import_target',
       instructions: 'Hoja de 3001234567',
+      questions: QUESTIONS,
+    });
+    expect(res.reason).toBe('invalid_request');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('un id de pregunta con valores de la hoja no sale dentro de la carga (invalid_request, 0 llamadas)', async () => {
+    const http = jest.fn();
+    const { client: k } = client(appRow('openrouter'), http);
+    const p = buildClassifierPayload({
+      table_id: 'hoja1',
+      table: table([['Cliente', 'Correo', 'Teléfono', 'NIT'], ...fixtureRows]),
+      questions: [{ id: 'saldo juan@x.co', kind: 'target', options: ['customers', 'suppliers'] }],
+    });
+    const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, p, {
+      label: 'import_target',
       questions: QUESTIONS,
     });
     expect(res.reason).toBe('invalid_request');

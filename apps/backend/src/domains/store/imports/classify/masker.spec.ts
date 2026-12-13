@@ -231,6 +231,62 @@ describe('correcciones de la revisión 2 (u2-01)', () => {
   });
 });
 
+describe('correcciones de la revisión 3 (u2-01)', () => {
+  it('un literal con forma de marcador L en la entrada se restaura tal cual, no como el valor de otro marcador', () => {
+    const masker = new ValueMasker();
+    const cell = '[NOM#1] Ana Gómez';
+    const masked = masker.maskCell(cell, 'text');
+    expect(masked).not.toContain('Ana');
+    expect(masked).not.toContain('Gómez');
+    const restored = masker.restore(masked);
+    expect(restored.value).toBe(cell);
+    expect(restored.unresolved).toBe(false);
+    const text = 'Nota [TEL#2] para Juan Pérez';
+    const restoredText = masker.restore(masker.maskText(text));
+    expect(restoredText.value).toBe(text);
+    expect(restoredText.unresolved).toBe(false);
+  });
+
+  it('centinelas de uso privado en la entrada se conservan y no liberan valores', () => {
+    const masker = new ValueMasker();
+    const cell = 'Ref \uE000\uE100\uE001 Juan Pérez 3001234567';
+    const masked = masker.maskCell(cell, 'text');
+    expect(masked).not.toContain('Juan');
+    expect(masked).not.toContain('3001234567');
+    expect(masker.restore(masked).value).toBe(cell);
+    const k = maskClassifierCell('\uE000\uE100\uE001 juan@x.co 3001234567', 'text');
+    expect(k).toBe('\uE000\uE100\uE001 [EMAIL] [TELEFONO]');
+  });
+
+  it('nombre de 2 palabras cuyo único término del diccionario es de catálogo → [NOMBRE] fuera de columnas de catálogo', () => {
+    expect(maskClassifierCell('Luz Marina', 'text')).toBe('[NOMBRE]');
+    expect(maskClassifierCell('Luz Marina', null)).toBe('[NOMBRE]');
+    expect(maskClassifierText('Luz Marina')).toBe('[NOMBRE]');
+    // A catalog column keeps its products («Camiseta Rosa»).
+    expect(maskClassifierCell('Camiseta Rosa', 'product_name')).toBe('Camiseta Rosa');
+    expect(maskClassifierCell('Bombillo Luz LED', 'product_name')).toBe('Bombillo Luz LED');
+  });
+
+  it('nombre de pila suelto con mayúscula dentro de texto largo, en columna tipada que no es de catálogo → [NOMBRE]', () => {
+    expect(maskClassifierCell('Gracias Carlos por la compra del martes', 'text')).toBe(
+      'Gracias [NOMBRE] por la compra del martes',
+    );
+    expect(maskClassifierCell('Carlos llamó para confirmar el pedido', 'text')).toBe(
+      '[NOMBRE] llamó para confirmar el pedido',
+    );
+    // Free text (no column) and catalog columns keep it: «Arroz Diana 500 g».
+    expect(maskClassifierText('Arroz Diana 500 g')).toBe('Arroz Diana 500 g');
+    expect(maskClassifierCell('Arroz Diana 500 g', 'product_name')).toBe('Arroz Diana 500 g');
+    // A company cell keeps its place name («Ferretería San José»).
+    expect(maskClassifierCell('Ferretería San José Ltda centro', 'text')).toBe('Ferretería San José Ltda centro');
+    const masker = new ValueMasker();
+    const obs = 'Gracias Carlos por la compra del martes';
+    const masked = masker.maskCell(obs, 'text');
+    expect(masked).toBe('Gracias [NOM#1] por la compra del martes');
+    expect(masker.restore(masked).value).toBe(obs);
+  });
+});
+
 describe('maskClassifierText (texto libre, nombres de archivo)', () => {
   it('«Clientes Juan Pérez 1032456789.xlsx» → «Clientes [NOMBRE] [NUM-10].xlsx»', () => {
     expect(maskClassifierText('Clientes Juan Pérez 1032456789.xlsx')).toBe(
