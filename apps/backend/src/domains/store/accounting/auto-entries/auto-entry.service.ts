@@ -932,11 +932,12 @@ export class AutoEntryService {
     breakdown?: WithholdingLine[];
     side: 'debit' | 'credit';
     /**
-     * r7 H2 — business document of the entry. When a concept account is
-     * rejected and the line falls back to the mapping, a notice is left in
-     * the accounting failures tray under `<account_role>.fallback` / this id.
+     * Business document of the entry (invoice, payment, purchase order,
+     * refund…), required so a concept account that is rejected and falls back
+     * to the mapping always leaves a notice in the accounting failures tray
+     * under `<account_role>.fallback` / this id.
      */
-    source_id?: number | null;
+    source_id: number;
   }): Promise<(AutoEntryLine | null)[]> {
     const { organization_id, store_id, breakdown, side, source_id } = params;
     if (!breakdown || breakdown.length === 0) return [];
@@ -1047,24 +1048,22 @@ export class AutoEntryService {
             `Withholding concept ${item.concept_code} account '${item.account_code}' is not usable ` +
               `for ${item.withholding_type} (org=${organization_id}); falling back to ${item.account_role}`,
           );
-          if (source_id != null) {
-            // Best-effort (never throws): the entry is still posted on the mapping.
-            await this.entry_failure_service.recordSkip({
-              organization_id,
-              store_id: store_id ?? null,
-              source_type: `${item.account_role}.fallback`.slice(0, 50),
-              source_id,
-              cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
-              detail: conflict
-                ? `la cuenta ${item.account_code} del concepto de retención ${item.concept_code} significa ` +
-                  `cosas distintas en los planes de tu organización (${conflict}); la línea «${desc}» se ` +
-                  `registró en la cuenta por defecto del mapeo ${item.account_role}`
-                : `la cuenta ${item.account_code} del concepto de retención ${item.concept_code} no es ` +
-                  `una auxiliar activa de ${rule.allowed_prefixes.join('/')} (rama de su tipo) en el plan ` +
-                  `de cuentas de esta contabilidad; la línea «${desc}» se registró en la cuenta por ` +
-                  `defecto del mapeo ${item.account_role}`,
-            });
-          }
+          // Best-effort (never throws): the entry is still posted on the mapping.
+          await this.entry_failure_service.recordSkip({
+            organization_id,
+            store_id: store_id ?? null,
+            source_type: `${item.account_role}.fallback`.slice(0, 50),
+            source_id,
+            cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+            detail: conflict
+              ? `la cuenta ${item.account_code} del concepto de retención ${item.concept_code} significa ` +
+                `cosas distintas en los planes de tu organización (${conflict}); la línea «${desc}» se ` +
+                `registró en la cuenta por defecto del mapeo ${item.account_role}`
+              : `la cuenta ${item.account_code} del concepto de retención ${item.concept_code} no es ` +
+                `una auxiliar activa de ${rule.allowed_prefixes.join('/')} (rama de su tipo) en el plan ` +
+                `de cuentas de esta contabilidad; la línea «${desc}» se registró en la cuenta por ` +
+                `defecto del mapeo ${item.account_role}`,
+          });
         }
       }
 
@@ -3509,6 +3508,7 @@ export class AutoEntryService {
       store_id: data.store_id,
       breakdown: data.withholding_breakdown,
       side: 'debit',
+      source_id: data.invoice_id,
     });
     lines.push(...withholding_lines);
 
@@ -4407,6 +4407,7 @@ export class AutoEntryService {
           store_id: data.store_id,
           breakdown: data.withholding_breakdown,
           side: 'credit',
+          source_id: data.invoice_id,
         })),
       );
     } else if (withholding > 0) {
@@ -4837,6 +4838,7 @@ export class AutoEntryService {
             store_id: data.store_id,
             breakdown: data.withholding_breakdown,
             side: 'debit',
+            source_id: data.payment_id,
           })
         : [];
       const route_withholding_total = data.route_collection
@@ -4975,6 +4977,7 @@ export class AutoEntryService {
           store_id: data.store_id,
           breakdown: data.withholding_breakdown,
           side: 'debit',
+          source_id: data.payment_id,
         })),
       );
 
@@ -5275,6 +5278,7 @@ export class AutoEntryService {
         store_id: data.store_id,
         breakdown: data.withholding_breakdown,
         side: 'debit',
+        source_id: data.order_id,
       })),
     );
 
@@ -6913,6 +6917,7 @@ export class AutoEntryService {
         store_id: data.store_id,
         breakdown: data.withholding_reversal,
         side: 'credit',
+        source_id: data.refund_id,
       });
     const reversal_source = from_return_order
       ? AutoEntryService.RETURN_ORDER_REFUND_SOURCE
@@ -7792,6 +7797,7 @@ export class AutoEntryService {
           store_id: data.store_id,
           breakdown: data.withholding_breakdown,
           side: 'credit',
+          source_id: data.payment_id ?? data.purchase_order_id,
         })),
       );
     }
@@ -8221,6 +8227,7 @@ export class AutoEntryService {
       store_id: data.store_id,
       breakdown: lines,
       side: 'debit',
+      source_id: data.payment_id,
     });
     const cr_line = await this.resolveAccountLine(
       data.organization_id,
@@ -10103,6 +10110,7 @@ export class AutoEntryService {
           store_id: data.store_id,
           breakdown: data.withholding_breakdown,
           side: 'credit',
+          source_id: data.ap_payment_id ?? data.ap_id,
         })),
       );
     }
@@ -10163,6 +10171,7 @@ export class AutoEntryService {
         store_id: data.store_id,
         breakdown: data.withholding_breakdown,
         side: 'credit',
+        source_id: data.late_withholding_id,
       })),
     ];
 
