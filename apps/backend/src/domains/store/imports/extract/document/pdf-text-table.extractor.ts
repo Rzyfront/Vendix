@@ -218,14 +218,18 @@ const DATE_VALUE =
 const MONEY_VALUE =
   /^(?:(?:COP|\$|USD)\s?)?-?\$?\s?\d{1,3}(?:([.,\s])\d{3}(?:\1\d{3})*|\d*)(?:[.,]\d{1,2})?(?![\p{N}])(?:\s?(?:COP|USD))?/iu;
 const NIT_VALUE = /^\d(?:[\d.\s]{4,14})\d(?:\s?-\s?\d)?(?![\p{N}])/u;
+/**
+ * An invoice number: one token with a digit («FE-10234», «4567»), optionally
+ * after an uppercase prefix separated by a space («FE 10234», «SETP 990000001»).
+ */
 const INVOICE_VALUE =
-  /^(?=[\p{L}\p{N}-]*\p{N})[\p{L}\p{N}][\p{L}\p{N}-]{0,29}(?![\p{L}\p{N}])/u;
+  /^(?:\p{Lu}{1,6}\s(?=[\p{L}\p{N}-]*\p{N}))?(?=[\p{L}\p{N}-]*\p{N})[\p{L}\p{N}][\p{L}\p{N}-]{0,29}(?![\p{L}\p{N}])/u;
 
 const HEADER_RULES: HeaderKeyRule[] = [
   {
     key: 'invoice_number',
     label: new RegExp(
-      `${B}(?:n[uú]mero\\s+de\\s+factura|no\\.?\\s+(?:de\\s+)?factura|factura(?:\\s+electr[oó]nica)?(?:\\s+de\\s+(?:venta|compra))?(?:\\s+pos)?)${NUM_MARK}${E}`,
+      `${B}(?:n[uú]mero\\s+de\\s+factura|no\\.?\\s+(?:de\\s+)?factura|factura(?:\\s+electr[oó]nica(?:\\s+de\\s+(?:venta|compra))?|\\s+de\\s+(?:venta|compra)(?:\\s+electr[oó]nica)?)?(?:\\s+pos)?)${NUM_MARK}${E}`,
       'giu',
     ),
     value: INVOICE_VALUE,
@@ -272,22 +276,40 @@ const BUYER_CONTEXT = new RegExp(
   `${B}(?:cliente|adquir(?:i?e)nte|comprador|se[ñn]or(?:es)?|facturar\\s+a|despachar\\s+a)${E}`,
   'iu',
 );
-/** Lines about the issuer: their NIT is the supplier's. */
+/** Lines about the issuer: their NIT and name are the supplier's. */
 const ISSUER_CONTEXT = new RegExp(
-  `${B}(?:proveedor|raz[oó]n\\s+social|emisor|vendedor)${E}`,
+  `${B}(?:proveedor|emisor|vendedor)${E}`,
   'iu',
 );
+/** «Razón social» names a party: the issuer unless it sits in a buyer block. */
+const PARTY_NAME = new RegExp(`${B}raz[oó]n\\s+social${E}`, 'iu');
+/**
+ * Lines after a buyer line without its own NIT that still belong to the buyer
+ * block («ADQUIRIENTE» / «Razón social: …» / «NIT: …»), unless an issuer line
+ * comes first. The block ends with the page.
+ */
+const BUYER_BLOCK_LINES = 3;
+
+type LineParty = 'issuer' | 'neutral' | 'buyer';
+
+function lineParty(lineText: string, inBuyerBlock: boolean): LineParty {
+  if (ISSUER_CONTEXT.test(lineText)) return 'issuer';
+  if (BUYER_CONTEXT.test(lineText) || inBuyerBlock) return 'buyer';
+  if (PARTY_NAME.test(lineText)) return 'issuer';
+  return 'neutral';
+}
 
 /**
- * Which NIT is the supplier's: one on an issuer line (`Proveedor: X NIT: …`)
- * beats a bare one, and a bare one beats one on a buyer line
- * (`Cliente: Y NIT: …`); on ties the first in the document wins.
+ * Which NIT and which name are the supplier's: one on an issuer line
+ * (`Proveedor: X NIT: …`) beats a bare one, and a bare one beats one on a
+ * buyer line or in a buyer block (`Cliente: Y NIT: …`, `ADQUIRIENTE` /
+ * `Razón social: Y`); on ties the first in the document wins.
  */
-function nitSpecificity(lineText: string): number {
-  if (ISSUER_CONTEXT.test(lineText)) return 3;
-  if (BUYER_CONTEXT.test(lineText)) return 1;
-  return 2;
-}
+const PARTY_SPECIFICITY: Record<LineParty, number> = {
+  issuer: 3,
+  neutral: 2,
+  buyer: 1,
+};
 
 /** Every label of the closed list, to cut a value where the next key starts. */
 const ANY_LABEL = new RegExp(
@@ -361,7 +383,8 @@ function readValue(rule: HeaderKeyRule, raw: string): string | null {
  * kind (a NIT, a date, an amount, an invoice number); `Fecha de vencimiento`,
  * `Subtotal` or `Total IVA` are not the keys. One pair per key: the first one
  * in the document, except the total (the most specific label, then the last)
- * and the NIT (an issuer line first, a buyer line last: `nitSpecificity`).
+ * and the NIT and supplier name (an issuer line first, a buyer line or block
+ * last: `PARTY_SPECIFICITY`); a bare «Total: 3» (a count) is not the total.
  */
 export class DocumentHeaderDetector {
   private readonly candidates: HeaderCandidate[] = [];
@@ -409,9 +432,14 @@ export class DocumentHeaderDetector {
         }
       }
       options.sort((a, b) => a.start - b.start || b.end - a.end);
+      // A bare «Total: 3» is a count of items, not the amount of the invoice.
+      const isCount = (o: (typeof options)[number]) =>
+        o.rule.key === 'total' &&
+        /^total$/iu.test(o.label.trim()) &&
+        /^\d{1,3}$/u.test(o.value);
       let reach = -1;
       for (const o of options) {
-        if (o.start < reach) continue;
+        if (o.start < reach || isCount(o)) continue;
         reach = o.end;
         found.push({
           rule: o.rule,
@@ -456,9 +484,19 @@ export class DocumentHeaderDetector {
 
   /** Feeds the lines of one page (outside its grid blocks). */
   addLines(page: number, lines: readonly PdfTextLine[]): void {
+    let buyerBlockLeft = 0;
     for (const line of lines) {
       const lineText = line.segments.map((s) => s.text).join(' ');
-      for (const pair of DocumentHeaderDetector.pairsOfLine(line)) {
+      const party = lineParty(lineText, buyerBlockLeft > 0);
+      const pairs = DocumentHeaderDetector.pairsOfLine(line);
+      if (party === 'issuer') buyerBlockLeft = 0;
+      else if (BUYER_CONTEXT.test(lineText))
+        // A buyer line that already carries its NIT is the whole buyer block.
+        buyerBlockLeft = pairs.some((p) => p.rule.key === 'nit')
+          ? 0
+          : BUYER_BLOCK_LINES;
+      else if (buyerBlockLeft > 0) buyerBlockLeft -= 1;
+      for (const pair of pairs) {
         this.candidates.push({
           key: pair.rule.key,
           label: DOCUMENT_HEADER_LABELS[pair.rule.key],
@@ -467,8 +505,8 @@ export class DocumentHeaderDetector {
           page,
           extracted_by: PDF_TEXT_EXTRACTED_BY,
           specificity:
-            pair.rule.key === 'nit'
-              ? nitSpecificity(lineText)
+            pair.rule.key === 'nit' || pair.rule.key === 'supplier'
+              ? PARTY_SPECIFICITY[party]
               : (pair.rule.specificity?.(pair.label) ?? 1),
           order: this.order++,
         });
@@ -736,12 +774,15 @@ function judgeBlock(block: GridBlock): BlockVerdict {
     lineAbove = line;
   }
   if (rows[0].cells.some((c) => !c)) return { grid: false };
+  const firstRow = headerRowVerdict(rows.map((r) => r.cells));
+  // A first row of only text over columns of only text could be a header or
+  // the first record: a grid cannot take `header_row` in Revisar (§7.6), so
+  // guessing either way could lose or invent a record. The page stays raw,
+  // where the person assigns the header.
+  if (firstRow === 'ambiguous') return { grid: false };
   // Without a header row, two or three aligned lines are not a table yet
   // (a receipt's «producto · valor» lines): the page stays raw.
-  if (
-    !looksLikeHeaderRow(rows[0].cells) &&
-    rows.length < GRID_MIN_ROWS_WITHOUT_HEADER
-  )
+  if (firstRow === 'data' && rows.length < GRID_MIN_ROWS_WITHOUT_HEADER)
     return { grid: false };
   if (filled < GRID_MIN_FILL * rows.length * cols.length)
     return { grid: false };
@@ -797,8 +838,31 @@ function uniqueHeaders(headers: string[]): string[] {
   });
 }
 
-function looksLikeHeaderRow(cells: readonly string[]): boolean {
-  return cells.every((c) => c && !NUMERIC_CELL.test(c) && !DATE_VALUE.test(c));
+function isTypedCell(text: string): boolean {
+  return NUMERIC_CELL.test(text) || DATE_VALUE.test(text);
+}
+
+/**
+ * Whether the first row of a grid is its header, the first record, or cannot
+ * be told apart:
+ * - `data`: some cell is blank, a number or a date (a header never is);
+ * - `header`: every cell is text and at least one column below it holds
+ *   numbers or dates (most of its filled cells), so the first row differs in
+ *   type from the rows under it («Precio» over «$ 26.583»);
+ * - `ambiguous`: every cell is text and so is every column («Laura Gómez │
+ *   Bogotá │ Calle 10 # 5-20» could be a record as well as a header).
+ */
+function headerRowVerdict(
+  rows: readonly (readonly string[])[],
+): 'header' | 'data' | 'ambiguous' {
+  const [first, ...body] = rows;
+  if (first.some((c) => !c || isTypedCell(c))) return 'data';
+  const typedBelow = first.some((_, col) => {
+    const filled = body.map((r) => r[col]).filter((c) => c);
+    const typed = filled.filter(isTypedCell).length;
+    return typed > 0 && typed * 2 >= filled.length;
+  });
+  return typedBelow ? 'header' : 'ambiguous';
 }
 
 export function rawColumnHeaders(count: number): string[] {
@@ -816,8 +880,10 @@ export interface TabulatedPage {
 
 /**
  * E2 over the lines of one page: rectangular blocks of ≥ 2 columns become
- * `grid` tables; if the page has none, or any block is irregular, the whole
- * page is ONE `raw` table (one row per line, cells by the X gaps, padded).
+ * `grid` tables; if the page has none, or any block is irregular or of only
+ * text with no way to tell its header from its first record, the whole page
+ * is ONE `raw` table (one row per line, cells by the X gaps, padded), where
+ * Revisar can assign the header row (§7.6).
  */
 export function tabulatePdfPage(
   lines: readonly PdfTextLine[],
@@ -839,7 +905,9 @@ export function tabulatePdfPage(
       if (!verdict.grid) throw new Error('grid verdict expected');
       verdict.consumed.forEach((l) => inside.add(l));
       const first = verdict.cells[0].cells;
-      const hasHeader = looksLikeHeaderRow(first);
+      // `judgeBlock` already sent `ambiguous` first rows to raw.
+      const hasHeader =
+        headerRowVerdict(verdict.cells.map((r) => r.cells)) === 'header';
       const body = hasHeader ? verdict.cells.slice(1) : verdict.cells;
       const suffix = grids.length > 1 ? `t${k + 1}` : '';
       return {

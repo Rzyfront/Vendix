@@ -357,6 +357,76 @@ describe('groupPdfTextLines / tabulatePdfPage', () => {
       'Precios con IVA',
     ]);
   });
+
+  // Customer list: Nombre x=50, Ciudad x=180, Dirección x=290, Correo x=430.
+  const customerRow = (y: number, cells: string[]) =>
+    cells.map((t, c) => item(t, [50, 180, 290, 430][c], y, t.length * 5));
+
+  it('a grid of only text without header keeps its first record: the page is raw, never a swallowed row', () => {
+    const records = [
+      ['Laura Gómez', 'Bogotá', 'Calle 10 # 5-20', 'laura@x.co'],
+      ['Andrés Ríos', 'Cali', 'Calle 11 # 6-21', 'andres@x.co'],
+      ['Camila Rojas', 'Pasto', 'Calle 12 # 7-22', 'camila@x.co'],
+      ['Julián Parra', 'Cali', 'Calle 13 # 8-23', 'julian@x.co'],
+      ['Sofía Ortiz', 'Medellín', 'Calle 14 # 9-24', 'sofia@x.co'],
+    ];
+    const lines = groupPdfTextLines(
+      records.flatMap((r, i) => customerRow(100 + i * 16, r)),
+    );
+    const page = tabulatePdfPage(lines, 1, 1);
+    expect(page.tables.map((t) => [t.layout, t.headers, t.rows])).toEqual([
+      ['raw', ['Columna 1', 'Columna 2', 'Columna 3', 'Columna 4'], records],
+    ]);
+  });
+
+  it('a text header over columns of only text stays a raw row Revisar can turn into the header', () => {
+    const rows = [
+      ['Nombre', 'Ciudad', 'Dirección', 'Correo'],
+      ['Laura Gómez', 'Bogotá', 'Calle 10 # 5-20', 'laura@x.co'],
+      ['Andrés Ríos', 'Cali', 'Calle 11 # 6-21', 'andres@x.co'],
+    ];
+    const [table] = tabulatePdfPage(
+      groupPdfTextLines(rows.flatMap((r, i) => customerRow(100 + i * 16, r))),
+      1,
+      1,
+    ).tables;
+    expect([table.layout, table.rows]).toEqual(['raw', rows]);
+  });
+
+  it('a text first row over a column of numbers is the header; a first row with a number is data', () => {
+    const withHeader = tabulatePdfPage(
+      groupPdfTextLines([
+        ...customerRow(100, ['Nombre', 'Ciudad', 'Teléfono', 'Correo']),
+        ...customerRow(116, ['Laura Gómez', 'Bogotá', '310 1234567', 'l@x.co']),
+        ...customerRow(132, ['Andrés Ríos', 'Cali', '311 7654321', 'a@x.co']),
+      ]),
+      1,
+      1,
+    ).tables[0];
+    expect([
+      withHeader.layout,
+      withHeader.headers,
+      withHeader.rows.length,
+    ]).toEqual(['grid', ['Nombre', 'Ciudad', 'Teléfono', 'Correo'], 2]);
+    const records = [
+      ['Laura Gómez', 'Bogotá', '310 1234567', 'l@x.co'],
+      ['Andrés Ríos', 'Cali', '311 7654321', 'a@x.co'],
+      ['Camila Rojas', 'Pasto', '312 1111111', 'c@x.co'],
+      ['Julián Parra', 'Cali', '313 2222222', 'j@x.co'],
+    ];
+    const headerless = tabulatePdfPage(
+      groupPdfTextLines(
+        records.flatMap((r, i) => customerRow(100 + i * 16, r)),
+      ),
+      1,
+      1,
+    ).tables[0];
+    expect([headerless.layout, headerless.headers, headerless.rows]).toEqual([
+      'grid',
+      ['Columna 1', 'Columna 2', 'Columna 3', 'Columna 4'],
+      records,
+    ]);
+  });
 });
 
 // ─── five PDF fixtures, exact tables ────────────────────────────────────────
@@ -426,6 +496,21 @@ describe('PdfTextTableExtractor · five PDF fixtures (exact table, no AI)', () =
       headers: ['Columna 1'],
     });
     expect(result.tables[0].rows).toEqual(doc.pages[0].tables[0].rows);
+  });
+
+  it('PDF lists of only text (with or without a text header) → raw with every drawn line, first record kept', async () => {
+    for (const id of ['33', '34']) {
+      const { doc, result } = await extractDoc(id);
+      expect(result.tables.map((t) => [t.layout, t.rows])).toEqual([
+        ['raw', doc.pages[0].tables[0].rows],
+      ]);
+      expect(result.document_header).toEqual([]);
+    }
+  });
+
+  it('PDF invoice with the buyer block above, a spaced prefix and a count «Total: 3» → issuer header, real total', async () => {
+    const { doc, result } = await extractDoc('35');
+    expect(header(result)).toEqual(doc.header);
   });
 });
 
@@ -545,6 +630,59 @@ describe('DocumentHeaderDetector (clave: valor)', () => {
         ]),
       } as PdfTextExtraction),
     ).toEqual({ nit: '890.300.400-6' });
+  });
+
+  it('a supplier name in a buyer block (ADQUIRIENTE / Razón social / NIT) loses to the issuer one', () => {
+    expect(
+      header({
+        document_header: detectDocumentHeader([
+          'ADQUIRIENTE',
+          'Razón social: Minimercado La Esquina',
+          'NIT: 900.111.222-3',
+          'EMISOR',
+          'Razón social: Café de la Sierra S.A.S.',
+          'NIT: 811.222.333-4',
+        ]),
+      } as PdfTextExtraction),
+    ).toEqual({ supplier: 'Café de la Sierra S.A.S.', nit: '811.222.333-4' });
+    expect(
+      header({
+        document_header: detectDocumentHeader([
+          'Razón social: Café de la Sierra S.A.S.',
+          'NIT: 811.222.333-4',
+          'Cliente: Minimercado La Esquina',
+          'Razón social: Minimercado La Esquina SAS',
+          'NIT: 900.111.222-3',
+        ]),
+      } as PdfTextExtraction),
+    ).toEqual({ supplier: 'Café de la Sierra S.A.S.', nit: '811.222.333-4' });
+  });
+
+  it('invoice number with a prefix after a space and «Factura de venta electrónica» in either order', () => {
+    const number = (line: string) =>
+      header({
+        document_header: detectDocumentHeader([line]),
+      } as PdfTextExtraction).invoice_number;
+    expect(number('Factura No. FE 10234')).toBe('FE 10234');
+    expect(number('Factura electrónica de venta N.º SETP 990000001')).toBe(
+      'SETP 990000001',
+    );
+    expect(number('Factura de venta electrónica No. FV-1')).toBe('FV-1');
+    expect(number('Factura N.º 4567 Fecha: 01/12/2026')).toBe('4567');
+    expect(number('Factura N.º pendiente')).toBeUndefined();
+  });
+
+  it('a bare «Total: 3» is a count, not the total of the invoice', () => {
+    expect(
+      header({
+        document_header: detectDocumentHeader(['Total: 3']),
+      } as PdfTextExtraction),
+    ).toEqual({});
+    expect(
+      header({
+        document_header: detectDocumentHeader(['Total\t$ 512.000', 'Total: 3']),
+      } as PdfTextExtraction),
+    ).toEqual({ total: '$ 512.000' });
   });
 
   it('an amount keeps one thousands separator: «1.000 200» is not one total', () => {
@@ -684,7 +822,7 @@ describe('golden set (30+ anonymized PDFs): per-cell metric', () => {
     expect(manifest.length).toBeGreaterThanOrEqual(30);
   });
 
-  it('meets §7.5: grid ≥ 99 % per cell, raw values = PDF text, layout per page, header recall ≥ 90 % (NIT, date, total)', async () => {
+  it('meets §7.5: grid ≥ 99 % per cell, raw values = PDF text, layout per page, header recall ≥ 90 % (NIT, date, total, number, supplier), no invented values', async () => {
     let gridCells = 0;
     let gridOk = 0;
     let rawCells = 0;
@@ -692,12 +830,14 @@ describe('golden set (30+ anonymized PDFs): per-cell metric', () => {
     let pagesOk = 0;
     let pagesTotal = 0;
     const recall: Record<
-      'nit' | 'date' | 'total',
+      'nit' | 'date' | 'total' | 'invoice_number' | 'supplier',
       { expected: number; found: number }
     > = {
       nit: { expected: 0, found: 0 },
       date: { expected: 0, found: 0 },
       total: { expected: 0, found: 0 },
+      invoice_number: { expected: 0, found: 0 },
+      supplier: { expected: 0, found: 0 },
     };
     const misses: string[] = [];
     let wrongHeaderValues = 0;
@@ -742,16 +882,27 @@ describe('golden set (30+ anonymized PDFs): per-cell metric', () => {
         });
       }
       const found = header(result);
-      for (const key of ['nit', 'date', 'total'] as const) {
+      for (const key of [
+        'nit',
+        'date',
+        'total',
+        'invoice_number',
+        'supplier',
+      ] as const) {
         if (!doc.header[key]) continue;
         recall[key].expected += 1;
         if (found[key] === doc.header[key]) recall[key].found += 1;
         else
           misses.push(`${doc.id} ${key}: ${found[key]} ≠ ${doc.header[key]}`);
       }
+      // A wrong value counts, and so does a value the document does not have
+      // (an invented NIT, date or total on a list, a letter or a statement).
       for (const [key, value] of Object.entries(found)) {
         const want = doc.header[key as keyof GoldenDoc['header']];
-        if (want !== undefined && want !== value) wrongHeaderValues += 1;
+        if (want !== value) {
+          wrongHeaderValues += 1;
+          misses.push(`${doc.id} ${key}: ${value} invented/wrong (≠ ${want})`);
+        }
       }
     }
 
@@ -762,6 +913,9 @@ describe('golden set (30+ anonymized PDFs): per-cell metric', () => {
       nit_recall: recall.nit.found / recall.nit.expected,
       date_recall: recall.date.found / recall.date.expected,
       total_recall: recall.total.found / recall.total.expected,
+      invoice_number_recall:
+        recall.invoice_number.found / recall.invoice_number.expected,
+      supplier_recall: recall.supplier.found / recall.supplier.expected,
     };
     const report = `${JSON.stringify(metric)}\n${misses.join('\n')}`;
     expect({ ok: metric.grid_cell_accuracy >= 0.99, report }).toEqual({
@@ -780,7 +934,9 @@ describe('golden set (30+ anonymized PDFs): per-cell metric', () => {
       ok:
         metric.nit_recall >= 0.9 &&
         metric.date_recall >= 0.9 &&
-        metric.total_recall >= 0.9,
+        metric.total_recall >= 0.9 &&
+        metric.invoice_number_recall >= 0.9 &&
+        metric.supplier_recall >= 0.9,
       report,
     }).toEqual({ ok: true, report });
     expect({ wrongHeaderValues, report }).toEqual({

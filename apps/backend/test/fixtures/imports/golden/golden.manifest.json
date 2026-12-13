@@ -3537,5 +3537,239 @@
       "date": "07/12/2026",
       "total": "$ 642.000"
     }
+  },
+  {
+    "id": "33-clientes-solo-texto-sin-encabezado",
+    "file": "33-clientes-solo-texto-sin-encabezado.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Laura Gómez",
+                "Bucaramanga",
+                "Calle 10 # 5-20",
+                "cliente1@correo.co"
+              ],
+              [
+                "Andrés Castro",
+                "Pereira",
+                "Calle 11 # 6-21",
+                "cliente2@correo.co"
+              ],
+              [
+                "Camila Ríos",
+                "Bucaramanga",
+                "Calle 12 # 7-22",
+                "cliente3@correo.co"
+              ],
+              [
+                "Julián López",
+                "Bogotá",
+                "Calle 13 # 8-23",
+                "cliente4@correo.co"
+              ],
+              [
+                "Valentina Moreno",
+                "Barranquilla",
+                "Calle 14 # 9-24",
+                "cliente5@correo.co"
+              ],
+              [
+                "Mateo Rodríguez",
+                "Manizales",
+                "Calle 15 # 10-25",
+                "cliente6@correo.co"
+              ],
+              [
+                "Sofía Rojas",
+                "Cali",
+                "Calle 16 # 11-26",
+                "cliente7@correo.co"
+              ],
+              [
+                "Santiago Parra",
+                "Bucaramanga",
+                "Calle 17 # 12-27",
+                "cliente8@correo.co"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "34-encabezado-texto-sobre-columnas-texto",
+    "file": "34-encabezado-texto-sobre-columnas-texto.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Nombre",
+                "Ciudad",
+                "Dirección",
+                "Correo"
+              ],
+              [
+                "Julián Gómez",
+                "Bucaramanga",
+                "Carrera 20 # 8-11",
+                "contacto1@correo.co"
+              ],
+              [
+                "Valentina Vargas",
+                "Manizales",
+                "Carrera 21 # 9-12",
+                "contacto2@correo.co"
+              ],
+              [
+                "Mateo Martínez",
+                "Bogotá",
+                "Carrera 22 # 10-13",
+                "contacto3@correo.co"
+              ],
+              [
+                "Sofía Ortiz",
+                "Cali",
+                "Carrera 23 # 11-14",
+                "contacto4@correo.co"
+              ],
+              [
+                "Santiago Herrera",
+                "Medellín",
+                "Carrera 24 # 12-15",
+                "contacto5@correo.co"
+              ],
+              [
+                "Mariana Parra",
+                "Manizales",
+                "Carrera 25 # 13-16",
+                "contacto6@correo.co"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "35-factura-adquiriente-arriba-y-prefijo",
+    "file": "35-factura-adquiriente-arriba-y-prefijo.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "ADQUIRIENTE",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Razón social: Minimercado La Esquina",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "NIT: 900.111.222-3",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "EMISOR",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Razón social: Café de la Sierra S.A.S.",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "NIT: 811.222.333-4",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Factura electrónica de venta N.º SETP 990000001",
+                "Fecha: 08/12/2026",
+                "",
+                "",
+                ""
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "1",
+                "21.218",
+                "21.218"
+              ],
+              [
+                "2",
+                "Sal refinada 1 kg presentación institucional caja",
+                "18 und",
+                "36.259",
+                "652.662"
+              ],
+              [
+                "3",
+                "Chocolate de mesa 500 g",
+                "10",
+                "12.371",
+                "123.710"
+              ],
+              [
+                "Total",
+                "$ 512.000",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Total: 3",
+                "",
+                "",
+                "",
+                ""
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "supplier": "Café de la Sierra S.A.S.",
+      "nit": "811.222.333-4",
+      "invoice_number": "SETP 990000001",
+      "date": "08/12/2026",
+      "total": "$ 512.000"
+    }
   }
 ]

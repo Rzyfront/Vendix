@@ -618,6 +618,43 @@ function irregularItems(r, n, y0, pitch = 15) {
   add({ id: '32-factura-cliente-antes-que-proveedor', pages: [{ lines, expect: { layout: 'raw' } }], header: { supplier: 'Distribuidora Andina S.A.S.', nit: '800.999.888-1', invoice_number: 'DA-5512', date: '07/12/2026', total: '$ 642.000' } });
 }
 
+// ── 33 customer list of only text, without header (review u4-01) ──
+// Header and first record cannot be told apart: the page is raw, so the first
+// record is never swallowed as a header and Revisar assigns the header row.
+{
+  const r = rng(33);
+  const rows = Array.from({ length: 8 }, (_, i) => [`${FIRST[i % FIRST.length]} ${LAST[(i * 5) % LAST.length]}`, pick(r, CITIES), `Calle ${10 + i} # ${5 + i}-${20 + i}`, `cliente${i + 1}@correo.co`]);
+  const cols = [{ x: 50 }, { x: 180 }, { x: 290 }, { x: 430 }];
+  add({ id: '33-clientes-solo-texto-sin-encabezado', pages: [{ fontSize: 9, lines: gridLines({ cols, header: null, rows, y0: 60 }), expect: { layout: 'raw' } }], header: {} });
+}
+
+// ── 34 text header over columns of only text (review u4-01) ──
+{
+  const r = rng(34);
+  const header = ['Nombre', 'Ciudad', 'Dirección', 'Correo'];
+  const rows = Array.from({ length: 6 }, (_, i) => [`${FIRST[(i + 3) % FIRST.length]} ${LAST[(i * 7) % LAST.length]}`, pick(r, CITIES), `Carrera ${20 + i} # ${8 + i}-${11 + i}`, `contacto${i + 1}@correo.co`]);
+  const cols = [{ x: 50 }, { x: 180 }, { x: 290 }, { x: 430 }];
+  add({ id: '34-encabezado-texto-sobre-columnas-texto', pages: [{ fontSize: 9, lines: gridLines({ cols, header, rows, y0: 60 }), expect: { layout: 'raw' } }], header: {} });
+}
+
+// ── 35 invoice: buyer block above, prefix with a space, a count «Total: 3» (review u4-01) ──
+{
+  const r = rng(35);
+  const lines = [
+    { y: 40, cells: [{ x: 50, t: 'ADQUIRIENTE' }] },
+    { y: 56, cells: [{ x: 50, t: 'Razón social: Minimercado La Esquina' }] },
+    { y: 72, cells: [{ x: 50, t: 'NIT: 900.111.222-3' }] },
+    { y: 96, cells: [{ x: 50, t: 'EMISOR' }] },
+    { y: 112, cells: [{ x: 50, t: 'Razón social: Café de la Sierra S.A.S.' }] },
+    { y: 128, cells: [{ x: 50, t: 'NIT: 811.222.333-4' }] },
+    { y: 144, cells: [{ x: 50, t: 'Factura electrónica de venta N.º SETP 990000001' }, { x: 380, t: 'Fecha: 08/12/2026' }] },
+    ...irregularItems(r, 3, 176),
+    { y: 230, cells: [{ x: 380, t: 'Total' }, { x: 560, t: '$ 512.000', right: true }] },
+    { y: 246, cells: [{ x: 50, t: 'Total: 3' }] },
+  ];
+  add({ id: '35-factura-adquiriente-arriba-y-prefijo', pages: [{ lines, expect: { layout: 'raw' } }], header: { supplier: 'Café de la Sierra S.A.S.', nit: '811.222.333-4', invoice_number: 'SETP 990000001', date: '08/12/2026', total: '$ 512.000' } });
+}
+
 // ─── render ─────────────────────────────────────────────────────────────────
 function stampPng(w, h) {
   const canvas = createCanvas(Math.round(w), Math.round(h));
