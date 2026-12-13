@@ -190,11 +190,20 @@ export function headerUnit(header: string): string | null {
   return match ? unitOf(match[1]) : null;
 }
 
+/**
+ * Number then unit. The unit starts with a letter, so it never overlaps the
+ * number (linear on any input); dots inside it are kept («u.n.d.»).
+ */
+const QUANTITY =
+  /^([-+]?[.,]?\d[\d.,]*)\s*([a-zA-ZáéíóúÁÉÍÓÚ]+(?:\.[a-zA-ZáéíóúÁÉÍÓÚ]*)*)?$/;
+const QUANTITY_MAX_CHARS = 64;
+
 /** «2,5 kg» → `{ value: 2.5, unit: 'kg' }`; a bare number has `unit: null`. */
 export function parseQuantityCell(
   text: string,
 ): { value: number; unit: string | null } | null {
-  const match = /^([-+]?[\d.,]+)\s*([a-zA-ZáéíóúÁÉÍÓÚ.]+)?$/.exec(text);
+  if (text.length > QUANTITY_MAX_CHARS) return null;
+  const match = QUANTITY.exec(text);
   if (!match) return null;
   const value = parseMoneyCell(match[1]);
   if (value === null) return null;
@@ -400,10 +409,15 @@ export function parseDateCell(
 
 // ─── E-mail, phone, boolean ─────────────────────────────────────────────────
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+/**
+ * Domain labels split by single dots: no repeated class overlaps the dot, so
+ * the test is linear on any input. Longer than RFC 5321 allows: not an e-mail.
+ */
+const EMAIL = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)*\.[^\s@.]{2,}$/;
+const EMAIL_MAX_CHARS = 254;
 
 export function isEmailText(text: string): boolean {
-  return EMAIL.test(text);
+  return text.length <= EMAIL_MAX_CHARS && EMAIL.test(text);
 }
 
 /**
@@ -470,6 +484,11 @@ const NIT_WITH_DV =
 // A prefix is never the start of a word («Pasto», «Nitro», «Cecilia»).
 const DOC_PREFIX =
   /^(nit|c\.?\s?c|c\.?\s?e|t\.?\s?i|pp|pasaporte|pas)(?![a-zñ])\.?:?\s*(.+)$/i;
+/**
+ * «900123456 8»: a company NIT (9 digits, 8xx/9xx) and its DV apart by a
+ * space. Only in NIT and mixed columns.
+ */
+const NIT_WITH_SPACED_DV = /^([89]\d{8}|[89]\d{2}\.\d{3}\.\d{3})\s+(\d)$/;
 /** Fewest digits of a NIT before its DV («1234-5» is a reference, not a NIT). */
 const NIT_MIN_DIGITS = 5;
 
@@ -527,14 +546,18 @@ export function parseDocumentCell(
     body = prefixed[2].trim();
   }
 
-  const nit = matchNitWithDv(body) ?? matchNitWithDv(text);
-  if (nit && kind === 'cc' && !prefixed) {
+  const nit =
+    matchNitWithDv(body) ??
+    matchNitWithDv(text) ??
+    (kind === null || kind === 'nit' ? NIT_WITH_SPACED_DV.exec(body) : null);
+  // A cédula (column or «CC» prefix) keeps «12345678-9» a cédula.
+  if (nit && kind === 'cc') {
     return {
       document: { kind: 'cc', number: onlyDigits(nit[1]) },
       dv_mismatch: false,
     };
   }
-  if (nit && (kind === null || kind === 'nit' || kind === 'cc')) {
+  if (nit && (kind === null || kind === 'nit')) {
     const number = onlyDigits(nit[1]);
     const dv = computeNitDv(number);
     return {
@@ -596,14 +619,24 @@ export function isCompanyText(text: string): boolean {
 }
 
 /**
- * §3.4 name rule: 2–4 words with at least one in the dictionary, or one
- * dictionary word (the masker spares single words in product, category,
+ * §3.4 name rule: 2–4 words (particles «de», «del», «la»… not counted)
+ * with at least one in the dictionary, or one dictionary word (the masker spares single words in product, category,
  * brand, color and size columns; here it only types columns). Compared after
  * folding case and accents; never a company, an e-mail or a cell with digits.
  */
+const NAME_PARTICLES: ReadonlySet<string> = new Set([
+  'de',
+  'del',
+  'la',
+  'las',
+  'los',
+  'y',
+]);
+
 export function isPersonNameText(text: string): boolean {
   if (/[\d@]/.test(text) || isCompanyText(text)) return false;
-  const words = nameWords(text);
+  // «María del Pilar Gómez Pérez»: the particles do not count as words.
+  const words = nameWords(text).filter((w) => !NAME_PARTICLES.has(w));
   if (words.length < 1 || words.length > 4) return false;
   const found = words.filter(isDictionaryName);
   if (!found.length) return false;

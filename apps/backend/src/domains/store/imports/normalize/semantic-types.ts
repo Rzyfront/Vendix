@@ -16,6 +16,7 @@ import { IMPORT_PERSONAL_SEMANTIC_TYPES } from './normalize.types';
 import {
   currencyOf,
   hasCurrencySymbol,
+  hasTwoDigitYear,
   headerUnit,
   inferDateOrder,
   isCompanyText,
@@ -314,6 +315,8 @@ export interface ColumnSemantics {
   decimal_separator?: '.';
   currency?: string;
   unit?: string;
+  embedded_unit?: true;
+  compound_separator?: string;
 }
 
 export interface ColumnSemanticsOptions {
@@ -328,6 +331,42 @@ const NUMERIC_TYPES = new Set<ImportSemanticType>([
   'number',
   'integer',
 ]);
+/** Text columns that can carry a unit or two fields in one cell. */
+const TEXT_FORMAT_TYPES = new Set<ImportSemanticType>([
+  'product_name',
+  'category',
+  'brand',
+  'text',
+]);
+/** Literal `split` separators of the closed domain (§7.6) worth flagging. */
+const COMPOUND_SEPARATORS = [';', '|', ' talla ', ' color ', ' - ', ' / '];
+const FORMAT_CHECK_MAX_CHARS = 120;
+
+/** «Arroz Diana 500 g», «Aceite 900 ml»: text ending in a figure and unit. */
+function hasEmbeddedUnit(text: string): boolean {
+  if (text.length > FORMAT_CHECK_MAX_CHARS) return false;
+  const match = /\s(\d+(?:[.,]\d+)?)\s?([a-zA-Z.]{1,12})$/.exec(text);
+  return (
+    !!match &&
+    /[a-zA-ZñÑáéíóúÁÉÍÓÚ]{2}/.test(text.slice(0, match.index)) &&
+    unitOf(match[2]) !== null
+  );
+}
+
+/** The separator most cells use to join two fields, if any (≥ 60 %). */
+function compoundSeparator(values: readonly string[]): string | null {
+  if (!values.length) return null;
+  for (const separator of COMPOUND_SEPARATORS) {
+    const joined = ratio(values, (v) => {
+      if (v.length > FORMAT_CHECK_MAX_CHARS) return false;
+      const at = v.toLowerCase().indexOf(separator);
+      return at > 0 && at + separator.length < v.length;
+    });
+    if (joined >= 0.6) return separator;
+  }
+  return null;
+}
+
 /** Voucher reference («FV-1», «NC 003», «RC-12»): letters, separator, number. */
 function isVoucherText(text: string): boolean {
   return /^[a-z]{1,4}\s*[-\s]\s*\d{1,10}$/i.test(text);
@@ -362,8 +401,11 @@ function dominant<T>(items: readonly (T | null)[]): T | null {
  * `written` are the values that came as text (not native numbers): only
  * they can make the decimal separator ambiguous. Default: all `values`.
  * A `sheetjs` source writes dates and figures in en-US: an undecidable
- * `d/d/y` column reads `mdy` (still `date_ambiguous`), and a numeric column
- * whose figures all have the en-US form gets `decimal_separator: '.'`.
+ * `d/d/y` column with two-digit years (SheetJS default `m/d/yy`) reads `mdy`
+ * (still `date_ambiguous`); four-digit years come from a format of the file
+ * («dd/mm/yyyy») and read in the store order. A numeric column whose figures
+ * all have the en-US form gets `decimal_separator: '.'`. Text columns get the
+ * `embedded_unit` and `compound_separator` marks for the K `format` question.
  */
 export function inferColumnSemantics(
   header: string,
@@ -373,8 +415,15 @@ export function inferColumnSemantics(
   options: ColumnSemanticsOptions = {},
 ): ColumnSemantics {
   const rendered = options.textRendering === 'sheetjs';
-  const dateLocale = rendered ? 'en-US' : locale;
+  const dateLocale =
+    rendered && values.some(hasTwoDigitYear) ? 'en-US' : locale;
   const semantics = inferBaseSemantics(header, values, locale, dateLocale);
+  if (TEXT_FORMAT_TYPES.has(semantics.semantic)) {
+    if (ratio(values, hasEmbeddedUnit) >= 0.5) semantics.embedded_unit = true;
+    const separator = compoundSeparator(values);
+    if (separator) semantics.compound_separator = separator;
+    return semantics;
+  }
   if (!NUMERIC_TYPES.has(semantics.semantic)) return semantics;
   const evidence = rendered ? renderedEvidence(written) : null;
   if (evidence === 'en-us') {
@@ -419,12 +468,24 @@ function renderedEvidence(
 
 /**
  * The same separator reads as thousands in some cells and as decimals in
- * others («2,500» and «1,5»): `parseMoneyCell` gives 2500 and 1.5.
+ * others («2,500» and «1,5»): `parseMoneyCell` gives 2500 and 1.5. A figure
+ * with both separators («1,234.56») tells which one is the decimal, so next
+ * to «0.125» (read as thousands) the column is ambiguous too.
  */
+/** «1,234.56», «1.234.567,89»: thousands groups, then the decimal part. */
+const BOTH_SEPARATORS = /^\d{1,3}(?:([.,])\d{3})+([.,])\d+$/;
+
 function isDecimalAmbiguous(written: readonly string[]): boolean {
   const seen = new Set<string>();
   for (const value of written) {
     const figure = /^[^\d]*[\d.,]+/.exec(value)?.[0] ?? '';
+    const digits = figure.replace(/[^\d.,]/g, '');
+    const both = digits.length <= 40 ? BOTH_SEPARATORS.exec(digits) : null;
+    if (both && both[1] !== both[2]) {
+      seen.add(`${both[1]}thousands`);
+      seen.add(`${both[2]}decimal`);
+      continue;
+    }
     const use = separatorUse(figure);
     if (use) seen.add(`${use.separator}${use.use}`);
   }

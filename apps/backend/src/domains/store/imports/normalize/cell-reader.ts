@@ -27,10 +27,15 @@ function isPastOnlyDate(column: NormalizedColumn): boolean {
   return / (nacimiento|nacio|cumpleanos) /.test(` ${column.header_key} `);
 }
 
+/**
+ * `today` (ISO `YYYY-MM-DD`) decides the century of a two-digit birth year;
+ * the session injects it so the same file always reads the same.
+ */
 export function readCell(
   text: string,
   column: NormalizedColumn,
   source?: unknown,
+  today: string = new Date().toISOString().slice(0, 10),
 ): NormalizedCell {
   if (text === '') return { raw: '', value: null };
   const rendered =
@@ -64,7 +69,7 @@ export function readCell(
       let value = parseDateCell(text, column.date_order ?? 'dmy', true);
       // A birth date is never in the future: «1/1/28» is 1928.
       if (value !== null && isPastOnlyDate(column) && hasTwoDigitYear(text))
-        value = pastCenturyDate(value, new Date().toISOString().slice(0, 10));
+        value = pastCenturyDate(value, today);
       return value === null
         ? { raw: text, value: null, issue: 'invalid_date' }
         : { raw: text, value };

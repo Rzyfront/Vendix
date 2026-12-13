@@ -115,6 +115,7 @@ export interface TableNormalizerSessionMeta {
 export class TableNormalizerSession {
   private readonly locale: string;
   private readonly sampleRows: number;
+  private readonly today: string;
   private readonly segments: Segment[] = [];
   /** Multi-row merged ranges not reached yet, by first row. */
   private readonly merges: MergeState[];
@@ -135,6 +136,7 @@ export class TableNormalizerSession {
   ) {
     this.locale = options.locale ?? NORMALIZER_DEFAULT_LOCALE;
     this.sampleRows = Math.max(1, options.sampleRows ?? NORMALIZER_SAMPLE_ROWS);
+    this.today = options.today ?? new Date().toISOString().slice(0, 10);
     this.merges = (meta.merges ?? [])
       .filter((m) => m.last_row > m.first_row)
       .map((m) => ({ ...m, anchor: null, anchorValue: undefined }))
@@ -592,6 +594,7 @@ export class TableNormalizerSession {
           line.cells[c.source_index] ?? '',
           c,
           line.values?.[c.source_index],
+          this.today,
         ),
       ),
     };

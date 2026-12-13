@@ -146,6 +146,18 @@ export interface NormalizedColumn {
   currency?: string;
   /** `quantity` columns: dominant unit («kg», «und», «lt»…). */
   unit?: string;
+  /**
+   * Text columns (product, category, brand, free text) where a fair share of
+   * the cells end in a quantity with its unit («Arroz Diana 500 g»): worth
+   * the K `format` question `unit: { strip, field }` (§7.7, D19).
+   */
+  embedded_unit?: true;
+  /**
+   * Text columns where most cells hold two fields joined by the same
+   * separator of the closed `split` domain («Camisa roja talla M» →
+   * `' talla '`): worth the K `format` question `split` (§7.7, D19).
+   */
+  compound_separator?: string;
 }
 
 /** Parsed identity document (NIT keeps its DV apart, always derived). */
@@ -168,6 +180,11 @@ export interface NormalizedCell {
    * `YYYY-MM-DD` for dates, `boolean`, canonical strings for email, phone
    * (`+57…`) and documents (number without DV), cleaned text otherwise.
    * `null` for an empty cell or one that could not be read (see `issue`).
+   *
+   * Invariant for staging and the writers (u2-02 parity spec, u2-05): store
+   * and write this `value`, never re-parse `raw`. A figure rendered by
+   * SheetJS in en-US («0.125» with `decimal_separator: '.'`) is 0.125 here,
+   * while `parseMoneyCell('0.125')` on the raw text gives 125.
    */
   value: string | number | boolean | null;
   issue?: NormalizeCellIssue;
@@ -230,6 +247,12 @@ export interface TableNormalizerOptions {
    * read with the decided type.
    */
   sampleRows?: number;
+  /**
+   * Today as ISO `YYYY-MM-DD`: decides the century of a two-digit birth year
+   * («1/1/28» is 1928 while 2028 is in the future). Default: the clock when
+   * the session starts. Fix it to keep a reading deterministic.
+   */
+  today?: string;
 }
 
 /** What the normalizer reads: a `RawTable` or the rows of its chunks. */

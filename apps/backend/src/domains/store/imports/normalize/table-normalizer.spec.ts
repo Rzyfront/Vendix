@@ -18,10 +18,13 @@ import {
   inferDateOrder,
   isNitWithDv,
   isPersonNameText,
+  isEmailText,
+  parseQuantityCell,
 } from './value-parsers';
+import { isTotalLine } from './layout-detection';
 import { headerSemantic, inferColumnSemantics } from './semantic-types';
 
-const normalizer = new TableNormalizer();
+const normalizer = new TableNormalizer({ today: '2026-12-13' });
 
 function column(table: NormalizedTable, header: string) {
   const found = table.columns.find((c) => c.header === header);
@@ -1157,5 +1160,130 @@ describe('TableNormalizer · review 3 fixes', () => {
       inferColumnSemantics('Columna A', ['900123456-8', '800234567-0'], 'es-CO')
         .semantic,
     ).toBe('document');
+  });
+});
+
+describe('TableNormalizer · review 4 fixes', () => {
+  it('reads 32 000-character cells in linear time (no ReDoS in total, e-mail or quantity)', () => {
+    const n = 32_000;
+    const started = Date.now();
+    expect(isTotalLine(['Total: ' + '1'.repeat(n) + 'x'])).toBe(false);
+    expect(isTotalLine(['Total:' + ' '.repeat(n) + 'x'])).toBe(false);
+    expect(isEmailText('a@' + '.'.repeat(n) + '@')).toBe(false);
+    expect(isEmailText('a@' + 'b.'.repeat(n / 2) + '@')).toBe(false);
+    expect(parseQuantityCell('1' + '.'.repeat(n) + '!')).toBeNull();
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Producto', 'Correo', 'Cantidad'],
+        ...Array.from({ length: 20 }, () => [
+          'Total: ' + '1'.repeat(n) + 'x',
+          'a@' + '.'.repeat(n) + '@',
+          '1' + '.'.repeat(n) + '!',
+        ]),
+      ],
+    });
+    expect(table.rows).toHaveLength(20);
+    expect(Date.now() - started).toBeLessThan(1500);
+    // The rewritten expressions keep reading what they read before.
+    expect(isTotalLine(['Total: $ 1.234.000'])).toBe(true);
+    expect(isTotalLine(['Total registros: 5'])).toBe(true);
+    expect(isEmailText('juan.perez@correo.com.co')).toBe(true);
+    expect(isEmailText('ana@x.c')).toBe(false);
+    expect(parseQuantityCell('2,5 kg')).toEqual({ value: 2.5, unit: 'kg' });
+    expect(parseQuantityCell('3 und.')).toEqual({ value: 3, unit: 'und' });
+    expect(parseQuantityCell('12')).toEqual({ value: 12, unit: null });
+  });
+
+  it('decides the century of a birth with the injected `today`, not the clock', () => {
+    const rows = [['Fecha de nacimiento'], ['1/1/28'], ['3/4/65']];
+    const read = (today: string) =>
+      values(
+        new TableNormalizer({ today }).normalize({
+          table_key: 's1',
+          locator: 'Hoja1',
+          rows,
+          text_rendering: 'sheetjs',
+        })[0],
+        'Fecha de nacimiento',
+      );
+    expect(read('2026-12-13')).toEqual(['1928-01-01', '1965-03-04']);
+    expect(read('2030-06-01')).toEqual(['2028-01-01', '1965-03-04']);
+  });
+
+  it('flags «1,234.56» next to «0.125» as decimal-ambiguous without the SheetJS hint', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [['Precio'], ['1,234.56'], ['0.125'], ['2,000.00']],
+    });
+    expect(column(table, 'Precio').decimal_ambiguous).toBe(true);
+    const [local] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [['Precio'], ['1.234,56'], ['5.000'], ['2.000,00']],
+    });
+    expect(column(local, 'Precio').decimal_ambiguous).toBeUndefined();
+  });
+
+  it('keeps «CC 12345678-9» a cédula and reads «900123456 8» as a NIT with DV', () => {
+    expect(parseDocumentCell('CC 12345678-9', 'mixed')).toEqual({
+      document: { kind: 'cc', number: '12345678' },
+      dv_mismatch: false,
+    });
+    expect(parseDocumentCell('900123456 8', 'mixed')).toEqual({
+      document: { kind: 'nit', number: '900123456', dv: '8', provided_dv: '8' },
+      dv_mismatch: false,
+    });
+    expect(parseDocumentCell('900123456 1', 'nit')?.dv_mismatch).toBe(true);
+    expect(parseDocumentCell('NIT 900.123.456-8', 'mixed')?.document.kind).toBe(
+      'nit',
+    );
+  });
+
+  it('marks embedded units and compound cells of text columns for the K `format` question', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Producto', 'Descripción', 'Referencia', 'Precio'],
+        ['Arroz Diana 500 g', 'Camisa roja talla M', 'Jabón Rey', '3.200'],
+        ['Azúcar Manuelita 1 kg', 'Camisa azul talla L', 'Arroz Roa', '4.100'],
+        ['Aceite Gourmet 900 ml', 'Pantalón negro talla 32', 'Leche', '5.300'],
+      ],
+    });
+    expect(column(table, 'Producto').embedded_unit).toBe(true);
+    expect(column(table, 'Descripción').compound_separator).toBe(' talla ');
+    expect(column(table, 'Referencia').embedded_unit).toBeUndefined();
+    expect(column(table, 'Referencia').compound_separator).toBeUndefined();
+    expect(column(table, 'Precio').embedded_unit).toBeUndefined();
+  });
+
+  it('drops «TOTAL | COP | 3.000» and takes names with particles as people', () => {
+    expect(isTotalLine(['TOTAL', 'COP', '3.000'])).toBe(true);
+    expect(isTotalLine(['Arroz', 'COP', '3.000'])).toBe(false);
+    expect(isPersonNameText('María del Pilar Gómez Pérez')).toBe(true);
+    expect(isPersonNameText('Juan Carlos Pérez de la Hoz')).toBe(true);
+    expect(isPersonNameText('Jugo de Mora')).toBe(false);
+  });
+
+  it('reads SheetJS dates with a four-digit year in the store order', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [['Fecha'], ['03/04/2025'], ['05/06/2025']],
+      text_rendering: 'sheetjs',
+    });
+    expect(column(table, 'Fecha').date_order).toBe('dmy');
+    expect(column(table, 'Fecha').date_ambiguous).toBe(true);
+    expect(values(table, 'Fecha')).toEqual(['2025-04-03', '2025-06-05']);
+    const [short] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [['Fecha'], ['3/4/25'], ['5/6/25']],
+      text_rendering: 'sheetjs',
+    });
+    expect(column(short, 'Fecha').date_order).toBe('mdy');
   });
 });

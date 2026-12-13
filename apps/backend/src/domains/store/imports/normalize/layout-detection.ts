@@ -206,9 +206,16 @@ const QUALIFIED_TOTAL_LABEL = /^((gran|sub) ?)?totale?s? (del?|por|para) .+$/;
 /** «2 registros», «15 ítems»: a count next to a total label. */
 const COUNT_TEXT =
   /^\d[\d.,]*\s+(registros?|items?|ítems?|filas?|productos?|documentos?|facturas?|terceros?|lineas?|líneas?)$/i;
-/** «Total registros: 5», «Total: $ 1.234.000» alone in its row. */
+/** A currency code next to a total label («TOTAL | COP | 3.000»). */
+const CURRENCY_CODE_TEXT = /^(cop|usd|eur|us\$|\$|€)$/i;
+/**
+ * «Total registros: 5», «Total: $ 1.234.000» alone in its row. No two
+ * repeated classes overlap (linear on any input), and a label longer than
+ * `TOTAL_LABEL_MAX_CHARS` is never a total: cell text has no length cap.
+ */
 const TOTAL_WITH_VALUE =
-  /^((gran|sub) ?)?totale?s?\b[^:]{0,40}:\s*[-+$\d.,\s]*\d[\d.,\s]*$/i;
+  /^((gran|sub) ?)?totale?s?\b[^:]{0,40}:[-+$\s]*\d[\d.,\s]*$/i;
+const TOTAL_LABEL_MAX_CHARS = 120;
 
 /**
  * A totals row: one label cell («Total», «Subtotal», «Gran total», «Total
@@ -216,7 +223,8 @@ const TOTAL_WITH_VALUE =
  * one. A qualified label («Total de la bodega») needs two figures, so a
  * product named «Total de limpieza» with its price stays a data row. A lone
  * «Total registros: 5» cell is a total too, and a count cell next to the
- * label («TOTAL | 2 registros | 3.500») does not stop it.
+ * label («TOTAL | 2 registros | 3.500») or a currency code («TOTAL | COP |
+ * 3.000») does not stop it.
  */
 export function isTotalLine(cells: readonly string[]): boolean {
   let label: string | null = null;
@@ -228,11 +236,11 @@ export function isTotalLine(cells: readonly string[]): boolean {
       continue;
     }
     // «TOTAL | 2 registros | 3.500»: the count is part of the total.
-    if (COUNT_TEXT.test(cell)) continue;
+    if (COUNT_TEXT.test(cell) || CURRENCY_CODE_TEXT.test(cell)) continue;
     if (label !== null) return false;
     label = cell;
   }
-  if (label === null) return false;
+  if (label === null || label.length > TOTAL_LABEL_MAX_CHARS) return false;
   if (figures === 0) return TOTAL_WITH_VALUE.test(label);
   const key = normalizeLabel(label);
   if (TOTAL_LABEL.test(key)) return true;
