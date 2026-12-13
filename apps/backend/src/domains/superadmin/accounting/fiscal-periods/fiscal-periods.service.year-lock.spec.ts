@@ -39,9 +39,9 @@ describe('Superadmin FiscalPeriodsService · r4 H4 (lock del año)', () => {
           calls.push(inTx ? 'write' : 'write-outside-tx');
           return { id: 8 };
         }),
-        update: jest.fn(async () => {
+        updateMany: jest.fn(async () => {
           calls.push(inTx ? 'write' : 'write-outside-tx');
-          return { id: 6 };
+          return { count: 1 };
         }),
       },
       fiscal_close_sessions: {

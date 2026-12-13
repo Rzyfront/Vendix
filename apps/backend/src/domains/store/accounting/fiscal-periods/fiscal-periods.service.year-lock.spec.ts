@@ -44,13 +44,13 @@ describe('FiscalPeriodsService · r4 H4 (lock del año en el CRUD manual)', () =
           calls.push(inTx ? 'write' : 'write-outside-tx');
           return { id: 8 };
         }),
-        update: jest.fn(async () => {
+        updateMany: jest.fn(async () => {
           calls.push(inTx ? 'write' : 'write-outside-tx');
-          return { id: 6 };
+          return { count: 1 };
         }),
-        delete: jest.fn(async () => {
+        deleteMany: jest.fn(async () => {
           calls.push(inTx ? 'write' : 'write-outside-tx');
-          return { id: 6 };
+          return { count: 1 };
         }),
       },
       accounting_entries: { count: jest.fn().mockResolvedValue(0) },

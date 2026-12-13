@@ -210,13 +210,24 @@ export class FiscalPeriodsService {
           }
         }
 
-        return tx.fiscal_periods.update({
-          where: { id },
+        // r5 H4: el estado se re-evalúa en la escritura, no con la lectura previa
+        // a la transacción: un cierre concurrente no deja mover un mes cerrado.
+        const written = await tx.fiscal_periods.updateMany({
+          where: { id, status: 'open' },
           data: {
             ...(update_dto.name && { name: update_dto.name }),
             ...(update_dto.start_date && { start_date }),
             ...(update_dto.end_date && { end_date }),
           },
+        });
+        if (written.count === 0) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'El mes ya no está abierto (se cerró mientras se editaba); no se puede editar.',
+          );
+        }
+        return tx.fiscal_periods.findFirst({
+          where: { id },
           include: {
             _count: {
               select: { accounting_entries: true },
