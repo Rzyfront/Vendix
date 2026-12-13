@@ -5,8 +5,8 @@
  *
  * Two marker families that never mix:
  * - K (classifier, irreversible, no sequence number): `[NIT-<n>]`,
- *   `[NUM-<n>]`, `[EMAIL]`, `[TELEFONO]`, `[NOMBRE]` (plus `[DIRECCION]` for
- *   a whole address column, rule 3). `<n>` is the COUNT of digits of the
+ *   `[NUM-<n>]`, `[EMAIL]`, `[TELEFONO]`, `[NOMBRE]` (the only five of the
+ *   plan; a whole address column is `[NOMBRE]`). `<n>` is the COUNT of digits of the
  *   value, never one of its digits. Only inside a `ClassifierPayload`; nothing
  *   comes back.
  * - L (reader, reversible, numbered per batch): `[DOC#<i>]`, `[NUM#<i>]`,
@@ -24,14 +24,17 @@
  *   7 digits (local) or `+` and 8–15 digits;
  * - digit series of 6 or more digits (separators `.`, `-` and single spaces
  *   allowed) → `[NUM-<n>]`; dates, amounts after `$` or before `COP`, and
- *   every digit of a money / quantity / percent column are kept;
+ *   the amounts of a money / quantity / percent column are kept (there only
+ *   a NIT with DV or a bare 10-digit phone is still masked, rule 8);
  * - person name: static dictionary compared after folding case and accents.
  *   A unit (cell, segment) of 1–4 words with a dictionary word is a name
  *   (`isPersonNameText` of the normalizer, companies excluded); a one-word
  *   unit is spared in product, category, brand, color and size columns
  *   («Rosa» as a color). Inside a longer text, a run of 2 or more dictionary
  *   words (particles allowed between them) or a given name right after a
- *   person cue («de», «para», «señor»…) is masked.
+ *   person cue («de», «para», «señor»…) is masked, even when the text also
+ *   carries a company word («Entregar en tienda a Juan Pérez»): the company
+ *   word only stops the name run from growing over it.
  * - In doubt, mask (rule 8). Declared residual: a name outside the
  *   dictionary goes out as written.
  *
@@ -68,8 +71,6 @@ export const CLASSIFIER_MASK = {
   email: '[EMAIL]',
   phone: '[TELEFONO]',
   name: '[NOMBRE]',
-  /** Rule 3 only: a whole address column (no per-value address detector). */
-  address: '[DIRECCION]',
   doc: (digits: number) => `[NIT-${digits}]`,
   num: (digits: number) => `[NUM-${digits}]`,
 } as const;
@@ -87,12 +88,12 @@ export const READER_MARKER_PREFIX: Readonly<Record<MaskKind, string>> = {
 export const CLASSIFIER_CELL_MAX_CHARS = 80;
 
 /**
- * Characters of one unit (cell, segment) the detectors read. Longer text is
- * cut BEFORE masking only for the classifier, whose output is 80 characters
- * anyway; the reader masks free text segment by segment, so no segment of a
- * real document reaches this bound.
+ * Characters of one unit (cell, segment) the K detectors read: the classifier
+ * output is cut to 80 characters anyway. The reader (L) is never cut: what it
+ * gets back must restore to the exact original (rule 6); every detector is
+ * linear, so a long unit only costs time proportional to its length.
  */
-const MASK_INPUT_MAX_CHARS = 4_000;
+const CLASSIFIER_INPUT_MAX_CHARS = 4_000;
 
 /**
  * Columns whose digits are amounts, never identities: kept as written.
@@ -174,8 +175,11 @@ const HOLD = /([-])/g;
 
 /** Tokens that may hold an e-mail: anything between spaces and delimiters. */
 const EMAIL_TOKEN = /[^\s,;|<>()[\]"']+/g;
-/** A run of digits joined by single `.`, `-` or space, optional leading `+`. */
-const DIGIT_RUN = /(?:\+\s?)?\d+(?:[.\- ]\d+)*/g;
+/**
+ * A run of digits joined by single `.`, `-` or space, optional leading `+`
+ * and optional area code in parentheses («(300) 1234567»).
+ */
+const DIGIT_RUN = /(?:\+\s?)?(?:\(\d{1,4}\)\s?)?\d+(?:[.\- ]\d+)*/g;
 /** Explicit document prefix right before a number («NIT 900…», «C.C. 52…»). */
 const DOC_PREFIX =
   /(?<![\p{L}\d])(nit|c\.?\s?c|c\.?\s?e|t\.?\s?i|pp|pasaporte)(\.?:?\s*(?:no\.?\s*|n[°º]\.?\s*)?)(\d(?:[.\- ]?\d){4,19}(?:\s?-\s?\d)?|[a-z]{1,3}\d{4,14})(?![\p{L}\d])/giu;
@@ -281,12 +285,18 @@ class UnitMasker {
 
   private maskDigitRuns(text: string): string {
     const semantic = this.ctx.semantic ?? null;
-    if (semantic && AMOUNT_SEMANTICS.has(semantic)) return text;
+    const amounts = !!semantic && AMOUNT_SEMANTICS.has(semantic);
     return text.replace(DIGIT_RUN, (run: string, offset: number, whole: string) => {
       const trimmed = run.trimEnd();
       const rest = run.slice(trimmed.length);
       const digits = digitCount(trimmed);
       if (digits < 6) return run;
+      if (amounts) {
+        // An amount column keeps its figures; a mistyped column of NITs or
+        // phones («Valor» with cédulas) still masks what can only be one.
+        const kind = amountColumnIdentity(trimmed, digits);
+        return kind ? `${this.hold(kind, trimmed, digits)}${rest}` : run;
+      }
       if (ISO_DATE.test(trimmed) || DMY_DATE.test(trimmed)) return run;
       const before = whole.slice(Math.max(0, offset - 4), offset);
       const after = whole.slice(offset + trimmed.length, offset + trimmed.length + 8);
@@ -311,9 +321,12 @@ class UnitMasker {
     return 'num';
   }
 
-  /** Runs of dictionary words inside a longer text (never a company). */
+  /**
+   * Runs of dictionary words inside a longer text. A company word anywhere in
+   * the text does NOT spare the names around it («Entregar en tienda a Juan
+   * Pérez»); it only never joins a name run.
+   */
   private maskNameRuns(text: string): string {
-    if (isCompanyText(text)) return text;
     const words: { start: number; end: number; folded: string }[] = [];
     for (const m of text.matchAll(LETTER_WORD)) {
       words.push({
@@ -370,7 +383,8 @@ class UnitMasker {
           last - first < MAX_NAME_RUN_WORDS - 1 &&
           gapIsSpace(last, last + 1) &&
           isCapitalizedWord(text, words[last + 1].start) &&
-          !NAME_PARTICLES.has(words[last + 1].folded)
+          !NAME_PARTICLES.has(words[last + 1].folded) &&
+          !isCompanyWord(text, words[last + 1])
         )
           last++;
         while (
@@ -379,7 +393,8 @@ class UnitMasker {
           gapIsSpace(first - 1, first) &&
           isCapitalizedWord(text, words[first - 1].start) &&
           !NAME_PARTICLES.has(words[first - 1].folded) &&
-          !PERSON_CUES.has(words[first - 1].folded)
+          !PERSON_CUES.has(words[first - 1].folded) &&
+          !isCompanyWord(text, words[first - 1])
         )
           first--;
         spans.push([words[first].start, words[last].end]);
@@ -415,6 +430,23 @@ function isCapitalizedWord(text: string, at: number): boolean {
   return ch !== ch.toLowerCase() && ch === ch.toUpperCase();
 }
 
+/** A word that alone marks a company («Ltda», «Tienda», «Servicios»). */
+function isCompanyWord(text: string, word: { start: number; end: number }): boolean {
+  return isCompanyText(text.slice(word.start, word.end));
+}
+
+/**
+ * Inside a money / quantity / percent column: only what cannot be an amount
+ * is masked — a NIT with DV, or a bare 10-digit series that is a phone (no
+ * thousands separators, no decimals).
+ */
+function amountColumnIdentity(run: string, digits: number): MaskKind | null {
+  const dv = /^(\d[\d. ]*\d)\s?-\s?\d$/.exec(run);
+  if (dv && digitCount(dv[1]) >= 6 && digitCount(dv[1]) <= 10) return 'doc';
+  if (/^\d{10}$/.test(run) && isPhoneRun(run, digits)) return 'phone';
+  return null;
+}
+
 function isPhoneRun(run: string, digits: number): boolean {
   const plus = run.startsWith('+');
   let d = run.replace(/\D/g, '');
@@ -438,8 +470,14 @@ export function isPersonNameValue(
   return true;
 }
 
-function maskUnit(text: string, ctx: MaskContext, token: Tokenizer): string {
-  return new UnitMasker(ctx, token).mask(text.slice(0, MASK_INPUT_MAX_CHARS));
+function maskUnit(
+  text: string,
+  ctx: MaskContext,
+  token: Tokenizer,
+  maxChars = Number.POSITIVE_INFINITY,
+): string {
+  const unit = text.length > maxChars ? text.slice(0, maxChars) : text;
+  return new UnitMasker(ctx, token).mask(unit);
 }
 
 // ─── Free text segmentation ─────────────────────────────────────────────────
@@ -465,10 +503,16 @@ export function splitFreeTextSegments(text: string): FreeTextPart[] {
     .map((part) => ({ text: part, separator: WHOLE_SEPARATOR.test(part) }));
 }
 
-function maskFree(text: string, token: Tokenizer): string {
+function maskFree(
+  text: string,
+  token: Tokenizer,
+  maxChars = Number.POSITIVE_INFINITY,
+): string {
   return splitFreeTextSegments(text)
     .map((part) =>
-      part.separator ? part.text : maskUnit(part.text, { semantic: null }, token),
+      part.separator
+        ? part.text
+        : maskUnit(part.text, { semantic: null }, token, maxChars),
     )
     .join('');
 }
@@ -516,7 +560,9 @@ export function maskClassifierCell(
 ): string {
   const text = value.trim();
   if (!text) return '';
-  return finishClassifierText(maskUnit(text, { semantic }, classifierToken));
+  return finishClassifierText(
+    maskUnit(text, { semantic }, classifierToken, CLASSIFIER_INPUT_MAX_CHARS),
+  );
 }
 
 /**
@@ -524,7 +570,19 @@ export function maskClassifierCell(
  * segment masked as a cell. Not cut to 80 (a caller cuts what it sends).
  */
 export function maskClassifierText(text: string): string {
-  return maskFree(text, classifierToken).replace(/#/g, '№');
+  return maskFree(text, classifierToken, CLASSIFIER_INPUT_MAX_CHARS).replace(
+    /#/g,
+    '№',
+  );
+}
+
+/**
+ * `true` when a text may travel to K as written: masking finds nothing in it
+ * and it has no `#`. Rule 9 for the app-authored texts of a K call
+ * (instructions, criteria): they must never carry a header or a cell value.
+ */
+export function isClassifierSafeText(text: string): boolean {
+  return maskClassifierText(text) === text;
 }
 
 /** Whole-column replacement of rule 3 for one cell of a personal column. */
@@ -543,9 +601,9 @@ export function classifierColumnMask(
       const digits = digitCount(text);
       return CLASSIFIER_MASK.doc(digits || alnumCount(text));
     }
-    case 'address':
-      return CLASSIFIER_MASK.address;
     default:
+      // Names, first/last names and addresses (none of the five K markers
+      // describes an address; it carries names and numbers, rule 8).
       return CLASSIFIER_MASK.name;
   }
 }
@@ -554,8 +612,12 @@ export function classifierColumnMask(
 
 /** Any L marker, well formed. */
 const READER_MARKER = /\[(DOC|NUM|EMAIL|TEL|NOM)#(\d{1,6})\]/g;
-/** Pieces of an L marker left after restoring (invented or deformed). */
-const READER_MARKER_RESIDUE = /\[\s*(?:DOC|NUM|EMAIL|TEL|NOM)\b|\b(?:DOC|NUM|EMAIL|TEL|NOM)\s*#\s*\d/i;
+/**
+ * Pieces of an L marker left after restoring (invented or deformed): an
+ * opening bracket with a prefix, or a prefix glued to `#<digit>`. Upper case
+ * only, so ordinary text («Bodega num #3», «Tel #2») is not doubtful.
+ */
+const READER_MARKER_RESIDUE = /\[\s*(?:DOC|NUM|EMAIL|TEL|NOM)\b|\b(?:DOC|NUM|EMAIL|TEL|NOM)#\d/;
 
 export interface RestoredText {
   value: string;

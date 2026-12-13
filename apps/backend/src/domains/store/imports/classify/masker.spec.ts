@@ -6,6 +6,8 @@ import type {
 import {
   CLASSIFIER_CELL_MAX_CHARS,
   ValueMasker,
+  classifierColumnMask,
+  isClassifierSafeText,
   maskClassifierCell,
   maskClassifierText,
   maskTableForReader,
@@ -110,6 +112,90 @@ describe('maskClassifierCell (K family)', () => {
   it('es idempotente: enmascarar lo enmascarado no lo cambia', () => {
     const once = maskClassifierCell('Juan Pérez NIT 900123456-7 juan@x.co', 'text');
     expect(maskClassifierCell(once, 'text')).toBe(once);
+  });
+});
+
+describe('correcciones de la revisión 1 (u2-01)', () => {
+  it('una palabra de empresa en la celda no salva al nombre de persona que la acompaña (K)', () => {
+    expect(maskClassifierCell('Entregar en tienda a Juan Pérez', 'text')).toBe(
+      'Entregar en tienda a [NOMBRE]',
+    );
+    expect(maskClassifierCell('Pedido para el restaurante, Juan Pérez', 'text')).toBe(
+      'Pedido para el restaurante, [NOMBRE]',
+    );
+    const contact = maskClassifierCell('Contacto Juan Pérez de Alimentos del Valle Ltda', 'text');
+    expect(contact).not.toMatch(/Juan|Pérez/);
+    expect(contact).toContain('Alimentos del Valle Ltda');
+    expect(maskClassifierText('Servicios Juan Pérez 3001234567')).toBe(
+      'Servicios [NOMBRE] [TELEFONO]',
+    );
+    // The company word never joins the name run.
+    expect(maskClassifierCell('Juan Pérez SAS', 'company_name')).toBe('[NOMBRE] SAS');
+  });
+
+  it('razones sociales sin nombre de persona siguen intactas, con o sin sufijo', () => {
+    for (const company of [
+      'Distribuidora El Sol SAS',
+      'Ferretería San José',
+      'Alimentos del Valle Ltda',
+      'Lácteos La Pradera S.A.',
+    ])
+      expect(maskClassifierCell(company, 'company_name')).toBe(company);
+  });
+
+  it('la misma celda con palabra de empresa va a L enmascarada y se restaura', () => {
+    const masker = new ValueMasker();
+    const original = 'Entregar en tienda a Juan Pérez';
+    const masked = masker.maskCell(original, 'text');
+    expect(masked).toBe('Entregar en tienda a [NOM#1]');
+    expect(masker.restore(masked)).toEqual({ value: original, unresolved: false });
+  });
+
+  it('L no recorta: una celda de más de 4.000 caracteres se restaura completa', () => {
+    const masker = new ValueMasker();
+    const original = `${'Observación larga sin separadores '.repeat(150)}Juan Pérez 3001234567 fin`;
+    expect(original.length).toBeGreaterThan(5_000);
+    const masked = masker.maskCell(original, 'text');
+    expect(masked).not.toContain('Juan Pérez');
+    expect(masked).not.toContain('3001234567');
+    expect(masker.restore(masked)).toEqual({ value: original, unresolved: false });
+    const text = `${'x'.repeat(4_500)} juan@x.co`;
+    const maskedText = masker.maskText(text);
+    expect(maskedText).not.toContain('juan@x.co');
+    expect(masker.restore(maskedText).value).toBe(text);
+  });
+
+  it('texto común con «num #3» o «Tel #2» no queda dudoso; un marcador deformado sí', () => {
+    const masker = new ValueMasker();
+    expect(masker.restore('Bodega num #3').unresolved).toBe(false);
+    expect(masker.restore('Tel #2 de la sede').unresolved).toBe(false);
+    expect(masker.restore('NOM#1').unresolved).toBe(true);
+    expect(masker.restore('[TEL 4]').unresolved).toBe(true);
+  });
+
+  it('columna de dinero mal tipada: NIT con DV y celular de 10 dígitos se enmascaran; los montos no', () => {
+    expect(maskClassifierCell('900123456-7', 'money')).toBe('[NIT-10]');
+    expect(maskClassifierCell('3001234567', 'money')).toBe('[TELEFONO]');
+    expect(maskClassifierCell('1.250.000', 'money')).toBe('1.250.000');
+    expect(maskClassifierCell('1250000', 'quantity')).toBe('1250000');
+    expect(maskClassifierCell('3.001.234.567', 'money')).toBe('3.001.234.567');
+  });
+
+  it('teléfono con indicativo entre paréntesis no filtra el indicativo', () => {
+    expect(maskClassifierCell('(300) 1234567', 'text')).toBe('[TELEFONO]');
+    expect(maskClassifierCell('Llamar al (601) 7654321', 'text')).toBe('Llamar al [TELEFONO]');
+  });
+
+  it('una columna de dirección se reemplaza con uno de los cinco marcadores K ([NOMBRE])', () => {
+    expect(classifierColumnMask('Calle 10 # 20-30', 'address')).toBe('[NOMBRE]');
+  });
+
+  it('isClassifierSafeText: texto de la app pasa; encabezados, correos o «#» no', () => {
+    expect(isClassifierSafeText('¿A qué módulo va la tabla?')).toBe(true);
+    expect(isClassifierSafeText('customers')).toBe(true);
+    expect(isClassifierSafeText('¿A qué campo va la columna "Saldo Juan Pérez"?')).toBe(false);
+    expect(isClassifierSafeText('Ventas juan@x.co')).toBe(false);
+    expect(isClassifierSafeText('Columna #1')).toBe(false);
   });
 });
 
