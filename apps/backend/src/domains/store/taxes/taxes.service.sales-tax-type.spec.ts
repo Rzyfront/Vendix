@@ -126,12 +126,15 @@ describe('TaxesService (tienda) — retenciones no son impuestos de venta', () =
       .update(7, { tax_type: TaxFiscalType.ICA, rate: 1 } as any, {})
       .catch((e) => e);
     expect(error.status).toBe(400);
+    expect(error.errorCode).toBe('TAX_ICA_NOT_SALES_TAX_001');
     expect(prisma.tax_categories.update).not.toHaveBeenCalled();
   });
 
   it('C3: el listado y los KPIs excluyen ica', async () => {
     await service.findAll({ page: 1, limit: 10 } as any);
-    expect(JSON.stringify(prisma.tax_categories.findMany.mock.calls[0][0].where)).toContain('"ica"');
+    expect(JSON.stringify(prisma.tax_categories.findMany.mock.calls[0][0].where)).toContain(
+      '"tax_type":{"notIn":["withholding","reteiva","reteica","ica"]}',
+    );
   });
 
   it('create con IVA sigue funcionando', async () => {

@@ -4,7 +4,7 @@ import { WITHHOLDING_TAX_TYPES } from '../../products/services/product-tax-combi
 
 /**
  * «Impuestos de venta» (tax_categories) only holds taxes that are charged on a
- * sale: IVA, INC and ICA. Withholdings (withholding/reteiva/reteica) are NOT
+ * sale: IVA and INC (ICA is paid by the business, see below). Withholdings (withholding/reteiva/reteica) are NOT
  * sales taxes: products cannot carry them (`product-tax-combination.util`) and
  * `WithholdingResolverService` reads only `withholding_concepts`, so a category
  * of that type is a dead end. They are configured in Contabilidad →

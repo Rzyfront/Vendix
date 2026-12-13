@@ -253,7 +253,9 @@ export async function seedVendixPlatformOrg(
     });
     fiscal_period_created = true;
   } else if (existingPeriod.status === 'closed') {
-    // Reopen so platform-side auto-entries can land.
+    // Reopen so platform-side auto-entries can land. Dev seed only: it writes
+    // the status directly on purpose (the lifecycle service is not importable
+    // from the plain ts-node seed runner); never copy this into runtime code.
     await client.fiscal_periods.update({
       where: { id: existingPeriod.id },
       data: { status: 'open' },
@@ -860,7 +862,7 @@ async function ensurePlatformDefaultTaxes(
   const salesTaxOnly: Prisma.tax_categoriesWhereInput = {
     OR: [
       { tax_type: null },
-      { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+      { tax_type: { notIn: ['withholding', 'reteiva', 'reteica', 'ica'] } },
     ],
   };
 

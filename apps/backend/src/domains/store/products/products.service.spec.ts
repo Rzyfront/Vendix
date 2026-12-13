@@ -1321,7 +1321,9 @@ describe('ProductsService', () => {
         expect(err).toBeInstanceOf(VendixHttpException);
         expect(err.errorCode).toBe('TAX_ICA_NOT_SALES_TAX_001');
       } else {
-        expect(err?.errorCode).not.toBe('TAX_ICA_NOT_SALES_TAX_001');
+        // Positive outcome: the update succeeds and persists the product.
+        expect(err).not.toBeInstanceOf(Error);
+        expect(mockPrismaService.products.update).toHaveBeenCalled();
       }
     });
 

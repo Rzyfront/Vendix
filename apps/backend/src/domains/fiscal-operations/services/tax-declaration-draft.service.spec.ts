@@ -1846,7 +1846,12 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
           period_year: 2026,
         }),
       ),
-    ).rejects.toMatchObject({ status: 422 });
+    ).rejects.toMatchObject({
+      status: 422,
+      response: expect.objectContaining({
+        error_code: 'FISCAL_DECLARATION_EXOGENOUS_MOVED',
+      }),
+    });
   });
 
   const legacyExogenous = (status: string) => ({
