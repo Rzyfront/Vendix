@@ -13,10 +13,13 @@ import {
   TextareaComponent,
   SelectorComponent,
   SelectorOption,
+  IconComponent,
   ToastService,
 } from '../../../../../shared/components';
 import { TaxesService } from '../services/taxes.service';
 import { TaxCategory } from '../interfaces';
+import { WITHHOLDINGS_ROUTE } from '../../taxes/interfaces/tax-category.interface';
+import { RouterLink } from '@angular/router';
 
 @Component({
   selector: 'app-tax-quick-create',
@@ -28,6 +31,8 @@ import { TaxCategory } from '../interfaces';
     InputComponent,
     TextareaComponent,
     SelectorComponent,
+    IconComponent,
+    RouterLink,
   ],
   template: `
     <app-modal
@@ -63,9 +68,22 @@ import { TaxCategory } from '../interfaces';
           [required]="true"
         >
         </app-selector>
-        <!-- Sin enlace a propósito: navegar desde aquí perdería el producto en edición. -->
-        <p class="text-xs text-text-secondary" data-testid="withholdings-notice">
-          Las retenciones se configuran en Contabilidad → Retenciones y declaraciones
+        <!-- Pestaña nueva: navegar en la misma perdería el producto en edición. -->
+        <p
+          class="flex items-start gap-1.5 text-xs text-text-secondary"
+          data-testid="withholdings-notice"
+        >
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
+          <span
+            >Las retenciones se configuran en
+            <a
+              [routerLink]="withholdingsRoute"
+              target="_blank"
+              rel="noopener"
+              class="font-medium text-primary hover:underline"
+              >Contabilidad → Retenciones y declaraciones</a
+            ></span
+          >
         </p>
 
         <app-input
@@ -122,6 +140,7 @@ export class TaxQuickCreateComponent {
   readonly cancel = output<void>();
 
   readonly isSubmitting = signal(false);
+  readonly withholdingsRoute = WITHHOLDINGS_ROUTE;
 
   typeOptions: SelectorOption[] = [
     { value: 'percentage', label: 'Porcentaje' },
