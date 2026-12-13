@@ -204,6 +204,13 @@ export interface FiscalWizardPrefillAccountingPeriod {
 export interface FiscalWizardPrefillDefaultTaxes {
   total_categories: number;
   total_rates: number;
+  /**
+   * True when the default-taxes seeder ran and found no sales tax the fiscal
+   * entity may charge (e.g. O-49 without INC and without a municipal ICA
+   * rate), AND a live re-resolution still confirms it. Optional/additive:
+   * absent means `false`. See `isDefaultTaxesStepSatisfied`.
+   */
+  no_sales_taxes_applicable?: boolean;
   categories: Array<{
     id: number;
     name: string;
@@ -221,6 +228,22 @@ export interface FiscalWizardPrefillDefaultTaxes {
      */
     tax_type: string | null;
   }>;
+}
+
+/**
+ * Single rule for the «Impuestos de venta» (`default_taxes`) step, shared by
+ * the activation guard, the fiscal checklist and the emission-pending list:
+ * satisfied with at least one sales-tax category, or when no sales tax
+ * applies to the fiscal entity.
+ */
+export function isDefaultTaxesStepSatisfied(
+  default_taxes: FiscalWizardPrefillDefaultTaxes | null | undefined,
+): boolean {
+  if (!default_taxes) return false;
+  return (
+    default_taxes.total_categories > 0 ||
+    default_taxes.no_sales_taxes_applicable === true
+  );
 }
 
 export interface FiscalWizardPrefillAccountingMappings {

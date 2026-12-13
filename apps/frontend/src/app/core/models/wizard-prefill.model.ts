@@ -132,6 +132,11 @@ export interface WizardPrefillDefaultTaxes {
      */
     tax_type: string | null;
   }>;
+  /**
+   * True when the fiscal entity has no sales taxes to seed (e.g. not VAT
+   * responsible, no INC and no municipal ICA rate): the step counts as done.
+   */
+  no_sales_taxes_applicable?: boolean;
 }
 
 export interface WizardPrefillAccountingMappings {

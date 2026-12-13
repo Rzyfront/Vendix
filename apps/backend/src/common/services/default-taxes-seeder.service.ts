@@ -2,15 +2,16 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../errors';
-import { TaxFiscalTypeValue } from '../interfaces/tax-breakdown.interface';
 import { salesTaxTypeWhere } from '../../domains/store/taxes/utils/sales-tax-type.util';
+import { getDefaultStoreSettings } from '../../domains/store/settings/defaults/default-store-settings';
+import { getDefaultOrganizationSettings } from '../../domains/organization/settings/defaults/default-organization-settings';
 import {
-  resolveIncResponsibility,
-  resolveVatResponsibility,
-} from '../helpers/vat-responsibility.helper';
-
-/** DIAN municipality code of Bogotá D.C.; the only city the fixed ICA template fits. */
-const BOGOTA_MUNICIPALITY_CODE = '11001';
+  readTargetSettings,
+  resolveSalesTaxTemplates,
+  SALES_TAXES_SETTINGS_KEY,
+  SalesTaxesSettingsSection,
+  SalesTaxTemplatesTarget,
+} from './sales-tax-templates.util';
 
 export type DefaultTaxesScope = 'STORE' | 'ORGANIZATION';
 
@@ -33,19 +34,6 @@ export interface SeedTaxesResult {
   forced: boolean;
   /** Names of base taxes NOT created because the RUT does not support them. */
   skipped: string[];
-}
-
-interface DefaultTaxTemplate {
-  name: string;
-  description: string;
-  /** Decimal rate, e.g. 0.19 for 19%. Stored at decimal(6,5). */
-  rate: number;
-  /** Fiscal classification persisted on the category (source of truth). */
-  tax_type: TaxFiscalTypeValue;
-  is_compound?: boolean;
-  priority?: number;
-  /** RUT axis that must hold for the template to be created. */
-  requires?: 'vat' | 'inc';
 }
 
 /**
@@ -73,60 +61,6 @@ interface DefaultTaxTemplate {
 @Injectable()
 export class DefaultTaxesSeederService {
   private readonly logger = new Logger(DefaultTaxesSeederService.name);
-
-  /**
-   * IVA requires VAT responsibility (O-48) and INC requires INC responsibility
-   * (O-33), both read from RUT box 53. ICA is built per municipality in
-   * `resolveIcaTemplate`. Withholdings are NOT sales taxes: their concepts
-   * live in Contabilidad → Retenciones y declaraciones (`withholding_concepts`).
-   * A4 (impuestos-venta): the legacy «Retención en la Fuente 2.5%» template
-   * (tax_type `withholding`) is no longer seeded; rows already created stay
-   * untouched and are simply not listed (`salesTaxTypeWhere`).
-   */
-  private readonly defaultTaxes: DefaultTaxTemplate[] = [
-    {
-      name: 'IVA 19%',
-      description: 'Impuesto al Valor Agregado - Tarifa general',
-      rate: 0.19,
-      tax_type: 'iva',
-      priority: 10,
-      requires: 'vat',
-    },
-    {
-      name: 'IVA 5%',
-      description: 'Impuesto al Valor Agregado - Tarifa reducida',
-      rate: 0.05,
-      tax_type: 'iva',
-      priority: 11,
-      requires: 'vat',
-    },
-    {
-      name: 'IVA 0%',
-      description: 'Impuesto al Valor Agregado - Exento / Tarifa cero',
-      rate: 0.0,
-      tax_type: 'iva',
-      priority: 12,
-      requires: 'vat',
-    },
-    {
-      name: 'Impoconsumo 8%',
-      description:
-        'Impuesto Nacional al Consumo - Restaurantes/bares (8%, no descontable)',
-      rate: 0.08,
-      tax_type: 'inc',
-      priority: 15,
-      requires: 'inc',
-    },
-  ];
-
-  private readonly bogotaIcaTemplate: DefaultTaxTemplate = {
-    name: 'ICA Bogotá',
-    description:
-      'Impuesto de Industria y Comercio - Bogotá (tarifa común 9.66 x 1000)',
-    rate: 0.00966,
-    tax_type: 'ica',
-    priority: 20,
-  };
 
   constructor(private readonly prisma: GlobalPrismaService) {}
 
@@ -183,10 +117,20 @@ export class DefaultTaxesSeederService {
     let categories_processed = 0;
     let rates_processed = 0;
 
-    const { templates, skipped } = await this.resolveTemplates({
-      store_id,
-      organization_id,
-    });
+    // Applicable templates come from the shared resolver (RUT box 53 +
+    // own municipality). Withholdings are never seeded (A4).
+    const target: SalesTaxTemplatesTarget = { store_id, organization_id };
+    const { templates, skipped, conclusive } = await resolveSalesTaxTemplates(
+      this.prisma.withoutScope(),
+      target,
+    );
+
+    // H1 (impuestos-venta): a conclusive profile with nothing to charge (e.g.
+    // O-49 without INC and without a municipal ICA rate) is recorded so the
+    // «Impuestos de venta» step can be satisfied without any category.
+    if (templates.length === 0 && conclusive) {
+      await this.markNoSalesTaxes(target, skipped);
+    }
 
     for (const template of templates) {
       // Upsert-by-(scope, name). Partial unique indexes (Postgres) enforce
@@ -284,98 +228,54 @@ export class DefaultTaxesSeederService {
   }
 
   /**
-   * Picks the templates the fiscal entity may actually charge, from its RUT
-   * responsibilities (box 53) and its own municipality. Fail-closed: without a
-   * declared signal neither IVA nor INC is created.
+   * Persists `settings.sales_taxes.no_sales_taxes_confirmed_at` on the fiscal
+   * target's settings JSON (store_settings or organization_settings), merging
+   * so no other key is overwritten. Never cleared: the reader re-resolves the
+   * templates live, so a later VAT/INC responsibility re-opens the step.
    */
-  private async resolveTemplates(target: {
-    store_id: number | null;
-    organization_id: number | null;
-  }): Promise<{ templates: DefaultTaxTemplate[]; skipped: string[] }> {
-    const { fiscal_data, municipality_code } = await this.readFiscalProfile(target);
-    const vat = resolveVatResponsibility(fiscal_data).responsible;
-    const inc = resolveIncResponsibility(fiscal_data).responsible;
-
-    const templates: DefaultTaxTemplate[] = [];
-    const skipped: string[] = [];
-    for (const template of this.defaultTaxes) {
-      const allowed =
-        template.requires === 'vat' ? vat : template.requires === 'inc' ? inc : true;
-      if (allowed) templates.push(template);
-      else skipped.push(template.name);
-    }
-
-    const ica = await this.resolveIcaTemplate(municipality_code);
-    if (ica) templates.push(ica);
-    else skipped.push('ICA');
-
-    return { templates, skipped };
-  }
-
-  /** ICA only for the entity's own municipality; never another city's rate. */
-  private async resolveIcaTemplate(
-    municipality_code: string | null,
-  ): Promise<DefaultTaxTemplate | null> {
-    if (!municipality_code) return null;
-    if (municipality_code === BOGOTA_MUNICIPALITY_CODE) {
-      return this.bogotaIcaTemplate;
-    }
-    const now = new Date();
-    const row = await this.prisma.withoutScope().ica_municipal_rates.findFirst({
-      where: {
-        municipality_code,
-        ciiu_code: null,
-        is_active: true,
-        effective_date: { lte: now },
-        OR: [{ end_date: null }, { end_date: { gt: now } }],
-      },
-      orderBy: { effective_date: 'desc' },
-    });
-    if (!row) return null;
-    const per_mil = Number(row.rate_per_mil);
-    return {
-      name: `ICA ${row.municipality_name}`,
-      description: `Impuesto de Industria y Comercio - ${row.municipality_name} (${per_mil} x 1000)`,
-      rate: per_mil / 1000,
-      tax_type: 'ica',
-      priority: 20,
-    };
-  }
-
-  private async readFiscalProfile(target: {
-    store_id: number | null;
-    organization_id: number | null;
-  }): Promise<{
-    fiscal_data: Record<string, unknown> | null;
-    municipality_code: string | null;
-  }> {
+  private async markNoSalesTaxes(
+    target: SalesTaxTemplatesTarget,
+    skipped: string[],
+  ): Promise<void> {
     const db = this.prisma.withoutScope();
-    const settingsRow = target.store_id
-      ? await db.store_settings.findUnique({
-          where: { store_id: target.store_id },
-          select: { settings: true },
-        })
-      : target.organization_id
-        ? await db.organization_settings.findUnique({
-            where: { organization_id: target.organization_id },
-            select: { settings: true },
-          })
-        : null;
-    const settings = settingsRow?.settings as Record<string, any> | null;
-    const fiscal_data =
-      (settings?.fiscal_data as Record<string, unknown> | undefined) ?? null;
+    const current = (await readTargetSettings(db, target)) ?? {};
+    const section: SalesTaxesSettingsSection = {
+      ...((current[SALES_TAXES_SETTINGS_KEY] as SalesTaxesSettingsSection) ??
+        {}),
+      no_sales_taxes_confirmed_at: new Date().toISOString(),
+      skipped,
+    };
 
-    let municipality_code: string | null =
-      typeof fiscal_data?.municipality_code === 'string'
-        ? (fiscal_data.municipality_code as string)
-        : null;
-    if (!municipality_code && target.store_id) {
-      const address = await db.addresses.findFirst({
-        where: { store_id: target.store_id, is_primary: true },
-        select: { municipality_code: true },
+    if (target.store_id) {
+      await db.store_settings.upsert({
+        where: { store_id: target.store_id },
+        create: {
+          store_id: target.store_id,
+          settings: {
+            ...getDefaultStoreSettings(),
+            [SALES_TAXES_SETTINGS_KEY]: section,
+          } as any,
+        },
+        update: {
+          settings: { ...current, [SALES_TAXES_SETTINGS_KEY]: section },
+          updated_at: new Date(),
+        },
       });
-      municipality_code = address?.municipality_code ?? null;
+    } else if (target.organization_id) {
+      await db.organization_settings.upsert({
+        where: { organization_id: target.organization_id },
+        create: {
+          organization_id: target.organization_id,
+          settings: {
+            ...getDefaultOrganizationSettings(),
+            [SALES_TAXES_SETTINGS_KEY]: section,
+          } as any,
+        },
+        update: {
+          settings: { ...current, [SALES_TAXES_SETTINGS_KEY]: section },
+          updated_at: new Date(),
+        },
+      });
     }
-    return { fiscal_data, municipality_code };
   }
 }

@@ -22,9 +22,11 @@ describe('DefaultTaxesSeederService (FQ5 · RQ5.9)', () => {
       store_settings: {
         findUnique: jest.fn().mockResolvedValue({
           settings: {
+            general: { name: 'Tienda' },
             fiscal_data: { tax_responsibilities: opts.responsibilities ?? [] },
           },
         }),
+        upsert: jest.fn().mockResolvedValue({}),
       },
       organization_settings: { findUnique: jest.fn().mockResolvedValue(null) },
       addresses: {
@@ -106,6 +108,42 @@ describe('DefaultTaxesSeederService (FQ5 · RQ5.9)', () => {
     // Sin responsabilidades declaradas no se crea IVA, INC ni ICA.
     expect(created).toEqual([]);
     expect(result.categories_processed).toBe(0);
+  });
+
+  describe('H1 (impuestos-venta): entidad sin impuestos de venta aplicables', () => {
+    it('O-49 sin INC y sin tarifa ICA: 0 categorías y deja la marca «sin impuestos de venta» sin pisar otras claves', async () => {
+      setup({ responsibilities: ['O-49'], municipality: '05001', icaRate: null });
+      const result = await run();
+
+      expect(created).toEqual([]);
+      expect(result.categories_processed).toBe(0);
+      expect(prisma.store_settings.upsert).toHaveBeenCalledTimes(1);
+      const arg = prisma.store_settings.upsert.mock.calls[0][0];
+      expect(arg.where).toEqual({ store_id: 1 });
+      expect(arg.update.settings).toMatchObject({
+        general: { name: 'Tienda' },
+        fiscal_data: { tax_responsibilities: ['O-49'] },
+        sales_taxes: {
+          no_sales_taxes_confirmed_at: expect.any(String),
+          skipped: ['IVA 19%', 'IVA 5%', 'IVA 0%', 'Impoconsumo 8%', 'ICA'],
+        },
+      });
+      expect(
+        Number.isNaN(Date.parse(arg.update.settings.sales_taxes.no_sales_taxes_confirmed_at)),
+      ).toBe(false);
+    });
+
+    it('con plantillas aplicables no escribe la marca', async () => {
+      setup({ responsibilities: ['O-48'], municipality: '05001' });
+      await run();
+      expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
+    });
+
+    it('sin responsabilidades declaradas (indeterminado) no escribe la marca', async () => {
+      setup({ responsibilities: [], municipality: null });
+      await run();
+      expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
+    });
   });
 
   describe('A4 (impuestos-venta): sin retención como impuesto de venta', () => {
