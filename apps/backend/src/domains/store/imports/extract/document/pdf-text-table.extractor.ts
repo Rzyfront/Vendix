@@ -25,6 +25,7 @@ import type {
 import { readWholeSource, throwIfAborted } from '../tabular/byte-source';
 import {
   IMPORT_EXTRACT_CHUNK_ROWS,
+  ImportExtractError,
   ImportRowLimitError,
 } from '../tabular/tabular-limits';
 import type { TabularExtractorDeps } from '../tabular/tabular-extract.types';
@@ -217,7 +218,13 @@ const DATE_VALUE =
   /^(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[-\s](?:de\s+)?[a-záéíóú]{3,10}\.?[-\s](?:de\s+)?\d{2,4})(?![\p{N}])/iu;
 const MONEY_VALUE =
   /^(?:(?:COP|\$|USD)\s?)?-?\$?\s?\d{1,3}(?:([.,\s])\d{3}(?:\1\d{3})*|\d*)(?:[.,]\d{1,2})?(?![\p{N}])(?:\s?(?:COP|USD))?/iu;
-const NIT_VALUE = /^\d(?:[\d.\s]{4,14})\d(?:\s?-\s?\d)?(?![\p{N}])/u;
+/**
+ * A NIT: digits grouped by 3 with one separator («900.123.456», «900 123 456»)
+ * or plain digits, then an optional check digit. A loose number after a space
+ * («NIT 900123456 12») is not part of it.
+ */
+const NIT_VALUE =
+  /^(?:\d{1,3}(?:([.\s])\d{3})(?:\1\d{3})*|\d{6,15})(?:\s?-\s?\d)?(?![\p{N}])/u;
 /**
  * An invoice number: one token with a digit («FE-10234», «4567»), optionally
  * after an uppercase prefix separated by a space («FE 10234», «SETP 990000001»).
@@ -431,6 +438,7 @@ export class DocumentHeaderDetector {
             rule,
             texts,
             segIndex,
+            m.index,
             m.index + m[0].length,
           );
           if (value != null)
@@ -466,15 +474,22 @@ export class DocumentHeaderDetector {
       .map(({ rule, label, value }) => ({ rule, label, value }));
   }
 
-  /** Value of a label ending at `end` of cell `segIndex`, or null. */
+  /** Value of a label spanning `start`..`end` of cell `segIndex`, or null. */
   private static valueAfter(
     rule: HeaderKeyRule,
     texts: readonly string[],
     segIndex: number,
+    start: number,
     end: number,
   ): string | null {
     const text = texts[segIndex];
     const rest = text.slice(end, nextPairStart(text, end));
+    // «Total» inside other words of its cell is an item name («Limpiador
+    // Total 12.500», «Kit Total │ 1.250»), not the invoice total: there the
+    // pair needs an explicit `:` / `#` and never takes the next cell.
+    const insideText =
+      rule.key === 'total' && !/^[\s\p{P}]*$/u.test(text.slice(0, start));
+    if (insideText && !/^\s*[:#]/u.test(rest)) return null;
     // Free text (supplier) inside the cell needs an explicit `:` («El
     // proveedor se obliga…» is prose, «Proveedor: X» a pair).
     if (rule.value || /^\s*[:#]/u.test(rest)) {
@@ -560,20 +575,22 @@ export class DocumentHeaderDetector {
 }
 
 /**
- * `document_header` pairs as the run view fields (§3.5 `ImportDocumentHeaderField`).
- * The view contract has no `row_ref`, so this projection drops it: whoever
- * persists `import_tables.document_header` stores the full `DocumentHeaderPair`
- * (§7.2 `{ key, value, row_ref }`), never this projection.
+ * `document_header` pairs as the run view fields (§3.5 `ImportDocumentHeaderField`),
+ * keeping each pair's `row_ref` (§7.2 `{ key, value, row_ref }`) as an extra
+ * member so the viewer can highlight the source line; it stays assignable to
+ * the view contract. `row_ref` uses the same `<source>:p<n>:f<line>` format as
+ * the table `row_refs`: on a `raw` page it names the row Revisar may drop.
  */
 export function documentHeaderFields(
   pairs: readonly DocumentHeaderPair[],
-): ImportDocumentHeaderField[] {
+): (ImportDocumentHeaderField & { row_ref: string })[] {
   return pairs.map((p) => ({
     key: p.key,
     label: p.label,
     value: p.value,
     extracted_by: p.extracted_by,
     required: false,
+    row_ref: p.row_ref,
   }));
 }
 
@@ -1116,7 +1133,11 @@ export class PdfTextTableExtractor implements Extractor {
     return src.format === 'pdf_text' || src.format === 'pdf_scan';
   }
 
-  /** The whole extraction in memory (tables included). */
+  /**
+   * The whole extraction in memory (tables included): for specs and short
+   * previews only. The analysis lane must use `extract()`, which streams the
+   * tables chunk by chunk (a 500-page PDF must not sit in memory).
+   */
   async analyze(
     input: ExtractorInput,
     ctx: PdfTextExtractorContext,
@@ -1169,6 +1190,13 @@ export class PdfTextTableExtractor implements Extractor {
     ctx: PdfTextExtractorContext,
   ): AsyncGenerator<PdfTextTable> {
     throwIfAborted(ctx.signal);
+    // `readWholeSource` returns a given buffer as is: check the PDF cap here
+    // too, before pdf.js opens it.
+    if (input.buffer && input.buffer.length > IMPORT_PDF_MAX_BYTES)
+      throw new ImportExtractError(
+        'file_too_large',
+        'El archivo es más grande de lo permitido para su tipo. Divídelo en archivos más pequeños.',
+      );
     const buffer = await readWholeSource(
       input,
       this.deps,

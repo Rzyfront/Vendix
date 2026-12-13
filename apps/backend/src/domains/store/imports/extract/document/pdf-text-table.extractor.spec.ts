@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DocumentPagesService } from '@common/ai-ingest/documents/document-pages.service';
+import { IMPORT_PDF_MAX_BYTES } from '../../contracts/import-decisions';
 import type { ExtractorInput } from '../../contracts/import-target-handler.types';
 import type { RawTableChunk } from '../../contracts/imports-contract';
 import {
@@ -605,6 +606,10 @@ describe('PdfTextTableExtractor · five PDF fixtures (exact table, no AI)', () =
     );
     expect(filled(table.rows)).toEqual(filled(doc.pages[0].tables[0].rows));
     expect(table.row_refs[0]).toBe('7:p1:f1');
+    // Each header pair names its raw row, so Revisar can drop it from the items.
+    expect(result.document_header.length).toBeGreaterThan(0);
+    for (const pair of result.document_header)
+      expect(table.row_refs).toContain(pair.row_ref);
     expect(calls).not.toContain('renderPdfPages');
     expect(calls).not.toContain('prepareForAi');
     expect(result.ai_usage).toEqual({
@@ -881,8 +886,44 @@ describe('DocumentHeaderDetector (clave: valor)', () => {
         value: '10.000',
         extracted_by: 'pdf_text',
         required: false,
+        row_ref: '0:p1:f1',
       },
     ]);
+  });
+
+  it('a NIT keeps its 3-digit groups and check digit, never a loose number after a space', () => {
+    const nit = (line: string) =>
+      header({
+        document_header: detectDocumentHeader([line]),
+      } as PdfTextExtraction).nit;
+    expect(nit('NIT 900123456 12')).toBe('900123456');
+    expect(nit('NIT 900.123.456 12')).toBe('900.123.456');
+    expect(nit('NIT: 900 123 456-7')).toBe('900 123 456-7');
+    expect(nit('NIT 900123456-7')).toBe('900123456-7');
+    expect(nit('NIT: 12.345.678 - 9')).toBe('12.345.678 - 9');
+  });
+
+  it('item descriptions with «Total», «Fecha» or «NIT» are not header pairs', () => {
+    const items = [
+      '1\tLimpiador Total Pro\t2\t1.250',
+      '2\tKit Total\t1.250\t2',
+      '3\tAmbientador Total 12.500\t1',
+      '4\tCalendario Fecha 2027\t1\t9.000',
+      '5\tCertificado NIT empresa\t1\t5.000',
+    ];
+    expect(
+      header({
+        document_header: detectDocumentHeader(items),
+      } as PdfTextExtraction),
+    ).toEqual({});
+    expect(
+      header({
+        document_header: detectDocumentHeader([
+          'Total a pagar: $ 26.250',
+          ...items,
+        ]),
+      } as PdfTextExtraction),
+    ).toEqual({ total: '$ 26.250' });
   });
 
   it('DocumentHeaderDetector keeps the page in the row_ref', () => {
@@ -1253,6 +1294,31 @@ describe('PdfTextTableExtractor · Extractor contract', () => {
       name: 'ImportRowLimitError',
       code: 'IMPORT_RUN_ROW_LIMIT',
     });
+  });
+
+  it('rejects a given buffer above the PDF cap before pdf.js opens it', async () => {
+    const calls: string[] = [];
+    const reader = {
+      openPdf: async () => {
+        calls.push('openPdf');
+        return { page_count: 0, close: async () => undefined };
+      },
+      readPdfTextItems: async () => ({ pages: [] }),
+    } as unknown as PdfTextReader;
+    await expect(
+      new PdfTextTableExtractor(reader).analyze(
+        {
+          source_id: 3,
+          file_name: 'big.pdf',
+          mime: 'application/pdf',
+          format: 'pdf_text',
+          size_bytes: IMPORT_PDF_MAX_BYTES + 1,
+          buffer: Buffer.allocUnsafe(IMPORT_PDF_MAX_BYTES + 1),
+        },
+        ctx,
+      ),
+    ).rejects.toMatchObject({ reason: 'file_too_large' });
+    expect(calls).toEqual([]);
   });
 
   it('honours cancellation before reading', async () => {
