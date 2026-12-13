@@ -5612,12 +5612,19 @@ export class AutoEntryService {
   }
 
   /**
-   * Línea de GASTO de nómina sensible al centro de costo: resuelve primero
-   * `${base_key}.${cost_center}` y, si no está configurada, cae a `${base_key}`.
-   * Esto respeta el centro de costo del empleado (admin→51xx, ventas→52xx,
-   * operativo→72xx) y además sortea overrides obsoletos en BD sobre la clave
-   * base (el seed de mappings es CREATE-ONLY): la clave con sufijo de centro de
-   * costo es nueva, así que su valor viene del default de código correcto.
+   * Payroll EXPENSE line by cost center (admin→51xx, sales→52xx,
+   * operational→72xx). Every `${base_key}.${cost_center}` variant has a system
+   * default, so the choice is made on configured ROWS (store or organization,
+   * the scope the resolver uses). A row the merchant chose (origin `user`)
+   * beats a system proposal row (the published wizard saved one per key):
+   *  1. the variant has a merchant row → the variant;
+   *  2. the base key has a merchant row → the base (the merchant edited
+   *     «Gastos de Personal» in Mapeos or in the wizard);
+   *  3. the variant has a system row → the variant; then the base's;
+   *  4. otherwise → the variant default (or the base default if the variant
+   *     key does not exist).
+   * The chosen key still goes through `resolveAccountLine`, so the meaning
+   * decision in `createAutoEntry` validates it like any other mapping line.
    */
   private async resolvePayrollCostCenterLine(
     org_id: number,
@@ -5630,19 +5637,26 @@ export class AutoEntryService {
     third_party?: AutoEntryThirdParty,
   ): Promise<AutoEntryLine | null> {
     const cc = cost_center || 'administrative';
-    const cc_line = await this.resolveAccountLine(
-      org_id,
-      `${base_key}.${cc}`,
-      description,
-      debit_amount,
-      credit_amount,
-      store_id,
-      third_party,
-    );
-    if (cc_line) return cc_line;
+    const variant_key = `${base_key}.${cc}`;
+    const [variant, base] = await Promise.all([
+      this.account_mapping_service.resolveForPosting(
+        org_id,
+        variant_key,
+        store_id,
+      ),
+      this.account_mapping_service.resolveForPosting(org_id, base_key, store_id),
+    ]);
+    const has_row = (m: typeof variant) => !!m && m.source !== 'default';
+    const chosen = (m: typeof variant) => has_row(m) && m?.origin === 'user';
+    let key: string;
+    if (chosen(variant)) key = variant_key;
+    else if (chosen(base)) key = base_key;
+    else if (has_row(variant)) key = variant_key;
+    else if (has_row(base)) key = base_key;
+    else key = variant ? variant_key : base_key;
     return this.resolveAccountLine(
       org_id,
-      base_key,
+      key,
       description,
       debit_amount,
       credit_amount,

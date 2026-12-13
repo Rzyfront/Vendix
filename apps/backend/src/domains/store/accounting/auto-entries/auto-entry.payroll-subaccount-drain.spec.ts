@@ -54,9 +54,16 @@ describe('AutoEntryService · nómina cuadra por subcuenta entre causación y pa
         },
       }),
     };
+    // Cost-center expense lines pick their key from the configured rows; an
+    // override here counts as a merchant row.
+    const resolveForPosting = jest.fn(async (_org: number, key: string) => {
+      const code = overrides[key] ?? DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
+      if (!code) return null;
+      return { account_code: code, source: overrides[key] ? 'store' : 'default' };
+    });
     const service = new AutoEntryService(
       prisma,
-      {} as any,
+      { resolveForPosting } as any,
       {} as any,
       {} as any,
       { recordFailure: jest.fn() } as any,
