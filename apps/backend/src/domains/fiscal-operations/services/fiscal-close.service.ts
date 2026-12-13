@@ -721,6 +721,8 @@ export class FiscalCloseService {
             reason: dto.reason,
             source,
             accountingEntityId: session.accounting_entity_id,
+            // r2 H1: every year of the session range, not only the last.
+            periodStart: session.period_start,
             periodEnd: session.period_end,
             tx,
           });

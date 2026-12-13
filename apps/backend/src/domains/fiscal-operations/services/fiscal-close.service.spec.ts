@@ -698,7 +698,24 @@ describe('FiscalCloseService · C1 (un solo cierre)', () => {
         reason: REASON,
         source: 'fiscal_close',
         accountingEntityId: 77,
+        periodStart: session.period_start,
         periodEnd: session.period_end,
+      }),
+    );
+  });
+
+  it('r2 H1: a session without a closed month checks every year of its range', async () => {
+    const crossYear = {
+      ...session,
+      period_start: new Date('2026-12-01T00:00:00.000Z'),
+      period_end: new Date('2027-01-31T00:00:00.000Z'),
+    };
+    const { service, lifecycle } = build(crossYear, []);
+    await service.reopen([context], 10, { reason: REASON } as any);
+    expect(lifecycle.assertCanReopen).toHaveBeenCalledWith(
+      expect.objectContaining({
+        periodStart: crossYear.period_start,
+        periodEnd: crossYear.period_end,
       }),
     );
   });

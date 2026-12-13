@@ -21,6 +21,11 @@ interface LifecycleOptions {
   actorUserId?: number | null;
   /** Tienda del evento; por defecto la del contexto de la petición. */
   storeId?: number | null;
+  /**
+   * r2 H13 — defense in depth: when the caller already resolved the
+   * accounting entity, the period is read only within it.
+   */
+  accountingEntityId?: number | null;
 }
 
 const PERIOD_INCLUDE = {
@@ -86,8 +91,23 @@ function yearLockedError(year: number) {
   );
 }
 
+/**
+ * r2 H1 — takes the entity+year lock for EVERY year of [start, end], in
+ * ascending order (same order everywhere, so two ranges never deadlock).
+ */
+async function lockRangeYears(
+  tx: Prisma.TransactionClient,
+  accountingEntityId: number,
+  start: Date,
+  end: Date,
+): Promise<void> {
+  for (const year of yearsOfRange(start, end)) {
+    await lockFiscalYear(tx, accountingEntityId, year);
+  }
+}
+
 /** Años calendario (UTC) que toca el rango [start, end]. */
-function yearsOfRange(start: Date, end: Date): number[] {
+export function yearsOfRange(start: Date, end: Date): number[] {
   const years: number[] = [];
   for (let y = start.getUTCFullYear(); y <= end.getUTCFullYear(); y++) {
     years.push(y);
@@ -192,6 +212,23 @@ export class FiscalPeriodLifecycleService {
   }
 
   /**
+   * r2 H1 — does any year of [start, end] have a closed annual close? A
+   * period that crosses the year is locked when ANY of its years is.
+   */
+  async isRangeLocked(
+    accountingEntityId: number | null | undefined,
+    start: Date,
+    end: Date,
+    tx?: Prisma.TransactionClient,
+  ): Promise<boolean> {
+    const client = tx ?? this.prisma;
+    return (
+      (await findLockedYear(client, accountingEntityId, yearsOfRange(start, end))) !==
+      null
+    );
+  }
+
+  /**
    * C1 (Parte C, r1 H2/H3) — crear, editar fechas o borrar un período exige
    * que ningún año del rango tenga cierre anual.
    */
@@ -235,13 +272,16 @@ export class FiscalPeriodLifecycleService {
     reason: string | null | undefined;
     source: FiscalPeriodLifecycleSource;
     accountingEntityId: number | null | undefined;
+    /** r2 H1 — start of the range; when given, every year is checked. */
+    periodStart?: Date | null;
     periodEnd: Date;
     tx?: Prisma.TransactionClient;
   }): Promise<void> {
     this.assertAdminAndReason(params.source, params.reason);
-    await this.assertYearOpen(
+    await this.assertRangeYearsOpen(
       params.accountingEntityId,
-      params.periodEnd.getUTCFullYear(),
+      params.periodStart ?? params.periodEnd,
+      params.periodEnd,
       params.tx,
     );
   }
@@ -260,33 +300,55 @@ export class FiscalPeriodLifecycleService {
     }
   }
 
-  private async assertYearOpen(
-    accountingEntityId: number | null | undefined,
-    year: number,
-    tx?: Prisma.TransactionClient,
+  /**
+   * r2 H13 — defense in depth: reads the period within the tenant. Filters
+   * by the entity the caller resolved and by the organization of the request
+   * context. The super admin (platform guard) is not bound to its own
+   * organization, and a context-less call (job) keeps the caller's scoping.
+   */
+  private findScopedPeriod(
+    tx: Prisma.TransactionClient,
+    periodId: number,
+    options: LifecycleOptions,
   ) {
-    if (await this.isYearLocked(accountingEntityId, year, tx)) {
-      throw yearLockedError(year);
+    const where: Prisma.fiscal_periodsWhereInput = { id: periodId };
+    if (options.accountingEntityId) {
+      where.accounting_entity_id = options.accountingEntityId;
     }
+    const organizationId = RequestContextService.getOrganizationId();
+    if (
+      organizationId &&
+      options.source !== 'superadmin' &&
+      !RequestContextService.isSuperAdmin()
+    ) {
+      where.organization_id = organizationId;
+    }
+    return tx.fiscal_periods.findFirst({ where });
   }
 
   async closePeriod(periodId: number, options: LifecycleOptions) {
     return this.run(options.tx, async (tx) => {
-      const period = await tx.fiscal_periods.findUnique({
-        where: { id: periodId },
-      });
+      const period = await this.findScopedPeriod(tx, periodId, options);
       if (!period) throw new VendixHttpException(ErrorCodes.ACC_FIND_003);
       if (period.status !== 'open' && period.status !== 'closing') {
         throw new VendixHttpException(ErrorCodes.FISCAL_PERIOD_NOT_OPEN);
       }
-      // r1 H17: serializa con el cierre anual de la misma entidad y año.
+      // r1 H17 + r2 H1: serializes with the annual close of EVERY year of
+      // the range, then refuses to touch a range with a closed year.
       if (period.accounting_entity_id) {
-        await lockFiscalYear(
+        await lockRangeYears(
           tx,
           period.accounting_entity_id,
-          period.end_date.getUTCFullYear(),
+          period.start_date,
+          period.end_date,
         );
       }
+      await this.assertRangeYearsOpen(
+        period.accounting_entity_id,
+        period.start_date,
+        period.end_date,
+        tx,
+      );
 
       const drafts = await tx.accounting_entries.count({
         where: { fiscal_period_id: periodId, status: 'draft' },
@@ -342,23 +404,29 @@ export class FiscalPeriodLifecycleService {
     return this.run(options.tx, async (tx) => {
       // Admin y motivo se validan antes de leer nada del período.
       this.assertAdminAndReason(options.source, options.reason);
-      const period = await tx.fiscal_periods.findUnique({
-        where: { id: periodId },
-      });
+      const period = await this.findScopedPeriod(tx, periodId, options);
       if (!period) throw new VendixHttpException(ErrorCodes.ACC_FIND_003);
-
-      // r1 H17: bloqueo por entidad y año ANTES de mirar si el año está
-      // cerrado, para no reabrir mientras un cierre anual concurrente avanza.
-      if (period.accounting_entity_id) {
-        await lockFiscalYear(
-          tx,
-          period.accounting_entity_id,
-          period.end_date.getUTCFullYear(),
+      // r2 H13: without an accounting entity the reopening could neither be
+      // checked against the annual close nor audited (mandatory column).
+      if (!period.accounting_entity_id) {
+        throw new VendixHttpException(
+          ErrorCodes.MISSING_ACCOUNTING_ENTITY,
+          'El período no tiene entidad fiscal: no se puede reabrir sin auditoría',
         );
       }
-      await this.assertYearOpen(
+
+      // r1 H17 + r2 H1: lock EVERY year of the range BEFORE checking whether
+      // any is closed, so no reopening races a concurrent annual close.
+      await lockRangeYears(
+        tx,
         period.accounting_entity_id,
-        period.end_date.getUTCFullYear(),
+        period.start_date,
+        period.end_date,
+      );
+      await this.assertRangeYearsOpen(
+        period.accounting_entity_id,
+        period.start_date,
+        period.end_date,
         tx,
       );
       if (period.status !== 'closed') {

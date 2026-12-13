@@ -8,6 +8,7 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import {
   FiscalPeriodLifecycleService,
   FiscalPeriodLifecycleSource,
+  yearsOfRange,
 } from './fiscal-period-lifecycle.service';
 import { UnpostedDocumentsService } from '../reports/unposted-documents.service';
 import { PreflightCheck, PreflightResult } from './close-preflight';
@@ -50,10 +51,13 @@ export class FiscalPeriodsService {
       },
     });
     // C1 (Parte C) — aditivo: el año del mes ya tiene cierre anual.
+    // r2 H1: a period crossing the year is locked when ANY of its years is.
     const lockedYears = await this.lockedYears(accountingEntity.id);
     return periods.map((period) => ({
       ...period,
-      year_locked: lockedYears.has(period.end_date.getUTCFullYear()),
+      year_locked: yearsOfRange(period.start_date, period.end_date).some(
+        (year) => lockedYears.has(year),
+      ),
     }));
   }
 
@@ -94,9 +98,10 @@ export class FiscalPeriodsService {
 
     return {
       ...period,
-      year_locked: await this.lifecycle.isYearLocked(
+      year_locked: await this.lifecycle.isRangeLocked(
         accountingEntity.id,
-        period.end_date.getUTCFullYear(),
+        period.start_date,
+        period.end_date,
       ),
     };
   }
@@ -353,10 +358,11 @@ export class FiscalPeriodsService {
    * cierre (`FiscalPeriodLifecycleService.closePeriod`).
    */
   async close(id: number, source: FiscalPeriodLifecycleSource = 'accounting') {
-    await this.findOne(id);
+    const period = await this.findOne(id);
     return this.lifecycle.closePeriod(id, {
       source,
       actorUserId: this.getContext().user_id,
+      accountingEntityId: period.accounting_entity_id,
     });
   }
 
@@ -366,11 +372,12 @@ export class FiscalPeriodsService {
     reason: string,
     source: FiscalPeriodLifecycleSource = 'accounting',
   ) {
-    await this.findOne(id);
+    const period = await this.findOne(id);
     return this.lifecycle.reopenPeriod(id, {
       source,
       reason,
       actorUserId: this.getContext().user_id,
+      accountingEntityId: period.accounting_entity_id,
     });
   }
 

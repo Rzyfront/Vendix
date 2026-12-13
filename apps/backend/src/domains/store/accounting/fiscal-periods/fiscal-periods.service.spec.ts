@@ -42,7 +42,7 @@ describe('FiscalPeriodsService.closePreflight · FQ6', () => {
         message: 'x',
       }),
     };
-    return { prisma, unposted, service: new FiscalPeriodsService(prisma, scope, { isYearLocked: jest.fn().mockResolvedValue(false) } as any, unposted) };
+    return { prisma, unposted, service: new FiscalPeriodsService(prisma, scope, { isYearLocked: jest.fn().mockResolvedValue(false), isRangeLocked: jest.fn().mockResolvedValue(false) } as any, unposted) };
   };
 
   it('drafts block and the other findings are warnings', async () => {
@@ -115,6 +115,7 @@ describe('FiscalPeriodsService · C1 (cierre y reapertura por el ciclo de vida)'
     name: 'Octubre 2026',
     status: 'open',
     accounting_entity_id: 77,
+    start_date: new Date('2026-10-01T00:00:00.000Z'),
     end_date: new Date('2026-10-31T00:00:00.000Z'),
   };
 
@@ -124,7 +125,19 @@ describe('FiscalPeriodsService · C1 (cierre y reapertura por el ciclo de vida)'
         findFirst: jest.fn().mockResolvedValue(row),
         findMany: jest.fn().mockResolvedValue([
           row,
-          { ...row, id: 7, end_date: new Date('2025-12-31T00:00:00.000Z') },
+          {
+            ...row,
+            id: 7,
+            start_date: new Date('2025-12-01T00:00:00.000Z'),
+            end_date: new Date('2025-12-31T00:00:00.000Z'),
+          },
+          // r2 H1: a manual period crossing into 2026 while 2025 is closed.
+          {
+            ...row,
+            id: 8,
+            start_date: new Date('2025-12-15T00:00:00.000Z'),
+            end_date: new Date('2026-01-15T00:00:00.000Z'),
+          },
         ]),
       },
       fiscal_close_sessions: {
@@ -138,6 +151,7 @@ describe('FiscalPeriodsService · C1 (cierre y reapertura por el ciclo de vida)'
       closePeriod: jest.fn().mockResolvedValue({ id: 6, status: 'closed' }),
       reopenPeriod: jest.fn().mockResolvedValue({ id: 6, status: 'open' }),
       isYearLocked: jest.fn().mockResolvedValue(lockedYear),
+      isRangeLocked: jest.fn().mockResolvedValue(lockedYear),
     };
     return { lifecycle, service: new FiscalPeriodsService(prisma, scope, lifecycle) };
   };
@@ -149,6 +163,7 @@ describe('FiscalPeriodsService · C1 (cierre y reapertura por el ciclo de vida)'
     expect(lifecycle.closePeriod).toHaveBeenCalledWith(6, {
       source: 'accounting',
       actorUserId: 9,
+      accountingEntityId: 77,
     });
   });
 
@@ -161,6 +176,7 @@ describe('FiscalPeriodsService · C1 (cierre y reapertura por el ciclo de vida)'
       source: 'accounting',
       reason: 'Ajuste de una factura que llegó tarde',
       actorUserId: 9,
+      accountingEntityId: 77,
     });
   });
 
@@ -170,8 +186,16 @@ describe('FiscalPeriodsService · C1 (cierre y reapertura por el ciclo de vida)'
     expect(result.map((p) => [p.id, p.year_locked])).toEqual([
       [6, false],
       [7, true],
+      [8, true],
     ]);
     expect(result[0].name).toBe('Octubre 2026');
+  });
+
+  it('findOne computes year_locked over the whole range (r2 H1)', async () => {
+    const { service, lifecycle } = build(true);
+    const result: any = await RequestContextService.run(ctx, () => service.findOne(6));
+    expect(result.year_locked).toBe(true);
+    expect(lifecycle.isRangeLocked).toHaveBeenCalledWith(77, row.start_date, row.end_date);
   });
 });
 

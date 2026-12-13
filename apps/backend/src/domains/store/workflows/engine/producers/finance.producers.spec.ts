@@ -242,6 +242,7 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
     const closed = {
       id: 6,
       name: '2026-10',
+      start_date: new Date('2026-10-01T00:00:00Z'),
       end_date: new Date('2026-10-31T00:00:00Z'),
     };
     // C1 (Parte C): el cierre pasa por el único ciclo de vida
@@ -249,12 +250,14 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
     const build = () => {
       const tx = {
         fiscal_periods: {
-          findUnique: jest.fn().mockResolvedValue({
+          // r2 H13: the lifecycle reads the period with a tenant filter.
+          findFirst: jest.fn().mockResolvedValue({
             id: 6,
             status: 'open',
             organization_id: 1,
             accounting_entity_id: 1,
-            // C1 r1 H17: el cierre toma el bloqueo del año de `end_date`.
+            // r2 H1: the close locks every year of start_date..end_date.
+            start_date: closed.start_date,
             end_date: closed.end_date,
           }),
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -276,6 +279,8 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
           findFirst: jest.fn().mockResolvedValue({
             id: 6,
             status: 'open',
+            accounting_entity_id: 1,
+            start_date: closed.start_date,
             end_date: closed.end_date,
           }),
         },

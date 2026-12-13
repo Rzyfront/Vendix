@@ -29,6 +29,7 @@ describe('FiscalPeriodLifecycleService · C1', () => {
     accounting_entity_id: 77,
     name: '2026-10',
     status: 'open',
+    start_date: new Date('2026-10-01T00:00:00.000Z'),
     end_date: new Date('2026-10-31T00:00:00.000Z'),
   };
   const REASON = 'Ajuste de una factura que llegó tarde';
@@ -44,7 +45,11 @@ describe('FiscalPeriodLifecycleService · C1', () => {
       $executeRaw: jest.fn().mockResolvedValue(1),
       fiscal_periods: {
         findUnique: jest.fn().mockResolvedValue(row),
-        findFirst: jest.fn().mockResolvedValue(null),
+        // r2 H13: the lifecycle reads the period by id with findFirst (tenant
+        // filter); the month creator looks up by coverage/name (no id).
+        findFirst: jest.fn(async ({ where }: any) =>
+          where?.id !== undefined ? row : null,
+        ),
         create: jest.fn(async ({ data }: any) => ({
           id: 40,
           status: data.status,
@@ -306,6 +311,171 @@ describe('FiscalPeriodLifecycleService · C1', () => {
           service.reopenPeriod(6, { source: 'accounting', reason: REASON }),
         ),
       ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
+      expect(tx.fiscal_operation_events.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('cross-year period (r2 H1)', () => {
+    // A manual period from 1-Dec-2026 to 31-Jan-2027; 2026 is annually closed.
+    const crossYear = {
+      ...period,
+      name: 'Dic 2026 - Ene 2027',
+      start_date: new Date('2026-12-01T00:00:00.000Z'),
+      end_date: new Date('2027-01-31T23:59:59.999Z'),
+    };
+    const locked2026 = (tx: any) =>
+      tx.fiscal_close_sessions.findFirst.mockImplementation(async ({ where }: any) => {
+        const years: number[] =
+          typeof where.period_year === 'number' ? [where.period_year] : where.period_year.in;
+        return years.includes(2026) ? { id: 1, period_year: 2026 } : null;
+      });
+
+    it('reopen rejects with FISCAL_PERIOD_YEAR_LOCKED when the start year is closed', async () => {
+      const { service, tx } = build({ period: { ...crossYear, status: 'closed' } });
+      locked2026(tx);
+      const error: any = await run(admin, () =>
+        service.reopenPeriod(6, { source: 'accounting', reason: REASON }),
+      ).catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('FISCAL_PERIOD_YEAR_LOCKED');
+      expect(JSON.stringify(error.getResponse())).toContain('2026');
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+      expect(tx.fiscal_operation_events.create).not.toHaveBeenCalled();
+    });
+
+    it('close rejects with FISCAL_PERIOD_YEAR_LOCKED when the start year is closed', async () => {
+      const { service, tx } = build({ period: crossYear });
+      locked2026(tx);
+      const error: any = await run(manager, () =>
+        service.closePeriod(6, { source: 'accounting' }),
+      ).catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('FISCAL_PERIOD_YEAR_LOCKED');
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it('reopen locks both years (ascending) before checking them', async () => {
+      const { service, tx } = build({ period: { ...crossYear, status: 'closed' } });
+      await run(admin, () =>
+        service.reopenPeriod(6, { source: 'accounting', reason: REASON }),
+      );
+      expect(lockSql(tx)).toEqual([
+        { sql: LOCK_SQL, values: [77, 2026] },
+        { sql: LOCK_SQL, values: [77, 2027] },
+      ]);
+      expect(tx.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(
+        tx.fiscal_close_sessions.findFirst.mock.invocationCallOrder[0],
+      );
+      expect(tx.fiscal_close_sessions.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ period_year: { in: [2026, 2027] } }),
+        }),
+      );
+    });
+
+    it('close locks both years before checking them', async () => {
+      const { service, tx } = build({ period: crossYear });
+      await run(manager, () => service.closePeriod(6, { source: 'accounting' }));
+      expect(lockSql(tx)).toEqual([
+        { sql: LOCK_SQL, values: [77, 2026] },
+        { sql: LOCK_SQL, values: [77, 2027] },
+      ]);
+      expect(tx.fiscal_close_sessions.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ period_year: { in: [2026, 2027] } }),
+        }),
+      );
+    });
+
+    it('assertCanReopen checks every year when the start of the range is given', async () => {
+      const { service, tx } = build();
+      locked2026(tx);
+      await expect(
+        run(admin, () =>
+          service.assertCanReopen({
+            reason: REASON,
+            source: 'fiscal_close',
+            accountingEntityId: 77,
+            periodStart: crossYear.start_date,
+            periodEnd: crossYear.end_date,
+          }),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'FISCAL_PERIOD_YEAR_LOCKED' });
+    });
+
+    it('isRangeLocked is true when any year of the range is closed', async () => {
+      const { service, tx } = build();
+      locked2026(tx);
+      expect(await service.isRangeLocked(77, crossYear.start_date, crossYear.end_date)).toBe(true);
+      expect(await service.isRangeLocked(null, crossYear.start_date, crossYear.end_date)).toBe(false);
+    });
+  });
+
+  describe('tenant scoping (r2 H13)', () => {
+    const closedPeriod = { ...period, status: 'closed' };
+
+    it('close reads the period with the tenant filter (entity + context organization)', async () => {
+      const { service, tx } = build();
+      await run(manager, () =>
+        service.closePeriod(6, { source: 'accounting', accountingEntityId: 77 }),
+      );
+      expect(tx.fiscal_periods.findUnique).not.toHaveBeenCalled();
+      expect(tx.fiscal_periods.findFirst).toHaveBeenCalledWith({
+        where: { id: 6, accounting_entity_id: 77, organization_id: 1 },
+      });
+    });
+
+    it('reopen reads the period with the tenant filter', async () => {
+      const { service, tx } = build({ period: closedPeriod });
+      await run(admin, () =>
+        service.reopenPeriod(6, {
+          source: 'accounting',
+          reason: REASON,
+          accountingEntityId: 77,
+        }),
+      );
+      expect(tx.fiscal_periods.findUnique).not.toHaveBeenCalled();
+      expect(tx.fiscal_periods.findFirst).toHaveBeenCalledWith({
+        where: { id: 6, accounting_entity_id: 77, organization_id: 1 },
+      });
+    });
+
+    it('a period of another tenant is not found -> ACC_FIND_003', async () => {
+      const { service, tx } = build();
+      tx.fiscal_periods.findFirst.mockResolvedValue(null);
+      expect(
+        await code(run(manager, () => service.closePeriod(6, { source: 'accounting' }))),
+      ).toBe('ACC_FIND_003');
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('the superadmin door does not filter by the context organization', async () => {
+      const { service, tx } = build({ period: closedPeriod });
+      await run(manager, () =>
+        service.reopenPeriod(6, { source: 'superadmin', reason: REASON }),
+      );
+      expect(tx.fiscal_periods.findFirst).toHaveBeenCalledWith({ where: { id: 6 } });
+    });
+
+    it('a super admin context does not filter by its own organization', async () => {
+      const { service, tx } = build();
+      await run({ ...manager, is_super_admin: true }, () =>
+        service.closePeriod(6, { source: 'fiscal_close' }),
+      );
+      expect(tx.fiscal_periods.findFirst).toHaveBeenCalledWith({ where: { id: 6 } });
+    });
+
+    it('reopen without an accounting entity throws instead of skipping the audit', async () => {
+      const { service, tx } = build({
+        period: { ...closedPeriod, accounting_entity_id: null },
+      });
+      const error: any = await run(admin, () =>
+        service.reopenPeriod(6, { source: 'accounting', reason: REASON }),
+      ).catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('MISSING_ACCOUNTING_ENTITY');
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
       expect(tx.fiscal_operation_events.create).not.toHaveBeenCalled();
     });
   });
