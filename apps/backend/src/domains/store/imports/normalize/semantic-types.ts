@@ -328,18 +328,6 @@ const NUMERIC_TYPES = new Set<ImportSemanticType>([
   'number',
   'integer',
 ]);
-/** Columns whose single dictionary words are not names (§3.4 «Rosa» as a color). */
-const NON_PERSON_WORD_TYPES = new Set<ImportSemanticType>([
-  'product_name',
-  'category',
-  'brand',
-  'color',
-  'size',
-  'unit',
-  'city',
-  'sku',
-]);
-
 /** Voucher reference («FV-1», «NC 003», «RC-12»): letters, separator, number. */
 function isVoucherText(text: string): boolean {
   return /^[a-z]{1,4}\s*[-\s]\s*\d{1,10}$/i.test(text);
@@ -388,24 +376,45 @@ export function inferColumnSemantics(
   const dateLocale = rendered ? 'en-US' : locale;
   const semantics = inferBaseSemantics(header, values, locale, dateLocale);
   if (!NUMERIC_TYPES.has(semantics.semantic)) return semantics;
-  if (rendered && isRenderedColumn(written)) {
+  const evidence = rendered ? renderedEvidence(written) : null;
+  if (evidence === 'en-us') {
     semantics.decimal_separator = '.';
-  } else if (isDecimalAmbiguous(written)) semantics.decimal_ambiguous = true;
+  } else if (evidence === 'ambiguous' || isDecimalAmbiguous(written)) {
+    semantics.decimal_ambiguous = true;
+  }
   if (semantics.semantic === 'percent' && isPercentScaleMixed(written))
     semantics.percent_scale_mixed = true;
   return semantics;
 }
 
 /**
- * Every written figure of the column has the en-US form SheetJS renders
- * («1,234.56», «0.125»). One «1.234,56» or «1,5» means the cells were typed
- * as text in the local convention: the column stays with `parseMoneyCell`.
+ * How the written figures of a `sheetjs` column read:
+ * - `en-us`: every figure has the en-US form SheetJS renders and at least one
+ *   can only be en-US («1,234.56», «0.125», «1.5», «12,345»): read with `.`
+ *   as the decimal separator.
+ * - `ambiguous`: the only figures with a separator are «d.ddd» («5.000»,
+ *   «45.900»), Colombian thousands as typed text or en-US decimals of a
+ *   rendered cell. Read with `parseMoneyCell` (same as the writer) and flagged
+ *   for the K `format` question, never decided in silence.
+ * - `null`: nothing to decide (integers only) or a figure in the local
+ *   convention («1.234,56», «1,5»): the column stays with `parseMoneyCell`.
  */
-function isRenderedColumn(written: readonly string[]): boolean {
-  const figures = written.filter(isNumericText);
-  return (
-    figures.length > 0 && figures.every((v) => parseRenderedNumber(v) !== null)
-  );
+function renderedEvidence(
+  written: readonly string[],
+): 'en-us' | 'ambiguous' | null {
+  let enUs = false;
+  let ambiguous = false;
+  for (const value of written) {
+    if (!isNumericText(value)) continue;
+    if (parseRenderedNumber(value) === null) return null;
+    const core = value
+      .replace(/(us\$|cop|usd|eur|€|\$)/gi, '')
+      .replace(/[\s%()+-]/g, '');
+    if (/^[1-9]\d{0,2}\.\d{3}$/.test(core)) ambiguous = true;
+    else if (/[.,]/.test(core)) enUs = true;
+  }
+  if (enUs) return 'en-us';
+  return ambiguous ? 'ambiguous' : null;
 }
 
 /**
@@ -494,6 +503,10 @@ function inferBaseSemantics(
       }
       case 'phone': {
         const phone = ratio(values, (v) => parsePhoneCell(v) !== null);
+        // «Celular» of a phone shop holding models («Samsung A54»): no value
+        // is a phone or has a phone's digits, so the values decide.
+        if (phone === 0 && values.every((v) => v.replace(/\D/g, '').length < 7))
+          break;
         return build('phone', Math.max(phone, 0.5));
       }
       case 'date': {
@@ -573,6 +586,8 @@ function inferBaseSemantics(
         return build('barcode', Math.max(digits, 0.5));
       }
       default:
+        // «Item» holding consecutives (1, 2, 3) is a number, not a product.
+        if (fromHeader === 'product_name' && numeric >= 0.9) break;
         return build(
           fromHeader,
           1,
@@ -582,7 +597,12 @@ function inferBaseSemantics(
   }
 
   // The header said nothing usable (or the values contradicted it).
-  const nitDv = ratio(values, isNitWithDv);
+  // Without a header, «10023-1» is a reference: a NIT has ≥ 6 digits.
+  const nitDv = ratio(
+    values,
+    (v) =>
+      isNitWithDv(v) && v.replace(/-\s*\d$/, '').replace(/\D/g, '').length >= 6,
+  );
   if (nitDv >= 0.6)
     return build('document', nitDv, documentExtras(header, values));
 
@@ -623,9 +643,8 @@ function inferBaseSemantics(
   const units = ratio(values, (v) => unitOf(v) !== null);
   if (units >= 0.8) return build('unit', units);
 
-  if (names >= 0.3 && !(fromHeader && NON_PERSON_WORD_TYPES.has(fromHeader))) {
-    return build('person_name', names);
-  }
+  // Product, category, brand… headers never get here (they return above).
+  if (names >= 0.3) return build('person_name', names);
   if (companies >= 0.5) return build('company_name', companies);
   return build('text', 1);
 }

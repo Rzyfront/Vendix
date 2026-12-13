@@ -259,10 +259,33 @@ const NAMED_DATE =
 /** Excel day 1 is 1900-01-01 with the 1900 leap-year bug: epoch 1899-12-30. */
 const EXCEL_EPOCH_MS = Date.UTC(1899, 11, 30);
 
+/**
+ * Century of a two-digit year, with Excel's window (00–29 → 20xx, 30–99 →
+ * 19xx): the dates SheetJS renders as «m/d/yy» come from Excel, so «3/4/65»
+ * is 1965, not 2065.
+ */
 function fullYear(year: string): number {
   const n = Number(year);
   if (year.length === 4) return n;
-  return n < 70 ? 2000 + n : 1900 + n;
+  return n < 30 ? 2000 + n : 1900 + n;
+}
+
+/** The cell writes its year with two digits («15/03/28», «3 mar 28»). */
+export function hasTwoDigitYear(text: string): boolean {
+  const numeric = NUMERIC_DATE.exec(text);
+  if (numeric) return numeric[3].length === 2;
+  const named = NAMED_DATE.exec(text);
+  return !!named && named[3].length === 2;
+}
+
+/**
+ * A past-only date (birth) read from a two-digit year that fell in the
+ * future («1/1/28» → 2028): the same day a century earlier. `today` is the
+ * ISO date to compare with.
+ */
+export function pastCenturyDate(iso: string, today: string): string {
+  if (iso <= today) return iso;
+  return `${String(Number(iso.slice(0, 4)) - 100).padStart(4, '0')}${iso.slice(4)}`;
 }
 
 function isoOf(year: number, month: number, day: number): string | null {
@@ -539,6 +562,16 @@ export function parseDocumentCell(
   }
   const number = onlyDigits(body);
   if (number.length < 5 || number.length > 15) return null;
+  // «8002345670» in a NIT column: a company NIT (9 digits, 8xx/9xx) with its
+  // DV glued; no 10-digit NIT starts with 8 or 9. Split and check the DV.
+  if (kind === 'nit' && /^[89]\d{9}$/.test(number)) {
+    const base = number.slice(0, 9);
+    const dv = computeNitDv(base);
+    return {
+      document: { kind: 'nit', number: base, dv, provided_dv: number[9] },
+      dv_mismatch: number[9] !== dv,
+    };
+  }
   if (kind === 'nit') {
     return {
       document: {

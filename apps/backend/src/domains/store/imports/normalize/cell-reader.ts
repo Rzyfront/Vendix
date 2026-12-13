@@ -18,7 +18,14 @@ import {
   parseQuantityCell,
   parseRenderedNumber,
   isEmailText,
+  hasTwoDigitYear,
+  pastCenturyDate,
 } from './value-parsers';
+
+/** Columns whose dates can only be in the past («Fecha de nacimiento»). */
+function isPastOnlyDate(column: NormalizedColumn): boolean {
+  return / (nacimiento|nacio|cumpleanos) /.test(` ${column.header_key} `);
+}
 
 export function readCell(
   text: string,
@@ -54,7 +61,10 @@ export function readCell(
       return cell;
     }
     case 'date': {
-      const value = parseDateCell(text, column.date_order ?? 'dmy', true);
+      let value = parseDateCell(text, column.date_order ?? 'dmy', true);
+      // A birth date is never in the future: «1/1/28» is 1928.
+      if (value !== null && isPastOnlyDate(column) && hasTwoDigitYear(text))
+        value = pastCenturyDate(value, new Date().toISOString().slice(0, 10));
       return value === null
         ? { raw: text, value: null, issue: 'invalid_date' }
         : { raw: text, value };

@@ -938,3 +938,224 @@ describe('TableNormalizer · review 2 fixes', () => {
     ).toBe('passport');
   });
 });
+
+describe('TableNormalizer · review 3 fixes', () => {
+  it('never reads «45.900» of a SheetJS source as 45.9: parseMoneyCell + `format` flag', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Precio', 'Costo'],
+        ['45.900', '1.234'],
+        ['18.500', '5.000'],
+        ['$ 32.000', ''],
+      ],
+      text_rendering: 'sheetjs',
+    });
+    expect(values(table, 'Precio')).toEqual([
+      parseMoneyCell('45.900'),
+      parseMoneyCell('18.500'),
+      parseMoneyCell('$ 32.000'),
+    ]);
+    expect(values(table, 'Precio')).toEqual([45900, 18500, 32000]);
+    expect(values(table, 'Costo')).toEqual([1234, 5000, null]);
+    for (const header of ['Precio', 'Costo']) {
+      expect(column(table, header).decimal_separator).toBeUndefined();
+      expect(column(table, header).decimal_ambiguous).toBe(true);
+    }
+  });
+
+  it('types a column under a band by its own header («Producto · Precio» is money)', () => {
+    const [products] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Producto', '', '', 'Inventario', ''],
+        ['Código', 'Nombre', 'Precio', 'Stock', 'Bodega'],
+        ['A1', 'Gaseosa', '2.500', '10', 'Principal'],
+        ['A2', 'Agua', '3.800', '4', 'Principal'],
+      ],
+    });
+    expect(column(products, 'Producto · Precio').semantic).toBe('money');
+    expect(values(products, 'Producto · Precio')).toEqual([2500, 3800]);
+    expect(column(products, 'Producto · Código').semantic).toBe('sku');
+    // The band decides only when the header cell says nothing.
+    expect(column(products, 'Producto · Nombre').semantic).toBe('product_name');
+
+    const [invoices] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['', 'Cliente', '', '', 'Factura', ''],
+        ['Código', 'Nombre', 'NIT', 'Saldo', 'Número', 'Fecha'],
+        ['C1', 'Juan Pérez', '900123456-8', '1.234,56', 'FV-1', '15/03/2026'],
+        ['C2', 'Ana Gómez', '800234567-0', '5.000', 'FV-2', '16/03/2026'],
+      ],
+    });
+    expect(column(invoices, 'Cliente · Saldo')).toMatchObject({
+      semantic: 'money',
+      personal: false,
+    });
+    expect(values(invoices, 'Cliente · Saldo')).toEqual([1234.56, 5000]);
+    expect(column(invoices, 'Cliente · NIT').semantic).toBe('document');
+  });
+
+  it('reads two-digit years with the Excel window and never puts a birth in the future', () => {
+    expect(parseDateCell('15/03/29', 'dmy')).toBe('2029-03-15');
+    expect(parseDateCell('15/03/30', 'dmy')).toBe('1930-03-15');
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Nombre', 'Fecha de nacimiento'],
+        ['Juan Pérez', '3/4/65'],
+        ['Ana Gómez', '11/20/58'],
+        ['Rosa Díaz', '1/1/28'],
+      ],
+      text_rendering: 'sheetjs',
+    });
+    expect(values(table, 'Fecha de nacimiento')).toEqual([
+      '1965-03-04',
+      '1958-11-20',
+      '1928-01-01',
+    ]);
+  });
+
+  it('keeps a text-heavy data row after a blank row in the same table', () => {
+    const [clients, ...rest] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Clientes',
+      rows: [
+        ['Nombre', 'Ciudad', 'Segmento', 'Celular'],
+        ['Ana Gómez', 'Cali', 'Oro', '3109876543'],
+        [],
+        ['Juan Pérez', 'Bogotá', 'VIP', '3001234567'],
+        ['Carlos Ruiz', 'Medellín', 'Plata', '3204567890'],
+      ],
+    });
+    expect(rest).toEqual([]);
+    expect(clients.rows.map((r) => r.row_number)).toEqual([2, 4, 5]);
+    expect(clients.skipped).toEqual([{ row_number: 3, reason: 'blank' }]);
+
+    const [products, ...more] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Productos',
+      rows: [
+        ['Categoría', 'Producto', 'Marca', 'Precio'],
+        ['Bebidas', 'Gaseosa', 'Postobón', '2.500'],
+        [],
+        ['Aseo', 'Jabón', 'Rey', '3.200'],
+        ['Aseo', 'Detergente', 'Fab', '8.900'],
+      ],
+    });
+    expect(more).toEqual([]);
+    expect(values(products, 'Precio')).toEqual([2500, 3200, 8900]);
+  });
+
+  it('reads a text-only table without header by position, losing no row', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Juan Pérez', 'Calle 1 # 2-3', 'Bogotá', '3001234567'],
+        ['Ana Gómez', 'Carrera 5 # 10-20', 'Cali', '3109876543'],
+      ],
+    });
+    expect(table.header_source).toBe('positional');
+    expect(table.rows.map((r) => r.row_number)).toEqual([1, 2]);
+  });
+
+  it('treats `headers: []` as unknown and searches the header', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      headers: [],
+      rows: [
+        ['Código', 'Producto', 'Precio'],
+        ['A1', 'Gaseosa', '2.500'],
+      ],
+    });
+    expect(table.header_source).toBe('detected');
+    expect(values(table, 'Precio')).toEqual([2500]);
+  });
+
+  it('drops «TOTAL | 2 registros | 3.500» as a total', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Código', 'Producto', 'Precio'],
+        ['A1', 'Gaseosa', '2.500'],
+        ['A2', 'Agua', '1.000'],
+        ['TOTAL', '2 registros', '3.500'],
+      ],
+    });
+    expect(table.rows).toHaveLength(2);
+    expect(table.skipped).toEqual([{ row_number: 4, reason: 'total' }]);
+  });
+
+  it('repeats a merged data range down its first column only', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Código', 'Descripción', 'Detalle', 'Precio'],
+        ['A1', 'Combo familiar', '', '25.000'],
+        ['A2', '', '', '30.000'],
+      ],
+      merges: [{ first_row: 2, last_row: 3, first_col: 1, last_col: 2 }],
+    });
+    expect(values(table, 'Descripción')).toEqual([
+      'Combo familiar',
+      'Combo familiar',
+    ]);
+    expect(values(table, 'Precio')).toEqual([25000, 30000]);
+    expect(values(table, 'Detalle')).toEqual([null, null]);
+  });
+
+  it('validates the DV written in its own column and a DV glued to a NIT', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Terceros',
+      rows: [
+        ['Identificación', 'DV', 'Razón social'],
+        ['900123456', '8', 'Comercial Andina SAS'],
+        ['800234567', '5', 'Distribuidora del Sur SAS'],
+      ],
+    });
+    const ids = column(table, 'Identificación').index;
+    expect(table.rows.map((r) => r.cells[ids].document)).toEqual([
+      { kind: 'nit', number: '900123456', dv: '8', provided_dv: '8' },
+      { kind: 'nit', number: '800234567', dv: '0', provided_dv: '5' },
+    ]);
+    expect(table.rows.map((r) => r.cells[ids].issue)).toEqual([
+      undefined,
+      'nit_dv_mismatch',
+    ]);
+
+    expect(parseDocumentCell('8002345670', 'nit')).toEqual({
+      document: { kind: 'nit', number: '800234567', dv: '0', provided_dv: '0' },
+      dv_mismatch: false,
+    });
+    expect(parseDocumentCell('9001234567', 'nit')?.dv_mismatch).toBe(true);
+  });
+
+  it('lets the values decide a «Celular» of models, an «Item» of consecutives and «10023-1» references', () => {
+    expect(
+      inferColumnSemantics('Celular', ['Samsung A54', 'Xiaomi 13'], 'es-CO')
+        .semantic,
+    ).not.toBe('phone');
+    expect(
+      inferColumnSemantics('Item', ['1', '2', '3'], 'es-CO').semantic,
+    ).toBe('integer');
+    expect(
+      inferColumnSemantics('Columna A', ['10023-1', '10024-2'], 'es-CO')
+        .semantic,
+    ).not.toBe('document');
+    // A real NIT with DV still types the column without a header.
+    expect(
+      inferColumnSemantics('Columna A', ['900123456-8', '800234567-0'], 'es-CO')
+        .semantic,
+    ).toBe('document');
+  });
+});

@@ -6,7 +6,8 @@
  *   titles above it are reported as `title`; a band of group titles right
  *   above it is joined to the header («Datos del cliente · Nombre»).
  * - Merged cells: inside the data, a range spanning several rows repeats
- *   its value over the range. One-row ranges (titles, section labels, a
+ *   its value down its first column only (a description merged over B:D
+ *   never fills the price column). One-row ranges (titles, section labels, a
  *   header band) and rows above the header are never filled, so a merged
  *   title is never taken for the header.
  * - Several tables in one sheet: after a gap, a new row of labels followed
@@ -42,19 +43,20 @@ import type {
   NormalizeMergedRange,
   NormalizeSkippedRow,
   NormalizeTextRendering,
+  NormalizedCell,
   NormalizedColumn,
   NormalizedRow,
   NormalizedRowBatch,
   NormalizedTable,
   TableNormalizerOptions,
 } from './normalize.types';
-import { inferColumnSemantics } from './semantic-types';
-import { cellText } from './value-parsers';
+import { computeNitDv } from '@common/utils/nit.util';
+import { headerSemantic, inferColumnSemantics } from './semantic-types';
+import { cellText, isCompanyText, isPersonNameText } from './value-parsers';
 
 export const NORMALIZER_DEFAULT_LOCALE = 'es-CO';
 /** Data rows sampled per table to decide the column types. */
 export const NORMALIZER_SAMPLE_ROWS = 200;
-/** Merged ranges never fill past this column (same cap as the sheet parser). */
 /**
  * Lines (blank ones included) held while looking for a header or deciding a
  * gap: a sheet with thousands of empty rows is decided at this point instead
@@ -70,6 +72,11 @@ interface Segment {
   header_key: string | null;
   /** Names by source column. */
   names: string[];
+  /**
+   * Header cell by source column, without the band label: the column type
+   * is read from it («Producto · Precio» is money, not a product name).
+   */
+  base_names: string[];
   columns: NormalizedColumn[] | null;
   sample: SourceLine[];
   skipped: NormalizeSkippedRow[];
@@ -82,12 +89,11 @@ interface MergeState extends NormalizeMergedRange {
   anchorValue: unknown;
 }
 
-/** Fill a data row takes from a merged range: source columns `from..to`. */
+/** Fill a data row takes from a merged range: its first source column. */
 interface MergeFill {
   /** Anchor row of the range. */
   first_row: number;
-  from: number;
-  to: number;
+  column: number;
   text: string;
   value: unknown;
 }
@@ -133,7 +139,7 @@ export class TableNormalizerSession {
       .filter((m) => m.last_row > m.first_row)
       .map((m) => ({ ...m, anchor: null, anchorValue: undefined }))
       .sort((a, b) => a.first_row - b.first_row);
-    if (meta.headers) this.startGivenSegment(meta.headers);
+    if (meta.headers?.length) this.startGivenSegment(meta.headers);
   }
 
   /**
@@ -148,7 +154,7 @@ export class TableNormalizerSession {
   ): NormalizedRowBatch[] {
     if (this.finished)
       throw new Error('TableNormalizerSession already finished');
-    if (headers) this.growGivenHeaders(headers);
+    if (headers?.length) this.growGivenHeaders(headers);
     rows.forEach((row, i) =>
       this.acceptLine(this.toLine(row, firstRowNumber + i)),
     );
@@ -204,11 +210,10 @@ export class TableNormalizerSession {
         merge.anchor = cells[merge.first_col] ?? '';
         merge.anchorValue = values[merge.first_col];
       }
-      if (!merge.anchor) continue;
+      if (!merge.anchor || merge.first_col >= MAX_MERGE_COLUMNS) continue;
       fills.push({
         first_row: merge.first_row,
-        from: merge.first_col,
-        to: Math.min(merge.last_col, MAX_MERGE_COLUMNS - 1),
+        column: merge.first_col,
         text: merge.anchor,
         value: merge.anchorValue,
       });
@@ -231,11 +236,9 @@ export class TableNormalizerSession {
     const cells = [...line.cells];
     const values = [...(line.values ?? [])];
     for (const fill of fills) {
-      for (let c = fill.from; c <= fill.to; c++) {
-        while (cells.length <= c) cells.push('');
-        cells[c] = fill.text;
-        values[c] = fill.value;
-      }
+      while (cells.length <= fill.column) cells.push('');
+      cells[fill.column] = fill.text;
+      values[fill.column] = fill.value;
     }
     return { row_number: line.row_number, cells, values };
   }
@@ -319,6 +322,7 @@ export class TableNormalizerSession {
     headerRow: number | null,
     headerKeyValue: string | null,
     names: string[],
+    baseNames: string[] = [],
   ): Segment {
     const n = this.segments.length + 1;
     return {
@@ -327,6 +331,7 @@ export class TableNormalizerSession {
       header_row_number: headerRow,
       header_key: headerKeyValue,
       names,
+      base_names: baseNames,
       columns: null,
       sample: [],
       skipped: [],
@@ -384,6 +389,7 @@ export class TableNormalizerSession {
       header.row_number,
       lineKey(header.cells),
       names,
+      bandLine ? header.cells : [],
     );
     for (let i = 0; i < index; i++) {
       if (lines[i] !== bandLine && !isBlankLine(lines[i].cells)) {
@@ -415,7 +421,9 @@ export class TableNormalizerSession {
     const start =
       segment.header_source === 'given'
         ? null
-        : newTableStartIndex(filled, segment.header_key);
+        : newTableStartIndex(filled, segment.header_key, (cells) =>
+            this.looksLikeDataRow(segment, cells),
+          );
     if (start !== null) {
       this.decide(segment);
       segment.pending_blanks = [];
@@ -468,9 +476,42 @@ export class TableNormalizerSession {
 
   // ─── Columns and rows ─────────────────────────────────────────────────────
 
+  /**
+   * A row after a gap that reads as data of the current table: most of its
+   * cells under value-checkable columns (money, date, phone, document, a
+   * person name…) fit that column's type. It never starts another table,
+   * however much text it has («Juan Pérez | Bogotá | VIP | 3001234567»).
+   * Before the columns are decided they are typed from the sample so far.
+   */
+  private looksLikeDataRow(
+    segment: Segment,
+    cells: readonly string[],
+  ): boolean {
+    const columns = segment.columns ?? this.typeColumns(segment);
+    let checked = 0;
+    let fits = 0;
+    for (const column of columns) {
+      const text = cells[column.source_index] ?? '';
+      if (text === '') continue;
+      const fit = fitsColumn(text, column);
+      if (fit === null) continue;
+      checked++;
+      if (fit) fits++;
+    }
+    return checked > 0 && fits * 2 >= checked;
+  }
+
   /** Types the columns from the sample and emits the sampled rows. */
   private decide(segment: Segment): void {
     if (segment.columns) return;
+    segment.columns = this.typeColumns(segment);
+    const sample = segment.sample;
+    segment.sample = [];
+    for (const line of sample) this.emit(segment, line);
+  }
+
+  /** Columns typed from the current sample (the segment is not changed). */
+  private typeColumns(segment: Segment): NormalizedColumn[] {
     const width = Math.max(
       segment.names.length,
       ...segment.sample.map((l) => l.cells.length),
@@ -493,10 +534,7 @@ export class TableNormalizerSession {
         continue;
       columns.push(this.column(segment, columns.length, i, values, written));
     }
-    segment.columns = columns;
-    const sample = segment.sample;
-    segment.sample = [];
-    for (const line of sample) this.emit(segment, line);
+    return columns;
   }
 
   private column(
@@ -507,8 +545,13 @@ export class TableNormalizerSession {
     written: string[] = values,
   ): NormalizedColumn {
     const header = segment.names[sourceIndex] ?? positionalHeader(sourceIndex);
+    // Under a band, the header cell decides the type; the band only when the
+    // cell says nothing («Producto · Nombre» is a product name).
+    const base = segment.base_names[sourceIndex] ?? '';
+    const typingHeader =
+      base !== '' && headerSemantic(base) !== null ? base : header;
     const semantics = inferColumnSemantics(
-      header,
+      typingHeader,
       values,
       this.locale,
       written,
@@ -552,6 +595,7 @@ export class TableNormalizerSession {
         ),
       ),
     };
+    checkSeparateDv(columns, row.cells);
     const last = this.out[this.out.length - 1];
     if (last && last.table_key === segment.table_key) last.rows.push(row);
     else this.out.push({ table_key: segment.table_key, rows: [row] });
@@ -561,6 +605,79 @@ export class TableNormalizerSession {
     const batches = this.out;
     this.out = [];
     return batches;
+  }
+}
+
+const VALUE_CHECKED_TYPES = new Set<NormalizedColumn['semantic']>([
+  'money',
+  'percent',
+  'number',
+  'integer',
+  'quantity',
+  'date',
+  'email',
+  'phone',
+  'document',
+]);
+
+/**
+ * Whether a cell fits its column's type: `null` when the type accepts any
+ * text (product, category, free text) and so tells nothing.
+ */
+function fitsColumn(text: string, column: NormalizedColumn): boolean | null {
+  switch (column.semantic) {
+    case 'person_name':
+    case 'first_name':
+    case 'last_name':
+      return isPersonNameText(text);
+    case 'company_name':
+      return isCompanyText(text);
+    default:
+      if (!VALUE_CHECKED_TYPES.has(column.semantic)) return null;
+      return readCell(text, column).issue === undefined;
+  }
+}
+
+/** «DV», «Dígito de verificación»: the NIT DV in its own column (Siigo). */
+function isDvHeader(key: string): boolean {
+  return /(^| )(dv|digito de verificacion|digito verificacion|dig verificacion)$/.test(
+    key,
+  );
+}
+
+/**
+ * The DV written in its own column is checked against the NIT of the nearest
+ * document column on its left: the document cell gets `dv`/`provided_dv` and
+ * `nit_dv_mismatch` when they differ. A cédula column (`cc`) has no DV.
+ */
+function checkSeparateDv(
+  columns: readonly NormalizedColumn[],
+  cells: NormalizedCell[],
+): void {
+  for (const dvColumn of columns) {
+    if (!isDvHeader(dvColumn.header_key)) continue;
+    const documentColumn = columns
+      .filter(
+        (c) =>
+          c.semantic === 'document' && c.source_index < dvColumn.source_index,
+      )
+      .sort((a, b) => b.source_index - a.source_index)[0];
+    if (!documentColumn) continue;
+    const documentCell = cells[documentColumn.index];
+    const provided = cells[dvColumn.index]?.raw ?? '';
+    const document = documentCell?.document;
+    if (!document || !/^\d$/.test(provided)) continue;
+    if (document.kind !== 'nit' && document.kind !== 'unknown') continue;
+    // A DV already written in the NIT cell («900123456-8») was checked there.
+    if (document.provided_dv) continue;
+    const dv = computeNitDv(document.number);
+    documentCell.document = {
+      kind: 'nit',
+      number: document.number,
+      dv,
+      provided_dv: provided,
+    };
+    if (provided !== dv) documentCell.issue = 'nit_dv_mismatch';
   }
 }
 

@@ -100,6 +100,11 @@ export function findHeaderIndex(window: readonly SourceLine[]): number | null {
   const minCells = width <= 1 ? 1 : Math.max(2, Math.ceil(width * 0.5));
   for (let i = 0; i < window.length; i++) {
     if (!isHeaderLike(window[i].cells, minCells)) continue;
+    if (
+      valueOverValue(window[i], window[i + 1]) ||
+      (i > 0 && valueOverValue(window[i - 1], window[i]))
+    )
+      continue;
     // A one-column «header» with nothing under it is just a title.
     if (width <= 1 && i === window.length - 1) return null;
     // A band of group titles right above the real header is not the header.
@@ -113,6 +118,23 @@ export function findHeaderIndex(window: readonly SourceLine[]): number | null {
     return i;
   }
   return null;
+}
+
+/**
+ * A header candidate with a value cell (not a year) over another value cell
+ * is the first data row of a table without header («Juan Pérez | Bogotá |
+ * 3001234567» over «Ana Gómez | Cali | 3109876543»): headers are labels.
+ * Checked against the row below and, for the last candidates, the row above.
+ */
+function valueOverValue(candidate: SourceLine, next?: SourceLine): boolean {
+  if (!next) return false;
+  return candidate.cells.some(
+    (c, i) =>
+      c !== '' &&
+      !isYearText(c) &&
+      isValueText(c) &&
+      isValueText(next.cells[i] ?? ''),
+  );
 }
 
 /**
@@ -181,6 +203,9 @@ const TOTAL_LABEL =
   /^((gran|sub) ?)?totale?s?( generale?s?| a pagar)?$|^sumas?( iguales)?$/;
 /** «Total de la bodega», «Total por cliente»: a total only with ≥ 2 figures. */
 const QUALIFIED_TOTAL_LABEL = /^((gran|sub) ?)?totale?s? (del?|por|para) .+$/;
+/** «2 registros», «15 ítems»: a count next to a total label. */
+const COUNT_TEXT =
+  /^\d[\d.,]*\s+(registros?|items?|ítems?|filas?|productos?|documentos?|facturas?|terceros?|lineas?|líneas?)$/i;
 /** «Total registros: 5», «Total: $ 1.234.000» alone in its row. */
 const TOTAL_WITH_VALUE =
   /^((gran|sub) ?)?totale?s?\b[^:]{0,40}:\s*[-+$\d.,\s]*\d[\d.,\s]*$/i;
@@ -190,7 +215,8 @@ const TOTAL_WITH_VALUE =
  * general», «Sumas iguales»…) and every other filled cell a figure, at least
  * one. A qualified label («Total de la bodega») needs two figures, so a
  * product named «Total de limpieza» with its price stays a data row. A lone
- * «Total registros: 5» cell is a total too.
+ * «Total registros: 5» cell is a total too, and a count cell next to the
+ * label («TOTAL | 2 registros | 3.500») does not stop it.
  */
 export function isTotalLine(cells: readonly string[]): boolean {
   let label: string | null = null;
@@ -201,6 +227,8 @@ export function isTotalLine(cells: readonly string[]): boolean {
       figures++;
       continue;
     }
+    // «TOTAL | 2 registros | 3.500»: the count is part of the total.
+    if (COUNT_TEXT.test(cell)) continue;
     if (label !== null) return false;
     label = cell;
   }
@@ -214,7 +242,8 @@ export function isTotalLine(cells: readonly string[]): boolean {
 /**
  * After a gap inside the data, does a new table start at `lines[k]`? Only at
  * `k = 0`, or at `k = 1` under a one-cell title. The candidate must be a row
- * of labels different from the current header, followed by a row with a
+ * of labels different from the current header and that does not read as a
+ * data row of the current table (`isDataRow`), followed by a row with a
  * value (figure, date, e-mail, document) under one of its labels. Rows of
  * text only after a gap stay in the current table (the user can still split
  * it in the layout adjustment of the preview).
@@ -222,6 +251,7 @@ export function isTotalLine(cells: readonly string[]): boolean {
 export function newTableStartIndex(
   lines: readonly SourceLine[],
   currentHeaderKey: string | null,
+  isDataRow: (cells: readonly string[]) => boolean = () => false,
 ): number | null {
   for (let k = 0; k <= 1 && k < lines.length; k++) {
     if (k === 1 && nonEmptyCount(lines[0].cells) !== 1) break;
@@ -234,6 +264,8 @@ export function newTableStartIndex(
       lineKey(candidate.cells) === currentHeaderKey
     )
       continue;
+    // A data row of the current table with a lot of text is not a header.
+    if (isDataRow(candidate.cells)) continue;
     const valueUnderLabel = candidate.cells.some(
       (c, i) => c !== '' && isValueText(next.cells[i] ?? ''),
     );
