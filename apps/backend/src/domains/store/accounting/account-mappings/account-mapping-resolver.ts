@@ -18,8 +18,6 @@ import {
   RETEFUENTE_ACCOUNT_BY_APPLIES_TO,
 } from '../../../../common/services/data/default-account-mappings.data';
 
-/** Mapping key of a practiced retefuente (the retenedor's liability). */
-export const RETEFUENTE_PRACTICED_KEY = 'withholding.practiced.retefuente_payable';
 import {
   COST_OF_SALES_KEYS,
   INDUSTRY_ACCOUNT_PRESETS,
@@ -35,6 +33,9 @@ import {
   SYSTEM_ACCOUNT_MEANINGS,
   SystemAccountMeaning,
 } from '../../../../common/services/data/system-account-meanings.data';
+
+/** Mapping key of a practiced retefuente (the retenedor's liability). */
+export const RETEFUENTE_PRACTICED_KEY = 'withholding.practiced.retefuente_payable';
 
 export type MappingOrigin = 'user' | 'system';
 export type MappingSource = 'store' | 'organization' | 'default';
@@ -156,6 +157,38 @@ export function baseMappingKey(mapping_key: string): string {
 }
 
 /**
+ * Meaning of a key's system default: the accounting type and nature any
+ * account chosen for the key must have. Single source for the posting
+ * decision, the save validation and the account pickers (`/keys`).
+ */
+export function mappingExpectedMeaning(
+  mapping_key: string,
+): SystemAccountMeaning | null {
+  return expectedMeaning(
+    mapping_key,
+    DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code ?? '',
+  );
+}
+
+/** PUC classes (code prefixes) that hold each accounting type. */
+const CLASS_PREFIXES_BY_TYPE: Readonly<Record<string, readonly string[]>> = {
+  asset: ['1'],
+  liability: ['2'],
+  equity: ['3'],
+  revenue: ['4'],
+  expense: ['5', '6', '7'],
+};
+
+/**
+ * Code prefixes an account picker may offer for a mapping key (empty = no
+ * restriction): the PUC classes of the accounting type the key expects.
+ */
+export function mappingAllowedPrefixes(mapping_key: string): string[] {
+  const meaning = mappingExpectedMeaning(mapping_key);
+  return meaning ? [...(CLASS_PREFIXES_BY_TYPE[meaning.account_type] ?? [])] : [];
+}
+
+/**
  * Pure decision. `account` = the plan account with the configured code (null
  * when missing). `candidates` = plan accounts under the same 4-digit PUC
  * account as the expected meaning (only needed when the code mismatches).
@@ -171,14 +204,25 @@ export function decideMappingAccount<T extends MatchableAccount>(params: {
   const account = params.account ?? null;
 
   if (origin === 'user') {
-    const reason = structuralMismatch(account);
+    // The merchant may pick any name, but the account must exist, accept
+    // movements and be of the accounting type the concept expects (the same
+    // rule Mapeos applies when saving). Rows saved before that rule existed
+    // are flagged here instead of posting to a foreign account.
+    const expected = mappingExpectedMeaning(mapping_key);
+    const reason: MeaningMismatchReason | null =
+      structuralMismatch(account) ??
+      (account?.account_type &&
+      expected &&
+      account.account_type !== expected.account_type
+        ? 'type'
+        : null);
     if (!reason) return { status: 'ok', account, configured_code: code };
     return {
       status: 'meaning_mismatch',
       account: null,
       configured_code: code,
       reason,
-      reason_text: meaningMismatchText(reason, code, account),
+      reason_text: meaningMismatchText(reason, code, account, expected),
     };
   }
 

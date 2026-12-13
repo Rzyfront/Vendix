@@ -16,6 +16,7 @@ import {
 import {
   mappingConceptLabel,
   PLAN_ACCOUNT_SELECT,
+  PlanAccount,
   toPlanAccountMap,
 } from '../account-mappings/account-mapping.service';
 import { structuralMismatch, meaningMismatchText } from '../../../../common/services/data/system-account-meanings.data';
@@ -2308,7 +2309,7 @@ export class AutoEntryService {
         }),
         accounting_entity.id,
       );
-    const account_map: Map<string, any> = await loadAccounts(
+    const account_map: Map<string, PlanAccount> = await loadAccounts(
       valid_lines.map((l) => l.account_code),
     );
 

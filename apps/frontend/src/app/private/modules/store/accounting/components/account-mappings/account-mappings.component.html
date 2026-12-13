@@ -252,6 +252,7 @@
                     (ngModelChange)="
                       onAccountSelected(mapping.mapping_key, $event)
                     "
+                    [allowedPrefixes]="getAllowedPrefixes(mapping.mapping_key)"
                     placeholder="-- Seleccionar cuenta --"
                   ></app-account-select>
                 </div>
@@ -297,6 +298,7 @@
                     (ngModelChange)="
                       onAccountSelected(mapping.mapping_key, $event)
                     "
+                    [allowedPrefixes]="getAllowedPrefixes(mapping.mapping_key)"
                     placeholder="-- Seleccionar cuenta --"
                   ></app-account-select>
                 </div>

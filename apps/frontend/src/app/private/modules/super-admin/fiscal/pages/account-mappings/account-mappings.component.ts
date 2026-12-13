@@ -241,6 +241,7 @@ const STATUS_TONE_COLORS: Record<string, string> = {
           <app-account-select
             formControlName="account_id"
             scope="super-admin/fiscal"
+            [allowedPrefixes]="selectedMapping()?.allowed_prefixes ?? noPrefixes"
             placeholder="Busca por código o nombre…"
           />
           <p class="text-xs text-text-secondary mt-1.5">
@@ -290,6 +291,7 @@ export class AccountMappingsComponent {
   readonly prefixFilter = signal<string>('');
   readonly modalOpen = signal<boolean>(false);
   readonly selectedMapping = signal<AccountMapping | null>(null);
+  readonly noPrefixes: readonly string[] = [];
 
   readonly prefixOptions: SelectorOption[] = PREFIX_OPTIONS;
 

@@ -90,7 +90,11 @@ interface MappingKeyCatalogEntry {
   default_code: string;
   /** Raw account description from the backend default mappings. */
   description: string;
+  /** PUC classes an account of this key may belong to (empty = any). */
+  allowed_prefixes?: string[];
 }
+
+const NO_PREFIXES: readonly string[] = [];
 
 const GROUP_FLOW_MAP: Record<string, string> = {
   invoicing: 'invoicing',
@@ -152,6 +156,8 @@ export class AccountMappingsComponent {
   readonly mapping_labels = signal<Record<string, string>>({});
   /** `mapping_key` → full concept label («Factura validada · Ingresos»). */
   readonly concept_labels = signal<Record<string, string>>({});
+  /** `mapping_key` → PUC classes the picker offers (accounting type of the key). */
+  readonly key_prefixes = signal<Record<string, readonly string[]>>({});
   readonly all_mappings = signal<AccountMapping[]>([]);
   readonly criteria = signal<MappingCriteria>(
     readSessionFilters<MappingCriteria>(CRITERIA_MEMORY_KEY, {}),
@@ -307,7 +313,17 @@ export class AccountMappingsComponent {
             entries.map((e) => [e.key, e.label || e.description || e.key]),
           ),
         );
+        this.key_prefixes.set(
+          Object.fromEntries(
+            entries.map((e) => [e.key, e.allowed_prefixes ?? NO_PREFIXES]),
+          ),
+        );
       });
+  }
+
+  /** Classes of the accounting type the key expects (stable reference per key). */
+  getAllowedPrefixes(mapping_key: string): readonly string[] {
+    return this.key_prefixes()[mapping_key] ?? NO_PREFIXES;
   }
 
   getLabel(mapping_key: string): string {

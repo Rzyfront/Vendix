@@ -18,7 +18,8 @@ import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/defau
 import {
   decideMappingAccount,
   equivalentPrefix,
-  expectedMeaning,
+  mappingAllowedPrefixes,
+  mappingExpectedMeaning,
   MappingDecision,
   MappingOrigin,
   MappingSource,
@@ -158,10 +159,7 @@ export function mappingAccountTypeProblem(
   mapping_key: string,
   account: { code: string; name: string; account_type?: string | null },
 ): string | null {
-  const expected = expectedMeaning(
-    mapping_key,
-    DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code ?? '',
-  );
+  const expected = mappingExpectedMeaning(mapping_key);
   if (!expected || !account.account_type) return null;
   if (account.account_type === expected.account_type) return null;
   return `la cuenta ${account.code} ${account.name} es de tipo ${ACCOUNT_TYPE_LABELS[account.account_type] ?? account.account_type} y este concepto necesita una cuenta de ${ACCOUNT_TYPE_LABELS[expected.account_type]}`;
@@ -258,6 +256,10 @@ export interface MappingKeyCatalogEntry {
   default_code: string;
   /** Raw account description from `DEFAULT_ACCOUNT_MAPPINGS`. */
   description: string;
+  /** Accounting type the account of this key must have (null = unknown). */
+  account_type: string | null;
+  /** PUC classes an account picker may offer for this key (empty = any). */
+  allowed_prefixes: string[];
 }
 
 /** Splits `invoice.validated.accounts_receivable` into event + role. */
@@ -287,6 +289,8 @@ export function buildMappingKeyCatalog(): MappingKeyCatalogEntry[] {
       role,
       default_code: def.code,
       description: def.description,
+      account_type: mappingExpectedMeaning(key)?.account_type ?? null,
+      allowed_prefixes: mappingAllowedPrefixes(key),
     };
   });
 }

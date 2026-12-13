@@ -3,6 +3,7 @@ import {
   baseMappingKey,
   expectedMeaning,
   keySystemCodes,
+  mappingAllowedPrefixes,
 } from './account-mapping-resolver';
 
 /** S3 — the single resolver decision (odd/tasks/cuentas-contables-raiz.md). */
@@ -31,6 +32,23 @@ describe('decideMappingAccount (S3)', () => {
     expect(
       decideMappingAccount({ mapping_key: KEY, code: '510568', origin: 'user', account: row('510568', 'x', { is_active: false }) }),
     ).toMatchObject({ status: 'meaning_mismatch', reason: 'inactive' });
+  });
+
+  it('a user row of another accounting type is a type mismatch (never posted there)', () => {
+    const d = decideMappingAccount({
+      mapping_key: KEY,
+      code: '236505',
+      origin: 'user',
+      account: row('236505', 'Retención en la fuente', { account_type: 'liability', nature: 'credit' }),
+    });
+    expect(d).toMatchObject({ status: 'meaning_mismatch', reason: 'type', account: null });
+    expect(d.reason_text).toContain('necesita una cuenta de gasto');
+  });
+
+  it('exposes the PUC classes a picker may offer for a key', () => {
+    expect(mappingAllowedPrefixes(KEY)).toEqual(['5', '6', '7']);
+    expect(mappingAllowedPrefixes('invoice.validated.revenue')).toEqual(['4']);
+    expect(mappingAllowedPrefixes('invoice.validated.accounts_receivable')).toEqual(['1']);
   });
 
   it('a system code that matches is ok', () => {

@@ -258,6 +258,19 @@ describe('Significado de las cuentas del sistema al contabilizar (S4, P1 = B)', 
     expect(t.failures.recordSkip).not.toHaveBeenCalled();
   });
 
+  it('una fila del usuario de otro tipo contable (pasivo en un gasto) no se contabiliza ahí: va a la transitoria con aviso', async () => {
+    const t = build({
+      plan: [diversos, acc(10, '236505', 'Retención en la fuente', 'liability', 'credit')],
+      configured: { [KEY]: { account_code: '236505', origin: 'user' } },
+    });
+    await t.post();
+    expect(t.postedCodes()[0]).toEqual({ code: '289590', debit: 400, credit: 0 });
+    const notice = t.failures.recordSkip.mock.calls
+      .map((c: any[]) => c[0])
+      .find((n: any) => n.cause === 'DETECTED_ACCOUNT_SUSPENSE');
+    expect(notice.detail).toContain('necesita una cuenta de gasto');
+  });
+
   it('una fila del usuario en una cuenta de agrupación nunca se contabiliza ahí: va a la transitoria', async () => {
     const t = build({
       plan: [diversos, acc(10, '5105', 'Gastos de Personal', 'expense', 'debit')],

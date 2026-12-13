@@ -16,6 +16,7 @@ import {
 import {
   decideMappingAccount,
   equivalentPrefix,
+  mappingAllowedPrefixes,
   MappingOrigin,
 } from '../../../store/accounting/account-mappings/account-mapping-resolver';
 
@@ -33,6 +34,8 @@ export interface PlatformMappingRow {
   effective_account_code?: string;
   effective_account_name?: string;
   reason_text?: string;
+  /** PUC classes the account picker may offer for this key (empty = any). */
+  allowed_prefixes: string[];
 }
 
 @Injectable()
@@ -149,6 +152,7 @@ export class AccountMappingsService {
         source: c.source,
         origin: c.origin,
         account_status: decisionStatus(decision),
+        allowed_prefixes: mappingAllowedPrefixes(c.mapping_key),
         ...(decision.status === 'equivalent' &&
           decision.account && {
             effective_account_code: decision.account.code,

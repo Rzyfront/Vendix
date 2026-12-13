@@ -180,6 +180,8 @@ export interface AccountMapping {
   effective_account_code?: string | null;
   effective_account_name?: string | null;
   reason_text?: string | null;
+  /** PUC classes the account picker may offer for this key (empty = any). */
+  allowed_prefixes?: string[];
 }
 
 // ─── Fiscal Periods ────────────────────────────────────────────────────────

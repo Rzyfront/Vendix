@@ -19,6 +19,8 @@ import { IconComponent } from '../../icon/icon.component';
 export interface MappingKeyDef {
   key: string;
   label: string;
+  /** PUC classes the picker offers for this key (empty or absent = any). */
+  allowedPrefixes?: readonly string[];
 }
 
 /** One line under a row (state of the concept, set by the parent). */
@@ -68,6 +70,7 @@ export interface AccountMappingsValue {
               [formControlName]="def.key"
               [scope]="scope()"
               [storeId]="storeId()"
+              [allowedPrefixes]="def.allowedPrefixes ?? []"
               placeholder="Seleccione cuenta"
             ></app-account-select>
             @if (rowNotes()[def.key]; as note) {
