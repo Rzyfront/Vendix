@@ -5,14 +5,14 @@
 -- Tables affected:
 --   chart_of_accounts            INSERT only (no UPDATE, no DELETE).
 --   accounting_account_mappings  ADD COLUMN origin (default 'user'), a
---                                one-time UPDATE origin = 'system' (step 2a,
---                                r9 H1) and UPDATE account_id + origin of the
+--                                one-time UPDATE origin = 'system' (step 2a)
+--                                and UPDATE account_id + origin of the
 --                                rows steps 2b/3 move (no INSERT, no DELETE;
---                                updated_at is kept, review r3 H6).
+--                                updated_at is kept).
 --   accounting_entries / accounting_entry_lines: NOT touched (posted history
 --   stays exactly as it is).
 -- Expected row changes:
---   0. (step 2a, r9 H1) origin = 'system' only for rows whose code is one the
+--   0. (step 2a) origin = 'system' only for rows whose code is one the
 --      system wrote for that key in a PUBLISHED version
 --      (PUBLISHED_SYSTEM_DEFAULTS + FORMER_SYSTEM_DEFAULTS); runs only when
 --      the column is added. Steps 2b and 3 mark 'system' the rows they move.
@@ -21,7 +21,7 @@
 --   1. chart_of_accounts: per accounting entity, create the auxiliary accounts
 --      (6 digits, accepts_entries = TRUE) that the new defaults point to when
 --      the entity has the parent account but not the auxiliary
---      (84 candidate codes, plus the parents 1320, 37 and 3705; r1 H2 added
+--      (84 candidate codes, plus the parents 1320, 37 and 3705; includes
 --      the payroll auxiliaries of 5105 the former defaults 5110/5205 move to). Entities
 --      with the full current PUC get only the 16 new codes
 --      (1320, 132005, 136595, 138095, 233520, 237095, 238030, 412095, 510560, 510595, 520575,
@@ -42,15 +42,15 @@
 --      grouping account (still unusable for movements) move ONLY to the
 --      current default of their own key when it hangs from that same grouping
 --      (e.g. ReteICA on 1355 -> 135517). That code is the system default of
---      the key, so the move marks the row 'system' (r9 H1) and the engine
+--      the key, so the move marks the row 'system' and the engine
 --      validates its meaning (equivalent or suspense
 --      account with notice, never a foreign account). Any other row is left
---      as is (review r1 H2): picking a subaccount by number («XX95», the
+--      as is: picking a subaccount by number («XX95», the
 --      canonical auxiliary or any «XX05») would assign a concept nobody chose
 --      without validating its meaning. Those rows keep origin 'user' on a
 --      grouping account: Mapeos shows them in red with the reason and the
 --      engine posts them to «Partidas por Clasificar» with a notice until the
---      merchant picks the subaccount (Rafael P1 = B).
+--      merchant picks the subaccount.
 --   Rows without accounting entity (organization rows, accounting_entity_id
 --   IS NULL) are covered too, as in 20260719170000_seed_puc_133005: steps 1a/1b
 --   create the auxiliary under the null-entity parent when missing, and steps
@@ -59,7 +59,7 @@
 --   per-entity charts). New accounts inherit is_active from their parent, so
 --   no active auxiliary hangs from an inactive parent; a mapping whose new
 --   auxiliary is inactive is not moved (steps 2/3 require is_active).
---   Name guard (steps 2 and 3, review r3 H5): EVERY destination code of both
+--   Name guard (steps 2 and 3): EVERY destination code of both
 --   steps carries its Vendix PUC name (pinned by
 --   system-account-meanings.migration.spec.ts). When an entity has the code
 --   under another name (imported chart: e.g. 237025 Embargos judiciales or
@@ -68,39 +68,53 @@
 --   decides. Names are compared case- and accent-insensitively. Step 3 also
 --   leaves the row when its own key default exists under that grouping with
 --   a foreign name.
---   Decreto 2650 clashes (step 1b, review r3 H4, r5 H5, r7 H19, r8 H6): the 25 codes
+--   Decreto 2650 clashes (step 1b): the 26 codes
 --   whose Vendix name means another concept in the 2650
---   (DECRETO_2650_CLASH_CODES: 135510, 138005, 237025, 417005, 531520,
+--   (DECRETO_2650_CLASH_CODES: 132005, 135510, 138005, 237025, 417005, 531520,
 --   5105 68/69/70…) are created only in a chart that already follows
 --   the Vendix numbering (one of them carries its Vendix name); elsewhere the
 --   engine resolves the concept by meaning (equivalent or suspense account,
---   with notice). Dry-run on a copy of the local dev DB (r3): 384 accounts
---   created, 0 clash codes, mappings on grouping accounts 3008 -> 96, second
---   run without changes, updated_at of every mapping unchanged.
---   r11 H5: parents must be grouping accounts of the same type; new accounts
---   take the parent's level + 1. r11 H7: the unused settlement.paid.{severance,
+--   with notice).
+--   Guard of steps 2b and 3: the destination must carry the Vendix name, account
+--   type and nature of its code (name_guard); any difference leaves the row
+--   on its grouping account.
+--   Parents must be grouping accounts of the same type; new accounts
+--   take the parent's level + 1. The unused settlement.paid.{severance,
 --   severance_interest,bonus,vacation} keys are not moved (no handler uses
 --   them), nor are settlement.approved.{severance,severance_interest,bonus,
 --   vacation}: the settlement drains the payroll.approved.*_payable keys.
 --   The meaning of every moved row is validated again by the engine
---   (moved rows are marked origin 'system', r9 H1).
---   Production counts (2026-12-12, production, read-only): pending.
---   Not run from development: the production image ships only dist/ (no
---   scripts/) and this script and its data files are not on main yet; the
---   documented runbook route (SSH + docker exec + prisma db execute) does not
---   return SELECT rows, and copying code to the host or tunnelling to the
---   private RDS is not authorized. The release runs it BEFORE the deploy, on
---   a checkout of this branch, against a restored copy of the prod snapshot
---   (or a read-only prod connection the release is authorized to use):
+--   (moved rows are marked origin 'system').
+--   Production counts: PENDING. The production image ships only dist/ (no
+--   scripts/) and the documented runbook route (SSH + docker exec + prisma db
+--   execute) does not return SELECT rows, so the dry-run was not run against
+--   production. Run it BEFORE the deploy, on a checkout of this branch,
+--   against a restored copy of the prod snapshot (or a read-only prod
+--   connection the release is authorized to use), and record the output here
+--   or in the PR:
 --     cd apps/backend && DATABASE_URL=<copy of prod, read-only> \
 --       npx ts-node --transpile-only \
 --       scripts/accounting-system-meaning-dry-run.ts --details
---   (the script only SELECTs inside BEGIN TRANSACTION READ ONLY ... ROLLBACK)
---   plus SELECT count(*) FROM accounting_account_mappings; and records both
---   results here or in the PR before deploying.
--- Approval: Rafael 2026-12-11 (plan P1=B, backfill de origin aprobado) y
---   2026-12-12 20:59 (vía Aurora).
--- Snapshot: RDS obligatorio antes del deploy (lo toma el release).
+--   The script replays steps 1a, 1b, 2a, 2b and 3 of THIS file in memory
+--   (value tables parsed from this SQL) and only SELECTs inside
+--   BEGIN TRANSACTION READ ONLY ... ROLLBACK. It prints per step: accounts
+--   created, mapping rows moved, origin backfill, rows left on a grouping
+--   account and the 'system' rows that do not mean their concept after the
+--   migration (merchants to warn, by organization/store).
+--   LOCAL dev DB counts (not production), 2026-12-13, 24 plans, 14594
+--   accounts, 3873 mappings, origin column absent:
+--     1a parents created 24 (1320); 1b auxiliaries created 360 (15 codes x 24
+--     plans, 132005 among them; no other clash code); 2a origin = system
+--     3792 rows; 2b moved 2672 rows (2495 org, 177 store); 3 moved 48 rows
+--     (org); 288 rows stay on a grouping account, all of them on dead keys
+--     no flow reads (settlement.*, payroll.paid.*,
+--     payroll.approved.social_security*); 0 rows of live keys stay on a
+--     grouping; 0 active 'system' rows of live keys fail their concept
+--     afterwards (no merchant to warn in this dataset). The older figures of the first dry-run (384 accounts,
+--     3008 -> 96 rows) are historical and no longer apply to this SQL.
+-- Approval: Rafael 2026-12-11 and 2026-12-12/13 via Aurora.
+-- Snapshot: mandatory before the deploy (RDS snapshot of production, taken
+--   by the release).
 -- Lock: step 2a takes an ACCESS EXCLUSIVE lock on
 --   accounting_account_mappings (ADD COLUMN + backfill) that lasts until
 --   COMMIT, and the POS reads that table on every sale, so sales wait while
@@ -130,11 +144,11 @@
 --   and src/common/services/data/colombia-puc.data.ts
 -- =====================================================
 
--- 1a. Parent accounts the auxiliaries below need: 1320 under 13, and (r10 H2,
---     inherited charts of 198 accounts without them) 37 under 3 and 3705
+-- 1a. Parent accounts the auxiliaries below need: 1320 under 13, and (inherited
+--     charts of 198 accounts without them) 37 under 3 and 3705
 --     under 37, so 370505 (opening balance of the initial inventory load)
 --     can be created. One statement per level: a parent inserted by a
---     statement is visible to the next one. r11 H5: the parent must be a
+--     statement is visible to the next one. The parent must be a
 --     grouping account (accepts_entries = FALSE) of the same account type,
 --     and the new account takes the parent's level + 1.
 INSERT INTO chart_of_accounts
@@ -150,7 +164,7 @@ JOIN chart_of_accounts p
   ON p.code = a.parent_code
  AND p.accepts_entries = FALSE
  AND p.account_type = a.account_type::account_type_enum
- -- S11: the parent must mean what the Vendix PUC names it (a distinctive
+ -- The parent must mean what the Vendix PUC names it (a distinctive
  -- word of its name, accent- and case-insensitive); otherwise the auxiliary
  -- is not created and the engine resolves the concept (equivalent or
  -- «Partidas por Clasificar»).
@@ -183,7 +197,7 @@ JOIN chart_of_accounts p
   ON p.code = a.parent_code
  AND p.accepts_entries = FALSE
  AND p.account_type = a.account_type::account_type_enum
- -- S11: the parent must mean what the Vendix PUC names it (a distinctive
+ -- The parent must mean what the Vendix PUC names it (a distinctive
  -- word of its name, accent- and case-insensitive); otherwise the auxiliary
  -- is not created and the engine resolves the concept (equivalent or
  -- «Partidas por Clasificar»).
@@ -204,10 +218,11 @@ WHERE NOT EXISTS (
 ON CONFLICT DO NOTHING;
 
 -- 1b. Auxiliary accounts used by the defaults (and by step 3).
--- r3 H4: vendix_clash_names = Vendix names of the codes that mean another
+-- vendix_clash_names = Vendix names of the codes that mean another
 -- concept in the Decreto 2650 (same list as DECRETO_2650_CLASH_CODES).
 WITH vendix_clash_names(code, name) AS (
   VALUES
+     ('132005', 'Vinculados Económicos Nacionales'),
      ('135510', 'Retención en la Fuente a Favor'),
      ('135515', 'IVA Retenido'),
      ('135517', 'ICA Retenido'),
@@ -322,12 +337,12 @@ FROM (VALUES
   ('720575', 'Aportes ICBF', 'expense', 'debit', '7205'),
   ('720578', 'Aportes SENA', 'expense', 'debit', '7205')
 ) AS a(code, name, account_type, nature, parent_code)
--- r11 H5: never under a postable account nor under a parent of another type.
+-- Never under a postable account nor under a parent of another type.
 JOIN chart_of_accounts p
   ON p.code = a.parent_code
  AND p.accepts_entries = FALSE
  AND p.account_type = a.account_type::account_type_enum
- -- S11: the parent must mean what the Vendix PUC names it (a distinctive
+ -- The parent must mean what the Vendix PUC names it (a distinctive
  -- word of its name, accent- and case-insensitive); otherwise the auxiliary
  -- is not created and the engine resolves the concept (equivalent or
  -- «Partidas por Clasificar»).
@@ -393,10 +408,10 @@ WHERE NOT EXISTS (
       AND c.accounting_entity_id IS NOT DISTINCT FROM p.accounting_entity_id
       AND c.code = a.code
   )
-  -- r3 H4: a code whose Vendix name means ANOTHER concept in the Decreto 2650
+  -- A code whose Vendix name means ANOTHER concept in the Decreto 2650
   -- (DECRETO_2650_CLASH_CODES, puc-2650-clashes.data.ts) is created only in a
   -- plan that follows the Vendix numbering: one where at least one of those
-  -- codes already carries its Vendix name and (r9 H7) none carries another
+  -- codes already carries its Vendix name and none carries another
   -- name (a 2650 plan completed by a forced seed has both). In any other
   -- plan the engine resolves the concept by meaning (equivalent or suspense,
   -- with notice).
@@ -422,7 +437,7 @@ WHERE NOT EXISTS (
   )
 ON CONFLICT DO NOTHING;
 
--- 2a. r9 H1: origin of every mapping row, set HERE (before steps 2 and 3
+-- 2a. origin of every mapping row, set HERE (before steps 2 and 3
 --     move rows) so it reflects who wrote the row in production:
 --     'system' only for a row whose code is one the SYSTEM wrote for its key
 --     in a published version (PUBLISHED_SYSTEM_DEFAULTS: the defaults of the
@@ -435,7 +450,7 @@ ON CONFLICT DO NOTHING;
 --     (equivalent or suspense account with notice, never a foreign account).
 --     Runs only when the column did not exist yet (one-time backfill); the
 --     CHECK constraint is added by 20270312090000_account_mapping_origin.
---     r3 H12: accounting_account_mappings is read on every sale, so the
+--     accounting_account_mappings is read on every sale, so the
 --     ALTER gives up instead of queueing the POS behind a long reader.
 SET LOCAL lock_timeout = '5s';
 
@@ -731,7 +746,7 @@ BEGIN
 END $$;
 
 -- 2b. Mappings still on the OLD grouping default of their key (marked
---     'system': the seed wrote them, r9 H1).
+--     'system': the seed wrote them).
 WITH moves(mapping_key, old_code, new_code) AS (
   VALUES
     ('cash_register.closed.cash', '1105', '110505'),
@@ -866,7 +881,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('invoice.validated.revenue', '4135', '413505'),
     ('layaway.completed.revenue', '4135', '413505'),
     ('payment.received.revenue', '4135', '413505'),
-    ('refund.completed.revenue', '4135', '413505'),
+    ('refund.completed.revenue', '4135', '417505'),
     ('saas_revenue.revenue', '4135', '417005'),
     ('wallet.debit.revenue', '4135', '413505'),
     ('credit_note.accepted.sales_returns', '4175', '417505'),
@@ -914,7 +929,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('payroll.approved.icbf_expense.operational', '7205', '720575'),
     ('payroll.approved.payroll_expense.operational', '7205', '720505'),
     ('payroll.approved.sena_expense.operational', '7205', '720578'),
-    -- r1 H2: former system defaults on another grouping (FORMER_SYSTEM_DEFAULTS)
+    -- Former system defaults on another grouping (FORMER_SYSTEM_DEFAULTS)
     ('payroll.approved.arl_expense', '5110', '510570'),
     ('payroll.approved.compensation_fund_expense', '5110', '510572'),
     ('payroll.approved.health_employer', '5110', '510568'),
@@ -926,79 +941,79 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('payroll.approved.provision_vacation', '5205', '510539'),
     ('payroll.approved.sena_expense', '5110', '510578'),
     ('refund.completed.store_credit', '2335', '280505')
-), name_guard(code, name) AS (
+), name_guard(code, name, account_type, nature) AS (
   VALUES
-    ('110505', 'Caja General'),
-    ('111005', 'Moneda Nacional'),
-    ('130505', 'Clientes Nacionales'),
-    ('132005', 'Vinculados Económicos Nacionales'),
-    ('133015', 'A Trabajadores'),
-    ('136595', 'Otras Cuentas por Cobrar a Trabajadores'),
-    ('138005', 'Deudores Varios'),
-    ('138095', 'Otros Deudores Varios'),
-    ('143505', 'Mercancías en Existencia'),
-    ('152005', 'Maquinaria y Equipo Industrial'),
-    ('159210', 'Maquinaria y Equipo'),
-    ('220505', 'Proveedores Nacionales'),
-    ('231505', 'A Compañías Vinculadas'),
-    ('233520', 'Comisiones por Pagar'),
-    ('236570', 'Otras Retenciones'),
-    ('237005', 'Aportes EPS'),
-    ('237006', 'Aportes ARL'),
-    ('237025', 'Aportes Caja de Compensación'),
-    ('237030', 'Aportes ICBF'),
-    ('237035', 'Aportes SENA'),
-    ('237095', 'Otras Deducciones de Nómina'),
-    ('238030', 'Fondos de Cesantías y/o Pensiones'),
-    ('240802', 'IVA Generado por Ventas'),
-    ('241205', 'ICA por Pagar - Vigencia Corriente'),
-    ('243605', 'Impuesto al Consumo'),
-    ('250505', 'Salarios por Pagar'),
-    ('251005', 'Cesantías Ley 50 de 1990'),
-    ('251505', 'Intereses sobre Cesantías'),
-    ('252005', 'Prima de Servicios'),
-    ('252505', 'Vacaciones Consolidadas'),
-    ('280505', 'Anticipos de Clientes'),
-    ('370505', 'Utilidades Acumuladas'),
-    ('413505', 'Venta de Mercancías'),
-    ('417005', 'Otras Actividades de Servicios'),
-    ('417505', 'Devoluciones en Ventas'),
-    ('417510', 'Rebajas y Descuentos en Ventas'),
-    ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo'),
-    ('429505', 'Aprovechamientos'),
-    ('510506', 'Sueldos'),
-    ('510527', 'Auxilio de Transporte'),
-    ('510530', 'Cesantías'),
-    ('510533', 'Intereses sobre Cesantías'),
-    ('510536', 'Prima de Servicios'),
-    ('510539', 'Vacaciones'),
-    ('510560', 'Indemnizaciones Laborales'),
-    ('510568', 'Aportes a EPS'),
-    ('510569', 'Aportes a Pensión'),
-    ('510570', 'Aportes a ARL'),
-    ('510572', 'Aportes a Caja de Compensación'),
-    ('510575', 'Aportes ICBF'),
-    ('510578', 'Aportes SENA'),
-    ('510595', 'Otros Gastos de Personal'),
-    ('513520', 'Procesamiento Electrónico de Datos'),
-    ('516010', 'Maquinaria y Equipo'),
-    ('519595', 'Otros Gastos Diversos'),
-    ('519910', 'Deudores'),
-    ('520506', 'Sueldos'),
-    ('520568', 'Aportes a EPS'),
-    ('520575', 'Aportes ICBF'),
-    ('520578', 'Aportes SENA'),
-    ('529505', 'Faltantes de Inventario'),
-    ('529595', 'Otros Gastos de Ventas'),
-    ('530515', 'Comisiones'),
-    ('531010', 'Venta de Propiedad, Planta y Equipo'),
-    ('539595', 'Otros Gastos No Operacionales'),
-    ('613505', 'Costo de Mercancías Vendidas'),
-    ('720505', 'Sueldos y Jornales'),
-    ('720568', 'Aportes a EPS'),
-    ('720572', 'Aportes a Caja de Compensación'),
-    ('720575', 'Aportes ICBF'),
-    ('720578', 'Aportes SENA')
+    ('110505', 'Caja General', 'asset', 'debit'),
+    ('111005', 'Moneda Nacional', 'asset', 'debit'),
+    ('130505', 'Clientes Nacionales', 'asset', 'debit'),
+    ('132005', 'Vinculados Económicos Nacionales', 'asset', 'debit'),
+    ('133015', 'A Trabajadores', 'asset', 'debit'),
+    ('136595', 'Otras Cuentas por Cobrar a Trabajadores', 'asset', 'debit'),
+    ('138005', 'Deudores Varios', 'asset', 'debit'),
+    ('138095', 'Otros Deudores Varios', 'asset', 'debit'),
+    ('143505', 'Mercancías en Existencia', 'asset', 'debit'),
+    ('152005', 'Maquinaria y Equipo Industrial', 'asset', 'debit'),
+    ('159210', 'Maquinaria y Equipo', 'asset', 'credit'),
+    ('220505', 'Proveedores Nacionales', 'liability', 'credit'),
+    ('231505', 'A Compañías Vinculadas', 'liability', 'credit'),
+    ('233520', 'Comisiones por Pagar', 'liability', 'credit'),
+    ('236570', 'Otras Retenciones', 'liability', 'credit'),
+    ('237005', 'Aportes EPS', 'liability', 'credit'),
+    ('237006', 'Aportes ARL', 'liability', 'credit'),
+    ('237025', 'Aportes Caja de Compensación', 'liability', 'credit'),
+    ('237030', 'Aportes ICBF', 'liability', 'credit'),
+    ('237035', 'Aportes SENA', 'liability', 'credit'),
+    ('237095', 'Otras Deducciones de Nómina', 'liability', 'credit'),
+    ('238030', 'Fondos de Cesantías y/o Pensiones', 'liability', 'credit'),
+    ('240802', 'IVA Generado por Ventas', 'liability', 'credit'),
+    ('241205', 'ICA por Pagar - Vigencia Corriente', 'liability', 'credit'),
+    ('243605', 'Impuesto al Consumo', 'liability', 'credit'),
+    ('250505', 'Salarios por Pagar', 'liability', 'credit'),
+    ('251005', 'Cesantías Ley 50 de 1990', 'liability', 'credit'),
+    ('251505', 'Intereses sobre Cesantías', 'liability', 'credit'),
+    ('252005', 'Prima de Servicios', 'liability', 'credit'),
+    ('252505', 'Vacaciones Consolidadas', 'liability', 'credit'),
+    ('280505', 'Anticipos de Clientes', 'liability', 'credit'),
+    ('370505', 'Utilidades Acumuladas', 'equity', 'credit'),
+    ('413505', 'Venta de Mercancías', 'revenue', 'credit'),
+    ('417005', 'Otras Actividades de Servicios', 'revenue', 'credit'),
+    ('417505', 'Devoluciones en Ventas', 'revenue', 'debit'),
+    ('417510', 'Rebajas y Descuentos en Ventas', 'revenue', 'debit'),
+    ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo', 'revenue', 'credit'),
+    ('429505', 'Aprovechamientos', 'revenue', 'credit'),
+    ('510506', 'Sueldos', 'expense', 'debit'),
+    ('510527', 'Auxilio de Transporte', 'expense', 'debit'),
+    ('510530', 'Cesantías', 'expense', 'debit'),
+    ('510533', 'Intereses sobre Cesantías', 'expense', 'debit'),
+    ('510536', 'Prima de Servicios', 'expense', 'debit'),
+    ('510539', 'Vacaciones', 'expense', 'debit'),
+    ('510560', 'Indemnizaciones Laborales', 'expense', 'debit'),
+    ('510568', 'Aportes a EPS', 'expense', 'debit'),
+    ('510569', 'Aportes a Pensión', 'expense', 'debit'),
+    ('510570', 'Aportes a ARL', 'expense', 'debit'),
+    ('510572', 'Aportes a Caja de Compensación', 'expense', 'debit'),
+    ('510575', 'Aportes ICBF', 'expense', 'debit'),
+    ('510578', 'Aportes SENA', 'expense', 'debit'),
+    ('510595', 'Otros Gastos de Personal', 'expense', 'debit'),
+    ('513520', 'Procesamiento Electrónico de Datos', 'expense', 'debit'),
+    ('516010', 'Maquinaria y Equipo', 'expense', 'debit'),
+    ('519595', 'Otros Gastos Diversos', 'expense', 'debit'),
+    ('519910', 'Deudores', 'expense', 'debit'),
+    ('520506', 'Sueldos', 'expense', 'debit'),
+    ('520568', 'Aportes a EPS', 'expense', 'debit'),
+    ('520575', 'Aportes ICBF', 'expense', 'debit'),
+    ('520578', 'Aportes SENA', 'expense', 'debit'),
+    ('529505', 'Faltantes de Inventario', 'expense', 'debit'),
+    ('529595', 'Otros Gastos de Ventas', 'expense', 'debit'),
+    ('530515', 'Comisiones', 'expense', 'debit'),
+    ('531010', 'Venta de Propiedad, Planta y Equipo', 'expense', 'debit'),
+    ('539595', 'Otros Gastos No Operacionales', 'expense', 'debit'),
+    ('613505', 'Costo de Mercancías Vendidas', 'expense', 'debit'),
+    ('720505', 'Sueldos y Jornales', 'expense', 'debit'),
+    ('720568', 'Aportes a EPS', 'expense', 'debit'),
+    ('720572', 'Aportes a Caja de Compensación', 'expense', 'debit'),
+    ('720575', 'Aportes ICBF', 'expense', 'debit'),
+    ('720578', 'Aportes SENA', 'expense', 'debit')
 ), targets AS (
   SELECT m.id AS mapping_id, MIN(leaf.id) AS leaf_id
   FROM accounting_account_mappings m
@@ -1014,8 +1029,12 @@ WITH moves(mapping_key, old_code, new_code) AS (
     AND NOT EXISTS (
       SELECT 1 FROM name_guard g
       WHERE g.code = leaf.code
-        AND lower(translate(btrim(leaf.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+        AND (
+          lower(translate(btrim(leaf.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
             <> lower(translate(btrim(g.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+          OR leaf.account_type::text <> g.account_type
+          OR leaf.nature::text <> g.nature
+        )
     )
   GROUP BY m.id
 )
@@ -1027,7 +1046,7 @@ WHERE m.id = t.mapping_id;
 -- 3. Mappings customised to another grouping account: ONLY to the CURRENT
 --    default of the mapping's own key when it hangs from that same grouping
 --    (e.g. a ReteICA key customised to 1355 -> its own default 135517). No
---    subaccount is picked by number (review r1 H2): other rows stay put.
+--    subaccount is picked by number: other rows stay put.
 WITH key_default(mapping_key, code) AS (
   VALUES
     ('ap.payment.accounts_payable', '220505'),
@@ -1221,7 +1240,7 @@ WITH key_default(mapping_key, code) AS (
     ('refund.completed.inc_payable', '243605'),
     ('refund.completed.iva_payable', '240802'),
     ('refund.completed.original_payment', '111005'),
-    ('refund.completed.revenue', '413505'),
+    ('refund.completed.revenue', '417505'),
     ('refund.completed.shipping_income_reversal', '414505'),
     ('refund.completed.store_credit', '280505'),
     ('refund.completed.vat_payable', '240802'),
@@ -1276,107 +1295,107 @@ WITH key_default(mapping_key, code) AS (
     ('withholding.suffered.retefuente_receivable', '135510'),
     ('withholding.suffered.reteica_receivable', '135517'),
     ('withholding.suffered.reteiva_receivable', '135515')
-), name_guard(code, name) AS (
+), name_guard(code, name, account_type, nature) AS (
   VALUES
-    ('110505', 'Caja General'),
-    ('111005', 'Moneda Nacional'),
-    ('130505', 'Clientes Nacionales'),
-    ('132005', 'Vinculados Económicos Nacionales'),
-    ('133005', 'A Proveedores'),
-    ('133015', 'A Trabajadores'),
-    ('135510', 'Retención en la Fuente a Favor'),
-    ('135515', 'IVA Retenido'),
-    ('135517', 'ICA Retenido'),
-    ('135520', 'Saldo a Favor en IVA'),
-    ('136595', 'Otras Cuentas por Cobrar a Trabajadores'),
-    ('138005', 'Deudores Varios'),
-    ('138095', 'Otros Deudores Varios'),
-    ('143505', 'Mercancías en Existencia'),
-    ('152005', 'Maquinaria y Equipo Industrial'),
-    ('159210', 'Maquinaria y Equipo'),
-    ('220505', 'Proveedores Nacionales'),
-    ('231505', 'A Compañías Vinculadas'),
-    ('233520', 'Comisiones por Pagar'),
-    ('236505', 'Salarios y Pagos Laborales'),
-    ('236525', 'Compras'),
-    ('236570', 'Otras Retenciones'),
-    ('236705', 'IVA Retenido por Pagar'),
-    ('236805', 'ICA Retenido por Pagar'),
-    ('237005', 'Aportes EPS'),
-    ('237006', 'Aportes ARL'),
-    ('237025', 'Aportes Caja de Compensación'),
-    ('237030', 'Aportes ICBF'),
-    ('237035', 'Aportes SENA'),
-    ('237095', 'Otras Deducciones de Nómina'),
-    ('238005', 'Acreedores Varios'),
-    ('238030', 'Fondos de Cesantías y/o Pensiones'),
-    ('240802', 'IVA Generado por Ventas'),
-    ('240804', 'IVA Descontable en Compras'),
-    ('240810', 'IVA por Pagar - Liquidación'),
-    ('241205', 'ICA por Pagar - Vigencia Corriente'),
-    ('243605', 'Impuesto al Consumo'),
-    ('250505', 'Salarios por Pagar'),
-    ('251005', 'Cesantías Ley 50 de 1990'),
-    ('251505', 'Intereses sobre Cesantías'),
-    ('252005', 'Prima de Servicios'),
-    ('252505', 'Vacaciones Consolidadas'),
-    ('280505', 'Anticipos de Clientes'),
-    ('370505', 'Utilidades Acumuladas'),
-    ('413505', 'Venta de Mercancías'),
-    ('417005', 'Otras Actividades de Servicios'),
-    ('414505', 'Transporte Terrestre'),
-    ('417505', 'Devoluciones en Ventas'),
-    ('417510', 'Rebajas y Descuentos en Ventas'),
-    ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo'),
-    ('429505', 'Aprovechamientos'),
-    ('510506', 'Sueldos'),
-    ('510527', 'Auxilio de Transporte'),
-    ('510530', 'Cesantías'),
-    ('510533', 'Intereses sobre Cesantías'),
-    ('510536', 'Prima de Servicios'),
-    ('510539', 'Vacaciones'),
-    ('510560', 'Indemnizaciones Laborales'),
-    ('510568', 'Aportes a EPS'),
-    ('510569', 'Aportes a Pensión'),
-    ('510570', 'Aportes a ARL'),
-    ('510572', 'Aportes a Caja de Compensación'),
-    ('510575', 'Aportes ICBF'),
-    ('510578', 'Aportes SENA'),
-    ('510595', 'Otros Gastos de Personal'),
-    ('513520', 'Procesamiento Electrónico de Datos'),
-    ('513550', 'Transporte, Fletes y Acarreos'),
-    ('516010', 'Maquinaria y Equipo'),
-    ('519595', 'Otros Gastos Diversos'),
-    ('519910', 'Deudores'),
-    ('520506', 'Sueldos'),
-    ('520530', 'Cesantías'),
-    ('520533', 'Intereses sobre Cesantías'),
-    ('520536', 'Prima de Servicios'),
-    ('520539', 'Vacaciones'),
-    ('520568', 'Aportes a EPS'),
-    ('520569', 'Aportes a Pensión'),
-    ('520570', 'Aportes a ARL'),
-    ('520572', 'Aportes a Caja de Compensación'),
-    ('520575', 'Aportes ICBF'),
-    ('520578', 'Aportes SENA'),
-    ('523550', 'Transporte, Fletes y Acarreos'),
-    ('529505', 'Faltantes de Inventario'),
-    ('529595', 'Otros Gastos de Ventas'),
-    ('530515', 'Comisiones'),
-    ('531010', 'Venta de Propiedad, Planta y Equipo'),
-    ('539595', 'Otros Gastos No Operacionales'),
-    ('613505', 'Costo de Mercancías Vendidas'),
-    ('720505', 'Sueldos y Jornales'),
-    ('720530', 'Cesantías'),
-    ('720533', 'Intereses sobre Cesantías'),
-    ('720536', 'Prima de Servicios'),
-    ('720539', 'Vacaciones'),
-    ('720568', 'Aportes a EPS'),
-    ('720569', 'Aportes a Pensión'),
-    ('720570', 'Aportes a ARL'),
-    ('720572', 'Aportes a Caja de Compensación'),
-    ('720575', 'Aportes ICBF'),
-    ('720578', 'Aportes SENA')
+    ('110505', 'Caja General', 'asset', 'debit'),
+    ('111005', 'Moneda Nacional', 'asset', 'debit'),
+    ('130505', 'Clientes Nacionales', 'asset', 'debit'),
+    ('132005', 'Vinculados Económicos Nacionales', 'asset', 'debit'),
+    ('133005', 'A Proveedores', 'asset', 'debit'),
+    ('133015', 'A Trabajadores', 'asset', 'debit'),
+    ('135510', 'Retención en la Fuente a Favor', 'asset', 'debit'),
+    ('135515', 'IVA Retenido', 'asset', 'debit'),
+    ('135517', 'ICA Retenido', 'asset', 'debit'),
+    ('135520', 'Saldo a Favor en IVA', 'asset', 'debit'),
+    ('136595', 'Otras Cuentas por Cobrar a Trabajadores', 'asset', 'debit'),
+    ('138005', 'Deudores Varios', 'asset', 'debit'),
+    ('138095', 'Otros Deudores Varios', 'asset', 'debit'),
+    ('143505', 'Mercancías en Existencia', 'asset', 'debit'),
+    ('152005', 'Maquinaria y Equipo Industrial', 'asset', 'debit'),
+    ('159210', 'Maquinaria y Equipo', 'asset', 'credit'),
+    ('220505', 'Proveedores Nacionales', 'liability', 'credit'),
+    ('231505', 'A Compañías Vinculadas', 'liability', 'credit'),
+    ('233520', 'Comisiones por Pagar', 'liability', 'credit'),
+    ('236505', 'Salarios y Pagos Laborales', 'liability', 'credit'),
+    ('236525', 'Compras', 'liability', 'credit'),
+    ('236570', 'Otras Retenciones', 'liability', 'credit'),
+    ('236705', 'IVA Retenido por Pagar', 'liability', 'credit'),
+    ('236805', 'ICA Retenido por Pagar', 'liability', 'credit'),
+    ('237005', 'Aportes EPS', 'liability', 'credit'),
+    ('237006', 'Aportes ARL', 'liability', 'credit'),
+    ('237025', 'Aportes Caja de Compensación', 'liability', 'credit'),
+    ('237030', 'Aportes ICBF', 'liability', 'credit'),
+    ('237035', 'Aportes SENA', 'liability', 'credit'),
+    ('237095', 'Otras Deducciones de Nómina', 'liability', 'credit'),
+    ('238005', 'Acreedores Varios', 'liability', 'credit'),
+    ('238030', 'Fondos de Cesantías y/o Pensiones', 'liability', 'credit'),
+    ('240802', 'IVA Generado por Ventas', 'liability', 'credit'),
+    ('240804', 'IVA Descontable en Compras', 'liability', 'debit'),
+    ('240810', 'IVA por Pagar - Liquidación', 'liability', 'credit'),
+    ('241205', 'ICA por Pagar - Vigencia Corriente', 'liability', 'credit'),
+    ('243605', 'Impuesto al Consumo', 'liability', 'credit'),
+    ('250505', 'Salarios por Pagar', 'liability', 'credit'),
+    ('251005', 'Cesantías Ley 50 de 1990', 'liability', 'credit'),
+    ('251505', 'Intereses sobre Cesantías', 'liability', 'credit'),
+    ('252005', 'Prima de Servicios', 'liability', 'credit'),
+    ('252505', 'Vacaciones Consolidadas', 'liability', 'credit'),
+    ('280505', 'Anticipos de Clientes', 'liability', 'credit'),
+    ('370505', 'Utilidades Acumuladas', 'equity', 'credit'),
+    ('413505', 'Venta de Mercancías', 'revenue', 'credit'),
+    ('417005', 'Otras Actividades de Servicios', 'revenue', 'credit'),
+    ('414505', 'Transporte Terrestre', 'revenue', 'credit'),
+    ('417505', 'Devoluciones en Ventas', 'revenue', 'debit'),
+    ('417510', 'Rebajas y Descuentos en Ventas', 'revenue', 'debit'),
+    ('425005', 'Utilidad en Venta de Propiedad, Planta y Equipo', 'revenue', 'credit'),
+    ('429505', 'Aprovechamientos', 'revenue', 'credit'),
+    ('510506', 'Sueldos', 'expense', 'debit'),
+    ('510527', 'Auxilio de Transporte', 'expense', 'debit'),
+    ('510530', 'Cesantías', 'expense', 'debit'),
+    ('510533', 'Intereses sobre Cesantías', 'expense', 'debit'),
+    ('510536', 'Prima de Servicios', 'expense', 'debit'),
+    ('510539', 'Vacaciones', 'expense', 'debit'),
+    ('510560', 'Indemnizaciones Laborales', 'expense', 'debit'),
+    ('510568', 'Aportes a EPS', 'expense', 'debit'),
+    ('510569', 'Aportes a Pensión', 'expense', 'debit'),
+    ('510570', 'Aportes a ARL', 'expense', 'debit'),
+    ('510572', 'Aportes a Caja de Compensación', 'expense', 'debit'),
+    ('510575', 'Aportes ICBF', 'expense', 'debit'),
+    ('510578', 'Aportes SENA', 'expense', 'debit'),
+    ('510595', 'Otros Gastos de Personal', 'expense', 'debit'),
+    ('513520', 'Procesamiento Electrónico de Datos', 'expense', 'debit'),
+    ('513550', 'Transporte, Fletes y Acarreos', 'expense', 'debit'),
+    ('516010', 'Maquinaria y Equipo', 'expense', 'debit'),
+    ('519595', 'Otros Gastos Diversos', 'expense', 'debit'),
+    ('519910', 'Deudores', 'expense', 'debit'),
+    ('520506', 'Sueldos', 'expense', 'debit'),
+    ('520530', 'Cesantías', 'expense', 'debit'),
+    ('520533', 'Intereses sobre Cesantías', 'expense', 'debit'),
+    ('520536', 'Prima de Servicios', 'expense', 'debit'),
+    ('520539', 'Vacaciones', 'expense', 'debit'),
+    ('520568', 'Aportes a EPS', 'expense', 'debit'),
+    ('520569', 'Aportes a Pensión', 'expense', 'debit'),
+    ('520570', 'Aportes a ARL', 'expense', 'debit'),
+    ('520572', 'Aportes a Caja de Compensación', 'expense', 'debit'),
+    ('520575', 'Aportes ICBF', 'expense', 'debit'),
+    ('520578', 'Aportes SENA', 'expense', 'debit'),
+    ('523550', 'Transporte, Fletes y Acarreos', 'expense', 'debit'),
+    ('529505', 'Faltantes de Inventario', 'expense', 'debit'),
+    ('529595', 'Otros Gastos de Ventas', 'expense', 'debit'),
+    ('530515', 'Comisiones', 'expense', 'debit'),
+    ('531010', 'Venta de Propiedad, Planta y Equipo', 'expense', 'debit'),
+    ('539595', 'Otros Gastos No Operacionales', 'expense', 'debit'),
+    ('613505', 'Costo de Mercancías Vendidas', 'expense', 'debit'),
+    ('720505', 'Sueldos y Jornales', 'expense', 'debit'),
+    ('720530', 'Cesantías', 'expense', 'debit'),
+    ('720533', 'Intereses sobre Cesantías', 'expense', 'debit'),
+    ('720536', 'Prima de Servicios', 'expense', 'debit'),
+    ('720539', 'Vacaciones', 'expense', 'debit'),
+    ('720568', 'Aportes a EPS', 'expense', 'debit'),
+    ('720569', 'Aportes a Pensión', 'expense', 'debit'),
+    ('720570', 'Aportes a ARL', 'expense', 'debit'),
+    ('720572', 'Aportes a Caja de Compensación', 'expense', 'debit'),
+    ('720575', 'Aportes ICBF', 'expense', 'debit'),
+    ('720578', 'Aportes SENA', 'expense', 'debit')
 ), candidates AS (
   SELECT m.id AS mapping_id, leaf.id AS leaf_id
   FROM accounting_account_mappings m
@@ -1393,8 +1412,12 @@ WITH key_default(mapping_key, code) AS (
     AND NOT EXISTS (
       SELECT 1 FROM name_guard g
       WHERE g.code = leaf.code
-        AND lower(translate(btrim(leaf.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+        AND (
+          lower(translate(btrim(leaf.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
             <> lower(translate(btrim(g.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+          OR leaf.account_type::text <> g.account_type
+          OR leaf.nature::text <> g.nature
+        )
     )
     AND NOT EXISTS (
       SELECT 1
@@ -1404,8 +1427,12 @@ WITH key_default(mapping_key, code) AS (
         AND own.accounting_entity_id IS NOT DISTINCT FROM cur.accounting_entity_id
         AND own.parent_id = cur.id
         AND own.code = kd.code
-        AND lower(translate(btrim(own.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+        AND (
+          lower(translate(btrim(own.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
             <> lower(translate(btrim(g.name), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))
+          OR own.account_type::text <> g.account_type
+          OR own.nature::text <> g.nature
+        )
     )
 ), targets AS (
   SELECT DISTINCT ON (mapping_id) mapping_id, leaf_id

@@ -53,6 +53,12 @@
 --   20270312110000 only adds the CHECK constraint.
 -- Approval: decision of Rafael for review r9 H1 (PR #1836).
 
+-- Lock: ADD COLUMN takes a brief ACCESS EXCLUSIVE lock on withholding_concepts,
+-- which the engine reads when it calculates withholdings. Give up after 5s
+-- instead of queueing readers behind a long transaction: the migration then
+-- fails and rolls back cleanly (no partial change) and can be re-run.
+SET LOCAL lock_timeout = '5s';
+
 ALTER TABLE withholding_concepts
   ADD COLUMN IF NOT EXISTS account_origin VARCHAR(10) NOT NULL DEFAULT 'user';
 

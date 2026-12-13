@@ -326,6 +326,19 @@ describe('migrations pinned to the meaning catalog', () => {
     );
   };
 
+  /** Rows of a `name_guard(code, name, account_type, nature) AS ( VALUES … )` block. */
+  const guardOf = (sql: string): Map<string, { name: string; type: string; nature: string }> => {
+    const blocks = sql.split('name_guard(code, name, account_type, nature) AS (').slice(1);
+    expect(blocks.length).toBeGreaterThan(0);
+    return new Map(
+      blocks.flatMap((b) =>
+        [...b.slice(0, b.indexOf('\n)')).matchAll(/\('(\d+)', '([^']+)', '(\w+)', '(\w+)'\)/g)].map(
+          (m) => [m[1], { name: m[2], type: m[3], nature: m[4] }] as const,
+        ),
+      ),
+    );
+  };
+
   /**
    * r3 H4 — Como contador con un plan del 2650, la migración no me crea
    * 237025 «Aportes Caja de Compensación» ni los demás códigos que en el 2650
@@ -390,8 +403,16 @@ describe('migrations pinned to the meaning catalog', () => {
     expect(dests2.size).toBeGreaterThan(50);
     expect(dests3.size).toBeGreaterThan(50);
     for (const [step, dests] of [[step2, dests2], [step3, dests3]] as const) {
-      const guard = new Map(pairsOf(step, 'name_guard'));
-      for (const code of dests) expect([code, guard.get(code)]).toEqual([code, puc.get(code)?.name]);
+      const guard = guardOf(step);
+      expect(step).toContain('OR leaf.account_type::text <> g.account_type');
+      expect(step).toContain('OR leaf.nature::text <> g.nature');
+      for (const code of dests) {
+        const account = puc.get(code);
+        expect([code, guard.get(code)]).toEqual([
+          code,
+          { name: account?.name, type: account?.account_type, nature: account?.nature },
+        ]);
+      }
     }
   });
 });
