@@ -73,6 +73,14 @@ interface MappingStats {
   partner: number;
 }
 
+/** Badge colour of each state line tone (same tones as the store screen). */
+const STATUS_TONE_COLORS: Record<string, string> = {
+  success: '#16a34a',
+  info: '#3b82f6',
+  warning: '#d97706',
+  error: '#dc2626',
+};
+
 @Component({
   selector: 'app-account-mappings',
   standalone: true,
@@ -291,10 +299,10 @@ export class AccountMappingsComponent {
    * It is never assumed `ok` after saving: the list is reloaded instead.
    */
   readonly rows = computed(() =>
-    this.mappings().map((m) => ({
-      ...m,
-      status_text: mappingStatusLine({ ...m, source: undefined })?.text ?? '',
-    })),
+    this.mappings().map((m) => {
+      const line = mappingStatusLine({ ...m, source: undefined });
+      return { ...m, status_text: line?.text ?? '', status_tone: line?.tone ?? null };
+    }),
   );
 
   readonly overrideSubtitle = computed(() => {
@@ -368,6 +376,13 @@ export class AccountMappingsComponent {
       key: 'status_text',
       label: 'Estado',
       priority: 2,
+      badge: true,
+      badgeConfig: {
+        type: 'custom',
+        size: 'sm',
+        colorFn: (_value: string, item?: { status_tone?: string | null }) =>
+          STATUS_TONE_COLORS[item?.status_tone ?? ''] ?? null,
+      },
     },
   ];
 

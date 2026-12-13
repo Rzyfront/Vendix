@@ -56,6 +56,17 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     );
   });
 
+  it('expone el tono de cada estado para pintar el badge', () => {
+    const { component } = setup();
+    const tones = Object.fromEntries(component.rows().map((r) => [r.mapping_key, r.status_tone]));
+    expect(tones['saas_revenue.revenue']).toBe('success');
+    expect(tones['saas_bad_debt.expense']).toBe('info');
+    expect(tones['saas_revenue.cash_bank']).toBe('error');
+    const col = component.columns.find((c) => c.key === 'status_text');
+    expect(col?.badge).toBe(true);
+    expect(col?.badgeConfig?.colorFn?.('x', { status_tone: 'error' })).toBe('#dc2626');
+  });
+
   it('«Volver a las cuentas del sistema» confirma y recarga la lista del servidor', async () => {
     const { component, api, dialog } = setup();
     component.openModal(list[1]);
