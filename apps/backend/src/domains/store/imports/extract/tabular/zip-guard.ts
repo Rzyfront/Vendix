@@ -1,5 +1,7 @@
 import * as AdmZip from 'adm-zip';
-import { inflateRawSync } from 'zlib';
+import { promisify } from 'util';
+import { inflateRaw } from 'zlib';
+
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import {
   IMPORT_ZIP_MAX_ENTRIES,
@@ -110,11 +112,17 @@ export function assertWorkbookFits(buffer: Buffer): void {
   }
 }
 
+const inflateRawAsync = promisify(inflateRaw);
+
 /**
  * Inflates one entry with an output cap of its declared size (and of
  * `maxBytes`): an entry that inflates past what it declared is a bomb.
+ * zlib runs on the libuv pool, never on the job's event loop.
  */
-export function inflateZipEntry(item: ZipDirectoryEntry, maxBytes: number): Buffer {
+export async function inflateZipEntry(
+  item: ZipDirectoryEntry,
+  maxBytes: number,
+): Promise<Buffer> {
   if (item.declared > maxBytes) throw uncompressedTooLargeError(item.declared);
   const method = Number(item.entry.header.method);
   // General-purpose flag bit 0 (and AES, method 99): encrypted entry.
@@ -130,7 +138,9 @@ export function inflateZipEntry(item: ZipDirectoryEntry, maxBytes: number): Buff
     data = raw;
   } else if (method === 8) {
     try {
-      data = inflateRawSync(raw, { maxOutputLength: Math.max(1, item.declared) });
+      data = await inflateRawAsync(raw, {
+        maxOutputLength: Math.max(1, item.declared),
+      });
     } catch (error) {
       if ((error as { code?: string })?.code === 'ERR_BUFFER_TOO_LARGE') {
         throw zipBombError();

@@ -122,7 +122,7 @@ export async function* zipTabularEntries(
 
   let tables = 0;
   for (const item of entries) {
-    // Inflating runs in the job thread: yield to the event loop between
+    // Inflating runs on the libuv pool; still yield to the event loop between
     // entries, tabular or not, so a ZIP of many small files never blocks it.
     await new Promise<void>((resolve) => setImmediate(resolve));
     throwIfAborted(signal);
@@ -137,7 +137,7 @@ export async function* zipTabularEntries(
       skipped(item.name);
       continue;
     }
-    const data = inflateZipEntry(item, MAX_TABULAR_ENTRY_BYTES);
+    const data = await inflateZipEntry(item, MAX_TABULAR_ENTRY_BYTES);
     const detected = detectImportFile({ buffer: data, originalName: item.name });
     if (detected?.detected_class === 'zip') throw nestedArchive(item.name);
     if (!detected || !TABULAR_ENTRY_CLASSES.has(detected.detected_class)) {
