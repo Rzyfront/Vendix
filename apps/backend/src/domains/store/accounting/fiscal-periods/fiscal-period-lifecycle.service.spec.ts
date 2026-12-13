@@ -1,7 +1,9 @@
-import { ConflictException } from '@nestjs/common';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors';
-import { FiscalPeriodLifecycleService } from './fiscal-period-lifecycle.service';
+import {
+  FiscalPeriodLifecycleService,
+  ensureFiscalMonthPeriodInTx,
+} from './fiscal-period-lifecycle.service';
 
 const record = jest.fn();
 jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({
@@ -39,8 +41,16 @@ describe('FiscalPeriodLifecycleService · C1', () => {
   } = {}) => {
     const row = overrides.period ?? period;
     const tx: any = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
       fiscal_periods: {
         findUnique: jest.fn().mockResolvedValue(row),
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn(async ({ data }: any) => ({
+          id: 40,
+          status: data.status,
+          start_date: data.start_date,
+          end_date: data.end_date,
+        })),
         updateMany: jest
           .fn()
           .mockResolvedValue({ count: overrides.updateCount ?? 1 }),
@@ -55,7 +65,7 @@ describe('FiscalPeriodLifecycleService · C1', () => {
       fiscal_close_sessions: {
         findFirst: jest
           .fn()
-          .mockResolvedValue(overrides.yearLocked ? { id: 1 } : null),
+          .mockResolvedValue(overrides.yearLocked ? { id: 1, period_year: 2026 } : null),
       },
       fiscal_operation_events: { create: jest.fn().mockResolvedValue({}) },
     };
@@ -65,6 +75,15 @@ describe('FiscalPeriodLifecycleService · C1', () => {
     };
     return { tx, prisma, service: new FiscalPeriodLifecycleService(prisma) };
   };
+
+  /** SQL del bloqueo por entidad y año (lo comparte el cierre anual). */
+  const lockSql = (tx: any) =>
+    tx.$executeRaw.mock.calls.map(([strings, ...values]: any[]) => ({
+      sql: (strings as string[]).join('?'),
+      values,
+    }));
+  const LOCK_SQL =
+    "SELECT pg_advisory_xact_lock(hashtext('fiscal_year_lock'), hashtext(?::text || ':' || ?::text))";
 
   const run = <T>(ctx: any, fn: () => T) => RequestContextService.run(ctx, fn);
   const code = async (promise: Promise<unknown>) => {
@@ -146,12 +165,21 @@ describe('FiscalPeriodLifecycleService · C1', () => {
       expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
     });
 
-    it('draft entries block the close', async () => {
+    it('draft entries block the close with FISCAL_PERIOD_HAS_DRAFT_ENTRIES', async () => {
       const { service, tx } = build({ drafts: 2 });
-      await expect(
-        run(manager, () => service.closePeriod(6, { source: 'accounting' })),
-      ).rejects.toBeInstanceOf(ConflictException);
+      const error: any = await run(manager, () =>
+        service.closePeriod(6, { source: 'accounting' }),
+      ).catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.getStatus()).toBe(409);
+      expect(error.errorCode).toBe('FISCAL_PERIOD_HAS_DRAFT_ENTRIES');
       expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('takes the entity+year advisory lock inside the transaction (H17)', async () => {
+      const { service, tx } = build();
+      await run(manager, () => service.closePeriod(6, { source: 'accounting' }));
+      expect(lockSql(tx)).toEqual([{ sql: LOCK_SQL, values: [77, 2026] }]);
     });
   });
 
@@ -165,6 +193,7 @@ describe('FiscalPeriodLifecycleService · C1', () => {
       ).catch((e) => e);
       expect(error).toBeInstanceOf(VendixHttpException);
       expect(error.getStatus()).toBe(403);
+      expect(error.errorCode).toBe('FISCAL_PERIOD_REOPEN_FORBIDDEN');
       expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
     });
 
@@ -174,6 +203,7 @@ describe('FiscalPeriodLifecycleService · C1', () => {
         service.reopenPeriod(6, { source: 'accounting', reason: 'muy corto' }),
       ).catch((e) => e);
       expect(error.getStatus()).toBe(400);
+      expect(error.errorCode).toBe('FISCAL_PERIOD_REOPEN_REASON_REQUIRED');
     });
 
     it('a reason padded with spaces does not count', async () => {
@@ -182,6 +212,7 @@ describe('FiscalPeriodLifecycleService · C1', () => {
         service.reopenPeriod(6, { source: 'accounting', reason: `   ${'a'.repeat(5)}   ` }),
       ).catch((e) => e);
       expect(error.getStatus()).toBe(400);
+      expect(error.errorCode).toBe('FISCAL_PERIOD_REOPEN_REASON_REQUIRED');
     });
 
     it('locked year -> 409 FISCAL_PERIOD_YEAR_LOCKED with the art. 57 message', async () => {
@@ -190,7 +221,13 @@ describe('FiscalPeriodLifecycleService · C1', () => {
         service.reopenPeriod(6, { source: 'accounting', reason: REASON }),
       ).catch((e) => e);
       expect(error.getStatus()).toBe(409);
+      expect(error.errorCode).toBe('FISCAL_PERIOD_YEAR_LOCKED');
       expect(JSON.stringify(error.getResponse())).toContain('art. 57');
+      // H17: el bloqueo se toma antes de comprobar el año.
+      expect(lockSql(tx)).toEqual([{ sql: LOCK_SQL, values: [77, 2026] }]);
+      expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.fiscal_close_sessions.findFirst.mock.invocationCallOrder[0],
+      );
       expect(tx.fiscal_close_sessions.findFirst).toHaveBeenCalledWith({
         where: {
           accounting_entity_id: 77,
@@ -198,7 +235,7 @@ describe('FiscalPeriodLifecycleService · C1', () => {
           status: 'closed',
           period_year: 2026,
         },
-        select: { id: true },
+        select: { id: true, period_year: true },
       });
       expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
     });
@@ -206,7 +243,6 @@ describe('FiscalPeriodLifecycleService · C1', () => {
     it.each([
       ['admin', { ...admin, roles: ['admin'] }],
       ['owner', { ...admin, roles: [], is_owner: true }],
-      ['ORG_ADMIN', { ...admin, roles: ['ORG_ADMIN'] }],
     ])('%s reopens, clears the closer and audits reason + source', async (_l, ctx) => {
       const { service, tx } = build({ period: closedPeriod });
 
@@ -230,6 +266,27 @@ describe('FiscalPeriodLifecycleService · C1', () => {
       });
     });
 
+    it.each([['Admin'], ['ADMIN'], ['ORG_ADMIN'], ['org_admin']])(
+      'a custom role named %s cannot reopen (H17)',
+      async (role) => {
+        const { service, tx } = build({ period: closedPeriod });
+        const error: any = await run({ ...admin, roles: [role] }, () =>
+          service.reopenPeriod(6, { source: 'accounting', reason: REASON }),
+        ).catch((e) => e);
+        expect(error.errorCode).toBe('FISCAL_PERIOD_REOPEN_FORBIDDEN');
+        expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+      },
+    );
+
+    it('a period that is not closed -> SYS_CONFLICT_001', async () => {
+      const { service, tx } = build({ period });
+      const error: any = await run(admin, () =>
+        service.reopenPeriod(6, { source: 'accounting', reason: REASON }),
+      ).catch((e) => e);
+      expect(error.errorCode).toBe('SYS_CONFLICT_001');
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+    });
+
     it('the superadmin source is exempt from the owner/admin rule but not from the reason', async () => {
       const { service } = build({ period: closedPeriod });
       const ok = await run(manager, () =>
@@ -248,8 +305,129 @@ describe('FiscalPeriodLifecycleService · C1', () => {
         run(admin, () =>
           service.reopenPeriod(6, { source: 'accounting', reason: REASON }),
         ),
-      ).rejects.toBeInstanceOf(VendixHttpException);
+      ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
       expect(tx.fiscal_operation_events.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('ensureMonthPeriod (H2)', () => {
+    const params = { organization_id: 1, accounting_entity_id: 77, year: 2026, month: 2 };
+
+    it('creates the month open with UTC edges and YYYY-MM name, inside the year lock', async () => {
+      const { service, tx, prisma } = build();
+
+      const result = await service.ensureMonthPeriod(params);
+
+      expect(result).toEqual({
+        id: 40,
+        status: 'open',
+        start_date: new Date('2026-02-01T00:00:00.000Z'),
+        end_date: new Date('2026-02-28T23:59:59.999Z'),
+      });
+      expect(prisma.$transaction).toHaveBeenCalled();
+      expect(lockSql(tx)).toEqual([{ sql: LOCK_SQL, values: [77, 2026] }]);
+      expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.fiscal_periods.findFirst.mock.invocationCallOrder[0],
+      );
+      expect(tx.fiscal_periods.create).toHaveBeenCalledWith({
+        data: {
+          organization_id: 1,
+          accounting_entity_id: 77,
+          name: '2026-02',
+          start_date: new Date('2026-02-01T00:00:00.000Z'),
+          end_date: new Date('2026-02-28T23:59:59.999Z'),
+          status: 'open',
+        },
+        select: { id: true, status: true, start_date: true, end_date: true },
+      });
+      // Cobertura por día: un mes creado a mano que termina a las 00:00 del
+      // último día también cuenta.
+      expect(tx.fiscal_periods.findFirst).toHaveBeenNthCalledWith(1, {
+        where: {
+          accounting_entity_id: 77,
+          start_date: { lte: new Date('2026-02-01T00:00:00.000Z') },
+          end_date: { gte: new Date('2026-02-28T00:00:00.000Z') },
+        },
+        orderBy: { start_date: 'desc' },
+        select: { id: true, status: true, start_date: true, end_date: true },
+      });
+    });
+
+    it('December ends on the 31st at 23:59:59.999 UTC', async () => {
+      const { tx } = build();
+      await ensureFiscalMonthPeriodInTx(tx, { ...params, month: 12 });
+      expect(tx.fiscal_periods.create.mock.calls[0][0].data).toMatchObject({
+        name: '2026-12',
+        start_date: new Date('2026-12-01T00:00:00.000Z'),
+        end_date: new Date('2026-12-31T23:59:59.999Z'),
+      });
+    });
+
+    it('reuses the period that already covers the month (even closed) without creating', async () => {
+      const { service, tx } = build({ yearLocked: true });
+      const covering = {
+        id: 5,
+        status: 'closed',
+        start_date: new Date('2026-02-01T00:00:00.000Z'),
+        end_date: new Date('2026-02-28T00:00:00.000Z'),
+      };
+      tx.fiscal_periods.findFirst.mockResolvedValueOnce(covering);
+      expect(await service.ensureMonthPeriod({ ...params, tx })).toEqual(covering);
+      expect(tx.fiscal_periods.create).not.toHaveBeenCalled();
+    });
+
+    it('uses the caller transaction when it passes one', async () => {
+      const { service, tx, prisma } = build();
+      tx.fiscal_periods.findFirst.mockResolvedValueOnce({ id: 5, status: 'open' });
+      await service.ensureMonthPeriod({ ...params, tx });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('a locked year rejects the creation with FISCAL_PERIOD_YEAR_LOCKED', async () => {
+      const { service, tx } = build({ yearLocked: true });
+      const error: any = await service
+        .ensureMonthPeriod({ ...params, month: 7 })
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('FISCAL_PERIOD_YEAR_LOCKED');
+      expect(tx.fiscal_periods.create).not.toHaveBeenCalled();
+    });
+
+    it('a same-name period that does not cover the month -> SYS_CONFLICT_001 without INSERT', async () => {
+      const { tx } = build();
+      tx.fiscal_periods.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 3, status: 'closed' });
+      await expect(ensureFiscalMonthPeriodInTx(tx, params)).rejects.toMatchObject({
+        errorCode: 'SYS_CONFLICT_001',
+      });
+      expect(tx.fiscal_periods.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid month', async () => {
+      const { tx } = build();
+      await expect(
+        ensureFiscalMonthPeriodInTx(tx, { ...params, month: 13 }),
+      ).rejects.toMatchObject({ errorCode: 'ACC_VALIDATE_002' });
+    });
+  });
+
+  describe('assertRangeYearsOpen', () => {
+    it('checks every year of the range', async () => {
+      const { service, tx } = build({ yearLocked: true });
+      tx.fiscal_close_sessions.findFirst.mockResolvedValueOnce({ id: 1, period_year: 2027 });
+      await expect(
+        service.assertRangeYearsOpen(
+          77,
+          new Date('2026-07-01T00:00:00.000Z'),
+          new Date('2027-06-30T00:00:00.000Z'),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'FISCAL_PERIOD_YEAR_LOCKED' });
+      expect(tx.fiscal_close_sessions.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ period_year: { in: [2026, 2027] } }),
+        }),
+      );
     });
   });
 

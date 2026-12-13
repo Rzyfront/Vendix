@@ -118,6 +118,13 @@ export class FiscalPeriodsService {
       );
     }
 
+    // r1 H2: un año con cierre anual no admite meses nuevos.
+    await this.lifecycle.assertRangeYearsOpen(
+      accountingEntity.id,
+      start_date,
+      end_date,
+    );
+
     // Check for overlapping periods
     const overlapping = await this.prisma.fiscal_periods.findFirst({
       where: {
@@ -186,6 +193,21 @@ export class FiscalPeriodsService {
       throw new VendixHttpException(
         ErrorCodes.ACC_VALIDATE_002,
         'Start date must be before end date',
+      );
+    }
+
+    // r1 H2: mover las fechas no puede sacar un mes de un año cerrado ni
+    // meterlo en uno.
+    if (update_dto.start_date || update_dto.end_date) {
+      await this.lifecycle.assertRangeYearsOpen(
+        period.accounting_entity_id,
+        period.start_date,
+        period.end_date,
+      );
+      await this.lifecycle.assertRangeYearsOpen(
+        period.accounting_entity_id,
+        start_date,
+        end_date,
       );
     }
 
@@ -352,8 +374,23 @@ export class FiscalPeriodsService {
     });
   }
 
+  /**
+   * r1 H3: borrar un mes que no está abierto, o de un año con cierre anual,
+   * sería reabrirlo sin admin, motivo ni auditoría (el siguiente asiento lo
+   * volvería a crear abierto). Solo se borra un mes abierto, vacío y de un
+   * año abierto.
+   */
   async remove(id: number) {
     const period = await this.findOne(id);
+
+    await this.lifecycle.assertRangeYearsOpen(
+      period.accounting_entity_id,
+      period.start_date,
+      period.end_date,
+    );
+    if (period.status !== 'open') {
+      throw new VendixHttpException(ErrorCodes.FISCAL_PERIOD_DELETE_NOT_OPEN);
+    }
 
     // Check if period has any entries
     const entries_count = await this.prisma.accounting_entries.count({
@@ -361,7 +398,8 @@ export class FiscalPeriodsService {
     });
 
     if (entries_count > 0) {
-      throw new ConflictException(
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
         `Cannot delete fiscal period with ${entries_count} associated entries`,
       );
     }

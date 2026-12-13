@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
@@ -30,6 +30,147 @@ const PERIOD_INCLUDE = {
   _count: { select: { accounting_entries: true } },
 } as const;
 
+/** Mes contable devuelto por `ensureMonthPeriod`. */
+export interface FiscalMonthPeriod {
+  id: number;
+  status: string;
+  start_date: Date;
+  end_date: Date;
+}
+
+export interface EnsureMonthPeriodParams {
+  organization_id: number;
+  accounting_entity_id: number;
+  year: number;
+  /** 1-12 */
+  month: number;
+}
+
+/**
+ * C1 (Parte C, r1 H17) — bloqueo por entidad y año dentro de la transacción.
+ * El cierre anual usa la MISMA clave, así que reabrir, cerrar o crear un mes
+ * se serializa con él. Sin transacción el bloqueo se soltaría al instante:
+ * llámalo siempre con un `tx`.
+ */
+export async function lockFiscalYear(
+  tx: Prisma.TransactionClient,
+  accountingEntityId: number,
+  year: number,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('fiscal_year_lock'), hashtext(${accountingEntityId}::text || ':' || ${year}::text))`;
+}
+
+/** ¿Alguno de esos años tiene un cierre anual cerrado en la entidad? */
+async function findLockedYear(
+  client: Pick<Prisma.TransactionClient, 'fiscal_close_sessions'>,
+  accountingEntityId: number | null | undefined,
+  years: number[],
+): Promise<number | null> {
+  if (!accountingEntityId || years.length === 0) return null;
+  const locked = await client.fiscal_close_sessions.findFirst({
+    where: {
+      accounting_entity_id: accountingEntityId,
+      close_type: 'annual',
+      status: 'closed',
+      period_year: years.length === 1 ? years[0] : { in: years },
+    },
+    select: { id: true, period_year: true },
+  });
+  return locked ? locked.period_year : null;
+}
+
+function yearLockedError(year: number) {
+  return new VendixHttpException(
+    ErrorCodes.FISCAL_PERIOD_YEAR_LOCKED,
+    `El año ${year} está cerrado y no se puede reabrir (C. Comercio art. 57)`,
+  );
+}
+
+/** Años calendario (UTC) que toca el rango [start, end]. */
+function yearsOfRange(start: Date, end: Date): number[] {
+  const years: number[] = [];
+  for (let y = start.getUTCFullYear(); y <= end.getUTCFullYear(); y++) {
+    years.push(y);
+  }
+  return years;
+}
+
+/**
+ * C1 (Parte C, r1 H2) — ÚNICO creador de meses contables. Devuelve el
+ * período de la entidad que cubre el mes calendario (contiene su primer y su
+ * último día) o lo crea `open` con bordes UTC 00:00:00.000 → último día
+ * 23:59:59.999 y nombre `YYYY-MM`. Antes de crear exige que el año no tenga
+ * cierre anual (`FISCAL_PERIOD_YEAR_LOCKED`).
+ *
+ * Debe correr dentro de una transacción: toma el bloqueo de la entidad y el
+ * año (el del cierre anual), así que dos creadores concurrentes del mismo mes
+ * se serializan y el segundo encuentra por cobertura el que creó el primero.
+ * Si el nombre `YYYY-MM` ya existe con un rango que no cubre el mes, se
+ * rechaza antes del INSERT (un error de único abortaría la transacción).
+ */
+export async function ensureFiscalMonthPeriodInTx(
+  tx: Prisma.TransactionClient,
+  params: EnsureMonthPeriodParams,
+): Promise<FiscalMonthPeriod> {
+  const { organization_id, accounting_entity_id, year, month } = params;
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    throw new VendixHttpException(
+      ErrorCodes.ACC_VALIDATE_002,
+      `Invalid fiscal month ${year}-${month}`,
+    );
+  }
+  const start_date = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
+  const end_date = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
+  // Un mes creado a mano puede terminar a las 00:00 del último día: la
+  // cobertura se mide por día, no por milisegundo.
+  const last_day = new Date(Date.UTC(year, month, 0, 0, 0, 0, 0));
+  const name = `${year}-${String(month).padStart(2, '0')}`;
+  const select = { id: true, status: true, start_date: true, end_date: true };
+  const findCovering = () =>
+    tx.fiscal_periods.findFirst({
+      where: {
+        accounting_entity_id,
+        start_date: { lte: start_date },
+        end_date: { gte: last_day },
+      },
+      orderBy: { start_date: 'desc' },
+      select,
+    });
+
+  await lockFiscalYear(tx, accounting_entity_id, year);
+  const existing = await findCovering();
+  if (existing) return existing;
+
+  if ((await findLockedYear(tx, accounting_entity_id, [year])) !== null) {
+    throw yearLockedError(year);
+  }
+
+  // El nombre `YYYY-MM` ya existe en la entidad con otro rango: no se
+  // inventa un segundo mes ni se postea en uno que no cubre la fecha.
+  const sameName = await tx.fiscal_periods.findFirst({
+    where: { accounting_entity_id, name },
+    select: { id: true, status: true },
+  });
+  if (sameName) {
+    throw new VendixHttpException(
+      ErrorCodes.SYS_CONFLICT_001,
+      `Fiscal period '${name}' already exists (id ${sameName.id}, status ${sameName.status}) but does not cover the month`,
+    );
+  }
+
+  return tx.fiscal_periods.create({
+    data: {
+      organization_id,
+      accounting_entity_id,
+      name,
+      start_date,
+      end_date,
+      status: 'open',
+    },
+    select,
+  });
+}
+
 /**
  * C1 (Parte C) — ÚNICO punto que cambia `fiscal_periods.status` entre
  * `open` y `closed`. Contabilidad, Operación fiscal, organización,
@@ -46,18 +187,43 @@ export class FiscalPeriodLifecycleService {
     year: number,
     tx?: Prisma.TransactionClient,
   ): Promise<boolean> {
-    if (!accountingEntityId) return false;
     const client = tx ?? this.prisma;
-    const locked = await client.fiscal_close_sessions.findFirst({
-      where: {
-        accounting_entity_id: accountingEntityId,
-        close_type: 'annual',
-        status: 'closed',
-        period_year: year,
-      },
-      select: { id: true },
-    });
-    return Boolean(locked);
+    return (await findLockedYear(client, accountingEntityId, [year])) !== null;
+  }
+
+  /**
+   * C1 (Parte C, r1 H2/H3) — crear, editar fechas o borrar un período exige
+   * que ningún año del rango tenga cierre anual.
+   */
+  async assertRangeYearsOpen(
+    accountingEntityId: number | null | undefined,
+    start: Date,
+    end: Date,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const client = tx ?? this.prisma;
+    const locked = await findLockedYear(
+      client,
+      accountingEntityId,
+      yearsOfRange(start, end),
+    );
+    if (locked !== null) throw yearLockedError(locked);
+  }
+
+  /**
+   * C1 (Parte C, r1 H2) — el mes contable de `year`/`month` (1-12) de la
+   * entidad: lo reutiliza por cobertura o lo crea `open`. Rechaza crear en un
+   * año cerrado con `FISCAL_PERIOD_YEAR_LOCKED`.
+   */
+  async ensureMonthPeriod(params: {
+    organization_id: number;
+    accounting_entity_id: number;
+    year: number;
+    month: number;
+    tx?: Prisma.TransactionClient;
+  }): Promise<{ id: number; status: string; start_date: Date; end_date: Date }> {
+    const { tx, ...month } = params;
+    return this.run(tx, (inner) => ensureFiscalMonthPeriodInTx(inner, month));
   }
 
   /**
@@ -100,10 +266,7 @@ export class FiscalPeriodLifecycleService {
     tx?: Prisma.TransactionClient,
   ) {
     if (await this.isYearLocked(accountingEntityId, year, tx)) {
-      throw new VendixHttpException(
-        ErrorCodes.FISCAL_PERIOD_YEAR_LOCKED,
-        `El año ${year} está cerrado y no se puede reabrir (C. Comercio art. 57)`,
-      );
+      throw yearLockedError(year);
     }
   }
 
@@ -116,13 +279,23 @@ export class FiscalPeriodLifecycleService {
       if (period.status !== 'open' && period.status !== 'closing') {
         throw new VendixHttpException(ErrorCodes.FISCAL_PERIOD_NOT_OPEN);
       }
+      // r1 H17: serializa con el cierre anual de la misma entidad y año.
+      if (period.accounting_entity_id) {
+        await lockFiscalYear(
+          tx,
+          period.accounting_entity_id,
+          period.end_date.getUTCFullYear(),
+        );
+      }
 
       const drafts = await tx.accounting_entries.count({
         where: { fiscal_period_id: periodId, status: 'draft' },
       });
       if (drafts > 0) {
-        throw new ConflictException(
-          `Cannot close fiscal period: there are ${drafts} draft entries. Post or delete them first.`,
+        throw new VendixHttpException(
+          ErrorCodes.FISCAL_PERIOD_HAS_DRAFT_ENTRIES,
+          `El mes tiene ${drafts} asientos en borrador. Publícalos o elimínalos antes de cerrarlo.`,
+          { draft_entries: drafts },
         );
       }
 
@@ -174,6 +347,15 @@ export class FiscalPeriodLifecycleService {
       });
       if (!period) throw new VendixHttpException(ErrorCodes.ACC_FIND_003);
 
+      // r1 H17: bloqueo por entidad y año ANTES de mirar si el año está
+      // cerrado, para no reabrir mientras un cierre anual concurrente avanza.
+      if (period.accounting_entity_id) {
+        await lockFiscalYear(
+          tx,
+          period.accounting_entity_id,
+          period.end_date.getUTCFullYear(),
+        );
+      }
       await this.assertYearOpen(
         period.accounting_entity_id,
         period.end_date.getUTCFullYear(),

@@ -72,6 +72,13 @@ export class FiscalPeriodsService {
       );
     }
 
+    // r1 H2: un año con cierre anual no admite meses nuevos.
+    await this.lifecycle.assertRangeYearsOpen(
+      ctx.accounting_entity_id,
+      start_date,
+      end_date,
+    );
+
     const overlapping = await this.prisma
       .withoutScope()
       .fiscal_periods.findFirst({
@@ -149,6 +156,21 @@ export class FiscalPeriodsService {
       throw new VendixHttpException(
         ErrorCodes.ACC_VALIDATE_002,
         'Start date must be before end date',
+      );
+    }
+
+    // r1 H2: mover las fechas no puede sacar un mes de un año cerrado ni
+    // meterlo en uno.
+    if (update_dto.start_date || update_dto.end_date) {
+      await this.lifecycle.assertRangeYearsOpen(
+        period.accounting_entity_id,
+        period.start_date,
+        period.end_date,
+      );
+      await this.lifecycle.assertRangeYearsOpen(
+        period.accounting_entity_id,
+        start_date,
+        end_date,
       );
     }
 

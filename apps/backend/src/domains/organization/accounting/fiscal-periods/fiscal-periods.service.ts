@@ -46,7 +46,7 @@ export class OrgFiscalPeriodsService {
         store_id: null,
       });
 
-    return this.orgPrisma.fiscal_periods.findMany({
+    const periods = await this.orgPrisma.fiscal_periods.findMany({
       where: { accounting_entity_id: accountingEntity.id },
       orderBy: { start_date: 'desc' },
       include: {
@@ -56,6 +56,21 @@ export class OrgFiscalPeriodsService {
         _count: { select: { accounting_entries: true } },
       },
     });
+    // C1 (r1 H13): misma marca de año cerrado que el panel de tienda
+    // (`year_locked` si el año del mes ya tiene cierre anual cerrado).
+    const sessions = await this.orgPrisma.fiscal_close_sessions.findMany({
+      where: {
+        accounting_entity_id: accountingEntity.id,
+        close_type: 'annual',
+        status: 'closed',
+      },
+      select: { period_year: true },
+    });
+    const lockedYears = new Set(sessions.map((session) => session.period_year));
+    return periods.map((period) => ({
+      ...period,
+      year_locked: lockedYears.has(period.end_date.getUTCFullYear()),
+    }));
   }
 
   async findOne(id: number, store_id_filter?: number) {

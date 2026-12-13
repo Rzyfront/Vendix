@@ -1,5 +1,6 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { FiscalPeriodsService } from './fiscal-periods.service';
+import { FiscalPeriodLifecycleService } from './fiscal-period-lifecycle.service';
 
 /**
  * FQ6 · RQ6.7: «Cerrar periodo» shows a PreflightResult before closing.
@@ -171,5 +172,145 @@ describe('FiscalPeriodsService · C1 (cierre y reapertura por el ciclo de vida)'
       [7, true],
     ]);
     expect(result[0].name).toBe('Octubre 2026');
+  });
+});
+
+/**
+ * C1 (Parte C, r1 H2/H3) — crear, editar fechas y borrar un mes respetan el
+ * año cerrado; borrar un mes que no está abierto es una reapertura encubierta.
+ */
+describe('FiscalPeriodsService · r1 H2/H3 (año cerrado y borrado)', () => {
+  const ctx = {
+    user_id: 9,
+    organization_id: 1,
+    store_id: 2,
+    is_owner: true,
+    is_super_admin: false,
+  };
+  const month = {
+    id: 6,
+    name: '2026-07',
+    status: 'open',
+    organization_id: 1,
+    accounting_entity_id: 77,
+    start_date: new Date('2026-07-01T00:00:00.000Z'),
+    end_date: new Date('2026-07-31T23:59:59.999Z'),
+  };
+
+  const build = (opts: { period?: any; lockedYears?: number[]; entries?: number } = {}) => {
+    const lockedYears = opts.lockedYears ?? [];
+    const findLocked = jest.fn(async ({ where }: any) => {
+      const years: number[] =
+        typeof where.period_year === 'number' ? [where.period_year] : where.period_year.in;
+      const hit = years.find((y) => lockedYears.includes(y));
+      return hit === undefined ? null : { id: 1, period_year: hit };
+    });
+    const prisma: any = {
+      fiscal_periods: {
+        findFirst: jest.fn(async ({ where }: any) =>
+          where.id === 6 ? (opts.period ?? month) : null,
+        ),
+        create: jest.fn().mockResolvedValue({ id: 8 }),
+        update: jest.fn().mockResolvedValue({ id: 6 }),
+        delete: jest.fn().mockResolvedValue({ id: 6 }),
+      },
+      accounting_entries: { count: jest.fn().mockResolvedValue(opts.entries ?? 0) },
+      fiscal_close_sessions: { findFirst: findLocked },
+    };
+    const scope: any = {
+      resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 77 }),
+    };
+    const lifecycle = new FiscalPeriodLifecycleService(prisma);
+    return { prisma, service: new FiscalPeriodsService(prisma, scope, lifecycle) };
+  };
+  const inCtx = <T>(fn: () => Promise<T>) =>
+    RequestContextService.run(ctx, fn).catch((e: any) => e);
+
+  describe('remove', () => {
+    it('a closed month -> FISCAL_PERIOD_DELETE_NOT_OPEN and nothing is deleted', async () => {
+      const { service, prisma } = build({ period: { ...month, status: 'closed' } });
+      const error: any = await inCtx(() => service.remove(6));
+      expect(error?.errorCode).toBe('FISCAL_PERIOD_DELETE_NOT_OPEN');
+      expect(error.getStatus()).toBe(409);
+      expect(prisma.fiscal_periods.delete).not.toHaveBeenCalled();
+    });
+
+    it('an open month of a locked year -> FISCAL_PERIOD_YEAR_LOCKED', async () => {
+      const { service, prisma } = build({ lockedYears: [2026] });
+      const error: any = await inCtx(() => service.remove(6));
+      expect(error?.errorCode).toBe('FISCAL_PERIOD_YEAR_LOCKED');
+      expect(prisma.fiscal_periods.delete).not.toHaveBeenCalled();
+    });
+
+    it('a month with entries keeps rejecting with a code', async () => {
+      const { service, prisma } = build({ entries: 3 });
+      const error: any = await inCtx(() => service.remove(6));
+      expect(error?.errorCode).toBe('SYS_CONFLICT_001');
+      expect(prisma.fiscal_periods.delete).not.toHaveBeenCalled();
+    });
+
+    it('an open month without entries in an open year is deleted', async () => {
+      const { service, prisma } = build();
+      await RequestContextService.run(ctx, () => service.remove(6));
+      expect(prisma.fiscal_periods.delete).toHaveBeenCalledWith({ where: { id: 6 } });
+    });
+  });
+
+  describe('create', () => {
+    const dto = { name: '2026-08', start_date: '2026-08-01', end_date: '2026-08-31' } as any;
+
+    it('in a locked year -> FISCAL_PERIOD_YEAR_LOCKED and nothing is created', async () => {
+      const { service, prisma } = build({ lockedYears: [2026] });
+      const error: any = await inCtx(() => service.create(dto));
+      expect(error?.errorCode).toBe('FISCAL_PERIOD_YEAR_LOCKED');
+      expect(prisma.fiscal_periods.create).not.toHaveBeenCalled();
+    });
+
+    it('a range that reaches a locked year -> FISCAL_PERIOD_YEAR_LOCKED', async () => {
+      const { service, prisma } = build({ lockedYears: [2027] });
+      const error: any = await inCtx(() =>
+        service.create({ ...dto, end_date: '2027-01-31' }),
+      );
+      expect(error?.errorCode).toBe('FISCAL_PERIOD_YEAR_LOCKED');
+      expect(prisma.fiscal_periods.create).not.toHaveBeenCalled();
+    });
+
+    it('in an open year creates the month open', async () => {
+      const { service, prisma } = build({ lockedYears: [2025] });
+      await RequestContextService.run(ctx, () => service.create(dto));
+      expect(prisma.fiscal_periods.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ name: '2026-08', status: 'open', accounting_entity_id: 77 }),
+        }),
+      );
+    });
+  });
+
+  describe('update', () => {
+    it('moving the dates into a locked year -> FISCAL_PERIOD_YEAR_LOCKED', async () => {
+      const { service, prisma } = build({ lockedYears: [2025] });
+      const error: any = await inCtx(() =>
+        service.update(6, { start_date: '2025-12-01', end_date: '2025-12-31' } as any),
+      );
+      expect(error?.errorCode).toBe('FISCAL_PERIOD_YEAR_LOCKED');
+      expect(prisma.fiscal_periods.update).not.toHaveBeenCalled();
+    });
+
+    it('moving the dates of a month that sits in a locked year -> FISCAL_PERIOD_YEAR_LOCKED', async () => {
+      const { service, prisma } = build({ lockedYears: [2026] });
+      const error: any = await inCtx(() =>
+        service.update(6, { start_date: '2027-01-01', end_date: '2027-01-31' } as any),
+      );
+      expect(error?.errorCode).toBe('FISCAL_PERIOD_YEAR_LOCKED');
+      expect(prisma.fiscal_periods.update).not.toHaveBeenCalled();
+    });
+
+    it('renaming without touching dates keeps working in an open year', async () => {
+      const { service, prisma } = build();
+      await RequestContextService.run(ctx, () => service.update(6, { name: 'Julio' } as any));
+      expect(prisma.fiscal_periods.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 6 }, data: { name: 'Julio' } }),
+      );
+    });
   });
 });

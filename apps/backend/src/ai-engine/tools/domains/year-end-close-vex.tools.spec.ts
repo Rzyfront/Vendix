@@ -55,36 +55,81 @@ const FISCAL_CTX = {
 
 type Row = Record<string, any>;
 
-function matches(row: Row, where: Row = {}): boolean {
-  return Object.entries(where).every(([key, value]) => {
-    if (key === 'AND' || key === 'OR' || key === 'NOT') return true;
-    if (value === null) return row[key] == null;
-    if (value instanceof Date) return row[key]?.getTime?.() === value.getTime();
-    if (typeof value === 'object') {
-      if (Array.isArray(value.in)) return value.in.includes(row[key]);
-      return true;
+const comparable = (value: unknown) =>
+  value instanceof Date ? value.getTime() : value;
+
+/** Un filtro de columna de Prisma: valor exacto u operadores (`in`, `lt`…). */
+function matchesValue(actual: unknown, cond: unknown): boolean {
+  if (cond === null) return actual == null;
+  if (cond instanceof Date || typeof cond !== 'object')
+    return comparable(actual) === comparable(cond);
+  return Object.entries(cond as Row).every(([op, arg]) => {
+    const a = comparable(actual) as any;
+    const b = comparable(arg) as any;
+    switch (op) {
+      case 'in':
+        return (arg as unknown[]).some((item) => comparable(item) === a);
+      case 'not':
+        return !matchesValue(actual, arg);
+      case 'lt':
+        return actual != null && a < b;
+      case 'lte':
+        return actual != null && a <= b;
+      case 'gt':
+        return actual != null && a > b;
+      case 'gte':
+        return actual != null && a >= b;
+      default:
+        throw new Error(`fake db: operador no soportado «${op}»`);
     }
-    return row[key] === value;
   });
 }
 
-function seed(over: { blocking?: number } = {}) {
+function matches(row: Row, where: Row = {}): boolean {
+  return Object.entries(where).every(([key, value]) => {
+    if (key === 'AND' || key === 'OR' || key === 'NOT') return true;
+    return matchesValue(row[key], value);
+  });
+}
+
+/** Mes contable como lo crea el motor: 00:00 → último día 23:59:59.999. */
+function monthRow(
+  month: number,
+  status: 'open' | 'closed' = 'closed',
+): Row {
+  return {
+    id: 100 + month,
+    organization_id: 2,
+    accounting_entity_id: 55,
+    name: `2026-${String(month).padStart(2, '0')}`,
+    start_date: new Date(Date.UTC(2026, month - 1, 1, 0, 0, 0, 0)),
+    end_date: new Date(Date.UTC(2026, month, 0, 23, 59, 59, 999)),
+    status,
+    closed_by_user_id: status === 'closed' ? 3 : null,
+    closed_at: status === 'closed' ? new Date(Date.UTC(2026, month, 5)) : null,
+  };
+}
+
+/** Id de la fila del mes de noviembre de 2026 en el fixture. */
+const NOVEMBER_ID = 111;
+
+interface SeedOptions {
+  blocking?: number;
+  /** Meses (1-12) que siguen abiertos. */
+  openMonths?: number[];
+  /** Meses (1-12) que no existen como fila mensual. */
+  missingMonths?: number[];
+}
+
+function seed(over: SeedOptions = {}) {
+  // D2: no hay período anual; el año son sus 12 meses, cerrados por defecto.
+  const months = Array.from({ length: 12 }, (_, i) => i + 1)
+    .filter((m) => !over.missingMonths?.includes(m))
+    .map((m) => monthRow(m, over.openMonths?.includes(m) ? 'open' : 'closed'));
   const db: Record<string, Row[]> = {
     fiscal_close_sessions: [],
     fiscal_close_checks: [],
-    fiscal_periods: [
-      {
-        id: 33,
-        organization_id: 2,
-        accounting_entity_id: 55,
-        name: 'Ejercicio 2026',
-        start_date: new Date('2026-01-01T00:00:00Z'),
-        end_date: new Date('2026-12-31T00:00:00Z'),
-        status: 'open',
-        closed_by_user_id: null,
-        closed_at: null,
-      },
-    ],
+    fiscal_periods: months,
     audit_logs: [],
     fiscal_audit: [],
     fiscal_operation_events: [],
@@ -212,9 +257,20 @@ function seed(over: { blocking?: number } = {}) {
         where.document_type === 'sales_invoice' ? (over.blocking ?? 0) : 0,
       ),
     },
-    $transaction: jest.fn((work: (tx: any) => Promise<unknown>) =>
-      work(fakeDb),
-    ),
+    // Bloqueo por (entidad, año): en memoria no hay concurrencia.
+    $executeRaw: jest.fn(async () => 0),
+    // Como Postgres: si la transacción falla, nada de lo escrito queda.
+    $transaction: jest.fn(async (work: (tx: any) => Promise<unknown>) => {
+      const snapshot = structuredClone(db);
+      try {
+        return await work(fakeDb);
+      } catch (error) {
+        for (const key of Object.keys(db)) {
+          db[key].splice(0, db[key].length, ...snapshot[key]);
+        }
+        throw error;
+      }
+    }),
   };
   // Cualquier otra tabla que lean las revisiones: vacía.
   for (const model of [
@@ -249,7 +305,7 @@ function seed(over: { blocking?: number } = {}) {
   return { db, fakeDb, closeService, hash };
 }
 
-function build(over: { blocking?: number; fiscal_scope?: string } = {}) {
+function build(over: SeedOptions & { fiscal_scope?: string } = {}) {
   const store = seed(over);
   const deps = {
     contextResolver: {
@@ -340,7 +396,7 @@ describe('simulate_year_end_close · simula y no escribe', () => {
       expect(db.fiscal_close_sessions).toHaveLength(0);
     }));
 
-  it('muestra el estado, las revisiones, el período que se cerraría y los saldos reales del año', () =>
+  it('muestra el estado, las revisiones (incluidos los meses), que ningún período contable cambia y los saldos reales del año', () =>
     scope(async () => {
       const { registry } = build();
       const answer = await read(registry, 'simulate_year_end_close', {
@@ -356,7 +412,17 @@ describe('simulate_year_end_close · simula y no escribe', () => {
       expect(answer.checks.map((c: any) => c.revision)).toContain(
         'Facturas aceptadas por la DIAN',
       );
-      expect(answer.what_the_close_does[1]).toContain('«Ejercicio 2026»');
+      // D2: el cierre anual no cierra ningún período contable (no hay uno anual).
+      expect(answer.what_the_close_does[1]).toBe(
+        'No hay un período contable que cubra el año completo: ningún período contable cambia (los meses se cierran en Contabilidad).',
+      );
+      expect(answer.checks).toContainEqual(
+        expect.objectContaining({
+          revision: 'Todos los meses del año están cerrados',
+          resultado: expect.any(String),
+          bloquea: true,
+        }),
+      );
       // Saldos de resultados leídos de los libros (clases 4-7); la caja (1) no entra.
       expect(
         answer.results_of_the_year.cuentas.map((c: any) => c.cuenta),
@@ -404,6 +470,35 @@ describe('simulate_year_end_close · simula y no escribe', () => {
       );
     }));
 
+  it.each([
+    ['un mes abierto', { openMonths: [11] }],
+    ['un mes sin crear', { missingMonths: [12] }],
+  ])(
+    'con %s del año, dice que no se puede cerrar por los meses',
+    (_case, months) =>
+      scope(async () => {
+        const { registry, hash } = build(months);
+        const before = hash();
+        const answer = await read(registry, 'simulate_year_end_close', {
+          period_year: 2026,
+        });
+        expect(hash()).toBe(before);
+        expect(answer.can_close).toBe(false);
+        expect(answer.summary).toBe(
+          'Hoy no se puede cerrar el año 2026: 1 revisión(es) lo bloquean.',
+        );
+        expect(answer.checks).toContainEqual({
+          revision: 'Todos los meses del año están cerrados',
+          resultado: expect.any(String),
+          bloquea: true,
+          detalle: 'Revisión pendiente: 1',
+        });
+        expect(answer.next_step).toBe(
+          'Resuelve primero lo que bloquea; no propongas cerrar.',
+        );
+      }),
+  );
+
   it('sin ids internos en lo que ve la persona (DT-68)', () =>
     scope(async () => {
       const { registry } = build();
@@ -446,20 +541,22 @@ describe('execute_year_end_close · irreversible, de a uno y una sola vez por a�
           from: 'Sin iniciar',
           to: 'Cerrado',
         },
+        // D2: no promete cerrar un período contable que el cierre no toca.
         {
           field: 'accounting_period',
           label: 'Período contable del año',
-          from: 'Ejercicio 2026: Abierto',
-          to: 'Ejercicio 2026: Cerrado',
+          from: 'No hay un período contable del año completo',
+          to: 'Sin cambio',
         },
         expect.objectContaining({ field: 'net_income' }),
       ]);
       expect(preview.message).toContain(NO_CLOSING_ENTRY_NOTE);
     }));
 
-  it('al confirmar cierra el año y su período, y deja auditoría con antes y después', () =>
+  it('al confirmar cierra el año (sus 12 meses ya cerrados no cambian) y deja auditoría con antes y después', () =>
     scope(async () => {
       const { registry, db } = build();
+      const monthsBefore = structuredClone(db.fiscal_periods);
       const result = await apply(registry, 'execute_year_end_close', {
         period_year: 2026,
       });
@@ -475,10 +572,13 @@ describe('execute_year_end_close · irreversible, de a uno y una sola vez por a�
         status: 'closed',
         closed_by_user_id: 3,
       });
-      expect(db.fiscal_periods[0]).toMatchObject({
-        status: 'closed',
-        closed_by_user_id: 3,
-      });
+      expect(result.accounting_period).toBe(
+        'Ningún período contable cambió (no hay uno del año completo)',
+      );
+      // D2: el cierre anual no crea, enlaza ni cierra meses.
+      expect(db.fiscal_close_sessions[0].fiscal_period_id ?? null).toBeNull();
+      expect(db.fiscal_periods).toEqual(monthsBefore);
+      expect(db.fiscal_operation_events).toHaveLength(0);
       expect(db.fiscal_audit.map((e) => e.event_type)).toContain(
         'fiscal.close.closed',
       );
@@ -528,10 +628,74 @@ describe('execute_year_end_close · irreversible, de a uno y una sola vez por a�
       expect(db.fiscal_close_sessions).toHaveLength(0);
     }));
 
+  it('con un mes del año abierto: la tarjeta no deja confirmar y el intento no crea ni cierra nada', () =>
+    scope(async () => {
+      const { registry, db, hash } = build({ openMonths: [11] });
+      const before = hash();
+      const { preview } = await proposal(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain(
+        '«Todos los meses del año están cerrados»',
+      );
+      const result = await apply(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(result.error).toMatch(/No se puede cerrar el año 2026/);
+      expect(hash()).toBe(before);
+      expect(db.fiscal_close_sessions).toHaveLength(0);
+      expect(db.fiscal_periods.find((p) => p.id === NOVEMBER_ID)?.status).toBe(
+        'open',
+      );
+    }));
+
+  it('aunque la revisión de los meses esté justificada a mano, el año no se cierra con un mes abierto', () =>
+    scope(async () => {
+      const { registry, db } = build({ openMonths: [11] });
+      // Sesión anual lista con la revisión de meses marcada como resuelta.
+      db.fiscal_close_sessions.push({
+        id: 501,
+        organization_id: 2,
+        store_id: 7,
+        accounting_entity_id: 55,
+        fiscal_period_id: null,
+        close_type: 'annual',
+        period_year: 2026,
+        period_month: null,
+        period_start: new Date('2026-01-01T00:00:00Z'),
+        period_end: new Date('2026-12-31T00:00:00Z'),
+        status: 'ready',
+      });
+      db.fiscal_close_checks.push({
+        id: 600,
+        close_session_id: 501,
+        check_key: 'year_months_closed',
+        title: 'Todos los meses del año están cerrados',
+        blocking: true,
+        status: 'manually_overridden',
+        override_reason: 'Justificado por el contador',
+        metadata: {},
+      });
+      const result = await apply(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(result.applied).toBeUndefined();
+      expect(result.error).toBeDefined();
+      // La transacción se deshace: la sesión no queda cerrada.
+      expect(db.fiscal_close_sessions[0].status).not.toBe('closed');
+      expect(db.fiscal_close_sessions[0].closed_at ?? null).toBeNull();
+      expect(db.fiscal_audit.map((e) => e.event_type)).not.toContain(
+        'fiscal.close.closed',
+      );
+      expect(db.audit_logs).toHaveLength(0);
+    }));
+
   it('con el cierre del año ya abierto sin período ligado, no promete cerrar un período que no cierra', () =>
     scope(async () => {
       const { registry, db } = build();
-      // La sesión anual se abrió en pantalla antes de crear el período «Ejercicio 2026».
+      // La sesión anual se abrió en pantalla (sin período ligado: D2).
+      const monthsBefore = structuredClone(db.fiscal_periods);
       db.fiscal_close_sessions.push({
         id: 500,
         organization_id: 2,
@@ -561,7 +725,7 @@ describe('execute_year_end_close · irreversible, de a uno y una sola vez por a�
         'Ningún período contable cambió (no hay uno del año completo)',
       );
       expect(db.fiscal_close_sessions[0].status).toBe('closed');
-      expect(db.fiscal_periods[0].status).toBe('open');
+      expect(db.fiscal_periods).toEqual(monthsBefore);
     }));
 });
 
@@ -596,25 +760,17 @@ describe('reopen_fiscal_period · motivo obligatorio, aviso reforzado y de a uno
       expect(db.fiscal_close_sessions[0].status).toBe('closed');
     }));
 
-  /** Un mes ya cerrado en Operación fiscal (sesión mensual + su período). */
+  /**
+   * Un mes ya cerrado en Operación fiscal: la sesión mensual de noviembre
+   * ligada a su fila mensual (ya sembrada y cerrada por `seed`).
+   */
   const seedClosedMonth = (db: Record<string, Record<string, any>[]>) => {
-    db.fiscal_periods.push({
-      id: 34,
-      organization_id: 2,
-      accounting_entity_id: 55,
-      name: '2026-11',
-      start_date: new Date('2026-11-01T00:00:00Z'),
-      end_date: new Date('2026-11-30T00:00:00Z'),
-      status: 'closed',
-      closed_by_user_id: 3,
-      closed_at: new Date('2026-12-05T00:00:00Z'),
-    });
     db.fiscal_close_sessions.push({
       id: 80,
       organization_id: 2,
       store_id: 7,
       accounting_entity_id: 55,
-      fiscal_period_id: 34,
+      fiscal_period_id: NOVEMBER_ID,
       status: 'closed',
       close_type: 'monthly',
       period_year: 2026,
@@ -628,6 +784,8 @@ describe('reopen_fiscal_period · motivo obligatorio, aviso reforzado y de a uno
     scope(async () => {
       const { registry, db } = build();
       seedClosedMonth(db);
+      const november = () => db.fiscal_periods.find((p) => p.id === NOVEMBER_ID);
+      expect(november()?.status).toBe('closed');
 
       const { preview } = await proposal(registry, 'reopen_fiscal_period', {
         period_year: 2026,
@@ -666,16 +824,21 @@ describe('reopen_fiscal_period · motivo obligatorio, aviso reforzado y de a uno
         status: 'reopened',
         reopen_reason: REASON,
       });
-      expect(db.fiscal_periods[1]).toMatchObject({
+      expect(november()).toMatchObject({
         status: 'open',
+        closed_by_user_id: null,
         closed_at: null,
       });
+      // Solo noviembre se reabre; los otros meses siguen cerrados.
+      expect(
+        db.fiscal_periods.filter((p) => p.status === 'open').map((p) => p.id),
+      ).toEqual([NOVEMBER_ID]);
       // C1 (Parte C): la reapertura del mes queda en fiscal_operation_events.
       expect(db.fiscal_operation_events).toHaveLength(1);
       expect(db.fiscal_operation_events[0]).toMatchObject({
         event_type: 'fiscal_period_reopened',
         resource_type: 'fiscal_period',
-        resource_id: 34,
+        resource_id: NOVEMBER_ID,
         metadata: { reason: REASON, source: 'fiscal_close' },
       });
       expect(db.audit_logs).toHaveLength(1);
@@ -703,7 +866,7 @@ describe('reopen_fiscal_period · motivo obligatorio, aviso reforzado y de a uno
       expect(result.error).toMatch(/art\. 57/);
       expect(hash()).toBe(before);
       expect(db.fiscal_close_sessions[0].status).toBe('closed');
-      expect(db.fiscal_periods[0].status).toBe('closed');
+      expect(db.fiscal_periods.every((p) => p.status === 'closed')).toBe(true);
     }));
 
   it('un mes de un año cerrado tampoco se reabre', () =>
@@ -719,7 +882,9 @@ describe('reopen_fiscal_period · motivo obligatorio, aviso reforzado y de a uno
       });
       expect(result.error).toBeDefined();
       expect(hash()).toBe(before);
-      expect(db.fiscal_periods[1].status).toBe('closed');
+      expect(db.fiscal_periods.find((p) => p.id === NOVEMBER_ID)?.status).toBe(
+        'closed',
+      );
     }));
 
   it('sin ser dueño ni administrador no se reabre nada', () =>

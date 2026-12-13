@@ -4733,6 +4733,54 @@ export const ErrorCodes = {
     devMessage:
       'El año está cerrado y no se puede reabrir (C. Comercio art. 57).',
   },
+  /** C1 (Parte C, r1 H2) — el cierre anual exige los 12 meses creados y cerrados. */
+  FISCAL_PERIOD_YEAR_MONTHS_OPEN: {
+    code: 'FISCAL_PERIOD_YEAR_MONTHS_OPEN',
+    httpStatus: 409,
+    devMessage:
+      'Para cerrar el año, los 12 meses deben existir y estar cerrados.',
+  },
+  /** C1 (Parte C, r1 H3) — un mes cerrado no se borra (borrarlo lo reabriría). */
+  FISCAL_PERIOD_DELETE_NOT_OPEN: {
+    code: 'FISCAL_PERIOD_DELETE_NOT_OPEN',
+    httpStatus: 409,
+    devMessage:
+      'Un mes cerrado no se puede eliminar. Si hace falta, reábrelo primero con su motivo.',
+  },
+  /** C1 (Parte C, r1 H19) — el mes tiene borradores pendientes y no se cierra. */
+  FISCAL_PERIOD_HAS_DRAFT_ENTRIES: {
+    code: 'FISCAL_PERIOD_HAS_DRAFT_ENTRIES',
+    httpStatus: 409,
+    devMessage:
+      'El mes tiene asientos en borrador. Publícalos o elimínalos antes de cerrarlo.',
+  },
+  /** C1 (Parte C, r1 H1) — la sesión de cierre no tiene un mes contable que la cubra. */
+  FISCAL_CLOSE_PERIOD_UNRESOLVED: {
+    code: 'FISCAL_CLOSE_PERIOD_UNRESOLVED',
+    httpStatus: 409,
+    devMessage:
+      'No se encontró el mes contable de este cierre. Revisa los meses en Contabilidad.',
+  },
+  /** C1 (Parte C, r1 H19) — este control no admite aprobación manual. */
+  FISCAL_CLOSE_CHECK_NOT_OVERRIDABLE: {
+    code: 'FISCAL_CLOSE_CHECK_NOT_OVERRIDABLE',
+    httpStatus: 409,
+    devMessage: 'Este control no se puede aprobar a mano; hay que arreglarlo.',
+  },
+  /** C1 (Parte C, r1 H17) — la sesión cambió de estado en paralelo. */
+  FISCAL_CLOSE_SESSION_STATE_CHANGED: {
+    code: 'FISCAL_CLOSE_SESSION_STATE_CHANGED',
+    httpStatus: 409,
+    devMessage:
+      'El cierre cambió mientras trabajabas. Recarga la página e inténtalo de nuevo.',
+  },
+  /** C2 (Parte C, r1 H9) — una exógena anulada no se recalcula. */
+  FISCAL_DECLARATION_EXOGENOUS_VOIDED: {
+    code: 'FISCAL_DECLARATION_EXOGENOUS_VOIDED',
+    httpStatus: 409,
+    devMessage:
+      'Esta exógena está anulada y no se recalcula. Prepárala en Contabilidad → Retenciones y declaraciones → Exógena.',
+  },
   /**
    * C2 (Parte C) — la exógena se prepara solo en Contabilidad → Retenciones y
    * declaraciones → Exógena. El servicio sobrescribe `suggested_action.route`

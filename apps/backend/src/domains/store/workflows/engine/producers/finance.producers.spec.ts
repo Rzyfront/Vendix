@@ -254,6 +254,8 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
             status: 'open',
             organization_id: 1,
             accounting_entity_id: 1,
+            // C1 r1 H17: el cierre toma el bloqueo del año de `end_date`.
+            end_date: closed.end_date,
           }),
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
           findUniqueOrThrow: jest.fn().mockResolvedValue({
@@ -264,6 +266,8 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
         },
         accounting_entries: { count: jest.fn().mockResolvedValue(0) },
         fiscal_operation_events: { create: jest.fn().mockResolvedValue({}) },
+        fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+        $executeRaw: jest.fn().mockResolvedValue(1),
       };
       const prisma = {
         ...noGoverningFlow(),

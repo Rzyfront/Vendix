@@ -17,7 +17,14 @@ import {
 } from './fiscal-store-visibility.util';
 import {
   buildDateRangeFilter,
+  calendarMonthsInRange,
+  coversByUtcDay,
+  monthsNotClosed,
   resolveFiscalPeriodRange,
+  utcDayStart,
+  utcNextDay,
+  withinByUtcDay,
+  type CalendarMonth,
   type FiscalCloseType,
 } from './fiscal-period.util';
 import {
@@ -25,7 +32,10 @@ import {
   withCheckFixLinks,
   withFixLinkHint,
 } from '../constants/fiscal-close-checks';
-import { FiscalPeriodLifecycleService } from '../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
+import {
+  FiscalPeriodLifecycleService,
+  lockFiscalYear,
+} from '../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import {
   CreateFiscalCloseSessionDto,
   FiscalCloseQueryDto,
@@ -122,6 +132,26 @@ interface FiscalCloseCheckWithOverride {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+/** Mes contable (`fiscal_periods`) resuelto para una sesión de cierre. */
+interface ResolvedFiscalPeriod {
+  id: number;
+  status: string;
+  start_date: Date;
+  end_date: Date;
+}
+
+/** Lo mínimo de la sesión para resolver sus meses contables. */
+interface SessionPeriodScope {
+  organization_id: number;
+  accounting_entity_id: number;
+  close_type: string;
+  period_start: Date;
+  period_end: Date;
+}
+
+/** Mismo patrón que el ciclo de vida: `tx ?? this.prisma`. */
+type FiscalPeriodsReader = Prisma.TransactionClient | GlobalPrismaService;
+
 @Injectable()
 export class FiscalCloseService {
   constructor(
@@ -186,15 +216,23 @@ export class FiscalCloseService {
     // four_monthly produzcan periodos multi-mes correctos.
     const closeType: FiscalCloseType = dto.close_type ?? 'monthly';
     const period = resolveFiscalPeriodRange({ ...dto, close_type: closeType });
-    const fiscalPeriod = await this.prisma.fiscal_periods.findFirst({
-      where: {
-        organization_id: context.organization_id,
-        accounting_entity_id: context.accounting_entity_id,
-        start_date: period.period_start,
-        end_date: period.period_end,
-      },
-      select: { id: true },
+    // C1 (r1 H1): enlace por cobertura de día UTC (el mes del motor termina a
+    // las 23:59:59.999). Es solo una pista: `close()` y `reopen()` vuelven a
+    // resolver el mes dentro de su transacción. El cierre anual no enlaza mes.
+    const lookups = await this.lookupMonthPeriods(this.prisma, {
+      organization_id: context.organization_id,
+      accounting_entity_id: context.accounting_entity_id,
+      close_type: closeType,
+      period_start: period.period_start,
+      period_end: period.period_end,
     });
+    const linkable = lookups.filter(
+      (lookup) =>
+        lookup.period &&
+        withinByUtcDay(lookup.period, period.period_start, period.period_end),
+    );
+    const fiscalPeriod =
+      lookups.length === 1 && linkable.length === 1 ? linkable[0].period : null;
 
     const existing = await this.prisma.fiscal_close_sessions.findFirst({
       where: {
@@ -305,8 +343,10 @@ export class FiscalCloseService {
         });
       }
 
-      await tx.fiscal_close_sessions.update({
-        where: { id: session.id },
+      // C1 (r1 H17): update condicional sobre el estado leído; si la sesión
+      // cambió en paralelo (p. ej. se cerró), no se pisa.
+      const updated = await tx.fiscal_close_sessions.updateMany({
+        where: { id: session.id, status: session.status },
         data: {
           status: hasBlockingFailure ? 'blocked' : 'ready',
           summary: {
@@ -323,6 +363,11 @@ export class FiscalCloseService {
           },
         },
       });
+      if (updated.count === 0) {
+        throw new VendixHttpException(
+          ErrorCodes.FISCAL_CLOSE_SESSION_STATE_CHANGED,
+        );
+      }
     });
 
     const updated = await this.loadOne(contexts, session.id);
@@ -426,12 +471,11 @@ export class FiscalCloseService {
     // C1 (Parte C, D2): el año solo se cierra con todos sus meses cerrados.
     // Este control no se puede forzar: el año cerrado es irreversible.
     if (check.check_key === 'year_months_closed') {
-      throw new BadRequestException({
-        error_code: 'FISCAL_CLOSE_CHECK_NOT_OVERRIDABLE',
-        message:
-          'Este control no se puede forzar: cierra primero todos los meses del año en Contabilidad › Meses contables.',
-        details: { check_key: check.check_key },
-      });
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_CLOSE_CHECK_NOT_OVERRIDABLE,
+        'Este control no se puede forzar: cierra primero todos los meses del año en Contabilidad › Meses contables.',
+        { check_key: check.check_key },
+      );
     }
 
     const overridden = await this.prisma.fiscal_close_checks.update({
@@ -478,13 +522,22 @@ export class FiscalCloseService {
       );
     }
 
-    const approved = await this.prisma.fiscal_close_sessions.update({
-      where: { id: session.id },
+    // C1 (r1 H17): update condicional sobre el estado leído.
+    const claimed = await this.prisma.fiscal_close_sessions.updateMany({
+      where: { id: session.id, status: session.status },
       data: {
         status: 'approved',
         approved_by_user_id: RequestContextService.getUserId(),
         approved_at: new Date(),
       },
+    });
+    if (claimed.count === 0) {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_CLOSE_SESSION_STATE_CHANGED,
+      );
+    }
+    const approved = await this.prisma.fiscal_close_sessions.findUniqueOrThrow({
+      where: { id: session.id },
     });
     await this.audit.logForResource(approved, {
       event_type: 'fiscal.close.approved',
@@ -520,63 +573,80 @@ export class FiscalCloseService {
       });
     }
 
-    const closed = await this.prisma.$transaction(async (tx) => {
-      // C1 (Parte C): el estado de la sesión se relee DENTRO de la transacción
-      // (update condicional): un segundo cierre en paralelo no pasa.
-      const claimed = await tx.fiscal_close_sessions.updateMany({
-        where: { id: session.id, status: { in: ['approved', 'ready'] } },
-        data: {
-          status: 'closed',
-          closed_by_user_id: RequestContextService.getUserId(),
-          closed_at: new Date(),
-        },
-      });
-      if (claimed.count === 0) {
-        throw new BadRequestException('Fiscal close must be approved or ready');
-      }
+    const { closed, fiscalPeriodIds } = await this.prisma.$transaction(
+      async (tx) => {
+        // C1 (r1 H17): el cierre anual se serializa por (entidad, año) con la
+        // misma clave que cierra/reabre meses en el ciclo de vida.
+        if (session.close_type === 'annual') {
+          await lockFiscalYear(
+            tx,
+            session.accounting_entity_id,
+            session.period_year,
+          );
+        }
 
-      // C1 (Parte C, D2): defensa en la misma transacción — el año no se
-      // cierra (irreversible) si queda algún mes del año sin cerrar, aunque
-      // el control se hubiera marcado como resuelto.
-      if (session.close_type === 'annual') {
-        const openMonths = await tx.fiscal_periods.count({
-          where: {
-            organization_id: session.organization_id,
-            accounting_entity_id: session.accounting_entity_id,
-            start_date: { gte: session.period_start, lte: session.period_end },
-            status: { not: 'closed' },
+        // C1 (Parte C): el estado de la sesión se relee DENTRO de la
+        // transacción (update condicional): un segundo cierre no pasa.
+        const claimed = await tx.fiscal_close_sessions.updateMany({
+          where: { id: session.id, status: { in: ['approved', 'ready'] } },
+          data: {
+            status: 'closed',
+            closed_by_user_id: RequestContextService.getUserId(),
+            closed_at: new Date(),
           },
         });
-        if (openMonths > 0) {
-          throw new BadRequestException({
-            error_code: 'FISCAL_CLOSE_BLOCKING_CHECKS_FAILED',
-            message: `Faltan ${openMonths} meses del año por cerrar. Ciérralos en Contabilidad › Meses contables antes de cerrar el año.`,
-            details: { failed_checks: ['year_months_closed'] },
-          });
+        if (claimed.count === 0) {
+          throw new BadRequestException(
+            'Fiscal close must be approved or ready',
+          );
         }
-      }
 
-      // El mes se cierra con el MISMO cierre de Contabilidad (un solo cierre,
-      // con el evento `fiscal_period.closed`). Si Contabilidad ya lo cerró, no
-      // hay nada que cerrar de nuevo y la sesión no se queda trabada.
-      if (session.fiscal_period_id) {
-        const period = await tx.fiscal_periods.findUnique({
-          where: { id: session.fiscal_period_id },
-          select: { status: true },
+        if (session.close_type === 'annual') {
+          // C1 (r1 H2): defensa en la misma transacción — el año no se cierra
+          // (irreversible) si alguno de sus 12 meses no existe o no está
+          // cerrado, aunque el control se hubiera marcado como resuelto. El
+          // cierre anual no enlaza ni cierra meses (decisión D2).
+          await this.assertYearMonthsClosed(tx, session);
+          return {
+            closed: await tx.fiscal_close_sessions.findUniqueOrThrow({
+              where: { id: session.id },
+            }),
+            fiscalPeriodIds: [] as number[],
+          };
+        }
+
+        // C1 (r1 H1): cada mes calendario de la sesión se resuelve por
+        // cobertura dentro de la transacción (o se crea con el motor) y se
+        // cierra con el MISMO cierre de Contabilidad (evento
+        // `fiscal_period.closed`). Nunca se cierra solo la sesión. Si
+        // Contabilidad ya cerró un mes, no se cierra de nuevo.
+        const periods = await this.resolveSessionPeriods(tx, session, {
+          create: true,
         });
-        if (period && period.status !== 'closed') {
-          await this.lifecycle.closePeriod(session.fiscal_period_id, {
+        for (const period of periods) {
+          if (period.status === 'closed') continue;
+          await this.lifecycle.closePeriod(period.id, {
             tx,
             source: 'fiscal_close',
             storeId: session.store_id,
           });
         }
-      }
+        const linkedId = this.linkedPeriodId(periods);
+        if (linkedId != null && linkedId !== session.fiscal_period_id) {
+          await tx.fiscal_close_sessions.update({
+            where: { id: session.id },
+            data: { fiscal_period_id: linkedId },
+          });
+        }
 
-      return tx.fiscal_close_sessions.findUniqueOrThrow({
-        where: { id: session.id },
-      });
-    });
+        return {
+          closed: await tx.fiscal_close_sessions.findUniqueOrThrow({
+            where: { id: session.id },
+          }),
+          fiscalPeriodIds: periods.map((period) => period.id),
+        };
+      },
+    );
 
     this.eventEmitter.emit('fiscal.close.closed', {
       id: closed.id,
@@ -591,7 +661,10 @@ export class FiscalCloseService {
       previous_status: session.status,
       new_status: closed.status,
       metadata: {
-        fiscal_period_id: session.fiscal_period_id,
+        fiscal_period_id:
+          this.linkedPeriodIdFromIds(fiscalPeriodIds) ??
+          session.fiscal_period_id,
+        fiscal_period_ids: fiscalPeriodIds,
       },
     });
 
@@ -622,40 +695,63 @@ export class FiscalCloseService {
       ? 'superadmin'
       : 'fiscal_close';
 
-    const reopened = await this.prisma.$transaction(async (tx) => {
-      const linkedPeriod = session.fiscal_period_id
-        ? await tx.fiscal_periods.findUnique({
-            where: { id: session.fiscal_period_id },
-            select: { status: true },
-          })
-        : null;
-      if (session.fiscal_period_id && linkedPeriod?.status === 'closed') {
-        await this.lifecycle.reopenPeriod(session.fiscal_period_id, {
-          tx,
-          reason: dto.reason,
-          source,
-          storeId: session.store_id,
+    const { reopened, fiscalPeriodIds } = await this.prisma.$transaction(
+      async (tx) => {
+        // C1 (r1 H1): los meses se resuelven por cobertura dentro de la
+        // transacción (sin crear: no hay nada que reabrir en un mes que no
+        // existe). Cada mes cerrado se reabre con el ciclo de vida.
+        const periods = await this.resolveSessionPeriods(tx, session, {
+          create: false,
         });
-      } else {
-        // Sin mes cerrado enlazado: misma regla de admin, motivo y año.
-        await this.lifecycle.assertCanReopen({
-          reason: dto.reason,
-          source,
-          accountingEntityId: session.accounting_entity_id,
-          periodEnd: session.period_end,
-          tx,
-        });
-      }
+        const closedPeriods = periods.filter(
+          (period) => period.status === 'closed',
+        );
+        if (closedPeriods.length > 0) {
+          for (const period of closedPeriods) {
+            await this.lifecycle.reopenPeriod(period.id, {
+              tx,
+              reason: dto.reason,
+              source,
+              storeId: session.store_id,
+            });
+          }
+        } else {
+          // Sin mes cerrado: misma regla de admin, motivo y año.
+          await this.lifecycle.assertCanReopen({
+            reason: dto.reason,
+            source,
+            accountingEntityId: session.accounting_entity_id,
+            periodEnd: session.period_end,
+            tx,
+          });
+        }
 
-      return tx.fiscal_close_sessions.update({
-        where: { id: session.id },
-        data: {
-          status: 'reopened',
-          reopened_at: new Date(),
-          reopen_reason: dto.reason,
-        },
-      });
-    });
+        // C1 (r1 H17): update condicional; si la sesión ya no está cerrada,
+        // la transacción (incluida la reapertura del mes) se deshace.
+        const linkedId = this.linkedPeriodId(periods);
+        const claimed = await tx.fiscal_close_sessions.updateMany({
+          where: { id: session.id, status: 'closed' },
+          data: {
+            status: 'reopened',
+            reopened_at: new Date(),
+            reopen_reason: dto.reason,
+            ...(linkedId != null ? { fiscal_period_id: linkedId } : {}),
+          },
+        });
+        if (claimed.count === 0) {
+          throw new VendixHttpException(
+            ErrorCodes.FISCAL_CLOSE_SESSION_STATE_CHANGED,
+          );
+        }
+
+        return {
+          reopened: await tx.fiscal_close_sessions.findUniqueOrThrow({
+            where: { id: session.id },
+          }),
+          fiscalPeriodIds: periods.map((period) => period.id),
+        };
+      },
+    );
     await this.audit.logForResource(reopened, {
       event_type: 'fiscal.close.reopened',
       resource_type: 'fiscal_close_session',
@@ -664,10 +760,146 @@ export class FiscalCloseService {
       new_status: reopened.status,
       metadata: {
         reason: dto.reason,
-        fiscal_period_id: session.fiscal_period_id,
+        fiscal_period_id:
+          this.linkedPeriodIdFromIds(fiscalPeriodIds) ??
+          session.fiscal_period_id,
+        fiscal_period_ids: fiscalPeriodIds,
       },
     });
     return reopened;
+  }
+
+  /**
+   * C1 (r1 H1) — meses contables de cada mes calendario de la sesión, por
+   * cobertura de día UTC (misma organización y entidad), eligiendo la fila
+   * más estrecha que cubre el mes. Una sola consulta por sesión.
+   * El cierre anual no se enlaza a meses (r1 H2): devuelve `[]`.
+   */
+  private async lookupMonthPeriods(
+    client: FiscalPeriodsReader,
+    scope: SessionPeriodScope,
+  ): Promise<
+    Array<{ month: CalendarMonth; period: ResolvedFiscalPeriod | null }>
+  > {
+    if (scope.close_type === 'annual') return [];
+    const months = calendarMonthsInRange(scope.period_start, scope.period_end);
+    const rows: ResolvedFiscalPeriod[] = await client.fiscal_periods.findMany({
+      where: {
+        organization_id: scope.organization_id,
+        accounting_entity_id: scope.accounting_entity_id,
+        // Filas que tocan algún día de la sesión.
+        start_date: { lt: utcNextDay(scope.period_end) },
+        end_date: { gte: utcDayStart(scope.period_start) },
+      },
+      select: { id: true, status: true, start_date: true, end_date: true },
+    });
+    const span = (row: ResolvedFiscalPeriod) =>
+      row.end_date.getTime() - row.start_date.getTime();
+    return months.map((month) => {
+      const covering = rows
+        .filter((row) => coversByUtcDay(row, month.start, month.end))
+        .sort((a, b) => span(a) - span(b) || a.id - b.id);
+      return { month, period: covering[0] ?? null };
+    });
+  }
+
+  /**
+   * C1 (r1 H1) — meses contables que cierra/reabre una sesión, dentro de su
+   * transacción. Con `create`, el mes que falta se crea con el motor
+   * (`ensureMonthPeriod`, mismo nombre y bordes; rechaza un año cerrado).
+   *
+   * Decisión conservadora: si la fila más estrecha que cubre un mes se sale
+   * del rango de la sesión (p. ej. un período anual creado a mano), se
+   * rechaza con `FISCAL_CLOSE_PERIOD_UNRESOLVED` en lugar de cerrar meses que
+   * la sesión no revisó; y nunca se cierra solo la sesión.
+   */
+  private async resolveSessionPeriods(
+    tx: Prisma.TransactionClient,
+    session: SessionPeriodScope & { period_year: number },
+    options: { create: boolean },
+  ): Promise<ResolvedFiscalPeriod[]> {
+    const lookups = await this.lookupMonthPeriods(tx, session);
+    const resolved = new Map<number, ResolvedFiscalPeriod>();
+    for (const { month, period } of lookups) {
+      if (period) {
+        if (
+          !withinByUtcDay(period, session.period_start, session.period_end)
+        ) {
+          throw new VendixHttpException(
+            ErrorCodes.FISCAL_CLOSE_PERIOD_UNRESOLVED,
+            `El mes contable que cubre ${this.monthLabel(month)} abarca más que este cierre. Revisa los meses en Contabilidad › Meses contables.`,
+            { month: this.monthLabel(month), fiscal_period_id: period.id },
+          );
+        }
+        resolved.set(period.id, period);
+        continue;
+      }
+      if (!options.create) continue;
+      const created = await this.lifecycle.ensureMonthPeriod({
+        organization_id: session.organization_id,
+        accounting_entity_id: session.accounting_entity_id,
+        year: month.year,
+        month: month.month,
+        tx,
+      });
+      resolved.set(created.id, created);
+    }
+    if (options.create && resolved.size === 0) {
+      throw new VendixHttpException(ErrorCodes.FISCAL_CLOSE_PERIOD_UNRESOLVED);
+    }
+    return [...resolved.values()];
+  }
+
+  /**
+   * La sesión guarda un solo `fiscal_period_id`: se persiste cuando la sesión
+   * resuelve un único mes (cierre mensual). Las multi-mes cierran todos sus
+   * meses y dejan los ids en la auditoría.
+   */
+  private linkedPeriodId(periods: ResolvedFiscalPeriod[]): number | null {
+    return this.linkedPeriodIdFromIds(periods.map((period) => period.id));
+  }
+
+  private linkedPeriodIdFromIds(ids: number[]): number | null {
+    return ids.length === 1 ? ids[0] : null;
+  }
+
+  private monthLabel(month: CalendarMonth): string {
+    return `${month.year}-${String(month.month).padStart(2, '0')}`;
+  }
+
+  /** Meses (`YYYY-MM`) del rango que faltan o no están cerrados (r1 H2). */
+  private async yearMonthsNotClosed(
+    client: FiscalPeriodsReader,
+    scope: Omit<SessionPeriodScope, 'close_type'>,
+  ): Promise<string[]> {
+    const rows = await client.fiscal_periods.findMany({
+      where: {
+        organization_id: scope.organization_id,
+        accounting_entity_id: scope.accounting_entity_id,
+        start_date: { lt: utcNextDay(scope.period_end) },
+        end_date: { gte: utcDayStart(scope.period_start) },
+      },
+      select: { start_date: true, end_date: true, status: true },
+    });
+    return monthsNotClosed(
+      scope.period_start,
+      scope.period_end,
+      rows.map((row) => ({ ...row, status: String(row.status) })),
+    );
+  }
+
+  private async assertYearMonthsClosed(
+    tx: Prisma.TransactionClient,
+    session: Omit<SessionPeriodScope, 'close_type'>,
+  ): Promise<void> {
+    const missing = await this.yearMonthsNotClosed(tx, session);
+    if (missing.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_PERIOD_YEAR_MONTHS_OPEN,
+        `Faltan ${missing.length} meses del año por crear o cerrar (${missing.join(', ')}). Ciérralos en Contabilidad › Meses contables antes de cerrar el año.`,
+        { failed_checks: ['year_months_closed'], months: missing },
+      );
+    }
   }
 
   /**
@@ -742,34 +974,20 @@ export class FiscalCloseService {
     });
     const storeView = isStoreViewOfEntity([context]);
 
-    const [existing, fiscalPeriod] = await Promise.all([
-      this.prisma.fiscal_close_sessions.findFirst({
-        where: {
-          organization_id: context.organization_id,
-          accounting_entity_id: context.accounting_entity_id,
-          close_type: 'annual',
-          period_year,
-          period_month: null,
-        },
-        orderBy: { id: 'desc' },
-        include: {
-          checks: { orderBy: { id: 'asc' } },
-          fiscal_period: { select: { name: true, status: true } },
-        },
-      }),
-      // Only used when there is no session yet: `createCloseSession` binds
-      // the period with this same lookup, and `close()` then closes the
-      // period bound to the session (never a later lookup).
-      this.prisma.fiscal_periods.findFirst({
-        where: {
-          organization_id: context.organization_id,
-          accounting_entity_id: context.accounting_entity_id,
-          start_date: period.period_start,
-          end_date: period.period_end,
-        },
-        select: { name: true, status: true },
-      }),
-    ]);
+    const existing = await this.prisma.fiscal_close_sessions.findFirst({
+      where: {
+        organization_id: context.organization_id,
+        accounting_entity_id: context.accounting_entity_id,
+        close_type: 'annual',
+        period_year,
+        period_month: null,
+      },
+      orderBy: { id: 'desc' },
+      include: {
+        checks: { orderBy: { id: 'asc' } },
+        fiscal_period: { select: { name: true, status: true } },
+      },
+    });
 
     const evaluated = await this.evaluateChecks({
       organization_id: context.organization_id,
@@ -798,7 +1016,11 @@ export class FiscalCloseService {
       }),
     );
 
-    const closedPeriod = existing ? existing.fiscal_period : fiscalPeriod;
+    // C1 (r1 H2, D2): el cierre anual no enlaza ni cierra ningún período
+    // contable (exige los 12 meses ya cerrados), así que la simulación no
+    // anuncia un período que el cierre no tocaría. Solo una sesión anual
+    // heredada que ya estaba enlazada lo muestra.
+    const closedPeriod = existing?.fiscal_period ?? null;
     const already_closed = existing?.status === 'closed';
     const cancelled = existing?.status === 'cancelled';
     const blocking_failed = checks.some(
@@ -1047,19 +1269,10 @@ export class FiscalCloseService {
         },
       }),
       // C1 (Parte C): solo el cierre anual exige los meses del año cerrados.
+      // r1 H2: los 12 meses calendario deben existir y estar cerrados.
       session.close_type === 'annual'
-        ? this.prisma.fiscal_periods.count({
-            where: {
-              organization_id: session.organization_id,
-              accounting_entity_id: session.accounting_entity_id,
-              start_date: {
-                gte: session.period_start,
-                lte: session.period_end,
-              },
-              status: { not: 'closed' },
-            },
-          })
-        : Promise.resolve(0),
+        ? this.yearMonthsNotClosed(this.prisma, session)
+        : Promise.resolve([] as string[]),
     ]);
 
     const debit = postedLines.reduce(
@@ -1116,8 +1329,12 @@ export class FiscalCloseService {
       },
       accounts_payable_reviewed: { count: overdueAp, passed: overdueAp === 0 },
       year_months_closed: {
-        count: yearMonthsNotClosed,
-        passed: yearMonthsNotClosed === 0,
+        count: yearMonthsNotClosed.length,
+        passed: yearMonthsNotClosed.length === 0,
+        metadata: {
+          count: yearMonthsNotClosed.length,
+          months: yearMonthsNotClosed,
+        },
       },
     };
 
