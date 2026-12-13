@@ -1,6 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
 import type { Queue } from 'bullmq';
+import { Prisma } from '@prisma/client';
 import { AuditService } from '@common/audit/audit.service';
 import {
   RequestContextService,
@@ -100,7 +101,10 @@ export class ImportRunsService {
     return this.prisma.withoutScope().$transaction(async (tx) => {
       const number = await nextImportRunNumber(tx, storeId);
       return (await tx.import_runs.create({
-        data: { ...data(number), store_id: storeId },
+        data: {
+          ...data(number),
+          store_id: storeId,
+        } as Prisma.import_runsUncheckedCreateInput,
       })) as unknown as ImportRunRow;
     });
   }

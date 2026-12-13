@@ -63,7 +63,7 @@ const OUT_OF_MEMORY_MESSAGE =
  * ZIP entry is a slice of the whole ZIP) would copy all of it. A fresh,
  * unpooled copy of the view is transferred instead (one copy, exact size).
  */
-export function threadBytes(view: Uint8Array): Uint8Array {
+export function threadBytes(view: Uint8Array): Uint8Array<ArrayBuffer> {
   const copy = new Uint8Array(view.byteLength);
   copy.set(view);
   return copy;

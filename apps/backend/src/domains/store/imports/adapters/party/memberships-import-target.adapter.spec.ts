@@ -89,7 +89,7 @@ const row = (
   existing_id: number | null = null,
 ): ImportStagingRow => ({
   id,
-  table_id: 't1',
+  table_id: '1',
   row_ref: `Hoja1!${id}`,
   row_number: id,
   data,
@@ -135,7 +135,7 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
     const { adapter } = setup();
     const [v] = await inStore(() =>
       adapter.validateRows([row(1, { document_number: '1020' })], {
-        table_id: 't1',
+        table_id: '1',
         movement: 'create',
       }),
     );
@@ -152,7 +152,7 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
           row(1, { full_name: 'Ana Pérez', plan_name: 'Mensual', document_number: '1.020' }, 300),
           row(2, { full_name: 'Ana P', plan_name: 'Mensual', document_number: '1020' }),
         ],
-        { table_id: 't1', movement: 'upsert' },
+        { table_id: '1', movement: 'upsert' },
       ),
     );
     expect(out[0]).toMatchObject({ existing_id: 300 });
@@ -164,7 +164,7 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
     const [v] = await inStore(() =>
       adapter.validateRows(
         [row(1, { full_name: 'Ana Pérez', plan_name: 'Mensual', document_number: '1020' }, 300)],
-        { table_id: 't1', movement: 'create' },
+        { table_id: '1', movement: 'create' },
       ),
     );
     expect(v).toMatchObject({ status: 'valid', action: 'create', existing_id: 300, issues: [] });

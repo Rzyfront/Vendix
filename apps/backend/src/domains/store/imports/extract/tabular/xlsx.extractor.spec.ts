@@ -338,7 +338,9 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
   });
 
   it('turns a heap overflow of the thread into a readable error', async () => {
-    const { buffer } = buildWideXlsx(20_000, 20);
+    // 2M dense cells: far beyond 16 MB on any platform (20.000 × 20 fit on
+    // Linux under aggressive GC, so the overflow was not deterministic).
+    const { buffer } = buildWideXlsx(50_000, 40);
     const error = await collect(
       runTabularWorker({
         mode: 'xlsx_extract',

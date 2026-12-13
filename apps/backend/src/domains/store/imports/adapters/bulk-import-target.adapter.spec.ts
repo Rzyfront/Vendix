@@ -115,7 +115,7 @@ const row = (
   extra: Partial<ImportStagingRow> = {},
 ): ImportStagingRow => ({
   id,
-  table_id: 't1',
+  table_id: '1',
   row_ref: `Hoja1!${id}`,
   row_number: id,
   data,
@@ -229,8 +229,8 @@ describe('BulkImportTargetAdapter.validateRows', () => {
       .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'B-2' } }])
       // 2nd call: scoped re-read of the siblings the key query found.
       .mockResolvedValueOnce([
-        { id: BigInt(4), table_id: 't1', row_ref: 'Hoja1!4', row_number: 4, data: { sku: ' a-1 ', name: 'Otra' }, action: 'create', status: 'valid', existing_id: null, errors: [] },
-        { id: BigInt(6), table_id: 't1', row_ref: 'Hoja1!6', row_number: 6, data: { sku: 'B-2', name: 'Vieja hermana' }, action: 'create', status: 'error', existing_id: null, errors: [{ code: 'duplicate_in_file' }] },
+        { id: BigInt(4), table_id: '1', row_ref: 'Hoja1!4', row_number: 4, data: { sku: ' a-1 ', name: 'Otra' }, action: 'create', status: 'valid', existing_id: null, errors: [] },
+        { id: BigInt(6), table_id: '1', row_ref: 'Hoja1!6', row_number: 6, data: { sku: 'B-2', name: 'Vieja hermana' }, action: 'create', status: 'error', existing_id: null, errors: [{ code: 'duplicate_in_file' }] },
       ]);
     prisma.queryRaw.mockResolvedValueOnce([{ id: BigInt(4) }, { id: BigInt(6) }]);
 
@@ -276,7 +276,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
         row(3, { sku: 'A-1', variant: 'M', name: 'Mediana' }),
         row(4, { sku: 'A-1', variant: 'L', name: 'Grande' }),
       ],
-      { table_id: 't1', movement: 'create' },
+      { table_id: '1', movement: 'create' },
     );
     const dup = (id: number) =>
       result.find((r) => r.row_id === id)!.issues.some((i) => i.code === 'duplicate_in_file');
@@ -290,7 +290,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
     prisma.import_staging_rows.findMany
       .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'X-9' } }])
       .mockResolvedValueOnce([
-        { id: BigInt(2), table_id: 't1', row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'Abc-1', name: 'Guardada' }, action: 'create', status: 'valid', existing_id: null },
+        { id: BigInt(2), table_id: '1', row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'Abc-1', name: 'Guardada' }, action: 'create', status: 'valid', existing_id: null },
       ]);
     prisma.queryRaw.mockResolvedValueOnce([{ id: BigInt(2) }]);
 
@@ -315,7 +315,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
       matchColumns: undefined,
     });
     const stored = (id: number, data: Record<string, unknown>) => ({
-      id: BigInt(id), table_id: 't1', row_ref: `Hoja1!${id}`, row_number: id,
+      id: BigInt(id), table_id: '1', row_ref: `Hoja1!${id}`, row_number: id,
       data, action: 'create', status: 'valid', existing_id: null,
     });
     prisma.import_staging_rows.findMany
@@ -352,7 +352,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
     prisma.import_staging_rows.findMany
       .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'A-1' } }])
       .mockResolvedValueOnce([
-        { id: BigInt(2), table_id: 't1', row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'A-1', name: 'H' }, action: 'create', status: 'error', existing_id: null },
+        { id: BigInt(2), table_id: '1', row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'A-1', name: 'H' }, action: 'create', status: 'error', existing_id: null },
       ]);
     prisma.queryRaw.mockResolvedValueOnce(
       Array.from({ length: IMPORT_VALIDATE_MAX_SIBLINGS + 1 }, (_, i) => ({ id: BigInt(i + 2) })),
@@ -751,7 +751,7 @@ describe('BulkImportTargetAdapter.refineValidations', () => {
       (base.adapter as unknown as { config: BulkImportTargetAdapterConfig }).config,
     );
     const scope: ImportValidateScope = {
-      table_id: 't1',
+      table_id: '1',
       movement: 'create',
       decisions: { duplicate: 'keep_first' },
     };
@@ -777,7 +777,7 @@ describe('BulkImportTargetAdapter.refineValidations', () => {
       { row_id: 1, status: 'valid', action: 'create', existing_id: null, issues: [] },
     ];
     await expect(
-      adapter.refineValidations(validations, [row(1, { sku: 'A-1' })], { table_id: 't1' }),
+      adapter.refineValidations(validations, [row(1, { sku: 'A-1' })], { table_id: '1' }),
     ).resolves.toBe(validations);
   });
 });
@@ -847,7 +847,7 @@ describe('BulkImportTargetAdapter v2 undo (ctx.tx)', () => {
     id: 501,
     run_id: 1,
     store_id: STORE,
-    table_id: 't1',
+    table_id: '1',
     row_ref: 'r1',
     entity: 'products',
     entity_id: 7,
