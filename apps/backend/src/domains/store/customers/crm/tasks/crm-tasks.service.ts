@@ -786,7 +786,8 @@ export class CrmTasksService {
   /**
    * Row of the follow-up task, checked before anything is written. It keeps
    * the customer and the opportunity of the completed task, which must still
-   * be of this store; the assignee follows the same rule as creating a task.
+   * be of this store; the opportunity must be visible to the viewer and the
+   * assignee follows the same rules as creating a task.
    * Without `assigned_user_id` it is the completed task's assignee, or the
    * viewer when they may not assign it to someone else.
    */
@@ -808,11 +809,9 @@ export class CrmTasksService {
     ) {
       throw new VendixHttpException(ErrorCodes.CRM_CUSTOMER_001);
     }
+    // Same rule as creating a task: of this store and visible to the viewer.
     if (current.opportunity_id) {
-      const found = await this.prisma.crm_opportunities.count({
-        where: { id: current.opportunity_id },
-      });
-      if (!found) throw new VendixHttpException(ErrorCodes.CRM_OPPORTUNITY_001);
+      await this.assertOpportunityVisible(viewer, current.opportunity_id);
     }
     return {
       store_id: viewer.store_id,

@@ -1469,15 +1469,27 @@ describe('CrmTasksService', () => {
       expect(prisma.crm_tasks.create).not.toHaveBeenCalled();
     });
 
-    it('the opportunity must be of this store (scoped read)', async () => {
+    it('the opportunity must be of this store and visible, the same rule as creating a task', async () => {
       as('seller');
       const { service, prisma } = chain();
       prisma.crm_opportunities.count.mockResolvedValueOnce(0);
       expect(
         await codeOf(service.complete(50, { next_task: { title: 'Otra' } })),
       ).toBe(ErrorCodes.CRM_OPPORTUNITY_001.code);
-      expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({ where: { id: 500 } });
+      // A seller without see-all only links opportunities they own.
+      expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({
+        where: { id: 500, owner_user_id: SELLER },
+      });
       expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
+      expect(prisma.crm_tasks.create).not.toHaveBeenCalled();
+    });
+
+    it('who sees every opportunity keeps the link whoever owns it', async () => {
+      as('owner');
+      const { service, prisma } = chain();
+      await service.complete(50, { next_task: { title: 'Otra' } });
+      expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({ where: { id: 500 } });
+      expect(prisma.crm_tasks.create).toHaveBeenCalled();
     });
 
     it('the assignee follows the task rules: a seller cannot hand it off, staff must be active', async () => {
