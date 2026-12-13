@@ -16,8 +16,21 @@
  * Nothing here changes runtime behaviour: old bulk loads keep working (D4).
  *
  * The scan is syntactic (TypeScript AST, no type checker) so it stays cheap
- * enough to run inside Jest. Bodies typed `any`/`Record<…>` or built from
- * mapped types it cannot resolve are not reported.
+ * enough to run inside Jest and loads no Nest module, Prisma client or
+ * service (reading Nest metadata at runtime would; it would also see a body
+ * typed `any` or `Dto & {…}` only as `Object`). It follows: aliased imports of
+ * the multer interceptors, `@All` handlers, intersection bodies
+ * (`Dto & { … }`) and arrays nested ONE level down in a sub-DTO property
+ * (`@ValidateNested`/`@Type`). Known blind spots (not reported):
+ *  - bodies typed `any`, `unknown`, `Record<…>` or mapped types it cannot
+ *    resolve;
+ *  - arrays nested two or more levels down;
+ *  - a handler that reads `req.file`/`req.body` without a multer interceptor
+ *    or a typed `@Body()`;
+ *  - interceptors re-exported under another name from a non-relative module
+ *    or created dynamically.
+ * Code review and the repo conventions (validated DTOs, vendix-bulk-operations)
+ * cover those.
  *
  * Usage (from apps/backend):
  *   npx ts-node scripts/imports-bulk-endpoints.inventory.ts            # markdown
@@ -39,12 +52,18 @@ const FILE_INTERCEPTORS = new Set([
   'FileFieldsInterceptor',
   'AnyFilesInterceptor',
 ]);
+const MULTER_MODULE = '@nestjs/platform-express';
 const UPLOADED_FILE_PARAMS = new Set(['UploadedFile', 'UploadedFiles']);
-const WRITE_METHODS: Record<string, 'POST' | 'PUT' | 'PATCH'> = {
-  Post: 'POST',
-  Put: 'PUT',
-  Patch: 'PATCH',
-};
+export type WriteMethod = 'POST' | 'PUT' | 'PATCH' | 'ALL';
+/** `@All` also accepts POST, so it counts as a write route. */
+const WRITE_METHODS = new Map<string, WriteMethod>([
+  ['Post', 'POST'],
+  ['Put', 'PUT'],
+  ['Patch', 'PATCH'],
+  ['All', 'ALL'],
+]);
+/** Property decorators that mark a sub-DTO whose own arrays are scanned. */
+const NESTED_DTO_DECORATORS = new Set(['ValidateNested', 'Type']);
 const MAPPED_TYPE_HELPERS = new Set([
   'PartialType',
   'OmitType',
@@ -57,6 +76,7 @@ export type CandidateReason = 'file_upload' | 'array_body';
 export interface ArrayBodyFinding {
   /** DTO (or `(body)` for an inline/array body) that holds the array. */
   dto: string;
+  /** Property name; `parent.child` when the array sits in a sub-DTO. */
   property: string;
   /** `null` = no `@ArrayMaxSize`; `'unresolved'` = cap not a static number. */
   max: number | null | 'unresolved';
@@ -69,7 +89,7 @@ export interface BulkEndpointCandidate {
   line: number;
   controller: string;
   handler: string;
-  method: 'POST' | 'PUT' | 'PATCH';
+  method: WriteMethod;
   route: string;
   reasons: CandidateReason[];
   arrays: ArrayBodyFinding[];
@@ -201,6 +221,10 @@ interface ImportBinding {
 class Scanner {
   private readonly sources = new Map<string, ts.SourceFile | null>();
   private readonly taintCache = new Map<string, Set<string>>();
+  private readonly importCache = new Map<
+    ts.SourceFile,
+    Map<string, ImportBinding>
+  >();
 
   constructor(
     private readonly host: SourceHost,
@@ -236,7 +260,10 @@ class Scanner {
   }
 
   imports(sf: ts.SourceFile): Map<string, ImportBinding> {
+    const cached = this.importCache.get(sf);
+    if (cached) return cached;
     const out = new Map<string, ImportBinding>();
+    this.importCache.set(sf, out);
     for (const st of sf.statements) {
       if (
         !ts.isImportDeclaration(st) ||
@@ -330,6 +357,10 @@ class Scanner {
     this.taintCache.set(file, tainted);
     const sf = this.source(file);
     if (!sf || depth > 3) return tainted;
+    // `import { FileInterceptor as FI } from '@nestjs/platform-express'`.
+    for (const [local, b] of this.imports(sf))
+      if (b.module === MULTER_MODULE && FILE_INTERCEPTORS.has(b.name))
+        tainted.add(local);
     const importedTaint = (id: string) => {
       const b = this.imports(sf).get(id);
       if (!b) return false;
@@ -436,6 +467,7 @@ class Scanner {
     members: readonly (ts.ClassElement | ts.TypeElement)[],
     file: string,
     dto: string,
+    nested: boolean,
   ): ArrayBodyFinding[] {
     const out: ArrayBodyFinding[] = [];
     for (const m of members) {
@@ -448,7 +480,21 @@ class Scanner {
       const isArray =
         this.isArrayType(m.type) ||
         decs.some((d) => decoratorName(d) === 'IsArray');
-      if (!isArray) continue;
+      if (!isArray) {
+        // One level down: `@ValidateNested() payload: PayloadDto` with arrays.
+        if (
+          !nested &&
+          m.type &&
+          ts.isTypeReferenceNode(m.type) &&
+          ts.isIdentifier(m.type.typeName) &&
+          decs.some((d) => NESTED_DTO_DECORATORS.has(decoratorName(d) ?? ''))
+        ) {
+          const parent = m.name.getText();
+          for (const f of this.typeArrays(file, m.type.typeName.text, 0, true))
+            out.push({ ...f, property: `${parent}.${f.property}` });
+        }
+        continue;
+      }
       const cap = decs.find((d) => decoratorName(d) === 'ArrayMaxSize');
       let max: ArrayBodyFinding['max'] = null;
       if (cap) {
@@ -461,27 +507,65 @@ class Scanner {
     return out;
   }
 
-  /** Array properties of a DTO class/interface/type, including inherited ones. */
-  typeArrays(file: string, typeName: string, depth = 0): ArrayBodyFinding[] {
+  /**
+   * Array properties of a DTO class/interface/type, including inherited ones.
+   * `nested` = already one level down: sub-DTOs are not followed further.
+   */
+  typeArrays(
+    file: string,
+    typeName: string,
+    depth = 0,
+    nested = false,
+  ): ArrayBodyFinding[] {
     if (depth > 5) return [];
     const decl = this.findDeclaration(file, typeName);
     if (!decl) return [];
     const { node } = decl;
     if (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node)) {
-      const own = this.memberArrays(node.members, decl.file, typeName);
+      const own = this.memberArrays(node.members, decl.file, typeName, nested);
       const inherited: ArrayBodyFinding[] = [];
       for (const clause of node.heritageClauses ?? []) {
         if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
         for (const t of clause.types) {
           for (const base of this.baseTypeNames(t.expression))
-            inherited.push(...this.typeArrays(decl.file, base, depth + 1));
+            inherited.push(
+              ...this.typeArrays(decl.file, base, depth + 1, nested),
+            );
         }
       }
       const seen = new Set(own.map((f) => f.property));
       return [...own, ...inherited.filter((f) => !seen.has(f.property))];
     }
-    if (ts.isTypeAliasDeclaration(node) && ts.isTypeLiteralNode(node.type))
-      return this.memberArrays(node.type.members, decl.file, typeName);
+    if (ts.isTypeAliasDeclaration(node))
+      return this.typeNodeArrays(
+        node.type,
+        decl.file,
+        typeName,
+        depth + 1,
+        nested,
+      );
+    return [];
+  }
+
+  /** Arrays of a body type node: literal, reference, `A & B`, `(A)`. */
+  private typeNodeArrays(
+    t: ts.TypeNode,
+    file: string,
+    dto: string,
+    depth = 0,
+    nested = false,
+  ): ArrayBodyFinding[] {
+    if (depth > 5) return [];
+    if (ts.isParenthesizedTypeNode(t))
+      return this.typeNodeArrays(t.type, file, dto, depth + 1, nested);
+    if (ts.isTypeLiteralNode(t))
+      return this.memberArrays(t.members, file, dto, nested);
+    if (ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName))
+      return this.typeArrays(file, t.typeName.text, depth + 1, nested);
+    if (ts.isIntersectionTypeNode(t))
+      return t.types.flatMap((x) =>
+        this.typeNodeArrays(x, file, '(body)', depth + 1, nested),
+      );
     return [];
   }
 
@@ -520,13 +604,7 @@ class Scanner {
     if (parseArray || this.isArrayType(param.type))
       return [{ dto: '(body)', property: label, max: null }];
     if (selector) return [];
-    const t = param.type;
-    if (!t) return [];
-    if (ts.isTypeLiteralNode(t))
-      return this.memberArrays(t.members, file, '(body)');
-    if (ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName))
-      return this.typeArrays(file, t.typeName.text);
-    return [];
+    return param.type ? this.typeNodeArrays(param.type, file, '(body)') : [];
   }
 
   // -- controllers ----------------------------------------------------------
@@ -557,7 +635,9 @@ class Scanner {
       for (const member of st.members) {
         if (!ts.isMethodDeclaration(member) || !member.name) continue;
         const decs = decoratorsOf(member);
-        const verb = decs.map(decoratorName).find((n) => n && WRITE_METHODS[n]);
+        const verb = decs
+          .map(decoratorName)
+          .find((n): n is string => !!n && WRITE_METHODS.has(n));
         if (!verb) continue;
         const verbDec = decs.find((d) => decoratorName(d) === verb)!;
         const reasons: CandidateReason[] = [];
@@ -590,7 +670,7 @@ class Scanner {
           line: sf.getLineAndCharacterOfPosition(member.getStart()).line + 1,
           controller: st.name.text,
           handler,
-          method: WRITE_METHODS[verb],
+          method: WRITE_METHODS.get(verb)!,
           route: joinRoute(
             basePath,
             stringLiteralValue(decoratorArgs(verbDec)[0]),

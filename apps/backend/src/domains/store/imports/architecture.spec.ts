@@ -257,7 +257,11 @@ const BULK_FROZEN: Record<string, InventoryEntryId> = {
     'OM9',
 };
 
-/** Tamaño congelado de `BULK_FROZEN`: solo puede bajar. */
+/**
+ * Tamaño congelado de `BULK_FROZEN`. La prueba exige el valor EXACTO: si se
+ * retira un endpoint viejo, su clave sale de la lista (prueba de obsoletos) y
+ * esta constante baja en el mismo PR, para que no quede un cupo libre.
+ */
 const BULK_FROZEN_MAX_SIZE = 63;
 
 const SALES_DOC =
@@ -310,7 +314,11 @@ const TRANSACTIONAL: Record<string, string> = {
     PURCHASE_DOC,
   'domains/received-documents/organization-received-documents.controller.ts#OrganizationReceivedDocumentsController.createManual':
     FISCAL_DOC,
+  'domains/received-documents/organization-received-documents.controller.ts#OrganizationReceivedDocumentsController.updateReview':
+    FISCAL_DOC,
   'domains/received-documents/store-received-documents.controller.ts#StoreReceivedDocumentsController.createManual':
+    FISCAL_DOC,
+  'domains/received-documents/store-received-documents.controller.ts#StoreReceivedDocumentsController.updateReview':
     FISCAL_DOC,
   'domains/store/accounting/budgets/budgets.controller.ts#BudgetsController.updateLines':
     ACCOUNTING_DOC,
@@ -462,6 +470,12 @@ const CREDENTIAL =
 const VOICE = 'Audio de voz del agente (transcripción o consentimiento).';
 const CHAT_ATTACHMENT =
   'Adjunto del chat del agente; si trae una carga, la copia el importador (u1-03).';
+// Criterio de las acciones sobre seleccionados y de los escáneres de un solo
+// documento: van en `BULK_FROZEN` solo si el inventario §2 los cuenta entre
+// sus 40 puntos de entrada (p. ej. OM5 `orders-bulk`, E9–E11 de tienda y
+// organización); los que el inventario no lista (superadmin, notificaciones,
+// sync de panel) van en `NOT_BULK`. Pasarlos a `bulk` exige sumar un ID al
+// inventario, no solo mover la clave.
 const SINGLE_DOC_READER =
   'Lee un solo documento de la plataforma para prellenar un formulario.';
 const READ_ONLY = 'Solo valida o consulta; no escribe.';
@@ -528,6 +542,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/accounting/bank-reconciliation/bank-accounts.controller.ts#BankAccountsController.update':
     SINGLE_RECORD,
+  'domains/store/ai-chat/ai-chat.controller.ts#AIChatController.createStreamIntent':
+    SINGLE_RECORD,
   'domains/store/apps/media/app-media.controller.ts#AppMediaController.upload':
     MEDIA_OR_ATTACHMENT,
   'domains/store/brands/brands.controller.ts#BrandsController.uploadLogo':
@@ -543,6 +559,8 @@ const NOT_BULK: Record<string, string> = {
   'domains/store/coupons/coupons.controller.ts#CouponsController.update':
     SINGLE_RECORD,
   'domains/store/customers/crm/data-sheet/customer-data-sheet.controller.ts#CustomerDataSheetController.saveValues':
+    SINGLE_RECORD,
+  'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.send':
     SINGLE_RECORD,
   'domains/store/customers/crm/data-sheet/customer-data-sheet.controller.ts#CustomerDataSheetController.upload':
     MEDIA_OR_ATTACHMENT,
@@ -851,9 +869,7 @@ describe('Guardarraíl R7 · lista congelada de cargas masivas (u0-05)', () => {
   });
 
   it('BULK_FROZEN no crece y cubre exactamente los puntos de entrada que tienen ruta candidata', () => {
-    expect(Object.keys(BULK_FROZEN).length).toBeLessThanOrEqual(
-      BULK_FROZEN_MAX_SIZE,
-    );
+    expect(Object.keys(BULK_FROZEN)).toHaveLength(BULK_FROZEN_MAX_SIZE);
     const used = new Set(Object.values(BULK_FROZEN));
     for (const [id, entry] of Object.entries(INVENTORY_ENTRY_POINTS)) {
       const hasRoutes = used.has(id as InventoryEntryId);
@@ -1038,6 +1054,58 @@ describe('Guardarraíl R7 · casos sintéticos', () => {
         }`,
     });
     expect(found).toEqual([]);
+  });
+
+  it('negativo: un FileInterceptor importado con alias, sin @UploadedFile, también se detecta', () => {
+    const found = scan({
+      'domains/store/prices/prices.controller.ts': `
+        import { Controller, Post, Req, UseInterceptors } from '@nestjs/common';
+        import { FileInterceptor as FI } from '@nestjs/platform-express';
+        @Controller('store/prices')
+        export class PricesController {
+          @Post('upload') @UseInterceptors(FI('file')) upload(@Req() req: unknown) { return req; }
+        }`,
+    });
+    expect(found.map((c) => [c.handler, c.reasons])).toEqual([
+      ['upload', ['file_upload']],
+    ]);
+  });
+
+  it('negativo: un @All con interceptor de archivo es candidato (acepta POST)', () => {
+    const found = scan({
+      'domains/store/prices/prices.controller.ts': `
+        import { All, Controller, UseInterceptors } from '@nestjs/common';
+        import { FileInterceptor } from '@nestjs/platform-express';
+        @Controller('store/prices')
+        export class PricesController {
+          @All('upload') @UseInterceptors(FileInterceptor('file')) upload() { return null; }
+        }`,
+    });
+    expect(found.map((c) => [c.method, c.route])).toEqual([
+      ['ALL', '/store/prices/upload'],
+    ]);
+  });
+
+  it('negativo: un body «Dto & { … }» y un arreglo en un sub-DTO (@ValidateNested) se detectan', () => {
+    const found = scan({
+      'domains/store/prices/dto/load-prices.dto.ts': `
+        import { IsArray, ValidateNested } from 'class-validator';
+        export class PayloadDto { @IsArray() rows: object[]; }
+        export class LoadPricesDto { @ValidateNested() payload: PayloadDto; name: string; }
+        export class BaseDto { name: string; }`,
+      'domains/store/prices/prices.controller.ts': `
+        import { Body, Controller, Post } from '@nestjs/common';
+        import { BaseDto, LoadPricesDto } from './dto/load-prices.dto';
+        @Controller('store/prices')
+        export class PricesController {
+          @Post('nested') nested(@Body() dto: LoadPricesDto) { return dto; }
+          @Post('mixed') mixed(@Body() dto: BaseDto & { rows: object[] }) { return dto; }
+        }`,
+    });
+    expect(found.map((c) => [c.handler, c.arrays])).toEqual([
+      ['mixed', [{ dto: '(body)', property: 'rows', max: null }]],
+      ['nested', [{ dto: 'PayloadDto', property: 'payload.rows', max: null }]],
+    ]);
   });
 
   it('positivo: el importador (domains/store/imports) es el gateway y no necesita lista', () => {
