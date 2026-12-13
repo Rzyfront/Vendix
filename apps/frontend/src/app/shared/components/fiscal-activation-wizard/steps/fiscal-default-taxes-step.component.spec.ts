@@ -55,7 +55,7 @@ describe('FiscalDefaultTaxesStepComponent (legacy withholding filter)', () => {
     expect(value.taxes[0].percentage).toBe(19);
   });
 
-  it('maps typed categories and drops untyped names that start with «rete»', () => {
+  it('maps typed categories and keeps untyped rows as sales taxes, even «rete…» names (H7)', () => {
     const cmp = create();
 
     const value = cmp.toTaxesFormValue({
@@ -65,24 +65,25 @@ describe('FiscalDefaultTaxesStepComponent (legacy withholding filter)', () => {
         cat('Impoconsumo 8%', 'inc', 0.08),
         cat('ICA Bogotá', 'ica', 0.00966),
         cat('Retefuente 2.5%', null, 0.025),
-        cat('Reteica Bogotá', null, 0.01),
+        cat('Retención X', null, 0.19),
       ],
     });
 
     expect(value.taxes).toEqual([
       { name: 'Impoconsumo 8%', percentage: 8, type: 'INC' },
       { name: 'ICA Bogotá', percentage: 0.966, type: 'ICA' },
+      { name: 'Retefuente 2.5%', percentage: 2.5, type: 'VAT' },
+      { name: 'Retención X', percentage: 19, type: 'VAT' },
     ]);
   });
 
-  it('guessType: untyped names resolve to VAT/INC/ICA, «rete…» to null', () => {
+  it('guessType: untyped names resolve to VAT/INC/ICA, never null (H7)', () => {
     const cmp = create();
 
     expect(cmp.guessType('IVA 19%')).toBe('VAT');
     expect(cmp.guessType('Impoconsumo')).toBe('INC');
     expect(cmp.guessType('ICA Medellín')).toBe('ICA');
-    expect(cmp.guessType('Retención en la fuente')).toBeNull();
-    expect(cmp.guessType('ReteIVA')).toBeNull();
+    expect(cmp.guessType('Retención en la fuente')).toBe('VAT');
   });
 
   describe('H3: salesCount ignores legacy withholding rows', () => {
@@ -107,7 +108,7 @@ describe('FiscalDefaultTaxesStepComponent (legacy withholding filter)', () => {
     it('only legacy withholdings: salesCount 0, no overwrite warning, force=false', async () => {
       const cmp = await withPrefill([
         cat('Retención en la fuente', 'withholding', 0.025),
-        cat('Retefuente 2.5%', null, 0.025),
+        cat('ReteIVA', 'reteiva', 0.15),
       ]);
 
       expect(cmp.salesCount()).toBe(0);
@@ -120,6 +121,21 @@ describe('FiscalDefaultTaxesStepComponent (legacy withholding filter)', () => {
       expect(http.post.calls.mostRecent().args[1].force).toBeFalse();
       expect(result).not.toBeNull();
       expect(wizard.commitStep).toHaveBeenCalled();
+    });
+
+    it('untyped row named «Retención X» counts in salesCount like the backend (H7)', async () => {
+      const cmp = await withPrefill([
+        cat('Retención X', null, 0.19),
+        cat('Retención en la fuente', 'withholding', 0.025),
+      ]);
+
+      expect(cmp.salesCount()).toBe(1);
+
+      const pending = cmp.submit();
+      await Promise.resolve();
+      expect(cmp.confirmForceOpen()).toBeTrue();
+      cmp.onCancelForce();
+      expect(await pending).toBeNull();
     });
 
     it('one sales tax: salesCount 1 and the overwrite warning opens', async () => {

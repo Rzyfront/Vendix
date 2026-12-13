@@ -185,9 +185,11 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
   /**
    * Maps the backend fiscal `tax_type` ('iva' | 'inc' | 'ica' | 'withholding')
    * back to the UI tax type. Falls back to a name-based guess only when the
-   * category is not yet classified (`tax_type === null`). Withholding types
-   * (and untyped names that read as a withholding) return `null`: they are not
-   * sales taxes.
+   * category is not yet classified (`tax_type === null`). Only typed
+   * withholdings return `null`: an untyped row always counts as a sales tax
+   * (the backend `salesTaxTypeWhere` keeps `tax_type: null` as IVA), whatever
+   * its name, so `salesCount`, `force` and the overwrite warning stay aligned
+   * with the backend 409.
    */
   private mapFiscalTaxType(
     taxType: string | null,
@@ -209,10 +211,8 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
     }
   }
 
-  private guessType(name: string): TaxRow['type'] | null {
+  private guessType(name: string): TaxRow['type'] {
     const normalized = name.toLowerCase();
-    // «rete…» (retención, reteIVA, reteICA, retefuente) reads as a withholding.
-    if (/\brete/.test(normalized)) return null;
     if (normalized.includes('ica')) return 'ICA';
     if (
       normalized.includes('consumo') ||
