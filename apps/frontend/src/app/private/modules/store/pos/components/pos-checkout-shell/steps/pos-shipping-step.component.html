@@ -430,7 +430,6 @@
 
             @if (canOverridePrice() && isPickupMethod() && !shippingRateId() && !isCalculatingShipping() && !manualCostOverride()) {
               <div class="manual-cost-input">
-                @if (canOverridePrice()) {
                 <button type="button" class="custom-rate-btn"
                   data-testid="pos-custom-shipping-rate"
                   [disabled]="!canUseCustomShippingRate()"
@@ -440,7 +439,6 @@
                 </button>
                 @if (!canUseCustomShippingRate() && customShippingRateBlockReason()) {
                   <span class="no-methods-desc">{{ customShippingRateBlockReason() }}</span>
-                }
                 }
               </div>
             }
