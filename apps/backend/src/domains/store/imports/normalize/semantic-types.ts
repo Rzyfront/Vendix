@@ -1,0 +1,501 @@
+/**
+ * Semantic type of each column (§3.1 etapa 3 → §3.4 rule 3). The header gives
+ * a candidate by synonyms; the sampled values confirm it, correct it
+ * («Contacto» with e-mails is `email`) or decide alone when the header says
+ * nothing. In doubt between personal and not, the personal reading wins
+ * (§3.4 rule 8: masking too much only lowers the classifier's precision).
+ */
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import type {
+  ImportDateOrder,
+  ImportDocumentKind,
+  ImportSemanticType,
+} from './normalize.types';
+import { IMPORT_PERSONAL_SEMANTIC_TYPES } from './normalize.types';
+import {
+  currencyOf,
+  hasCurrencySymbol,
+  headerUnit,
+  inferDateOrder,
+  isCompanyText,
+  isDateText,
+  isDocumentText,
+  isEmailText,
+  isNationalPhone,
+  isNitWithDv,
+  isNumericText,
+  isPersonNameText,
+  parseBooleanCell,
+  parsePhoneCell,
+  parseQuantityCell,
+  unitOf,
+} from './value-parsers';
+
+/**
+ * Header synonyms by semantic type, in priority order (the first type with a
+ * whole-word match wins): «código de barras» is `barcode` before `sku`,
+ * «nombre del producto» is `product_name` before a person.
+ */
+const HEADER_SYNONYMS: readonly [ImportSemanticType, readonly string[]][] = [
+  ['email', ['email', 'e mail', 'correo', 'correo electronico', 'mail']],
+  [
+    'barcode',
+    ['codigo de barras', 'cod barras', 'ean', 'upc', 'gtin', 'barcode'],
+  ],
+  [
+    'account_code',
+    ['cuenta', 'codigo cuenta', 'cuenta contable', 'puc', 'cod cuenta'],
+  ],
+  [
+    'document',
+    [
+      'nit',
+      'cc',
+      'cedula',
+      'documento',
+      'identificacion',
+      'num documento',
+      'numero de documento',
+      'numero documento',
+      'no documento',
+      'id tercero',
+      'numero de identificacion',
+      'doc',
+      'rut',
+      'ce',
+      'pasaporte',
+      'nit cc',
+    ],
+  ],
+  [
+    'phone',
+    [
+      'telefono',
+      'tel',
+      'celular',
+      'movil',
+      'whatsapp',
+      'telefonos',
+      'cel',
+      'fijo',
+    ],
+  ],
+  ['address', ['direccion', 'domicilio', 'dir']],
+  [
+    'person_name',
+    ['nombres y apellidos', 'nombre y apellido', 'apellidos y nombres'],
+  ],
+  ['first_name', ['primer nombre', 'segundo nombre', 'nombres']],
+  [
+    'last_name',
+    ['apellido', 'apellidos', 'primer apellido', 'segundo apellido'],
+  ],
+  [
+    'product_name',
+    [
+      'producto',
+      'nombre del producto',
+      'nombre producto',
+      'articulo',
+      'descripcion',
+      'servicio',
+      'plato',
+      'item',
+      'insumo',
+    ],
+  ],
+  ['company_name', ['razon social', 'empresa', 'proveedor', 'compania']],
+  [
+    'person_name',
+    [
+      'nombre completo',
+      'nombre cliente',
+      'nombre del cliente',
+      'cliente',
+      'contacto',
+      'empleado',
+      'vendedor',
+      'tercero',
+      'nombre del tercero',
+      'nombre tercero',
+      'responsable',
+      'beneficiario',
+      'titular',
+      'socio',
+      'asesor',
+      'cajero',
+    ],
+  ],
+  ['city', ['ciudad', 'municipio', 'localidad']],
+  [
+    'date',
+    [
+      'fecha',
+      'vence',
+      'vencimiento',
+      'nacimiento',
+      'fecha de nacimiento',
+      'periodo',
+    ],
+  ],
+  [
+    'percent',
+    ['porcentaje', 'iva', 'tarifa', 'descuento', 'impuesto', 'margen'],
+  ],
+  [
+    'money',
+    [
+      'precio',
+      'costo',
+      'valor',
+      'total',
+      'subtotal',
+      'saldo',
+      'debito',
+      'credito',
+      'monto',
+      'importe',
+      'debe',
+      'haber',
+      'precio venta',
+      'precio de venta',
+      'valor unitario',
+      'pago',
+      'abono',
+      'cartera',
+      'neto',
+      'bruto',
+    ],
+  ],
+  ['unit', ['unidad de medida', 'unidad', 'um', 'medida', 'presentacion']],
+  [
+    'quantity',
+    [
+      'cantidad',
+      'stock',
+      'existencia',
+      'existencias',
+      'inventario',
+      'unidades',
+      'qty',
+      'peso',
+      'volumen',
+      'cant',
+    ],
+  ],
+  [
+    'sku',
+    [
+      'sku',
+      'codigo',
+      'referencia',
+      'ref',
+      'cod',
+      'codigo producto',
+      'codigo interno',
+      'plu',
+    ],
+  ],
+  [
+    'category',
+    ['categoria', 'subcategoria', 'linea', 'grupo', 'familia', 'departamento'],
+  ],
+  ['brand', ['marca', 'fabricante']],
+  ['color', ['color', 'colores']],
+  ['size', ['talla', 'tallas', 'size', 'tamano']],
+];
+
+/**
+ * Semantic candidate of a header, or `null` when it says nothing. Among the
+ * whole-word synonym matches, the one that starts first wins («Código
+ * proveedor» is a code, «Teléfono contacto» a phone), then the longer one
+ * («código de barras» over «código»), then the list order.
+ */
+export function headerSemantic(header: string): ImportSemanticType | null {
+  const key = headerKey(header);
+  if (!key) return null;
+  if (/%/.test(header)) return 'percent';
+  const padded = ` ${key} `;
+  let best: {
+    semantic: ImportSemanticType;
+    at: number;
+    length: number;
+  } | null = null;
+  for (const [semantic, synonyms] of HEADER_SYNONYMS) {
+    for (const synonym of synonyms) {
+      const at = padded.indexOf(` ${synonym} `);
+      if (at === -1) continue;
+      if (
+        !best ||
+        at < best.at ||
+        (at === best.at && synonym.length > best.length)
+      ) {
+        best = { semantic, at, length: synonym.length };
+      }
+    }
+  }
+  return best?.semantic ?? null;
+}
+
+/** Document kind a header names. */
+function headerDocumentKind(header: string): ImportDocumentKind | null {
+  const key = ` ${headerKey(header)} `;
+  const nit = key.includes(' nit ');
+  const cc = / (cc|cedula|ti) /.test(key) && !key.includes(' extranjeria ');
+  if (nit && cc) return 'mixed';
+  if (nit) return 'nit';
+  if (key.includes(' extranjeria ') || key.includes(' ce ')) return 'ce';
+  if (key.includes(' pasaporte ')) return 'passport';
+  if (cc) return 'cc';
+  return null;
+}
+
+export interface ColumnSemantics {
+  semantic: ImportSemanticType;
+  personal: boolean;
+  confidence: number;
+  document_kind?: ImportDocumentKind;
+  date_order?: ImportDateOrder;
+  date_ambiguous?: boolean;
+  currency?: string;
+  unit?: string;
+}
+
+const NUMERIC_TYPES = new Set<ImportSemanticType>([
+  'money',
+  'percent',
+  'quantity',
+  'number',
+  'integer',
+]);
+/** Columns whose single dictionary words are not names (§3.4 «Rosa» as a color). */
+const NON_PERSON_WORD_TYPES = new Set<ImportSemanticType>([
+  'product_name',
+  'category',
+  'brand',
+  'color',
+  'size',
+  'unit',
+  'city',
+  'sku',
+]);
+
+function ratio(
+  values: readonly string[],
+  test: (v: string) => boolean,
+): number {
+  if (!values.length) return 0;
+  let n = 0;
+  for (const v of values) if (test(v)) n++;
+  return n / values.length;
+}
+
+function round(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function dominant<T>(items: readonly (T | null)[]): T | null {
+  const counts = new Map<T, number>();
+  for (const item of items)
+    if (item !== null) counts.set(item, (counts.get(item) ?? 0) + 1);
+  let best: T | null = null;
+  let max = 0;
+  for (const [item, n] of counts) if (n > max) [best, max] = [item, n];
+  return best;
+}
+
+/**
+ * Semantic type of a column from its header and sampled non-empty values.
+ */
+export function inferColumnSemantics(
+  header: string,
+  values: readonly string[],
+  locale: string,
+): ColumnSemantics {
+  const fromHeader = headerSemantic(header);
+  const build = (
+    semantic: ImportSemanticType,
+    confidence: number,
+    extra: Partial<ColumnSemantics> = {},
+  ): ColumnSemantics => ({
+    semantic,
+    personal: IMPORT_PERSONAL_SEMANTIC_TYPES.includes(semantic),
+    confidence: round(confidence),
+    ...extra,
+  });
+
+  if (!values.length) {
+    // A personal header with no sample is still personal (§3.4 rule 8).
+    return fromHeader
+      ? build(fromHeader, 0, extrasFor(fromHeader, header, values, locale))
+      : build('empty', 1);
+  }
+
+  const email = ratio(values, isEmailText);
+  if (email >= 0.6) return build('email', email);
+
+  const names = ratio(values, isPersonNameText);
+  const companies = ratio(values, isCompanyText);
+  const numeric = ratio(values, isNumericText);
+
+  if (fromHeader) {
+    switch (fromHeader) {
+      case 'email':
+        return build('email', Math.max(email, 0.5));
+      case 'document': {
+        const doc = ratio(values, isDocumentText);
+        if (doc >= 0.6)
+          return build('document', doc, documentExtras(header, values));
+        break;
+      }
+      case 'phone': {
+        const phone = ratio(values, (v) => parsePhoneCell(v) !== null);
+        return build('phone', Math.max(phone, 0.5));
+      }
+      case 'date': {
+        const dates = ratio(values, isDateText);
+        if (dates >= 0.6)
+          return build('date', dates, dateExtras(values, locale));
+        break;
+      }
+      case 'money':
+      case 'percent': {
+        if (numeric >= 0.8)
+          return build(
+            fromHeader,
+            numeric,
+            extrasFor(fromHeader, header, values, locale),
+          );
+        break;
+      }
+      case 'quantity': {
+        const qty = ratio(values, (v) => parseQuantityCell(v) !== null);
+        if (qty >= 0.8)
+          return build(
+            'quantity',
+            qty,
+            extrasFor('quantity', header, values, locale),
+          );
+        break;
+      }
+      case 'account_code': {
+        const codes = ratio(values, (v) =>
+          /^\d{1,10}$/.test(v.replace(/[.\s]/g, '')),
+        );
+        if (codes >= 0.8) return build('account_code', codes);
+        break;
+      }
+      case 'person_name':
+      case 'first_name':
+      case 'last_name':
+        if (companies >= 0.5 && names < 0.3)
+          return build('company_name', companies);
+        return build(fromHeader, Math.max(names, 0.5));
+      case 'company_name':
+        if (names >= 0.3 && companies < 0.5) return build('person_name', names);
+        return build('company_name', Math.max(companies, 0.5));
+      case 'barcode': {
+        const digits = ratio(values, (v) => /^\d{8,14}$/.test(v));
+        return build('barcode', Math.max(digits, 0.5));
+      }
+      default:
+        return build(
+          fromHeader,
+          1,
+          extrasFor(fromHeader, header, values, locale),
+        );
+    }
+  }
+
+  // The header said nothing usable (or the values contradicted it).
+  const nitDv = ratio(values, isNitWithDv);
+  if (nitDv >= 0.6)
+    return build('document', nitDv, documentExtras(header, values));
+
+  const phones = ratio(values, isNationalPhone);
+  if (phones >= 0.8) return build('phone', phones);
+
+  const dates = ratio(values, isDateText);
+  if (dates >= 0.8) return build('date', dates, dateExtras(values, locale));
+
+  const booleans = ratio(values, (v) => parseBooleanCell(v) !== null);
+  if (booleans >= 0.9 && values.some((v) => !/^[01]$/.test(v)))
+    return build('boolean', booleans);
+
+  const withUnit = ratio(values, (v) => parseQuantityCell(v)?.unit != null);
+  if (withUnit >= 0.6)
+    return build(
+      'quantity',
+      withUnit,
+      extrasFor('quantity', header, values, locale),
+    );
+
+  const currency = ratio(values, hasCurrencySymbol);
+  if (currency >= 0.3 && numeric >= 0.8)
+    return build('money', numeric, extrasFor('money', header, values, locale));
+
+  const percent = ratio(values, (v) => /^[-+]?[\d.,]+\s*%$/.test(v));
+  if (percent >= 0.6) return build('percent', percent);
+
+  if (numeric >= 0.9) {
+    const integers = values.every((v) => /^[-+]?\d+$/.test(v));
+    return build(integers ? 'integer' : 'number', numeric);
+  }
+
+  const units = ratio(values, (v) => unitOf(v) !== null);
+  if (units >= 0.8) return build('unit', units);
+
+  if (names >= 0.3 && !(fromHeader && NON_PERSON_WORD_TYPES.has(fromHeader))) {
+    return build('person_name', names);
+  }
+  if (companies >= 0.5) return build('company_name', companies);
+  return build('text', 1);
+}
+
+function extrasFor(
+  semantic: ImportSemanticType,
+  header: string,
+  values: readonly string[],
+  locale: string,
+): Partial<ColumnSemantics> {
+  if (semantic === 'money') {
+    const currency =
+      currencyOf(header, locale) ??
+      dominant(values.map((v) => currencyOf(v, locale)));
+    return currency ? { currency } : {};
+  }
+  if (semantic === 'quantity') {
+    const unit =
+      headerUnit(header) ??
+      dominant(values.map((v) => parseQuantityCell(v)?.unit ?? null));
+    return unit ? { unit } : {};
+  }
+  if (semantic === 'document') return documentExtras(header, values);
+  if (semantic === 'date') return dateExtras(values, locale);
+  return {};
+}
+
+function documentExtras(
+  header: string,
+  values: readonly string[],
+): Partial<ColumnSemantics> {
+  const kind = headerDocumentKind(header);
+  if (kind) return { document_kind: kind };
+  // Only a column of NITs written with their DV is a NIT column; otherwise
+  // each cell says what it is (a hyphenated DV is still validated).
+  return { document_kind: ratio(values, isNitWithDv) >= 0.9 ? 'nit' : 'mixed' };
+}
+
+function dateExtras(
+  values: readonly string[],
+  locale: string,
+): Partial<ColumnSemantics> {
+  const { order, ambiguous } = inferDateOrder(values, locale);
+  return ambiguous
+    ? { date_order: order, date_ambiguous: true }
+    : { date_order: order };
+}
+
+export function isNumericSemantic(semantic: ImportSemanticType): boolean {
+  return NUMERIC_TYPES.has(semantic);
+}

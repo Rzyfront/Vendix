@@ -1,0 +1,214 @@
+/**
+ * Stage 3 of the gateway (§3.1): `RawTable` → `NormalizedTable`.
+ *
+ * The normalizer finds the header row, splits several tables of one sheet,
+ * drops title/total/blank rows, reads every cell by the semantic type of its
+ * column and marks the columns that hold personal data. That mark is what the
+ * D8 masker of u2-01 (§3.4 rule 3) uses to replace a whole column.
+ *
+ * Pure and deterministic: no AI, no I/O, no business writes (R5).
+ */
+
+/**
+ * Semantic type of a column. `person_name`, `first_name`, `last_name`,
+ * `email`, `phone`, `document` and `address` are personal (§3.4 rule 3);
+ * the masker keeps `product_name`, `category`, `brand`, `color` and `size`
+ * one-word values that happen to be in the name dictionary («Rosa»).
+ */
+export const IMPORT_SEMANTIC_TYPES = [
+  'person_name',
+  'first_name',
+  'last_name',
+  'email',
+  'phone',
+  'document',
+  'address',
+  'company_name',
+  'city',
+  'product_name',
+  'category',
+  'brand',
+  'color',
+  'size',
+  'sku',
+  'barcode',
+  'account_code',
+  'date',
+  'money',
+  'percent',
+  'quantity',
+  'unit',
+  'number',
+  'integer',
+  'boolean',
+  'text',
+  'empty',
+] as const;
+
+export type ImportSemanticType = (typeof IMPORT_SEMANTIC_TYPES)[number];
+
+/** §3.4 rule 3: columns replaced whole before going to the classifier. */
+export const IMPORT_PERSONAL_SEMANTIC_TYPES: readonly ImportSemanticType[] = [
+  'person_name',
+  'first_name',
+  'last_name',
+  'email',
+  'phone',
+  'document',
+  'address',
+];
+
+/** Kind of identity document a `document` column carries. */
+export type ImportDocumentKind = 'nit' | 'cc' | 'ce' | 'passport' | 'mixed';
+
+/** Order of day, month and year in the dates of a column. */
+export type ImportDateOrder = 'dmy' | 'mdy' | 'ymd';
+
+/** Why a cell could not be read as its column's type (never silent). */
+export type NormalizeCellIssue =
+  | 'invalid_number'
+  | 'invalid_date'
+  | 'invalid_email'
+  | 'invalid_phone'
+  | 'nit_dv_mismatch'
+  | 'invalid_document';
+
+/** Rows the normalizer drops, each one reported with its source row number. */
+export type NormalizeSkipReason =
+  /** Text above the header («Reporte de terceros», company, date…). */
+  | 'title'
+  /** Blank row inside the data. */
+  | 'blank'
+  /** «Total», «Subtotal», «Gran total»… with figures. */
+  | 'total'
+  /** The header repeated (page breaks of an export). */
+  | 'repeated_header';
+
+export interface NormalizeSkippedRow {
+  row_number: number;
+  reason: NormalizeSkipReason;
+}
+
+export interface NormalizedColumn {
+  /** Position in the normalized row (0-based). */
+  index: number;
+  /** Position in the source row (0-based). */
+  source_index: number;
+  /** Clean header: «Datos del cliente · Nombre», «Columna C», «Precio (2)». */
+  header: string;
+  /** `headerKey(header)`: accent-free, lower-case key used by the mappers. */
+  header_key: string;
+  semantic: ImportSemanticType;
+  /** `true` for the types of `IMPORT_PERSONAL_SEMANTIC_TYPES` (§3.4 rule 3). */
+  personal: boolean;
+  /** Share of the sampled non-empty cells that agree with `semantic`, 0..1. */
+  confidence: number;
+  /** `document` columns: which document (NIT columns validate the DV). */
+  document_kind?: ImportDocumentKind;
+  /** `date` columns: order used to read them. */
+  date_order?: ImportDateOrder;
+  /**
+   * `date` columns where no value tells day from month (all parts ≤ 12): read
+   * as `date_order` (store locale) but worth the K `format` question (D19).
+   */
+  date_ambiguous?: boolean;
+  /** `money` columns: ISO currency when the header or the values say it. */
+  currency?: string;
+  /** `quantity` columns: dominant unit («kg», «und», «lt»…). */
+  unit?: string;
+}
+
+/** Parsed identity document (NIT keeps its DV apart, always derived). */
+export interface NormalizedDocument {
+  /** `unknown`: a number in a mixed column («NIT/CC») with no prefix or DV. */
+  kind: Exclude<ImportDocumentKind, 'mixed'> | 'unknown';
+  /** Digits only (letters kept upper-case for passports and CE). */
+  number: string;
+  /** NIT only: DV derived with the DIAN modulo-11 algorithm. */
+  dv?: string;
+  /** NIT only: DV written in the file, when it had one. */
+  provided_dv?: string | null;
+}
+
+export interface NormalizedCell {
+  /** The cell as it came, trimmed (`''` for an empty cell). */
+  raw: string;
+  /**
+   * Typed value: `number` for money/number/percent/quantity, ISO
+   * `YYYY-MM-DD` for dates, `boolean`, canonical strings for email, phone
+   * (`+57…`) and documents (number without DV), cleaned text otherwise.
+   * `null` for an empty cell or one that could not be read (see `issue`).
+   */
+  value: string | number | boolean | null;
+  issue?: NormalizeCellIssue;
+  /** `document` cells. */
+  document?: NormalizedDocument;
+  /** `quantity` cells whose unit differs from the column's. */
+  unit?: string;
+}
+
+export interface NormalizedRow {
+  /** 1-based row number in the source (sheet row, line, record). */
+  row_number: number;
+  cells: NormalizedCell[];
+}
+
+export interface NormalizedTable {
+  /** `<source table_key>` or `<source table_key>.t<n>` for the n-th table of a sheet. */
+  table_key: string;
+  /** Source table it came from. */
+  source_table_key: string;
+  /** Sheet name, or «tabla 2 de Hoja1» when one sheet holds several tables. */
+  locator: string;
+  /**
+   * `detected`: header row found in the data (`header_row_number`);
+   * `given`: headers came with the source (JSON keys, XML elements);
+   * `positional`: no header, columns named «Columna A, B…».
+   */
+  header_source: 'detected' | 'given' | 'positional';
+  /** 1-based source row of the detected header; `null` otherwise. */
+  header_row_number: number | null;
+  columns: NormalizedColumn[];
+  rows: NormalizedRow[];
+  skipped: NormalizeSkippedRow[];
+}
+
+/** A merged range of the source (1-based rows, 0-based columns, inclusive). */
+export interface NormalizeMergedRange {
+  first_row: number;
+  last_row: number;
+  first_col: number;
+  last_col: number;
+}
+
+/** Rows normalized from one push, for one output table. */
+export interface NormalizedRowBatch {
+  table_key: string;
+  rows: NormalizedRow[];
+}
+
+export interface TableNormalizerOptions {
+  /** Store locale (§3.5 `ExtractorContext.locale`). Default `es-CO`. */
+  locale?: string;
+  /**
+   * Data rows read to decide the semantic type of each column. The rest are
+   * read with the decided type.
+   */
+  sampleRows?: number;
+}
+
+/** What the normalizer reads: a `RawTable` or the rows of its chunks. */
+export interface NormalizeInput {
+  table_key: string;
+  locator: string;
+  /**
+   * Known headers (JSON keys, XML elements): no header detection and no
+   * table split; every row is data.
+   */
+  headers?: string[];
+  rows: unknown[][];
+  /** Source row number of `rows[0]`. Default 1. */
+  first_row_number?: number;
+  /** Merged ranges of the sheet; their value is repeated over the range. */
+  merges?: NormalizeMergedRange[];
+}
