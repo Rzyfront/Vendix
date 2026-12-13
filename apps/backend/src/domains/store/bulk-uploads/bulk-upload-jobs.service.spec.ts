@@ -240,6 +240,24 @@ describe('BulkUploadJobsService', () => {
       expect(queue.add).toHaveBeenCalledTimes(1);
     });
 
+    // u0-06 characterization (rule C2, plan §2 C5 point 6): pins the legacy behavior; do not edit from the unit that changes this writer.
+    it('a lock held by a non-numeric holder (an import run) -> 409 BULK_JOB_ALREADY_ACTIVE with job_id null; the lock is neither stolen nor released and no row is left', async () => {
+      const key = `bulk-upload:active:${STORE}:products`;
+      kv.set(key, 'import:run_abc');
+
+      await expect(enqueue()).rejects.toMatchObject({
+        errorCode: 'BULK_JOB_ALREADY_ACTIVE',
+        status: 409,
+        response: { details: { job_id: null } },
+      });
+
+      expect(kv.get(key)).toBe('import:run_abc');
+      expect(redis.eval).not.toHaveBeenCalled();
+      expect(prisma.bulk_upload_logs.findFirst).not.toHaveBeenCalled();
+      expect(rows).toHaveLength(0);
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
     it('a stale lock (holder row already terminal) is released and the enqueue succeeds', async () => {
       const stale = seedRow({ status: 'completed' });
       kv.set(`bulk-upload:active:${STORE}:products`, String(stale.id));
