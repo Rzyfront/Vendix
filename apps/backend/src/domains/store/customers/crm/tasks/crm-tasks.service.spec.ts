@@ -1469,19 +1469,39 @@ describe('CrmTasksService', () => {
       expect(prisma.crm_tasks.create).not.toHaveBeenCalled();
     });
 
-    it('the opportunity must be of this store and visible, the same rule as creating a task', async () => {
+    it('the opportunity must still be of this store', async () => {
       as('seller');
       const { service, prisma } = chain();
       prisma.crm_opportunities.count.mockResolvedValueOnce(0);
       expect(
         await codeOf(service.complete(50, { next_task: { title: 'Otra' } })),
       ).toBe(ErrorCodes.CRM_OPPORTUNITY_001.code);
-      // A seller without see-all only links opportunities they own.
-      expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({
-        where: { id: 500, owner_user_id: SELLER },
-      });
+      expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({ where: { id: 500 } });
       expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
       expect(prisma.crm_tasks.create).not.toHaveBeenCalled();
+    });
+
+    it('a support person completing a task on someone else\'s opportunity keeps the link', async () => {
+      // The completer already sees that opportunity through the task, so the
+      // follow-up inherits it: only the store is checked, not the owner.
+      as('seller');
+      const { service, prisma } = chain({
+        task: {
+          assigned_user_id: LUIS,
+          created_by_user_id: LUIS,
+          supporters: [{ user: person(SELLER) }],
+        },
+      });
+      await service.complete(50, { next_task: { title: 'Seguimiento' } });
+      expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({ where: { id: 500 } });
+      expect(prisma.crm_opportunities.count).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ owner_user_id: SELLER }) }),
+      );
+      expect(prisma.crm_tasks.create.mock.calls[0][0].data).toMatchObject({
+        opportunity_id: 500,
+        customer_id: CUSTOMER,
+        previous_task_id: 50,
+      });
     });
 
     it('who sees every opportunity keeps the link whoever owns it', async () => {
