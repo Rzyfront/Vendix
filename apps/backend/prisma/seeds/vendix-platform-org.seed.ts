@@ -860,12 +860,42 @@ async function ensurePlatformDefaultTaxes(
     // sales taxes; they live in Contabilidad → Retenciones y declaraciones.
   ];
 
+  // Same filter as `salesTaxTypeWhere()` (src/domains/store/taxes/utils/
+  // sales-tax-type.util.ts), inlined because that module pulls path-aliased
+  // imports the plain `ts-node` seed runner cannot resolve.
+  const salesTaxOnly: Prisma.tax_categoriesWhereInput = {
+    OR: [
+      { tax_type: null },
+      { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+    ],
+  };
+
   let processed = 0;
   for (const template of templates) {
     const existingCategory = await client.tax_categories.findFirst({
-      where: { name: template.name, store_id: null, organization_id: organizationId },
+      where: {
+        name: template.name,
+        store_id: null,
+        organization_id: organizationId,
+        AND: [salesTaxOnly],
+      },
       select: { id: true },
     });
+
+    if (!existingCategory) {
+      // H2 (impuestos-venta): a legacy withholding holding this name stays
+      // intact (never retyped into a sales tax); the template is skipped.
+      const legacyWithSameName = await client.tax_categories.findFirst({
+        where: { name: template.name, store_id: null, organization_id: organizationId },
+        select: { id: true },
+      });
+      if (legacyWithSameName) {
+        console.warn(
+          `[Platform Org] Skipping default tax "${template.name}": name held by legacy withholding category ${legacyWithSameName.id}.`,
+        );
+        continue;
+      }
+    }
 
     let categoryId: number;
     if (existingCategory) {

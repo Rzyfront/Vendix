@@ -86,12 +86,15 @@ describe('FiscalStatusService — paso «Impuestos de venta» sin impuestos apli
     marker: boolean;
     categories?: unknown[];
     scope?: 'STORE' | 'ORGANIZATION';
+    /** Extra fiscal_data keys (e.g. `tax_regime`). */
+    fiscalExtra?: Record<string, unknown>;
   }) {
     const settings = {
       settings: {
         fiscal_data: {
           tax_responsibilities: opts.responsibilities,
           municipality_code: '05001',
+          ...opts.fiscalExtra,
         },
         ...(opts.marker ? { sales_taxes: MARKER } : {}),
       },
@@ -159,6 +162,22 @@ describe('FiscalStatusService — paso «Impuestos de venta» sin impuestos apli
       1,
       5,
     );
+    expect(dt.no_sales_taxes_applicable).toBe(false);
+    expect(satisfiedWith(dt).has('default_taxes')).toBe(false);
+  });
+
+  it('SIMPLIFICADO con casilla 53 vacía (INC indeterminado) y sin ICA: el paso sigue pendiente aunque exista la marca', async () => {
+    const dt = await proto.readDefaultTaxes.call(
+      {},
+      client({
+        responsibilities: [],
+        marker: true,
+        fiscalExtra: { tax_regime: 'SIMPLIFICADO' },
+      }),
+      1,
+      5,
+    );
+    expect(dt.total_categories).toBe(0);
     expect(dt.no_sales_taxes_applicable).toBe(false);
     expect(satisfiedWith(dt).has('default_taxes')).toBe(false);
   });

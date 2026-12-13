@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../errors';
@@ -6,7 +7,6 @@ import { salesTaxTypeWhere } from '../../domains/store/taxes/utils/sales-tax-typ
 import { getDefaultStoreSettings } from '../../domains/store/settings/defaults/default-store-settings';
 import { getDefaultOrganizationSettings } from '../../domains/organization/settings/defaults/default-organization-settings';
 import {
-  readTargetSettings,
   resolveSalesTaxTemplates,
   SALES_TAXES_SETTINGS_KEY,
   SalesTaxesSettingsSection,
@@ -32,7 +32,10 @@ export interface SeedTaxesResult {
   categories_processed: number;
   rates_processed: number;
   forced: boolean;
-  /** Names of base taxes NOT created because the RUT does not support them. */
+  /**
+   * Names of base taxes NOT created: the RUT/municipality does not support
+   * them, or a legacy withholding row already holds that name (left intact).
+   */
   skipped: string[];
 }
 
@@ -135,6 +138,8 @@ export class DefaultTaxesSeederService {
     for (const template of templates) {
       // Upsert-by-(scope, name). Partial unique indexes (Postgres) enforce
       // uniqueness but Prisma can't model them — we emulate upsert manually.
+      // Only sales-tax rows are candidates: a legacy withholding is never
+      // retyped into a sales tax (A4 invariant «legacy rows stay intact»).
       const existingCategory = await this.prisma
         .withoutScope()
         .tax_categories.findFirst({
@@ -142,9 +147,31 @@ export class DefaultTaxesSeederService {
             name: template.name,
             store_id,
             organization_id,
+            AND: [salesTaxTypeWhere()],
           },
           select: { id: true },
         });
+
+      if (!existingCategory) {
+        // H2 (impuestos-venta): the name is taken by a legacy withholding row
+        // (the DB forbids a duplicate name in the scope). Leave it untouched
+        // and skip the template.
+        const legacyWithSameName = await this.prisma
+          .withoutScope()
+          .tax_categories.findFirst({
+            where: { name: template.name, store_id, organization_id },
+            select: { id: true },
+          });
+        if (legacyWithSameName) {
+          this.logger.warn(
+            `Skipped default tax "${template.name}" (store_id=${store_id}, ` +
+              `organization_id=${organization_id}): name held by legacy ` +
+              `withholding category ${legacyWithSameName.id}.`,
+          );
+          skipped.push(template.name);
+          continue;
+        }
+      }
 
       let categoryId: number;
       if (existingCategory) {
@@ -229,53 +256,64 @@ export class DefaultTaxesSeederService {
 
   /**
    * Persists `settings.sales_taxes.no_sales_taxes_confirmed_at` on the fiscal
-   * target's settings JSON (store_settings or organization_settings), merging
-   * so no other key is overwritten. Never cleared: the reader re-resolves the
-   * templates live, so a later VAT/INC responsibility re-opens the step.
+   * target's settings JSON (store_settings or organization_settings). Never
+   * cleared: the reader re-resolves the templates live, so a later VAT/INC
+   * responsibility re-opens the step.
+   *
+   * H6 (impuestos-venta): one atomic statement. An existing row only gets its
+   * `sales_taxes` path merged with `jsonb_set` (no read-modify-write of the
+   * whole JSON, so a concurrent settings save is never overwritten); a missing
+   * row is created from the scope defaults via `ON CONFLICT`.
    */
   private async markNoSalesTaxes(
     target: SalesTaxTemplatesTarget,
     skipped: string[],
   ): Promise<void> {
-    const db = this.prisma.withoutScope();
-    const current = (await readTargetSettings(db, target)) ?? {};
     const section: SalesTaxesSettingsSection = {
-      ...((current[SALES_TAXES_SETTINGS_KEY] as SalesTaxesSettingsSection) ??
-        {}),
       no_sales_taxes_confirmed_at: new Date().toISOString(),
       skipped,
     };
+    const sectionJson = JSON.stringify(section);
+    const db = this.prisma.withoutScope();
 
     if (target.store_id) {
-      await db.store_settings.upsert({
-        where: { store_id: target.store_id },
-        create: {
-          store_id: target.store_id,
-          settings: {
-            ...getDefaultStoreSettings(),
-            [SALES_TAXES_SETTINGS_KEY]: section,
-          } as any,
-        },
-        update: {
-          settings: { ...current, [SALES_TAXES_SETTINGS_KEY]: section },
-          updated_at: new Date(),
-        },
+      const insertJson = JSON.stringify({
+        ...getDefaultStoreSettings(),
+        [SALES_TAXES_SETTINGS_KEY]: section,
       });
+      await db.$executeRaw(Prisma.sql`
+        INSERT INTO store_settings (store_id, settings, created_at, updated_at)
+        VALUES (${target.store_id}, ${insertJson}::jsonb, now(), now())
+        ON CONFLICT (store_id) DO UPDATE
+        SET settings = jsonb_set(
+              CASE WHEN jsonb_typeof(store_settings.settings) = 'object'
+                   THEN store_settings.settings ELSE '{}'::jsonb END,
+              '{sales_taxes}',
+              CASE WHEN jsonb_typeof(store_settings.settings -> 'sales_taxes') = 'object'
+                   THEN store_settings.settings -> 'sales_taxes' ELSE '{}'::jsonb END
+                || ${sectionJson}::jsonb
+            ),
+            updated_at = now()
+      `);
     } else if (target.organization_id) {
-      await db.organization_settings.upsert({
-        where: { organization_id: target.organization_id },
-        create: {
-          organization_id: target.organization_id,
-          settings: {
-            ...getDefaultOrganizationSettings(),
-            [SALES_TAXES_SETTINGS_KEY]: section,
-          } as any,
-        },
-        update: {
-          settings: { ...current, [SALES_TAXES_SETTINGS_KEY]: section },
-          updated_at: new Date(),
-        },
+      const insertJson = JSON.stringify({
+        ...getDefaultOrganizationSettings(),
+        [SALES_TAXES_SETTINGS_KEY]: section,
       });
+      await db.$executeRaw(Prisma.sql`
+        INSERT INTO organization_settings (organization_id, settings, created_at, updated_at)
+        VALUES (${target.organization_id}, ${insertJson}::jsonb, now(), now())
+        ON CONFLICT (organization_id) DO UPDATE
+        SET settings = jsonb_set(
+              CASE WHEN jsonb_typeof(organization_settings.settings) = 'object'
+                   THEN organization_settings.settings ELSE '{}'::jsonb END,
+              '{sales_taxes}',
+              CASE WHEN jsonb_typeof(organization_settings.settings -> 'sales_taxes') = 'object'
+                   THEN organization_settings.settings -> 'sales_taxes' ELSE '{}'::jsonb END
+                || ${sectionJson}::jsonb
+            ),
+            updated_at = now()
+      `);
     }
   }
 }

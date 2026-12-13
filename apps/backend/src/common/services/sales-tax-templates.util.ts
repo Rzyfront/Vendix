@@ -1,3 +1,4 @@
+import { PrismaClient } from '@prisma/client';
 import { TaxFiscalTypeValue } from '../interfaces/tax-breakdown.interface';
 import {
   resolveIncResponsibility,
@@ -32,6 +33,15 @@ export interface DefaultTaxTemplate {
   requires?: 'vat' | 'inc';
 }
 
+/**
+ * Delegates of the unscoped Prisma client (`withoutScope()`) this module reads.
+ * A `Pick` so callers may pass the full client or a transaction client.
+ */
+export type SalesTaxTemplatesDb = Pick<
+  PrismaClient,
+  'store_settings' | 'organization_settings' | 'ica_municipal_rates' | 'addresses'
+>;
+
 export interface SalesTaxTemplatesTarget {
   store_id: number | null;
   organization_id: number | null;
@@ -42,9 +52,10 @@ export interface SalesTaxTemplatesResolution {
   /** Names of base taxes NOT applicable because the RUT/municipality does not support them. */
   skipped: string[];
   /**
-   * True when the VAT axis came from a conclusive fiscal signal (declared box
-   * 53 or tax regime). An undeclared profile is fail-closed (no IVA/INC) but
-   * is NOT proof that the entity charges no sales taxes.
+   * True when BOTH the VAT and the INC axes came from a conclusive fiscal
+   * signal (VAT: declared box 53 or tax regime; INC: declared box 53 only).
+   * An undeclared axis is fail-closed (no IVA/INC) but is NOT proof that the
+   * entity charges no sales taxes.
    */
   conclusive: boolean;
 }
@@ -109,7 +120,7 @@ const BOGOTA_ICA_TEMPLATE: DefaultTaxTemplate = {
  * target is a store, `organization_settings` otherwise.
  */
 export async function readTargetSettings(
-  db: any,
+  db: SalesTaxTemplatesDb,
   target: SalesTaxTemplatesTarget,
 ): Promise<Record<string, any> | null> {
   const row = target.store_id
@@ -134,13 +145,14 @@ export async function readTargetSettings(
  * @param db unscoped Prisma client (`withoutScope()`).
  */
 export async function resolveSalesTaxTemplates(
-  db: any,
+  db: SalesTaxTemplatesDb,
   target: SalesTaxTemplatesTarget,
 ): Promise<SalesTaxTemplatesResolution> {
   const { fiscal_data, municipality_code } = await readFiscalProfile(db, target);
   const vatResult = resolveVatResponsibility(fiscal_data);
+  const incResult = resolveIncResponsibility(fiscal_data);
   const vat = vatResult.responsible;
-  const inc = resolveIncResponsibility(fiscal_data).responsible;
+  const inc = incResult.responsible;
 
   const templates: DefaultTaxTemplate[] = [];
   const skipped: string[] = [];
@@ -155,12 +167,19 @@ export async function resolveSalesTaxTemplates(
   if (ica) templates.push(ica);
   else skipped.push('ICA');
 
-  return { templates, skipped, conclusive: !vatResult.indeterminate };
+  // H1 (impuestos-venta): «no sales taxes» needs both axes decided. E.g.
+  // SIMPLIFICADO with an empty box 53 settles VAT (not responsible) but leaves
+  // INC undetermined, so the 8% impoconsumo is still an open question.
+  return {
+    templates,
+    skipped,
+    conclusive: !vatResult.indeterminate && !incResult.indeterminate,
+  };
 }
 
 /** ICA only for the entity's own municipality; never another city's rate. */
 async function resolveIcaTemplate(
-  db: any,
+  db: SalesTaxTemplatesDb,
   municipality_code: string | null,
 ): Promise<DefaultTaxTemplate | null> {
   if (!municipality_code) return null;
@@ -190,7 +209,7 @@ async function resolveIcaTemplate(
 }
 
 async function readFiscalProfile(
-  db: any,
+  db: SalesTaxTemplatesDb,
   target: SalesTaxTemplatesTarget,
 ): Promise<{
   fiscal_data: Record<string, unknown> | null;
@@ -221,7 +240,7 @@ async function readFiscalProfile(
  * municipality with an ICA rate) the step is pending again.
  */
 export async function isNoSalesTaxesApplicable(
-  db: any,
+  db: SalesTaxTemplatesDb,
   target: SalesTaxTemplatesTarget,
 ): Promise<boolean> {
   const settings = await readTargetSettings(db, target);
