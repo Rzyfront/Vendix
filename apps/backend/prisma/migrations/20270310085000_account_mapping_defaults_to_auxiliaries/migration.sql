@@ -82,6 +82,39 @@
 --   severance_interest,bonus,vacation} keys are not moved (no handler uses
 --   them). The meaning of every moved row is validated again by the engine
 --   (moved rows are marked origin 'system', r9 H1).
+--   Production counts (2026-12-12, production, read-only): pending.
+--   Not run from development: the production image ships only dist/ (no
+--   scripts/) and this script and its data files are not on main yet; the
+--   documented runbook route (SSH + docker exec + prisma db execute) does not
+--   return SELECT rows, and copying code to the host or tunnelling to the
+--   private RDS is not authorized. The release runs it BEFORE the deploy, on
+--   a checkout of this branch, against a restored copy of the prod snapshot
+--   (or a read-only prod connection the release is authorized to use):
+--     cd apps/backend && DATABASE_URL=<copy of prod, read-only> \
+--       npx ts-node --transpile-only \
+--       scripts/accounting-system-meaning-dry-run.ts --details
+--   (the script only SELECTs inside BEGIN TRANSACTION READ ONLY ... ROLLBACK)
+--   plus SELECT count(*) FROM accounting_account_mappings; and records both
+--   results here or in the PR before deploying.
+-- Approval: Rafael 2026-12-11 (plan P1=B, backfill de origin aprobado) y
+--   2026-12-12 20:59 (vía Aurora).
+-- Snapshot: RDS obligatorio antes del deploy (lo toma el release).
+-- Lock: step 2a takes an ACCESS EXCLUSIVE lock on
+--   accounting_account_mappings (ADD COLUMN + backfill) that lasts until
+--   COMMIT, and the POS reads that table on every sale, so sales wait while
+--   this migration runs. SET LOCAL lock_timeout = '5s' only bounds the wait to
+--   take the lock: if a long reader holds it, the migration fails with P3009
+--   and rolls back cleanly (no partial change). Before the deploy run
+--   SELECT count(*) FROM accounting_account_mappings; on prod (read-only;
+--   count pending, see above); above ~100k rows deploy off-peak. Deploy
+--   off-peak in any case.
+--   P3009 procedure: check `npx prisma migrate status` and the backend logs;
+--   find the blocker; confirm nothing was applied (_prisma_migrations
+--   applied_steps_count = 0: the transaction rolled back), then
+--   `npx prisma migrate resolve --rolled-back
+--   20270310085000_account_mapping_defaults_to_auxiliaries` and re-run
+--   `npx prisma migrate deploy` off-peak (skill vendix-prisma-migrations,
+--   Rule 3).
 -- Destructive operations: none.
 -- FK/cascade risk: none. New accounts reference parents of the same entity;
 --   mappings only switch account_id to an account of the same entity.
