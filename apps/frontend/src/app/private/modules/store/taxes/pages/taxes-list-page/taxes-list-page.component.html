@@ -35,7 +35,7 @@
     class="stats-container sticky top-[52px] z-20 bg-background md:static md:bg-transparent"
   >
     <app-stats
-      title="Total Impuestos"
+      title="Total impuestos de venta"
       [value]="stats().total"
       [smallText]="isOrganization ? 'Categorías en la organización' : 'Categorías en la tienda'"
       iconName="receipt"
@@ -59,7 +59,7 @@
       iconColor="text-amber-600"
     />
     <app-stats
-      title="Con Incluido"
+      title="Con impuesto incluido"
       [value]="stats().inclusive"
       smallText="Precio ya trae el impuesto"
       iconName="tag"
@@ -122,7 +122,7 @@
         [description]="emptyMode() === 'error' ? (loadError()?.message ?? null) : getEmptyStateDescription()"
         [requestId]="loadError()?.requestId ?? null"
         [errorStatus]="loadError()?.status ?? null"
-        actionButtonText="Cargar Impuestos Base"
+        actionButtonText="Cargar impuestos base"
         [showActionButton]="canCreate()"
         [showRefreshButton]="true"
         (actionClick)="seedDefaults()"

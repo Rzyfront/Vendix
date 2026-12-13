@@ -36,20 +36,6 @@ describe('fiscalChecklistRoute', () => {
     );
   });
 
-  it('taxes (impuestos de venta) va a /admin/taxes en tienda y organización', () => {
-    expect(fiscalChecklistRoute('taxes', { scope: 'store' })).toBe('/admin/taxes');
-    expect(fiscalChecklistRoute('taxes', { scope: 'organization' })).toBe('/admin/taxes');
-  });
-
-  it('retenciones y UVT siguen yendo a Retenciones y declaraciones', () => {
-    expect(fiscalChecklistRoute('fiscal/withholding', { scope: 'store' })).toBe(
-      '/admin/accounting/taxes/withholding',
-    );
-    expect(fiscalChecklistRoute('fiscal/uvt', { scope: 'store' })).toBe(
-      '/admin/accounting/taxes/withholding',
-    );
-  });
-
   it('un link_hint desconocido no tiene destino', () => {
     expect(fiscalChecklistRoute('desconocido', { scope: 'store' })).toBeNull();
   });

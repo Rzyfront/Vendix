@@ -66,7 +66,9 @@ interface DefaultTaxesControls {
 }
 
 // Catalogue offered by the form; the backend seeder filters it by the RUT
-// responsibilities (IVA/INC) and the store's own municipality (ICA).
+// responsibilities (IVA/INC) and the store's own municipality (ICA). This list
+// is only the local preview; the real defaults are created by the backend
+// seeder (`seed-default`).
 const DEFAULT_TAXES: TaxRow[] = [
   { name: 'IVA 19%', percentage: 19, type: 'VAT' },
   { name: 'IVA 5%', percentage: 5, type: 'VAT' },
@@ -105,7 +107,7 @@ const DEFAULT_TAXES: TaxRow[] = [
               Defaults colombianos
             </div>
             <div class="text-xs text-text-secondary mt-0.5">
-              Se crean según tu RUT: IVA si eres responsable de IVA, Impoconsumo si eres responsable de INC e ICA de tu municipio. Las retenciones se configuran en Contabilidad → Retenciones y declaraciones.
+              Se crean según tu RUT: IVA si eres responsable de IVA, Impoconsumo si eres responsable de INC e ICA de tu municipio si tiene tarifa registrada. Las retenciones se configuran en Contabilidad → Retenciones y declaraciones.
             </div>
           </div>
         </label>
@@ -123,7 +125,7 @@ const DEFAULT_TAXES: TaxRow[] = [
               Personalizar
             </div>
             <div class="text-xs text-text-secondary mt-0.5">
-              Defina manualmente sus impuestos, retenciones e ICA.
+              Defina manualmente sus impuestos de venta (IVA, INC e ICA).
             </div>
           </div>
         </label>
