@@ -297,7 +297,7 @@ export class FiscalStatusService {
     const accounting_mappings = await this.readAccountingMappings(
       client,
       organization_id,
-      store_id,
+      fiscal_scope === 'ORGANIZATION' ? null : store_id,
       accounting_entity_id,
     );
     const initial_inventory = await this.readInitialInventory(
@@ -920,8 +920,11 @@ export class FiscalStatusService {
    * in code (D4) and are not seeded, so a new organization with the Vendix
    * PUC is complete without rows. Saved rows no longer complete it by
    * themselves: one row cannot hide 40 concepts going to «Partidas por
-   * Clasificar» (`suspense_keys`). Rows are read like the engine does: the
-   * store's override first, then the organization's row.
+   * Clasificar» (`suspense_keys`). Rows are read like the engine does
+   * (`AccountMappingService.getMappingRow`): ONE scope, the store's rows for
+   * fiscal STORE (`store_id`) or the organization's rows for fiscal
+   * ORGANIZATION (`store_id` null), then the system default. A row of the
+   * other scope is never read.
    */
   private async readAccountingMappings(
     client: any,
@@ -931,33 +934,21 @@ export class FiscalStatusService {
   ): Promise<FiscalWizardPrefill['accounting_mappings']> {
     const rows: Array<{
       mapping_key: string;
-      store_id: number | null;
       origin: string | null;
       account?: { code: string } | null;
     }> = await client.accounting_account_mappings.findMany({
       where: {
         organization_id,
-        ...(store_id != null
-          ? { OR: [{ store_id }, { store_id: null }] }
-          : { store_id: null }),
+        store_id: store_id ?? null,
         is_active: true,
       },
       select: {
         mapping_key: true,
-        store_id: true,
         origin: true,
         account: { select: { code: true } },
       },
     });
-    // Store override > organization row, per key (as `resolveForPosting`).
-    const by_key = new Map<string, (typeof rows)[number]>();
-    for (const row of rows) {
-      const current = by_key.get(row.mapping_key);
-      if (!current || (current.store_id == null && row.store_id != null)) {
-        by_key.set(row.mapping_key, row);
-      }
-    }
-    const mappings = [...by_key.values()];
+    const mappings = rows;
     const { suspense_keys } = await mappingCoverage(
       client,
       organization_id,

@@ -121,32 +121,66 @@ describe('FiscalStatusService · paso Mapeos contables (r5 H1)', () => {
     expect(result.complete).toBe(false);
   });
 
-  it('r8 H8: con tienda lee la fila de la tienda y la de la organización, la tienda primero', async () => {
+  /**
+   * Como contador de una organización con ámbito fiscal por tienda, quiero que
+   * el paso «Mapeos contables» diga lo mismo que el motor: lee SOLO las filas
+   * de la tienda (y luego el default), nunca las de la organización.
+   */
+  describe('un solo ámbito, como el motor', () => {
     const key = 'invoice.validated.revenue';
-    const client = {
-      accounting_account_mappings: {
-        findMany: jest.fn().mockResolvedValue([
-          // Organization row on a grouping (would go to suspense)…
-          { mapping_key: key, store_id: null, origin: 'user', account: { code: '4135' } },
-          // …overridden by the store with a valid auxiliary.
-          { mapping_key: key, store_id: 9, origin: 'user', account: { code: '413505' } },
-        ]),
-      },
-      chart_of_accounts: {
-        findMany: jest.fn(async ({ where }: Row) => vendixPlan().filter((a) => matchesWhere(a, where))),
-      },
+    const build = (rows: Row[]) => {
+      const client = {
+        accounting_account_mappings: {
+          findMany: jest.fn(async ({ where }: Row) =>
+            rows.filter((r) => matchesWhere(r, where)),
+          ),
+        },
+        chart_of_accounts: {
+          findMany: jest.fn(async ({ where }: Row) => vendixPlan().filter((a) => matchesWhere(a, where))),
+        },
+      };
+      const service = new FiscalStatusService(
+        { withoutScope: () => client } as any,
+        {} as any,
+        { emit: jest.fn() } as any,
+        {} as any,
+      );
+      return { client, service };
     };
-    const service = new FiscalStatusService(
-      { withoutScope: () => client } as any,
-      {} as any,
-      { emit: jest.fn() } as any,
-      {} as any,
-    );
-    const result = await (service as any).readAccountingMappings(client, ORG, 9, ENTITY);
-    expect(client.accounting_account_mappings.findMany.mock.calls[0][0].where).toMatchObject({
-      OR: [{ store_id: 9 }, { store_id: null }],
+
+    it('con tienda, una fila de la organización inválida no cuenta: el motor usa el default', async () => {
+      const { client, service } = build([
+        { organization_id: ORG, is_active: true, mapping_key: key, store_id: null, origin: 'user', account: { code: '4135' } },
+      ]);
+      const result = await (service as any).readAccountingMappings(client, ORG, 9, ENTITY);
+      expect(client.accounting_account_mappings.findMany.mock.calls[0][0].where).toEqual(
+        expect.objectContaining({ organization_id: ORG, store_id: 9 }),
+      );
+      expect(result.total).toBe(0);
+      expect(result.suspense_keys).not.toContain(key);
+      expect(result.complete).toBe(true);
     });
-    expect(result.suspense_keys).not.toContain(key);
-    expect(result.complete).toBe(true);
+
+    it('con tienda, la fila de la tienda manda y una agrupación va a la transitoria', async () => {
+      const { client, service } = build([
+        { organization_id: ORG, is_active: true, mapping_key: key, store_id: 9, origin: 'user', account: { code: '4135' } },
+        { organization_id: ORG, is_active: true, mapping_key: key, store_id: null, origin: 'user', account: { code: '413505' } },
+      ]);
+      const result = await (service as any).readAccountingMappings(client, ORG, 9, ENTITY);
+      expect(result.total).toBe(1);
+      expect(result.suspense_keys).toContain(key);
+      expect(result.complete).toBe(false);
+    });
+
+    it('sin tienda (ámbito organización) lee solo las filas de la organización', async () => {
+      const { client, service } = build([
+        { organization_id: ORG, is_active: true, mapping_key: key, store_id: 9, origin: 'user', account: { code: '4135' } },
+      ]);
+      const result = await (service as any).readAccountingMappings(client, ORG, null, ENTITY);
+      expect(client.accounting_account_mappings.findMany.mock.calls[0][0].where).toEqual(
+        expect.objectContaining({ organization_id: ORG, store_id: null }),
+      );
+      expect(result.total).toBe(0);
+    });
   });
 });
