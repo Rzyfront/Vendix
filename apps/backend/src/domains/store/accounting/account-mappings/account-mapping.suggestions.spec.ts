@@ -1,6 +1,9 @@
 import { matchesWhere } from '../../../../testing/prisma-where-matcher';
 import { AccountMappingService } from './account-mapping.service';
-import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
+import {
+  DEFAULT_ACCOUNT_MAPPINGS,
+  mappingKeysForOrganization,
+} from '../../../../common/services/data/default-account-mappings.data';
 import { getColombiaPucAccounts } from '../../../../common/services/data/colombia-puc.data';
 import {
   COST_OF_SALES_KEYS,
@@ -17,7 +20,11 @@ import {
 describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
   const puc = getColombiaPucAccounts();
 
-  function build(industries: string[], fiscal_scope: 'STORE' | 'ORGANIZATION' = 'STORE') {
+  function build(
+    industries: string[],
+    fiscal_scope: 'STORE' | 'ORGANIZATION' = 'STORE',
+    is_platform = false,
+  ) {
     const stored: any[] = [];
     const chart: any[] = puc
       .filter((a) => a.accepts_entries)
@@ -33,6 +40,9 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
         accepts_entries: true,
       }));
     const base = {
+      organizations: {
+        findUnique: jest.fn().mockResolvedValue({ is_platform }),
+      },
       stores: {
         findFirst: jest.fn().mockResolvedValue({ id: 3, industries }),
         findMany: jest.fn().mockResolvedValue([{ id: 3 }]),
@@ -161,7 +171,7 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
       account_code: '519595',
       differs_from_default: false,
     });
-    expect(result.items).toHaveLength(Object.keys(DEFAULT_ACCOUNT_MAPPINGS).length);
+    expect(result.items).toHaveLength(mappingKeysForOrganization(false).length);
     // The plan of the store's accounting entity is read (the resolver then
     // keeps only active auxiliaries with the expected meaning).
     expect(base.chart_of_accounts.findMany).toHaveBeenCalledWith(
@@ -268,5 +278,44 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
     expect(pickPresetIndustry(['retail'])).toBe('retail');
     expect(pickPresetIndustry([])).toBe('retail');
     expect(pickPresetIndustry(undefined)).toBe('retail');
+  });
+  describe('L11/L12: the wizard proposes the same keys Mapeos and the coverage list', () => {
+    it('plan 2650 de una organización normal: no propone saas_* ni autorretención de IVA', async () => {
+      const { service, chart } = build(['retail']);
+      // A 2650-type plan: the Vendix auxiliary names do not match.
+      for (const a of chart) if (a.code.startsWith('4')) a.name = `Ingreso ${a.code}`;
+      const result = await service.getIndustrySuggestions(1, 3);
+      const keys = [
+        ...result.items.map((i) => i.mapping_key),
+        ...result.requires_choice.map((c) => c.mapping_key),
+      ];
+      expect(keys.filter((k) => k.startsWith('saas_'))).toEqual([]);
+      expect(keys).not.toContain('withholding.self.reteiva_payable');
+      expect(keys).not.toContain('withholding.self.reteiva_advance');
+      expect(keys).toContain('invoice.validated.revenue');
+    });
+
+    it('la organización de plataforma sí recibe saas_*, y nunca la autorretención de IVA', async () => {
+      const { service } = build(['retail'], 'STORE', true);
+      const result = await service.getIndustrySuggestions(1, 3);
+      const keys = [
+        ...result.items.map((i) => i.mapping_key),
+        ...result.requires_choice.map((c) => c.mapping_key),
+      ];
+      expect(keys.some((k) => k.startsWith('saas_'))).toBe(true);
+      expect(keys).not.toContain('withholding.self.reteiva_payable');
+    });
+
+    it('/keys: el catálogo excluye saas_* y las llaves ocultas fuera de la plataforma', async () => {
+      const { service } = build(['retail']);
+      const normal = (await service.getMappingKeyCatalog(1)).map((e) => e.key);
+      expect(normal.filter((k) => k.startsWith('saas_'))).toEqual([]);
+      expect(normal).not.toContain('withholding.self.reteiva_payable');
+      expect(normal).toContain('invoice.validated.revenue');
+      const platform = build(['retail'], 'STORE', true);
+      const keys = (await platform.service.getMappingKeyCatalog(1)).map((e) => e.key);
+      expect(keys.some((k) => k.startsWith('saas_'))).toBe(true);
+      expect(keys).not.toContain('withholding.self.reteiva_advance');
+    });
   });
 });

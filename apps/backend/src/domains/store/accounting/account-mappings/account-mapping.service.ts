@@ -301,8 +301,12 @@ function splitMappingKey(key: string): { event: string; role: string } {
  * partial copy of it (and drifted: 234 keys here vs 179 there), so it is now
  * exposed over HTTP instead of being duplicated.
  */
-export function buildMappingKeyCatalog(): MappingKeyCatalogEntry[] {
-  return Object.entries(DEFAULT_ACCOUNT_MAPPINGS).map(([key, def]) => {
+export function buildMappingKeyCatalog(
+  is_platform = false,
+): MappingKeyCatalogEntry[] {
+  // L11/L12: the same key set Mapeos and the fiscal coverage use.
+  return mappingKeysForOrganization(is_platform).map((key) => {
+    const def = DEFAULT_ACCOUNT_MAPPINGS[key];
     const { event, role } = splitMappingKey(key);
     const eventLabel = MAPPING_EVENT_LABELS[event] ?? event;
     return {
@@ -328,6 +332,20 @@ export class AccountMappingService {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly fiscalScopeService: FiscalScopeService,
   ) {}
+
+  /** Whether the organization is the platform's own (`organizations.is_platform`). */
+  private async isPlatformOrganization(org_id: number): Promise<boolean> {
+    const organization = await this.prisma.withoutScope().organizations.findUnique({
+      where: { id: org_id },
+      select: { is_platform: true },
+    });
+    return organization?.is_platform === true;
+  }
+
+  /** `/keys`: the catalog of the keys that apply to this organization. */
+  async getMappingKeyCatalog(org_id: number): Promise<MappingKeyCatalogEntry[]> {
+    return buildMappingKeyCatalog(await this.isPlatformOrganization(org_id));
+  }
 
   private getContext() {
     const context = RequestContextService.getContext();
@@ -474,7 +492,12 @@ export class AccountMappingService {
     // S6 / r11 H1, H8 — the proposal goes through the resolver: a proposed
     // code that means something else in this plan is replaced by its single
     // equivalent, or left out as «requires your choice» (never applied).
-    const entries = Object.entries(proposal);
+    // L11/L12: only the keys that apply to this organization (same set as
+    // Mapeos and the coverage), never `saas_*` or hidden keys.
+    const applicable = new Set(
+      mappingKeysForOrganization(await this.isPlatformOrganization(org_id)),
+    );
+    const entries = Object.entries(proposal).filter(([key]) => applicable.has(key));
     const { decisions } = await this.decideManyInPlan(
       org_id,
       entity.id,
@@ -1128,11 +1151,9 @@ export class AccountMappingService {
 
     // L11/L12: `saas_*` keys are listed only for the platform organization and
     // the IVA self-withholding keys for nobody (same set as the fiscal coverage).
-    const organization = await base_client.organizations.findUnique({
-      where: { id: org_id },
-      select: { is_platform: true },
-    });
-    const all_keys = mappingKeysForOrganization(organization?.is_platform === true).filter(
+    const all_keys = mappingKeysForOrganization(
+      await this.isPlatformOrganization(org_id),
+    ).filter(
       (key) => !prefix || key.startsWith(prefix),
     );
 
