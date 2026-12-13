@@ -1280,7 +1280,8 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       const answer = await run(tools, 'close_fiscal_period', {
         fiscal_period_id: 5,
       });
-      expect(deps.fiscalPeriodsService.close).toHaveBeenCalledWith(5);
+      // C1 (r2 H13): a close approved through Vex is audited with source `vex`.
+      expect(deps.fiscalPeriodsService.close).toHaveBeenCalledWith(5, 'vex');
       expect(answer.closed.status).toBe('closed');
       expect(answer.closed.entries_count).toBe(42);
     });
