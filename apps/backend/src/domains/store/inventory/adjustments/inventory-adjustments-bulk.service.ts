@@ -372,6 +372,47 @@ export class InventoryAdjustmentsBulkService {
     return this.processRows(rows, upload_dto, store_id, 0, session_id);
   }
 
+  /**
+   * Importador universal (T0.4): aplica filas YA parseadas (claves de
+   * `HEADER_TRANSLATIONS`: `sku`, `quantity_after`, `type`, `description`,
+   * `unit_cost`; `__row_number` opcional) con la MISMA validación y los mismos
+   * recibos durables por fila que la confirmación por sesión. Reintentar con el
+   * mismo `session_id` devuelve los recibos sin volver a mover stock. Nunca
+   * crea productos sin `initial_load_ack` (assertInitialLoadAck).
+   *
+   * `options.emit_accounting` (por defecto `true`, igual que la vía vieja):
+   * con `false` no se anuncia `inventory.adjusted` tras el commit, es decir,
+   * el ajuste queda sin asiento (D17, «Tus saldos ya incluyen el inventario»).
+   */
+  async applyParsedRows(
+    rows: Record<string, unknown>[],
+    upload_dto: BulkAdjustmentUploadDto & { initial_load_ack?: boolean },
+    session_id: string,
+    options: { emit_accounting?: boolean } = {},
+  ): Promise<BulkAdjustmentUploadResultDto> {
+    const store_id = this.requireStoreId();
+    if (rows.length === 0) {
+      return {
+        success: true,
+        total_processed: 0,
+        successful: 0,
+        failed: 0,
+        results: [],
+      };
+    }
+    if (rows.length > this.MAX_BATCH_SIZE) {
+      throw new VendixHttpException(ErrorCodes.INV_BULK_002);
+    }
+    return this.processRows(
+      rows,
+      upload_dto,
+      store_id,
+      0,
+      session_id,
+      options.emit_accounting ?? true,
+    );
+  }
+
   /** Cancela una sesion de analisis y limpia el archivo temporal. */
   async cancelSession(session_id: string): Promise<void> {
     const store_id = this.requireStoreId();
@@ -416,6 +457,7 @@ export class InventoryAdjustmentsBulkService {
     store_id: number,
     row_offset: number,
     session_id?: string,
+    emit_accounting = true,
   ): Promise<BulkAdjustmentUploadResultDto> {
     const evaluation = await this.evaluateRows(
       rows,
@@ -504,7 +546,7 @@ export class InventoryAdjustmentsBulkService {
             valid_items[index].type,
           );
           return { row: committedRow, adjustment: result };
-        });
+        }, emit_accounting);
       }
     }
 
@@ -571,6 +613,7 @@ export class InventoryAdjustmentsBulkService {
             adjustment,
           };
         },
+        emit_accounting,
       );
     }
 
@@ -606,6 +649,7 @@ export class InventoryAdjustmentsBulkService {
   private reflectCommittedAdjustment(
     row: BulkAdjustmentItemResultDto,
     adjustment: {
+      id?: number;
       adjustment_type: string;
       quantity_before: number;
       quantity_after: number;
@@ -613,6 +657,7 @@ export class InventoryAdjustmentsBulkService {
     },
     requestedType: string,
   ): void {
+    if (adjustment.id !== undefined) row.adjustment_id = adjustment.id;
     if (adjustment.quantity_before === undefined) return;
     if (
       requestedType === 'initial_load' &&
@@ -646,6 +691,7 @@ export class InventoryAdjustmentsBulkService {
       row: BulkAdjustmentItemResultDto;
       adjustment?: AdjustmentTransactionResult;
     }>,
+    emit_accounting = true,
   ): Promise<void> {
     const organization_id = RequestContextService.getOrganizationId();
     const user_id = RequestContextService.getUserId() ?? null;
@@ -699,7 +745,7 @@ export class InventoryAdjustmentsBulkService {
         { timeout: 30_000, maxWait: 10_000 },
       );
       Object.assign(row, result.row);
-      if (result.adjustment && organization_id) {
+      if (result.adjustment && organization_id && emit_accounting) {
         this.adjustmentsService.emitInventoryAdjusted(
           result.adjustment,
           organization_id,
