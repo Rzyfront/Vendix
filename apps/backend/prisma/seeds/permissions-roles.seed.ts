@@ -2753,6 +2753,15 @@ export async function seedPermissionsAndRoles(
       method: 'POST',
     },
     {
+      // Hotfix pos-direccion-cliente (12-dic-2026): poner a mano el precio del
+      // envío (cobro POS, editor de órdenes, manual-quote). Owner y admin por
+      // defecto; el cajero NO. Migración 20270314090000.
+      name: 'store:pos:shipping_price_override',
+      description: 'Cambiar a mano el precio del envío en el POS y en el editor de órdenes',
+      path: '/api/store/shipping/manual-quote',
+      method: 'POST',
+    },
+    {
       name: 'store:pos:custom_items:create',
       description: 'Crear ítems personalizados facturables desde POS',
       path: '/api/store/payments/pos/custom-items',
@@ -5700,6 +5709,9 @@ export async function seedPermissionsAndRoles(
       p.name !== 'store:crm_campaigns:send' &&
       // QUI-1015: ajustar la retención del anticipo cambia dinero: owner/admin.
       p.name !== 'store:scheduled_orders:override_retention' &&
+      // Hotfix pos-direccion-cliente: el precio de envío a mano es de
+      // owner/admin por defecto (se puede asignar a otros roles a mano).
+      p.name !== 'store:pos:shipping_price_override' &&
       // Flujos: el gerente lee, inicia y atiende; diseñar, forzar/cancelar y
       // administrar grupos queda para owner/admin (odd flujos-ai-business §5.5).
       p.name !== 'store:workflows:design' &&

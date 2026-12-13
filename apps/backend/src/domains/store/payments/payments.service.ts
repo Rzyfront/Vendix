@@ -179,6 +179,7 @@ import {
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import {
   buildShippingOverridePayload,
+  SHIPPING_PRICE_OVERRIDE_PERMISSION,
   type PosManualShippingAudit,
 } from '../orders/order-history/shipping-override-audit.util';
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
@@ -1200,6 +1201,13 @@ export class PaymentsService {
       createPosPaymentDto.store_id = ctxStoreId;
 
       await this.validateUserAccess(user, createPosPaymentDto.store_id);
+
+      // Hotfix pos-direccion-cliente (P2): poner a mano el precio del envío
+      // exige `store:pos:shipping_price_override` (owner/admin por defecto).
+      // La tarifa automática no lo necesita.
+      if (createPosPaymentDto.manual_shipping_price != null) {
+        this.requireShippingPriceOverride(user);
+      }
 
       // Insumo y Uso interno nunca se cobran, aunque el cliente los mande
       // (app vieja, llamada directa): 422 legible antes de abrir la venta.
@@ -3762,6 +3770,16 @@ export class PaymentsService {
       throw new VendixHttpException(
         ErrorCodes.AUTH_PERM_001,
         'No tienes permiso para realizar esta operación en POS.',
+      );
+    }
+  }
+
+  /** Hotfix pos-direccion-cliente (P2): precio de envío a mano. */
+  private requireShippingPriceOverride(user: any): void {
+    if (!this.hasActivePermission(user, SHIPPING_PRICE_OVERRIDE_PERMISSION)) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para cambiar el precio del envío.',
       );
     }
   }
@@ -7758,6 +7776,10 @@ export class PaymentsService {
               shippingMethodId: dto.shipping_method_id ?? null,
               shippingRateId: shippingTax.rate_id,
               origin: 'pos',
+              note:
+                dto.manual_shipping_price != null
+                  ? dto.manual_shipping_reason
+                  : null,
             }),
           });
         }

@@ -152,6 +152,7 @@ import { OrderHistoryService } from './order-history/order-history.service';
 import { legacyAuditTimelineEvent } from './order-history/order-audit-diff.util';
 import {
   buildShippingOverridePayload,
+  SHIPPING_PRICE_OVERRIDE_PERMISSION,
   type PosManualShippingAudit,
 } from './order-history/shipping-override-audit.util';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
@@ -3897,6 +3898,23 @@ export class OrdersService {
    * Same POS price-override permission check as `PaymentsService.requireActivePermission`
    * and `ServiceSessionsService.requirePosPriceOverridePermission`.
    */
+  /** Hotfix pos-direccion-cliente (P2): precio de envío a mano. */
+  private requireShippingPriceOverridePermission(): void {
+    const ctx = RequestContextService.getContext();
+    const roles = ctx?.roles || [];
+    const allowed =
+      ctx?.is_super_admin === true ||
+      roles.includes('super_admin') ||
+      roles.includes('SUPER_ADMIN') ||
+      (ctx?.permissions || []).includes(SHIPPING_PRICE_OVERRIDE_PERMISSION);
+    if (!allowed) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para cambiar el precio del envío.',
+      );
+    }
+  }
+
   private requirePosPriceOverridePermission(): void {
     const ctx = RequestContextService.getContext();
     const roles = ctx?.roles || [];
@@ -5176,6 +5194,11 @@ export class OrdersService {
     const customShippingWithoutRate =
       dto.manual_shipping_price != null && dto.shipping_rate_id == null;
 
+    // Hotfix pos-direccion-cliente (P2): el precio de envío a mano exige
+    // `store:pos:shipping_price_override` (owner/admin por defecto).
+    if (dto.manual_shipping_price != null) {
+      this.requireShippingPriceOverridePermission();
+    }
     if (dto.manual_shipping_price != null &&
       (!dto.shipping_method_id || dtoDropsShipment)) {
       throw new VendixHttpException(
@@ -6946,6 +6969,10 @@ export class OrdersService {
             shippingRateId: resolvedShippingRateId,
             origin: 'order_editor',
             previousCost: Number(existingOrder.shipping_cost ?? 0),
+            note:
+              dto.manual_shipping_price != null
+                ? dto.manual_shipping_reason
+                : null,
           }),
         });
       }

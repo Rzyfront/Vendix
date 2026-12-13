@@ -6,6 +6,12 @@
  * y lo que finalmente se cobró. `calculated_cost: null` significa que no hubo
  * cotización (sin tarifa, fuera de cobertura o dirección no resoluble).
  */
+/**
+ * Hotfix pos-direccion-cliente (P2) — permiso para poner a mano el precio del
+ * envío (cobro POS, editor de órdenes y `POST /store/shipping/manual-quote`).
+ */
+export const SHIPPING_PRICE_OVERRIDE_PERMISSION = 'store:pos:shipping_price_override';
+
 export interface PosManualShippingAudit {
   /** Costo bruto calculado por el servidor para la tarifa; `null` si no hay. */
   calculated_cost: number | null;
@@ -36,6 +42,8 @@ export interface ShippingOverridePayload {
   previous_cost: number | null;
   shipping_method_id: number | null;
   shipping_rate_id: number | null;
+  // Hotfix pos-direccion-cliente — `note` (string): motivo opcional escrito
+  // por el usuario; solo aparece si trae texto (cabe en la firma de índice).
 }
 
 export function buildShippingOverridePayload(input: {
@@ -45,6 +53,8 @@ export function buildShippingOverridePayload(input: {
   shippingRateId: number | null;
   origin: 'pos' | 'order_editor';
   previousCost?: number | null;
+  /** Motivo opcional; solo se guarda si trae texto. */
+  note?: string | null;
 }): ShippingOverridePayload {
   const calculated =
     input.audit.calculated_cost != null &&
@@ -69,5 +79,14 @@ export function buildShippingOverridePayload(input: {
         : null,
     shipping_method_id: input.shippingMethodId,
     shipping_rate_id: input.shippingRateId,
+    ...(normalizeShippingOverrideNote(input.note)
+      ? { note: normalizeShippingOverrideNote(input.note)! }
+      : {}),
   };
+}
+
+/** Motivo del precio a mano: recortado, máximo 255 caracteres; vacío = sin motivo. */
+export function normalizeShippingOverrideNote(note: string | null | undefined): string | null {
+  const trimmed = typeof note === 'string' ? note.trim().slice(0, 255) : '';
+  return trimmed ? trimmed : null;
 }
