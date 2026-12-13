@@ -8,6 +8,10 @@
  * temporal con un PR simulado de más de 25 specs cambiados y comprueba que la
  * lista final trae todos los specs de imports (raíz incluida) y los de
  * caracterización de u0-06, sin depender del diff.
+ *
+ * El script usa `mapfile -d ''` (bash >= 4.4). En CI (ubuntu) es el bash del
+ * PATH; en macOS, /bin/bash es 3.2, así que el spec busca un bash >= 4.4
+ * (PATH, Homebrew) y, si no hay, falla diciendo que instales bash.
  */
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -34,6 +38,31 @@ const CHARACTERIZATION_SPECS = [
   'src/domains/store/accounting/journal-entries/journal-entries.import-entries.spec.ts',
   'src/domains/store/bulk-uploads/bulk-upload-jobs.service.spec.ts',
 ];
+
+const BASH = resolveBash();
+
+/** First bash >= 4.4 among PATH and the usual Homebrew locations. */
+function resolveBash(): string {
+  const candidates = ['bash', '/opt/homebrew/bin/bash', '/usr/local/bin/bash'];
+  for (const bin of candidates) {
+    const r = spawnSync(bin, ['-c', 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], {
+      encoding: 'utf8',
+    });
+    if (r.status !== 0) continue;
+    const [major, minor] = r.stdout.trim().split(' ').map(Number);
+    if (major > 4 || (major === 4 && minor >= 4)) return bin;
+  }
+  throw new Error(
+    'el carril Importador necesita bash >= 4.4 (mapfile -d); en macOS: brew install bash',
+  );
+}
+
+/** process.env without GIT_* so a hook's GIT_DIR/GIT_INDEX_FILE never reach the real repo. */
+function isolatedEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')),
+  );
+}
 
 function readCi(): string {
   return fs.readFileSync(CI_YML, 'utf8');
@@ -75,7 +104,7 @@ function stepRun(block: string[], stepName: string): string {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: isolatedEnv() });
   if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout;
 }
@@ -95,17 +124,14 @@ interface StepResult {
 }
 
 function runSelect(backendDir: string, script: string, runnerTemp: string): StepResult {
-  const output = path.join(runnerTemp, 'github_output');
   const summary = path.join(runnerTemp, 'step_summary');
-  fs.writeFileSync(output, '');
   fs.writeFileSync(summary, '');
-  const r = spawnSync('bash', ['-c', script], {
+  const r = spawnSync(BASH, ['-c', script], {
     cwd: backendDir,
     encoding: 'utf8',
     env: {
-      ...process.env,
+      ...isolatedEnv(),
       RUNNER_TEMP: runnerTemp,
-      GITHUB_OUTPUT: output,
       GITHUB_STEP_SUMMARY: summary,
     },
   });
@@ -126,6 +152,9 @@ describe('CI · carril «Importador» (u0-07)', () => {
   const ci = readCi();
   const job = jobBlock(ci, 'backend-importador');
   const selectScript = stepRun(job, SELECT_STEP);
+
+  const KARMA_SPEC =
+    'apps/frontend/src/app/private/modules/store/settings/imports/imports.routes.spec.ts';
 
   let scratch: string;
   let repo: string;
@@ -154,6 +183,7 @@ describe('CI · carril «Importador» (u0-07)', () => {
     git(repo, 'config', 'commit.gpgsign', 'false');
     for (const s of importsSpecs) write(backend, s);
     for (const s of CHARACTERIZATION_SPECS) write(backend, s);
+    write(repo, KARMA_SPEC);
     // Noise: not specs, or specs outside imports, must stay out of the lane.
     write(backend, 'src/domains/store/imports/imports.service.ts', 'export {};\n');
     write(backend, 'src/domains/store/imports/fixtures/sample.spec.json', '{}\n');
@@ -234,6 +264,35 @@ describe('CI · carril «Importador» (u0-07)', () => {
     expect(r.stdout).toContain('::error::No se encontraron specs en src/domains/store/imports.');
   });
 
+  it('fails when the Frontend Karma glob of settings/imports would match nothing', () => {
+    git(repo, 'rm', '-q', KARMA_SPEC);
+
+    const r = runSelect(backend, selectScript, runnerTemp);
+
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain(
+      '::error::No se encontraron specs de Karma en settings/imports (glob del job Frontend).',
+    );
+    expect(r.list).toEqual([]);
+  });
+
+  it('lists a characterization spec once if it moves under imports/', () => {
+    const moved = 'src/domains/store/imports/ci/dup-check.spec.ts';
+    write(backend, moved);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'dup');
+    const script = selectScript.replace(
+      'src/domains/store/bulk-uploads/bulk-upload-jobs.service.spec.ts',
+      moved,
+    );
+
+    const r = runSelect(backend, script, runnerTemp);
+
+    expect(r.status).toBe(0);
+    expect(r.list.filter((s) => s === moved)).toHaveLength(1);
+    expect(new Set(r.list).size).toBe(r.list.length);
+  });
+
   it('selects the real root-level imports specs of this repository', () => {
     const r = runSelect(BACKEND_ROOT, selectScript, runnerTemp);
 
@@ -252,7 +311,8 @@ describe('CI · carril «Importador» (u0-07)', () => {
     expect(ifLine?.trim()).toBe(
       "if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'",
     );
-    expect(selectScript).not.toMatch(/git diff|BASE_SHA|25/);
+    // No diff and no upper cap on the number of specs (only "== 0": empty lane).
+    expect(selectScript).not.toMatch(/git diff|BASE_SHA|>\s*\d|-g[te]\s+\d/);
   });
 
   it('runs Jest runInBand with the isolated config over the selected list, after checking discovery', () => {
@@ -266,19 +326,16 @@ describe('CI · carril «Importador» (u0-07)', () => {
     expect(run).toContain('mapfile -d \'\' -t specs < "$RUNNER_TEMP/importador-specs.paths"');
   });
 
-  it('keeps on.pull_request.branches as in develop', () => {
-    const lines = ci.split('\n');
-    const prAt = lines.indexOf('  pull_request:');
-    expect(prAt).toBeGreaterThan(-1);
-    expect(lines[prAt + 1]).toBe('    branches: [main, develop]');
-    expect(lines.filter((l) => /^\s+branches:/.test(l))).toEqual([
-      '    branches: [main, develop]',
-      '    branches: [develop]',
-    ]);
+  // The workflow triggers are not this lane's to pin (that is checked on the
+  // unit diff); the lane only must not bring its own branch filter.
+  it('does not define its own triggers or branch filter', () => {
+    expect(job.filter((l) => /^\s+(on|branches|pull_request):/.test(l))).toEqual([]);
+    expect(job.join('\n')).not.toMatch(/github\.base_ref|github\.head_ref/);
   });
 
   it('includes the settings/imports Karma glob in the Frontend job', () => {
-    const karma = stepRun(jobBlock(ci, 'frontend'), '- name: Karma zoneless (subconjunto de regresiones)');
-    expect(karma).toContain("--include='**/settings/imports/**/*.spec.ts'");
+    expect(jobBlock(ci, 'frontend').map((l) => l.trim())).toContain(
+      "--include='**/settings/imports/**/*.spec.ts'",
+    );
   });
 });
