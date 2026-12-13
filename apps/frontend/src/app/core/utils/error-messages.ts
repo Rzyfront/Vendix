@@ -931,7 +931,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Fiscal seeding (plan de cuentas / impuestos / entidad contable)
   TAXES_ALREADY_SEEDED:
-    'Los impuestos por defecto ya fueron creados para esta entidad fiscal. No los vuelvas a sembrar; edita los existentes en el paso de Impuestos.',
+    'Los impuestos por defecto ya fueron creados para esta entidad fiscal. No los vuelvas a sembrar; edita los existentes en el paso de Impuestos de venta.',
   CHART_ALREADY_SEEDED:
     'El plan de cuentas (PUC) ya fue creado para esta entidad fiscal. No lo vuelvas a sembrar; edita las cuentas existentes en el paso de PUC.',
   CHART_NOT_SEEDED:
