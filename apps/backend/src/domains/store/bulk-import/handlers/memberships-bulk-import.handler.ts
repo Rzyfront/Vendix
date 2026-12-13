@@ -21,12 +21,16 @@ import { BulkColumnMapperService } from '../services/bulk-column-mapper.service'
 /**
  * Row result of `applyPage`. Additive over the legacy shape (the legacy path
  * reads only the base keys): `customer_id` is the member's customer and
- * `customer_created` says whether this row created it, so the universal
- * importer can undo that customer too (u3-04, D2).
+ * `customer_created` says whether this row created it; `plan_id` is the
+ * membership's plan and `plan_created` says whether this page created it
+ * (several rows may share it). The universal importer undoes what the run
+ * created with them (u3-04, D2).
  */
 export interface MembershipsApplyRowResult extends BulkImportApplyRowResult {
   customer_id?: number;
   customer_created?: boolean;
+  plan_id?: number;
+  plan_created?: boolean;
 }
 
 @Injectable()
@@ -302,6 +306,15 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
       }));
     }
 
+    // Plan behind each `ref_index` and the ones this call created (status
+    // `new` in the commit plans).
+    const planByRef = new Map<number, number>(
+      (commitRes.plans_resolved ?? []).map((p) => [p.ref_index, p.plan_id]),
+    );
+    const newPlanRefs = new Set(
+      commitPlans.filter((p) => p.status === 'new').map((p) => p.ref_index),
+    );
+
     const byRow = new Map<number, (typeof commitRes.results)[number]>();
     for (const item of commitRes.results ?? []) {
       byRow.set(item.row_number, item);
@@ -321,6 +334,9 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
         continue;
       }
       const reuse = prepared.data?.existing_customer_id != null;
+      const planRef = (prepared.data as { plan_ref_index?: number } | undefined)
+        ?.plan_ref_index;
+      const planId = planRef != null ? planByRef.get(planRef) : undefined;
       if (item.status === 'success') {
         out.push({
           row: prepared.row_number,
@@ -332,6 +348,9 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
             : undefined,
           ...(item.customer_id != null
             ? { customer_id: item.customer_id, customer_created: !reuse }
+            : {}),
+          ...(planId != null
+            ? { plan_id: planId, plan_created: newPlanRefs.has(planRef as number) }
             : {}),
         });
       } else if (item.status === 'skipped') {

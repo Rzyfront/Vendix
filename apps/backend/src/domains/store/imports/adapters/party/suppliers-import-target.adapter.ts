@@ -62,10 +62,10 @@ export const SUPPLIER_IMPORT_FIELDS: readonly FieldSpec[] = [
 ];
 
 /**
- * Documents of the organization that make a supplier "already used" (§9.2).
- * Product links (`supplier_products`) are left out on purpose: they are not a
- * document, and a products import of the same run links them; undoing that run
- * archives the products first and must still be able to archive the supplier.
+ * Documents of the organization that make a supplier "already used" (§9.2,
+ * F0 path). Product links (`supplier_products`) are left out here: F0 cannot
+ * tell the links of the same run apart (a products import of the run links
+ * them). The v2 probe below does, through `own_items`, and checks them.
  */
 export const SUPPLIER_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
   { table: 'purchase_orders', column: 'supplier_id', label: 'órdenes de compra' },
@@ -83,9 +83,12 @@ export const SUPPLIER_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
 
 /**
  * Dependents of a created supplier for the v2 probe (§9.3, u3-01): the uses
- * of `SUPPLIER_IMPORT_DEPENDENTS` with the tenant column of each table. The
- * purchase orders and opening payables of live items of the same run never
- * block: they are undone first (§5.4, §9.5).
+ * of `SUPPLIER_IMPORT_DEPENDENTS` with the tenant column of each table, plus
+ * the linked products (§5.3.1 «productos ligados»): a product linked later
+ * from the supplier's page blocks. The purchase orders, opening payables and
+ * product links of live items of the same run never block: they are undone
+ * first (§5.4, §9.5). `supplier_products` has no tenant column; the
+ * ownership of the supplier carries it.
  */
 export const SUPPLIER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
   entity_table: { table: 'suppliers', tenant: 'organization_id' },
@@ -101,6 +104,12 @@ export const SUPPLIER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
       column: 'supplier_id',
       tenant: 'organization_id',
       own_items: { entity: 'payables_opening', column: 'id' },
+    },
+    {
+      table: 'supplier_products',
+      column: 'supplier_id',
+      tenant: 'none',
+      own_items: { entity: 'products', column: 'product_id' },
     },
     { table: 'invoices', column: 'supplier_id', tenant: 'organization_id' },
     { table: 'received_documents', column: 'supplier_id', tenant: 'organization_id' },
@@ -264,7 +273,11 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
     const holders = await this.suppliersByDocument(
       [...documents.values()].map((d) => d.number),
     );
-    if (holders.length === 0) return this.withReactivation(validations, scope, new Map(), ['exists_in_store']);
+    if (holders.length === 0) {
+      return this.withReactivation(validations, scope, new Map(), [
+        'exists_in_store',
+      ]);
+    }
 
     const checked = validations.map((validation) => {
       const doc = documents.get(validation.row_id);

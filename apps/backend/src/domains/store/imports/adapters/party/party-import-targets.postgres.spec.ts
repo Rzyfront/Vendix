@@ -22,6 +22,7 @@ import {
 } from './memberships-import-target.adapter';
 import {
   PARTY_REACTIVATE_INACTIVE_CODE,
+  PARTY_REACTIVATE_NEEDS_UPDATE_CODE,
   PARTY_WILL_REACTIVATE_CODE,
 } from './party-import-target.adapter';
 import { SuppliersImportTargetAdapter } from './suppliers-import-target.adapter';
@@ -492,6 +493,187 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
     });
   });
 
+  describe('memberships: plans the run created (§5.3.1 «archiva … plan … del run»)', () => {
+    it('undoing a plan the run created deactivates it after its memberships; a membership outside the run keeps it', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const planId = (await h.insert('membership_plans', {
+          store_id: h.a.store_id,
+          code: `PREMIUM-${uid()}`.slice(0, 60),
+          name: 'Mensual Premium',
+        })) as number;
+        const usedPlanId = (await h.insert('membership_plans', {
+          store_id: h.a.store_id,
+          code: `ORO-${uid()}`.slice(0, 60),
+          name: 'Oro',
+        })) as number;
+        const customerId = await w.customer();
+        const runMembership = (await h.insert('memberships', {
+          store_id: h.a.store_id,
+          customer_id: customerId,
+          plan_id: planId,
+          status: 'active',
+        })) as number;
+        const foreignMembership = (await h.insert('memberships', {
+          store_id: h.a.store_id,
+          customer_id: await w.customer(),
+          plan_id: usedPlanId,
+          status: 'active',
+        })) as number;
+        const applyCtx = { tx: h.tx, snapshot: { store_id: h.a.store_id }, run_public_id: w.run.public_id } as ApplyCtx;
+        const capture = await w.as(['store:memberships:create'], () =>
+          w.memberships.captureCollateralAfter('membership_plans', [planId, usedPlanId], applyCtx),
+        );
+        expect(capture[planId].after).toEqual({
+          code: expect.stringMatching(/^PREMIUM-/),
+          name: 'Mensual Premium',
+          duration_days: 30,
+          is_active: true,
+        });
+        const planItem = await w.item({
+          entity: 'membership_plans',
+          entity_id: planId,
+          group_key: 'g1',
+          after: capture[planId].after as Record<string, HarnessValue>,
+          after_hash: capture[planId].after_hash,
+        });
+        const usedPlanItem = await w.item({
+          entity: 'membership_plans',
+          entity_id: usedPlanId,
+          after: capture[usedPlanId].after as Record<string, HarnessValue>,
+          after_hash: capture[usedPlanId].after_hash,
+        });
+        const membershipItem = await w.item({
+          entity: 'memberships',
+          entity_id: runMembership,
+          group_key: 'g1',
+          ...captured({ status: 'active' }),
+        });
+
+        await w.as(REVERT_ALL, async () => {
+          // Pre-pass: the run's live membership does not keep its plan; a
+          // membership a person created on the other plan does.
+          expect(
+            await w.memberships.laterActivity(
+              [planItem, usedPlanItem, membershipItem],
+              w.revertCtx(),
+            ),
+          ).toEqual([
+            {
+              item_id: usedPlanItem.id,
+              reason: 'used_downstream',
+              ref: { ref_table: 'memberships', ref_id: foreignMembership },
+            },
+          ]);
+          const outcomes = await w.memberships.revert(
+            [membershipItem, planItem, usedPlanItem],
+            [],
+            w.revertCtx(),
+          );
+          expect(outcomes).toEqual([
+            expect.objectContaining({ item_id: membershipItem.id, status: 'reverted' }),
+            expect.objectContaining({ item_id: planItem.id, status: 'reverted' }),
+            expect.objectContaining({
+              item_id: usedPlanItem.id,
+              status: 'blocked',
+              reason: 'used_downstream',
+              ref: { ref_table: 'memberships', ref_id: foreignMembership },
+            }),
+          ]);
+        });
+
+        const plans = await h.tx.$queryRaw<{ id: number; is_active: boolean }[]>(
+          Prisma.sql`SELECT id, is_active FROM membership_plans WHERE id IN (${planId}, ${usedPlanId}) ORDER BY id`,
+        );
+        expect(plans).toEqual([
+          { id: planId, is_active: false },
+          { id: usedPlanId, is_active: true },
+        ]);
+      });
+    });
+
+    it('a plan the run created and someone renamed afterwards stays (changed_after_import)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const planId = (await h.insert('membership_plans', {
+          store_id: h.a.store_id,
+          code: `PREMIUM-${uid()}`.slice(0, 60),
+          name: 'Mensual Premium',
+        })) as number;
+        const applyCtx = { tx: h.tx, snapshot: { store_id: h.a.store_id }, run_public_id: w.run.public_id } as ApplyCtx;
+        const capture = await w.as(['store:memberships:create'], () =>
+          w.memberships.captureCollateralAfter('membership_plans', [planId], applyCtx),
+        );
+        const planItem = await w.item({
+          entity: 'membership_plans',
+          entity_id: planId,
+          after: capture[planId].after as Record<string, HarnessValue>,
+          after_hash: capture[planId].after_hash,
+        });
+        await h.tx.$executeRaw(
+          Prisma.sql`UPDATE membership_plans SET name = 'Premium 2027' WHERE id = ${planId}`,
+        );
+        const [outcome] = await w.as(REVERT_ALL, () =>
+          w.memberships.revert([planItem], [], w.revertCtx()),
+        );
+        expect(outcome).toMatchObject({ status: 'blocked', reason: 'changed_after_import' });
+      });
+    });
+  });
+
+  describe('suppliers: linked products (§5.3.1 «productos ligados»)', () => {
+    it('a product linked later from the supplier page blocks its undo; a link of a product of the same run does not', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const supplier = async (code: string): Promise<number> =>
+          (await h.insert('suppliers', {
+            organization_id: h.a.organization_id,
+            store_id: h.a.store_id,
+            name: `Proveedor ${code}`,
+            code,
+            state: 'active',
+          })) as number;
+        const product = async (name: string): Promise<number> =>
+          (await h.insert('products', {
+            store_id: h.a.store_id,
+            name,
+            slug: `${name.toLowerCase()}-${uid()}`,
+            base_price: 1,
+          })) as number;
+        const linked = await supplier(`L-${uid()}`.slice(0, 50));
+        const ownLinked = await supplier(`O-${uid()}`.slice(0, 50));
+        const foreignProduct = await product('Leche');
+        const runProduct = await product('Queso');
+        const link = (await h.insert('supplier_products', {
+          supplier_id: linked,
+          product_id: foreignProduct,
+        })) as number;
+        await h.insert('supplier_products', { supplier_id: ownLinked, product_id: runProduct });
+        const SUPPLIER_AFTER = { state: 'active' };
+        const linkedItem = await w.item({ entity: 'suppliers', entity_id: linked, ...captured(SUPPLIER_AFTER) });
+        const ownItem = await w.item({ entity: 'suppliers', entity_id: ownLinked, ...captured(SUPPLIER_AFTER) });
+        await w.item({ entity: 'products', entity_id: runProduct, ...captured({ name: 'Queso' }) });
+
+        const found = await w.as(REVERT_ALL, () =>
+          w.suppliers.laterActivity([linkedItem, ownItem], w.revertCtx()),
+        );
+        expect(found).toEqual([
+          {
+            item_id: linkedItem.id,
+            reason: 'used_downstream',
+            ref: { ref_table: 'supplier_products', ref_id: link },
+          },
+        ]);
+        const outcomes = await w.as(REVERT_ALL, () =>
+          w.suppliers.revert([linkedItem, ownItem], [], w.revertCtx()),
+        );
+        expect(outcomes.map((o) => o.status)).toEqual(['blocked', 'reverted']);
+        expect(await w.state('suppliers', linked)).toBe('active');
+        expect(await w.state('suppliers', ownLinked)).toBe('archived');
+      });
+    });
+  });
+
   describe('reactivation (§5.3.1 «Reactivar lo que un deshacer desactivó»)', () => {
     it('a customer archived by a previous import undo comes back as update «Se reactivará»; one archived by a person asks «Reactivar / Omitir»', async () => {
       await withTwoStores(async (h) => {
@@ -623,6 +805,88 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           existing_id: supplierId,
           issues: [{ code: PARTY_WILL_REACTIVATE_CODE, message: 'Se reactivará' }],
         });
+      });
+    });
+
+    it('with the create movement, a record a person archived cannot be reactivated (needs «Crear o actualizar»); one archived by an undo still comes back', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const byUndo = await w.customer({ state: 'archived', document_number: '5550011' });
+        const byPerson = await w.customer({ state: 'archived', document_number: '5550012' });
+        const previousRun = await h.createRun(h.a);
+        await w.item(
+          { entity: 'customers', entity_id: byUndo, revert_status: 'reverted', reverted_at: new Date() },
+          previousRun,
+        );
+        const rows = [
+          stagingRow(1, { first_name: 'Ana', document_type: 'CC', document_number: '5550011' }),
+          stagingRow(2, { first_name: 'Luis', document_type: 'CC', document_number: '5550012' }),
+        ];
+        const chosen = await w.as(['store:customers:create'], () =>
+          w.customers.validateRows(rows, {
+            table_id: '1',
+            movement: 'create',
+            decisions: { reactivate_inactive: 'reactivate' },
+          }),
+        );
+        expect(chosen[0]).toMatchObject({
+          action: 'update',
+          existing_id: byUndo,
+          issues: [{ code: PARTY_WILL_REACTIVATE_CODE }],
+        });
+        expect(chosen[1]).toMatchObject({ action: 'error', existing_id: byPerson });
+        expect(chosen[1].issues).toEqual([
+          {
+            code: PARTY_REACTIVATE_NEEDS_UPDATE_CODE,
+            message:
+              'Este registro está desactivado. Para reactivarlo, cambia el movimiento a «Crear o actualizar»; si no, omite la fila.',
+            severity: 'error',
+          },
+        ]);
+        const skipped = await w.as(['store:customers:create'], () =>
+          w.customers.validateRows([rows[1]], {
+            table_id: '1',
+            movement: 'create',
+            decisions: { reactivate_inactive: 'skip' },
+          }),
+        );
+        expect(skipped[0]).toMatchObject({ action: 'skip', existing_id: byPerson });
+        expect(await w.state('users', byPerson)).toBe('archived');
+      });
+    });
+
+    it('a supplier a person archived asks «Reactivar / Omitir» and honours the choice', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const supplierId = (await h.insert('suppliers', {
+          organization_id: h.a.organization_id,
+          store_id: h.a.store_id,
+          name: 'Harinas',
+          code: 'PROV-88',
+          state: 'inactive',
+        })) as number;
+        const rows = [stagingRow(1, { name: 'Harinas', code: 'PROV-88' })];
+        const [open] = await w.as(['store:inventory:suppliers:create'], () =>
+          w.suppliers.validateRows(rows, { table_id: '1', movement: 'upsert' }),
+        );
+        expect(open).toMatchObject({ action: 'error', existing_id: supplierId });
+        expect(open.issues.map((i) => i.code)).toEqual([PARTY_REACTIVATE_INACTIVE_CODE]);
+        const [skip] = await w.as(['store:inventory:suppliers:create'], () =>
+          w.suppliers.validateRows(rows, {
+            table_id: '1',
+            movement: 'upsert',
+            decisions: { reactivate_inactive: 'skip' },
+          }),
+        );
+        expect(skip).toMatchObject({ action: 'skip', existing_id: supplierId });
+        const [reactivate] = await w.as(['store:inventory:suppliers:create'], () =>
+          w.suppliers.validateRows(rows, {
+            table_id: '1',
+            movement: 'upsert',
+            decisions: { reactivate_inactive: 'reactivate' },
+          }),
+        );
+        expect(reactivate).toMatchObject({ action: 'update', existing_id: supplierId });
       });
     });
   });

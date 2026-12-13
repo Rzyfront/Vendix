@@ -22,6 +22,7 @@ import {
   importHandlerPermissionProblems,
   importPermissionsSatisfied,
   importRevertPermissions,
+  type ImportLookupEntity,
   type ImportRowIssue,
   type ImportRowValidation,
   type ImportRunEffect,
@@ -108,6 +109,34 @@ export interface PartyImportTargetAdapterConfig
    * target does not reactivate.
    */
   reactivation?: PartyReactivationConfig;
+  /**
+   * Records the writer creates besides the target record, each its own item
+   * of the run (§5.3.1: «+ … `membership_plans` … creados por el run, cada
+   * uno ítem propio»). This adapter probes and undoes those items too: only
+   * `created` ones, archived when nothing outside the run uses them.
+   */
+  collaterals?: readonly PartyCollateralConfig[];
+}
+
+export interface PartyCollateralConfig {
+  /** `import_run_items.entity` of the collateral items. */
+  entity: ImportLookupEntity;
+  /** Prisma model of the records. */
+  model: string;
+  /** Tenant filter of the records (the undo client is unscoped). */
+  tenantWhere: () => Record<string, unknown>;
+  /** Probe spec: table + tenant and the uses that block the undo. */
+  probe: CreatedDependentsSpec;
+  /** Data written by the undo (deactivate or archive). */
+  archive: () => Record<string, unknown>;
+  /** Columns of `after` / `after_hash` (`captureCollateralAfter`). */
+  afterColumns: readonly string[];
+}
+
+/** `after` and `after_hash` of a collateral record, as its item stores them. */
+export interface PartyCollateralCapture {
+  after: Record<string, unknown>;
+  after_hash: string;
 }
 
 export interface PartyReactivationConfig {
@@ -133,6 +162,14 @@ export const PARTY_WILL_REACTIVATE_CODE = 'will_reactivate';
  * high-impact `reactivate_inactive` card «Reactivar · Omitir la fila».
  */
 export const PARTY_REACTIVATE_INACTIVE_CODE = 'reactivate_inactive';
+
+/**
+ * Issue of a row whose record a person deactivated while the movement is
+ * `create`: reactivating it is an edit, which the `create` movement does not
+ * authorize (§5.5); the row asks for «Crear o actualizar» or to be skipped
+ * (`reactivate_inactive = skip` still applies).
+ */
+export const PARTY_REACTIVATE_NEEDS_UPDATE_CODE = 'reactivate_needs_update';
 
 /** What `applyReactivations` wrote per record (source of the `updated` item). */
 export interface PartyReactivation {
@@ -287,7 +324,10 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     items: ImportRunItemV2[],
     ctx: RevertCtx,
   ): Promise<LaterActivity[]> {
-    const mine = items.filter((item) => item.entity === this.key);
+    const mine = items.filter(
+      (item) =>
+        item.entity === this.key || this.collateralFor(item.entity) !== null,
+    );
     if (mine.length === 0) return [];
     const probe = await PosteriorActivityProbe.open(mine, ctx);
     const contextStore =
@@ -302,18 +342,82 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
         .filter((item) => LIVE_REVERT_STATUSES.has(item.revert_status))
         .map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
     }
-    const probed = this.asProbedItems(mine);
-    const table = this.party.probe.entity_table;
-    return mergeLaterActivity(
-      probe.outOfRun(mine),
-      await probe.notFound(probed, table),
-      await this.extraLaterActivity(probe, probed, ctx),
-      await probe.createdDependents(probed, this.party.probe),
-      await probe.changedAfterImport(
-        probed.filter((item) => !this.nothingToRestore(item)),
-        table,
-      ),
+    const signals: LaterActivity[][] = [probe.outOfRun(mine)];
+    const own = mine.filter((item) => item.entity === this.key);
+    if (own.length > 0) {
+      const probed = this.asProbedItems(own);
+      const table = this.party.probe.entity_table;
+      signals.push(
+        await probe.notFound(probed, table),
+        await this.extraLaterActivity(probe, probed, ctx),
+        await probe.createdDependents(probed, this.party.probe),
+        await probe.changedAfterImport(
+          probed.filter((item) => !this.nothingToRestore(item)),
+          table,
+        ),
+      );
+    }
+    for (const collateral of this.party.collaterals ?? []) {
+      const group = mine.filter((item) => item.entity === collateral.entity);
+      if (group.length === 0) continue;
+      const table = collateral.probe.entity_table;
+      signals.push(
+        await probe.notFound(group, table),
+        await probe.createdDependents(group, collateral.probe),
+        await probe.changedAfterImport(group, table),
+      );
+    }
+    return mergeLaterActivity(...signals);
+  }
+
+  /** Collateral config of `entity`, or `null` when it is not one. */
+  protected collateralFor(entity: string): PartyCollateralConfig | null {
+    return (
+      this.party.collaterals?.find((collateral) => collateral.entity === entity) ??
+      null
     );
+  }
+
+  /**
+   * `after` and `after_hash` of collateral records the run created, read in
+   * the runner's `ctx.tx` through their tenant filter. The runner stores them
+   * in the collateral item: without them the probe fails closed
+   * (`changed_after_import`) and the record is never archived.
+   */
+  async captureCollateralAfter(
+    entity: ImportLookupEntity,
+    ids: number[],
+    ctx: ApplyCtx,
+  ): Promise<Record<number, PartyCollateralCapture>> {
+    const collateral = this.collateralFor(entity);
+    if (!collateral) {
+      throw new Error(
+        `Import adapter "${this.key}" has no collateral items of "${entity}"`,
+      );
+    }
+    const unique = [...new Set(ids)];
+    const result: Record<number, PartyCollateralCapture> = {};
+    if (unique.length === 0) return result;
+    const columns = [...collateral.afterColumns];
+    const model = withTenantFilter(
+      ctx.tx as unknown as Record<string, unknown>,
+      collateral.model,
+      collateral.tenantWhere,
+    )[collateral.model] as {
+      findMany(args: unknown): Promise<Record<string, unknown>[]>;
+    };
+    const rows = await model.findMany({
+      where: { id: { in: unique } },
+      select: Object.fromEntries([['id', true], ...columns.map((c) => [c, true])]),
+    });
+    for (const row of rows) {
+      const after = Object.fromEntries(columns.map((c) => [c, row[c]]));
+      result[Number(row.id)] = {
+        after,
+        after_hash: computeImportAfterHash(after, columns),
+      };
+    }
+    return result;
   }
 
   /**
@@ -391,7 +495,8 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     if (item.revert_status === 'reverted') {
       return v2Outcome(item.id, 'reverted', 'already_reverted');
     }
-    if (item.entity !== this.key || item.entity_id === null) {
+    const collateral = this.collateralFor(item.entity);
+    if ((item.entity !== this.key && !collateral) || item.entity_id === null) {
       return v2Outcome(item.id, 'failed');
     }
     if (signal) {
@@ -407,6 +512,19 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
       };
     }
     const tx = ctx.tx as unknown as Record<string, unknown>;
+    if (collateral) {
+      if (item.action !== 'created') return v2Outcome(item.id, 'failed');
+      const model = withTenantFilter(tx, collateral.model, collateral.tenantWhere)[
+        collateral.model
+      ] as { updateMany(args: unknown): Promise<{ count: number }> };
+      const { count } = await model.updateMany({
+        where: { id: item.entity_id },
+        data: collateral.archive(),
+      });
+      return count > 0
+        ? v2Outcome(item.id, 'reverted')
+        : v2Outcome(item.id, 'not_applicable', 'not_found');
+    }
     const creation =
       item.action === 'created' ||
       (this.party.updatedIsCreation === true && item.action === 'updated');
@@ -503,9 +621,16 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
       const kept = validation.issues.filter(
         (issue) => !supersededCodes.includes(issue.code),
       );
+      const archivedByUndo =
+        byUndo.has(id) && states.get(id) === config.archivedState;
+      // With `create` the load only holds the «Cargar» permission of
+      // `create` (§5.5): reactivating what a person deactivated is an edit of
+      // an existing record and needs the `update` movement. What an undo
+      // archived stands for an import creation and comes back as before.
+      const canChoose = scope.movement !== 'create';
       const reactivate =
-        (byUndo.has(id) && states.get(id) === config.archivedState) ||
-        choice === PARTY_REACTIVATE_DECISION.reactivate;
+        archivedByUndo ||
+        (canChoose && choice === PARTY_REACTIVATE_DECISION.reactivate);
       if (reactivate) {
         return reactivationValidation(validation, id, [
           ...kept,
@@ -532,12 +657,19 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
         existing_id: id,
         issues: [
           ...kept,
-          {
-            code: PARTY_REACTIVATE_INACTIVE_CODE,
-            message:
-              'Este registro está desactivado. Elige «Reactivar» u «Omitir la fila».',
-            severity: 'error',
-          },
+          canChoose
+            ? {
+                code: PARTY_REACTIVATE_INACTIVE_CODE,
+                message:
+                  'Este registro está desactivado. Elige «Reactivar» u «Omitir la fila».',
+                severity: 'error',
+              }
+            : {
+                code: PARTY_REACTIVATE_NEEDS_UPDATE_CODE,
+                message:
+                  'Este registro está desactivado. Para reactivarlo, cambia el movimiento a «Crear o actualizar»; si no, omite la fila.',
+                severity: 'error',
+              },
         ],
       };
     });

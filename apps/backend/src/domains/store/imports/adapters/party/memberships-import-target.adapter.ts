@@ -74,16 +74,47 @@ export const MEMBERSHIP_PROBE_DEPENDENTS: CreatedDependentsSpec = {
 };
 
 /**
- * Item of the run besides the membership (§5.3.1: «+ cliente … creados por
- * el run, cada uno ítem propio»): the customer the memberships writer created
- * for a new member (`customer_created`). The runner records it with the same
- * `group_key` as the membership and its `after`/`after_hash` captured by the
- * customers target (`captureAfter`), so the undo — in reverse order, with the
- * customers target — archives it too when nothing else uses it. A reused
- * member gives nothing: that customer was not created by the run.
+ * Probe of a plan the run created (§5.3.1 «archiva … plan … del run sin
+ * otras dependencias»): any membership outside the run's live items uses it
+ * (a cancelled one too: it is history that points at the plan). Only
+ * `memberships` references `membership_plans` in the schema.
+ */
+export const MEMBERSHIP_PLAN_PROBE_DEPENDENTS: CreatedDependentsSpec = {
+  entity_table: { table: 'membership_plans', tenant: 'store_id' },
+  dependents: [
+    {
+      table: 'memberships',
+      column: 'plan_id',
+      tenant: 'store_id',
+      own_items: { entity: 'memberships', column: 'id' },
+    },
+  ],
+};
+
+/** Columns of the `after` / `after_hash` of a created plan item. */
+export const MEMBERSHIP_PLAN_AFTER_COLUMNS = [
+  'code',
+  'name',
+  'duration_days',
+  'is_active',
+] as const;
+
+/**
+ * Items of the run besides the membership (§5.3.1: «+ cliente,
+ * `membership_plans` … creados por el run, cada uno ítem propio»):
+ * - the customer the writer created for a new member (`customer_created`),
+ *   undone by the customers target; its `after`/`after_hash` come from
+ *   `customers.captureAfter`;
+ * - the plan the page created (`plan_created`), undone by this adapter
+ *   (deactivated, `is_active = false`); its `after`/`after_hash` come from
+ *   `captureCollateralAfter('membership_plans', …)`.
+ * The runner records them with the membership's `group_key`, the plan before
+ * the memberships of its page. Without `after` the probe fails closed and the
+ * record is never archived. A reused member or an existing plan gives
+ * nothing: the run did not create them.
  */
 export interface MembershipCollateralItem {
-  entity: 'customers';
+  entity: 'customers' | 'membership_plans';
   entity_id: number;
   action: 'created';
 }
@@ -91,15 +122,41 @@ export interface MembershipCollateralItem {
 export function membershipCollateralItems(
   result: MembershipsApplyRowResult,
 ): MembershipCollateralItem[] {
-  if (
-    (result.status !== 'created' && result.status !== 'updated') ||
-    result.customer_created !== true ||
-    typeof result.customer_id !== 'number'
-  ) {
-    return [];
+  if (result.status !== 'created' && result.status !== 'updated') return [];
+  const items: MembershipCollateralItem[] = [];
+  if (result.plan_created === true && typeof result.plan_id === 'number') {
+    items.push({ entity: 'membership_plans', entity_id: result.plan_id, action: 'created' });
   }
-  return [{ entity: 'customers', entity_id: result.customer_id, action: 'created' }];
+  if (result.customer_created === true && typeof result.customer_id === 'number') {
+    items.push({ entity: 'customers', entity_id: result.customer_id, action: 'created' });
+  }
+  return items;
 }
+
+/**
+ * Collateral items of a whole page, once each: several rows share the plan
+ * the page created.
+ */
+export function membershipPageCollateralItems(
+  results: readonly MembershipsApplyRowResult[],
+): MembershipCollateralItem[] {
+  const seen = new Set<string>();
+  const items: MembershipCollateralItem[] = [];
+  for (const item of results.flatMap(membershipCollateralItems)) {
+    const key = `${item.entity}:${item.entity_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(item);
+  }
+  return items;
+}
+
+/**
+ * Warning of a row of an existing member with medical notes: the writer
+ * replaces the member's profile notes (upsert) and the undo does not restore
+ * them (the contract has no item for `membership_profiles`; u3-04 report).
+ */
+export const MEMBER_PROFILE_OVERWRITE_CODE = 'member_profile_overwrite';
 
 /** Memberships of the request's store (the undo client is unscoped). */
 function storeWhere(): Record<string, unknown> {
@@ -140,7 +197,14 @@ export const MEMBERSHIP_IMPORT_REVERT_REASON = 'Reversión de importación';
  *   (payment or renewal) or was edited after the load. The customer the writer
  *   created for a new member is its own `customers` item
  *   (`membershipCollateralItems`), undone by the customers target; a reused
- *   member is never touched.
+ *   member is never touched. A plan the run created is its own
+ *   `membership_plans` item, probed and deactivated here (`collaterals`)
+ *   when no membership outside the run uses it.
+ * - Profile: the writer upserts the medical notes of the member's profile;
+ *   for an existing member that replaces the previous notes, which the undo
+ *   cannot restore (no contract item for `membership_profiles`): the row
+ *   warns `member_profile_overwrite`. A new member's profile hangs from the
+ *   customer the undo archives.
  */
 export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
@@ -180,6 +244,16 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
       tenantWhere: storeWhere,
       probe: MEMBERSHIP_PROBE_DEPENDENTS,
       updatedIsCreation: true,
+      collaterals: [
+        {
+          entity: 'membership_plans',
+          model: 'membership_plans',
+          tenantWhere: storeWhere,
+          probe: MEMBERSHIP_PLAN_PROBE_DEPENDENTS,
+          archive: () => ({ is_active: false }),
+          afterColumns: MEMBERSHIP_PLAN_AFTER_COLUMNS,
+        },
+      ],
     });
   }
 
@@ -218,11 +292,28 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
     scope: ImportValidateScope,
   ): Promise<ImportRowValidation[]> {
     const validations = await super.validateRows(rows, scope);
+    const notesByRow = new Map(
+      rows.map((row) => [row.id, !isEmptyValue(row.data.notes)]),
+    );
     return validations.map((validation) => {
       const issues = validation.issues.filter(
         (issue) => issue.code !== 'exists_in_store',
       );
-      return issues.length === validation.issues.length
+      if (
+        validation.action !== 'skip' &&
+        validation.existing_id != null &&
+        notesByRow.get(validation.row_id) === true
+      ) {
+        issues.push({
+          field: 'notes',
+          code: MEMBER_PROFILE_OVERWRITE_CODE,
+          message:
+            'Las notas médicas reemplazan las del socio existente; deshacer la importación no las restaura.',
+          severity: 'warning',
+        });
+      }
+      return issues.length === validation.issues.length &&
+        issues.every((issue, i) => issue === validation.issues[i])
         ? validation
         : recomputeValidation(validation, issues, scope.movement);
     });

@@ -18,9 +18,11 @@ import { MembershipsBulkImportHandler } from '../../../bulk-import/handlers/memb
 import type { MemberBulkScannerService } from '../../../memberships/member-bulk-scanner.service';
 import { BulkColumnMapperService } from '../../../bulk-import/services/bulk-column-mapper.service';
 import {
+  MEMBER_PROFILE_OVERWRITE_CODE,
   MEMBERSHIP_IMPORT_REVERT_REASON,
   MembershipsImportTargetAdapter,
   membershipCollateralItems,
+  membershipPageCollateralItems,
 } from './memberships-import-target.adapter';
 
 /**
@@ -211,6 +213,33 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
     );
     expect(v).toMatchObject({ status: 'valid', action: 'create', existing_id: 300, issues: [] });
   });
+
+  it('warns that the medical notes of an existing member are replaced and not restored by the undo', async () => {
+    const { adapter } = setup();
+    const out = await inStore(() =>
+      adapter.validateRows(
+        [
+          row(1, { full_name: 'Ana Pérez', plan_name: 'Mensual', document_number: '1020', notes: 'Asma' }, 300),
+          row(2, { full_name: 'Luis Gómez', plan_name: 'Mensual', document_number: '1030', notes: 'Rodilla' }),
+        ],
+        { table_id: '1', movement: 'create' },
+      ),
+    );
+    expect(out[0]).toMatchObject({
+      status: 'warning',
+      action: 'create',
+      issues: [
+        {
+          field: 'notes',
+          code: MEMBER_PROFILE_OVERWRITE_CODE,
+          message:
+            'Las notas médicas reemplazan las del socio existente; deshacer la importación no las restaura.',
+          severity: 'warning',
+        },
+      ],
+    });
+    expect(out[1]).toMatchObject({ status: 'valid', issues: [] });
+  });
 });
 
 describe('MembershipsImportTargetAdapter — revert', () => {
@@ -339,6 +368,62 @@ describe('MembershipsBulkImportHandler — customer the import created (u3-04, a
     expect(out[1]).toMatchObject({ status: 'updated', id: 911, customer_id: 77, customer_created: false });
     expect(out.flatMap(membershipCollateralItems)).toEqual([
       { entity: 'customers', entity_id: 303, action: 'created' },
+    ]);
+  });
+});
+
+describe('MembershipsBulkImportHandler — plan the import created (u3-04, additive)', () => {
+  it('returns the plan of each row and whether the page created it; the page gives one plan item', async () => {
+    const scanner = {
+      commitRoster: jest.fn().mockResolvedValue({
+        results: [
+          { row_number: 1, status: 'success', membership_id: 910, customer_id: 303 },
+          { row_number: 2, status: 'success', membership_id: 911, customer_id: 304 },
+          { row_number: 3, status: 'success', membership_id: 912, customer_id: 77 },
+        ],
+        plan_errors: [],
+        plans_resolved: [
+          { ref_index: 0, plan_id: 40 },
+          { ref_index: 1, plan_id: 41 },
+        ],
+      }),
+    };
+    const handler = new MembershipsBulkImportHandler(
+      scanner as unknown as MemberBulkScannerService,
+      new BulkColumnMapperService(),
+    );
+    const out = await handler.applyPage(
+      {
+        session_id: 's-1',
+        file_name: 'socios.xlsx',
+        file_hash: 'h',
+        handler_meta: {
+          commit_plans: [
+            { ref_index: 0, status: 'new', code: 'PREMIUM', name: 'Mensual Premium' },
+            { ref_index: 1, status: 'existing', plan_id: 41 },
+          ],
+        },
+      } as never,
+      [
+        { row_number: 1, data: { row_number: 1, first_name: 'A', plan_ref_index: 0 }, action: 'create', issues: [] },
+        { row_number: 2, data: { row_number: 2, first_name: 'B', plan_ref_index: 0 }, action: 'create', issues: [] },
+        {
+          row_number: 3,
+          data: { row_number: 3, first_name: 'C', plan_ref_index: 1, existing_customer_id: 77 },
+          action: 'update',
+          issues: [],
+        },
+      ] as never,
+      {} as never,
+    );
+
+    expect(out[0]).toMatchObject({ plan_id: 40, plan_created: true });
+    expect(out[1]).toMatchObject({ plan_id: 40, plan_created: true });
+    expect(out[2]).toMatchObject({ plan_id: 41, plan_created: false });
+    expect(membershipPageCollateralItems(out)).toEqual([
+      { entity: 'membership_plans', entity_id: 40, action: 'created' },
+      { entity: 'customers', entity_id: 303, action: 'created' },
+      { entity: 'customers', entity_id: 304, action: 'created' },
     ]);
   });
 });
