@@ -385,7 +385,7 @@ export async function seedVendixPlatformOrg(
     );
 
   // 12. Bootstrap the Colombian default tax catalogue for org 1 (IVA 19/5/0,
-  //     Impoconsumo 8%, ICA Bogotá, Retefuente 2.5%) at ORGANIZATION scope
+  //     Impoconsumo 8%; no ICA or withholdings) at ORGANIZATION scope
   //     (store_id NULL). The fiscal config checklist requires at least one
   //     tax category to mark `default_taxes` satisfied. Idempotent mirror of
   //     DefaultTaxesSeederService: find-or-create category + rate by name.
@@ -816,7 +816,7 @@ async function ensurePlatformDefaultTaxes(
     name: string;
     description: string;
     rate: number;
-    tax_type: 'iva' | 'inc' | 'ica';
+    tax_type: 'iva' | 'inc';
     priority: number;
   }[] = [
     {
@@ -848,14 +848,8 @@ async function ensurePlatformDefaultTaxes(
       tax_type: 'inc',
       priority: 15,
     },
-    {
-      name: 'ICA Bogotá',
-      description:
-        'Impuesto de Industria y Comercio - Bogotá (tarifa común 9.66 x 1000)',
-      rate: 0.00966,
-      tax_type: 'ica',
-      priority: 20,
-    },
+    // C3 (Parte C): ICA is not a sales tax, so «ICA Bogotá» is no longer
+    // seeded (same rule as DefaultTaxesSeederService). Existing rows stay.
     // A4 (impuestos-venta): no withholding template. Withholdings are not
     // sales taxes; they live in Contabilidad → Retenciones y declaraciones.
   ];

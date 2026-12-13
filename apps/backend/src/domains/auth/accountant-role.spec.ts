@@ -5,7 +5,7 @@ import {
   seedPermissionsAndRoles,
 } from '../../../prisma/seeds/permissions-roles.seed';
 import { fakeSeedClient } from '../../testing/fake-seed-client';
-import { PENDING_DECISION } from './permission-role-decisions';
+import { ACCOUNTANT_DECLARED_SCOPE, PENDING_DECISION } from './permission-role-decisions';
 import { ASSIGNABLE_SYSTEM_ROLES } from '../../common/utils/role-scope.util';
 import { ROLE_DEFAULT_PANEL_UI_KEYS } from '../../common/utils/role-panel-defaults.util';
 
@@ -77,6 +77,225 @@ const EXPECTED: string[] = [
   'store:taxes:update',
 ];
 
+/**
+ * Snapshot EXPLÍCITO de los roles que C5 no debe tocar, tal como los da el seed
+ * de origin/develop (aacb25b0d6, 13-dic-2026). Si uno cambia, no es C5: debe ir
+ * en su propio PR con decisión de Rafael y actualizar este snapshot.
+ */
+const FISCAL_SUPERVISOR_SNAPSHOT: string[] = [
+  'invoicing:read',
+  'invoicing:received:read',
+  'organization:accounting:account_mappings:read',
+  'organization:accounting:chart_of_accounts:read',
+  'organization:accounting:fiscal_periods:read',
+  'organization:accounting:journal_entries:read',
+  'organization:exogenous:config:read',
+  'organization:fiscal:close:read',
+  'organization:fiscal:dashboard:read',
+  'organization:fiscal:declarations:read',
+  'organization:fiscal:evidence:read',
+  'organization:fiscal:history:read',
+  'organization:fiscal:obligations:read',
+  'organization:fiscal:rules:read',
+  'organization:fiscal:supervise',
+  'organization:invoicing:read',
+  'organization:invoicing:received:read',
+  'organization:invoicing:resolutions:read',
+  'organization:payroll:novelties:read',
+  'organization:payroll:read',
+  'organization:payroll:reports:read',
+  'organization:payroll:settings:read',
+  'organization:payroll:settlements:read',
+  'organization:taxes:ica:read',
+  'organization:withholding:read',
+  'store:accounting:account_mappings:read',
+  'store:accounting:chart_of_accounts:read',
+  'store:accounting:fiscal_periods:read',
+  'store:accounting:journal_entries:read',
+  'store:accounts_payable:read',
+  'store:accounts_receivable:read',
+  'store:exogenous:config:read',
+  'store:fiscal:close:read',
+  'store:fiscal:dashboard:read',
+  'store:fiscal:declarations:read',
+  'store:fiscal:evidence:read',
+  'store:fiscal:history:read',
+  'store:fiscal:obligations:read',
+  'store:fiscal:rules:read',
+  'store:payroll:novelties:read',
+  'store:payroll:settings:read',
+  'store:payroll:settlements:read',
+  'taxes:ica:read',
+];
+
+const SUPERVISOR_SNAPSHOT: string[] = [
+  'exogenous:read',
+  'organization:addresses:read',
+  'organization:stores:read',
+  'organization:users:read',
+  'payroll:read',
+  'store:accounting:bank_reconciliation:read',
+  'store:accounting:budgets:read',
+  'store:accounting:consolidation:read',
+  'store:accounting:fixed_assets:read',
+  'store:addresses:read',
+  'store:brands:read',
+  'store:brands:read:one',
+  'store:brands:read:slug',
+  'store:brands:read:store',
+  'store:business_hours:read',
+  'store:cash_registers:read',
+  'store:cash_registers:reports',
+  'store:categories:read',
+  'store:categories:read:one',
+  'store:coupons:read',
+  'store:coupons:read:one',
+  'store:coupons:validate',
+  'store:customers:history:read',
+  'store:customers:read',
+  'store:data_collection:submissions:read',
+  'store:data_collection:submissions:write',
+  'store:data_collection:templates:read',
+  'store:data_collection:templates:write',
+  'store:dispatch_notes:confirm',
+  'store:dispatch_notes:create',
+  'store:dispatch_notes:delete',
+  'store:dispatch_notes:deliver',
+  'store:dispatch_notes:invoice',
+  'store:dispatch_notes:print',
+  'store:dispatch_notes:read',
+  'store:dispatch_notes:read:one',
+  'store:dispatch_notes:update',
+  'store:dispatch_notes:void',
+  'store:dispatch_routes:read',
+  'store:dispatch_routes:read:one',
+  'store:email_templates:read',
+  'store:inventory:adjustments:read',
+  'store:inventory:inventory:read',
+  'store:inventory:locations:read',
+  'store:inventory:movements:read',
+  'store:inventory:serial_numbers:read',
+  'store:inventory:stock_levels:read',
+  'store:inventory:suppliers:read',
+  'store:inventory:transactions:read',
+  'store:kds:read',
+  'store:kds_sessions:read',
+  'store:kitchen_fire:read',
+  'store:layaway:read',
+  'store:menus:read',
+  'store:metadata:read',
+  'store:orders:bulk_print',
+  'store:orders:bulk_update',
+  'store:orders:create',
+  'store:orders:delete',
+  'store:orders:order_flow:cancel_delivered',
+  'store:orders:order_flow:create',
+  'store:orders:order_flow:reactivate',
+  'store:orders:order_flow:read',
+  'store:orders:purchase_orders:approve',
+  'store:orders:purchase_orders:attach',
+  'store:orders:purchase_orders:cancel',
+  'store:orders:purchase_orders:create',
+  'store:orders:purchase_orders:delete',
+  'store:orders:purchase_orders:pay',
+  'store:orders:purchase_orders:read',
+  'store:orders:purchase_orders:receive',
+  'store:orders:purchase_orders:update',
+  'store:orders:read',
+  'store:orders:read:one',
+  'store:orders:return_orders:cancel',
+  'store:orders:return_orders:create',
+  'store:orders:return_orders:delete',
+  'store:orders:return_orders:process',
+  'store:orders:return_orders:read',
+  'store:orders:return_orders:update',
+  'store:orders:update',
+  'store:payroll:advances:read',
+  'store:payroll:novelties:read',
+  'store:product_options:read',
+  'store:products:read',
+  'store:products:read:one',
+  'store:products:read:slug',
+  'store:products:read:store',
+  'store:quotations:read',
+  'store:quotations:read:one',
+  'store:reservations:create',
+  'store:reservations:queue:read',
+  'store:reservations:read',
+  'store:reservations:read:one',
+  'store:reservations:send_confirmation',
+  'store:reservations:update',
+  'store:reservations:write',
+  'store:reviews:moderate',
+  'store:reviews:read',
+  'store:reviews:read:one',
+  'store:reviews:read:stats',
+  'store:settings:write',
+  'store:table_sessions:read',
+  'store:tables:read',
+  'store:taxes:read',
+  'store:taxes:read:one',
+  'store:workflows:start',
+  'store:workflows:task',
+  'taxes:ica:read',
+  'withholding:read',
+];
+
+const EMPLOYEE_SNAPSHOT: string[] = [
+  'organization:addresses:read',
+  'store:addresses:read',
+  'store:brands:read',
+  'store:brands:read:one',
+  'store:brands:read:slug',
+  'store:brands:read:store',
+  'store:cash_registers:close_session',
+  'store:cash_registers:movements',
+  'store:cash_registers:open_session',
+  'store:cash_registers:read',
+  'store:categories:read',
+  'store:categories:read:one',
+  'store:coupons:read',
+  'store:coupons:read:one',
+  'store:coupons:validate',
+  'store:crm_inbox:manage',
+  'store:crm_inbox:read',
+  'store:crm_pipeline:manage',
+  'store:crm_pipeline:read',
+  'store:crm_tasks:manage',
+  'store:customers:history:read',
+  'store:customers:read',
+  'store:data_collection:submissions:read',
+  'store:dispatch_notes:create',
+  'store:dispatch_notes:print',
+  'store:dispatch_notes:read',
+  'store:dispatch_notes:read:one',
+  'store:inventory:stock_levels:read',
+  'store:orders:create',
+  'store:orders:order_flow:create',
+  'store:orders:order_flow:read',
+  'store:orders:read',
+  'store:orders:read:one',
+  'store:product_options:read',
+  'store:products:read',
+  'store:products:read:one',
+  'store:products:read:slug',
+  'store:products:read:store',
+  'store:promotions:read',
+  'store:reservations:create',
+  'store:reservations:queue:read',
+  'store:reservations:read',
+  'store:reservations:read:one',
+  'store:reservations:write',
+  'store:reviews:read',
+  'store:reviews:read:one',
+  'store:reviews:read:stats',
+  'store:taxes:read',
+  'store:taxes:read:one',
+  'store:wallets:read',
+  'store:workflows:start',
+  'store:workflows:task',
+];
+
 const MIGRATION = resolve(
   __dirname,
   '../../../prisma/migrations/20270314090000_accountant_role/migration.sql',
@@ -139,10 +358,25 @@ describe('C5 · rol accountant', () => {
     }
   });
 
-  it('fiscal_supervisor, supervisor y employee no cambian (siguen sin lo decidido el 12-dic)', () => {
-    for (const name of PENDING_DECISION.fiscal_supervisor) {
-      expect(held.fiscal_supervisor).not.toContain(name);
+  // H15: alcance declarado (Formulario 220 con salarios; account_code en conceptos
+  // de retención). Se conserva por decisión C5 y no puede estar a la vez excluido.
+  it('conserva el alcance declarado de retenciones y no lo excluye', () => {
+    expect(Object.keys(ACCOUNTANT_DECLARED_SCOPE).sort()).toEqual(['withholding:read', 'withholding:write']);
+    for (const name of Object.keys(ACCOUNTANT_DECLARED_SCOPE)) {
+      expect(held.accountant).toContain(name);
+      expect(PENDING_DECISION.accountant).not.toContain(name);
     }
+  });
+
+  it.each([
+    ['fiscal_supervisor', FISCAL_SUPERVISOR_SNAPSHOT],
+    ['supervisor', SUPERVISOR_SNAPSHOT],
+    ['employee', EMPLOYEE_SNAPSHOT],
+  ])('%s queda exactamente como en origin/develop', (role, snapshot) => {
+    expect([...held[role]].sort()).toEqual([...snapshot].sort());
+  });
+
+  it('fiscal_supervisor, supervisor y employee siguen sin lo decidido el 12-dic', () => {
     for (const name of ['withholding:read', 'store:accounting:reports:read', 'store:fiscal:close:write']) {
       expect(held.fiscal_supervisor).not.toContain(name);
     }
@@ -194,6 +428,10 @@ describe('C5 · rol accountant', () => {
         /WHERE NOT EXISTS \(\s*SELECT 1 FROM "roles" r\s*WHERE r\."name" = 'accountant'\s*AND r\."organization_id" IS NULL/,
       );
       expect(sql).toMatch(/'accountant',\s*'Contador: contabilidad/);
+      // Rol de sistema global: is_system_role TRUE, organization_id y store_id NULL.
+      expect(sql).toMatch(
+        /INSERT INTO "roles" \("name", "description", "is_system_role", "organization_id", "store_id", "created_at", "updated_at"\)\s*SELECT 'accountant',\s*'Contador: contabilidad[^']*',\s*TRUE, NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP\s*WHERE NOT EXISTS/,
+      );
     });
 
     it('declara DATA IMPACT con la cantidad real de pares', () => {

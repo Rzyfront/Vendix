@@ -13,6 +13,11 @@
 -- (organization:exogenous:read/preview, reglas de Luna 13-dic: exógena,
 -- reportes financieros y taxes:ica:report generan archivo en S3 y son su
 -- trabajo). Vex no cambia (owner y admin).
+-- Alcance declarado (se conserva por decisión C5, dentro de «retenciones»; ver
+-- ACCOUNTANT_DECLARED_SCOPE en `permission-role-decisions.ts`):
+--   withholding:read abre el Formulario 220 por empleado, con salarios
+--     (store/withholding-tax/withholding-tax.controller.ts:245);
+--   withholding:write permite fijar account_code en los conceptos de retención.
 -- Misma lista que ACCOUNTANT_PERMISSIONS en `permissions-roles.seed.ts`; la fija
 -- `src/domains/auth/accountant-role.spec.ts`.
 --

@@ -456,6 +456,30 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(toast.info).not.toHaveBeenCalled();
     });
 
+    it('C5 (H14): el contador ve Reportes sin «Financiero» ni «Nómina», que le responderían 403; con su permiso aparecen', async () => {
+      const reportLabels = async (): Promise<string[]> =>
+        ((await filtered()).find((item) => item.label === 'Reportes')?.children ?? []).map((child) => child.label);
+      owner = false;
+      roles = ['accountant'];
+      setUserKeys(['reports', 'accounting', 'taxes', 'fiscal_operations']);
+      setFiscal(ALL_ACTIVE());
+      const accountant = ['store:accounting:reports:read', 'store:reports:read', 'reports:financial:read'];
+      permissions$.next(accountant);
+      const hidden = await reportLabels();
+      expect(hidden).toContain('Contabilidad');
+      expect(hidden).not.toContain('Financiero');
+      expect(hidden).not.toContain('Nómina');
+
+      // store/analytics/financial/* pide store:analytics:read; store/reports/payroll/* pide store:payroll:read.
+      permissions$.next([...accountant, 'store:analytics:read', 'store:payroll:read']);
+      expect(await reportLabels()).toEqual(jasmine.arrayContaining(['Contabilidad', 'Financiero', 'Nómina']));
+
+      // El dueño los sigue viendo sin permisos explícitos.
+      owner = true;
+      permissions$.next([]);
+      expect(await reportLabels()).toEqual(jasmine.arrayContaining(['Financiero', 'Nómina']));
+    });
+
     it('sin permiso fiscal ni propiedad no ve «Asistente fiscal»; con el permiso lo ve también con áreas activas', async () => {
       owner = false;
       roles = [];

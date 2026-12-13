@@ -102,6 +102,9 @@ export const PENDING_DECISION: Record<string, string[]> = {
   ],
   // C5 (Parte C): rol `accountant` (Contador). Lo que NO recibe a propósito
   // (la lista completa de grupos excluidos está en ACCOUNTANT_PERMISSIONS, seed).
+  // Alcance que SÍ conserva y queda declarado aparte: ACCOUNTANT_DECLARED_SCOPE
+  // (withholding:read abre el Formulario 220 con salarios; withholding:write
+  // fija account_code en conceptos de retención).
   accountant: [
     // Reglas de Luna (13-dic): fuera de «contabilidad e impuestos», con datos
     // personales (nómina) o con efectos de escritura ajenos.
@@ -139,6 +142,23 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:accounting:journal_entries:delete',
     'store:accounting:fiscal_periods:delete',
   ],
+};
+
+/**
+ * C5 (Parte C) · alcance declarado del Contador: permisos que el rol SÍ recibe
+ * aunque abren más de lo que su nombre sugiere. Están dentro de «retenciones»
+ * (pedido C5: «ve TODO lo de contabilidad e impuestos: retenciones, …») y se
+ * conservan por decisión registrada; no son exclusiones (no van en
+ * PENDING_DECISION). `accountant-role.spec.ts` comprueba que el seed los da.
+ */
+export const ACCOUNTANT_DECLARED_SCOPE: Record<string, string> = {
+  'withholding:read':
+    'Abre el Formulario 220 por empleado, con salario y deducciones ' +
+    '(store/withholding-tax/withholding-tax.controller.ts:245, ' +
+    'certificates/employee/:employeeId).',
+  'withholding:write':
+    'Permite fijar account_code en los conceptos de retención; es la única ' +
+    'escritura de cuenta que conserva (D3: no escribe cuentas ni mapeos).',
 };
 
 export interface AllowlistEntry {

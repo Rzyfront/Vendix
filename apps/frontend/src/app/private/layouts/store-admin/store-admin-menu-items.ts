@@ -698,6 +698,10 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/financial',
         panelUiKey: 'reports_financial',
         accessAuditOnly: true,
+        // C5 (H14): the permission its endpoints ask for (store/analytics/
+        // financial/* → store:analytics:read), so a role without it (e.g. the
+        // accountant) does not get a menu entry that answers 403.
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Pagos',
@@ -719,6 +723,8 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/payroll',
         panelUiKey: 'reports_payroll',
         accessAuditOnly: true,
+        // C5 (H14): store/reports/payroll/* asks for store:payroll:read.
+        permissionAnyOf: ['store:payroll:read'],
       },
       {
         label: 'Despachos',
