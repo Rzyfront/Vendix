@@ -667,6 +667,48 @@ describe('CrmConversationsService', () => {
       );
     });
 
+    it('QUI-1218: un link de pago o una cotización quedan referenciados en el mensaje', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      const message = await service.send(
+        1,
+        { body: 'Paga aquí: https://t.co/pagar/x', client_request_id: 'req-00001218' },
+        { business_ref_type: 'payment_request', business_ref_id: 31 },
+      );
+      const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+      expect(row).toMatchObject({ business_ref_type: 'payment_request', business_ref_id: 31, status: 'queued' });
+      // Sin referencia el mensaje queda como siempre.
+      const plain = await service.send(1, { body: 'Hola', client_request_id: 'req-00001219' });
+      const plainRow = prisma.crm_messages.rows.find((r) => r.id === plain.id)!;
+      expect(plainRow.business_ref_type).toBeUndefined();
+    });
+
+    it('QUI-1218: nota de sistema «Pago recibido» sin usuario, en la tienda del contexto y sin enviarse', async () => {
+      const { service, prisma, outbound, events } = setup();
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: STORE_A } as never);
+      const id = await service.addSystemNote(3, 'Pago recibido: $50.000 (pago en línea).', {
+        business_ref_type: 'payment_request',
+        business_ref_id: 31,
+      });
+      const row = prisma.crm_messages.rows.find((r) => r.id === id)!;
+      expect(row).toMatchObject({
+        store_id: STORE_A,
+        conversation_id: 3,
+        channel: 'internal_note',
+        provider: 'internal',
+        is_automatic: true,
+        status: 'sent',
+        business_ref_id: 31,
+      });
+      expect(row.sent_by_user_id).toBeUndefined();
+      expect(outbound.enqueue).not.toHaveBeenCalled();
+      expect(events.publish).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'crm.message', conversation_id: 3, message_id: id, assigned_user_id: OTHER_SELLER_A }),
+      );
+      // Una conversación de otra tienda no recibe nada.
+      expect(await service.addSystemNote(50, 'x')).toBeNull();
+    });
+
     it('fuera de la ventana de 24 h solo admite plantilla: CRM_WINDOW_CLOSED', async () => {
       const { service, outbound, prisma } = setup();
       as('ownerA');

@@ -38,6 +38,12 @@ import {
   emailNoticeLabel,
 } from '../../../../../email/outbound-log/email-notice-label';
 
+/** QUI-1218 · Business document a message carries (payment link, quotation). */
+export interface CrmBusinessRef {
+  business_ref_type: 'payment_request' | 'quotation';
+  business_ref_id: number;
+}
+
 const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SEND_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
 const PREVIEW_LENGTH = 120;
@@ -196,7 +202,7 @@ export class CrmConversationsService {
     };
   }
 
-  async send(id: number, dto: SendCrmMessageDto) {
+  async send(id: number, dto: SendCrmMessageDto, ref?: CrmBusinessRef) {
     const viewer = this.viewer();
     const conversation = await this.findVisible(viewer, id);
     const body = dto.body?.trim() || null;
@@ -239,6 +245,13 @@ export class CrmConversationsService {
           provider,
           sent_by_user_id: viewer.user_id,
           created_at: now,
+          // QUI-1218: payment link or quotation sent from the chat.
+          ...(ref
+            ? {
+                business_ref_type: ref.business_ref_type,
+                business_ref_id: ref.business_ref_id,
+              }
+            : {}),
         },
         include: MESSAGE_INCLUDE,
       });
@@ -318,6 +331,47 @@ export class CrmConversationsService {
     });
     await this.publishMessage(conversation, note.id, 'sent');
     return this.toMessage(note);
+  }
+
+  /**
+   * QUI-1218 · System line of the thread (e.g. «Pago recibido»). Runs from
+   * event listeners inside the store context, without a user: it never goes
+   * to the customer and is not bound to the viewer's assignment rule.
+   */
+  async addSystemNote(
+    conversationId: number,
+    body: string,
+    ref?: CrmBusinessRef,
+  ): Promise<number | null> {
+    const conversation = await this.prisma.crm_conversations.findFirst({
+      where: { id: conversationId },
+      include: CONVERSATION_INCLUDE,
+    });
+    if (!conversation) return null;
+    const now = new Date();
+    const note = await this.prisma.crm_messages.create({
+      data: {
+        store_id: conversation.store_id,
+        conversation_id: conversation.id,
+        direction: 'outbound',
+        channel: 'internal_note',
+        status: 'sent',
+        body,
+        provider: 'internal',
+        is_automatic: true,
+        sent_at: now,
+        created_at: now,
+        ...(ref
+          ? {
+              business_ref_type: ref.business_ref_type,
+              business_ref_id: ref.business_ref_id,
+            }
+          : {}),
+      },
+      select: { id: true },
+    });
+    await this.publishMessage(conversation, note.id, 'sent');
+    return note.id;
   }
 
   async markRead(id: number) {

@@ -341,3 +341,53 @@ export interface CrmInboxEvent {
   status?: string;
   direction?: CrmMessageDirection;
 }
+
+// ---- QUI-1218 · Composer: quick replies, payment link and quotation ----
+
+export interface CrmQuickReply {
+  id: number;
+  title: string;
+  /** Stored without the leading `/`, lowercase. */
+  shortcut: string;
+  body: string;
+  category: string | null;
+  is_active: boolean;
+}
+
+export interface CrmQuickReplyInput {
+  title: string;
+  shortcut: string;
+  body: string;
+  category: string | null;
+  is_active: boolean;
+}
+
+export interface CrmPayableOrder {
+  id: number;
+  order_number: string;
+  grand_total: number;
+  remaining_balance: number;
+  currency: string | null;
+  created_at: string;
+}
+
+export interface CrmPaymentLinkRequest {
+  amount?: number;
+  order_id?: number;
+  description?: string;
+  client_request_id: string;
+}
+
+export interface CrmPaymentLinkResult {
+  /** Null only for a retry whose original request is no longer readable. */
+  payment_request_id: number | null;
+  url: string | null;
+  message: CrmMessage;
+}
+
+export interface CrmQuotationShareResult {
+  quotation_id: number;
+  /** False when the summary went out but the quotation stayed in draft. */
+  quotation_sent?: boolean;
+  message: CrmMessage;
+}

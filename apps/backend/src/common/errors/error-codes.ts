@@ -10172,6 +10172,45 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe una etiqueta con ese nombre.',
   },
+  // QUI-1218 · Respuestas rápidas del buzón.
+  CRM_QUICK_REPLY_001: {
+    code: 'CRM_QUICK_REPLY_001',
+    httpStatus: 404,
+    devMessage: 'La respuesta rápida no existe.',
+  },
+  CRM_QUICK_REPLY_002: {
+    code: 'CRM_QUICK_REPLY_002',
+    httpStatus: 409,
+    devMessage: 'Ya existe una respuesta rápida con ese atajo.',
+  },
+  // QUI-1218 · Link de pago y cotización desde el chat.
+  CRM_CHAT_PAYMENT_001: {
+    code: 'CRM_CHAT_PAYMENT_001',
+    httpStatus: 422,
+    devMessage:
+      'La tienda no tiene un dominio público activo para la página de pago. Configura un dominio de la tienda.',
+  },
+  CRM_CHAT_PAYMENT_002: {
+    code: 'CRM_CHAT_PAYMENT_002',
+    httpStatus: 422,
+    devMessage: 'El pedido no es de este cliente o no tiene saldo pendiente.',
+  },
+  CRM_CHAT_PAYMENT_003: {
+    code: 'CRM_CHAT_PAYMENT_003',
+    httpStatus: 400,
+    devMessage: 'Indica un monto mayor a cero o elige un pedido del cliente.',
+  },
+  CRM_CHAT_QUOTE_001: {
+    code: 'CRM_CHAT_QUOTE_001',
+    httpStatus: 422,
+    devMessage: 'La cotización no es de este cliente o ya no se puede enviar.',
+  },
+  CRM_CHAT_QUOTE_002: {
+    code: 'CRM_CHAT_QUOTE_002',
+    httpStatus: 422,
+    devMessage:
+      'La conversación no tiene un cliente vinculado. Vincula el cliente antes de enviar una cotización.',
+  },
   CRM_NOTE_001: {
     code: 'CRM_NOTE_001',
     httpStatus: 404,
