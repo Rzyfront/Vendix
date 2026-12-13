@@ -2,9 +2,23 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 import { MenuItemsBulkImportHandler } from './menu-items-bulk-import.handler';
 
+// applyPage results are pinned on the keys the legacy path returns today, with
+// their exact values. Keys added later (the approved plan lets u3-04 and u3-07
+// return extra ids, additively) are ignored here; any legacy key that changes
+// value, disappears or appears where it did not before still fails.
+const LEGACY_APPLY_KEYS = ['row', 'status', 'id', 'label', 'code', 'message'] as const;
+function legacyApplyView(results: any[]): Record<string, unknown>[] {
+  return results.map((r) =>
+    Object.fromEntries(
+      LEGACY_APPLY_KEYS.filter((k) => k in r).map((k) => [k, r[k]]),
+    ),
+  );
+}
+
 // Writes of this writer: menusService.create, menuSectionsService.createSection/addItem
 // and productsService.create (new dishes). Side records (recipes, categories,
-// stations) are NOT created by this handler today: the spec pins that they are not called.
+// stations) are NOT created by this handler today: it has no dependency on those
+// services at all, so there is nothing to call (build() does not even inject them).
 
 const ALL = ['store:menus:update', 'store:menus:create', 'store:products:create'];
 
@@ -187,7 +201,7 @@ describe('u0-06 characterization — MenuItemsBulkImportHandler: happy path', ()
     expect(menuSectionsService.createSection).toHaveBeenCalledWith(20, { name: 'Fuertes' });
     expect(menuSectionsService.addItem).toHaveBeenCalledWith(20, 30, { product_id: 1, sort_order: 2 });
     expect(productsService.create).not.toHaveBeenCalled();
-    expect(out).toEqual([
+    expect(legacyApplyView(out)).toEqual([
       { row: 1, status: 'created', id: 401, label: 'Carta / Fuertes / Bandeja Paisa' },
     ]);
   });
@@ -397,7 +411,7 @@ describe('u0-06 characterization — MenuItemsBulkImportHandler: invalid row', (
       handler.applyPage({} as any, [prepared(1, { product_id: null })], {} as any),
     );
     expect(menuSectionsService.addItem).not.toHaveBeenCalled();
-    expect(out).toEqual([
+    expect(legacyApplyView(out)).toEqual([
       {
         row: 1,
         status: 'failed',
@@ -417,7 +431,7 @@ describe('u0-06 characterization — MenuItemsBulkImportHandler: invalid row', (
     const out = await inContext(() =>
       handler.applyPage({} as any, [prepared(1, {}), prepared(2, {}), prepared(3, {}), prepared(4, {})], {} as any),
     );
-    expect(out).toEqual([
+    expect(legacyApplyView(out)).toEqual([
       { row: 1, status: 'failed', label: 'Bandeja Paisa', message: 'Ya existe en la sección' },
       { row: 2, status: 'failed', label: 'Bandeja Paisa', message: 'boom' },
       { row: 3, status: 'failed', label: 'Bandeja Paisa', message: 'No se pudo agregar el plato al menú.' },
@@ -429,7 +443,7 @@ describe('u0-06 characterization — MenuItemsBulkImportHandler: invalid row', (
     const { handler, menusService } = build();
     menusService.create.mockResolvedValueOnce({} as any);
     const out = await inContext(() => handler.applyPage({} as any, [prepared(1, {})], {} as any));
-    expect(out).toEqual([
+    expect(legacyApplyView(out)).toEqual([
       {
         row: 1,
         status: 'failed',
@@ -457,7 +471,7 @@ describe('u0-06 characterization — MenuItemsBulkImportHandler: invalid row', (
     );
     expect(menusService.create).not.toHaveBeenCalled();
     expect(productsService.create).not.toHaveBeenCalled();
-    expect(out).toEqual([
+    expect(legacyApplyView(out)).toEqual([
       {
         row: 1,
         status: 'failed',

@@ -441,6 +441,19 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
       expect(createOrAssociate).toHaveBeenCalledWith(
         expect.objectContaining({ user_id: 44 }),
       );
+      expect(userRolesFindMany).toHaveBeenCalledWith({
+        where: { user_id: 44 },
+        select: { roles: { select: { name: true } } },
+      });
+      // A linked user without a high-privilege role is provisioned as employee.
+      expect(provisionStaffMembership).toHaveBeenCalledWith(tx, {
+        userId: 44,
+        storeId: 3,
+        organizationId: 1,
+        roleName: 'employee',
+        appType: 'STORE_ADMIN',
+        setMainStore: true,
+      });
       expect(result).toMatchObject({ users_created: 0, users_linked: 1, successful: 1 });
       expect(result.results[0]).toMatchObject({
         message: 'Empleado creado y vinculado a usuario existente',
@@ -448,6 +461,28 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
         user_linked: true,
       });
     });
+
+    it.each(['owner', 'admin', 'super_admin'])(
+      'links an existing %s user without degrading its app_type or overwriting its main store',
+      async (roleName) => {
+        usersFindFirst.mockResolvedValueOnce({ id: 44 });
+        employeesFindFirst
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(null);
+        userRolesFindMany.mockResolvedValueOnce([{ roles: { name: roleName } }]);
+        const result = await upload([row({ is_user: true, email: 'a@mail.com' })]);
+        expect(usersCreate).not.toHaveBeenCalled();
+        expect(provisionStaffMembership).toHaveBeenCalledTimes(1);
+        expect(provisionStaffMembership).toHaveBeenCalledWith(tx, {
+          userId: 44,
+          storeId: 3,
+          organizationId: 1,
+          setAppType: false,
+          setMainStore: 'if-empty',
+        });
+        expect(result).toMatchObject({ users_created: 0, users_linked: 1, successful: 1 });
+      },
+    );
   });
 
   describe('username collision', () => {
@@ -489,14 +524,14 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
 
   describe('invalid rows (no row number in the legacy messages)', () => {
     it.each([
-      [{ last_name: '' }, 'Nombre y apellido son requeridos'],
-      [{ first_name: '' }, 'Nombre y apellido son requeridos'],
-      [{ hire_date: undefined }, 'Fecha de contratación es requerida'],
-      [{ base_salary: undefined }, 'Salario base debe ser mayor o igual a 0'],
-      [{ base_salary: -1 }, 'Salario base debe ser mayor o igual a 0'],
-      [{ arl_risk_level: 6 }, 'Nivel de riesgo ARL debe estar entre 1 y 5'],
-      [{ arl_risk_level: 0 }, 'Nivel de riesgo ARL debe estar entre 1 y 5'],
-    ])('rejects %j with "%s" and writes nothing', async (over, message) => {
+      ['empty last_name', { last_name: '' }, 'Nombre y apellido son requeridos'],
+      ['empty first_name', { first_name: '' }, 'Nombre y apellido son requeridos'],
+      ['missing hire_date', { hire_date: undefined }, 'Fecha de contratación es requerida'],
+      ['missing base_salary', { base_salary: undefined }, 'Salario base debe ser mayor o igual a 0'],
+      ['negative base_salary', { base_salary: -1 }, 'Salario base debe ser mayor o igual a 0'],
+      ['arl_risk_level 6', { arl_risk_level: 6 }, 'Nivel de riesgo ARL debe estar entre 1 y 5'],
+      ['arl_risk_level 0', { arl_risk_level: 0 }, 'Nivel de riesgo ARL debe estar entre 1 y 5'],
+    ])('rejects a row with %s and writes nothing', async (_case, over, message) => {
       const result = await upload([row(over)]);
       expect(createOrAssociate).not.toHaveBeenCalled();
       expect(usersCreate).not.toHaveBeenCalled();

@@ -93,16 +93,21 @@ describe('JournalEntriesService.importEntries (u0-06 characterization)', () => {
         ]),
       );
 
-      expect(result).toEqual([
-        {
-          reference: 'A-001',
-          entry_number: `AE-${year}-000001`,
-          entry_date: '2026-12-10',
-          total_debit: 100.5,
-          total_credit: 100.5,
-          line_count: 2,
-        },
-      ]);
+      // Every field of today is pinned exactly. The only extra key tolerated is
+      // `entry_id`, which the approved plan (§6.1, u3-10) adds to the result.
+      expect(result).toHaveLength(1);
+      const { entry_id, ...legacyFields } = result[0] as typeof result[0] & {
+        entry_id?: unknown;
+      };
+      expect(legacyFields).toEqual({
+        reference: 'A-001',
+        entry_number: `AE-${year}-000001`,
+        entry_date: '2026-12-10',
+        total_debit: 100.5,
+        total_credit: 100.5,
+        line_count: 2,
+      });
+      expect([undefined, 900]).toContain(entry_id);
       expect(fiscalScope.resolveAccountingEntityForFiscal).toHaveBeenCalledWith({
         organization_id: 1,
         store_id: 70,
@@ -128,8 +133,10 @@ describe('JournalEntriesService.importEntries (u0-06 characterization)', () => {
       expect(Number(data.total_debit)).toBe(100.5);
       expect(Number(data.total_credit)).toBe(100.5);
       // No source columns are written by this path.
-      expect(data).not.toHaveProperty('source_type');
-      expect(data).not.toHaveProperty('source_id');
+      // Pins the persisted effect (no value), not the key's absence: an
+      // `undefined` value is ignored by Prisma and writes the same row.
+      expect(data.source_type ?? null).toBeNull();
+      expect(data.source_id ?? null).toBeNull();
 
       const lines = prisma.tx.accounting_entry_lines.createMany.mock.calls[0][0].data;
       expect(lines).toHaveLength(2);
@@ -166,6 +173,19 @@ describe('JournalEntriesService.importEntries (u0-06 characterization)', () => {
       ]);
       expect(prisma.tx.accounting_entries.create).toHaveBeenCalledTimes(2);
       expect(prisma.tx.accounting_entry_lines.createMany).toHaveBeenCalledTimes(2);
+      // The sequence is scoped to the organization, the accounting entity and
+      // the year prefix; losing a filter would number against another entity.
+      expect(prisma.accounting_entries.findFirst).toHaveBeenCalledWith({
+        where: {
+          organization_id: 1,
+          accounting_entity_id: 5,
+          entry_number: { startsWith: `AE-${year}-` },
+        },
+        orderBy: { entry_number: 'desc' },
+      });
+      expect(prisma.fiscal_periods.findMany).toHaveBeenCalledWith({
+        where: { id: { in: [3] } },
+      });
     });
 
     it('ORG_ADMIN context writes the entry without a store', async () => {

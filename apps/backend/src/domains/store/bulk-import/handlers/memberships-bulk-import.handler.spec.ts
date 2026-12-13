@@ -7,10 +7,23 @@ jest.mock('../../memberships/member-bulk-scanner.service', () => ({
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 import { MembershipsBulkImportHandler } from './memberships-bulk-import.handler';
 
+// applyPage results are pinned on the keys the legacy path returns today, with
+// their exact values. Keys added later (the approved plan lets u3-04 and u3-07
+// return extra ids, additively) are ignored here; any legacy key that changes
+// value, disappears or appears where it did not before still fails.
+const LEGACY_APPLY_KEYS = ['row', 'status', 'id', 'label', 'code', 'message'] as const;
+function legacyApplyView(results: any[]): Record<string, unknown>[] {
+  return results.map((r) =>
+    Object.fromEntries(
+      LEGACY_APPLY_KEYS.filter((k) => k in r).map((k) => [k, r[k]]),
+    ),
+  );
+}
+
 // The writes of this writer live in MemberBulkScannerService.commitRoster (the
-// handler never touches prisma): this spec pins the exact payload it hands over.
-// commitRoster itself is NOT characterized here; a unit that changes
-// member-bulk-scanner.service.ts must add its own no-regression spec.
+// handler never touches prisma): this spec pins the exact payload it hands over
+// and, in the last describe, the writes commitRoster itself makes (real class,
+// loaded with jest.requireActual, with its four write services as doubles).
 
 function analyzedMember(m: any, i: number, extra: Record<string, unknown> = {}) {
   return {
@@ -228,7 +241,7 @@ describe('u0-06 characterization — MembershipsBulkImportHandler: happy path', 
       file_name: 'socios.xlsx',
       file_hash: 'hash-1',
     });
-    expect(out).toEqual([
+    expect(legacyApplyView(out)).toEqual([
       { row: 1, status: 'created', id: 901, label: 'Ana Pérez', message: undefined },
     ]);
   });
@@ -308,7 +321,7 @@ describe('u0-06 characterization — MembershipsBulkImportHandler: invalid row',
       [prepared(1, { first_name: 'A' }), prepared(2, {})],
       {} as any,
     );
-    expect(out).toEqual([
+    expect(legacyApplyView(out)).toEqual([
       { row: 1, status: 'failed', label: 'A', code: 'MEMBER_COMMIT_FAILED', message: 'Cédula inválida' },
       { row: 2, status: 'failed', label: 'Fila 2', code: 'MEMBER_COMMIT_FAILED', message: 'Error al registrar socio.' },
     ]);
@@ -317,7 +330,7 @@ describe('u0-06 characterization — MembershipsBulkImportHandler: invalid row',
   it('applyPage: a row without result -> failed MEMBER_NO_RESULT', async () => {
     const { handler } = buildHandler({ commit: () => ({ results: [], plan_errors: [] }) });
     const out = await handler.applyPage(SESSION, [prepared(4, { first_name: 'Z' })], {} as any);
-    expect(out).toEqual([
+    expect(legacyApplyView(out)).toEqual([
       {
         row: 4,
         status: 'failed',
@@ -345,7 +358,7 @@ describe('u0-06 characterization — MembershipsBulkImportHandler: invalid row',
     );
     const message =
       'No se pudo crear el plan de membresía (plan #1: Código duplicado; plan #3: Precio inválido). No se registró ningún socio.';
-    expect(out).toEqual([
+    expect(legacyApplyView(out)).toEqual([
       { row: 1, status: 'failed', label: 'A', code: 'MEMBER_PLAN_COMMIT_FAILED', message },
       { row: 2, status: 'failed', label: 'B', code: 'MEMBER_PLAN_COMMIT_FAILED', message },
     ]);
@@ -432,7 +445,7 @@ describe('u0-06 characterization — MembershipsBulkImportHandler: duplicates', 
       ],
       {} as any,
     );
-    expect(out).toEqual([
+    expect(legacyApplyView(out)).toEqual([
       {
         row: 1,
         status: 'updated',
@@ -443,5 +456,252 @@ describe('u0-06 characterization — MembershipsBulkImportHandler: duplicates', 
       { row: 2, status: 'skipped', label: 'Dup', message: 'Ya tiene membresía activa' },
       { row: 3, status: 'created', id: 303, label: 'Nuevo', message: undefined },
     ]);
+  });
+});
+
+// u0-06 characterization (rule C2) of the real writes behind applyPage.
+describe('u0-06 characterization — MemberBulkScannerService.commitRoster (writes)', () => {
+  const { MemberBulkScannerService: RealScanner } = jest.requireActual(
+    '../../memberships/member-bulk-scanner.service',
+  );
+  const { RequestContextService } = jest.requireActual(
+    '@common/context/request-context.service',
+  );
+  // runIsolated: run() would leave the context in the static fallback.
+  const inStore = <T>(fn: () => Promise<T>) =>
+    RequestContextService.runIsolated({ store_id: 5, organization_id: 9 }, fn);
+
+  function buildScanner(opts: { existingPlan?: { id: number } | null } = {}) {
+    const planFindFirst = jest
+      .fn()
+      .mockResolvedValue(opts.existingPlan === undefined ? { id: 12 } : opts.existingPlan);
+    const prisma = { withoutScope: () => ({ membership_plans: { findFirst: planFindFirst } }) };
+    const plans = { create: jest.fn().mockResolvedValue({ id: 77 }) };
+    const memberships = { createFromImport: jest.fn().mockResolvedValue({ id: 500 }) };
+    const profiles = { upsert: jest.fn().mockResolvedValue({}) };
+    const customers = {
+      create: jest.fn().mockResolvedValue({ id: 900 }),
+      linkCustomerToStore: jest.fn().mockResolvedValue({}),
+    };
+    const scanner = new RealScanner(
+      prisma,
+      plans,
+      memberships,
+      profiles,
+      customers,
+      {},
+      {},
+      {},
+      {},
+      {},
+    );
+    return { scanner, planFindFirst, plans, memberships, profiles, customers };
+  }
+
+  const NEW_PLAN = {
+    ref_index: 0,
+    status: 'new',
+    code: 'MENSUAL',
+    name: 'Mensual',
+    price: 80000,
+    duration_days: 30,
+  };
+
+  it('happy path: creates the new plan, the customer, the membership and the profile', async () => {
+    const { scanner, plans, memberships, profiles, customers, planFindFirst } = buildScanner();
+    const result = await inStore(() =>
+      scanner.commitRoster({
+        plans: [NEW_PLAN, { ref_index: 1, status: 'existing', plan_id: 12 }],
+        members: [
+          {
+            row_number: 1,
+            plan_ref_index: 0,
+            first_name: ' Ana ',
+            last_name: ' Pérez ',
+            email: ' ana@mail.com ',
+            document_type: 'CC',
+            document_number: '1001',
+            phone: '300',
+            status: 'active',
+            period_start: '2026-12-01',
+            period_end: '2027-01-01',
+            gender: 'F',
+            height_cm: 160,
+          },
+        ],
+      }),
+    );
+
+    expect(plans.create).toHaveBeenCalledTimes(1);
+    expect(plans.create).toHaveBeenCalledWith({
+      code: 'MENSUAL',
+      name: 'Mensual',
+      price: 80000,
+      currency: 'COP',
+      duration_days: 30,
+      is_active: true,
+    });
+    expect(planFindFirst).toHaveBeenCalledWith({
+      where: { id: 12, store_id: 5 },
+      select: { id: true },
+    });
+    expect(customers.create).toHaveBeenCalledWith(5, {
+      email: 'ana@mail.com',
+      first_name: 'Ana',
+      last_name: 'Pérez',
+      document_type: 'CC',
+      document_number: '1001',
+      phone: '300',
+    });
+    expect(memberships.createFromImport).toHaveBeenCalledWith({
+      customer_id: 900,
+      plan_id: 77,
+      status: 'active',
+      period_start: '2026-12-01',
+      period_end: '2027-01-01',
+    });
+    expect(profiles.upsert).toHaveBeenCalledWith(
+      900,
+      expect.objectContaining({ gender: 'F', height_cm: 160 }),
+    );
+    expect(result).toEqual({
+      ready: 1,
+      succeeded: 1,
+      failed: 0,
+      results: [{ row_number: 1, status: 'success', membership_id: 500, customer_id: 900 }],
+      plan_errors: [],
+      plans_resolved: [
+        { ref_index: 0, plan_id: 77 },
+        { ref_index: 1, plan_id: 12 },
+      ],
+    });
+  });
+
+  it('a member without email gets a placeholder address and no profile when no profile field comes', async () => {
+    const { scanner, customers, profiles } = buildScanner();
+    await inStore(() =>
+      scanner.commitRoster({
+        plans: [NEW_PLAN],
+        members: [{ row_number: 7, plan_ref_index: 0, first_name: '', status: 'active' }],
+      }),
+    );
+    expect(customers.create).toHaveBeenCalledWith(5, {
+      email: expect.stringMatching(/^membership-import-7-\d+@noemail\.local$/),
+      first_name: ' ',
+      last_name: ' ',
+      document_type: null,
+      document_number: null,
+      phone: null,
+    });
+    expect(profiles.upsert).not.toHaveBeenCalled();
+  });
+
+  it('an existing customer is linked to the store (not created) and gets the membership', async () => {
+    const { scanner, customers, memberships } = buildScanner();
+    const result = await inStore(() =>
+      scanner.commitRoster({
+        plans: [NEW_PLAN],
+        members: [
+          { row_number: 2, plan_ref_index: 0, existing_customer_id: 44, status: 'active' },
+        ],
+      }),
+    );
+    expect(customers.create).not.toHaveBeenCalled();
+    expect(customers.linkCustomerToStore).toHaveBeenCalledWith(44, 5);
+    expect(memberships.createFromImport).toHaveBeenCalledWith(
+      expect.objectContaining({ customer_id: 44, plan_id: 77 }),
+    );
+    expect(result.results).toEqual([
+      { row_number: 2, status: 'success', membership_id: 500, customer_id: 44 },
+    ]);
+  });
+
+  it('invalid plan: any plan error writes no member and reports every plan error', async () => {
+    const { scanner, customers, memberships } = buildScanner({ existingPlan: null });
+    const result = await inStore(() =>
+      scanner.commitRoster({
+        plans: [
+          { ref_index: 0, status: 'existing', plan_id: 99 },
+          { ref_index: 1, status: 'new', code: '', name: 'Sin código' },
+          { ref_index: 2, status: 'existing' },
+        ],
+        members: [{ row_number: 1, plan_ref_index: 0, status: 'active' }],
+      }),
+    );
+    expect(customers.create).not.toHaveBeenCalled();
+    expect(memberships.createFromImport).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      ready: 1,
+      succeeded: 0,
+      failed: 0,
+      results: [],
+      plan_errors: [
+        { ref_index: 0, error: 'Plan id=99 no encontrado en esta tienda' },
+        { ref_index: 1, error: 'Plan nuevo requiere code y name' },
+        { ref_index: 2, error: 'Plan existente requiere plan_id' },
+      ],
+    });
+  });
+
+  it('invalid member: a row without a resolved plan or with a failing write fails alone; the rest is written', async () => {
+    const { scanner, memberships } = buildScanner();
+    memberships.createFromImport
+      .mockRejectedValueOnce(new Error('Ya tiene membresía activa'))
+      .mockResolvedValueOnce({ id: 501 });
+    const result = await inStore(() =>
+      scanner.commitRoster({
+        plans: [NEW_PLAN],
+        members: [
+          { row_number: 1, status: 'active' },
+          { row_number: 2, plan_ref_index: 0, status: 'active' },
+          { row_number: 3, plan_ref_index: 0, status: 'active' },
+        ],
+      }),
+    );
+    expect(result).toMatchObject({ ready: 3, succeeded: 1, failed: 2 });
+    expect(result.results).toEqual([
+      {
+        row_number: 1,
+        status: 'error',
+        error: 'El socio no tiene un plan resuelto; asígnalo antes de confirmar.',
+      },
+      { row_number: 2, status: 'error', error: 'Ya tiene membresía activa' },
+      { row_number: 3, status: 'success', membership_id: 501, customer_id: 900 },
+    ]);
+  });
+
+  it('duplicates: the same member twice is not deduped here (two customers, two memberships)', async () => {
+    const { scanner, customers, memberships } = buildScanner();
+    const member = {
+      plan_ref_index: 0,
+      first_name: 'Ana',
+      last_name: 'Pérez',
+      document_type: 'CC',
+      document_number: '1001',
+      email: 'ana@mail.com',
+      status: 'active',
+    };
+    const result = await inStore(() =>
+      scanner.commitRoster({
+        plans: [NEW_PLAN],
+        members: [
+          { ...member, row_number: 1 },
+          { ...member, row_number: 2 },
+        ],
+      }),
+    );
+    expect(customers.create).toHaveBeenCalledTimes(2);
+    expect(memberships.createFromImport).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ succeeded: 2, failed: 0 });
+  });
+
+  it('without store context it throws before writing', async () => {
+    const { scanner, plans } = buildScanner();
+    await expect(
+      RequestContextService.runIsolated({ organization_id: 9 }, () =>
+        scanner.commitRoster({ plans: [NEW_PLAN], members: [] }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'STORE_CONTEXT_001' });
+    expect(plans.create).not.toHaveBeenCalled();
   });
 });

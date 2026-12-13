@@ -10,6 +10,8 @@ import { RequestContextService } from '@common/context/request-context.service';
 jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({ recordTriggerEvent: jest.fn().mockResolvedValue(false) }));
 // u0-06: the approval gate functions delegate to the real ones by default (the
 // existing tests rely on that); the characterization block overrides them.
+// Keep the u0-06 characterization describe LAST in this file: its gate
+// overrides (mockResolvedValue) would otherwise leak into tests added after it.
 jest.mock('../../workflows/gates/approval-gate', () => {
   const actual = jest.requireActual('../../workflows/gates/approval-gate');
   return {
@@ -346,6 +348,7 @@ describe('InventoryAdjustmentsService — initial_load', () => {
 });
 
 // u0-06 characterization (rule C2): pins the legacy behavior; do not edit from the unit that changes this writer.
+// Keep this describe at the end of the file (see the approval-gate mock above).
 describe('InventoryAdjustmentsService — u0-06 characterization', () => {
   const actualGate = jest.requireActual('../../workflows/gates/approval-gate');
   const tx: any = {
