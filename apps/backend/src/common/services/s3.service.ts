@@ -687,10 +687,13 @@ export class S3Service {
         MaxKeys: 1000,
       }),
     );
-    const map = (
-      entries: { Key?: string; VersionId?: string; IsLatest?: boolean; LastModified?: Date }[] | undefined,
-      isDeleteMarker: boolean,
-    ) =>
+    type VersionEntry = {
+      Key?: string;
+      VersionId?: string;
+      IsLatest?: boolean;
+      LastModified?: Date;
+    };
+    const map = (entries: VersionEntry[] | undefined, isDeleteMarker: boolean) =>
       (entries ?? [])
         .filter((e) => !!e.Key)
         .map((e) => ({
