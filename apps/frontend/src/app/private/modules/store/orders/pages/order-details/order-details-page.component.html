@@ -1166,12 +1166,12 @@
                 <span role="columnheader">Producto</span>
                 <span role="columnheader" class="oi-head-center">
                   <app-tooltip
-                    content="Por dónde sale cada ítem: directo del stock, por la pantalla de cocina (KDS) o por producción, y en qué va"
+                    [content]="itemStatusColumnHeader().hint"
                     color="default"
                     size="sm"
                   >
                     <span tabindex="0" class="oi-focus inline-flex items-center gap-1 rounded-md">
-                      Cocina / Estado
+                      {{ itemStatusColumnHeader().label }}
                       <app-icon name="info" [size]="12" />
                     </span>
                   </app-tooltip>

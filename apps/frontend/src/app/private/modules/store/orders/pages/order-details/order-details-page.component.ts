@@ -38,6 +38,7 @@ import {
   buildOrderItemPriceRows,
   buildOrderItemStateChips,
   bookingStatusLabel,
+  buildOrderItemStatusColumnHeader,
   resolveOrderItemBookings,
   OrderItemBookingMatch,
   OrderItemFallbackChip,
@@ -2127,6 +2128,10 @@ export class OrderDetailsPageComponent {
   /** True if the active store is a restaurant (industries cascade). */
   readonly isRestaurant = computed<boolean>(() =>
     this.authFacade.isRestaurant(),
+  );
+  /** QUI-1210 S1 — «Cocina / Estado» solo en restaurantes; si no, «Estado». */
+  readonly itemStatusColumnHeader = computed(() =>
+    buildOrderItemStatusColumnHeader(this.isRestaurant()),
   );
   /**
    * C.7 (§5.3, base gross) — esta superficie pinta líneas en BRUTO
