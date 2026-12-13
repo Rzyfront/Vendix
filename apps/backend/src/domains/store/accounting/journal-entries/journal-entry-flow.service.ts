@@ -1,5 +1,5 @@
 import { Injectable, ConflictException, Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, type tax_declaration_status_enum } from '@prisma/client';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
@@ -68,6 +68,26 @@ function startOfUtcDay(date: Date): Date {
   return new Date(
     Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()),
   );
+}
+
+/** Statuses of a declaration that freeze the figures it covers. */
+export const PRESENTED_DECLARATION_STATUSES: readonly tax_declaration_status_enum[] =
+  ['submitted', 'accepted', 'paid'];
+
+/**
+ * Presented declaration of the entity whose range covers `entry_date`: the
+ * single rule shared by «Anular» (P-FQ6.2 B) and the import undo (u3-02).
+ */
+export function presentedDeclarationWhere(
+  accounting_entity_id: number,
+  entry_date: Date,
+) {
+  return {
+    accounting_entity_id,
+    status: { in: [...PRESENTED_DECLARATION_STATUSES] },
+    period_start: { lte: entry_date },
+    period_end: { gte: startOfUtcDay(entry_date) },
+  };
 }
 
 function formatDay(date: Date): string {
@@ -287,12 +307,10 @@ export async function resolveVoidPlacement(
 
   const declaration = entry.accounting_entity_id
     ? await db.tax_declaration_drafts.findFirst({
-        where: {
-          accounting_entity_id: entry.accounting_entity_id,
-          status: { in: ['submitted', 'accepted', 'paid'] },
-          period_start: { lte: entry.entry_date },
-          period_end: { gte: startOfUtcDay(entry.entry_date) },
-        },
+        where: presentedDeclarationWhere(
+          entry.accounting_entity_id,
+          entry.entry_date,
+        ),
         select: {
           declaration_type: true,
           period_start: true,
