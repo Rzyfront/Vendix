@@ -932,7 +932,7 @@ export class CustomerCrmPanelComponent {
   }
 
   protected adDate(iso: string | null): string {
-    return iso ? new Date(iso).toLocaleDateString('es-CO') : '';
+    return formatDateTime(iso);
   }
 
   protected readonly sourceOptions: SelectorOption[] = (
