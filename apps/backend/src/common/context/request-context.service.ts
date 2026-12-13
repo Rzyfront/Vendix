@@ -155,6 +155,19 @@ export class RequestContextService {
   }
 
   /**
+   * C1 (Parte C) — dueño de la cuenta o rol `owner` / `admin` / `ORG_ADMIN`.
+   * Es la regla para reabrir un mes contable cerrado.
+   */
+  static isOwnerOrAdmin(): boolean {
+    const context = this.getContext();
+    if (!context) return false;
+    if (context.is_owner) return true;
+    return (context.roles || []).some((role) =>
+      ['owner', 'admin', 'org_admin'].includes(String(role).toLowerCase()),
+    );
+  }
+
+  /**
    * Obtiene todos los roles del usuario
    */
   static getRoles(): string[] {

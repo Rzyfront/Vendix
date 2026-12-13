@@ -5,7 +5,10 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreateFiscalPeriodDto } from './dto/create-fiscal-period.dto';
 import { UpdateFiscalPeriodDto } from './dto/update-fiscal-period.dto';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
-import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import {
+  FiscalPeriodLifecycleService,
+  FiscalPeriodLifecycleSource,
+} from './fiscal-period-lifecycle.service';
 import { UnpostedDocumentsService } from '../reports/unposted-documents.service';
 import { PreflightCheck, PreflightResult } from './close-preflight';
 
@@ -14,6 +17,7 @@ export class FiscalPeriodsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly fiscalScopeService: FiscalScopeService,
+    private readonly lifecycle: FiscalPeriodLifecycleService,
     @Optional()
     private readonly unpostedDocuments?: UnpostedDocumentsService,
   ) {}
@@ -33,7 +37,7 @@ export class FiscalPeriodsService {
       store_id: context.store_id,
     });
 
-    return this.prisma.fiscal_periods.findMany({
+    const periods = await this.prisma.fiscal_periods.findMany({
       where: { accounting_entity_id: accountingEntity.id },
       orderBy: { start_date: 'desc' },
       include: {
@@ -45,6 +49,24 @@ export class FiscalPeriodsService {
         },
       },
     });
+    // C1 (Parte C) — aditivo: el año del mes ya tiene cierre anual.
+    const lockedYears = await this.lockedYears(accountingEntity.id);
+    return periods.map((period) => ({
+      ...period,
+      year_locked: lockedYears.has(period.end_date.getUTCFullYear()),
+    }));
+  }
+
+  private async lockedYears(accountingEntityId: number): Promise<Set<number>> {
+    const sessions = await this.prisma.fiscal_close_sessions.findMany({
+      where: {
+        accounting_entity_id: accountingEntityId,
+        close_type: 'annual',
+        status: 'closed',
+      },
+      select: { period_year: true },
+    });
+    return new Set(sessions.map((session) => session.period_year));
   }
 
   async findOne(id: number) {
@@ -70,7 +92,13 @@ export class FiscalPeriodsService {
       throw new VendixHttpException(ErrorCodes.ACC_FIND_003);
     }
 
-    return period;
+    return {
+      ...period,
+      year_locked: await this.lifecycle.isYearLocked(
+        accountingEntity.id,
+        period.end_date.getUTCFullYear(),
+      ),
+    };
   }
 
   async create(create_dto: CreateFiscalPeriodDto) {
@@ -298,55 +326,29 @@ export class FiscalPeriodsService {
     };
   }
 
-  async close(id: number) {
-    const period = await this.findOne(id);
-    const context = this.getContext();
-
-    if (period.status !== 'open') {
-      throw new ConflictException(
-        `Cannot close fiscal period — current status is '${period.status}'`,
-      );
-    }
-
-    // Check for draft entries in this period
-    const draft_entries_count = await this.prisma.accounting_entries.count({
-      where: {
-        fiscal_period_id: id,
-        status: 'draft',
-      },
+  /**
+   * C1 (Parte C) — capa delgada: valida el alcance y delega en el único
+   * cierre (`FiscalPeriodLifecycleService.closePeriod`).
+   */
+  async close(id: number, source: FiscalPeriodLifecycleSource = 'accounting') {
+    await this.findOne(id);
+    return this.lifecycle.closePeriod(id, {
+      source,
+      actorUserId: this.getContext().user_id,
     });
+  }
 
-    if (draft_entries_count > 0) {
-      throw new ConflictException(
-        `Cannot close fiscal period: there are ${draft_entries_count} draft entries. Post or delete them first.`,
-      );
-    }
-
-    return this.prisma.$transaction(async (tx) => {
-      const closed = await tx.fiscal_periods.update({
-        where: { id },
-        data: {
-          status: 'closed',
-          closed_by_user_id: context.user_id,
-          closed_at: new Date(),
-        },
-        include: {
-          closed_by_user: {
-            select: { id: true, first_name: true, last_name: true },
-          },
-          _count: {
-            select: { accounting_entries: true },
-          },
-        },
-      });
-      // Flujos P1.1: fiscal_period.closed in the same transaction
-      await recordTriggerEvent(tx, 'fiscal_period.closed', {
-        store_id: context.store_id,
-        fiscal_period_id: closed.id,
-        name: closed.name,
-        end_date: closed.end_date,
-      });
-      return closed;
+  /** C1 (Parte C) — reapertura: solo owner/admin, motivo y año no cerrado. */
+  async reopen(
+    id: number,
+    reason: string,
+    source: FiscalPeriodLifecycleSource = 'accounting',
+  ) {
+    await this.findOne(id);
+    return this.lifecycle.reopenPeriod(id, {
+      source,
+      reason,
+      actorUserId: this.getContext().user_id,
     });
   }
 

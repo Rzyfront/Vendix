@@ -4,12 +4,14 @@ import { PlatformOrgService } from '../../../../common/services/platform-org.ser
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreateFiscalPeriodDto } from './dto/create-fiscal-period.dto';
 import { UpdateFiscalPeriodDto } from './dto/update-fiscal-period.dto';
+import { FiscalPeriodLifecycleService } from '../../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 
 @Injectable()
 export class FiscalPeriodsService {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly platformOrg: PlatformOrgService,
+    private readonly lifecycle: FiscalPeriodLifecycleService,
   ) {}
 
   private async requireContext() {
@@ -210,75 +212,26 @@ export class FiscalPeriodsService {
     });
   }
 
+  /** C1 (Parte C) — el cierre es el único del ciclo de vida de períodos. */
   async close(id: number, user_id: number | null) {
-    const period = await this.findOne(id);
-
-    if (period.status !== 'open') {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_CONFLICT_001,
-        `Cannot close fiscal period — current status is '${period.status}'`,
-      );
-    }
-
-    const draft_entries_count = await this.prisma
-      .withoutScope()
-      .accounting_entries.count({
-        where: {
-          fiscal_period_id: id,
-          status: 'draft',
-        },
-      });
-
-    if (draft_entries_count > 0) {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_CONFLICT_001,
-        `Cannot close fiscal period: there are ${draft_entries_count} draft entries. Post or delete them first.`,
-      );
-    }
-
-    return this.prisma.withoutScope().fiscal_periods.update({
-      where: { id },
-      data: {
-        status: 'closed',
-        closed_by_user_id: user_id,
-        closed_at: new Date(),
-      },
-      include: {
-        closed_by_user: {
-          select: { id: true, first_name: true, last_name: true },
-        },
-        _count: {
-          select: { accounting_entries: true },
-        },
-      },
+    await this.findOne(id);
+    return this.lifecycle.closePeriod(id, {
+      source: 'superadmin',
+      actorUserId: user_id,
     });
   }
 
-  async reopen(id: number) {
-    const period = await this.findOne(id);
-
-    if (period.status !== 'closed') {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_CONFLICT_001,
-        `Cannot reopen fiscal period — current status is '${period.status}'`,
-      );
-    }
-
-    return this.prisma.withoutScope().fiscal_periods.update({
-      where: { id },
-      data: {
-        status: 'open',
-        closed_by_user_id: null,
-        closed_at: null,
-      },
-      include: {
-        closed_by_user: {
-          select: { id: true, first_name: true, last_name: true },
-        },
-        _count: {
-          select: { accounting_entries: true },
-        },
-      },
+  /**
+   * C1 (Parte C) — reapertura con motivo obligatorio (≥20), auditada y sin
+   * poder tocar un año cerrado. El origen superadmin está exento de la regla
+   * de owner/admin porque ya pasa por su guard de plataforma.
+   */
+  async reopen(id: number, reason: string, user_id: number | null = null) {
+    await this.findOne(id);
+    return this.lifecycle.reopenPeriod(id, {
+      source: 'superadmin',
+      reason,
+      actorUserId: user_id,
     });
   }
 }

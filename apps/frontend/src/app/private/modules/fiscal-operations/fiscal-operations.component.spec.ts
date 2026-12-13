@@ -4,6 +4,7 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 import { HttpErrorResponse } from '@angular/common/http';
 import { of, throwError } from 'rxjs';
 
+import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { FiscalOperationsComponent } from './fiscal-operations.component';
 import { FiscalOperationsService } from './services/fiscal-operations.service';
 import { CurrencyFormatService } from '../../../shared/pipes/currency/currency.pipe';
@@ -23,8 +24,9 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
   const emptyList = of({ success: true, data: [], meta: { total: 0 } });
 
   function setup(
-    scope: 'store' | 'organization' = 'store',
-    tab: 'obligations' | 'declarations' = 'obligations',
+    scope: 'store' | 'organization' | 'platform' = 'store',
+    tab: 'obligations' | 'declarations' | 'close' = 'obligations',
+    auth: { owner?: boolean; roles?: string[] } = { owner: true },
   ) {
     service = jasmine.createSpyObj<FiscalOperationsService>('FiscalOperationsService', [
       'getOverview',
@@ -41,6 +43,7 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
       'getDeclarationLines',
       'attachObligationEvidence',
       'updateObligationStatus',
+      'reopenCloseSession',
     ]);
     service.getOverview.and.returnValue(of({ success: true, data: {} }) as never);
     service.listObligations.and.returnValue(emptyList as never);
@@ -54,6 +57,13 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: FiscalOperationsService, useValue: service },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isOwner: () => !!auth.owner,
+            hasAnyRole: (roles: string[]) => (auth.roles ?? []).some((r) => roles.includes(r)),
+          },
+        },
         {
           provide: OrganizationStoresService,
           useValue: {
@@ -319,7 +329,7 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     ).toBe('Aún no tenemos el calendario de 2028');
   });
 
-  it('Declaraciones permite crear INC, ReteIVA y ReteICA', async () => {
+  it('Declaraciones permite crear INC, retención de IVA y de ICA (textos C4)', async () => {
     setup('store', 'declarations');
     service.createDeclarationDraft.and.returnValue(of({ success: true, data: {} }) as never);
     await settle();
@@ -327,7 +337,7 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     const labels = Array.from(
       (fixture.nativeElement as HTMLElement).querySelectorAll('app-button'),
     ).map((b) => b.textContent?.trim());
-    expect(labels).toEqual(jasmine.arrayContaining(['INC', 'ReteIVA', 'ReteICA']));
+    expect(labels).toEqual(jasmine.arrayContaining(['Impuesto al consumo (INC)', 'Retención de IVA', 'Retención de ICA']));
 
     fixture.componentInstance.createDraft('inc');
     expect(service.createDeclarationDraft).toHaveBeenCalledWith(
@@ -476,5 +486,123 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     ) as HTMLElement;
     expect(host).not.toBeNull();
     expect(host.contains(document.activeElement)).toBeTrue();
+  });
+  // --- C1 (Parte C) · pestaña Cierre -----------------------------------------
+
+  const closeSession = (over: Record<string, unknown> = {}) => ({
+    id: 5,
+    status: 'closed',
+    close_type: 'monthly',
+    period_year: 2026,
+    period_month: 10,
+    period_start: '2026-10-01',
+    period_end: '2026-10-31',
+    checks: [
+      { id: 1, check_key: 'dian_invoices', status: 'failed', severity: 'error', title: 'Facturas', blocking: true, fix_link_hint: 'dian_invoices' },
+      { id: 2, check_key: 'journal_entries', status: 'passed', severity: 'error', title: 'Asientos', blocking: true, fix_link_hint: 'journal_entries' },
+    ],
+    ...over,
+  });
+
+  async function renderClose(
+    scope: 'store' | 'organization' | 'platform',
+    auth: { owner?: boolean; roles?: string[] },
+    session: Record<string, unknown> = {},
+  ): Promise<HTMLElement> {
+    setup(scope, 'close', auth);
+    service.listCloseSessions.and.returnValue(
+      of({ success: true, data: [closeSession(session)] }) as never,
+    );
+    fixture.componentInstance['loadCloseSessions']();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it('Cierre: solo el control no verde trae «Ir a arreglar» con su ruta real', async () => {
+    const host = await renderClose('store', { owner: true });
+    const links = host.querySelectorAll('[data-testid="check-fix-link"]');
+    expect(links.length).toBe(1);
+    expect(links[0].textContent).toContain('Ir a arreglar');
+    expect(links[0].getAttribute('href')).toBe('/admin/invoicing/invoices');
+  });
+
+  it('Cierre en plataforma: sin enlaces /admin', async () => {
+    const host = await renderClose('platform', { owner: false });
+    expect(host.querySelectorAll('[data-testid="check-fix-link"]').length).toBe(0);
+  });
+
+  it('Reabrir: visible para el dueño, oculto para quien no es owner/admin', async () => {
+    let host = await renderClose('store', { owner: true });
+    expect(host.querySelector('[data-testid="reopen-close"]')).not.toBeNull();
+    TestBed.resetTestingModule();
+    host = await renderClose('store', { owner: false, roles: ['manager'] });
+    expect(host.querySelector('[data-testid="reopen-close"]')).toBeNull();
+  });
+
+  it('Reabrir: rol admin lo ve', async () => {
+    const host = await renderClose('store', { owner: false, roles: ['admin'] });
+    expect(host.querySelector('[data-testid="reopen-close"]')).not.toBeNull();
+  });
+
+  it('Año cerrado: sin botón y con el texto del art. 57', async () => {
+    const host = await renderClose('store', { owner: true }, { close_type: 'annual' });
+    expect(host.querySelector('[data-testid="reopen-close"]')).toBeNull();
+    expect(host.querySelector('[data-testid="year-locked"]')?.textContent).toContain(
+      'Año cerrado: no se puede reabrir (C. Comercio art. 57)',
+    );
+  });
+
+  it('Reabrir: motivo corto muestra el error y no llama al servidor', async () => {
+    await renderClose('store', { owner: true });
+    const component = fixture.componentInstance;
+    component.openReopenModal(closeSession() as never);
+    component.reopenReason.set('muy corto');
+    component.confirmReopen();
+    expect(component.reopenError()).toContain('al menos 20 caracteres');
+    expect(service.reopenCloseSession).not.toHaveBeenCalled();
+  });
+
+  it('Reabrir: motivo válido llama al servidor con el motivo recortado y cierra el modal', async () => {
+    await renderClose('store', { owner: true });
+    service.reopenCloseSession.and.returnValue(of({ success: true, data: {} }) as never);
+    const component = fixture.componentInstance;
+    component.openReopenModal(closeSession() as never);
+    const reason = '  Corrección de una factura mal contabilizada  ';
+    component.reopenReason.set(reason);
+    component.confirmReopen();
+    expect(service.reopenCloseSession).toHaveBeenCalledWith('store', 5, reason.trim());
+    expect(component.reopenModalOpen()).toBeFalse();
+  });
+
+  // --- C2 (Parte C) · exógena solo en Contabilidad ---------------------------
+
+  it('Exógena: sin «Preparar», con vencimiento o texto del calendario DIAN y año en el enlace', () => {
+    setup('store', 'obligations');
+    const component = fixture.componentInstance;
+    const item = {
+      id: 9,
+      type: 'exogenous_report',
+      status: 'pending',
+      period_year: 2026,
+      period_month: null,
+      due_date: null,
+    } as never;
+    expect(component.declarationTypeFor('exogenous_report')).toBeNull();
+    expect(component.canPrepareDeclaration(item)).toBeFalse();
+    expect(component.declarationTypeFor('vat_return')).toBe('vat');
+    expect(component.dueDateLabel(item)).toBe('Consulta el vencimiento en el calendario DIAN');
+    expect(component.exogenousRoute).toBe('/admin/accounting/taxes/exogenous');
+    expect(component.exogenousQueryParams(item)).toEqual({ year: 2026 });
+  });
+
+  it('Exógena en organización con tienda elegida agrega store_id', () => {
+    setup('organization', 'obligations');
+    const component = fixture.componentInstance;
+    component.selectedStoreId.set(7);
+    expect(
+      component.exogenousQueryParams({ period_year: 2026 } as never),
+    ).toEqual({ year: 2026, store_id: 7 });
   });
 });

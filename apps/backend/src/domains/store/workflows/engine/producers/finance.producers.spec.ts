@@ -5,6 +5,7 @@ import { ExpenseFlowService } from '../../../expenses/expense-flow/expense-flow.
 import { PayrollFlowService } from '../../../payroll/payroll-runs/payroll-flow.service';
 import { JournalEntryFlowService } from '../../../accounting/journal-entries/journal-entry-flow.service';
 import { FiscalPeriodsService } from '../../../accounting/fiscal-periods/fiscal-periods.service';
+import { FiscalPeriodLifecycleService } from '../../../accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import { SuppliersService } from '../../../inventory/suppliers/suppliers.service';
 import { AccountsPayableService } from '../../../accounts-payable/accounts-payable.service';
 import { runAsStoreAdmin, transactionOf, noGoverningFlow } from './producers.test-util';
@@ -243,24 +244,51 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
       name: '2026-10',
       end_date: new Date('2026-10-31T00:00:00Z'),
     };
+    // C1 (Parte C): el cierre pasa por el único ciclo de vida
+    // (FiscalPeriodLifecycleService), que emite el evento en su transacción.
     const build = () => {
       const tx = {
-        fiscal_periods: { update: jest.fn().mockResolvedValue(closed) },
+        fiscal_periods: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 6,
+            status: 'open',
+            organization_id: 1,
+            accounting_entity_id: 1,
+          }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          findUniqueOrThrow: jest.fn().mockResolvedValue({
+            ...closed,
+            organization_id: 1,
+            accounting_entity_id: 1,
+          }),
+        },
+        accounting_entries: { count: jest.fn().mockResolvedValue(0) },
+        fiscal_operation_events: { create: jest.fn().mockResolvedValue({}) },
       };
       const prisma = {
         ...noGoverningFlow(),
         $transaction: transactionOf(tx),
         fiscal_periods: {
-          findFirst: jest.fn().mockResolvedValue({ id: 6, status: 'open' }),
+          findFirst: jest.fn().mockResolvedValue({
+            id: 6,
+            status: 'open',
+            end_date: closed.end_date,
+          }),
         },
+        fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
         accounting_entries: { count: jest.fn().mockResolvedValue(0) },
       };
       const scope = {
         resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 1 }),
       };
+      const lifecycle = new FiscalPeriodLifecycleService(prisma as never);
       return {
         tx,
-        service: new FiscalPeriodsService(prisma as never, scope as never),
+        service: new FiscalPeriodsService(
+          prisma as never,
+          scope as never,
+          lifecycle,
+        ),
       };
     };
 

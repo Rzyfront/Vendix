@@ -1,6 +1,9 @@
 import { Component, DestroyRef, inject, computed, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
+
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 import { AccountingService } from '../../services/accounting.service';
 import {
@@ -11,10 +14,11 @@ import {
   selectFiscalPeriods,
   selectFiscalPeriodsLoading,
 } from '../../state/selectors/accounting.selectors';
-import { closeFiscalPeriod } from '../../state/actions/accounting.actions';
+import { closeFiscalPeriod, loadFiscalPeriods } from '../../state/actions/accounting.actions';
 import { FiscalPeriodCreateComponent } from './fiscal-period-create/fiscal-period-create.component';
 import { ClosePreflightModalComponent } from './close-preflight-modal.component';
 import { CloseYearGuideModalComponent } from './close-year-guide-modal.component';
+import { ReopenPeriodModalComponent } from './reopen-period-modal.component';
 import {
   ButtonComponent,
   CardComponent,
@@ -46,7 +50,9 @@ interface PeriodStats {
     FiscalPeriodCreateComponent,
     ClosePreflightModalComponent,
     CloseYearGuideModalComponent,
+    ReopenPeriodModalComponent,
     ButtonComponent,
+    RouterLink,
   ],
   template: `
     <div class="w-full">
@@ -107,6 +113,13 @@ interface PeriodStats {
               Periodos Fiscales ({{ periods().length }})
             </h2>
             <div class="flex items-center gap-2 w-full md:w-auto">
+              <a
+                routerLink="/admin/fiscal/close"
+                class="text-sm text-[var(--color-primary)] underline"
+                data-testid="close-checklist-link"
+              >
+                Ver checklist de cierre en Operación fiscal
+              </a>
               <app-button variant="outline" size="sm" (clicked)="is_guide_open.set(true)">
                 Cómo cerrar el año 2026
               </app-button>
@@ -143,6 +156,14 @@ interface PeriodStats {
         (confirmed)="confirmClose()"
         (openGuide)="is_guide_open.set(true)"
       ></vendix-close-preflight-modal>
+
+      <vendix-reopen-period-modal
+        [(isOpen)]="is_reopen_open"
+        [period]="reopening_period()"
+        [loading]="reopen_loading()"
+        [errorMessage]="reopen_error()"
+        (confirmed)="confirmReopen($event)"
+      ></vendix-reopen-period-modal>
 
       <vendix-close-year-guide-modal
         [(isOpen)]="is_guide_open"
@@ -182,6 +203,18 @@ export class FiscalPeriodsComponent {
   readonly is_create_modal_open = signal(false);
   readonly is_preflight_open = signal(false);
   readonly is_guide_open = signal(false);
+  readonly is_reopen_open = signal(false);
+  readonly reopening_period = signal<FiscalPeriod | null>(null);
+  readonly reopen_loading = signal(false);
+  readonly reopen_error = signal<string | null>(null);
+  private auth = inject(AuthFacade);
+
+  /** C1 (Parte C) — solo owner/admin ven «Reabrir» (el backend lo exige igual). */
+  readonly can_reopen = computed(() => {
+    if (this.auth.isOwner()) return true;
+    const allowed = ['owner', 'admin', 'org_admin'];
+    return (this.auth.userRoles() ?? []).some((r) => allowed.includes(String(r).toLowerCase()));
+  });
   readonly closing_period = signal<FiscalPeriod | null>(null);
   readonly preflight_result = signal<ClosePreflightResult | null>(null);
   readonly preflight_loading = signal(false);
@@ -225,6 +258,14 @@ export class FiscalPeriodsComponent {
       },
       transform: (val: any) => this.getStatusLabel(val),
     },
+    {
+      // C1 (Parte C): un año cerrado es irreversible (C. Comercio art. 57).
+      key: 'year_locked',
+      label: 'Año',
+      align: 'center',
+      priority: 2,
+      transform: (val: any) => (val ? 'Año cerrado' : ''),
+    },
   ];
 
   table_actions: TableAction[] = [
@@ -234,6 +275,14 @@ export class FiscalPeriodsComponent {
       variant: 'secondary',
       action: (row: FiscalPeriod) => this.onClose(row),
       show: (row: FiscalPeriod) => row.status === 'open',
+    },
+    {
+      label: 'Reabrir',
+      icon: 'rotate-ccw',
+      variant: 'secondary',
+      action: (row: FiscalPeriod) => this.onReopen(row),
+      show: (row: FiscalPeriod) =>
+        row.status === 'closed' && !this.isYearLocked(row) && this.can_reopen(),
     },
   ];
 
@@ -250,6 +299,12 @@ export class FiscalPeriodsComponent {
     },
     badgeTransform: (val: any) => this.getStatusLabel(val),
     detailKeys: [
+      {
+        key: 'year_locked',
+        label: 'Año',
+        icon: 'lock',
+        transform: (val: any) => (val ? 'Año cerrado' : '-'),
+      },
       {
         key: 'start_date',
         label: 'Inicio',
@@ -300,6 +355,39 @@ export class FiscalPeriodsComponent {
     if (!period) return;
     this.store.dispatch(closeFiscalPeriod({ id: period.id }));
     this.is_preflight_open.set(false);
+  }
+
+  isYearLocked(period: FiscalPeriod): boolean {
+    return period.year_locked === true;
+  }
+
+  onReopen(period: FiscalPeriod): void {
+    this.reopening_period.set(period);
+    this.reopen_error.set(null);
+    this.is_reopen_open.set(true);
+  }
+
+  confirmReopen(reason: string): void {
+    const period = this.reopening_period();
+    if (!period) return;
+    this.reopen_loading.set(true);
+    this.reopen_error.set(null);
+    this.accounting
+      .reopenFiscalPeriod(period.id, reason)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.reopen_loading.set(false);
+          this.is_reopen_open.set(false);
+          this.store.dispatch(loadFiscalPeriods());
+        },
+        error: (err) => {
+          this.reopen_error.set(
+            err?.error?.message ?? 'No se pudo reabrir el mes.',
+          );
+          this.reopen_loading.set(false);
+        },
+      });
   }
 
   getStatusLabel(status: string): string {

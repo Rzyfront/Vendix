@@ -7,6 +7,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException, ErrorCodes } from '@common/errors';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
 import {
   isStoreViewOfEntity,
@@ -19,7 +20,12 @@ import {
   resolveFiscalPeriodRange,
   type FiscalCloseType,
 } from './fiscal-period.util';
-import { FISCAL_CLOSE_CHECKS } from '../constants/fiscal-close-checks';
+import {
+  FISCAL_CLOSE_CHECKS,
+  withCheckFixLinks,
+  withFixLinkHint,
+} from '../constants/fiscal-close-checks';
+import { FiscalPeriodLifecycleService } from '../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import {
   CreateFiscalCloseSessionDto,
   FiscalCloseQueryDto,
@@ -35,6 +41,8 @@ import {
 } from '../../store/accounting/reports/accounting-reports.service';
 
 export interface FiscalClosePreviewCheck {
+  /** C1 (Parte C): pista de la pantalla donde se arregla el punto. */
+  fix_link_hint?: string;
   check_key: string;
   title: string;
   blocking: boolean;
@@ -120,6 +128,7 @@ export class FiscalCloseService {
     private readonly prisma: GlobalPrismaService,
     private readonly eventEmitter: EventEmitter2,
     private readonly audit: FiscalAuditService,
+    private readonly lifecycle: FiscalPeriodLifecycleService,
   ) {}
 
   async list(contexts: FiscalOperationsContext[], query: FiscalCloseQueryDto) {
@@ -138,7 +147,7 @@ export class FiscalCloseService {
       },
     });
     return sessions.map((session) =>
-      projectCloseSessionForStore(session, contexts),
+      projectCloseSessionForStore(withCheckFixLinks(session), contexts),
     );
   }
 
@@ -162,7 +171,7 @@ export class FiscalCloseService {
     });
 
     if (!session) throw new NotFoundException('Fiscal close session not found');
-    return session;
+    return withCheckFixLinks(session);
   }
 
   async createCloseSession(
@@ -367,13 +376,15 @@ export class FiscalCloseService {
       return {
         session_id: existing.id,
         session_status: String(existing.status),
-        checks: existing.checks.map((check) => ({
-          check_key: check.check_key,
-          title: check.title,
-          blocking: check.blocking,
-          status: String(check.status),
-          result_summary: check.result_summary ?? null,
-        })),
+        checks: existing.checks.map((check) =>
+          withFixLinkHint({
+            check_key: check.check_key,
+            title: check.title,
+            blocking: check.blocking,
+            status: String(check.status),
+            result_summary: check.result_summary ?? null,
+          }),
+        ),
       };
     }
 
@@ -500,24 +511,39 @@ export class FiscalCloseService {
     }
 
     const closed = await this.prisma.$transaction(async (tx) => {
-      if (session.fiscal_period_id) {
-        await tx.fiscal_periods.update({
-          where: { id: session.fiscal_period_id },
-          data: {
-            status: 'closed',
-            closed_by_user_id: RequestContextService.getUserId(),
-            closed_at: new Date(),
-          },
-        });
-      }
-
-      return tx.fiscal_close_sessions.update({
-        where: { id: session.id },
+      // C1 (Parte C): el estado de la sesión se relee DENTRO de la transacción
+      // (update condicional): un segundo cierre en paralelo no pasa.
+      const claimed = await tx.fiscal_close_sessions.updateMany({
+        where: { id: session.id, status: { in: ['approved', 'ready'] } },
         data: {
           status: 'closed',
           closed_by_user_id: RequestContextService.getUserId(),
           closed_at: new Date(),
         },
+      });
+      if (claimed.count === 0) {
+        throw new BadRequestException('Fiscal close must be approved or ready');
+      }
+
+      // El mes se cierra con el MISMO cierre de Contabilidad (un solo cierre,
+      // con el evento `fiscal_period.closed`). Si Contabilidad ya lo cerró, no
+      // hay nada que cerrar de nuevo y la sesión no se queda trabada.
+      if (session.fiscal_period_id) {
+        const period = await tx.fiscal_periods.findUnique({
+          where: { id: session.fiscal_period_id },
+          select: { status: true },
+        });
+        if (period && period.status !== 'closed') {
+          await this.lifecycle.closePeriod(session.fiscal_period_id, {
+            tx,
+            source: 'fiscal_close',
+            storeId: session.store_id,
+          });
+        }
+      }
+
+      return tx.fiscal_close_sessions.findUniqueOrThrow({
+        where: { id: session.id },
       });
     });
 
@@ -551,11 +577,36 @@ export class FiscalCloseService {
       throw new BadRequestException('Only closed sessions can be reopened');
     }
 
+    // C1 (Parte C): un año cerrado es irreversible (C. Comercio art. 57).
+    if (session.close_type === 'annual') {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_PERIOD_YEAR_LOCKED,
+        `El año ${session.period_year} está cerrado y no se puede reabrir (C. Comercio art. 57)`,
+      );
+    }
+
     const reopened = await this.prisma.$transaction(async (tx) => {
-      if (session.fiscal_period_id) {
-        await tx.fiscal_periods.update({
-          where: { id: session.fiscal_period_id },
-          data: { status: 'open', closed_by_user_id: null, closed_at: null },
+      const linkedPeriod = session.fiscal_period_id
+        ? await tx.fiscal_periods.findUnique({
+            where: { id: session.fiscal_period_id },
+            select: { status: true },
+          })
+        : null;
+      if (session.fiscal_period_id && linkedPeriod?.status === 'closed') {
+        await this.lifecycle.reopenPeriod(session.fiscal_period_id, {
+          tx,
+          reason: dto.reason,
+          source: 'fiscal_close',
+          storeId: session.store_id,
+        });
+      } else {
+        // Sin mes cerrado enlazado: misma regla de admin, motivo y año.
+        await this.lifecycle.assertCanReopen({
+          reason: dto.reason,
+          source: 'fiscal_close',
+          accountingEntityId: session.accounting_entity_id,
+          periodEnd: session.period_end,
+          tx,
         });
       }
 
@@ -687,6 +738,7 @@ export class FiscalCloseService {
       organization_id: context.organization_id,
       store_id: context.store_id,
       accounting_entity_id: context.accounting_entity_id,
+      close_type: 'annual',
       period_year,
       period_month: null,
       period_start: period.period_start,
@@ -699,13 +751,15 @@ export class FiscalCloseService {
         status: String(check.status),
         metadata: check.metadata,
       })),
-    ).map((check) => ({
-      check_key: check.check_key,
-      title: check.title,
-      blocking: check.blocking,
-      status: String(check.status),
-      result_summary: storeView ? null : (check.result_summary ?? null),
-    }));
+    ).map((check) =>
+      withFixLinkHint({
+        check_key: check.check_key,
+        title: check.title,
+        blocking: check.blocking,
+        status: String(check.status),
+        result_summary: storeView ? null : (check.result_summary ?? null),
+      }),
+    );
 
     const closedPeriod = existing ? existing.fiscal_period : fiscalPeriod;
     const already_closed = existing?.status === 'closed';
@@ -830,6 +884,7 @@ export class FiscalCloseService {
       overdueAr,
       overdueAp,
       inventoryTrackedProducts,
+      yearMonthsNotClosed,
     ] = await Promise.all([
       this.prisma.fiscal_transmissions.count({
         where: {
@@ -954,6 +1009,20 @@ export class FiscalCloseService {
           },
         },
       }),
+      // C1 (Parte C): solo el cierre anual exige los meses del año cerrados.
+      session.close_type === 'annual'
+        ? this.prisma.fiscal_periods.count({
+            where: {
+              organization_id: session.organization_id,
+              accounting_entity_id: session.accounting_entity_id,
+              start_date: {
+                gte: session.period_start,
+                lte: session.period_end,
+              },
+              status: { not: 'closed' },
+            },
+          })
+        : Promise.resolve(0),
     ]);
 
     const debit = postedLines.reduce(
@@ -1009,9 +1078,17 @@ export class FiscalCloseService {
         passed: overdueAr === 0,
       },
       accounts_payable_reviewed: { count: overdueAp, passed: overdueAp === 0 },
+      year_months_closed: {
+        count: yearMonthsNotClosed,
+        passed: yearMonthsNotClosed === 0,
+      },
     };
 
-    return FISCAL_CLOSE_CHECKS.map((definition) => {
+    const applicableChecks = FISCAL_CLOSE_CHECKS.filter(
+      (definition) =>
+        !definition.annual_only || session.close_type === 'annual',
+    );
+    return applicableChecks.map((definition) => {
       const result = byKey[definition.key] ?? { passed: true };
       const failed = !result.passed;
       return {

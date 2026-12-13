@@ -13,7 +13,7 @@ export interface FiscalChecklistRouteOptions {
 
 /** Returns the route for a checklist `link_hint`, or null when nothing to open. */
 export function fiscalChecklistRoute(
-  linkHint: string,
+  linkHint: string | null | undefined,
   options: FiscalChecklistRouteOptions,
 ): string | null {
   const isStore = options.scope === 'store';
@@ -34,6 +34,20 @@ export function fiscalChecklistRoute(
     // The current UVT is managed inside the withholding module.
     'fiscal/uvt': '/admin/accounting/taxes/withholding',
     'payroll/settings': isStore ? '/admin/payroll/settings' : '/admin/payroll',
+    // C1 (Parte C): `fix_link_hint` de los controles del cierre del mes. Rutas
+    // verificadas contra los routers (store_admin / accounting / invoicing /
+    // payroll / cartera / fiscal-operations); tienda y organización comparten /admin.
+    dian_invoices: '/admin/invoicing/invoices',
+    support_documents: '/admin/invoicing/support-documents',
+    payroll_runs: '/admin/payroll/runs',
+    bank_reconciliations: '/admin/accounting/bank-reconciliation/reconciliations',
+    inventory_valuation: '/admin/accounting/reports/inventory-reconciliation',
+    tax_declarations: '/admin/fiscal/declarations',
+    journal_entries: '/admin/accounting/journal-entries',
+    trial_balance: '/admin/accounting/reports/trial-balance',
+    receivables: '/admin/cartera/receivables',
+    payables: '/admin/cartera/payables',
+    fiscal_periods: '/admin/accounting/fiscal-periods',
   };
-  return map[linkHint] ?? null;
+  return (linkHint ? map[linkHint] : null) ?? null;
 }

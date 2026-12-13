@@ -3,6 +3,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 
+import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { FiscalOperationsComponent } from './fiscal-operations.component';
 import { FiscalOperationsService } from './services/fiscal-operations.service';
 import { CurrencyFormatService } from '../../../shared/pipes/currency/currency.pipe';
@@ -75,6 +76,7 @@ describe('FiscalOperationsComponent — montos en el panel de la organización (
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: FiscalOperationsService, useValue: service },
+        { provide: AuthFacade, useValue: { isOwner: () => true, hasAnyRole: () => false } },
         {
           provide: OrganizationStoresService,
           useValue: { getAllStores: () => of([{ id: 7, name: 'Sede Norte' }]) },

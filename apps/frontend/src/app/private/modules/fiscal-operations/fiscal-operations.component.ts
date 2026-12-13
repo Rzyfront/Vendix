@@ -43,10 +43,13 @@ import type {
   ApiMissingItem,
   ApiSuggestedAction,
 } from '../../../core/utils/parse-api-error';
+import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { fiscalChecklistRoute } from './utils/fiscal-checklist-route.util';
 import { FiscalRequirementsService } from '../../../shared/services/fiscal-requirements.service';
 import { formatDateOnlyUTC } from '../../../shared/utils/date.util';
 import {
   FiscalApiScope,
+  FiscalCloseCheck,
   FiscalCloseSession,
   FiscalEvidence,
   FiscalObligation,
@@ -286,19 +289,39 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                 @if (obligationDetail(focused); as detail) {
                   <p class="mt-0.5 text-xs text-text-secondary">{{ detail }}</p>
                 }
-                <p class="mt-1 text-xs text-text-secondary">
-                  Prepara la declaración de este periodo con las cifras de tus
-                  ventas y compras: el borrador queda listo para revisar.
-                </p>
+                @if (isExogenousObligation(focused)) {
+                  <!-- C2 (Parte C): la exógena se prepara solo en Contabilidad. -->
+                  <p class="mt-1 text-xs text-text-secondary">
+                    El reporte anual a la DIAN se prepara en Contabilidad ›
+                    Retenciones y declaraciones.
+                  </p>
+                } @else {
+                  <p class="mt-1 text-xs text-text-secondary">
+                    Prepara la declaración de este periodo con las cifras de tus
+                    ventas y compras: el borrador queda listo para revisar.
+                  </p>
+                }
                 <div class="mt-2 flex flex-wrap gap-2">
-                  <app-button
-                    variant="primary"
-                    size="sm"
-                    [disabled]="working()"
-                    (clicked)="prepareDeclaration(focused)"
-                  >
-                    Preparar declaración del periodo
-                  </app-button>
+                  @if (isExogenousObligation(focused)) {
+                    @if (fiscalScope !== 'platform') {
+                      <a
+                        class="inline-flex items-center rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-white"
+                        data-testid="exogenous-link"
+                        [routerLink]="exogenousRoute"
+                        [queryParams]="exogenousQueryParams(focused)"
+                        >Ir a Retenciones y declaraciones</a
+                      >
+                    }
+                  } @else if (canPrepareDeclaration(focused)) {
+                    <app-button
+                      variant="primary"
+                      size="sm"
+                      [disabled]="working()"
+                      (clicked)="prepareDeclaration(focused)"
+                    >
+                      Preparar declaración del periodo
+                    </app-button>
+                  }
                   <app-button
                     variant="outline"
                     size="sm"
@@ -357,7 +380,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                   [disabled]="working()"
                   (clicked)="createDraft('vat')"
                 >
-                  IVA
+                  IVA cobrado en ventas
                 </app-button>
                 <app-button
                   variant="outline"
@@ -365,7 +388,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                   [disabled]="working()"
                   (clicked)="createDraft('withholding')"
                 >
-                  Retención
+                  Retención en la fuente
                 </app-button>
                 <app-button
                   variant="outline"
@@ -373,7 +396,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                   [disabled]="working()"
                   (clicked)="createDraft('reteiva')"
                 >
-                  ReteIVA
+                  Retención de IVA
                 </app-button>
                 <app-button
                   variant="outline"
@@ -381,7 +404,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                   [disabled]="working()"
                   (clicked)="createDraft('reteica')"
                 >
-                  ReteICA
+                  Retención de ICA
                 </app-button>
                 <app-button
                   variant="outline"
@@ -389,7 +412,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                   [disabled]="working()"
                   (clicked)="createDraft('ica')"
                 >
-                  ICA
+                  Industria y comercio (ICA)
                 </app-button>
                 <app-button
                   variant="outline"
@@ -397,7 +420,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                   [disabled]="working()"
                   (clicked)="createDraft('inc')"
                 >
-                  INC
+                  Impuesto al consumo (INC)
                 </app-button>
               </div>
             </div>
@@ -589,14 +612,24 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                   >
                     Cerrar
                   </app-button>
+                  @if (isYearLocked(session)) {
+                    <p
+                      class="self-center text-xs font-medium text-text-secondary"
+                      data-testid="year-locked"
+                    >
+                      Año cerrado: no se puede reabrir (C. Comercio art. 57)
+                    </p>
+                  } @else if (canReopen()) {
                   <app-button
                     variant="outline-warning"
                     size="sm"
                     [disabled]="working() || session.status !== 'closed'"
-                    (clicked)="reopenClose(session)"
+                    (clicked)="openReopenModal(session)"
+                    data-testid="reopen-close"
                   >
                     Reabrir
                   </app-button>
+                  }
                 </div>
               </div>
               <div class="mt-4 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
@@ -616,6 +649,14 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                     <p class="mt-2 text-xs text-text-secondary">
                       {{ check.result_summary || check.description }}
                     </p>
+                    @if (checkFixRoute(check); as fixRoute) {
+                      <a
+                        class="mt-1 inline-block text-xs font-semibold text-primary underline underline-offset-2"
+                        data-testid="check-fix-link"
+                        [routerLink]="fixRoute"
+                        >Ir a arreglar</a
+                      >
+                    }
                   </div>
                 } @empty {
                   <div
@@ -853,6 +894,55 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
       </div>
     </app-modal>
 
+    <!-- C1 (Parte C): reabrir el cierre pide un motivo auditado (mín. 20). -->
+    <app-modal
+      [(isOpen)]="reopenModalOpen"
+      title="Reabrir el cierre del mes"
+      size="md"
+      [closeOnBackdrop]="false"
+    >
+      <div class="space-y-3">
+        <label
+          class="block text-sm font-medium text-text-primary"
+          for="fiscal-reopen-reason"
+          >Motivo de la reapertura</label
+        >
+        <textarea
+          id="fiscal-reopen-reason"
+          rows="4"
+          class="block w-full rounded-md border border-border bg-surface p-2 text-sm text-text-primary"
+          data-testid="reopen-reason"
+          [ngModel]="reopenReason()"
+          (ngModelChange)="reopenReason.set($event); reopenError.set(null)"
+        ></textarea>
+        <p class="text-xs text-text-secondary" data-testid="reopen-counter">
+          Mínimo 20 caracteres ({{ reopenReason().trim().length }}/20). Queda
+          registrado en el historial.
+        </p>
+        @if (reopenError(); as msg) {
+          <p class="text-sm text-danger" data-testid="reopen-error">{{ msg }}</p>
+        }
+      </div>
+      <div slot="footer" class="flex justify-end gap-2">
+        <app-button
+          variant="outline"
+          size="sm"
+          [disabled]="working()"
+          (clicked)="reopenModalOpen.set(false)"
+        >
+          Cancelar
+        </app-button>
+        <app-button
+          variant="primary"
+          size="sm"
+          [disabled]="working()"
+          (clicked)="confirmReopen()"
+        >
+          Reabrir
+        </app-button>
+      </div>
+    </app-modal>
+
     <!-- Aprobar un borrador con advertencias: se muestran antes de aprobar
          (TQ4.3 · RQ4.3), identificadas por número y proveedor, sin ids. -->
     <app-modal
@@ -913,6 +1003,7 @@ export class FiscalOperationsComponent {
   private readonly toast = inject(ToastService);
   private readonly currency = inject(CurrencyFormatService);
   private readonly headerActions = inject(FiscalOperationsHeaderActionsService);
+  private readonly authFacade = inject(AuthFacade);
   /** Modal compartido de requisitos fiscales (accedido desde el template). */
   readonly fiscalReq = inject(FiscalRequirementsService);
 
@@ -983,6 +1074,11 @@ export class FiscalOperationsComponent {
   readonly actionModalError = signal<string | null>(null);
   readonly actionFilingNumber = signal('');
   readonly actionReason = signal('');
+  // C1 (Parte C): modal de reapertura con motivo obligatorio.
+  readonly reopenModalOpen = signal(false);
+  readonly reopenReason = signal('');
+  readonly reopenError = signal<string | null>(null);
+  private readonly reopenTarget = signal<FiscalCloseSession | null>(null);
   readonly actionFile = signal<{
     name: string;
     size: number;
@@ -1090,6 +1186,7 @@ export class FiscalOperationsComponent {
   ];
 
   readonly obligationActions: TableAction[] = [
+    { label: 'Ir a Retenciones y declaraciones', icon: 'external-link', variant: 'primary', action: (i) => this.goToExogenous(i), show: (i) => this.fiscalScope !== 'platform' && this.isExogenousObligation(i) },
     { label: 'Preparar declaración', icon: 'file-edit', variant: 'primary', action: (i) => this.prepareDeclaration(i), disabled: () => this.working(), show: (i) => this.canPrepareDeclaration(i) },
     { label: 'En progreso', icon: 'edit-3', variant: 'ghost', action: (i) => this.setObligationStatus(i, 'in_progress'), disabled: () => this.working() },
     { label: 'Lista', icon: 'check-square', variant: 'ghost', action: (i) => this.setObligationStatus(i, 'ready'), disabled: () => this.working() },
@@ -1872,26 +1969,64 @@ export class FiscalOperationsComponent {
       });
   }
 
-  reopenClose(session: FiscalCloseSession): void {
-    const reason =
-      window.prompt(
-        'Razón de reapertura',
-        'Reapertura auditada solicitada por operación fiscal.',
-      ) || '';
-    if (reason.trim().length < 20) return;
+  /** C1 (Parte C): solo owner/admin reabren (el backend lo exige igual). */
+  canReopen(): boolean {
+    return (
+      this.fiscalScope === 'platform' ||
+      this.authFacade.isOwner() ||
+      this.authFacade.hasAnyRole(['owner', 'admin', 'ORG_ADMIN'])
+    );
+  }
+
+  /** Un cierre anual cerrado es irreversible (C. Comercio art. 57). */
+  isYearLocked(session: FiscalCloseSession): boolean {
+    return session.close_type === 'annual' && session.status === 'closed';
+  }
+
+  /** Enlace «Ir a arreglar» de un control no verde; sin enlaces /admin en plataforma. */
+  checkFixRoute(check: FiscalCloseCheck): string | null {
+    if (this.fiscalScope === 'platform') return null;
+    if (['passed', 'overridden', 'skipped'].includes(check.status)) return null;
+    return fiscalChecklistRoute(check.fix_link_hint, {
+      scope: this.fiscalScope === 'organization' ? 'organization' : 'store',
+    });
+  }
+
+  openReopenModal(session: FiscalCloseSession): void {
+    if (this.isYearLocked(session) || !this.canReopen()) return;
+    this.reopenTarget.set(session);
+    this.reopenReason.set('');
+    this.reopenError.set(null);
+    this.reopenModalOpen.set(true);
+  }
+
+  confirmReopen(): void {
+    const session = this.reopenTarget();
+    if (!session) return;
+    const reason = this.reopenReason().trim();
+    if (reason.length < 20) {
+      this.reopenError.set('Escribe un motivo de al menos 20 caracteres.');
+      return;
+    }
 
     this.working.set(true);
     this.service
-      .reopenCloseSession(this.apiScope(), session.id, reason.trim())
+      .reopenCloseSession(this.apiScope(), session.id, reason)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
+          this.reopenModalOpen.set(false);
           this.toast.success('Cierre reabierto');
           this.loadCloseSessions();
           this.loadOverview();
           this.loadHistory();
         },
-        error: (err) => this.presentOrHandle(err, 'No se pudo reabrir el cierre'),
+        error: (err) => {
+          this.reopenError.set(
+            toApiErrorView(err, 'No se pudo reabrir el cierre').message,
+          );
+          this.working.set(false);
+        },
         complete: () => this.working.set(false),
       });
   }
@@ -1990,6 +2125,9 @@ export class FiscalOperationsComponent {
    * official, or the reason there is no date (never a bare dash).
    */
   dueDateLabel(item: FiscalObligation): string {
+    if (!item.due_date && this.isExogenousObligation(item)) {
+      return 'Consulta el vencimiento en el calendario DIAN';
+    }
     if (!item.due_date) {
       return item.due_date_source || 'Fecha por confirmar';
     }
@@ -2066,6 +2204,22 @@ export class FiscalOperationsComponent {
     return this.declarationTypeFor(item.type) !== null;
   }
 
+  readonly exogenousRoute = '/admin/accounting/taxes/exogenous';
+
+  isExogenousObligation(item: FiscalObligation): boolean {
+    return item.type === 'exogenous_report';
+  }
+
+  exogenousQueryParams(item: FiscalObligation): Record<string, number> {
+    return { year: item.period_year, ...this.storeParam() };
+  }
+
+  goToExogenous(item: FiscalObligation): void {
+    void this.router.navigate([this.exogenousRoute], {
+      queryParams: this.exogenousQueryParams(item),
+    });
+  }
+
   prepareDeclaration(item: FiscalObligation): void {
     const declarationType = this.declarationTypeFor(item.type);
     if (!declarationType) return;
@@ -2103,7 +2257,7 @@ export class FiscalOperationsComponent {
       reteiva_return: 'reteiva',
       reteica_return: 'reteica',
       ica_return: 'ica',
-      exogenous_report: 'exogenous',
+      // C2 (Parte C): la exógena se prepara solo en Contabilidad › Retenciones y declaraciones.
       income_tax_precierre: 'income_tax_precierre',
     };
     return map[obligationType] ?? null;

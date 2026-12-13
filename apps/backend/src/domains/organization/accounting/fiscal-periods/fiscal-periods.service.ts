@@ -121,7 +121,18 @@ export class OrgFiscalPeriodsService {
     });
     return this.orgScope.runWithStoreContext(
       scope.store_id ?? (await this.pickPivotStoreId()),
-      () => this.storeFiscalPeriods.close(id),
+      () => this.storeFiscalPeriods.close(id, 'organization'),
+    );
+  }
+
+  /** C1 (Parte C) — reapertura por el mismo ciclo de vida que la tienda. */
+  async reopen(id: number, reason: string, store_id_filter?: number) {
+    const scope = await this.orgScope.resolveEffectiveFiscalScope({
+      store_id_filter,
+    });
+    return this.orgScope.runWithStoreContext(
+      scope.store_id ?? (await this.pickPivotStoreId()),
+      () => this.storeFiscalPeriods.reopen(id, reason, 'organization'),
     );
   }
 

@@ -36,6 +36,31 @@ describe('fiscalChecklistRoute', () => {
     );
   });
 
+  // C1 (Parte C): cada `fix_link_hint` del cierre del mes lleva a su pantalla real.
+  const closeHints: Record<string, string> = {
+    dian_invoices: '/admin/invoicing/invoices',
+    support_documents: '/admin/invoicing/support-documents',
+    payroll_runs: '/admin/payroll/runs',
+    bank_reconciliations: '/admin/accounting/bank-reconciliation/reconciliations',
+    inventory_valuation: '/admin/accounting/reports/inventory-reconciliation',
+    tax_declarations: '/admin/fiscal/declarations',
+    journal_entries: '/admin/accounting/journal-entries',
+    trial_balance: '/admin/accounting/reports/trial-balance',
+    receivables: '/admin/cartera/receivables',
+    payables: '/admin/cartera/payables',
+    fiscal_periods: '/admin/accounting/fiscal-periods',
+  };
+  Object.entries(closeHints).forEach(([hint, route]) => {
+    it(`fix_link_hint «${hint}» va a ${route} en tienda y organización`, () => {
+      expect(fiscalChecklistRoute(hint, { scope: 'store' })).toBe(route);
+      expect(fiscalChecklistRoute(hint, { scope: 'organization' })).toBe(route);
+    });
+  });
+
+  it('sin fix_link_hint no hay destino', () => {
+    expect(fiscalChecklistRoute(undefined, { scope: 'store' })).toBeNull();
+  });
+
   it('un link_hint desconocido no tiene destino', () => {
     expect(fiscalChecklistRoute('desconocido', { scope: 'store' })).toBeNull();
   });

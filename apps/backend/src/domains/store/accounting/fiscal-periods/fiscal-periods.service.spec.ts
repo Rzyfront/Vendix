@@ -41,7 +41,7 @@ describe('FiscalPeriodsService.closePreflight · FQ6', () => {
         message: 'x',
       }),
     };
-    return { prisma, unposted, service: new FiscalPeriodsService(prisma, scope, unposted) };
+    return { prisma, unposted, service: new FiscalPeriodsService(prisma, scope, { isYearLocked: jest.fn().mockResolvedValue(false) } as any, unposted) };
   };
 
   it('drafts block and the other findings are warnings', async () => {
@@ -94,5 +94,82 @@ describe('FiscalPeriodsService.closePreflight · FQ6', () => {
 
     expect(result.can_proceed).toBe(true);
     expect(result.checks.map((c) => c.code)).toEqual(['unposted_documents', 'vat_draft_pending']);
+  });
+});
+
+
+/**
+ * C1 (Parte C) — Contabilidad es una capa delgada sobre el único cierre.
+ */
+describe('FiscalPeriodsService · C1 (cierre y reapertura por el ciclo de vida)', () => {
+  const ctx = {
+    user_id: 9,
+    organization_id: 1,
+    store_id: 2,
+    is_owner: true,
+    is_super_admin: false,
+  };
+  const row = {
+    id: 6,
+    name: 'Octubre 2026',
+    status: 'open',
+    accounting_entity_id: 77,
+    end_date: new Date('2026-10-31T00:00:00.000Z'),
+  };
+
+  const build = (lockedYear = false) => {
+    const prisma: any = {
+      fiscal_periods: {
+        findFirst: jest.fn().mockResolvedValue(row),
+        findMany: jest.fn().mockResolvedValue([
+          row,
+          { ...row, id: 7, end_date: new Date('2025-12-31T00:00:00.000Z') },
+        ]),
+      },
+      fiscal_close_sessions: {
+        findMany: jest.fn().mockResolvedValue([{ period_year: 2025 }]),
+      },
+    };
+    const scope: any = {
+      resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 77 }),
+    };
+    const lifecycle: any = {
+      closePeriod: jest.fn().mockResolvedValue({ id: 6, status: 'closed' }),
+      reopenPeriod: jest.fn().mockResolvedValue({ id: 6, status: 'open' }),
+      isYearLocked: jest.fn().mockResolvedValue(lockedYear),
+    };
+    return { lifecycle, service: new FiscalPeriodsService(prisma, scope, lifecycle) };
+  };
+
+  it('close keeps the signature and delegates to closePeriod (accounting door)', async () => {
+    const { service, lifecycle } = build();
+    const result = await RequestContextService.run(ctx, () => service.close(6));
+    expect(result).toEqual({ id: 6, status: 'closed' });
+    expect(lifecycle.closePeriod).toHaveBeenCalledWith(6, {
+      source: 'accounting',
+      actorUserId: 9,
+    });
+  });
+
+  it('reopen delegates to reopenPeriod with the reason', async () => {
+    const { service, lifecycle } = build();
+    await RequestContextService.run(ctx, () =>
+      service.reopen(6, 'Ajuste de una factura que llegó tarde'),
+    );
+    expect(lifecycle.reopenPeriod).toHaveBeenCalledWith(6, {
+      source: 'accounting',
+      reason: 'Ajuste de una factura que llegó tarde',
+      actorUserId: 9,
+    });
+  });
+
+  it('findAll adds year_locked (additive) from the closed annual sessions', async () => {
+    const { service } = build();
+    const result: any[] = await RequestContextService.run(ctx, () => service.findAll());
+    expect(result.map((p) => [p.id, p.year_locked])).toEqual([
+      [6, false],
+      [7, true],
+    ]);
+    expect(result[0].name).toBe('Octubre 2026');
   });
 });

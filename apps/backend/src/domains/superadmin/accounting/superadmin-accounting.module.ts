@@ -8,6 +8,7 @@ import { ChartOfAccountsService } from './chart-of-accounts/chart-of-accounts.se
 
 import { FiscalPeriodsController } from './fiscal-periods/fiscal-periods.controller';
 import { FiscalPeriodsService } from './fiscal-periods/fiscal-periods.service';
+import { FiscalPeriodLifecycleService } from '../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 
 import { AccountMappingsController } from './account-mappings/account-mappings.controller';
 import { AccountMappingsService } from './account-mappings/account-mappings.service';
@@ -30,6 +31,7 @@ import { ReportsService } from './reports/reports.service';
   providers: [
     ChartOfAccountsService,
     FiscalPeriodsService,
+    FiscalPeriodLifecycleService,
     AccountMappingsService,
     JournalEntriesService,
     ReportsService,
