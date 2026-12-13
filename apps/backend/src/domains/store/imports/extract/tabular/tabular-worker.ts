@@ -1,3 +1,4 @@
+import { setFlagsFromString } from 'node:v8';
 import { Worker } from 'node:worker_threads';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import type { RawTableChunk } from '../../contracts/imports-contract';
@@ -69,6 +70,21 @@ export function threadBytes(view: Uint8Array): Uint8Array<ArrayBuffer> {
   return copy;
 }
 
+/**
+ * `--max-old-space-size` (NODE_OPTIONS in CI and in the production
+ * containers) is a process-wide V8 flag that overrides
+ * `resourceLimits.maxOldGenerationSizeMb` of every new isolate, so the
+ * thread's heap cap silently became the process one (§3.2). V8 reads the flag
+ * only when an isolate is configured: resetting it leaves the main heap as it
+ * is and makes the per-thread cap effective. `execArgv` rejects the flag.
+ */
+let threadHeapCapEnforced = false;
+function enforceThreadHeapCap(): void {
+  if (threadHeapCapEnforced) return;
+  setFlagsFromString('--max-old-space-size=0');
+  threadHeapCapEnforced = true;
+}
+
 let libraryPaths: Record<string, string> | null = null;
 function resolveLibraries(): Record<string, string> {
   libraryPaths ??= {
@@ -123,6 +139,7 @@ export async function* runTabularWorker(
   };
   try {
     const bytes = threadBytes(job.bytes);
+    enforceThreadHeapCap();
     worker = new Worker(TABULAR_WORKER_SOURCE, {
       eval: true,
       transferList: [bytes.buffer],
