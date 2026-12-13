@@ -429,4 +429,24 @@ describe('CustomersImportTargetAdapter — revert', () => {
     );
     expect(users.updateMany).not.toHaveBeenCalled();
   });
+
+  it('a before that only carries an active `state` is not a reactivation: the location stays and nothing is restored', async () => {
+    const { adapter, users } = setup();
+    users.findMany.mockResolvedValue([{ id: 70 }]);
+    const outcome = await inStore(() =>
+      adapter.revert(item({ action: 'updated', before: { state: 'active' }, after_hash: 'x' })),
+    );
+    expect(outcome.status).toBe('skipped');
+    expect(outcome.message).toBe(
+      'La importación agregó una dirección a este cliente existente y no cambió sus datos. La dirección no se quita sola: retírala desde la ficha del cliente si no la necesitas.',
+    );
+    expect(users.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing before the load: the writer never edits an existing customer (the «Departamento» field is not `users.state`)', async () => {
+    const { adapter, users } = setup();
+    const before = await inStore(() => adapter.snapshotBefore([70], ['state', 'phone']));
+    expect(before).toEqual({});
+    expect(users.findMany).not.toHaveBeenCalled();
+  });
 });

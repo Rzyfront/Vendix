@@ -7,7 +7,12 @@ jest.mock('../../../memberships/member-bulk-scanner.service', () => ({
 import { ForbiddenException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
-import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
+import type {
+  BulkImportApplyOptions,
+  BulkImportEntityHandler,
+  BulkImportSessionRecord,
+  BulkPreparedRow,
+} from '../../../bulk-import/bulk-import.types';
 import type {
   ImportStagingRow,
 } from '../../contracts/imports-contract';
@@ -18,7 +23,7 @@ import { MembershipsBulkImportHandler } from '../../../bulk-import/handlers/memb
 import type { MemberBulkScannerService } from '../../../memberships/member-bulk-scanner.service';
 import { BulkColumnMapperService } from '../../../bulk-import/services/bulk-column-mapper.service';
 import {
-  MEMBER_PROFILE_OVERWRITE_CODE,
+  MEMBER_NOTES_NOT_APPLIED_CODE,
   MEMBERSHIP_IMPORT_REVERT_REASON,
   MembershipsImportTargetAdapter,
   membershipCollateralItems,
@@ -83,7 +88,7 @@ function setup() {
     inner,
     prisma as unknown as StorePrismaService,
   );
-  return { adapter, memberships, txMemberships, queryRaw };
+  return { adapter, inner, memberships, txMemberships, queryRaw };
 }
 
 const ctx = {
@@ -214,7 +219,7 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
     expect(v).toMatchObject({ status: 'valid', action: 'create', existing_id: 300, issues: [] });
   });
 
-  it('warns that the medical notes of an existing member are replaced and not restored by the undo', async () => {
+  it('warns that the medical notes of an existing member are not applied (the undo could not restore them)', async () => {
     const { adapter } = setup();
     const out = await inStore(() =>
       adapter.validateRows(
@@ -231,14 +236,51 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
       issues: [
         {
           field: 'notes',
-          code: MEMBER_PROFILE_OVERWRITE_CODE,
+          code: MEMBER_NOTES_NOT_APPLIED_CODE,
           message:
-            'Las notas médicas reemplazan las del socio existente; deshacer la importación no las restaura.',
+            'Las notas médicas no se aplican a un socio que ya existe: deshacer la importación no podría restaurar las anteriores. Edítalas desde su ficha.',
           severity: 'warning',
         },
       ],
     });
     expect(out[1]).toMatchObject({ status: 'valid', issues: [] });
+  });
+});
+
+describe('MembershipsImportTargetAdapter — applyPage (D2: nothing the undo cannot restore)', () => {
+  it('never hands the medical notes of an existing member to the writer; a new member keeps them', async () => {
+    const { adapter, inner } = setup();
+    (inner.applyPage as Mock).mockResolvedValue([]);
+    const existing = {
+      row_number: 1,
+      action: 'update',
+      existing_id: 300,
+      issues: [],
+      data: { existing_customer_id: 300, first_name: 'Ana', medical_notes: 'Asma' },
+    };
+    const fresh = {
+      row_number: 2,
+      action: 'create',
+      issues: [],
+      data: { first_name: 'Luis', medical_notes: 'Rodilla' },
+    };
+    const session = { id: 1 } as unknown as BulkImportSessionRecord;
+    const options = {} as BulkImportApplyOptions;
+
+    await adapter.applyPage(
+      session,
+      [existing, fresh] as unknown as BulkPreparedRow[],
+      options,
+    );
+
+    const [, sent, sentOptions] = (inner.applyPage as Mock).mock.calls[0];
+    expect(sent).toEqual([
+      { ...existing, data: { existing_customer_id: 300, first_name: 'Ana' } },
+      fresh,
+    ]);
+    expect(sentOptions).toBe(options);
+    // The caller's rows are not mutated.
+    expect(existing.data.medical_notes).toBe('Asma');
   });
 });
 

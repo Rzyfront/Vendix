@@ -178,6 +178,49 @@ export interface PartyReactivation {
   after_hash: string;
 }
 
+/**
+ * Agreement of the party targets with the v2 runner (u2-03 · u2-04 · u2-05),
+ * outside `ImportTargetHandler` until the contract takes these steps (u3-04
+ * report, BLOQUEO for u0-03). Per page, inside the same `ctx.tx`:
+ * 1. Rows `validateRows` resolved to «Se reactivará» (`will_reactivate`, or
+ *    `reactivate_inactive = reactivate`) never reach the legacy writer, which
+ *    would create a duplicate: their `existing_id`s go to
+ *    `applyReactivations`, and each returned entry becomes an `updated` item
+ *    with that `before`, `after` and `after_hash`.
+ * 2. The other rows go to `applyPage` (legacy writer, unchanged).
+ * 3. Items the writer created besides the target record
+ *    (`membershipPageCollateralItems` for members: plan, then customer) are
+ *    recorded with the row's `group_key`, the plan before the memberships of
+ *    its page. Their `after`/`after_hash` come from `captureCollateralAfter`
+ *    (plans) or the customers target's `captureAfter` (customers); without
+ *    them the probe fails closed and the undo never archives them.
+ */
+export interface PartyImportRunnerHooks {
+  applyReactivations(
+    ids: number[],
+    ctx: ApplyCtx,
+  ): Promise<Record<number, PartyReactivation>>;
+  captureCollateralAfter(
+    entity: ImportLookupEntity,
+    ids: number[],
+    ctx: ApplyCtx,
+  ): Promise<Record<number, PartyCollateralCapture>>;
+}
+
+/** Whether a registered target follows `PartyImportRunnerHooks`. */
+export function isPartyImportRunnerHooks(
+  handler: unknown,
+): handler is PartyImportRunnerHooks {
+  return (
+    typeof handler === 'object' &&
+    handler !== null &&
+    typeof (handler as Partial<PartyImportRunnerHooks>).applyReactivations ===
+      'function' &&
+    typeof (handler as Partial<PartyImportRunnerHooks>).captureCollateralAfter ===
+      'function'
+  );
+}
+
 type RawClient = {
   $queryRaw<T>(query: Prisma.Sql): Promise<T>;
 };
@@ -233,7 +276,10 @@ export function withTenantFilter<T extends object>(
  * NIT DV is checked against the DIAN modulo 11 before the load, and a created
  * record is only archived when nothing in the organization uses it.
  */
-export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
+export class PartyImportTargetAdapter
+  extends BulkImportTargetAdapter
+  implements PartyImportRunnerHooks
+{
   protected readonly party: PartyImportTargetAdapterConfig;
 
   constructor(

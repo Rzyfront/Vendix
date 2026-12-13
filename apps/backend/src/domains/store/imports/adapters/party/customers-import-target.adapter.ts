@@ -184,6 +184,9 @@ function customerTenantWhere(): Record<string, unknown> {
   return { ...organizationWhere(), ...CUSTOMER_ROLE_WHERE };
 }
 
+/** Inactive `users.state` values a reactivation starts from. */
+const CUSTOMER_INACTIVE_STATES: readonly string[] = ['inactive', 'archived'];
+
 const DOCUMENT_TYPES: ReadonlySet<string> = new Set(DOCUMENT_TYPE_CODES);
 
 /**
@@ -337,7 +340,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
       tenantWhere: customerTenantWhere,
       probe: CUSTOMER_PROBE_DEPENDENTS,
       reactivation: {
-        inactiveStates: ['inactive', 'archived'],
+        inactiveStates: CUSTOMER_INACTIVE_STATES,
         archivedState: 'archived',
         activeState: 'active',
       },
@@ -388,7 +391,9 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
   /**
    * Archived customers of the organization whose document matches a row the
    * base found no customer for (the matching ignores archived ones), by row
-   * id. With several, the newest one.
+   * id. With several, the newest one. `this.prisma.users` is the
+   * organization-filtered delegate of `withScopedUsers` (constructor), so a
+   * customer of another organization with the same document never matches.
    */
   private async archivedByDocument(
     validations: ImportRowValidation[],
@@ -438,6 +443,19 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
       if (match) result.set(rowId, Number(match.id));
     }
     return result;
+  }
+
+  /**
+   * The writer never changes an existing customer's data (it only adds a
+   * location), so nothing is read before the load. It also keeps the
+   * «Departamento» field (`state` key) from reading `users.state`, which only
+   * `applyReactivations` writes into `before`.
+   */
+  override async snapshotBefore(
+    _ids: number[],
+    _fields: string[],
+  ): Promise<Record<number, Record<string, unknown>>> {
+    return {};
   }
 
   /**
@@ -603,7 +621,15 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
   }
 }
 
-/** `before` of an item written by `applyReactivations`. */
+/**
+ * `before` of an item written by `applyReactivations`: an inactive `state`.
+ * `snapshotBefore` reads nothing, so no other `updated` item carries `state`;
+ * an active one is never treated as a reactivation either.
+ */
 function isReactivation(before: Record<string, unknown> | null): boolean {
-  return before !== null && typeof before === 'object' && 'state' in before;
+  return (
+    before !== null &&
+    typeof before === 'object' &&
+    CUSTOMER_INACTIVE_STATES.includes(String(before.state))
+  );
 }

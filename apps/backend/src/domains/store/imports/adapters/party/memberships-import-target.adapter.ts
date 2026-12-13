@@ -2,7 +2,13 @@ import { ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
-import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
+import type {
+  BulkImportApplyOptions,
+  BulkImportApplyRowResult,
+  BulkImportEntityHandler,
+  BulkImportSessionRecord,
+  BulkPreparedRow,
+} from '../../../bulk-import/bulk-import.types';
 import {
   importScopedQueryRaw,
   importScopedSql,
@@ -152,11 +158,12 @@ export function membershipPageCollateralItems(
 }
 
 /**
- * Warning of a row of an existing member with medical notes: the writer
- * replaces the member's profile notes (upsert) and the undo does not restore
- * them (the contract has no item for `membership_profiles`; u3-04 report).
+ * Warning of a row of an existing member with medical notes: the notes are
+ * not applied (`applyPage` drops them). The writer would upsert them over the
+ * member's profile and the undo could not restore the previous ones: the
+ * contract has no item for `membership_profiles` (D2; u3-04 report).
  */
-export const MEMBER_PROFILE_OVERWRITE_CODE = 'member_profile_overwrite';
+export const MEMBER_NOTES_NOT_APPLIED_CODE = 'member_notes_not_applied';
 
 /** Memberships of the request's store (the undo client is unscoped). */
 function storeWhere(): Record<string, unknown> {
@@ -200,10 +207,11 @@ export const MEMBERSHIP_IMPORT_REVERT_REASON = 'Reversión de importación';
  *   member is never touched. A plan the run created is its own
  *   `membership_plans` item, probed and deactivated here (`collaterals`)
  *   when no membership outside the run uses it.
- * - Profile: the writer upserts the medical notes of the member's profile;
- *   for an existing member that replaces the previous notes, which the undo
- *   cannot restore (no contract item for `membership_profiles`): the row
- *   warns `member_profile_overwrite`. A new member's profile hangs from the
+ * - Profile: the writer upserts the medical notes of the member's profile.
+ *   For an existing member that would create or replace a profile the undo
+ *   cannot restore (no contract item for `membership_profiles`, D2), so
+ *   `applyPage` never hands those notes to the writer and the row warns
+ *   `member_notes_not_applied`. A new member's profile hangs from the
  *   customer the undo archives.
  */
 export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
@@ -287,6 +295,30 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
       }));
   }
 
+  /**
+   * Same writer, without the medical notes of rows of an existing member
+   * (`existing_customer_id`): the undo could not restore the profile they
+   * would overwrite (D2). The caller's rows are left untouched.
+   */
+  override applyPage(
+    session: BulkImportSessionRecord,
+    rows: BulkPreparedRow[],
+    options: BulkImportApplyOptions,
+  ): Promise<BulkImportApplyRowResult[]> {
+    return super.applyPage(
+      session,
+      rows.map((row) => {
+        const data = row.data;
+        if (data.existing_customer_id == null || !('medical_notes' in data)) {
+          return row;
+        }
+        const { medical_notes: _dropped, ...kept } = data;
+        return { ...row, data: kept };
+      }),
+      options,
+    );
+  }
+
   override async validateRows(
     rows: ImportStagingRow[],
     scope: ImportValidateScope,
@@ -306,9 +338,9 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
       ) {
         issues.push({
           field: 'notes',
-          code: MEMBER_PROFILE_OVERWRITE_CODE,
+          code: MEMBER_NOTES_NOT_APPLIED_CODE,
           message:
-            'Las notas médicas reemplazan las del socio existente; deshacer la importación no las restaura.',
+            'Las notas médicas no se aplican a un socio que ya existe: deshacer la importación no podría restaurar las anteriores. Edítalas desde su ficha.',
           severity: 'warning',
         });
       }

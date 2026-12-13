@@ -15,6 +15,7 @@ jest.mock('../../../bulk-import/handlers/memberships-bulk-import.handler', () =>
   MembershipsBulkImportHandler: class {},
 }));
 import { PartyImportTargetsRegistrar } from './party-import-targets.registrar';
+import { isPartyImportRunnerHooks } from './party-import-target.adapter';
 
 /**
  * T0.4 · f0-08: al arrancar la app, clientes, proveedores y socios quedan
@@ -51,5 +52,21 @@ describe('PartyImportTargetsRegistrar', () => {
     expect(registry.require('memberships').requiredPermission).toBe(
       'store:memberships:bulk_import',
     );
+  });
+
+  it('the three registered targets expose the runner hooks (reactivation and collateral items)', () => {
+    const registry = new ImportTargetRegistry();
+    new PartyImportTargetsRegistrar(
+      registry,
+      {} as StorePrismaService,
+      handler('customers', 'store:customers:create') as unknown as CustomersBulkImportHandler,
+      handler('suppliers', 'store:inventory:suppliers:create') as unknown as SuppliersBulkImportHandler,
+      handler('memberships', 'store:memberships:bulk_import') as unknown as MembershipsBulkImportHandler,
+    ).onModuleInit();
+
+    for (const key of ['customers', 'suppliers', 'memberships']) {
+      expect(isPartyImportRunnerHooks(registry.require(key))).toBe(true);
+    }
+    expect(isPartyImportRunnerHooks(handler('x', 'y'))).toBe(false);
   });
 });

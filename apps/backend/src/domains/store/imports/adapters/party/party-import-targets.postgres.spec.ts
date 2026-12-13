@@ -680,6 +680,13 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
         const w = await world(h);
         const byUndo = await w.customer({ state: 'archived', document_number: '5550001' });
         const byPerson = await w.customer({ state: 'archived', document_number: '5550002' });
+        // Same person, archived later in another organization (newer id): it
+        // must never hide the reactivation of this organization's customer.
+        const foreign = await w.customer(
+          { state: 'archived', document_number: '5550001' },
+          h.b,
+        );
+        expect(foreign).toBeGreaterThan(byUndo);
         const previousRun = await h.createRun(h.a);
         await w.item(
           {
