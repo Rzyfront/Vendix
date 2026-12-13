@@ -216,7 +216,18 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
               <span class="h-px flex-1 bg-[var(--color-border)]"></span>
             </div>
             @for (message of group.messages; track message.id) {
-              @if (message.channel === 'internal_note') {
+              @if (message.channel === 'internal_note' && message.is_automatic) {
+                <!-- QUI-1218: system line (e.g. «Pago recibido»); the customer never gets it. -->
+                <div class="my-2 flex justify-center" data-testid="system-message">
+                  <div
+                    class="inline-flex max-w-xl items-center gap-2 rounded-full border border-success/25 bg-success/10 px-3 py-1 text-xs font-semibold text-success"
+                  >
+                    <app-icon name="circle-check" [size]="12"></app-icon>
+                    <span class="whitespace-pre-wrap break-words">{{ message.body }}</span>
+                    <span class="font-normal text-[var(--color-text-secondary)]">{{ time(message.created_at) }}</span>
+                  </div>
+                </div>
+              } @else if (message.channel === 'internal_note') {
                 <div class="my-2 flex justify-center">
                   <div
                     class="w-full max-w-xl rounded-2xl border border-dashed border-warning/25 bg-warning/10 px-4 py-3"

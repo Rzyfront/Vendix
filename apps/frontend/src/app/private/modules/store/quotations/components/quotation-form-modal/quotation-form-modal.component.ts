@@ -610,6 +610,11 @@ export class QuotationFormModalComponent implements OnInit {
   readonly quotation = input<Quotation | null>(null);
   readonly initialDestination = input<QuotationDestination>('sale');
   readonly saving = input(false);
+  /**
+   * QUI-1218 · Customer preselected in create mode (quotation from the CRM
+   * inbox). Ignored when editing: the quotation brings its own customer.
+   */
+  readonly initialCustomer = input<{ id: number; first_name?: string | null; last_name?: string | null } | null>(null);
 
   /** Output: emits the DTO when the user clicks save */
   readonly save = output<QuotationFormSaveDto>();
@@ -862,6 +867,11 @@ export class QuotationFormModalComponent implements OnInit {
   ngOnInit(): void {
     if (!this.quotation()) {
       this.form.patchValue({ destination: this.initialDestination() });
+      const preset = this.initialCustomer();
+      if (preset) {
+        this.selectedCustomer.set(preset);
+        this.loadCustomerLocations(preset.id, null);
+      }
     }
     // Populate after Angular has bound the input; reading it in the constructor
     // observes only the input's default and silently opens edit as create.
