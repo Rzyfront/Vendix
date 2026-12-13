@@ -668,8 +668,9 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   // DR advance of tax (1355xx, the `_advance` key) / CR liability with the DIAN
   // (2365/2367/2368, the `_payable` key). The Vendix PUC has no dedicated
   // «Autorretenciones» auxiliary (135518 / 236575), so the defaults use the
-  // existing auxiliary of each type; a concept account (`account_code`) or the
-  // merchant's own mapping refines it.
+  // existing auxiliary of each type. The credit always goes to the
+  // `withholding.self.<type>_payable` mapping (the merchant's own account in
+  // Mapeos), never to the account of a concept.
   'withholding.self.retefuente_payable': {
     code: '236570',
     description: 'Autorretención en la Fuente por Pagar (Otras Retenciones)',
