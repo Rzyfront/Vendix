@@ -59,10 +59,10 @@ Notes (decision, see Log L3): refundable states become `delivered`, `finished` (
 
 | ID | Specs | Route | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| T1 | S1 | inline | pending | |
-| T2 | S2 | delegated (Writer trigger a: parallel with T3, disjoint surfaces: tables, service-sessions, table/station frontend) | pending | |
-| T3 | S3 | inline | pending | |
-| T4 | S4 | inline | pending | |
+| T1 | S1 | inline | done | 17cd199a1a · RED TS2305 → GREEN 24/24 `order-item-row-summary.util.spec.ts` |
+| T2 | S2 | delegated (Writer trigger a: parallel with T3, disjoint surfaces: tables, service-sessions, table/station frontend) | done | 462f175135 · table-sessions.service 128/128, service-sessions.service 290/290, served-line.util 10/10, table-session-page 62/62, session-items-panel 18/18 (writer did not observe RED; parent audit fixed deposit-advance counted as charged at the station) |
+| T3 | S3 | inline | done | 617fdb60ba · policy RED 11 fails → GREEN 241/241; order-flow.service 406/406; order-details item-menu 61/61 |
+| T4 | S4 | inline | done | 617fdb60ba · refund-flow.service 58/58, refund-dish 14/14, refund-lifecycle 28/28, refund-flow.history 15/15, orders.service 277/277, order-actions-parity 31/31, order-refund-availability.util RED → GREEN 12/12 |
 
 Edit surfaces — T2: `apps/backend/src/domains/store/tables/**`, `apps/backend/src/domains/store/service-sessions/**`, frontend `restaurant-ops/tables/**`, `reservations/components/service-stations/**`. T1/T3/T4: `apps/backend/src/domains/store/orders/**`, `apps/backend/src/common/errors/error-codes.ts`, frontend `orders/**`, `shared/components/item-cancellation-modal/**`.
 
@@ -71,3 +71,4 @@ Edit surfaces — T2: `apps/backend/src/domains/store/tables/**`, `apps/backend/
 - L1 (2026-12-13, Rafael, verbatim request): «QUI-1210 · Detalle de la orden: columna por industria y cancelar ítem antes del pago … 1. La columna de estado de los ítems dice «Cocina / Estado» en todas las tiendas. Debe decir «Cocina / Estado» solo si la tienda tiene la industria de restaurantes; si no, «Estado». 2. Regla de cancelar y reembolsar: Mesa y estación solo pueden quitar ítems no enviados ni entregados. Lo enviado o entregado se cancela desde el detalle de la orden, con motivo y eligiendo reabastecer o dar de baja. Lo cobrado solo se reembolsa desde la orden, también si la orden no está entregada (hoy queda sin salida). Todo validado en el servidor, no solo en la pantalla.»
 - L2 Root cause (code): `getOrderItemCancelBlock` refuses any settled payment (an abono included) while `REFUNDABLE_ORDER_STATES = ['delivered','finished']` refuses the refund of a non-delivered order → dead end. Table cancel delegates to the order seam, which allows fired dishes (reuse/waste) — contrary to the 13-dic rule.
 - L3 Decisions taken without Rafael (recorded in REPORTE.md as business decisions to confirm): (a) partial payment → cancel allowed while settled ≤ new total; above it, pay the rest then refund; (b) refund before delivery requires a fully paid order and refunds undelivered lines whole, cancelling them in the same transaction; (c) `draft` stays non-refundable (open table/station accounts are charged through their own flows).
+- L4 (2026-12-13) Verification: all specs above green, one spec per run under heavy-lock. Known failure already on `origin/develop`: `order-details-page.component.spec.ts` › «QUI-650 — Modificar Orden … executeAction('edit-order')» (`this.invoiceLocked is not a function`, the spec mock lacks it; untouched by this change). Engram mirror pending (Engram tools not available in this session).
