@@ -17,7 +17,9 @@ import {
   CrmPerson,
   CrmPipeline,
   CrmStage,
+  CrmTask,
   CrmTasksPage,
+  CrmTimelineItem,
   CustomerCrmProfile,
 } from '../shared/crm.interface';
 import { CrmTagsManagerModalComponent } from '../shared/crm-tags-manager-modal.component';
@@ -87,6 +89,8 @@ describe('CustomerCrmPanelComponent', () => {
   let canManage: boolean;
   let canReadInbox: boolean;
   let emailsResponse: () => ReturnType<CrmService['customerEmails']>;
+  let timelineItems: CrmTimelineItem[];
+  let pendingTasks: CrmTask[];
 
   const host = () => fixture.nativeElement as HTMLElement;
   const text = () => host().textContent ?? '';
@@ -123,10 +127,14 @@ describe('CustomerCrmPanelComponent', () => {
     crm.notes.and.returnValue(of([]));
     crm.tags.and.returnValue(of([]));
     crm.customerSegments.and.returnValue(of({ customer_id: 5, tags: [], segments: [] }));
-    crm.tasks.and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 0 } as unknown as CrmTasksPage));
+    crm.tasks.and.returnValue(
+      of({ data: pendingTasks, total: pendingTasks.length, page: 1, totalPages: 1 } as unknown as CrmTasksPage),
+    );
     crm.pipelines.and.returnValue(of(PIPELINES));
     crm.board.and.callFake((query) => of(emptyBoard(query.pipeline_id ?? 0)));
-    crm.timeline.and.returnValue(of({ data: [], meta: { has_more: false, next_before: null } }));
+    crm.timeline.and.returnValue(
+      of({ data: timelineItems, meta: { has_more: false, next_before: null } }),
+    );
     crm.customerEmails.and.returnValue(emailsResponse());
 
     await TestBed.configureTestingModule({
@@ -180,6 +188,8 @@ describe('CustomerCrmPanelComponent', () => {
     canManage = true;
     canReadInbox = false;
     emailsResponse = () => of({ data: [], total: 0 });
+    timelineItems = [];
+    pendingTasks = [];
   });
 
   describe('Tablero: nueva oportunidad', () => {
@@ -395,6 +405,87 @@ describe('CustomerCrmPanelComponent', () => {
 
       expect(section()).toBeUndefined();
       expect(crm.customerEmails).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1221 · completed task with its outcome and the follow-up', () => {
+    const ana: CrmPerson = { id: 7, first_name: 'Ana', last_name: null };
+    const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+    it('the activity shows the completed task with its outcome and the follow-up that came from it', async () => {
+      timelineItems = [
+        {
+          type: 'task',
+          at: '2026-10-31T09:00:01Z',
+          title: 'Enviar cotización',
+          summary: 'Viene de «Primera llamada»',
+          status: 'pending',
+          amount: null,
+          currency: null,
+          ref: { kind: 'task', id: 63 },
+          actor: ana,
+          event: 'created',
+          previous_task: { id: 62, title: 'Primera llamada' },
+        },
+        {
+          type: 'task',
+          at: '2026-10-31T09:00:00Z',
+          title: 'Tarea completada: Primera llamada',
+          summary: 'Resultado: Le interesa el plan anual',
+          status: 'done',
+          amount: null,
+          currency: null,
+          ref: { kind: 'task', id: 62 },
+          actor: ana,
+          event: 'completed',
+          outcome_note: 'Le interesa el plan anual',
+        },
+        {
+          type: 'message',
+          at: '2026-10-30T12:00:00Z',
+          title: 'Mensaje recibido por whatsapp',
+          summary: 'Hola, ¿me envían el plan?',
+          status: 'received',
+          amount: null,
+          currency: null,
+          ref: { kind: 'message', id: 7 },
+          actor: null,
+        },
+      ];
+      await render();
+      const content = text();
+      const order = [
+        'Enviar cotización',
+        'Viene de «Primera llamada»',
+        'Tarea completada: Primera llamada',
+        'Resultado: Le interesa el plan anual',
+        'Mensaje recibido por whatsapp',
+      ].map((fragment) => content.indexOf(fragment));
+      expect(order.every((index) => index >= 0)).toBeTrue();
+      expect([...order].sort((a, b) => a - b)).toEqual(order);
+    });
+
+    it('a pending follow-up says which task it came from', async () => {
+      pendingTasks = [
+        {
+          id: 63,
+          title: 'Enviar cotización',
+          description: null,
+          status: 'pending',
+          due_at: null,
+          is_overdue: false,
+          completed_at: null,
+          customer: CARLA,
+          assigned_user: ana,
+          created_by: ana,
+          opportunity: null,
+          previous_task: { id: 62, title: 'Primera llamada', status: 'done' },
+          conversation_id: null,
+          created_at: '2026-10-31T09:00:01Z',
+        },
+      ];
+      await render();
+      expect(text()).toContain('Viene de «Primera llamada»');
     });
   });
 });

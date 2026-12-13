@@ -343,6 +343,12 @@ const EMAIL_STATUS_CHIP =
                           @if (isSupporter(task)) {
                             <app-badge variant="info" size="xs">Apoyo</app-badge>
                           }
+                          @if (task.previous_task; as previous) {
+                            <span class="inline-flex items-center gap-1">
+                              <app-icon name="git-branch" [size]="12"></app-icon>
+                              Viene de «{{ previous.title }}»
+                            </span>
+                          }
                           @if (task.is_overdue) {
                             <app-badge variant="error" size="xs">Vencida</app-badge>
                           }

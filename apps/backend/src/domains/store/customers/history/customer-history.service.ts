@@ -513,9 +513,8 @@ export class CustomerHistoryService {
                 type: 'task' as const,
                 at: row.completed_at as Date,
                 title: `Tarea completada: ${row.title}`,
-                summary: row.outcome_note
-                  ? `Resultado: ${row.outcome_note.slice(0, TIMELINE_SUMMARY_LENGTH)}`
-                  : null,
+                // Shown whole, like a note: it is what the seller wrote.
+                summary: row.outcome_note ? `Resultado: ${row.outcome_note}` : null,
                 status: 'done',
                 amount: null,
                 currency: null,
