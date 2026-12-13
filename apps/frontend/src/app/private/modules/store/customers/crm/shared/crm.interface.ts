@@ -14,7 +14,8 @@ export type CrmCustomerSource =
   | 'landing'
   | 'import'
   | 'manual'
-  | 'referral';
+  | 'referral'
+  | 'meta_ad';
 
 export interface CrmTag {
   id: number;
@@ -83,6 +84,15 @@ export interface CrmRfm {
   description: string | null;
 }
 
+export interface CrmAdOrigin {
+  ad_id: number;
+  source_id: string;
+  headline: string | null;
+  source_url: string | null;
+  campaign_name: string | null;
+  at: string | null;
+}
+
 export interface CustomerCrmProfile {
   customer: CrmPerson | null;
   owner: CrmPerson | null;
@@ -100,6 +110,7 @@ export interface CustomerCrmProfile {
   overdue_tasks: number;
   open_opportunities: { count: number; amount: string };
   rfm: CrmRfm;
+  ad_origin?: CrmAdOrigin | null;
 }
 
 export interface UpdateCustomerCrmProfile {

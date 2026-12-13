@@ -39,6 +39,16 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Cuentas contables de raíz (PR #1836: 20270310090100, 20270310090200,
+  // 20270312090000, 20270312100000 y 20270312110000) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, Mapeos,
+  // categorías de productos, gastos y activos fijos y los conceptos de
+  // retención dan 500, y cada asiento automático falla al leer su mapeo.
+  'accounting_account_mappings.origin',
+  'categories.account_code',
+  'expense_categories.account_code',
+  'fixed_asset_categories.asset_account_code',
+  'withholding_concepts.account_origin',
   // --- Fuente del alta (OPS-37, 20270310090000) ---
   // Prisma nombra todas las columnas en cada SELECT de organizations: sin la
   // migración, el login, el registro y casi todo el panel dan 500.
@@ -230,6 +240,17 @@ const REQUIRED_COLUMNS = [
   'stock_transfer_items.quantity_dispatched',
   'stock_transfer_items.quantity_lost',
   'stock_transfer_items.batch_id',
+  // --- CRM: origen por anuncio de Meta (20270317090000, QUI-1216) ---
+  // Toda lectura de crm_conversations (buzón, webhook entrante) y de
+  // store_users (clientes, segmentos) trae estas columnas: sin la migración el
+  // buzón, el webhook de WhatsApp y la ficha del cliente darían 500.
+  'crm_conversations.ad_id',
+  'crm_conversations.ad_referred_at',
+  'store_users.crm_ad_id',
+  'store_users.crm_ad_at',
+  'crm_ad_chats.first_chat_at',
+  'crm_ads.investment_amount',
+  'crm_ad_campaigns.investment_amount',
   // --- CRM: grupo y descripción de etiquetas (20261218090000) ---
   // Prisma nombra todas las columnas del modelo en cada SELECT: sin la
   // migración, el gestor de etiquetas y el selector del cliente darían 500, y

@@ -11,7 +11,6 @@ import { seedLegalDocuments } from './seeds/legal-documents.seed';
 import { seedUsers } from './seeds/users.seed';
 import { seedProductsAndCategories } from './seeds/products-categories.seed';
 import { seedDefaultPucForAllOrgs } from './seeds/default-puc.seed';
-import { seedDefaultAccountMappings } from './seeds/default-account-mappings.seed';
 import { seedDomains } from './seeds/domains.seed';
 import { seedAddresses } from './seeds/addresses.seed';
 import { seedInventoryLocations } from './seeds/inventory-locations.seed';
@@ -114,11 +113,6 @@ const seedModules = [
     name: 'Default PUC Chart of Accounts',
     fn: seedDefaultPucForAllOrgs,
     description: 'Colombian PUC chart of accounts for all organizations',
-  },
-  {
-    name: 'Default Account Mappings',
-    fn: seedDefaultAccountMappings,
-    description: 'Default PUC account mappings for organizations',
   },
   {
     name: 'Domains',
@@ -301,7 +295,6 @@ export * from './seeds/legal-documents.seed';
 export * from './seeds/users.seed';
 export * from './seeds/products-categories.seed';
 export * from './seeds/default-puc.seed';
-export * from './seeds/default-account-mappings.seed';
 export * from './seeds/domains.seed';
 export * from './seeds/addresses.seed';
 export * from './seeds/inventory-locations.seed';

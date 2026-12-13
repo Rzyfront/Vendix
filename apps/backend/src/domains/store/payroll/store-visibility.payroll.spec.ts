@@ -127,6 +127,7 @@ describe('Nómina y retenciones de tienda por tienda (F1 T1.3)', () => {
         scope(s),
         {} as any,
         {} as any,
+        {} as any,
       );
       return { prisma, service };
     };

@@ -46,6 +46,13 @@ export interface CrmLastMessagePreview {
   created_at: string;
 }
 
+export interface CrmAdRef {
+  id: number;
+  source_id: string;
+  headline: string | null;
+  source_url: string | null;
+}
+
 export interface CrmConversation {
   id: number;
   channel: CrmChannel;
@@ -62,6 +69,9 @@ export interface CrmConversation {
   created_at: string;
   window_open: boolean;
   window_expires_at: string | null;
+  /** Meta ad that opened the conversation (Click to WhatsApp), if any. */
+  ad?: CrmAdRef | null;
+  ad_referred_at?: string | null;
   /** Only on list rows. */
   last_message_preview?: CrmLastMessagePreview | null;
 }
@@ -340,4 +350,54 @@ export interface CrmInboxEvent {
   message_id?: number;
   status?: string;
   direction?: CrmMessageDirection;
+}
+
+// ---- QUI-1218 · Composer: quick replies, payment link and quotation ----
+
+export interface CrmQuickReply {
+  id: number;
+  title: string;
+  /** Stored without the leading `/`, lowercase. */
+  shortcut: string;
+  body: string;
+  category: string | null;
+  is_active: boolean;
+}
+
+export interface CrmQuickReplyInput {
+  title: string;
+  shortcut: string;
+  body: string;
+  category: string | null;
+  is_active: boolean;
+}
+
+export interface CrmPayableOrder {
+  id: number;
+  order_number: string;
+  grand_total: number;
+  remaining_balance: number;
+  currency: string | null;
+  created_at: string;
+}
+
+export interface CrmPaymentLinkRequest {
+  amount?: number;
+  order_id?: number;
+  description?: string;
+  client_request_id: string;
+}
+
+export interface CrmPaymentLinkResult {
+  /** Null only for a retry whose original request is no longer readable. */
+  payment_request_id: number | null;
+  url: string | null;
+  message: CrmMessage;
+}
+
+export interface CrmQuotationShareResult {
+  quotation_id: number;
+  /** False when the summary went out but the quotation stayed in draft. */
+  quotation_sent?: boolean;
+  message: CrmMessage;
 }

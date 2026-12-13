@@ -11,7 +11,7 @@ describe('AutoEntryService · depósito de reserva hotelera (H3.5)', () => {
 
   const build = () => {
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) =>
+      resolveForPosting: jest.fn(async (_o: number, key: string) =>
         CODES[key] ? { account_code: CODES[key], source: 'default' } : null,
       ),
     };

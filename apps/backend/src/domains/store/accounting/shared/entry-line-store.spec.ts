@@ -67,7 +67,7 @@ describe('AutoEntryService.postAutoEntry · store of each line (F9-R5)', () => {
   const buildPoster = () => {
     const service = new AutoEntryService(
       { withoutScope: jest.fn() } as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       { resolveAccountingEntityForFiscal: jest.fn() } as any,
       {
         isAreaEnabled: jest.fn().mockResolvedValue(true),

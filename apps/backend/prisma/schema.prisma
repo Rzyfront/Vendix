@@ -402,6 +402,11 @@ model store_users {
   /// Null = the store's CRM default template.
   crm_data_template_id Int?
   crm_data_template    data_collection_templates? @relation("store_users_crm_data_template", fields: [crm_data_template_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  /// QUI-1216: primer anuncio de Meta por el que llegó el cliente (solo se
+  /// escribe si el cliente no tenía origen; `crm_source` pasa a `meta_ad`).
+  crm_ad_id            Int?
+  crm_ad_at            DateTime?                  @db.Timestamp(6)
+  crm_ad               crm_ads?                   @relation("store_users_crm_ad", fields: [crm_ad_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@unique([store_id, user_id])
   @@index([price_tier_id])
@@ -1401,6 +1406,10 @@ model stores {
   user_reminders        user_reminders[]
   crm_campaigns         crm_campaigns[]
   crm_message_templates crm_message_templates[]
+  crm_quick_replies     crm_quick_replies[]
+  crm_ad_campaigns                       crm_ad_campaigns[]
+  crm_ads                                crm_ads[]
+  crm_ad_chats                           crm_ad_chats[]
 
   @@unique([organization_id, slug])
   @@index([onboarding])
@@ -1687,6 +1696,8 @@ model categories {
   image_url            String?
   is_featured          Boolean                @default(false)
   state                category_state_enum    @default(active)
+  /// Cuenta de ingreso propia (auxiliar 41/42, sin 4175) para la venta de sus productos (factura, POS, crédito, separé y devolución); cascada variante > producto > categoría activa > mapeo.
+  account_code         String?                @db.VarChar(20)
   stores               stores?                @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   product_categories   product_categories[]
   promotion_categories promotion_categories[]
@@ -4745,6 +4756,8 @@ model expense_categories {
   name            String    @db.VarChar(100)
   description     String?   @db.VarChar(255)
   color           String?   @db.VarChar(7) // Hex color code
+  /// Cuenta contable propia (auxiliar clase 5/6/7) para los asientos de gastos de esta categoría; null = mapeo por defecto.
+  account_code    String?   @db.VarChar(20)
   is_active       Boolean   @default(true)
   created_at      DateTime? @default(now()) @db.Timestamp(6)
   updated_at      DateTime? @default(now()) @db.Timestamp(6)
@@ -9729,6 +9742,9 @@ model accounting_account_mappings {
   mapping_key          String    @db.VarChar(100)
   account_id           Int
   is_active            Boolean   @default(true)
+  /// 'user' = chosen by the merchant in Mapeos (respected in meaning);
+  /// 'system' = system code (seed, wizard proposal) validated by meaning.
+  origin               String    @default("user") @db.VarChar(10)
   created_at           DateTime? @default(now()) @db.Timestamp(6)
   updated_at           DateTime? @default(now()) @db.Timestamp(6)
 
@@ -11975,6 +11991,8 @@ model fixed_asset_categories {
   default_salvage_percentage  Decimal                  @default(0) @db.Decimal(5, 2)
   depreciation_account_code   String?                  @db.VarChar(20)
   expense_account_code        String?                  @db.VarChar(20)
+  /// S12: asset cost account (auxiliary 15xx, not 1592/1597) credited on disposal; null = mapping.
+  asset_account_code          String?                  @db.VarChar(20)
   is_active                   Boolean                  @default(true)
   created_at                  DateTime?                @default(now()) @db.Timestamp(6)
   updated_at                  DateTime?                @default(now()) @db.Timestamp(6)
@@ -12350,6 +12368,9 @@ model withholding_concepts {
   supplier_type_filter withholding_supplier_type_enum @default(any)
   withholding_type     withholding_type_enum          @default(retefuente)
   account_code         String?                        @db.VarChar(20)
+  /// r7 H4: 'system' when the system gave the account (validated by meaning
+  /// when posting), 'user' when the merchant chose it (respected).
+  account_origin       String                         @default("user") @db.VarChar(10)
   is_active            Boolean                        @default(true)
   created_at           DateTime?                      @default(now()) @db.Timestamp(6)
   updated_at           DateTime?                      @default(now()) @db.Timestamp(6)
@@ -17610,10 +17631,16 @@ model crm_conversations {
   closed_at         DateTime?                    @db.Timestamp(6)
   created_at        DateTime                     @default(now()) @db.Timestamp(6)
   updated_at        DateTime                     @default(now()) @updatedAt @db.Timestamp(6)
+  /// QUI-1216: último anuncio de Meta («Click to WhatsApp») que abrió esta
+  /// conversación y cuándo. Nulo si nunca llegó por un anuncio.
+  ad_id             Int?
+  ad_referred_at    DateTime?                    @db.Timestamp(6)
 
   store          stores           @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   customer       users?           @relation("crm_conversations_customer", fields: [customer_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   social_channel social_channels? @relation(fields: [social_channel_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  ad             crm_ads?         @relation("crm_conversations_ad", fields: [ad_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  ad_chats       crm_ad_chats[]
   assigned_user  users?           @relation("crm_conversations_assigned", fields: [assigned_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   messages       crm_messages[]
   tasks          crm_tasks[]
@@ -18157,6 +18184,95 @@ model crm_message_templates {
 
   @@unique([social_channel_id, name, language])
   @@index([store_id, status])
+}
+
+/// QUI-1218: saved answers of the CRM inbox. Typing «/» in the composer lists
+/// them; `body` may carry `{{cliente}}`, `{{tienda}}` and `{{ultimo_pedido}}`.
+model crm_quick_replies {
+  id         Int      @id @default(autoincrement())
+  store_id   Int
+  title      String   @db.VarChar(80)
+  /// Lowercase, no spaces; unique per store («/envio»).
+  shortcut   String   @db.VarChar(40)
+  body       String   @db.Text
+  category   String?  @db.VarChar(60)
+  is_active  Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamp(6)
+  updated_at DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, shortcut])
+  @@index([store_id, is_active])
+}
+
+/// QUI-1216: campaña-etiqueta que el dueño asigna a mano a uno o varios
+/// anuncios para agruparlos en el reporte (Meta no envía la campaña en el
+/// `referral` del webhook). `investment_amount` es la inversión manual total.
+model crm_ad_campaigns {
+  id                Int      @id @default(autoincrement())
+  store_id          Int
+  name              String   @db.VarChar(120)
+  investment_amount Decimal? @db.Decimal(14, 2)
+  created_at        DateTime @default(now()) @db.Timestamp(6)
+  updated_at        DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  ads   crm_ads[]
+
+  @@unique([store_id, name])
+}
+
+/// QUI-1216: anuncio de Meta visto en el `referral` de un mensaje entrante de
+/// WhatsApp. `source_id` es el id del anuncio en Meta, único por tienda.
+model crm_ads {
+  id                Int      @id @default(autoincrement())
+  store_id          Int
+  source_id         String   @db.VarChar(120)
+  source_type       String   @db.VarChar(20)
+  headline          String?  @db.VarChar(300)
+  body              String?  @db.Text
+  source_url        String?  @db.VarChar(1000)
+  campaign_id       Int?
+  investment_amount Decimal? @db.Decimal(14, 2)
+  first_seen_at     DateTime @db.Timestamp(6)
+  last_seen_at      DateTime @db.Timestamp(6)
+  created_at        DateTime @default(now()) @db.Timestamp(6)
+  updated_at        DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store         stores              @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  campaign      crm_ad_campaigns?   @relation(fields: [campaign_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  chats         crm_ad_chats[]
+  conversations crm_conversations[] @relation("crm_conversations_ad")
+  customers     store_users[]       @relation("store_users_crm_ad")
+
+  @@unique([store_id, source_id])
+  @@index([campaign_id])
+}
+
+/// QUI-1216: primer chat de una conversación por un anuncio (unidad de
+/// atribución del reporte). Uno por (anuncio, conversación): los reintentos del
+/// webhook y los clics repetidos al mismo anuncio no suman chats.
+/// `new_contact`: el mensaje abrió la conversación y ningún cliente de la
+/// tienda tenía ese teléfono.
+model crm_ad_chats {
+  id                  Int      @id @default(autoincrement())
+  store_id            Int
+  ad_id               Int
+  conversation_id     Int
+  provider_message_id String   @db.VarChar(255)
+  ctwa_clid           String?  @db.VarChar(255)
+  new_contact         Boolean  @default(false)
+  first_chat_at       DateTime @db.Timestamp(6)
+  created_at          DateTime @default(now()) @db.Timestamp(6)
+
+  store        stores            @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  ad           crm_ads           @relation(fields: [ad_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  conversation crm_conversations @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([ad_id, conversation_id])
+  @@index([store_id, first_chat_at])
+  @@index([conversation_id])
 }
 
 /// QUI-1199 D9: version history of the templates of a store, one table for

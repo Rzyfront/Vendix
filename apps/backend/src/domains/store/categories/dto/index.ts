@@ -58,6 +58,17 @@ export class CreateCategoryDto {
   @IsOptional()
   image_url?: string;
 
+  @ApiPropertyOptional({
+    example: '413510',
+    description:
+      'Cuenta contable de ingreso propia de la categoría (subcuenta clase 4). Vacía o null: el ingreso usa el mapeo por defecto. Un producto o variante con cuenta propia manda sobre la categoría.',
+    nullable: true,
+  })
+  @IsString()
+  @IsOptional()
+  @MaxLength(20)
+  account_code?: string | null;
+
   // store_id se infiere automáticamente del contexto del token
   // @IsInt()
   // @IsOptional()

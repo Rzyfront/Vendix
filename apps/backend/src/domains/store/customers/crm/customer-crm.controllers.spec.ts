@@ -7,6 +7,7 @@ import { CrmSegmentsController } from './segments/crm-segments.controller';
 import { CrmMembershipsController } from './segments/crm-memberships.controller';
 import { CrmCampaignsController } from './campaigns/crm-campaigns.controller';
 import { CrmUnsubscribeController } from './campaigns/crm-unsubscribe.controller';
+import { CrmAdsController } from './ads/crm-ads.controller';
 import { IS_PUBLIC_KEY } from '../../../../common/decorators/public.decorator';
 
 /**
@@ -80,6 +81,18 @@ describe('CRM 360, tareas y pipeline · permisos', () => {
         ),
       ).toBeUndefined();
     }
+  });
+
+  it.each([
+    ['report', ['store:analytics:read', 'store:crm_campaigns:send']],
+    ['list', ['store:customers:read', 'store:crm_segments:manage', 'store:analytics:read', 'store:crm_campaigns:send']],
+    ['campaigns', ['store:customers:read', 'store:crm_segments:manage', 'store:analytics:read', 'store:crm_campaigns:send']],
+    ['update', ['store:crm_campaigns:send']],
+    ['createCampaign', ['store:crm_campaigns:send']],
+    ['updateCampaign', ['store:crm_campaigns:send']],
+    ['deleteCampaign', ['store:crm_campaigns:send']],
+  ] as const)('QUI-1216 · CrmAdsController.%s exige alguno de %p', (handler, permissions) => {
+    expect(permissionsOf(CrmAdsController, handler)).toEqual(permissions);
   });
 
   it('the unsubscribe link is the only public CRM route', () => {

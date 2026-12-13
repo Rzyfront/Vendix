@@ -46,6 +46,6 @@ interface MultiSelectorOption {
 ## Importante
 
 - Implementa `ControlValueAccessor` para integracion con Reactive Forms
-- El dropdown se cierra automaticamente al hacer clic fuera
+- El dropdown se cierra automáticamente al hacer clic fuera
 - Incluye input de busqueda con filtro en tiempo real
 - Las chips muestran las opciones seleccionadas y permiten eliminarlas individualmente

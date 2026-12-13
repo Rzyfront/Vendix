@@ -20,6 +20,8 @@ import { environment } from '../../../../../../../environments/environment';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { AppType } from '../../../../../../core/models/environment.enum';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 
 import { AccountMapping } from '../../interfaces/accounting.interface';
 import {
@@ -46,11 +48,17 @@ import {
 import {
   MappingCriteria,
   MappingRowState,
+  followsLineText,
   hasMappingCriteria,
   mappingMatches,
-  mappingProblemLabel,
+  countsAsProblem,
+  mappingPlanName,
   mappingRowState,
+  mappingRowTone,
+  mappingStatusLine,
+  MappingStatusLine,
   readSessionFilters,
+  UNSAVED_MAPPING_LINE,
   writeSessionFilters,
 } from '../shared/accounting-finder';
 import { MappingFinderBarComponent } from '../shared/mapping-finder-bar.component';
@@ -86,7 +94,11 @@ interface MappingKeyCatalogEntry {
   default_code: string;
   /** Raw account description from the backend default mappings. */
   description: string;
+  /** PUC classes an account of this key may belong to (empty = any). */
+  allowed_prefixes?: string[];
 }
+
+const NO_PREFIXES: readonly string[] = [];
 
 const GROUP_FLOW_MAP: Record<string, string> = {
   invoicing: 'invoicing',
@@ -132,6 +144,16 @@ export class AccountMappingsComponent {
   private toast = inject(ToastService);
   private tenantFacade = inject(TenantFacade);
   private planPaywall = inject(PlanPaywallService);
+  private dialog = inject(DialogService);
+  private authFacade = inject(AuthFacade);
+
+  /**
+   * H9 — con `fiscal_scope=ORGANIZATION` guardar o volver al sistema escribe
+   * las filas de la organización: la tienda solo las ve (igual que el asistente).
+   */
+  readonly readOnlyOrganization = computed(
+    () => this.authFacade.fiscalScope() === 'ORGANIZATION',
+  );
   // State signals
   readonly loading = toSignal(this.store.select(selectAccountMappingsLoading), {
     initialValue: false,
@@ -141,10 +163,14 @@ export class AccountMappingsComponent {
   // <option>s inside every one of the ~230 mapping rows.
 
   // Local state
+  /** r8 H16: «Cambio sin guardar» shows a clock, not a check (not resolved yet). */
+  readonly unsavedLine = UNSAVED_MAPPING_LINE;
   /** `mapping_key` → short account label, from the backend key catalog. */
   readonly mapping_labels = signal<Record<string, string>>({});
   /** `mapping_key` → full concept label («Factura validada · Ingresos»). */
   readonly concept_labels = signal<Record<string, string>>({});
+  /** `mapping_key` → PUC classes the picker offers (accounting type of the key). */
+  readonly key_prefixes = signal<Record<string, readonly string[]>>({});
   readonly all_mappings = signal<AccountMapping[]>([]);
   readonly criteria = signal<MappingCriteria>(
     readSessionFilters<MappingCriteria>(CRITERIA_MEMORY_KEY, {}),
@@ -174,16 +200,12 @@ export class AccountMappingsComponent {
     for (const mapping of this.listed_mappings()) {
       const group = by_group.get(mappingGroupFor(mapping.mapping_key)!.key)!;
       group.total++;
-      if (this.rowState(mapping) !== 'ok') group.problems++;
-      const matches = mappingMatches(
-        { ...mapping, account_status: this.effectiveStatus(mapping) },
-        criteria,
-        {
-          concept: this.getConceptLabel(mapping.mapping_key),
-          group_label: group.label,
-          group_key: group.key,
-        },
-      );
+      if (countsAsProblem(mapping) && this.rowState(mapping) !== 'ok') group.problems++;
+      const matches = mappingMatches(mapping, criteria, {
+        concept: this.getConceptLabel(mapping.mapping_key),
+        group_label: group.label,
+        group_key: group.key,
+      });
       if (matches) group.mappings.push(mapping);
     }
     return [...by_group.values()].filter((g) => g.mappings.length > 0);
@@ -194,10 +216,14 @@ export class AccountMappingsComponent {
     this.mapping_groups().reduce((n, g) => n + g.mappings.length, 0),
   );
   readonly invalid_count = computed(
-    () => this.listed_mappings().filter((m) => this.rowState(m) === 'invalid').length,
+    () =>
+      this.listed_mappings().filter((m) => countsAsProblem(m) && this.rowState(m) === 'invalid')
+        .length,
   );
   readonly unassigned_count = computed(
-    () => this.listed_mappings().filter((m) => this.rowState(m) === 'unassigned').length,
+    () =>
+      this.listed_mappings().filter((m) => countsAsProblem(m) && this.rowState(m) === 'unassigned')
+        .length,
   );
   readonly changed_mappings = signal<Map<string, number>>(new Map());
   readonly has_changes = signal(false);
@@ -217,9 +243,10 @@ export class AccountMappingsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((mappings) => {
         this.all_mappings.set(mappings);
-        this.has_custom_mappings.set(
-          mappings.some((m) => m.source !== 'default'),
-        );
+        // r3 H10: only the person's own choices enable «Volver a las cuentas
+        // del sistema» (its dialog says it erases the accounts you chose);
+        // rows stored by the wizard proposal or the backfill are the system's.
+        this.has_custom_mappings.set(mappings.some((m) => m.origin === 'user'));
         this.changed_mappings.set(new Map());
         this.has_changes.set(false);
       });
@@ -303,7 +330,17 @@ export class AccountMappingsComponent {
             entries.map((e) => [e.key, e.label || e.description || e.key]),
           ),
         );
+        this.key_prefixes.set(
+          Object.fromEntries(
+            entries.map((e) => [e.key, e.allowed_prefixes ?? NO_PREFIXES]),
+          ),
+        );
       });
+  }
+
+  /** Classes of the accounting type the key expects (stable reference per key). */
+  getAllowedPrefixes(mapping_key: string): readonly string[] {
+    return this.key_prefixes()[mapping_key] ?? NO_PREFIXES;
   }
 
   getLabel(mapping_key: string): string {
@@ -321,24 +358,24 @@ export class AccountMappingsComponent {
     return this.concept_labels()[mapping_key] || this.getLabel(mapping_key);
   }
 
-  /**
-   * A row the person already re-pointed in this session is fine: the selector
-   * only offers active accounts that accept entries.
-   */
-  private effectiveStatus(mapping: AccountMapping): AccountMapping['account_status'] {
-    return this.changed_mappings().has(mapping.mapping_key)
-      ? 'ok'
-      : mapping.account_status;
-  }
-
+  // The row state is always the server's decision (the same one the posting
+  // engine applies): after saving, the list is reloaded, never assumed `ok`.
   rowState(mapping: AccountMapping): MappingRowState {
-    if (this.changed_mappings().has(mapping.mapping_key)) return 'ok';
     return mappingRowState(mapping);
   }
 
-  problemLabel(mapping: AccountMapping): string | null {
-    if (this.rowState(mapping) === 'ok') return null;
-    return mappingProblemLabel(mapping);
+  rowTone(mapping: AccountMapping): 'error' | 'warning' | null {
+    return mappingRowTone(mapping);
+  }
+
+  /** The one line under the row: what the engine does with this concept. */
+  statusLine(mapping: AccountMapping): MappingStatusLine | null {
+    return mappingStatusLine(
+      mapping,
+      this.changed_mappings().get(mapping.mapping_key),
+      // r14 H8: consolidated organization = view-only, texts never ask to choose here.
+      { readOnly: this.readOnlyOrganization() },
+    );
   }
 
   isGroupCollapsed(group_key: string): boolean {
@@ -364,7 +401,7 @@ export class AccountMappingsComponent {
 
   getSourceLabel(source: string): string {
     const labels: Record<string, string> = {
-      default: 'Default',
+      default: 'Sistema',
       organization: 'Organización',
       store: 'Tienda',
     };
@@ -376,7 +413,35 @@ export class AccountMappingsComponent {
     if (changedMappings.has(mapping.mapping_key)) {
       return changedMappings.get(mapping.mapping_key)!;
     }
-    return mapping.account_id ?? null;
+    return this.usesEquivalent(mapping)
+      ? mapping.effective_account_id!
+      : (mapping.account_id ?? null);
+  }
+
+  /** `equivalent`: the engine posts to another account, and that is what the row shows. */
+  private usesEquivalent(mapping: AccountMapping): boolean {
+    return (
+      mapping.account_status === 'equivalent' &&
+      mapping.effective_account_id != null
+    );
+  }
+
+  /** Account code the row reports: the effective one for an equivalent. */
+  shownAccountCode(mapping: AccountMapping): string {
+    return this.usesEquivalent(mapping) && mapping.effective_account_code
+      ? mapping.effective_account_code
+      : mapping.account_code;
+  }
+
+  shownAccountName(mapping: AccountMapping): string {
+    return this.usesEquivalent(mapping) && mapping.effective_account_name
+      ? mapping.effective_account_name
+      : mappingPlanName(mapping);
+  }
+
+  /** CxC/CxP members use the canonical key's account: no selector, only a note. */
+  followsLine(mapping: AccountMapping): string | null {
+    return followsLineText(mapping);
   }
 
   /**
@@ -395,22 +460,29 @@ export class AccountMappingsComponent {
   }
 
   saveMappings(): void {
-    if (!this.has_changes()) return;
+    if (!this.has_changes() || this.readOnlyOrganization()) return;
     const mappings = Array.from(this.changed_mappings().entries()).map(
       ([mapping_key, account_id]) => ({
         mapping_key,
         account_id,
+        // Picking an account in this selector is an explicit choice.
+        origin: 'user' as const,
       }),
     );
     this.store.dispatch(saveAccountMappings({ mappings }));
   }
 
-  resetMappings(): void {
-    if (
-      confirm(
-        'Esto restablecera todas las cuentas a los valores predeterminados del PUC. Desea continuar?',
-      )
-    ) {
+  async resetMappings(): Promise<void> {
+    if (this.readOnlyOrganization()) return;
+    const confirmed = await this.dialog.confirm({
+      title: 'Volver a las cuentas del sistema',
+      message:
+        'Esto borra las cuentas que elegiste y deja las cuentas del sistema en todos los conceptos. Los asientos ya contabilizados no cambian. ¿Quieres continuar?',
+      confirmText: 'Volver a las del sistema',
+      cancelText: 'Cancelar',
+      confirmVariant: 'danger',
+    });
+    if (confirmed) {
       this.store.dispatch(resetAccountMappings({}));
     }
   }

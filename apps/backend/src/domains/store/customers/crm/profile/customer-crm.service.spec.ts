@@ -148,6 +148,39 @@ describe('CustomerCrmService', () => {
     expect(profile.rfm.scores).toEqual({ r: 5, f: 5, m: 5 });
   });
 
+  it('QUI-1216: shows the Meta ad the customer arrived through, or null', async () => {
+    as('owner');
+    const { service, prisma } = setup();
+    expect((await service.getProfile(CUSTOMER)).ad_origin).toBeNull();
+
+    const at = new Date('2026-12-05T15:00:00Z');
+    prisma.store_users.findFirst.mockImplementationOnce(async () =>
+      membershipRow({
+        crm_source: 'meta_ad',
+        crm_ad_at: at,
+        crm_ad: {
+          id: 70,
+          source_id: '1202',
+          headline: 'Sandalias',
+          source_url: 'https://fb.me/x',
+          campaign: { name: 'Verano' },
+        },
+      }),
+    );
+    const profile = await service.getProfile(CUSTOMER);
+    expect(profile).toMatchObject({
+      source: 'meta_ad',
+      ad_origin: {
+        ad_id: 70,
+        source_id: '1202',
+        headline: 'Sandalias',
+        source_url: 'https://fb.me/x',
+        campaign_name: 'Verano',
+        at,
+      },
+    });
+  });
+
   it('a seller counts the tasks assigned to them, theirs or where they are support', async () => {
     as('seller');
     const { service, prisma } = setup();

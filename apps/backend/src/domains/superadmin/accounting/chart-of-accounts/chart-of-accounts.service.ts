@@ -6,6 +6,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { QueryAccountDto } from './dto/query-account.dto';
+import { codePrefixesWhere } from '../../../store/accounting/chart-of-accounts/code-prefixes.util';
 
 @Injectable()
 export class ChartOfAccountsService {
@@ -29,6 +30,7 @@ export class ChartOfAccountsService {
       accepts_entries,
       is_active,
       ids,
+      code_prefixes,
       limit,
       offset,
     } = query;
@@ -36,9 +38,14 @@ export class ChartOfAccountsService {
     // `ids` fija el conjunto y gana sobre `search`: un selector nunca manda
     // los dos a la vez. Si los dos llegan, `ids` gana porque la
     // hidratación es lo urgente y la búsqueda es lo exploratorio.
+    // Prefixes never narrow the hydration path: a stored value must render
+    // even if it falls outside the allowed classes.
+    const prefixes = ids?.length ? null : codePrefixesWhere(code_prefixes);
+
     const where: Prisma.chart_of_accountsWhereInput = {
       accounting_entity_id: ctx.accounting_entity_id,
       organization_id: ctx.organization_id,
+      ...(prefixes && { AND: [prefixes] }),
       ...(ids && ids.length > 0
         ? { id: { in: ids } }
         : search

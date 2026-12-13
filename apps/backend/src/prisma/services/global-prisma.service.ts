@@ -907,6 +907,14 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.crm_campaigns;
   }
 
+  get crm_ads() {
+    return this.baseClient.crm_ads;
+  }
+
+  get crm_ad_chats() {
+    return this.baseClient.crm_ad_chats;
+  }
+
   // QUI-1131: the campaign email renderer (outbound worker, no request) reads
   // the campaign segment name and the token resolver the campaign coupon,
   // both filtered by store_id explicitly.

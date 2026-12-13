@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { AccountingModule } from '../../store/accounting/accounting.module';
 import { PlatformOrgService } from '../../../common/services/platform-org.service';
 
 import { ChartOfAccountsController } from './chart-of-accounts/chart-of-accounts.controller';
@@ -19,7 +20,7 @@ import { ReportsController } from './reports/reports.controller';
 import { ReportsService } from './reports/reports.service';
 
 @Module({
-  imports: [ResponseModule, PrismaModule],
+  imports: [ResponseModule, PrismaModule, AccountingModule],
   controllers: [
     ChartOfAccountsController,
     FiscalPeriodsController,

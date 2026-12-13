@@ -266,7 +266,7 @@ export class FiscalEmissionPendingService {
     if (!sources.accounting_period) {
       accounting.push(this.item('accounting.period', 'Período contable abierto', 'accounting', false, WIZARD));
     }
-    if ((sources.accounting_mappings?.total ?? 0) === 0) {
+    if (!sources.accounting_mappings?.complete) {
       accounting.push(this.item('accounting.mappings', 'Mapeos contables', 'accounting', false, WIZARD));
     }
     if (!(sources.payroll_config?.has_minimal || sources.payroll_config?.enabled)) {

@@ -417,6 +417,22 @@ describe('CrmConversationsService', () => {
   });
 
   describe('listar y leer', () => {
+    it('QUI-1216: devuelve el anuncio que abrió la conversación, o null', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      const ad = { id: 70, source_id: '1202', headline: 'Sandalias', source_url: null };
+      const at = new Date('2026-12-05T15:00:00Z');
+      Object.assign(prisma.crm_conversations.rows.find((row: Row) => row.id === 2) as Row, {
+        ad,
+        ad_referred_at: at,
+      });
+      expect(await service.findOne(2)).toMatchObject({ ad, ad_referred_at: at });
+      expect(await service.findOne(1)).toMatchObject({ ad: null, ad_referred_at: null });
+      expect(prisma.crm_conversations.findFirst.mock.calls[0][0]!.include.ad).toEqual({
+        select: { id: true, source_id: true, headline: true, source_url: true },
+      });
+    });
+
     it('filtra sin asignar, mías, abiertas y cerradas', async () => {
       const { service } = setup();
       as('ownerA');
@@ -665,6 +681,48 @@ describe('CrmConversationsService', () => {
       expect(events.publish).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'crm.message', store_id: STORE_A, conversation_id: 1, message_id: message.id, status: 'queued', assigned_user_id: SELLER_A }),
       );
+    });
+
+    it('QUI-1218: un link de pago o una cotización quedan referenciados en el mensaje', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      const message = await service.send(
+        1,
+        { body: 'Paga aquí: https://t.co/pagar/x', client_request_id: 'req-00001218' },
+        { business_ref_type: 'payment_request', business_ref_id: 31 },
+      );
+      const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+      expect(row).toMatchObject({ business_ref_type: 'payment_request', business_ref_id: 31, status: 'queued' });
+      // Sin referencia el mensaje queda como siempre.
+      const plain = await service.send(1, { body: 'Hola', client_request_id: 'req-00001219' });
+      const plainRow = prisma.crm_messages.rows.find((r) => r.id === plain.id)!;
+      expect(plainRow.business_ref_type).toBeUndefined();
+    });
+
+    it('QUI-1218: nota de sistema «Pago recibido» sin usuario, en la tienda del contexto y sin enviarse', async () => {
+      const { service, prisma, outbound, events } = setup();
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: STORE_A } as never);
+      const id = await service.addSystemNote(3, 'Pago recibido: $50.000 (pago en línea).', {
+        business_ref_type: 'payment_request',
+        business_ref_id: 31,
+      });
+      const row = prisma.crm_messages.rows.find((r) => r.id === id)!;
+      expect(row).toMatchObject({
+        store_id: STORE_A,
+        conversation_id: 3,
+        channel: 'internal_note',
+        provider: 'internal',
+        is_automatic: true,
+        status: 'sent',
+        business_ref_id: 31,
+      });
+      expect(row.sent_by_user_id).toBeUndefined();
+      expect(outbound.enqueue).not.toHaveBeenCalled();
+      expect(events.publish).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'crm.message', conversation_id: 3, message_id: id, assigned_user_id: OTHER_SELLER_A }),
+      );
+      // Una conversación de otra tienda no recibe nada.
+      expect(await service.addSystemNote(50, 'x')).toBeNull();
     });
 
     it('fuera de la ventana de 24 h solo admite plantilla: CRM_WINDOW_CLOSED', async () => {
