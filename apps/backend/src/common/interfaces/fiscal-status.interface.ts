@@ -247,8 +247,20 @@ export function isDefaultTaxesStepSatisfied(
 }
 
 export interface FiscalWizardPrefillAccountingMappings {
+  /** Rows saved in this scope (store or organization). */
   total: number;
   mapped_keys: string[];
+  /**
+   * r5 H1 — keys whose entries would go to «Partidas por Clasificar» with the
+   * engine's own decision (rows of the scope, else system defaults).
+   */
+  suspense_keys: string[];
+  /**
+   * Single rule of the step: rows saved, or (without rows) every key resolves
+   * to a real account of the plan. Used by the fiscal status, the fiscal
+   * checklist and the emission-pending notice.
+   */
+  complete: boolean;
 }
 
 export interface FiscalWizardPrefillInitialInventory {

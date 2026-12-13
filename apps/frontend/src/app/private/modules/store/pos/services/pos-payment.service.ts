@@ -936,6 +936,9 @@ export class PosPaymentService {
       ...(shippingData.manualCostOverride
         ? { manual_shipping_price: shippingData.manualShippingPrice }
         : {}),
+      ...(shippingData.manualCostOverride && shippingData.manualShippingReason
+        ? { manual_shipping_reason: shippingData.manualShippingReason }
+        : {}),
       // POS meta
       register_id: register_id,
       seller_user_id: user_id,
@@ -1317,6 +1320,9 @@ export class PosPaymentService {
               : {}),
             ...(shipping.manualCostOverride
               ? { manual_shipping_price: shipping.manualShippingPrice }
+              : {}),
+            ...(shipping.manualCostOverride && shipping.manualShippingReason
+              ? { manual_shipping_reason: shipping.manualShippingReason }
               : {}),
           }
         : {}),

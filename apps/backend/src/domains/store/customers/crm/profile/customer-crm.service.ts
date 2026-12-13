@@ -96,6 +96,16 @@ export class CustomerCrmService {
       customer,
       owner: membership.crm_owner,
       source: membership.crm_source,
+      ad_origin: membership.crm_ad
+        ? {
+            ad_id: membership.crm_ad.id,
+            source_id: membership.crm_ad.source_id,
+            headline: membership.crm_ad.headline,
+            source_url: membership.crm_ad.source_url,
+            campaign_name: membership.crm_ad.campaign?.name ?? null,
+            at: membership.crm_ad_at,
+          }
+        : null,
       stage: membership.crm_stage,
       last_contact_at: membership.crm_last_contact_at,
       consents: {
@@ -318,6 +328,17 @@ export class CustomerCrmService {
         id: true,
         crm_source: true,
         crm_last_contact_at: true,
+        // QUI-1216: first Meta ad the customer arrived through.
+        crm_ad_at: true,
+        crm_ad: {
+          select: {
+            id: true,
+            source_id: true,
+            headline: true,
+            source_url: true,
+            campaign: { select: { name: true } },
+          },
+        },
         whatsapp_consent: true,
         sms_consent: true,
         email_consent: true,

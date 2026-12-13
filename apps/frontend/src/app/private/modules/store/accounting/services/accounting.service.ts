@@ -304,7 +304,7 @@ export class AccountingService {
     );
   }
 
-  updateAccountMappings(body: { mappings: Array<{ mapping_key: string; account_id: number }>; store_id?: number }): Observable<ApiResponse<any>> {
+  updateAccountMappings(body: { mappings: Array<{ mapping_key: string; account_id: number; origin?: 'user' | 'system' }>; store_id?: number }): Observable<ApiResponse<any>> {
     return this.http.put<ApiResponse<any>>(
       this.getApiUrl('account-mappings'),
       body,

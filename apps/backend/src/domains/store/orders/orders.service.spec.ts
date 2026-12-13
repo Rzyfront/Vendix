@@ -2940,6 +2940,87 @@ describe('OrdersService', () => {
           spy.mockRestore();
         }
       });
+
+      /**
+       * Hotfix pos-direccion-cliente (r4, MAJOR 1). `POST /store/orders` no
+       * recibe tarifa, así que el servidor no calcula envío ($0).
+       *
+       * Como dueño, quiero que un cajero sin `store:pos:shipping_price_override`
+       * no pueda crear por API una orden con un envío inventado (que luego
+       * cobraría en el POS); con el permiso se guarda y queda auditado.
+       */
+      describe('r4: envío a mano en POST /store/orders', () => {
+        const PERM = 'store:pos:shipping_price_override';
+        let record: jest.Mock;
+        const dtoWithShipping = (shipping_cost: number) =>
+          ({ ...dtoAt(100), shipping_cost }) as any;
+        const savedShipping = () =>
+          Number((mockPrismaService.orders.create.mock.calls[0][0] as any).data.shipping_cost);
+        const overrideEvents = () =>
+          record.mock.calls.filter(([, evt]) => evt.type === 'shipping_price_overridden');
+        beforeEach(() => {
+          record = jest.fn().mockResolvedValue({ id: 1 });
+          (service as any).orderHistoryService = { record };
+        });
+        afterEach(() => {
+          (service as any).orderHistoryService = undefined;
+        });
+
+        it('sin el permiso, $12.000 de envío: rechaza y no crea la orden', async () => {
+          const spy = arrangeCatalog(false, []);
+          try {
+            await expect(
+              service.create(dtoWithShipping(12000), { id: 55 }, enforce),
+            ).rejects.toMatchObject({
+              errorCode: 'PAY_VALIDATE_001',
+              message: expect.stringContaining('No hay una tarifa que calcule este envío'),
+            });
+            expect(mockPrismaService.orders.create).not.toHaveBeenCalled();
+          } finally {
+            spy.mockRestore();
+          }
+        });
+
+        it('sin el permiso, $49 de envío: guarda $0 sin auditoría', async () => {
+          const spy = arrangeCatalog(false, []);
+          try {
+            await service.create(dtoWithShipping(49), { id: 55 }, enforce);
+            expect(savedShipping()).toBe(0);
+            expect(overrideEvents()).toHaveLength(0);
+          } finally {
+            spy.mockRestore();
+          }
+        });
+
+        it('con el permiso, $12.000: guarda lo enviado y lo audita', async () => {
+          const spy = arrangeCatalog(false, [PERM]);
+          try {
+            await service.create(dtoWithShipping(12000), { id: 55 }, enforce);
+            expect(savedShipping()).toBe(12000);
+            expect(overrideEvents()).toHaveLength(1);
+            expect(overrideEvents()[0][1]).toMatchObject({
+              orderId: 902, storeId: 1, actorUserId: 55, amount: 12000,
+              payload: expect.objectContaining({
+                origin: 'order_api', reason: 'quote_unavailable',
+                calculated_cost: null, manual_input: 12000, charged_cost: 12000,
+              }),
+            });
+          } finally {
+            spy.mockRestore();
+          }
+        });
+
+        it('los llamadores internos no pasan la opción: el envío no cambia', async () => {
+          const spy = arrangeCatalog(false, []);
+          try {
+            await service.create(dtoWithShipping(12000), { id: 55 });
+            expect(savedShipping()).toBe(12000);
+            expect(overrideEvents()).toHaveLength(0);
+          } finally {
+            spy.mockRestore();
+          }
+        });
+      });
     });
   });
 
@@ -3526,7 +3607,9 @@ describe('OrdersService', () => {
      * (no la instancia inyectada). Lo interceptamos con `jest.spyOn` para
      * que devuelva un RequestContext válido.
      */
-    const spyContext = () =>
+    const spyContext = (
+      permissions: string[] = ['store:pos:shipping_price_override'],
+    ) =>
       jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
         store_id: 1,
         organization_id: 1,
@@ -3534,7 +3617,8 @@ describe('OrdersService', () => {
         is_owner: false,
         user_id: 99,
         request_id: 'req-test-001',
-      });
+        permissions,
+      } as any);
 
     it('lanza 403 ORD_EDIT_CUSTOMER_STORE_MISMATCH_001 si el cliente no pertenece al store', async () => {
       setupContext();
@@ -4591,6 +4675,89 @@ describe('OrdersService', () => {
           }
         },
       );
+
+      it('hotfix pos-direccion-cliente: sin store:pos:shipping_price_override el editor rechaza el precio de envío a mano', async () => {
+        setupContext();
+        const contextSpy = spyContext([]);
+        try {
+          arrangeEditableDraft();
+          arrangeProduct();
+          await expect(
+            service.updateOrderFromEditor(500, {
+              ...fullDto,
+              shipping_rate_id: undefined,
+              shipping_cost: 4000,
+              manual_shipping_price: 4000,
+            }),
+          ).rejects.toMatchObject({
+            errorCode: ErrorCodes.AUTH_PERM_001.code,
+            message: 'No tienes permiso para cambiar el precio del envío.',
+          });
+          expect(mockPrismaService.orders.update).not.toHaveBeenCalledWith(
+            expect.objectContaining({ data: expect.objectContaining({ shipping_cost: 4000 }) }),
+          );
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('hotfix pos-direccion-cliente: sin el permiso el editor sigue guardando con la tarifa automática', async () => {
+        setupContext();
+        const contextSpy = spyContext([]);
+        try {
+          arrangeEditableDraft();
+          arrangeProduct();
+          await service.updateOrderFromEditor(500, fullDto);
+          expect(snapshotForRate).toHaveBeenCalledWith(null, 7, 10, { store_id: 1 });
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('hotfix pos-direccion-cliente: el motivo del precio a mano del editor queda en la auditoría', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        const record = jest.fn().mockResolvedValue({ id: 1 });
+        (service as any).orderHistoryService = {
+          snapshot: jest.fn().mockResolvedValue(null),
+          record,
+          recordChanges: jest.fn().mockResolvedValue(undefined),
+        };
+        try {
+          arrangeEditableDraft();
+          arrangeProduct();
+          mockPrismaService.orders.findFirst
+            .mockReset()
+            .mockResolvedValueOnce({
+              ...draftOrder, shipping_method_id: 5, shipping_rate_id: null,
+              shipping_address_id: 33, shipping_cost: '10.00',
+            } as any)
+            .mockResolvedValue({
+              ...persistedOrder, shipping_method_id: 5, shipping_rate_id: null,
+              shipping_cost: 4000, grand_total: 119 + 4000,
+            } as any);
+          mockPrismaService.shipping_methods.findFirst.mockResolvedValue({
+            id: 5, store_id: 1, type: 'own_fleet', is_active: true,
+          });
+          await service.updateOrderFromEditor(500, {
+            ...fullDto,
+            shipping_rate_id: undefined,
+            shipping_cost: 4000,
+            manual_shipping_price: 4000,
+            manual_shipping_reason: 'Vecino del local',
+          });
+          const events = record.mock.calls.filter(
+            ([, evt]: any[]) => evt.type === 'shipping_price_overridden',
+          );
+          expect(events).toHaveLength(1);
+          expect(events[0][1].payload).toMatchObject({
+            origin: 'order_editor', manual_input: 4000, note: 'Vecino del local',
+          });
+        } finally {
+          (service as any).orderHistoryService = undefined;
+          contextSpy.mockRestore();
+        }
+      });
 
       it('pos-envio-flujo: precio manual en el editor deja shipping_price_overridden con costo anterior; sin cambio no repite', async () => {
         setupContext();

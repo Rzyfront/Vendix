@@ -205,42 +205,56 @@ describe('ProfileAccountingValidator — compuerta PUC por fiscal scope', () => 
     });
   });
 
-  it('el IVA por pagar rechaza nombrando accounting.vat_payable_account', async () => {
-    const h = makeHarness('STORE');
-    h.setAccounts([]);
-
-    const error = await h.validator
-      .assertAccountsUsable(
-        configWithAccounting({ vat_payable_account: '240802' }) as any,
-        SCOPE,
-      )
-      .catch((e) => e);
-
-    expect(error.getResponse().details.issues[0]).toMatchObject({
-      field: 'accounting.vat_payable_account',
-      code: 'ACCOUNT_NOT_IN_CHART',
-    });
-  });
-
-  it('las sobrescrituras de mapping_key también corren la compuerta', async () => {
+  it('vat_payable_account y mapping_key_overrides están muertos (sin consumidor): se ignoran, no se validan', async () => {
     const h = makeHarness('STORE');
     h.setAccounts([{ code: '413505', accepts_entries: true }]);
 
-    const error = await h.validator
-      .assertAccountsUsable(
-        configWithAccounting({
-          revenue_account_by_bucket: { costo: '413505' },
-          mapping_key_overrides: { sales_income: '495834' },
-        }) as any,
-        SCOPE,
-      )
-      .catch((e) => e);
+    await h.validator.assertAccountsUsable(
+      configWithAccounting({
+        revenue_account_by_bucket: { costo: '413505' },
+        vat_payable_account: '240802',
+        mapping_key_overrides: { sales_income: '495834' },
+      }) as any,
+      SCOPE,
+    );
 
-    expect(error.getResponse().details.issues).toHaveLength(1);
-    expect(error.getResponse().details.issues[0]).toMatchObject({
-      field: 'accounting.mapping_key_overrides.sales_income',
-      code: 'ACCOUNT_NOT_IN_CHART',
-    });
+    expect(h.chart_reads[0].code).toEqual({ in: ['413505'] });
+  });
+
+  it.each(['1105', '4175', '417505'])(
+    'el ingreso del AIU rechaza %s aunque exista y sea imputable (regla 41/42)',
+    async (code) => {
+      const h = makeHarness('STORE');
+      h.setAccounts([{ code, accepts_entries: true }]);
+
+      const error = await h.validator
+        .assertAccountsUsable(
+          configWithAccounting({ revenue_account_by_bucket: { costo: code } }) as any,
+          SCOPE,
+        )
+        .catch((e) => e);
+
+      expect(error.getStatus()).toBe(422);
+      expect(error.getResponse().details.issues[0]).toMatchObject({
+        field: 'accounting.revenue_account_by_bucket.costo',
+        code: 'ACCOUNT_CLASS_NOT_ALLOWED',
+      });
+    },
+  );
+
+  it('el ingreso del AIU acepta 4135xx y 42xx', async () => {
+    const h = makeHarness('STORE');
+    h.setAccounts([
+      { code: '413505', accepts_entries: true },
+      { code: '421005', accepts_entries: true },
+    ]);
+
+    await h.validator.assertAccountsUsable(
+      configWithAccounting({
+        revenue_account_by_bucket: { costo: '413505', utilidad: '421005' },
+      }) as any,
+      SCOPE,
+    );
   });
 
   it('la sección contable vacía (heredar mapeo de tienda) ni consulta el PUC', async () => {
@@ -265,13 +279,13 @@ describe('ProfileAccountingValidator — compuerta PUC por fiscal scope', () => 
 
     const error = await h.validator
       .assertAccountsUsable(
-        configWithAccounting({ vat_payable_account: '240802' }) as any,
+        configWithAccounting({ revenue_account_by_bucket: { costo: '413505' } }) as any,
         SCOPE,
       )
       .catch((e) => e);
 
     expect(error.getResponse().details.issues[0]).toMatchObject({
-      field: 'accounting.vat_payable_account',
+      field: 'accounting.revenue_account_by_bucket.costo',
       code: 'ACCOUNT_NOT_IN_CHART',
     });
     expect(h.chart_reads).toHaveLength(0);
@@ -286,8 +300,8 @@ describe('ProfileAccountingValidator — compuerta PUC por fiscal scope', () => 
         configWithAccounting({
           revenue_account_by_bucket: {
             administracion: '413505', // existe pero es agrupación
-            imprevistos: '543543', // no existe
-            utilidad: '534534', // no existe
+            imprevistos: '413598', // no existe
+            utilidad: '413599', // no existe
           },
         }) as any,
         SCOPE,

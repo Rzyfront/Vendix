@@ -25,7 +25,8 @@ metadata:
 - `apps/backend/src/domains/store/accounting/auto-entries/auto-entry.service.ts`
 - `apps/backend/src/domains/store/accounting/auto-entries/accounting-events.listener.ts`
 - `apps/backend/src/domains/store/accounting/account-mappings/account-mapping.service.ts`
-- `apps/backend/prisma/seeds/default-account-mappings.seed.ts`
+- `apps/backend/src/domains/store/accounting/account-mappings/account-mapping-resolver.ts`
+- `apps/backend/src/common/services/data/system-account-meanings.data.ts`
 - `apps/frontend/src/app/private/modules/store/accounting/components/account-mappings/account-mappings.component.ts`
 
 ## Flow
@@ -36,13 +37,24 @@ Accounting failures are logged in listeners and must not roll back the already-c
 
 ## Mapping Resolution
 
-`AccountMappingService.getMapping(org_id, mapping_key, store_id?)` resolves:
+`getMapping` is private. Use:
 
-1. Store override in `accounting_account_mappings`.
-2. Organization base mapping.
-3. `DEFAULT_ACCOUNT_MAPPINGS` fallback in code.
+- `resolveForPosting(org_id, mapping_key, store_id?)` in `AutoEntryService`/listener only: returns the configured row (store → organization → `DEFAULT_ACCOUNT_MAPPINGS`) with its `origin`. Every line built from it carries `mapping: { key, origin }` (enforced by `account-mapping.architecture.spec.ts`); `postAutoEntry` then applies the single resolver decision: ok, equivalent (notice `DETECTED_DEFAULT_EQUIVALENT`) or suspense 289590 (notice `DETECTED_ACCOUNT_SUSPENSE`).
+- `resolve({ organization_id, mapping_key, store_id?, accounting_entity_id? })` for readers (IVA, provisions, intercompany, AI tools): `account_code` is the account really used (null when nothing matches); `configured_code` is what is stored.
+- `decideInPlan` / `decideManyInPlan` for Mapeos and the wizard.
 
 Mapping key convention: `{event}.{account_role}`. Cost-center variants use `{event}.{role}.{cost_center}`.
+
+## Account Cascade (entity account > mapping)
+
+One rule: the most specific account the entity declares wins, but only if it is postable in the PUC of the entry's accounting entity (exists, active, auxiliary, allowed prefix). Otherwise the line leaves a `DETECTED_ENTITY_ACCOUNT_FALLBACK` notice and goes to the next level; the mapping (store > organization > system default) is always last, and the resolver/suspense rules above still apply to it. Never a silent fallback.
+
+- **Sale revenue** (`resolveInvoiceRevenueLines`, `resolveSaleRevenueLines`, `splitRevenueByDeclaredAccount`): invoice line snapshot (invoice only) > variant > product > first product category with an account > mapping (`invoice.validated.revenue`, `payment.received.revenue`, `credit_sale.created.revenue`, `layaway.completed.revenue`). An unusable level leaves a notice and the NEXT postable level is tried; only if none is usable the line goes to the mapping. If reading the items fails twice, all the revenue goes to the mapping with a notice carrying the document id.
+- **Refund** does not use the cascade: it debits `refund.completed.revenue` (417505) with the net-of-tax base (shipping apart).
+- **Expense**: expense category > mapping `expense.*.expense`. **Fixed asset**: asset category > `depreciation.monthly.*` / `disposal.fixed_asset.*`. Reversals use the account where the original entry posted.
+- **Withholding**: withholding concept > mapping `withholding.practiced.<type>_payable`.
+- **Collection counterpart** (`resolveInvoiceCounterpartLine`): bank account > store payment method account > cash/bank mapping of the method; with a settlement it never falls to CxC (a missing key is an error).
+- **Typed taxes** (`resolveTaxLines`): `<prefix>.<tax_type>_<suffix>`; a type with no key (icui, ibua) goes to 289590 with a notice (`AutoEntryLine.unresolved`), never to the IVA key.
 
 ## Listener Events
 
@@ -118,13 +130,13 @@ each leg's `withholding_breakdown` carries only its prorated share:
 
 1. Define debit/credit behavior using `vendix-accounting-rules`.
 2. Add mapping keys to `DEFAULT_ACCOUNT_MAPPINGS` in `account-mapping.service.ts`.
-3. Add the same keys to `MAPPING_DEFAULTS` in `default-account-mappings.seed.ts`.
+3. Make sure each default code exists in the Vendix PUC so `SYSTEM_ACCOUNT_MEANINGS` covers it (no seed rows are needed).
 4. Add frontend labels/groups in `account-mappings.component.ts`.
-5. Add an `AutoEntryService.onXxx()` handler and ensure lines balance.
+5. Add an `AutoEntryService.onXxx()` handler and ensure lines balance; build mapping lines with `resolveAccountLine` so they carry `mapping: { key, origin }`.
 6. Add or reuse a valid `accounting_entry_type_enum` mapping in `createAutoEntry()`.
 7. Add an `@OnEvent()` listener with try/catch and numeric normalization.
 8. Emit the event after the main transaction succeeds.
-9. Run the seed in the target environment so org mappings exist.
+9. Add the flow to the resolver spec coverage (`auto-entry.system-account-meaning.spec.ts`) when it has a special path.
 
 ## Intercompany Stock Transfers (summary)
 
@@ -132,7 +144,7 @@ With `operating_scope=ORGANIZATION` + `fiscal_scope=STORE` and different stores,
 
 ## Current Risk To Know
 
-`DEFAULT_ACCOUNT_MAPPINGS`, `default-account-mappings.seed.ts`, and frontend labels are not fully aligned. When adding or debugging mappings, check all three files. Some SaaS and wallet/AP/AR keys exist in one source but not another.
+Plans imported or edited by the store may give a system code another meaning. Those lines go to the equivalent or to 289590 by design; check the tray (`DETECTED_ACCOUNT_SUSPENSE`) and Mapeos before assuming a posting bug. `scripts/accounting-system-meaning-dry-run.ts` lists, read-only, per entity the system codes that do not match.
 
 ## Debug Checklist
 
@@ -140,7 +152,7 @@ With `operating_scope=ORGANIZATION` + `fiscal_scope=STORE` and different stores,
 - Event name matches listener exactly.
 - `organization_id` is present and a fiscal period is open.
 - Mapping key resolves for org/store.
-- PUC account exists in `chart_of_accounts`.
+- PUC account exists in `chart_of_accounts` and the resolver decision is `ok` (otherwise see the tray notice).
 - `(organization_id, source_type, source_id, accounting_entity_id)` has an application-level duplicate guard (see Idempotency Rule above) but no DB unique constraint — do not assume it is race-safe under concurrent retries, and always pick the correct atomic `source_id` (see the `reception_id` case) so legitimate repeat events are not skipped as false duplicates.
 
 ## Related Skills

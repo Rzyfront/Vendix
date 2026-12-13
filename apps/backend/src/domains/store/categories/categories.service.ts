@@ -1,4 +1,10 @@
 import {
+  assertChangedAccountCode,
+  assertEntityAccountCode,
+  assertOrganizationWideAccountCode,
+  PRODUCT_CATEGORY_ACCOUNT_RULE,
+} from '../accounting/shared/entity-account-code';
+import {
   Injectable,
   NotFoundException,
   InternalServerErrorException,
@@ -63,6 +69,14 @@ export class CategoriesService {
 
     if (createCategoryDto.is_featured !== undefined) {
       categoryData.is_featured = createCategoryDto.is_featured;
+    }
+    if (createCategoryDto.account_code !== undefined) {
+      categoryData.account_code = await assertEntityAccountCode(
+        this.prisma,
+        context.organization_id!,
+        createCategoryDto.account_code,
+        PRODUCT_CATEGORY_ACCOUNT_RULE,
+      );
     }
 
     let category;
@@ -195,6 +209,33 @@ export class CategoriesService {
     if (updateCategoryDto.is_featured !== undefined) {
       updateData.is_featured = updateCategoryDto.is_featured;
     }
+    // r7 H7: only a CHANGED account is validated (a store editing a category
+    // shared by the organization does not need the account in its own plan).
+    const account_code = await assertChangedAccountCode(
+      updateCategoryDto.account_code,
+      (category as { account_code?: string | null }).account_code,
+      async (code) => {
+        const organization_id = RequestContextService.getOrganizationId()!;
+        const checked = await assertEntityAccountCode(
+          this.prisma,
+          organization_id,
+          code,
+          PRODUCT_CATEGORY_ACCOUNT_RULE,
+        );
+        // r14 H13: a category of the organization (no store) posts in the
+        // chart of every store: the code must mean the same account in all.
+        if (!category.store_id) {
+          await assertOrganizationWideAccountCode(
+            this.prisma,
+            organization_id,
+            checked,
+            PRODUCT_CATEGORY_ACCOUNT_RULE,
+          );
+        }
+        return checked;
+      },
+    );
+    if (account_code !== undefined) updateData.account_code = account_code;
     // store_id se gestiona automáticamente por el contexto de Prisma
     // if (updateCategoryDto.store_id !== undefined) {
     //   updateData.store_id = updateCategoryDto.store_id;

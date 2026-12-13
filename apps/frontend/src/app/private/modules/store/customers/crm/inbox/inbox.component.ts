@@ -48,6 +48,7 @@ import {
 import { AssignConversationModalComponent } from './components/assign-conversation-modal.component';
 import { EmailDetailModalComponent } from './components/email-detail-modal.component';
 import { EmailChannelSettingsModalComponent } from './components/email-channel-settings-modal.component';
+import { QuickRepliesManagerModalComponent } from './components/quick-replies-manager-modal.component';
 
 const PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
@@ -74,6 +75,7 @@ const REFRESH_DEBOUNCE_MS = 400;
     AssignConversationModalComponent,
     EmailDetailModalComponent,
     EmailChannelSettingsModalComponent,
+    QuickRepliesManagerModalComponent,
   ],
   styles: [
     `
@@ -240,6 +242,9 @@ const REFRESH_DEBOUNCE_MS = 400;
       <app-crm-email-channel-settings-modal
         [(isOpen)]="emailSettingsOpen"
       ></app-crm-email-channel-settings-modal>
+      <app-crm-quick-replies-manager-modal
+        [(isOpen)]="quickRepliesOpen"
+      ></app-crm-quick-replies-manager-modal>
     }
   `,
 })
@@ -289,6 +294,8 @@ export class InboxComponent {
   protected readonly emailOpen = signal(false);
   protected readonly emailId = signal<number | null>(null);
   protected readonly emailSettingsOpen = signal(false);
+  /** QUI-1218: quick replies manager (the inbox's settings). */
+  protected readonly quickRepliesOpen = signal(false);
   private olderCursor: number | null = null;
 
   /** Ignore responses of superseded requests. */
@@ -326,6 +333,16 @@ export class InboxComponent {
   });
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
+    ...(this.canReply()
+      ? [
+          {
+            id: 'quick-replies',
+            label: 'Respuestas rápidas',
+            variant: 'outline' as const,
+            icon: 'message-square',
+          },
+        ]
+      : []),
     ...(this.canConfigureEmail()
       ? [
           {
@@ -391,6 +408,10 @@ export class InboxComponent {
   protected onHeaderAction(id: string): void {
     if (id === 'email-settings') {
       this.emailSettingsOpen.set(true);
+      return;
+    }
+    if (id === 'quick-replies') {
+      this.quickRepliesOpen.set(true);
       return;
     }
     if (id !== 'refresh') return;

@@ -1,5 +1,5 @@
 import { Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { of } from 'rxjs';
 import { catchError, switchMap } from 'rxjs/operators';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -23,10 +23,15 @@ import {
 } from '../../../../store/accounting/components/shared/mapping-groups';
 import {
   MappingCriteria,
+  countsAsProblem,
+  followsLineText,
   hasMappingCriteria,
   mappingMatches,
-  mappingProblemLabel,
+  mappingPlanName,
   mappingRowState,
+  mappingRowTone,
+  mappingStatusLine,
+  MappingStatusLine,
   readSessionFilters,
   writeSessionFilters,
 } from '../../../../store/accounting/components/shared/accounting-finder';
@@ -54,6 +59,7 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
     EmptyStateComponent,
     IconComponent,
     MappingFinderBarComponent,
+    RouterLink,
     StatsComponent,
   ],
   template: `
@@ -100,6 +106,15 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
       @if (errorMessage(); as msg) {
         <app-alert-banner variant="danger" heading="No se pudo cargar el mapeo de cuentas">
           {{ msg }}
+        </app-alert-banner>
+      }
+
+      @if (invalidCount() + unassignedCount() > 0) {
+        <app-alert-banner variant="info" heading="Estas cuentas se corrigen en el asistente fiscal">
+          Esta pantalla solo muestra los mapeos. Para cambiar una cuenta, ve al
+          paso «Mapeos contables» del
+          <a routerLink="/admin/fiscal/wizard" class="font-medium underline">asistente de configuración fiscal</a>.
+          Si el mapeo es de una tienda, se corrige en Contabilidad → Mapeos de esa tienda.
         </app-alert-banner>
       }
 
@@ -181,8 +196,8 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
                       <div
                         class="grid grid-cols-1 gap-1 px-3 py-2.5 md:grid-cols-12 md:items-center md:gap-2 md:px-4"
                         [class.border-l-4]="rowState(row) !== 'ok'"
-                        [class.border-l-error]="rowState(row) === 'invalid'"
-                        [class.border-l-warning]="rowState(row) === 'unassigned'"
+                        [class.border-l-error]="rowTone(row) === 'error'"
+                        [class.border-l-warning]="rowTone(row) === 'warning'"
                       >
                         <div class="md:col-span-5">
                           <p class="text-sm font-medium text-text-primary">{{ conceptLabel(row) }}</p>
@@ -191,16 +206,32 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
                           }
                         </div>
                         <div class="text-xs text-text-secondary md:col-span-5">
-                          <span class="font-mono">{{ row.account_code || '—' }}</span>
-                          {{ row.account_name || row.description || '' }}
-                          @if (problemLabel(row); as problem) {
+                          @if (row.account_status === 'equivalent' && row.effective_account_code) {
+                            <span class="font-mono">{{ row.effective_account_code }}</span>
+                            {{ row.effective_account_name || '' }}
+                          } @else {
+                            <span class="font-mono">{{ row.account_code || '—' }}</span>
+                            {{ planName(row) }}
+                          }
+                          @if (followsLine(row); as follows) {
+                            <p class="mt-0.5 flex items-start gap-1 text-text-secondary">
+                              <app-icon name="link" [size]="12" />
+                              <span>{{ follows }}</span>
+                            </p>
+                          }
+                          @if (statusLine(row); as line) {
                             <p
-                              class="mt-0.5 flex items-center gap-1 font-medium"
-                              [class.text-error]="rowState(row) === 'invalid'"
-                              [class.text-warning]="rowState(row) === 'unassigned'"
+                              class="mt-0.5 flex items-start gap-1 font-medium"
+                              [class.text-success]="line.tone === 'success'"
+                              [class.text-error]="line.tone === 'error'"
+                              [class.text-warning]="line.tone === 'warning'"
+                              [style.color]="line.tone === 'info' ? 'var(--color-info)' : null"
                             >
-                              <app-icon name="alert-triangle" [size]="12" />
-                              {{ problem }}
+                              <app-icon
+                                [name]="line.tone === 'success' || line.tone === 'info' ? 'check-circle' : 'alert-triangle'"
+                                [size]="12"
+                              />
+                              <span>{{ line.text }}</span>
                             </p>
                           }
                         </div>
@@ -247,8 +278,8 @@ export class OrgAccountMappingsComponent {
   readonly listedRows = computed(() =>
     this.rows().filter((row) => mappingGroupFor(row.mapping_key) !== null),
   );
-  readonly invalidCount = computed(() => this.listedRows().filter((row) => mappingRowState(row) === 'invalid').length);
-  readonly unassignedCount = computed(() => this.listedRows().filter((row) => mappingRowState(row) === 'unassigned').length);
+  readonly invalidCount = computed(() => this.listedRows().filter((row) => countsAsProblem(row) && mappingRowState(row) === 'invalid').length);
+  readonly unassignedCount = computed(() => this.listedRows().filter((row) => countsAsProblem(row) && mappingRowState(row) === 'unassigned').length);
   readonly hasCriteria = computed(() => hasMappingCriteria(this.criteria()));
 
   readonly groupOptions = computed(() => {
@@ -267,7 +298,7 @@ export class OrgAccountMappingsComponent {
     for (const row of this.listedRows()) {
       const group = byGroup.get(mappingGroupFor(row.mapping_key)!.key)!;
       group.total++;
-      if (mappingRowState(row) !== 'ok') group.problems++;
+      if (countsAsProblem(row) && mappingRowState(row) !== 'ok') group.problems++;
       const matches = mappingMatches(row, criteria, {
         concept: this.conceptSearchText(row),
         group_label: group.label,
@@ -343,12 +374,27 @@ export class OrgAccountMappingsComponent {
     this.collapsed.set(new Set(this.groups().map((g) => g.key)));
   }
 
+  /** r14 H7: the account's name in the plan, not the catalog's. */
+  planName(row: AccountMappingRow): string {
+    return mappingPlanName(row);
+  }
+
   rowState(row: AccountMappingRow) {
     return mappingRowState(row);
   }
 
-  problemLabel(row: AccountMappingRow): string | null {
-    return mappingRowState(row) === 'ok' ? null : mappingProblemLabel(row);
+  rowTone(row: AccountMappingRow): 'error' | 'warning' | null {
+    return mappingRowTone(row);
+  }
+
+  /** What the posting engine does with this concept (backend resolver decision). */
+  statusLine(row: AccountMappingRow): MappingStatusLine | null {
+    return mappingStatusLine(row, undefined, { readOnly: true });
+  }
+
+  /** CxC/CxP member: uses the canonical key's account, which is edited there. */
+  followsLine(row: AccountMappingRow): string | null {
+    return followsLineText(row);
   }
 
   /** Account role half of the concept («Ingresos»); never the internal key. */

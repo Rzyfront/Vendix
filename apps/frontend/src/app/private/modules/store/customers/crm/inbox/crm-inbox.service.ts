@@ -1,6 +1,6 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import {
   CrmConversation,
@@ -9,6 +9,12 @@ import {
   CrmConversationsQuery,
   CrmMessage,
   CrmMessagesPage,
+  CrmPayableOrder,
+  CrmPaymentLinkRequest,
+  CrmPaymentLinkResult,
+  CrmQuickReply,
+  CrmQuickReplyInput,
+  CrmQuotationShareResult,
   SendCrmMessageRequest,
 } from './crm-inbox.interface';
 
@@ -119,10 +125,95 @@ export class CrmInboxService {
       .pipe(map((response) => response.data));
   }
 
+  // ---- QUI-1218 · Composer actions ----
+
+  /** Orders of the conversation's customer with a pending balance. */
+  payableOrders(id: number): Observable<CrmPayableOrder[]> {
+    return this.http
+      .get<ApiResponse<CrmPayableOrder[]>>(`${this.baseUrl}/${id}/payable-orders`)
+      .pipe(map((response) => response.data));
+  }
+
+  sendPaymentLink(
+    id: number,
+    data: CrmPaymentLinkRequest,
+  ): Observable<CrmPaymentLinkResult> {
+    return this.http
+      .post<ApiResponse<CrmPaymentLinkResult>>(`${this.baseUrl}/${id}/payment-link`, data)
+      .pipe(map((response) => response.data));
+  }
+
+  shareQuotation(
+    id: number,
+    quotationId: number,
+    clientRequestId: string,
+  ): Observable<CrmQuotationShareResult> {
+    return this.http
+      .post<ApiResponse<CrmQuotationShareResult>>(`${this.baseUrl}/${id}/quotation-share`, {
+        quotation_id: quotationId,
+        client_request_id: clientRequestId,
+      })
+      .pipe(map((response) => response.data));
+  }
+
   assign(id: number, assignedUserId: number | null): Observable<CrmConversation> {
     return this.http
       .patch<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/assign`, {
         assigned_user_id: assignedUserId,
+      })
+      .pipe(map((response) => response.data));
+  }
+}
+
+/** QUI-1218 · Quick replies of the inbox (`/store/customers/crm/quick-replies`). */
+@Injectable({ providedIn: 'root' })
+export class CrmQuickRepliesService {
+  private readonly http = inject(HttpClient);
+  readonly baseUrl = `${environment.apiUrl}/store/customers/crm/quick-replies`;
+  private readonly versionState = signal(0);
+  /** Bumped on every create, update or delete: lists cached elsewhere reload. */
+  readonly version = this.versionState.asReadonly();
+
+  /** `onlyActive`: the ones the composer offers. */
+  list(onlyActive = false): Observable<CrmQuickReply[]> {
+    const params = onlyActive ? new HttpParams().set('active', 'true') : undefined;
+    return this.http
+      .get<ApiResponse<CrmQuickReply[]>>(this.baseUrl, { params })
+      .pipe(map((response) => response.data));
+  }
+
+  create(data: CrmQuickReplyInput): Observable<CrmQuickReply> {
+    return this.http
+      .post<ApiResponse<CrmQuickReply>>(this.baseUrl, data)
+      .pipe(
+        map((response) => response.data),
+        tap(() => this.versionState.update((v) => v + 1)),
+      );
+  }
+
+  update(id: number, data: Partial<CrmQuickReplyInput>): Observable<CrmQuickReply> {
+    return this.http
+      .patch<ApiResponse<CrmQuickReply>>(`${this.baseUrl}/${id}`, data)
+      .pipe(
+        map((response) => response.data),
+        tap(() => this.versionState.update((v) => v + 1)),
+      );
+  }
+
+  remove(id: number): Observable<{ id: number }> {
+    return this.http
+      .delete<ApiResponse<{ id: number }>>(`${this.baseUrl}/${id}`)
+      .pipe(
+        map((response) => response.data),
+        tap(() => this.versionState.update((v) => v + 1)),
+      );
+  }
+
+  /** Body with the variables of the conversation already replaced. */
+  render(id: number, conversationId: number): Observable<{ id: number; body: string }> {
+    return this.http
+      .post<ApiResponse<{ id: number; body: string }>>(`${this.baseUrl}/${id}/render`, {
+        conversation_id: conversationId,
       })
       .pipe(map((response) => response.data));
   }

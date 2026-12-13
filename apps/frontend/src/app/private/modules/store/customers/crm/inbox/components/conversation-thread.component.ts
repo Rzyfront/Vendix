@@ -14,7 +14,8 @@ import {
   EmptyStateComponent,
   IconComponent,
 } from '../../../../../../../shared/components';
-import { CrmConversation, CrmMessage } from '../crm-inbox.interface';
+import { CrmAdRef, CrmConversation, CrmMessage } from '../crm-inbox.interface';
+import { adLabel, safeAdUrl } from '../../shared/crm.utils';
 import {
   CHANNEL_META,
   CONVERSATION_STATUS_META,
@@ -91,6 +92,24 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
               <app-icon name="user" [size]="12"></app-icon>
               {{ assignee() || 'Sin asignar' }}
             </span>
+            @if (c.ad; as ad) {
+              @if (adUrl(ad.source_url); as url) {
+                <a
+                  class="inline-flex min-w-0 max-w-full items-center gap-1 font-semibold text-primary hover:underline"
+                  [href]="url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <app-icon name="megaphone" [size]="12"></app-icon>
+                  <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
+                </a>
+              } @else {
+                <span class="inline-flex min-w-0 max-w-full items-center gap-1 font-semibold text-primary">
+                  <app-icon name="megaphone" [size]="12"></app-icon>
+                  <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
+                </span>
+              }
+            }
             @if (c.channel === 'whatsapp') {
               <span
                 class="inline-flex items-center gap-1"
@@ -216,7 +235,18 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
               <span class="h-px flex-1 bg-[var(--color-border)]"></span>
             </div>
             @for (message of group.messages; track message.id) {
-              @if (message.channel === 'internal_note') {
+              @if (message.channel === 'internal_note' && message.is_automatic) {
+                <!-- QUI-1218: system line (e.g. «Pago recibido»); the customer never gets it. -->
+                <div class="my-2 flex justify-center" data-testid="system-message">
+                  <div
+                    class="inline-flex max-w-xl items-center gap-2 rounded-full border border-success/25 bg-success/10 px-3 py-1 text-xs font-semibold text-success"
+                  >
+                    <app-icon name="circle-check" [size]="12"></app-icon>
+                    <span class="whitespace-pre-wrap break-words">{{ message.body }}</span>
+                    <span class="font-normal text-[var(--color-text-secondary)]">{{ time(message.created_at) }}</span>
+                  </div>
+                </div>
+              } @else if (message.channel === 'internal_note') {
                 <div class="my-2 flex justify-center">
                   <div
                     class="w-full max-w-xl rounded-2xl border border-dashed border-warning/25 bg-warning/10 px-4 py-3"
@@ -382,6 +412,12 @@ export class ConversationThreadComponent {
   private readonly lastMessageId = computed(
     () => this.messages()[this.messages().length - 1]?.id ?? null,
   );
+
+  protected adName(ad: CrmAdRef): string {
+    return adLabel(ad);
+  }
+
+  protected readonly adUrl = safeAdUrl;
 
   protected readonly windowLabel = computed(() => {
     const c = this.conversation();

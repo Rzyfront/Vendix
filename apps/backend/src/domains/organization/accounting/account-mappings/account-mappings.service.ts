@@ -20,6 +20,18 @@ export class OrgAccountMappingsService {
     private readonly storeMappings: AccountMappingService,
   ) {}
 
+  async getMappingKeyCatalog() {
+    return this.storeMappings.getMappingKeyCatalog(this.orgScope.requireOrgId());
+  }
+
+  async getIndustrySuggestions(store_id?: number) {
+    const orgId = this.orgScope.requireOrgId();
+    if (store_id != null) {
+      await this.orgScope.assertStoreInOrg(store_id);
+    }
+    return this.storeMappings.getIndustrySuggestions(orgId, store_id);
+  }
+
   async getMappings(prefix?: string, store_id?: number) {
     const orgId = this.orgScope.requireOrgId();
     if (store_id != null) {

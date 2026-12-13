@@ -211,7 +211,18 @@ export interface AccountMappingRow {
   account_name?: string | null;
   description?: string | null;
   source?: 'store' | 'organization' | 'default';
-  account_status?: 'ok' | 'missing' | 'inactive' | 'not_postable';
+  origin?: 'user' | 'system';
+  account_status?: 'ok' | 'equivalent' | 'meaning_mismatch' | 'missing' | 'inactive' | 'not_postable';
+  plan_account_name?: string | null;
+  effective_account_code?: string | null;
+  effective_account_id?: number | null;
+  effective_account_name?: string | null;
+  reason_text?: string | null;
+  suspense_account_code?: string | null;
+  suspense_account_name?: string | null;
+  follows_key?: string | null;
+  follows_label?: string | null;
+  follows_notice?: string | null;
 }
 
 /**

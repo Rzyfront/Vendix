@@ -3712,7 +3712,7 @@
 {
 "name": "get_vat_summary",
 "domain": "accounting",
-"description": "Resumen del IVA del periodo desde la cuenta PUC 2408: IVA generado en ventas (240802), IVA descontable en compras (240804) y el saldo neto del grupo, que indica si queda por pagar a la DIAN o a favor. Úsala cuando pregunten cuánto IVA deben, cuánto IVA pagaron en compras, o para preparar la declaración bimestral. No liquida ni declara nada: sólo lee los saldos ya contabilizados.",
+"description": "Resumen del IVA del periodo desde las cuentas de IVA que usa el motor contable (las de Mapeos): IVA generado en ventas, IVA descontable en compras y el saldo neto por pagar (generado menos descontable), que indica si queda por pagar a la DIAN o a favor. Úsala cuando pregunten cuánto IVA deben, cuánto IVA pagaron en compras, o para preparar la declaración bimestral. No liquida ni declara nada: sólo lee los saldos ya contabilizados.",
 "readOnly": true,
 "requiresConfirmation": false,
 "clientSide": false,

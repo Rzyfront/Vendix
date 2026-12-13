@@ -8,6 +8,11 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreateVendorSupportDocumentDto } from './dto/create-vendor-support-document.dto';
 import { UpdateVendorSupportDocumentDto } from './dto/update-vendor-support-document.dto';
 import { QueryVendorSupportDocumentDto } from './dto/query-vendor-support-document.dto';
+import {
+  VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
+  entityAccountProblem,
+  normalizeAccountCode,
+} from '../../../store/accounting/shared/entity-account-code';
 
 const INCLUDE_FULL = {
   organization: { select: { id: true, name: true, legal_name: true } },
@@ -46,25 +51,38 @@ export class VendorSupportDocumentsService {
     return ctx;
   }
 
+  /**
+   * r9 H3 — the account is the one the approval entry posts the expense to,
+   * so it must be an active auxiliary expense/cost account of the platform
+   * chart (same rule as an expense category), not just an existing code.
+   */
   private async requireAccountCodeExists(
     organization_id: number,
     accounting_entity_id: number,
     account_code: string,
   ): Promise<void> {
-    const account = await this.prisma
-      .withoutScope()
-      .chart_of_accounts.findFirst({
-        where: {
-          organization_id,
-          accounting_entity_id,
-          code: account_code,
-        },
-        select: { id: true },
-      });
-    if (!account) {
+    const code = normalizeAccountCode(account_code) ?? account_code;
+    const select = { code: true, name: true, is_active: true, accepts_entries: true };
+    const charts = this.prisma.withoutScope().chart_of_accounts;
+    const account =
+      (await charts.findFirst({
+        where: { organization_id, accounting_entity_id, code },
+        select,
+      })) ??
+      (await charts.findFirst({
+        where: { organization_id, accounting_entity_id: null, code },
+        select,
+      }));
+    const problem = entityAccountProblem(
+      code,
+      account,
+      VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
+    );
+    if (problem) {
       throw new VendixHttpException(
-        ErrorCodes.ACC_FIND_001,
-        `Account code '${account_code}' not found in platform chart of accounts`,
+        ErrorCodes.ACC_ENTITY_ACCOUNT_001,
+        `${VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE.entity_label} no se guardó: ${problem}.`,
+        { account_code: code },
       );
     }
   }
@@ -262,6 +280,8 @@ export class VendorSupportDocumentsService {
       store_id: undefined,
       amount: Number(doc.total),
       user_id: userId ?? undefined,
+      // r8 H3: `expense_id` is this document's id, not an `expenses` row.
+      expense_kind: 'vendor_support_document' as const,
     };
 
     try {

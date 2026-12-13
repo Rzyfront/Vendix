@@ -308,6 +308,8 @@ export interface ProductCategory {
   image_url?: string | null;
   is_featured?: boolean;
   state?: CategoryState;
+  /** Cuenta de ingreso propia (subcuenta clase 4); null = mapeo por defecto. */
+  account_code?: string | null;
   store_id?: number | null;
   created_at?: string | Date;
   updated_at?: string | Date;
@@ -333,6 +335,7 @@ export interface CreateCategoryDto {
   image_url?: string;
   is_featured?: boolean;
   state?: CategoryState;
+  account_code?: string | null;
 }
 
 export type UpdateCategoryDto = Partial<CreateCategoryDto>;

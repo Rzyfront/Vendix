@@ -696,6 +696,16 @@ export class CreatePosPaymentDto {
   manual_shipping_price?: number;
 
   /**
+   * Hotfix pos-direccion-cliente — motivo opcional del precio de envío a mano.
+   * Solo se usa con `manual_shipping_price`; se guarda en el evento
+   * `shipping_price_overridden` del historial de la orden.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  manual_shipping_reason?: string;
+
+  /**
    * Tarifa de envío de la que salió `shipping_cost`. El frontend la envía
    * Also accompanies manual_shipping_price so the backend can inherit its
    * fiscal mode and tax category without trusting a client tax calculation.

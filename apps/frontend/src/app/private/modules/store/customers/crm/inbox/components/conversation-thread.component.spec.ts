@@ -101,6 +101,15 @@ describe('ConversationThreadComponent email card', () => {
     expect(host.textContent).toContain('Llamar mañana');
   });
 
+  it('QUI-1218: an automatic note renders the «Pago recibido» system line, not a team note', async () => {
+    await render([
+      message({ channel: 'internal_note', is_automatic: true, body: 'Pago recibido: $50.000 (pago en línea).' }),
+    ]);
+    const line = host.querySelector('[data-testid="system-message"]');
+    expect(line?.textContent).toContain('Pago recibido: $50.000 (pago en línea).');
+    expect(host.textContent).not.toContain('Nota interna');
+  });
+
   it('an email without subject, origin or sender stays a plain bubble', async () => {
     await render([message({ subject: null, origin: null, from_address: null, body: 'Correo antiguo' })]);
     expect(cards().length).toBe(0);

@@ -1,5 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { getPrismaClient } from './shared/client';
+import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from '../../src/common/services/data/default-account-mappings.data';
+import { matchSystemAccount } from '../../src/common/services/data/system-account-meanings.data';
 
 /**
  * Withholding Tax (Retención en la Fuente) Seed
@@ -142,8 +144,52 @@ export async function seedWithholdingTax(
         accounting_entity_id: null,
         code: concept.code,
       },
-      select: { id: true },
+      select: { id: true, account_code: true },
     });
+
+    // Each retefuente concept credits its own auxiliary of 2365 by
+    // `applies_to` (honorarios 236515, servicios 236520, arrendamientos
+    // 236530...), never the generic "Compras" one. An explicit account
+    // (RTE_SALARIOS -> 236505) wins. A re-run never overwrites an account the
+    // merchant already set on an existing concept.
+    const default_account_code =
+      concept.account_code ??
+      ((concept.withholding_type ?? 'retefuente') === 'retefuente'
+        ? RETEFUENTE_ACCOUNT_BY_APPLIES_TO[concept.applies_to]
+        : undefined);
+    // S7 — a system code is only stored when the organization's chart has it
+    // with the catalog meaning (an imported 2650 plan names 236520
+    // «Comisiones»): otherwise the concept keeps no account of its own and
+    // posts through the withholding mapping of its type (resolver).
+    // r3 H7: the concept has no accounting entity (organization-wide), so it
+    // posts in EVERY chart of the organization: the code must mean the concept
+    // in all of them that have it, not just in one.
+    const charts_with_code = default_account_code
+      ? await client.chart_of_accounts.findMany({
+            where: { organization_id, code: default_account_code },
+            select: {
+              code: true,
+              name: true,
+              account_type: true,
+              nature: true,
+              is_active: true,
+              accepts_entries: true,
+              parent: { select: { name: true } },
+            },
+          })
+      : [];
+    const meaning_ok =
+      !!default_account_code &&
+      charts_with_code.length > 0 &&
+      charts_with_code.every((a) =>
+        matchSystemAccount(default_account_code, { ...a, parent_name: a.parent?.name }).ok,
+      );
+    const account_code =
+      existing && existing.account_code
+        ? undefined
+        : meaning_ok
+          ? default_account_code
+          : undefined;
 
     const data = {
       name: concept.name,
@@ -154,7 +200,14 @@ export async function seedWithholdingTax(
       ...(concept.withholding_type
         ? { withholding_type: concept.withholding_type }
         : {}),
-      ...(concept.account_code ? { account_code: concept.account_code } : {}),
+      // Every account this seed assigns is the system's choice (also the
+      // RTE_SALARIOS catalog account): it is validated by meaning when posting.
+      ...(account_code
+        ? {
+            account_code,
+            account_origin: 'system',
+          }
+        : {}),
       is_active: true,
     };
 

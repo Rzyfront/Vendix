@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { AutoEntryService, AutoEntryLine } from './auto-entry.service';
+import { AutoEntryService, AutoEntryLine, ExpenseEventKind } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -19,35 +19,6 @@ export class AccountingEventsListener {
     private readonly platform_org_service: PlatformOrgService,
     private readonly entry_failure_service: AccountingEntryFailureService,
   ) {}
-
-  /**
-   * RNC-31 helper — resolve a mapping key into an AutoEntryLine. Lives on
-   * the listener (instead of reusing AutoEntryService's private method via
-   * bracket access) because the SaaS double-entry posts to two different
-   * `organization_id`s (store + Vendix platform) and the helper needs to be
-   * callable for either side.
-   */
-  private async resolveSaasLine(
-    org_id: number,
-    mapping_key: string,
-    description: string,
-    debit_amount: number,
-    credit_amount: number,
-    store_id?: number,
-  ): Promise<AutoEntryLine | null> {
-    const mapping = await this.account_mapping_service.getMapping(
-      org_id,
-      mapping_key,
-      store_id,
-    );
-    if (!mapping) return null;
-    return {
-      account_code: mapping.account_code,
-      description,
-      debit_amount,
-      credit_amount,
-    };
-  }
 
   /**
    * Gate de generación automática. Delega en FiscalGateService (fuente única
@@ -596,6 +567,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_kind?: ExpenseEventKind;
   }) {
     try {
       // Pass organization_id so platform-scoped expenses (store_id null, e.g.
@@ -615,6 +587,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_kind: event.expense_kind,
       });
       this.logger.log(
         `Auto-entry created for expense.approved #${event.expense_id}`,
@@ -2987,7 +2960,7 @@ export class AccountingEventsListener {
     ) {
       try {
         const lines = await Promise.all([
-          this.resolveSaasLine(
+          this.auto_entry_service.resolveAccountLine(
             event.store.organization_id,
             'saas_subscription_expense.expense',
             'Gasto suscripción SaaS Vendix',
@@ -2995,7 +2968,7 @@ export class AccountingEventsListener {
             0,
             event.store.store_id,
           ),
-          this.resolveSaasLine(
+          this.auto_entry_service.resolveAccountLine(
             event.store.organization_id,
             'saas_subscription_expense.cash_bank',
             'Pago a Vendix (suscripción)',
@@ -3031,14 +3004,14 @@ export class AccountingEventsListener {
     if (event.platform && event.platform.amount_total > 0) {
       try {
         const lines: (AutoEntryLine | null)[] = [
-          await this.resolveSaasLine(
+          await this.auto_entry_service.resolveAccountLine(
             event.platform.organization_id,
             'saas_revenue.cash_bank',
             'Cobro suscripción SaaS',
             event.platform.amount_total,
             0,
           ),
-          await this.resolveSaasLine(
+          await this.auto_entry_service.resolveAccountLine(
             event.platform.organization_id,
             'saas_revenue.revenue',
             'Ingreso suscripción SaaS',
@@ -3049,7 +3022,7 @@ export class AccountingEventsListener {
 
         if (event.platform.partner_share > 0) {
           lines.push(
-            await this.resolveSaasLine(
+            await this.auto_entry_service.resolveAccountLine(
               event.platform.organization_id,
               'saas_revenue.partner_payable',
               `Comisión partner ${event.platform.partner_organization_id ?? ''}`.trim(),

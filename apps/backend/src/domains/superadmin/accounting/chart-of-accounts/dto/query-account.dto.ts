@@ -9,6 +9,7 @@ import {
   Min,
   Max,
   ArrayMaxSize,
+  Matches,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
@@ -87,4 +88,20 @@ export class QueryAccountDto {
   @IsNumber()
   @Min(0)
   offset?: number;
+
+  /**
+   * Code-prefix filter (`?code_prefixes=5,6,7`, `!NN` excludes a branch): the
+   * account selector restricted to some PUC classes sends it. Same contract
+   * as the store DTO.
+   */
+  @IsOptional()
+  @Transform(({ value }) =>
+    (Array.isArray(value) ? value : String(value ?? '').split(','))
+      .map((v: unknown) => String(v).trim())
+      .filter((v: string) => v.length > 0),
+  )
+  @IsString({ each: true })
+  @Matches(/^!?\d{1,10}$/, { each: true })
+  @ArrayMaxSize(20)
+  code_prefixes?: string[];
 }

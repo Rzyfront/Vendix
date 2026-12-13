@@ -1766,6 +1766,13 @@ export class MenuFilterService {
     if (item.route === '/admin/customers/segments' && !this.canUseCrm('store:customers:read')) {
       return false;
     }
+    if (
+      item.route === '/admin/customers/ads' &&
+      !this.canUseCrm('store:analytics:read') &&
+      !this.canUseCrm('store:crm_campaigns:send')
+    ) {
+      return false;
+    }
     if (item.route === APPS_CATALOG_ROUTE && !this.canOpenAppsCatalog()) {
       return false;
     }

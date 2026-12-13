@@ -275,7 +275,7 @@ describe('notification flow catalog', () => {
     it('reads the enum from the schema', () => {
       expect(enumTypes).toContain('new_order');
       expect(enumTypes).toContain('notification_flow_attention');
-      expect(enumTypes.length).toBe(113);
+      expect(enumTypes.length).toBe(116);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {

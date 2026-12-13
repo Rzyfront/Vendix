@@ -76,9 +76,8 @@ export interface SeedVendixPlatformOrgResult {
  *      can be flipped from UI without breaking foreign-key validations.
  *
  * Idempotency: every step uses findFirst/create-or-update. Re-running the
- * seed converges to the same state. The 5 SaaS mapping keys are added
- * automatically by the global `seedDefaultAccountMappings` pass (which loops
- * over all orgs); we do not duplicate that work here.
+ * seed converges to the same state. The 5 SaaS mapping keys resolve to the
+ * system defaults in code (no mapping rows are seeded, D4).
  */
 export async function seedVendixPlatformOrg(
   prisma?: PrismaClient,
@@ -153,78 +152,6 @@ export async function seedVendixPlatformOrg(
   const pucResult = await seedDefaultPuc(vendixOrg.id, client, {
     accounting_entity_ids: [accountingEntity.id],
   });
-
-  // 4.5 Ensure the platform org has the SaaS-fee subaccounts used by the
-  //     inbound vendor-support-document flow (5295.01 Servicios SaaS —
-  //     Comisiones Wompi, 1305.99 CxC SaaS). Idempotent: only writes if
-  //     the code is missing under the platform accounting entity.
-  const ensureSubaccount = async (
-    code: string,
-    parent_code: string,
-    name: string,
-    account_type: string,
-    nature: string,
-    level: number,
-    accepts_entries: boolean,
-  ) => {
-    const existing = await client.chart_of_accounts.findFirst({
-      where: {
-        organization_id: vendixOrg.id,
-        accounting_entity_id: accountingEntity.id,
-        code,
-      },
-      select: { id: true },
-    });
-    if (existing) return;
-
-    const parent = await client.chart_of_accounts.findFirst({
-      where: {
-        organization_id: vendixOrg.id,
-        accounting_entity_id: accountingEntity.id,
-        code: parent_code,
-      },
-      select: { id: true },
-    });
-    if (!parent) {
-      console.warn(
-        `[Platform Org] Skipping subaccount ${code}: parent ${parent_code} not found.`,
-      );
-      return;
-    }
-    await client.chart_of_accounts.create({
-      data: {
-        organization_id: vendixOrg.id,
-        accounting_entity_id: accountingEntity.id,
-        code,
-        name,
-        account_type: account_type as any,
-        nature: nature as any,
-        parent_id: parent.id,
-        level,
-        is_active: true,
-        accepts_entries,
-      },
-    });
-  };
-
-  await ensureSubaccount(
-    '5295.01',
-    '5295',
-    'Servicios SaaS — Comisiones Wompi',
-    'expense',
-    'debit',
-    3,
-    true,
-  );
-  await ensureSubaccount(
-    '1305.99',
-    '1305',
-    'Cuentas por Cobrar SaaS',
-    'asset',
-    'debit',
-    3,
-    true,
-  );
 
   // 5. Create the current-year fiscal period (open).
   const currentYear = new Date().getUTCFullYear();

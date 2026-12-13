@@ -45,6 +45,7 @@ import {
   CrmTask,
   CrmTimelineItem,
   CrmTimelineType,
+  CrmAdOrigin,
   CustomerCrmMemberships,
   CustomerCrmProfile,
   UpdateCustomerCrmProfile,
@@ -54,6 +55,8 @@ import {
   CRM_CONSENT_LABELS,
   CRM_SOURCE_LABELS,
   CRM_TIMELINE_META,
+  adLabel,
+  safeAdUrl,
   crmCanSeeAll,
   formatDateTime,
   isTaskSupporter,
@@ -170,6 +173,27 @@ const EMAIL_STATUS_CHIP =
               [ngModel]="p.source ?? ''"
               (ngModelChange)="patch({ source: $event || null })"
             ></app-selector>
+
+            @if (p.ad_origin; as ad) {
+              <div class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
+                <span class="text-sm font-medium text-text-primary">Origen por anuncio</span>
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-text-secondary">
+                  <span class="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary-on-tint">
+                    <app-icon name="megaphone" [size]="12"></app-icon>
+                    Llegó por el anuncio {{ adName(ad) }}
+                  </span>
+                  @if (ad.campaign_name) {
+                    <span>Campaña: {{ ad.campaign_name }}</span>
+                  }
+                  @if (adDate(ad.at); as when) {
+                    <span>· {{ when }}</span>
+                  }
+                  @if (adUrl(ad.source_url); as url) {
+                    <a class="font-semibold text-primary hover:underline" [href]="url" target="_blank" rel="noopener noreferrer">Ver anuncio</a>
+                  }
+                </div>
+              </div>
+            }
 
             <div class="flex flex-col gap-1">
               <span class="text-sm font-medium text-text-primary">Responsable</span>
@@ -903,6 +927,14 @@ export class CustomerCrmPanelComponent {
   protected readonly tagChip = TAG_CHIP;
   protected readonly consentChannels = CONSENT_CHANNELS;
   protected readonly timelineTypes = Object.keys(CRM_TIMELINE_META) as CrmTimelineType[];
+  protected adName(ad: CrmAdOrigin): string {
+    return adLabel(ad);
+  }
+
+  protected adDate(iso: string | null): string {
+    return formatDateTime(iso);
+  }
+
   protected readonly sourceOptions: SelectorOption[] = (
     Object.keys(CRM_SOURCE_LABELS) as CrmCustomerSource[]
   ).map((value) => ({ value, label: CRM_SOURCE_LABELS[value] }));
@@ -1018,6 +1050,7 @@ export class CustomerCrmPanelComponent {
 
   protected readonly name = personName;
   protected readonly dateTime = formatDateTime;
+  protected readonly adUrl = safeAdUrl;
   protected readonly timelineStatus = timelineStatusLabel;
   /** Store time zone (QUI-1221: due date of a task in the activity). */
   protected readonly storeDateTime = (value: string) =>

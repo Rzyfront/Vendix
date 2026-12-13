@@ -1173,6 +1173,12 @@ export class BreadcrumbService {
       parent: 'Clientes',
       icon: 'users',
     },
+    {
+      path: '/admin/customers/ads',
+      title: 'Anuncios',
+      parent: 'Clientes',
+      icon: 'megaphone',
+    },
     // Antes de '/admin/customers/:id' por consistencia con el árbol de rutas de
     // Angular: `findRouteMatch` prueba coincidencia EXACTA primero, pero
     // mantenerlo evita que un cambio del matcher rompa la ruta.

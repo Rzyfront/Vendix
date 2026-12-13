@@ -13,7 +13,9 @@ import type {
   FilterConfig,
   FilterValues,
 } from '../../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+import { adLabel } from '../../shared/crm.utils';
 import {
+  CrmAdRef,
   CrmChannel,
   CrmConversation,
   InboxAdvancedFilters,
@@ -241,6 +243,14 @@ const ADVANCED_FILTERS: FilterConfig[] = [
                   <span class="truncate text-xs text-[var(--color-text-secondary)]">
                     {{ assigneeLabel(conversation) }}
                   </span>
+                  @if (conversation.ad; as ad) {
+                    <span
+                      class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary-on-tint"
+                    >
+                      <app-icon name="megaphone" [size]="11"></app-icon>
+                      <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
+                    </span>
+                  }
                 </div>
               </div>
             </button>
@@ -340,6 +350,10 @@ export class ConversationListComponent {
         ? 'Cuando un cliente te escriba por WhatsApp, SMS o correo, la conversación aparecerá aquí.'
         : 'Aquí verás las conversaciones que te asignen.',
   );
+
+  protected adName(ad: CrmAdRef): string {
+    return adLabel(ad);
+  }
 
   protected title(conversation: CrmConversation): string {
     return conversationTitle(conversation);

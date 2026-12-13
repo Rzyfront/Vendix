@@ -7,6 +7,10 @@ import {
 } from '../contracts/imports-contract';
 import { ImportRunsService } from './import-runs.service';
 import {
+  IMPORT_RUN_NEXT_NUMBER_SQL,
+  IMPORT_RUN_NUMBER_LOCK_SQL,
+} from './import-run-number';
+import {
   IMPORT_RUN_TRANSITIONS,
   canTransitionImportRun,
 } from './import-run-state';
@@ -43,22 +47,74 @@ function fakePrisma() {
   const store = () => RequestContextService.getContext()?.store_id;
   const scoped = (rows: Row[], where: Row = {}) =>
     rows.filter((r) => r.store_id === store() && matches(r, where));
-  const prisma = {
-    import_runs: {
-      create: jest.fn(async ({ data }: Row) => {
-        const row = {
-          id: nextId++,
-          public_id: PUBLIC_ID,
-          ai_usage: { classifier_calls: 0, llm_tokens: 0, units_charged: 0 },
-          created_at: new Date('2026-12-07T10:00:00Z'),
-          updated_at: new Date('2026-12-07T10:00:00Z'),
-          context: null,
-          ...data,
-          store_id: store(),
-        };
-        state.runs.push(row);
-        return { ...row };
+  /**
+   * Interactive transaction of the unscoped client. `pg_advisory_xact_lock`
+   * is modelled as a real per-store mutex held until the transaction ends;
+   * the MAX and the INSERT yield to the event loop, so without the lock two
+   * concurrent creations would read the same MAX.
+   */
+  const calls: string[] = [];
+  const locks = new Map<number, Promise<void>>();
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const transaction = jest.fn(async (fn: (tx: Row) => Promise<unknown>) => {
+    const releases: Array<() => void> = [];
+    const tx = {
+      $executeRawUnsafe: jest.fn(async (sql: string, storeId: number) => {
+        expect(sql).toBe(IMPORT_RUN_NUMBER_LOCK_SQL);
+        calls.push(`lock:${storeId}`);
+        const previous = locks.get(storeId) ?? Promise.resolve();
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        locks.set(storeId, previous.then(() => held));
+        releases.push(release);
+        await previous;
+        return 1;
       }),
+      $queryRawUnsafe: jest.fn(async (sql: string, storeId: number) => {
+        expect(sql).toBe(IMPORT_RUN_NEXT_NUMBER_SQL);
+        calls.push(`max:${storeId}`);
+        await tick();
+        const numbers = state.runs
+          .filter((r) => r.store_id === storeId)
+          .map((r) => Number(r.number ?? 0));
+        return [{ next: (numbers.length ? Math.max(...numbers) : 0) + 1 }];
+      }),
+      import_runs: {
+        create: jest.fn(async ({ data }: Row) => {
+          calls.push(`create:${data.store_id}`);
+          await tick();
+          if (
+            state.runs.some(
+              (r) => r.store_id === data.store_id && r.number === data.number,
+            )
+          ) {
+            throw Object.assign(new Error('Unique constraint failed'), {
+              code: 'P2002',
+            });
+          }
+          const row = {
+            id: nextId++,
+            public_id: PUBLIC_ID,
+            ai_usage: { classifier_calls: 0, llm_tokens: 0, units_charged: 0 },
+            created_at: new Date('2026-12-07T10:00:00Z'),
+            updated_at: new Date('2026-12-07T10:00:00Z'),
+            context: null,
+            ...data,
+          };
+          state.runs.push(row);
+          return { ...row };
+        }),
+      },
+    };
+    try {
+      return await fn(tx);
+    } finally {
+      releases.forEach((release) => release());
+    }
+  });
+  const prisma = {
+    withoutScope: () => ({ $transaction: transaction }),
+    import_runs: {
       findFirst: jest.fn(async ({ where }: Row) => {
         const row = scoped(state.runs, where)[0];
         return row ? { ...row } : null;
@@ -80,7 +136,7 @@ function fakePrisma() {
       }),
     },
   };
-  return { prisma, state };
+  return { prisma, state, calls, transaction };
 }
 
 const ctx = (over: Row = {}) => ({
@@ -101,6 +157,8 @@ const as = <T>(over: Row, fn: () => Promise<T>) =>
 describe('ImportRunsService', () => {
   let prisma: ReturnType<typeof fakePrisma>['prisma'];
   let state: ReturnType<typeof fakePrisma>['state'];
+  let calls: string[];
+  let transaction: ReturnType<typeof fakePrisma>['transaction'];
   let queue: { add: jest.Mock; getJob: jest.Mock };
   let limits: { consumeHourlyRun: jest.Mock };
   let audit: { log: jest.Mock };
@@ -129,7 +187,7 @@ describe('ImportRunsService', () => {
   };
 
   beforeEach(() => {
-    ({ prisma, state } = fakePrisma());
+    ({ prisma, state, calls, transaction } = fakePrisma());
     queue = { add: jest.fn(async () => ({ id: 'job' })), getJob: jest.fn() };
     limits = { consumeHourlyRun: jest.fn(async () => true) };
     audit = { log: jest.fn(async () => undefined) };
@@ -238,6 +296,59 @@ describe('ImportRunsService', () => {
       expect(audit.log).not.toHaveBeenCalled();
     });
 
+    it('numera los runs «#N» correlativos por tienda: 1 y 2 en una, 1 en otra', async () => {
+      await as({}, () => service.create({ origin: 'ui' }));
+      await as({}, () => service.create({ origin: 'ui' }));
+      await as({ store_id: STORE + 1 }, () => service.create({ origin: 'ui' }));
+
+      expect(state.runs.map((r) => [r.store_id, r.number])).toEqual([
+        [STORE, 1],
+        [STORE, 2],
+        [STORE + 1, 1],
+      ]);
+    });
+
+    it('toma el candado de la tienda antes de leer el MAX, en la misma transacción que inserta el run', async () => {
+      seedRun({ id: 501, number: 4 });
+      seedRun({ id: 502, number: 9, store_id: STORE + 1 });
+
+      await as({}, () => service.create({ origin: 'ui' }));
+
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual([`lock:${STORE}`, `max:${STORE}`, `create:${STORE}`]);
+      expect(state.runs.at(-1)).toMatchObject({ store_id: STORE, number: 5 });
+    });
+
+    it('dos altas simultáneas de la misma tienda reciben números consecutivos, sin error', async () => {
+      const results = await Promise.all([
+        as({}, () => service.create({ origin: 'ui' })),
+        as({}, () => service.create({ origin: 'ui' })),
+        as({ store_id: STORE + 1 }, () => service.create({ origin: 'ui' })),
+      ]);
+
+      expect(results).toHaveLength(3);
+      expect(
+        state.runs
+          .map((r) => [r.store_id, r.number])
+          .sort((x, y) => x[0] - y[0] || x[1] - y[1]),
+      ).toEqual([
+        [STORE, 1],
+        [STORE, 2],
+        [STORE + 1, 1],
+      ]);
+      expect(queue.add).toHaveBeenCalledTimes(3);
+    });
+
+    it('si el alta falla dentro de la transacción, el error sube y no se encola nada', async () => {
+      transaction.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(as({}, () => service.create({ origin: 'ui' }))).rejects.toThrow(
+        'db down',
+      );
+      expect(state.runs).toHaveLength(0);
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
     it('sin tienda en el contexto responde STORE_CONTEXT_001', async () => {
       await expect(
         as({ store_id: undefined }, () => service.create({ origin: 'ui' })),
@@ -257,7 +368,7 @@ describe('ImportRunsService', () => {
         sha256: 'a'.repeat(64),
         file_name: 'inventario.xlsx',
         size_bytes: BigInt(2048),
-        detected_type: 'sheet',
+        format_class: 'sheet',
         deleted_at: null,
       });
 

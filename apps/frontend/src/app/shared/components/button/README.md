@@ -83,6 +83,6 @@ skill `vendix-ai-style` para tokens (`--vx-ai-*`) y el resto de clases
 
 ## Importante
 
-- El contenido se trunca automaticamente con ellipsis si excede el ancho
+- El contenido se trunca automáticamente con ellipsis si excede el ancho
 - Los iconos nunca se truncan ni achican (flex-shrink-0)
 - Compatible con `form` attribute para botones fuera de un `<form>`

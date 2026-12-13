@@ -135,7 +135,7 @@ export class FiscalConfigChecklistService {
     const noSalesTaxes =
       (prefill.default_taxes?.total_categories ?? 0) === 0 &&
       prefill.default_taxes?.no_sales_taxes_applicable === true;
-    const mappingsComplete = (prefill.accounting_mappings?.total ?? 0) > 0;
+    const mappingsComplete = Boolean(prefill.accounting_mappings?.complete);
     const payrollComplete = Boolean(
       prefill.payroll_config?.has_minimal || prefill.payroll_config?.enabled,
     );
@@ -229,9 +229,7 @@ export class FiscalConfigChecklistService {
         key: 'accounting_mappings',
         label: 'Cuentas para contabilizar automáticamente',
         complete: mappingsComplete,
-        detail: mappingsComplete
-          ? `${prefill.accounting_mappings!.total} mapeos activos`
-          : 'No hay mapeos contables activos',
+        detail: this.mappingsDetail(prefill),
         link_hint: 'accounting/mappings',
         severity: accountingActive ? 'blocker' : 'required',
         action: this.actionFor(
@@ -358,6 +356,21 @@ export class FiscalConfigChecklistService {
    * Builds the `action` for an item: only present when the item is incomplete
    * (there is something to do). `navigate` mirrors the item's `link_hint`.
    */
+  /** r5 H1 — what the engine does, not a row count. */
+  private mappingsDetail(
+    prefill: Awaited<ReturnType<FiscalStatusService['buildWizardPrefill']>>,
+  ): string {
+    const mappings = prefill.accounting_mappings;
+    if (mappings?.complete) {
+      return mappings.total > 0
+        ? `${mappings.total} mapeos guardados`
+        : 'Las cuentas del sistema existen en tu plan de cuentas';
+    }
+    if (!prefill.puc?.exists) return 'Primero crea el plan de cuentas';
+    const pending = mappings?.suspense_keys.length ?? 0;
+    return `${pending} concepto(s) sin cuenta válida en tu plan: sus asientos van a Partidas por Clasificar`;
+  }
+
   private actionFor(
     complete: boolean,
     label: string,

@@ -467,6 +467,18 @@ export class PosCheckoutShellComponent {
     return [customerDisplayName(c, 'Cliente sin nombre'), place, address].filter(Boolean).join(' · ');
   });
 
+  /**
+   * Hotfix pos-direccion-cliente (P2): solo quien tiene
+   * `store:pos:shipping_price_override` ve los controles de precio de envío a
+   * mano (el backend también lo exige).
+   */
+  readonly canOverrideShippingPrice = computed<boolean>(() => {
+    const permissions = this.authFacade.userPermissions?.() ?? [];
+    const roles = this.authFacade.userRoles?.() ?? [];
+    return permissions.includes('store:pos:shipping_price_override') ||
+      roles.includes('super_admin') || roles.includes('SUPER_ADMIN');
+  });
+
   /** Texto del envío bajo la línea del cliente y en el Resumen. */
   readonly shippingStatusText = computed<string | null>(() => {
     if (!this.unifiedDelivery()) return null;
@@ -1088,6 +1100,12 @@ export class PosCheckoutShellComponent {
    * revisar dirección y cotización; mientras tanto no se da por respondido.
    */
   private readonly deliveryIdentityPending = signal<boolean>(false);
+  /**
+   * Hotfix pos-direccion-cliente (H3): id del cliente que el cajero acaba de
+   * elegir y que todavía no llegó al carrito. Mientras el carrito tenga otro,
+   * «Pedido» no se da por respondido con los datos del cliente anterior.
+   */
+  private readonly pendingDeliveryCustomerId = signal<number | null>(null);
   /** Cliente elegido por el cajero (o ya puesto en el carrito antes de cobrar). */
   readonly clienteChosen = computed<boolean>(
     () => this.clientePicked() || !!this.cartState()?.customer,
@@ -1298,6 +1316,7 @@ export class PosCheckoutShellComponent {
     const ship = this.shippingStep();
     if (!this.pedidoMethodSynced()) return false;
     if (!ship?.selectedShippingMethod()) return false;
+    if (this.awaitingPickedCustomer()) return false;
     // AJUSTE 2 (un clic): sin cliente, el clic del método ya responde
     // «Pedido» y el cliente se elige en «Cliente»; la dirección y la
     // cotización se revisan aquí cuando el cliente llega (ver
@@ -1307,6 +1326,18 @@ export class PosCheckoutShellComponent {
     return !ship.isCalculatingShipping();
   }
 
+  /**
+   * H3 — el cliente elegido todavía no llegó al carrito (asíncrono), ni al
+   * motor de envío: su entrada se actualiza después de los efectos del shell,
+   * y hasta entonces todavía tiene la dirección y la cotización del anterior.
+   */
+  private awaitingPickedCustomer(): boolean {
+    const pending = this.pendingDeliveryCustomerId();
+    if (!this.deliveryIdentityPending() || pending == null) return false;
+    const engineCustomerId = this.shippingStep()?.cartState()?.customer?.id ?? null;
+    return (this.cartState()?.customer?.id ?? null) !== pending || engineCustomerId !== pending;
+  }
+
   /** Lo único que falta en «Pedido» es la cotización que va en camino. */
   private unifiedDeliveryAwaitingQuote(): boolean {
     const ship = this.shippingStep();
@@ -1314,6 +1345,7 @@ export class PosCheckoutShellComponent {
     // detection (and mounts it when the lane was «Para llevar»): until then
     // the section is waiting for it, never judged on the previous method.
     if (!this.pedidoMethodSynced()) return true;
+    if (this.awaitingPickedCustomer()) return true;
     if (!ship?.selectedShippingMethod() || !this.pedidoIdentityResolved()) return false;
     if (ship.requiresAddress() && !ship.deliveryDetailsComplete()) return false;
     return ship.isCalculatingShipping();
@@ -1375,6 +1407,7 @@ export class PosCheckoutShellComponent {
     if (key === 'entrega') {
       this.deliveryDetailsOpen.set(false);
       this.deliveryIdentityPending.set(false);
+      this.pendingDeliveryCustomerId.set(null);
     }
     const keys = this.stepKeys();
     let target = this.currentStep() + 1;
@@ -1440,6 +1473,9 @@ export class PosCheckoutShellComponent {
    * on (another key, tap or section).
    */
   private readonly tapAdvancePending = signal<string | null>(null);
+
+  /** H4 — el cliente cambió estando en Cobro: revisar si falta la dirección. */
+  private readonly cobroAddressRecheck = signal(false);
 
   /** `performance.now()` of the last auto-advance (0 = none). */
   private autoAdvancedAt = 0;
@@ -1822,6 +1858,44 @@ export class PosCheckoutShellComponent {
       untracked(() => this.onSectionInteraction(key, { flashMissing: false, deferred: true }));
     });
 
+    // Hotfix pos-direccion-cliente (H4) — red de seguridad: si el cliente del
+    // carrito cambia estando en «Cobro» con envío a domicilio y el nuevo no
+    // trae dirección, se vuelve a «Pedido» con el formulario a la vista; nunca
+    // se queda en Cobro con «Sin dirección». Un fallo de cotización sigue
+    // siendo del aviso de Cobro (solo aplica a la dirección que falta).
+    let lastCobroCustomerId: number | null | undefined;
+    effect(() => {
+      const customerId = this.cartState()?.customer?.id ?? null;
+      untracked(() => {
+        const changed = lastCobroCustomerId !== undefined && customerId !== lastCobroCustomerId;
+        lastCobroCustomerId = customerId;
+        if (changed && this.isOpen() && this.unifiedDelivery() && this.currentStepKey() === 'cobro') {
+          this.cobroAddressRecheck.set(true);
+        }
+      });
+    });
+    effect(() => {
+      if (!this.cobroAddressRecheck()) return;
+      const ship = this.shippingStep();
+      const customerId = this.cartState()?.customer?.id ?? null;
+      if (!ship || !this.isOpen() || !this.unifiedDelivery() || this.currentStepKey() !== 'cobro') {
+        untracked(() => this.cobroAddressRecheck.set(false));
+        return;
+      }
+      // Espera a que el motor reciba el carrito nuevo y rehidrate la dirección.
+      if ((ship.cartState()?.customer?.id ?? null) !== customerId || ship.addressBelongsToOtherCustomer()) return;
+      const missing = ship.missingDeliveryDetail();
+      untracked(() => {
+        this.cobroAddressRecheck.set(false);
+        if (missing !== 'address') return;
+        this.tapAdvancePending.set(null);
+        this.deliveryDetailsOpen.set(true);
+        if (ship.addressId() == null) ship.addressEditing.set(true);
+        this.goToStepKey('entrega');
+        this.focusActiveStepSoon();
+      });
+    });
+
     // Reactive sync: derive the anonymous flag from settings unless the user
     // explicitly overrode it or a customer is already attached to the cart.
     effect(() => {
@@ -2185,6 +2259,7 @@ export class PosCheckoutShellComponent {
     this.entregaPicked.set(false);
     this.clientePicked.set(false);
     this.deliveryIdentityPending.set(false);
+    this.pendingDeliveryCustomerId.set(null);
     this.userOverrideAnonymous.set(null);
     this.saleBeforeForced = null;
     // QUI-737 (B.4) — limpiar el alias para la próxima venta.
@@ -2436,13 +2511,16 @@ export class PosCheckoutShellComponent {
    * sigue solo hasta Cobro; si falta la dirección, el formulario queda a la
    * vista en «Pedido».
    */
-  private returnToPedidoForDelivery(): boolean {
+  private returnToPedidoForDelivery(
+    customerId: number | null = this.cartState()?.customer?.id ?? null,
+  ): boolean {
     if (!this.unifiedDelivery() || this.currentStepKey() !== 'cliente') return false;
     const index = this.stepKeys().indexOf('entrega');
     if (index < 0) return false;
     this.showCustomerError.set(false);
     this.deliveryDetailsOpen.set(false);
     this.deliveryIdentityPending.set(true);
+    this.pendingDeliveryCustomerId.set(customerId);
     this.goToStep(index);
     this.tapAdvancePending.set('entrega');
     this.onSectionInteraction('entrega', { flashMissing: false, deferred: true });
@@ -2796,6 +2874,9 @@ export class PosCheckoutShellComponent {
             shipping_cost: context.shippingCost,
             ...(context.manualCostOverride && context.manualShippingPrice != null
               ? { manual_shipping_price: context.manualShippingPrice }
+              : {}),
+            ...(context.manualCostOverride && context.manualShippingReason
+              ? { manual_shipping_reason: context.manualShippingReason }
               : {}),
           },
           warning: null,
@@ -3429,6 +3510,10 @@ export class PosCheckoutShellComponent {
     this.shippingStep()?.onShippingCostChange(amount);
   }
 
+  onNoticeManualReason(reason: string): void {
+    this.shippingStep()?.manualShippingReason.set(reason);
+  }
+
   /** Intento de cobro con el envío sin resolver: resalta el aviso 3 s. */
   private flashShippingNotice(): void {
     this.shippingNoticeFlash.set(true);
@@ -3454,13 +3539,14 @@ export class PosCheckoutShellComponent {
       this.deliveryDetailsOpen.set(false);
       this.showCustomerError.set(false);
       // El cliente llega al carrito de forma asíncrona: hasta entonces
-      // «Pedido» no se da por respondido sin él.
+      // «Pedido» no se da por respondido sin él (ni con el anterior, H3).
       this.deliveryIdentityPending.set(true);
+      this.pendingDeliveryCustomerId.set(customer.id ?? null);
       this.tapAdvancePending.set('entrega');
       this.onSectionInteraction('entrega', { flashMissing: false });
       return;
     }
-    if (this.returnToPedidoForDelivery()) return;
+    if (this.returnToPedidoForDelivery(customer.id ?? null)) return;
     if (!this.addressInCliente()) {
       // El cliente recién elegido llega al carrito después: este avance lo da
       // por bueno (el pedido programado ya no exige un «Continuar» extra).

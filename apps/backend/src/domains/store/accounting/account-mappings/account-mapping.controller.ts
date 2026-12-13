@@ -13,7 +13,6 @@ import {
 } from '@nestjs/common';
 import {
   AccountMappingService,
-  buildMappingKeyCatalog,
 } from './account-mapping.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import {
@@ -43,7 +42,8 @@ export class AccountMappingController {
    * (`key`, human `label`, `event`/`role` split and the default PUC code).
    *
    * Exists so the frontend stops re-declaring its own partial copy of
-   * `DEFAULT_ACCOUNT_MAPPINGS`. Static data — no tenant reads — so it is safe
+   * `DEFAULT_ACCOUNT_MAPPINGS`. Only the organization's platform flag is read (L11/L12: `saas_*` and hidden
+   * keys are left out), so it is safe
    * behind the read permission and skips the module-flow gate like the other
    * bootstrap routes the wizard needs.
    *
@@ -53,8 +53,28 @@ export class AccountMappingController {
    */
   @Get('keys')
   @Permissions('store:accounting:account_mappings:read')
-  getMappingKeys() {
-    return this.response_service.success(buildMappingKeyCatalog());
+  async getMappingKeys() {
+    const context = this.getContext();
+    return this.response_service.success(
+      await this.account_mapping_service.getMappingKeyCatalog(
+        context.organization_id!,
+      ),
+    );
+  }
+
+  /**
+   * C3 — accounts the setup wizard proposes for this store's type of
+   * business (read-only; saving goes through PUT).
+   */
+  @Get('suggestions')
+  @Permissions('store:accounting:account_mappings:read')
+  async getSuggestions(@Query('store_id') store_id?: string) {
+    const context = this.getContext();
+    const result = await this.account_mapping_service.getIndustrySuggestions(
+      context.organization_id!,
+      store_id ? +store_id : undefined,
+    );
+    return this.response_service.success(result);
   }
 
   @Get()

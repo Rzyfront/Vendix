@@ -50,6 +50,7 @@ import { PosCustomerService } from '../services/pos-customer.service';
 import { PosQueueService, QueueEntry } from '../services/pos-queue.service';
 import {
   PosCustomer,
+  PosCustomerAddress,
   CreatePosCustomerRequest,
   PaginatedCustomersResponse } from '../models/customer.model';
 import { StoreContextService } from '../../../../../core/services/store-context.service';
@@ -1668,12 +1669,19 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (created) => {
-          this.fullCreateLoading.set(false);
-          this.persistFullCreateAddress(created.id);
-          this.showFullCreate.set(false);
-          this.pendingFullCreateAddress.set(null);
-          this.customerCreated.emit(created);
-          this.onModalClosed();
+          // Hotfix pos-direccion-cliente (H5): la dirección escrita en la
+          // creación completa llega al pedido. El cliente se emite cuando la
+          // dirección ya quedó guardada (con su id), nunca antes con
+          // `addresses: []`.
+          this.persistFullCreateAddress(created.id, (address) => {
+            this.fullCreateLoading.set(false);
+            this.showFullCreate.set(false);
+            this.pendingFullCreateAddress.set(null);
+            this.customerCreated.emit(address
+              ? { ...created, addresses: [...(created.addresses ?? []), address] }
+              : created);
+            this.onModalClosed();
+          });
         },
         error: (error: unknown) => {
           this.fullCreateLoading.set(false);
@@ -1684,14 +1692,21 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
 
   /**
    * Persiste la dirección capturada en la creación completa
-   * (`POST /store/addresses`). Best-effort y no bloqueante: el cliente ya
-   * quedó creado; un fallo aquí solo avisa por toast. Mismo mapeo que
-   * `order-details-page.persistChangeCustomerAddress`.
+   * (`POST /store/addresses`). Best-effort: el cliente ya quedó creado; un
+   * fallo aquí solo avisa por toast. `done` recibe la dirección guardada (o
+   * `null` si no había o falló) para emitir el cliente con ella. Mismo mapeo
+   * que `order-details-page.persistChangeCustomerAddress`.
    */
-  private persistFullCreateAddress(customerId: number): void {
+  private persistFullCreateAddress(
+    customerId: number,
+    done: (address: PosCustomerAddress | null) => void,
+  ): void {
     const addr = this.pendingFullCreateAddress();
     this.pendingFullCreateAddress.set(null);
-    if (!addr?.address_line1 || !addr.city) return;
+    if (!addr?.address_line1 || !addr.city) {
+      done(null);
+      return;
+    }
     this.customersService
       .createCustomerAddress({
         address_line_1: addr.address_line1,
@@ -1701,6 +1716,7 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
         country: addr.country_code ?? '',
         postal_code: addr.postal_code ?? undefined,
         municipality_code: addr.municipality_code ?? undefined,
+        phone_number: addr.phone_number ?? undefined,
         type: 'shipping',
         is_primary: true,
         customer_id: customerId,
@@ -1711,10 +1727,27 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
+        next: (saved) => {
+          done({
+            id: Number(saved.id),
+            address_line1: addr.address_line1 as string,
+            address_line2: addr.address_line2 ?? undefined,
+            city: addr.city as string,
+            state_province: addr.state_province ?? undefined,
+            postal_code: addr.postal_code ?? undefined,
+            country_code: addr.country_code ?? 'CO',
+            phone_number: addr.phone_number ?? undefined,
+            latitude: addr.latitude ?? null,
+            longitude: addr.longitude ?? null,
+            type: 'shipping',
+            is_primary: true,
+          });
+        },
         error: () => {
           this.toastService.warning(
             'Cliente creado, pero no se pudo guardar la dirección.',
           );
+          done(null);
         },
       });
   }
