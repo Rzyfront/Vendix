@@ -363,6 +363,13 @@ describe('C5 · rol accountant', () => {
     }
   });
 
+  // r5 H3: cada permiso de escritura de contabilidad que el rol no recibe
+  // queda declarado con motivo (nada fuera «en silencio»).
+  it('declara con motivo la escritura de consolidación que no recibe', () => {
+    expect(PENDING_DECISION.accountant).toContain('store:accounting:consolidation:write');
+    expect(held.accountant).toContain('store:accounting:consolidation:read');
+  });
+
   // H15: alcance declarado (Formulario 220 con salarios; account_code en conceptos
   // de retención). Se conserva por decisión C5 y no puede estar a la vez excluido.
   it('conserva el alcance declarado de retenciones y no lo excluye', () => {

@@ -141,6 +141,14 @@ export const PENDING_DECISION: Record<string, string[]> = {
     'store:taxes:delete',
     'store:accounting:journal_entries:delete',
     'store:accounting:fiscal_periods:delete',
+    // r5 H3 · consolidación: recibe `consolidation:read` (ver y exportar), no
+    // la escritura. `store:accounting:consolidation:write` abre crear, iniciar,
+    // completar y cancelar sesiones, eliminar operaciones entre compañías de
+    // todas las tiendas de la organización y BORRAR ajustes manuales
+    // (store/accounting/consolidation/consolidation.controller.ts:56-175,
+    // DELETE adjustments/:adj_id). Mismo criterio que los borrados de arriba
+    // y efecto sobre otras tiendas: queda para Rafael.
+    'store:accounting:consolidation:write',
   ],
 };
 
