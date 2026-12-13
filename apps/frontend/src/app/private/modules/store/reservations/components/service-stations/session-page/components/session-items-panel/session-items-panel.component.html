@@ -41,6 +41,9 @@
     (the amount sits in a fixed right-aligned column so totals line up). Mobile: the amount stays
     at the top right and the actions drop to their own row with 40px touch targets.
   -->
+  @if (accountCharged()) {
+    <p class="mb-2 text-sm text-text-secondary" role="status" data-testid="charged-notice">{{ chargedText }}</p>
+  }
   <div class="divide-y divide-border rounded-xl border border-border overflow-hidden" data-testid="session-items">
     @for (item of items(); track item.id) {
       <div class="p-3 bg-surface flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3" [attr.data-testid]="'session-item-' + item.id">
@@ -131,7 +134,7 @@
             }
           }
           <span class="hidden sm:block w-28 text-sm font-mono font-bold tabular-nums text-right shrink-0" [class.text-text-primary]="!isCancelled(item)" [class.line-through]="isCancelled(item)" [class.text-text-secondary]="isCancelled(item)">{{ lineTotalWithTax(item) | currency }}</span>
-          @if (editable()) {
+          @if (editable() && removeBlockedReason(item) !== chargedText) {
             @if (removeBlockedReason(item); as reason) {
               <app-tooltip class="shrink-0" [content]="reason" size="sm" position="top" color="default">
                 <app-button class="[&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" variant="ghost" size="sm" [disabled]="true" [ariaLabel]="reason" [attr.data-testid]="'remove-' + item.id">

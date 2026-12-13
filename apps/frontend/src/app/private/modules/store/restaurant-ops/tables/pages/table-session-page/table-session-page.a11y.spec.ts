@@ -132,12 +132,22 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(trash).toBeDefined();
     expect(trash.disabled).toBeTrue();
     expect(trash.getAttribute('aria-label')).toBe(
-      'Eliminar Plato 1: Ya fue entregado al cliente. No se puede cancelar.',
+      'Eliminar Plato 1: Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden',
+    );
+  });
+
+  it('QUI-1210: la papelera de un plato ya enviado a cocina queda deshabilitada y nombra el motivo', async () => {
+    await render([item(2, false)]);
+
+    const [trash] = buttons('app-button.item-remove-btn');
+    expect(trash.disabled).toBeTrue();
+    expect(trash.getAttribute('aria-label')).toBe(
+      'Eliminar Plato 2: Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden',
     );
   });
 
   it('la papelera de un ítem pendiente sigue nombrando al plato', async () => {
-    await render([item(2, false)]);
+    await render([{ ...item(2, false), inventory_consumed_at_fire: false, kitchen_ticket_items: [] }]);
 
     const [trash] = buttons('app-button.item-remove-btn');
     expect(trash).toBeDefined();

@@ -2,6 +2,7 @@ import {
   buildOrderItemFallbackChip,
   buildOrderItemPriceRows,
   buildOrderItemStateChips,
+  buildOrderItemStatusColumnHeader,
   OrderItemStateInput,
   resolveOrderItemBookings,
 } from './order-item-row-summary.util';
@@ -322,5 +323,19 @@ describe('buildOrderItemFallbackChip — citas ambiguas', () => {
 
   it('falls back to «Sin estado» for an empty list', () => {
     expect(buildOrderItemFallbackChip([], fmtDate).label).toBe('Sin estado');
+  });
+});
+
+describe('buildOrderItemStatusColumnHeader — columna por industria (QUI-1210 S1)', () => {
+  it('dice «Estado» y no habla de cocina ni KDS en una tienda sin restaurante', () => {
+    const header = buildOrderItemStatusColumnHeader(false);
+    expect(header.label).toBe('Estado');
+    expect(header.hint).not.toMatch(/cocina|KDS/i);
+  });
+
+  it('dice «Cocina / Estado» en una tienda con la industria de restaurantes', () => {
+    const header = buildOrderItemStatusColumnHeader(true);
+    expect(header.label).toBe('Cocina / Estado');
+    expect(header.hint).toContain('pantalla de cocina (KDS)');
   });
 });

@@ -9391,6 +9391,25 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
   },
+  // QUI-1210 — reembolso de una orden todavía no entregada.
+  REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001: {
+    code: 'REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si lo abonado cabe en lo que queda, también puedes cancelarlo).',
+  },
+  REFUND_PRE_DELIVERY_GATEWAY_001: {
+    code: 'REFUND_PRE_DELIVERY_GATEWAY_001',
+    httpStatus: 409,
+    devMessage:
+      'Un ítem que todavía no se ha entregado se reembolsa por un método directo (efectivo, transferencia o saldo a favor): la reversa por la pasarela puede fallar y el ítem quedaría cancelado sin devolver el dinero.',
+  },
+  REFUND_PRE_DELIVERY_PARTIAL_LINE_001: {
+    code: 'REFUND_PRE_DELIVERY_PARTIAL_LINE_001',
+    httpStatus: 400,
+    devMessage:
+      'Un ítem que todavía no se ha entregado se reembolsa completo: reembolsa todas sus unidades.',
+  },
   ORD_ITEM_NOTES_NOT_FOUND_001: {
     code: 'ORD_ITEM_NOTES_NOT_FOUND_001',
     httpStatus: 404,

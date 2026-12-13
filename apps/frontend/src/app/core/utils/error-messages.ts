@@ -373,6 +373,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La orden tiene saldo pendiente; registra el pago antes de emitir la factura, o márcala como venta a crédito.',
   ORD_ITEM_CANCEL_PAID_001:
     'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
+  REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001:
+    'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si lo abonado cabe en lo que queda, también puedes cancelarlo).',
+  REFUND_PRE_DELIVERY_GATEWAY_001:
+    'Un ítem que todavía no se ha entregado se reembolsa por un método directo (efectivo, transferencia o saldo a favor): la reversa por la pasarela puede fallar y el ítem quedaría cancelado sin devolver el dinero.',
+  REFUND_PRE_DELIVERY_PARTIAL_LINE_001:
+    'Un ítem que todavía no se ha entregado se reembolsa completo: reembolsa todas sus unidades.',
   ORD_ITEM_CANCEL_STATE_001:
     'Esta orden está cerrada y no admite cancelar platos. Revisa su estado antes de continuar.',
   ORD_STOCK_COMMIT_STATE_001:
