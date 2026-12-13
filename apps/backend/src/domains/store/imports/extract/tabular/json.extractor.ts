@@ -1,0 +1,285 @@
+import { IMPORT_LIMITS, IMPORT_MAX_ROWS } from '../../contracts/import-decisions';
+import type {
+  ExtractorInput,
+  ImportSourceMeta,
+} from '../../contracts/import-target-handler.types';
+import type { RawTableChunk } from '../../contracts/imports-contract';
+import { decodeTextStream, openByteSource, throwIfAborted } from './byte-source';
+import {
+  IMPORT_EXTRACT_CHUNK_ROWS,
+  ImportExtractError,
+  ImportRowLimitError,
+  formatImportCount,
+} from './tabular-limits';
+import type {
+  TabularExtractor,
+  TabularExtractorContext,
+  TabularExtractorDeps,
+} from './tabular-extract.types';
+
+/** NDJSON: the first line is a whole object and the next one starts another. */
+function looksLikeNdjson(sample: string): boolean {
+  const lines = sample.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2 || !lines[1].startsWith('{')) return false;
+  try {
+    const first: unknown = JSON.parse(lines[0]);
+    return first !== null && typeof first === 'object' && !Array.isArray(first);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Splits a JSON text stream into its records without parsing the whole
+ * document: the records are the elements of the root array, of the first
+ * array value of a root object (`{"data": [...]}`), or the lines of NDJSON.
+ * Only the current record is buffered (capped at `maxCsvLineChars`, the same
+ * per-record cap as a CSV line). A root object without any array is a single
+ * record.
+ */
+export async function* jsonRecords(
+  text: AsyncIterable<string>,
+  signal?: AbortSignal,
+): AsyncGenerator<unknown> {
+  const maxRecord = IMPORT_LIMITS.maxCsvLineChars;
+  let mode: 'start' | 'root_object' | 'records' | 'ndjson' | 'after' = 'start';
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let record = '';
+  let sampled = false;
+
+  const parse = (raw: string): unknown => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new ImportExtractError(
+        'unreadable',
+        'No pudimos leer el JSON: tiene un error de formato. Revisa que esté completo.',
+      );
+    }
+  };
+  const tooLarge = () =>
+    new ImportExtractError(
+      'record_too_large',
+      `El JSON tiene un registro de más de ${formatImportCount(maxRecord / 1024)} KB. Exporta los datos como una lista de registros más simples.`,
+    );
+  /** Tracks strings and nesting of `ch`; returns false inside a string. */
+  const track = (ch: string): boolean => {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      return false;
+    }
+    if (ch === '"') inString = true;
+    return true;
+  };
+
+  for await (const piece of text) {
+    throwIfAborted(signal);
+    if (!sampled) {
+      sampled = true;
+      if (looksLikeNdjson(piece)) mode = 'ndjson';
+    }
+    const out: unknown[] = [];
+    for (let i = 0; i < piece.length; i++) {
+      const ch = piece[i];
+      if (mode === 'ndjson') {
+        if (ch === '\n') {
+          if (record.trim()) out.push(parse(record));
+          record = '';
+          continue;
+        }
+        record += ch;
+        if (record.length > maxRecord) throw tooLarge();
+        continue;
+      }
+      if (mode === 'after') continue;
+      if (mode === 'start') {
+        if (/\s/.test(ch)) continue;
+        if (ch === '[') {
+          mode = 'records';
+          continue;
+        }
+        if (ch === '{') {
+          mode = 'root_object';
+          depth = 1;
+          record = '{';
+          continue;
+        }
+        throw new ImportExtractError(
+          'unreadable',
+          'No pudimos leer el JSON: debe empezar con una lista ([) o un objeto ({).',
+        );
+      }
+      if (mode === 'root_object') {
+        // Looks for the first array value of the root object; meanwhile the
+        // object text is kept in case it holds no array (single record).
+        const structural = track(ch);
+        if (structural && ch === '[' && depth === 1) {
+          mode = 'records';
+          depth = 0;
+          record = '';
+          continue;
+        }
+        record += ch;
+        if (record.length > maxRecord) throw tooLarge();
+        if (!structural) continue;
+        if (ch === '{' || ch === '[') depth++;
+        else if (ch === '}' || ch === ']') {
+          depth--;
+          if (depth === 0) {
+            out.push(parse(record));
+            record = '';
+            mode = 'after';
+          }
+        }
+        continue;
+      }
+      // mode 'records': elements of the array, split at depth 0.
+      const structural = track(ch);
+      if (structural && depth === 0) {
+        if (/\s/.test(ch) || ch === ',') {
+          if (record.trim()) out.push(parse(record));
+          record = '';
+          continue;
+        }
+        if (ch === ']') {
+          if (record.trim()) out.push(parse(record));
+          record = '';
+          mode = 'after';
+          continue;
+        }
+      }
+      record += ch;
+      if (record.length > maxRecord) throw tooLarge();
+      if (!structural) continue;
+      if (ch === '{' || ch === '[') depth++;
+      else if (ch === '}' || ch === ']') {
+        depth--;
+        if (depth === 0) {
+          out.push(parse(record));
+          record = '';
+        }
+      }
+    }
+    for (const item of out) yield item;
+  }
+  if (mode === 'ndjson') {
+    if (record.trim()) yield parse(record);
+    return;
+  }
+  if (mode === 'records' || mode === 'root_object') {
+    throw new ImportExtractError(
+      'unreadable',
+      'No pudimos leer el JSON: está incompleto (falta cerrar la lista o el objeto).',
+    );
+  }
+}
+
+/** One record → `{column: value}`, nested objects flattened one level. */
+function flatten(record: unknown): Record<string, unknown> {
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) {
+    return { valor: Array.isArray(record) ? JSON.stringify(record) : record };
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record as Record<string, unknown>)) {
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      for (const [sub, inner] of Object.entries(value as Record<string, unknown>)) {
+        out[`${key}.${sub}`] =
+          inner !== null && typeof inner === 'object' ? JSON.stringify(inner) : inner;
+      }
+    } else {
+      out[key] = Array.isArray(value) ? JSON.stringify(value) : value;
+    }
+  }
+  return out;
+}
+
+/**
+ * Extractor `json` (§3.1 etapa 2, §12.2 «streaming»): records → one table
+ * (`table_key = j1`). Columns are the keys in first-seen order; every chunk
+ * carries the `headers` known so far and its rows are positional to them (a
+ * later chunk may only APPEND columns, so earlier rows stay valid).
+ */
+export class JsonExtractor implements TabularExtractor {
+  readonly key = 'json';
+
+  constructor(private readonly deps: TabularExtractorDeps = {}) {}
+
+  canHandle(src: ImportSourceMeta): boolean {
+    return src.format === 'json';
+  }
+
+  async *extract(
+    input: ExtractorInput,
+    ctx: TabularExtractorContext,
+  ): AsyncGenerator<RawTableChunk> {
+    yield* jsonTable(
+      jsonRecords(decodeTextStream(openByteSource(input, this.deps, ctx.signal)), ctx.signal),
+      input.file_name || 'JSON',
+      ctx,
+    );
+  }
+}
+
+export async function* jsonTable(
+  records: AsyncIterable<unknown>,
+  locator: string,
+  ctx: TabularExtractorContext,
+): AsyncGenerator<RawTableChunk> {
+  const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
+  const maxColumns = IMPORT_LIMITS.maxColumnsPerTable;
+  const headers: string[] = [];
+  const index = new Map<string, number>();
+  let rows: unknown[][] = [];
+  let firstRow = 1;
+  let total = 0;
+  let warned = false;
+  for await (const record of records) {
+    total++;
+    if (total > maxRows) continue; // only the count goes on
+    const flat = flatten(record);
+    const row: unknown[] = [];
+    for (const [key, value] of Object.entries(flat)) {
+      let at = index.get(key);
+      if (at === undefined) {
+        if (headers.length >= maxColumns) {
+          if (!warned) {
+            warned = true;
+            ctx.onWarning?.({
+              code: 'columns_truncated',
+              locator,
+              message: `${locator} tiene más de ${maxColumns} campos; se leyeron los primeros ${maxColumns}.`,
+            });
+          }
+          continue;
+        }
+        at = headers.length;
+        index.set(key, at);
+        headers.push(key);
+      }
+      while (row.length < at) row.push('');
+      row[at] = value ?? '';
+    }
+    rows.push(row);
+    if (rows.length === IMPORT_EXTRACT_CHUNK_ROWS) {
+      yield { table_key: 'j1', locator, headers: [...headers], rows, first_row_number: firstRow, done: false };
+      firstRow += rows.length;
+      rows = [];
+    }
+  }
+  if (total > maxRows) throw new ImportRowLimitError(total, maxRows);
+  yield { table_key: 'j1', locator, headers: [...headers], rows, first_row_number: firstRow, done: true };
+}
+
+/** Cheap count of a JSON source: records, nothing kept. */
+export async function countJsonRecords(
+  text: AsyncIterable<string>,
+  signal?: AbortSignal,
+): Promise<number> {
+  let n = 0;
+  for await (const _record of jsonRecords(text, signal)) n++;
+  return n;
+}

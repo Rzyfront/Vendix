@@ -1,0 +1,228 @@
+import { Worker } from 'node:worker_threads';
+import { IMPORT_LIMITS } from '../../contracts/import-decisions';
+import type { RawTableChunk } from '../../contracts/imports-contract';
+import { ImportParseSemaphore, importParseSemaphore } from './parse-semaphore';
+import {
+  IMPORT_EXTRACT_CHUNK_ROWS,
+  ImportExtractError,
+  ImportExtractReason,
+  ImportRowLimitError,
+} from './tabular-limits';
+import type { TabularExtractWarning } from './tabular-extract.types';
+import { TABULAR_WORKER_SOURCE } from './tabular-worker.source';
+
+export type TabularWorkerMode =
+  | 'xlsx_extract'
+  | 'xlsx_count'
+  | 'fingerprint'
+  | 'docx'
+  | 'xml';
+
+export interface TabularWorkerJob {
+  mode: TabularWorkerMode;
+  bytes: Buffer;
+  options?: Record<string, unknown>;
+  signal?: AbortSignal;
+  onWarning?: (warning: TabularExtractWarning) => void;
+  /** Defaults: the process semaphore and the limits of `IMPORT_LIMITS`. */
+  semaphore?: ImportParseSemaphore;
+  timeoutMs?: number;
+  heapMb?: number;
+}
+
+export interface TabularWorkerOutcome {
+  payload: Record<string, unknown>;
+  /** Highest V8 heap the thread reported while parsing. */
+  peak_heap_bytes: number;
+  /**
+   * Most chunks ever waiting in the parent at once (backpressure proof: the
+   * thread waits for an ack, so it is never above 1).
+   */
+  max_buffered_chunks: number;
+}
+
+type WorkerMessage =
+  | { type: 'chunk'; chunk: RawTableChunk }
+  | { type: 'warning'; warning: TabularExtractWarning }
+  | { type: 'row_limit'; rows: number }
+  | { type: 'fail'; reason: ImportExtractReason; message: string }
+  | {
+      type: 'done';
+      payload: Record<string, unknown>;
+      peak_heap_bytes: number;
+    };
+
+const PARSE_TIMEOUT_MESSAGE =
+  'El archivo tarda demasiado en leerse. Divídelo en archivos más pequeños o guarda solo las hojas que necesitas.';
+const OUT_OF_MEMORY_MESSAGE =
+  'El archivo es demasiado grande para leerlo de una vez. Divídelo en archivos más pequeños o guarda solo las hojas que necesitas.';
+
+let libraryPaths: Record<string, string> | null = null;
+function resolveLibraries(): Record<string, string> {
+  libraryPaths ??= {
+    xlsx: require.resolve('xlsx'),
+    admZip: require.resolve('adm-zip'),
+    xmldom: require.resolve('@xmldom/xmldom'),
+  };
+  return libraryPaths;
+}
+
+/**
+ * Runs one parse in its own `worker_thread` (§3.2): heap capped at
+ * `IMPORT_LIMITS.xlsxWorkerHeapMb`, a time budget of
+ * `IMPORT_LIMITS.xlsxParseTimeoutMs` and one slot of the process semaphore,
+ * held until the thread ends. The event loop of the job never runs SheetJS.
+ *
+ * Chunks come out one at a time with backpressure: the thread posts a chunk
+ * and waits for the ack the parent sends only when the consumer asks for the
+ * next one, so the job's thread holds a single chunk of ≤ 1.000 rows. The
+ * time budget only runs while the parent waits for the thread (the consumer
+ * writing staging does not consume it).
+ *
+ * `onDone` receives the final payload (counts, fingerprint, derivation) and
+ * the peak heap the thread saw.
+ */
+export async function* runTabularWorker(
+  job: TabularWorkerJob,
+  onDone?: (outcome: TabularWorkerOutcome) => void,
+): AsyncGenerator<RawTableChunk> {
+  const semaphore = job.semaphore ?? importParseSemaphore;
+  const release = await semaphore.acquire(job.signal);
+  let worker: Worker | null = null;
+  let timer: NodeJS.Timeout | null = null;
+  const queue: WorkerMessage[] = [];
+  let failure: Error | null = null;
+  let maxBuffered = 0;
+  let wake: (() => void) | null = null;
+  const notify = () => {
+    const w = wake;
+    wake = null;
+    w?.();
+  };
+  const onAbort = () => {
+    failure ??= new ImportExtractError('cancelled', 'La importación se canceló.');
+    notify();
+  };
+  try {
+    worker = new Worker(TABULAR_WORKER_SOURCE, {
+      eval: true,
+      workerData: {
+        mode: job.mode,
+        bytes: job.bytes,
+        paths: resolveLibraries(),
+        options: {
+          chunkRows: IMPORT_EXTRACT_CHUNK_ROWS,
+          maxColumns: IMPORT_LIMITS.maxColumnsPerTable,
+          freeTextMaxChars: IMPORT_LIMITS.freeTextMaxChars,
+          ...job.options,
+        },
+      },
+      resourceLimits: {
+        maxOldGenerationSizeMb: job.heapMb ?? IMPORT_LIMITS.xlsxWorkerHeapMb,
+      },
+    });
+    worker.on('message', (message: WorkerMessage) => {
+      queue.push(message);
+      if (message.type === 'chunk') {
+        const buffered = queue.filter((m) => m.type === 'chunk').length;
+        if (buffered > maxBuffered) maxBuffered = buffered;
+      }
+      notify();
+    });
+    worker.once('error', (error: NodeJS.ErrnoException) => {
+      failure ??=
+        error?.code === 'ERR_WORKER_OUT_OF_MEMORY'
+          ? new ImportExtractError('parse_out_of_memory', OUT_OF_MEMORY_MESSAGE)
+          : new ImportExtractError(
+              'unreadable',
+              'No pudimos leer el archivo. Verifica que no esté dañado.',
+            );
+      notify();
+    });
+    worker.once('exit', () => {
+      failure ??= new ImportExtractError(
+        'unreadable',
+        'No pudimos leer el archivo. Verifica que no esté dañado.',
+      );
+      notify();
+    });
+    job.signal?.addEventListener('abort', onAbort, { once: true });
+
+    let budget = job.timeoutMs ?? IMPORT_LIMITS.xlsxParseTimeoutMs;
+    const next = async (): Promise<WorkerMessage> => {
+      const started = Date.now();
+      try {
+        while (queue.length === 0) {
+          if (failure) throw failure;
+          if (budget - (Date.now() - started) <= 0) {
+            throw new ImportExtractError('parse_timeout', PARSE_TIMEOUT_MESSAGE);
+          }
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+            timer = setTimeout(resolve, budget - (Date.now() - started));
+          });
+          if (timer) clearTimeout(timer);
+          timer = null;
+        }
+        return queue.shift()!;
+      } finally {
+        budget -= Date.now() - started;
+      }
+    };
+
+    while (true) {
+      // A queued message from before the failure is still honoured in order.
+      const message = await next();
+      if (message.type === 'warning') {
+        job.onWarning?.(message.warning);
+        continue;
+      }
+      if (message.type === 'chunk') {
+        yield message.chunk;
+        // The consumer asked for more: let the thread produce the next chunk.
+        worker.postMessage('ack');
+        continue;
+      }
+      if (message.type === 'row_limit') {
+        const cap =
+          typeof job.options?.maxRows === 'number'
+            ? job.options.maxRows
+            : undefined;
+        throw new ImportRowLimitError(message.rows, cap);
+      }
+      if (message.type === 'fail') {
+        throw new ImportExtractError(message.reason, message.message);
+      }
+      onDone?.({
+        payload: message.payload,
+        peak_heap_bytes: message.peak_heap_bytes,
+        max_buffered_chunks: maxBuffered,
+      });
+      return;
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
+    job.signal?.removeEventListener('abort', onAbort);
+    if (worker) {
+      worker.removeAllListeners();
+      // Errors after the end (exit while terminating) are irrelevant.
+      worker.on('error', () => undefined);
+      await worker.terminate().catch(() => undefined);
+    }
+    release();
+  }
+}
+
+/** Runs a mode that emits no chunks and returns its outcome. */
+export async function runTabularWorkerToEnd(
+  job: TabularWorkerJob,
+): Promise<TabularWorkerOutcome> {
+  let outcome: TabularWorkerOutcome | null = null;
+  for await (const _chunk of runTabularWorker(job, (o) => (outcome = o))) {
+    // Count-only modes emit nothing; a stray chunk is dropped.
+  }
+  if (!outcome) {
+    throw new ImportExtractError('unreadable', 'No pudimos leer el archivo.');
+  }
+  return outcome;
+}

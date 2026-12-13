@@ -1,0 +1,499 @@
+/**
+ * Plain CommonJS run by the parse thread of the importer (§3.2, §12.2), with
+ * `eval: true`. Libraries are required by the absolute paths the parent
+ * resolved, so it works the same under ts-jest and from `dist` (same pattern
+ * as `parseXlsxInWorker`, attachment-text-extractor.ts).
+ *
+ * Protocol (thread → parent):
+ *   { type: 'chunk', chunk }         one RawTableChunk (≤ chunkRows rows);
+ *                                     the thread WAITS for 'ack' before the next
+ *   { type: 'warning', warning }     no ack
+ *   { type: 'row_limit', rows }      data rows above the cap; the thread stops
+ *   { type: 'fail', reason, message } readable failure for the person
+ *   { type: 'done', payload, peak_heap_bytes }
+ *
+ * Modes:
+ *   xlsx_extract  workbook → chunks (SheetJS dense, `sheetRows` cap)
+ *   xlsx_count    cheap count per sheet + C4 fingerprint when rows ≤ cap
+ *   fingerprint   only the C4 fingerprint (CSV ≤ 10.000 rows)
+ *   docx          tables → chunks, paragraphs → text (count-only with emit=false)
+ *   xml           UBL header (derivation) or the repeated record → chunks
+ *
+ * C4 · `fingerprintOf` is a byte-for-byte replica of
+ * `computeBulkFileFingerprint` (bulk-file-fingerprint.util.ts:33-55): same
+ * extension regex, same `XLSX.read` options, same `sheet_to_json` options and
+ * the same `normalizeSheetRows`. The parity spec compares both on the same
+ * files, so any drift fails CI.
+ */
+export const TABULAR_WORKER_SOURCE = String.raw`
+'use strict';
+const { parentPort, workerData } = require('node:worker_threads');
+const v8 = require('node:v8');
+const crypto = require('node:crypto');
+
+const opts = workerData.options || {};
+const paths = workerData.paths;
+const bytes = Buffer.from(workerData.bytes.buffer, workerData.bytes.byteOffset, workerData.bytes.byteLength);
+const CHUNK = opts.chunkRows;
+
+let peak = 0;
+function sampleHeap() {
+  const used = v8.getHeapStatistics().used_heap_size;
+  if (used > peak) peak = used;
+}
+
+let ackResolve = null;
+parentPort.on('message', (m) => {
+  if (m === 'ack' && ackResolve) { const r = ackResolve; ackResolve = null; r(); }
+});
+function emit(chunk) {
+  sampleHeap();
+  return new Promise((resolve) => {
+    ackResolve = resolve;
+    parentPort.postMessage({ type: 'chunk', chunk });
+  });
+}
+const warned = new Set();
+function warn(warning) {
+  const key = warning.code + '|' + (warning.locator || '');
+  if (warned.has(key)) return;
+  warned.add(key);
+  parentPort.postMessage({ type: 'warning', warning });
+}
+function done(payload) {
+  sampleHeap();
+  parentPort.postMessage({ type: 'done', payload, peak_heap_bytes: peak });
+}
+function fail(reason, message) { parentPort.postMessage({ type: 'fail', reason, message }); }
+function rowLimit(rows) { parentPort.postMessage({ type: 'row_limit', rows }); }
+
+const blank = (v) => v == null || String(v).trim() === '';
+const isBlankRow = (row) => row.every(blank);
+
+// ── C4 fingerprint (replica of computeBulkFileFingerprint) ─────────────────
+const SPREADSHEET_EXTENSION = /\.(xlsx|xlsm|xls|csv|ods)$/i;
+const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
+function normalizeSheetRows(rows) {
+  const normalized = [];
+  for (const row of rows) {
+    const cells = (Array.isArray(row) ? row : []).map((cell) => String(cell == null ? '' : cell).trim());
+    while (cells.length > 0 && cells[cells.length - 1] === '') cells.pop();
+    if (cells.length > 0) normalized.push(cells);
+  }
+  return normalized;
+}
+function fingerprintOf(XLSX, buffer, fileName) {
+  if (fileName && SPREADSHEET_EXTENSION.test(fileName)) {
+    try {
+      const workbook = XLSX.read(buffer, { type: 'buffer' });
+      const sheets = workbook.SheetNames.map((name) =>
+        normalizeSheetRows(
+          XLSX.utils.sheet_to_json(workbook.Sheets[name], {
+            header: 1,
+            raw: false,
+            defval: '',
+            blankrows: false,
+          }),
+        ),
+      );
+      return sha256Hex(JSON.stringify(sheets));
+    } catch (e) {
+      // Same as the util: an unreadable sheet is recognised by its bytes.
+    }
+  }
+  return sha256Hex(buffer);
+}
+
+// ── Workbooks ──────────────────────────────────────────────────────────────
+function readWorkbook(XLSX, sheetRows) {
+  try {
+    return XLSX.read(bytes, { type: 'buffer', dense: true, sheetRows });
+  } catch (e) {
+    return null;
+  }
+}
+
+function cellHasValue(cell) {
+  return !!cell && cell.v != null && !blank(cell.w != null ? cell.w : cell.v);
+}
+
+function rangeOf(XLSX, ws, locator) {
+  if (!ws || !ws['!ref']) return null;
+  const range = XLSX.utils.decode_range(ws['!ref']);
+  if (range.e.c - range.s.c + 1 > opts.maxColumns) {
+    range.e.c = range.s.c + opts.maxColumns - 1;
+    warn({
+      code: 'columns_truncated',
+      locator,
+      message: 'La hoja «' + locator + '» tiene más de ' + opts.maxColumns + ' columnas; se leyeron las primeras ' + opts.maxColumns + '.',
+    });
+  }
+  return range;
+}
+
+/** Non-blank rows of a sheet, walking the dense cells: no row arrays built. */
+function countSheet(XLSX, ws, range) {
+  const data = ws['!data'];
+  let n = 0;
+  if (data) {
+    for (let r = range.s.r; r <= range.e.r; r++) {
+      const row = data[r];
+      if (!row) continue;
+      for (let c = range.s.c; c <= range.e.c && c < row.length; c++) {
+        if (cellHasValue(row[c])) { n++; break; }
+      }
+    }
+    return n;
+  }
+  for (let r = range.s.r; r <= range.e.r; r += CHUNK) {
+    const block = XLSX.utils.sheet_to_json(ws, {
+      header: 1, raw: false, defval: '', blankrows: false,
+      range: { s: { r, c: range.s.c }, e: { r: Math.min(r + CHUNK - 1, range.e.r), c: range.e.c } },
+    });
+    n += block.length;
+  }
+  return n;
+}
+
+/** Rows a truncated sheet declares (!fullref), an upper bound. */
+function declaredRows(XLSX, ws) {
+  if (!ws['!fullref']) return 0;
+  const full = XLSX.utils.decode_range(ws['!fullref']);
+  return full.e.r - full.s.r + 1;
+}
+
+function visibleSheets(XLSX, wb) {
+  const out = [];
+  wb.SheetNames.forEach((name, i) => {
+    const meta = wb.Workbook && wb.Workbook.Sheets && wb.Workbook.Sheets[i];
+    const ws = wb.Sheets[name];
+    if (meta && meta.Hidden) {
+      if (ws && ws['!ref']) {
+        warn({ code: 'hidden_sheet_skipped', locator: name, message: 'Se ignoró la hoja oculta «' + name + '».' });
+      }
+      return;
+    }
+    out.push({ name, ws, table_key: 's' + (i + 1) });
+  });
+  return out;
+}
+
+/** Per sheet: data rows = non-blank rows − 1 (header), truncated flag. */
+function countWorkbook(XLSX, wb) {
+  const tables = [];
+  let total = 0;
+  let truncated = false;
+  for (const s of visibleSheets(XLSX, wb)) {
+    const range = rangeOf(XLSX, s.ws, s.name);
+    if (!range) continue;
+    let nonBlank = countSheet(XLSX, s.ws, range);
+    // Cut by sheetRows: the declared size (!fullref) when the file has one,
+    // otherwise the rows read are a lower bound.
+    if (s.ws['!fullref'] || (opts.sheetRows && range.e.r + 1 >= opts.sheetRows)) {
+      truncated = true;
+      nonBlank = Math.max(nonBlank, declaredRows(XLSX, s.ws));
+    }
+    if (nonBlank === 0) continue;
+    const rows = Math.max(0, nonBlank - 1);
+    tables.push({ table_key: s.table_key, locator: s.name, rows });
+    total += rows;
+  }
+  return { tables, total, truncated };
+}
+
+async function xlsxExtract() {
+  const XLSX = require(paths.xlsx);
+  const wb = readWorkbook(XLSX, opts.sheetRows);
+  if (!wb) return fail('unreadable', 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.');
+  sampleHeap();
+  const counted = countWorkbook(XLSX, wb);
+  if (counted.truncated || counted.total > opts.maxRows) return rowLimit(counted.total);
+  for (const s of visibleSheets(XLSX, wb)) {
+    const range = rangeOf(XLSX, s.ws, s.name);
+    if (!range) continue;
+    if (countSheet(XLSX, s.ws, range) === 0) continue;
+    for (let r = range.s.r; r <= range.e.r; r += CHUNK) {
+      const end = Math.min(r + CHUNK - 1, range.e.r);
+      const rows = XLSX.utils.sheet_to_json(s.ws, {
+        header: 1, raw: false, defval: '', blankrows: true,
+        range: { s: { r, c: range.s.c }, e: { r: end, c: range.e.c } },
+      });
+      // A blank row keeps its number as [].
+      for (let i = 0; i < rows.length; i++) if (isBlankRow(rows[i])) rows[i] = [];
+      await emit({ table_key: s.table_key, locator: s.name, rows, first_row_number: r + 1, done: end >= range.e.r });
+    }
+  }
+  done({ tables: counted.tables, rows: counted.total });
+}
+
+function xlsxCount() {
+  const XLSX = require(paths.xlsx);
+  let wb = readWorkbook(XLSX, opts.sheetRows);
+  if (!wb) return fail('unreadable', 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.');
+  sampleHeap();
+  const counted = countWorkbook(XLSX, wb);
+  let fingerprint = null;
+  if (!counted.truncated && counted.total <= opts.fingerprintMaxRows) {
+    wb = null;
+    fingerprint = fingerprintOf(XLSX, bytes, opts.fileName);
+  }
+  done({ tables: counted.tables, rows: counted.total, truncated: counted.truncated, content_fingerprint: fingerprint });
+}
+
+function fingerprintOnly() {
+  const XLSX = require(paths.xlsx);
+  done({ content_fingerprint: fingerprintOf(XLSX, bytes, opts.fileName) });
+}
+
+// ── XML helpers (docx and xml) ─────────────────────────────────────────────
+function parseXml(text) {
+  const { DOMParser } = require(paths.xmldom);
+  let fatal = null;
+  // xmldom 0.8 reports a mismatched or unclosed tag only as a warning
+  // («unclosed xml attribute») and still returns a tree: well-formed XML
+  // (UBL, Word) never warns, so any warning means a damaged file.
+  const doc = new DOMParser({
+    errorHandler: { warning(m) { fatal = m; }, error(m) { fatal = m; }, fatalError(m) { fatal = m; } },
+  }).parseFromString(text, 'text/xml');
+  if (fatal || !doc || !doc.documentElement) return null;
+  return doc;
+}
+const ELEMENT = 1;
+function elementChildren(el) {
+  const out = [];
+  for (let n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === ELEMENT) out.push(n);
+  return out;
+}
+const localOf = (el) => el.localName || String(el.nodeName).split(':').pop();
+function textOf(el) { return String(el.textContent == null ? '' : el.textContent).replace(/\s+/g, ' ').trim(); }
+
+async function emitTable(table_key, locator, headers, rows) {
+  let at = 0;
+  do {
+    const part = rows.slice(at, at + CHUNK);
+    const chunk = { table_key, locator, rows: part, first_row_number: at + 1, done: at + CHUNK >= rows.length };
+    if (headers) chunk.headers = headers;
+    await emit(chunk);
+    at += CHUNK;
+  } while (at < rows.length);
+}
+
+// ── DOCX ───────────────────────────────────────────────────────────────────
+function docxCellText(tc) {
+  const parts = [];
+  const ps = tc.getElementsByTagName('w:p');
+  for (let i = 0; i < ps.length; i++) {
+    const ts = ps[i].getElementsByTagName('w:t');
+    let line = '';
+    for (let j = 0; j < ts.length; j++) line += ts[j].textContent || '';
+    if (line.trim()) parts.push(line.trim());
+  }
+  return parts.join(' ');
+}
+function insideTable(el) {
+  for (let p = el.parentNode; p; p = p.parentNode) if (p.nodeName === 'w:tbl') return true;
+  return false;
+}
+async function docxMode() {
+  const AdmZip = require(paths.admZip);
+  const zlib = require('node:zlib');
+  let xml;
+  try {
+    const entry = new AdmZip(bytes).getEntry('word/document.xml');
+    if (!entry) return fail('unreadable', 'No pudimos leer el Word: le falta el documento principal. Vuelve a guardarlo desde Word.');
+    const declared = Math.max(0, Number(entry.header.size) || 0);
+    const method = Number(entry.header.method);
+    const raw = entry.getCompressedData();
+    let data;
+    if (method === 0) {
+      data = raw;
+    } else if (method === 8) {
+      try {
+        data = zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, declared) });
+      } catch (err) {
+        if (err && err.code === 'ERR_BUFFER_TOO_LARGE') {
+          return fail('zip_bomb', 'Este archivo comprimido declara un contenido mucho mayor del que realmente trae (posible archivo malicioso). No lo podemos abrir.');
+        }
+        return fail('unreadable', 'No pudimos leer el Word: su contenido comprimido está dañado. Vuelve a guardarlo desde Word.');
+      }
+    } else {
+      return fail('unsupported', 'El Word usa una compresión que no soportamos. Vuelve a guardarlo desde Word.');
+    }
+    if (data.length !== declared) {
+      return fail('zip_bomb', 'Este archivo comprimido declara un contenido mucho mayor del que realmente trae (posible archivo malicioso). No lo podemos abrir.');
+    }
+    xml = data.toString('utf8');
+  } catch (e) {
+    return fail('unreadable', 'No pudimos leer el Word: su contenido comprimido está dañado. Vuelve a guardarlo desde Word.');
+  }
+  const doc = parseXml(xml);
+  xml = null;
+  if (!doc) return fail('unreadable', 'No pudimos leer el Word: su contenido está dañado. Vuelve a guardarlo desde Word.');
+  sampleHeap();
+  const tables = [];
+  const all = doc.getElementsByTagName('w:tbl');
+  let index = 0;
+  for (let i = 0; i < all.length; i++) {
+    const tbl = all[i];
+    if (insideTable(tbl)) continue;
+    index++;
+    const rows = elementChildren(tbl)
+      .filter((tr) => tr.nodeName === 'w:tr')
+      .map((tr) => elementChildren(tr).filter((tc) => tc.nodeName === 'w:tc').slice(0, opts.maxColumns).map(docxCellText));
+    const nonBlank = rows.filter((r) => !isBlankRow(r)).length;
+    if (nonBlank === 0) continue;
+    tables.push({ table_key: 't' + index, locator: 'Tabla ' + index, rows: Math.max(0, nonBlank - 1), data: rows });
+  }
+  const total = tables.reduce((s, t) => s + t.rows, 0);
+  if (opts.emit && total > opts.maxRows) return rowLimit(total);
+  let text = '';
+  let textChars = 0;
+  if (tables.length === 0) {
+    const ps = doc.getElementsByTagName('w:p');
+    for (let i = 0; i < ps.length; i++) {
+      if (insideTable(ps[i])) continue;
+      const ts = ps[i].getElementsByTagName('w:t');
+      let line = '';
+      for (let j = 0; j < ts.length; j++) line += ts[j].textContent || '';
+      textChars += line.length + 1;
+      if (text.length <= opts.freeTextMaxChars) text += line + '\n';
+    }
+  }
+  if (opts.emit) {
+    for (const t of tables) await emitTable(t.table_key, t.locator, undefined, t.data);
+  }
+  done({
+    tables: tables.map((t) => ({ table_key: t.table_key, locator: t.locator, rows: t.rows })),
+    rows: total,
+    text: tables.length === 0 ? text : null,
+    text_chars: textChars,
+  });
+}
+
+// ── XML (UBL → received documents, otherwise the repeated record) ──────────
+const UBL_ROOTS = { Invoice: 'invoice', CreditNote: 'credit_note', DebitNote: 'debit_note' };
+const UBL_HEADERS = ['document_type', 'number', 'cufe', 'issue_date', 'currency', 'supplier_nit', 'supplier_name', 'customer_nit', 'customer_name', 'tax_total', 'total', 'lines'];
+function child(el, name) {
+  if (!el) return null;
+  for (const c of elementChildren(el)) if (localOf(c) === name) return c;
+  return null;
+}
+function pathText(el, names) {
+  let cur = el;
+  for (const n of names) { cur = child(cur, n); if (!cur) return ''; }
+  return textOf(cur);
+}
+function isUbl(root) {
+  return /oasis:names:specification:ubl/i.test(root.namespaceURI || '');
+}
+function ublDocument(root) {
+  if (localOf(root) !== 'AttachedDocument') return UBL_ROOTS[localOf(root)] ? root : null;
+  // DIAN AttachedDocument: the invoice travels as text inside the attachment.
+  const inner = pathText(root, ['Attachment', 'ExternalReference', 'Description']);
+  const raw = child(child(child(root, 'Attachment'), 'ExternalReference'), 'Description');
+  const xmlText = raw ? String(raw.textContent || '') : inner;
+  const doc = xmlText ? parseXml(xmlText.trim()) : null;
+  return doc && UBL_ROOTS[localOf(doc.documentElement)] ? doc.documentElement : null;
+}
+function partyValues(doc, role) {
+  const party = child(child(doc, role), 'Party');
+  return {
+    nit: pathText(party, ['PartyTaxScheme', 'CompanyID']) || pathText(party, ['PartyIdentification', 'ID']),
+    name: pathText(party, ['PartyTaxScheme', 'RegistrationName']) || pathText(party, ['PartyName', 'Name']),
+  };
+}
+function ublRow(doc) {
+  const kind = UBL_ROOTS[localOf(doc)];
+  const supplier = partyValues(doc, 'AccountingSupplierParty');
+  const customer = partyValues(doc, 'AccountingCustomerParty');
+  const lineName = localOf(doc) + 'Line';
+  const lines = elementChildren(doc).filter((c) => localOf(c) === lineName).length;
+  return [
+    kind,
+    pathText(doc, ['ID']),
+    pathText(doc, ['UUID']),
+    pathText(doc, ['IssueDate']),
+    pathText(doc, ['DocumentCurrencyCode']),
+    supplier.nit,
+    supplier.name,
+    customer.nit,
+    customer.name,
+    pathText(doc, ['TaxTotal', 'TaxAmount']),
+    pathText(doc, ['LegalMonetaryTotal', 'PayableAmount']),
+    String(lines),
+  ];
+}
+
+/** The (parent, name) with the most same-named element children. */
+function recordSet(root) {
+  let best = null;
+  const stack = [{ el: root, depth: 0 }];
+  while (stack.length) {
+    const { el, depth } = stack.pop();
+    const kids = elementChildren(el);
+    const counts = new Map();
+    for (const k of kids) counts.set(localOf(k), (counts.get(localOf(k)) || 0) + 1);
+    for (const [name, count] of counts) {
+      if (!best || count > best.count || (count === best.count && depth < best.depth)) {
+        best = { parent: el, name, count, depth };
+      }
+    }
+    if (depth < 8) for (const k of kids) stack.push({ el: k, depth: depth + 1 });
+  }
+  if (!best) return null;
+  return { name: best.name, records: elementChildren(best.parent).filter((k) => localOf(k) === best.name) };
+}
+
+async function xmlMode() {
+  let text = bytes.toString('utf8');
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  const doc = parseXml(text);
+  text = null;
+  if (!doc) return fail('unreadable', 'No pudimos leer el XML: su contenido está dañado o incompleto.');
+  sampleHeap();
+  const root = doc.documentElement;
+  if (isUbl(root)) {
+    const ubl = ublDocument(root);
+    if (!ubl) return fail('unsupported', 'Este XML es un documento electrónico que Vendix aún no reconoce. Sube la factura (Invoice), nota crédito o nota débito.');
+    if (opts.emit) await emitTable('ubl1', 'Documento electrónico', UBL_HEADERS, [ublRow(ubl)]);
+    return done({ tables: [{ table_key: 'ubl1', locator: 'Documento electrónico', rows: 1 }], rows: 1, derived_target: 'received_documents_xml' });
+  }
+  const set = recordSet(root);
+  if (!set || set.records.length === 0) {
+    return done({ tables: [], rows: 0 });
+  }
+  const headers = [];
+  const index = new Map();
+  const col = (name) => {
+    if (!index.has(name)) {
+      if (headers.length >= opts.maxColumns) return -1;
+      index.set(name, headers.length);
+      headers.push(name);
+    }
+    return index.get(name);
+  };
+  const rows = set.records.map((rec) => {
+    const row = [];
+    const put = (name, value) => {
+      const at = col(name);
+      if (at < 0) return;
+      while (row.length < at) row.push('');
+      row[at] = row[at] ? row[at] + '; ' + value : value;
+    };
+    if (rec.attributes) for (let i = 0; i < rec.attributes.length; i++) put('@' + rec.attributes[i].name, rec.attributes[i].value);
+    const kids = elementChildren(rec);
+    if (kids.length === 0) put(set.name, textOf(rec));
+    for (const k of kids) put(localOf(k), textOf(k));
+    return row;
+  });
+  if (opts.emit && rows.length > opts.maxRows) return rowLimit(rows.length);
+  if (opts.emit) await emitTable('x1', set.name, headers, rows);
+  done({ tables: [{ table_key: 'x1', locator: set.name, rows: rows.length }], rows: rows.length });
+}
+
+const MODES = { xlsx_extract: xlsxExtract, xlsx_count: xlsxCount, fingerprint: fingerprintOnly, docx: docxMode, xml: xmlMode };
+Promise.resolve()
+  .then(() => MODES[workerData.mode]())
+  // The parent terminates the thread once it reads 'done' or 'fail'.
+  .catch((e) => fail('unreadable', 'No pudimos leer el archivo: ' + (e && e.message ? String(e.message).slice(0, 200) : 'error desconocido')));
+`;
