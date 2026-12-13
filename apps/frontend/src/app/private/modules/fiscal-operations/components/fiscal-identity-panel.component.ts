@@ -31,6 +31,7 @@ import {
 } from '../../../../shared/components/fiscal-activation-wizard/interfaces/rut-scan-result.interface';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
+import { extractSettingsWarnings } from '../../../../shared/utils/settings-warnings.util';
 import {
   ApiResponse,
   FiscalApiScope,
@@ -654,7 +655,7 @@ export class FiscalIdentityPanelComponent {
           if (summary?.message) this.toast.success(summary.message);
           // C7 (Parte C, T-C7e): avisos no bloqueantes del guardado (p. ej. NIT
           // cambiado con DIAN activa). Se muestran tal cual los redacta el backend.
-          for (const message of this.unwrapWarnings(response)) {
+          for (const message of extractSettingsWarnings(response)) {
             this.toast.warning(message);
           }
         },
@@ -666,19 +667,6 @@ export class FiscalIdentityPanelComponent {
   }
 
   /** El resumen del calendario viene plano (org) o dentro de `data` (tienda). */
-  /** Mensajes de `warnings[]` (campo aditivo del PATCH), con o sin envelope. */
-  private unwrapWarnings(response: unknown): string[] {
-    const root = response as {
-      warnings?: unknown;
-      data?: { warnings?: unknown };
-    } | null;
-    const raw = root?.warnings ?? root?.data?.warnings;
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .map((w) => (w as { message?: unknown } | null)?.message)
-      .filter((m): m is string => typeof m === 'string' && m.trim().length > 0);
-  }
-
   private unwrapCalendarSummary(
     response: FiscalDataEnvelope | null,
   ): FiscalCalendarSummary | null {
