@@ -17,7 +17,7 @@ import type { FiscalArea } from '../../../core/models/fiscal-status.model';
  * H16 (Parte C) — the real accountant menu. Runs the real STORE_ADMIN tree
  * through the real `MenuFilterService` with the accountant's seeded panel keys
  * (role-panel-defaults.util.ts) and permissions (migration
- * 20270314090000_accountant_role): no Usuarios, Roles, Suscripción or Pagos,
+ * 20270316090000_accountant_role): no Usuarios, Roles, Suscripción or Pagos,
  * and the accounting and fiscal modules they work in.
  */
 const ACCOUNTANT_PANEL_KEYS = [
@@ -32,11 +32,16 @@ const ACCOUNTANT_PANEL_KEYS = [
   'reports', 'help', 'help_support', 'help_center', 'help_videos',
 ];
 
+// Hand copy of `ACCOUNTANT_PERMISSIONS` (apps/backend/prisma/seeds/permissions-roles.seed.ts,
+// same list as migration 20270316090000_accountant_role). It cannot be imported:
+// the seed file pulls in Prisma and the backend, which the Karma/Angular build
+// does not bundle, and libs/shared-types is not a place for seed data. Keep both in sync.
 const ACCOUNTANT_PERMISSIONS = [
   'store:accounting:chart_of_accounts:read', 'store:accounting:fiscal_periods:read',
   'store:accounting:account_mappings:read', 'store:accounting:journal_entries:read',
   'store:accounting:bank_reconciliation:read', 'store:accounting:budgets:read',
-  'store:accounting:fixed_assets:read', 'store:accounting:reports:read',
+  'store:accounting:fixed_assets:read', 'store:accounting:consolidation:read',
+  'store:accounting:reports:read',
   'store:reports:read', 'reports:financial:read', 'withholding:read', 'exogenous:read',
   'store:exogenous:config:read', 'taxes:ica:read', 'store:taxes:read',
   'store:fiscal:dashboard:read', 'store:fiscal:obligations:read',
