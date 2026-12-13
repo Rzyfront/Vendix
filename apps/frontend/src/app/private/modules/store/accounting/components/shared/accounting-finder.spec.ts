@@ -123,13 +123,13 @@ describe('accounting-finder · mapeos', () => {
     // r3 H10: a missing system code posts to the suspense account: red, not amber.
     expect(mappingRowState({ mapping_key: 'k', account_id: null, account_status: 'missing' })).toBe('invalid');
     expect(mappingRowTone({ mapping_key: 'k', account_id: null, account_status: 'missing' })).toBe('error');
-    // Only a row without decision and without account is «unassigned».
+    // A row without decision is «unassigned», never green.
     expect(mappingRowState({ mapping_key: 'k', account_id: null })).toBe('unassigned');
     expect(mappingRowState({ mapping_key: 'k', account_id: 3, account_status: 'inactive' })).toBe('invalid');
     expect(mappingRowState({ mapping_key: 'k', account_id: 3, account_status: 'not_postable' })).toBe('invalid');
     expect(mappingRowState({ mapping_key: 'k', account_id: 3, account_status: 'ok' })).toBe('ok');
-    // A backend without the field never flags a row by mistake.
-    expect(mappingRowState({ mapping_key: 'k', account_id: 3 })).toBe('ok');
+    // A row with an account but without backend decision fails closed (neutral).
+    expect(mappingRowState({ mapping_key: 'k', account_id: 3 })).toBe('unassigned');
   });
 
   const SUFFIX = 'Mientras no elijas una, los asientos de este concepto van a la cuenta transitoria Partidas por Clasificar de tu plan.';
@@ -176,13 +176,13 @@ describe('accounting-finder · mapeos', () => {
       account_id: 5,
       account_status: 'meaning_mismatch' as const,
       plan_account_name: 'Aportes ARP',
-      reason_text: 'En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.',
+      reason_text: 'en tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto',
     };
     expect(mappingRowState(mismatch)).toBe('invalid');
     expect(mappingRowTone(mismatch)).toBe('error');
     expect(mappingStatusLine(mismatch)).toEqual({
       tone: 'error',
-      text: `En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta. ${SUFFIX}`,
+      text: `En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. ${SUFFIX}`,
     });
     // Without the account row (code null in the resolver) it is still invalid, not «unassigned».
     expect(mappingRowState({ ...mismatch, account_id: null })).toBe('invalid');
@@ -196,7 +196,7 @@ describe('accounting-finder · mapeos', () => {
       account_code: '510568',
       account_id: 5,
       account_status: 'meaning_mismatch' as const,
-      reason_text: 'En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.',
+      reason_text: 'en tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto',
     };
     expect(mappingStatusLine(row, undefined, { readOnly: true })).toEqual({
       tone: 'error',
@@ -208,7 +208,7 @@ describe('accounting-finder · mapeos', () => {
       .toContain('mientras no tenga una cuenta válida, los asientos de este concepto quedan pendientes en Contabilidad.');
     // Default (editable) mode keeps the exact text.
     expect(mappingStatusLine(row)?.text).toBe(
-      `En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta. ${SUFFIX}`,
+      `En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. ${SUFFIX}`,
     );
     expect(mappingStatusLine({ ...row, suspense_account_code: '289590', suspense_account_name: 'Partidas por Clasificar' })?.text)
       .toContain('Mientras no elijas una, los asientos de este concepto van a Partidas por Clasificar (289590).');

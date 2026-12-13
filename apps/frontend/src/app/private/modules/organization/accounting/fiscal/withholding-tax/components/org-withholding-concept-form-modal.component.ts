@@ -30,7 +30,7 @@ import {
   OrgWithholdingConcept,
 } from '../interfaces/org-withholding.interface';
 import { AccountCodeSelectComponent } from '../../../../../store/products/components/account-code-select.component';
-import { withholdingAccountPrefixesFor } from '../../../../../store/withholding-tax/components/withholding-concept-form-modal.component';
+import { withholdingAccountPrefixesFor } from '../../../../../../../shared/utils/withholding-account-prefixes.util';
 
 /**
  * ORG_ADMIN — Withholding concept create/edit modal.
@@ -133,7 +133,7 @@ import { withholdingAccountPrefixesFor } from '../../../../../store/withholding-
               placeholder="Por defecto (mapeo)"
               ariaLabel="Cuenta contable de la retención del concepto"
               [allowedPrefixes]="withholdingAccountPrefixes()"
-              helperText="Subcuenta del tipo elegido (2365, 2367 o 2368). Vacía, se usa la cuenta por defecto del mapeo."
+              helperText="Subcuenta de retenciones por pagar del tipo elegido. Si la dejas vacía en una retefuente, se usa la subcuenta de su tipo de operación cuando tu plan la tiene con ese significado; si no, la de Mapeos."
             ></app-account-code-select>
           </div>
 

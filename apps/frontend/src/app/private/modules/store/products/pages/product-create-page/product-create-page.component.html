@@ -1835,12 +1835,13 @@
             </label>
             <app-account-code-select
               formControlName="account_code"
+              [allowedPrefixes]="['41', '42', '!4175']"
             ></app-account-code-select>
             <p class="mt-1.5 text-xs text-gray-500">
-              Cuenta del PUC con la que se acredita el ingreso de este producto
-              al facturar. Si la dejas vacía, el ingreso va a la cuenta de
-              ingresos por defecto de la organización — es lo normal y no
-              necesitas tocar nada.
+              Cuenta de ingresos con la que se acredita este producto. Manda
+              la de la variante, luego la del producto, luego la de su
+              categoría y, si ninguna tiene cuenta, la de Mapeos. Vacía es lo
+              normal y no necesitas tocar nada.
             </p>
             <p class="mt-1 text-xs text-gray-400">
               Solo se ofrecen cuentas que aceptan movimientos: una cuenta de
@@ -4185,7 +4186,7 @@
                             @if (productAccountCode(); as parentCode) {
                               Hereda del producto: {{ parentCode }}
                             } @else {
-                              Hereda: cuenta de ingresos por defecto
+                              Hereda: categoría o cuenta de Mapeos
                             }
                           </div>
                         }
@@ -4193,6 +4194,7 @@
                       <app-account-code-select
                         [(ngModel)]="variant.account_code"
                         [ngModelOptions]="{ standalone: true }"
+                        [allowedPrefixes]="['41', '42', '!4175']"
                         placeholder="Heredar del producto"
                       ></app-account-code-select>
                     </div>

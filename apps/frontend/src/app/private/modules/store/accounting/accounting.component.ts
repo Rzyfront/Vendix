@@ -66,7 +66,7 @@ import { MappingsSuspenseNoticeComponent } from './components/shared/mappings-su
       <app-fiscal-module-notice kind="setup" area="accounting" scope="store" />
       <!-- One line, inside Contabilidad only: concepts posting to «Partidas por
            Clasificar» until their account is chosen in Mapeos. -->
-      <vendix-mappings-suspense-notice />
+      <app-mappings-suspense-notice />
 
       <div class="accounting-shell__body">
         <router-outlet></router-outlet>

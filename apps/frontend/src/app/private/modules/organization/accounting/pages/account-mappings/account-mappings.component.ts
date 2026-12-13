@@ -203,8 +203,13 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
                           }
                         </div>
                         <div class="text-xs text-text-secondary md:col-span-5">
-                          <span class="font-mono">{{ row.account_code || '—' }}</span>
-                          {{ row.account_name || row.description || '' }}
+                          @if (row.account_status === 'equivalent' && row.effective_account_code) {
+                            <span class="font-mono">{{ row.effective_account_code }}</span>
+                            {{ row.effective_account_name || '' }}
+                          } @else {
+                            <span class="font-mono">{{ row.account_code || '—' }}</span>
+                            {{ row.account_name || row.description || '' }}
+                          }
                           @if (statusLine(row); as line) {
                             <p
                               class="mt-0.5 flex items-start gap-1 font-medium"

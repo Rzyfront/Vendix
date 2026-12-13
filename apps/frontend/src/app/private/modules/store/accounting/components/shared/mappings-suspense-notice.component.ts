@@ -17,7 +17,7 @@ import { suspenseNoticeText } from './accounting-finder';
  * placed in the main dashboard.
  */
 @Component({
-  selector: 'vendix-mappings-suspense-notice',
+  selector: 'app-mappings-suspense-notice',
   standalone: true,
   imports: [RouterLink, IconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,

@@ -19,7 +19,7 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     { id: '2', mapping_key: 'saas_refund.revenue', account_code: '417505', account_id: 2, source: 'organization', origin: 'user', account_status: 'ok', description: 'Devoluciones en ventas' },
     { id: '3', mapping_key: 'saas_bad_debt.expense', account_code: '519999', account_id: 3, source: 'default', origin: 'system', account_status: 'equivalent', effective_account_code: '519998', effective_account_name: 'Deudas de dudoso recaudo' },
     { id: '4', mapping_key: 'saas_revenue.cash_bank', account_code: '1110', account_id: 4, source: 'default', origin: 'system', account_status: 'not_postable' },
-    { id: '5', mapping_key: 'saas_revenue.partner_payable', account_code: '233525', account_id: 5, source: 'default', origin: 'system', account_status: 'meaning_mismatch', reason_text: 'En tu plan, 233525 es «Otros»: no corresponde a este concepto. Elige una subcuenta.' },
+    { id: '5', mapping_key: 'saas_revenue.partner_payable', account_code: '233525', account_id: 5, source: 'default', origin: 'system', account_status: 'meaning_mismatch', reason_text: 'en tu plan, 233525 es «Otros»: no corresponde a este concepto' },
   ];
 
   function setup(dialogAnswer = true) {
@@ -52,7 +52,7 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     expect(texts['saas_revenue.cash_bank']).toContain('subcuenta auxiliar que acepte movimientos');
     expect(texts['saas_revenue.cash_bank']).toContain(SUFFIX);
     expect(texts['saas_revenue.partner_payable']).toBe(
-      `En tu plan, 233525 es «Otros»: no corresponde a este concepto. Elige una subcuenta. ${SUFFIX}`,
+      `En tu plan, 233525 es «Otros»: no corresponde a este concepto. ${SUFFIX}`,
     );
   });
 
@@ -64,7 +64,7 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     expect(tones['saas_revenue.cash_bank']).toBe('error');
     const col = component.columns.find((c) => c.key === 'status_text');
     expect(col?.badge).toBe(true);
-    expect(col?.badgeConfig?.colorFn?.('x', { status_tone: 'error' })).toBe('#dc2626');
+    expect(col?.badgeConfig?.colorFn?.('x', { status_tone: 'error' })).toBe('var(--color-error)');
   });
 
   it('«Volver a las cuentas del sistema» confirma y recarga la lista del servidor', async () => {

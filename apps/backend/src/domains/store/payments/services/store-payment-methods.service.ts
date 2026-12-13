@@ -508,8 +508,10 @@ export class StorePaymentMethodsService {
   }
 
   /**
-   * S9 / D6: `custom_config.accounting.account_code` replaces the cash/bank
-   * line of every payment with this method, so it must be an active auxiliary
+   * S9 / D6: `custom_config.accounting.account_code` is the counterpart
+   * account of INVOICE collections made with this method (the cash/bank line
+   * of `resolveInvoiceCounterpartLine`; other payment entries do not read
+   * it), so it must be an active auxiliary
    * of 11 Disponible in the store's fiscal PUC (StorePrismaService scope).
    * Empty clears the override. The normalized code is written back.
    */

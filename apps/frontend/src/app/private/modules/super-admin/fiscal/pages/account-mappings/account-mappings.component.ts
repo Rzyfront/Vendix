@@ -75,10 +75,10 @@ interface MappingStats {
 
 /** Badge colour of each state line tone (same tones as the store screen). */
 const STATUS_TONE_COLORS: Record<string, string> = {
-  success: '#16a34a',
-  info: '#3b82f6',
-  warning: '#d97706',
-  error: '#dc2626',
+  success: 'var(--color-success)',
+  info: 'var(--color-info)',
+  warning: 'var(--color-warning)',
+  error: 'var(--color-error)',
 };
 
 @Component({

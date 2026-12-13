@@ -270,7 +270,7 @@ export interface InheritedAccountHint {
 
             @if (acceptsEntriesOnly()) {
               <p
-                class="px-3 py-2 text-[11px] text-[var(--color-text-secondary)] border-t border-border"
+                class="px-3 py-2 text-xs text-[var(--color-text-secondary)] border-t border-border"
               >
                 Solo se listan subcuentas que aceptan movimientos. Las cuentas de
                 agrupación, como 5195, solo suman a sus subcuentas y no reciben

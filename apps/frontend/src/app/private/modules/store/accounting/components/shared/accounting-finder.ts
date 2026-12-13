@@ -308,7 +308,9 @@ export function isBlockingMappingStatus(status: MappingAccountStatus | undefined
 export function mappingRowState(row: MappingLike): MappingRowState {
   if (isBlockingMappingStatus(row.account_status)) return 'invalid';
   if (row.account_status) return 'ok';
-  return row.account_id == null ? 'unassigned' : 'ok';
+  // No backend decision: never green. The row stays neutral until the plan
+  // verdict arrives.
+  return 'unassigned';
 }
 
 /**
@@ -325,7 +327,11 @@ export function mappingRowTone(row: MappingLike): 'error' | 'warning' | null {
 /** Short reason shown on an invalid row, with what the engine will do. */
 export function mappingProblemLabel(row: MappingLike, options: MappingStatusOptions = {}): string | null {
   const state = mappingRowState(row);
-  if (state === 'unassigned') return 'Sin cuenta en el plan de cuentas';
+  if (state === 'unassigned') {
+    return row.account_id == null
+      ? 'Sin cuenta en el plan de cuentas'
+      : 'Pendiente de verificar contra tu plan de cuentas';
+  }
   if (state === 'ok') return null;
   let reason = row.reason_text
     ? asSentence(row.reason_text)

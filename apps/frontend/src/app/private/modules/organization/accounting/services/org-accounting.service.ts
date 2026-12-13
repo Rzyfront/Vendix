@@ -216,6 +216,8 @@ export interface AccountMappingRow {
   effective_account_id?: number | null;
   effective_account_name?: string | null;
   reason_text?: string | null;
+  suspense_account_code?: string | null;
+  suspense_account_name?: string | null;
 }
 
 /**

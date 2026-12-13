@@ -35,6 +35,7 @@ import {
   WithholdingConcept,
   CreateConceptDto,
 } from '../interfaces/withholding.interface';
+import { withholdingAccountPrefixesFor } from '../../../../../shared/utils/withholding-account-prefixes.util';
 
 interface ConceptFormControls {
   code: FormControl<string>;
@@ -48,24 +49,6 @@ interface ConceptFormControls {
   >;
   account_code: FormControl<string | null>;
   is_active: FormControl<boolean>;
-}
-
-/**
- * Same branch the backend accepts for each type
- * (`withholdingConceptAccountRule`): retefuente 2365, reteiva 2367,
- * reteica 2368.
- */
-export function withholdingAccountPrefixesFor(
-  type: string | null | undefined,
-): readonly string[] {
-  switch (type) {
-    case 'reteiva':
-      return ['2367'];
-    case 'reteica':
-      return ['2368'];
-    default:
-      return ['2365'];
-  }
 }
 
 @Component({
@@ -155,7 +138,7 @@ export function withholdingAccountPrefixesFor(
             placeholder="Por defecto (mapeo)"
             ariaLabel="Cuenta contable de la retención del concepto"
             [allowedPrefixes]="withholdingAccountPrefixes()"
-            helperText="Subcuenta del tipo elegido (2365, 2367 o 2368). Si un concepto de retefuente nuevo se crea sin cuenta, toma la de su tipo de operación (honorarios 236515, servicios 236520, arrendamientos 236530, compras 236525, otros 236570)."
+            helperText="Subcuenta de retenciones por pagar del tipo elegido. Si la dejas vacía en una retefuente, se usa la subcuenta de su tipo de operación cuando tu plan la tiene con ese significado; si no, la de Mapeos."
           ></app-account-code-select>
         </div>
 

@@ -20,7 +20,7 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
     { mapping_key: 'invoice.validated.revenue', account_code: '413505', account_id: 2, description: 'Ventas', source: 'default', origin: 'system', account_status: 'ok' },
     { mapping_key: 'invoice.validated.accounts_receivable', account_code: '130505', account_id: 1, description: 'Clientes', source: 'organization', origin: 'user', account_status: 'ok' },
     { mapping_key: 'payroll.approved.health_payable', account_code: '237005', account_id: 3, description: 'EPS', source: 'default', origin: 'system', account_status: 'equivalent', effective_account_code: '237006', effective_account_name: 'Aportes a EPS' },
-    { mapping_key: 'payroll.approved.salaries_payable', account_code: '510568', account_id: 4, description: 'ARP', source: 'default', origin: 'system', account_status: 'meaning_mismatch', reason_text: 'En tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto. Elige una subcuenta.' },
+    { mapping_key: 'payroll.approved.salaries_payable', account_code: '510568', account_id: 4, description: 'ARP', source: 'default', origin: 'system', account_status: 'meaning_mismatch', reason_text: 'en tu plan, 510568 es «Aportes ARP»: no corresponde a este concepto' },
   ];
   const keys = [
     { key: 'invoice.validated.revenue', label: 'Factura validada · Ingresos', description: 'Ingresos' },
