@@ -124,4 +124,10 @@ describe('OrgAccountingComponent — aviso de plan y alcance (F6)', () => {
     expect(labels['fiscal-periods']).toBe('Meses contables');
     expect(labels['configuration']).toBe('Contabilización automática');
   });
+
+  it('H12: la pestaña «Contabilización automática» tiene un nombre corto de verdad', () => {
+    setup('ORGANIZATION');
+    const tab = fixture.componentInstance.tabs().find((t) => t.id === 'configuration')!;
+    expect(tab.shortLabel).toBe('Automática');
+  });
 });

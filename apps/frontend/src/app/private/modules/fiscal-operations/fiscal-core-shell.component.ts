@@ -51,7 +51,7 @@ const TAB_DEFINITIONS: TabDefinition[] = [
   },
   {
     id: 'identity',
-    label: 'Datos de la empresa',
+    label: 'Identidad fiscal',
     shortLabel: 'Ident.',
     icon: 'landmark',
     routeSuffix: 'identity',

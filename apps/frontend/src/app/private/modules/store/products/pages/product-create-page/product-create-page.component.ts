@@ -307,6 +307,19 @@ interface PriceTierOverrideRow {
 }
 
 /**
+ * C3 (H11): label of the chip for a tax category the product still has but the
+ * sales-tax list no longer offers (e.g. legacy ICA). The backend still charges
+ * it, so the chip says so and asks the user to remove it.
+ */
+export function legacyTaxChipLabel(
+  info: { name?: string; tax_type?: string | null } | undefined,
+): string {
+  const type = (info?.tax_type ?? '').toLowerCase();
+  const base = type === 'ica' ? 'ICA' : info?.name?.trim() || 'Impuesto';
+  return `${base} (ya no se ofrece; aún se cobra, quítala)`;
+}
+
+/**
  * QUI-1097 — options of the «Estado» selector in Crear/Editar producto.
  * «Archivado» = eliminado: it is never offered here (not even read-only).
  */
@@ -1938,11 +1951,7 @@ export class ProductCreatePageComponent {
     return (this.selectedTaxCategoryIds() || [])
       .filter((id) => !listed.has(id))
       .map((id) => {
-        const info = meta[id];
-        const type = (info?.tax_type ?? '').toLowerCase();
-        const base =
-          type === 'ica' ? 'ICA' : info?.name?.trim() || 'Impuesto';
-        return { id, label: `${base} (ya no se ofrece)` };
+        return { id, label: legacyTaxChipLabel(meta[id]) };
       });
   });
 

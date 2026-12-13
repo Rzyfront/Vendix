@@ -136,13 +136,13 @@ describe('OrgFiscalPeriodsComponent — reabrir y año cerrado (C1 Parte C)', ()
     const root = fixture.nativeElement as HTMLElement;
 
     expect(root.querySelector('[data-testid="year-locked-notice"]')!.textContent!.trim()).toBe(
-      'Año cerrado — no se puede reabrir (C. Comercio art. 57): 2025',
+      'Año cerrado: no se puede reabrir (C. Comercio art. 57): 2025',
     );
     expect(
       fixture.componentInstance.tableColumns().find((col) => col.key === 'year_locked')!.template,
     ).toBeDefined();
     const link = root.querySelector('[data-testid="close-checklist-link"]') as HTMLAnchorElement;
-    expect(link.textContent!.trim()).toBe('Ver checklist de cierre en Operación fiscal');
+    expect(link.textContent!.trim()).toBe('Ver qué falta para cerrar en Operación fiscal');
     expect(link.getAttribute('href')).toBe('/admin/fiscal/close');
     expect(root.querySelector('h2')!.textContent!.trim()).toBe('Meses contables (2)');
   });

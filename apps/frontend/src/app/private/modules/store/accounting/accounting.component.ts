@@ -192,7 +192,7 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
   {
     id: 'configuration',
     label: 'Contabilización automática',
-    shortLabel: 'Contabilización automática',
+    shortLabel: 'Automática',
     icon: 'settings',
     route: '/admin/accounting/configuration',
   },

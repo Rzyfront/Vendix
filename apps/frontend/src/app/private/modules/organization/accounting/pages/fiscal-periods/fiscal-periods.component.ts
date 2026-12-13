@@ -121,7 +121,7 @@ import {
                 class="text-sm text-primary underline"
                 data-testid="close-checklist-link"
               >
-                Ver checklist de cierre en Operación fiscal
+                Ver qué falta para cerrar en Operación fiscal
               </a>
             </div>
 

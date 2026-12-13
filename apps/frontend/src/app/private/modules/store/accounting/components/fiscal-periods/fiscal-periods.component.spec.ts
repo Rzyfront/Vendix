@@ -101,8 +101,18 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
     expect(title.trim()).toBe('Meses contables (0)');
   });
 
+  it('H12: el enlace al cierre dice «Ver qué falta para cerrar»', () => {
+    const fixture = create();
+    fixture.detectChanges();
+    const link = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="close-checklist-link"]',
+    ) as HTMLAnchorElement;
+    expect(link.textContent!.trim()).toBe('Ver qué falta para cerrar en Operación fiscal');
+    expect(link.getAttribute('href')).toBe('/admin/fiscal/close');
+  });
+
   it('el aviso del año cerrado usa el texto del art. 57 y lista los años', () => {
-    expect(YEAR_LOCKED_TEXT).toBe('Año cerrado — no se puede reabrir (C. Comercio art. 57)');
+    expect(YEAR_LOCKED_TEXT).toBe('Año cerrado: no se puede reabrir (C. Comercio art. 57)');
     expect(
       lockedYearsOf([
         { start_date: '2025-12-01T00:00:00.000Z', year_locked: true },
@@ -130,7 +140,7 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
     fixture.detectChanges();
     root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="year-locked-notice"]')!.textContent!.trim()).toBe(
-      'Año cerrado — no se puede reabrir (C. Comercio art. 57): 2025',
+      'Año cerrado: no se puede reabrir (C. Comercio art. 57): 2025',
     );
     expect(fixture.componentInstance.columns().find((col) => col.key === 'year_locked')!.template).toBeDefined();
   });
@@ -152,5 +162,13 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
     c.confirmReopen('Motivo con más de veinte caracteres');
     expect(c.reopen_error()).toBe('El año 2026 está cerrado');
     expect(c.is_reopen_open()).toBeTrue();
+  });
+
+  it('H12: un error sin mensaje se muestra humanizado, no crudo', () => {
+    reopen.and.returnValue(throwError(() => ({ status: 0, error: null })));
+    const c = create().componentInstance;
+    c.onReopen(closed);
+    c.confirmReopen('Motivo con más de veinte caracteres');
+    expect(c.reopen_error()).toBe('Sin conexión al servidor. Verifica tu red e inténtalo de nuevo.');
   });
 });

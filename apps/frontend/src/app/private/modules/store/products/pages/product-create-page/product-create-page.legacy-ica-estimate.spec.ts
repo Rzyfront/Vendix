@@ -1,13 +1,16 @@
 import { signal } from '@angular/core';
 import { FormControl, FormGroup } from '@angular/forms';
 
-import { ProductCreatePageComponent } from './product-create-page.component';
+import {
+  ProductCreatePageComponent,
+  legacyTaxChipLabel,
+} from './product-create-page.component';
 
 /**
  * H18 · C3 (D6) — ICA legada en el estimador de precio.
  *
  * Como dueño de tienda en Productos → Editar producto, quiero que un producto que ya tenía
- * una ICA asignada (hoy «ICA (ya no se ofrece)») muestre el mismo precio final que se cobra,
+ * una ICA asignada (hoy «ICA (ya no se ofrece; aún se cobra, quítala)») muestre el mismo precio final que se cobra,
  * para que el precio que veo coincida con el del POS y la factura.
  *
  * El backend (`TaxesService.calculateProductTaxes`) suma todas las tarifas de todas las
@@ -64,5 +67,14 @@ describe('ProductCreatePageComponent · ICA legada en el estimador (C3)', () => 
     page.patchLegacyTaxCategories([legacyIcaAssignment]);
 
     expect(page.priceWithTax).toBeCloseTo(1190, 6);
+  });
+
+  it('H11: el chip de la ICA legada avisa que aún se cobra y pide quitarla', () => {
+    expect(legacyTaxChipLabel({ name: 'ICA Bogotá', tax_type: 'ica' })).toBe(
+      'ICA (ya no se ofrece; aún se cobra, quítala)',
+    );
+    expect(legacyTaxChipLabel({ name: 'Otro', tax_type: 'other' })).toBe(
+      'Otro (ya no se ofrece; aún se cobra, quítala)',
+    );
   });
 });

@@ -176,7 +176,7 @@ describe('FiscalCoreShellComponent — pestañas siempre, banda de configuració
     const labels = shellComponent().stickyHeaderTabs().map((t) => t.label);
     expect(labels).toEqual([
       'Resumen',
-      'Datos de la empresa',
+      'Identidad fiscal',
       'Calendario de impuestos',
       'Declaraciones por presentar',
       'Cierre del mes',

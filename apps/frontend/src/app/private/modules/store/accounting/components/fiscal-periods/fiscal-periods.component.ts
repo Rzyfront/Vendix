@@ -12,6 +12,7 @@ import { RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 
 import { AccountingService } from '../../services/accounting.service';
 import {
@@ -137,7 +138,7 @@ interface PeriodStats {
                 class="text-sm text-primary underline"
                 data-testid="close-checklist-link"
               >
-                Ver checklist de cierre en Operación fiscal
+                Ver qué falta para cerrar en Operación fiscal
               </a>
               <app-button variant="outline" size="sm" (clicked)="is_guide_open.set(true)">
                 Cómo cerrar el año 2026
@@ -220,6 +221,7 @@ interface PeriodStats {
 export class FiscalPeriodsComponent {
   private store = inject(Store);
   private accounting = inject(AccountingService);
+  private errors = inject(ApiErrorService);
   private destroyRef = inject(DestroyRef);
 
   // State via toSignal
@@ -390,7 +392,7 @@ export class FiscalPeriodsComponent {
         },
         error: (err) => {
           this.preflight_error.set(
-            err?.error?.message ?? 'No se pudo revisar el periodo antes de cerrarlo.',
+            this.errors.humanize(err, 'No se pudo revisar el periodo antes de cerrarlo.'),
           );
           this.preflight_loading.set(false);
         },
@@ -430,9 +432,7 @@ export class FiscalPeriodsComponent {
           this.store.dispatch(loadFiscalPeriods());
         },
         error: (err) => {
-          this.reopen_error.set(
-            err?.error?.message ?? 'No se pudo reabrir el mes.',
-          );
+          this.reopen_error.set(this.errors.humanize(err, 'No se pudo reabrir el mes.'));
           this.reopen_loading.set(false);
         },
       });
