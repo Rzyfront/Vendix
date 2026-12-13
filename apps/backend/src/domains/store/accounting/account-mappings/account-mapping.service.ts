@@ -471,14 +471,60 @@ export class AccountMappingService {
       proposed_code: string;
       reason_text: string;
     }> = [];
+    // Keys whose CURRENT configuration (stored row or system default) already
+    // resolves to an account the engine posts to are never «requires choice»:
+    // the merchant configured them right and nothing goes to the suspense.
+    const stored_rows = await base_client.accounting_account_mappings.findMany({
+      where: {
+        organization_id: org_id,
+        store_id: effective_store_id ?? null,
+        is_active: true,
+      },
+      select: { mapping_key: true, origin: true, account: { select: { code: true } } },
+    });
+    const stored_by_key = new Map<
+      string,
+      { code: string; origin: MappingOrigin }
+    >(
+      stored_rows.map(
+        (r: { mapping_key: string; origin: string; account: { code: string } }) => [
+          r.mapping_key,
+          {
+            code: r.account.code,
+            origin: (r.origin === 'system' ? 'system' : 'user') as MappingOrigin,
+          },
+        ],
+      ),
+    );
+    const current_items = entries.map(([mapping_key]) => {
+      const stored = stored_by_key.get(mapping_key);
+      return {
+        mapping_key,
+        code: stored?.code ?? DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code ?? '',
+        origin: stored?.origin ?? ('system' as MappingOrigin),
+      };
+    });
+    const { decisions: current } = await this.decideManyInPlan(
+      org_id,
+      entity.id,
+      current_items,
+    );
+    const configured_ok = new Set(
+      current_items
+        .filter((_, i) => current[i].account && current[i].status !== 'meaning_mismatch')
+        .map((c) => c.mapping_key),
+    );
+
     entries.forEach(([mapping_key, code], i) => {
       const decision = decisions[i];
-      // r8 H4: only accounts of this accounting entity (the save path rejects
-      // legacy organization-wide ones).
+      // Same scope as the save path (`assertAccountsUsableForMapping`): the
+      // accounts of this accounting entity plus legacy organization-wide ones
+      // without entity (the plan already prefers the entity's own account).
       if (
         decision.account &&
         decision.status !== 'meaning_mismatch' &&
-        decision.account.accounting_entity_id === entity.id
+        (decision.account.accounting_entity_id === entity.id ||
+          decision.account.accounting_entity_id == null)
       ) {
         items.push({
           mapping_key,
@@ -489,27 +535,17 @@ export class AccountMappingService {
             DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code !== decision.account.code,
           ...(decision.status === 'equivalent' && { equivalent_of: code }),
         });
-      } else {
-        // r6 H7: an account that means the concept but only exists in the
-        // organization's old plan (no accounting entity) cannot be saved for
-        // this accounting: say so instead of a generic «cannot be used».
-        const legacy =
-          decision.account && decision.status !== 'meaning_mismatch'
-            ? decision.account
-            : null;
+      } else if (!configured_ok.has(mapping_key)) {
         requires_choice.push({
           mapping_key,
           proposed_code: code,
-          reason_text: legacy
-            ? `la cuenta ${legacy.code} «${legacy.name}» está en el plan antiguo de la organización, no en el plan de esta contabilidad: créala o impórtala en este plan, o elige otra`
-            : (decision.reason_text ?? `la cuenta ${code} no se puede usar`),
+          reason_text: decision.reason_text ?? `la cuenta ${code} no se puede usar`,
         });
       }
     });
 
-    // r8 H4: the proposal only uses accounts of this accounting entity (the
-    // save path rejects any other, see assertAccountsUsableForMapping). When
-    // its chart has none of them (e.g. a legacy chart without entity), say so
+    // The proposal only uses accounts the save path accepts (see
+    // assertAccountsUsableForMapping). When the chart has none of them, say so
     // instead of showing nothing.
     if (items.length === 0) {
       notice = [

@@ -18,6 +18,7 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
   const puc = getColombiaPucAccounts();
 
   function build(industries: string[], fiscal_scope: 'STORE' | 'ORGANIZATION' = 'STORE') {
+    const stored: any[] = [];
     const chart: any[] = puc
       .filter((a) => a.accepts_entries)
       .map((a, i) => ({
@@ -41,7 +42,11 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
           chart.filter((a) => matchesWhere(a, where)),
         ),
       },
-      accounting_account_mappings: { create: jest.fn(), update: jest.fn() },
+      accounting_account_mappings: {
+        create: jest.fn(),
+        update: jest.fn(),
+        findMany: jest.fn(async () => stored),
+      },
       $transaction: jest.fn(),
     };
     const prisma: any = { withoutScope: () => base };
@@ -55,12 +60,15 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
       { keys: jest.fn(), del: jest.fn() } as any,
       fiscalScope,
     );
-    return { service, base, chart };
+    return { service, base, chart, stored };
   }
 
   it('r11 H1/H8: plan importado con 414010 «Campamentos»: no se propone y queda «requiere tu elección»', async () => {
-    const { service, chart } = build(['restaurant']);
+    const { service, chart, stored } = build(['restaurant']);
     chart.find((a) => a.code === '414010').name = 'Campamentos';
+    // The row the wizard saved earlier now points to an account that means
+    // something else in this plan: the engine cannot post there.
+    stored.push({ mapping_key: 'invoice.validated.revenue', origin: 'system', account: { code: '414010' } });
     const result = await service.getIndustrySuggestions(1, 3);
     expect(result.items.find((i) => i.mapping_key === 'invoice.validated.revenue')).toBeUndefined();
     expect(result.requires_choice).toContainEqual({
@@ -70,15 +78,34 @@ describe('AccountMappingService.getIndustrySuggestions (C3)', () => {
     });
   });
 
-  it('r6 H7: una cuenta que coincide pero solo está en el plan antiguo de la organización explica por qué', async () => {
+  it('una cuenta heredada sin entidad que el guardado acepta se propone igual', async () => {
     const { service, chart } = build(['retail']);
     chart.find((a) => a.code === '519595').accounting_entity_id = null;
     const result = await service.getIndustrySuggestions(1, 3);
-    expect(result.items.find((i) => i.mapping_key === 'expense.approved.expense')).toBeUndefined();
-    const choice = result.requires_choice.find((c) => c.mapping_key === 'expense.approved.expense');
-    expect(choice?.reason_text).toBe(
-      'la cuenta 519595 «Otros Gastos Diversos» está en el plan antiguo de la organización, no en el plan de esta contabilidad: créala o impórtala en este plan, o elige otra',
-    );
+    expect(result.items.find((i) => i.mapping_key === 'expense.approved.expense')).toMatchObject({
+      account_code: '519595',
+    });
+    expect(result.requires_choice.find((c) => c.mapping_key === 'expense.approved.expense')).toBeUndefined();
+  });
+
+  it('sin fila guardada, el default que sí sirve tampoco queda en «requiere tu elección»', async () => {
+    const { service, chart } = build(['restaurant']);
+    chart.find((a) => a.code === '414010').name = 'Campamentos';
+    const result = await service.getIndustrySuggestions(1, 3);
+    expect(result.requires_choice.find((c) => c.mapping_key === 'invoice.validated.revenue')).toBeUndefined();
+  });
+
+  it('una fila del comercio en estado ok no queda en «requiere tu elección» aunque la propuesta no encaje', async () => {
+    const { service, chart, stored } = build(['restaurant']);
+    chart.find((a) => a.code === '414010').name = 'Campamentos';
+    chart.push({ ...chart[0], id: 9001, code: '414599', name: 'Otros ingresos del restaurante', account_type: 'revenue', nature: 'credit' });
+    stored.push({
+      mapping_key: 'invoice.validated.revenue',
+      origin: 'user',
+      account: { code: '414599' },
+    });
+    const result = await service.getIndustrySuggestions(1, 3);
+    expect(result.requires_choice.find((c) => c.mapping_key === 'invoice.validated.revenue')).toBeUndefined();
   });
 
   it('S6: con una única equivalente del concepto en el plan, se propone la equivalente', async () => {

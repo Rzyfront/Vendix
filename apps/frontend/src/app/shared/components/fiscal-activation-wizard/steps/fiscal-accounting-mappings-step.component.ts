@@ -25,6 +25,7 @@ import { ToastService } from '../../toast/toast.service';
 import { ButtonComponent } from '../../button/button.component';
 import { DialogService } from '../../dialog/dialog.service';
 import {
+  isBlockingMappingStatus,
   MappingLike,
   mappingStatusLine,
   suspenseDestinationText,
@@ -101,7 +102,7 @@ const MAPPING_KEYS_FALLBACK: MappingKeyDef[] = [
   { key: 'payroll.paid.bank', label: 'Nómina pagada · Banco' },
   { key: 'order.completed.cogs', label: 'Orden completada · Costo de Ventas' },
   { key: 'order.completed.inventory', label: 'Orden completada · Inventario' },
-  { key: 'refund.completed.revenue', label: 'Reembolso completado · Ingresos (reversa)' },
+  { key: 'refund.completed.revenue', label: 'Reembolso completado · Devoluciones en ventas (reversa)' },
   { key: 'refund.completed.cash', label: 'Reembolso completado · Caja/Banco' },
   { key: 'purchase_order.received.inventory', label: 'Orden de compra recibida · Inventario' },
   { key: 'purchase_order.received.accounts_payable', label: 'Orden de compra recibida · Proveedores' },
@@ -416,11 +417,20 @@ export class FiscalAccountingMappingsStepComponent
     for (const row of this.loadedRows()) {
       // r5 H7 — an account picked and not saved yet: «Cambio sin guardar».
       const line = row?.mapping_key
-        ? mappingStatusLine(row, current[row.mapping_key])
+        ? mappingStatusLine(row, current[row.mapping_key], {
+            readOnly: this.readOnlyForStore(),
+          })
         : null;
       if (line) notes[row.mapping_key] = line;
     }
+    const rows_by_key = new Map(
+      this.loadedRows().map((row) => [row.mapping_key, row] as const),
+    );
     for (const item of this.requiresChoice()) {
+      // A concept the engine already posts to (`ok` / `equivalent`) is never
+      // «requires choice», whatever the proposal says.
+      const row = rows_by_key.get(item.mapping_key);
+      if (row && !isBlockingMappingStatus(row.account_status)) continue;
       // Once the person picks an account, the row is theirs: drop the note.
       if (Number(current[item.mapping_key]) !== Number(loaded[item.mapping_key])) continue;
       notes[item.mapping_key] = {
@@ -438,8 +448,8 @@ export class FiscalAccountingMappingsStepComponent
       ).length,
   );
   /**
-   * Rows loaded pointing to an account that cannot take entries (grouping,
-   * inactive or missing). The step does not advance while one of them keeps
+   * Rows loaded pointing to an account the engine cannot post to (grouping,
+   * inactive, missing or of another meaning). The step does not advance while one of them keeps
    * that account: it would freeze a wrong account as «configured».
    */
   private readonly unusableInitial = signal<Record<string, number>>({});
@@ -538,6 +548,9 @@ export class FiscalAccountingMappingsStepComponent
           keyItems.map((k: any) => ({
             key: String(k.key),
             label: String(k.label ?? k.description ?? k.key),
+            allowedPrefixes: Array.isArray(k.allowed_prefixes)
+              ? k.allowed_prefixes.map(String)
+              : [],
           })),
         );
       }
@@ -557,11 +570,10 @@ export class FiscalAccountingMappingsStepComponent
         if (
           m?.mapping_key &&
           m.account_id != null &&
-          // `equivalent` is used by the engine and `meaning_mismatch` goes to
-          // Partidas por Clasificar with a notice: neither blocks «Continuar».
-          (m.account_status === 'inactive' ||
-            m.account_status === 'not_postable' ||
-            m.account_status === 'missing')
+          // The same criterion as the row state: whatever the engine cannot
+          // post to (grouping, inactive, wrong meaning, missing) blocks
+          // «Continuar»; `equivalent` is used by the engine and does not.
+          isBlockingMappingStatus(m.account_status)
         ) {
           unusable[m.mapping_key] = Number(m.account_id);
         }
@@ -708,7 +720,7 @@ export class FiscalAccountingMappingsStepComponent
       const listed = names.slice(0, 5).join('; ');
       const more = names.length > 5 ? ` y ${names.length - 5} más` : '';
       this.localError.set(
-        `Estos conceptos apuntan a una cuenta de agrupación, inactiva o inexistente: ${listed}${more}. ` +
+        `Estos conceptos apuntan a una cuenta de agrupación, inactiva, inexistente o que no corresponde al concepto: ${listed}${more}. ` +
           'Elige una subcuenta auxiliar para cada uno (o aplica la propuesta) antes de continuar.',
       );
       this.submitting.set(false);
