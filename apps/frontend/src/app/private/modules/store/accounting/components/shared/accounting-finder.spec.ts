@@ -13,6 +13,7 @@ import {
   readSessionFilters,
   suspenseNoticeText,
   suspenseDestinationText,
+  followsLineText,
   writeSessionFilters,
 } from './accounting-finder';
 import { MAPPING_GROUP_DEFINITIONS, mappingGroupFor } from './mapping-groups';
@@ -396,5 +397,32 @@ describe('suspenseDestinationText (r3 H10.5)', () => {
     expect(suspenseDestinationText([{ mapping_key: 'a', account_status: 'ok' }])).toBe(
       'van a la cuenta transitoria Partidas por Clasificar de tu plan',
     );
+  });
+});
+
+describe('followsLineText (r13 H2: CxC/CxP con una sola cuenta)', () => {
+  it('null en una llave que no sigue a otra', () => {
+    expect(followsLineText({ follows_key: null })).toBeNull();
+  });
+
+  it('nota de solo lectura con el nombre de la llave canónica', () => {
+    expect(
+      followsLineText({
+        follows_key: 'payment.received.accounts_receivable',
+        follows_label: 'Pago recibido · Cuentas por Cobrar',
+      }),
+    ).toBe('Usa la misma cuenta que «Pago recibido · Cuentas por Cobrar»; cámbiala allí.');
+  });
+
+  it('si el comercio tenía otra cuenta en esa llave, muestra el aviso del backend', () => {
+    const notice =
+      'Tenías otra cuenta aquí (130510); las cuentas por cobrar se crean y se cobran con la cuenta de «Pago recibido · Cuentas por Cobrar», cámbiala allí.';
+    expect(
+      followsLineText({
+        follows_key: 'payment.received.accounts_receivable',
+        follows_label: 'Pago recibido · Cuentas por Cobrar',
+        follows_notice: notice,
+      }),
+    ).toBe(notice);
   });
 });

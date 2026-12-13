@@ -363,6 +363,10 @@ export interface AccountMapping {
   /** Suspense account the engine uses instead (null = entries stay pending). */
   suspense_account_code?: string | null;
   suspense_account_name?: string | null;
+  /** Member of a balance group: it uses the canonical key's account (edited there). */
+  follows_key?: string | null;
+  follows_label?: string | null;
+  follows_notice?: string | null;
   /** The row points at exactly the system default code (backend `getMappings`). */
   is_system_default?: boolean;
 }

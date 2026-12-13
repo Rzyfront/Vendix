@@ -21,6 +21,8 @@ export interface MappingKeyDef {
   label: string;
   /** PUC classes the picker offers for this key (empty or absent = any). */
   allowedPrefixes?: readonly string[];
+  /** Member of a balance group: it uses another concept's account, so no selector. */
+  followsNote?: string | null;
 }
 
 /** One line under a row (state of the concept, set by the parent). */
@@ -66,6 +68,12 @@ export interface AccountMappingsValue {
               {{ def.label }}
               <div class="text-xs text-text-secondary font-mono">{{ def.key }}</div>
             </label>
+            @if (def.followsNote; as follows) {
+              <p class="flex items-start gap-1 text-xs text-text-secondary">
+                <app-icon name="link" [size]="12"></app-icon>
+                <span>{{ follows }}</span>
+              </p>
+            } @else {
             <app-account-select
               [formControlName]="def.key"
               [scope]="scope()"
@@ -73,6 +81,7 @@ export interface AccountMappingsValue {
               [allowedPrefixes]="def.allowedPrefixes ?? []"
               placeholder="Seleccione cuenta"
             ></app-account-select>
+            }
             @if (rowNotes()[def.key]; as note) {
               <p
                 class="md:col-start-2 flex items-start gap-1 text-xs font-medium"

@@ -1,5 +1,6 @@
 import { Component, forwardRef, input, model, output, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { NgClass } from '@angular/common';
 import { ControlValueAccessor, FormsModule, NG_VALUE_ACCESSOR } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -13,6 +14,7 @@ import { saveAccountMappings } from '../../state/actions/accounting.actions';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AppType } from '../../../../../../core/models/environment.enum';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 
@@ -67,6 +69,8 @@ class MappingFinderBarStub {
 })
 class AccountSelectStub implements ControlValueAccessor {
   readonly allowedPrefixes = input<readonly string[]>([]);
+  readonly clearable = input(true);
+  readonly disabled = input(false);
   private onChange: (value: number) => void = () => {};
 
   writeValue(_value: number | null): void {}
@@ -124,6 +128,7 @@ describe('AccountMappingsComponent — D.2 prepared disposition keys', () => {
         { provide: Store, useValue: store },
         { provide: HttpClient, useValue: { get: () => of({ data: keys.map((key, index) => ({ key, description: `Etiqueta D2 ${index + 1}` })) }) } },
         { provide: TenantFacade, useValue: { currentEnvironment: signal(null) } },
+        { provide: AuthFacade, useValue: { fiscalScope: signal('STORE') } },
         { provide: ToastService, useValue: { error: jasmine.createSpy('error'), success: jasmine.createSpy('success') } },
       ],
     }).overrideComponent(AccountMappingsComponent, {
@@ -186,6 +191,7 @@ describe('AccountMappingsComponent — QUI-1092 automatic accounting switch', ()
         { provide: Store, useValue: { select: () => of([]), dispatch: jasmine.createSpy('dispatch') } },
         { provide: HttpClient, useValue: http },
         { provide: TenantFacade, useValue: { currentEnvironment: signal(AppType.STORE_ADMIN) } },
+        { provide: AuthFacade, useValue: { fiscalScope: signal('STORE') } },
         { provide: AccessGateService, useValue: gateStub },
         { provide: ToastService, useValue: { error: jasmine.createSpy('error'), success: jasmine.createSpy('success') } },
       ],
@@ -414,5 +420,96 @@ describe('AccountMappingsComponent — estado de cada fila según el motor (P1 =
     expect(c.rowState(mappings[3])).toBe('invalid');
     expect(c.rowState(mappings[4])).toBe('invalid');
     expect(c.invalid_count()).toBe(2);
+  });
+});
+
+
+describe('AccountMappingsComponent — r13 H8/H9/H13/H2', () => {
+  const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('STORE');
+  const rows: AccountMapping[] = [
+    { mapping_key: 'invoice.validated.revenue', account_code: '413505', account_id: 1, description: 'Ventas', source: 'store', account_status: 'ok' },
+    {
+      mapping_key: 'payroll.approved.health_payable', account_code: '237005', account_id: 2, description: 'EPS del sistema', source: 'default',
+      account_status: 'equivalent', effective_account_id: 9, effective_account_code: '237006', effective_account_name: 'Aportes a EPS',
+    },
+    {
+      mapping_key: 'payment.received.accounts_receivable', account_code: '130505', account_id: 3, description: 'Clientes', source: 'default',
+      account_status: 'ok', follows_key: 'invoice.validated.accounts_receivable', follows_label: 'Factura validada · Cuentas por cobrar',
+    },
+  ];
+  let store: { select: jasmine.Spy; dispatch: jasmine.Spy };
+  let fixture: ComponentFixture<AccountMappingsComponent>;
+
+  beforeEach(async () => {
+    fiscalScope.set('STORE');
+    store = {
+      select: jasmine.createSpy('select').and.callFake((selector: unknown) =>
+        selector === selectAccountMappings ? of(rows) : of(false),
+      ),
+      dispatch: jasmine.createSpy('dispatch'),
+    };
+    await TestBed.configureTestingModule({
+      imports: [AccountMappingsComponent],
+      providers: [
+        { provide: Store, useValue: store },
+        { provide: HttpClient, useValue: { get: () => of({ data: [] }) } },
+        { provide: TenantFacade, useValue: { currentEnvironment: signal(null) } },
+        { provide: AuthFacade, useValue: { fiscalScope } },
+        { provide: ToastService, useValue: { error: jasmine.createSpy('error'), success: jasmine.createSpy('success') } },
+      ],
+    }).overrideComponent(AccountMappingsComponent, {
+      set: { imports: [FormsModule, NgClass, CardStub, ButtonStub, IconStub, EmptyStateStub, AccountSelectStub, MappingFinderBarStub] },
+    }).compileComponents();
+    fixture = TestBed.createComponent(AccountMappingsComponent);
+  });
+
+  it('H8: the selectors hide «Quitar cuenta» (clearable=false)', () => {
+    fixture.detectChanges();
+    const selects = fixture.debugElement.queryAll(By.directive(AccountSelectStub));
+    expect(selects.length).toBeGreaterThan(0);
+    selects.forEach((s) => expect((s.componentInstance as AccountSelectStub).clearable()).toBeFalse());
+  });
+
+  it('H13b: an equivalent row shows and selects the effective account, not the system code', () => {
+    fixture.detectChanges();
+    const c = fixture.componentInstance;
+    const row = rows[1];
+    expect(c.getSelectedAccountId(row)).toBe(9);
+    expect(c.shownAccountCode(row)).toBe('237006');
+    expect(c.shownAccountName(row)).toBe('Aportes a EPS');
+    expect(c.getSelectedAccountId(rows[0])).toBe(1);
+    expect(c.shownAccountCode(rows[0])).toBe('413505');
+  });
+
+  it('H2: a row that follows another key is read-only with the one-line note and no selector', () => {
+    fixture.detectChanges();
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Usa la misma cuenta que «Factura validada · Cuentas por cobrar»; cámbiala allí.');
+    // two of the three rows keep a selector (mobile + desktop copy each)
+    const withSelector = fixture.debugElement.queryAll(By.directive(AccountSelectStub)).length;
+    expect(withSelector).toBe(4);
+  });
+
+  it('H9: with fiscal_scope ORGANIZATION it says so and cannot save or reset', () => {
+    fiscalScope.set('ORGANIZATION');
+    fixture.detectChanges();
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Estos mapeos son de la organización (contabilidad consolidada)');
+    const buttons = Array.from(fixture.nativeElement.querySelectorAll('app-button button')) as HTMLButtonElement[];
+    expect(buttons.every((b) => b.disabled)).toBeTrue();
+    fixture.componentInstance.has_changes.set(true);
+    fixture.componentInstance.saveMappings();
+    expect(store.dispatch).not.toHaveBeenCalledWith(jasmine.objectContaining({ type: saveAccountMappings.type }));
+    fixture.debugElement.queryAll(By.directive(AccountSelectStub)).forEach((s) =>
+      expect((s.componentInstance as AccountSelectStub).disabled()).toBeTrue(),
+    );
+  });
+
+  it('H9: with fiscal_scope STORE there is no organization note and the screen stays editable', () => {
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).not.toContain('contabilidad consolidada');
+    fixture.debugElement.queryAll(By.directive(AccountSelectStub)).forEach((s) =>
+      expect((s.componentInstance as AccountSelectStub).disabled()).toBeFalse(),
+    );
   });
 });

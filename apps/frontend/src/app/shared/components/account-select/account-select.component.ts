@@ -139,7 +139,7 @@ export interface InheritedAccountHint {
                 >
               }
             </div>
-            @if (!isDisabled()) {
+            @if (!isDisabled() && clearable()) {
               <button
                 type="button"
                 (click)="clear($event)"
@@ -341,6 +341,8 @@ export class AccountSelectComponent implements ControlValueAccessor, OnInit {
   readonly placeholder = input<string>('Seleccione cuenta');
   readonly searchPlaceholder = input<string>('Buscar por código o nombre...');
   readonly disabled = input<boolean>(false);
+  /** Muestra la X «Quitar cuenta». Falso donde vaciar el control no tiene efecto. */
+  readonly clearable = input<boolean>(true);
   /**
    * El default vigente que el sistema aplicará si este control queda vacío.
    *

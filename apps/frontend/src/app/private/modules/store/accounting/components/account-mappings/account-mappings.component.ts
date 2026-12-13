@@ -20,6 +20,7 @@ import { environment } from '../../../../../../../environments/environment';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { AppType } from '../../../../../../core/models/environment.enum';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 
 import { AccountMapping } from '../../interfaces/accounting.interface';
@@ -47,6 +48,7 @@ import {
 import {
   MappingCriteria,
   MappingRowState,
+  followsLineText,
   hasMappingCriteria,
   mappingMatches,
   mappingRowState,
@@ -141,6 +143,15 @@ export class AccountMappingsComponent {
   private tenantFacade = inject(TenantFacade);
   private planPaywall = inject(PlanPaywallService);
   private dialog = inject(DialogService);
+  private authFacade = inject(AuthFacade);
+
+  /**
+   * H9 — con `fiscal_scope=ORGANIZATION` guardar o volver al sistema escribe
+   * las filas de la organización: la tienda solo las ve (igual que el asistente).
+   */
+  readonly readOnlyOrganization = computed(
+    () => this.authFacade.fiscalScope() === 'ORGANIZATION',
+  );
   // State signals
   readonly loading = toSignal(this.store.select(selectAccountMappingsLoading), {
     initialValue: false,
@@ -394,7 +405,35 @@ export class AccountMappingsComponent {
     if (changedMappings.has(mapping.mapping_key)) {
       return changedMappings.get(mapping.mapping_key)!;
     }
-    return mapping.account_id ?? null;
+    return this.usesEquivalent(mapping)
+      ? mapping.effective_account_id!
+      : (mapping.account_id ?? null);
+  }
+
+  /** `equivalent`: the engine posts to another account, and that is what the row shows. */
+  private usesEquivalent(mapping: AccountMapping): boolean {
+    return (
+      mapping.account_status === 'equivalent' &&
+      mapping.effective_account_id != null
+    );
+  }
+
+  /** Account code the row reports: the effective one for an equivalent. */
+  shownAccountCode(mapping: AccountMapping): string {
+    return this.usesEquivalent(mapping) && mapping.effective_account_code
+      ? mapping.effective_account_code
+      : mapping.account_code;
+  }
+
+  shownAccountName(mapping: AccountMapping): string {
+    return this.usesEquivalent(mapping) && mapping.effective_account_name
+      ? mapping.effective_account_name
+      : mapping.description;
+  }
+
+  /** CxC/CxP members use the canonical key's account: no selector, only a note. */
+  followsLine(mapping: AccountMapping): string | null {
+    return followsLineText(mapping);
   }
 
   /**
@@ -413,7 +452,7 @@ export class AccountMappingsComponent {
   }
 
   saveMappings(): void {
-    if (!this.has_changes()) return;
+    if (!this.has_changes() || this.readOnlyOrganization()) return;
     const mappings = Array.from(this.changed_mappings().entries()).map(
       ([mapping_key, account_id]) => ({
         mapping_key,
@@ -426,6 +465,7 @@ export class AccountMappingsComponent {
   }
 
   async resetMappings(): Promise<void> {
+    if (this.readOnlyOrganization()) return;
     const confirmed = await this.dialog.confirm({
       title: 'Volver a las cuentas del sistema',
       message:

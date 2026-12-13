@@ -208,6 +208,26 @@ export interface MappingLike {
   suspense_account_code?: string | null;
   suspense_account_name?: string | null;
   is_system_default?: boolean;
+  /**
+   * Receivable/payable member keys use the same account as the canonical key
+   * and are edited there: `follows_key` is that key, `follows_label` its name.
+   */
+  follows_key?: string | null;
+  follows_label?: string | null;
+  /** Legacy separation: the account the merchant had saved on this key. */
+  follows_notice?: string | null;
+}
+
+/**
+ * One line for a row that follows another concept's account (read-only),
+ * plus the notice when the merchant had saved another account on it.
+ */
+export function followsLineText(
+  row: Pick<MappingLike, 'follows_key' | 'follows_label' | 'follows_notice'>,
+): string | null {
+  if (!row.follows_key) return null;
+  if (row.follows_notice) return row.follows_notice;
+  return `Usa la misma cuenta que «${row.follows_label || row.follows_key}»; cámbiala allí.`;
 }
 
 /**

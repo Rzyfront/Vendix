@@ -23,6 +23,7 @@ import {
 } from '../../../../store/accounting/components/shared/mapping-groups';
 import {
   MappingCriteria,
+  followsLineText,
   hasMappingCriteria,
   mappingMatches,
   mappingRowState,
@@ -210,6 +211,12 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
                             <span class="font-mono">{{ row.account_code || '—' }}</span>
                             {{ row.account_name || row.description || '' }}
                           }
+                          @if (followsLine(row); as follows) {
+                            <p class="mt-0.5 flex items-start gap-1 text-text-secondary">
+                              <app-icon name="link" [size]="12" />
+                              <span>{{ follows }}</span>
+                            </p>
+                          }
                           @if (statusLine(row); as line) {
                             <p
                               class="mt-0.5 flex items-start gap-1 font-medium"
@@ -376,6 +383,11 @@ export class OrgAccountMappingsComponent {
   /** What the posting engine does with this concept (backend resolver decision). */
   statusLine(row: AccountMappingRow): MappingStatusLine | null {
     return mappingStatusLine(row, undefined, { readOnly: true });
+  }
+
+  /** CxC/CxP member: uses the canonical key's account, which is edited there. */
+  followsLine(row: AccountMappingRow): string | null {
+    return followsLineText(row);
   }
 
   /** Account role half of the concept («Ingresos»); never the internal key. */

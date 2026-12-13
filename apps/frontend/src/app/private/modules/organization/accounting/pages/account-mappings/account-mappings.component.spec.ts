@@ -122,6 +122,22 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
     expect((fixture.nativeElement as HTMLElement).querySelector('a[href="/admin/fiscal/wizard"]')).toBeNull();
   });
 
+  it('H2: una fila que sigue a otra llave muestra la nota de solo lectura', async () => {
+    const followRows: AccountMappingRow[] = [
+      { mapping_key: 'invoice.validated.accounts_receivable', account_code: '130505', account_id: 1, description: 'Clientes', source: 'default', account_status: 'ok' },
+      {
+        mapping_key: 'payment.received.accounts_receivable', account_code: '130505', account_id: 1, description: 'Clientes', source: 'default', account_status: 'ok',
+        follows_key: 'invoice.validated.accounts_receivable', follows_label: 'Factura validada · Cuentas por cobrar',
+      },
+    ];
+    const { fixture } = setup(undefined, followRows);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Usa la misma cuenta que «Factura validada · Cuentas por cobrar»; cámbiala allí.');
+    expect(text.match(/Usa la misma cuenta/g)?.length).toBe(1);
+  });
+
   it('con tienda elegida envía store_id', () => {
     expect(setup('7').getMappings).toHaveBeenCalledWith({ store_id: '7' });
   });

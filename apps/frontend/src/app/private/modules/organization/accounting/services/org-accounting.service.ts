@@ -218,6 +218,9 @@ export interface AccountMappingRow {
   reason_text?: string | null;
   suspense_account_code?: string | null;
   suspense_account_name?: string | null;
+  follows_key?: string | null;
+  follows_label?: string | null;
+  follows_notice?: string | null;
 }
 
 /**

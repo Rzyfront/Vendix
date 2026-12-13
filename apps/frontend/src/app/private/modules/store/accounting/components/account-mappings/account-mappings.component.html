@@ -17,6 +17,12 @@
           <p class="text-xs text-text-secondary mt-0.5 md:text-sm">
             Configura las cuentas contables para los asientos automáticos
           </p>
+          @if (readOnlyOrganization()) {
+            <p class="mt-1 flex items-start gap-1 text-xs font-medium text-[var(--color-info)]">
+              <app-icon name="info" [size]="12"></app-icon>
+              <span>Estos mapeos son de la organización (contabilidad consolidada). Solo se pueden consultar aquí.</span>
+            </p>
+          }
           <p class="text-xs text-text-secondary mt-1">
             Los asientos ya contabilizados no cambian. Si una cuenta de agrupación
             (p. ej. 1105) tiene saldo de antes, trasládalo a su subcuenta (110505)
@@ -38,7 +44,7 @@
             variant="outline"
             size="sm"
             (clicked)="resetMappings()"
-            [disabled]="!has_custom_mappings()"
+            [disabled]="!has_custom_mappings() || readOnlyOrganization()"
           >
             <app-icon name="refresh-cw" [size]="14" slot="icon" ></app-icon>
             <span class="hidden sm:inline">Volver a las cuentas del sistema</span>
@@ -48,7 +54,7 @@
             variant="primary"
             size="sm"
             (clicked)="saveMappings()"
-            [disabled]="!has_changes()"
+            [disabled]="!has_changes() || readOnlyOrganization()"
           >
             <app-icon name="save" [size]="14" slot="icon" ></app-icon>
             <span class="hidden sm:inline">Guardar Cambios</span>
@@ -229,7 +235,7 @@
                     </span>
                   </div>
                   <div class="text-xs text-text-secondary font-mono">
-                    {{ mapping.account_code }} - {{ mapping.description }}
+                    {{ shownAccountCode(mapping) }} - {{ shownAccountName(mapping) }}
                   </div>
                   @if (statusLine(mapping); as line) {
                     <p
@@ -246,15 +252,24 @@
                       <span>{{ line.text }}</span>
                     </p>
                   }
-                  <app-account-select
-                    [ngModel]="getSelectedAccountId(mapping)"
-                    [ngModelOptions]="{ standalone: true }"
-                    (ngModelChange)="
-                      onAccountSelected(mapping.mapping_key, $event)
-                    "
-                    [allowedPrefixes]="getAllowedPrefixes(mapping.mapping_key)"
-                    placeholder="-- Seleccionar cuenta --"
-                  ></app-account-select>
+                  @if (followsLine(mapping); as follows) {
+                    <p class="flex items-start gap-1 text-xs text-text-secondary">
+                      <app-icon name="link" [size]="12"></app-icon>
+                      <span>{{ follows }}</span>
+                    </p>
+                  } @else {
+                    <app-account-select
+                      [ngModel]="getSelectedAccountId(mapping)"
+                      [ngModelOptions]="{ standalone: true }"
+                      (ngModelChange)="
+                        onAccountSelected(mapping.mapping_key, $event)
+                      "
+                      [allowedPrefixes]="getAllowedPrefixes(mapping.mapping_key)"
+                      [clearable]="false"
+                      [disabled]="readOnlyOrganization()"
+                      placeholder="-- Seleccionar cuenta --"
+                    ></app-account-select>
+                  }
                 </div>
               </div>
 
@@ -272,10 +287,10 @@
                   }
                 </div>
                 <div class="col-span-2 text-xs text-text-secondary font-mono">
-                  {{ mapping.account_code }}
+                  {{ shownAccountCode(mapping) }}
                 </div>
                 <div class="col-span-2 text-xs text-text-secondary truncate">
-                  {{ mapping.description }}
+                  {{ shownAccountName(mapping) }}
                 </div>
                 <div class="col-span-1 text-center">
                   <span
@@ -292,15 +307,24 @@
                   </span>
                 </div>
                 <div class="col-span-4">
-                  <app-account-select
-                    [ngModel]="getSelectedAccountId(mapping)"
-                    [ngModelOptions]="{ standalone: true }"
-                    (ngModelChange)="
-                      onAccountSelected(mapping.mapping_key, $event)
-                    "
-                    [allowedPrefixes]="getAllowedPrefixes(mapping.mapping_key)"
-                    placeholder="-- Seleccionar cuenta --"
-                  ></app-account-select>
+                  @if (followsLine(mapping); as follows) {
+                    <p class="flex items-start gap-1 text-xs text-text-secondary">
+                      <app-icon name="link" [size]="12"></app-icon>
+                      <span>{{ follows }}</span>
+                    </p>
+                  } @else {
+                    <app-account-select
+                      [ngModel]="getSelectedAccountId(mapping)"
+                      [ngModelOptions]="{ standalone: true }"
+                      (ngModelChange)="
+                        onAccountSelected(mapping.mapping_key, $event)
+                      "
+                      [allowedPrefixes]="getAllowedPrefixes(mapping.mapping_key)"
+                      [clearable]="false"
+                      [disabled]="readOnlyOrganization()"
+                      placeholder="-- Seleccionar cuenta --"
+                    ></app-account-select>
+                  }
                 </div>
                 <div class="col-span-12 text-xs empty:hidden">
                   @if (statusLine(mapping); as line) {
