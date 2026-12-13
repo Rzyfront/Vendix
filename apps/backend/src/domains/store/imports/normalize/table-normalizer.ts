@@ -5,7 +5,10 @@
  * - Header row: the first row of labels among the first 20 non-blank rows;
  *   titles above it are reported as `title`; a band of group titles right
  *   above it is joined to the header («Datos del cliente · Nombre»).
- * - Merged cells: the given ranges repeat their value over the range.
+ * - Merged cells: inside the data, a range spanning several rows repeats
+ *   its value over the range. One-row ranges (titles, section labels, a
+ *   header band) and rows above the header are never filled, so a merged
+ *   title is never taken for the header.
  * - Several tables in one sheet: after a gap, a new row of labels followed
  *   by values starts another table (`<key>.t2`, «tabla 2 de Hoja1»).
  * - Totals, blank rows and repeated headers are dropped and reported.
@@ -75,6 +78,19 @@ interface Segment {
 
 interface MergeState extends NormalizeMergedRange {
   anchor: string | null;
+  anchorValue: unknown;
+}
+
+/** Fill a data row takes from a merged range: source columns `from..to`. */
+interface MergeFill {
+  from: number;
+  to: number;
+  text: string;
+  value: unknown;
+}
+
+interface BufferedLine extends SourceLine {
+  fills?: MergeFill[];
 }
 
 type Mode = 'seek' | 'data' | 'gap';
@@ -90,7 +106,11 @@ export class TableNormalizerSession {
   private readonly locale: string;
   private readonly sampleRows: number;
   private readonly segments: Segment[] = [];
+  /** Multi-row merged ranges not reached yet, by first row. */
   private readonly merges: MergeState[];
+  private nextMerge = 0;
+  /** Ranges covering the current row (closed ones are pruned). */
+  private openMerges: MergeState[] = [];
   private mode: Mode = 'seek';
   private seekBuffer: SourceLine[] = [];
   private seekFilled = 0;
@@ -106,7 +126,8 @@ export class TableNormalizerSession {
     this.locale = options.locale ?? NORMALIZER_DEFAULT_LOCALE;
     this.sampleRows = Math.max(1, options.sampleRows ?? NORMALIZER_SAMPLE_ROWS);
     this.merges = (meta.merges ?? [])
-      .map((m) => ({ ...m, anchor: null }))
+      .filter((m) => m.last_row > m.first_row)
+      .map((m) => ({ ...m, anchor: null, anchorValue: undefined }))
       .sort((a, b) => a.first_row - b.first_row);
     if (meta.headers) this.startGivenSegment(meta.headers);
   }
@@ -161,21 +182,52 @@ export class TableNormalizerSession {
 
   // ─── Lines ────────────────────────────────────────────────────────────────
 
-  private toLine(row: readonly unknown[], rowNumber: number): SourceLine {
-    const cells = (Array.isArray(row) ? row : []).map(cellText);
-    for (const merge of this.merges) {
-      if (merge.first_row > rowNumber) break;
-      if (merge.last_row < rowNumber) continue;
-      if (merge.first_row === rowNumber)
+  private toLine(row: readonly unknown[], rowNumber: number): BufferedLine {
+    const values = Array.isArray(row) ? [...row] : [];
+    const cells = values.map(cellText);
+    const line: BufferedLine = { row_number: rowNumber, cells, values };
+    while (
+      this.nextMerge < this.merges.length &&
+      this.merges[this.nextMerge].first_row <= rowNumber
+    ) {
+      this.openMerges.push(this.merges[this.nextMerge++]);
+    }
+    if (!this.openMerges.length) return line;
+    this.openMerges = this.openMerges.filter((m) => m.last_row >= rowNumber);
+    const fills: MergeFill[] = [];
+    for (const merge of this.openMerges) {
+      if (merge.first_row === rowNumber) {
         merge.anchor = cells[merge.first_col] ?? '';
+        merge.anchorValue = values[merge.first_col];
+      }
       if (!merge.anchor) continue;
-      const last = Math.min(merge.last_col, MAX_MERGE_COLUMNS - 1);
-      for (let c = merge.first_col; c <= last; c++) {
+      fills.push({
+        from: merge.first_col,
+        to: Math.min(merge.last_col, MAX_MERGE_COLUMNS - 1),
+        text: merge.anchor,
+        value: merge.anchorValue,
+      });
+    }
+    if (fills.length) line.fills = fills;
+    return line;
+  }
+
+  /**
+   * Repeats the multi-row merged ranges over a data row (titles, the band
+   * and the header never get here, so they keep their anchors only).
+   */
+  private withMerges(line: BufferedLine): SourceLine {
+    if (!line.fills) return line;
+    const cells = [...line.cells];
+    const values = [...(line.values ?? [])];
+    for (const fill of line.fills) {
+      for (let c = fill.from; c <= fill.to; c++) {
         while (cells.length <= c) cells.push('');
-        cells[c] = merge.anchor;
+        cells[c] = fill.text;
+        values[c] = fill.value;
       }
     }
-    return { row_number: rowNumber, cells };
+    return { row_number: line.row_number, cells, values };
   }
 
   private acceptLine(line: SourceLine): void {
@@ -377,7 +429,8 @@ export class TableNormalizerSession {
     }
   }
 
-  private dataLine(segment: Segment, line: SourceLine): void {
+  private dataLine(segment: Segment, buffered: BufferedLine): void {
+    const line = this.withMerges(buffered);
     if (
       segment.header_key !== null &&
       lineKey(line.cells) === segment.header_key
@@ -414,16 +467,21 @@ export class TableNormalizerSession {
     );
     const columns: NormalizedColumn[] = [];
     for (let i = 0; i < width; i++) {
-      const values = segment.sample
-        .map((l) => l.cells[i] ?? '')
-        .filter((v) => v !== '');
+      const values: string[] = [];
+      const written: string[] = [];
+      for (const line of segment.sample) {
+        const text = line.cells[i] ?? '';
+        if (text === '') continue;
+        values.push(text);
+        if (typeof line.values?.[i] !== 'number') written.push(text);
+      }
       const named =
         segment.header_source !== 'positional' &&
         i < segment.names.length &&
         !/^Columna [A-Z]+$/.test(segment.names[i]);
       if (!named && !values.length && segment.header_source !== 'given')
         continue;
-      columns.push(this.column(segment, columns.length, i, values));
+      columns.push(this.column(segment, columns.length, i, values, written));
     }
     segment.columns = columns;
     const sample = segment.sample;
@@ -436,9 +494,15 @@ export class TableNormalizerSession {
     index: number,
     sourceIndex: number,
     values: string[],
+    written: string[] = values,
   ): NormalizedColumn {
     const header = segment.names[sourceIndex] ?? positionalHeader(sourceIndex);
-    const semantics = inferColumnSemantics(header, values, this.locale);
+    const semantics = inferColumnSemantics(
+      header,
+      values,
+      this.locale,
+      written,
+    );
     return {
       index,
       source_index: sourceIndex,
@@ -469,7 +533,13 @@ export class TableNormalizerSession {
     });
     const row: NormalizedRow = {
       row_number: line.row_number,
-      cells: columns.map((c) => readCell(line.cells[c.source_index] ?? '', c)),
+      cells: columns.map((c) =>
+        readCell(
+          line.cells[c.source_index] ?? '',
+          c,
+          line.values?.[c.source_index],
+        ),
+      ),
     };
     const last = this.out[this.out.length - 1];
     if (last && last.table_key === segment.table_key) last.rows.push(row);

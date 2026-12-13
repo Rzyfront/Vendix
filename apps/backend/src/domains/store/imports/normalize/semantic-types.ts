@@ -26,8 +26,10 @@ import {
   isNumericText,
   isPersonNameText,
   parseBooleanCell,
+  parseNumberCell,
   parsePhoneCell,
   parseQuantityCell,
+  separatorUse,
   unitOf,
 } from './value-parsers';
 
@@ -37,6 +39,17 @@ import {
  * «nombre del producto» is `product_name` before a person.
  */
 const HEADER_SYNONYMS: readonly [ImportSemanticType, readonly string[]][] = [
+  // The type of a document («CC», «NIT»), not its number: not personal.
+  [
+    'text',
+    [
+      'tipo documento',
+      'tipo de documento',
+      'tipo doc',
+      'tipo identificacion',
+      'tipo de identificacion',
+    ],
+  ],
   ['email', ['email', 'e mail', 'correo', 'correo electronico', 'mail']],
   [
     'barcode',
@@ -257,6 +270,8 @@ export interface ColumnSemantics {
   document_kind?: ImportDocumentKind;
   date_order?: ImportDateOrder;
   date_ambiguous?: boolean;
+  decimal_ambiguous?: boolean;
+  percent_scale_mixed?: boolean;
   currency?: string;
   unit?: string;
 }
@@ -279,6 +294,11 @@ const NON_PERSON_WORD_TYPES = new Set<ImportSemanticType>([
   'city',
   'sku',
 ]);
+
+/** Voucher reference («FV-1», «NC 003», «RC-12»): letters, separator, number. */
+function isVoucherText(text: string): boolean {
+  return /^[a-z]{1,4}\s*[-\s]\s*\d{1,10}$/i.test(text);
+}
 
 function ratio(
   values: readonly string[],
@@ -306,8 +326,55 @@ function dominant<T>(items: readonly (T | null)[]): T | null {
 
 /**
  * Semantic type of a column from its header and sampled non-empty values.
+ * `written` are the values that came as text (not native numbers): only
+ * they can make the decimal separator ambiguous. Default: all `values`.
  */
 export function inferColumnSemantics(
+  header: string,
+  values: readonly string[],
+  locale: string,
+  written: readonly string[] = values,
+): ColumnSemantics {
+  const semantics = inferBaseSemantics(header, values, locale);
+  if (!NUMERIC_TYPES.has(semantics.semantic)) return semantics;
+  if (isDecimalAmbiguous(written)) semantics.decimal_ambiguous = true;
+  if (semantics.semantic === 'percent' && isPercentScaleMixed(written))
+    semantics.percent_scale_mixed = true;
+  return semantics;
+}
+
+/**
+ * The same separator reads as thousands in some cells and as decimals in
+ * others («2,500» and «1,5»): `parseMoneyCell` gives 2500 and 1.5.
+ */
+function isDecimalAmbiguous(written: readonly string[]): boolean {
+  const seen = new Set<string>();
+  for (const value of written) {
+    const figure = /^[^\d]*[\d.,]+/.exec(value)?.[0] ?? '';
+    const use = separatorUse(figure);
+    if (use) seen.add(`${use.separator}${use.use}`);
+  }
+  return (
+    (seen.has('.thousands') && seen.has('.decimal')) ||
+    (seen.has(',thousands') && seen.has(',decimal'))
+  );
+}
+
+/** «19%» next to «0,19»: two scales in one percent column. */
+function isPercentScaleMixed(written: readonly string[]): boolean {
+  let withSign = false;
+  let fraction = false;
+  for (const value of written) {
+    if (/%\s*$/.test(value)) withSign = true;
+    else {
+      const n = parseNumberCell(value);
+      if (n !== null && n !== 0 && Math.abs(n) < 1) fraction = true;
+    }
+  }
+  return withSign && fraction;
+}
+
+function inferBaseSemantics(
   header: string,
   values: readonly string[],
   locale: string,
@@ -346,7 +413,14 @@ export function inferColumnSemantics(
         const doc = ratio(values, isDocumentText);
         if (doc >= 0.6)
           return build('document', doc, documentExtras(header, values));
-        break;
+        // «Documento» of an accounting export holds vouchers (FV-1, NC-3):
+        // not an identity, let the values decide.
+        if (ratio(values, isVoucherText) >= 0.6) break;
+        // Values the readers do not know (passports, CE without prefix):
+        // the header still says document, so it stays personal (rule 8).
+        return build('document', doc, {
+          document_kind: headerDocumentKind(header) ?? 'mixed',
+        });
       }
       case 'phone': {
         const phone = ratio(values, (v) => parsePhoneCell(v) !== null);
@@ -360,6 +434,18 @@ export function inferColumnSemantics(
       }
       case 'money':
       case 'percent': {
+        // «IVA», «Impuesto» with amounts (19.000) is money, not a rate.
+        if (
+          fromHeader === 'percent' &&
+          numeric >= 0.8 &&
+          !/%/.test(header) &&
+          values.some((v) => Math.abs(parseNumberCell(v) ?? 0) > 100)
+        )
+          return build(
+            'money',
+            numeric,
+            extrasFor('money', header, values, locale),
+          );
         if (numeric >= 0.8)
           return build(
             fromHeader,
@@ -494,8 +580,4 @@ function dateExtras(
   return ambiguous
     ? { date_order: order, date_ambiguous: true }
     : { date_order: order };
-}
-
-export function isNumericSemantic(semantic: ImportSemanticType): boolean {
-  return NUMERIC_TYPES.has(semantic);
 }

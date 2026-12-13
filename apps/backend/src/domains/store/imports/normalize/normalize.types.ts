@@ -112,6 +112,18 @@ export interface NormalizedColumn {
    * as `date_order` (store locale) but worth the K `format` question (D19).
    */
   date_ambiguous?: boolean;
+  /**
+   * Numeric columns where a written `,` or `.` reads as thousands in some
+   * cells («2,500» → 2500) and as decimals in others («1,5» → 1.5): read
+   * with `parseMoneyCell` (same as the writer) but worth the K `format`
+   * question (D19). Native numbers (JSON) never count.
+   */
+  decimal_ambiguous?: boolean;
+  /**
+   * `percent` columns mixing written percents («19%» → 19) with fractions
+   * («0,19» → 0.19): values are kept as read, the scale is for the user.
+   */
+  percent_scale_mixed?: boolean;
   /** `money` columns: ISO currency when the header or the values say it. */
   currency?: string;
   /** `quantity` columns: dominant unit («kg», «und», «lt»…). */
@@ -181,7 +193,12 @@ export interface NormalizeMergedRange {
   last_col: number;
 }
 
-/** Rows normalized from one push, for one output table. */
+/**
+ * Rows normalized from one push, for one output table. A column appended
+ * later (a cell the sample never saw) is not back-filled in batches already
+ * handed out: their rows have fewer cells than `columns`, and a missing
+ * trailing cell is empty (`normalize()` pads them itself).
+ */
 export interface NormalizedRowBatch {
   table_key: string;
   rows: NormalizedRow[];
@@ -209,6 +226,11 @@ export interface NormalizeInput {
   rows: unknown[][];
   /** Source row number of `rows[0]`. Default 1. */
   first_row_number?: number;
-  /** Merged ranges of the sheet; their value is repeated over the range. */
+  /**
+   * Merged ranges of the sheet. Inside the data, a range spanning several
+   * rows repeats its value over the range; one-row ranges (titles, section
+   * labels) and ranges above the header keep the value in the anchor only.
+   * Note: `RawTableChunk` does not carry merges yet (u0-03/u1-04).
+   */
   merges?: NormalizeMergedRange[];
 }

@@ -15,6 +15,8 @@ import {
 export interface SourceLine {
   row_number: number;
   cells: string[];
+  /** Cells as the extractor gave them (native numbers of JSON sources). */
+  values?: unknown[];
 }
 
 /** Rows scanned to find the header (same window as the sheet parser). */
@@ -85,6 +87,14 @@ export function findHeaderIndex(window: readonly SourceLine[]): number | null {
     if (!isHeaderLike(window[i].cells, minCells)) continue;
     // A one-column «header» with nothing under it is just a title.
     if (width <= 1 && i === window.length - 1) return null;
+    // A band of group titles right above the real header is not the header.
+    const next = window[i + 1];
+    if (
+      next &&
+      isHeaderLike(next.cells, minCells) &&
+      isHeaderBand(window[i], next)
+    )
+      return i + 1;
     return i;
   }
   return null;

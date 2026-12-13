@@ -46,6 +46,27 @@ export function parseNumberCell(text: string): number | null {
   return parseMoneyCell(text.replace(/%/g, ''));
 }
 
+/**
+ * How a written figure uses its only separator: `thousands` when it is
+ * followed by exactly 3 digits («2,500», «5.000»), `decimal` otherwise
+ * («1,5», «4201.68»). `null` with no separator or with both kinds (those
+ * read one way only: «1.234,56»).
+ */
+export function separatorUse(
+  text: string,
+): { separator: '.' | ','; use: 'thousands' | 'decimal' } | null {
+  const core = text
+    .replace(/(us\$|cop|usd|eur|€|\$)/gi, '')
+    .replace(/[\s%()+-]/g, '');
+  const match = /^\d+([.,])(\d+)$/.exec(core);
+  if (!match) return null;
+  const separator = match[1] as '.' | ',';
+  if (match[2].length === 3 && /^\d{1,3}[.,]/.test(core)) {
+    return { separator, use: 'thousands' };
+  }
+  return { separator, use: 'decimal' };
+}
+
 /** ISO currency written in a value or header, if any (`$` is the locale's). */
 export function currencyOf(text: string, locale: string): string | null {
   const match = CURRENCY_TOKEN.exec(text);
@@ -390,17 +411,24 @@ export function parseBooleanCell(text: string): boolean | null {
 
 /** «900.123.456-7», «NIT 900123456 - 7»: number and DV written apart. */
 const NIT_WITH_DV =
-  /^(?:nit\.?:?\s*)?(\d{1,3}(?:[.\s]?\d{3}){1,4}|\d{5,15})\s*-\s*(\d)$/i;
+  /^(?:nit\.?:?\s*)?(\d{1,3}(?:[.,\s]?\d{3}){1,4}|\d{5,15})\s*-\s*(\d)$/i;
 const DOC_PREFIX =
   /^(nit|c\.?\s?c|c\.?\s?e|t\.?\s?i|pp|pasaporte|pas)\.?:?\s*(.+)$/i;
+/** Fewest digits of a NIT before its DV («1234-5» is a reference, not a NIT). */
+const NIT_MIN_DIGITS = 5;
+
+function matchNitWithDv(text: string): RegExpExecArray | null {
+  const match = NIT_WITH_DV.exec(text);
+  return match && onlyDigits(match[1]).length >= NIT_MIN_DIGITS ? match : null;
+}
 
 export function isNitWithDv(text: string): boolean {
-  return NIT_WITH_DV.test(text);
+  return matchNitWithDv(text) !== null;
 }
 
 /** Digits-only (with separators) code of 5 to 15 digits, or a prefixed one. */
 export function isDocumentText(text: string): boolean {
-  if (NIT_WITH_DV.test(text)) return true;
+  if (isNitWithDv(text)) return true;
   const prefixed = DOC_PREFIX.exec(text);
   const body = prefixed ? prefixed[2] : text;
   if (
@@ -409,7 +437,7 @@ export function isDocumentText(text: string): boolean {
   ) {
     return /^[a-z0-9]{5,15}$/i.test(body.replace(/[\s.\-]/g, ''));
   }
-  if (!/^[\d.\s\-]+$/.test(body)) return false;
+  if (!/^[\d.,\s\-]+$/.test(body)) return false;
   const digits = onlyDigits(body).length;
   return digits >= 5 && digits <= 15;
 }
@@ -425,7 +453,10 @@ function prefixKind(prefix: string): NormalizedDocument['kind'] {
 /**
  * Identity document of a cell. In a NIT column (or when the cell writes the
  * DV after a hyphen, or says `NIT`) the DV is derived and checked against
- * the written one: `dv_mismatch` → the caller flags `nit_dv_mismatch`.
+ * the written one: `dv_mismatch` → the caller flags `nit_dv_mismatch`. A
+ * cédula column keeps «12345678-9» a cédula (no DV derived). In a mixed
+ * column, an alphanumeric code (passport or CE without prefix) is kept as
+ * `unknown` instead of being rejected: in doubt it stays a document.
  */
 export function parseDocumentCell(
   text: string,
@@ -440,7 +471,13 @@ export function parseDocumentCell(
     body = prefixed[2].trim();
   }
 
-  const nit = NIT_WITH_DV.exec(body) ?? NIT_WITH_DV.exec(text);
+  const nit = matchNitWithDv(body) ?? matchNitWithDv(text);
+  if (nit && kind === 'cc' && !prefixed) {
+    return {
+      document: { kind: 'cc', number: onlyDigits(nit[1]) },
+      dv_mismatch: false,
+    };
+  }
   if (nit && (kind === null || kind === 'nit' || kind === 'cc')) {
     const number = onlyDigits(nit[1]);
     const dv = computeNitDv(number);
@@ -456,7 +493,17 @@ export function parseDocumentCell(
     return { document: { kind, number }, dv_mismatch: false };
   }
 
-  if (!/^[\d.\s\-]+$/.test(body)) return null;
+  if (!/^[\d.,\s\-]+$/.test(body)) {
+    if (kind !== null) return null;
+    // One alphanumeric code (no separators, ≥ 4 digits): a passport or CE.
+    // «FV-123» (a voucher) is not.
+    return /^[a-z0-9]{5,15}$/i.test(body) && onlyDigits(body).length >= 4
+      ? {
+          document: { kind: 'unknown', number: body.toUpperCase() },
+          dv_mismatch: false,
+        }
+      : null;
+  }
   const number = onlyDigits(body);
   if (number.length < 5 || number.length > 15) return null;
   if (kind === 'nit') {

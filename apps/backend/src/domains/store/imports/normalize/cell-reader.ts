@@ -1,8 +1,12 @@
 /**
  * Reads one cell by the semantic type of its column. A cell that does not
  * fit keeps its `raw`, gets `value: null` and an `issue` (never a silent 0).
+ * `source` is the value as the extractor gave it: a native number (JSON) is
+ * handed to `parseMoneyCell` as a number, the same call the writer makes,
+ * so `0.125` stays 0.125 instead of being re-read as «0.125» (thousands).
  */
 import type { NormalizedCell, NormalizedColumn } from './normalize.types';
+import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import {
   parseBooleanCell,
   parseDateCell,
@@ -16,20 +20,26 @@ import {
 export function readCell(
   text: string,
   column: NormalizedColumn,
+  source?: unknown,
 ): NormalizedCell {
   if (text === '') return { raw: '', value: null };
+  const native =
+    typeof source === 'number' && Number.isFinite(source)
+      ? parseMoneyCell(source)
+      : null;
 
   switch (column.semantic) {
     case 'money':
     case 'percent':
     case 'number':
     case 'integer': {
-      const value = parseNumberCell(text);
+      const value = native ?? parseNumberCell(text);
       return value === null
         ? { raw: text, value: null, issue: 'invalid_number' }
         : { raw: text, value };
     }
     case 'quantity': {
+      if (native !== null) return { raw: text, value: native };
       const parsed = parseQuantityCell(text);
       if (!parsed) return { raw: text, value: null, issue: 'invalid_number' };
       const cell: NormalizedCell = { raw: text, value: parsed.value };

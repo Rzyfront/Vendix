@@ -16,6 +16,7 @@ import {
   parseNumberCell,
   parsePhoneCell,
   inferDateOrder,
+  isNitWithDv,
 } from './value-parsers';
 import { inferColumnSemantics } from './semantic-types';
 
@@ -561,5 +562,168 @@ describe('TableNormalizer · chunked session', () => {
       ['Precio', 1],
       ['Columna C', 2],
     ]);
+  });
+});
+
+describe('TableNormalizer · review 1 fixes', () => {
+  it('reads native numbers (JSON) as they are, never ×1000 (preview = writer)', () => {
+    const [table] = normalizer.normalize({
+      table_key: 'j1',
+      locator: 'productos.json',
+      headers: ['producto', 'precio', 'peso'],
+      rows: [
+        ['Arroz', 0.125, 2.125],
+        ['Azúcar', 4201.681, 1.5],
+        ['Sal', '1.234,56', '2,5 kg'],
+      ],
+    });
+    expect(values(table, 'precio')).toEqual([
+      parseMoneyCell(0.125),
+      parseMoneyCell(4201.681),
+      1234.56,
+    ]);
+    expect(values(table, 'precio')).toEqual([0.125, 4201.681, 1234.56]);
+    expect(values(table, 'peso')).toEqual([2.125, 1.5, 2.5]);
+    expect(table.rows[0].cells[column(table, 'precio').index]).toEqual({
+      raw: '0.125',
+      value: 0.125,
+    });
+    // Native numbers say nothing about the decimal separator.
+    expect(column(table, 'peso').decimal_ambiguous).toBeUndefined();
+  });
+
+  it('keeps a document header personal when its values are not recognized (§3.4 rule 8)', () => {
+    const semantics = inferColumnSemantics(
+      'Documento',
+      ['A1234567', 'B2345678', 'C3456789'],
+      'es-CO',
+    );
+    expect(semantics).toMatchObject({
+      semantic: 'document',
+      personal: true,
+      document_kind: 'mixed',
+    });
+    expect(semantics.confidence).toBeLessThan(0.6);
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Documento', 'Tipo documento', 'Cédula', 'Nombre'],
+        ['A1234567', 'PP', '1,020,304,050', 'Laura Gómez'],
+        ['B2345678', 'CE', '79.123.456', 'Juan Pérez'],
+      ],
+    });
+    expect(table.rows[0].cells[0]).toEqual({
+      raw: 'A1234567',
+      value: 'A1234567',
+      document: { kind: 'unknown', number: 'A1234567' },
+    });
+    // «Tipo documento» holds the type, not the number.
+    expect(column(table, 'Tipo documento')).toMatchObject({ personal: false });
+    // A cédula saved as a number with thousands commas.
+    expect(column(table, 'Cédula')).toMatchObject({
+      semantic: 'document',
+      personal: true,
+      document_kind: 'cc',
+    });
+    expect(values(table, 'Cédula')).toEqual(['1020304050', '79123456']);
+  });
+
+  it('takes the real header under a merged title and a merged header band', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Clientes',
+      rows: [
+        ['Reporte de clientes', '', '', ''],
+        ['', 'Cliente', '', 'Cuenta'],
+        ['Código', 'Nombre', 'NIT', 'Saldo'],
+        ['C1', 'Laura Gómez', '900.123.456-8', '1.234,56'],
+        ['', 'Juan Pérez', '800.234.567-0', '5.000'],
+      ],
+      merges: [
+        { first_row: 1, last_row: 1, first_col: 0, last_col: 3 },
+        { first_row: 2, last_row: 2, first_col: 1, last_col: 2 },
+        { first_row: 4, last_row: 5, first_col: 0, last_col: 0 },
+      ],
+    });
+    expect(table.header_row_number).toBe(3);
+    expect(table.columns.map((c) => c.header)).toEqual([
+      'Código',
+      'Cliente · Nombre',
+      'Cliente · NIT',
+      'Cuenta · Saldo',
+    ]);
+    expect(table.skipped).toEqual([{ row_number: 1, reason: 'title' }]);
+    expect(values(table, 'Código')).toEqual(['C1', 'C1']);
+    expect(values(table, 'Cuenta · Saldo')).toEqual([1234.56, 5000]);
+    expect(
+      table.rows.map(
+        (r) => r.cells[column(table, 'Cliente · NIT').index].issue,
+      ),
+    ).toEqual([undefined, undefined]);
+  });
+
+  it('does not spread a one-row merged section label over the data', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Producto', 'Precio', 'Stock'],
+        ['Bebidas', '', ''],
+        ['Gaseosa', '2.500', '10'],
+        ['Agua', '1.800', '4'],
+      ],
+      merges: [{ first_row: 2, last_row: 2, first_col: 0, last_col: 2 }],
+    });
+    expect(table.rows[0].cells.map((c) => c.raw)).toEqual(['Bebidas', '', '']);
+  });
+
+  it('flags a column whose decimal separator cannot be told (D19 `format`)', () => {
+    expect(
+      inferColumnSemantics('Peso (kg)', ['2,500', '1,5', '3'], 'es-CO'),
+    ).toMatchObject({ semantic: 'quantity', decimal_ambiguous: true });
+    expect(
+      inferColumnSemantics('Saldo', ['1.234,56', '5.000', '250.000'], 'es-CO')
+        .decimal_ambiguous,
+    ).toBeUndefined();
+  });
+
+  it('flags percent columns that mix `19%` with fractions like `0,19`', () => {
+    expect(
+      inferColumnSemantics('Descuento', ['19%', '0,19', '5%'], 'es-CO'),
+    ).toMatchObject({ semantic: 'percent', percent_scale_mixed: true });
+    expect(
+      inferColumnSemantics('Descuento', ['19%', '5%'], 'es-CO')
+        .percent_scale_mixed,
+    ).toBeUndefined();
+  });
+
+  it('types «IVA» with amounts as money and with rates as percent', () => {
+    expect(
+      inferColumnSemantics('IVA', ['19.000', '3.800'], 'es-CO').semantic,
+    ).toBe('money');
+    expect(inferColumnSemantics('IVA', ['19', '5'], 'es-CO').semantic).toBe(
+      'percent',
+    );
+  });
+
+  it('keeps a cédula as a cédula and a NIT needs at least 5 digits', () => {
+    expect(parseDocumentCell('12345678-9', 'cc')).toEqual({
+      document: { kind: 'cc', number: '12345678' },
+      dv_mismatch: false,
+    });
+    expect(parseDocumentCell('NIT 900123456-8', 'cc')?.document.kind).toBe(
+      'nit',
+    );
+    // «1234-5» is a reference, not a NIT with DV (≥ 5 digits before it).
+    expect(isNitWithDv('1234-5')).toBe(false);
+    expect(parseDocumentCell('1234-5', 'mixed')?.document.kind).not.toBe('nit');
+    expect(
+      inferColumnSemantics('Columna C', ['1001-2', '1002-3'], 'es-CO').semantic,
+    ).not.toBe('document');
+    expect(parseDocumentCell('123.456-7', 'mixed')?.document).toMatchObject({
+      kind: 'nit',
+      number: '123456',
+    });
   });
 });
