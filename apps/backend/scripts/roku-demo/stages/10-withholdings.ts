@@ -91,11 +91,11 @@ export const stage10Withholdings: Stage = {
     out('  · Creating 5+ withholding concepts');
     if (!concepts.length) {
       const conceptData = [
-        { code: 'RETSERV-04', name: 'Retención en la fuente servicios 4%', rate: WITHHOLDING_RATES.RETEFUENTE_SERVICIOS, type: 'retefuente' as any, applies: 'service' as any, account: '2365' },
-        { code: 'RETCOMP-025', name: 'Retención en la fuente compras 2.5%', rate: WITHHOLDING_RATES.RETEFUENTE_COMPRAS, type: 'retefuente' as any, applies: 'purchase' as any, account: '2365' },
-        { code: 'RETHON-10', name: 'Retención en la fuente honorarios 10%', rate: WITHHOLDING_RATES.RETEFUENTE_HONORARIOS, type: 'retefuente' as any, applies: 'fees' as any, account: '2365' },
-        { code: 'RETEIVA-15', name: 'Retención de IVA 15%', rate: WITHHOLDING_RATES.RETEIVA, type: 'reteiva' as any, applies: 'purchase' as any, account: '2367' },
-        { code: 'RETEICABOG-966', name: 'ReteICA Bogotá industrial 9.66‰', rate: WITHHOLDING_RATES.RETEICA_BOGOTA_INDUSTRIAL, type: 'reteica' as any, applies: 'purchase' as any, account: '2368' },
+        { code: 'RETSERV-04', name: 'Retención en la fuente servicios 4%', rate: WITHHOLDING_RATES.RETEFUENTE_SERVICIOS, type: 'retefuente' as any, applies: 'service' as any, account: '236520' },
+        { code: 'RETCOMP-025', name: 'Retención en la fuente compras 2.5%', rate: WITHHOLDING_RATES.RETEFUENTE_COMPRAS, type: 'retefuente' as any, applies: 'purchase' as any, account: '236525' },
+        { code: 'RETHON-10', name: 'Retención en la fuente honorarios 10%', rate: WITHHOLDING_RATES.RETEFUENTE_HONORARIOS, type: 'retefuente' as any, applies: 'fees' as any, account: '236515' },
+        { code: 'RETEIVA-15', name: 'Retención de IVA 15%', rate: WITHHOLDING_RATES.RETEIVA, type: 'reteiva' as any, applies: 'purchase' as any, account: '236705' },
+        { code: 'RETEICABOG-966', name: 'ReteICA Bogotá industrial 9.66‰', rate: WITHHOLDING_RATES.RETEICA_BOGOTA_INDUSTRIAL, type: 'reteica' as any, applies: 'purchase' as any, account: '236805' },
       ];
       for (const c of conceptData) {
         // Real unique key is (organization_id, accounting_entity_id, code)
@@ -119,6 +119,7 @@ export const stage10Withholdings: Stage = {
             supplier_type_filter: 'any' as any,
             withholding_type: c.type,
             account_code: c.account,
+            account_origin: 'system',
             is_active: true,
           } as any,
         }).catch(async () => {

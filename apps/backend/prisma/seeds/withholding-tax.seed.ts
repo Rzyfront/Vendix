@@ -200,13 +200,12 @@ export async function seedWithholdingTax(
       ...(concept.withholding_type
         ? { withholding_type: concept.withholding_type }
         : {}),
-      // r7 H4: an account taken from RETEFUENTE_ACCOUNT_BY_APPLIES_TO is the
-      // system's (validated by meaning when posting); an explicit catalog
-      // account (RTE_SALARIOS) stays 'user', as the origin backfill does.
+      // Every account this seed assigns is the system's choice (also the
+      // RTE_SALARIOS catalog account): it is validated by meaning when posting.
       ...(account_code
         ? {
             account_code,
-            account_origin: concept.account_code ? 'user' : 'system',
+            account_origin: 'system',
           }
         : {}),
       is_active: true,

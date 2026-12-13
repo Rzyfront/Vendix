@@ -148,3 +148,88 @@ describe('DefaultChartOfAccountsSeederService · force solo crea faltantes (S13)
     expect(error.errorCode).toBe('CHART_ALREADY_SEEDED');
   });
 });
+
+/**
+ * Como contador cuyo plan importado del 2650 vive como filas heredadas de la
+ * organización (sin entidad), quiero que «Usar plantilla» no cree en mi
+ * entidad códigos con el nombre de Vendix que en el 2650 significan otra cosa
+ * (237025, 510568, 135510, 132005), para que no tapen mi plan importado.
+ */
+describe('DefaultChartOfAccountsSeederService · plan heredado sin entidad', () => {
+  type Row = PlanRow & { accounting_entity_id: number | null };
+  const build = (rows: Row[]) => {
+    const full = rows.map((r) => ({ ...acc(r.code, r), accounting_entity_id: r.accounting_entity_id }));
+    const visible = (where: any) =>
+      full.filter(
+        (r) =>
+          (where.OR ?? []).some((c: any) => {
+            const cond = c.accounting_entity_id;
+            return cond !== null && typeof cond === 'object'
+              ? cond.in.includes(r.accounting_entity_id)
+              : cond === r.accounting_entity_id;
+          }),
+      );
+    const chart_of_accounts = {
+      findMany: jest.fn(async ({ where }: any) => visible(where)),
+      count: jest.fn(async ({ where }: any) => visible(where).length),
+      findFirst: jest.fn(async ({ where }: any) =>
+        full.some((r) => r.code === where.code && r.accounting_entity_id === where.accounting_entity_id)
+          ? { id: Number(where.code) }
+          : null,
+      ),
+      create: jest.fn(async () => ({})),
+      update: jest.fn(async () => ({})),
+    };
+    const tx = { chart_of_accounts };
+    const prisma = {
+      withoutScope: () => ({ chart_of_accounts, $transaction: async (fn: any) => fn(tx) }),
+    };
+    const service = new DefaultChartOfAccountsSeederService(
+      prisma as any,
+      { resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 5 }) } as any,
+    );
+    return { service, chart_of_accounts };
+  };
+  const created = (c: any) => c.create.mock.calls.map((x: any) => x[0].data.code);
+  const inherited2650: Row[] = [
+    { code: '2', accounting_entity_id: null },
+    { code: '23', accounting_entity_id: null },
+    { code: '2370', name: 'Retenciones y aportes de nómina', accounting_entity_id: null },
+    { code: '510568', name: 'Aportes a administradoras de riesgos profesionales ARP', accounting_entity_id: null },
+    { code: '132005', name: 'Filiales', accounting_entity_id: null },
+  ];
+
+  it('con force y plan heredado 2650 no crea códigos con choque', async () => {
+    const { service, chart_of_accounts } = build(inherited2650);
+    await service.seed({ organization_id: 1, force: true });
+    const codes = created(chart_of_accounts);
+    for (const code of DECRETO_2650_CLASH_CODES) expect(codes).not.toContain(code);
+    expect(codes).not.toContain('2370');
+  });
+
+  it('con force y plan 2650 repartido entre entidad y filas heredadas tampoco', async () => {
+    const mixed = inherited2650.map((r, i) => ({ ...r, accounting_entity_id: i % 2 ? 5 : null }));
+    const { service, chart_of_accounts } = build(mixed);
+    await service.seed({ organization_id: 1, force: true });
+    const codes = created(chart_of_accounts);
+    for (const code of DECRETO_2650_CLASH_CODES) expect(codes).not.toContain(code);
+  });
+
+  it('sin force responde CHART_ALREADY_SEEDED cuando solo hay filas heredadas', async () => {
+    const { service } = build(inherited2650);
+    const error: any = await service.seed({ organization_id: 1 }).catch((e) => e);
+    expect(error.errorCode).toBe('CHART_ALREADY_SEEDED');
+  });
+
+  it('cuenta con otra entidad no cuenta como plan existente', async () => {
+    const { service } = build([{ code: '1', accounting_entity_id: 9 }]);
+    await expect(service.seed({ organization_id: 1 })).resolves.toMatchObject({ forced: false });
+  });
+});
+
+describe('DECRETO_2650_CLASH_CODES · 132005', () => {
+  it('incluye 132005 (Filiales en el 2650, Vinculados Económicos Nacionales en Vendix)', () => {
+    expect(DECRETO_2650_CLASH_CODES).toContain('132005');
+    expect(foreignPlanSeedableCodes().has('132005')).toBe(false);
+  });
+});

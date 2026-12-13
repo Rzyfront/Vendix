@@ -86,18 +86,19 @@ export class DefaultChartOfAccountsSeederService {
       : [null];
 
     if (!force) {
-      const existingCount = await this.prisma.withoutScope().chart_of_accounts.count({
-        where: {
-          organization_id,
-          ...(accounting_entities.length
-            ? {
-                accounting_entity_id: {
-                  in: accounting_entities.map((entity) => entity.id),
-                },
-              }
-            : {}),
-        },
-      });
+      // Rows without an entity are the organization's inherited plan: they
+      // count as an existing chart for every entity of the organization.
+      const existingCount = await this.prisma
+        .withoutScope()
+        .chart_of_accounts.count({
+          where: {
+            organization_id,
+            OR: [
+              { accounting_entity_id: { in: accounting_entity_ids.filter((id): id is number => id !== null) } },
+              { accounting_entity_id: null },
+            ],
+          },
+        });
 
       if (existingCount > 0) {
         throw new VendixHttpException(ErrorCodes.CHART_ALREADY_SEEDED);
@@ -112,25 +113,38 @@ export class DefaultChartOfAccountsSeederService {
     await this.prisma.withoutScope().$transaction(
       async (tx) => {
         for (const accounting_entity_id of accounting_entity_ids) {
-          // r3 H4 — on an existing plan (force), never create a Vendix code
-          // that means another concept in a 2650 plan, nor an account under a
-          // parent that receives movements or is of another type.
+          // On an existing plan (force), never create a Vendix code that
+          // means another concept in a 2650 plan, nor an account under a
+          // parent that receives movements or is of another type. The plan
+          // is what the entity sees: its own rows plus the organization's
+          // inherited rows (no entity), so an imported plan that lives as
+          // inherited rows is protected too.
           const plan = force
             ? await tx.chart_of_accounts.findMany({
                 where: {
                   organization_id,
-                  accounting_entity_id:
-                    accounting_entity_id === null ? null : accounting_entity_id,
+                  OR:
+                    accounting_entity_id === null
+                      ? [{ accounting_entity_id: null }]
+                      : [{ accounting_entity_id }, { accounting_entity_id: null }],
                 },
                 select: {
                   code: true,
                   name: true,
                   accepts_entries: true,
                   account_type: true,
+                  accounting_entity_id: true,
                 },
               })
             : [];
           const skips = forcedSeedSkips(accounts, plan);
+          // A code the entity already sees through an inherited row is not
+          // created again: it would shadow the imported account.
+          if (accounting_entity_id !== null) {
+            for (const row of plan) {
+              if (row.accounting_entity_id === null) skips.add(row.code);
+            }
+          }
           for (const account of accounts) {
             if (skips.has(account.code)) continue;
             await this.upsertAccount(

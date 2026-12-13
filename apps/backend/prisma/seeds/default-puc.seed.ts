@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { getPrismaClient } from './shared/client';
 import { getColombiaPucAccounts } from '../../src/common/services/data/colombia-puc.data';
+import { forcedSeedSkips } from '../../src/common/services/data/puc-2650-clashes.data';
 
 export interface SeedDefaultPucResult {
   accounts_created: number;
@@ -69,7 +70,33 @@ export async function seedDefaultPuc(
       : [null];
 
   for (const accounting_entity_id of accounting_entity_ids) {
+    // The plan the entity sees (its own rows plus the organization's inherited
+    // rows): a Vendix code that means another concept in a 2650 plan, or that
+    // hangs under a parent that receives movements, is not created.
+    const plan = await client.chart_of_accounts.findMany({
+      where: {
+        organization_id,
+        OR:
+          accounting_entity_id === null
+            ? [{ accounting_entity_id: null }]
+            : [{ accounting_entity_id }, { accounting_entity_id: null }],
+      },
+      select: {
+        code: true,
+        name: true,
+        accepts_entries: true,
+        account_type: true,
+        accounting_entity_id: true,
+      },
+    });
+    const skips = forcedSeedSkips(accounts, plan);
+    if (accounting_entity_id !== null) {
+      for (const row of plan) {
+        if (row.accounting_entity_id === null) skips.add(row.code);
+      }
+    }
     for (const account of accounts) {
+      if (skips.has(account.code)) continue;
       // Always re-resolve parent_id from DB. The PUC array is level-ordered,
       // so by the time we hit a child, its parent has already been
       // created/updated in this same iteration.

@@ -224,11 +224,11 @@ export const stage09Payroll: Stage = {
       }).catch((e: any) => { console.log('    !! ' + String((e && e.message) || e).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 300)); return null; });
 
       // Auto-entry for the run
-      const ch5105 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '5105' } });
-      const ch2505 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '2505' } });
-      const ch2370 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '2370' } });
-      const ch2380 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '2380' } });
-      const ch1110 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '1110' } });
+      const ch5105 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '510506' } });
+      const ch2505 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '250505' } });
+      const ch2370 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '237005' } });
+      const ch2380 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '238030' } });
+      const ch1110 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '111005' } });
       const entry = await prisma.accounting_entries.create({
         data: {
           organization_id: orgId,

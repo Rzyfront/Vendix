@@ -9,6 +9,7 @@ import { DEFAULT_ACCOUNT_MAPPINGS, RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from './de
  * them with the 2650 meaning. There the engine resolves the concept by
  * meaning (single equivalent or «Partidas por Clasificar», with notice).
  *
+ *   132005                    2650: filiales (Vendix: vinculados económicos nacionales)
  *   135510 / 135515 / 135517  2650: anticipo de ICA / retención en la fuente / IVA retenido
  *   138005                    2650: depositarios (r5 H5)
  *   236520 / 236525           2650: comisiones / servicios
@@ -26,6 +27,7 @@ import { DEFAULT_ACCOUNT_MAPPINGS, RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from './de
  * 1b); pinned by system-account-meanings.migration.spec.ts.
  */
 export const DECRETO_2650_CLASH_CODES: readonly string[] = [
+  '132005',
   '135510',
   '135515',
   '135517',
