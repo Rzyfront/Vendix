@@ -20,7 +20,10 @@ const CONFIGURATION_SUB_TABS: AccountingSubTab[] = [
 const TAXES_SUB_TABS: AccountingSubTab[] = [
   {
     id: 'withholding',
-    label: 'Retenciones',
+    // Not "Retenciones": on mobile the parent tab already reads like that. This
+    // page holds concepts, calculations and certificates of retención en la
+    // fuente, so the store's «Conceptos de retención» would be too narrow.
+    label: 'Retención en la fuente',
     icon: 'percent',
     route: '/admin/accounting/taxes/withholding',
   },

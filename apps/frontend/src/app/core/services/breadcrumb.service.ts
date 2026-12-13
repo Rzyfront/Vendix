@@ -1644,7 +1644,8 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/taxes/withholding',
-      title: 'Retenciones',
+      // Not "Retenciones": it would read «Retenciones y declaraciones › Retenciones».
+      title: 'Retención en la fuente',
       parent: 'Retenciones y declaraciones',
       icon: 'percent',
     },

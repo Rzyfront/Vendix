@@ -18,7 +18,10 @@ import {
 } from '../../../../../shared/components';
 import { TaxesService } from '../services/taxes.service';
 import { TaxCategory } from '../interfaces';
-import { WITHHOLDINGS_ROUTE } from '../../taxes/interfaces/tax-category.interface';
+import {
+  TAX_FISCAL_TYPE_OPTIONS,
+  WITHHOLDINGS_ROUTE,
+} from '../../taxes/interfaces/tax-category.interface';
 import { RouterLink } from '@angular/router';
 
 @Component({
@@ -37,7 +40,7 @@ import { RouterLink } from '@angular/router';
   template: `
     <app-modal
       [size]="'md'"
-      [title]="'Crear Nueva Categoría de Impuesto'"
+      [title]="'Nuevo impuesto de venta'"
       [isOpen]="isOpen()"
       (closed)="onCancel()"
     >
@@ -149,13 +152,7 @@ export class TaxQuickCreateComponent {
 
   // Fiscal classification (tax_type): routes the tax to its PUC account,
   // declaration and DIAN scheme. Distinct from the calculation method above.
-  fiscalTypeOptions: SelectorOption[] = [
-    { value: 'iva', label: 'IVA' },
-    { value: 'inc', label: 'Impoconsumo (INC)' },
-    { value: 'ica', label: 'ICA' },
-    // A3/A5 (impuestos-venta): sin Retención/ReteIVA/ReteICA. No son impuestos
-    // de venta y el backend los rechaza.
-  ];
+  fiscalTypeOptions: SelectorOption[] = TAX_FISCAL_TYPE_OPTIONS;
 
   taxCategoryForm: FormGroup;
 

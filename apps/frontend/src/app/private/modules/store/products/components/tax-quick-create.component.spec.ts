@@ -8,6 +8,7 @@ import { TaxQuickCreateComponent } from './tax-quick-create.component';
 import { TaxesService } from '../services/taxes.service';
 import { ToastService } from '../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
+import { TAX_FISCAL_TYPE_OPTIONS } from '../../taxes/interfaces/tax-category.interface';
 
 /**
  * A3/A5 (impuestos-venta): the quick-create selector offers no withholdings and
@@ -58,9 +59,16 @@ describe('TaxQuickCreateComponent — sin retenciones (A3/A5)', () => {
   it('el selector no ofrece withholding, reteiva ni reteica', () => {
     const values = component.fiscalTypeOptions.map((o) => o.value);
     expect(values).toEqual(['iva', 'inc', 'ica']);
+    // H10: reuses the shared sales-tax options instead of a local copy.
+    expect(component.fiscalTypeOptions).toBe(TAX_FISCAL_TYPE_OPTIONS);
     for (const forbidden of ['withholding', 'reteiva', 'reteica']) {
       expect(values).not.toContain(forbidden);
     }
+  });
+
+  it('el título dice «Nuevo impuesto de venta» (H10)', () => {
+    expect(document.body.textContent).toContain('Nuevo impuesto de venta');
+    expect(document.body.textContent).not.toContain('Crear Nueva Categoría de Impuesto');
   });
 
   it('el aviso enlaza a /admin/accounting/taxes en pestaña nueva', () => {

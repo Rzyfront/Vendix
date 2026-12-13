@@ -135,6 +135,9 @@ export interface WizardPrefillDefaultTaxes {
   /**
    * True when the fiscal entity has no sales taxes to seed (e.g. not VAT
    * responsible, no INC and no municipal ICA rate): the step counts as done.
+   * Mirrors the backend contract (`fiscal-status.interface.ts`); the frontend
+   * does not read it today because the backend already folds it into the step
+   * completion it reports.
    */
   no_sales_taxes_applicable?: boolean;
 }

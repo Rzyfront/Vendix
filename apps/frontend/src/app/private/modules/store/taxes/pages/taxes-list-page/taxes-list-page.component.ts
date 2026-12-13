@@ -505,7 +505,7 @@ export class TaxesListPageComponent implements OnInit {
     return this.hasFilters
       ? 'Ajusta la búsqueda para encontrar impuestos.'
       : this.readOnly
-        ? 'Aquí verás las categorías de impuesto de la organización (IVA, INC, exentos) en cuanto se registren.'
+        ? 'Aquí verás las categorías de impuesto de la organización (IVA, INC, ICA, exentos) en cuanto se registren.'
         : 'Carga los impuestos colombianos base o crea el primero manualmente.';
   }
 }

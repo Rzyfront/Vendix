@@ -21,7 +21,7 @@ import { ApiErrorService } from '../../../../../../core/services/api-error.servi
 import { OrganizationStoresService } from '../../../../organization/stores/services/organization-stores.service';
 
 /**
- * FQ2 (RQ2.3) — el frontend de Impuestos lee el 4xx real por el canal `error`
+ * FQ2 (RQ2.3) — el frontend de Impuestos de venta lee el 4xx real por el canal `error`
  * y muestra el mensaje del código; la categoría sigue en la tabla.
  */
 describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () => {

@@ -84,6 +84,13 @@ describe('TaxFormModalComponent — sin retenciones (A3)', () => {
     );
     const link = notice.querySelector('a') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/admin/accounting/taxes');
+    // H10: opens in a new tab like the quick create, keeping the modal input.
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toContain('noopener');
+    // Block the real new-tab default action inside Karma.
+    link.addEventListener('click', (e) => e.preventDefault());
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(component.isOpen()).withContext('el modal sigue abierto').toBeTrue();
   });
 
   it('editar una retención legada: se ve su tipo, el selector queda bloqueado y el tipo no viaja', async () => {

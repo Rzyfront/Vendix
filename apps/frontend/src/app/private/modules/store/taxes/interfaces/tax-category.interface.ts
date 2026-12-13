@@ -1,5 +1,5 @@
 /**
- * Impuestos (tax_categories) — tipos del dominio fiscal de la tienda.
+ * Impuestos de venta (tax_categories) — tipos del dominio fiscal de la tienda.
  *
  * Espejo de `price-tiers/interfaces/price-tier.interface.ts` adaptado al
  * contrato real del backend (`apps/backend/src/domains/store/taxes/`).

@@ -125,7 +125,8 @@ interface TaxFormControls {
             max="100"
           ></app-input>
         </div>
-        <!-- A3: las retenciones no son impuestos de venta. -->
+        <!-- A3: las retenciones no son impuestos de venta. Pestaña nueva, igual que
+             el alta rápida: navegar en la misma perdería lo escrito en el modal. -->
         <p
           class="flex items-start gap-1.5 text-xs text-text-secondary"
           data-testid="withholdings-notice"
@@ -135,8 +136,9 @@ interface TaxFormControls {
             >Las retenciones se configuran en
             <a
               [routerLink]="withholdingsRoute"
+              target="_blank"
+              rel="noopener"
               class="font-medium text-primary hover:underline"
-              (click)="onCancel()"
               >Contabilidad → Retenciones y declaraciones</a
             ></span
           >
@@ -215,6 +217,12 @@ export class TaxFormModalComponent {
    * A3: una categoría legada de tipo retención se muestra con su tipo, pero el
    * selector queda bloqueado y el tipo no viaja en el PATCH (no se puede volver
    * a elegir ni cambiar a otro tipo de retención).
+   *
+   * Defensive branch: currently unreachable from the UI because `findAll` never
+   * lists legacy withholding categories (not even archived ones), and the
+   * backend rejects editing a legacy withholding unless it is explicitly
+   * converted to a sales tax type with a rate. Kept so a legacy row reaching
+   * the modal by another path still renders safely.
    */
   readonly legacyWithholding = computed(() =>
     isWithholdingFiscalType(this.tax()?.tax_type),
