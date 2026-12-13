@@ -362,6 +362,67 @@ describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
     await expect(readAs(storeA)).resolves.toEqual({ id: run.id });
   });
 
+  it('una lectura desde la tienda B no ve el run de la tienda A por el cliente Prisma real', async () => {
+    // Punta a punta: getter del servicio → extensión de scoping → SQL que genera
+    // Prisma. El cliente usa su propia conexión, así que el andamiaje se
+    // confirma aparte y se borra por id al final (base desechable).
+    const ids = { orgs: [] as number[], stores: [] as number[], user: 0, run: 0 };
+    const service = await buildService();
+    const readAs = async (store: { id: number; org: number }, publicId: string) => {
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: store.org, store_id: store.id } as any);
+      try {
+        return await (service as any).import_runs.findFirst({
+          where: { public_id: publicId },
+          select: { id: true },
+        });
+      } finally {
+        jest.restoreAllMocks();
+      }
+    };
+    try {
+      const stores: { id: number; org: number }[] = [];
+      for (const label of ['ra', 'rb']) {
+        const org = await pool.query(
+          `INSERT INTO organizations (name, slug, email)
+           VALUES ($1::text, $1::text, $1::text || '@example.com') RETURNING id`,
+          [`${tag}-${label}`],
+        );
+        const st = await pool.query(
+          `INSERT INTO stores (name, slug, organization_id) VALUES ($1::text, $1::text, $2) RETURNING id`,
+          [`${tag}-${label}`, org.rows[0].id],
+        );
+        ids.orgs.push(org.rows[0].id);
+        ids.stores.push(st.rows[0].id);
+        stores.push({ id: st.rows[0].id, org: org.rows[0].id });
+      }
+      const [a, b] = stores;
+      const user = await pool.query(
+        `INSERT INTO users (username, password, first_name, last_name, organization_id)
+         VALUES ($1, 'x', 'Imp', 'Test', $2) RETURNING id`,
+        [`${tag}-r`, a.org],
+      );
+      ids.user = user.rows[0].id;
+      const run = await pool.query(
+        `INSERT INTO import_runs (store_id, organization_id, user_id, number)
+         VALUES ($1, $2, $3, 1) RETURNING id, public_id`,
+        [a.id, a.org, ids.user],
+      );
+      ids.run = Number(run.rows[0].id);
+
+      await expect(readAs(b, run.rows[0].public_id)).resolves.toBeNull();
+      const own = await readAs(a, run.rows[0].public_id);
+      expect(Number(own?.id)).toBe(ids.run);
+    } finally {
+      await (service as any).baseClient.$disconnect();
+      if (ids.run) await pool.query('DELETE FROM import_runs WHERE id = $1', [ids.run]);
+      if (ids.user) await pool.query('DELETE FROM users WHERE id = $1', [ids.user]);
+      if (ids.stores.length) await pool.query('DELETE FROM stores WHERE id = ANY($1)', [ids.stores]);
+      if (ids.orgs.length) await pool.query('DELETE FROM organizations WHERE id = ANY($1)', [ids.orgs]);
+    }
+  });
+
   it('una hija con el run de otra tienda falla por la FK compuesta (run_id, store_id)', async () => {
     const run = await newRun(storeA);
     expect(
