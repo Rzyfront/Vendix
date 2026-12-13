@@ -1,0 +1,317 @@
+import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
+import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
+import { of } from 'rxjs';
+
+import { DialogService, ToastService } from '../../../../../../../shared/components/index';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { ProductsService } from '../../../../products/services/products.service';
+import { UomService } from '../../../../inventory/services/uom.service';
+import { Product } from '../../../../products/interfaces/product.interface';
+import { RecipeIngredientsService, RecipesService } from '../../services';
+import { Recipe } from '../../interfaces';
+import {
+  RecipeFormPageComponent,
+  YIELD_SEARCH_DEBOUNCE_MS,
+  YIELD_SEARCH_LIMIT,
+} from './recipe-form-page.component';
+
+/**
+ * QUI-1212: editor de recetas en dos paneles. Cubre el layout (S1, S3, S4),
+ * el selector de producto con búsqueda remota (S2) y que crear y editar
+ * siguen enviando exactamente el mismo payload (S5).
+ */
+describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
+  let fixture: ComponentFixture<RecipeFormPageComponent>;
+  let getProducts: jasmine.Spy;
+  let getProductById: jasmine.Spy;
+  let create: jasmine.Spy;
+  let update: jasmine.Spy;
+  let replaceItems: jasmine.Spy;
+  let getById: jasmine.Spy;
+
+  const product = (extra: Partial<Product>): Product =>
+    ({
+      id: 1,
+      name: 'Plato',
+      sku: null,
+      stock_unit: 'und',
+      product_type: 'prepared',
+      is_batch_produced: false,
+      product_variants: [],
+      product_images: [],
+      ...extra,
+    }) as unknown as Product;
+
+  const page = (rows: Product[]) => of({ data: rows, pagination: {} } as never);
+
+  const recipe: Recipe = {
+    id: 9,
+    product_id: 30,
+    product_variant_id: null,
+    yield_quantity: 4,
+    yield_unit: 'porción',
+    waste_percent: 5,
+    preparation_notes: 'Hornear 20 min',
+    is_active: true,
+    product: { id: 30, name: 'Lasaña', product_images: [] },
+    items: [
+      {
+        id: 70,
+        component_product_id: 500,
+        quantity: 2,
+        waste_percent: 10,
+        waste_mode: 'percent',
+        is_optional: false,
+        notes: 'Picar fino',
+      },
+    ],
+  } as unknown as Recipe;
+
+  function setup(opts: { id?: string; query?: Record<string, string> } = {}) {
+    const route = {
+      snapshot: {
+        paramMap: convertToParamMap(opts.id ? { id: opts.id } : {}),
+        queryParamMap: convertToParamMap(opts.query ?? {}),
+      },
+    };
+    TestBed.configureTestingModule({
+      imports: [RecipeFormPageComponent],
+      providers: [
+        provideRouter([]),
+        { provide: ActivatedRoute, useValue: route },
+        { provide: ProductsService, useValue: { getProducts, getProductById } },
+        {
+          provide: RecipesService,
+          useValue: { create, update, replaceItems, getById, restore: () => of(null) },
+        },
+        { provide: RecipeIngredientsService, useValue: { listIngredients: () => of([]) } },
+        { provide: UomService, useValue: { getCatalog: () => of({ success: true, data: [] }) } },
+        { provide: AuthFacade, useValue: { hasPermission: () => true } },
+        {
+          provide: ToastService,
+          useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']),
+        },
+        { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
+      ],
+    });
+    spyOn(TestBed.inject(Router), 'navigate').and.returnValue(Promise.resolve(true));
+    spyOn(TestBed.inject(Router), 'navigateByUrl').and.returnValue(Promise.resolve(true));
+    fixture = TestBed.createComponent(RecipeFormPageComponent);
+    fixture.detectChanges();
+  }
+
+  const root = () => fixture.nativeElement as HTMLElement;
+  const cmp = () => fixture.componentInstance;
+
+  beforeEach(() => {
+    getProducts = jasmine.createSpy('getProducts').and.returnValue(page([]));
+    getProductById = jasmine.createSpy('getProductById');
+    create = jasmine.createSpy('create').and.returnValue(of({ id: 41 }));
+    update = jasmine.createSpy('update').and.returnValue(of({ id: 9 }));
+    replaceItems = jasmine.createSpy('replaceItems').and.returnValue(of([]));
+    getById = jasmine.createSpy('getById').and.returnValue(of(recipe));
+  });
+
+  describe('layout (S1, S3, S4)', () => {
+    it('renders configuration first and ingredients with notes in the second panel', fakeAsync(() => {
+      setup();
+      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      fixture.detectChanges();
+
+      const grid = root().querySelector('[data-testid="recipe-editor-grid"]');
+      expect(grid).not.toBeNull();
+      const panels = Array.from(grid!.children).map((el) => el.getAttribute('data-testid'));
+      // DOM order = stacked order on tablet/phone: config, then ingredients.
+      expect(panels).toEqual(['recipe-config-panel', 'recipe-items-panel']);
+
+      const config = root().querySelector('[data-testid="recipe-config-panel"]')!;
+      const right = root().querySelector('[data-testid="recipe-items-panel"]')!;
+      expect(config.querySelector('app-selector[formcontrolname="yield_selection"]')).not.toBeNull();
+      expect(config.querySelector('[formcontrolname="is_active"]')).not.toBeNull();
+      expect(config.querySelector('[formcontrolname="preparation_notes"]')).toBeNull();
+
+      expect(right.querySelector('app-recipe-items-editor')).not.toBeNull();
+      const notes = right.querySelector('[data-testid="recipe-notes-section"]');
+      expect(notes?.querySelector('[formcontrolname="preparation_notes"]')).not.toBeNull();
+      // Notes go BELOW the ingredients inside the right panel.
+      const editor = right.querySelector('app-recipe-items-editor')!;
+      expect(editor.compareDocumentPosition(notes!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }));
+
+    it('adds and removes ingredients inside the right panel and shows the count', fakeAsync(() => {
+      setup();
+      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      fixture.detectChanges();
+      const right = root().querySelector('[data-testid="recipe-items-panel"]')!;
+      const count = () => right.querySelector('[data-testid="recipe-items-count"]')?.textContent?.trim();
+      expect(count()).toBe('0');
+
+      (right.querySelector('[data-testid="recipe-add-item"] button') as HTMLButtonElement).click();
+      tick(350);
+      fixture.detectChanges();
+      expect(right.querySelectorAll('[data-testid="recipe-item-row"]').length).toBe(1);
+      expect(count()).toBe('1');
+
+      (right.querySelector('[aria-label="Quitar ingrediente"] button, button[aria-label="Quitar ingrediente"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(right.querySelectorAll('[data-testid="recipe-item-row"]').length).toBe(0);
+      expect(count()).toBe('0');
+    }));
+  });
+
+  describe('product selector with remote search (S2)', () => {
+    it('loads the first page from the server with both candidate filters and merges by id', fakeAsync(() => {
+      const shared = product({ id: 1, name: 'Arepa', sku: 'ARE-1', is_batch_produced: true });
+      const withVariants = product({
+        id: 2,
+        name: 'Pollo',
+        product_variants: [{ id: 21, name: 'Picante', sku: 'POL-P' }] as never,
+      });
+      const batch = product({ id: 3, name: 'Salsa base', product_type: 'physical', is_batch_produced: true });
+      getProducts.and.callFake((q: { product_type?: string }) =>
+        q.product_type === 'prepared' ? page([shared, withVariants]) : page([shared, batch]),
+      );
+
+      setup();
+      expect(cmp().isLoadingProducts()).toBeTrue();
+      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      fixture.detectChanges();
+
+      expect(getProducts).toHaveBeenCalledTimes(2);
+      const base = { limit: YIELD_SEARCH_LIMIT, state: 'active', include_variants: true };
+      expect(getProducts).toHaveBeenCalledWith({ ...base, product_type: 'prepared' });
+      expect(getProducts).toHaveBeenCalledWith({ ...base, is_batch_produced: true });
+      // Shared product appears once; the variantized dish never offers its base.
+      expect(cmp().yieldOptions().map((o) => o.value)).toEqual(['1', '2:21', '3']);
+      expect(cmp().isLoadingProducts()).toBeFalse();
+
+      const selector = root().querySelector('app-selector[formcontrolname="yield_selection"]')!;
+      expect(selector.textContent).not.toContain('Selecciona un plato');
+    }));
+
+    it('searches the server by the typed term (name or code) after the debounce', fakeAsync(() => {
+      setup();
+      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      getProducts.calls.reset();
+      getProducts.and.returnValue(page([product({ id: 8, name: 'Lasaña', sku: 'LAS-8' })]));
+
+      cmp().onYieldSearch('la');
+      cmp().onYieldSearch('LAS-8');
+      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      fixture.detectChanges();
+
+      expect(getProducts).toHaveBeenCalledTimes(2);
+      expect(getProducts.calls.allArgs().every(([q]) => q.search === 'LAS-8')).toBeTrue();
+      expect(cmp().yieldOptions().map((o) => o.value)).toEqual(['8']);
+    }));
+
+    it('preselects a KDS deep-link dish that is not on the first page by reading its detail', fakeAsync(() => {
+      getProductById.and.returnValue(
+        of(product({ id: 77, name: 'Sopa', product_variants: [{ id: 5, name: 'Grande' }] as never })),
+      );
+      setup({ query: { product_id: '77', product_variant_id: '5' } });
+      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      fixture.detectChanges();
+
+      expect(getProductById).toHaveBeenCalledWith(77);
+      expect(cmp().form.controls.yield_selection.value).toBe('77:5');
+      expect(cmp().yieldOptions()[0].label).toBe('Sopa — Grande');
+      expect(cmp().submitError()).toBeNull();
+    }));
+
+    it('rejects a deep-link to the base of a variantized dish', fakeAsync(() => {
+      getProductById.and.returnValue(
+        of(product({ id: 77, name: 'Sopa', product_variants: [{ id: 5, name: 'Grande' }] as never })),
+      );
+      setup({ query: { product_id: '77' } });
+      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      fixture.detectChanges();
+
+      expect(cmp().form.controls.yield_selection.value).toBeNull();
+      expect(cmp().submitError()).toContain('No se pudo preseleccionar');
+    }));
+
+    it('edit mode shows the locked recipe product without loading the catalog', () => {
+      setup({ id: '9', query: { mode: 'edit' } });
+      fixture.detectChanges();
+
+      expect(getProducts).not.toHaveBeenCalled();
+      expect(cmp().yieldOptions()).toEqual([
+        { value: '30', label: 'Lasaña', disabled: true },
+      ]);
+      const selector = root().querySelector('app-selector[formcontrolname="yield_selection"]')!;
+      expect(selector.textContent).toContain('Lasaña');
+    });
+  });
+
+  describe('same payload (S5)', () => {
+    it('create sends the same recipe and items payload as before', fakeAsync(() => {
+      getProducts.and.callFake((q: { product_type?: string }) =>
+        q.product_type === 'prepared' ? page([product({ id: 12, name: 'Arepa' })]) : page([]),
+      );
+      setup();
+      tick(YIELD_SEARCH_DEBOUNCE_MS);
+      fixture.detectChanges();
+
+      cmp().form.patchValue({
+        yield_selection: '12',
+        yield_quantity: 2,
+        yield_unit: 'plato',
+        waste_percent: 3,
+        preparation_notes: 'Asar',
+        is_active: true,
+      });
+      (root().querySelector('[data-testid="recipe-add-item"] button') as HTMLButtonElement).click();
+      tick(350);
+      cmp().itemsArray.at(0).patchValue({ component_product_id: 501, quantity: 1.5, notes: '  sin sal ' });
+      cmp().submit();
+
+      expect(create).toHaveBeenCalledOnceWith({
+        product_id: 12,
+        yield_quantity: 2,
+        yield_unit: 'plato',
+        waste_percent: 3,
+        preparation_notes: 'Asar',
+        is_active: true,
+      });
+      expect(replaceItems).toHaveBeenCalledOnceWith(41, [
+        {
+          id: undefined,
+          component_product_id: 501,
+          quantity: 1.5,
+          waste_percent: 0,
+          waste_mode: 'percent',
+          waste_absolute: 0,
+          is_optional: false,
+          notes: 'sin sal',
+        },
+      ]);
+    }));
+
+    it('edit sends the same update and items payload as before', () => {
+      setup({ id: '9', query: { mode: 'edit' } });
+      fixture.detectChanges();
+      cmp().submit();
+
+      expect(update).toHaveBeenCalledOnceWith(9, {
+        yield_quantity: 4,
+        yield_unit: 'porción',
+        waste_percent: 5,
+        preparation_notes: 'Hornear 20 min',
+        is_active: true,
+      });
+      expect(replaceItems).toHaveBeenCalledOnceWith(9, [
+        {
+          id: 70,
+          component_product_id: 500,
+          quantity: 2,
+          waste_percent: 10,
+          waste_mode: 'percent',
+          waste_absolute: 0,
+          is_optional: false,
+          notes: 'Picar fino',
+        },
+      ]);
+    });
+  });
+});
