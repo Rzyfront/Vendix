@@ -66,6 +66,12 @@ function done(payload) {
   parentPort.postMessage({ type: 'done', payload, peak_heap_bytes: peak });
 }
 function fail(reason, message) { parentPort.postMessage({ type: 'fail', reason, message }); }
+/** An error whose reason and message reach the person as they are. */
+function readableError(reason, message) {
+  const e = new Error(message);
+  e.importReason = reason;
+  return e;
+}
 function rowLimit(rows, atLeast) { parentPort.postMessage({ type: 'row_limit', rows, at_least: !!atLeast }); }
 
 const blank = (v) => v == null || String(v).trim() === '';
@@ -213,6 +219,10 @@ function countSheet(XLSX, ws, range) {
 }
 
 function visibleSheets(XLSX, wb) {
+  // ods and xls carry no per-sheet ZIP entries to pre-check: the cap applies here.
+  if (opts.maxSheets && wb.SheetNames.length > opts.maxSheets) {
+    throw readableError('too_many_sheets', 'El libro tiene ' + wb.SheetNames.length + ' hojas y el máximo son ' + opts.maxSheets + '. Guarda solo las hojas que necesitas e inténtalo otra vez.');
+  }
   const out = [];
   wb.SheetNames.forEach((name, i) => {
     const meta = wb.Workbook && wb.Workbook.Sheets && wb.Workbook.Sheets[i];
@@ -548,5 +558,8 @@ const MODES = { xlsx_extract: xlsxExtract, xlsx_count: xlsxCount, fingerprint: f
 Promise.resolve()
   .then(() => MODES[workerData.mode]())
   // The parent terminates the thread once it reads 'done' or 'fail'.
-  .catch((e) => fail('unreadable', 'No pudimos leer el archivo: ' + (e && e.message ? String(e.message).slice(0, 200) : 'error desconocido')));
+  // Internal messages never reach the person: only readable errors keep theirs.
+  .catch((e) => (e && e.importReason
+    ? fail(e.importReason, e.message)
+    : fail('unreadable', 'No pudimos leer el archivo. Verifica que no esté dañado e inténtalo otra vez.')));
 `;

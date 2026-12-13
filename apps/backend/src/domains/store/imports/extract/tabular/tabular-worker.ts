@@ -102,9 +102,11 @@ export async function* runTabularWorker(
   const onAbort = () => {
     failure ??= new ImportExtractError('cancelled', 'La importación se canceló.');
     // A consumer stuck in its `yield` must not keep the process slot: the
-    // thread ends and the slot is freed now (`release` is idempotent).
-    void worker?.terminate().catch(() => undefined);
-    release();
+    // thread ends and then the slot is freed (`release` is idempotent).
+    // The slot is freed once the thread is gone, so a second parse never
+    // runs alongside the heap of the first one.
+    if (worker) void worker.terminate().catch(() => undefined).finally(release);
+    else release();
     notify();
   };
   try {
@@ -117,6 +119,7 @@ export async function* runTabularWorker(
         options: {
           chunkRows: IMPORT_EXTRACT_CHUNK_ROWS,
           maxColumns: IMPORT_LIMITS.maxColumnsPerTable,
+          maxSheets: IMPORT_LIMITS.maxSheetsPerWorkbook,
           freeTextMaxChars: IMPORT_LIMITS.freeTextMaxChars,
           ...job.options,
         },

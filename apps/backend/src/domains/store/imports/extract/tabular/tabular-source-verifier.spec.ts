@@ -56,6 +56,17 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
       expect(result.row_limit).toMatchObject({ rows: 73_412, max: 50_000, can_split: null });
     });
 
+    it('73.412 × 40 xlsx: the cheap count fits the thread heap and answers row_limit, not out of memory', async () => {
+      const { buffer } = buildWideXlsx(73_412, 40);
+      const result = await verifyImportSource(
+        { buffer, file_name: 'productos.xlsx' },
+        options(),
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.row_count_estimate).toBe(73_412);
+      expect(result.row_limit).toMatchObject({ rows: 73_412, max: 50_000, can_split: null });
+    });
+
     it('an xlsx whose <dimension> declares 200.000 rows but has 30 → 30 rows, no row_limit', async () => {
       const { buffer } = buildWideXlsx(30, 2, 1, { dimensionRows: 200_000 });
       const result = await verifyImportSource({ buffer, file_name: 'clientes.xlsx' }, options());
@@ -193,6 +204,8 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
     it('an xlsx whose declared uncompressed size is over the cap is rejected', async () => {
       const big = buildHandZip([
         { name: '[Content_Types].xml', data: Buffer.from('<Types/>') },
+        // The workbook part makes the detector take it as a sheet, not a ZIP.
+        { name: 'xl/workbook.xml', data: Buffer.from('<workbook/>') },
         {
           name: 'xl/worksheets/sheet1.xml',
           data: Buffer.from('<worksheet/>'),
@@ -200,6 +213,7 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
         },
       ]);
       const result = await verifyImportSource({ buffer: big, file_name: 'libro.xlsx' }, options());
+      expect(result.format).toBe('sheet');
       expect(result.error).toMatchObject({
         reason: 'uncompressed_too_large',
         message: expect.stringContaining('Divídelo'),

@@ -213,6 +213,22 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     expect((error as Error).message).toContain('tiene 21 hojas y el máximo son 20');
   });
 
+  it('applies the sheet cap to ods and xls too (no per-sheet ZIP entries to pre-check)', async () => {
+    const sheets = Object.fromEntries(
+      Array.from({ length: 21 }, (_, i) => [`Hoja${i + 1}`, [['a'], ['1']]]),
+    );
+    for (const [bookType, name] of [
+      ['ods', 'alegra.ods'],
+      ['biff8', 'siigo.xls'],
+    ] as const) {
+      const error = await collect(
+        new XlsxWorkerExtractor().extract(input(buildXlsx(sheets, bookType), name), ctx),
+      ).catch((e: unknown) => e);
+      expect((error as ImportExtractError).reason).toBe('too_many_sheets');
+      expect((error as Error).message).toContain('tiene 21 hojas y el máximo son 20');
+    }
+  });
+
   it('kills a parse past its time budget, but staging time does not count', async () => {
     const { buffer } = buildWideXlsx(20_000, 20);
     const tooSlow = await collect(
