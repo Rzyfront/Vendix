@@ -1247,67 +1247,217 @@ export const FORMER_SYSTEM_DEFAULTS: ReadonlyArray<readonly [mapping_key: string
 ];
 
 /**
- * One balance (receivables / payables) that several mapping keys create and
- * drain. The keys of a group resolve the SAME account: the one of the
- * canonical key (CONTRATO-CONTABLE §4c). Remapping any key of the group
- * remaps the whole group, so a balance created by one key is always drained
- * by another key on the same account.
+ * One balance that several mapping keys create and drain (receivables,
+ * payables, customer advances, taxes payable…). The keys of a group resolve
+ * the SAME account: the one of the canonical key (CONTRATO-CONTABLE §1, §4c).
+ * Remapping any key of the group remaps the whole group, so a balance created
+ * by one key is always drained by another key on the same account.
  *
- * Evidence (auto-entry.service.ts): the receivable is created by
- * `invoice.validated` / `credit_sale.created` and drained by
- * `payment.received`, `installment_payment.received`, `credit_note.accepted`
- * and `ar.write_off`; the payable is created by `expense.approved`,
- * `purchase_order.received`, `dispatch_note.received`,
- * `support_document.accepted`, `dispatch_route.settlement` and drained by
- * `ap.payment`, `expense.paid`, `purchase_order.payment`, `ap.write_off`,
- * `withholding.applied` (net payable). All of them hit the same
- * `accounts_receivable` / `accounts_payable` tables.
+ * The canonical key is the one that DRAINS the balance (the one a person
+ * thinks of when remapping «where do my receivables live»), except where no
+ * key drains it (INC / ICA payable: declared outside the engine), where it is
+ * the key that creates it first.
+ *
+ * Evidence (auto-entry.service.ts):
+ * - receivable: created by `invoice.validated` / `credit_sale.created`,
+ *   drained by `payment.received`, `installment_payment.received`,
+ *   `credit_note.accepted`, `ar.write_off`, the lodging folio settlement
+ *   (`lodging.folio_settlement.receivable`) and the SaaS bad debt
+ *   (`saas_bad_debt.receivable`, the platform's own receivable).
+ * - payable: created by `expense.approved`, `purchase_order.received`,
+ *   `dispatch_note.received`, `support_document.accepted`,
+ *   `dispatch_route.settlement`; drained by `ap.payment`, `expense.paid`,
+ *   `purchase_order.payment`, `ap.write_off`, `withholding.applied`.
+ * - customer advances (2805) are THREE separate portfolios a merchant may
+ *   keep in different auxiliaries, so one group per family: layaway (created
+ *   by `layaway.payment`, drained by `layaway.completed` / `layaway.cancelled`),
+ *   lodging (created by `lodging.folio_payment` / `lodging.deposit`, drained
+ *   by `lodging.folio_settlement` / `lodging.deposit_retained`) and wallet
+ *   (credited by `wallet.topup`, a store-credit refund or a layaway refund to
+ *   wallet; drained by `wallet.debit`). Inside a family the creating and
+ *   draining keys resolve the same account.
+ * - `settlement.approved.salaries_payable` creates the final-settlement
+ *   liability that `settlement.paid.salaries_payable` drains.
+ * - `saas_revenue.partner_payable` creates the partner commission payable
+ *   that `saas_partner_payout.commissions_payable` drains.
+ * - taxes: every `*.vat_payable` / `*.iva_payable` key creates (or, on a
+ *   credit note or refund, reverses) the generated VAT that
+ *   `vat.declaration.settled.iva_generated` drains at the declaration; the
+ *   `*.iva_deductible` / `*.vat_deductible` keys do the same with the
+ *   deductible VAT (`vat.declaration.settled.iva_deductible`). INC and ICA
+ *   payable are created and reversed by the same sale events.
+ * - `depreciation.monthly.accumulated_depreciation` accrues the accumulated
+ *   depreciation that `disposal.fixed_asset.accumulated_depreciation` drains.
+ *
+ * NOT grouped on purpose (see the r14 inventory in the plan): keys that
+ * create and drain the SAME key (tips, supplier advances, payroll payables
+ * through `PAYROLL_DRAINED_PAYABLES`, provisions, service deposits, retained
+ * withholdings), balances nobody drains by key (commissions, retention
+ * payables, intercompany, EPS/AFP deducted in a settlement) and inventory
+ * (the type of stock — merchandise, raw material, finished goods — may live
+ * in different auxiliaries by design).
  */
 export interface MappingBalanceGroup {
-  id: 'receivable' | 'payable';
+  id: string;
   /** The key whose row decides the account of the whole group. */
   canonical_key: string;
-  /** Every OTHER key of the group (derived from the catalog by suffix). */
+  /** Every OTHER key of the group (derived from the catalog). */
   member_keys: string[];
-  /** Spanish noun phrase for merchant-facing copy. */
+  /** Spanish noun phrase for merchant-facing copy («las <noun> <verbs>»). */
   noun: string;
   /** Spanish phrase: «se crean y se cobran» / «se crean y se pagan». */
   verbs: string;
 }
 
-function groupMembers(suffix: string, canonical_key: string): string[] {
-  return Object.keys(DEFAULT_ACCOUNT_MAPPINGS).filter(
-    (key) => key.endsWith(suffix) && key !== canonical_key,
-  );
+/**
+ * Members of a group: every catalog key ending in one of `suffixes` plus the
+ * `explicit` keys (those that create or drain the balance with another name),
+ * minus the canonical and the `except` keys.
+ */
+function groupMembers(
+  canonical_key: string,
+  rule: { suffixes?: string[]; explicit?: string[]; except?: string[] },
+): string[] {
+  const keys = new Set<string>(rule.explicit ?? []);
+  for (const key of Object.keys(DEFAULT_ACCOUNT_MAPPINGS)) {
+    if ((rule.suffixes ?? []).some((suffix) => key.endsWith(suffix))) keys.add(key);
+  }
+  keys.delete(canonical_key);
+  for (const key of rule.except ?? []) keys.delete(key);
+  return [...keys];
 }
 
 export const MAPPING_BALANCE_GROUPS: ReadonlyArray<MappingBalanceGroup> = [
   {
     id: 'receivable',
     canonical_key: 'payment.received.accounts_receivable',
-    member_keys: groupMembers(
-      '.accounts_receivable',
-      'payment.received.accounts_receivable',
-    ),
+    member_keys: groupMembers('payment.received.accounts_receivable', {
+      suffixes: ['.accounts_receivable'],
+      explicit: ['lodging.folio_settlement.receivable', 'saas_bad_debt.receivable'],
+    }),
     noun: 'cuentas por cobrar',
     verbs: 'se crean y se cobran',
   },
   {
     id: 'payable',
     canonical_key: 'ap.payment.accounts_payable',
-    member_keys: groupMembers('.accounts_payable', 'ap.payment.accounts_payable'),
+    member_keys: groupMembers('ap.payment.accounts_payable', {
+      suffixes: ['.accounts_payable'],
+    }),
     noun: 'cuentas por pagar',
     verbs: 'se crean y se pagan',
   },
+  {
+    id: 'customer_advance_layaway',
+    canonical_key: 'layaway.completed.customer_advance',
+    member_keys: groupMembers('layaway.completed.customer_advance', {
+      explicit: ['layaway.payment.customer_advance', 'layaway.cancelled.advance'],
+    }),
+    noun: 'cuentas de anticipos del plan separé',
+    verbs: 'se reciben y se aplican',
+  },
+  {
+    id: 'customer_advance_lodging',
+    canonical_key: 'lodging.folio_settlement.customer_advance',
+    member_keys: groupMembers('lodging.folio_settlement.customer_advance', {
+      explicit: [
+        'lodging.folio_payment.customer_advance',
+        'lodging.deposit.customer_advance',
+        'lodging.deposit_retained.customer_advance',
+      ],
+    }),
+    noun: 'cuentas de anticipos de alojamiento',
+    verbs: 'se reciben y se aplican',
+  },
+  {
+    id: 'customer_advance_wallet',
+    canonical_key: 'wallet.debit.customer_advance',
+    member_keys: groupMembers('wallet.debit.customer_advance', {
+      explicit: [
+        'wallet.topup.customer_advance',
+        'refund.completed.store_credit',
+        'layaway.cancelled.refund_wallet',
+      ],
+    }),
+    noun: 'cuentas del saldo a favor en billetera',
+    verbs: 'se recargan y se usan',
+  },
+  {
+    id: 'settlement_payable',
+    canonical_key: 'settlement.paid.salaries_payable',
+    member_keys: groupMembers('settlement.paid.salaries_payable', {
+      explicit: ['settlement.approved.salaries_payable'],
+    }),
+    noun: 'cuentas de liquidaciones por pagar',
+    verbs: 'se causan y se pagan',
+  },
+  {
+    id: 'partner_payable',
+    canonical_key: 'saas_partner_payout.commissions_payable',
+    member_keys: groupMembers('saas_partner_payout.commissions_payable', {
+      explicit: ['saas_revenue.partner_payable'],
+    }),
+    noun: 'cuentas de comisiones de aliados por pagar',
+    verbs: 'se causan y se pagan',
+  },
+  {
+    id: 'vat_generated',
+    canonical_key: 'vat.declaration.settled.iva_generated',
+    member_keys: groupMembers('vat.declaration.settled.iva_generated', {
+      suffixes: ['.vat_payable', '.iva_payable'],
+      // The VAT payable TO THE DIAN (net of the declaration) is another balance.
+      except: ['vat.declaration.settled.vat_payable'],
+    }),
+    noun: 'cuentas del IVA generado',
+    verbs: 'se causan y se declaran',
+  },
+  {
+    id: 'vat_deductible',
+    canonical_key: 'vat.declaration.settled.iva_deductible',
+    member_keys: groupMembers('vat.declaration.settled.iva_deductible', {
+      suffixes: ['.iva_deductible', '.vat_deductible'],
+    }),
+    noun: 'cuentas del IVA descontable',
+    verbs: 'se causan y se declaran',
+  },
+  {
+    id: 'inc_payable',
+    canonical_key: 'invoice.validated.inc_payable',
+    member_keys: groupMembers('invoice.validated.inc_payable', {
+      suffixes: ['.inc_payable'],
+    }),
+    noun: 'cuentas del impuesto al consumo por pagar',
+    verbs: 'se causan y se reversan',
+  },
+  {
+    id: 'ica_payable',
+    canonical_key: 'invoice.validated.ica_payable',
+    member_keys: groupMembers('invoice.validated.ica_payable', {
+      suffixes: ['.ica_payable'],
+    }),
+    noun: 'cuentas del ICA por pagar',
+    verbs: 'se causan y se reversan',
+  },
+  {
+    id: 'accumulated_depreciation',
+    canonical_key: 'disposal.fixed_asset.accumulated_depreciation',
+    member_keys: groupMembers('disposal.fixed_asset.accumulated_depreciation', {
+      explicit: ['depreciation.monthly.accumulated_depreciation'],
+    }),
+    noun: 'cuentas de depreciación acumulada',
+    verbs: 'se causan y se dan de baja',
+  },
 ];
+
+const BALANCE_GROUP_BY_KEY: ReadonlyMap<string, MappingBalanceGroup> = new Map(
+  MAPPING_BALANCE_GROUPS.flatMap((g) =>
+    [g.canonical_key, ...g.member_keys].map((key) => [key, g] as const),
+  ),
+);
 
 /** Balance group a key belongs to (canonical or member), or null. */
 export function mappingBalanceGroup(key: string): MappingBalanceGroup | null {
-  return (
-    MAPPING_BALANCE_GROUPS.find(
-      (g) => g.canonical_key === key || g.member_keys.includes(key),
-    ) ?? null
-  );
+  return BALANCE_GROUP_BY_KEY.get(key) ?? null;
 }
 
 /** The key whose row decides the account of `key` (itself when ungrouped). */

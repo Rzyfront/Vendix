@@ -4,6 +4,7 @@ import {
   MAPPING_BALANCE_GROUPS,
   canonicalMappingKey,
   deriveBalanceGroupRows,
+  mappingBalanceGroup,
 } from '../../../../common/services/data/default-account-mappings.data';
 import { AccountMappingService } from './account-mapping.service';
 
@@ -25,6 +26,10 @@ const plan: Row[] = [
   ['130515', 'Clientes varios', 'asset', 'debit'],
   ['220505', 'Proveedores nacionales', 'liability', 'credit'],
   ['220510', 'Proveedores del exterior', 'liability', 'credit'],
+  ['280505', 'Anticipos y avances recibidos', 'liability', 'credit'],
+  ['280510', 'Anticipos de clientes en billetera', 'liability', 'credit'],
+  ['240802', 'IVA generado', 'liability', 'credit'],
+  ['240805', 'IVA generado servicios', 'liability', 'credit'],
 ].map(([code, name, account_type, nature], i) => ({
   id: i + 1,
   organization_id: 1,
@@ -304,5 +309,185 @@ describe('resetMapping · una llave, misma fila que escribe upsertMapping', () =
     const { service, rows } = build([{ mapping_key: 'invoice.validated.revenue', code: '130515' }]);
     await expect(service.resetMapping(1, CXP)).resolves.toBe(0);
     expect(rows).toHaveLength(1);
+  });
+});
+
+/**
+ * #1836 r14 H2 — every real create/drain pair of the catalog is a group, not
+ * only the ones named `*.accounts_receivable` / `*.accounts_payable`.
+ */
+describe('r14 H2 · parejas que crean y drenan el mismo saldo', () => {
+  const groupOf = (id: string) => MAPPING_BALANCE_GROUPS.find((g) => g.id === id)!;
+  const keysOf = (id: string) => [groupOf(id).canonical_key, ...groupOf(id).member_keys];
+
+  it('invariante: todo miembro existe, está en un solo grupo y nace con la cuenta de su canónica', () => {
+    const seen = new Map<string, string>();
+    for (const g of MAPPING_BALANCE_GROUPS) {
+      expect(DEFAULT_ACCOUNT_MAPPINGS[g.canonical_key]).toBeDefined();
+      for (const key of [g.canonical_key, ...g.member_keys]) {
+        expect({ key, exists: !!DEFAULT_ACCOUNT_MAPPINGS[key] }).toEqual({ key, exists: true });
+        expect({ key, group: seen.get(key) ?? g.id }).toEqual({ key, group: g.id });
+        seen.set(key, g.id);
+        expect({ key, code: DEFAULT_ACCOUNT_MAPPINGS[key].code }).toEqual({
+          key,
+          code: DEFAULT_ACCOUNT_MAPPINGS[g.canonical_key].code,
+        });
+      }
+    }
+  });
+
+  it('las dos llaves *.receivable que castigan o cruzan la CxC siguen a la canónica', () => {
+    expect(groupOf('receivable').member_keys).toEqual(
+      expect.arrayContaining(['lodging.folio_settlement.receivable', 'saas_bad_debt.receivable']),
+    );
+  });
+
+  it('anticipos: un grupo por familia; crear y drenar quedan juntos y las familias separadas', () => {
+    expect(keysOf('customer_advance_layaway').sort()).toEqual(
+      [
+        'layaway.payment.customer_advance',
+        'layaway.completed.customer_advance',
+        'layaway.cancelled.advance',
+      ].sort(),
+    );
+    expect(keysOf('customer_advance_lodging').sort()).toEqual(
+      [
+        'lodging.folio_payment.customer_advance',
+        'lodging.deposit.customer_advance',
+        'lodging.deposit_retained.customer_advance',
+        'lodging.folio_settlement.customer_advance',
+      ].sort(),
+    );
+    expect(keysOf('customer_advance_wallet').sort()).toEqual(
+      [
+        'wallet.topup.customer_advance',
+        'wallet.debit.customer_advance',
+        'refund.completed.store_credit',
+        'layaway.cancelled.refund_wallet',
+      ].sort(),
+    );
+    expect(groupOf('customer_advance_layaway').canonical_key).toBe('layaway.completed.customer_advance');
+    expect(groupOf('customer_advance_lodging').canonical_key).toBe('lodging.folio_settlement.customer_advance');
+    expect(groupOf('customer_advance_wallet').canonical_key).toBe('wallet.debit.customer_advance');
+  });
+
+  it('impuestos, liquidación, aliados y depreciación: parejas con su canónica', () => {
+    expect(groupOf('vat_generated').canonical_key).toBe('vat.declaration.settled.iva_generated');
+    expect(keysOf('vat_generated')).toEqual(
+      expect.arrayContaining([
+        'invoice.validated.vat_payable',
+        'invoice.validated.iva_payable',
+        'payment.received.vat_payable',
+        'credit_sale.created.vat_payable',
+        'refund.completed.vat_payable',
+        'credit_note.accepted.iva_payable',
+      ]),
+    );
+    expect(keysOf('vat_generated')).not.toContain('vat.declaration.settled.vat_payable');
+    expect(keysOf('vat_deductible')).toEqual(
+      expect.arrayContaining([
+        'vat.declaration.settled.iva_deductible',
+        'purchase.vat_recognized.iva_deductible',
+        'support_document.accepted.iva_deductible',
+        'support_document.accepted.vat_deductible',
+      ]),
+    );
+    expect(keysOf('settlement_payable').sort()).toEqual(
+      ['settlement.approved.salaries_payable', 'settlement.paid.salaries_payable'].sort(),
+    );
+    expect(keysOf('partner_payable').sort()).toEqual(
+      ['saas_partner_payout.commissions_payable', 'saas_revenue.partner_payable'].sort(),
+    );
+    expect(keysOf('accumulated_depreciation').sort()).toEqual(
+      [
+        'depreciation.monthly.accumulated_depreciation',
+        'disposal.fixed_asset.accumulated_depreciation',
+      ].sort(),
+    );
+    expect(keysOf('inc_payable')).toEqual(
+      expect.arrayContaining(['invoice.validated.inc_payable', 'credit_note.accepted.inc_payable']),
+    );
+    expect(keysOf('ica_payable')).toEqual(
+      expect.arrayContaining(['invoice.validated.ica_payable', 'refund.completed.ica_payable']),
+    );
+  });
+
+  it('lo que crea y drena con la MISMA llave, o nadie drena, no se agrupa', () => {
+    for (const key of [
+      'payment.received.tip_payable',
+      'purchase_order.payment.supplier_advance',
+      'payroll.approved.salaries_payable',
+      'payroll.approved.health_payable',
+      'service_deposit.customer_advance',
+      'vat.declaration.settled.vat_payable',
+      'commission.calculated.payable',
+      'credit_note.accepted.customer_refund_payable',
+      'purchase_order.received.inventory',
+      'order.completed.inventory',
+    ]) {
+      expect({ key, group: mappingBalanceGroup(key)?.id ?? null }).toEqual({ key, group: null });
+    }
+  });
+
+  it('remapear una sola llave del anticipo de separé mueve crear y drenar, y no toca billetera ni alojamiento', async () => {
+    const { service } = build();
+    await service.upsertMapping(1, 'layaway.payment.customer_advance', idOf('280510'));
+    for (const key of keysOf('customer_advance_layaway')) {
+      expect(await service.resolveForPosting(1, key)).toMatchObject({
+        account_code: '280510',
+        origin: 'user',
+      });
+    }
+    for (const key of [...keysOf('customer_advance_wallet'), ...keysOf('customer_advance_lodging')]) {
+      expect(await service.resolveForPosting(1, key)).toMatchObject({
+        account_code: DEFAULT_ACCOUNT_MAPPINGS[key].code,
+        source: 'default',
+      });
+    }
+  });
+
+  it('billetera: la recarga, el reembolso a saldo y el consumo resuelven la misma cuenta', async () => {
+    const { service } = build();
+    await service.upsertMapping(1, 'wallet.topup.customer_advance', idOf('280510'));
+    for (const key of keysOf('customer_advance_wallet')) {
+      expect(await service.resolveForPosting(1, key)).toMatchObject({ account_code: '280510' });
+    }
+  });
+
+  it('CxC: el cruce de folio y el castigo SaaS siguen a la canónica remapeada', async () => {
+    const { service } = build();
+    await service.upsertMapping(1, CXC, idOf('130510'));
+    for (const key of ['lodging.folio_settlement.receivable', 'saas_bad_debt.receivable']) {
+      expect(await service.resolveForPosting(1, key)).toMatchObject({ account_code: '130510' });
+    }
+  });
+
+  it('IVA generado: la factura y la declaración no se separan (400 con el texto del grupo)', async () => {
+    const { service, base } = build();
+    await expect(
+      service.bulkUpsertMappings(1, [
+        { mapping_key: 'invoice.validated.vat_payable', account_id: idOf('240802') },
+        { mapping_key: 'vat.declaration.settled.iva_generated', account_id: idOf('240805') },
+      ]),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        message: expect.stringContaining(
+          'Las cuentas del IVA generado se causan y se declaran con la misma cuenta: elige una sola.',
+        ),
+      }),
+    });
+    expect(base.accounting_account_mappings.create).not.toHaveBeenCalled();
+  });
+
+  it('deriveBalanceGroupRows: las filas propias de los miembros nuevos se ignoran', () => {
+    const rows = deriveBalanceGroupRows([
+      { mapping_key: 'layaway.completed.customer_advance', code: '280510', origin: 'user' as const },
+      { mapping_key: 'layaway.payment.customer_advance', code: '280505', origin: 'user' as const },
+      { mapping_key: 'wallet.debit.customer_advance', code: '280505', origin: 'system' as const },
+    ]);
+    const code = (key: string) => rows.find((r) => r.mapping_key === key)?.code;
+    expect(code('layaway.payment.customer_advance')).toBe('280510');
+    expect(code('layaway.cancelled.advance')).toBe('280510');
+    expect(code('wallet.topup.customer_advance')).toBe('280505');
   });
 });
