@@ -4,6 +4,7 @@ import {
   DocumentPagesService,
   type DocumentSourceFile,
 } from './document-pages.service';
+import { IMPORT_LIMITS, IMPORT_PDF_MAX_BYTES } from '../../../domains/store/imports/contracts/import-decisions';
 
 type MockPage = {
   getViewport: jest.Mock;
@@ -406,5 +407,271 @@ describe('DocumentPagesService', () => {
         service.prepareForAi({ ...pdfFile(), mimetype: 'image/png' }),
       ).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
     });
+  });
+
+  describe('importer additions (u4-00: ranges, coordinates, own ceiling)', () => {
+    const NATIVE =
+      'Producto Camiseta azul talla M referencia 1001 precio 25000 cantidad 3 bodega principal '.repeat(4);
+
+    /** A text item as pdf.js returns it: PDF user space, origin bottom-left. */
+    const item = (str: string, x: number, baseline: number, width = 40, height = 10) => ({
+      str,
+      transform: [height, 0, 0, height, x, baseline],
+      width,
+      height,
+      dir: 'ltr',
+      hasEOL: false,
+    });
+
+    const pagesOf = (count: number, text: (n: number) => string, events: string[] = []) =>
+      Array.from({ length: count }, (_v, index) => {
+        const page = createPage(index + 1, events, () => ({ width: 600, height: 800 }));
+        page.getTextContent.mockResolvedValue({ items: [{ str: text(index + 1) }] });
+        return page;
+      });
+
+    const canvasSpy = () =>
+      jest.spyOn(service as unknown as { createCanvas: (width: number, height: number) => unknown }, 'createCanvas');
+
+    it('a 120-page PDF is read by ranges 1–10, 11–20… with ONE getDocument and no rejection', async () => {
+      const pages = pagesOf(120, (n) => (n % 2 ? `${NATIVE} pagina ${n}` : ''));
+      const mock = installPdfMock(pages);
+      const pdf = await service.openPdf(pdfFile().buffer);
+      expect(pdf.page_count).toBe(120);
+
+      const seen: number[] = [];
+      for (let from = 1; from <= 120; from += 10) {
+        const result = await service.prepareForAi(pdfFile(), {
+          pdf,
+          pageRange: { from, to: from + 9 },
+          maxPagesTotal: IMPORT_LIMITS.maxPagesTotal,
+        });
+        expect(result.page_count).toBe(120);
+        expect(result.page_range).toEqual({ from, to: from + 9 });
+        seen.push(...result.pages.map((p) => p.page_number));
+      }
+      expect(seen).toEqual(Array.from({ length: 120 }, (_v, i) => i + 1));
+      expect(mock.getDocument).toHaveBeenCalledTimes(1);
+      // The job owns the document: ranges never destroy it…
+      expect(mock.document.destroy).not.toHaveBeenCalled();
+      await pdf.close();
+      // …close() does, once, and a closed handle is refused.
+      expect(mock.document.destroy).toHaveBeenCalledTimes(1);
+      expect(mock.loadingTask.destroy).toHaveBeenCalledTimes(1);
+      await expect(service.readPdfTextItems(pdf)).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
+    });
+
+    it('prepareForAi with a range renders only the scanned pages of that range and reports progress on it', async () => {
+      const pages = pagesOf(30, (n) => (n === 12 ? NATIVE : ''));
+      installPdfMock(pages);
+      const onPage = jest.fn();
+      const result = await service.prepareForAi(pdfFile(), {
+        pageRange: { from: 11, to: 13 },
+        maxPagesTotal: 500,
+        onPage,
+      });
+      expect(result.pages.map((p) => [p.page_number, p.mode])).toEqual([
+        [11, 'image'],
+        [12, 'text'],
+        [13, 'image'],
+      ]);
+      expect(pages.filter((p) => p.getTextContent.mock.calls.length).length).toBe(3);
+      expect(pages[11].render).not.toHaveBeenCalled();
+      expect(onPage).toHaveBeenLastCalledWith(3, 3);
+    });
+
+    it('a range whose pages are all unreadable returns them by number instead of failing the job', async () => {
+      const broken = pagesOf(3, () => '').map((p) => {
+        p.render.mockImplementation(() => ({ promise: Promise.reject(new Error('bad drawing')) }));
+        return p;
+      });
+      installPdfMock(broken);
+      const result = await service.prepareForAi(pdfFile(), { pageRange: { from: 2, to: 3 }, maxPagesTotal: 500 });
+      expect(result.pages).toEqual([]);
+      expect(result.unreadable_pages).toEqual([2, 3]);
+    });
+
+    it('a range longer than the per-read cap, out of the document or malformed is refused', async () => {
+      installPdfMock(pagesOf(120, () => NATIVE));
+      await expect(
+        service.prepareForAi(pdfFile(), { pageRange: { from: 1, to: 11 }, maxPagesTotal: 500 }),
+      ).rejects.toMatchObject({ errorCode: 'AI_INGEST_TOO_MANY_PAGES' });
+      await expect(
+        service.prepareForAi(pdfFile(), { pageRange: { from: 115, to: 124 }, maxPagesTotal: 500 }),
+      ).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
+      await expect(
+        service.prepareForAi(pdfFile(), { pageRange: { from: 0, to: 2 }, maxPagesTotal: 500 }),
+      ).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
+      await expect(
+        service.prepareForAi(pdfFile(), { pageRange: { from: 5, to: 4 }, maxPagesTotal: 500 }),
+      ).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
+      // maxPagesTotal alone never reads a whole long document in one call.
+      await expect(service.prepareForAi(pdfFile(), { maxPagesTotal: 500 })).rejects.toMatchObject({
+        errorCode: 'AI_INGEST_TOO_MANY_PAGES',
+      });
+    });
+
+    it('maxPagesTotal never goes above the importer ceiling of 500 pages', async () => {
+      installPdfMock([createPage(1, [])], { numPages: 501 });
+      await expect(
+        service.prepareForAi(pdfFile(), { pageRange: { from: 1, to: 1 }, maxPagesTotal: 10_000 }),
+      ).rejects.toMatchObject({ errorCode: 'AI_INGEST_TOO_MANY_PAGES', message: 'El PDF excede el máximo de 500 páginas.' });
+      installPdfMock([createPage(1, [])], { numPages: 501 });
+      await expect(service.openPdf(pdfFile().buffer)).rejects.toMatchObject({ errorCode: 'AI_INGEST_TOO_MANY_PAGES' });
+    });
+
+    it('readPdfTextItems returns every text with x/y/width/height (top-left origin, PDF points)', async () => {
+      const first = createPage(1, [], () => ({ width: 600, height: 800 }));
+      first.getTextContent.mockResolvedValue({
+        items: [
+          item('SKU', 50, 700, 30, 12),
+          { type: 'beginMarkedContent' },
+          item('Nombre', 150, 700, 60, 12),
+          item('', 300, 700),
+          item('1001', 50, 680, 28, 12),
+        ],
+      });
+      const second = createPage(2, [], () => ({ width: 600, height: 800 }));
+      second.getTextContent.mockResolvedValue({ items: [item('Total', 400, 100, 45.556, 9)] });
+      const mock = installPdfMock([first, second]);
+
+      const result = await service.readPdfTextItems(pdfFile().buffer, { pageRange: { from: 1, to: 2 } });
+      expect(result.page_count).toBe(2);
+      expect(result.page_range).toEqual({ from: 1, to: 2 });
+      expect(result.pages[0]).toEqual({
+        page_number: 1,
+        width_pt: 600,
+        height_pt: 800,
+        text: 'SKU Nombre 1001',
+        items: [
+          { str: 'SKU', x: 50, y: 100, width: 30, height: 12 },
+          { str: 'Nombre', x: 150, y: 100, width: 60, height: 12 },
+          { str: '1001', x: 50, y: 120, width: 28, height: 12 },
+        ],
+      });
+      expect(result.pages[1].items).toEqual([{ str: 'Total', x: 400, y: 700, width: 45.56, height: 9 }]);
+      expect(first.render).not.toHaveBeenCalled();
+      // A Buffer source opens and closes its own document.
+      expect(mock.document.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('readPdfTextItems honours the viewport transform of a page with an offset media box', async () => {
+      const page = createPage(1, []);
+      page.getViewport.mockImplementation(() => ({ width: 600, height: 800, transform: [1, 0, 0, -1, -10, 820] }));
+      page.getTextContent.mockResolvedValue({ items: [item('NIT', 60, 720)] });
+      installPdfMock([page]);
+      const result = await service.readPdfTextItems(pdfFile().buffer);
+      expect(result.pages[0].items[0]).toMatchObject({ x: 50, y: 100 });
+    });
+
+    it('readPdfTextItems reads only the requested range of a 120-page PDF', async () => {
+      const pages = pagesOf(120, (n) => `linea ${n}`);
+      installPdfMock(pages);
+      const result = await service.readPdfTextItems(pdfFile().buffer, { pageRange: { from: 111, to: 120 } });
+      expect(result.pages.map((p) => p.page_number)).toEqual([111, 112, 113, 114, 115, 116, 117, 118, 119, 120]);
+      expect(result.pages[0].text).toBe('linea 111');
+      expect(pages[0].getTextContent).not.toHaveBeenCalled();
+    });
+
+    it('classifyPdfPages over a 500-page scan produces no image at all', async () => {
+      const events: string[] = [];
+      const pages = pagesOf(500, (n) => (n === 250 ? NATIVE : n === 251 ? 'Sello de recibido enero 2026' : ''), events);
+      const mock = installPdfMock(pages, undefined, events);
+      const spy = canvasSpy();
+      const result = await service.classifyPdfPages(pdfFile().buffer);
+      expect(result.page_count).toBe(500);
+      expect(result.pages).toHaveLength(500);
+      expect(result.pages.filter((p) => p.mode === 'image')).toHaveLength(498);
+      expect(result.pages[249]).toMatchObject({ page_number: 250, mode: 'text', text_chars: NATIVE.trim().length });
+      expect(result.pages[250]).toMatchObject({ page_number: 251, mode: 'text+image', text: 'Sello de recibido enero 2026' });
+      expect(spy).not.toHaveBeenCalled();
+      expect(pages.some((p) => p.render.mock.calls.length > 0)).toBe(false);
+      expect(events.filter((e) => e.startsWith('render-'))).toEqual([]);
+      expect(mock.document.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('classifyPdfPages and renderPdfPages reuse an opened document; render on demand draws only the asked page', async () => {
+      const pages = pagesOf(40, (n) => (n === 7 ? NATIVE : ''));
+      const mock = installPdfMock(pages);
+      const pdf = await service.openPdf(pdfFile().buffer);
+      const classified = await service.classifyPdfPages(pdf, { pageRange: { from: 1, to: 10 } });
+      expect(classified.pages).toHaveLength(10);
+      const rendered = await service.renderPdfPages(pdf, { pageRange: { from: 7, to: 7 } });
+      expect(rendered.page_count).toBe(40);
+      expect(rendered.pages).toHaveLength(1);
+      expect(rendered.pages[0]).toMatchObject({ page_number: 7, mime_type: 'image/jpeg', text: NATIVE });
+      expect(rendered.pages[0].data_uri).toMatch(/^data:image\/jpeg;base64,/);
+      expect(pages.filter((p) => p.render.mock.calls.length).map((p) => pages.indexOf(p) + 1)).toEqual([7]);
+      await expect(service.renderPdfPages(pdf, { pageRange: { from: 1, to: 11 } })).rejects.toMatchObject({
+        errorCode: 'AI_INGEST_TOO_MANY_PAGES',
+      });
+      expect(mock.getDocument).toHaveBeenCalledTimes(1);
+      await pdf.close();
+      await pdf.close();
+      expect(mock.document.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('importMaxBytes: the importer ceiling (IMPORT_PDF_MAX_BYTES) lets a 40 MiB PDF through; the scanners keep 25 MiB', async () => {
+      const page = withTextItems(createPage(1, []), NATIVE);
+      installPdfMock([page]);
+      const big = Buffer.concat([Buffer.from('%PDF-1.7 '), Buffer.alloc(40 * 1024 * 1024)]);
+      const file = { ...pdfFile(), buffer: big, size: big.length };
+      // Scanner path: even asking for 100 MiB, the ceiling stays 25 MiB.
+      await expect(service.prepareForAi(file, { maxBytes: 100 * 1024 * 1024 })).rejects.toMatchObject({
+        errorCode: 'AI_INGEST_INVALID_FILE',
+        message: 'El archivo debe pesar como máximo 25 MiB.',
+      });
+      const result = await service.prepareForAi(file, { importMaxBytes: IMPORT_PDF_MAX_BYTES });
+      expect(result.pages).toHaveLength(1);
+      // Never above IMPORT_PDF_MAX_BYTES, whatever the caller asks.
+      const huge = Buffer.concat([Buffer.from('%PDF-1.7 '), Buffer.alloc(IMPORT_PDF_MAX_BYTES)]);
+      await expect(
+        service.prepareForAi({ ...file, buffer: huge, size: huge.length }, { importMaxBytes: 500 * 1024 * 1024 }),
+      ).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE', message: 'El archivo debe pesar como máximo 50 MiB.' });
+      await expect(service.openPdf(huge)).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
+      installPdfMock([page]);
+      await expect(service.openPdf(big)).resolves.toMatchObject({ page_count: 1 });
+    });
+
+    it('importMaxBytes is a PDF ceiling only: a photo keeps the ordinary image cap', async () => {
+      const png = createCanvas(4, 3).toBuffer('image/png');
+      const padded = Buffer.concat([png, Buffer.alloc(11 * 1024 * 1024)]);
+      await expect(
+        service.prepareForAi(
+          { buffer: padded, mimetype: 'image/png', size: padded.length, originalname: 'foto.png' },
+          { importMaxBytes: IMPORT_PDF_MAX_BYTES },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE', message: 'El archivo debe pesar como máximo 10 MiB.' });
+    });
+
+    it('openPdf refuses something that is not a PDF', async () => {
+      await expect(service.openPdf(Buffer.from('not a pdf'))).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
+      await expect(service.openPdf(Buffer.alloc(0))).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
+    });
+
+    it('prepareForAi without the new options is exactly as before (no page_range, same pages, same caps)', async () => {
+      const scanned = withTextItems(createPage(1, []), '');
+      const digital = withTextItems(createPage(2, []), NATIVE);
+      installPdfMock([scanned, digital]);
+      const result = await service.prepareForAi(pdfFile());
+      expect(Object.keys(result).sort()).toEqual(['page_count', 'pages', 'source', 'unreadable_pages']);
+      expect(result.pages.map((p) => [p.page_number, p.mode])).toEqual([[1, 'image'], [2, 'text']]);
+      // Scanner defaults keep rejecting what they rejected: 11 pages by default, 51 at most.
+      installPdfMock([createPage(1, [])], { numPages: 11 });
+      await expect(service.prepareForAi(pdfFile())).rejects.toMatchObject({
+        errorCode: 'AI_INGEST_TOO_MANY_PAGES',
+        message: 'El PDF excede el máximo de 10 páginas. Divide el archivo y súbelo por partes.',
+      });
+      installPdfMock([createPage(1, [])], { numPages: 51 });
+      await expect(service.prepareForAi(pdfFile(), { maxPages: 1000 })).rejects.toMatchObject({
+        errorCode: 'AI_INGEST_TOO_MANY_PAGES',
+        message: 'El PDF excede el máximo de 50 páginas.',
+      });
+    });
+
+    const withTextItems = (page: MockPage, text: string) => {
+      page.getTextContent.mockResolvedValue({ items: [{ str: text }] });
+      return page;
+    };
   });
 });
