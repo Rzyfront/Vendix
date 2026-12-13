@@ -5,8 +5,8 @@ import { TaxFiscalType, TaxType } from './dto';
 import { Prisma } from '@prisma/client';
 
 /**
- * A3/A4/A5 (impuestos-venta): «Impuestos de venta» only holds IVA, INC and
- * ICA. Creating a withholding category, or changing one to that type, is
+ * A3/A4/A5 (impuestos-venta) + C3 (Parte C): «Impuestos de venta» only holds
+ * IVA and INC (ICA is hidden like the withholdings). Creating a withholding category, or changing one to that type, is
  * rejected with a clear Spanish error (the same one Vex and the fiscal wizard
  * get, since both go through these services). Legacy withholding rows stay in
  * the database but are no longer listed nor counted.
@@ -19,24 +19,35 @@ const WITHHOLDING_TYPES = [
 const SALES_ONLY = {
   OR: [
     { tax_type: null },
-    { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+    { tax_type: { notIn: ['withholding', 'reteiva', 'reteica', 'ica'] } },
   ],
 };
 const LEGACY_NAME_CONFLICT =
-  'Ya existe una retención antigua con ese nombre. Usa otro nombre para el impuesto de venta.';
+  'Ya existe una retención o un ICA antiguo con ese nombre. Usa otro nombre para el impuesto de venta.';
 const NAME_CONFLICT =
   'Ya existe una categoría con ese nombre. Usa otro nombre para el impuesto de venta.';
 const MESSAGE =
   'Las retenciones no se crean como impuesto de venta. Las retenciones se configuran en Contabilidad → Retenciones y declaraciones.';
 
 const LEGACY_FROZEN =
-  'Esta retención antigua no se puede editar como impuesto de venta. Conviértela a IVA, INC o ICA indicando la tarifa, o configura las retenciones en Contabilidad → Retenciones y declaraciones.';
+  'Esta retención antigua no se puede editar como impuesto de venta. Conviértela a IVA o INC indicando la tarifa, o configura las retenciones en Contabilidad → Retenciones y declaraciones.';
 
 function expectLegacyFrozen(error: any) {
   expect(error.status).toBe(400);
   const body = JSON.stringify(error.getResponse());
   expect(body).toContain('TAX_WITHHOLDING_NOT_SALES_TAX_001');
   expect(body).toContain(LEGACY_FROZEN);
+}
+
+const ICA_MESSAGE =
+  'El ICA no se cobra en el precio: lo paga el negocio. Consulta tu tarifa en Retenciones y declaraciones → Tarifas ICA.';
+
+// C3 (Parte C): ICA is rejected with its own code.
+function expectIcaRejected(error: any) {
+  expect(error.status).toBe(400);
+  const body = JSON.stringify(error.getResponse());
+  expect(body).toContain('TAX_ICA_NOT_SALES_TAX_001');
+  expect(body).toContain(ICA_MESSAGE);
 }
 
 function expectRejected(error: any) {
@@ -81,6 +92,35 @@ describe('TaxesService (tienda) — retenciones no son impuestos de venta', () =
     expect(prisma.tax_categories.create).not.toHaveBeenCalled();
     expect(prisma.tax_categories.update).not.toHaveBeenCalled();
     expect(prisma.tax_rates.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('C3: create con tax_type=ica ⇒ 400 TAX_ICA_NOT_SALES_TAX_001 y no escribe', async () => {
+    const error = await service
+      .create({ name: 'ICA X', type: TaxType.PERCENTAGE, tax_type: TaxFiscalType.ICA, rate: 1 } as any, {})
+      .catch((e) => e);
+    expectIcaRejected(error);
+    expect(prisma.tax_categories.create).not.toHaveBeenCalled();
+  });
+
+  it('C3: update de un IVA a ica ⇒ 400 y no escribe', async () => {
+    prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'iva', tax_rates: [] });
+    const error = await service.update(7, { tax_type: TaxFiscalType.ICA } as any, {}).catch((e) => e);
+    expectIcaRejected(error);
+    expect(prisma.tax_categories.update).not.toHaveBeenCalled();
+  });
+
+  it('C3: la conversión de una retención legada a ica ⇒ 400 (ya no es destino válido)', async () => {
+    prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'withholding', tax_rates: [] });
+    const error = await service
+      .update(7, { tax_type: TaxFiscalType.ICA, rate: 1 } as any, {})
+      .catch((e) => e);
+    expect(error.status).toBe(400);
+    expect(prisma.tax_categories.update).not.toHaveBeenCalled();
+  });
+
+  it('C3: el listado y los KPIs excluyen ica', async () => {
+    await service.findAll({ page: 1, limit: 10 } as any);
+    expect(JSON.stringify(prisma.tax_categories.findMany.mock.calls[0][0].where)).toContain('"ica"');
   });
 
   it('create con IVA sigue funcionando', async () => {
@@ -239,6 +279,30 @@ describe('OrgTaxesService — retenciones no son impuestos de venta', () => {
     const error = await service.update(7, { tax_type } as any, {}).catch((e) => e);
     expectRejected(error);
     expect(base.tax_categories.update).not.toHaveBeenCalled();
+  });
+
+  it('C3: create con tax_type=ica ⇒ 400 TAX_ICA_NOT_SALES_TAX_001 y no escribe', async () => {
+    const error = await service
+      .create({ name: 'ICA X', type: TaxType.PERCENTAGE, tax_type: TaxFiscalType.ICA, rate: 1 } as any, {})
+      .catch((e) => e);
+    expectIcaRejected(error);
+    expect(base.tax_categories.create).not.toHaveBeenCalled();
+  });
+
+  it('C3: update a ica ⇒ 400 y no escribe', async () => {
+    const error = await service.update(7, { tax_type: TaxFiscalType.ICA } as any, {}).catch((e) => e);
+    expectIcaRejected(error);
+    expect(base.tax_categories.update).not.toHaveBeenCalled();
+  });
+
+  it('C3: crear con el nombre de una categoría ica ARCHIVADA ⇒ 409, no la revive', async () => {
+    base.tax_categories.findFirst.mockResolvedValueOnce({ id: 50, tax_type: 'ica', archived_at: new Date() });
+    const error = await service
+      .create({ name: 'ICA Bogotá', type: TaxType.PERCENTAGE, tax_type: TaxFiscalType.IVA, rate: 19 } as any, {})
+      .catch((e) => e);
+    expect(error.status).toBe(409);
+    expect(base.tax_categories.update).not.toHaveBeenCalled();
+    expect(base.tax_categories.create).not.toHaveBeenCalled();
   });
 
   it('H3: update de una retención legada solo con nombre ⇒ 400 y no escribe', async () => {

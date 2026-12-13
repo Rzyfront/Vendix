@@ -3,7 +3,10 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { tryResolveTenantFiscalIdentity } from '@common/helpers/fiscal-identity.helper';
+import {
+  pickIdentityCiiu,
+  tryResolveTenantFiscalIdentity,
+} from '@common/helpers/fiscal-identity.helper';
 import { isSimpleRegime } from '../withholding-tax/withholding-classification.util';
 
 export type IcaStoreStatus =
@@ -130,8 +133,8 @@ export class IcaService {
     const ciiu_code: string | null =
       store.ciiu_code ||
       organization?.ciiu_code ||
-      identity.ciiu_code ||
-      settings?.ica?.ciiu_code ||
+      // C7d (Parte C): lectura única del par ciiu/ciiu_code + legado ica.ciiu_code.
+      pickIdentityCiiu(settings?.fiscal_data, settings?.ica?.ciiu_code) ||
       null;
 
     const base = {

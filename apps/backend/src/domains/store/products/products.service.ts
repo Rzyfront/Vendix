@@ -5119,8 +5119,16 @@ export class ProductsService {
             }
             // P1-4 — misma regla de combinación que el create, ANTES de tocar
             // las asignaciones (ids vacíos = limpiar, siempre válido).
+            // C3 (Parte C): las asignaciones actuales se leen ANTES del
+            // validador para que una ICA legada que el producto ya tenía no
+            // falle al editar (solo se rechazan las ICA nuevas; D6).
+            const previous = await prisma.product_tax_assignments.findMany({
+              where: { product_id: id },
+              select: { tax_category_id: true, is_inclusive: true },
+            });
             assertProductTaxComboValid(tax_categories, {
               storeId: existingProduct.store_id,
+              existingTaxCategoryIds: previous.map((a) => a.tax_category_id),
             });
             // F4 — resolver tax_type de las categorías para bloquear IVA en
             // comercios no responsables antes de escribir las asignaciones.
@@ -5132,10 +5140,6 @@ export class ProductsService {
                 tc,
               ]),
             );
-            const previous = await prisma.product_tax_assignments.findMany({
-              where: { product_id: id },
-              select: { tax_category_id: true, is_inclusive: true },
-            });
             const previousById = new Map<number, boolean>(
               previous.map(
                 (a): [number, boolean] => [a.tax_category_id, a.is_inclusive],

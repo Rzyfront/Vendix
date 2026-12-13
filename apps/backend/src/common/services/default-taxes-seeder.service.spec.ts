@@ -84,24 +84,28 @@ describe('DefaultTaxesSeederService (FQ5 · RQ5.9)', () => {
     expect(created).toEqual(['Impoconsumo 8%']);
   });
 
-  it('nunca crea «ICA Bogotá» en otra ciudad; usa la tarifa del municipio propio si existe', async () => {
+  // C3 (Parte C): ICA is not a sales tax, so it is never seeded.
+  it('C3: no siembra ICA con tarifa municipal propia (ni Medellín ni Bogotá)', async () => {
     setup({
       responsibilities: ['O-48'],
       municipality: '05001',
       icaRate: { municipality_name: 'Medellín', rate_per_mil: 7 },
     });
     await run();
-    expect(created).not.toContain('ICA Bogotá');
-    expect(created).toContain('ICA Medellín');
-    expect(prisma.ica_municipal_rates.findFirst.mock.calls[0][0].where).toMatchObject({
-      municipality_code: '05001',
-    });
+    expect(created).not.toContain('ICA Medellín');
+    expect(created.some((n) => n.startsWith('ICA'))).toBe(false);
+    expect(
+      prisma.tax_categories.create.mock.calls.some(
+        ([arg]: [{ data: { tax_type: string } }]) => arg.data.tax_type === 'ica',
+      ),
+    ).toBe(false);
   });
 
-  it('tienda de Bogotá (11001) recibe «ICA Bogotá»', async () => {
+  it('C3: tienda de Bogotá (11001) ya no recibe «ICA Bogotá»', async () => {
     setup({ responsibilities: ['O-48'], municipality: '11001' });
     await run();
-    expect(created).toContain('ICA Bogotá');
+    expect(created).not.toContain('ICA Bogotá');
+    expect(created).toEqual(['IVA 19%', 'IVA 5%', 'IVA 0%']);
   });
 
   it('sin municipio no crea ICA', async () => {
@@ -137,7 +141,7 @@ describe('DefaultTaxesSeederService (FQ5 · RQ5.9)', () => {
       const section = JSON.parse(values[2] as string);
       expect(section).toEqual({
         no_sales_taxes_confirmed_at: expect.any(String),
-        skipped: ['IVA 19%', 'IVA 5%', 'IVA 0%', 'Impoconsumo 8%', 'ICA'],
+        skipped: ['IVA 19%', 'IVA 5%', 'IVA 0%', 'Impoconsumo 8%'],
       });
       expect(Number.isNaN(Date.parse(section.no_sales_taxes_confirmed_at))).toBe(false);
     });
@@ -212,7 +216,7 @@ describe('DefaultTaxesSeederService (FQ5 · RQ5.9)', () => {
       );
       expect(created).not.toContain('Retención en la Fuente 2.5%');
       expect(types.some((t: string) => ['withholding', 'reteiva', 'reteica'].includes(t))).toBe(false);
-      expect(created).toEqual(['IVA 19%', 'IVA 5%', 'IVA 0%', 'Impoconsumo 8%', 'ICA Bogotá']);
+      expect(created).toEqual(['IVA 19%', 'IVA 5%', 'IVA 0%', 'Impoconsumo 8%']);
     });
 
     it('una tienda que solo tiene la retención legada cuenta como vacía: el conteo ignora los tipos de retención', async () => {
@@ -225,7 +229,7 @@ describe('DefaultTaxesSeederService (FQ5 · RQ5.9)', () => {
             {
               OR: [
                 { tax_type: null },
-                { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+                { tax_type: { notIn: ['withholding', 'reteiva', 'reteica', 'ica'] } },
               ],
             },
           ],
@@ -284,7 +288,7 @@ describe('DefaultTaxesSeederService (FQ5 · RQ5.9)', () => {
         {
           OR: [
             { tax_type: null },
-            { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+            { tax_type: { notIn: ['withholding', 'reteiva', 'reteica', 'ica'] } },
           ],
         },
       ]);

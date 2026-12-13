@@ -713,6 +713,8 @@ export class ProductsBulkEditService {
           .filter((c): c is ProductTaxComboCategory => !!c);
         const violation = findProductTaxComboViolation(nextCombo, {
           storeId: product.store_id,
+          // C3 (Parte C): una ICA legada que el producto ya tenía no es nueva.
+          existingTaxCategoryIds: current ? [...current.keys()] : [],
         });
         if (violation) {
           return {

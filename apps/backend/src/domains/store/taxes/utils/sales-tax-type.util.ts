@@ -20,27 +20,48 @@ export function isWithholdingTaxType(
 }
 
 /**
- * Rejects creating a category of a withholding type, or changing an existing
- * one to it. `currentTaxType` is the persisted type on update: keeping the
- * same type of a legacy row (a no-op) is not «changing to» it.
+ * C3 (Parte C): ICA is not charged in the price (the business pays it), so it
+ * is hidden from «Impuestos de venta» exactly like the legacy withholdings.
+ * Existing `ica` rows stay untouched in the database (no migration).
+ * `WITHHOLDING_TAX_TYPES` is NOT extended: the product combiner uses it to
+ * reject withholding assignments with its own message.
+ */
+export const NON_SALES_TAX_TYPES: string[] = [...WITHHOLDING_TAX_TYPES, 'ica'];
+
+/** Withholding or ICA: not a sales tax, hidden and not creatable. */
+export function isNonSalesTaxType(
+  taxType: string | null | undefined,
+): boolean {
+  return !!taxType && NON_SALES_TAX_TYPES.includes(taxType);
+}
+
+/**
+ * Rejects creating a category of a withholding/ICA type, or changing an
+ * existing one to it. `currentTaxType` is the persisted type on update:
+ * keeping the same type of a legacy row (a no-op) is not «changing to» it.
+ * ICA answers `TAX_ICA_NOT_SALES_TAX_001`; withholdings keep their own code.
  */
 export function assertSalesTaxType(
   taxType: string | null | undefined,
   currentTaxType?: string | null,
 ): void {
-  if (!isWithholdingTaxType(taxType)) return;
+  if (!isNonSalesTaxType(taxType)) return;
   if (currentTaxType !== undefined && currentTaxType === taxType) return;
-  throw new VendixHttpException(ErrorCodes.TAX_WITHHOLDING_NOT_SALES_TAX_001);
+  throw new VendixHttpException(
+    taxType === 'ica'
+      ? ErrorCodes.TAX_ICA_NOT_SALES_TAX_001
+      : ErrorCodes.TAX_WITHHOLDING_NOT_SALES_TAX_001,
+  );
 }
 
 /** Message for a PATCH on a legacy withholding category that is not a conversion. */
 export const LEGACY_WITHHOLDING_FROZEN_MESSAGE =
-  'Esta retención antigua no se puede editar como impuesto de venta. Conviértela a IVA, INC o ICA indicando la tarifa, o configura las retenciones en Contabilidad → Retenciones y declaraciones.';
+  'Esta retención antigua no se puede editar como impuesto de venta. Conviértela a IVA o INC indicando la tarifa, o configura las retenciones en Contabilidad → Retenciones y declaraciones.';
 
 /**
  * H3: a legacy withholding category (hidden, kept untouched in the DB) is
  * frozen for `update`. The only accepted PATCH is an explicit conversion to a
- * sales type (iva/inc/ica) that carries its `rate`, so the old withholding
+ * sales type (iva/inc) that carries its `rate`, so the old withholding
  * percentage is never kept under a sales type. Archive/restore are separate
  * endpoints and stay allowed. Shared by the store and organization services
  * (Vex `update_tax_category` goes through the store one).
@@ -50,8 +71,8 @@ export function assertLegacyWithholdingUpdate(
   dto: { tax_type?: string | null; rate?: number | null },
 ): void {
   if (!isWithholdingTaxType(currentTaxType)) return;
-  const convertsToSalesTax =
-    !!dto.tax_type && !isWithholdingTaxType(dto.tax_type);
+  // C3: ICA is no longer a valid conversion target (it is not a sales tax).
+  const convertsToSalesTax = !!dto.tax_type && !isNonSalesTaxType(dto.tax_type);
   const hasRate = dto.rate !== undefined && dto.rate !== null;
   if (convertsToSalesTax && hasRate) return;
   throw new VendixHttpException(
@@ -61,13 +82,14 @@ export function assertLegacyWithholdingUpdate(
 }
 
 /**
- * Withholding values of the Prisma enum, typed without a cast. Mirrors
- * `WITHHOLDING_TAX_TYPES` (product-tax-combination.util), which is `string[]`.
+ * Withholding + ICA values of the Prisma enum, typed without a cast. Mirrors
+ * `NON_SALES_TAX_TYPES` (product-tax-combination.util), which is `string[]`.
  */
-const WITHHOLDING_TAX_TYPE_ENUMS: tax_type_enum[] = [
+const NON_SALES_TAX_TYPE_ENUMS: tax_type_enum[] = [
   'withholding',
   'reteiva',
   'reteica',
+  'ica',
 ];
 
 /**
@@ -77,7 +99,7 @@ const WITHHOLDING_TAX_TYPE_ENUMS: tax_type_enum[] = [
  * organization taxes services.
  */
 export const LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE =
-  'Ya existe una retención antigua con ese nombre. Usa otro nombre para el impuesto de venta.';
+  'Ya existe una retención o un ICA antiguo con ese nombre. Usa otro nombre para el impuesto de venta.';
 
 /**
  * Name clash with a sales tax category of the same scope (unique index on the
@@ -88,7 +110,7 @@ export const SALES_TAX_NAME_CONFLICT_MESSAGE =
   'Ya existe una categoría con ese nombre. Usa otro nombre para el impuesto de venta.';
 
 /**
- * Prisma filter that keeps sales taxes only. Untyped rows mean IVA, and SQL
+ * Prisma filter that keeps sales taxes only (no withholdings, no ICA). Untyped rows mean IVA, and SQL
  * `NOT IN` drops NULLs, so they are kept explicitly.
  */
 export function salesTaxTypeWhere(): {
@@ -97,7 +119,7 @@ export function salesTaxTypeWhere(): {
   return {
     OR: [
       { tax_type: null },
-      { tax_type: { notIn: WITHHOLDING_TAX_TYPE_ENUMS } },
+      { tax_type: { notIn: NON_SALES_TAX_TYPE_ENUMS } },
     ],
   };
 }

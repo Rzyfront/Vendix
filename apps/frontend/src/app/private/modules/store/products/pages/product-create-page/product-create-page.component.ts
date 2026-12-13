@@ -1911,6 +1911,37 @@ export class ProductCreatePageComponent {
       .filter((c): c is TaxCategory => !!c);
   });
 
+  /**
+   * C3 (Parte C): `legacyTaxCategories` guarda nombre y tipo de las categorías
+   * asignadas al producto (para rotular las que el listado ya no ofrece, p. ej. ICA).
+   * `taxCategoriesLoaded` evita pintarlas como «ya no se ofrece» antes de que
+   * llegue el listado.
+   */
+  private readonly legacyTaxCategories = signal<
+    Record<number, { name?: string; tax_type?: string | null }>
+  >({});
+  private readonly taxCategoriesLoaded = signal(false);
+
+  /**
+   * C3: categorías asignadas que el backend ya no lista (ICA y retenciones
+   * legadas). Se conservan en el payload hasta que la persona las quite; el
+   * precio no se recalcula por mostrarlas.
+   */
+  readonly hiddenTaxAssignments = computed<{ id: number; label: string }[]>(() => {
+    if (!this.taxCategoriesLoaded()) return [];
+    const listed = new Set(this.taxCategoriesSig().map((c) => c.id));
+    const meta = this.legacyTaxCategories();
+    return (this.selectedTaxCategoryIds() || [])
+      .filter((id) => !listed.has(id))
+      .map((id) => {
+        const info = meta[id];
+        const type = (info?.tax_type ?? '').toLowerCase();
+        const base =
+          type === 'ica' ? 'ICA' : info?.name?.trim() || 'Impuesto';
+        return { id, label: `${base} (ya no se ofrece)` };
+      });
+  });
+
   isTaxInclusive(taxId: number): boolean {
     return resolveTaxInclusive(taxId, this.taxInclusiveMap(), this.allTaxCategories);
   }
@@ -3553,6 +3584,21 @@ export class ProductCreatePageComponent {
       .map((ta: any) => ta.tax_category_id)
       .filter((id) => id !== undefined);
 
+    // C3: nombre/tipo de lo asignado, para rotular lo que el listado ya no ofrece.
+    this.legacyTaxCategories.set(
+      Object.fromEntries(
+        (product.product_tax_assignments || [])
+          .filter((ta: any) => ta.tax_category_id !== undefined)
+          .map((ta: any) => [
+            ta.tax_category_id,
+            {
+              name: ta.tax_categories?.name,
+              tax_type: ta.tax_categories?.tax_type,
+            },
+          ]),
+      ),
+    );
+
     this.loadedSlugNormalized = product.slug
       ? ProductUtils.generateSlug(product.slug)
       : '';
@@ -3854,6 +3900,7 @@ export class ProductCreatePageComponent {
         // deriva las opciones (con candado en IVA si el comercio no es
         // responsable). Ver declaración de `taxCategoryOptions`.
         this.taxCategoriesSig.set(taxCategories);
+        this.taxCategoriesLoaded.set(true);
         // F-024: solo rellena entradas ausentes; la asignación ya hidratada
         // nunca se sobrescribe con el default del catálogo.
         const map = { ...this.taxInclusiveMap() };
