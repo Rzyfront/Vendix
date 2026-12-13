@@ -69,6 +69,17 @@ describe('CsvStreamExtractor (u1-04, §12.2 «una página»)', () => {
     ]);
   });
 
+  it('D19: a `;` export with as many decimal-comma columns as separators keeps its columns', async () => {
+    const text = 'SKU;Costo;Precio\nA1;1.234,50;2.000,75\nA2;980,10;1.500,00\nA3;12,00;20,50\n';
+    const chunks = await collect(new CsvStreamExtractor().extract(input(Buffer.from(text)), ctx));
+    expect(rowsOf(chunks)).toEqual([
+      ['SKU', 'Costo', 'Precio'],
+      ['A1', '1.234,50', '2.000,75'],
+      ['A2', '980,10', '1.500,00'],
+      ['A3', '12,00', '20,50'],
+    ]);
+  });
+
   it('detects Windows-1252, UTF-8 with BOM and UTF-16 exports', async () => {
     const latin1 = Buffer.from('código,descripción\nA1,Camión\n', 'latin1');
     const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('código,descripción\nA1,Camión\n')]);

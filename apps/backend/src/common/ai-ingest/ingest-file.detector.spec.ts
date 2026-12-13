@@ -206,4 +206,41 @@ describe('detectImportDelimiter', () => {
     expect(detectImportDelimiter('a;b\n"x,y";z\n"p,q";r\n')).toBe(';');
     expect(detectImportDelimiter('una sola línea, con coma')).toBeNull();
   });
+
+  it('D19: `;` with decimal commas (Spanish-locale Excel export) is `;`, not `,`', () => {
+    const rows = (header: string, row: (i: number) => string) =>
+      [header, ...Array.from({ length: 5 }, (_, i) => row(i + 1))].join('\n') + '\n';
+    // One `;` per line and one decimal comma per data row.
+    expect(
+      detectImportDelimiter(rows('Referencia;Precio', (i) => `REF-${i};1.234,5${i}`)),
+    ).toBe(';');
+    // Two `;` and two decimal commas per data row.
+    expect(
+      detectImportDelimiter(
+        rows('SKU;Costo;Precio', (i) => `A${i};1.234,50;2.000,7${i}`),
+      ),
+    ).toBe(';');
+    expect(
+      detectImportDelimiter(
+        rows('SKU;Nombre;Costo;Precio', (i) => `A${i};Camisa;1.234,50;2.000,7${i}`),
+      ),
+    ).toBe(';');
+    // Every column numeric, with and without a header row.
+    expect(
+      detectImportDelimiter(rows('Costo;Precio;Saldo', (i) => `${i},5;2,25;3,7${i}`)),
+    ).toBe(';');
+    expect(
+      detectImportDelimiter(
+        Array.from({ length: 5 }, (_, i) => `${i},5;2,25;3,7${i}`).join('\n'),
+      ),
+    ).toBe(';');
+  });
+
+  it('keeps `,` for comma CSVs, including numeric ones and text with a stray `;`', () => {
+    expect(detectImportDelimiter('a,b,c\n1,2,3\n4,5,6\n')).toBe(',');
+    expect(
+      detectImportDelimiter('sku,nombre\nA1,Camisa; talla M\nA2,Pantalón\nA3,Gorra\n'),
+    ).toBe(',');
+    expect(detectImportDelimiter('a\tb\n1,5\t2\n3,5\t4\n')).toBe('\t');
+  });
 });

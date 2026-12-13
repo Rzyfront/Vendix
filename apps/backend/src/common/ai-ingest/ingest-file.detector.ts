@@ -199,12 +199,30 @@ function countOutsideQuotes(line: string, delimiter: string): number {
   return count;
 }
 
+/** Whether `a` is a better delimiter than `b` (see `detectImportDelimiter`). */
+function beatsDelimiter(
+  a: { delimiter: ImportCsvDelimiter; columns: number; hits: number },
+  b: { delimiter: ImportCsvDelimiter; columns: number; hits: number },
+  commasAreDecimals: boolean,
+): boolean {
+  if (a.hits !== b.hits) return a.hits > b.hits;
+  if (commasAreDecimals) {
+    if (a.delimiter === ';' && b.delimiter === ',') return true;
+    if (a.delimiter === ',' && b.delimiter === ';') return false;
+  }
+  return a.columns > b.columns;
+}
+
 /**
  * The delimiter of a delimited text, or `null` for free text. A delimiter
- * qualifies when it appears in at least 80 % of the first 20 non-empty lines
- * with the SAME count (the most frequent one); the one with the most columns
- * wins, ties broken by the order `,` `;` tab `|`. It needs at least two
- * non-empty lines: one line with a comma is prose, not a table.
+ * qualifies when its most frequent per-line count (the mode) appears in at
+ * least 80 % of the first 20 non-empty lines, or 60 % when the mode is two or
+ * more and repeats in three or more lines. Among the qualified ones the most
+ * CONSISTENT wins (more lines with the mode), like `SheetParserService`; then
+ * `;` beats `,` when every comma sits between digits (a Spanish-locale export
+ * with decimal commas, D19); then the one with more columns; then the order
+ * `,` `;` tab `|`. It needs at least two non-empty lines: one line with a
+ * comma is prose, not a table.
  */
 export function detectImportDelimiter(sample: string): ImportCsvDelimiter | null {
   const lines = sample
@@ -216,7 +234,11 @@ export function detectImportDelimiter(sample: string): ImportCsvDelimiter | null
   if (lines.length > 2 && sample.length >= IMPORT_DETECT_SAMPLE_BYTES) lines.pop();
   const probe = lines.slice(0, 20);
   if (probe.length < 2) return null;
-  let best: { delimiter: ImportCsvDelimiter; columns: number } | null = null;
+  const commasAreDecimals = probe.every((line) =>
+    /^(?:[^,]|(?<=\d),(?=\d))*$/.test(line),
+  );
+  let best: { delimiter: ImportCsvDelimiter; columns: number; hits: number } | null =
+    null;
   for (const delimiter of IMPORT_CSV_DELIMITERS) {
     const freq = new Map<number, number>();
     for (const line of probe) {
@@ -233,7 +255,8 @@ export function detectImportDelimiter(sample: string): ImportCsvDelimiter | null
     }
     const threshold = mode >= 2 && modeHits >= 3 ? 0.6 : 0.8;
     if (mode === 0 || modeHits / probe.length < threshold) continue;
-    if (!best || mode > best.columns) best = { delimiter, columns: mode };
+    const candidate = { delimiter, columns: mode, hits: modeHits };
+    if (!best || beatsDelimiter(candidate, best, commasAreDecimals)) best = candidate;
   }
   return best?.delimiter ?? null;
 }
