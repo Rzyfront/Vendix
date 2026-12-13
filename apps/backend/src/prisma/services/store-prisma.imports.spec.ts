@@ -126,7 +126,7 @@ const readMigration = (name: string) =>
     path.resolve(__dirname, `../../../prisma/migrations/${name}/migration.sql`),
     'utf8',
   );
-const TABLES_MIGRATION_SQL = readMigration('20270303090000_import_gateway_tables');
+const TABLES_MIGRATION_SQL = readMigration('20270313150000_import_gateway_tables');
 const ENUM_MIGRATION_SQL = readMigration('20270314090000_import_notification_types');
 
 /** `pg` no entiende `?schema=public` del DATABASE_URL de Prisma. */
@@ -137,16 +137,17 @@ function pgConnectionString(url: string): string {
 }
 
 /**
- * Asignación del «#N» de §4.6: candado por tienda + max + 1, en la misma
- * transacción que crea el run. `UNIQUE (store_id, number)` es la red.
+ * Asignación del «#N» de §4.6: candado por tienda en una sentencia PREVIA y
+ * luego max + 1, en la misma transacción que crea el run. El candado no puede
+ * ir en un CTE de la misma sentencia: en READ COMMITTED la foto de datos se
+ * toma antes de esperar el candado y dos altas concurrentes leerían el mismo
+ * MAX. `UNIQUE (store_id, number)` es la red.
  */
+const LOCK_RUN_NUMBER_SQL = `SELECT pg_advisory_xact_lock(hashtext('import-run-number:' || ($1::int)::text))`;
 const ALLOCATE_RUN_SQL = `
-  WITH lock AS (
-    SELECT pg_advisory_xact_lock(hashtext('import-run-number:' || ($1::int)::text))
-  )
   INSERT INTO import_runs (store_id, organization_id, user_id, number)
   SELECT $1::int, $2::int, $3::int, COALESCE(MAX(r.number), 0) + 1
-  FROM lock LEFT JOIN import_runs r ON r.store_id = $1::int
+  FROM import_runs r WHERE r.store_id = $1::int
   RETURNING id, public_id, number`;
 
 describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
@@ -178,6 +179,7 @@ describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
   }
 
   async function newRun(store: { id: number; org: number }) {
+    await db.query(LOCK_RUN_NUMBER_SQL, [store.id]);
     return one<{ id: number; public_id: string; number: number }>(
       ALLOCATE_RUN_SQL,
       [store.id, store.org, userId],
@@ -241,10 +243,12 @@ describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
     });
     db = await pool.connect();
 
-    // Idempotencia: la base ya trae las migraciones (migrate deploy); se
-    // vuelven a aplicar tal cual y no deben fallar.
-    await db.query(`BEGIN; ${TABLES_MIGRATION_SQL}; COMMIT;`);
-    await db.query(ENUM_MIGRATION_SQL);
+    // Idempotencia: se aplican DOS veces seguidas dentro del spec (así ocurre
+    // aunque la base no las trajera de `migrate deploy`); ninguna falla.
+    for (let pass = 0; pass < 2; pass++) {
+      await db.query(`BEGIN; ${TABLES_MIGRATION_SQL}; COMMIT;`);
+      await db.query(ENUM_MIGRATION_SQL);
+    }
 
     await db.query('BEGIN');
     for (const [store, label] of [
@@ -457,17 +461,30 @@ describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
     await expect(newItem(a.run.id, a.table.id, storeA, 'posted', null)).resolves.toBeDefined();
   });
 
-  it('row_ref y group_key de 120 caracteres entran y de 121 fallan', async () => {
+  it('row_ref y group_key de 120 caracteres entran y de 121 fallan, cada columna por separado', async () => {
     const a = await scaffold(storeA);
-    const insert = (ref: string, row: number) =>
+    const short = 'k';
+    const staging = (rowRef: string, groupKey: string, row: number) =>
       sqlState(
         `INSERT INTO import_staging_rows
            (run_id, store_id, organization_id, table_id, row_ref, group_key, row_number, action, status)
-         VALUES ($1, $2, $3, $4, $5, $5, $6, 'create', 'valid')`,
-        [a.run.id, storeA.id, storeA.org, a.table.id, ref, row],
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'create', 'valid')`,
+        [a.run.id, storeA.id, storeA.org, a.table.id, rowRef, groupKey, row],
       );
-    expect(await insert('r'.repeat(120), 1)).toBeNull();
-    expect(await insert('r'.repeat(121), 2)).toBe('22001');
+    expect(await staging('r'.repeat(120), 'g'.repeat(120), 1)).toBeNull();
+    expect(await staging('r'.repeat(121), short, 2)).toBe('22001');
+    expect(await staging(short, 'g'.repeat(121), 3)).toBe('22001');
+
+    const item = (rowRef: string, groupKey: string, entityId: number) =>
+      sqlState(
+        `INSERT INTO import_run_items
+           (run_id, store_id, organization_id, table_id, entity, entity_id, action, row_ref, group_key)
+         VALUES ($1, $2, $3, $4, 'products', $5, 'created', $6, $7)`,
+        [a.run.id, storeA.id, storeA.org, a.table.id, entityId, rowRef, groupKey],
+      );
+    expect(await item('r'.repeat(120), 'g'.repeat(120), 9001)).toBeNull();
+    expect(await item('r'.repeat(121), short, 9002)).toBe('22001');
+    expect(await item(short, 'g'.repeat(121), 9003)).toBe('22001');
   });
 
   it('insertar dos veces la fila (table_id, 7) o la tabla (run_id, source_id, Hoja1) viola su único', async () => {
