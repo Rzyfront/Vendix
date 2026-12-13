@@ -139,8 +139,8 @@
 --   take the lock: if a long reader holds it, the migration fails with P3009
 --   and rolls back cleanly (no partial change). Before the deploy run
 --   SELECT count(*) FROM accounting_account_mappings; on prod (read-only;
---   count pending, see above); above ~100k rows deploy off-peak. Deploy
---   off-peak in any case.
+--   11881 rows in the 2026-12-13 copy, see above); above ~100k rows deploy
+--   off-peak. Deploy off-peak in any case.
 --   P3009 procedure: check `npx prisma migrate status` and the backend logs;
 --   find the blocker; confirm nothing was applied (_prisma_migrations
 --   applied_steps_count = 0: the transaction rolled back), then
