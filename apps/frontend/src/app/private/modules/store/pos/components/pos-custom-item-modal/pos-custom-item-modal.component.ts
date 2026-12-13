@@ -240,7 +240,7 @@ export class PosCustomItemModalComponent {
     if (taxes.length > 1) {
       return (
         'Una línea del POS declara un solo impuesto. Si necesitas IVA + INC en ' +
-        'el mismo renglón, crea en Ajustes → Impuestos una categoría que agrupe ' +
+        'el mismo renglón, crea en Finanzas → Impuestos de venta una categoría que agrupe ' +
         'ambas tarifas y selecciónala aquí.'
       );
     }

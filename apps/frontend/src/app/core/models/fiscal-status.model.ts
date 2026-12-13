@@ -80,7 +80,7 @@ export const FISCAL_STEP_LABELS: Record<FiscalWizardStepId, string> = {
   dian_config: 'DIAN',
   puc: 'PUC',
   accounting_period: 'Periodo fiscal',
-  default_taxes: 'Impuestos',
+  default_taxes: 'Impuestos de venta',
   accounting_mappings: 'Mapeos',
   initial_inventory: 'Inventario',
   payroll_config: 'Nómina',

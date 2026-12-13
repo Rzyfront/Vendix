@@ -1,7 +1,7 @@
 import { Routes } from '@angular/router';
 
 /**
- * Store-admin Impuestos (tax_categories) routes.
+ * Store-admin Impuestos de venta (tax_categories) routes.
  *
  * El montaje bajo `/admin/taxes` en `routes/private/store_admin.routes.ts`
  * lo hace otro agente; este archivo solo declara las rutas del módulo.

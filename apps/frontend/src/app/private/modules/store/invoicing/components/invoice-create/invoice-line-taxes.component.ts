@@ -239,8 +239,8 @@ const AIU_OUT_OF_BASE_NOTICE: Readonly<Record<AiuBucket, string>> = {
 
           @if (catalogEmpty()) {
             <p class="p-3 text-xs text-[var(--color-text-secondary)]">
-              La tienda no tiene impuestos configurados. Créalos en Ajustes →
-              Impuestos; una factura sin impuesto es válida sólo si la operación
+              La tienda no tiene impuestos configurados. Créalos en Finanzas →
+              Impuestos de venta; una factura sin impuesto es válida sólo si la operación
               realmente es excluida o exenta.
             </p>
           } @else if (visibleTaxes().length === 0) {

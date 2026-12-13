@@ -198,7 +198,7 @@ describe('panelUiGuard', () => {
   it('Finanzas (tienda bajo ORGANIZATION, temporal F3b): bloquea la URL de una etapa fiscal sin completar, también al owner', async () => {
     authFacade.isOwner.and.returnValue(true);
     const detail =
-      'Esta sección aparece cuando completes la etapa «Impuestos» de la configuración fiscal.';
+      'Esta sección aparece cuando completes la etapa «Impuestos de venta» de la configuración fiscal.';
     menuFilter.fiscalStageBlockForUrl.and.returnValue({
       visible: false,
       blockedBy: 'fiscal_area',

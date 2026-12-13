@@ -1,6 +1,6 @@
 import { InjectionToken } from '@angular/core';
 
-/** Which tax-categories API the shared Impuestos screen talks to. */
+/** Which tax-categories API the shared Impuestos de venta screen talks to. */
 export interface TaxesApiConfig {
   /** Path under `environment.apiUrl`. */
   basePath: string;
