@@ -55,7 +55,18 @@ function isLabelText(text: string): boolean {
   );
 }
 
-/** A row of labels: at least `minCells` cells, ≥ 70 % of them labels. */
+/** A year written alone («2024»): a column label of pivot and comparative reports. */
+function isYearText(text: string): boolean {
+  if (!/^\d{4}$/.test(text)) return false;
+  const year = Number(text);
+  return year >= 1900 && year <= 2100;
+}
+
+/**
+ * A row of labels: at least `minCells` cells, ≥ 70 % of them labels. Years
+ * («Producto | 2024 | 2025») count as labels when the row has a real label
+ * and every other cell is a different year.
+ */
 export function isHeaderLike(
   cells: readonly string[],
   minCells: number,
@@ -63,7 +74,11 @@ export function isHeaderLike(
   const filled = cells.filter((c) => c !== '');
   if (filled.length < Math.max(1, minCells)) return false;
   const labels = filled.filter(isLabelText).length;
-  return labels / filled.length >= 0.7;
+  if (labels / filled.length >= 0.7) return true;
+  const rest = filled.filter((c) => !isLabelText(c));
+  return (
+    labels > 0 && rest.every(isYearText) && new Set(rest).size === rest.length
+  );
 }
 
 /** Comparable key of a row (to spot a repeated header). */
@@ -163,15 +178,22 @@ export function buildHeaderNames(
 }
 
 const TOTAL_LABEL =
-  /^((gran|sub) ?)?totale?s?( generale?s?| a pagar| del? .+| (por|para) .+)?$|^sumas?( iguales)?$/;
+  /^((gran|sub) ?)?totale?s?( generale?s?| a pagar)?$|^sumas?( iguales)?$/;
+/** «Total de la bodega», «Total por cliente»: a total only with ≥ 2 figures. */
+const QUALIFIED_TOTAL_LABEL = /^((gran|sub) ?)?totale?s? (del?|por|para) .+$/;
+/** «Total registros: 5», «Total: $ 1.234.000» alone in its row. */
+const TOTAL_WITH_VALUE =
+  /^((gran|sub) ?)?totale?s?\b[^:]{0,40}:\s*[-+$\d.,\s]*\d[\d.,\s]*$/i;
 
 /**
  * A totals row: one label cell («Total», «Subtotal», «Gran total», «Total
- * general», «Sumas iguales», «Total de la bodega»…) and every other filled
- * cell a figure, at least one.
+ * general», «Sumas iguales»…) and every other filled cell a figure, at least
+ * one. A qualified label («Total de la bodega») needs two figures, so a
+ * product named «Total de limpieza» with its price stays a data row. A lone
+ * «Total registros: 5» cell is a total too.
  */
 export function isTotalLine(cells: readonly string[]): boolean {
-  let label = false;
+  let label: string | null = null;
   let figures = 0;
   for (const cell of cells) {
     if (cell === '') continue;
@@ -179,10 +201,14 @@ export function isTotalLine(cells: readonly string[]): boolean {
       figures++;
       continue;
     }
-    if (label || !TOTAL_LABEL.test(normalizeLabel(cell))) return false;
-    label = true;
+    if (label !== null) return false;
+    label = cell;
   }
-  return label && figures > 0;
+  if (label === null) return false;
+  if (figures === 0) return TOTAL_WITH_VALUE.test(label);
+  const key = normalizeLabel(label);
+  if (TOTAL_LABEL.test(key)) return true;
+  return figures >= 2 && QUALIFIED_TOTAL_LABEL.test(key);
 }
 
 /**

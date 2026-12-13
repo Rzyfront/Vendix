@@ -4,6 +4,8 @@
  * `source` is the value as the extractor gave it: a native number (JSON) is
  * handed to `parseMoneyCell` as a number, the same call the writer makes,
  * so `0.125` stays 0.125 instead of being re-read as «0.125» (thousands).
+ * A figure rendered by SheetJS in en-US (column `decimal_separator: '.'`)
+ * is turned into its number first and takes the same path.
  */
 import type { NormalizedCell, NormalizedColumn } from './normalize.types';
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
@@ -14,6 +16,7 @@ import {
   parseNumberCell,
   parsePhoneCell,
   parseQuantityCell,
+  parseRenderedNumber,
   isEmailText,
 } from './value-parsers';
 
@@ -23,10 +26,14 @@ export function readCell(
   source?: unknown,
 ): NormalizedCell {
   if (text === '') return { raw: '', value: null };
+  const rendered =
+    column.decimal_separator === '.' ? parseRenderedNumber(text) : null;
   const native =
     typeof source === 'number' && Number.isFinite(source)
       ? parseMoneyCell(source)
-      : null;
+      : rendered !== null
+        ? parseMoneyCell(rendered)
+        : null;
 
   switch (column.semantic) {
     case 'money':

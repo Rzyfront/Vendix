@@ -303,6 +303,42 @@ export function nameWords(value: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Dictionary words that are also common catalog nouns or colors («Camiseta
+ * Blanca», «Jugo de Mora», «Bombillo Luz LED»): alone in a longer value they
+ * do not make it a person's name (they still do next to another name word).
+ */
+export const CATALOG_NAME_WORDS: ReadonlySet<string> = new Set([
+  'angel',
+  'blanca',
+  'blanco',
+  'cano',
+  'castillo',
+  'cruz',
+  'esperanza',
+  'franco',
+  'leon',
+  'luz',
+  'margarita',
+  'mora',
+  'moreno',
+  'pardo',
+  'parra',
+  'pena',
+  'ramos',
+  'reyes',
+  'rios',
+  'rojas',
+  'rosa',
+  'rubio',
+  'santos',
+  'sierra',
+  'stella',
+  'torres',
+  'vega',
+  'villa',
+]);
+
 export function isDictionaryName(word: string): boolean {
   return PERSON_GIVEN_NAMES.has(word) || PERSON_SURNAMES.has(word);
 }

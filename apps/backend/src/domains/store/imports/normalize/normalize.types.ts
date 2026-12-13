@@ -64,6 +64,15 @@ export type ImportDocumentKind = 'nit' | 'cc' | 'ce' | 'passport' | 'mixed';
 /** Order of day, month and year in the dates of a column. */
 export type ImportDateOrder = 'dmy' | 'mdy' | 'ymd';
 
+/**
+ * How the extractor wrote the text of its cells. `sheetjs`: the spreadsheet
+ * extractor (XLSX/XLS/ODS, `sheet_to_json` with `raw: false`) renders numeric
+ * and date cells with SheetJS, always in en-US: «1,234.56», «0.125» and the
+ * default short date (numFmt 14) as «m/d/yy», whatever the store locale.
+ * Unset: text as the user wrote it (CSV, TXT, JSON strings, document readers).
+ */
+export type NormalizeTextRendering = 'sheetjs';
+
 /** Why a cell could not be read as its column's type (never silent). */
 export type NormalizeCellIssue =
   | 'invalid_number'
@@ -124,6 +133,13 @@ export interface NormalizedColumn {
    * («0,19» → 0.19): values are kept as read, the scale is for the user.
    */
   percent_scale_mixed?: boolean;
+  /**
+   * Numeric columns of a `sheetjs` source whose written figures are all in
+   * the en-US form SheetJS renders («1,234.56», «0.125»): `.` is the decimal
+   * separator, and those figures reach `parseMoneyCell` as numbers, like a
+   * native value. Unset: the text goes to `parseMoneyCell` as written.
+   */
+  decimal_separator?: '.';
   /** `money` columns: ISO currency when the header or the values say it. */
   currency?: string;
   /** `quantity` columns: dominant unit («kg», «und», «lt»…). */
@@ -229,8 +245,11 @@ export interface NormalizeInput {
   /**
    * Merged ranges of the sheet. Inside the data, a range spanning several
    * rows repeats its value over the range; one-row ranges (titles, section
-   * labels) and ranges above the header keep the value in the anchor only.
+   * labels) and ranges anchored on or above the header row (title, band, header)
+   * keep the value in the anchor only.
    * Note: `RawTableChunk` does not carry merges yet (u0-03/u1-04).
    */
   merges?: NormalizeMergedRange[];
+  /** How the extractor rendered the cell text (`sheetjs` for spreadsheets). */
+  text_rendering?: NormalizeTextRendering;
 }

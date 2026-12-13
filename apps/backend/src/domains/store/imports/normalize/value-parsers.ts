@@ -11,7 +11,11 @@ import type {
   ImportDocumentKind,
   NormalizedDocument,
 } from './normalize.types';
-import { isDictionaryName, nameWords } from './person-names.data';
+import {
+  CATALOG_NAME_WORDS,
+  isDictionaryName,
+  nameWords,
+} from './person-names.data';
 
 /** Text of a raw cell: strings trimmed and single-spaced, numbers as written. */
 export function cellText(raw: unknown): string {
@@ -40,10 +44,33 @@ export function isNumericText(text: string): boolean {
   return /^[-+]?\(?[-+]?\d[\d.,]*\)?$/.test(core);
 }
 
-/** `parseMoneyCell` on a numeric cell; `null` for anything else. */
+/**
+ * `parseMoneyCell` on a numeric cell; `null` for anything else. A sign
+ * written after the currency symbol («$ -5.000») would be dropped by
+ * `parseMoneyCell` (→ 5000), so the cell is not read (`invalid_number`)
+ * instead of flipping its sign in silence.
+ */
 export function parseNumberCell(text: string): number | null {
   if (!isNumericText(text)) return null;
+  if (/^\(?\s*(us\$|cop|usd|eur|€|\$)\s*-/i.test(text)) return null;
   return parseMoneyCell(text.replace(/%/g, ''));
+}
+
+/**
+ * A figure as SheetJS renders a numeric cell with `raw: false` (always
+ * en-US: «1,234.56», «-$1,234.00», «(1,234)», «0.125», «19%»): its number,
+ * or `null` when the text is not in that strict form («1.234,56», «1,5»).
+ */
+export function parseRenderedNumber(text: string): number | null {
+  const core = text.replace(/(us\$|cop|usd|eur|€|\$)/gi, '').replace(/\s/g, '');
+  const match =
+    /^([-+]?)(\(?)([-+]?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(\)?)%?$/.exec(core);
+  if (!match) return null;
+  if ((match[2] === '(') !== (match[6] === ')')) return null;
+  const n = Number(`${match[4].replace(/,/g, '')}${match[5] ?? ''}`);
+  if (!Number.isFinite(n)) return null;
+  const negative = match[1] === '-' || match[3] === '-' || match[2] === '(';
+  return negative && n !== 0 ? -n : n;
 }
 
 /**
@@ -246,6 +273,13 @@ function isoOf(year: number, month: number, day: number): string | null {
   return date.toISOString().slice(0, 10);
 }
 
+/** A 5-digit Excel date serial (20000 = 1954-10-03 … 80000 = 2119-01-10). */
+export function isExcelSerialText(text: string): boolean {
+  if (!/^\d{5}(\.\d+)?$/.test(text)) return false;
+  const serial = Math.floor(Number(text));
+  return serial >= 20_000 && serial <= 80_000;
+}
+
 /** Order the store locale writes dates in (`en-US` is the only `mdy`). */
 export function localeDateOrder(locale: string): ImportDateOrder {
   return locale.toLowerCase() === 'en-us' ? 'mdy' : 'dmy';
@@ -332,13 +366,11 @@ export function parseDateCell(
     return month ? isoOf(fullYear(named[3]), month, Number(named[1])) : null;
   }
 
-  if (allowSerial && /^\d{5}(\.\d+)?$/.test(text)) {
+  if (allowSerial && isExcelSerialText(text)) {
     const serial = Math.floor(Number(text));
-    if (serial >= 20_000 && serial <= 80_000) {
-      return new Date(EXCEL_EPOCH_MS + serial * 86_400_000)
-        .toISOString()
-        .slice(0, 10);
-    }
+    return new Date(EXCEL_EPOCH_MS + serial * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
   }
   return null;
 }
@@ -412,8 +444,9 @@ export function parseBooleanCell(text: string): boolean | null {
 /** «900.123.456-7», «NIT 900123456 - 7»: number and DV written apart. */
 const NIT_WITH_DV =
   /^(?:nit\.?:?\s*)?(\d{1,3}(?:[.,\s]?\d{3}){1,4}|\d{5,15})\s*-\s*(\d)$/i;
+// A prefix is never the start of a word («Pasto», «Nitro», «Cecilia»).
 const DOC_PREFIX =
-  /^(nit|c\.?\s?c|c\.?\s?e|t\.?\s?i|pp|pasaporte|pas)\.?:?\s*(.+)$/i;
+  /^(nit|c\.?\s?c|c\.?\s?e|t\.?\s?i|pp|pasaporte|pas)(?![a-zñ])\.?:?\s*(.+)$/i;
 /** Fewest digits of a NIT before its DV («1234-5» is a reference, not a NIT). */
 const NIT_MIN_DIGITS = 5;
 
@@ -539,5 +572,14 @@ export function isPersonNameText(text: string): boolean {
   if (/[\d@]/.test(text) || isCompanyText(text)) return false;
   const words = nameWords(text);
   if (words.length < 1 || words.length > 4) return false;
-  return words.some(isDictionaryName);
+  const found = words.filter(isDictionaryName);
+  if (!found.length) return false;
+  // «Rosa» alone may be a name; «Camiseta Blanca» or «Jugo de Mora» only
+  // carry a catalog word that is also a name: they need a second name word
+  // or one that is never a common noun.
+  return (
+    words.length === 1 ||
+    found.length >= 2 ||
+    found.some((w) => !CATALOG_NAME_WORDS.has(w))
+  );
 }

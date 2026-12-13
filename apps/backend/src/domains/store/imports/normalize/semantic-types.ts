@@ -10,6 +10,7 @@ import type {
   ImportDateOrder,
   ImportDocumentKind,
   ImportSemanticType,
+  NormalizeTextRendering,
 } from './normalize.types';
 import { IMPORT_PERSONAL_SEMANTIC_TYPES } from './normalize.types';
 import {
@@ -21,6 +22,7 @@ import {
   isDateText,
   isDocumentText,
   isEmailText,
+  isExcelSerialText,
   isNationalPhone,
   isNitWithDv,
   isNumericText,
@@ -29,6 +31,7 @@ import {
   parseNumberCell,
   parsePhoneCell,
   parseQuantityCell,
+  parseRenderedNumber,
   separatorUse,
   unitOf,
 } from './value-parsers';
@@ -231,23 +234,59 @@ export function headerSemantic(header: string): ImportSemanticType | null {
   const padded = ` ${key} `;
   let best: {
     semantic: ImportSemanticType;
+    synonym: string;
     at: number;
-    length: number;
   } | null = null;
+  let document = false;
   for (const [semantic, synonyms] of HEADER_SYNONYMS) {
     for (const synonym of synonyms) {
       const at = padded.indexOf(` ${synonym} `);
       if (at === -1) continue;
+      if (semantic === 'document') document = true;
       if (
         !best ||
         at < best.at ||
-        (at === best.at && synonym.length > best.length)
+        (at === best.at && synonym.length > best.synonym.length)
       ) {
-        best = { semantic, at, length: synonym.length };
+        best = { semantic, synonym, at };
       }
     }
   }
+  // «Cliente NIT», «Proveedor CC»: the entity word only says whose document.
+  if (best && document && ENTITY_WORDS.has(best.synonym)) return 'document';
   return best?.semantic ?? null;
+}
+
+/**
+ * Bare entity words of the person/company synonyms: next to a document word
+ * they name the owner of that document, not a name column.
+ */
+const ENTITY_WORDS: ReadonlySet<string> = new Set([
+  'cliente',
+  'contacto',
+  'empleado',
+  'vendedor',
+  'tercero',
+  'responsable',
+  'beneficiario',
+  'titular',
+  'socio',
+  'asesor',
+  'cajero',
+  'proveedor',
+  'empresa',
+  'compania',
+]);
+
+/** «Código cliente», «Cód. tercero»: a code that names a third party. */
+function namesThirdParty(header: string): boolean {
+  const words = headerKey(header).split(' ');
+  return words.some((w) => ENTITY_WORDS.has(w));
+}
+
+/** Identity number without a prefix: 6-11 digits, dots allowed, or NIT + DV. */
+function isBareIdentityText(text: string): boolean {
+  return /^\d{6,11}$/.test(text.replace(/\./g, '')) || isNitWithDv(text);
 }
 
 /** Document kind a header names. */
@@ -272,8 +311,14 @@ export interface ColumnSemantics {
   date_ambiguous?: boolean;
   decimal_ambiguous?: boolean;
   percent_scale_mixed?: boolean;
+  decimal_separator?: '.';
   currency?: string;
   unit?: string;
+}
+
+export interface ColumnSemanticsOptions {
+  /** How the extractor rendered the text (`sheetjs`: en-US figures and dates). */
+  textRendering?: NormalizeTextRendering;
 }
 
 const NUMERIC_TYPES = new Set<ImportSemanticType>([
@@ -328,19 +373,39 @@ function dominant<T>(items: readonly (T | null)[]): T | null {
  * Semantic type of a column from its header and sampled non-empty values.
  * `written` are the values that came as text (not native numbers): only
  * they can make the decimal separator ambiguous. Default: all `values`.
+ * A `sheetjs` source writes dates and figures in en-US: an undecidable
+ * `d/d/y` column reads `mdy` (still `date_ambiguous`), and a numeric column
+ * whose figures all have the en-US form gets `decimal_separator: '.'`.
  */
 export function inferColumnSemantics(
   header: string,
   values: readonly string[],
   locale: string,
   written: readonly string[] = values,
+  options: ColumnSemanticsOptions = {},
 ): ColumnSemantics {
-  const semantics = inferBaseSemantics(header, values, locale);
+  const rendered = options.textRendering === 'sheetjs';
+  const dateLocale = rendered ? 'en-US' : locale;
+  const semantics = inferBaseSemantics(header, values, locale, dateLocale);
   if (!NUMERIC_TYPES.has(semantics.semantic)) return semantics;
-  if (isDecimalAmbiguous(written)) semantics.decimal_ambiguous = true;
+  if (rendered && isRenderedColumn(written)) {
+    semantics.decimal_separator = '.';
+  } else if (isDecimalAmbiguous(written)) semantics.decimal_ambiguous = true;
   if (semantics.semantic === 'percent' && isPercentScaleMixed(written))
     semantics.percent_scale_mixed = true;
   return semantics;
+}
+
+/**
+ * Every written figure of the column has the en-US form SheetJS renders
+ * («1,234.56», «0.125»). One «1.234,56» or «1,5» means the cells were typed
+ * as text in the local convention: the column stays with `parseMoneyCell`.
+ */
+function isRenderedColumn(written: readonly string[]): boolean {
+  const figures = written.filter(isNumericText);
+  return (
+    figures.length > 0 && figures.every((v) => parseRenderedNumber(v) !== null)
+  );
 }
 
 /**
@@ -378,6 +443,7 @@ function inferBaseSemantics(
   header: string,
   values: readonly string[],
   locale: string,
+  dateLocale: string,
 ): ColumnSemantics {
   const fromHeader = headerSemantic(header);
   const build = (
@@ -394,7 +460,11 @@ function inferBaseSemantics(
   if (!values.length) {
     // A personal header with no sample is still personal (§3.4 rule 8).
     return fromHeader
-      ? build(fromHeader, 0, extrasFor(fromHeader, header, values, locale))
+      ? build(
+          fromHeader,
+          0,
+          extrasFor(fromHeader, header, values, locale, dateLocale),
+        )
       : build('empty', 1);
   }
 
@@ -429,7 +499,11 @@ function inferBaseSemantics(
       case 'date': {
         const dates = ratio(values, isDateText);
         if (dates >= 0.6)
-          return build('date', dates, dateExtras(values, locale));
+          return build('date', dates, dateExtras(values, dateLocale));
+        // Excel serials («45000») of a date cell left in General format.
+        const serials = ratio(values, isExcelSerialText);
+        if (serials >= 0.8)
+          return build('date', serials, dateExtras(values, dateLocale));
         break;
       }
       case 'money':
@@ -444,13 +518,13 @@ function inferBaseSemantics(
           return build(
             'money',
             numeric,
-            extrasFor('money', header, values, locale),
+            extrasFor('money', header, values, locale, dateLocale),
           );
         if (numeric >= 0.8)
           return build(
             fromHeader,
             numeric,
-            extrasFor(fromHeader, header, values, locale),
+            extrasFor(fromHeader, header, values, locale, dateLocale),
           );
         break;
       }
@@ -460,7 +534,7 @@ function inferBaseSemantics(
           return build(
             'quantity',
             qty,
-            extrasFor('quantity', header, values, locale),
+            extrasFor('quantity', header, values, locale, dateLocale),
           );
         break;
       }
@@ -473,13 +547,27 @@ function inferBaseSemantics(
       }
       case 'person_name':
       case 'first_name':
-      case 'last_name':
+      case 'last_name': {
+        // «Contacto» with phone numbers: phones (still personal), canonized.
+        const phones = ratio(values, isNationalPhone);
+        if (phones >= 0.8 && names < 0.3) return build('phone', phones);
         if (companies >= 0.5 && names < 0.3)
           return build('company_name', companies);
         return build(fromHeader, Math.max(names, 0.5));
+      }
       case 'company_name':
         if (names >= 0.3 && companies < 0.5) return build('person_name', names);
         return build('company_name', Math.max(companies, 0.5));
+      case 'sku': {
+        // «Código cliente», «Cód. tercero» holding cédulas or NITs (Siigo):
+        // an identity, personal (rule 8), not a product code.
+        if (namesThirdParty(header)) {
+          const ids = ratio(values, isBareIdentityText);
+          if (ids >= 0.8)
+            return build('document', ids, documentExtras(header, values));
+        }
+        return build('sku', 1);
+      }
       case 'barcode': {
         const digits = ratio(values, (v) => /^\d{8,14}$/.test(v));
         return build('barcode', Math.max(digits, 0.5));
@@ -488,7 +576,7 @@ function inferBaseSemantics(
         return build(
           fromHeader,
           1,
-          extrasFor(fromHeader, header, values, locale),
+          extrasFor(fromHeader, header, values, locale, dateLocale),
         );
     }
   }
@@ -502,7 +590,7 @@ function inferBaseSemantics(
   if (phones >= 0.8) return build('phone', phones);
 
   const dates = ratio(values, isDateText);
-  if (dates >= 0.8) return build('date', dates, dateExtras(values, locale));
+  if (dates >= 0.8) return build('date', dates, dateExtras(values, dateLocale));
 
   const booleans = ratio(values, (v) => parseBooleanCell(v) !== null);
   if (booleans >= 0.9 && values.some((v) => !/^[01]$/.test(v)))
@@ -513,12 +601,16 @@ function inferBaseSemantics(
     return build(
       'quantity',
       withUnit,
-      extrasFor('quantity', header, values, locale),
+      extrasFor('quantity', header, values, locale, dateLocale),
     );
 
   const currency = ratio(values, hasCurrencySymbol);
   if (currency >= 0.3 && numeric >= 0.8)
-    return build('money', numeric, extrasFor('money', header, values, locale));
+    return build(
+      'money',
+      numeric,
+      extrasFor('money', header, values, locale, dateLocale),
+    );
 
   const percent = ratio(values, (v) => /^[-+]?[\d.,]+\s*%$/.test(v));
   if (percent >= 0.6) return build('percent', percent);
@@ -543,6 +635,7 @@ function extrasFor(
   header: string,
   values: readonly string[],
   locale: string,
+  dateLocale: string = locale,
 ): Partial<ColumnSemantics> {
   if (semantic === 'money') {
     const currency =
@@ -557,7 +650,7 @@ function extrasFor(
     return unit ? { unit } : {};
   }
   if (semantic === 'document') return documentExtras(header, values);
-  if (semantic === 'date') return dateExtras(values, locale);
+  if (semantic === 'date') return dateExtras(values, dateLocale);
   return {};
 }
 

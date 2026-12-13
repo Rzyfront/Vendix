@@ -5,6 +5,7 @@ export type { ColumnSemantics } from './semantic-types';
 export {
   PERSON_GIVEN_NAMES,
   PERSON_SURNAMES,
+  CATALOG_NAME_WORDS,
   isDictionaryName,
   nameWords,
 } from './person-names.data';

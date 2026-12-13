@@ -17,8 +17,9 @@ import {
   parsePhoneCell,
   inferDateOrder,
   isNitWithDv,
+  isPersonNameText,
 } from './value-parsers';
-import { inferColumnSemantics } from './semantic-types';
+import { headerSemantic, inferColumnSemantics } from './semantic-types';
 
 const normalizer = new TableNormalizer();
 
@@ -725,5 +726,215 @@ describe('TableNormalizer · review 1 fixes', () => {
       kind: 'nit',
       number: '123456',
     });
+  });
+});
+
+describe('TableNormalizer · review 2 fixes', () => {
+  // Text exactly as the XLSX extractor gives it: `sheet_to_json` with
+  // `raw: false` renders numeric cells and numFmt 14 dates in en-US.
+  const XLSX_RENDERED = [
+    ['Producto', 'Fecha', 'Peso', 'Costo'],
+    ['Arroz', '3/4/26', '0.125', '1,234.567'],
+    ['Frijol', '5/6/26', '2.375', '(1,500.00)'],
+    ['Azúcar', '7/8/26', '1', '12'],
+  ];
+
+  it('reads SheetJS-rendered dates as m/d/yy and figures with a «.» decimal', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: XLSX_RENDERED,
+      text_rendering: 'sheetjs',
+    });
+    expect(values(table, 'Fecha')).toEqual([
+      '2026-03-04',
+      '2026-05-06',
+      '2026-07-08',
+    ]);
+    expect(column(table, 'Fecha')).toMatchObject({
+      date_order: 'mdy',
+      date_ambiguous: true,
+    });
+    expect(values(table, 'Peso')).toEqual([0.125, 2.375, 1]);
+    expect(values(table, 'Costo')).toEqual([1234.567, -1500, 12]);
+    expect(column(table, 'Costo').decimal_separator).toBe('.');
+    expect(column(table, 'Costo').decimal_ambiguous).toBeUndefined();
+  });
+
+  it('keeps the local reading without the hint and for text typed in a SheetJS source', () => {
+    const [plain] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: XLSX_RENDERED,
+    });
+    expect(values(plain, 'Fecha')[0]).toBe('2026-04-03');
+    expect(values(plain, 'Peso')).toEqual([
+      parseMoneyCell('0.125'),
+      parseMoneyCell('2.375'),
+      1,
+    ]);
+    expect(column(plain, 'Costo').decimal_separator).toBeUndefined();
+
+    // Cells typed as text in the local convention: one «1.234,56» decides.
+    const [typed] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [['Precio'], ['1.234,56'], ['5.000']],
+      text_rendering: 'sheetjs',
+    });
+    expect(values(typed, 'Precio')).toEqual([1234.56, 5000]);
+    expect(column(typed, 'Precio').decimal_separator).toBeUndefined();
+    // A day > 12 still decides the order in a SheetJS source.
+    expect(
+      inferColumnSemantics(
+        'Fecha',
+        ['25/03/2026', '01/04/2026'],
+        'es-CO',
+        undefined,
+        {
+          textRendering: 'sheetjs',
+        },
+      ),
+    ).toMatchObject({ date_order: 'dmy' });
+  });
+
+  it('never spreads a merged range anchored above the header into the data', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Reporte', '', ''],
+        ['Producto', 'Precio', 'Stock'],
+        ['', '2.500', '10'],
+        ['', '1.800', '4'],
+      ],
+      merges: [{ first_row: 1, last_row: 4, first_col: 0, last_col: 0 }],
+    });
+    expect(table.header_row_number).toBe(2);
+    expect(values(table, 'Producto')).toEqual([null, null]);
+    expect(values(table, 'Precio')).toEqual([2500, 1800]);
+  });
+
+  it('takes a header of years («Producto | 2024 | 2025») as the header', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Ventas',
+      rows: [
+        ['Producto', '2024', '2025'],
+        ['Arroz', '1.200', '1.500'],
+        ['Frijol', '800', '950'],
+      ],
+    });
+    expect(table.header_row_number).toBe(1);
+    expect(table.columns.map((c) => c.header)).toEqual([
+      'Producto',
+      '2024',
+      '2025',
+    ]);
+    expect(values(table, '2025')).toEqual([1500, 950]);
+  });
+
+  it('keeps a product named «Total de …» and drops «Total registros: n»', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Producto', 'Precio'],
+        ['Total de limpieza', '12.000'],
+        ['Jabón', '3.500'],
+        ['Total', '15.500'],
+        ['Total registros: 2'],
+      ],
+    });
+    expect(values(table, 'Producto')).toEqual(['Total de limpieza', 'Jabón']);
+    expect(table.skipped).toEqual([
+      { row_number: 4, reason: 'total' },
+      { row_number: 5, reason: 'total' },
+    ]);
+  });
+
+  it('types Excel serials under a «Fecha» header as dates', () => {
+    const semantics = inferColumnSemantics(
+      'Fecha',
+      ['45000', '45001'],
+      'es-CO',
+    );
+    expect(semantics.semantic).toBe('date');
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Fecha', 'Valor'],
+        ['45000', '10'],
+        ['45001', '20'],
+      ],
+    });
+    expect(values(table, 'Fecha')).toEqual(['2023-03-15', '2023-03-16']);
+  });
+
+  it('does not read «$ -5.000» as 5000 (sign after the symbol)', () => {
+    expect(parseNumberCell('$ -5.000')).toBeNull();
+    expect(parseNumberCell('-$ 5.000')).toBe(-5000);
+    expect(parseNumberCell('$ 5.000')).toBe(5000);
+  });
+
+  it('does not take catalog words that are also names for people', () => {
+    expect(isPersonNameText('Camiseta Blanca')).toBe(false);
+    expect(isPersonNameText('Jugo de Mora')).toBe(false);
+    expect(isPersonNameText('Rosa')).toBe(true);
+    expect(isPersonNameText('Rosa Mora')).toBe(true);
+    expect(isPersonNameText('Laura Gómez')).toBe(true);
+    expect(
+      inferColumnSemantics(
+        'Nombre',
+        ['Camiseta Blanca', 'Jugo de Mora', 'Pantalón', 'Bombillo Luz LED'],
+        'es-CO',
+      ).personal,
+    ).toBe(false);
+  });
+
+  it('reads third-party codes and «Cliente NIT» as personal documents', () => {
+    expect(headerSemantic('Cliente NIT')).toBe('document');
+    expect(headerSemantic('Nombre cliente')).toBe('person_name');
+    expect(
+      inferColumnSemantics(
+        'Código cliente',
+        ['1020304050', '80.123.456', '900123456-8'],
+        'es-CO',
+      ),
+    ).toMatchObject({ semantic: 'document', personal: true });
+    expect(
+      inferColumnSemantics('Cód. tercero', ['C-001', 'C-002'], 'es-CO')
+        .semantic,
+    ).toBe('sku');
+  });
+
+  it('types a «Contacto» column of phones as phone and canonizes it', () => {
+    const [table] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [
+        ['Empresa', 'Contacto'],
+        ['Demo SAS', '300 123 4567'],
+        ['Otra Ltda', '310 765 4321'],
+      ],
+    });
+    expect(column(table, 'Contacto')).toMatchObject({
+      semantic: 'phone',
+      personal: true,
+    });
+    expect(values(table, 'Contacto')).toEqual([
+      parsePhoneCell('300 123 4567'),
+      parsePhoneCell('310 765 4321'),
+    ]);
+  });
+
+  it('never reads a word like «Pasto» as a passport prefix', () => {
+    expect(parseDocumentCell('Pasto', 'mixed')?.document.kind).not.toBe(
+      'passport',
+    );
+    expect(
+      parseDocumentCell('Pasaporte AB123456', 'mixed')?.document.kind,
+    ).toBe('passport');
   });
 });

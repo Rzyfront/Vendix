@@ -21,6 +21,7 @@
  * sample and a few lookahead rows).
  */
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { MAX_COLUMNS as MAX_MERGE_COLUMNS } from '@common/ai-ingest/sheets/sheet-parser.service';
 import { readCell } from './cell-reader';
 import {
   GAP_LOOKAHEAD_ROWS,
@@ -40,6 +41,7 @@ import type {
   NormalizeInput,
   NormalizeMergedRange,
   NormalizeSkippedRow,
+  NormalizeTextRendering,
   NormalizedColumn,
   NormalizedRow,
   NormalizedRowBatch,
@@ -53,7 +55,6 @@ export const NORMALIZER_DEFAULT_LOCALE = 'es-CO';
 /** Data rows sampled per table to decide the column types. */
 export const NORMALIZER_SAMPLE_ROWS = 200;
 /** Merged ranges never fill past this column (same cap as the sheet parser). */
-const MAX_MERGE_COLUMNS = 200;
 /**
  * Lines (blank ones included) held while looking for a header or deciding a
  * gap: a sheet with thousands of empty rows is decided at this point instead
@@ -83,6 +84,8 @@ interface MergeState extends NormalizeMergedRange {
 
 /** Fill a data row takes from a merged range: source columns `from..to`. */
 interface MergeFill {
+  /** Anchor row of the range. */
+  first_row: number;
   from: number;
   to: number;
   text: string;
@@ -100,6 +103,7 @@ export interface TableNormalizerSessionMeta {
   locator: string;
   headers?: string[];
   merges?: NormalizeMergedRange[];
+  text_rendering?: NormalizeTextRendering;
 }
 
 export class TableNormalizerSession {
@@ -202,6 +206,7 @@ export class TableNormalizerSession {
       }
       if (!merge.anchor) continue;
       fills.push({
+        first_row: merge.first_row,
         from: merge.first_col,
         to: Math.min(merge.last_col, MAX_MERGE_COLUMNS - 1),
         text: merge.anchor,
@@ -214,13 +219,18 @@ export class TableNormalizerSession {
 
   /**
    * Repeats the multi-row merged ranges over a data row (titles, the band
-   * and the header never get here, so they keep their anchors only).
+   * and the header never get here, so they keep their anchors only). A range
+   * anchored on or above the header row («Reporte» merged A1:A4) is a title:
+   * it never spreads into the data below.
    */
-  private withMerges(line: BufferedLine): SourceLine {
+  private withMerges(segment: Segment, line: BufferedLine): SourceLine {
     if (!line.fills) return line;
+    const headerRow = segment.header_row_number ?? 0;
+    const fills = line.fills.filter((f) => f.first_row > headerRow);
+    if (!fills.length) return line;
     const cells = [...line.cells];
     const values = [...(line.values ?? [])];
-    for (const fill of line.fills) {
+    for (const fill of fills) {
       for (let c = fill.from; c <= fill.to; c++) {
         while (cells.length <= c) cells.push('');
         cells[c] = fill.text;
@@ -430,7 +440,7 @@ export class TableNormalizerSession {
   }
 
   private dataLine(segment: Segment, buffered: BufferedLine): void {
-    const line = this.withMerges(buffered);
+    const line = this.withMerges(segment, buffered);
     if (
       segment.header_key !== null &&
       lineKey(line.cells) === segment.header_key
@@ -502,6 +512,7 @@ export class TableNormalizerSession {
       values,
       this.locale,
       written,
+      { textRendering: this.meta.text_rendering },
     );
     return {
       index,
@@ -570,6 +581,7 @@ export class TableNormalizer {
       locator: input.locator,
       headers: input.headers,
       merges: input.merges,
+      text_rendering: input.text_rendering,
     });
     const batches = session.push(input.rows, input.first_row_number ?? 1);
     const end = session.finish();
