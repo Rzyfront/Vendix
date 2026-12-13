@@ -94,3 +94,225 @@ describe('PaymentsService — permiso del precio de envío a mano (POS)', () => 
     ).rejects.toBe(SENTINEL);
   });
 });
+
+/**
+ * Hotfix pos-direccion-cliente (r2, decisión de Rafael 13-dic).
+ *
+ * Como dueño en el POS, quiero que un costo de envío que no sale de la tarifa
+ * ni del precio a mano solo lo cobre quien tiene
+ * `store:pos:shipping_price_override`; sin ese permiso, una diferencia de más
+ * de $49 con el calculado rechaza el cobro y una de hasta $49 cobra el
+ * calculado.
+ */
+describe('PaymentsService — costo de envío que no cuadra con lo calculado (POS)', () => {
+  const MISMATCH = {
+    errorCode: ErrorCodes.PAY_VALIDATE_001.code,
+    message: expect.stringContaining('no coincide con el de la tarifa'),
+  };
+  const item = {
+    item_type: 'custom', product_name: 'Artículo', quantity: 1,
+    unit_price: 10000, total_price: 10000,
+  };
+  const cashier = {
+    id: 3, roles: ['cashier'],
+    permissions: [{ name: 'store:pos:access', status: 'active' }],
+  };
+  const admin = {
+    id: 1, roles: ['admin'],
+    permissions: [
+      { name: 'store:pos:access', status: 'active' },
+      { name: 'store:pos:shipping_price_override', status: 'active' },
+    ],
+  };
+  const dto = (overrides: Record<string, unknown> = {}) => ({
+    store_id: 1, order_id: 41, currency: 'COP', items: [item],
+    requires_payment: true, delivery_type: 'home_delivery',
+    shipping_method_id: 5, ...overrides,
+  });
+  const withRate = (shipping_cost: number) => dto({
+    shipping_rate_id: 9, shipping_cost,
+    shipping_address_snapshot: { country_code: 'CO', city: 'Bogotá' },
+  });
+
+  let service: any;
+  let record: jest.Mock;
+
+  const tx = (persistedShippingCost = 0) => {
+    const order = {
+      id: 41, order_number: 'POS-41', state: 'draft',
+      subtotal_amount: 10000, tax_amount: 0,
+      shipping_cost: persistedShippingCost,
+    };
+    return {
+      orders: {
+        findFirst: jest.fn().mockResolvedValue(order),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockImplementation(({ data }: any) =>
+          Promise.resolve({
+            ...order, ...data, id: 41, store_id: 1, order_items: [],
+            stores: { id: 1, organization_id: 7 },
+          }),
+        ),
+        create: jest.fn(),
+      },
+      payments: { findFirst: jest.fn().mockResolvedValue(null) },
+      bookings: { updateMany: jest.fn() },
+      order_items: { findMany: jest.fn().mockResolvedValue([]), update: jest.fn() },
+      order_item_options: { count: jest.fn().mockResolvedValue(0) },
+      stores: { findUnique: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+      order_item_taxes: { update: jest.fn() },
+      shipping_methods: {
+        findFirst: jest.fn().mockResolvedValue({ id: 5, store_id: 1, is_active: true }),
+      },
+      shipping_rates: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 9, shipping_method_id: 5, type: 'flat', base_cost: 15000,
+        }),
+      },
+    };
+  };
+
+  /** `shipping_cost` que quedó en la orden (lo que se cobra). */
+  const charged = (client: ReturnType<typeof tx>) => {
+    const call = client.orders.update.mock.calls.find(
+      ([arg]: any[]) => arg?.data && 'shipping_cost' in arg.data,
+    );
+    return call?.[0].data.shipping_cost;
+  };
+  const overrideCalls = () =>
+    record.mock.calls.filter(([, evt]) => evt.type === 'shipping_price_overridden');
+
+  beforeEach(() => {
+    record = jest.fn().mockResolvedValue({ id: 1 });
+    service = Object.create(PaymentsService.prototype);
+    service.logger = { warn: jest.fn(), log: jest.fn(), error: jest.fn(), debug: jest.fn() };
+    service.orderHistory = { record };
+    // El servidor recalcula la tarifa 9 para esta dirección en $8.500.
+    service.shippingCalculatorService = { quoteRateGross: jest.fn().mockResolvedValue(8500) };
+    service.shippingTaxService = {
+      snapshotForRate: jest.fn().mockResolvedValue({
+        shipping_tax_rate_id: null, shipping_tax_name: null, shipping_tax_type: null,
+        shipping_tax_rate: null, shipping_tax_amount: 0,
+      }),
+      chargeForRate: jest.fn(),
+    };
+    jest.spyOn(service, 'orderHasSerializedItems').mockResolvedValue(false);
+    jest.spyOn(service, 'buildPosOrderItem').mockResolvedValue({
+      product_name: 'Artículo', quantity: 1, total_price: 10000, tax_amount_item: 0,
+    });
+    jest.spyOn(service, 'calculatePosPromotionQuote').mockResolvedValue({
+      total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+    });
+    jest.spyOn(service, 'calculatePosCouponDiscount').mockResolvedValue({
+      coupon_id: null, coupon_code: null, discount_amount: 0,
+    });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('atajo con tarifa: el costo no cuadra con el recálculo', () => {
+    it('cajero sin permiso, $500 de diferencia: rechaza el cobro', async () => {
+      const client = tx();
+      await expect(
+        service.createOrUpdateOrderFromPos(client, withRate(9000), cashier),
+      ).rejects.toMatchObject(MISMATCH);
+      expect(client.orders.update).not.toHaveBeenCalled();
+      expect(overrideCalls()).toHaveLength(0);
+    });
+
+    it('cajero sin permiso, $50 de diferencia (justo fuera del margen): rechaza', async () => {
+      await expect(
+        service.createOrUpdateOrderFromPos(tx(), withRate(8550), cashier),
+      ).rejects.toMatchObject(MISMATCH);
+    });
+
+    it('cajero sin permiso, $49 de diferencia: cobra el calculado sin auditoría', async () => {
+      const client = tx();
+      await service.createOrUpdateOrderFromPos(client, withRate(8549), cashier);
+      expect(charged(client)).toBe(8500);
+      expect(overrideCalls()).toHaveLength(0);
+    });
+
+    it('cajero sin permiso, $49 por debajo: también cobra el calculado', async () => {
+      const client = tx();
+      await service.createOrUpdateOrderFromPos(client, withRate(8451), cashier);
+      expect(charged(client)).toBe(8500);
+    });
+
+    it('cajero sin permiso, costo igual al recalculado: cobra normal', async () => {
+      const client = tx();
+      await service.createOrUpdateOrderFromPos(client, withRate(8500), cashier);
+      expect(charged(client)).toBe(8500);
+      expect(overrideCalls()).toHaveLength(0);
+    });
+
+    it('admin con permiso, fuera del margen: cobra lo enviado y queda auditado', async () => {
+      const client = tx();
+      await service.createOrUpdateOrderFromPos(client, withRate(9000), admin);
+      expect(charged(client)).toBe(9000);
+      expect(overrideCalls()).toHaveLength(1);
+      expect(overrideCalls()[0][1].payload).toMatchObject({
+        reason: 'cost_mismatch', calculated_cost: 8500, manual_input: 9000, charged_cost: 9000,
+      });
+    });
+
+    it('admin con permiso, dentro del margen: cobra lo enviado (no se redondea)', async () => {
+      const client = tx();
+      await service.createOrUpdateOrderFromPos(client, withRate(8530), admin);
+      expect(charged(client)).toBe(8530);
+    });
+
+    it('cajero cobrando un borrador con el envío ya guardado: no se rechaza', async () => {
+      const client = tx(9000);
+      await service.createOrUpdateOrderFromPos(client, withRate(9000), cashier);
+      expect(charged(client)).toBe(9000);
+    });
+  });
+
+  describe('atajo sin tarifa ni precio a mano (el servidor calcula $0)', () => {
+    it('cajero sin permiso, $12.000: rechaza el cobro', async () => {
+      const client = tx();
+      await expect(
+        service.createOrUpdateOrderFromPos(client, dto({ shipping_cost: 12000 }), cashier),
+      ).rejects.toMatchObject(MISMATCH);
+      expect(client.orders.update).not.toHaveBeenCalled();
+    });
+
+    it('cajero sin permiso, $50: rechaza (fuera del margen)', async () => {
+      await expect(
+        service.createOrUpdateOrderFromPos(tx(), dto({ shipping_cost: 50 }), cashier),
+      ).rejects.toMatchObject(MISMATCH);
+    });
+
+    it('cajero sin permiso, $49: cobra $0 sin auditoría', async () => {
+      const client = tx();
+      await service.createOrUpdateOrderFromPos(client, dto({ shipping_cost: 49 }), cashier);
+      expect(charged(client)).toBe(0);
+      expect(overrideCalls()).toHaveLength(0);
+    });
+
+    it('admin con permiso, $12.000: cobra lo enviado y queda auditado', async () => {
+      const client = tx();
+      await service.createOrUpdateOrderFromPos(client, dto({ shipping_cost: 12000 }), admin);
+      expect(charged(client)).toBe(12000);
+      expect(overrideCalls()).toHaveLength(1);
+      expect(overrideCalls()[0][1].payload).toMatchObject({
+        reason: 'quote_unavailable', calculated_cost: null, charged_cost: 12000,
+      });
+    });
+
+    it('cajero cobrando un borrador con ese envío ya guardado: no se rechaza', async () => {
+      const client = tx(12000);
+      await service.createOrUpdateOrderFromPos(client, dto({ shipping_cost: 12000 }), cashier);
+      expect(charged(client)).toBe(12000);
+    });
+
+    it('cajero sin envío ($0): pasa', async () => {
+      const client = tx();
+      await service.createOrUpdateOrderFromPos(
+        client, dto({ shipping_cost: 0, delivery_type: 'pickup' }), cashier,
+      );
+      expect(overrideCalls()).toHaveLength(0);
+    });
+  });
+});

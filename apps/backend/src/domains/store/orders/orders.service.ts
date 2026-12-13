@@ -3898,6 +3898,22 @@ export class OrdersService {
    * Same POS price-override permission check as `PaymentsService.requireActivePermission`
    * and `ServiceSessionsService.requirePosPriceOverridePermission`.
    */
+  private requirePosPriceOverridePermission(): void {
+    const ctx = RequestContextService.getContext();
+    const roles = ctx?.roles || [];
+    const allowed =
+      ctx?.is_super_admin === true ||
+      roles.includes('super_admin') ||
+      roles.includes('SUPER_ADMIN') ||
+      (ctx?.permissions || []).includes('store:pos:price_override');
+    if (!allowed) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para realizar esta operación en POS.',
+      );
+    }
+  }
+
   /** Hotfix pos-direccion-cliente (P2): precio de envío a mano. */
   private requireShippingPriceOverridePermission(): void {
     const ctx = RequestContextService.getContext();
@@ -3911,22 +3927,6 @@ export class OrdersService {
       throw new VendixHttpException(
         ErrorCodes.AUTH_PERM_001,
         'No tienes permiso para cambiar el precio del envío.',
-      );
-    }
-  }
-
-  private requirePosPriceOverridePermission(): void {
-    const ctx = RequestContextService.getContext();
-    const roles = ctx?.roles || [];
-    const allowed =
-      ctx?.is_super_admin === true ||
-      roles.includes('super_admin') ||
-      roles.includes('SUPER_ADMIN') ||
-      (ctx?.permissions || []).includes('store:pos:price_override');
-    if (!allowed) {
-      throw new VendixHttpException(
-        ErrorCodes.AUTH_PERM_001,
-        'No tienes permiso para realizar esta operación en POS.',
       );
     }
   }

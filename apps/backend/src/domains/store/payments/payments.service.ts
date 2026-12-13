@@ -179,6 +179,7 @@ import {
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import {
   buildShippingOverridePayload,
+  MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE,
   SHIPPING_PRICE_OVERRIDE_PERMISSION,
   type PosManualShippingAudit,
 } from '../orders/order-history/shipping-override-audit.util';
@@ -250,6 +251,22 @@ interface CreditInitialPaymentRecord {
   store_payment_method_id: number | null;
   bank_account_id: number | null;
 }
+
+/**
+ * Hotfix pos-direccion-cliente (r2) — quién cobra y qué costo de envío ya
+ * tenía la orden adoptada (`null` en venta nueva). Gobierna los costos de
+ * envío que no salen de la tarifa ni de `manual_shipping_price`.
+ */
+interface PosShippingPriceGuard {
+  can_override_price: boolean;
+  persisted_cost: number | null;
+}
+
+/** Sin datos del usuario se asume sin permiso (fail-closed). */
+const DENY_SHIPPING_PRICE_OVERRIDE: PosShippingPriceGuard = {
+  can_override_price: false,
+  persisted_cost: null,
+};
 
 @Injectable()
 export class PaymentsService {
@@ -3785,6 +3802,45 @@ export class PaymentsService {
   }
 
   /**
+   * Hotfix pos-direccion-cliente (r2) — un `shipping_cost` que no sale de la
+   * tarifa ni de `manual_shipping_price` es un precio puesto a mano. Devuelve
+   * el costo a cobrar:
+   * - con `store:pos:shipping_price_override` ⇒ el enviado (se audita aparte);
+   * - el mismo que ya tiene guardado la orden adoptada ⇒ el enviado (lo fijó
+   *   antes alguien con permiso; cobrar el borrador no lo cambia);
+   * - sin permiso y a ≤ `MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE` del
+   *   calculado ⇒ el calculado (redondeo);
+   * - sin permiso y más lejos ⇒ rechaza el cobro.
+   */
+  private resolveUnauthorizedShippingCost(
+    sent: number,
+    calculated: number,
+    guard: PosShippingPriceGuard,
+  ): number {
+    if (guard.can_override_price) return sent;
+    if (
+      guard.persisted_cost != null &&
+      !differsByAtLeastCents(sent, guard.persisted_cost, 1)
+    ) {
+      return sent;
+    }
+    const diff = Math.abs(this.roundMoney(sent - calculated));
+    if (diff > MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_VALIDATE_001,
+        `El costo del envío (${sent}) no coincide con el de la tarifa (${calculated}). ` +
+          'Vuelve a calcular el envío o pide a un usuario con permiso que ponga el precio a mano.',
+        {
+          expected_shipping_cost: calculated,
+          client_shipping_cost: sent,
+          max_allowed_diff: MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE,
+        },
+      );
+    }
+    return calculated;
+  }
+
+  /**
    * Flujos P1.3 (`order.discount`): the discount of a POS sale (promotions +
    * coupon, as the server computed it) against the governing threshold. The
    * request is identified by what the cashier is charging, so repeating the
@@ -6499,6 +6555,7 @@ export class PaymentsService {
     store_id: number,
     shipping_cost: number,
     order_items: ReadonlyArray<any> = [],
+    price_guard: PosShippingPriceGuard = DENY_SHIPPING_PRICE_OVERRIDE,
   ): Promise<{
     snapshot: ShippingTaxSnapshot;
     rate_id: number | null;
@@ -6560,14 +6617,20 @@ export class PaymentsService {
       // P2-1 — un costo de envío sin tarifa que lo respalde lo fijó quien
       // llama (cliente de API sin `manual_shipping_price`): se audita igual,
       // así el registro no depende de que el cliente mande el campo.
+      // r2 — sin tarifa el servidor calcula $0: sin el permiso, más del
+      // margen se rechaza y dentro del margen se cobra $0.
+      const charged_cost =
+        shipping_cost > 0
+          ? this.resolveUnauthorizedShippingCost(shipping_cost, 0, price_guard)
+          : shipping_cost;
       return {
         snapshot: { ...EMPTY_SHIPPING_TAX },
         rate_id: null,
         is_inclusive: null,
-        gross_cost: shipping_cost,
+        gross_cost: charged_cost,
         manual_audit:
-          shipping_cost > 0
-            ? { calculated_cost: null, manual_input: shipping_cost }
+          charged_cost > 0
+            ? { calculated_cost: null, manual_input: charged_cost }
             : null,
       };
     }
@@ -6779,13 +6842,25 @@ export class PaymentsService {
             ? flat_charge.gross
             : Number(rate.base_cost ?? 0)
           : null;
+    // r2 — costo distinto del recalculado sin `manual_shipping_price`: sin
+    // el permiso, más del margen rechaza y dentro del margen cobra el
+    // calculado (deja de ser costo manual).
+    const charged_cost =
+      expected_cost != null &&
+      differsByAtLeastCents(shipping_cost, expected_cost, 1)
+        ? this.resolveUnauthorizedShippingCost(
+            shipping_cost,
+            expected_cost,
+            price_guard,
+          )
+        : shipping_cost;
     const isManualCost =
       expected_cost == null ||
-      differsByAtLeastCents(shipping_cost, expected_cost, 1);
+      differsByAtLeastCents(charged_cost, expected_cost, 1);
 
     const snapshot =
       this.shippingTaxService && !isManualCost
-        ? await this.shippingTaxService.snapshotForRate(tx, rate.id, shipping_cost, {
+        ? await this.shippingTaxService.snapshotForRate(tx, rate.id, charged_cost, {
             store_id,
           })
         : { ...EMPTY_SHIPPING_TAX };
@@ -6800,7 +6875,7 @@ export class PaymentsService {
         flat_charge ??
         (this.shippingTaxService &&
         typeof this.shippingTaxService.chargeForRate === 'function'
-          ? await this.shippingTaxService.chargeForRate(tx, rate.id, shipping_cost, {
+          ? await this.shippingTaxService.chargeForRate(tx, rate.id, charged_cost, {
               store_id,
             })
           : null);
@@ -6813,7 +6888,7 @@ export class PaymentsService {
       snapshot,
       rate_id: rate.id,
       is_inclusive,
-      gross_cost: shipping_cost,
+      gross_cost: charged_cost,
       // P2-1 — costo distinto del que el servidor calcula para la tarifa,
       // sin `manual_shipping_price` (cliente de API): también es un precio
       // puesto a mano y queda auditado con ambos valores.
@@ -6823,7 +6898,7 @@ export class PaymentsService {
         isManualCost && expected_cost != null
           ? {
               calculated_cost: expected_cost,
-              manual_input: shipping_cost,
+              manual_input: charged_cost,
               source: 'cost_mismatch',
             }
           : null,
@@ -7436,6 +7511,15 @@ export class PaymentsService {
           dtoStoreId,
           requestedShippingCost,
           orderItems,
+          {
+            can_override_price: this.hasActivePermission(
+              user,
+              SHIPPING_PRICE_OVERRIDE_PERMISSION,
+            ),
+            persisted_cost: existingOrder
+              ? this.roundMoney(Number(existingOrder.shipping_cost ?? 0))
+              : null,
+          },
         );
         const shippingCost = shippingTax.gross_cost;
 

@@ -12,6 +12,15 @@
  */
 export const SHIPPING_PRICE_OVERRIDE_PERMISSION = 'store:pos:shipping_price_override';
 
+/**
+ * Hotfix pos-direccion-cliente (r2, decisión de Rafael 13-dic) — diferencia
+ * máxima, en unidades de la moneda de la tienda, entre el `shipping_cost` que
+ * manda el POS y el que calcula el servidor cuando quien cobra NO tiene
+ * `store:pos:shipping_price_override`. Hasta este margen se cobra el valor
+ * calculado (redondeo); por encima se rechaza el cobro.
+ */
+export const MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE = 49;
+
 export interface PosManualShippingAudit {
   /** Costo bruto calculado por el servidor para la tarifa; `null` si no hay. */
   calculated_cost: number | null;
