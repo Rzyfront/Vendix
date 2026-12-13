@@ -1,0 +1,273 @@
+import { Prisma } from '@prisma/client';
+import {
+  PROBE_VARIANT_ENTITY,
+  PosteriorActivityProbe,
+  loadPosteriorProbeRun,
+} from './posterior-activity.probe';
+import {
+  VARIANT_REFERENCING_TABLES,
+  variantReferenceKey,
+  type VariantReference,
+  type VariantReferenceOnDelete,
+} from './variant-references';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessValue,
+} from '../../../../../test/imports/two-store.harness';
+
+/**
+ * `VARIANT_REFERENCING_TABLES` (H22, §5.3.1): shape of the list, drift
+ * against `pg_constraint` and one foreign row per table → `used_downstream`.
+ * The database part runs against a disposable Postgres (see the harness).
+ */
+
+/** Short unique suffix (codes are often varchar(20)). */
+const uid = (): string => Math.random().toString(36).slice(2, 10);
+
+describe('VARIANT_REFERENCING_TABLES · shape (H22)', () => {
+  const fks = VARIANT_REFERENCING_TABLES.filter((r) => r.kind === 'fk');
+
+  it('lists the 28 models (26 by product_variant_id + variant_id + component_variant_id), the implicit table and the 2 relation-less columns', () => {
+    expect(fks).toHaveLength(28);
+    expect(fks.filter((r) => r.column === 'product_variant_id')).toHaveLength(
+      26,
+    );
+    expect(fks.map(variantReferenceKey)).toEqual(
+      expect.arrayContaining([
+        'product_price_tier_overrides.variant_id',
+        'product_options.component_variant_id',
+      ]),
+    );
+    expect(
+      VARIANT_REFERENCING_TABLES.filter((r) => r.kind === 'implicit').map(
+        variantReferenceKey,
+      ),
+    ).toEqual(['_product_variantsTosupplier_products.A']);
+    expect(
+      VARIANT_REFERENCING_TABLES.filter((r) => r.kind === 'column')
+        .map(variantReferenceKey)
+        .sort(),
+    ).toEqual([
+      'order_item_options.component_variant_id',
+      'production_order_lines.component_variant_id',
+    ]);
+    expect(
+      new Set(VARIANT_REFERENCING_TABLES.map(variantReferenceKey)).size,
+    ).toBe(VARIANT_REFERENCING_TABLES.length);
+  });
+
+  it('14 models delete in cascade (purchase, sales, transfer, return items and cost layers among them) and recipes is Restrict', () => {
+    const cascade = fks
+      .filter((r) => r.on_delete === 'cascade')
+      .map((r) => r.table);
+    expect(cascade).toHaveLength(14);
+    expect(cascade).toEqual(
+      expect.arrayContaining([
+        'purchase_order_items',
+        'sales_order_items',
+        'stock_transfer_items',
+        'return_order_items',
+        'inventory_cost_layers',
+        'inventory_movements',
+        'stock_reservations',
+      ]),
+    );
+    expect(fks.find((r) => r.table === 'recipes')?.on_delete).toBe('restrict');
+  });
+});
+
+const ON_DELETE: Record<string, VariantReferenceOnDelete> = {
+  c: 'cascade',
+  r: 'restrict',
+  n: 'set_null',
+  a: 'no_action',
+};
+
+describeTwoStores('VARIANT_REFERENCING_TABLES · Postgres', () => {
+  jest.setTimeout(180_000);
+  afterAll(() => closeTwoStoreHarness());
+
+  it('drift: every FK to product_variants in pg_constraint is listed, with the same ON DELETE, and nothing else', async () => {
+    await withTwoStores(async (h) => {
+      const rows = await h.tx.$queryRaw<
+        { table_name: string; column_name: string; action: string }[]
+      >(Prisma.sql`
+        SELECT c.conrelid::regclass::text AS table_name, a.attname AS column_name, c.confdeltype::text AS action
+        FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+        WHERE c.contype = 'f' AND c.confrelid = 'product_variants'::regclass`);
+      const inDatabase = rows
+        .map((r) => `${r.table_name.replace(/"/g, '')}.${r.column_name}`)
+        .sort();
+      const listed = VARIANT_REFERENCING_TABLES.filter(
+        (r) => r.kind !== 'column',
+      )
+        .map(variantReferenceKey)
+        .sort();
+      // A new FK that is not listed (or a listed one that is gone) fails here.
+      expect(inDatabase).toEqual(listed);
+      for (const row of rows) {
+        const key = `${row.table_name.replace(/"/g, '')}.${row.column_name}`;
+        const ref = VARIANT_REFERENCING_TABLES.find(
+          (r) => variantReferenceKey(r) === key,
+        ) as VariantReference;
+        expect({ key, on_delete: ref.on_delete }).toEqual({
+          key,
+          on_delete: ON_DELETE[row.action],
+        });
+      }
+    });
+  });
+
+  it('the relation-less columns exist as integers and have no FK', async () => {
+    await withTwoStores(async (h) => {
+      for (const ref of VARIANT_REFERENCING_TABLES.filter(
+        (r) => r.kind === 'column',
+      )) {
+        const columns = await h.tx.$queryRaw<{ udt_name: string }[]>(Prisma.sql`
+          SELECT udt_name FROM information_schema.columns
+          WHERE table_schema = current_schema() AND table_name = ${ref.table} AND column_name = ${ref.column}`);
+        expect({
+          key: variantReferenceKey(ref),
+          type: columns[0]?.udt_name,
+        }).toEqual({ key: variantReferenceKey(ref), type: 'int4' });
+        const fk = await h.tx.$queryRaw<unknown[]>(Prisma.sql`
+          SELECT 1 FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+          WHERE c.contype = 'f' AND c.conrelid = ${ref.table}::regclass AND a.attname = ${ref.column}`);
+        expect(fk).toEqual([]);
+      }
+    });
+  });
+
+  it.each(
+    VARIANT_REFERENCING_TABLES.map((r) => [variantReferenceKey(r), r] as const),
+  )('a foreign row in %s → used_downstream', async (_key, ref) => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const product = (await h.insert('products', {
+        store_id: h.a.store_id,
+        name: 'Ajeno',
+        slug: `ajeno-${uid()}`,
+        base_price: 1,
+      })) as number;
+      const variant = (await h.insert('product_variants', {
+        product_id: product,
+        sku: 'XL',
+      })) as number;
+      const item = (await h.insert('import_run_items', {
+        run_id: run.id,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        table_id: run.table_id,
+        entity: PROBE_VARIANT_ENTITY,
+        entity_id: variant,
+        action: 'created',
+      })) as number;
+      const loaded = await loadPosteriorProbeRun(h.tx, {
+        run_id: run.id,
+        store_id: run.store_id,
+      });
+      const probe = new PosteriorActivityProbe(h.tx, loaded!, new Date());
+      expect(
+        await probe.variantReferences([{ item_id: item, variant_id: variant }]),
+      ).toEqual([]);
+
+      // Only the variant column matters: other FKs of the referencing row
+      // are not under test, so their triggers are off for this row.
+      await h.tx.$executeRawUnsafe(
+        `SET LOCAL session_replication_role = replica`,
+      );
+      const values: Record<string, HarnessValue> = { [ref.column]: variant };
+      if (ref.table === 'stock_levels') values.quantity_on_hand = 1;
+      if (
+        ref.kind === 'fk' &&
+        ref.table !== 'product_price_tier_overrides' &&
+        ref.table !== 'product_options'
+      ) {
+        // Most rows also name the product of the variant.
+        values.product_id = product;
+      }
+      const id = await h.insert(
+        ref.table,
+        await onlyExisting(h.tx, ref.table, values),
+      );
+      await h.tx.$executeRawUnsafe(
+        `SET LOCAL session_replication_role = origin`,
+      );
+
+      const found = await probe.variantReferences([
+        { item_id: item, variant_id: variant },
+      ]);
+      expect(found).toEqual([
+        {
+          item_id: item,
+          reason: 'used_downstream',
+          ref: {
+            ref_table: ref.table,
+            ref_id: ref.kind === 'implicit' ? 0 : id,
+          },
+        },
+      ]);
+    });
+  });
+
+  it('an empty stock level (no stock, nothing reserved) is not a use', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const product = (await h.insert('products', {
+        store_id: h.a.store_id,
+        name: 'Ajeno',
+        slug: `ajeno-${uid()}`,
+        base_price: 1,
+      })) as number;
+      const variant = (await h.insert('product_variants', {
+        product_id: product,
+        sku: 'M',
+      })) as number;
+      await h.insert('stock_levels', {
+        product_id: product,
+        product_variant_id: variant,
+        location_id: h.a.location_id,
+        quantity_on_hand: 0,
+        quantity_reserved: 0,
+      });
+      const item = (await h.insert('import_run_items', {
+        run_id: run.id,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        table_id: run.table_id,
+        entity: PROBE_VARIANT_ENTITY,
+        entity_id: variant,
+        action: 'created',
+      })) as number;
+      const probe = new PosteriorActivityProbe(
+        h.tx,
+        (await loadPosteriorProbeRun(h.tx, {
+          run_id: run.id,
+          store_id: run.store_id,
+        }))!,
+        new Date(),
+      );
+      expect(
+        await probe.variantReferences([{ item_id: item, variant_id: variant }]),
+      ).toEqual([]);
+    });
+  });
+});
+
+/** Keeps the keys of `values` that are columns of `table`. */
+async function onlyExisting(
+  tx: Prisma.TransactionClient,
+  table: string,
+  values: Record<string, HarnessValue>,
+): Promise<Record<string, HarnessValue>> {
+  const rows = await tx.$queryRaw<{ column_name: string }[]>(Prisma.sql`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = ${table}`);
+  const names = new Set(rows.map((r) => r.column_name));
+  return Object.fromEntries(
+    Object.entries(values).filter(([key]) => names.has(key)),
+  );
+}
