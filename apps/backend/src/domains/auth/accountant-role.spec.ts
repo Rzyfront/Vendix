@@ -80,8 +80,10 @@ const EXPECTED: string[] = [
 
 /**
  * Snapshot EXPLÍCITO de los roles que C5 no debe tocar, tal como los da el seed
- * de origin/develop (aacb25b0d6, 13-dic-2026). Si uno cambia, no es C5: debe ir
+ * de origin/develop (4d8503436d, 13-dic-2026). Si uno cambia, no es C5: debe ir
  * en su propio PR con decisión de Rafael y actualizar este snapshot.
+ * Supervisor + `store:pos:shipping_price_override`: hotfix #1873 (Rafael,
+ * 12-dic-2026 23:43), entró a develop en su propio PR.
  */
 const FISCAL_SUPERVISOR_SNAPSHOT: string[] = [
   'invoicing:read',
@@ -213,6 +215,7 @@ const SUPERVISOR_SNAPSHOT: string[] = [
   'store:orders:update',
   'store:payroll:advances:read',
   'store:payroll:novelties:read',
+  'store:pos:shipping_price_override',
   'store:product_options:read',
   'store:products:read',
   'store:products:read:one',
