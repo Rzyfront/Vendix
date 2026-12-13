@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { FiscalCloseService } from './fiscal-close.service';
+import { RequestContextService } from '../../../common/context/request-context.service';
 
 describe('FiscalCloseService runChecks', () => {
   const context = {
@@ -796,5 +797,138 @@ describe('FiscalCloseService · C1 (un solo cierre)', () => {
     expect(monthlyChecks).toHaveLength(11);
     expect(monthlyChecks.some((c: any) => c.check_key === 'year_months_closed')).toBe(false);
     expect(monthly.prisma.fiscal_periods.count).not.toHaveBeenCalled();
+  });
+});
+
+// T12 (verificador): correcciones B1 y B2 de C1.
+describe('FiscalCloseService · C1 correcciones del verificador', () => {
+  const context = {
+    organization_id: 1,
+    store_id: 2,
+    accounting_entity_id: 77,
+  } as any;
+  const REASON = 'Ajuste de una factura que llegó tarde';
+  const base = {
+    id: 10,
+    organization_id: 1,
+    store_id: 2,
+    accounting_entity_id: 77,
+    fiscal_period_id: 33,
+    close_type: 'monthly',
+    period_year: 2026,
+    period_month: 5,
+    period_start: new Date('2026-05-01T00:00:00.000Z'),
+    period_end: new Date('2026-05-31T00:00:00.000Z'),
+    checks: [],
+  };
+
+  const build = (row: any, txExtra: any = {}) => {
+    const tx = {
+      fiscal_periods: {
+        findUnique: jest.fn().mockResolvedValue({ status: 'closed' }),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      fiscal_close_sessions: {
+        update: jest.fn().mockResolvedValue({ ...row, status: 'reopened' }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ ...row, status: 'closed' }),
+      },
+      ...txExtra,
+    };
+    const prisma = {
+      fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(row) },
+      fiscal_close_checks: {
+        findFirst: jest.fn(),
+        update: jest.fn(),
+      },
+      $transaction: jest.fn((cb) => cb(tx)),
+    };
+    const lifecycle = {
+      reopenPeriod: jest.fn(),
+      assertCanReopen: jest.fn(),
+      closePeriod: jest.fn(),
+    };
+    const audit = { logForResource: jest.fn() };
+    const service = new FiscalCloseService(
+      prisma as any,
+      { emit: jest.fn() } as any,
+      audit as any,
+      lifecycle as any,
+    );
+    return { service, tx, lifecycle, prisma };
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('B1: desde la consola de plataforma (super admin) la reapertura va con source superadmin', async () => {
+    jest.spyOn(RequestContextService, 'isSuperAdmin').mockReturnValue(true);
+    const { service, lifecycle } = build({ ...base, status: 'closed' });
+    await service.reopen([context], 10, { reason: REASON } as any);
+    expect(lifecycle.reopenPeriod).toHaveBeenCalledWith(
+      33,
+      expect.objectContaining({ source: 'superadmin', reason: REASON }),
+    );
+  });
+
+  it('B1: fuera de plataforma sigue siendo fiscal_close (regla owner/admin)', async () => {
+    jest.spyOn(RequestContextService, 'isSuperAdmin').mockReturnValue(false);
+    const { service, lifecycle } = build({ ...base, status: 'closed' });
+    await service.reopen([context], 10, { reason: REASON } as any);
+    expect(lifecycle.reopenPeriod).toHaveBeenCalledWith(
+      33,
+      expect.objectContaining({ source: 'fiscal_close' }),
+    );
+  });
+
+  it('B2: el control year_months_closed no se puede forzar', async () => {
+    const { service, prisma } = build({ ...base, status: 'ready', close_type: 'annual' });
+    prisma.fiscal_close_checks.findFirst.mockResolvedValue({
+      id: 5,
+      close_session_id: 10,
+      check_key: 'year_months_closed',
+      metadata: null,
+    });
+    const error: any = await service
+      .overrideCheck([context], 10, 5, { reason: 'lo cierro igual' } as any)
+      .catch((e) => e);
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect(JSON.stringify(error.getResponse())).toContain('FISCAL_CLOSE_CHECK_NOT_OVERRIDABLE');
+    expect(prisma.fiscal_close_checks.update).not.toHaveBeenCalled();
+  });
+
+  it('B2: cerrar el año con un mes abierto se rechaza dentro de la transacción', async () => {
+    const annual = {
+      ...base,
+      status: 'ready',
+      close_type: 'annual',
+      period_month: null,
+      fiscal_period_id: null,
+      period_start: new Date('2026-01-01T00:00:00.000Z'),
+      period_end: new Date('2026-12-31T00:00:00.000Z'),
+    };
+    const { service, tx } = build(annual);
+    tx.fiscal_periods.count.mockResolvedValue(2);
+    jest.spyOn(service, 'runChecks').mockResolvedValue({ checks: [] } as any);
+    const error: any = await service.close([context], 10).catch((e) => e);
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect(JSON.stringify(error.getResponse())).toContain('year_months_closed');
+    expect(tx.fiscal_close_sessions.findUniqueOrThrow).not.toHaveBeenCalled();
+  });
+
+  it('B2: con todos los meses cerrados el año se cierra', async () => {
+    const annual = {
+      ...base,
+      status: 'ready',
+      close_type: 'annual',
+      period_month: null,
+      fiscal_period_id: null,
+      period_start: new Date('2026-01-01T00:00:00.000Z'),
+      period_end: new Date('2026-12-31T00:00:00.000Z'),
+    };
+    const { service, tx } = build(annual);
+    jest.spyOn(service, 'runChecks').mockResolvedValue({ checks: [] } as any);
+    const closed: any = await service.close([context], 10);
+    expect(closed.status).toBe('closed');
+    expect(tx.fiscal_periods.count).toHaveBeenCalled();
   });
 });

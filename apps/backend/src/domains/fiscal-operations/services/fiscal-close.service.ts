@@ -423,6 +423,16 @@ export class FiscalCloseService {
       where: { id: checkId, close_session_id: sessionId },
     });
     if (!check) throw new NotFoundException('Fiscal close check not found');
+    // C1 (Parte C, D2): el año solo se cierra con todos sus meses cerrados.
+    // Este control no se puede forzar: el año cerrado es irreversible.
+    if (check.check_key === 'year_months_closed') {
+      throw new BadRequestException({
+        error_code: 'FISCAL_CLOSE_CHECK_NOT_OVERRIDABLE',
+        message:
+          'Este control no se puede forzar: cierra primero todos los meses del año en Contabilidad › Meses contables.',
+        details: { check_key: check.check_key },
+      });
+    }
 
     const overridden = await this.prisma.fiscal_close_checks.update({
       where: { id: check.id },
@@ -525,6 +535,27 @@ export class FiscalCloseService {
         throw new BadRequestException('Fiscal close must be approved or ready');
       }
 
+      // C1 (Parte C, D2): defensa en la misma transacción — el año no se
+      // cierra (irreversible) si queda algún mes del año sin cerrar, aunque
+      // el control se hubiera marcado como resuelto.
+      if (session.close_type === 'annual') {
+        const openMonths = await tx.fiscal_periods.count({
+          where: {
+            organization_id: session.organization_id,
+            accounting_entity_id: session.accounting_entity_id,
+            start_date: { gte: session.period_start, lte: session.period_end },
+            status: { not: 'closed' },
+          },
+        });
+        if (openMonths > 0) {
+          throw new BadRequestException({
+            error_code: 'FISCAL_CLOSE_BLOCKING_CHECKS_FAILED',
+            message: `Faltan ${openMonths} meses del año por cerrar. Ciérralos en Contabilidad › Meses contables antes de cerrar el año.`,
+            details: { failed_checks: ['year_months_closed'] },
+          });
+        }
+      }
+
       // El mes se cierra con el MISMO cierre de Contabilidad (un solo cierre,
       // con el evento `fiscal_period.closed`). Si Contabilidad ya lo cerró, no
       // hay nada que cerrar de nuevo y la sesión no se queda trabada.
@@ -585,6 +616,12 @@ export class FiscalCloseService {
       );
     }
 
+    // C1 (Parte C): desde la consola de plataforma (super admin) la regla de
+    // owner/admin no aplica: ya la protege el guard de plataforma.
+    const source = RequestContextService.isSuperAdmin()
+      ? 'superadmin'
+      : 'fiscal_close';
+
     const reopened = await this.prisma.$transaction(async (tx) => {
       const linkedPeriod = session.fiscal_period_id
         ? await tx.fiscal_periods.findUnique({
@@ -596,14 +633,14 @@ export class FiscalCloseService {
         await this.lifecycle.reopenPeriod(session.fiscal_period_id, {
           tx,
           reason: dto.reason,
-          source: 'fiscal_close',
+          source,
           storeId: session.store_id,
         });
       } else {
         // Sin mes cerrado enlazado: misma regla de admin, motivo y año.
         await this.lifecycle.assertCanReopen({
           reason: dto.reason,
-          source: 'fiscal_close',
+          source,
           accountingEntityId: session.accounting_entity_id,
           periodEnd: session.period_end,
           tx,
