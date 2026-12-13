@@ -39,7 +39,13 @@ const CHARACTERIZATION_SPECS = [
   'src/domains/store/bulk-uploads/bulk-upload-jobs.service.spec.ts',
 ];
 
-const BASH = resolveBash();
+let bashBin: string | undefined;
+
+/** Resolved lazily so the structural tests still run without bash >= 4.4. */
+function bash(): string {
+  bashBin ??= resolveBash();
+  return bashBin;
+}
 
 /** First bash >= 4.4 among PATH and the usual Homebrew locations. */
 function resolveBash(): string {
@@ -126,7 +132,7 @@ interface StepResult {
 function runSelect(backendDir: string, script: string, runnerTemp: string): StepResult {
   const summary = path.join(runnerTemp, 'step_summary');
   fs.writeFileSync(summary, '');
-  const r = spawnSync(BASH, ['-c', script], {
+  const r = spawnSync(bash(), ['-c', script], {
     cwd: backendDir,
     encoding: 'utf8',
     env: {
@@ -306,13 +312,48 @@ describe('CI · carril «Importador» (u0-07)', () => {
     );
   });
 
-  it('gates only on run_ci and backend, never on the number of changed specs', () => {
+  it('gates only on run_ci and the backend/frontend filters, never on the number of changed specs', () => {
     const ifLine = job.find((l) => /^ {4}if: /.test(l));
     expect(ifLine?.trim()).toBe(
-      "if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'",
+      "if: needs.audits.outputs.run_ci == 'true' && (needs.audits.outputs.backend == 'true' || needs.audits.outputs.frontend == 'true')",
     );
-    // No diff and no upper cap on the number of specs (only "== 0": empty lane).
-    expect(selectScript).not.toMatch(/git diff|BASE_SHA|>\s*\d|-g[te]\s+\d/);
+    // No diff and no cap on the number of specs: the only numeric comparisons
+    // allowed are "== 0" (empty lane) and the bash version guard.
+    const body = selectScript
+      .split('\n')
+      .filter((l) => !/BASH_VERSINFO|BASH_VERSION|^\s*#/.test(l))
+      .join('\n');
+    expect(body).not.toMatch(
+      /git diff|BASE_SHA|head\s+-n|tail\s+-n|[<>]=?\s*\d|-(gt|ge|lt|le)\s+\d|:\d+\}/,
+    );
+  });
+
+  it('keeps the Karma guard on frontend-only PRs and runs Jest only with backend changes', () => {
+    const selectAt = job.findIndex((l) => l.trim() === SELECT_STEP);
+    const selectStep = job.slice(selectAt, job.findIndex((l, i) => i > selectAt && /^ {6}- /.test(l)));
+    expect(selectStep.some((l) => /^\s+if:/.test(l))).toBe(false);
+
+    const gated = "if: needs.audits.outputs.backend == 'true'";
+    const stepStarts = job
+      .map((l, i) => (/^ {6}- /.test(l) ? i : -1))
+      .filter((i) => i > selectAt);
+    expect(stepStarts).toHaveLength(4); // setup-node, npm ci, prisma, Jest
+    for (const start of stepStarts) {
+      const end = job.findIndex((l, i) => i > start && /^ {6}- /.test(l));
+      const step = job.slice(start, end < 0 ? job.length : end).map((l) => l.replace(/^\s*-?\s*/, ''));
+      expect(step).toContain(gated);
+    }
+  });
+
+  // Merge blocking depends on the develop ruleset, which references the job by
+  // name: renaming it silently drops the required check.
+  it('keeps the stable check name and documents the required-check dependency', () => {
+    expect(job[1].trim()).toBe('name: Backend Importador');
+    const lines = ci.split('\n');
+    const jobAt = lines.findIndex((l) => l === '  backend-importador:');
+    const header = lines.slice(Math.max(0, jobAt - 30), jobAt).join('\n');
+    expect(header).toContain('CHECK REQUERIDO');
+    expect(header).toContain('«Backend Importador»');
   });
 
   it('runs Jest runInBand with the isolated config over the selected list, after checking discovery', () => {

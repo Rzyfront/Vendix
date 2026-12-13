@@ -314,11 +314,27 @@ jobs:
   # caracterización de los writers que comparte la vía vieja (u0-06), sin
   # mirar el diff del PR ni contar archivos. Job propio para no tocar los
   # demás carriles; el Karma de settings/imports va en el job Frontend.
+  #
+  # CHECK REQUERIDO (pendiente fuera de este archivo): el bloqueo del merge
+  # depende del ruleset de develop, no de ci.yml. Tras el squash de O0 (cuando
+  # el job ya exista en develop) hay que agregar «Backend Importador» a los
+  # checks requeridos de develop; antes, los PR que no traen este job
+  # quedarían esperando un check inexistente. Hasta entonces, el squash de
+  # cada fase exige `gh pr checks` sin fallos. No cambies el `name` sin
+  # actualizar el ruleset: un nombre distinto deja de ser requerido en silencio.
+  #
+  # Corre también en PR solo de frontend, pero ahí solo la selección: así la
+  # guarda del glob de Karma de settings/imports no depende del filtro backend.
+  # Jest (npm ci + prisma + specs) solo con cambios de backend.
+  #
+  # Duración: hoy ~3 min (31 specs runInBand, el mayor 42 tests en <1 s). Medir
+  # en el PR de O0; si el paso Jest se acerca a 5 min (tope 7), pasar a
+  # --maxWorkers=2 como en las regresiones o partir el job.
   backend-importador:
     name: Backend Importador
     runs-on: ubuntu-latest
     needs: audits
-    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'
+    if: needs.audits.outputs.run_ci == 'true' && (needs.audits.outputs.backend == 'true' || needs.audits.outputs.frontend == 'true')
     timeout-minutes: 10
     env:
       NODE_OPTIONS: --max-old-space-size=6144
@@ -391,11 +407,14 @@ jobs:
           done
           echo "Importador: ${#imports_specs[@]} specs de imports + ${#characterization_specs[@]} de caracterización (sin tope)." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
+        if: needs.audits.outputs.backend == 'true'
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
-      - run: npm ci
+      - if: needs.audits.outputs.backend == 'true'
+        run: npm ci
       - name: Generar Prisma Client
+        if: needs.audits.outputs.backend == 'true'
         working-directory: apps/backend
         run: npx prisma generate
       # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
@@ -403,6 +422,7 @@ jobs:
       # "Backend Build". Como en las regresiones (F1), Jest debe descubrir
       # TODAS las rutas antes de ejecutar: una ruta ignorada no queda verde.
       - name: Importador — Jest (imports + caracterización u0-06)
+        if: needs.audits.outputs.backend == 'true'
         working-directory: apps/backend
         shell: bash
         timeout-minutes: 7
