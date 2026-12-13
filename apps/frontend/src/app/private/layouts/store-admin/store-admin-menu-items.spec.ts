@@ -456,6 +456,21 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(toast.info).not.toHaveBeenCalled();
     });
 
+    it('C5 (r2 H5): el permiso de un reporte homónimo no abre por URL un módulo que su panel cierra', async () => {
+      // «Analíticas › Inventario» y «Reportes › Contabilidad» toman por etiqueta
+      // la clave del módulo; su permissionAnyOf (store:analytics:read…) no debe
+      // ocultar el veredicto de panel_ui del módulo en el guard de URL.
+      owner = false;
+      roles = ['employee'];
+      setUserKeys(['pos', 'orders', 'orders_sales']);
+      setFiscal(fiscalStatus({}));
+      permissions$.next([]);
+      for (const url of ['/admin/inventory/pop', '/admin/accounting']) {
+        navigateByUrl.calls.reset();
+        expect(await runGuard(url)).withContext(url).toBe(false);
+      }
+    });
+
     it('C5 (H14): el contador ve Reportes sin «Financiero» ni «Nómina», que le responderían 403; con su permiso aparecen', async () => {
       const reportLabels = async (): Promise<string[]> =>
         ((await filtered()).find((item) => item.label === 'Reportes')?.children ?? []).map((child) => child.label);
@@ -465,19 +480,66 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       setFiscal(ALL_ACTIVE());
       const accountant = ['store:accounting:reports:read', 'store:reports:read', 'reports:financial:read'];
       permissions$.next(accountant);
-      const hidden = await reportLabels();
-      expect(hidden).toContain('Contabilidad');
-      expect(hidden).not.toContain('Financiero');
-      expect(hidden).not.toContain('Nómina');
+      // C5 (H5): todo lo demás de Reportes llama a store/analytics/* (store:analytics:read),
+      // que el contador no tiene: solo le queda «Contabilidad».
+      expect(await reportLabels()).toEqual(['Contabilidad']);
 
-      // store/analytics/financial/* pide store:analytics:read; store/reports/payroll/* pide store:payroll:read.
+      // store/analytics/* pide store:analytics:read; store/reports/payroll/* pide store:payroll:read.
       permissions$.next([...accountant, 'store:analytics:read', 'store:payroll:read']);
-      expect(await reportLabels()).toEqual(jasmine.arrayContaining(['Contabilidad', 'Financiero', 'Nómina']));
+      expect(await reportLabels()).toEqual([
+        'Resumen', 'Ventas', 'Inventario', 'Productos', 'Compras', 'Clientes', 'Reseñas',
+        'Financiero', 'Pagos', 'Contabilidad', 'Nómina',
+      ]);
 
       // El dueño los sigue viendo sin permisos explícitos.
       owner = true;
       permissions$.next([]);
-      expect(await reportLabels()).toEqual(jasmine.arrayContaining(['Financiero', 'Nómina']));
+      expect(await reportLabels()).toEqual(jasmine.arrayContaining(['Financiero', 'Pagos', 'Nómina']));
+    });
+
+    it('C5 (H5): «Reportes › Pagos» se oculta sin store:analytics:read y aparece con él', async () => {
+      const reportLabels = async (): Promise<string[]> =>
+        ((await filtered()).find((item) => item.label === 'Reportes')?.children ?? []).map((child) => child.label);
+      owner = false;
+      roles = ['accountant'];
+      setUserKeys(['reports']);
+      permissions$.next(['store:reports:read']);
+      expect(await reportLabels()).not.toContain('Pagos');
+      permissions$.next(['store:reports:read', 'store:analytics:read']);
+      expect(await reportLabels()).toContain('Pagos');
+    });
+
+    it('C5 (H5): cada entrada de Reportes y Analíticas pide el permiso del endpoint que llama su página', () => {
+      // Endpoint → @Permissions del controlador backend:
+      //   store/analytics/** y store/manufacturing/reports/** → store:analytics:read
+      //   store/accounting/reports/**                        → store:accounting:reports:read
+      //   store/reports/payroll/**                           → store:payroll:read
+      //   store/hospitality/reports/**                       → store:lodging:reports:read
+      //   store/hospitality/night-audit                      → store:lodging:night_audit:close
+      const analytics = ['store:analytics:read'];
+      const expected: Record<string, Record<string, string[]>> = {
+        Analíticas: {
+          Resumen: analytics, Ventas: analytics, Inventario: analytics, Productos: analytics,
+          Compras: analytics, Clientes: analytics, Reseñas: analytics, Financiero: analytics,
+          Pagos: analytics, Despachos: analytics,
+        },
+        Reportes: {
+          Resumen: analytics, Ventas: analytics, Inventario: analytics, Productos: analytics,
+          Compras: analytics, Clientes: analytics, Reseñas: analytics, Financiero: analytics,
+          Pagos: analytics,
+          Contabilidad: ['store:accounting:reports:read'],
+          Nómina: ['store:payroll:read'],
+          Despachos: analytics,
+          Hotelería: ['store:lodging:reports:read', 'store:lodging:night_audit:close'],
+        },
+      };
+      for (const [group, children] of Object.entries(expected)) {
+        const items = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === group)!.children!;
+        expect(items.map((child) => child.label)).withContext(group).toEqual(Object.keys(children));
+        for (const child of items) {
+          expect(child.permissionAnyOf).withContext(`${group} › ${child.label}`).toEqual(children[child.label]);
+        }
+      }
     });
 
     it('sin permiso fiscal ni propiedad no ve «Asistente fiscal»; con el permiso lo ve también con áreas activas', async () => {

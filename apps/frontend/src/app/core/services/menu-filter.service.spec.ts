@@ -1,5 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { signal, type WritableSignal } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import {
   MenuFilterService,
   DEFAULT_ON_PANEL_KEYS,
@@ -265,6 +267,101 @@ describe('MenuFilterService.diagnose', () => {
 
     // Sin la bandera, el mismo estado no oculta nada.
     expect(service.diagnose(item({ label: 'Asistente fiscal', route: '/admin/fiscal/wizard' })).visible).toBe(true);
+  });
+});
+
+describe('MenuFilterService · C6 (H8): configuración fiscal completa en el panel de organización', () => {
+  let service: MenuFilterService;
+  let httpMock: HttpTestingController;
+  const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('STORE');
+  const fiscalStatus = signal<unknown>(null);
+  const area = (state: string) => ({ state, detector_signals: {}, wizard: { completed_steps: [] } });
+  const block = (invoicing: string, accounting: string, payroll: string) => ({
+    invoicing: area(invoicing), accounting: area(accounting), payroll: area(payroll),
+  });
+  const wizard = {
+    label: 'Asistente fiscal',
+    icon: '',
+    route: '/admin/fiscal/wizard',
+    hiddenWhenFiscalSetupComplete: true,
+  } as MenuItem;
+  const isStatusUrl = (req: { url: string }) => req.url.endsWith('/organization/settings/fiscal-status');
+
+  beforeEach(() => {
+    fiscalScope.set('STORE');
+    fiscalStatus.set(null);
+    TestBed.configureTestingModule({
+      providers: [
+        MenuFilterService,
+        {
+          provide: AuthFacade,
+          useValue: {
+            fiscalScope,
+            operatingScope: signal('STORE'),
+            activeFiscalAreas: signal<string[]>([]),
+            fiscalStatus,
+            storeSettings: signal<unknown>(null),
+            userIndustries: signal<string[]>(['retail']),
+            userStoreType: signal<string | null>(null),
+            currentAppPanelUi: signal<Record<string, boolean> | null>(null),
+            selectedAppType: signal<string | null>('ORG_ADMIN'),
+            isModuleVisible: () => true,
+            hasPermission: () => true,
+            hasAnyRole: () => true,
+            hasAnyPermission: () => true,
+            isOwner: () => true,
+            isAdmin: () => true,
+          },
+        },
+        { provide: AccessGateService, useValue: { ...accessGateStub(), currentApp: () => 'ORG_ADMIN' as const } },
+        { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
+        provideHttpClient(),
+        provideHttpClientTesting(),
+      ],
+    });
+    service = TestBed.inject(MenuFilterService);
+    httpMock = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => httpMock.verify());
+
+  it('STORE: diagnose lo oculta solo cuando TODAS las tiendas tienen la configuración completa', () => {
+    expect(service.diagnose(wizard).visible).toBe(true);
+    httpMock.expectOne(isStatusUrl).flush({
+      data: {
+        fiscal_scope: 'STORE',
+        store_statuses: [
+          { store_id: 1, store_name: 'A', fiscal_status: block('ACTIVE', 'LOCKED', 'INACTIVE') },
+          { store_id: 2, store_name: 'B', fiscal_status: block('ACTIVE', 'INACTIVE', 'INACTIVE') },
+        ],
+      },
+    });
+    const hidden = service.diagnose(wizard);
+    expect(hidden.visible).toBe(false);
+    expect(hidden.fixPath).toBe('/admin/fiscal');
+  });
+
+  it('STORE: una tienda en WIP lo mantiene', () => {
+    service.diagnose(wizard);
+    httpMock.expectOne(isStatusUrl).flush({
+      data: {
+        fiscal_scope: 'STORE',
+        store_statuses: [
+          { store_id: 1, store_name: 'A', fiscal_status: block('ACTIVE', 'LOCKED', 'INACTIVE') },
+          { store_id: 2, store_name: 'B', fiscal_status: block('ACTIVE', 'WIP', 'INACTIVE') },
+        ],
+      },
+    });
+    expect(service.diagnose(wizard).visible).toBe(true);
+  });
+
+  it('ORGANIZATION: usa el estado fiscal de la organización y no pide el de las tiendas', () => {
+    fiscalScope.set('ORGANIZATION');
+    fiscalStatus.set(block('ACTIVE', 'INACTIVE', 'INACTIVE'));
+    expect(service.diagnose(wizard).visible).toBe(false);
+    fiscalStatus.set(block('WIP', 'INACTIVE', 'INACTIVE'));
+    expect(service.diagnose(wizard).visible).toBe(true);
+    httpMock.expectNone(isStatusUrl);
   });
 });
 
@@ -2076,7 +2173,9 @@ describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verd
       getVisibleModules$: () => visibleModules$.asObservable(),
       userStoreType$: of('hybrid'), userIndustries$: of(['retail']), storeSettings$: settings$.asObservable(),
       userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }), activeFiscalAreas$: of([]),
-      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: of([]),
+      // A store admin holds store:analytics:read (seed), so the Analíticas
+      // children's `permissionAnyOf` (C5 r2 H5) never decides here.
+      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: of(['store:analytics:read']),
       fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
       storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('hybrid'),
       currentAppPanelUi: panelUiState,

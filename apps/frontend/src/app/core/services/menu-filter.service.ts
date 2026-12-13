@@ -43,6 +43,7 @@ import {
 import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
+import { OrganizationStoreFiscalStatusService } from './organization-store-fiscal-status.service';
 import {
   TEMPLATES_CHANNELS,
   TEMPLATES_LEGACY_PANEL_PATHS,
@@ -64,6 +65,7 @@ import {
   isFiscalStageSetupUrl,
   canManageFiscal,
   isFiscalSetupComplete,
+  FISCAL_MANAGEMENT_TRUSTED_ROLES,
   resolveFiscalScope,
   type FiscalArea,
   type FiscalSetupRequirement,
@@ -264,6 +266,7 @@ export class MenuFilterService {
   private subscriptionAccess = inject(SubscriptionAccessService);
   private accessGate = inject(AccessGateService);
   private dashboardAccess = inject(DashboardAccessExtension);
+  private orgStoreFiscalStatus = inject(OrganizationStoreFiscalStatusService);
 
   /**
    * True when the current store has at least one PQR. The store-admin layout
@@ -302,7 +305,7 @@ export class MenuFilterService {
   private readonly authorizationGates$ = toObservable(
     computed(
       () =>
-        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}`,
+        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.orgStoresFiscalSetupMarker()}`,
     ),
   );
 
@@ -762,7 +765,7 @@ export class MenuFilterService {
   ): boolean {
     // C6 (Parte C): «configuración completa» oculta el ítem también en el panel
     // de tienda con scope propio (isStoreFiscalOpen), síncrono con el estado cargado.
-    if (item.hiddenWhenFiscalSetupComplete && isFiscalSetupComplete(this.authFacade.fiscalStatus())) return false;
+    if (item.hiddenWhenFiscalSetupComplete && this.isFiscalSetupCompleteHere(fiscalScope)) return false;
     if (this.isStoreFiscalOpen(item, fiscalScope)) return true;
     if (this.isFiscalSetupDone(item, activeFiscalAreas)) return false;
     if (!this.matchesFiscalStage(item, activeFiscalAreas)) return false;
@@ -770,6 +773,54 @@ export class MenuFilterService {
     if (item.requiresFiscalArea === 'any') return activeFiscalAreas.length > 0;
     return activeFiscalAreas.includes(item.requiresFiscalArea);
   }
+
+  /**
+   * C6 (H8): «configuración fiscal completa» for the current panel.
+   * - Store panel, or organization panel with fiscal_scope ORGANIZATION: the
+   *   fiscal status the session already holds (`selectFiscalStatus` reads the
+   *   store's or the organization's by scope).
+   * - Organization panel with fiscal_scope STORE: complete only when EVERY
+   *   active store is complete (`store_statuses` of the existing
+   *   `GET /organization/settings/fiscal-status`). Unknown (not loaded, failed,
+   *   no stores, or a user who cannot read it) counts as incomplete, so the
+   *   entry keeps showing as before: no flicker.
+   */
+  private isFiscalSetupCompleteHere(
+    fiscalScope: OrganizationFiscalScope = this.authFacade.fiscalScope(),
+  ): boolean {
+    if (this.authFacade.selectedAppType?.() !== 'ORG_ADMIN' || fiscalScope === 'ORGANIZATION') {
+      return isFiscalSetupComplete(this.authFacade.fiscalStatus());
+    }
+    if (!this.canReadOrganizationFiscalStatus()) return false;
+    const key = this.organizationKey();
+    this.orgStoreFiscalStatus.ensureLoaded(key);
+    const statuses = this.orgStoreFiscalStatus.storeStatuses(key);
+    return !!statuses?.length && statuses.every((status) => isFiscalSetupComplete(status));
+  }
+
+  /** Who may call `GET /organization/settings/fiscal-status` (its @Permissions). */
+  private canReadOrganizationFiscalStatus(): boolean {
+    return (
+      this.authFacade.isOwner() ||
+      this.authFacade.hasAnyRole([...FISCAL_MANAGEMENT_TRUSTED_ROLES]) ||
+      this.authFacade.hasPermission('organization:settings:fiscal_status:read')
+    );
+  }
+
+  private organizationKey(): string {
+    const organization = this.authFacade.userOrganization?.() as { id?: number | string } | null | undefined;
+    return String(organization?.id ?? '');
+  }
+
+  /**
+   * Makes the sidebar re-filter when the per-store statuses arrive (part of
+   * `authorizationGates$`). Only meaningful in the organization panel.
+   */
+  private readonly orgStoresFiscalSetupMarker = computed(() => {
+    if (this.authFacade.selectedAppType?.() !== 'ORG_ADMIN') return '';
+    const statuses = this.orgStoreFiscalStatus.storeStatuses(this.organizationKey());
+    return statuses === null ? 'unknown' : String(statuses.map((status) => isFiscalSetupComplete(status)));
+  });
 
   /**
    * F3 (R1, R3 · DT-32): in the store panel of a store that owns its fiscal
@@ -1379,7 +1430,7 @@ export class MenuFilterService {
 
     // ─── 2. Fiscal area activation ───────────────────────────────────
     if (!this.matchesFiscalArea(menuItem, this.authFacade.activeFiscalAreas())) {
-      if (menuItem.hiddenWhenFiscalSetupComplete && isFiscalSetupComplete(this.authFacade.fiscalStatus())) {
+      if (menuItem.hiddenWhenFiscalSetupComplete && this.isFiscalSetupCompleteHere(this.authFacade.fiscalScope())) {
         return {
           visible: false,
           blockedBy: 'fiscal_area',
@@ -1634,7 +1685,15 @@ export class MenuFilterService {
     menuItems?: MenuItem[],
   ): ModuleVisibilityDiagnosis {
     const item = menuItems ? this.findItemByModuleKey(menuItems, moduleKey) : null;
-    if (item) return this.diagnose(item);
+    if (item) {
+      // C5 (r2 H5): an opt-out entry with its own key (e.g. «Reportes ›
+      // Contabilidad», `reports_accounting`) only borrows `moduleKey` through
+      // its label (see `moduleKeysFor`). Its `permissionAnyOf` guards the
+      // report endpoint, not the module: a missing report permission must
+      // not mask the module's panel_ui/industry verdict in the URL guard.
+      const borrowsKey = !!item.panelUiOptOut && !!item.panelUiKey && item.panelUiKey !== moduleKey;
+      return this.diagnose(borrowsKey && item.permissionAnyOf ? { ...item, permissionAnyOf: undefined } : item);
+    }
 
     const catalogEntry = STORE_MODULE_BY_KEY[moduleKey];
     return this.diagnose({
