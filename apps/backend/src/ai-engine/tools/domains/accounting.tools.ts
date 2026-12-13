@@ -1202,7 +1202,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Resumen del IVA del periodo desde la cuenta PUC 2408: IVA generado en ventas (240802), IVA descontable en compras (240804) y el saldo neto del grupo, que indica si queda por pagar a la DIAN o a favor. Úsala cuando pregunten cuánto IVA deben, cuánto IVA pagaron en compras, o para preparar la declaración bimestral. No liquida ni declara nada: sólo lee los saldos ya contabilizados.',
+        'Resumen del IVA del periodo desde las cuentas de IVA que usa el motor contable (las de Mapeos): IVA generado en ventas, IVA descontable en compras y el saldo neto por pagar (generado menos descontable), que indica si queda por pagar a la DIAN o a favor. Úsala cuando pregunten cuánto IVA deben, cuánto IVA pagaron en compras, o para preparar la declaración bimestral. No liquida ni declara nada: sólo lee los saldos ya contabilizados.',
       parameters: {
         type: 'object',
         properties: {
@@ -1287,12 +1287,6 @@ export function createAccountingTools(
         );
         const report: any = {
           accounts: reports.flatMap((r) => r.accounts as any[]),
-          grand_total: {
-            closing_balance: reports.reduce(
-              (sum, r) => sum + Number(r.grand_total.closing_balance),
-              0,
-            ),
-          },
         };
 
         const compact = (a: any) => ({
@@ -1327,7 +1321,23 @@ export function createAccountingTools(
           .filter(([, code]) => code === null)
           .map(([label]) => label);
 
-        const net = money(report.grand_total.closing_balance);
+        // L30: `closing_balance` is signed by each account's own nature, so the
+        // groups cannot be added as they come. Net payable (credit positive) =
+        // generated − deductible (+ settled payable): the sign of each account
+        // comes from its concept (key) and, for any other account of the group,
+        // from its nature.
+        const signOf = (a: any): number => {
+          const code = String(a.account_code);
+          if (code === descontableCode) return -1;
+          if (code === generadoCode || code === porPagarCode) return 1;
+          return a.nature === 'debit' ? -1 : 1;
+        };
+        const net = money(
+          (report.accounts as any[]).reduce(
+            (sum, a) => sum + signOf(a) * Number(a.closing_balance ?? 0),
+            0,
+          ),
+        );
 
         return {
           accounting_entity: entity,
@@ -1338,21 +1348,21 @@ export function createAccountingTools(
           iva_generado_ventas: generado ? compact(generado) : null,
           iva_descontable_compras: descontable ? compact(descontable) : null,
           iva_por_pagar_liquidado: porPagar ? compact(porPagar) : null,
-          other_2408_accounts: rows
+          other_vat_accounts: rows
             .filter((a) => !known.has(String(a.account_code)))
             .map(compact),
-          account_2408_direct: parentRow ? compact(parentRow) : null,
-          net_balance_2408: net,
+          vat_group_direct_account: parentRow ? compact(parentRow) : null,
+          net_vat_payable: net,
           net_interpretation:
             net > 0
               ? 'Saldo crédito: queda IVA por pagar a la DIAN.'
               : net < 0
                 ? 'Saldo débito: hay saldo a favor en IVA.'
-                : 'El grupo 2408 está en cero para el rango consultado.',
+                : 'Las cuentas de IVA están en cero para el rango consultado.',
           notes: unresolved.length
-            ? `${unresolved.join(', ')}: ${NO_VALID_ACCOUNT}. La cuenta del sistema no significa ese concepto en el plan de esta contabilidad y no hay una equivalente: los asientos van a Partidas por Clasificar con aviso. Se listan las subcuentas de 2408 que sí existen.`
+            ? `${unresolved.join(', ')}: ${NO_VALID_ACCOUNT}. La cuenta del sistema no significa ese concepto en el plan de esta contabilidad y no hay una equivalente: los asientos van a Partidas por Clasificar con aviso. Se listan las demás cuentas del grupo de IVA que sí existen.`
             : !generado && !descontable
-              ? `No se encontraron las subcuentas de IVA generado (${generadoCode}) ni descontable (${descontableCode}) en el plan de cuentas de esta entidad; se listan las subcuentas de 2408 que sí existen.`
+              ? `No se encontraron las subcuentas de IVA generado (${generadoCode}) ni descontable (${descontableCode}) en el plan de cuentas de esta entidad; se listan las demás cuentas del grupo de IVA que sí existen.`
               : SIGN_NOTE,
         };
       }),

@@ -1603,7 +1603,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
 
       const result = await preview(tools, 'update_account_mapping', {
-        mapping_key: 'asset.depreciation.accumulated',
+        mapping_key: 'depreciation.monthly.accumulated_depreciation',
         account_code: '159210',
       });
 
@@ -1843,7 +1843,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       expect(out.iva_generado_ventas.code).toBe('240801');
       expect(out.iva_descontable_compras.code).toBe('240805');
       expect(out.iva_por_pagar_liquidado).toBeNull();
-      expect(out.other_2408_accounts.map((a: any) => a.code)).toEqual(['240802']);
+      expect(out.other_vat_accounts.map((a: any) => a.code)).toEqual(['240802']);
       expect(deps.accountMappingService.resolve).toHaveBeenCalledWith({
         organization_id: 3,
         mapping_key: 'vat.declaration.settled.iva_generated',
@@ -1887,7 +1887,9 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       expect(groups).toEqual(['2367', '2468']);
       expect(out.iva_generado_ventas.code).toBe('236701');
       expect(out.iva_descontable_compras.code).toBe('246801');
-      expect(out.net_balance_2408).toBe(1200);
+      // Net payable = generated (credit) minus deductible (debit): 900 - 300.
+      expect(out.net_vat_payable).toBe(600);
+      expect(out).not.toHaveProperty('net_balance_2408');
     });
 
     // r7 H16: without a valid account for the concept the row is not
@@ -1900,7 +1902,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
 
       expect(out.iva_generado_ventas).toBeNull();
       expect(out.iva_descontable_compras).toBeNull();
-      expect(out.other_2408_accounts.map((a: any) => a.code)).toContain('240802');
+      expect(out.other_vat_accounts.map((a: any) => a.code)).toContain('240802');
       expect(out.notes).toContain('sin cuenta válida (revisa Mapeos)');
     });
   });
