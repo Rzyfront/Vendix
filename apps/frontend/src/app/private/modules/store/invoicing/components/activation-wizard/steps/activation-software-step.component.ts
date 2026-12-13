@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
+import type { Subscription } from 'rxjs';
 
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
@@ -110,7 +111,14 @@ const MASKED_SECRET = '****';
           </p>
         }
 
-        @if (identityLoaded() && !identityHasNit()) {
+        @if (identityLoadError()) {
+          <app-alert-banner variant="danger" heading="No pudimos leer tu Identidad fiscal" data-testid="dian-identity-load-error">
+            Revisa tu conexión e inténtalo de nuevo. Sin la Identidad fiscal no se puede guardar el software.
+            <app-button bannerActions size="sm" variant="outline" customClasses="min-h-11" (clicked)="retryIdentity()">
+              Reintentar
+            </app-button>
+          </app-alert-banner>
+        } @else if (identityLoaded() && !identityHasNit()) {
           <app-alert-banner variant="warning" heading="Completa tu NIT en Identidad fiscal" data-testid="dian-identity-missing">
             Para guardar el software primero registra el NIT en Identidad fiscal.
             <a bannerActions routerLink="/admin/fiscal/identity" class="text-sm font-medium text-primary underline min-h-11 inline-flex items-center">Editar en Identidad fiscal</a>
@@ -180,6 +188,9 @@ export class ActivationSoftwareStepComponent {
   private readonly fiscalData = signal<FiscalDataSettings | null>(null);
   /** La lectura de la identidad terminó (con o sin datos). */
   readonly identityLoaded = signal(false);
+  /** La lectura de la identidad falló (red/servidor): no es lo mismo que «sin NIT». */
+  readonly identityLoadError = signal(false);
+  private identitySubscription: Subscription | null = null;
 
   private readonly form = viewChild.required<DianConfigFormComponent>('form');
 
@@ -216,7 +227,9 @@ export class ActivationSoftwareStepComponent {
   });
 
   /** C7 (H6): sin NIT en la identidad no se guarda; el control deshabilitado no se valida. */
-  readonly identityHasNit = computed(() => !!this.initial()?.nit?.toString().trim());
+  readonly identityHasNit = computed(
+    () => !this.identityLoadError() && !!this.initial()?.nit?.toString().trim(),
+  );
 
   constructor() {
     // NIT, DV and type are always read from the fiscal identity (C7); without
@@ -224,18 +237,32 @@ export class ActivationSoftwareStepComponent {
     effect(() => {
       const scope = this.context().scope;
       if (untracked(() => this.fiscalData() !== null)) return;
-      this.fiscalOps
-        .getFiscalDataSettings(scope)
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (envelope) => {
-            this.fiscalData.set(this.unwrap(envelope));
-            this.identityLoaded.set(true);
-          },
-          // Best-effort: se usa el NIT guardado en la configuración, si lo hay.
-          error: () => this.identityLoaded.set(true),
-        });
+      untracked(() => this.loadIdentity(scope));
     });
+  }
+
+  /** Lee la identidad fiscal; si falla bloquea el guardado y ofrece «Reintentar». */
+  private loadIdentity(scope: ActivationContext['scope']): void {
+    this.identitySubscription?.unsubscribe();
+    this.identityLoadError.set(false);
+    this.identitySubscription = this.fiscalOps
+      .getFiscalDataSettings(scope)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (envelope) => {
+          this.fiscalData.set(this.unwrap(envelope));
+          this.identityLoaded.set(true);
+        },
+        error: () => {
+          this.identityLoadError.set(true);
+          this.identityLoaded.set(true);
+        },
+      });
+  }
+
+  /** Reintenta leer la Identidad fiscal tras un fallo de carga. */
+  retryIdentity(): void {
+    this.loadIdentity(this.context().scope);
   }
 
   /** Aplica lo leído por la IA, salvo la resolución (va en el paso 4). */

@@ -3,9 +3,11 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { By } from '@angular/platform-browser';
 import { provideMockStore } from '@ngrx/store/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
+import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { DianConfigFormComponent } from '../../../../../../../shared/components/forms/dian-config-form/dian-config-form.component';
 import { DianEnablementInheritancePanelComponent } from '../../../../../../../shared/components/dian/dian-enablement-inheritance-panel/dian-enablement-inheritance-panel.component';
 import { DianConfigApiService } from '../../../../../../../shared/services/dian';
@@ -16,7 +18,11 @@ describe('ActivationSoftwareStepComponent identidad fiscal (C7)', () => {
   const update = jasmine.createSpy('updateDianConfig');
   const create = jasmine.createSpy('createDianConfig');
 
-  function setup(config: Record<string, unknown> | null, fiscal: Record<string, unknown> | null = { nit: '900999888', nit_dv: '3', nit_type: 'NIT', legal_name: 'Acme SAS' }) {
+  function setup(
+    config: Record<string, unknown> | null,
+    fiscal: Record<string, unknown> | null = { nit: '900999888', nit_dv: '3', nit_type: 'NIT', legal_name: 'Acme SAS' },
+    read: () => unknown = () => of({ fiscal_data: fiscal }),
+  ) {
     update.calls.reset();
     create.calls.reset();
     update.and.returnValue(of({}));
@@ -31,8 +37,7 @@ describe('ActivationSoftwareStepComponent identidad fiscal (C7)', () => {
         {
           provide: FiscalOperationsService,
           useValue: {
-            getFiscalDataSettings: () =>
-              of({ fiscal_data: fiscal }),
+            getFiscalDataSettings: read,
           },
         },
       ],
@@ -135,6 +140,50 @@ describe('ActivationSoftwareStepComponent identidad fiscal (C7)', () => {
       expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="dian-identity-missing"]')).toBeNull();
       fixture.componentInstance.save();
       expect(update).toHaveBeenCalled();
+    });
+  });
+
+  describe('lectura de la identidad falla (H9)', () => {
+    const saveDisabled = (fixture: any): boolean =>
+      fixture.debugElement
+        .queryAll(By.directive(ButtonComponent))
+        .map((d: any) => d.componentInstance as ButtonComponent)
+        .find((b: ButtonComponent) => b.variant() === 'primary')!
+        .disabled();
+    const retryButton = (fixture: any) =>
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="dian-identity-load-error"] app-button',
+      ) as HTMLElement | null;
+
+    function setupFailing() {
+      let fail = true;
+      const read = () => (fail ? throwError(() => new Error('red')) : of({ fiscal_data: { nit: '900999888', nit_dv: '3', nit_type: 'NIT', legal_name: 'Acme SAS' } }));
+      const fixture = setup(oldConfig, null, read);
+      fixture.detectChanges();
+      return { fixture, recover: () => (fail = false) };
+    }
+
+    it('muestra el error con Reintentar, deshabilita Guardar y no guarda con el NIT viejo', () => {
+      const { fixture } = setupFailing();
+      const el = fixture.nativeElement as HTMLElement;
+      expect(el.querySelector('[data-testid="dian-identity-load-error"]')).not.toBeNull();
+      expect(retryButton(fixture)?.textContent).toContain('Reintentar');
+      expect(el.querySelector('[data-testid="dian-identity-missing"]')).toBeNull();
+      expect(saveDisabled(fixture)).toBeTrue();
+      fixture.componentInstance.save();
+      expect(update).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('Reintentar con exito vuelve a leer la identidad y habilita Guardar', () => {
+      const { fixture, recover } = setupFailing();
+      recover();
+      fixture.componentInstance.retryIdentity();
+      fixture.detectChanges();
+      expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="dian-identity-load-error"]')).toBeNull();
+      expect(saveDisabled(fixture)).toBeFalse();
+      fixture.componentInstance.save();
+      expect(update).toHaveBeenCalledWith(5, jasmine.objectContaining({ nit: '900999888' }));
     });
   });
 });
