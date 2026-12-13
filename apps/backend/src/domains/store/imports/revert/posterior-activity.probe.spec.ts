@@ -1398,6 +1398,88 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
       });
     });
 
+    it('two stores: a movement of store B on the SAME product id and the SAME location of A does not block A (only the organization predicate excludes it)', async () => {
+      await withTwoStores(async (h) => {
+        const { ctx, productId, item, effects, movement } =
+          await stockFixture(h);
+        const after = naiveUtc(new Date(NOW.getTime() + HOUR));
+        // Product and location of A, organization of B: the location
+        // predicate matches, so only `tenantSql(orgScope)` can exclude it.
+        await h.insert('inventory_movements', {
+          organization_id: h.b.organization_id,
+          product_id: productId,
+          from_location_id: h.a.location_id,
+          to_location_id: h.a.location_id,
+          quantity: 1,
+          movement_type: 'transfer',
+          created_at: after,
+        });
+        expect(
+          await (await ctx.probe()).stockMovedAfter([item], effects),
+        ).toEqual([]);
+        // Control: the same row in the organization of A does block.
+        const own = await movement({
+          to_location_id: h.a.location_id,
+          created_at: after,
+          source_module: null,
+        });
+        expect(
+          await (await ctx.probe()).stockMovedAfter([item], effects),
+        ).toEqual([
+          {
+            item_id: item.id,
+            reason: 'stock_moved_after',
+            ref: { ref_table: 'inventory_movements', ref_id: own },
+            effect_kind: 'inventory_movement',
+          },
+        ]);
+      });
+    });
+
+    it('legacy synchronous writers: products upload/file and upload-session (initial stock, no source_module) and the adjustments upload (Batch ID, no source_module) block', async () => {
+      // Shapes written today by ProductsService.create → updateStock
+      // (products upload/file and upload-session; StockLevelManager maps
+      // 'initial' to the enum value 'stock_in') and by
+      // InventoryAdjustmentsService (adjustments upload): no import mark.
+      const writers: Record<string, HarnessValue>[] = [
+        {
+          movement_type: 'stock_in',
+          source_module: null,
+          reason: 'Initial stock on product creation',
+        },
+        {
+          movement_type: 'stock_in',
+          source_module: null,
+          reason: 'Initial stock on product creation (legacy)',
+        },
+        {
+          movement_type: 'adjustment',
+          source_module: null,
+          reason: 'Adjustment: count (Batch ID: 7) - carga masiva',
+        },
+      ];
+      for (const writer of writers) {
+        await withTwoStores(async (h) => {
+          const { ctx, item, effects, movement } = await stockFixture(h);
+          const id = await movement({
+            to_location_id: h.a.location_id,
+            created_at: naiveUtc(new Date(NOW.getTime() + HOUR)),
+            ...writer,
+          });
+          expect(
+            await (await ctx.probe()).stockMovedAfter([item], effects),
+          ).toEqual([
+            {
+              item_id: item.id,
+              reason: 'stock_moved_after',
+              ref: { ref_table: 'inventory_movements', ref_id: id },
+              effect_kind: 'inventory_movement',
+            },
+          ]);
+        });
+      }
+    });
+
     it('a later adjustment of the legacy importer and a later synchronous sale both block', async () => {
       await withTwoStores(async (h) => {
         const legacy = await stockFixture(h);
@@ -2601,6 +2683,88 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
         [noAfter.id]: 'changed_after_import',
         [badKey.id]: 'changed_after_import',
       });
+    });
+  });
+
+  it('C9 fails closed without aborting the transaction: a key that is a valid identifier but not a column (relation, @map field) → changed_after_import, and the transaction keeps working', async () => {
+    await withTwoStores(async (h) => {
+      const ctx = await context(h);
+      const productId = await ctx.product({ name: 'Camiseta' });
+      const notAColumn = await ctx.item({
+        entity: 'products',
+        entity_id: productId,
+        after: { name: 'Camiseta', product_categories: 'Ropa' },
+        after_hash: computeImportAfterHash(
+          { name: 'Camiseta', product_categories: 'Ropa' },
+          ['name', 'product_categories'],
+        ),
+      });
+      const otherId = await ctx.product({ name: 'Camiseta' });
+      const fine = await ctx.item({
+        entity: 'products',
+        entity_id: otherId,
+        after: { name: 'Camiseta' },
+        after_hash: computeImportAfterHash({ name: 'Camiseta' }, ['name']),
+      });
+      const probe = await ctx.probe();
+      expect(
+        reasons(await probe.changedAfterImport([notAColumn, fine], PRODUCTS)),
+      ).toEqual({ [notAColumn.id]: 'changed_after_import' });
+      // The transaction was not aborted: the next query still runs.
+      expect(
+        await h.tx.products.count({ where: { id: productId } }),
+      ).toBe(1);
+    });
+  });
+
+  it('after_hash parity: a hash captured with the typed client (as the writer does) matches the raw read of the probe for text, decimal, enum, boolean, timestamp and json columns', async () => {
+    await withTwoStores(async (h) => {
+      const ctx = await context(h);
+      const productId = await ctx.product({
+        name: 'Camiseta',
+        base_price: '10.50',
+        weight: '1.250',
+        state: 'inactive',
+        is_on_sale: true,
+        online_purchase_generated_at: new Date('2026-12-01T15:30:00.000Z'),
+        dimensions: { width: 10, height: 2.5, unit: 'cm' },
+      });
+      const columns = [
+        'name',
+        'base_price',
+        'weight',
+        'cost_price',
+        'state',
+        'is_on_sale',
+        'online_purchase_generated_at',
+        'dimensions',
+      ];
+      // Same read as BulkImportTargetAdapter.readColumns → computeAfterHashes.
+      const select: Record<string, boolean> = { id: true };
+      for (const column of columns) select[column] = true;
+      const [typed] = await (
+        h.tx.products as unknown as {
+          findMany(args: unknown): Promise<Record<string, unknown>[]>;
+        }
+      ).findMany({ where: { id: productId }, select });
+      const after: Record<string, unknown> = {};
+      for (const column of columns) after[column] = typed[column];
+      const item = await ctx.item({
+        entity: 'products',
+        entity_id: productId,
+        after: JSON.parse(JSON.stringify(after)) as Record<string, unknown>,
+        after_hash: computeImportAfterHash(after, columns),
+      });
+      expect(
+        await (await ctx.probe()).changedAfterImport([item], PRODUCTS),
+      ).toEqual([]);
+      // And a real change in any of those columns is still seen.
+      await h.tx.$executeRaw(
+        Prisma.sql`UPDATE products SET dimensions = '{"width": 11, "height": 2.5, "unit": "cm"}'::jsonb WHERE id = ${productId} AND store_id = ${h.a.store_id}`,
+      );
+      expect(
+        await (await ctx.probe()).changedAfterImport([item], PRODUCTS),
+      ).toEqual([{ item_id: item.id, reason: 'changed_after_import' }]);
     });
   });
 

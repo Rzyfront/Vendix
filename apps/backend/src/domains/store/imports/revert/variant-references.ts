@@ -36,9 +36,15 @@ export interface VariantReference {
   /** Column reported as `ref.ref_id` (the row id, or the other side of a join table). */
   readonly ref_column: string;
   /**
-   * Rows that belong to an item of the same run (any status): the undo engine
-   * drags or already reverted them (§9.5), so they never block. `column` holds
-   * the `entity_id` of an `import_run_items` row with `entity`.
+   * Table `ref.ref_id` belongs to when it is not `table` (the implicit join
+   * table reports the supplier product, not a join row).
+   */
+  readonly ref_table?: string;
+  /**
+   * Rows that belong to an item of the same run that is not `blocked`: the
+   * undo engine drags or already reverted them (§9.5), so they never block.
+   * A blocked item of the run stays alive and its row counts as a use.
+   * `column` holds the `entity_id` of an `import_run_items` row with `entity`.
    */
   readonly own_items?: { readonly entity: string; readonly column: string };
   /**
@@ -134,6 +140,7 @@ export const VARIANT_REFERENCING_TABLES: readonly VariantReference[] = [
     kind: 'implicit',
     on_delete: 'cascade',
     ref_column: 'B',
+    ref_table: 'supplier_products',
   },
   // ── Columns without a relation (no FK) ────────────────────────────────────
   {

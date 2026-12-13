@@ -27,6 +27,8 @@ import {
 
 /** Short unique suffix (codes are often varchar(20)). */
 const uid = (): string => Math.random().toString(36).slice(2, 10);
+/** Supplier product the implicit join row points at (FK triggers are off for it). */
+const SUPPLIER_PRODUCT_ID = 424242;
 
 describe('VARIANT_REFERENCING_TABLES · shape (H22)', () => {
   const fks = VARIANT_REFERENCING_TABLES.filter((r) => r.kind === 'fk');
@@ -47,6 +49,12 @@ describe('VARIANT_REFERENCING_TABLES · shape (H22)', () => {
         variantReferenceKey,
       ),
     ).toEqual(['_product_variantsTosupplier_products.A']);
+    // The join row reports the supplier product it links, not itself.
+    expect(
+      VARIANT_REFERENCING_TABLES.filter((r) => r.kind === 'implicit').map(
+        (r) => r.ref_table,
+      ),
+    ).toEqual(['supplier_products']);
     expect(
       VARIANT_REFERENCING_TABLES.filter((r) => r.kind === 'column')
         .map(variantReferenceKey)
@@ -286,6 +294,9 @@ describeTwoStores('VARIANT_REFERENCING_TABLES · Postgres', () => {
       );
       const values: Record<string, HarnessValue> = { [ref.column]: variant };
       if (ref.table === 'stock_levels') values.quantity_on_hand = 1;
+      // The implicit join row points at a supplier product: that is what
+      // the block reports (`ref_table: 'supplier_products'`).
+      if (ref.kind === 'implicit') values[ref.ref_column] = SUPPLIER_PRODUCT_ID;
       if (
         ref.kind === 'fk' &&
         ref.table !== 'product_price_tier_overrides' &&
@@ -310,8 +321,8 @@ describeTwoStores('VARIANT_REFERENCING_TABLES · Postgres', () => {
           item_id: item,
           reason: 'used_downstream',
           ref: {
-            ref_table: ref.table,
-            ref_id: ref.kind === 'implicit' ? 0 : id,
+            ref_table: ref.ref_table ?? ref.table,
+            ref_id: ref.kind === 'implicit' ? SUPPLIER_PRODUCT_ID : id,
           },
         },
       ]);

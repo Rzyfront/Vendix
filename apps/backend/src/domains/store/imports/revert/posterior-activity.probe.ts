@@ -679,6 +679,9 @@ export class PosteriorActivityProbe {
     readonly now: Date,
   ) {}
 
+  /** Columns of each probed table (catalog read, cached for this probe). */
+  private readonly tableColumns = new Map<string, ReadonlySet<string>>();
+
   /**
    * Probe for the items of `laterActivity(items, ctx)`: loads the run of the
    * first item with its store explicit. `null` without items or when the run
@@ -921,7 +924,7 @@ export class PosteriorActivityProbe {
     owner: ProbeEntityTable,
     ids: readonly number[],
     dependent: ProbeDependent,
-  ): Promise<Map<number, number>> {
+  ): Promise<Map<number, number | null>> {
     const column = ident(dependent.column, 'd');
     const refColumn = ident(dependent.ref_column ?? 'id', 'd');
     const ownerScope = owner.via
@@ -993,7 +996,12 @@ export class PosteriorActivityProbe {
         ) ${extra}
         ORDER BY ${column}, ${refColumn}`,
     );
-    return new Map(rows.map((r) => [toId(r.entity_id), toId(r.ref_id)]));
+    return new Map(
+      rows.map((r) => [
+        toId(r.entity_id),
+        r.ref_id === null ? null : toId(r.ref_id),
+      ]),
+    );
   }
 
   /** §9.3 row `created`: a foreign row in a dependent table → `used_downstream`. */
@@ -1016,7 +1024,14 @@ export class PosteriorActivityProbe {
         dependent,
       );
       for (const [entityId, refId] of rows) {
-        firstUse.set(entityId, { ref_table: dependent.table, ref_id: refId });
+        // A null reference column (no row id to point at) omits `ref`
+        // instead of reporting id 0; the block itself stays.
+        firstUse.set(
+          entityId,
+          refId === null
+            ? undefined
+            : { ref_table: dependent.table, ref_id: refId },
+        );
       }
     }
     return targets
@@ -1055,7 +1070,15 @@ export class PosteriorActivityProbe {
         },
       );
       for (const [variantId, refId] of rows) {
-        firstUse.set(variantId, { ref_table: reference.table, ref_id: refId });
+        firstUse.set(
+          variantId,
+          refId === null
+            ? undefined
+            : {
+                ref_table: reference.ref_table ?? reference.table,
+                ref_id: refId,
+              },
+        );
       }
     }
     return targets
@@ -1093,10 +1116,13 @@ export class PosteriorActivityProbe {
     const found: Found[] = [];
     const keysOf = (item: ImportRunItem): string[] =>
       Object.keys(item.after ?? item.before ?? {}).filter((c) => c !== 'id');
-    // Only keys that are valid identifiers reach the SQL (no throw inside the
-    // transaction); an item with any other key fails closed below.
+    // Only keys that are real columns of the table reach the SQL: a key that
+    // is not an identifier, or not a column (a relation, a Prisma field with
+    // `@map`), would make the query fail and abort the Serializable
+    // transaction. Such an item fails closed below instead.
+    const existing = await this.columnsOfTable(table.table);
     const columnsOf = (item: ImportRunItem): string[] =>
-      keysOf(item).filter((c) => IDENTIFIER.test(c));
+      keysOf(item).filter((c) => IDENTIFIER.test(c) && existing.has(c));
 
     const allColumns = [...new Set(targets.flatMap(columnsOf))];
     const current = await this.readRows(
@@ -1119,8 +1145,9 @@ export class PosteriorActivityProbe {
         columns.length !== keysOf(item).length
       ) {
         // Fail closed: without `after_hash`, without captured columns (a
-        // `created` with no `after`) or with a key that cannot be read,
-        // nothing proves the record is still what the run wrote (C9).
+        // `created` with no `after`) or with a key that is not a column of
+        // the table, nothing proves the record is still what the run wrote
+        // (C9).
         found.push({ item_id: item.id, reason: 'changed_after_import' });
         continue;
       }
@@ -1156,6 +1183,28 @@ export class PosteriorActivityProbe {
       }
     }
     return found;
+  }
+
+  /**
+   * Column names of `table` in the current schema, read once per probe from
+   * `information_schema.columns` (a catalog read: no tenant data).
+   */
+  private async columnsOfTable(table: string): Promise<ReadonlySet<string>> {
+    const cached = this.tableColumns.get(table);
+    if (cached) return cached;
+    // Schema catalog, not tenant rows: there is no store or organization to
+    // scope, so this is the one query that does not go through
+    // `importScopedSql` (it requires a tenant predicate, which a catalog
+    // query cannot have). Values stay bound parameters.
+    const rows = await (this.tx as unknown as RawClient).$queryRaw<
+      { column_name: string }[]
+    >(Prisma.sql`
+      SELECT c."column_name"::text AS column_name
+      FROM information_schema.columns c
+      WHERE c."table_schema" = current_schema() AND c."table_name" = ${table}`);
+    const columns = new Set(rows.map((r) => r.column_name));
+    this.tableColumns.set(table, columns);
+    return columns;
   }
 
   /** Current values of `columns` of the owned records of `table`. */
