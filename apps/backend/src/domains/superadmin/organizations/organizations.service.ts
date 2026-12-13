@@ -22,6 +22,7 @@ import {
 } from '@common/utils/vendix-user.util';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
 import {
+  deriveIdentityNitDv,
   pickIdentityNit,
   resolveCiiu,
   resolveIdentityNit,
@@ -905,9 +906,15 @@ export class OrganizationsService {
     const identityTaxId =
       resolveIdentityNit(fiscalData, organization.tax_id) ?? null;
     // The DV goes with the chosen NIT (same rule as the identity GET).
-    const identityNitDv = pickIdentityNit(fiscalData)
-      ? (fiscalData?.nit_dv ?? fiscalData?.tax_id_dv ?? organization.verification_digit ?? null)
-      : (organization.verification_digit ?? fiscalData?.nit_dv ?? null);
+    // H3: derived from the chosen NIT, not the stored DV (which can belong to
+    // the other key of the pair).
+    const identityNitDv = deriveIdentityNitDv(
+      identityTaxId,
+      fiscalData?.nit_type as string | undefined,
+      pickIdentityNit(fiscalData)
+        ? (fiscalData?.nit_dv ?? fiscalData?.tax_id_dv ?? organization.verification_digit ?? null)
+        : (organization.verification_digit ?? fiscalData?.nit_dv ?? null),
+    );
     const identityCiiu = resolveCiiu({
       fiscal_data: fiscalData,
       ciiu_code: organization.ciiu_code,

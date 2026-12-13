@@ -397,15 +397,22 @@ export class OrgDianConfigService {
       organization_id: config.organization_id,
       store_id: config.store_id,
     };
-    const identity =
+    const touchesNit =
       dto.nit !== undefined ||
       dto.nit_type !== undefined ||
-      dto.nit_dv !== undefined
-        ? await resolveDianConfigNitFromIdentity(
-            this.prisma.withoutScope(),
-            owner,
-            dto.nit,
-          )
+      dto.nit_dv !== undefined;
+    const identity = touchesNit
+      ? await resolveDianConfigNitFromIdentity(
+          this.prisma.withoutScope(),
+          owner,
+          dto.nit,
+        )
+      : // H15: a production-enabled config keeps its stored NIT/DV/type on
+        // edits that do not touch them (C7e: an identity NIT change is not
+        // propagated on its own to `dian_configurations`).
+        config.environment === 'production' &&
+          config.enablement_status === 'enabled'
+        ? null
         : await this.readIdentityNitForResync(owner);
     // P1-1: same rule as the store-level service.
     assertProductionDianUuids(
@@ -449,10 +456,11 @@ export class OrgDianConfigService {
         dto.certificate_kms_key_id === '' ? null : dto.certificate_kms_key_id;
     }
 
+    // H15: also recompute the accounting entity when the re-alignment itself
+    // changed the NIT (it can move the row to another fiscal owner).
     if (
-      dto.nit !== undefined ||
-      dto.nit_type !== undefined ||
-      dto.nit_dv !== undefined
+      touchesNit ||
+      (identity && this.onlyDigits(identity.nit) !== this.onlyDigits(config.nit))
     ) {
       const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id: config.organization_id,

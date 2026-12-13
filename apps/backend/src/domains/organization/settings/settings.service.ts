@@ -30,6 +30,7 @@ import {
   type FiscalDataSaveWarning,
   pickIdentityNit,
   resolveCiiu,
+  resolveIdentityNit,
 } from '@common/helpers/fiscal-identity.helper';
 import {
   API_PARTNER_ACCOUNT_TYPE,
@@ -405,7 +406,7 @@ export class SettingsService {
         }),
         this.prisma.withoutScope().stores.findUnique({
           where: { id: target.store_id },
-          select: { municipality_code: true, ciiu_code: true },
+          select: { municipality_code: true, ciiu_code: true, tax_id: true },
         }),
       ]);
       const fiscalData = ((row?.settings as any)?.fiscal_data ??
@@ -419,7 +420,7 @@ export class SettingsService {
         }) ?? undefined;
       return {
         ...fiscalData,
-        ...this.identityNitPair(fiscalData),
+        ...this.identityNitPair(fiscalData, store?.tax_id),
         municipality_code:
           store?.municipality_code ?? fiscalData.municipality_code,
         ...(storeCiiu ? { ciiu: storeCiiu } : {}),
@@ -431,7 +432,7 @@ export class SettingsService {
       this.prisma.organization_settings.findFirst(),
       this.prisma.withoutScope().organizations.findUnique({
         where: { id: context.organization_id },
-        select: { ciiu_code: true },
+        select: { ciiu_code: true, tax_id: true },
       }),
     ]);
     const fiscalData = ((row?.settings as any)?.fiscal_data ??
@@ -444,7 +445,7 @@ export class SettingsService {
       }) ?? undefined;
     return {
       ...fiscalData,
-      ...this.identityNitPair(fiscalData),
+      ...this.identityNitPair(fiscalData, organization?.tax_id),
       ...(organizationCiiu ? { ciiu: organizationCiiu } : {}),
       ciiu_code: organizationCiiu,
     };
@@ -457,8 +458,13 @@ export class SettingsService {
    */
   private identityNitPair(
     fiscalData: OrganizationFiscalData,
+    columnNit?: string | null,
   ): Partial<OrganizationFiscalData> {
-    const nit = pickIdentityNit(fiscalData as Record<string, unknown>);
+    // H3: single rule with the projected column (`tax_id`) as fallback.
+    const nit = resolveIdentityNit(
+      fiscalData as Record<string, unknown>,
+      columnNit,
+    );
     return nit ? { nit, tax_id: nit } : {};
   }
 

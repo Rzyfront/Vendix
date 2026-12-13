@@ -32,6 +32,7 @@ import { SubscriptionTrialService } from '../../store/subscriptions/services/sub
 import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
 import { vendixUserWhere } from '@common/utils/vendix-user.util';
 import {
+  deriveIdentityNitDv,
   pickIdentityNit,
   resolveCiiu,
   resolveIdentityNit,
@@ -919,9 +920,15 @@ export class StoresService {
         : null;
     const identityTaxId = resolveIdentityNit(fiscalData, store.tax_id) ?? null;
     // The DV goes with the chosen NIT (same rule as the identity GET).
-    const identityNitDv = pickIdentityNit(fiscalData)
-      ? (fiscalData?.nit_dv ?? fiscalData?.tax_id_dv ?? store.tax_id_dv ?? null)
-      : (store.tax_id_dv ?? fiscalData?.nit_dv ?? null);
+    // H3: derived from the chosen NIT, not the stored DV (which can belong to
+    // the other key of the pair).
+    const identityNitDv = deriveIdentityNitDv(
+      identityTaxId,
+      (fiscalData?.nit_type as string | undefined) ?? store.nit_type,
+      pickIdentityNit(fiscalData)
+        ? (fiscalData?.nit_dv ?? fiscalData?.tax_id_dv ?? store.tax_id_dv ?? null)
+        : (store.tax_id_dv ?? fiscalData?.nit_dv ?? null),
+    );
     const identityCiiu = resolveCiiu({
       fiscal_data: fiscalData,
       ciiu_code: store.ciiu_code,

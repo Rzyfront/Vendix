@@ -7,8 +7,9 @@ import {
 } from '@common/context/tenant-context-runner.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import {
-  pickIdentityNit,
+  deriveIdentityNitDv,
   resolveCiiu,
+  resolveIdentityNit,
 } from '@common/helpers/fiscal-identity.helper';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 
@@ -153,6 +154,7 @@ export class TenantDirectoryService {
 
     const [
       settings,
+      ownerColumns,
       accountingEntityId,
       dianConfigs,
       resolutions,
@@ -160,6 +162,7 @@ export class TenantDirectoryService {
       storesCount,
     ] = await Promise.all([
       this.readSettings(scope),
+      this.readOwnerColumns(scope),
       this.fiscalScope.findFiscalAccountingEntityId({
         organization_id: scope.organization_id,
         store_id: scope.store_id,
@@ -173,6 +176,7 @@ export class TenantDirectoryService {
     ]);
 
     const fiscalData = (settings?.fiscal_data ?? {}) as Record<string, any>;
+    const identityNit = resolveIdentityNit(fiscalData, ownerColumns.tax_id) ?? null;
 
     return {
       header: {
@@ -198,14 +202,24 @@ export class TenantDirectoryService {
         accounting_entity_id: accountingEntityId,
         legal_name: fiscalData.legal_name ?? null,
         // C7 (r2 H13): single NIT read rule; a blank `nit` falls back to `tax_id`.
-        nit: pickIdentityNit(fiscalData) ?? null,
-        nit_dv: fiscalData.nit_dv ?? fiscalData.tax_id_dv ?? null,
+        // H3: the projected column is the fallback (org identities live there).
+        nit: identityNit,
+        nit_dv: deriveIdentityNitDv(
+          identityNit,
+          fiscalData.nit_type,
+          fiscalData.nit_dv ?? fiscalData.tax_id_dv ?? ownerColumns.dv ?? null,
+        ),
         nit_type: fiscalData.nit_type ?? null,
         person_type: fiscalData.person_type ?? null,
         tax_regime: fiscalData.tax_regime ?? null,
         responsibilities: fiscalData.tax_responsibilities ?? [],
         // C7 (r1 H6): misma lectura única del CIIU que el resto de la app.
-        ciiu: resolveCiiu({ fiscal_data: fiscalData }) ?? null,
+        ciiu:
+          resolveCiiu({
+            fiscal_data: fiscalData,
+            ciiu_code: ownerColumns.ciiu_code,
+            ica_ciiu_code: settings?.ica?.ciiu_code,
+          }) ?? null,
         fiscal_address: fiscalData.fiscal_address ?? null,
         municipality_code: fiscalData.municipality_code ?? null,
       },
@@ -241,6 +255,38 @@ export class TenantDirectoryService {
       select: { settings: true },
     });
     return (row?.settings as Record<string, any>) ?? null;
+  }
+
+  /** Projected fiscal columns of the owner (fallback of the single read rule). */
+  private async readOwnerColumns(scope: {
+    organization_id: number;
+    store_id: number | null;
+    fiscal_scope: string;
+  }): Promise<{
+    tax_id: string | null;
+    dv: string | null;
+    ciiu_code: string | null;
+  }> {
+    if (scope.fiscal_scope === 'ORGANIZATION' || scope.store_id == null) {
+      const row = await this.db.organizations.findUnique({
+        where: { id: scope.organization_id },
+        select: { tax_id: true, verification_digit: true, ciiu_code: true },
+      });
+      return {
+        tax_id: row?.tax_id ?? null,
+        dv: row?.verification_digit ?? null,
+        ciiu_code: row?.ciiu_code ?? null,
+      };
+    }
+    const row = await this.db.stores.findUnique({
+      where: { id: scope.store_id },
+      select: { tax_id: true, tax_id_dv: true, ciiu_code: true },
+    });
+    return {
+      tax_id: row?.tax_id ?? null,
+      dv: row?.tax_id_dv ?? null,
+      ciiu_code: row?.ciiu_code ?? null,
+    };
   }
 
   private dianScopeWhere(scope: {

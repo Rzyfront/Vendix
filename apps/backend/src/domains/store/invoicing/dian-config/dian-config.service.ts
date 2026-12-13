@@ -691,7 +691,13 @@ export class DianConfigService {
           owner,
           dto.nit,
         )
-      : await this.readIdentityNitForResync(owner);
+      : // H15: a production-enabled config keeps its stored NIT/DV/type on edits
+        // that do not touch them (C7e: an identity NIT change is not propagated
+        // on its own to `dian_configurations`); re-align only the others.
+        config.environment === 'production' &&
+          config.enablement_status === 'enabled'
+        ? null
+        : await this.readIdentityNitForResync(owner);
 
     if (
       identity &&
@@ -780,10 +786,12 @@ export class DianConfigService {
       update_data.certificate_kms_key_id =
         dto.certificate_kms_key_id === '' ? null : dto.certificate_kms_key_id;
     }
+    // H15: also recompute the accounting entity when the re-alignment itself
+    // changed the NIT (it can move the row to another fiscal owner).
     if (
-      dto.nit !== undefined ||
-      dto.nit_type !== undefined ||
-      dto.nit_dv !== undefined
+      touchesNit ||
+      (identity &&
+        this.onlyDigits(identity.nit) !== this.onlyDigits(config.nit))
     ) {
       update_data.accounting_entity_id = await this.resolveAccountingEntityId(
         config.organization_id,

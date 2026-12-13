@@ -126,7 +126,7 @@ describe('Superadmin StoresService.findOne · fiscal identity read rule (C7 r2 H
     expect(result.tax_id).toBe('901555666');
     expect(result.ciiu_code).toBe('5611');
   });
-  it('the DV goes with the chosen NIT: fiscal_data NIT → fiscal_data DV; column NIT → column DV', async () => {
+  it('H3: the DV is derived from the chosen NIT, never the stored one (fiscal_data or column)', async () => {
     const fromJson = build(
       baseStore({
         tax_id: '900123456',
@@ -138,11 +138,11 @@ describe('Superadmin StoresService.findOne · fiscal identity read rule (C7 r2 H
     );
     const json = await fromJson.service.findOne(7);
     expect(json.tax_id).toBe('901555666');
-    expect(json.tax_id_dv).toBe('7');
+    expect(json.tax_id_dv).toBe('5'); // 901555666 -> 5; stored 7 ignored
 
     const fromColumn = build(baseStore({ tax_id: '900123456', tax_id_dv: '1' }));
     const column = await fromColumn.service.findOne(7);
     expect(column.tax_id).toBe('900123456');
-    expect(column.tax_id_dv).toBe('1');
+    expect(column.tax_id_dv).toBe('8'); // 900123456 -> 8; stored 1 ignored
   });
 });

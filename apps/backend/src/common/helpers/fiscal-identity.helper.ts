@@ -243,6 +243,51 @@ export function resolveIdentityNit(
   return pickIdentityNit(fiscalData) || column || undefined;
 }
 
+/**
+ * DV that goes with the NIT chosen by `resolveIdentityNit`: derived (modulo 11)
+ * from that NIT, never the stored one, because a stored DV can belong to the
+ * other key of the pair. Non-NIT documents carry no DV, so the stored value
+ * (if any) is returned untouched for them and when there is no NIT.
+ */
+export function deriveIdentityNitDv(
+  nit: string | null | undefined,
+  nitType: string | null | undefined,
+  storedDv?: string | null,
+): string | null {
+  const type = (nitType ?? '').trim().toUpperCase();
+  if (nit && (!type || type === 'NIT')) {
+    return normalizeNit(nit).dv || null;
+  }
+  return storedDv ?? null;
+}
+
+/**
+ * NIT + DV of a fiscal owner for display: the NIT follows `resolveIdentityNit`
+ * (JSON pair first, projected column as fallback). The stored column DV only
+ * goes with the column NIT; when the rule picked another NIT, the DV is derived
+ * from it. Column reads live here so callers never read them directly.
+ */
+export function resolveIdentityNitWithDv(
+  fiscalData: Record<string, any> | null | undefined,
+  owner: {
+    tax_id?: string | null;
+    tax_id_dv?: string | null;
+    nit_type?: string | null;
+  },
+): { nit: string | null; dv: string | null } {
+  const nit = resolveIdentityNit(fiscalData, owner.tax_id) ?? null;
+  const storedDv = owner.tax_id_dv ?? null;
+  if (!nit || nit === owner.tax_id) return { nit, dv: storedDv };
+  return {
+    nit,
+    dv: deriveIdentityNitDv(
+      nit,
+      (fiscalData?.nit_type as string | undefined) ?? owner.nit_type,
+      storedDv,
+    ),
+  };
+}
+
 /** Identidad mínima del NIT del dueño fiscal (tienda u organización). */
 export interface OwnerIdentityNit {
   /** NIT sin DV ni separadores; `''` si la identidad no tiene NIT. */

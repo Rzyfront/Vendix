@@ -25,6 +25,7 @@ describe('SettingsService (organización) — GET de identidad con una sola regl
     scope: 'STORE' | 'ORGANIZATION';
     settings?: Record<string, unknown>;
     column?: string | null;
+    taxIdColumn?: string | null;
   }) => {
     jest
       .spyOn(RequestContextService, 'getContext')
@@ -35,6 +36,7 @@ describe('SettingsService (organización) — GET de identidad con una sola regl
         findUnique: jest.fn().mockResolvedValue({
           municipality_code: '11001',
           ciiu_code: opts.column ?? null,
+          tax_id: opts.taxIdColumn ?? null,
         }),
       },
       store_settings: {
@@ -45,7 +47,10 @@ describe('SettingsService (organización) — GET de identidad con una sola regl
       organizations: {
         findUnique: jest
           .fn()
-          .mockResolvedValue({ ciiu_code: opts.column ?? null }),
+          .mockResolvedValue({
+            ciiu_code: opts.column ?? null,
+            tax_id: opts.taxIdColumn ?? null,
+          }),
       },
     };
     const prisma = {
@@ -106,6 +111,17 @@ describe('SettingsService (organización) — GET de identidad con una sola regl
       const data = (await build({
         scope,
         settings: { fiscal_data: { nit: '900123456', tax_id: '111111111' } },
+      }).getFiscalData(storeId)) as Record<string, unknown>;
+      expect(data.nit).toBe('900123456');
+      expect(data.tax_id).toBe('900123456');
+    });
+
+    it('H3: NIT with no JSON value falls back to the tax_id column (single rule)', async () => {
+      const storeId = scope === 'STORE' ? STORE_ID : undefined;
+      const data = (await build({
+        scope,
+        settings: { fiscal_data: {} },
+        taxIdColumn: '900123456',
       }).getFiscalData(storeId)) as Record<string, unknown>;
       expect(data.nit).toBe('900123456');
       expect(data.tax_id).toBe('900123456');

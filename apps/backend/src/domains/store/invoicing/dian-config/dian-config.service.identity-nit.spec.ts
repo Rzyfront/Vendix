@@ -195,6 +195,76 @@ describe('Config DIAN — NIT desde la identidad fiscal (C7a)', () => {
         nit_type: 'NIT',
       });
     });
+
+    it('H15: update without NIT on a production-enabled config keeps the stored NIT/DV/type', async () => {
+      const { service, prisma } = build(identityRow());
+      prisma.dian_configurations.findFirst.mockResolvedValue({
+        ...existing,
+        nit: '811999888',
+        nit_dv: '1',
+        nit_type: 'CC',
+        environment: 'production',
+        enablement_status: 'enabled',
+      });
+
+      await service.update(10, { name: 'Renamed' } as any);
+
+      const data = prisma.dian_configurations.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ name: 'Renamed' });
+      expect(data).not.toHaveProperty('nit');
+      expect(data).not.toHaveProperty('nit_dv');
+      expect(data).not.toHaveProperty('nit_type');
+      expect(data).not.toHaveProperty('accounting_entity_id');
+    });
+
+    it('H15: a production-enabled config still rejects an explicit NIT different from the identity', async () => {
+      const { service, prisma } = build(identityRow());
+      prisma.dian_configurations.findFirst.mockResolvedValue({
+        ...existing,
+        environment: 'production',
+        enablement_status: 'enabled',
+      });
+
+      const error: any = await service
+        .update(10, { nit: '811999888' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
+      expect(prisma.dian_configurations.update).not.toHaveBeenCalled();
+    });
+
+    it('H15: a production config not yet enabled is still re-aligned and recomputes the accounting entity when the NIT changes', async () => {
+      const { service, prisma } = build(identityRow());
+      prisma.dian_configurations.findFirst.mockResolvedValue({
+        ...existing,
+        nit: '811999888',
+        nit_dv: '1',
+        environment: 'production',
+        enablement_status: 'testing',
+      });
+
+      await service.update(10, { name: 'Renamed' } as any);
+
+      expect(prisma.dian_configurations.update.mock.calls[0][0].data).toMatchObject({
+        nit: IDENTITY_NIT,
+        nit_dv: IDENTITY_DV,
+        accounting_entity_id: 5,
+      });
+    });
+
+    it('H15: re-aligning without a NIT change does not recompute the accounting entity', async () => {
+      const { service, prisma } = build(identityRow());
+      prisma.dian_configurations.findFirst.mockResolvedValue({
+        ...existing,
+        nit_type: 'CC',
+      });
+
+      await service.update(10, { name: 'Renamed' } as any);
+
+      const data = prisma.dian_configurations.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ nit: IDENTITY_NIT, nit_type: 'NIT' });
+      expect(data).not.toHaveProperty('accounting_entity_id');
+    });
   });
 
   describe('organización', () => {
@@ -344,6 +414,66 @@ describe('Config DIAN — NIT desde la identidad fiscal (C7a)', () => {
       const data = client.dian_configurations.update.mock.calls[0][0].data;
       expect(data).toMatchObject({ name: 'Renombrada' });
       expect(data).not.toHaveProperty('nit');
+    });
+
+    it('H15: update without NIT on a production-enabled config keeps the stored NIT/DV/type', async () => {
+      const { service, client } = build(orgIdentity());
+      client.dian_configurations.findFirst.mockResolvedValue({
+        id: 20,
+        organization_id: 1,
+        store_id: null,
+        environment: 'production',
+        enablement_status: 'enabled',
+        nit: '811999888',
+        nit_dv: '1',
+      });
+
+      await service.update(20, { name: 'Renamed' } as any);
+
+      const data = client.dian_configurations.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ name: 'Renamed' });
+      expect(data).not.toHaveProperty('nit');
+      expect(data).not.toHaveProperty('nit_dv');
+      expect(data).not.toHaveProperty('nit_type');
+      expect(data).not.toHaveProperty('accounting_entity_id');
+    });
+
+    it('H15: a production-enabled config still rejects an explicit NIT different from the identity', async () => {
+      const { service, client } = build(orgIdentity());
+      client.dian_configurations.findFirst.mockResolvedValue({
+        id: 20,
+        organization_id: 1,
+        store_id: null,
+        environment: 'production',
+        enablement_status: 'enabled',
+        nit: IDENTITY_NIT,
+      });
+
+      const error: any = await service
+        .update(20, { nit: '811999888' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
+      expect(client.dian_configurations.update).not.toHaveBeenCalled();
+    });
+
+    it('H15: a non-production config recomputes the accounting entity when re-alignment changes the NIT', async () => {
+      const { service, client } = build(orgIdentity());
+      client.dian_configurations.findFirst.mockResolvedValue({
+        id: 20,
+        organization_id: 1,
+        store_id: null,
+        environment: 'test',
+        nit: '811999888',
+        nit_dv: '1',
+      });
+
+      await service.update(20, { name: 'Renamed' } as any);
+
+      expect(client.dian_configurations.update.mock.calls[0][0].data).toMatchObject({
+        nit: IDENTITY_NIT,
+        accounting_entity_id: 5,
+      });
     });
   });
 });

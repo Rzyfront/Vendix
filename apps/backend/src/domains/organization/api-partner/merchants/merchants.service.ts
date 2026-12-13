@@ -6,7 +6,10 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
 import { buildTenantFiscalColumns } from '@common/helpers/organization-fiscal-columns.helper';
 import { normalizeNit, onlyDigits } from '@common/utils/nit.util';
-import { resolveCiiu } from '@common/helpers/fiscal-identity.helper';
+import {
+  resolveCiiu,
+  resolveIdentityNitWithDv,
+} from '@common/helpers/fiscal-identity.helper';
 import {
   API_PARTNER_ACCOUNT_TYPE,
   assertApiPartnerNitAvailable,
@@ -211,6 +214,8 @@ export class ApiPartnerMerchantsService {
     const fiscalData = (store.store_settings?.settings?.fiscal_data ??
       {}) as Record<string, any>;
     const summary = this.subscriptionSummary(store.subscription);
+    // H3: single read rule (`nit` > `tax_id` in the JSON, column as fallback).
+    const identity = resolveIdentityNitWithDv(fiscalData, store);
 
     return {
       id: store.id,
@@ -218,8 +223,8 @@ export class ApiPartnerMerchantsService {
       slug: store.slug,
       is_active: store.is_active,
       fiscal: {
-        nit: store.tax_id ?? null,
-        dv: store.tax_id_dv ?? null,
+        nit: identity.nit,
+        dv: identity.dv,
         nit_type: store.nit_type ?? null,
         legal_name: store.legal_name ?? fiscalData.legal_name ?? null,
         tax_regime: fiscalData.tax_regime ?? null,
