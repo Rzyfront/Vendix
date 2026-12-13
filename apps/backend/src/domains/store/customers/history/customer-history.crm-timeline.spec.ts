@@ -5,9 +5,17 @@ const CUSTOMER = 4;
 const SELLER = 2;
 const at = (iso: string) => new Date(iso);
 
-function setup(segmentEvents: any[] = []) {
+function setup(segmentEvents: any[] = [], extraTasks: any[] = []) {
   const table = (rows: any[] = []) => ({
     findMany: jest.fn(async ({ take }: any) => rows.slice(0, take)),
+  });
+  // The completed-tasks source asks for `status: 'done'`; the mock honours it.
+  const tasks = (rows: any[] = []) => ({
+    findMany: jest.fn(async ({ where, take }: any) =>
+      rows
+        .filter((row) => !where?.status || row.status === where.status)
+        .slice(0, take),
+    ),
   });
   const prisma = {
     orders: table([
@@ -67,16 +75,20 @@ function setup(segmentEvents: any[] = []) {
         sent_by: null,
       },
     ]),
-    crm_tasks: table([
+    crm_tasks: tasks([
       {
         id: 61,
         title: 'Llamar para cerrar',
         status: 'pending',
         due_at: at('2026-11-02T15:00:00Z'),
+        outcome_note: null,
+        completed_at: null,
         created_at: at('2026-10-28T12:00:00Z'),
         assigned_user: null,
         created_by: { id: 1, first_name: 'Ana', last_name: null },
+        previous_task: null,
       },
+      ...extraTasks,
     ]),
     crm_notes: table([
       {
@@ -290,6 +302,124 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
       currency: null,
       ref: { kind: 'segment', id: 91 },
       actor: ana,
+    });
+  });
+
+  describe('QUI-1221 · completed tasks with their outcome and follow-ups', () => {
+    const ana = { id: 1, first_name: 'Ana', last_name: null };
+    const completed = {
+      id: 62,
+      title: 'Primera llamada',
+      status: 'done',
+      due_at: null,
+      outcome_note: 'Le interesa el plan anual, pidió cotización',
+      completed_at: at('2026-10-31T09:00:00Z'),
+      created_at: at('2026-10-27T08:00:00Z'),
+      assigned_user: ana,
+      created_by: ana,
+      previous_task: null,
+    };
+    const followUp = {
+      id: 63,
+      title: 'Enviar cotización',
+      status: 'pending',
+      due_at: at('2026-11-03T14:00:00Z'),
+      outcome_note: null,
+      completed_at: null,
+      // Created in the same step that completed the previous one, just after.
+      created_at: at('2026-10-31T09:00:01Z'),
+      assigned_user: ana,
+      created_by: ana,
+      previous_task: { id: 62, title: 'Primera llamada' },
+    };
+
+    it('the completion is its own event, at completed_at, with the outcome note', async () => {
+      const { service } = setup([], [completed]);
+      const result = await service.getCrmTimeline(CUSTOMER, {
+        types: ['task'],
+        limit: 20,
+        viewer: owner,
+      });
+      expect(result.data[0]).toEqual({
+        type: 'task',
+        at: at('2026-10-31T09:00:00Z'),
+        title: 'Tarea completada: Primera llamada',
+        summary: 'Resultado: Le interesa el plan anual, pidió cotización',
+        status: 'done',
+        amount: null,
+        currency: null,
+        ref: { kind: 'task', id: 62 },
+        actor: ana,
+        event: 'completed',
+        outcome_note: 'Le interesa el plan anual, pidió cotización',
+        previous_task: null,
+      });
+      // Its creation still shows when it was created.
+      expect(result.data.map((item) => [item.ref.id, item.event])).toEqual([
+        [62, 'completed'],
+        [61, 'created'],
+        [62, 'created'],
+      ]);
+    });
+
+    it('the follow-up says where it came from', async () => {
+      const { service } = setup([], [completed, followUp]);
+      const result = await service.getCrmTimeline(CUSTOMER, {
+        types: ['task'],
+        limit: 20,
+        viewer: owner,
+      });
+      const item = result.data.find((row) => row.ref.id === 63);
+      expect(item).toMatchObject({
+        event: 'created',
+        title: 'Enviar cotización',
+        summary: 'Viene de «Primera llamada» · Vence 2026-11-03T14:00:00.000Z',
+        previous_task: { id: 62, title: 'Primera llamada' },
+      });
+    });
+
+    it('sits in chronological order next to notes and messages', async () => {
+      const { service } = setup([], [completed, followUp]);
+      const result = await service.getCrmTimeline(CUSTOMER, {
+        types: ['note', 'message', 'task'],
+        limit: 20,
+        viewer: owner,
+      });
+      expect(result.data.map((item) => `${item.type}:${item.ref.id}`)).toEqual([
+        'task:63',
+        'task:62',
+        'note:71',
+        'message:7',
+        'task:61',
+        'task:62',
+      ]);
+      const times = result.data.map((item) => item.at.getTime());
+      expect([...times].sort((a, b) => b - a)).toEqual(times);
+    });
+
+    it('pages completions by completed_at and keeps the seller filter', async () => {
+      const { service, prisma } = setup([], [completed]);
+      await service.getCrmTimeline(CUSTOMER, { limit: 20, viewer: seller });
+      expect(prisma.crm_tasks.findMany.mock.calls[1][0]).toMatchObject({
+        where: {
+          customer_id: CUSTOMER,
+          status: 'done',
+          completed_at: { not: null },
+          OR: [
+            { assigned_user_id: SELLER },
+            { created_by_user_id: SELLER },
+            { supporters: { some: { user_id: SELLER } } },
+          ],
+        },
+        orderBy: { completed_at: 'desc' },
+      });
+      const before = at('2026-10-31T00:00:00Z');
+      await service.getCrmTimeline(CUSTOMER, { limit: 20, before, viewer: owner });
+      expect(prisma.crm_tasks.findMany.mock.calls[3][0].where).toEqual({
+        customer_id: CUSTOMER,
+        status: 'done',
+        completed_at: { lt: before },
+      });
     });
   });
 });

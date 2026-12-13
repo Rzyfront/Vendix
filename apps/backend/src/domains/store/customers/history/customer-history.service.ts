@@ -35,6 +35,14 @@ export interface CrmTimelineItem {
   actor: CrmTimelinePerson | null;
   /** QUI-1198 · Origin of a recorded email (notification, direct, campaign...). */
   origin?: string | null;
+  /**
+   * QUI-1221 · Tasks: `created` (at `created_at`) or `completed` (at
+   * `completed_at`, with the outcome note); a follow-up names the task it
+   * came from.
+   */
+  event?: 'created' | 'completed';
+  outcome_note?: string | null;
+  previous_task?: { id: number; title: string } | null;
 }
 
 export interface CrmTimelineOptions {
@@ -243,6 +251,17 @@ export class CustomerHistoryService {
       : {};
     const ownOnly = !options.viewer.can_see_all;
     const me = options.viewer.user_id;
+    // Seller/cashier: only tasks assigned to them, created by them or where
+    // they are support.
+    const ownTasks = ownOnly
+      ? {
+          OR: [
+            { assigned_user_id: me },
+            { created_by_user_id: me },
+            { supporters: { some: { user_id: me } } },
+          ],
+        }
+      : {};
     const none = Promise.resolve([] as CrmTimelineItem[]);
 
     const sources: Promise<CrmTimelineItem[]>[] = [
@@ -427,24 +446,18 @@ export class CustomerHistoryService {
               where: {
                 customer_id: customerId,
                 ...createdBefore,
-                ...(ownOnly
-                  ? {
-                      OR: [
-                        { assigned_user_id: me },
-                        { created_by_user_id: me },
-                        { supporters: { some: { user_id: me } } },
-                      ],
-                    }
-                  : {}),
+                ...ownTasks,
               },
               select: {
                 id: true,
                 title: true,
                 status: true,
                 due_at: true,
+                outcome_note: true,
                 created_at: true,
                 assigned_user: { select: TIMELINE_PERSON },
                 created_by: { select: TIMELINE_PERSON },
+                previous_task: { select: { id: true, title: true } },
               },
               orderBy: { created_at: 'desc' },
               take,
@@ -454,14 +467,64 @@ export class CustomerHistoryService {
                 type: 'task' as const,
                 at: row.created_at,
                 title: row.title,
-                summary: row.due_at
-                  ? `Vence ${row.due_at.toISOString()}`
-                  : null,
+                summary: [
+                  row.previous_task ? `Viene de «${row.previous_task.title}»` : null,
+                  row.due_at ? `Vence ${row.due_at.toISOString()}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || null,
                 status: row.status,
                 amount: null,
                 currency: null,
                 ref: { kind: 'task' as const, id: row.id },
                 actor: row.created_by,
+                event: 'created' as const,
+                outcome_note: row.outcome_note,
+                previous_task: row.previous_task,
+              })),
+            )
+        : none,
+      // QUI-1221: a completed task is its own event, when it was completed,
+      // with the outcome note written in that step.
+      types.has('task')
+        ? this.prisma.crm_tasks
+            .findMany({
+              where: {
+                customer_id: customerId,
+                status: 'done',
+                completed_at: options.before
+                  ? { lt: options.before }
+                  : { not: null },
+                ...ownTasks,
+              },
+              select: {
+                id: true,
+                title: true,
+                outcome_note: true,
+                completed_at: true,
+                assigned_user: { select: TIMELINE_PERSON },
+                previous_task: { select: { id: true, title: true } },
+              },
+              orderBy: { completed_at: 'desc' },
+              take,
+            })
+            .then((rows) =>
+              rows.map((row) => ({
+                type: 'task' as const,
+                at: row.completed_at as Date,
+                title: `Tarea completada: ${row.title}`,
+                summary: row.outcome_note
+                  ? `Resultado: ${row.outcome_note.slice(0, TIMELINE_SUMMARY_LENGTH)}`
+                  : null,
+                status: 'done',
+                amount: null,
+                currency: null,
+                ref: { kind: 'task' as const, id: row.id },
+                // Who completed it is not stored; its assignee is the closest.
+                actor: row.assigned_user,
+                event: 'completed' as const,
+                outcome_note: row.outcome_note,
+                previous_task: row.previous_task,
               })),
             )
         : none,

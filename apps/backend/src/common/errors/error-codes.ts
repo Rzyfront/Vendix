@@ -10204,6 +10204,14 @@ export const ErrorCodes = {
     devMessage:
       'Esta tarea ya mueve su oportunidad al completarse; no se puede elegir otra al cerrarla.',
   },
+  // QUI-1221: la nota de resultado y la siguiente tarea solo se guardan en el
+  // paso que completa la tarea; si ya estaba completada no se duplica nada.
+  CRM_TASK_005: {
+    code: 'CRM_TASK_005',
+    httpStatus: 409,
+    devMessage:
+      'La tarea ya estaba completada; no se guardó la nota ni se creó la siguiente tarea.',
+  },
   CRM_PIPELINE_001: {
     code: 'CRM_PIPELINE_001',
     httpStatus: 404,
