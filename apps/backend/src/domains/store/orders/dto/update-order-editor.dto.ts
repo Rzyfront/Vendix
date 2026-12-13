@@ -374,6 +374,16 @@ export class UpdateOrderEditorDto {
   manual_shipping_price?: number;
 
   /**
+   * Hotfix pos-direccion-cliente — motivo opcional del precio de envío a mano.
+   * Solo se usa con `manual_shipping_price`; se guarda en el evento
+   * `shipping_price_overridden` del historial de la orden.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  manual_shipping_reason?: string;
+
+  /**
    * Promociones manuales que el operador quiere forzar (las auto-apply las
    * resuelve el motor). Vacío = sólo auto-apply; con ids = el motor suma el
    * descuento manual al cálculo.
