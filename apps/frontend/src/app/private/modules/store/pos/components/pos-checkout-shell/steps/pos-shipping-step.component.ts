@@ -177,6 +177,12 @@ export class PosShippingStepComponent {
   readonly embedded = input(false);
   /** Método elegido en el paso «Pedido» (incluye recogida explícita). */
   readonly initialMethodId = input<number | null>(null);
+  /**
+   * Hotfix pos-direccion-cliente (P2): el usuario tiene
+   * `store:pos:shipping_price_override`. Sin él no se ofrece ningún control de
+   * precio a mano (el backend también lo rechaza).
+   */
+  readonly canOverridePrice = input(false);
   readonly clientDeliveryDetails = viewChild<TemplateRef<unknown>>('clientDeliveryDetails');
   // ── Address capture (owned by shipping step according to method type) ───
   readonly address = signal<AddressPayload | null>(null);
@@ -427,6 +433,8 @@ export class PosShippingStepComponent {
   readonly manualCostOverride = signal<boolean>(false);
   /** Cashier input: gross for inclusive rates, base for additive rates. */
   readonly manualShippingPrice = signal<number>(0);
+  /** Motivo opcional del precio a mano; viaja a la auditoría `shipping_price_overridden`. */
+  readonly manualShippingReason = signal('');
   readonly manualQuotedShippingTax = signal<QuotedShippingTax | null>(null);
   readonly isCalculatingShipping = signal<boolean>(false);
   /**
@@ -688,8 +696,19 @@ export class PosShippingStepComponent {
           lastPreferredAddressId = preferredAddressId;
           this.invalidateQuote();
           this.freeAddressEdited.set(false);
-          // A new customer never silently receives the former customer's address.
+          // Hotfix pos-direccion-cliente (H1): ni el costo, ni la tarifa, ni un
+          // precio puesto a mano para el cliente anterior pasan al nuevo.
+          this.clearManualPrice();
           const original = this.originalShipping();
+          if (original && !this.customerChanged()) {
+            // Editando una orden y se volvió a su cliente: su envío original.
+            this.shippingCost.set(Number(original.shippingCost ?? 0));
+            this.calculatedShippingCost.set(Number(original.shippingCost ?? 0));
+            this.shippingRateId.set(original.shippingRateId ?? null);
+          } else {
+            this.resetQuoteResult();
+          }
+          // A new customer never silently receives the former customer's address.
           this.setAddress(!this.customerChanged() && original ? original.shippingAddress ?? null : null,
             !this.customerChanged() && original ? original.shippingAddressId : null);
           if (!original) this.loadDefaultAddress();
@@ -940,6 +959,7 @@ export class PosShippingStepComponent {
     this.freeAddressEdited.set(false);
     this.addressEditing.set(false);
     this.manualCostOverride.set(false);
+    this.manualShippingReason.set('');
     this.shipSubStep.set(0);
     const original = this.originalShipping();
     this.shippingCost.set(Number(original?.shippingCost ?? 0));
@@ -1249,6 +1269,36 @@ export class PosShippingStepComponent {
     ].map(norm));
   }
 
+  /**
+   * Hotfix pos-direccion-cliente (H1): sin destino cotizable no queda ningún
+   * resultado de una cotización anterior (costo, tarifa). El envío vuelve a
+   * «Por definir» hasta que haya dirección y una cotización nueva.
+   */
+  private resetQuoteResult(): void {
+    this.calculatedShippingCost.set(null);
+    this.shippingRateId.set(null);
+    if (!this.manualCostOverride()) this.shippingCost.set(0);
+  }
+
+  /** Apaga el precio a mano (pensado para otro cliente/destino). */
+  private clearManualPrice(): void {
+    this.manualQuoteGeneration++;
+    this.manualPriceAwaitingValue.set(false);
+    this.manualCostOverride.set(false);
+    this.manualShippingPrice.set(0);
+    this.manualQuotedShippingTax.set(null);
+    this.manualShippingReason.set('');
+  }
+
+  /**
+   * Hotfix pos-direccion-cliente (H2): la dirección guardada en vista es de
+   * otro cliente (el carrito ya cambió y la hidratación todavía no corrió).
+   */
+  addressBelongsToOtherCustomer(): boolean {
+    return this.addressId() != null &&
+      this.addressCustomerId() !== (this.cartState()?.customer?.id ?? null);
+  }
+
   private invalidateQuote(preserveBreakdown = false): void {
     this.quoteGeneration++;
     this.isCalculatingShipping.set(false);
@@ -1281,7 +1331,7 @@ export class PosShippingStepComponent {
    * First delivery detail still missing beside Cliente, or null when the
    * method (and, for delivery, a complete address) is answered.
    */
-  private missingDeliveryDetail(): 'shipping-method' | 'address' | null {
+  missingDeliveryDetail(): 'shipping-method' | 'address' | null {
     // Historical orders keep their original destination when nothing was
     // edited, even if that snapshot cannot be hydrated into today's form.
     if (this.originalShipping() && !this.hasShippingChanges() && !this.customerChanged()) {
@@ -1289,7 +1339,9 @@ export class PosShippingStepComponent {
     }
     if (!this.selectedShippingMethod()) return 'shipping-method';
     if (this.requiresAddress() && (!this.addressValid() ||
-      !this.address()?.address_line1 || !this.address()?.city)) {
+      !this.address()?.address_line1 || !this.address()?.city ||
+      // H2 — una dirección de otro cliente nunca responde el domicilio.
+      this.addressBelongsToOtherCustomer())) {
       return 'address';
     }
     return null;
@@ -1432,7 +1484,11 @@ export class PosShippingStepComponent {
       quote$ = this.shippingService.quotePickupShipping(method.id);
     } else {
       const a = this.address();
-      if (!a?.city) return;
+      if (!a?.city) {
+        // H1 — sin dirección no queda la cotización de un destino anterior.
+        this.resetQuoteResult();
+        return;
+      }
       // A distance-priced method must never quote/default a rate without
       // coordinates; a fixed-rate method quotes its zone from the address.
       if (!this.hasQuotableLocation()) {
@@ -1523,7 +1579,7 @@ export class PosShippingStepComponent {
 
   /** Explicitly enables a no-rate override; it is never selected by default. */
   useCustomShippingRate(): void {
-    if (this.customShippingRateBlockReason()) return;
+    if (!this.canOverridePrice() || this.customShippingRateBlockReason()) return;
     this.invalidateQuote();
     this.manualQuoteGeneration++;
     this.manualPriceAwaitingValue.set(true);
@@ -1566,6 +1622,7 @@ export class PosShippingStepComponent {
   }
 
   toggleManualCost(): void {
+    if (!this.canOverridePrice() && !this.manualCostOverride()) return;
     // Keep the selected automatic quote so switching back restores its gross.
     this.invalidateQuote(true);
     this.manualPriceAwaitingValue.set(false);
@@ -1588,7 +1645,22 @@ export class PosShippingStepComponent {
     this.shippingEdited.set(true);
   }
 
+  onManualReasonInput(event: Event): void {
+    this.manualShippingReason.set((event.target as HTMLInputElement).value.slice(0, 255));
+  }
+
+  /** Precio a mano (y su motivo opcional) para el cobro o el borrador. */
+  private manualPricePayload(): { manualShippingPrice?: number; manualShippingReason?: string } {
+    if (!this.manualCostOverride()) return {};
+    const reason = this.manualShippingReason().trim();
+    return {
+      manualShippingPrice: this.manualShippingPrice(),
+      ...(reason ? { manualShippingReason: reason } : {}),
+    };
+  }
+
   onShippingCostChange(value = this.shippingCost()): void {
+    if (!this.canOverridePrice()) return;
     this.manualPriceAwaitingValue.set(false);
     this.manualShippingPrice.set(Number(value));
     this.manualCostOverride.set(true);
@@ -1876,9 +1948,7 @@ export class PosShippingStepComponent {
       shippingMethodId: method.id,
       shippingRateId: this.shippingRateId(),
       shippingCost: this.shippingCost(),
-      ...(this.manualCostOverride()
-        ? { manualShippingPrice: this.manualShippingPrice() }
-        : {}),
+      ...this.manualPricePayload(),
       deliveryType: method.id === this.originalShipping()?.shippingMethodId
         ? this.originalShipping()!.deliveryType ?? this.resolveDeliveryType(method)
         : this.resolveDeliveryType(method),
@@ -2071,9 +2141,7 @@ export class PosShippingStepComponent {
           deliveryNotes: this.notesControl.value || undefined,
           shippingAddressId: addressId,
           shippingRateId: this.shippingRateId(),
-          ...(this.manualCostOverride()
-            ? { manualShippingPrice: this.manualShippingPrice() }
-            : {}),
+          ...this.manualPricePayload(),
           manualCostOverride: this.manualCostOverride(),
         },
         paymentRequest,

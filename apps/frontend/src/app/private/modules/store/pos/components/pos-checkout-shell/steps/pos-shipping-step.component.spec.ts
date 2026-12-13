@@ -195,6 +195,9 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     await TestBed.compileComponents();
     fixture = TestBed.createComponent(PosShippingStepComponent);
     component = fixture.componentInstance;
+    // Hotfix pos-direccion-cliente (P2): los tests existentes ejercitan el
+    // precio a mano con el permiso; los de su ausencia lo apagan.
+    fixture.componentRef.setInput('canOverridePrice', true);
   });
 
   it('hydrates non-first method, non-primary address, original rate/cost without quotation', () => {
@@ -586,6 +589,128 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     fixture.detectChanges();
     expect(component.editorValidationError()).toBeNull();
     expect(component.buildShippingContext()?.shippingAddressId).toBe(1001);
+  });
+
+  // ── Hotfix pos-direccion-cliente ─────────────────────────────────────────
+  // Como cajero en el POS con envío a domicilio, quiero que al cambiar, quitar
+  // o crear el cliente no quede el costo ni la tarifa del cliente anterior,
+  // para no cobrar un envío calculado para otra dirección.
+  describe('hotfix pos-direccion-cliente', () => {
+    const freshCart = (): CartState => {
+      const state = cart();
+      state.shippingContext = undefined;
+      state.linkedOrderId = null;
+      return state;
+    };
+    const quotedFresh = () => {
+      const state = freshCart();
+      mount(state);
+      latestQuote().next([quote(1, 7000)]);
+      fixture.detectChanges();
+      expect(component.shippingCost()).toBe(7000);
+      expect(component.shippingRateId()).toBe(90);
+      expect(component.calculatedShippingCost()).toBe(7000);
+      return state;
+    };
+    const expectNoQuote = () => {
+      expect(component.shippingCost()).toBe(0);
+      expect(component.shippingRateId()).toBeNull();
+      expect(component.calculatedShippingCost()).toBeNull();
+      expect(component.deliveryDetailsComplete()).toBeFalse();
+    };
+
+    it('H1: cliente con dirección → cliente sin dirección limpia costo, tarifa y cálculo', () => {
+      const state = quotedFresh();
+      fixture.componentRef.setInput('cartState', { ...state, customer: {
+        ...state.customer!, id: 100, first_name: 'Nueva', addresses: [],
+      } });
+      fixture.detectChanges();
+      expect(component.address()).toBeNull();
+      expectNoQuote();
+    });
+
+    it('H1: quitar el cliente (null) limpia costo y tarifa', () => {
+      const state = quotedFresh();
+      fixture.componentRef.setInput('cartState', { ...state, customer: null });
+      fixture.detectChanges();
+      expect(component.address()).toBeNull();
+      expectNoQuote();
+    });
+
+    it('H1: un precio puesto a mano para el cliente anterior se apaga al cambiar de cliente', () => {
+      const state = quotedFresh();
+      component.onShippingCostChange(3000);
+      component.manualShippingReason.set('Vecino');
+      expect(component.manualCostOverride()).toBeTrue();
+      fixture.componentRef.setInput('cartState', { ...state, customer: {
+        ...state.customer!, id: 100, addresses: [],
+      } });
+      fixture.detectChanges();
+      expect(component.manualCostOverride()).toBeFalse();
+      expect(component.manualShippingPrice()).toBe(0);
+      expect(component.manualShippingReason()).toBe('');
+      expectNoQuote();
+    });
+
+    it('H1: el cliente nuevo con dirección se cotiza de nuevo con la suya', () => {
+      const state = quotedFresh();
+      const calls = calculate.calls.count();
+      fixture.componentRef.setInput('cartState', { ...state, customer: {
+        ...state.customer!, id: 100, addresses: [{ ...state.customer!.addresses![0], id: 1001 }],
+      } });
+      fixture.detectChanges();
+      expect(component.addressId()).toBe(1001);
+      expect(calculate.calls.count()).toBe(calls + 1);
+      latestQuote().next([quote(1, 9000, 91)]);
+      fixture.detectChanges();
+      expect(component.shippingCost()).toBe(9000);
+      expect(component.shippingRateId()).toBe(91);
+      expect(component.deliveryDetailsComplete()).toBeTrue();
+    });
+
+    it('H2: en el mismo tick del cambio de cliente la dirección anterior no responde el domicilio', () => {
+      const state = quotedFresh();
+      expect(component.deliveryDetailsComplete()).toBeTrue();
+      fixture.componentRef.setInput('cartState', { ...state, customer: {
+        ...state.customer!, id: 100, addresses: [{ ...state.customer!.addresses![0], id: 1001 }],
+      } });
+      // Sin detectChanges: la hidratación todavía no corrió.
+      expect(component.addressBelongsToOtherCustomer()).toBeTrue();
+      expect(component.deliveryDetailsComplete()).toBeFalse();
+      expect(component.missingDeliveryDetail()).toBe('address');
+    });
+
+    it('P2: sin el permiso no se ofrece «Editar costo manualmente» ni el precio a mano', () => {
+      fixture.componentRef.setInput('canOverridePrice', false);
+      quotedFresh();
+      component.goToShipSubStep(2);
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('[data-testid="pos-manual-shipping-toggle"]')).toBeNull();
+      component.toggleManualCost();
+      component.onShippingCostChange(3000);
+      component.useCustomShippingRate();
+      expect(component.manualCostOverride()).toBeFalse();
+      expect(component.shippingCost()).toBe(7000);
+    });
+
+    it('P2: con el permiso se ve el toggle y el motivo opcional viaja con el precio a mano', () => {
+      quotedFresh();
+      component.goToShipSubStep(2);
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('[data-testid="pos-manual-shipping-toggle"]')).not.toBeNull();
+      component.toggleManualCost();
+      fixture.detectChanges();
+      expect(host.querySelector('[data-testid="pos-manual-shipping-reason"]')).not.toBeNull();
+      component.onShippingCostChange(3000);
+      component.manualShippingReason.set('  Cliente frecuente ');
+      expect(component.buildShippingContext()).toEqual(jasmine.objectContaining({
+        manualShippingPrice: 3000, manualShippingReason: 'Cliente frecuente',
+      }));
+      component.manualShippingReason.set('   ');
+      expect(component.buildShippingContext()?.manualShippingReason).toBeUndefined();
+    });
   });
 
   it('changing order drops dirty edits and rejects the previous order quote', () => {

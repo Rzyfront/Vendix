@@ -13,6 +13,19 @@
         aria-label="Precio de envío a mano"
         placeholder="0"
       />
+      <label class="quote-notice__hint" for="pos-notice-manual-reason">Motivo (opcional)</label>
+      <input
+        id="pos-notice-manual-reason"
+        type="text"
+        class="quote-notice__input quote-notice__input--reason"
+        data-testid="pos-notice-manual-reason"
+        maxlength="255"
+        [value]="manualReason()"
+        (input)="onReasonInput($event)"
+        (keydown.enter)="onAmountEnter($event)"
+        aria-label="Motivo del precio de envío a mano (opcional)"
+        placeholder="Ej.: cliente frecuente"
+      />
       <span class="quote-notice__hint">Se cobra este valor y queda registrado quién lo puso.</span>
       @if (awaitingValue()) {
         <span class="quote-notice__hint quote-notice__hint--missing">Escribe el valor del envío (0 si no se cobra) para poder cobrar.</span>
@@ -31,9 +44,11 @@
         @if (fixAddressAllowed()) {
           <button type="button" class="quote-notice__btn" (click)="fixAddress.emit()">Corregir dirección</button>
         }
-        <button type="button" class="quote-notice__btn quote-notice__btn--primary" (click)="manualPrice.emit()">
-          Poner precio a mano
-        </button>
+        @if (manualAllowed()) {
+          <button type="button" class="quote-notice__btn quote-notice__btn--primary" (click)="manualPrice.emit()">
+            Poner precio a mano
+          </button>
+        }
       </div>
     </div>
   </div>

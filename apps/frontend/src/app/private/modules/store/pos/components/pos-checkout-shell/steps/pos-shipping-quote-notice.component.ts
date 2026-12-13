@@ -34,12 +34,20 @@ export class PosShippingQuoteNoticeComponent {
   readonly fixAddressAllowed = input<boolean>(true);
   /** P2-2 — precio a mano abierto sin valor escrito: el cobro lo espera. */
   readonly awaitingValue = input<boolean>(false);
+  /**
+   * Hotfix pos-direccion-cliente (P2): el usuario puede poner el precio a mano
+   * (`store:pos:shipping_price_override`). Sin él no se ofrece el botón.
+   */
+  readonly manualAllowed = input<boolean>(true);
+  /** Motivo opcional del precio a mano. */
+  readonly manualReason = input<string>('');
 
   readonly fixAddress = output<void>();
   readonly manualPrice = output<void>();
   /** P1-3 — vuelve a cotizar tras un fallo del servidor o de la red. */
   readonly retry = output<void>();
   readonly manualAmountChange = output<number>();
+  readonly manualReasonChange = output<string>();
 
   readonly reason = computed<string>(() => {
     switch (this.failure()) {
@@ -59,6 +67,10 @@ export class PosShippingQuoteNoticeComponent {
   onAmountInput(value: unknown): void {
     const amount = Number(value);
     this.manualAmountChange.emit(Number.isFinite(amount) ? amount : NaN);
+  }
+
+  onReasonInput(event: Event): void {
+    this.manualReasonChange.emit((event.target as HTMLInputElement).value.slice(0, 255));
   }
 
   /**

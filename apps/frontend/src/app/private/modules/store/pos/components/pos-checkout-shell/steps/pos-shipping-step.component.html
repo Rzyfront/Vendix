@@ -344,12 +344,18 @@
                 </span>
                 <span class="no-methods-desc">
                   {{ isPickupMethod()
-                    ? 'Puedes usar una tarifa personalizada o configurar una tarifa para este método.'
+                    ? (canOverridePrice()
+                      ? 'Puedes usar una tarifa personalizada o configurar una tarifa para este método.'
+                      : 'Configura una tarifa para este método.')
                     : (hasQuotableLocation()
                       ? 'Revisa las tarifas y la cobertura de este método, o selecciona otro método de envío.'
-                      : 'Marca la ubicación en el mapa para calcular la tarifa automática, o usa una tarifa personalizada.') }}
+                      : (canOverridePrice()
+                        ? 'Marca la ubicación en el mapa para calcular la tarifa automática, o usa una tarifa personalizada.'
+                        : 'Marca la ubicación en el mapa para calcular la tarifa automática.')) }}
                 </span>
+                @if (canOverridePrice()) {
                 <button type="button" class="custom-rate-btn"
+                  data-testid="pos-custom-shipping-rate"
                   [disabled]="!canUseCustomShippingRate()"
                   (click)="useCustomShippingRate()">
                   <app-icon name="pencil" [size]="16"></app-icon>
@@ -357,6 +363,7 @@
                 </button>
                 @if (!canUseCustomShippingRate() && customShippingRateBlockReason()) {
                   <span class="no-methods-desc">{{ customShippingRateBlockReason() }}</span>
+                }
                 }
               </div>
             </div>
@@ -421,9 +428,11 @@
               </div>
             }
 
-            @if (isPickupMethod() && !shippingRateId() && !isCalculatingShipping() && !manualCostOverride()) {
+            @if (canOverridePrice() && isPickupMethod() && !shippingRateId() && !isCalculatingShipping() && !manualCostOverride()) {
               <div class="manual-cost-input">
+                @if (canOverridePrice()) {
                 <button type="button" class="custom-rate-btn"
+                  data-testid="pos-custom-shipping-rate"
                   [disabled]="!canUseCustomShippingRate()"
                   (click)="useCustomShippingRate()">
                   <app-icon name="pencil" [size]="16"></app-icon>
@@ -432,12 +441,13 @@
                 @if (!canUseCustomShippingRate() && customShippingRateBlockReason()) {
                   <span class="no-methods-desc">{{ customShippingRateBlockReason() }}</span>
                 }
+                }
               </div>
             }
 
-            @if (!isPickupMethod() && calculatedShippingCost() !== null) {
+            @if (canOverridePrice() && !isPickupMethod() && calculatedShippingCost() !== null) {
               <div class="cost-divider"></div>
-              <div class="cost-row cost-row--toggle">
+              <div class="cost-row cost-row--toggle" data-testid="pos-manual-shipping-toggle">
                 <span class="cost-toggle-label">Editar costo manualmente</span>
                 <app-toggle
                   [checked]="manualCostOverride()"
@@ -470,6 +480,18 @@
                       : 'incluye el impuesto de la tarifa seleccionada, si aplica.' }}
                   </p>
                 }
+                <label class="cost-toggle-label" for="manual-shipping-reason">Motivo (opcional)</label>
+                <input
+                  id="manual-shipping-reason"
+                  type="text"
+                  class="manual-reason-input"
+                  data-testid="pos-manual-shipping-reason"
+                  maxlength="255"
+                  [value]="manualShippingReason()"
+                  (input)="onManualReasonInput($event)"
+                  placeholder="Ej.: cliente frecuente, zona cercana"
+                  aria-label="Motivo del precio de envío a mano (opcional)"
+                />
                 @if (!shippingRateId()) {
                   <button type="button" class="no-methods-link" (click)="useAutomaticShippingRate()">
                     Volver a tarifa automática
