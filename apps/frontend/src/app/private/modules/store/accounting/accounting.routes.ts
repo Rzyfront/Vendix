@@ -195,7 +195,7 @@ export const accountingRoutes: Routes = [
           ),
         data: {
           subTabs: TAXES_SUB_TABS,
-          subTabsAriaLabel: 'Gestión de impuestos',
+          subTabsAriaLabel: 'Retenciones y declaraciones',
         },
         children: [
           {

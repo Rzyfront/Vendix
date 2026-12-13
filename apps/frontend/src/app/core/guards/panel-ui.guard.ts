@@ -14,7 +14,7 @@ import { IndustryPaywallService } from '../services/industry-paywall.service';
  */
 const FINANZAS_SECTIONS: ReadonlyArray<{ route: string; label: string }> = [
   { route: '/admin/fiscal', label: 'Operación fiscal' },
-  { route: '/admin/taxes', label: 'Impuestos' },
+  { route: '/admin/taxes', label: 'Impuestos de venta' },
   { route: '/admin/invoicing', label: 'Facturación' },
   { route: '/admin/accounting', label: 'Contabilidad' },
   { route: '/admin/cartera', label: 'Cartera' },

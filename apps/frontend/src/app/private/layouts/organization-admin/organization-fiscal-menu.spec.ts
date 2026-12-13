@@ -37,7 +37,7 @@ import {
 const F6_LABELS = [
   'Operación fiscal',
   'Facturación',
-  'Impuestos',
+  'Impuestos de venta',
   'Contabilidad',
   'Cartera',
   'Nómina',

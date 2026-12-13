@@ -133,7 +133,7 @@ export const orgAccountingRoutes: Routes = [
           ).then((c) => c.AccountingSubTabsShellComponent),
         data: {
           subTabs: TAXES_SUB_TABS,
-          subTabsAriaLabel: 'Gestión de impuestos',
+          subTabsAriaLabel: 'Retenciones y declaraciones',
         },
         children: [
           {

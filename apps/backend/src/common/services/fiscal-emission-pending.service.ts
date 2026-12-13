@@ -253,7 +253,7 @@ export class FiscalEmissionPendingService {
     invoicing.push(...(await this.resolutionPending(ctx.organization_id, sources)));
 
     if ((sources.default_taxes?.total_categories ?? 0) === 0) {
-      invoicing.push(this.item('taxes.default', 'Impuestos', 'invoicing', false, '/admin/taxes'));
+      invoicing.push(this.item('taxes.default', 'Impuestos de venta', 'invoicing', false, '/admin/taxes'));
     }
 
     // ── Accounting and payroll: never block emission (DT-40). ────────────

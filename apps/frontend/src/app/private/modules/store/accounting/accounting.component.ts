@@ -198,8 +198,8 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
   },
   {
     id: 'taxes',
-    label: 'Impuestos',
-    shortLabel: 'Impuestos',
+    label: 'Retenciones y declaraciones',
+    shortLabel: 'Retenciones',
     icon: 'percent',
     route: '/admin/accounting/taxes',
   },

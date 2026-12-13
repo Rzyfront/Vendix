@@ -100,7 +100,7 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
     ],
   },
   {
-    label: 'Impuestos',
+    label: 'Impuestos de venta',
     icon: 'receipt',
     route: '/admin/taxes',
     panelUiKey: 'taxes',
