@@ -217,6 +217,21 @@ export function safeAdUrl(url: string | null | undefined): string | null {
   }
 }
 
+/**
+ * Investment typed by the owner: empty -> null (no investment), a number of 0
+ * or more -> that number, anything else -> NaN (invalid; the UI blocks saving
+ * it instead of silently clearing the stored amount).
+ */
+export function parseInvestmentInput(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : Number.NaN;
+}
+
+export function isInvalidAmount(value: number | null): boolean {
+  return value !== null && Number.isNaN(value);
+}
+
 /** `3.25` -> «3,25x»; `null` (no investment) -> «—», never 0. */
 export function formatRoas(roas: string | number | null | undefined): string {
   if (roas === null || roas === undefined || roas === '') return '—';

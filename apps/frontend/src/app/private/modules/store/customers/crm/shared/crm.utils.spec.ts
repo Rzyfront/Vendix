@@ -1,4 +1,4 @@
-import { adLabel, formatRoas, safeAdUrl } from './crm.utils';
+import { adLabel, formatRoas, isInvalidAmount, parseInvestmentInput, safeAdUrl } from './crm.utils';
 
 describe('CRM ads helpers (QUI-1216)', () => {
   it('labels an ad by headline or «Anuncio <source_id>»', () => {
@@ -21,5 +21,15 @@ describe('CRM ads helpers (QUI-1216)', () => {
     expect(safeAdUrl('data:text/html,hola')).toBeNull();
     expect(safeAdUrl('fb.me/x')).toBeNull();
     expect(safeAdUrl(null)).toBeNull();
+  });
+
+  it('tells an empty investment (no investment) from an invalid one (never saved)', () => {
+    expect(parseInvestmentInput('')).toBeNull();
+    expect(parseInvestmentInput(null)).toBeNull();
+    expect(parseInvestmentInput('250000')).toBe(250000);
+    expect(parseInvestmentInput(0)).toBe(0);
+    expect(isInvalidAmount(parseInvestmentInput(-5))).toBeTrue();
+    expect(isInvalidAmount(parseInvestmentInput('abc'))).toBeTrue();
+    expect(isInvalidAmount(parseInvestmentInput(''))).toBeFalse();
   });
 });

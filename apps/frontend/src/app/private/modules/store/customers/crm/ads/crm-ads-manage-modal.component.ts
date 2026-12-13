@@ -15,13 +15,14 @@ import type { ScrollableTab, SelectorOption } from '../../../../../../shared/com
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmAdsService } from '../shared/crm-ads.service';
 import { CrmAd, CrmAdCampaign } from '../shared/crm-ads.interface';
-import { adLabel } from '../shared/crm.utils';
+import { adLabel, isInvalidAmount, parseInvestmentInput } from '../shared/crm.utils';
 
 type ManageTab = 'ads' | 'campaigns';
 
 interface AdDraft {
   campaign: string;
-  investment: number | null;
+  /** What the owner typed; parsed with `parseInvestmentInput`. */
+  investment: unknown;
 }
 
 const TABS: ScrollableTab[] = [
@@ -29,11 +30,7 @@ const TABS: ScrollableTab[] = [
   { id: 'campaigns', label: 'Campañas', icon: 'tag' },
 ];
 
-function toAmount(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0 ? n : null;
-}
+const INVALID_AMOUNT = 'Escribe un monto de 0 o más, o déjalo vacío para quitar la inversión.';
 
 /**
  * Management of Meta ads: assign a campaign label and a manual investment to
@@ -66,7 +63,7 @@ function toAmount(value: unknown): number | null {
           [activeTab]="tab()"
           size="sm"
           ariaLabel="Secciones de administración"
-          (tabChange)="tab.set($any($event))"
+          (tabChange)="setTab($event)"
         ></app-scrollable-tabs>
 
         @if (error()) {
@@ -86,7 +83,7 @@ function toAmount(value: unknown): number | null {
                   <app-icon name="megaphone" [size]="14"></app-icon>
                   <span class="truncate">{{ label(ad) }}</span>
                   <span class="ml-auto shrink-0 text-xs font-normal text-text-secondary">
-                    {{ ad.chats_count }} chats
+                    {{ ad.chats_count }} chat{{ ad.chats_count === 1 ? '' : 's' }}
                   </span>
                 </div>
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -102,14 +99,15 @@ function toAmount(value: unknown): number | null {
                     placeholder="Sin inversión"
                     [currency]="true"
                     [ngModel]="draftOf(ad).investment"
-                    (ngModelChange)="setAdDraft(ad.id, { investment: toAmount($event) })"
+                    [error]="adInvalid(ad) ? invalidAmount : undefined"
+                    (ngModelChange)="setAdDraft(ad.id, { investment: $event })"
                   ></app-input>
                 </div>
                 <div class="flex justify-end">
                   <app-button
                     variant="outline"
                     size="sm"
-                    [disabled]="!isDirty(ad) || busyId() === ad.id"
+                    [disabled]="!isDirty(ad) || adInvalid(ad) || busyId() === ad.id"
                     [loading]="busyId() === ad.id"
                     (clicked)="saveAd(ad)"
                   >
@@ -137,7 +135,8 @@ function toAmount(value: unknown): number | null {
                 placeholder="Sin inversión"
                 [currency]="true"
                 [ngModel]="investment()"
-                (ngModelChange)="investment.set(toAmount($event))"
+                [error]="campaignInvalid() ? invalidAmount : undefined"
+                (ngModelChange)="investment.set($event)"
               ></app-input>
             </div>
             <div class="flex flex-wrap justify-end gap-2">
@@ -147,7 +146,7 @@ function toAmount(value: unknown): number | null {
               <app-button
                 variant="primary"
                 size="sm"
-                [disabled]="!name().trim() || saving()"
+                [disabled]="!name().trim() || campaignInvalid() || saving()"
                 [loading]="saving()"
                 (clicked)="saveCampaign()"
               >
@@ -217,7 +216,7 @@ export class CrmAdsManageModalComponent {
   readonly changed = output<void>();
 
   protected readonly tabs = TABS;
-  protected readonly toAmount = toAmount;
+  protected readonly invalidAmount = INVALID_AMOUNT;
   protected readonly tab = signal<ManageTab>('ads');
   protected readonly ads = signal<CrmAd[]>([]);
   protected readonly campaigns = signal<CrmAdCampaign[]>([]);
@@ -227,7 +226,11 @@ export class CrmAdsManageModalComponent {
   protected readonly saving = signal(false);
   protected readonly editingId = signal<number | null>(null);
   protected readonly name = signal('');
-  protected readonly investment = signal<number | null>(null);
+  /** What the owner typed for the campaign investment. */
+  protected readonly investment = signal<unknown>(null);
+  protected readonly campaignInvalid = computed(() =>
+    isInvalidAmount(parseInvestmentInput(this.investment())),
+  );
   protected readonly toDelete = signal<CrmAdCampaign | null>(null);
 
   protected readonly campaignOptions = computed<SelectorOption[]>(() => [
@@ -258,10 +261,21 @@ export class CrmAdsManageModalComponent {
     return this.drafts()[ad.id] ?? this.baseDraft(ad);
   }
 
+  protected setTab(id: string): void {
+    if (id === 'ads' || id === 'campaigns') this.tab.set(id);
+  }
+
+  protected adInvalid(ad: CrmAd): boolean {
+    return isInvalidAmount(parseInvestmentInput(this.draftOf(ad).investment));
+  }
+
   protected isDirty(ad: CrmAd): boolean {
     const draft = this.draftOf(ad);
     const base = this.baseDraft(ad);
-    return draft.campaign !== base.campaign || draft.investment !== base.investment;
+    return (
+      draft.campaign !== base.campaign ||
+      parseInvestmentInput(draft.investment) !== parseInvestmentInput(base.investment)
+    );
   }
 
   protected setAdDraft(id: number, patch: Partial<AdDraft>): void {
@@ -272,13 +286,15 @@ export class CrmAdsManageModalComponent {
 
   protected async saveAd(ad: CrmAd): Promise<void> {
     const draft = this.draftOf(ad);
+    const amount = parseInvestmentInput(draft.investment);
+    if (isInvalidAmount(amount)) return;
     this.busyId.set(ad.id);
     this.error.set(null);
     try {
       const updated = await firstValueFrom(
         this.api.updateAd(ad.id, {
           campaign_id: draft.campaign ? Number(draft.campaign) : null,
-          investment_amount: draft.investment,
+          investment_amount: amount,
         }),
       );
       this.ads.update((list) => list.map((item) => (item.id === ad.id ? updated : item)));
@@ -298,7 +314,7 @@ export class CrmAdsManageModalComponent {
   protected editCampaign(campaign: CrmAdCampaign): void {
     this.editingId.set(campaign.id);
     this.name.set(campaign.name);
-    this.investment.set(toAmount(campaign.investment_amount));
+    this.investment.set(parseInvestmentInput(campaign.investment_amount));
   }
 
   protected resetForm(): void {
@@ -308,8 +324,9 @@ export class CrmAdsManageModalComponent {
   }
 
   protected async saveCampaign(): Promise<void> {
-    const body = { name: this.name().trim(), investment_amount: this.investment() };
-    if (!body.name) return;
+    const amount = parseInvestmentInput(this.investment());
+    const body = { name: this.name().trim(), investment_amount: amount };
+    if (!body.name || isInvalidAmount(amount)) return;
     this.saving.set(true);
     this.error.set(null);
     try {
@@ -344,7 +361,10 @@ export class CrmAdsManageModalComponent {
   }
 
   private baseDraft(ad: CrmAd): AdDraft {
-    return { campaign: ad.campaign_id ? String(ad.campaign_id) : '', investment: toAmount(ad.investment_amount) };
+    return {
+      campaign: ad.campaign_id ? String(ad.campaign_id) : '',
+      investment: parseInvestmentInput(ad.investment_amount),
+    };
   }
 
   private async load(): Promise<void> {
