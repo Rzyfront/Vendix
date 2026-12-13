@@ -11,6 +11,8 @@ import {
   UploadPartCommand,
   CompleteMultipartUploadCommand,
   AbortMultipartUploadCommand,
+  ListObjectsV2Command,
+  DeleteObjectsCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Upload } from '@aws-sdk/lib-storage';
@@ -496,6 +498,65 @@ export class S3Service {
       this.logger.error(`Error deleting file from S3: ${error.message}`);
       throw error;
     }
+  }
+
+  /**
+   * One page (up to 1000) of the objects under `prefix`, with their
+   * `LastModified`. Used by retention sweeps that delete by age; pass the
+   * returned `next_token` to read the next page (`null` when done), or
+   * `startAfter` to resume after a key from an earlier listing.
+   */
+  async listObjectsPage(
+    prefix: string,
+    opts: { continuationToken?: string; startAfter?: string } = {},
+  ): Promise<{
+    objects: { key: string; last_modified: Date | null }[];
+    next_token: string | null;
+  }> {
+    this.validateS3Key(prefix);
+    const res = await this.s3Client.send(
+      new ListObjectsV2Command({
+        Bucket: this.bucketName,
+        Prefix: prefix,
+        ContinuationToken: opts.continuationToken,
+        StartAfter: opts.continuationToken ? undefined : opts.startAfter,
+        MaxKeys: 1000,
+      }),
+    );
+    return {
+      objects: (res.Contents ?? [])
+        .filter((o): o is typeof o & { Key: string } => !!o.Key)
+        .map((o) => ({ key: o.Key, last_modified: o.LastModified ?? null })),
+      next_token: res.IsTruncated ? (res.NextContinuationToken ?? null) : null,
+    };
+  }
+
+  /**
+   * Deletes up to 1000 keys in one `DeleteObjects` call. Never throws for a
+   * per-key failure: S3 reports them in `Errors` and they come back in
+   * `failed`, so the caller keeps (and retries later) only what did not go.
+   * A key that did not exist counts as deleted (S3 does not distinguish).
+   */
+  async deleteObjects(
+    keys: string[],
+  ): Promise<{ deleted: string[]; failed: { key: string; message: string }[] }> {
+    if (keys.length === 0) return { deleted: [], failed: [] };
+    if (keys.length > 1000) {
+      throw new BadRequestException('deleteObjects accepts at most 1000 keys');
+    }
+    keys.forEach((key) => this.validateS3Key(key));
+    const res = await this.s3Client.send(
+      new DeleteObjectsCommand({
+        Bucket: this.bucketName,
+        Delete: { Objects: keys.map((Key) => ({ Key })), Quiet: false },
+      }),
+    );
+    const failed = (res.Errors ?? []).map((e) => ({
+      key: e.Key ?? '',
+      message: `${e.Code ?? 'Error'}: ${e.Message ?? ''}`.trim(),
+    }));
+    const failedKeys = new Set(failed.map((f) => f.key));
+    return { deleted: keys.filter((k) => !failedKeys.has(k)), failed };
   }
 
   /**

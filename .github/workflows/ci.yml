@@ -270,7 +270,9 @@ jobs:
   # guard de permisos (permisos F3) corre el seed real con un cliente falso y el
   # seed importa @prisma/client: falla si un @Permissions nuevo no está en el
   # seed o ningún rol base lo recibe sin decisión escrita
-  # (skills/vendix-permissions/SKILL.md).
+  # (skills/vendix-permissions/SKILL.md). El guardarraíl R7 del Importador
+  # (imports/architecture.spec.ts) escanea todos los controladores: debe correr
+  # aunque el PR que agrega una carga masiva nueva no toque ese spec.
   backend-guard-specs:
     name: Backend Guard Specs
     runs-on: ubuntu-latest
@@ -303,6 +305,142 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/testing/permission-decorator-scan.spec.ts
+          src/domains/store/imports/architecture.spec.ts
+
+  # Carril «Importador» (u0-07, ODD importador-universal S22): cada fase
+  # O0…O5 llega a develop como PR de feat/importador-universal, que cambia
+  # muchos más de 25 specs; ahí el carril de regresiones se omite por el
+  # tope. Este job corre SIEMPRE todos los specs de imports más los de
+  # caracterización de los writers que comparte la vía vieja (u0-06), sin
+  # mirar el diff del PR ni contar archivos. Job propio para no tocar los
+  # demás carriles; el Karma de settings/imports va en el job Frontend.
+  #
+  # CHECK REQUERIDO (pendiente fuera de este archivo): el bloqueo del merge
+  # depende del ruleset de develop, no de ci.yml. Tras el squash de O0 (cuando
+  # el job ya exista en develop) hay que agregar «Backend Importador» a los
+  # checks requeridos de develop; antes, los PR que no traen este job
+  # quedarían esperando un check inexistente. Hasta entonces, el squash de
+  # cada fase exige `gh pr checks` sin fallos. No cambies el `name` sin
+  # actualizar el ruleset: un nombre distinto deja de ser requerido en silencio.
+  #
+  # Corre también en PR solo de frontend, pero ahí solo la selección: así la
+  # guarda del glob de Karma de settings/imports no depende del filtro backend.
+  # Jest (npm ci + prisma + specs) solo con cambios de backend.
+  #
+  # Duración: hoy ~3 min (31 specs runInBand, el mayor 42 tests en <1 s). Medir
+  # en el PR de O0; si el paso Jest se acerca a 5 min (tope 7), pasar a
+  # --maxWorkers=2 como en las regresiones o partir el job.
+  backend-importador:
+    name: Backend Importador
+    runs-on: ubuntu-latest
+    needs: audits
+    if: needs.audits.outputs.run_ci == 'true' && (needs.audits.outputs.backend == 'true' || needs.audits.outputs.frontend == 'true')
+    timeout-minutes: 10
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+      # Selección independiente del diff: el spec
+      # src/domains/store/imports/ci/importador-ci-lane.spec.ts ejecuta este
+      # mismo script con un PR simulado de más de 25 specs cambiados.
+      - name: Seleccionar specs del Importador
+        working-directory: apps/backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          # mapfile -d '' necesita bash >= 4.4 (ubuntu trae 5; el /bin/bash
+          # de macOS es 3.2): falla con un mensaje claro y no con exit 127.
+          if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+            echo "::error::El carril Importador necesita bash >= 4.4 (encontrado $BASH_VERSION)."
+            exit 1
+          fi
+          list="$RUNNER_TEMP/importador-specs.paths"
+          found="$RUNNER_TEMP/importador-imports-specs.paths"
+          # ':(glob)' hace que '**/' cubra también cero carpetas: sin él,
+          # git ls-files omite los specs de la raíz de imports/
+          # (architecture.spec.ts, imports.controller.spec.ts…).
+          git ls-files -z -- ':(glob)src/domains/store/imports/**/*.spec.ts' > "$found"
+          mapfile -d '' -t imports_specs < "$found"
+          if (( ${#imports_specs[@]} == 0 )); then
+            echo "::error::No se encontraron specs en src/domains/store/imports."
+            exit 1
+          fi
+          # Caracterización de u0-06: fija la vía vieja que comparte writers
+          # con el Importador (D4). Lista literal: si un archivo se mueve o se
+          # borra, el paso falla en vez de dejar de probarlo en silencio.
+          characterization_specs=(
+            src/domains/store/products/products-bulk.service.spec.ts
+            src/domains/store/customers/customers-bulk.service.spec.ts
+            src/domains/store/payroll/employees/employees-bulk.service.spec.ts
+            src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
+            src/domains/store/inventory/adjustments/inventory-adjustments.service.spec.ts
+            src/domains/store/bulk-import/handlers/journal-entries-bulk-import.handler.spec.ts
+            src/domains/store/bulk-import/handlers/products-bulk-import.handler.spec.ts
+            src/domains/store/bulk-import/handlers/memberships-bulk-import.handler.spec.ts
+            src/domains/store/bulk-import/handlers/menu-items-bulk-import.handler.spec.ts
+            src/domains/store/accounting/journal-entries/journal-entries.import-entries.spec.ts
+            src/domains/store/bulk-uploads/bulk-upload-jobs.service.spec.ts
+          )
+          missing=0
+          for spec in "${characterization_specs[@]}"; do
+            if [[ ! -f "$spec" ]]; then
+              echo "::error::Falta el spec de caracterización $spec"
+              missing=1
+            fi
+          done
+          (( missing == 0 )) || exit 1
+          # El builder de Karma no falla si --include no encuentra nada: sin
+          # esta guarda, el glob de settings/imports del job Frontend podría
+          # quedar verde sin probar nada del Importador.
+          if [[ -z "$(git ls-files -- ':(glob)../frontend/src/**/settings/imports/**/*.spec.ts')" ]]; then
+            echo "::error::No se encontraron specs de Karma en settings/imports (glob del job Frontend)."
+            exit 1
+          fi
+          # Sin duplicados si un spec de caracterización pasa a vivir en imports/.
+          : > "$list"
+          declare -A seen=()
+          for spec in "${imports_specs[@]}" "${characterization_specs[@]}"; do
+            [[ -n "${seen[$spec]:-}" ]] && continue
+            seen[$spec]=1
+            printf '%s\0' "$spec" >> "$list"
+            echo "Importador spec: $spec"
+          done
+          echo "Importador: ${#imports_specs[@]} specs de imports + ${#characterization_specs[@]} de caracterización (sin tope)." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@v4
+        if: needs.audits.outputs.backend == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - if: needs.audits.outputs.backend == 'true'
+        run: npm ci
+      - name: Generar Prisma Client
+        if: needs.audits.outputs.backend == 'true'
+        working-directory: apps/backend
+        run: npx prisma generate
+      # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
+      # pasos de Jest); los tipos siguen cubiertos por buildcheck:types en
+      # "Backend Build". Como en las regresiones (F1), Jest debe descubrir
+      # TODAS las rutas antes de ejecutar: una ruta ignorada no queda verde.
+      - name: Importador — Jest (imports + caracterización u0-06)
+        if: needs.audits.outputs.backend == 'true'
+        working-directory: apps/backend
+        shell: bash
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t specs < "$RUNNER_TEMP/importador-specs.paths"
+          npx jest --config jest.isolated.config.js --listTests --json --runTestsByPath "${specs[@]}" > "$RUNNER_TEMP/importador-discovered.json"
+          node - "$RUNNER_TEMP/importador-discovered.json" "${specs[@]}" <<'JS'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const found = new Set(JSON.parse(fs.readFileSync(process.argv[2], 'utf8')));
+          const missing = process.argv.slice(3).filter(spec => !found.has(path.resolve(spec)));
+          if (missing.length) {
+            console.error('Jest no descubrió todos los specs del Importador:', missing);
+            process.exit(1);
+          }
+          JS
+          npx jest --ci --runInBand --config jest.isolated.config.js --runTestsByPath "${specs[@]}"
 
   # GUARDIA OBLIGATORIA (pedido de Rafael, 2026-11-24): el ícono dinámico de la
   # app instalada (PWA) por tienda. Check requerido en develop y main; el job,
@@ -1116,6 +1254,7 @@ jobs:
           --include='**/stores/components/store-create-modal/store-create-modal.component.spec.ts'
           --include='**/general/services/general-settings.store.spec.ts'
           --include='**/organization/stores/utils/store-card-subtitle.util.spec.ts'
+          --include='**/settings/imports/**/*.spec.ts'
 
   mobile:
     name: Mobile

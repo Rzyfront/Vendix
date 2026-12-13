@@ -68,6 +68,14 @@ export class StorePrismaService extends BasePrismaService {
     // QUI-1004 — registro de cargas masivas: `store_id` propio y NO nullable.
     // La tienda sale SIEMPRE del contexto (create la inyecta, where la filtra).
     'bulk_upload_logs',
+    // Importador universal (ODD importador-universal T0.1, S12): las cinco
+    // tablas llevan `store_id` y `organization_id` propios NOT NULL. Los hijos
+    // del run además están atados a su tienda por la FK (run_id, store_id).
+    'import_runs',
+    'import_sources',
+    'import_staging_rows',
+    'import_run_items',
+    'import_mapping_cache',
     // B.1 — perfiles de cotización. `store_id` propio y NO nullable: el
     // invariante «un solo predeterminado por store» se apoya en el índice
     // único PARCIAL `quotation_profiles_store_default_uq`. Su tabla de
@@ -1373,6 +1381,26 @@ export class StorePrismaService extends BasePrismaService {
 
   get bulk_upload_logs() {
     return this.scoped_client.bulk_upload_logs;
+  }
+
+  get import_runs() {
+    return this.scoped_client.import_runs;
+  }
+
+  get import_sources() {
+    return this.scoped_client.import_sources;
+  }
+
+  get import_staging_rows() {
+    return this.scoped_client.import_staging_rows;
+  }
+
+  get import_run_items() {
+    return this.scoped_client.import_run_items;
+  }
+
+  get import_mapping_cache() {
+    return this.scoped_client.import_mapping_cache;
   }
 
   get inventory_adjustments() {

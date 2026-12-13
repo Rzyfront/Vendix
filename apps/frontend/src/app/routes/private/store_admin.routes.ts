@@ -932,6 +932,7 @@ export const storeAdminRoutes: Routes = [
                 (c) => c.BulkUploadHistoryPageComponent,
               ),
           },
+          // Importador universal: la ruta `imports` llega en la entrega O5 (u5-01).
           {
             path: 'payments',
             loadComponent: () =>

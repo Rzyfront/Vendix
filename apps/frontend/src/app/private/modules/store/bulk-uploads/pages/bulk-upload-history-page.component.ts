@@ -1,5 +1,6 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActivatedRoute } from '@angular/router';
 import { Subscription, timer } from 'rxjs';
 
 import { BulkUploadLogService } from '../services/bulk-upload-log.service';
@@ -56,11 +57,13 @@ const STATUS_COLORS: Record<BulkUploadStatus, string> = {
   ],
   template: `
     <div class="w-full">
-      <app-sticky-header
-        title="Historial de cargas masivas"
-        subtitle="Qué entró y qué no en tus cargas de archivos"
-        icon="history"
-      ></app-sticky-header>
+      @if (!embedded) {
+        <app-sticky-header
+          title="Historial de cargas masivas"
+          subtitle="Qué entró y qué no en tus cargas de archivos"
+          icon="history"
+        ></app-sticky-header>
+      }
 
       <app-card [responsive]="true" [padding]="false" class="mt-4">
         <div
@@ -120,6 +123,13 @@ export class BulkUploadHistoryPageComponent {
   /** Hay filas en cola o en curso: la lista se actualiza sola. */
   readonly hasActiveUploads = signal(false);
   private readonly settingsFacade = inject(StoreSettingsFacade);
+  /**
+   * Rendered as the «Historial» tab of the importer (route `data.embedded`):
+   * the tabs shell already draws the sticky header, so the page skips its own.
+   */
+  readonly embedded =
+    inject(ActivatedRoute, { optional: true })?.snapshot.data['embedded'] ===
+    true;
 
   readonly limit = PAGE_LIMIT;
   readonly uploads = signal<BulkUploadLog[]>([]);

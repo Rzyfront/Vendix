@@ -391,6 +391,98 @@ describe('BulkUploadModalComponent — carga durable (QUI-1009)', () => {
     expect(text()).toContain('Procesando lote 3/5 (200/500)');
   });
 
+  // u0-06 characterization (rule C2, plan §2 C5 point 6): pins the legacy modal when an
+  // import run holds the lock (409 with job_id null); do not edit from the unit that adds the run.
+  describe('u0-06 characterization — 409 BULK_JOB_ALREADY_ACTIVE with job_id null', () => {
+    const lockedByRun = () =>
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 409,
+            error: { error_code: 'BULK_JOB_ALREADY_ACTIVE', details: { job_id: null } },
+          }),
+      );
+
+    it('falls back to findResumable (recall of this browser) and, with nothing to resume, shows the error and stays on review', async () => {
+      jobs.enqueue.and.returnValue(lockedByRun());
+      open();
+      analyze();
+      jobs.findResumable.calls.reset();
+      jobs.findResumable.and.returnValue(of(null));
+
+      await component.proceedWithUpload();
+      fixture.detectChanges();
+
+      expect(jobs.findResumable).toHaveBeenCalledOnceWith('products');
+      expect(jobs.get).not.toHaveBeenCalled();
+      expect(jobs.watch).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith('Ya hay una carga de productos en curso');
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(component.uploadError()).toBe('Ya hay una carga de productos en curso');
+      expect(component.currentStep()).toBe(1);
+      expect(text()).toContain('Ya hay una carga de productos en curso');
+    });
+
+    it('when findResumable returns a running job, it watches that job with the warning', async () => {
+      jobs.enqueue.and.returnValue(lockedByRun());
+      open();
+      analyze();
+      jobs.findResumable.calls.reset();
+      jobs.findResumable.and.returnValue(of(view({ id: 41 })));
+
+      await component.proceedWithUpload();
+      fixture.detectChanges();
+
+      expect(jobs.findResumable).toHaveBeenCalledOnceWith('products');
+      expect(jobs.get).not.toHaveBeenCalled();
+      expect(jobs.watch).toHaveBeenCalledWith(41, jasmine.any(Function));
+      expect(toast.warning).toHaveBeenCalledWith('Ya hay una carga de productos en curso');
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(component.uploadError()).toBeNull();
+      expect(component.currentStep()).toBe(2);
+    });
+
+    it('when findResumable returns the finished job this browser remembered (recall), it shows that old result instead of the run', async () => {
+      jobs.enqueue.and.returnValue(lockedByRun());
+      open();
+      analyze();
+      jobs.findResumable.calls.reset();
+      jobs.findResumable.and.returnValue(
+        of(view({ id: 41, status: 'completed', processed_rows: 500, successful_rows: 500 })),
+      );
+
+      await component.proceedWithUpload();
+      fixture.detectChanges();
+
+      expect(jobs.findResumable).toHaveBeenCalledOnceWith('products');
+      expect(jobs.get).not.toHaveBeenCalled();
+      expect(jobs.watch).not.toHaveBeenCalled();
+      expect(jobs.getResults).toHaveBeenCalledOnceWith(41);
+      expect(component.uploadResults()).toEqual(
+        jasmine.objectContaining({ success: true, total_processed: 500, successful: 500 }),
+      );
+      expect(toast.warning).toHaveBeenCalledWith('Ya hay una carga de productos en curso');
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(component.uploadError()).toBeNull();
+      expect(component.currentStep()).toBe(2);
+    });
+
+    it('a findResumable error also ends in the error message', async () => {
+      jobs.enqueue.and.returnValue(lockedByRun());
+      open();
+      analyze();
+      jobs.findResumable.calls.reset();
+      jobs.findResumable.and.returnValue(throwError(() => new Error('down')));
+
+      await component.proceedWithUpload();
+      fixture.detectChanges();
+
+      expect(component.uploadError()).toBe('Ya hay una carga de productos en curso');
+      expect(toast.error).toHaveBeenCalledWith('Ya hay una carga de productos en curso');
+      expect(jobs.watch).not.toHaveBeenCalled();
+    });
+  });
+
   it('otro error al encolar muestra su mensaje y se queda en la revisión', async () => {
     const error = new HttpErrorResponse({
       status: 503,
