@@ -40,6 +40,7 @@ import {
   formatCents,
 } from '../../tables/utils/split-allocation.util';
 import { entryLineStoreId } from '../shared/entry-line-store';
+import { revenueAccountCandidates } from './revenue-account-candidates';
 import {
   ANY_POSTABLE_ACCOUNT_RULE,
   EntityAccountRule,
@@ -51,7 +52,6 @@ import {
   BANK_ACCOUNT_LEDGER_RULE,
   PAYMENT_METHOD_ACCOUNT_RULE,
   allocateAgainstLedger,
-  firstCategoryAccountCode,
   matchesEntityRule,
   normalizeAccountCode,
   resolveEntityAccountCode,
@@ -1518,12 +1518,12 @@ export class AutoEntryService {
             // la base gravable con precio con o sin impuesto incluido.
             return items.map((item) => ({
               base: Number(item.total_amount ?? 0) - Number(item.tax_amount ?? 0),
-              declared:
-                item.account_code ??
-                item.product_variant?.account_code ??
-                item.product?.account_code ??
-                firstCategoryAccountCode(item.product?.product_categories) ??
-                null,
+              declared: revenueAccountCandidates({
+                line: item.account_code,
+                variant: item.product_variant?.account_code,
+                product: item.product?.account_code,
+                product_categories: item.product?.product_categories,
+              }),
             }));
           },
     });
@@ -1568,13 +1568,14 @@ export class AutoEntryService {
       } | null;
       product_variants?: { account_code: string | null } | null;
     }) =>
-      item.product_variants?.account_code ??
-      item.products?.account_code ??
-      firstCategoryAccountCode(item.products?.product_categories) ??
-      null;
+      revenueAccountCandidates({
+        variant: item.product_variants?.account_code,
+        product: item.products?.account_code,
+        product_categories: item.products?.product_categories,
+      });
 
     const load_items = async (): Promise<
-      Array<{ base: number; declared: string | null }>
+      Array<{ base: number; declared: string[] }>
     > => {
       const db = this.prisma.withoutScope();
       if (source.kind === 'order') {
@@ -1662,7 +1663,11 @@ export class AutoEntryService {
     label: string;
     side: 'credit' | 'debit';
     source_ref: string;
-    load_items: () => Promise<Array<{ base: number; declared: string | null }>>;
+    /**
+     * `declared` = account codes of the line, most specific first
+     * (`revenueAccountCandidates`); the first usable one governs the line.
+     */
+    load_items: () => Promise<Array<{ base: number; declared: string[] }>>;
     /**
      * r5 H2 — business document of the entry. When a declared account is not
      * usable, a notice is left in the accounting failures tray under
@@ -1783,17 +1788,20 @@ export class AutoEntryService {
 
     for (const item of items) {
       const base_cents = toCents(item.base);
-      const trimmed = (item.declared ?? '').trim();
+      // The first usable level wins; a level skipped as unusable leaves its
+      // notice (`isPostable`) and the next level is tried before the mapping.
+      let trimmed = '';
+      for (const candidate of item.declared) {
+        if (await isPostable(candidate)) {
+          trimmed = candidate;
+          break;
+        }
+      }
 
       // r2 H4: a declared code is the merchant's choice even when it equals
       // the mapping default: it stays its own bucket (posted as declared, not
       // re-judged by the system meaning of the default line).
       if (!trimmed) {
-        has_default_bucket = true;
-        default_base_cents += base_cents;
-        continue;
-      }
-      if (!(await isPostable(trimmed))) {
         has_default_bucket = true;
         default_base_cents += base_cents;
         continue;
@@ -2742,11 +2750,11 @@ export class AutoEntryService {
           const item = line.source_order_item;
           return {
             base: Number(line.subtotal_amount ?? 0),
-            declared:
-              item?.product_variants?.account_code ??
-              item?.products?.account_code ??
-              firstCategoryAccountCode(item?.products?.product_categories) ??
-              null,
+            declared: revenueAccountCandidates({
+              variant: item?.product_variants?.account_code,
+              product: item?.products?.account_code,
+              product_categories: item?.products?.product_categories,
+            }),
           };
         }),
     });

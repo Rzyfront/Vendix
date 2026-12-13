@@ -356,4 +356,70 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
       expect(failures.recordSkip).not.toHaveBeenCalled();
     });
   });
+
+  /**
+   * Como contador, quiero que una variante con cuenta inutilizable no tape el
+   * producto ni la categoría válidos. Pasos: variante con 110505 «Caja», el
+   * producto con 414010 → el ingreso va a 414010 y queda el aviso de la
+   * variante en la bandeja.
+   */
+  describe('la cascada se queda con el primer nivel contabilizable', () => {
+    const sale = (service: AutoEntryService) =>
+      resolve(service, {
+        organization_id: 1,
+        store_id: 3,
+        source: { kind: 'order', order_id: 79 },
+        revenue_total: 100000,
+        default_mapping_key: 'payment.received.revenue',
+        label: 'Venta directa',
+      });
+
+    it('variante inutilizable + producto válido → cuenta del producto, con aviso', async () => {
+      const { service, failures } = build([
+        {
+          products: { account_code: '414010', product_categories: [] },
+          product_variants: { account_code: '110505' },
+          base: 100000,
+        } as any,
+      ]);
+      const lines = await sale(service);
+      expect(lines).toEqual([
+        expect.objectContaining({ account_code: '414010', credit_amount: 100000 }),
+      ]);
+      expect(failures.recordSkip).toHaveBeenCalledTimes(1);
+      expect(failures.recordSkip.mock.calls[0][0].detail).toContain('110505');
+    });
+
+    it('variante y producto inutilizables + categoría válida → cuenta de la categoría', async () => {
+      const { service } = build([
+        {
+          products: {
+            account_code: '4135',
+            product_categories: [{ categories: { account_code: '414010', state: 'active' } }],
+          },
+          product_variants: { account_code: '110505' },
+          base: 100000,
+        } as any,
+      ]);
+      const lines = await sale(service);
+      expect(lines).toEqual([
+        expect.objectContaining({ account_code: '414010', credit_amount: 100000 }),
+      ]);
+    });
+
+    it('todos los niveles inutilizables → mapeo con aviso (sin cambio)', async () => {
+      const { service, failures } = build([
+        {
+          products: { account_code: '4135', product_categories: [] },
+          product_variants: { account_code: '110505' },
+          base: 100000,
+        } as any,
+      ]);
+      const lines = await sale(service);
+      expect(lines).toEqual([
+        expect.objectContaining({ account_code: '413505', credit_amount: 100000 }),
+      ]);
+      expect(failures.recordSkip).toHaveBeenCalled();
+    });
+  });
 });
