@@ -504,6 +504,19 @@ describe('BulkImportTargetAdapter.snapshotBefore and after_hash', () => {
     const hashes = await adapter.computeAfterHashes([7, 8], ['name']);
     expect(hashes).toEqual({ 7: computeImportAfterHash({ name: 'Camisa' }, ['name']) });
   });
+
+  it('captures after and its hash from the record even when an adapter overrides snapshotBefore', async () => {
+    const { adapter, prisma } = setup();
+    prisma.products.findMany.mockResolvedValue([{ id: 7, name: 'Camisa' }]);
+    // e.g. memberships: nothing to snapshot before the load.
+    jest.spyOn(adapter, 'snapshotBefore').mockResolvedValue({});
+    await expect(adapter.captureAfter([7], ['name'])).resolves.toEqual({
+      7: { name: 'Camisa' },
+    });
+    await expect(adapter.computeAfterHashes([7], ['name'])).resolves.toEqual({
+      7: computeImportAfterHash({ name: 'Camisa' }, ['name']),
+    });
+  });
 });
 
 describe('BulkImportTargetAdapter.revert', () => {
@@ -918,14 +931,49 @@ describe('BulkImportTargetAdapter v2 undo (ctx.tx)', () => {
   it('returns not_found without querying for an item stamped with another store', async () => {
     const { adapter } = setup();
     const tx = txWith([{ id: 7, store_id: OTHER_STORE }]);
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const outcomes = await asStore(STORE, () =>
       adapter.revert([v2Item({ store_id: OTHER_STORE })], [], ctxOf(tx)),
     );
+    const traces = warn.mock.calls.map(([message]) => String(message));
+    warn.mockRestore();
     expect(outcomes).toEqual([
       { item_id: 501, status: 'not_applicable', reason: 'not_found', message_key: 'import_revert.not_found' },
     ]);
     expect(tx.products.findMany).not.toHaveBeenCalled();
     expect(tx.products.updateMany).not.toHaveBeenCalled();
+    // A trace of the anomaly, with ids only (no personal data).
+    expect(traces).toEqual([
+      'undo of products: item 501 of run 1 belongs to store 2, not 1; left untouched',
+    ]);
+  });
+
+  it('lets no other method of the target model through the tenant-filtered client', async () => {
+    const { adapter } = setup();
+    const tx = txWith([{ id: 7, store_id: STORE }]);
+    const update = jest.fn();
+    const findFirst = jest.fn();
+    Object.assign(tx.products, { update, findFirst });
+    // A subclass hook that tries to write the target without the predicate.
+    const hooks = adapter as unknown as {
+      revertCreated: (item: unknown, client: Record<string, Record<string, () => unknown>>) => Promise<unknown>;
+    };
+    jest
+      .spyOn(hooks, 'revertCreated')
+      .mockImplementation(async (_item, client) => client.products.update());
+
+    await expect(
+      asStore(STORE, () => adapter.revert([v2Item({})], [], ctxOf(tx))),
+    ).rejects.toThrow(
+      'products.update is not allowed in the tenant-filtered undo client; use findMany, updateMany or count',
+    );
+    expect(update).not.toHaveBeenCalled();
+
+    hooks.revertCreated = async (_item, client) => client.products.findFirst();
+    await expect(
+      asStore(STORE, () => adapter.revert([v2Item({})], [], ctxOf(tx))),
+    ).rejects.toThrow('products.findFirst is not allowed');
+    expect(findFirst).not.toHaveBeenCalled();
   });
 
   it('fails closed without a store in the request context', async () => {
@@ -1082,6 +1130,20 @@ describe('BulkImportTargetAdapter v2 undo (ctx.tx)', () => {
     await expect(
       asStore(STORE, () => adapter.laterActivity([v2Item({})], ctxOf(tx))),
     ).resolves.toEqual([]);
+
+    // A failure halfway keeps what the probe already found.
+    tx.sales_order_items.count.mockReset();
+    tx.sales_order_items.count
+      .mockResolvedValueOnce(1)
+      .mockRejectedValueOnce(new Error('boom'));
+    await expect(
+      asStore(STORE, () =>
+        adapter.laterActivity(
+          [v2Item({ id: 1, entity_id: 8 }), v2Item({ id: 2, entity_id: 7 })],
+          ctxOf(tx),
+        ),
+      ),
+    ).resolves.toEqual([{ item_id: 1, reason: 'used_downstream' }]);
     warn.mockRestore();
   });
 

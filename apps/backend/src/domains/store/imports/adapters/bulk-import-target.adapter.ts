@@ -282,9 +282,11 @@ function matchesType(type: FieldSpecType, value: unknown): boolean {
  *   own them, which override `revert`.
  * - Undo v2 (§9.3, u0-01): `laterActivity(items, ctx)` and
  *   `revert(items, effects, ctx)` run inside `ctx.tx` (never a transaction of
- *   their own when it exists). Inside a transaction the store scope does not
- *   apply, so every read and write of the target model carries an explicit
- *   `store_id` (`tenantWhere`, u0-03). The F0 shape (`revert(item)`) stays
+ *   their own when it exists). The store scope is not trusted inside a
+ *   transaction (its client and store depend on how it was opened), so every
+ *   read and write of the target model carries an explicit `store_id`
+ *   (`tenantWhere`, u0-03). Organization-level targets (u3-04) override
+ *   `tenantClient` with their own predicate. The F0 shape (`revert(item)`) stays
  *   until u3-04 ports the party adapters and the registry drops `registerF0`.
  *
  * Concrete adapters (products, customers, …) extend this class with their
@@ -784,12 +786,17 @@ export class BulkImportTargetAdapter
    * Same columns after `applyPage` (source of `after` and `after_hash`), in
    * the same client as `snapshotBefore`.
    */
-  captureAfter(
+  async captureAfter(
     ids: number[],
     fields: string[],
     ctx?: ApplyCtx,
   ): Promise<Record<number, Record<string, unknown>>> {
-    return this.snapshotBefore(ids, fields, ctx);
+    // Reads directly, not through `snapshotBefore`: adapters override that
+    // one (e.g. memberships returns `{}`), and `after` must stay real.
+    const records = await this.readColumns(ids, fields, this.applyClient(ctx));
+    const result: Record<number, Record<string, unknown>> = {};
+    for (const { id, values } of records) result[id] = values;
+    return result;
   }
 
   /**
@@ -833,7 +840,12 @@ export class BulkImportTargetAdapter
           item.entity === this.key &&
           (item.action === 'created' || item.action === 'updated'),
       );
-      const owned = await this.ownedIds(candidates, scope, client);
+      const own = candidates.filter((item) => {
+        if (item.store_id === scope.store_id) return true;
+        this.warnForeignItem(item, scope);
+        return false;
+      });
+      const owned = await this.ownedIds(own, client);
       for (const item of candidates) {
         const reason =
           item.store_id === scope.store_id && owned.has(item.entity_id ?? -1)
@@ -842,10 +854,10 @@ export class BulkImportTargetAdapter
         if (reason) found.push({ item_id: item.id, reason });
       }
     } catch (error) {
+      // Keeps what it already found; `revert` checks everything again.
       this.logger.warn(
         `laterActivity(${this.key}, ${items.length} items) could not probe: ${(error as Error)?.message ?? String(error)}`,
       );
-      return [];
     }
     return found;
   }
@@ -897,7 +909,7 @@ export class BulkImportTargetAdapter
       else pending.push(item);
     }
 
-    const owned = await this.ownedIds(pending, scope, client);
+    const owned = await this.ownedIds(pending, client);
     for (const item of pending) {
       if (!owned.has(item.entity_id as number)) {
         outcomes.set(item.id, this.toOutcomeV2(item.id, this.notFound()));
@@ -926,10 +938,22 @@ export class BulkImportTargetAdapter
       return { status: 'failed' };
     }
     // An item of another store, or one without a record, has nothing here.
-    if (item.entity_id === null || item.store_id !== scope.store_id) {
+    if (item.entity_id === null) return this.notFound();
+    if (item.store_id !== scope.store_id) {
+      this.warnForeignItem(item, scope);
       return this.notFound();
     }
     return null;
+  }
+
+  /**
+   * An item stamped with another store only reaches here through a faulty
+   * engine or corrupt data: it is left untouched, with a trace (ids only).
+   */
+  private warnForeignItem(item: ImportRunItemV2, scope: { store_id: number }): void {
+    this.logger.warn(
+      `undo of ${this.key}: item ${item.id} of run ${item.run_id} belongs to store ${item.store_id}, not ${scope.store_id}; left untouched`,
+    );
   }
 
   /** Read-only checks of one owned item, as `revertCreated`/`revertUpdated`. */
@@ -958,10 +982,13 @@ export class BulkImportTargetAdapter
       : 'changed_after_import';
   }
 
-  /** Ids among `items` whose record belongs to the store (read in `client`). */
+  /**
+   * Ids among `items` whose record belongs to the tenant. `client` is the
+   * `tenantClient` of the undo, which adds the tenant predicate to the read;
+   * an override of `tenantClient` (organization-level targets) applies here.
+   */
   private async ownedIds(
     items: ImportRunItemV2[],
-    scope: ImportTenantScope,
     client: ScopedClient,
   ): Promise<Set<number>> {
     const ids = [
@@ -973,7 +1000,7 @@ export class BulkImportTargetAdapter
     ];
     if (ids.length === 0) return new Set();
     const rows = await this.delegate(this.config.model, client).findMany({
-      where: tenantWhere(scope, { id: { in: ids } }),
+      where: { id: { in: ids } },
       select: { id: true },
     });
     return new Set(rows.map((row) => Number(row.id)));
@@ -1060,9 +1087,11 @@ export class BulkImportTargetAdapter
       };
     }
     try {
-      // `StorePrismaService.$transaction` hands out the unscoped base client,
-      // so the store ownership of the record is proven first through the
-      // store-scoped client; the transaction then works on that id only.
+      // The store scope is not trusted inside `$transaction` (its client
+      // depends on the service that opens it), so the store ownership of the
+      // record is proven first through the store-scoped client; the
+      // transaction then works on that id only. Adapters whose hooks apply
+      // their own tenant filter inside `tx` (party) keep it as a second check.
       const owned = await this.delegate(this.config.model).findMany({
         where: { id: { in: [item.entity_id] } },
         select: { id: true },
@@ -1242,7 +1271,7 @@ export class BulkImportTargetAdapter
   /**
    * `tx` with an explicit tenant predicate (`tenantWhere`, u0-03) on every
    * `findMany` / `updateMany` / `count` of the target model; its other methods
-   * are hidden, so nothing reaches the model without the predicate. Other
+   * throw, so nothing reaches the model without the predicate. Other
    * models (dependents) pass through: they are only read by the id of a
    * record already proven to be the store's.
    */
@@ -1258,8 +1287,16 @@ export class BulkImportTargetAdapter
         return new Proxy(delegate, {
           get(inner, method) {
             const fn = Reflect.get(inner, method, inner);
-            if (typeof method !== 'string' || !TENANT_FILTERED_METHODS.has(method)) {
+            if (typeof method !== 'string') {
               return typeof fn === 'function' ? undefined : fn;
+            }
+            if (!TENANT_FILTERED_METHODS.has(method)) {
+              if (typeof fn !== 'function') return fn;
+              return () => {
+                throw new Error(
+                  `${model}.${method} is not allowed in the tenant-filtered undo client; use findMany, updateMany or count`,
+                );
+              };
             }
             return (args: { where?: Record<string, unknown> } = {}) =>
               (fn as (a: unknown) => unknown).call(inner, {
