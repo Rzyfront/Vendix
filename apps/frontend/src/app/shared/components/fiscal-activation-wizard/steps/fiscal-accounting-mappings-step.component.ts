@@ -225,12 +225,26 @@ export class FiscalAccountingMappingsStepComponent
   readonly suggestionToApply = computed(() =>
     suggestionPatch(
       this.suggestion()?.items ?? [],
-      this.currentMappings(),
+      this.withUnusablePreload(this.currentMappings()),
       this.mappingSources(),
       this.unusableAccounts(),
       this.requiresChoice(),
     ),
   );
+  /**
+   * An empty selector on a row stuck on an unusable account counts as that
+   * account for the proposal (it replaces it, as before the empty preload).
+   */
+  private withUnusablePreload(
+    current: Record<string, number | string | null>,
+  ): Record<string, number | string | null> {
+    const patched = { ...current };
+    for (const [key, id] of Object.entries(this.unusableAccounts())) {
+      const v = patched[key];
+      if (v === null || v === undefined || v === '') patched[key] = id;
+    }
+    return patched;
+  }
   readonly suggestionChanges = computed(
     () => Object.keys(this.suggestionToApply()).length,
   );
@@ -412,10 +426,15 @@ export class FiscalAccountingMappingsStepComponent
         // `hasChanges`/`changedMappingRows` compare against), never the
         // system code, which may be another account or not exist.
         if (m?.mapping_key) {
+          // L39: on `meaning_mismatch` / `missing` the engine posts to the
+          // suspense account, so the selector starts empty (the status line
+          // explains it) and that preload is never a change.
           initialMap[m.mapping_key] =
             m.account_status === 'equivalent' && m.effective_account_id != null
               ? m.effective_account_id
-              : (m.account_id ?? null);
+              : m.account_status === 'meaning_mismatch' || m.account_status === 'missing'
+                ? null
+                : (m.account_id ?? null);
         }
         if (m?.mapping_key) sources[m.mapping_key] = String(proposalSource(m));
         if (
@@ -481,7 +500,9 @@ export class FiscalAccountingMappingsStepComponent
     return Object.keys(unusable).filter((key) => {
       const current = value.mappings[key];
       const empty = current === null || current === undefined || current === '';
-      return unusable[key] === null ? empty : Number(current) === unusable[key];
+      // A row the engine cannot post to blocks while it has no account (the
+      // selector starts empty on mismatch/missing) or keeps the unusable one.
+      return empty || Number(current) === unusable[key];
     });
   }
 

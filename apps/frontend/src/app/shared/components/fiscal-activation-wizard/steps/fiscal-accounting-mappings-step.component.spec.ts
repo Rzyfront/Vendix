@@ -203,4 +203,35 @@ describe('FiscalAccountingMappingsStepComponent — r13 H7/H13/H2', () => {
     ]);
     expect(cmp.initial()?.mappings?.['invoice.validated.revenue']).toBe(5);
   });
+  it('r14 H4: a meaning_mismatch row starts empty, explains the suspense account and keeping it empty is not a change', async () => {
+    const { cmp, form } = await create([
+      {
+        mapping_key: 'invoice.validated.revenue', account_id: 5, source: 'default', account_status: 'meaning_mismatch',
+        reason_text: 'es otra cuenta', suspense_account_code: '2895', suspense_account_name: 'Partidas por Clasificar',
+      },
+    ]);
+    expect(cmp.initial()?.mappings?.['invoice.validated.revenue']).toBeNull();
+    const note = cmp.rowNotes()['invoice.validated.revenue'];
+    expect(note?.text).toContain('2895');
+    expect(note?.pending).toBeFalsy();
+    // Still empty: it blocks «Continuar» and nothing is saved.
+    form.value = { mappings: { 'invoice.validated.revenue': null } };
+    expect(await cmp.submit()).toBeNull();
+    expect(cmp.localError()).toContain('Factura validada · Ingresos');
+    expect(httpRef.put).not.toHaveBeenCalled();
+    // Picking an account is a change and unblocks.
+    form.value = { mappings: { 'invoice.validated.revenue': 77 } };
+    cmp.currentMappings.set({ 'invoice.validated.revenue': 77 });
+    expect(cmp.rowNotes()['invoice.validated.revenue']?.pending).toBeTrue();
+    expect(await cmp.submit()).not.toBeNull();
+    expect(httpRef.put).toHaveBeenCalled();
+  });
+
+  it('r14 H4: a missing row with an account id also starts empty and is not a change', async () => {
+    const { cmp } = await create([
+      { mapping_key: 'invoice.validated.revenue', account_id: 9, source: 'default', account_status: 'missing' },
+    ]);
+    expect(cmp.initial()?.mappings?.['invoice.validated.revenue']).toBeNull();
+    expect(cmp.rowNotes()['invoice.validated.revenue']?.text).toContain('Partidas por Clasificar');
+  });
 });
