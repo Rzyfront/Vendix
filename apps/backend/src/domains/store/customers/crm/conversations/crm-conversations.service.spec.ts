@@ -422,13 +422,13 @@ describe('CrmConversationsService', () => {
       as('ownerA');
       const ad = { id: 70, source_id: '1202', headline: 'Sandalias', source_url: null };
       const at = new Date('2026-12-05T15:00:00Z');
-      Object.assign(prisma.crm_conversations.rows.find((row: Row) => row.id === 2), {
+      Object.assign(prisma.crm_conversations.rows.find((row: Row) => row.id === 2) as Row, {
         ad,
         ad_referred_at: at,
       });
       expect(await service.findOne(2)).toMatchObject({ ad, ad_referred_at: at });
       expect(await service.findOne(1)).toMatchObject({ ad: null, ad_referred_at: null });
-      expect(prisma.crm_conversations.findFirst.mock.calls[0][0].include.ad).toEqual({
+      expect(prisma.crm_conversations.findFirst.mock.calls[0][0]!.include.ad).toEqual({
         select: { id: true, source_id: true, headline: true, source_url: true },
       });
     });
