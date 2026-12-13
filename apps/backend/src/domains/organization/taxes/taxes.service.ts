@@ -97,6 +97,21 @@ export class OrgTaxesService {
     const target = await this.resolveTaxTarget(dto.store_id);
     const is_inclusive = dto.is_inclusive ?? false;
 
+    // H4: the DB forbids two categories with the same name in a scope; a hidden
+    // legacy withholding must yield a clear error, never a raw unique violation.
+    const legacy = await this.prisma.withoutScope().tax_categories.findFirst({
+      where: target.store_id
+        ? { name: dto.name, store_id: target.store_id }
+        : { name: dto.name, organization_id: target.organization_id, store_id: null },
+      select: { id: true },
+    });
+    if (legacy) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'Ya existe una categoría con ese nombre. Usa otro nombre para el impuesto de venta.',
+      );
+    }
+
     return this.prisma.withoutScope().tax_categories.create({
       data: {
         name: dto.name,
@@ -129,13 +144,13 @@ export class OrgTaxesService {
       ? {
           store_id: target.store_id,
           ...archiveFilter(status),
-          ...salesTaxTypeWhere(),
+          AND: [salesTaxTypeWhere()],
         }
       : {
           organization_id: target.organization_id,
           store_id: null,
           ...archiveFilter(status),
-          ...salesTaxTypeWhere(),
+          AND: [salesTaxTypeWhere()],
         };
 
     if (search) {
@@ -162,11 +177,11 @@ export class OrgTaxesService {
   async getStats(store_id?: number) {
     const target = await this.resolveTaxTarget(store_id);
     const where = target.store_id
-      ? { store_id: target.store_id, ...salesTaxTypeWhere() }
+      ? { store_id: target.store_id, AND: [salesTaxTypeWhere()] }
       : {
           organization_id: target.organization_id,
           store_id: null,
-          ...salesTaxTypeWhere(),
+          AND: [salesTaxTypeWhere()],
         };
     const categories = await this.prisma
       .withoutScope()

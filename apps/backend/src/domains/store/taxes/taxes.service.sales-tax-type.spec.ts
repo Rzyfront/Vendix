@@ -106,6 +106,35 @@ describe('TaxesService (tienda) — retenciones no son impuestos de venta', () =
     expect(prisma.tax_categories.count.mock.calls[0][0].where).toBe(where);
   });
 
+  it('H4: create por nombre busca solo entre impuestos de venta (no reescribe una retención oculta)', async () => {
+    await service.create(
+      { name: 'IVA 19%', type: TaxType.PERCENTAGE, tax_type: TaxFiscalType.IVA, rate: 19 } as any,
+      {},
+    );
+    expect(prisma.tax_categories.findFirst.mock.calls[0][0].where).toEqual({
+      name: 'IVA 19%',
+      store_id: 1,
+      AND: [SALES_ONLY],
+    });
+  });
+
+  it('H4: nombre igual al de una retención legada ⇒ 409 claro, sin update ni create', async () => {
+    prisma.tax_categories.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 99 });
+    const error = await service
+      .create(
+        { name: 'Retención en la Fuente 2.5%', type: TaxType.PERCENTAGE, tax_type: TaxFiscalType.IVA, rate: 19 } as any,
+        {},
+      )
+      .catch((e) => e);
+    expect(error.status).toBe(409);
+    expect(JSON.stringify(error.getResponse())).toContain('retención antigua');
+    expect(prisma.tax_categories.update).not.toHaveBeenCalled();
+    expect(prisma.tax_categories.create).not.toHaveBeenCalled();
+    expect(prisma.tax_rates.updateMany).not.toHaveBeenCalled();
+  });
+
   it('los KPIs no cuentan las retenciones legadas', async () => {
     await service.getStats();
     expect(prisma.tax_categories.findMany.mock.calls[0][0].where).toEqual(SALES_ONLY);
@@ -151,19 +180,34 @@ describe('OrgTaxesService — retenciones no son impuestos de venta', () => {
     expect(base.tax_categories.update).not.toHaveBeenCalled();
   });
 
+  it('H4: crear con el nombre de una fila legada oculta ⇒ 409 claro y no escribe', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({ id: 99 });
+    const error = await service
+      .create({ name: 'Retención vieja', type: TaxType.PERCENTAGE, tax_type: TaxFiscalType.IVA, rate: 19 } as any, {})
+      .catch((e) => e);
+    expect(error.status).toBe(409);
+    expect(base.tax_categories.create).not.toHaveBeenCalled();
+  });
+
+  it('H4: nombre libre ⇒ crea normalmente', async () => {
+    base.tax_categories.findFirst.mockResolvedValue(null);
+    await service.create({ name: 'IVA 19%', type: TaxType.PERCENTAGE, tax_type: TaxFiscalType.IVA, rate: 19 } as any, {});
+    expect(base.tax_categories.create).toHaveBeenCalledTimes(1);
+  });
+
   it('la lista y los KPIs excluyen las retenciones legadas', async () => {
     await service.findAll({ page: 1, limit: 10 } as any);
     expect(base.tax_categories.findMany.mock.calls[0][0].where).toEqual({
       organization_id: 10,
       store_id: null,
       archived_at: null,
-      ...SALES_ONLY,
+      AND: [SALES_ONLY],
     });
     await service.getStats();
     expect(base.tax_categories.findMany.mock.calls[1][0].where).toEqual({
       organization_id: 10,
       store_id: null,
-      ...SALES_ONLY,
+      AND: [SALES_ONLY],
     });
   });
 });

@@ -289,10 +289,30 @@ export class TaxesService {
     // unique, so we emulate the upsert with a scope-safe findFirst (mirrors
     // DefaultTaxesSeederService). Only reachable for fiscal_scope=STORE — the
     // ORGANIZATION rejection above still stands.
+    // H4: only sales taxes can be «re-created»; a hidden legacy withholding with
+    // the same name must never be rewritten by this upsert.
     const existing = await this.prisma.tax_categories.findFirst({
-      where: { name: createTaxCategoryDto.name, store_id: context.store_id },
+      where: {
+        name: createTaxCategoryDto.name,
+        store_id: context.store_id,
+        AND: [salesTaxTypeWhere()],
+      },
       select: { id: true },
     });
+    if (!existing) {
+      // (store_id, name) is unique in the DB, so a new row cannot coexist with a
+      // hidden legacy withholding of the same name: fail clearly, touch nothing.
+      const legacy = await this.prisma.tax_categories.findFirst({
+        where: { name: createTaxCategoryDto.name, store_id: context.store_id },
+        select: { id: true },
+      });
+      if (legacy) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_CONFLICT_001,
+          'Ya existe una retención antigua con ese nombre. Usa otro nombre para el impuesto de venta.',
+        );
+      }
+    }
 
     const is_inclusive = createTaxCategoryDto.is_inclusive ?? false;
 
