@@ -35,6 +35,8 @@ import { CrmSegmentQueryService } from './segments/crm-segment-query.service';
 import { CrmSegmentMembersService } from './segments/crm-segment-members.service';
 import { CrmMembershipsController } from './segments/crm-memberships.controller';
 import { CrmCampaignsController } from './campaigns/crm-campaigns.controller';
+import { CrmAdsController } from './ads/crm-ads.controller';
+import { CrmAdsService } from './ads/crm-ads.service';
 import { CrmCampaignsService } from './campaigns/crm-campaigns.service';
 import { CrmCampaignDispatcher } from './campaigns/crm-campaign.dispatcher';
 import { CrmUnsubscribeController } from './campaigns/crm-unsubscribe.controller';
@@ -99,6 +101,7 @@ function loadAIChatModule(): typeof AIChatModule {
     WhatsappTemplatesController,
     WaTemplateDesignController,
     CrmOpenTrackingController,
+    CrmAdsController,
   ],
   providers: [
     CustomerCrmService,
@@ -121,6 +124,7 @@ function loadAIChatModule(): typeof AIChatModule {
     WhatsappTemplatesGraphClient,
     WaTemplateDesignService,
     CrmCampaignEmailService,
+    CrmAdsService,
     StoreBootstrapHelper,
   ],
   // Flujos (bloque 13): la acción `vendix.crm_task.create` crea tareas por aquí.

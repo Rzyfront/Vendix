@@ -20,6 +20,11 @@ import {
 } from '../../../store/integrations/channels/whatsapp-channel-disconnect';
 import { normalizeWaTemplateStatus } from '../../../store/customers/crm/templates/whatsapp-templates';
 import {
+  assignCustomerAdOrigin,
+  captureMetaAdReferral,
+  parseMetaAdReferral,
+} from './meta-ad-referral';
+import {
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
   NOTIFICATION_FLOW_WHATSAPP_RESTORED,
   type NotificationFlowWhatsappDegradedEvent,
@@ -310,7 +315,28 @@ export class MetaWhatsappInboundService {
 
     const sentAt = this.toDate(message.timestamp);
     const media = await this.collectMedia(channel, message, options);
-    const conversation = await this.findOrCreateConversation(channel, contact);
+    const opened = { created: false };
+    const conversation = await this.findOrCreateConversation(
+      channel,
+      contact,
+      opened,
+    );
+
+    // QUI-1216: the ad that opened the chat is saved before the message, so a
+    // failed capture retries the whole event (the message row is what marks
+    // the wamid as processed). The capture itself is idempotent.
+    const referral = parseMetaAdReferral(message);
+    if (referral) {
+      await captureMetaAdReferral(this.prisma, {
+        store_id: channel.store_id,
+        conversation_id: conversation.id,
+        customer_id: conversation.customer_id ?? null,
+        provider_message_id: wamid,
+        new_contact: opened.created && !conversation.customer_id,
+        at: sentAt,
+        referral,
+      });
+    }
 
     let createdId: number;
     try {
@@ -711,6 +737,7 @@ export class MetaWhatsappInboundService {
   private async findOrCreateConversation(
     channel: WhatsappChannelRow,
     contact: string,
+    opened?: { created: boolean },
   ) {
     const where = {
       store_id_channel_contact_address: {
@@ -731,6 +758,17 @@ export class MetaWhatsappInboundService {
         where: { id: existing.id },
         data: { customer_id: customerId },
       });
+      // QUI-1216: a chat that came from an ad gives its origin to the
+      // customer linked later (only when the customer had none).
+      if (existing.ad_id) {
+        await assignCustomerAdOrigin(
+          this.prisma,
+          channel.store_id,
+          customerId,
+          existing.ad_id,
+          existing.ad_referred_at ?? existing.created_at,
+        );
+      }
       return { ...existing, customer_id: customerId };
     }
 
@@ -739,7 +777,7 @@ export class MetaWhatsappInboundService {
       contact,
     );
     try {
-      return await this.prisma.crm_conversations.create({
+      const created = await this.prisma.crm_conversations.create({
         data: {
           store_id: channel.store_id,
           social_channel_id: channel.id,
@@ -749,6 +787,8 @@ export class MetaWhatsappInboundService {
           status: 'open',
         },
       });
+      if (opened) opened.created = true;
+      return created;
     } catch (error) {
       if ((error as { code?: string })?.code !== 'P2002') throw error;
       const raced = await this.prisma.crm_conversations.findUnique({ where });

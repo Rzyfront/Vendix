@@ -14,7 +14,7 @@ import {
  * field/operator pairs the API accepts, never one it rejects. Custom fields
  * (`meta.*`) are not offered here: no frontend service lists them yet.
  */
-export type FieldKind = 'tag' | 'stage' | 'owner' | 'enum' | 'int' | 'amount' | 'date';
+export type FieldKind = 'tag' | 'stage' | 'owner' | 'ad' | 'ad_campaign' | 'enum' | 'int' | 'amount' | 'date';
 
 export interface SelectOption {
   value: string;
@@ -51,6 +51,8 @@ export const SEGMENT_FIELDS: readonly FieldDef[] = [
   },
   { key: 'stage', label: 'Etapa del pipeline', kind: 'stage', operators: ['eq', 'neq', 'in', 'exists'] },
   { key: 'owner', label: 'Responsable', kind: 'owner', operators: ['eq', 'neq', 'exists'] },
+  { key: 'meta_ad', label: 'Llegó por el anuncio', kind: 'ad', operators: ['eq', 'in', 'exists'] },
+  { key: 'meta_ad_campaign', label: 'Llegó por la campaña', kind: 'ad_campaign', operators: ['eq', 'in'] },
   { key: 'consent.whatsapp', label: 'Consentimiento WhatsApp', kind: 'enum', operators: ['eq', 'neq', 'in'], options: CONSENT_OPTIONS },
   { key: 'consent.sms', label: 'Consentimiento SMS', kind: 'enum', operators: ['eq', 'neq', 'in'], options: CONSENT_OPTIONS },
   { key: 'consent.email', label: 'Consentimiento correo', kind: 'enum', operators: ['eq', 'neq', 'in'], options: CONSENT_OPTIONS },
@@ -126,6 +128,29 @@ export function newGroup(): GroupDraft {
   return { uid: nextUid(), op: 'and', rules: [newRule()], groups: [] };
 }
 
+/** Non-empty values (scalar and multi) the rules of `field` use, nested groups included. */
+export function usedFieldValues(group: GroupDraft, field: string): string[] {
+  const own = group.rules
+    .filter((rule) => rule.field === field)
+    .flatMap((rule) => [rule.value, ...rule.multi])
+    .filter((value) => value !== '');
+  return [...own, ...group.groups.flatMap((child) => usedFieldValues(child, field))];
+}
+
+/**
+ * The options plus one `missingLabel` entry per used id that no longer exists
+ * (e.g. a deleted campaign), so a saved rule still shows and keeps its value.
+ */
+export function withMissingOptions(
+  options: readonly SelectOption[],
+  used: readonly string[],
+  missingLabel: string,
+): SelectOption[] {
+  const known = new Set(options.map((option) => option.value));
+  const missing = [...new Set(used)].filter((value) => value !== '' && !known.has(value));
+  return [...options, ...missing.map((value) => ({ value, label: missingLabel }))];
+}
+
 export function countRules(group: GroupDraft): number {
   return group.rules.length + group.groups.reduce((sum, child) => sum + countRules(child), 0);
 }
@@ -136,6 +161,8 @@ function scalar(kind: FieldKind, raw: string): number | string | null {
   switch (kind) {
     case 'tag':
     case 'stage':
+    case 'ad':
+    case 'ad_campaign':
     case 'owner': {
       const n = Number(text);
       return Number.isInteger(n) && n >= 1 ? n : null;

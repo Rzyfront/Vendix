@@ -383,6 +383,10 @@ export class StorePrismaService extends BasePrismaService {
     'crm_campaigns',
     'crm_message_templates',
     'crm_quick_replies',
+    // QUI-1216 — origen por anuncio de Meta (store_id propio NOT NULL).
+    'crm_ad_campaigns',
+    'crm_ads',
+    'crm_ad_chats',
     // ===== Plantillas unificadas (QUI-1199 D9) =====
     // Historial de versiones de impresión, correo y WhatsApp; `store_id` NOT NULL.
     'template_versions',
@@ -2639,6 +2643,18 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_quick_replies() {
     return this.scoped_client.crm_quick_replies;
+  }
+
+  get crm_ad_campaigns() {
+    return this.scoped_client.crm_ad_campaigns;
+  }
+
+  get crm_ads() {
+    return this.scoped_client.crm_ads;
+  }
+
+  get crm_ad_chats() {
+    return this.scoped_client.crm_ad_chats;
   }
 
   get template_versions() {

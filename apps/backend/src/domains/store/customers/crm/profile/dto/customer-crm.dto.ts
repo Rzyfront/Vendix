@@ -30,6 +30,8 @@ export const CRM_CUSTOMER_SOURCES = [
   'import',
   'manual',
   'referral',
+  // QUI-1216: arrived through a Meta «Click to WhatsApp» ad.
+  'meta_ad',
 ] as const;
 export type CrmCustomerSource = (typeof CRM_CUSTOMER_SOURCES)[number];
 
