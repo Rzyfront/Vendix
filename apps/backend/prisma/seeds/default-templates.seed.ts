@@ -366,6 +366,7 @@ export async function seedDefaultTemplates(prisma?: PrismaClient) {
             settings_users: true,
             settings_roles: true,
             settings_cash_registers: true,
+            settings_imports: true,
             settings_fiscal_management: true,
             accounting_withholding_tax: true,
             accounting_exogenous: true,

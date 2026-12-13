@@ -8,6 +8,11 @@ import {
   prepareImageForAi,
 } from '../images/image-prep';
 import { classifyPageText, PageReadMode } from './page-content';
+// Pure constants (no runtime imports): the importer's single source of limits.
+import {
+  IMPORT_LIMITS,
+  IMPORT_PDF_MAX_BYTES,
+} from '../../../domains/store/imports/contracts/import-decisions';
 
 export interface DocumentSourceFile {
   buffer: Buffer;
@@ -55,6 +60,168 @@ export interface AiDocumentPagesOptions extends DocumentPagesOptions {
    * text gives it the exact digits. Default false: native text alone.
    */
   renderTextPages?: boolean;
+  /**
+   * Importer only (u4-00): read just these PDF pages (1-based, inclusive). The
+   * range may not be longer than `maxPages` (default 10, never above 50: render
+   * time and memory per call); the DOCUMENT may have up to `maxPagesTotal`
+   * pages. With a range, a range with nothing readable returns `pages: []` and
+   * its `unreadable_pages` instead of failing with `AI_INGEST_NO_PAGES`.
+   */
+  pageRange?: PdfPageRange;
+  /**
+   * Importer only: pages the whole PDF may have. Default `maxPages` (today's
+   * behavior), or the cap already validated by `openPdf` when `pdf` is passed;
+   * never above `IMPORT_LIMITS.maxPagesTotal` (500). It never reads a long
+   * document in one call: without `pageRange` the whole document is the range
+   * and must still fit in `maxPages`.
+   */
+  maxPagesTotal?: number;
+  /**
+   * Importer only: own PDF size ceiling, capped at `IMPORT_PDF_MAX_BYTES`
+   * (50 MiB). Replaces `maxBytes` for PDFs; photos keep `maxBytes` and its
+   * 25 MiB ceiling. The scanners never pass it.
+   */
+  importMaxBytes?: number;
+  /**
+   * Importer only: document already opened by {@link DocumentPagesService.openPdf}
+   * for this job, so every range reuses ONE `getDocument` without revalidating
+   * `file.buffer` against the 10 MiB default. Requires a PDF `file.mimetype`;
+   * the caller closes it.
+   */
+  pdf?: OpenedPdf;
+}
+
+/** 1-based, inclusive PDF page range. */
+export interface PdfPageRange {
+  from: number;
+  to: number;
+}
+
+export interface PdfRangeOptions {
+  /** Pages to read (1-based, inclusive). Default: the whole document. */
+  pageRange?: PdfPageRange;
+  /** Pages the whole PDF may have. Default and ceiling `IMPORT_LIMITS.maxPagesTotal`. */
+  maxPagesTotal?: number;
+  /** Size ceiling when the source is a buffer. Default and ceiling `IMPORT_PDF_MAX_BYTES`. */
+  importMaxBytes?: number;
+}
+
+export interface ReadPdfTextItemsOptions extends PdfRangeOptions {
+  /**
+   * Pages read per call (default 10, never above 50): text items are always
+   * read by ranges; without `pageRange` the whole document must fit.
+   */
+  maxPages?: number;
+}
+
+export interface OpenPdfOptions {
+  /** Size ceiling. Default and ceiling `IMPORT_PDF_MAX_BYTES`. */
+  importMaxBytes?: number;
+  /** Pages the PDF may have. Default and ceiling `IMPORT_LIMITS.maxPagesTotal`. */
+  maxPagesTotal?: number;
+}
+
+/**
+ * One native text run of a PDF page with its box, in PDF points (scale 1) and
+ * with the origin at the TOP-LEFT corner of the page: `x` is the left edge,
+ * `y` the distance from the top of the page to the text baseline (the glyphs
+ * go from `y - height` to `y`). Whitespace-only runs (pdf.js gaps) are not items.
+ */
+export interface PdfTextItem {
+  str: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PdfTextPage {
+  page_number: number;
+  width_pt: number;
+  height_pt: number;
+  /** Same text `prepareForAi` reads (items joined by a space, capped). */
+  text: string;
+  items: PdfTextItem[];
+  /** True when the page had more text than the per-page caps and items were cut. */
+  truncated: boolean;
+}
+
+export interface PdfTextItems {
+  /** Pages of the whole document. */
+  page_count: number;
+  page_range: PdfPageRange;
+  pages: PdfTextPage[];
+}
+
+/** How one page should be read, decided from its native text alone (no render). */
+export interface PdfPageClassification {
+  page_number: number;
+  mode: PageReadMode;
+  /** Native text (trimmed); '' for a scan. */
+  text: string;
+  text_chars: number;
+  width_pt: number;
+  height_pt: number;
+}
+
+export interface PdfPagesClassification {
+  page_count: number;
+  page_range: PdfPageRange;
+  pages: PdfPageClassification[];
+}
+
+export interface RenderPdfPagesOptions {
+  pageRange?: PdfPageRange;
+  /** Size ceiling when the source is a buffer. Default and ceiling `IMPORT_PDF_MAX_BYTES`. */
+  importMaxBytes?: number;
+  /** Pages rendered per call. Default 10, never above 50. */
+  maxPages?: number;
+}
+
+export interface RenderedPdfPages extends PreparedDocumentPages {
+  page_range: PdfPageRange;
+}
+
+interface PdfHandle {
+  document: PdfDocument;
+  loadingTask: PdfLoadingTask;
+  canvases: PdfCanvasBudget;
+  maxPagesTotal: number;
+  closed: boolean;
+}
+
+const OPENED_PDF_HANDLES = new WeakMap<OpenedPdf, PdfHandle>();
+const OPENED_PDF_TOKEN = Symbol('OpenedPdf');
+
+/**
+ * A PDF opened once per import job ({@link DocumentPagesService.openPdf}): every
+ * range of `readPdfTextItems`, `classifyPdfPages`, `renderPdfPages` and
+ * `prepareForAi({ pdf })` reuses its single `getDocument`. Opaque; whoever
+ * opens it closes it (`close()` is idempotent).
+ */
+export class OpenedPdf {
+  /** @internal Built only by `DocumentPagesService.openPdf`; the handle stays private. */
+  constructor(
+    token: symbol,
+    readonly page_count: number,
+    handle: unknown,
+    private readonly release: () => Promise<void>,
+  ) {
+    if (token !== OPENED_PDF_TOKEN) {
+      throw new Error('OpenedPdf solo puede crearse mediante DocumentPagesService.openPdf().');
+    }
+    OPENED_PDF_HANDLES.set(this, handle as PdfHandle);
+  }
+
+  get closed(): boolean {
+    return OPENED_PDF_HANDLES.get(this)?.closed ?? true;
+  }
+
+  async close(): Promise<void> {
+    const handle = OPENED_PDF_HANDLES.get(this);
+    if (!handle || handle.closed) return;
+    await this.release();
+  }
 }
 
 /**
@@ -87,6 +254,8 @@ export interface AiDocumentPages {
   page_count: number;
   /** PDF pages with neither usable text nor a renderable image (1-based). */
   unreadable_pages: number[];
+  /** Only when `pageRange` was asked: the pages this call read. */
+  page_range?: PdfPageRange;
 }
 
 /** Kept for the old import path (`received-documents/services/…`). */
@@ -107,8 +276,22 @@ interface PdfPageResult {
   height_pt: number;
 }
 
+interface PdfTextPageResult {
+  page_number: number;
+  text: string;
+  items?: PdfTextItem[];
+  truncated?: boolean;
+  width_pt: number;
+  height_pt: number;
+}
+
 interface PdfReadConfig {
+  /** Pages read in this call (length of the range). */
   maxPages: number;
+  /** Pages the whole document may have. Default `maxPages`. */
+  maxPagesTotal?: number;
+  /** Default: the whole document. */
+  pageRange?: PdfPageRange;
   /** Default: render every page. */
   shouldRender?: (text: string) => boolean;
   /** A page whose render throws is kept with its text instead of failing the PDF. */
@@ -119,10 +302,21 @@ interface PdfReadConfig {
 interface PdfViewport {
   width: number;
   height: number;
+  /** PDF user space → viewport (top-left origin). Absent in old/mocked builds. */
+  transform?: number[];
 }
 
 interface PdfTextContent {
-  items?: Array<{ str?: unknown }>;
+  items?: Array<{ str?: unknown; transform?: unknown; width?: unknown; height?: unknown }>;
+}
+
+interface PdfCanvasBudget {
+  Factory: new (options?: unknown) => {
+    create(width: number, height: number): PdfCanvasEntry;
+    reset(entry: PdfCanvasEntry, width: number, height: number): void;
+    destroy(entry: PdfCanvasEntry): void;
+  };
+  releaseAll(): void;
 }
 
 interface PdfPage {
@@ -220,13 +414,23 @@ export class DocumentPagesService {
     options: AiDocumentPagesOptions = {},
   ): Promise<AiDocumentPages> {
     let mimeType: string;
-    try {
-      mimeType = this.validateFile(file, {
-        allowHeic: true,
-        maxBytes: options.maxBytes,
-      });
-    } catch (error) {
-      throw this.toIngestError(error);
+    if (options.pdf) {
+      if (file?.mimetype?.trim().toLowerCase() !== PDF_MIME) {
+        throw this.toIngestError(
+          this.badRequest('El documento abierto solo puede usarse con un archivo PDF.'),
+        );
+      }
+      mimeType = PDF_MIME;
+    } else {
+      try {
+        mimeType = this.validateFile(file, {
+          allowHeic: true,
+          maxBytes: options.maxBytes,
+          importMaxBytes: options.importMaxBytes,
+        });
+      } catch (error) {
+        throw this.toIngestError(error);
+      }
     }
 
     if (mimeType !== PDF_MIME) {
@@ -250,15 +454,26 @@ export class DocumentPagesService {
       }
     }
 
-    let read: { pages: PdfPageResult[]; page_count: number };
+    let read: { pages: PdfPageResult[]; page_count: number; page_range: PdfPageRange };
+    const ranged = options.pageRange != null;
     try {
-      read = await this.readPdf(file.buffer, {
+      const openedHandle = options.pdf ? this.handleOf(options.pdf) : undefined;
+      const maxPagesTotal =
+        options.maxPagesTotal != null
+          ? this.totalPageCap(options.maxPagesTotal)
+          : openedHandle?.maxPagesTotal;
+      const config: PdfReadConfig = {
         maxPages: this.pageCap(options.maxPages),
+        ...(maxPagesTotal != null ? { maxPagesTotal } : {}),
+        ...(ranged ? { pageRange: options.pageRange } : {}),
         shouldRender: (text) =>
           !!options.renderTextPages || classifyPageText(text) !== 'text',
         tolerateRenderFailure: true,
         onPage: options.onPage,
-      });
+      };
+      read = openedHandle
+        ? await this.withPdfErrors(() => this.readPages(openedHandle, config))
+        : await this.readPdf(file.buffer, config);
     } catch (error) {
       throw this.toIngestError(error);
     }
@@ -286,6 +501,16 @@ export class DocumentPagesService {
         unreadable.push(p.page_number);
       }
     }
+    if (ranged) {
+      // A range of a long job: the caller decides what an empty range means.
+      return {
+        source: 'pdf',
+        pages,
+        page_count: read.page_count,
+        unreadable_pages: unreadable,
+        page_range: read.page_range,
+      };
+    }
     if (!pages.length) {
       throw new VendixHttpException(
         ErrorCodes.AI_INGEST_NO_PAGES,
@@ -293,6 +518,118 @@ export class DocumentPagesService {
       );
     }
     return { source: 'pdf', pages, page_count: read.page_count, unreadable_pages: unreadable };
+  }
+
+  /**
+   * Importer (u4-00): opens a PDF ONCE for a whole job. Every range read later
+   * (`readPdfTextItems`, `classifyPdfPages`, `renderPdfPages`,
+   * `prepareForAi({ pdf })`) reuses this single `getDocument`. Size ceiling
+   * `IMPORT_PDF_MAX_BYTES`, page ceiling `IMPORT_LIMITS.maxPagesTotal`. The
+   * caller must `close()` it (in a `finally`).
+   */
+  async openPdf(buffer: Buffer, options: OpenPdfOptions = {}): Promise<OpenedPdf> {
+    try {
+      this.validatePdfBuffer(buffer, options.importMaxBytes ?? IMPORT_PDF_MAX_BYTES);
+      const totalCap = this.totalPageCap(options.maxPagesTotal);
+      const handle = await this.withPdfErrors(() => this.openHandle(buffer, totalCap));
+      if (handle.document.numPages > totalCap) {
+        await this.closeHandle(handle);
+        throw this.pageLimitError(totalCap);
+      }
+      return new OpenedPdf(OPENED_PDF_TOKEN, handle.document.numPages, handle, () => this.closeHandle(handle));
+    } catch (error) {
+      throw this.toIngestError(error);
+    }
+  }
+
+  /**
+   * Importer (u4-00): native text items of a page range with their position
+   * (see {@link PdfTextItem}). Never renders. Accepts the job's opened PDF or a
+   * buffer (opened and closed in this call).
+   */
+  async readPdfTextItems(
+    source: Buffer | OpenedPdf,
+    options: ReadPdfTextItemsOptions = {},
+  ): Promise<PdfTextItems> {
+    const perCall = { ...options, maxPages: this.pageCap(options.maxPages) };
+    return this.withTextPages(source, perCall, true, (page_count, page_range, pages) => ({
+      page_count,
+      page_range,
+      pages: pages.map((p) => ({
+        page_number: p.page_number,
+        width_pt: p.width_pt,
+        height_pt: p.height_pt,
+        text: p.text,
+        items: p.items ?? [],
+        truncated: p.truncated ?? false,
+      })),
+    }));
+  }
+
+  /**
+   * Importer (u4-00, E1): read mode of every page of a range from its native
+   * text alone (`classifyPageText`), WITHOUT rendering any page: a 500-page
+   * scan produces no image. Rendering happens later, only for what is accepted.
+   */
+  async classifyPdfPages(
+    source: Buffer | OpenedPdf,
+    options: PdfRangeOptions = {},
+  ): Promise<PdfPagesClassification> {
+    return this.withTextPages(source, options, false, (page_count, page_range, pages) => ({
+      page_count,
+      page_range,
+      pages: pages.map((p) => {
+        const text = p.text.trim();
+        return {
+          page_number: p.page_number,
+          mode: classifyPageText(p.text),
+          text,
+          text_chars: text.length,
+          width_pt: p.width_pt,
+          height_pt: p.height_pt,
+        };
+      }),
+    }));
+  }
+
+  /**
+   * Importer (u4-00): on-demand render of a few pages (page viewer, accepted
+   * ranges). Every page of the range is drawn, with the `prepare()` bounds;
+   * at most `maxPages` (default 10, never above 50) per call.
+   */
+  async renderPdfPages(
+    source: Buffer | OpenedPdf,
+    options: RenderPdfPagesOptions = {},
+  ): Promise<RenderedPdfPages> {
+    try {
+      const maxPages = this.pageCap(options.maxPages);
+      const config: PdfReadConfig = {
+        maxPages,
+        maxPagesTotal: this.totalPageCap(),
+        ...(options.pageRange ? { pageRange: options.pageRange } : {}),
+      };
+      let read: { pages: PdfPageResult[]; page_count: number; page_range: PdfPageRange };
+      if (Buffer.isBuffer(source)) {
+        this.validatePdfBuffer(source, options.importMaxBytes);
+        read = await this.readOwnedPdf(source, (handle) => this.readPages(handle, config));
+      } else {
+        read = await this.withPdfErrors(() => this.readPages(this.handleOf(source), config));
+      }
+      return {
+        pages: read.pages.map((p) => ({
+          page_number: p.page_number,
+          data_uri: p.data_uri ?? '',
+          mime_type: 'image/jpeg' as const,
+          text: p.text,
+          width_pt: p.width_pt,
+          height_pt: p.height_pt,
+        })),
+        page_count: read.page_count,
+        page_range: read.page_range,
+      };
+    } catch (error) {
+      throw this.toIngestError(error);
+    }
   }
 
   protected async loadPdfJsModule(): Promise<PdfJsModule> {
@@ -310,6 +647,117 @@ export class DocumentPagesService {
   private pageCap(maxPages?: number): number {
     if (maxPages == null || !Number.isFinite(maxPages)) return DEFAULT_MAX_PDF_PAGES;
     return Math.min(ABSOLUTE_MAX_PDF_PAGES, Math.max(1, Math.floor(maxPages)));
+  }
+
+  /** Importer document cap: default and ceiling `IMPORT_LIMITS.maxPagesTotal`. */
+  private totalPageCap(maxPagesTotal?: number): number {
+    const ceiling = IMPORT_LIMITS.maxPagesTotal;
+    if (maxPagesTotal == null || !Number.isFinite(maxPagesTotal)) return ceiling;
+    return Math.min(ceiling, Math.max(1, Math.floor(maxPagesTotal)));
+  }
+
+  private pageLimitError(cap: number): PdfPageLimitError {
+    return new PdfPageLimitError(
+      `El PDF excede el máximo de ${cap} páginas.${cap < ABSOLUTE_MAX_PDF_PAGES ? ' Divide el archivo y súbelo por partes.' : ''}`,
+    );
+  }
+
+  private handleOf(pdf: OpenedPdf): PdfHandle {
+    const handle = OPENED_PDF_HANDLES.get(pdf);
+    if (!handle || handle.closed) throw this.badRequest('El PDF ya fue cerrado.');
+    return handle;
+  }
+
+  /** Same error contract as `readPdf`: limits stay 400s, anything else is generic. */
+  private async withPdfErrors<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      throw this.badRequest('No se pudo leer el PDF del documento.');
+    }
+  }
+
+  /** Opens `buffer`, runs `work` and always closes the document. */
+  private async readOwnedPdf<T>(buffer: Buffer, work: (handle: PdfHandle) => Promise<T>): Promise<T> {
+    let handle: PdfHandle | undefined;
+    try {
+      return await this.withPdfErrors(async () => {
+        handle = await this.openHandle(buffer);
+        return work(handle);
+      });
+    } finally {
+      if (handle) await this.closeHandle(handle);
+    }
+  }
+
+  private async withTextPages<T>(
+    source: Buffer | OpenedPdf,
+    options: PdfRangeOptions & { maxPages?: number },
+    withItems: boolean,
+    build: (pageCount: number, range: PdfPageRange, pages: PdfTextPageResult[]) => T,
+  ): Promise<T> {
+    try {
+      const totalCap = this.totalPageCap(options.maxPagesTotal);
+      const run = async (handle: PdfHandle) => {
+        const range = this.resolveRange(handle.document.numPages, {
+          maxPages: options.maxPages ?? totalCap,
+          maxPagesTotal: totalCap,
+          pageRange: options.pageRange,
+        });
+        const pages: PdfTextPageResult[] = [];
+        for (let pageNumber = range.from; pageNumber <= range.to; pageNumber += 1) {
+          const page = await handle.document.getPage(pageNumber);
+          try {
+            const viewport = page.getViewport({ scale: 1 });
+            this.assertFiniteViewport(viewport);
+            const extracted = await this.extractPageText(page, withItems ? viewport : undefined);
+            pages.push({
+              page_number: pageNumber,
+              text: extracted.text,
+              items: extracted.items,
+              truncated: extracted.truncated,
+              width_pt: viewport.width,
+              height_pt: viewport.height,
+            });
+          } finally {
+            page.cleanup();
+          }
+        }
+        return build(handle.document.numPages, range, pages);
+      };
+      if (Buffer.isBuffer(source)) {
+        this.validatePdfBuffer(source, options.importMaxBytes);
+        return await this.readOwnedPdf(source, run);
+      }
+      return await this.withPdfErrors(() => run(this.handleOf(source)));
+    } catch (error) {
+      throw this.toIngestError(error);
+    }
+  }
+
+  /**
+   * Document cap first (same message as always), then the asked range: inside
+   * the document and no longer than `maxPages`. No range = the whole document.
+   */
+  private resolveRange(numPages: number, config: Pick<PdfReadConfig, 'maxPages' | 'maxPagesTotal' | 'pageRange'>): PdfPageRange {
+    const totalCap = config.maxPagesTotal ?? config.maxPages;
+    if (numPages > totalCap) throw this.pageLimitError(totalCap);
+    const from = config.pageRange ? config.pageRange.from : 1;
+    const to = config.pageRange ? config.pageRange.to : numPages;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from || to > numPages) {
+      throw this.badRequest(
+        `El rango de páginas ${String(from)}–${String(to)} no existe en el PDF (${numPages} páginas).`,
+      );
+    }
+    if (to - from + 1 > config.maxPages) {
+      throw new PdfPageLimitError(
+        config.pageRange
+          ? `Se pueden leer como máximo ${config.maxPages} páginas por rango.`
+          : `El PDF excede el máximo de ${config.maxPages} páginas por lectura. Léelo por rangos.`,
+      );
+    }
+    return { from, to };
   }
 
   /** 4xx of this service → `AI_INGEST_*` with the same Spanish message. */
@@ -340,17 +788,33 @@ export class DocumentPagesService {
     if (bytes > MAX_TOTAL_OUTPUT_BYTES) throw this.badRequest('Las páginas preparadas exceden el límite de 20 MiB.');
   }
 
+  private validatePdfBuffer(buffer: Buffer, importMaxBytes = IMPORT_PDF_MAX_BYTES): void {
+    this.validateFile(
+      { buffer, mimetype: PDF_MIME, size: buffer?.length ?? 0, originalname: 'document.pdf' },
+      { importMaxBytes },
+    );
+  }
+
   private validateFile(
     file: DocumentSourceFile,
-    options: { allowHeic?: boolean; maxBytes?: number } = {},
+    options: { allowHeic?: boolean; maxBytes?: number; importMaxBytes?: number } = {},
   ): string {
     if (!file?.buffer || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
       throw this.badRequest('Se requiere un archivo de imagen o PDF.');
     }
+    const isPdf = file.mimetype?.trim().toLowerCase() === PDF_MIME;
+    const importCap =
+      isPdf &&
+      options.importMaxBytes != null &&
+      Number.isFinite(options.importMaxBytes) &&
+      options.importMaxBytes > 0
+        ? Math.min(IMPORT_PDF_MAX_BYTES, Math.floor(options.importMaxBytes))
+        : undefined;
     const maxBytes =
-      options.maxBytes != null && Number.isFinite(options.maxBytes) && options.maxBytes > 0
+      importCap ??
+      (options.maxBytes != null && Number.isFinite(options.maxBytes) && options.maxBytes > 0
         ? Math.min(ABSOLUTE_MAX_UPLOAD_BYTES, Math.floor(options.maxBytes))
-        : MAX_UPLOAD_BYTES;
+        : MAX_UPLOAD_BYTES);
     if (file.buffer.length > maxBytes || file.size !== file.buffer.length) {
       throw this.badRequest(
         `El archivo debe pesar como máximo ${Math.round(maxBytes / (1024 * 1024))} MiB.`,
@@ -397,9 +861,16 @@ export class DocumentPagesService {
   private async readPdf(
     buffer: Buffer,
     config: PdfReadConfig,
-  ): Promise<{ pages: PdfPageResult[]; page_count: number }> {
-    let loadingTask: PdfLoadingTask | undefined;
-    let pdfDocument: PdfDocument | undefined;
+  ): Promise<{ pages: PdfPageResult[]; page_count: number; page_range: PdfPageRange }> {
+    return this.readOwnedPdf(buffer, (handle) => this.readPages(handle, config));
+  }
+
+  /**
+   * Per-document canvas budget. pdf.js allocates internal canvases through this
+   * factory (embedded images, patterns) and our output canvas comes from it too,
+   * so the aggregate active pixels stay bounded for the life of the document.
+   */
+  private createCanvasBudget(): PdfCanvasBudget {
     const activeCanvases = new Set<PdfCanvasEntry>();
     let activeCanvasPixels = 0;
     const owner = this;
@@ -444,6 +915,29 @@ export class DocumentPagesService {
       }
     }
 
+    return {
+      Factory: BoundedCanvasFactory,
+      releaseAll: () => {
+        for (const entry of activeCanvases) {
+          if (entry.canvas) {
+            entry.canvas.width = 0;
+            entry.canvas.height = 0;
+          }
+          entry.canvas = null;
+          entry.context = null;
+          entry.pixelCount = 0;
+        }
+        activeCanvases.clear();
+        activeCanvasPixels = 0;
+      },
+    };
+  }
+
+  /** One `getDocument` with the hardened options; cleans up if it fails. */
+  private async openHandle(buffer: Buffer, maxPagesTotal = this.totalPageCap()): Promise<PdfHandle> {
+    const canvases = this.createCanvasBudget();
+    let loadingTask: PdfLoadingTask | undefined;
+    let pdfDocument: PdfDocument | undefined;
     try {
       const pdfjs = await this.loadPdfJsModule();
       const pdfjsPackageRoot = path.dirname(require.resolve('pdfjs-dist/package.json'));
@@ -461,108 +955,173 @@ export class DocumentPagesService {
         cMapPacked: true,
         standardFontDataUrl: `${path.join(pdfjsPackageRoot, 'standard_fonts')}${path.sep}`,
         maxImageSize: MAX_IMAGE_PIXELS,
-        CanvasFactory: BoundedCanvasFactory,
+        CanvasFactory: canvases.Factory,
       });
       pdfDocument = await loadingTask.promise;
       if (!Number.isInteger(pdfDocument.numPages) || pdfDocument.numPages < 1) {
         throw this.badRequest('El PDF no contiene páginas válidas.');
       }
-      if (pdfDocument.numPages > config.maxPages) {
-        throw new PdfPageLimitError(
-          `El PDF excede el máximo de ${config.maxPages} páginas.${config.maxPages < ABSOLUTE_MAX_PDF_PAGES ? ' Divide el archivo y súbelo por partes.' : ''}`,
-        );
-      }
-
-      const pages: PdfPageResult[] = [];
-      let totalOutputBytes = 0;
-      for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
-        const page = await pdfDocument.getPage(pageNumber);
-        let canvasEntry: PdfCanvasEntry | undefined;
-        try {
-          const baseViewport = page.getViewport({ scale: 1 });
-          this.assertFiniteViewport(baseViewport);
-          const scale = Math.min(1.5, MAX_CANVAS_EDGE / Math.max(baseViewport.width, baseViewport.height));
-          const viewport = page.getViewport({ scale });
-          this.assertViewportSize(viewport);
-
-          let text = '';
-          try {
-            const content = await page.getTextContent();
-            const items = content.items ?? [];
-            const textParts: string[] = [];
-            let textLength = 0;
-            for (let index = 0; index < items.length && index < MAX_TEXT_ITEMS_PER_PAGE && textLength < MAX_TEXT_CHARS_PER_PAGE; index += 1) {
-              const itemText = typeof items[index].str === 'string' ? items[index].str : '';
-              if (!itemText) continue;
-              const piece = `${textParts.length ? ' ' : ''}${itemText}`.slice(0, MAX_TEXT_CHARS_PER_PAGE - textLength);
-              textParts.push(piece);
-              textLength += piece.length;
-            }
-            text = textParts.join('');
-          } catch {
-            // OCR remains possible from the rendered image when PDF text extraction fails.
-          }
-
-          const prepared: PdfPageResult = {
-            page_number: pageNumber,
-            text: text.slice(0, MAX_TEXT_CHARS_PER_PAGE),
-            width_pt: baseViewport.width,
-            height_pt: baseViewport.height,
-          };
-          if (!config.shouldRender || config.shouldRender(text)) {
-            try {
-              const dimensions = this.validateCanvasDimensions(viewport.width, viewport.height);
-              canvasEntry = new BoundedCanvasFactory().create(dimensions.width, dimensions.height);
-              if (!canvasEntry.context || !canvasEntry.canvas) {
-                throw this.badRequest('No se pudo preparar la página del PDF.');
-              }
-              await page.render({ canvasContext: canvasEntry.context, viewport }).promise;
-              const jpeg = canvasEntry.canvas.toBuffer('image/jpeg', 85);
-              prepared.data_uri = this.toPage(pageNumber, jpeg, '').data_uri;
-            } catch (error) {
-              // Limits stay hard errors; only a broken page drawing is tolerated.
-              if (!config.tolerateRenderFailure || error instanceof BadRequestException) throw error;
-              prepared.render_failed = true;
-            }
-          }
-          totalOutputBytes += Buffer.byteLength(prepared.data_uri ?? '', 'utf8');
-          if (totalOutputBytes > MAX_TOTAL_OUTPUT_BYTES) {
-            throw this.badRequest('Las páginas preparadas exceden el límite de 20 MiB.');
-          }
-          pages.push(prepared);
-        } finally {
-          if (canvasEntry) new BoundedCanvasFactory().destroy(canvasEntry);
-          page.cleanup();
-        }
-        try {
-          await config.onPage?.(pageNumber, pdfDocument.numPages);
-        } catch {
-          // Progress is best effort.
-        }
-      }
-      return { pages, page_count: pdfDocument.numPages };
+      return { document: pdfDocument, loadingTask, canvases, maxPagesTotal, closed: false };
     } catch (error) {
-      if (error instanceof BadRequestException) throw error;
-      throw this.badRequest('No se pudo leer el PDF del documento.');
-    } finally {
-      for (const entry of activeCanvases) {
-        if (entry.canvas) {
-          entry.canvas.width = 0;
-          entry.canvas.height = 0;
+      await this.destroyPdf(canvases, pdfDocument, loadingTask);
+      throw error;
+    }
+  }
+
+  private async closeHandle(handle: PdfHandle): Promise<void> {
+    if (handle.closed) return;
+    handle.closed = true;
+    await this.destroyPdf(handle.canvases, handle.document, handle.loadingTask);
+  }
+
+  private async destroyPdf(
+    canvases: PdfCanvasBudget,
+    pdfDocument: PdfDocument | undefined,
+    loadingTask: PdfLoadingTask | undefined,
+  ): Promise<void> {
+    canvases.releaseAll();
+    if (pdfDocument) {
+      try { await pdfDocument.destroy(); } catch { /* best-effort resource cleanup */ }
+    }
+    if (loadingTask) {
+      try { await loadingTask.destroy(); } catch { /* best-effort resource cleanup */ }
+    }
+  }
+
+  /** Reads (and renders, per `shouldRender`) the pages of one range, one at a time. */
+  private async readPages(
+    handle: PdfHandle,
+    config: PdfReadConfig,
+  ): Promise<{ pages: PdfPageResult[]; page_count: number; page_range: PdfPageRange }> {
+    const pdfDocument = handle.document;
+    const Factory = handle.canvases.Factory;
+    const range = this.resolveRange(pdfDocument.numPages, config);
+    const ranged = config.pageRange != null;
+    const total = range.to - range.from + 1;
+
+    const pages: PdfPageResult[] = [];
+    let totalOutputBytes = 0;
+    for (let pageNumber = range.from; pageNumber <= range.to; pageNumber += 1) {
+      const page = await pdfDocument.getPage(pageNumber);
+      let canvasEntry: PdfCanvasEntry | undefined;
+      try {
+        const baseViewport = page.getViewport({ scale: 1 });
+        this.assertFiniteViewport(baseViewport);
+        const scale = Math.min(1.5, MAX_CANVAS_EDGE / Math.max(baseViewport.width, baseViewport.height));
+        const viewport = page.getViewport({ scale });
+        this.assertViewportSize(viewport);
+
+        const { text } = await this.extractPageText(page);
+
+        const prepared: PdfPageResult = {
+          page_number: pageNumber,
+          text: text.slice(0, MAX_TEXT_CHARS_PER_PAGE),
+          width_pt: baseViewport.width,
+          height_pt: baseViewport.height,
+        };
+        if (!config.shouldRender || config.shouldRender(text)) {
+          try {
+            const dimensions = this.validateCanvasDimensions(viewport.width, viewport.height);
+            canvasEntry = new Factory().create(dimensions.width, dimensions.height);
+            if (!canvasEntry.context || !canvasEntry.canvas) {
+              throw this.badRequest('No se pudo preparar la página del PDF.');
+            }
+            await page.render({ canvasContext: canvasEntry.context, viewport }).promise;
+            const jpeg = canvasEntry.canvas.toBuffer('image/jpeg', 85);
+            prepared.data_uri = this.toPage(pageNumber, jpeg, '').data_uri;
+          } catch (error) {
+            // Limits stay hard errors; only a broken page drawing is tolerated.
+            if (!config.tolerateRenderFailure || error instanceof BadRequestException) throw error;
+            prepared.render_failed = true;
+          }
         }
-        entry.canvas = null;
-        entry.context = null;
-        entry.pixelCount = 0;
+        totalOutputBytes += Buffer.byteLength(prepared.data_uri ?? '', 'utf8');
+        if (totalOutputBytes > MAX_TOTAL_OUTPUT_BYTES) {
+          throw this.badRequest('Las páginas preparadas exceden el límite de 20 MiB.');
+        }
+        pages.push(prepared);
+      } finally {
+        if (canvasEntry) new Factory().destroy(canvasEntry);
+        page.cleanup();
       }
-      activeCanvases.clear();
-      activeCanvasPixels = 0;
-      if (pdfDocument) {
-        try { await pdfDocument.destroy(); } catch { /* best-effort resource cleanup */ }
-      }
-      if (loadingTask) {
-        try { await loadingTask.destroy(); } catch { /* best-effort resource cleanup */ }
+      try {
+        // Whole document: (page, pages) as always; a range reports its own progress.
+        await config.onPage?.(ranged ? pageNumber - range.from + 1 : pageNumber, ranged ? total : pdfDocument.numPages);
+      } catch {
+        // Progress is best effort.
       }
     }
+    return { pages, page_count: pdfDocument.numPages, page_range: range };
+  }
+
+  /**
+   * Native text of one page, capped (items and characters). With a viewport,
+   * also each text run with its box (see {@link PdfTextItem}). A failing
+   * `getTextContent` yields '' (OCR stays possible from the rendered image).
+   */
+  private async extractPageText(
+    page: PdfPage,
+    viewport?: PdfViewport,
+  ): Promise<{ text: string; items?: PdfTextItem[]; truncated: boolean }> {
+    const items: PdfTextItem[] | undefined = viewport ? [] : undefined;
+    const pageTransform =
+      viewport && Array.isArray(viewport.transform) && viewport.transform.length === 6 && viewport.transform.every(Number.isFinite)
+        ? viewport.transform
+        : [1, 0, 0, -1, 0, viewport?.height ?? 0];
+    let text = '';
+    let truncated = false;
+    try {
+      const content = await page.getTextContent();
+      const contentItems = content?.items ?? [];
+      const textParts: string[] = [];
+      let textLength = 0;
+      let index = 0;
+      for (; index < contentItems.length && index < MAX_TEXT_ITEMS_PER_PAGE && textLength < MAX_TEXT_CHARS_PER_PAGE; index += 1) {
+        const raw = contentItems[index];
+        const itemText = raw && typeof raw.str === 'string' ? raw.str : '';
+        if (!itemText) continue;
+        const full = `${textParts.length ? ' ' : ''}${itemText}`;
+        const piece = full.slice(0, MAX_TEXT_CHARS_PER_PAGE - textLength);
+        if (piece.length < full.length) truncated = true;
+        textParts.push(piece);
+        textLength += piece.length;
+        if (items) {
+          const str = textParts.length > 1 ? piece.slice(1) : piece;
+          // pdf.js emits whitespace-only runs for gaps: kept in `text`, not as positioned items.
+          if (str.trim()) items.push({ str, ...this.textItemBox(raw, pageTransform) });
+        }
+      }
+      text = textParts.join('');
+      if (!truncated) {
+        truncated = contentItems
+          .slice(index)
+          .some((raw) => !!raw && typeof raw.str === 'string' && raw.str.length > 0);
+      }
+    } catch {
+      // OCR remains possible from the rendered image when PDF text extraction fails.
+    }
+    return items ? { text, items, truncated } : { text, truncated };
+  }
+
+  /** pdf.js item transform (user space) × viewport transform → top-left box. */
+  private textItemBox(
+    raw: { transform?: unknown; width?: unknown; height?: unknown },
+    m: number[],
+  ): Omit<PdfTextItem, 'str'> {
+    const t =
+      Array.isArray(raw.transform) && raw.transform.length === 6 && raw.transform.every((v) => Number.isFinite(v))
+        ? (raw.transform as number[])
+        : [1, 0, 0, 1, 0, 0];
+    const x = m[0] * t[4] + m[2] * t[5] + m[4];
+    const y = m[1] * t[4] + m[3] * t[5] + m[5];
+    const finite = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+    const round = (value: number) => Math.round(value * 100) / 100 || 0;
+    return {
+      x: round(finite(x)),
+      y: round(finite(y)),
+      width: round(Math.abs(finite(raw.width))),
+      height: round(Math.abs(finite(raw.height))),
+    };
   }
 
   private toPage(pageNumber: number, jpeg: Buffer, text: string): PreparedDocumentPage {

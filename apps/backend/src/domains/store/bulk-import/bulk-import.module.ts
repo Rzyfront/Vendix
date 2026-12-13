@@ -30,6 +30,8 @@ import { ServicesBulkImportHandler } from './handlers/services-bulk-import.handl
 import { EmployeesBulkImportHandler } from './handlers/employees-bulk-import.handler';
 import { MembershipsBulkImportHandler } from './handlers/memberships-bulk-import.handler';
 import { JournalEntriesBulkImportHandler } from './handlers/journal-entries-bulk-import.handler';
+import { ImportsModule } from '../imports/imports.module';
+import { PartyImportTargetsRegistrar } from '../imports/adapters/party/party-import-targets.registrar';
 
 /**
  * Generic bulk-import module (F1 + F2 + F4 + F7).
@@ -57,6 +59,8 @@ import { JournalEntriesBulkImportHandler } from './handlers/journal-entries-bulk
     // Safe edge: ProductsModule already imports AccountingModule.
     AccountingModule,
     S3Module,
+    // Universal importer: target adapters register on its registry.
+    ImportsModule,
   ],
   controllers: [BulkImportController],
   providers: [
@@ -72,6 +76,7 @@ import { JournalEntriesBulkImportHandler } from './handlers/journal-entries-bulk
     EmployeesBulkImportHandler,
     MembershipsBulkImportHandler,
     JournalEntriesBulkImportHandler,
+    PartyImportTargetsRegistrar,
   ],
   exports: [BulkImportService, BulkColumnMapperService],
 })

@@ -95,7 +95,9 @@ import { MembershipsModule } from './memberships/memberships.module';
 import { MembershipAccessModule } from './membership-access/membership-access.module';
 import { UomModule } from './uom/uom.module';
 import { BulkUploadsModule } from './bulk-uploads/bulk-uploads.module';
+import { ImportCleanupModule } from './imports/cleanup/import-cleanup.module';
 import { BulkImportModule } from './bulk-import/bulk-import.module';
+import { ImportsModule } from './imports/imports.module';
 import { WeeklyReportModule } from './weekly-report/weekly-report.module';
 import { PrintFormatsModule } from './print-formats/print-formats.module';
 import { PrintTemplateDesignModule } from './print-formats/vex-design/print-template-design.module';
@@ -210,6 +212,8 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     UomModule,
     BulkUploadsModule,
     BulkImportModule,
+    ImportCleanupModule,
+    ImportsModule,
     WeeklyReportModule,
     PrintFormatsModule,
     PrintTemplateDesignModule,

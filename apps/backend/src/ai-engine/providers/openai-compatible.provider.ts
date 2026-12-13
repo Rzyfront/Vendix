@@ -38,6 +38,22 @@ import {
   AIModelType,
 } from '../interfaces/ai-provider.interface';
 
+/**
+ * Whether a provider config is OpenRouter: the same condition as the private
+ * `isOpenRouterConfig()` of the provider, for callers that only have the
+ * stored row (`ai_engine_configs.provider` / `base_url`), e.g. the super
+ * admin retention lock of the importer (u4-02, plan §8.2).
+ */
+export function isOpenRouterProviderConfig(config: {
+  provider: string;
+  base_url?: string | null;
+}): boolean {
+  return (
+    config.base_url?.includes('openrouter.ai') === true ||
+    config.provider.toLowerCase().includes('openrouter')
+  );
+}
+
 export class OpenAICompatibleProvider implements AIProvider {
   private client: OpenAI;
 
@@ -73,6 +89,21 @@ export class OpenAICompatibleProvider implements AIProvider {
       !this.reasoningOffRejected
       ? { reasoning: { enabled: false } }
       : {};
+  }
+
+  /**
+   * Importador universal §3.4 regla 10 (u1-02, D14): the server-only
+   * `providerPreferences` of the call become the OpenRouter `provider` object
+   * ONLY when the call carries them and this config is OpenRouter; a direct
+   * compatible endpoint could reject the field. Never reads
+   * `settings.provider_preferences` (video, image and rerank only).
+   */
+  private providerRouting(options?: AIRequestOptions): Record<string, unknown> {
+    const prefs = options?.providerPreferences;
+    if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return {};
+    if (Object.keys(prefs).length === 0) return {};
+    if (!this.isOpenRouterConfig()) return {};
+    return { provider: { ...prefs } };
   }
 
   private async withReasoningFallback<T>(
@@ -145,6 +176,7 @@ export class OpenAICompatibleProvider implements AIProvider {
             }),
             ...this.reasoningControl(options),
             ...this.responseFormat(options),
+            ...this.providerRouting(options),
           },
           ...(deadline
             ? ([{ signal: deadline.signal }] as const)
@@ -1171,6 +1203,7 @@ export class OpenAICompatibleProvider implements AIProvider {
               tool_choice: options.tool_choice as any,
             }),
             ...this.reasoningControl(options),
+            ...this.providerRouting(options),
           },
           ...(deadline
             ? ([{ signal: deadline.signal }] as const)

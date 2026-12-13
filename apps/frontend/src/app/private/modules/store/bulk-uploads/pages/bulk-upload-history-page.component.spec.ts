@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { ActivatedRoute } from '@angular/router';
 import { of, throwError } from 'rxjs';
 
 import { BulkUploadHistoryPageComponent } from './bulk-upload-history-page.component';
@@ -71,5 +72,41 @@ describe('BulkUploadHistoryPageComponent — refresco de cargas en curso (QUI-10
     expect(component.totalItems()).toBe(0);
     expect(component.listError()).toBe('No se pudo cargar el historial de cargas.');
     expect(component.loading()).toBeFalse();
+  });
+});
+
+/**
+ * Importador T0.2 — la pestaña «Historial» del Importador reutiliza esta página
+ * dentro del shell de pestañas, que ya pinta la cabecera: con `embedded` en los
+ * datos de la ruta la página no repite su propia cabecera.
+ */
+describe('BulkUploadHistoryPageComponent — modo embebido en el Importador (T0.2)', () => {
+  async function create(routeData?: Record<string, unknown>): Promise<HTMLElement> {
+    await TestBed.configureTestingModule({
+      imports: [BulkUploadHistoryPageComponent],
+      providers: [
+        { provide: BulkUploadLogService, useValue: { list: () => of({ data: [], total: 0, page: 1, limit: 20 }) } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        ...(routeData ? [{ provide: ActivatedRoute, useValue: { snapshot: { data: routeData } } }] : []),
+      ],
+    })
+      .overrideComponent(BulkUploadHistoryPageComponent, {
+        set: {
+          imports: [],
+          template: `@if (!embedded) {<header data-testid="own-header"></header>}`,
+        },
+      })
+      .compileComponents();
+    const fixture = TestBed.createComponent(BulkUploadHistoryPageComponent);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it('sola (ruta propia) muestra su cabecera', async () => {
+    expect((await create()).querySelector('[data-testid="own-header"]')).not.toBeNull();
+  });
+
+  it('dentro del Importador (data.embedded) no repite la cabecera', async () => {
+    expect((await create({ embedded: true })).querySelector('[data-testid="own-header"]')).toBeNull();
   });
 });
