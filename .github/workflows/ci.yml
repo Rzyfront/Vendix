@@ -313,6 +313,7 @@ jobs:
           src/domains/auth/accountant-role.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec.ts
           src/domains/fiscal-operations/services/fiscal-close.service.spec.ts
+          src/domains/fiscal-operations/services/fiscal-close.lifecycle-integration.spec.ts
           src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
           src/domains/store/taxes/utils/sales-tax-type.util.spec.ts
           src/domains/store/taxes/taxes.service.sales-tax-type.spec.ts
