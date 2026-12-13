@@ -115,7 +115,7 @@ const row = (
   extra: Partial<ImportStagingRow> = {},
 ): ImportStagingRow => ({
   id,
-  table_id: 't1',
+  table_id: '1',
   row_ref: `Hoja1!${id}`,
   row_number: id,
   data,
@@ -204,7 +204,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
         row(2, { sku: '', name: 'Sin SKU', price: 'abc', kind: 'otro' }),
         row(3, { sku: 'DEMASIADO-LARGO', name: 'X' }),
       ],
-      { table_id: 't1', movement: 'create' },
+      { table_id: '1', movement: 'create' },
     );
 
     const byId = Object.fromEntries(result.map((r) => [r.row_id, r]));
@@ -229,14 +229,14 @@ describe('BulkImportTargetAdapter.validateRows', () => {
       .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'B-2' } }])
       // 2nd call: scoped re-read of the siblings the key query found.
       .mockResolvedValueOnce([
-        { id: BigInt(4), table_id: 't1', row_ref: 'Hoja1!4', row_number: 4, data: { sku: ' a-1 ', name: 'Otra' }, action: 'create', status: 'valid', existing_id: null, errors: [] },
-        { id: BigInt(6), table_id: 't1', row_ref: 'Hoja1!6', row_number: 6, data: { sku: 'B-2', name: 'Vieja hermana' }, action: 'create', status: 'error', existing_id: null, errors: [{ code: 'duplicate_in_file' }] },
+        { id: BigInt(4), table_id: '1', row_ref: 'Hoja1!4', row_number: 4, data: { sku: ' a-1 ', name: 'Otra' }, action: 'create', status: 'valid', existing_id: null, errors: [] },
+        { id: BigInt(6), table_id: '1', row_ref: 'Hoja1!6', row_number: 6, data: { sku: 'B-2', name: 'Vieja hermana' }, action: 'create', status: 'error', existing_id: null, errors: [{ code: 'duplicate_in_file' }] },
       ]);
     prisma.queryRaw.mockResolvedValueOnce([{ id: BigInt(4) }, { id: BigInt(6) }]);
 
     const result = await adapter.validateRows(
       [row(1, { sku: 'A-1', name: 'Editada' })],
-      { table_id: 't1', movement: 'create' },
+      { table_id: '1', movement: 'create' },
     );
 
     // The key query is bound to the store and run of the scoped read, and
@@ -245,13 +245,13 @@ describe('BulkImportTargetAdapter.validateRows', () => {
     expect(sql.sql).toContain('store_id = ');
     expect(sql.sql).toContain('lower(btrim(data ->> ');
     expect(sql.values).toEqual(
-      expect.arrayContaining([3, 5, 't1', 'sku', ['a-1', 'b-2']]),
+      expect.arrayContaining([3, 5, BigInt(1), 'sku', ['a-1', 'b-2']]),
     );
     const reread = prisma.import_staging_rows.findMany.mock.calls[1][0];
     expect(reread.where).toEqual({
       id: { in: [BigInt(4), BigInt(6)] },
       run_id: 5,
-      table_id: 't1',
+      table_id: BigInt(1),
     });
 
     const byId = Object.fromEntries(result.map((r) => [r.row_id, r]));
@@ -276,7 +276,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
         row(3, { sku: 'A-1', variant: 'M', name: 'Mediana' }),
         row(4, { sku: 'A-1', variant: 'L', name: 'Grande' }),
       ],
-      { table_id: 't1', movement: 'create' },
+      { table_id: '1', movement: 'create' },
     );
     const dup = (id: number) =>
       result.find((r) => r.row_id === id)!.issues.some((i) => i.code === 'duplicate_in_file');
@@ -290,13 +290,13 @@ describe('BulkImportTargetAdapter.validateRows', () => {
     prisma.import_staging_rows.findMany
       .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'X-9' } }])
       .mockResolvedValueOnce([
-        { id: BigInt(2), table_id: 't1', row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'Abc-1', name: 'Guardada' }, action: 'create', status: 'valid', existing_id: null },
+        { id: BigInt(2), table_id: '1', row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'Abc-1', name: 'Guardada' }, action: 'create', status: 'valid', existing_id: null },
       ]);
     prisma.queryRaw.mockResolvedValueOnce([{ id: BigInt(2) }]);
 
     const result = await adapter.validateRows(
       [row(1, { sku: 'ABC-1', name: 'Editada' })],
-      { table_id: 't1', movement: 'create' },
+      { table_id: '1', movement: 'create' },
     );
 
     const sql = prisma.queryRaw.mock.calls[0][0] as Prisma.Sql;
@@ -315,7 +315,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
       matchColumns: undefined,
     });
     const stored = (id: number, data: Record<string, unknown>) => ({
-      id: BigInt(id), table_id: 't1', row_ref: `Hoja1!${id}`, row_number: id,
+      id: BigInt(id), table_id: '1', row_ref: `Hoja1!${id}`, row_number: id,
       data, action: 'create', status: 'valid', existing_id: null,
     });
     prisma.import_staging_rows.findMany
@@ -328,7 +328,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
 
     const result = await adapter.validateRows(
       [row(1, { sku: 'R-2', barcode: '111', name: 'R' })],
-      { table_id: 't1', movement: 'create' },
+      { table_id: '1', movement: 'create' },
     );
 
     // Second-level lookup: values of the sibling, excluding rows already read.
@@ -352,7 +352,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
     prisma.import_staging_rows.findMany
       .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'A-1' } }])
       .mockResolvedValueOnce([
-        { id: BigInt(2), table_id: 't1', row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'A-1', name: 'H' }, action: 'create', status: 'error', existing_id: null },
+        { id: BigInt(2), table_id: '1', row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'A-1', name: 'H' }, action: 'create', status: 'error', existing_id: null },
       ]);
     prisma.queryRaw.mockResolvedValueOnce(
       Array.from({ length: IMPORT_VALIDATE_MAX_SIBLINGS + 1 }, (_, i) => ({ id: BigInt(i + 2) })),
@@ -361,7 +361,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
 
     const result = await adapter.validateRows(
       [row(1, { sku: 'A-1', name: 'Editada' })],
-      { table_id: 't1', movement: 'create' },
+      { table_id: '1', movement: 'create' },
     );
 
     const sql = prisma.queryRaw.mock.calls[0][0] as Prisma.Sql;
@@ -375,16 +375,47 @@ describe('BulkImportTargetAdapter.validateRows', () => {
     warn.mockRestore();
   });
 
+  it('binds table_id as BIGINT in the scoped reads and the key query', async () => {
+    const { adapter, prisma } = setup();
+    prisma.import_staging_rows.findMany
+      .mockResolvedValueOnce([{ id: BigInt(1), run_id: 5, store_id: 3, data: { sku: 'A-1' } }])
+      .mockResolvedValueOnce([
+        { id: BigInt(2), table_id: BigInt(42), row_ref: 'Hoja1!2', row_number: 2, data: { sku: 'A-1', name: 'H' }, action: 'create', status: 'valid', existing_id: null },
+      ]);
+    prisma.queryRaw.mockResolvedValueOnce([{ id: BigInt(2) }]);
+
+    const result = await adapter.validateRows(
+      [row(1, { sku: 'A-1', name: 'X' }, { table_id: '42' })],
+      { table_id: '42', movement: 'create' },
+    );
+
+    // import_staging_rows.table_id is BIGINT: a string filter fails at runtime.
+    expect(prisma.import_staging_rows.findMany.mock.calls[0][0].where.table_id).toBe(BigInt(42));
+    expect(prisma.import_staging_rows.findMany.mock.calls[1][0].where.table_id).toBe(BigInt(42));
+    const sql = prisma.queryRaw.mock.calls[0][0] as Prisma.Sql;
+    expect(sql.values).toContain(BigInt(42));
+    expect(sql.values).not.toContain('42');
+    expect(result.find((r) => r.row_id === 2)).toBeDefined();
+  });
+
+  it('rejects a table_id that is not a numeric id', async () => {
+    const { adapter, prisma } = setup();
+    await expect(
+      adapter.validateRows([row(1, { sku: 'A-1', name: 'X' })], { table_id: 'Hoja1', movement: 'create' }),
+    ).rejects.toThrow('table_id');
+    expect(prisma.import_staging_rows.findMany).not.toHaveBeenCalled();
+  });
+
   it('limits the subset to the run given in the scope', async () => {
     const { adapter, prisma } = setup();
     await adapter.validateRows([row(1, { sku: 'A-1', name: 'X' })], {
-      table_id: 't1',
+      table_id: '1',
       run_id: 5,
       movement: 'create',
     });
     expect(prisma.import_staging_rows.findMany.mock.calls[0][0].where).toEqual({
       id: { in: [BigInt(1)] },
-      table_id: 't1',
+      table_id: BigInt(1),
       run_id: 5,
     });
     // Nothing persisted for that run: no key query at all.
@@ -394,7 +425,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
   it('does not count records excluded by matchWhere (e.g. archived) as existing', async () => {
     const { adapter, prisma } = setup({ matchWhere: { state: { not: 'archived' } } });
     await adapter.validateRows([row(1, { sku: 'A-1', name: 'X' })], {
-      table_id: 't1',
+      table_id: '1',
       movement: 'upsert',
     });
     expect(prisma.products.findMany.mock.calls[0][0].where).toEqual({
@@ -411,7 +442,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
 
     const rows = [row(1, { sku: 'a-1', name: 'Existe' }), row(2, { sku: 'N-1', name: 'Nueva' })];
 
-    const upsert = await adapter.validateRows(rows, { table_id: 't1', movement: 'upsert' });
+    const upsert = await adapter.validateRows(rows, { table_id: '1', movement: 'upsert' });
     expect(upsert).toEqual([
       expect.objectContaining({ row_id: 1, action: 'update', existing_id: 9, status: 'valid' }),
       expect.objectContaining({ row_id: 2, action: 'create', existing_id: null, status: 'valid' }),
@@ -426,11 +457,11 @@ describe('BulkImportTargetAdapter.validateRows', () => {
       select: { id: true, sku: true },
     });
 
-    const create = await adapter.validateRows(rows, { table_id: 't1', movement: 'create' });
+    const create = await adapter.validateRows(rows, { table_id: '1', movement: 'create' });
     expect(create[0]).toMatchObject({ action: 'create', existing_id: 9, status: 'warning' });
     expect(create[0].issues[0]).toMatchObject({ code: 'exists_in_store', severity: 'warning' });
 
-    const update = await adapter.validateRows(rows, { table_id: 't1', movement: 'update' });
+    const update = await adapter.validateRows(rows, { table_id: '1', movement: 'update' });
     expect(update[0]).toMatchObject({ action: 'update', existing_id: 9, status: 'valid' });
     expect(update[1]).toMatchObject({ action: 'error', status: 'error' });
     expect(update[1].issues[0].code).toBe('not_found_for_update');
@@ -443,7 +474,7 @@ describe('BulkImportTargetAdapter.validateRows', () => {
         row(1, { sku: 'A-1', name: 'Omitida' }, { action: 'skip' }),
         row(2, { sku: 'A-1', name: 'Excluida' }, { status: 'excluded' }),
       ],
-      { table_id: 't1', movement: 'create' },
+      { table_id: '1', movement: 'create' },
     );
     expect(result).toEqual([
       { row_id: 1, status: 'valid', action: 'skip', existing_id: null, issues: [] },
@@ -720,7 +751,7 @@ describe('BulkImportTargetAdapter.refineValidations', () => {
       (base.adapter as unknown as { config: BulkImportTargetAdapterConfig }).config,
     );
     const scope: ImportValidateScope = {
-      table_id: 't1',
+      table_id: '1',
       movement: 'create',
       decisions: { duplicate: 'keep_first' },
     };
@@ -746,7 +777,7 @@ describe('BulkImportTargetAdapter.refineValidations', () => {
       { row_id: 1, status: 'valid', action: 'create', existing_id: null, issues: [] },
     ];
     await expect(
-      adapter.refineValidations(validations, [row(1, { sku: 'A-1' })], { table_id: 't1' }),
+      adapter.refineValidations(validations, [row(1, { sku: 'A-1' })], { table_id: '1' }),
     ).resolves.toBe(validations);
   });
 });
@@ -816,7 +847,7 @@ describe('BulkImportTargetAdapter v2 undo (ctx.tx)', () => {
     id: 501,
     run_id: 1,
     store_id: STORE,
-    table_id: 't1',
+    table_id: '1',
     row_ref: 'r1',
     entity: 'products',
     entity_id: 7,

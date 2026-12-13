@@ -66,7 +66,10 @@ function setup(payloadName: string, overrides: { eventStatus?: string } = {}) {
           Promise.resolve({ id: 3, last_inbound_at: null, ...data }),
         ),
       update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    crm_ads: { upsert: jest.fn().mockResolvedValue({ id: 70 }) },
+    crm_ad_chats: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
     crm_messages: {
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({ id: 500 }),
@@ -305,6 +308,124 @@ describe('MetaWhatsappInboundService', () => {
         status: 'open',
         closed_at: null,
       });
+    });
+  });
+
+  describe('QUI-1216 · Meta ad referral', () => {
+    const AD_WAMID =
+      'wamid.HBgLMTY1MDM4Nzk0MzkVAgASGBQzQUQxMjM0NTY3ODkwQUJDREVGAA==';
+    const sentAt = new Date(1761900000 * 1000);
+
+    it('saves the ad, the chat and the origin on the conversation and the customer of the channel store', async () => {
+      const { service, prisma } = setup('message-ad-referral');
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_ads.upsert).toHaveBeenCalledWith({
+        where: {
+          store_id_source_id: { store_id: 10, source_id: '120211234567890123' },
+        },
+        create: {
+          store_id: 10,
+          source_id: '120211234567890123',
+          source_type: 'ad',
+          headline: 'Sandalias en promoción',
+          body: 'Envío gratis a todo el país',
+          source_url: 'https://fb.me/3cr4Wqqkv',
+          first_seen_at: sentAt,
+          last_seen_at: sentAt,
+        },
+        update: {
+          headline: 'Sandalias en promoción',
+          body: 'Envío gratis a todo el país',
+          source_url: 'https://fb.me/3cr4Wqqkv',
+          last_seen_at: sentAt,
+        },
+        select: { id: true },
+      });
+      expect(prisma.crm_ad_chats.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            store_id: 10,
+            ad_id: 70,
+            conversation_id: 3,
+            provider_message_id: AD_WAMID,
+            ctwa_clid: expect.stringMatching(/^ARAkLkA8/),
+            // The phone matched an existing customer: not a new contact.
+            new_contact: false,
+            first_chat_at: sentAt,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 3,
+          store_id: 10,
+          OR: [{ ad_referred_at: null }, { ad_referred_at: { lte: sentAt } }],
+        },
+        data: { ad_id: 70, ad_referred_at: sentAt },
+      });
+      expect(prisma.store_users.updateMany).toHaveBeenCalledWith({
+        where: { store_id: 10, user_id: 42, crm_source: null },
+        data: { crm_source: 'meta_ad', crm_ad_id: 70, crm_ad_at: sentAt },
+      });
+      expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks a new contact when the ad message opens the conversation of an unknown phone', async () => {
+      const { service, prisma } = setup('message-ad-referral');
+      prisma.$queryRaw.mockResolvedValue([]);
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_ad_chats.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        new_contact: true,
+      });
+      expect(prisma.store_users.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('does nothing with ads for a message without referral', async () => {
+      const { service, prisma } = setup('message-text');
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_ads.upsert).not.toHaveBeenCalled();
+      expect(prisma.crm_ad_chats.createMany).not.toHaveBeenCalled();
+      expect(prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('does not capture again when Meta re-delivers the same wamid', async () => {
+      const { service, prisma } = setup('message-ad-referral');
+      prisma.crm_messages.findUnique.mockResolvedValue({ id: 500 });
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_ads.upsert).not.toHaveBeenCalled();
+      expect(prisma.crm_ad_chats.createMany).not.toHaveBeenCalled();
+    });
+
+    it('gives the ad of the conversation to a customer linked later', async () => {
+      const { service, prisma } = setup('message-text');
+      const referredAt = new Date('2026-12-01T10:00:00Z');
+      prisma.crm_conversations.findUnique.mockResolvedValue({
+        id: 3,
+        store_id: 10,
+        customer_id: null,
+        ad_id: 70,
+        ad_referred_at: referredAt,
+        created_at: referredAt,
+        last_inbound_at: null,
+        last_message_at: null,
+      });
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.store_users.updateMany).toHaveBeenCalledWith({
+        where: { store_id: 10, user_id: 42, crm_source: null },
+        data: { crm_source: 'meta_ad', crm_ad_id: 70, crm_ad_at: referredAt },
+      });
+      expect(prisma.crm_ads.upsert).not.toHaveBeenCalled();
     });
   });
 

@@ -85,7 +85,7 @@ const row = (
   data: Record<string, unknown>,
 ): ImportStagingRow => ({
   id,
-  table_id: 't1',
+  table_id: '1',
   row_ref: `Hoja1!${id}`,
   row_number: id,
   data,
@@ -146,7 +146,7 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
             city: 'Bogotá',
           }),
         ],
-        { table_id: 't1', movement: 'upsert' },
+        { table_id: '1', movement: 'upsert' },
       ),
     );
 
@@ -177,7 +177,7 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     const [v] = await inStore(() =>
       adapter.validateRows(
         [row(1, { first_name: 'Ana', document_number: '1020' })],
-        { table_id: 't1', movement: 'upsert' },
+        { table_id: '1', movement: 'upsert' },
       ),
     );
 
@@ -204,7 +204,7 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     const [v] = await inStore(() =>
       adapter.validateRows(
         [row(1, { first_name: 'Ana', email: 'ana@acme.co ' })],
-        { table_id: 't1', movement: 'create' },
+        { table_id: '1', movement: 'create' },
       ),
     );
 
@@ -235,7 +235,7 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     const [v] = await inStore(() =>
       adapter.validateRows(
         [row(1, { document_type: 'NIT', document_number: '900123456-1', legal_name: 'Acme SAS' })],
-        { table_id: 't1', movement: 'create' },
+        { table_id: '1', movement: 'create' },
       ),
     );
     expect(v.status).toBe('error');
@@ -253,7 +253,7 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
           row(2, { phone: '3001234567' }),
           row(3, { first_name: 'Ana', address_line_1: 'Cra 1 # 2-3' }),
         ],
-        { table_id: 't1', movement: 'create' },
+        { table_id: '1', movement: 'create' },
       ),
     );
     const codes = (id: number) =>
@@ -275,7 +275,7 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
       });
     const out = await inStore(() =>
       adapter.validateRows([withAddress(1), withAddress(2)], {
-        table_id: 't1',
+        table_id: '1',
         movement: 'create',
       }),
     );
@@ -287,7 +287,7 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     const { adapter } = setup();
     await expect(
       adapter.validateRows([row(1, { email: 'a@b.co', first_name: 'Ana' })], {
-        table_id: 't1',
+        table_id: '1',
       }),
     ).rejects.toThrow(/organization context/);
   });

@@ -24,6 +24,7 @@ import {
   type ImportAnalyzeJobData,
   type ImportAnalyzeOutcome,
 } from './import-analyze.types';
+import { IMPORT_ANALYZE_LOCK_DURATION_MS } from '../extract/tabular/tabular-limits';
 
 const TIMEOUT_MESSAGE =
   'El análisis superó el tiempo máximo de 10 minutos. Puedes ver lo que se alcanzó a leer o intentarlo con menos archivos.';
@@ -60,7 +61,9 @@ class ImportAnalysisTimeoutError extends Error {
  */
 @Processor(IMPORT_ANALYZE_QUEUE, {
   concurrency: IMPORT_LIMITS.analyzeQueueConcurrency,
-  lockDuration: 120_000,
+  // Above the longest xlsx parse (u1-04, §3.2): a job waiting on its parse
+  // thread is never seen as stalled.
+  lockDuration: IMPORT_ANALYZE_LOCK_DURATION_MS,
   maxStalledCount: 1,
 })
 export class ImportAnalyzeProcessor extends WorkerHost {

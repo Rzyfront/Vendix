@@ -295,7 +295,7 @@ export class ImportCleanupService {
       now.getTime() - IMPORT_ORIGINAL_MAX_AGE_HOURS * HOUR_MS,
     );
 
-    const sources = await db.import_sources.findMany({
+    const rows = await db.import_sources.findMany({
       where: {
         id: { gt: this.sourceCursor },
         deleted_at: null,
@@ -308,9 +308,12 @@ export class ImportCleanupService {
       take: IMPORT_CLEANUP_SOURCE_BATCH,
     });
     this.sourceCursor =
-      sources.length < IMPORT_CLEANUP_SOURCE_BATCH
-        ? 0
-        : sources[sources.length - 1].id;
+      rows.length < IMPORT_CLEANUP_SOURCE_BATCH ? 0 : rows[rows.length - 1].id;
+    // s3_key is nullable since the v2 schema (sources without a stored
+    // original); the startsWith filter already excludes NULL, this narrows it.
+    const sources = rows.filter(
+      (s): s is (typeof rows)[number] & { s3_key: string } => s.s3_key !== null,
+    );
     if (sources.length === 0) return { deleted: 0, failed: 0 };
 
     const unsafe = sources.filter((s) => !isSafeS3Key(s.s3_key));

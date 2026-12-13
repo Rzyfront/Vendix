@@ -14,8 +14,8 @@ import {
  *
  * Fields: `tag`, `rfm`, `orders_count`, `total_spent`, `last_order_at`,
  * `source`, `stage`, `owner`, `created_at`, `consent.<channel>`, `city`,
- * `birthday`, `abandoned_cart` and `meta.<field_key>` (customer custom fields
- * of `entity_metadata_fields`).
+ * `birthday`, `abandoned_cart`, `meta_ad`, `meta_ad_campaign` and
+ * `meta.<field_key>` (customer custom fields of `entity_metadata_fields`).
  */
 export const SEGMENT_FILTER_VERSION = 1;
 export const SEGMENT_MAX_RULES = 20;
@@ -101,6 +101,10 @@ const FIELDS: Record<string, FieldSpec> = {
   birthday: { kind: 'enum', operators: ['eq', 'in'], values: BIRTHDAY_PERIODS },
   /** Has an abandoned cart in the store (ever, or within the last N days). */
   abandoned_cart: { kind: 'int', operators: ['within_days', 'exists'] },
+  /** QUI-1216: arrived through this Meta ad (`crm_ads.id`), at any time. */
+  meta_ad: { kind: 'id', operators: ['eq', 'in', 'exists'] },
+  /** QUI-1216: arrived through an ad of this campaign label (`crm_ad_campaigns.id`). */
+  meta_ad_campaign: { kind: 'id', operators: ['eq', 'in'] },
 };
 
 /** `entity_metadata_fields.field_type` → how its value is compared. */
@@ -464,6 +468,10 @@ function compileRule(rule: SegmentRule, ctx: SegmentCompileContext): Prisma.Sql 
       return birthdayRule(value, ctx);
     case 'abandoned_cart':
       return abandonedCartRule(cmp, value, ctx);
+    case 'meta_ad':
+      return metaAdRule(Prisma.sql`ch."ad_id"`, cmp, value);
+    case 'meta_ad_campaign':
+      return metaAdRule(Prisma.sql`ad."campaign_id"`, cmp, value);
     default:
       if (field.startsWith('meta.')) return metaRule(rule, ctx);
       throw new SegmentFilterError(`Campo no permitido: ${field}`, 'filter');
@@ -550,6 +558,32 @@ function tagRule(cmp: SegmentOperator, value: SegmentValue): Prisma.Sql {
       return Prisma.sql`NOT EXISTS (${base} AND ct."tag_id" = ${value}::int)`;
     case 'in':
       return Prisma.sql`EXISTS (${base} AND ct."tag_id" = ANY(${value}::int[]))`;
+    case 'exists':
+      return value ? Prisma.sql`EXISTS (${base})` : Prisma.sql`NOT EXISTS (${base})`;
+    default:
+      throw new SegmentFilterError(`Operador no permitido: ${cmp}`, 'filter');
+  }
+}
+
+/**
+ * QUI-1216: the customer has a chat that came from a Meta ad (`crm_ad_chats`
+ * through its conversations). Ids of another store never match: every table
+ * is tied to the customer's store.
+ */
+function metaAdRule(
+  column: Prisma.Sql,
+  cmp: SegmentOperator,
+  value: SegmentValue,
+): Prisma.Sql {
+  const base = Prisma.sql`SELECT 1 FROM "crm_ad_chats" ch
+    JOIN "crm_conversations" cv ON cv."id" = ch."conversation_id" AND cv."store_id" = ch."store_id"
+    JOIN "crm_ads" ad ON ad."id" = ch."ad_id" AND ad."store_id" = ch."store_id"
+    WHERE ch."store_id" = su."store_id" AND cv."customer_id" = su."user_id"`;
+  switch (cmp) {
+    case 'eq':
+      return Prisma.sql`EXISTS (${base} AND ${column} = ${value}::int)`;
+    case 'in':
+      return Prisma.sql`EXISTS (${base} AND ${column} = ANY(${value}::int[]))`;
     case 'exists':
       return value ? Prisma.sql`EXISTS (${base})` : Prisma.sql`NOT EXISTS (${base})`;
     default:

@@ -14,7 +14,8 @@ export type CrmCustomerSource =
   | 'landing'
   | 'import'
   | 'manual'
-  | 'referral';
+  | 'referral'
+  | 'meta_ad';
 
 export interface CrmTag {
   id: number;
@@ -83,6 +84,15 @@ export interface CrmRfm {
   description: string | null;
 }
 
+export interface CrmAdOrigin {
+  ad_id: number;
+  source_id: string;
+  headline: string | null;
+  source_url: string | null;
+  campaign_name: string | null;
+  at: string | null;
+}
+
 export interface CustomerCrmProfile {
   customer: CrmPerson | null;
   owner: CrmPerson | null;
@@ -100,6 +110,7 @@ export interface CustomerCrmProfile {
   overdue_tasks: number;
   open_opportunities: { count: number; amount: string };
   rfm: CrmRfm;
+  ad_origin?: CrmAdOrigin | null;
 }
 
 export interface UpdateCustomerCrmProfile {
@@ -129,6 +140,13 @@ export interface CrmTimelineItem {
   currency: string | null;
   ref: { kind: CrmTimelineType; id: number };
   actor: CrmPerson | null;
+  /** Tasks: `created` (when it was created) or `completed` (with its outcome). */
+  event?: 'created' | 'completed';
+  outcome_note?: string | null;
+  /** A follow-up task names the task it came from. */
+  previous_task?: { id: number; title: string } | null;
+  /** Tasks: due date, formatted in the store time zone. */
+  due_at?: string | null;
 }
 
 export interface CrmTimelinePage {
@@ -164,6 +182,12 @@ export interface CrmTask {
   move_to_stage?: Pick<CrmStage, 'id' | 'name' | 'kind' | 'color'> | null;
   /** Only in the answer of the step to `done` of a task that moves. */
   opportunity_move?: CrmTaskOpportunityMove | null;
+  /** «¿Qué pasó?»: written when the task was completed. */
+  outcome_note?: string | null;
+  /** Task this one came from («Crear siguiente tarea»). */
+  previous_task?: { id: number; title: string; status: CrmTaskStatus } | null;
+  /** Only in the answer of the step that completed the task and created the next one. */
+  next_task?: CrmTask;
   conversation_id: number | null;
   created_at: string;
 }
@@ -239,6 +263,19 @@ export interface SaveCrmTask {
 export interface CompleteCrmTaskMove {
   opportunity_id: number;
   move_to_stage_id: number;
+}
+
+/** Follow-up created in the same step; customer and opportunity come from the task. */
+export interface CompleteCrmNextTask {
+  title: string;
+  due_at?: string;
+  assigned_user_id?: number | null;
+}
+
+/** Body of completing a task: every part is optional. */
+export interface CompleteCrmTaskBody extends Partial<CompleteCrmTaskMove> {
+  outcome_note?: string;
+  next_task?: CompleteCrmNextTask;
 }
 
 export type CrmOpportunityStatus = 'open' | 'won' | 'lost';

@@ -79,6 +79,9 @@ describeDb('segment filter · Postgres', () => {
       CREATE TABLE membership_profiles (id SERIAL PRIMARY KEY, store_id INT NOT NULL, customer_id INT NOT NULL, date_of_birth DATE);
       CREATE TABLE carts (id INT PRIMARY KEY, store_id INT NOT NULL, user_id INT NOT NULL, state TEXT, last_activity_at TIMESTAMP(6));
       CREATE TABLE cart_items (id SERIAL PRIMARY KEY, cart_id INT NOT NULL);
+      CREATE TABLE crm_conversations (id INT PRIMARY KEY, store_id INT NOT NULL, customer_id INT);
+      CREATE TABLE crm_ads (id INT PRIMARY KEY, store_id INT NOT NULL, campaign_id INT);
+      CREATE TABLE crm_ad_chats (id SERIAL PRIMARY KEY, store_id INT NOT NULL, ad_id INT NOT NULL, conversation_id INT NOT NULL);
 
       INSERT INTO roles VALUES (1, 'customer'), (2, 'owner');
       INSERT INTO users VALUES
@@ -124,6 +127,11 @@ describeDb('segment filter · Postgres', () => {
         (4, ${A}, 6, 'converted', '2026-10-29 12:00'),
         (5, ${B}, 4, 'active', '2026-10-29 12:00');
       INSERT INTO cart_items (cart_id) VALUES (1), (2), (4), (5);
+      -- QUI-1216: customer 2 of A came by ad 30 (campaign 7); customer 4 of B by
+      -- ad 40 (campaign 7 is an id of A: B must not match it).
+      INSERT INTO crm_ads VALUES (30, ${A}, 7), (31, ${A}, NULL), (40, ${B}, 8);
+      INSERT INTO crm_conversations VALUES (1, ${A}, 2), (2, ${A}, NULL), (3, ${B}, 4);
+      INSERT INTO crm_ad_chats (store_id, ad_id, conversation_id) VALUES (${A}, 30, 1), (${A}, 31, 2), (${B}, 40, 3);
     `);
   });
 
@@ -216,6 +224,15 @@ describeDb('segment filter · Postgres', () => {
     expect(await ids(A, one('abandoned_cart', 'within_days', 1))).toEqual([]);
     expect(await ids(A, one('abandoned_cart', 'exists', false))).toEqual([1, 6]);
     expect(await ids(B, one('abandoned_cart', 'exists', true))).toEqual([4]);
+  });
+
+  it('QUI-1216: finds customers that arrived through an ad or campaign label of the same store', async () => {
+    expect(await ids(A, one('meta_ad', 'eq', 30))).toEqual([2]);
+    expect(await ids(A, one('meta_ad', 'eq', 31))).toEqual([]);
+    expect(await ids(A, one('meta_ad_campaign', 'in', [7]))).toEqual([2]);
+    expect(await ids(A, one('meta_ad', 'exists', false))).toEqual([1, 6]);
+    expect(await ids(B, one('meta_ad', 'eq', 30))).toEqual([]);
+    expect(await ids(B, one('meta_ad_campaign', 'eq', 8))).toEqual([4]);
   });
 
   it('treats hostile text as a plain value', async () => {

@@ -91,6 +91,27 @@ describe('QuotationFormModalComponent', () => {
     expect(component.selectedLocationId()).toBe(11);
   });
 
+  it('con el cliente bloqueado (desde el buzón) no se puede quitar ni cambiar; sin bloqueo sí', () => {
+    TestBed.overrideProvider(CustomerLocationsService, {
+      useValue: { listByCustomer: () => of([]) },
+    });
+    const locked = TestBed.createComponent(QuotationFormModalComponent);
+    locked.componentRef.setInput('initialCustomer', { id: 7, first_name: 'Ana', last_name: 'Pérez' });
+    locked.componentRef.setInput('customerLocked', true);
+    locked.detectChanges();
+    const lockedHost = locked.nativeElement as HTMLElement;
+    expect(lockedHost.querySelector('[aria-label="Quitar cliente"]')).toBeNull();
+    locked.componentInstance.removeCustomer();
+    expect(locked.componentInstance.selectedCustomer()?.id).toBe(7);
+
+    const free = TestBed.createComponent(QuotationFormModalComponent);
+    free.componentRef.setInput('initialCustomer', { id: 7, first_name: 'Ana', last_name: 'Pérez' });
+    free.detectChanges();
+    expect((free.nativeElement as HTMLElement).querySelector('[aria-label="Quitar cliente"]')).not.toBeNull();
+    free.componentInstance.removeCustomer();
+    expect(free.componentInstance.selectedCustomer()).toBeNull();
+  });
+
   it('elegir un cliente sin sedes divididas conserva la principal como hoy', () => {
     const locations = [
       { id: 10, label: 'Sede Norte', address_line1: 'Calle 10', city: 'Cali', is_primary: false },

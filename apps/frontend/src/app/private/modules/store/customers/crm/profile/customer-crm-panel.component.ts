@@ -45,6 +45,7 @@ import {
   CrmTask,
   CrmTimelineItem,
   CrmTimelineType,
+  CrmAdOrigin,
   CustomerCrmMemberships,
   CustomerCrmProfile,
   UpdateCustomerCrmProfile,
@@ -54,12 +55,15 @@ import {
   CRM_CONSENT_LABELS,
   CRM_SOURCE_LABELS,
   CRM_TIMELINE_META,
+  adLabel,
+  safeAdUrl,
   crmCanSeeAll,
   formatDateTime,
   isTaskSupporter,
   supportLine,
   taskCompletedMessage,
   taskMoveLine,
+  timelineStatusLabel,
 } from '../shared/crm.utils';
 import { CrmAutomaticBadgeComponent } from '../shared/crm-automatic-badge.component';
 import { CrmTagsManagerModalComponent } from '../shared/crm-tags-manager-modal.component';
@@ -169,6 +173,27 @@ const EMAIL_STATUS_CHIP =
               [ngModel]="p.source ?? ''"
               (ngModelChange)="patch({ source: $event || null })"
             ></app-selector>
+
+            @if (p.ad_origin; as ad) {
+              <div class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
+                <span class="text-sm font-medium text-text-primary">Origen por anuncio</span>
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-text-secondary">
+                  <span class="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary-on-tint">
+                    <app-icon name="megaphone" [size]="12"></app-icon>
+                    Llegó por el anuncio {{ adName(ad) }}
+                  </span>
+                  @if (ad.campaign_name) {
+                    <span>Campaña: {{ ad.campaign_name }}</span>
+                  }
+                  @if (adDate(ad.at); as when) {
+                    <span>· {{ when }}</span>
+                  }
+                  @if (adUrl(ad.source_url); as url) {
+                    <a class="font-semibold text-primary hover:underline" [href]="url" target="_blank" rel="noopener noreferrer">Ver anuncio</a>
+                  }
+                </div>
+              </div>
+            }
 
             <div class="flex flex-col gap-1">
               <span class="text-sm font-medium text-text-primary">Responsable</span>
@@ -342,6 +367,12 @@ const EMAIL_STATUS_CHIP =
                           }
                           @if (isSupporter(task)) {
                             <app-badge variant="info" size="xs">Apoyo</app-badge>
+                          }
+                          @if (task.previous_task; as previous) {
+                            <span class="inline-flex items-center gap-1">
+                              <app-icon name="git-branch" [size]="12"></app-icon>
+                              Viene de «{{ previous.title }}»
+                            </span>
                           }
                           @if (task.is_overdue) {
                             <app-badge variant="error" size="xs">Vencida</app-badge>
@@ -748,14 +779,17 @@ const EMAIL_STATUS_CHIP =
                     <span class="text-xs text-text-secondary">{{ dateTime(item.at) }}</span>
                   </div>
                   <div class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-text-secondary">
-                    @if (item.status) {
-                      <app-badge variant="neutral" size="xs">{{ item.status }}</app-badge>
+                    @if (timelineStatus(item); as label) {
+                      <app-badge variant="neutral" size="xs">{{ label }}</app-badge>
                     }
                     @if (item.amount !== null) {
                       <span class="font-bold">{{ +item.amount | currency }}</span>
                     }
                     @if (item.actor) {
                       <span>· {{ name(item.actor) }}</span>
+                    }
+                    @if (item.due_at) {
+                      <span>· Vence {{ storeDateTime(item.due_at) }}</span>
                     }
                   </div>
                   @if (item.summary) {
@@ -893,6 +927,14 @@ export class CustomerCrmPanelComponent {
   protected readonly tagChip = TAG_CHIP;
   protected readonly consentChannels = CONSENT_CHANNELS;
   protected readonly timelineTypes = Object.keys(CRM_TIMELINE_META) as CrmTimelineType[];
+  protected adName(ad: CrmAdOrigin): string {
+    return adLabel(ad);
+  }
+
+  protected adDate(iso: string | null): string {
+    return formatDateTime(iso);
+  }
+
   protected readonly sourceOptions: SelectorOption[] = (
     Object.keys(CRM_SOURCE_LABELS) as CrmCustomerSource[]
   ).map((value) => ({ value, label: CRM_SOURCE_LABELS[value] }));
@@ -1008,6 +1050,11 @@ export class CustomerCrmPanelComponent {
 
   protected readonly name = personName;
   protected readonly dateTime = formatDateTime;
+  protected readonly adUrl = safeAdUrl;
+  protected readonly timelineStatus = timelineStatusLabel;
+  /** Store time zone (QUI-1221: due date of a task in the activity). */
+  protected readonly storeDateTime = (value: string) =>
+    formatStoreDateTime(value, this.settings.timezone());
   protected readonly moveLine = taskMoveLine;
   protected readonly supportLine = supportLine;
   protected readonly subject = emailSubjectLabel;

@@ -10189,6 +10189,66 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe una etiqueta con ese nombre.',
   },
+  // QUI-1218 · Respuestas rápidas del buzón.
+  CRM_QUICK_REPLY_001: {
+    code: 'CRM_QUICK_REPLY_001',
+    httpStatus: 404,
+    devMessage: 'La respuesta rápida no existe.',
+  },
+  CRM_QUICK_REPLY_002: {
+    code: 'CRM_QUICK_REPLY_002',
+    httpStatus: 409,
+    devMessage: 'Ya existe una respuesta rápida con ese atajo.',
+  },
+  // QUI-1216 · Anuncios de Meta del CRM.
+  CRM_AD_001: {
+    code: 'CRM_AD_001',
+    httpStatus: 404,
+    devMessage: 'El anuncio no existe.',
+  },
+  CRM_AD_002: {
+    code: 'CRM_AD_002',
+    httpStatus: 404,
+    devMessage: 'La campaña no existe.',
+  },
+  CRM_AD_003: {
+    code: 'CRM_AD_003',
+    httpStatus: 409,
+    devMessage: 'Ya existe una campaña con ese nombre.',
+  },
+  CRM_AD_004: {
+    code: 'CRM_AD_004',
+    httpStatus: 400,
+    devMessage: 'La fecha «Desde» no puede ser posterior a «Hasta».',
+  },
+  // QUI-1218 · Link de pago y cotización desde el chat.
+  CRM_CHAT_PAYMENT_001: {
+    code: 'CRM_CHAT_PAYMENT_001',
+    httpStatus: 422,
+    devMessage:
+      'La tienda no tiene un dominio público activo para la página de pago. Configura un dominio de la tienda.',
+  },
+  CRM_CHAT_PAYMENT_002: {
+    code: 'CRM_CHAT_PAYMENT_002',
+    httpStatus: 422,
+    devMessage: 'El pedido no es de este cliente o no tiene saldo pendiente.',
+  },
+  CRM_CHAT_PAYMENT_003: {
+    code: 'CRM_CHAT_PAYMENT_003',
+    httpStatus: 400,
+    devMessage: 'Indica un monto mayor a cero o elige un pedido del cliente.',
+  },
+  CRM_CHAT_QUOTE_001: {
+    code: 'CRM_CHAT_QUOTE_001',
+    httpStatus: 422,
+    devMessage: 'La cotización no es de este cliente o ya no se puede enviar.',
+  },
+  CRM_CHAT_QUOTE_002: {
+    code: 'CRM_CHAT_QUOTE_002',
+    httpStatus: 422,
+    devMessage:
+      'La conversación no tiene un cliente vinculado. Vincula el cliente antes de enviar una cotización.',
+  },
   CRM_NOTE_001: {
     code: 'CRM_NOTE_001',
     httpStatus: 404,
@@ -10239,6 +10299,14 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage:
       'Esta tarea ya mueve su oportunidad al completarse; no se puede elegir otra al cerrarla.',
+  },
+  // QUI-1221: la nota de resultado y la siguiente tarea solo se guardan en el
+  // paso que completa la tarea; si ya estaba completada no se duplica nada.
+  CRM_TASK_005: {
+    code: 'CRM_TASK_005',
+    httpStatus: 409,
+    devMessage:
+      'La tarea ya estaba completada; no se guardó la nota ni se creó la siguiente tarea.',
   },
   CRM_PIPELINE_001: {
     code: 'CRM_PIPELINE_001',
