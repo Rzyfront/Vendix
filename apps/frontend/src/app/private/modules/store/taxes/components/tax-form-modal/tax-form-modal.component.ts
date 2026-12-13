@@ -30,13 +30,16 @@ import {
 } from '../../../../../../shared/components';
 import { TaxesService } from '../../services/taxes.service';
 import { taxErrorView } from '../../services/tax-request-error';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import {
   CreateTaxCategoryDto,
   TAX_FISCAL_TYPE_OPTIONS,
   TaxCategory,
   TaxFiscalType,
   UpdateTaxCategoryDto,
+  WITHHOLDINGS_ROUTE,
+  isWithholdingFiscalType,
+  taxFiscalLabel,
   taxFirstRate,
   taxIsInclusive,
   taxRatePercent,
@@ -78,13 +81,14 @@ interface TaxFormControls {
     SelectorComponent,
     ToggleComponent,
     TaxInclusiveChipComponent,
+    RouterLink,
   ],
   template: `
     <app-modal
       [(isOpen)]="isOpen"
       (cancel)="onCancel()"
       size="md"
-      [title]="tax() ? 'Editar Impuesto' : 'Nuevo Impuesto'"
+      [title]="tax() ? 'Editar impuesto de venta' : 'Nuevo impuesto de venta'"
       subtitle="Tasa única por categoría en esta v1"
     >
       <form [formGroup]="form" class="space-y-4">
@@ -105,10 +109,10 @@ interface TaxFormControls {
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <app-selector
             label="Tipo fiscal"
-            [options]="taxTypeOptions"
+            [options]="taxTypeOptions()"
             formControlName="tax_type"
             [required]="true"
-            helpText="Define cuenta PUC, declaración y código DIAN."
+            [helpText]="legacyWithholding() ? 'Tipo de retención heredado: ya no se puede elegir en Impuestos de venta.' : 'Define cuenta PUC, declaración y código DIAN.'"
           ></app-selector>
           <app-input
             label="Tasa (%)"
@@ -121,6 +125,22 @@ interface TaxFormControls {
             max="100"
           ></app-input>
         </div>
+        <!-- A3: las retenciones no son impuestos de venta. -->
+        <p
+          class="flex items-start gap-1.5 text-xs text-text-secondary"
+          data-testid="withholdings-notice"
+        >
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
+          <span
+            >Las retenciones se configuran en
+            <a
+              [routerLink]="withholdingsRoute"
+              class="font-medium text-primary hover:underline"
+              (click)="onCancel()"
+              >Contabilidad → Retenciones y declaraciones</a
+            ></span
+          >
+        </p>
         @if (tax()) {
           <p class="text-xs text-text-muted">
             La tasa se define al crear el impuesto; en esta v1 no se edita.
@@ -166,7 +186,7 @@ interface TaxFormControls {
           [loading]="saving()"
         >
           <app-icon name="save" [size]="16" slot="icon"></app-icon>
-          {{ tax() ? 'Guardar Cambios' : 'Crear Impuesto' }}
+          {{ tax() ? 'Guardar Cambios' : 'Crear impuesto de venta' }}
         </app-button>
       </div>
     </app-modal>
@@ -189,7 +209,23 @@ export class TaxFormModalComponent {
 
   readonly saving = signal(false);
 
-  readonly taxTypeOptions = TAX_FISCAL_TYPE_OPTIONS;
+  readonly withholdingsRoute = WITHHOLDINGS_ROUTE;
+
+  /**
+   * A3: una categoría legada de tipo retención se muestra con su tipo, pero el
+   * selector queda bloqueado y el tipo no viaja en el PATCH (no se puede volver
+   * a elegir ni cambiar a otro tipo de retención).
+   */
+  readonly legacyWithholding = computed(() =>
+    isWithholdingFiscalType(this.tax()?.tax_type),
+  );
+
+  readonly taxTypeOptions = computed(() => {
+    const legacy = this.tax()?.tax_type;
+    return legacy && isWithholdingFiscalType(legacy)
+      ? [...TAX_FISCAL_TYPE_OPTIONS, { value: legacy, label: taxFiscalLabel(legacy) }]
+      : TAX_FISCAL_TYPE_OPTIONS;
+  });
 
   readonly form = new FormGroup<TaxFormControls>({
     name: new FormControl('', {
@@ -263,9 +299,15 @@ export class TaxFormModalComponent {
         // The backend persists the percentage on tax_rates; «compuesto» stays fixed.
         this.form.get('rate')?.enable();
         this.form.get('is_compound')?.disable();
+        if (isWithholdingFiscalType(editing.tax_type)) {
+          this.form.controls.tax_type.disable();
+        } else {
+          this.form.controls.tax_type.enable();
+        }
       } else {
         this.form.get('rate')?.enable();
         this.form.get('is_compound')?.enable();
+        this.form.controls.tax_type.enable();
         this.resetForm();
       }
     });
@@ -283,9 +325,10 @@ export class TaxFormModalComponent {
     if (editing) {
       const dto: UpdateTaxCategoryDto = {
         name: raw.name.trim(),
-        tax_type: raw.tax_type,
         is_inclusive: raw.is_inclusive,
       };
+      // A3: el tipo de una retención legada no viaja (selector bloqueado).
+      if (!this.form.controls.tax_type.disabled) dto.tax_type = raw.tax_type;
       if (raw.rate != null) dto.rate = Number(raw.rate);
       const description = raw.description.trim();
       if (description) dto.description = description;

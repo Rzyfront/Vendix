@@ -63,6 +63,10 @@ import { TaxCategory } from '../interfaces';
           [required]="true"
         >
         </app-selector>
+        <!-- Sin enlace a propósito: navegar desde aquí perdería el producto en edición. -->
+        <p class="text-xs text-text-secondary" data-testid="withholdings-notice">
+          Las retenciones se configuran en Contabilidad → Retenciones y declaraciones
+        </p>
 
         <app-input
           label="Tasa"
@@ -101,7 +105,7 @@ import { TaxCategory } from '../interfaces';
           [loading]="isSubmitting()"
           [disabled]="taxCategoryForm.invalid"
         >
-          Crear Impuesto
+          Crear impuesto de venta
         </app-button>
       </div>
     </app-modal>
@@ -130,9 +134,8 @@ export class TaxQuickCreateComponent {
     { value: 'iva', label: 'IVA' },
     { value: 'inc', label: 'Impoconsumo (INC)' },
     { value: 'ica', label: 'ICA' },
-    { value: 'withholding', label: 'Retención' },
-    { value: 'reteiva', label: 'ReteIVA' },
-    { value: 'reteica', label: 'ReteICA' },
+    // A3/A5 (impuestos-venta): sin Retención/ReteIVA/ReteICA. No son impuestos
+    // de venta y el backend los rechaza.
   ];
 
   taxCategoryForm: FormGroup;

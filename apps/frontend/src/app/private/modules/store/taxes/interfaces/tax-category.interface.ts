@@ -129,11 +129,36 @@ export const TAX_FISCAL_TYPE_LABELS: Record<TaxFiscalType, string> = {
   reteica: 'ReteICA',
 };
 
+/**
+ * A3 (impuestos-venta): las retenciones NO son impuestos de venta. Sus
+ * conceptos viven en Contabilidad → Retenciones y declaraciones y el backend
+ * rechaza crear o cambiar una categoría a estos tipos. Las etiquetas se
+ * conservan solo para mostrar una categoría legada.
+ */
+export const WITHHOLDING_FISCAL_TYPES: readonly TaxFiscalType[] = [
+  'withholding',
+  'reteiva',
+  'reteica',
+];
+
+/** Tipos que se pueden elegir en «Impuestos de venta». */
+export const SALES_TAX_FISCAL_TYPES: readonly TaxFiscalType[] = ['iva', 'inc', 'ica'];
+
+export function isWithholdingFiscalType(
+  taxType: TaxFiscalType | string | null | undefined,
+): boolean {
+  return !!taxType && (WITHHOLDING_FISCAL_TYPES as readonly string[]).includes(taxType);
+}
+
+/** Opciones del selector «Tipo fiscal»: solo impuestos de venta. */
 export const TAX_FISCAL_TYPE_OPTIONS: { value: TaxFiscalType; label: string }[] =
-  (Object.keys(TAX_FISCAL_TYPE_LABELS) as TaxFiscalType[]).map((value) => ({
+  SALES_TAX_FISCAL_TYPES.map((value) => ({
     value,
     label: TAX_FISCAL_TYPE_LABELS[value],
   }));
+
+/** Ruta del menú donde se configuran las retenciones. */
+export const WITHHOLDINGS_ROUTE = '/admin/accounting/taxes';
 
 /** Etiqueta fiscal con fallback a IVA cuando la fila viene sin tipo. */
 export function taxFiscalLabel(taxType: TaxFiscalType | string | null | undefined): string {

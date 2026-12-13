@@ -26,18 +26,21 @@ import { IconComponent } from '../../icon/icon.component';
 import { ButtonComponent } from '../../button/button.component';
 
 export type TaxMode = 'defaults' | 'custom';
-export type TaxType = 'VAT' | 'INC' | 'ICA' | 'WITHHOLDING';
+/**
+ * Sales taxes only (A3/A5 impuestos-venta): withholdings are configured in
+ * Contabilidad → Retenciones y declaraciones, never as a tax category.
+ */
+export type TaxType = 'VAT' | 'INC' | 'ICA';
 
 /**
  * Maps the UI tax type to the backend fiscal `tax_type` contract
- * ('iva' | 'inc' | 'ica' | 'withholding'). Persisting this is what routes each
- * tax to its own PUC account, declaration and DIAN scheme.
+ * ('iva' | 'inc' | 'ica'). Persisting this is what routes each tax to its own
+ * PUC account, declaration and DIAN scheme.
  */
 export const UI_TO_FISCAL_TAX_TYPE: Record<TaxType, string> = {
   VAT: 'iva',
   INC: 'inc',
   ICA: 'ica',
-  WITHHOLDING: 'withholding',
 };
 
 export interface TaxRow {
@@ -69,7 +72,6 @@ const DEFAULT_TAXES: TaxRow[] = [
   { name: 'IVA 5%', percentage: 5, type: 'VAT' },
   { name: 'IVA Exento', percentage: 0, type: 'VAT' },
   { name: 'Impoconsumo 8%', percentage: 8, type: 'INC' },
-  { name: 'Retención en la Fuente 2.5%', percentage: 2.5, type: 'WITHHOLDING' },
 ];
 
 @Component({
@@ -103,7 +105,7 @@ const DEFAULT_TAXES: TaxRow[] = [
               Defaults colombianos
             </div>
             <div class="text-xs text-text-secondary mt-0.5">
-              Se crean según tu RUT: IVA si eres responsable de IVA, Impoconsumo si eres responsable de INC e ICA de tu municipio; además, Retención en la Fuente.
+              Se crean según tu RUT: IVA si eres responsable de IVA, Impoconsumo si eres responsable de INC e ICA de tu municipio. Las retenciones se configuran en Contabilidad → Retenciones y declaraciones.
             </div>
           </div>
         </label>
@@ -191,7 +193,6 @@ export class DefaultTaxesFormComponent {
     { value: 'VAT', label: 'IVA' },
     { value: 'INC', label: 'Impoconsumo (INC)' },
     { value: 'ICA', label: 'ICA' },
-    { value: 'WITHHOLDING', label: 'Retención' },
   ];
 
   get taxesArray(): FormArray<FormGroup<TaxRowControls>> {

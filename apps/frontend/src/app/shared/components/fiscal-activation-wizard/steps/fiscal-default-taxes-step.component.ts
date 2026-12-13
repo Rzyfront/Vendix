@@ -46,7 +46,7 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
       <app-confirmation-modal
         [(isOpen)]="confirmForceOpen"
         title="Sobrescribir impuestos actuales"
-        message="Ya tienes impuestos configurados. Al continuar con los valores predeterminados se <strong>sobrescribirán tus tarifas actuales</strong> por los valores estándar colombianos (IVA 19%, IVA 5%, IVA Exento, Impoconsumo 8%, ICA Bogotá y Retención en la Fuente). Esta acción no se puede deshacer."
+        message="Ya tienes impuestos configurados. Al continuar con los valores predeterminados se <strong>sobrescribirán tus tarifas actuales</strong> por los valores estándar colombianos (IVA 19%, IVA 5%, IVA Exento, Impoconsumo 8% e ICA Bogotá). Esta acción no se puede deshacer."
         confirmText="Sí, sobrescribir"
         cancelText="Cancelar"
         confirmVariant="danger"
@@ -134,7 +134,10 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
     }
     this.existingCount.set(taxes.total_categories);
     if (taxes.total_categories > 0) {
-      this.initial.set(this.toTaxesFormValue(taxes));
+      const value = this.toTaxesFormValue(taxes);
+      // A3/A5: a scope that only has legacy withholding rows stays in defaults
+      // mode instead of an empty custom list.
+      if ((value.taxes?.length ?? 0) > 0) this.initial.set(value);
     }
   }
 
@@ -149,26 +152,37 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
       // while the form stores the human-readable percentage (19, 5, 0.966), so
       // multiply by 100. Round to strip binary-float artifacts
       // (0.19 * 100 = 19.000000000000004).
-      taxes: taxes.categories.map((category) => ({
-        name: category.name,
-        percentage:
-          category.rate != null
-            ? Math.round(category.rate * 100 * 1e6) / 1e6
-            : 0,
-        type: this.mapFiscalTaxType(category.tax_type, category.name),
-      })),
+      // A3/A5 (impuestos-venta): legacy withholding categories are not sales
+      // taxes. They are neither offered again nor re-posted (the backend
+      // rejects them); their rows stay untouched.
+      taxes: taxes.categories.flatMap((category) => {
+        const type = this.mapFiscalTaxType(category.tax_type, category.name);
+        if (!type) return [];
+        return [
+          {
+            name: category.name,
+            percentage:
+              category.rate != null
+                ? Math.round(category.rate * 100 * 1e6) / 1e6
+                : 0,
+            type,
+          },
+        ];
+      }),
     };
   }
 
   /**
    * Maps the backend fiscal `tax_type` ('iva' | 'inc' | 'ica' | 'withholding')
    * back to the UI tax type. Falls back to a name-based guess only when the
-   * category is not yet classified (`tax_type === null`).
+   * category is not yet classified (`tax_type === null`). Withholding types
+   * (and untyped names that read as a withholding) return `null`: they are not
+   * sales taxes.
    */
   private mapFiscalTaxType(
     taxType: string | null,
     name: string,
-  ): TaxRow['type'] {
+  ): TaxRow['type'] | null {
     switch ((taxType ?? '').toLowerCase()) {
       case 'iva':
         return 'VAT';
@@ -177,16 +191,19 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
       case 'ica':
         return 'ICA';
       case 'withholding':
-        return 'WITHHOLDING';
+      case 'reteiva':
+      case 'reteica':
+        return null;
       default:
         return this.guessType(name);
     }
   }
 
-  private guessType(name: string): TaxRow['type'] {
+  private guessType(name: string): TaxRow['type'] | null {
     const normalized = name.toLowerCase();
+    // «rete…» (retención, reteIVA, reteICA, retefuente) reads as a withholding.
+    if (/\brete/.test(normalized)) return null;
     if (normalized.includes('ica')) return 'ICA';
-    if (normalized.includes('ret')) return 'WITHHOLDING';
     if (
       normalized.includes('consumo') ||
       normalized.includes('impoconsumo') ||
@@ -201,7 +218,7 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
   }
 
   private mapType(t: TaxRow['type']): 'percentage' | 'fixed' {
-    // Backend TaxType only supports percentage/fixed. VAT/ICA/WITHHOLDING are all percentage-based.
+    // Backend TaxType only supports percentage/fixed. VAT/INC/ICA are all percentage-based.
     return 'percentage';
   }
 
