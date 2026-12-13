@@ -11,6 +11,7 @@ import { CurrencyFormatService } from '../../../shared/pipes/currency/currency.p
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { ERROR_MESSAGES } from '../../../core/utils/error-messages';
 import { OrganizationStoresService } from '../organization/stores/services/organization-stores.service';
+import { MenuFilterService } from '../../../core/services/menu-filter.service';
 
 /**
  * FQ2 (RQ2.9 · O-04) — generar obligaciones: el mensaje real del servidor con
@@ -22,6 +23,37 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
   let toast: ToastService;
 
   const emptyList = of({ success: true, data: [], meta: { total: 0 } });
+
+  /**
+   * H10: panel_ui keys switched off for the user (e.g. the accountant has no
+   * Nómina) and opt-out entries closed by URL. Same public API the URL guards use.
+   */
+  let blockedPanelKeys: string[] = [];
+  let closedOptOutPrefixes: string[] = [];
+  const keyForRoute = (url: string): string[] =>
+    url.startsWith('/admin/payroll')
+      ? ['payroll']
+      : url.startsWith('/admin/invoicing')
+        ? ['invoicing']
+        : url.startsWith('/admin/cartera')
+          ? ['cartera']
+          : [];
+  const menuFilterStub = {
+    currentMenuTree: () => [],
+    closedByOptOutPanel: (url: string) => closedOptOutPrefixes.some((p) => url.startsWith(p)),
+    fiscalStageBlockForUrl: () => null,
+    resolveKeysForRoute: (url: string) => keyForRoute(url),
+    routeAcceptsAnyKey: () => false,
+    diagnoseModule: (key: string) =>
+      blockedPanelKeys.includes(key)
+        ? { visible: false, blockedBy: 'user_panel_ui', detail: '', fixPath: null }
+        : { visible: true, blockedBy: null, detail: '', fixPath: null },
+  };
+
+  beforeEach(() => {
+    blockedPanelKeys = [];
+    closedOptOutPrefixes = [];
+  });
 
   function setup(
     scope: 'store' | 'organization' | 'platform' = 'store',
@@ -57,6 +89,7 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: FiscalOperationsService, useValue: service },
+        { provide: MenuFilterService, useValue: menuFilterStub },
         {
           provide: AuthFacade,
           useValue: {
@@ -610,12 +643,31 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     expect(host.querySelectorAll('[data-testid="year-locked"]').length).toBe(1);
   });
 
-  it('Reabrir: motivo corto muestra el error y no llama al servidor', async () => {
+  it('H12: «Reabrir» usa el modal compartido (motivo de 20 caracteres o más)', async () => {
     await renderClose('store', { owner: true });
     const component = fixture.componentInstance;
     component.openReopenModal(closeSession() as never);
-    component.reopenReason.set('muy corto');
-    component.confirmReopen();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const modal = (fixture.nativeElement as HTMLElement).querySelector(
+      'vendix-reopen-period-modal',
+    );
+    expect(modal).not.toBeNull();
+    expect(document.querySelector('[data-testid="reopen-counter"]')?.textContent).toContain(
+      'Mínimo 20 caracteres',
+    );
+    const confirm = Array.from(document.querySelectorAll('button')).filter(
+      (b) => b.textContent!.trim() === 'Reabrir mes',
+    );
+    expect(confirm.length).toBeGreaterThan(0);
+    expect((confirm[confirm.length - 1] as HTMLButtonElement).disabled).toBeTrue();
+  });
+
+  it('Reabrir: motivo corto no llama al servidor', async () => {
+    await renderClose('store', { owner: true });
+    const component = fixture.componentInstance;
+    component.openReopenModal(closeSession() as never);
+    component.confirmReopen('muy corto');
     expect(component.reopenError()).toContain('al menos 20 caracteres');
     expect(service.reopenCloseSession).not.toHaveBeenCalled();
   });
@@ -626,10 +678,50 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     const component = fixture.componentInstance;
     component.openReopenModal(closeSession() as never);
     const reason = '  Corrección de una factura mal contabilizada  ';
-    component.reopenReason.set(reason);
-    component.confirmReopen();
+    component.confirmReopen(reason);
     expect(service.reopenCloseSession).toHaveBeenCalledWith('store', 5, reason.trim());
     expect(component.reopenModalOpen()).toBeFalse();
+  });
+
+  // --- H10 · «Ir a arreglar» solo hacia pantallas que la persona puede abrir --
+
+  const payrollChecks = {
+    checks: [
+      { id: 1, check_key: 'payroll_runs', status: 'failed', severity: 'error', title: 'Nóminas', blocking: true, fix_link_hint: 'payroll_runs' },
+      { id: 2, check_key: 'dian_invoices', status: 'failed', severity: 'error', title: 'Facturas', blocking: true, fix_link_hint: 'dian_invoices' },
+    ],
+  };
+
+  it('H10: el contador sin Nómina no ve «Ir a arreglar» de nóminas, sino quién lo revisa', async () => {
+    blockedPanelKeys = ['payroll'];
+    const host = await renderClose('store', { owner: false, roles: ['accountant'] }, payrollChecks);
+    const links = host.querySelectorAll('[data-testid="check-fix-link"]');
+    expect(links.length).toBe(1);
+    expect(links[0].getAttribute('href')).toBe('/admin/invoicing/invoices');
+    const owners = host.querySelectorAll('[data-testid="check-fix-owner"]');
+    expect(owners.length).toBe(1);
+    expect(owners[0].textContent!.trim()).toBe('Lo revisa quien gestiona nómina');
+  });
+
+  it('H10: en organización una entrada cerrada para el usuario tampoco trae enlace', async () => {
+    closedOptOutPrefixes = ['/admin/payroll'];
+    const host = await renderClose('organization', { owner: false, roles: ['accountant'] }, payrollChecks);
+    const links = host.querySelectorAll('[data-testid="check-fix-link"]');
+    expect(links.length).toBe(1);
+    expect(links[0].getAttribute('href')).toBe('/admin/invoicing/invoices');
+    expect(host.querySelector('[data-testid="check-fix-owner"]')?.textContent).toContain(
+      'Lo revisa quien gestiona nómina',
+    );
+  });
+
+  it('H10: quien sí tiene Nómina conserva «Ir a arreglar»; el dueño también', async () => {
+    let host = await renderClose('store', { owner: false, roles: ['admin'] }, payrollChecks);
+    expect(host.querySelectorAll('[data-testid="check-fix-link"]').length).toBe(2);
+    expect(host.querySelector('[data-testid="check-fix-owner"]')).toBeNull();
+    TestBed.resetTestingModule();
+    blockedPanelKeys = ['payroll'];
+    host = await renderClose('store', { owner: true }, payrollChecks);
+    expect(host.querySelectorAll('[data-testid="check-fix-link"]').length).toBe(2);
   });
 
   // --- C2 (Parte C) · exógena solo en Contabilidad ---------------------------

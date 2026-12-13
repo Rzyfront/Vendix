@@ -4,6 +4,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import {
   REOPEN_REASON_MIN_LENGTH,
   ReopenPeriodModalComponent,
+  YEAR_LOCKED_TEXT,
 } from './reopen-period-modal.component';
 import { FiscalPeriod } from '../../interfaces/accounting.interface';
 
@@ -97,5 +98,9 @@ describe('ReopenPeriodModalComponent', () => {
     ) as HTMLTextAreaElement;
     expect(textarea.value).toBe('');
     expect(confirmButton().disabled).toBeTrue();
+  });
+
+  it('H12: the closed-year text is a single literal shared with Operación fiscal', () => {
+    expect(YEAR_LOCKED_TEXT).toBe('Año cerrado: no se puede reabrir (C. Comercio art. 57)');
   });
 });

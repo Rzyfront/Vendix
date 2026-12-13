@@ -11,13 +11,64 @@ export interface FiscalChecklistRouteOptions {
   orgDefersToStores?: boolean;
 }
 
+/**
+ * C1 (H9): `fix_link_hint` values the backend emits for the month-close checks
+ * (`FISCAL_CLOSE_CHECK_DEFINITIONS`). The route spec pins this list against a
+ * mirror of the backend so a new hint without a route fails.
+ */
+export const FISCAL_CLOSE_FIX_LINK_HINTS = [
+  'dian_invoices',
+  'support_documents',
+  'payroll_runs',
+  'bank_reconciliations',
+  'inventory_valuation',
+  'tax_declarations',
+  'journal_entries',
+  'trial_balance',
+  'receivables',
+  'payables',
+  'fiscal_periods',
+] as const;
+
+/** `link_hint` values of the configuration checklist (`FiscalConfigChecklistService`). */
+export const FISCAL_CONFIG_LINK_HINTS = [
+  'settings/fiscal',
+  'fiscal/dian',
+  'accounting/chart-of-accounts',
+  'accounting/periods',
+  'taxes',
+  'accounting/mappings',
+  'fiscal/withholding',
+  'invoicing/resolutions',
+  'fiscal/uvt',
+  'payroll/settings',
+] as const;
+
+export type FiscalCloseFixLinkHint = (typeof FISCAL_CLOSE_FIX_LINK_HINTS)[number];
+export type FiscalConfigLinkHint = (typeof FISCAL_CONFIG_LINK_HINTS)[number];
+
 /** Returns the route for a checklist `link_hint`, or null when nothing to open. */
 export function fiscalChecklistRoute(
   linkHint: string | null | undefined,
   options: FiscalChecklistRouteOptions,
 ): string | null {
+  if (!linkHint) return null;
+  const map = fiscalChecklistRouteMap(options);
+  return Object.prototype.hasOwnProperty.call(map, linkHint)
+    ? map[linkHint as FiscalCloseFixLinkHint | FiscalConfigLinkHint]
+    : null;
+}
+
+/**
+ * Every known hint with its route for one panel (null = that panel has no
+ * screen for it). Typed exhaustively: a hint added to either list above must
+ * get an entry here.
+ */
+export function fiscalChecklistRouteMap(
+  options: FiscalChecklistRouteOptions,
+): Record<FiscalCloseFixLinkHint | FiscalConfigLinkHint, string | null> {
   const isStore = options.scope === 'store';
-  const map: Record<string, string | null> = {
+  return {
     'settings/fiscal': '/admin/fiscal/wizard',
     // Single linear activation wizard (store and organization).
     'fiscal/dian': options.orgDefersToStores
@@ -59,5 +110,4 @@ export function fiscalChecklistRoute(
     payables: '/admin/cartera/payables',
     fiscal_periods: '/admin/accounting/fiscal-periods',
   };
-  return (linkHint ? map[linkHint] : null) ?? null;
 }

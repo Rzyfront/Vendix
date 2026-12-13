@@ -65,7 +65,16 @@ import { FiscalOperationsService } from './services/fiscal-operations.service';
 import { FiscalOperationsHeaderActionsService } from './services/fiscal-operations-header-actions.service';
 import { FiscalDashboardComponent } from './components/fiscal-dashboard.component';
 import { FiscalRulesTabComponent } from './components/fiscal-rules-tab.component';
-import { canReopenFiscalPeriods } from '../store/accounting/components/fiscal-periods/reopen-period-modal.component';
+import {
+  REOPEN_REASON_MIN_LENGTH,
+  ReopenPeriodModalComponent,
+  YEAR_LOCKED_TEXT,
+  canReopenFiscalPeriods,
+} from '../store/accounting/components/fiscal-periods/reopen-period-modal.component';
+import { MenuFilterService } from '../../../core/services/menu-filter.service';
+import { finanzasSectionForUrl } from '../../../core/guards/panel-ui.guard';
+import { ORG_ADMIN_MENU_ITEMS } from '../../layouts/organization-admin/organization-admin-menu-items';
+import type { ModuleBlockReason } from '../../../core/services/menu-filter.service';
 
 type FiscalTab =
   | 'dashboard'
@@ -108,6 +117,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
     InputComponent,
     ModalComponent,
     PaginationComponent,
+    ReopenPeriodModalComponent,
     ResponsiveDataViewComponent,
     RouterLink,
     SaveRequirementsModalComponent,
@@ -627,7 +637,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                       class="self-center text-xs font-medium text-text-secondary"
                       data-testid="year-locked"
                     >
-                      Año cerrado: no se puede reabrir (C. Comercio art. 57)
+                      {{ yearLockedText }}
                     </p>
                   } @else if (canReopen()) {
                   <app-button
@@ -660,12 +670,21 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                       {{ check.result_summary || check.description }}
                     </p>
                     @if (checkFixRoute(check); as fixRoute) {
-                      <a
-                        class="mt-1 inline-block text-xs font-semibold text-primary underline underline-offset-2"
-                        data-testid="check-fix-link"
-                        [routerLink]="fixRoute"
-                        >Ir a arreglar</a
-                      >
+                      @if (canOpenFixRoute(fixRoute)) {
+                        <a
+                          class="mt-1 inline-block text-xs font-semibold text-primary underline underline-offset-2"
+                          data-testid="check-fix-link"
+                          [routerLink]="fixRoute"
+                          >Ir a arreglar</a
+                        >
+                      } @else {
+                        <p
+                          class="mt-1 text-xs text-text-secondary"
+                          data-testid="check-fix-owner"
+                        >
+                          {{ fixOwnerText(fixRoute) }}
+                        </p>
+                      }
                     }
                   </div>
                 } @empty {
@@ -904,54 +923,15 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
       </div>
     </app-modal>
 
-    <!-- C1 (Parte C): reabrir el cierre pide un motivo auditado (mín. 20). -->
-    <app-modal
+    <!-- C1 (Parte C, H12): the same «Reabrir mes» modal as Meses contables
+         (audited reason of 20 characters or more). -->
+    <vendix-reopen-period-modal
       [(isOpen)]="reopenModalOpen"
-      title="Reabrir el cierre del mes"
-      size="md"
-      [closeOnBackdrop]="false"
-    >
-      <div class="space-y-3">
-        <label
-          class="block text-sm font-medium text-text-primary"
-          for="fiscal-reopen-reason"
-          >Motivo de la reapertura</label
-        >
-        <textarea
-          id="fiscal-reopen-reason"
-          rows="4"
-          class="block w-full rounded-md border border-border bg-surface p-2 text-sm text-text-primary"
-          data-testid="reopen-reason"
-          [ngModel]="reopenReason()"
-          (ngModelChange)="reopenReason.set($event); reopenError.set(null)"
-        ></textarea>
-        <p class="text-xs text-text-secondary" data-testid="reopen-counter">
-          Mínimo 20 caracteres ({{ reopenReason().trim().length }}/20). Queda
-          registrado en el historial.
-        </p>
-        @if (reopenError(); as msg) {
-          <p class="text-sm text-error" data-testid="reopen-error">{{ msg }}</p>
-        }
-      </div>
-      <div slot="footer" class="flex justify-end gap-2">
-        <app-button
-          variant="outline"
-          size="sm"
-          [disabled]="working()"
-          (clicked)="reopenModalOpen.set(false)"
-        >
-          Cancelar
-        </app-button>
-        <app-button
-          variant="primary"
-          size="sm"
-          [disabled]="working()"
-          (clicked)="confirmReopen()"
-        >
-          Reabrir
-        </app-button>
-      </div>
-    </app-modal>
+      [period]="reopenPeriod()"
+      [loading]="working()"
+      [errorMessage]="reopenError()"
+      (confirmed)="confirmReopen($event)"
+    ></vendix-reopen-period-modal>
 
     <!-- Aprobar un borrador con advertencias: se muestran antes de aprobar
          (TQ4.3 · RQ4.3), identificadas por número y proveedor, sin ids. -->
@@ -1014,6 +994,7 @@ export class FiscalOperationsComponent {
   private readonly currency = inject(CurrencyFormatService);
   private readonly headerActions = inject(FiscalOperationsHeaderActionsService);
   private readonly authFacade = inject(AuthFacade);
+  private readonly menuFilter = inject(MenuFilterService);
   /** Modal compartido de requisitos fiscales (accedido desde el template). */
   readonly fiscalReq = inject(FiscalRequirementsService);
 
@@ -1086,9 +1067,14 @@ export class FiscalOperationsComponent {
   readonly actionReason = signal('');
   // C1 (Parte C): modal de reapertura con motivo obligatorio.
   readonly reopenModalOpen = signal(false);
-  readonly reopenReason = signal('');
   readonly reopenError = signal<string | null>(null);
   private readonly reopenTarget = signal<FiscalCloseSession | null>(null);
+  /** Name shown in the shared modal title («Reabrir mes · <periodo>»). */
+  readonly reopenPeriod = computed(() => {
+    const session = this.reopenTarget();
+    return session ? { name: this.periodLabel(session) } : null;
+  });
+  readonly yearLockedText = YEAR_LOCKED_TEXT;
   readonly actionFile = signal<{
     name: string;
     size: number;
@@ -2022,19 +2008,61 @@ export class FiscalOperationsComponent {
     });
   }
 
+  /**
+   * H10: the panel layers the URL guards apply (`panelUiGuard` /
+   * `orgPanelUiGuard`), read through the public `MenuFilterService` API, so
+   * «Ir a arreglar» never sends the user to a screen the guard rejects (e.g.
+   * the accountant to Nómina). The owner skips the user/store panel layers, as
+   * in the guards.
+   */
+  canOpenFixRoute(route: string): boolean {
+    const isOwner = this.authFacade.isOwner();
+    if (this.fiscalScope === 'organization') {
+      return isOwner || !this.menuFilter.closedByOptOutPanel(route, ORG_ADMIN_MENU_ITEMS);
+    }
+    if (this.menuFilter.fiscalStageBlockForUrl(route)) return false;
+    if (isOwner) return true;
+    const tree = this.menuFilter.currentMenuTree();
+    if (this.menuFilter.closedByOptOutPanel(route, tree)) return false;
+    const keys = this.menuFilter.resolveKeysForRoute(route);
+    if (!keys.length) return true;
+    const blocking: readonly ModuleBlockReason[] = [
+      'industry',
+      'user_panel_ui',
+      'store_panel_ui',
+      'permission',
+    ];
+    const blocked = (key: string): boolean => {
+      const { blockedBy } = this.menuFilter.diagnoseModule(key, tree.length ? tree : undefined);
+      return blockedBy !== null && blocking.includes(blockedBy);
+    };
+    if (keys.length > 1 && this.menuFilter.routeAcceptsAnyKey(route)) {
+      return keys.some((key) => !blocked(key));
+    }
+    return !keys.some(blocked);
+  }
+
+  /** H10: who fixes a check whose screen the user cannot open. */
+  fixOwnerText(route: string): string {
+    const section = finanzasSectionForUrl(route);
+    return section
+      ? `Lo revisa quien gestiona ${section.toLocaleLowerCase('es-CO')}`
+      : 'Lo revisa quien gestiona esa área';
+  }
+
   openReopenModal(session: FiscalCloseSession): void {
     if (this.isYearLocked(session) || !this.canReopen()) return;
     this.reopenTarget.set(session);
-    this.reopenReason.set('');
     this.reopenError.set(null);
     this.reopenModalOpen.set(true);
   }
 
-  confirmReopen(): void {
+  /** Receives the reason already validated by `ReopenPeriodModalComponent`. */
+  confirmReopen(rawReason: string): void {
     const session = this.reopenTarget();
     if (!session) return;
-    const reason = this.reopenReason().trim();
-    if (reason.length < 20) {
+    const reason = rawReason.trim();
+    if (reason.length < REOPEN_REASON_MIN_LENGTH) {
       this.reopenError.set('Escribe un motivo de al menos 20 caracteres.');
       return;
     }

@@ -34,8 +34,8 @@ export function canReopenFiscalPeriods(
   return (roles ?? []).some((role) => REOPEN_ALLOWED_ROLES.includes(String(role)));
 }
 
-/** C1 (H12) — texto visible de un año cerrado (S1, paso 8). */
-export const YEAR_LOCKED_TEXT = 'Año cerrado — no se puede reabrir (C. Comercio art. 57)';
+/** C1 (H12) — single closed-year text, shared by Meses contables and Operación fiscal (S1, paso 8). */
+export const YEAR_LOCKED_TEXT = 'Año cerrado: no se puede reabrir (C. Comercio art. 57)';
 
 /** Años (por fecha de inicio, UTC) de los meses que pertenecen a un año cerrado. */
 export function lockedYearsOf(
