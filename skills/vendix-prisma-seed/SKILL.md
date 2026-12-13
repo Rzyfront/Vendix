@@ -71,7 +71,8 @@ Location: `apps/backend/prisma/seeds/shared/sync-role-permissions.ts`.
 
 Canonical helper to grant a role's canonical permission set. **Additive-only**: inserts missing `role_permissions` with `createMany({ skipDuplicates: true })` and never revokes (`revoked` is always 0, kept for compatibility). Signature: `syncRolePermissions(client, roleId, allowedPermissionIds, label) → { added, revoked }`.
 
-- Use it for every system role's canonical set (all 12 roles in `permissions-roles.seed.ts` already do: super_admin, owner, admin, fiscal_supervisor, manager, supervisor, employee, customer, cashier, carrier, waiter, kitchen).
+- Use it for every system role's canonical set (all 17 system roles in `permissions-roles.seed.ts` already do: super_admin, owner, admin, fiscal_supervisor, manager, supervisor, employee, customer, cashier, carrier, waiter, kitchen, receptionist, housekeeper, plant_manager, production_planner, production_operator).
+- In production `seed-production.ts` runs AFTER `migrate deploy` and after the new API is serving, and it does add missing grants to existing system roles. A new or changed grant still needs its data migration and spec in the same PR: mandatory checklist in `vendix-permissions` («Adding Or Changing A Permission»), enforced by `permission-role-coverage.guard.spec.ts`.
 - Removing a permission from a role's filter does **not** remove existing assignments; revoking needs an explicit, approved data change (migration with `DATA IMPACT`, see `vendix-prisma-migrations`).
 
 Detail and example: `references/sync-role-permissions.md` (read on demand).

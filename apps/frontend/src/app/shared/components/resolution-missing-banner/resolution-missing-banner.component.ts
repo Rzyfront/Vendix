@@ -27,8 +27,8 @@ export const RESOLUTION_MISSING_DETAIL_STORE =
  * was not registered (store scope) or not assigned to this store (organization
  * scope, including stores that never invoiced).
  *
- * Only for stores with electronic invoicing ACTIVE and a user that can read
- * invoicing; it reads the same `resolutions/in-use` selection the numbering
+ * Only for stores with electronic invoicing ACTIVE and a user that can write
+ * invoicing (register resolutions); it reads the same `resolutions/in-use` selection the numbering
  * generator uses. It can be snoozed for a day, never silenced forever.
  */
 @Component({
@@ -97,7 +97,9 @@ export class ResolutionMissingBannerComponent {
   private readonly storeToCheck = computed<number | null>(() => {
     if (this.authFacade.selectedAppType() !== 'STORE_ADMIN') return null;
     if (this.authFacade.fiscalStatus()?.invoicing?.state !== 'ACTIVE') return null;
-    if (!this.authFacade.userPermissions().includes('invoicing:read')) return null;
+    // Solo quien puede registrar la resolución (`invoicing:write`): el cajero
+    // lee la config DIAN para facturar, pero no gestiona resoluciones.
+    if (!this.authFacade.userPermissions().includes('invoicing:write')) return null;
     const storeId = Number(this.authFacade.userStore()?.id);
     return Number.isInteger(storeId) && storeId > 0 ? storeId : null;
   });

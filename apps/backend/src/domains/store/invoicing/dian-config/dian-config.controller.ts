@@ -588,9 +588,13 @@ export class DianConfigController {
    * defecto: firmar crea un enlace que abre un documento de identidad a
    * cualquiera que lo tenga, y eso no debe ser el efecto colateral de un
    * listado que solo quería contar archivos.
+   *
+   * Exige `invoicing:write` (quien hace el trámite), no `invoicing:read`: el
+   * cajero lee la config DIAN para facturar, pero no los documentos de
+   * identidad del titular del certificado.
    */
   @Get(':id/identity-documents')
-  @Permissions('invoicing:read')
+  @Permissions('invoicing:write')
   async getIdentityDocuments(
     @Param('id', ParseIntPipe) id: number,
     @Query('include_urls') include_urls?: string,

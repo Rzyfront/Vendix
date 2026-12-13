@@ -40,7 +40,7 @@ describe('ResolutionMissingBannerComponent (QUI-1141)', () => {
     selectedAppType: signal<string>('STORE_ADMIN'),
     fiscalScope: signal<string>('ORGANIZATION'),
     fiscalStatus: signal<any>({ invoicing: { state: 'ACTIVE' } }),
-    userPermissions: signal<string[]>(['invoicing:read']),
+    userPermissions: signal<string[]>(['invoicing:read', 'invoicing:write']),
     userStore: signal<any>({ id: 3 }),
     userId: signal<number | null>(7),
     userOrganization: signal<any>({ id: 1 }),
@@ -63,7 +63,7 @@ describe('ResolutionMissingBannerComponent (QUI-1141)', () => {
     authStub.selectedAppType.set('STORE_ADMIN');
     authStub.fiscalScope.set('ORGANIZATION');
     authStub.fiscalStatus.set({ invoicing: { state: 'ACTIVE' } });
-    authStub.userPermissions.set(['invoicing:read']);
+    authStub.userPermissions.set(['invoicing:read', 'invoicing:write']);
     apiStub = { getResolutionsInUse: jasmine.createSpy('getResolutionsInUse') };
     TestBed.configureTestingModule({
       providers: [
@@ -120,6 +120,13 @@ describe('ResolutionMissingBannerComponent (QUI-1141)', () => {
     authStub.userPermissions.set([]);
     await render();
     expect(apiStub.getResolutionsInUse).not.toHaveBeenCalled();
+  });
+
+  it('permisos-cajero r1 H7: con solo invoicing:read (cajero) no consulta ni muestra la franja', async () => {
+    authStub.userPermissions.set(['invoicing:read']);
+    const el = await render();
+    expect(apiStub.getResolutionsInUse).not.toHaveBeenCalled();
+    expect(el.textContent).not.toContain(RESOLUTION_MISSING_TITLE);
   });
 
   it('si la consulta falla no muestra el aviso', async () => {
