@@ -9,8 +9,8 @@ import { PERMISSIONS_KEY } from './decorators/permissions.decorator';
 /**
  * Hotfix pos-direccion-cliente (12-dic-2026, P2).
  *
- * Como dueño de la tienda, quiero que solo owner y admin (o el rol al que yo se
- * lo asigne) puedan poner a mano el precio del envío, para que el cajero cobre
+ * Como dueño de la tienda, quiero que solo owner, admin, manager y supervisor
+ * (o el rol al que yo se lo asigne) puedan poner a mano el precio del envío, para que el cajero cobre
  * siempre la tarifa configurada.
  */
 const PERMISSION = 'store:pos:shipping_price_override';
@@ -27,21 +27,23 @@ describe('permiso store:pos:shipping_price_override', () => {
     await seedPermissionsAndRoles(fake.client as never);
   });
 
-  it.each(['owner', 'admin'])('el seed lo da a %s', (role) => {
+  it.each(['owner', 'admin', 'manager', 'supervisor'])('el seed lo da a %s', (role) => {
     expect(fake.permissionNamesOf(role)).toContain(PERMISSION);
   });
 
-  it.each(['cashier', 'manager', 'supervisor', 'employee', 'waiter'])(
+  it.each(['cashier', 'employee', 'waiter'])(
     'el seed NO lo da a %s',
     (role) => {
       expect(fake.permissionNamesOf(role)).not.toContain(PERMISSION);
     },
   );
 
-  it('la migración crea el permiso y lo da solo a owner/admin de sistema, idempotente y solo con INSERT', () => {
+  it('la migración crea el permiso y lo da solo a owner/admin/manager/supervisor de sistema, idempotente y solo con INSERT', () => {
     const executable = readFileSync(MIGRATION, 'utf8').replace(/--[^\n]*/g, '');
     expect(executable).toContain(`'${PERMISSION}'`);
-    expect(executable).toContain(`r."name" IN ('owner', 'admin')`);
+    expect(executable).toContain(
+      `r."name" IN ('owner', 'admin', 'manager', 'supervisor')`,
+    );
     expect(executable).toContain(`r."organization_id" IS NULL`);
     expect(executable).toContain('ON CONFLICT ("role_id", "permission_id") DO NOTHING');
     expect(executable.match(/ON CONFLICT/g)).toHaveLength(2);

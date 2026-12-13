@@ -5195,7 +5195,7 @@ export class OrdersService {
       dto.manual_shipping_price != null && dto.shipping_rate_id == null;
 
     // Hotfix pos-direccion-cliente (P2): el precio de envío a mano exige
-    // `store:pos:shipping_price_override` (owner/admin por defecto).
+    // `store:pos:shipping_price_override` (owner, admin, manager y supervisor por defecto).
     if (dto.manual_shipping_price != null) {
       this.requireShippingPriceOverridePermission();
     }

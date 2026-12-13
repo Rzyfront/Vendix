@@ -1203,7 +1203,7 @@ export class PaymentsService {
       await this.validateUserAccess(user, createPosPaymentDto.store_id);
 
       // Hotfix pos-direccion-cliente (P2): poner a mano el precio del envío
-      // exige `store:pos:shipping_price_override` (owner/admin por defecto).
+      // exige `store:pos:shipping_price_override` (owner, admin, manager y supervisor por defecto).
       // La tarifa automática no lo necesita.
       if (createPosPaymentDto.manual_shipping_price != null) {
         this.requireShippingPriceOverride(user);
