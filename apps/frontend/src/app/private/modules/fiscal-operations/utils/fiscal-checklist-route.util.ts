@@ -34,17 +34,27 @@ export function fiscalChecklistRoute(
     // The current UVT is managed inside the withholding module.
     'fiscal/uvt': '/admin/accounting/taxes/withholding',
     'payroll/settings': isStore ? '/admin/payroll/settings' : '/admin/payroll',
-    // C1 (Parte C): `fix_link_hint` de los controles del cierre del mes. Rutas
-    // verificadas contra los routers (store_admin / accounting / invoicing /
-    // payroll / cartera / fiscal-operations); tienda y organización comparten /admin.
+    // C1 (Parte C): `fix_link_hint` of the month-close checks. Verified against the
+    // store routers (store_admin + store/{invoicing,payroll,accounting,cartera})
+    // and the organization routers (org_admin + organization/{invoicing,payroll,
+    // accounting,cartera}). Both panels mount under /admin, but their children
+    // differ: the organization has no bank reconciliation nor inventory
+    // reconciliation screen (null = no «Ir a arreglar» link), runs live under
+    // `nominas`, and the trial balance is a tab of Contabilidad › Reportes.
     dian_invoices: '/admin/invoicing/invoices',
     support_documents: '/admin/invoicing/support-documents',
-    payroll_runs: '/admin/payroll/runs',
-    bank_reconciliations: '/admin/accounting/bank-reconciliation/reconciliations',
-    inventory_valuation: '/admin/accounting/reports/inventory-reconciliation',
+    payroll_runs: isStore ? '/admin/payroll/runs' : '/admin/payroll/nominas',
+    bank_reconciliations: isStore
+      ? '/admin/accounting/bank-reconciliation/reconciliations'
+      : null,
+    inventory_valuation: isStore
+      ? '/admin/accounting/reports/inventory-reconciliation'
+      : null,
     tax_declarations: '/admin/fiscal/declarations',
     journal_entries: '/admin/accounting/journal-entries',
-    trial_balance: '/admin/accounting/reports/trial-balance',
+    trial_balance: isStore
+      ? '/admin/accounting/reports/trial-balance'
+      : '/admin/accounting/reports',
     receivables: '/admin/cartera/receivables',
     payables: '/admin/cartera/payables',
     fiscal_periods: '/admin/accounting/fiscal-periods',

@@ -7,14 +7,17 @@ import { Store } from '@ngrx/store';
 import { of, throwError } from 'rxjs';
 
 import { FiscalPeriodsComponent } from './fiscal-periods.component';
+import { YEAR_LOCKED_TEXT, lockedYearsOf } from './reopen-period-modal.component';
 import { AccountingService } from '../../services/accounting.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { selectFiscalPeriodsLoading } from '../../state/selectors/accounting.selectors';
 
 describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
   const dispatch = jasmine.createSpy('dispatch');
   const reopen = jasmine.createSpy('reopenFiscalPeriod');
   let owner = true;
   let roles: string[] = [];
+  let periods: any[] = [];
 
   function create() {
     TestBed.configureTestingModule({
@@ -26,7 +29,10 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
         provideHttpClientTesting(),
         {
           provide: Store,
-          useValue: { select: () => of([]), dispatch },
+          useValue: {
+            select: (sel: unknown) => of(sel === selectFiscalPeriodsLoading ? false : periods),
+            dispatch,
+          },
         },
         { provide: AccountingService, useValue: { reopenFiscalPeriod: reopen } },
         {
@@ -45,6 +51,7 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
     reopen.calls.reset();
     owner = true;
     roles = [];
+    periods = [];
   });
 
   const closed = { id: 5, status: 'closed' } as any;
@@ -64,15 +71,68 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
     expect(reopenAction(c).show!(closed)).toBeFalse();
   });
 
-  it('admin y ORG_ADMIN pueden reabrir', () => {
+  it('el rol de sistema admin puede reabrir', () => {
     owner = false;
-    roles = ['ORG_ADMIN'];
+    roles = ['admin'];
     expect(reopenAction(create().componentInstance).show!(closed)).toBeTrue();
+  });
+
+  it('r1 H17: un rol personalizado «Admin» u ORG_ADMIN (app_type) no reabre, igual que el backend', () => {
+    owner = false;
+    roles = ['Admin', 'ADMIN', 'ORG_ADMIN', 'org_admin'];
+    expect(reopenAction(create().componentInstance).show!(closed)).toBeFalse();
   });
 
   it('con año cerrado no hay Reabrir', () => {
     const c = create().componentInstance;
     expect(reopenAction(c).show!({ ...closed, year_locked: true })).toBeFalse();
+  });
+
+  it('onReopen ignora un mes de año cerrado', () => {
+    const c = create().componentInstance;
+    c.onReopen({ ...closed, year_locked: true });
+    expect(c.is_reopen_open()).toBeFalse();
+  });
+
+  it('el título de la tarjeta dice «Meses contables»', () => {
+    const fixture = create();
+    fixture.detectChanges();
+    const title = (fixture.nativeElement as HTMLElement).querySelector('h2')!.textContent!;
+    expect(title.trim()).toBe('Meses contables (0)');
+  });
+
+  it('el aviso del año cerrado usa el texto del art. 57 y lista los años', () => {
+    expect(YEAR_LOCKED_TEXT).toBe('Año cerrado — no se puede reabrir (C. Comercio art. 57)');
+    expect(
+      lockedYearsOf([
+        { start_date: '2025-12-01T00:00:00.000Z', year_locked: true },
+        { start_date: '2025-01-01T00:00:00.000Z', year_locked: true },
+        { start_date: '2026-01-01T00:00:00.000Z', year_locked: false },
+      ] as any),
+    ).toEqual([2025]);
+  });
+
+  it('un año cerrado se ve con insignia y aviso, sin aviso cuando no hay', async () => {
+    let fixture = create();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    let root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="year-locked-notice"]')).toBeNull();
+
+    TestBed.resetTestingModule();
+    periods = [
+      { id: 1, name: 'Enero 2025', status: 'closed', start_date: '2025-01-01T00:00:00.000Z', end_date: '2025-01-31T00:00:00.000Z', year_locked: true },
+      { id: 2, name: 'Enero 2026', status: 'closed', start_date: '2026-01-01T00:00:00.000Z', end_date: '2026-01-31T00:00:00.000Z', year_locked: false },
+    ];
+    fixture = create();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="year-locked-notice"]')!.textContent!.trim()).toBe(
+      'Año cerrado — no se puede reabrir (C. Comercio art. 57): 2025',
+    );
+    expect(fixture.componentInstance.columns().find((col) => col.key === 'year_locked')!.template).toBeDefined();
   });
 
   it('confirmar envía el motivo y recarga el listado', () => {

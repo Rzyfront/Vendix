@@ -1,11 +1,54 @@
-import { Component, computed, input, model, output, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  input,
+  model,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
-import { FiscalPeriod } from '../../interfaces/accounting.interface';
 import { ButtonComponent, ModalComponent } from '../../../../../../shared/components/index';
 
 /** C1 (Parte C) — mínimo de caracteres del motivo (el backend exige lo mismo). */
 export const REOPEN_REASON_MIN_LENGTH = 20;
+
+/**
+ * C1 (Parte C, r1 H17) — roles de SISTEMA que ven «Reabrir» además del dueño.
+ * Comparación exacta, igual que `RequestContextService.isOwnerOrAdmin` del
+ * backend: un rol personalizado «Admin» no pasa y `ORG_ADMIN` es un app_type.
+ */
+const REOPEN_ALLOWED_ROLES: readonly string[] = ['owner', 'admin'];
+
+/**
+ * C1 (Parte C) — single frontend rule for «Reabrir», shared by the store and
+ * organization «Meses contables» pages and Operación fiscal › Cierre.
+ */
+export function canReopenFiscalPeriods(
+  isOwner: boolean,
+  roles: readonly unknown[] | null | undefined,
+): boolean {
+  if (isOwner) return true;
+  return (roles ?? []).some((role) => REOPEN_ALLOWED_ROLES.includes(String(role)));
+}
+
+/** C1 (H12) — texto visible de un año cerrado (S1, paso 8). */
+export const YEAR_LOCKED_TEXT = 'Año cerrado — no se puede reabrir (C. Comercio art. 57)';
+
+/** Años (por fecha de inicio, UTC) de los meses que pertenecen a un año cerrado. */
+export function lockedYearsOf(
+  periods: readonly { year_locked?: boolean; start_date?: string }[],
+): number[] {
+  const years = new Set<number>();
+  for (const period of periods) {
+    if (period.year_locked !== true || !period.start_date) continue;
+    const year = new Date(period.start_date).getUTCFullYear();
+    if (!Number.isNaN(year)) years.add(year);
+  }
+  return [...years].sort((a, b) => a - b);
+}
 
 /** C1 (Parte C) — «Reabrir»: pide un motivo de al menos 20 caracteres. */
 @Component({
@@ -16,7 +59,7 @@ export const REOPEN_REASON_MIN_LENGTH = 20;
     <app-modal
       [isOpen]="isOpen()"
       (isOpenChange)="isOpen.set($event)"
-      [title]="'Reabrir mes' + (period() ? ' · ' + period()!.name : '')"
+      [title]="'Reabrir mes' + (period()?.name ? ' · ' + period()!.name : '')"
       size="md"
     >
       <div class="p-4 space-y-3">
@@ -24,7 +67,7 @@ export const REOPEN_REASON_MIN_LENGTH = 20;
           Indica por qué reabres este mes. El motivo queda en el historial de Operación fiscal.
         </p>
         <textarea
-          class="w-full rounded-md border border-border bg-[var(--color-surface)] text-text-primary px-3 py-2 text-sm"
+          class="w-full rounded-xl border border-border bg-surface text-text-primary px-3 py-2 text-sm"
           rows="4"
           aria-label="Motivo de la reapertura"
           data-testid="reopen-reason"
@@ -44,7 +87,7 @@ export const REOPEN_REASON_MIN_LENGTH = 20;
       </div>
       <div slot="footer">
         <div
-          class="flex items-center justify-end gap-3 p-3 bg-[var(--color-surface-secondary)] rounded-b-xl border-t border-border"
+          class="flex items-center justify-end gap-3 p-3 bg-surface-secondary rounded-b-xl border-t border-border"
         >
           <app-button variant="outline" (clicked)="isOpen.set(false)">Cancelar</app-button>
           <app-button
@@ -62,7 +105,8 @@ export const REOPEN_REASON_MIN_LENGTH = 20;
 })
 export class ReopenPeriodModalComponent {
   readonly isOpen = model<boolean>(false);
-  readonly period = input<FiscalPeriod | null>(null);
+  /** Store `FiscalPeriod` or organization row: only the name is shown. */
+  readonly period = input<{ name?: string | null } | null>(null);
   readonly loading = input(false);
   readonly errorMessage = input<string | null>(null);
 
@@ -72,6 +116,16 @@ export class ReopenPeriodModalComponent {
   readonly reason = signal('');
   readonly trimmedLength = computed(() => this.reason().trim().length);
   readonly isValid = computed(() => this.trimmedLength() >= REOPEN_REASON_MIN_LENGTH);
+
+  constructor() {
+    // H11: the modal instance is persistent; every opening (or a new month)
+    // starts with an empty reason so it never lands on the wrong month.
+    effect(() => {
+      if (!this.isOpen()) return;
+      this.period();
+      untracked(() => this.reset());
+    });
+  }
 
   confirm(): void {
     if (!this.isValid() || this.loading()) return;

@@ -65,6 +65,7 @@ import { FiscalOperationsService } from './services/fiscal-operations.service';
 import { FiscalOperationsHeaderActionsService } from './services/fiscal-operations-header-actions.service';
 import { FiscalDashboardComponent } from './components/fiscal-dashboard.component';
 import { FiscalRulesTabComponent } from './components/fiscal-rules-tab.component';
+import { canReopenFiscalPeriods } from '../store/accounting/components/fiscal-periods/reopen-period-modal.component';
 
 type FiscalTab =
   | 'dashboard'
@@ -305,7 +306,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                   @if (isExogenousObligation(focused)) {
                     @if (fiscalScope !== 'platform') {
                       <a
-                        class="inline-flex items-center rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-white"
+                        class="inline-flex items-center rounded-xl bg-primary px-3 py-1.5 text-xs font-semibold text-on-primary"
                         data-testid="exogenous-link"
                         [routerLink]="exogenousRoute"
                         [queryParams]="exogenousQueryParams(focused)"
@@ -564,6 +565,15 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                     >
                       {{ statusLabel(session.status) }}
                     </app-badge>
+                    @if (isYearLocked(session)) {
+                      <app-badge
+                        variant="neutral"
+                        size="sm"
+                        data-testid="year-locked-badge"
+                      >
+                        Año cerrado
+                      </app-badge>
+                    }
                   </div>
                   <p class="mt-1 text-sm text-text-secondary">
                     {{ entityLabel(session) }}
@@ -920,7 +930,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
           registrado en el historial.
         </p>
         @if (reopenError(); as msg) {
-          <p class="text-sm text-danger" data-testid="reopen-error">{{ msg }}</p>
+          <p class="text-sm text-error" data-testid="reopen-error">{{ msg }}</p>
         }
       </div>
       <div slot="footer" class="flex justify-end gap-2">
@@ -1973,20 +1983,40 @@ export class FiscalOperationsComponent {
   canReopen(): boolean {
     return (
       this.fiscalScope === 'platform' ||
-      this.authFacade.isOwner() ||
-      this.authFacade.hasAnyRole(['owner', 'admin', 'ORG_ADMIN'])
+      canReopenFiscalPeriods(this.authFacade.isOwner(), this.authFacade.userRoles())
     );
   }
 
-  /** Un cierre anual cerrado es irreversible (C. Comercio art. 57). */
+  /**
+   * Years with a closed annual session, keyed by accounting entity + year (same
+   * rule as the backend lock, which answers 409 FISCAL_PERIOD_YEAR_LOCKED).
+   */
+  private readonly lockedYears = computed(
+    () =>
+      new Set(
+        this.closeSessions()
+          .filter((s) => s.close_type === 'annual' && s.status === 'closed')
+          .map((s) => this.yearLockKey(s)),
+      ),
+  );
+
+  private yearLockKey(session: FiscalCloseSession): string {
+    return `${session.accounting_entity?.id ?? ''}:${session.period_year}`;
+  }
+
+  /**
+   * A closed year is irreversible (C. Comercio art. 57): neither the annual
+   * session nor the monthly sessions of that year can be reopened.
+   */
   isYearLocked(session: FiscalCloseSession): boolean {
-    return session.close_type === 'annual' && session.status === 'closed';
+    if (session.close_type === 'annual' && session.status === 'closed') return true;
+    return this.lockedYears().has(this.yearLockKey(session));
   }
 
   /** Enlace «Ir a arreglar» de un control no verde; sin enlaces /admin en plataforma. */
   checkFixRoute(check: FiscalCloseCheck): string | null {
     if (this.fiscalScope === 'platform') return null;
-    if (['passed', 'overridden', 'skipped'].includes(check.status)) return null;
+    if (['passed', 'manually_overridden', 'not_applicable'].includes(check.status)) return null;
     return fiscalChecklistRoute(check.fix_link_hint, {
       scope: this.fiscalScope === 'organization' ? 'organization' : 'store',
     });

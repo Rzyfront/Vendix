@@ -1,4 +1,12 @@
-import { Component, DestroyRef, inject, computed, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  TemplateRef,
+  computed,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
@@ -18,10 +26,18 @@ import { closeFiscalPeriod, loadFiscalPeriods } from '../../state/actions/accoun
 import { FiscalPeriodCreateComponent } from './fiscal-period-create/fiscal-period-create.component';
 import { ClosePreflightModalComponent } from './close-preflight-modal.component';
 import { CloseYearGuideModalComponent } from './close-year-guide-modal.component';
-import { ReopenPeriodModalComponent } from './reopen-period-modal.component';
 import {
+  ReopenPeriodModalComponent,
+  YEAR_LOCKED_TEXT,
+  canReopenFiscalPeriods,
+  lockedYearsOf,
+} from './reopen-period-modal.component';
+import {
+  AlertBannerComponent,
+  BadgeComponent,
   ButtonComponent,
   CardComponent,
+  IconComponent,
   StatsComponent,
   ResponsiveDataViewComponent,
   OptionsDropdownComponent,
@@ -52,6 +68,9 @@ interface PeriodStats {
     CloseYearGuideModalComponent,
     ReopenPeriodModalComponent,
     ButtonComponent,
+    AlertBannerComponent,
+    BadgeComponent,
+    IconComponent,
     RouterLink,
   ],
   template: `
@@ -110,12 +129,12 @@ interface PeriodStats {
               class="text-[13px] font-bold text-gray-600 tracking-wide
                        md:text-lg md:font-semibold md:text-text-primary"
             >
-              Periodos Fiscales ({{ periods().length }})
+              Meses contables ({{ periods().length }})
             </h2>
             <div class="flex items-center gap-2 w-full md:w-auto">
               <a
                 routerLink="/admin/fiscal/close"
-                class="text-sm text-[var(--color-primary)] underline"
+                class="text-sm text-primary underline"
                 data-testid="close-checklist-link"
               >
                 Ver checklist de cierre en Operación fiscal
@@ -124,7 +143,7 @@ interface PeriodStats {
                 Cómo cerrar el año 2026
               </app-button>
               <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+                class="shadow-2xs md:shadow-none rounded-md"
                 [actions]="dropdown_actions"
                 (actionClick)="onActionClick($event)"
               ></app-options-dropdown>
@@ -134,9 +153,19 @@ interface PeriodStats {
 
         <!-- Data Content -->
         <div class="relative p-2 md:p-4">
+          @if (locked_years().length) {
+            <app-alert-banner
+              class="mb-3 block"
+              variant="info"
+              icon="lock"
+              data-testid="year-locked-notice"
+            >
+              {{ yearLockedText }}: {{ locked_years().join(', ') }}
+            </app-alert-banner>
+          }
           <app-responsive-data-view
             [data]="periods() || []"
-            [columns]="columns"
+            [columns]="columns()"
             [cardConfig]="card_config"
             [actions]="table_actions"
             [loading]="loading()"
@@ -145,6 +174,18 @@ interface PeriodStats {
           ></app-responsive-data-view>
         </div>
       </app-card>
+
+      <!-- C1 (H12): closed-year badge in the «Año» column -->
+      <ng-template #yearLockedTpl let-item>
+        @if (item?.year_locked) {
+          <span [attr.title]="yearLockedText" data-testid="year-locked-badge">
+            <app-badge variant="neutral" size="sm">
+              <app-icon name="lock" [size]="12" class="mr-1" />
+              Año cerrado
+            </app-badge>
+          </span>
+        }
+      </ng-template>
 
       <!-- Close pre-check -->
       <vendix-close-preflight-modal
@@ -210,11 +251,9 @@ export class FiscalPeriodsComponent {
   private auth = inject(AuthFacade);
 
   /** C1 (Parte C) — solo owner/admin ven «Reabrir» (el backend lo exige igual). */
-  readonly can_reopen = computed(() => {
-    if (this.auth.isOwner()) return true;
-    const allowed = ['owner', 'admin', 'org_admin'];
-    return (this.auth.userRoles() ?? []).some((r) => allowed.includes(String(r).toLowerCase()));
-  });
+  readonly can_reopen = computed(() =>
+    canReopenFiscalPeriods(this.auth.isOwner(), this.auth.userRoles()),
+  );
   readonly closing_period = signal<FiscalPeriod | null>(null);
   readonly preflight_result = signal<ClosePreflightResult | null>(null);
   readonly preflight_loading = signal(false);
@@ -229,7 +268,14 @@ export class FiscalPeriodsComponent {
     },
   ];
 
-  columns: TableColumn[] = [
+  /** C1 (H12) — un año cerrado es irreversible (C. Comercio art. 57). */
+  readonly yearLockedText = YEAR_LOCKED_TEXT;
+  private readonly yearLockedTpl = viewChild<TemplateRef<unknown>>('yearLockedTpl');
+
+  /** Años cerrados presentes en el listado (para el aviso del art. 57). */
+  readonly locked_years = computed(() => lockedYearsOf(this.periods()));
+
+  readonly columns = computed<TableColumn[]>(() => [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
     {
       key: 'start_date',
@@ -264,9 +310,10 @@ export class FiscalPeriodsComponent {
       label: 'Año',
       align: 'center',
       priority: 2,
+      template: this.yearLockedTpl(),
       transform: (val: any) => (val ? 'Año cerrado' : ''),
     },
-  ];
+  ]);
 
   table_actions: TableAction[] = [
     {
@@ -362,6 +409,7 @@ export class FiscalPeriodsComponent {
   }
 
   onReopen(period: FiscalPeriod): void {
+    if (this.isYearLocked(period)) return;
     this.reopening_period.set(period);
     this.reopen_error.set(null);
     this.is_reopen_open.set(true);

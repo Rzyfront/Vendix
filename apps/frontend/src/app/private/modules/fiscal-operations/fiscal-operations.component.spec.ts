@@ -62,6 +62,7 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
           useValue: {
             isOwner: () => !!auth.owner,
             hasAnyRole: (roles: string[]) => (auth.roles ?? []).some((r) => roles.includes(r)),
+            userRoles: () => auth.roles ?? [],
           },
         },
         {
@@ -507,11 +508,12 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
   async function renderClose(
     scope: 'store' | 'organization' | 'platform',
     auth: { owner?: boolean; roles?: string[] },
-    session: Record<string, unknown> = {},
+    session: Record<string, unknown> | Record<string, unknown>[] = {},
   ): Promise<HTMLElement> {
     setup(scope, 'close', auth);
+    const sessions = Array.isArray(session) ? session : [session];
     service.listCloseSessions.and.returnValue(
-      of({ success: true, data: [closeSession(session)] }) as never,
+      of({ success: true, data: sessions.map((s) => closeSession(s)) }) as never,
     );
     fixture.componentInstance['loadCloseSessions']();
     fixture.detectChanges();
@@ -552,6 +554,60 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     expect(host.querySelector('[data-testid="year-locked"]')?.textContent).toContain(
       'Año cerrado: no se puede reabrir (C. Comercio art. 57)',
     );
+  });
+
+  it('Cierre: controles aprobados a mano o que no aplican no traen «Ir a arreglar»', async () => {
+    const host = await renderClose('store', { owner: true }, {
+      checks: [
+        { id: 1, check_key: 'dian_invoices', status: 'manually_overridden', severity: 'error', title: 'Facturas', blocking: true, fix_link_hint: 'dian_invoices' },
+        { id: 2, check_key: 'payables', status: 'not_applicable', severity: 'warning', title: 'Cuentas por pagar', blocking: false, fix_link_hint: 'payables' },
+        { id: 3, check_key: 'journal_entries', status: 'passed', severity: 'error', title: 'Asientos', blocking: true, fix_link_hint: 'journal_entries' },
+        { id: 4, check_key: 'receivables', status: 'warning', severity: 'warning', title: 'Cartera', blocking: false, fix_link_hint: 'receivables' },
+      ],
+    });
+    const links = host.querySelectorAll('[data-testid="check-fix-link"]');
+    expect(links.length).toBe(1);
+    expect(links[0].getAttribute('href')).toBe('/admin/cartera/receivables');
+  });
+
+  it('Cierre en organización: nóminas va a /admin/payroll/nominas y sin pantalla no hay enlace', async () => {
+    const host = await renderClose('organization', { owner: true }, {
+      checks: [
+        { id: 1, check_key: 'payroll_runs', status: 'failed', severity: 'error', title: 'Nóminas', blocking: true, fix_link_hint: 'payroll_runs' },
+        { id: 2, check_key: 'bank_reconciliations', status: 'failed', severity: 'warning', title: 'Conciliaciones', blocking: false, fix_link_hint: 'bank_reconciliations' },
+      ],
+    });
+    const links = host.querySelectorAll('[data-testid="check-fix-link"]');
+    expect(links.length).toBe(1);
+    expect(links[0].getAttribute('href')).toBe('/admin/payroll/nominas');
+  });
+
+  it('Año cerrado: sus meses tampoco ofrecen «Reabrir» y muestran la insignia', async () => {
+    const entity = { id: 3, legal_name: 'Tienda SAS' };
+    const host = await renderClose('store', { owner: true }, [
+      { id: 10, close_type: 'annual', period_month: null, accounting_entity: entity },
+      { id: 11, close_type: 'monthly', period_month: 10, accounting_entity: entity },
+    ]);
+    expect(host.querySelector('[data-testid="reopen-close"]')).toBeNull();
+    expect(host.querySelectorAll('[data-testid="year-locked"]').length).toBe(2);
+    expect(host.querySelectorAll('[data-testid="year-locked-badge"]').length).toBe(2);
+    expect(host.querySelector('[data-testid="year-locked-badge"]')?.textContent).toContain(
+      'Año cerrado',
+    );
+    fixture.componentInstance.openReopenModal(
+      closeSession({ id: 11, accounting_entity: entity }) as never,
+    );
+    expect(fixture.componentInstance.reopenModalOpen()).toBeFalse();
+  });
+
+  it('Año cerrado de otra entidad u otro año no bloquea el mes', async () => {
+    const host = await renderClose('store', { owner: true }, [
+      { id: 10, close_type: 'annual', period_year: 2025, period_month: null, accounting_entity: { id: 3 } },
+      { id: 11, close_type: 'monthly', period_year: 2026, accounting_entity: { id: 3 } },
+      { id: 12, close_type: 'annual', period_year: 2026, status: 'in_progress', period_month: null, accounting_entity: { id: 3 } },
+    ]);
+    expect(host.querySelectorAll('[data-testid="reopen-close"]').length).toBe(2);
+    expect(host.querySelectorAll('[data-testid="year-locked"]').length).toBe(1);
   });
 
   it('Reabrir: motivo corto muestra el error y no llama al servidor', async () => {

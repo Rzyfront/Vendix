@@ -37,7 +37,8 @@ describe('fiscalChecklistRoute', () => {
   });
 
   // C1 (Parte C): cada `fix_link_hint` del cierre del mes lleva a su pantalla real.
-  const closeHints: Record<string, string> = {
+  // Tienda: store_admin.routes.ts + store/{invoicing,payroll,accounting,cartera}.
+  const storeCloseHints: Record<string, string> = {
     dian_invoices: '/admin/invoicing/invoices',
     support_documents: '/admin/invoicing/support-documents',
     payroll_runs: '/admin/payroll/runs',
@@ -50,9 +51,29 @@ describe('fiscalChecklistRoute', () => {
     payables: '/admin/cartera/payables',
     fiscal_periods: '/admin/accounting/fiscal-periods',
   };
-  Object.entries(closeHints).forEach(([hint, route]) => {
-    it(`fix_link_hint «${hint}» va a ${route} en tienda y organización`, () => {
+  Object.entries(storeCloseHints).forEach(([hint, route]) => {
+    it(`tienda: fix_link_hint «${hint}» va a ${route}`, () => {
       expect(fiscalChecklistRoute(hint, { scope: 'store' })).toBe(route);
+    });
+  });
+
+  // Organización: org_admin.routes.ts + organization/{invoicing,payroll,accounting,cartera}.
+  // null = la organización no tiene esa pantalla, no se pinta «Ir a arreglar».
+  const orgCloseHints: Record<string, string | null> = {
+    dian_invoices: '/admin/invoicing/invoices',
+    support_documents: '/admin/invoicing/support-documents',
+    payroll_runs: '/admin/payroll/nominas',
+    bank_reconciliations: null,
+    inventory_valuation: null,
+    tax_declarations: '/admin/fiscal/declarations',
+    journal_entries: '/admin/accounting/journal-entries',
+    trial_balance: '/admin/accounting/reports',
+    receivables: '/admin/cartera/receivables',
+    payables: '/admin/cartera/payables',
+    fiscal_periods: '/admin/accounting/fiscal-periods',
+  };
+  Object.entries(orgCloseHints).forEach(([hint, route]) => {
+    it(`organización: fix_link_hint «${hint}» va a ${route ?? 'ningún enlace'}`, () => {
       expect(fiscalChecklistRoute(hint, { scope: 'organization' })).toBe(route);
     });
   });
