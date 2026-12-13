@@ -21,10 +21,10 @@
 -- Misma lista que ACCOUNTANT_PERMISSIONS en `permissions-roles.seed.ts`; la fija
 -- `src/domains/auth/accountant-role.spec.ts`.
 --
--- DATA IMPACT: roles +1 (accountant, global) ; role_permissions +53
+-- DATA IMPACT: roles +1 (accountant, global) ; role_permissions +54
 -- solo INSERT idempotente; no toca otros roles
 --   Tables affected: roles (+1 fila de sistema, organization_id NULL),
---     role_permissions (+53 filas del rol accountant).
+--     role_permissions (+54 filas del rol accountant).
 --   Destructive operations: none. Sin UPDATE, DELETE ni DDL.
 --   FK/cascade risk: none.
 --   Locks: tablas pequeñas; lock_timeout acotado.
@@ -53,6 +53,7 @@ FROM (VALUES
   ('accountant', 'store:accounting:journal_entries:read'),
   ('accountant', 'store:accounting:bank_reconciliation:read'),
   ('accountant', 'store:accounting:budgets:read'),
+  ('accountant', 'store:accounting:consolidation:read'),
   ('accountant', 'store:accounting:fixed_assets:read'),
   ('accountant', 'store:accounting:reports:read'),
   ('accountant', 'store:reports:read'),

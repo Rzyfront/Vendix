@@ -164,6 +164,9 @@ export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
   'store:accounting:journal_entries:read',
   'store:accounting:bank_reconciliation:read',
   'store:accounting:budgets:read',
+  // Estados consolidados (solo lectura; la exportación sube un XLSX a S3,
+  // que es su trabajo según las reglas de Luna del 13-dic).
+  'store:accounting:consolidation:read',
   'store:accounting:fixed_assets:read',
   'store:accounting:reports:read',
   // Reportes

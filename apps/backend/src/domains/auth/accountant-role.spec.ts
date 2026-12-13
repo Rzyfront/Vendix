@@ -27,6 +27,7 @@ const EXPECTED: string[] = [
   'store:accounting:journal_entries:read',
   'store:accounting:bank_reconciliation:read',
   'store:accounting:budgets:read',
+  'store:accounting:consolidation:read',
   'store:accounting:fixed_assets:read',
   'store:accounting:reports:read',
   'store:reports:read',
@@ -298,7 +299,7 @@ const EMPLOYEE_SNAPSHOT: string[] = [
 
 const MIGRATION = resolve(
   __dirname,
-  '../../../prisma/migrations/20270314090000_accountant_role/migration.sql',
+  '../../../prisma/migrations/20270316090000_accountant_role/migration.sql',
 );
 
 const FORBIDDEN_PREFIXES = [
@@ -309,6 +310,10 @@ const FORBIDDEN_PREFIXES = [
   'reseller:plans:',
   'store:payments:',
   'store:payroll:',
+  'payroll:',
+  'users:',
+  'roles:',
+  'payments:',
   'organization:',
   'superadmin:',
 ];
