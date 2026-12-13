@@ -1895,6 +1895,18 @@ export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[]
     reason: 'Hay listener, pero nadie emite el evento.',
     listener_event: 'appointment.checked_in',
   },
+  {
+    type: 'import_needs_review',
+    reason: 'El importador universal aún no emite este aviso: sus emisores llegan con u2-07 (fin del análisis) y u4-05 (permiso o saldo de IA).',
+  },
+  {
+    type: 'import_completed',
+    reason: 'El importador universal aún no emite este aviso: su emisor llega con u2-07 (fin de la carga).',
+  },
+  {
+    type: 'import_undo_expiring',
+    reason: 'El importador universal aún no emite este aviso: su emisor llega con u3-13 (aviso D-1 del deshacer).',
+  },
 ];
 
 const FLOWS_BY_KEY = new Map<string, NotificationFlowDefinition>();

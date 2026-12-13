@@ -39,7 +39,7 @@ export interface ImportSourceRow {
   sha256: string;
   file_name: string;
   size_bytes: bigint | number;
-  detected_type: string | null;
+  format_class: string | null;
   deleted_at: Date | null;
 }
 
@@ -88,7 +88,7 @@ export const toImportSourceView = (row: ImportSourceRow): ImportSourceView => ({
   source_id: row.sha256,
   file_name: row.file_name,
   size_bytes: Number(row.size_bytes),
-  format: toFormat(row.detected_type),
+  format: toFormat(row.format_class),
   sha256: row.sha256,
   deleted: row.deleted_at != null,
 });

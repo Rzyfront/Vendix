@@ -13,6 +13,7 @@ model users {
   platform_crm_links_unlinked    platform_crm_links[] @relation("platform_crm_links_unlinked_by")
   bulk_upload_logs             bulk_upload_logs[]
   import_runs                  import_runs[]
+  import_reverts               import_reverts[]
   workflow_definitions_created workflow_definitions[] @relation("workflow_definitions_created_by")
   workflow_instance_comments   workflow_instance_comments[]
   workflow_public_links        workflow_public_links[]
@@ -2827,43 +2828,100 @@ model bulk_upload_logs {
   @@map("bulk_upload_logs")
 }
 
-// ===== IMPORTADOR UNIVERSAL (ODD importador-universal T0.1, S12) =====
-// Todas llevan `store_id` y `organization_id` propios NOT NULL y están en
-// `store_scoped_models` de StorePrismaService. Los valores de `status`,
-// `origin`, `action` y `entity` son VARCHAR: su dominio vive en un solo lugar,
-// el contrato `domains/store/imports/contracts/imports-contract.ts`.
-// Ninguna FK es ON DELETE CASCADE: el rastro de auditoría (`import_run_items`)
-// nunca se borra con el run, y la limpieza de staging/archivos la hace un job.
-// Los hijos apuntan al run con la FK compuesta (run_id, store_id): una fila no
-// puede declarar una tienda distinta de la de su run.
+// ===== IMPORTADOR UNIVERSAL v2 (ODD importador-universal §4, u1-01) =====
+// Nueve tablas; todas llevan `store_id` y `organization_id` propios NOT NULL y
+// están en `store_scoped_models` de StorePrismaService. Los dominios de
+// `status`, `origin`, `action`, `kind`… son VARCHAR: la lista cerrada vive en
+// un solo lugar, `domains/store/imports/contracts/imports-contract.ts`.
+// Solo FKs ON DELETE RESTRICT (nunca CASCADE): el rastro (`import_run_items`,
+// `import_run_effects`) no se borra con el run; la limpieza la hacen los jobs.
+// Tenencia: cada hija apunta al run con (run_id, store_id) → import_runs(id,
+// store_id); entre hijas, (x_id, run_id) → padre(id, run_id), así ningún hijo
+// del run A cuelga de una tabla, ítem o deshacer del run B (§4.2 regla 2).
+// Migraciones: la F0 20270303090000_import_gateway_tables (publicada en develop,
+// no se edita) y la aditiva 20270315090000_import_gateway_tables_v2 que la lleva a
+// esta forma. Índices parciales que Prisma no expresa (viven solo en la v2):
+//   import_runs (undo_until) WHERE undo_until IS NOT NULL
+//   import_runs (ai_resets_at) WHERE status = 'needs_input'
+//   import_runs (split_group_id) WHERE split_group_id IS NOT NULL
+//   import_runs (status, heartbeat_at) WHERE status IN ('applying','reverting')
+//   UNIQUE import_run_items (run_id, entity, entity_id)
+//     WHERE action IN ('created','updated')  -- fusión de u2-05 (§4.2 regla 4)
 
 model import_runs {
-  id                  Int                   @id @default(autoincrement())
+  id                        Int                  @id @default(autoincrement())
   // Único id que sale del backend (URLs, SSE, S3, Vex): no enumerable.
-  public_id           String                @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  store_id            Int
-  organization_id     Int
-  user_id             Int
-  origin              String                @default("ui") @db.VarChar(8)
-  // { module, movement? } cuando el run se abre desde el botón de un módulo.
-  context             Json?
-  status              String                @default("uploaded") @db.VarChar(16)
-  // Revisión optimista del staging (sube con cada edición confirmada).
-  revision            Int                   @default(0)
-  stage_progress      Json                  @default("[]")
-  ai_usage            Json                  @default("{\"classifier_calls\": 0, \"llm_tokens\": 0, \"units_charged\": 0}")
-  expires_at          DateTime?             @db.Timestamptz(6)
-  created_at          DateTime              @default(now()) @db.Timestamptz(6)
-  updated_at          DateTime              @default(now()) @updatedAt @db.Timestamptz(6)
-  store               stores                @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  organization        organizations         @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  user                users                 @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  sources             import_sources[]
-  staging_rows        import_staging_rows[]
-  items               import_run_items[]
+  public_id                 String               @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  store_id                  Int
+  organization_id           Int
+  // «Importación #N»: correlativo por tienda. Se asigna al crear el run con
+  // pg_advisory_xact_lock(hashtext('import-run-number:' || store_id)) en una
+  // sentencia previa y luego max + 1, en la misma transacción
+  // (imports/runs/import-run-number.ts). UNIQUE (store_id, number) es la red.
+  number                    Int
+  user_id                   Int
+  // importer | vex (la «Vía» de §2.6).
+  origin                    String               @default("importer") @db.VarChar(8)
+  // { module, return?, scope: store | organization }.
+  context                   Json?
+  status                    String               @default("uploaded") @db.VarChar(20)
+  revision                  Int                  @default(0)
+  stage_progress            Json                 @default("[]")
+  lane                      String?              @db.VarChar(8)
+  row_count                 Int?
+  table_count               Int?
+  counters                  Json                 @default("{}")
+  needs_input_reason        String?              @db.VarChar(20)
+  // ImportAiConsent (§3.5). NULL = sin aceptación: el carril IA no se encola.
+  ai_consent                Json?
+  ai_estimate               Json?
+  ai_usage                  Json                 @default("{\"classifier_calls\": 0, \"llm_tokens\": 0, \"units_charged\": 0}")
+  ai_resets_at              DateTime?            @db.Timestamptz(6)
+  ai_pause_seq              Int                  @default(0) @db.SmallInt
+  ai_resume_job_id          String?              @db.VarChar(64)
+  apply_job_id              String?              @db.VarChar(64)
+  heartbeat_at              DateTime?            @db.Timestamptz(6)
+  expires_at                DateTime?            @db.Timestamptz(6)
+  confirmed_revision        Int?
+  confirmed_at              DateTime?            @db.Timestamptz(6)
+  confirmed_by              Int?
+  applied_at                DateTime?            @db.Timestamptz(6)
+  // Primera salida de `applying` a completed/partial; undo_until = completed_at + 7 días.
+  completed_at              DateTime?            @db.Timestamptz(6)
+  undo_until                DateTime?            @db.Timestamptz(6)
+  // user_closed | auto_closed | handed_off
+  close_reason              String?              @db.VarChar(12)
+  cancel_requested_at       DateTime?            @db.Timestamptz(6)
+  // ImportRunFailureCode (§3.5); solo con status = 'failed'.
+  failure_code              String?              @db.VarChar(32)
+  error_detail              Json?
+  // Run hijo de «Reintentar filas con error» (§13.5); misma tienda por FK compuesta.
+  parent_run_id             Int?
+  // «Dividir en 2» (§12.1).
+  split_group_id            String?              @db.Uuid
+  split_part                Int?                 @db.SmallInt
+  // { key, reserved } (§10.3).
+  vex_row_reservation       Json?
+  // Aviso D-1 `import_undo_expiring` ya enviado (u3-13): una sola vez.
+  undo_expiring_notified_at DateTime?            @db.Timestamptz(6)
+  created_at                DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at                DateTime             @default(now()) @updatedAt @db.Timestamptz(6)
+  store                     stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  organization              organizations        @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user                      users                @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  parent_run                import_runs?         @relation("import_runs_retry", fields: [parent_run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  retry_runs                import_runs[]        @relation("import_runs_retry")
+  sources                   import_sources[]
+  tables                    import_tables[]
+  decisions                 import_decisions[]
+  staging_rows              import_staging_rows[]
+  items                     import_run_items[]
+  effects                   import_run_effects[]
+  reverts                   import_reverts[]
 
-  // Destino de la FK compuesta de los hijos.
+  // Destino de la FK compuesta de las hijas.
   @@unique([id, store_id])
+  @@unique([store_id, number])
   @@index([store_id, created_at])
   @@index([store_id, status])
   @@index([expires_at])
@@ -2871,89 +2929,304 @@ model import_runs {
 }
 
 model import_sources {
-  id              Int         @id @default(autoincrement())
-  run_id          Int
-  store_id        Int
-  organization_id Int
-  s3_key          String      @db.VarChar(512)
-  sha256          String      @db.VarChar(64)
-  file_name       String      @db.VarChar(255)
-  size_bytes      BigInt
-  // Clase detectada por el extractor (sheet, csv, json, text, pdf, image…).
-  detected_type   String?     @db.VarChar(32)
-  // El objeto de S3 se borra (retención); la fila queda para auditoría.
-  deleted_at      DateTime?   @db.Timestamptz(6)
-  created_at      DateTime    @default(now()) @db.Timestamptz(6)
-  run             import_runs @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  id                      Int             @id @default(autoincrement())
+  run_id                  Int
+  store_id                Int
+  organization_id         Int
+  // Sin índice único: los hermanos de «Dividir» comparten clave (§4.6).
+  s3_key                  String?         @db.VarChar(512)
+  s3_version_id           String?         @db.VarChar(255)
+  sha256                  String          @db.VarChar(64)
+  // Huella normalizada comparable con bulk_upload_logs.file_hash (C4).
+  content_fingerprint     String?         @db.VarChar(64)
+  // Saneado y enmascarado por valor.
+  file_name               String          @db.VarChar(255)
+  size_bytes              BigInt
+  format_class            String?         @db.VarChar(16)
+  mime                    String?         @db.VarChar(127)
+  page_count              Int?
+  lane                    String?         @db.VarChar(8)
+  // pending_upload | stored | delete_pending | deleted | delete_failed (D5, §11.3).
+  storage_status          String          @default("pending_upload") @db.VarChar(16)
+  // load_finished | cancelled | expired | analysis_failed | max_age
+  delete_reason           String?         @db.VarChar(16)
+  delete_attempts         Int             @default(0)
+  deleted_at              DateTime?       @db.Timestamptz(6)
+  // vex_attachment:<id>
+  origin_ref              String?         @db.VarChar(64)
+  chat_attachment_kept    String?         @db.VarChar(8)
+  // Claves S3 del adjunto de Vex pendientes de borrar (§10.2).
+  chat_attachment_s3_keys Json?
+  row_count_estimate      Int?
+  pages_total             Int?
+  pages_done              Int?
+  page_modes              Json?
+  pages_pending           Int[]           @default([])
+  pages_failed_ai         Json?
+  // Por lote, sin valores; fuente del estimador (§7.2).
+  ai_batches              Json?
+  split_group_id          String?         @db.Uuid
+  created_at              DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at              DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
+  run                     import_runs     @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  tables                  import_tables[]
 
+  @@unique([id, run_id])
   @@index([run_id])
   @@index([store_id, sha256])
+  @@index([store_id, content_fingerprint])
+  @@index([storage_status, created_at])
+  // De la F0: barrido de ImportCleanupService (deleted_at null + created_at).
   @@index([deleted_at, created_at])
+  @@index([split_group_id])
   @@map("import_sources")
 }
 
-model import_staging_rows {
-  // BigInt: hasta 50.000 filas por run; la tabla es temporal pero la secuencia no se reinicia.
-  id              BigInt      @id @default(autoincrement())
+model import_tables {
+  id                 BigInt                @id @default(autoincrement())
+  run_id             Int
+  store_id           Int
+  organization_id    Int
+  source_id          Int
+  // Opaco: s<n> / p<n>.
+  table_key          String                @db.VarChar(64)
+  // «Hoja1», «pág. 3»; anonimizado en la purga (§4.4).
+  locator            String?               @db.VarChar(120)
+  target_key         String?               @db.VarChar(40)
+  movement           String?               @db.VarChar(32)
+  source_system      String?               @db.VarChar(32)
+  column_map         Json                  @default("[]")
+  decided_by         Json?
+  confidence         Decimal?              @db.Decimal(4, 3)
+  signature_hash     String?               @db.VarChar(64)
+  // pending | pending_ai | rereading | ready | applying | applied | failed |
+  // skipped | deferred | unsupported
+  status             String                @default("pending") @db.VarChar(16)
+  deferred_kind      String?               @db.VarChar(32)
+  unsupported_kind   String?               @db.VarChar(32)
+  is_manual          Boolean               @default(false)
+  // grid | raw
+  layout             String?               @db.VarChar(8)
+  layout_ops         Json?
+  // Con datos personales: se purga (§4.4).
+  document_header    Json?
+  classifier_payload Json?
+  // page | table (D9)
+  atomicity          String?               @db.VarChar(8)
+  row_count          Int                   @default(0)
+  apply_order        Int?
+  apply_cursor       Json?
+  created_at         DateTime              @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime              @default(now()) @updatedAt @db.Timestamptz(6)
+  run                import_runs           @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  source             import_sources        @relation(fields: [source_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+  decisions          import_decisions[]
+  staging_rows       import_staging_rows[]
+  items              import_run_items[]
+
+  @@unique([id, run_id])
+  // Análisis idempotente (§4.3): upsert por tabla detectada.
+  @@unique([run_id, source_id, table_key])
+  @@index([run_id, apply_order])
+  @@map("import_tables")
+}
+
+model import_decisions {
+  id              BigInt         @id @default(autoincrement())
   run_id          Int
   store_id        Int
   organization_id Int
-  table_id        String      @db.VarChar(64)
-  // Localizador de origen, p. ej. «Hoja1!14».
-  row_ref         String      @db.VarChar(120)
-  row_number      Int
-  data            Json        @default("{}")
-  action          String      @db.VarChar(8)
-  status          String      @db.VarChar(10)
-  // Registro existente detectado por las matchKeys del handler.
-  existing_id     Int?
-  errors          Json        @default("[]")
-  created_at      DateTime    @default(now()) @db.Timestamptz(6)
-  updated_at      DateTime    @default(now()) @updatedAt @db.Timestamptz(6)
-  run             import_runs @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  // NULL = decisión del run; MATCH SIMPLE deja pasar la FK compuesta.
+  table_id        BigInt?
+  kind            String         @db.VarChar(32)
+  // low | high
+  impact          String         @db.VarChar(8)
+  options         Json           @default("[]")
+  suggested       Json?
+  // rule | cache | classifier
+  suggested_by    String?        @db.VarChar(16)
+  chosen          Json?
+  // user | suggested
+  chosen_by       String?        @db.VarChar(16)
+  chosen_at       DateTime?      @db.Timestamptz(6)
+  // open | resolved | obsolete
+  status          String         @default("open") @db.VarChar(12)
+  created_at      DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
+  run             import_runs    @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  table           import_tables? @relation(fields: [table_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
 
-  @@index([run_id, table_id, row_number])
+  @@index([run_id, status])
+  @@index([table_id])
+  @@map("import_decisions")
+}
+
+model import_staging_rows {
+  id                    BigInt        @id @default(autoincrement())
+  run_id                Int
+  store_id              Int
+  organization_id       Int
+  table_id              BigInt
+  // Opaco (ImportRowRef, §3.5): <source_id>:<table_key>:<row_number> o p<n>:f<n>.
+  row_ref               String        @db.VarChar(120)
+  row_number            Int
+  // Opaco: el row_ref de la fila cabeza del grupo («Dividir» y deshacer por grupo).
+  group_key             String?       @db.VarChar(120)
+  data                  Json          @default("{}")
+  raw                   Json?
+  match_key             String?       @db.VarChar(200)
+  action                String        @db.VarChar(8)
+  status                String        @db.VarChar(10)
+  existing_id           Int?
+  errors                Json          @default("[]")
+  edited                Boolean       @default(false)
+  excluded              Boolean       @default(false)
+  row_version           Int           @default(0)
+  extraction_confidence Decimal?      @db.Decimal(4, 3)
+  created_at            DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime      @default(now()) @updatedAt @db.Timestamptz(6)
+  run                   import_runs   @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  table                 import_tables @relation(fields: [table_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+
+  // Análisis idempotente (§4.3): ON CONFLICT (table_id, row_number) DO NOTHING.
+  @@unique([table_id, row_number])
   @@index([run_id, table_id, status])
+  @@index([run_id, table_id, match_key])
+  @@index([run_id, group_key])
   @@map("import_staging_rows")
 }
 
 model import_run_items {
-  // BigInt: una fila por registro afectado y se conserva como rastro de auditoría.
-  id              BigInt      @id @default(autoincrement())
+  // BigInt: una fila por registro afectado; se conserva como rastro.
+  id              BigInt               @id @default(autoincrement())
   run_id          Int
   store_id        Int
   organization_id Int
-  entity          String      @db.VarChar(40)
-  entity_id       Int
-  // created | updated | stock_moved | posted | provisioned
-  action          String      @db.VarChar(16)
-  // Solo `updated`: campos cambiados antes de la importación. Se anula al vencer la ventana de deshacer.
+  table_id        BigInt
+  row_ref         String?              @db.VarChar(120)
+  entity          String               @db.VarChar(40)
+  // NULL solo mientras se escribe un asiento histórico en la misma transacción (§6.1).
+  entity_id       Int?
+  // created | updated | stock_set | posted | provisioned | price_set | linked
+  action          String               @db.VarChar(16)
+  movement        String?              @db.VarChar(32)
+  group_key       String?              @db.VarChar(120)
+  // exact | best_effort
+  undo_mode       String               @default("exact") @db.VarChar(12)
+  // normalized_row, before, after, after_hash y receipt → NULL en undo_until.
+  normalized_row  Json?
   before          Json?
-  after_hash      String?     @db.VarChar(64)
-  // Solo `provisioned` (empleados): recibo de aprovisionamiento. Se anula al vencer la ventana.
+  after           Json?
+  after_hash      String?              @db.VarChar(64)
   receipt         Json?
-  reverted_at     DateTime?   @db.Timestamptz(6)
-  created_at      DateTime    @default(now()) @db.Timestamptz(6)
-  run             import_runs @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  applied_at      DateTime             @default(now()) @db.Timestamptz(6)
+  // pending | reverted | blocked | failed | not_applicable
+  revert_status   String               @default("pending") @db.VarChar(16)
+  revert_reason   String?              @db.VarChar(40)
+  revert_message  String?              @db.VarChar(120)
+  revert_ref      Json?
+  revert_id       Int?
+  reverted_at     DateTime?            @db.Timestamptz(6)
+  created_at      DateTime             @default(now()) @db.Timestamptz(6)
+  run             import_runs          @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  table           import_tables        @relation(fields: [table_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+  revert          import_reverts?      @relation(fields: [revert_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+  effects         import_run_effects[]
 
+  @@unique([id, run_id])
+  // Un ítem por (entidad, acción) en el run. Para created/updated rige además
+  // el único parcial (run_id, entity, entity_id) de la migración: la fusión.
+  @@unique([run_id, entity, entity_id, action])
   @@index([run_id])
   @@index([store_id, entity, entity_id])
+  @@index([run_id, table_id])
+  @@index([run_id, revert_status])
   @@map("import_run_items")
 }
 
-// Caché de TIENDA de la cascada (nivel C, §2.3): hash de la firma de
-// encabezados normalizada → decisión confirmada. Nunca se lee desde otra tienda.
+// Sin FK a tablas de negocio, a propósito (§4.2 regla 5): la integridad se
+// comprueba al deshacer.
+model import_run_effects {
+  id                    BigInt           @id @default(autoincrement())
+  run_id                Int
+  store_id              Int
+  organization_id       Int
+  item_id               BigInt
+  // EffectKind (§3.5)
+  kind                  String           @db.VarChar(32)
+  ref_table             String           @db.VarChar(40)
+  ref_id                Int?
+  product_id            Int?
+  variant_id            Int?
+  location_id           Int?
+  qty                   Decimal?         @db.Decimal
+  amount                Decimal?         @db.Decimal
+  // Solo cost_price_change.
+  value_before          Decimal?         @db.Decimal
+  value_after           Decimal?         @db.Decimal
+  // EffectRefStatus: posted | pending | none | skipped_by_decision | emit_pending
+  ref_status            String?          @db.VarChar(20)
+  compensated_by_ref_id Int?
+  created_at            DateTime         @default(now()) @db.Timestamptz(6)
+  run                   import_runs      @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  item                  import_run_items @relation(fields: [item_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([run_id, kind])
+  @@index([store_id, ref_table, ref_id])
+  @@index([item_id])
+  @@map("import_run_effects")
+}
+
+model import_reverts {
+  id              Int                @id @default(autoincrement())
+  public_id       String             @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  run_id          Int
+  store_id        Int
+  organization_id Int
+  user_id         Int
+  // all | modules | items
+  scope           String             @db.VarChar(12)
+  scope_detail    Json?
+  // previewing | queued | running | completed | partial | failed
+  status          String             @default("previewing") @db.VarChar(12)
+  counts          Json               @default("{}")
+  // { last_item_id, items_done }
+  cursor          Json?
+  attempts        Int                @default(0)
+  started_at      DateTime?          @db.Timestamptz(6)
+  finished_at     DateTime?          @db.Timestamptz(6)
+  created_at      DateTime           @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime           @default(now()) @updatedAt @db.Timestamptz(6)
+  run             import_runs        @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  user            users              @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  items           import_run_items[]
+
+  @@unique([id, run_id])
+  @@index([run_id, status])
+  @@map("import_reverts")
+}
+
+// Caché de TIENDA de la cascada (nivel C, §4.6): solo HMAC por tienda de los
+// encabezados enmascarados y el mapa header_key → field; nunca índices de
+// columna, encabezados ni valores. Nunca se lee desde otra tienda.
 model import_mapping_cache {
   id              Int      @id @default(autoincrement())
   store_id        Int
   organization_id Int
+  // HMAC del conjunto ordenado de header_key + clase de formato: solo para
+  // encontrar candidatos por (store_id, signature_hash).
   signature_hash  String   @db.VarChar(64)
+  header_keys     Json     @default("[]")
+  // { target_key, movement, fields: { [header_key]: field } }
   decision        Json
+  hits            Int      @default(0)
+  last_used_at    DateTime @default(now()) @db.Timestamptz(6)
   created_at      DateTime @default(now()) @db.Timestamptz(6)
   updated_at      DateTime @default(now()) @updatedAt @db.Timestamptz(6)
   store           stores   @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([store_id, signature_hash])
+  @@index([last_used_at])
   @@map("import_mapping_cache")
 }
 
@@ -5749,6 +6022,12 @@ enum notification_type_enum {
   /// QUI-1196 — nueva comanda enviada a cocina o producción (`kitchen.fired`).
   /// Su flujo nace apagado en todas las tiendas.
   kitchen_ticket_fired
+  /// Importador universal (u1-01, §4.2 regla 7). Solo a quien inició el run:
+  /// run listo para revisar o que pide permiso de IA (u2-07, u4-05), carga
+  /// terminada (u2-07) y aviso D-1 del deshacer (u3-13).
+  import_needs_review
+  import_completed
+  import_undo_expiring
 }
 
 model notifications {
