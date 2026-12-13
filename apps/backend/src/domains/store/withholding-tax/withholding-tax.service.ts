@@ -37,6 +37,7 @@ import {
 } from '../accounting/shared/entity-account-code';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from 'src/common/services/data/default-account-mappings.data';
 import { loadPlanAccounts } from '../accounting/account-mappings/account-mapping-plan';
+import { RETEFUENTE_PRACTICED_KEY } from '../accounting/account-mappings/account-mapping-resolver';
 import {
   findEquivalentAccount,
   matchSystemAccount,
@@ -174,6 +175,11 @@ export class WithholdingTaxService {
         applies_to as keyof typeof RETEFUENTE_ACCOUNT_BY_APPLIES_TO
       ];
     if (!default_code) return { code: null };
+    // The merchant's own retefuente mapping in Mapeos governs the concept:
+    // writing the system auxiliary on it would silently override that choice.
+    if (await this.hasMerchantRetefuenteMapping(organization_id)) {
+      return { code: null };
+    }
     // r2 H3: missing, inactive or grouping is just another mismatch: the
     // equivalent search and the notice run the same way as for a foreign
     // meaning (never a silent empty account).
@@ -183,6 +189,33 @@ export class WithholdingTaxService {
       default_code,
       rule,
     );
+  }
+
+  /**
+   * True when the merchant picked the account of the practiced retefuente in
+   * Mapeos (origin 'user') in the scope the posting engine reads: the row of
+   * the current store, or the organization row when the fiscal scope is
+   * ORGANIZATION.
+   */
+  private async hasMerchantRetefuenteMapping(
+    organization_id: number,
+  ): Promise<boolean> {
+    const scope = await this.fiscalScope.getFiscalScope(organization_id);
+    const store_id =
+      scope === 'ORGANIZATION'
+        ? null
+        : (RequestContextService.getContext()?.store_id ?? null);
+    const row = await this.prisma.withoutScope().accounting_account_mappings.findFirst({
+      where: {
+        organization_id,
+        store_id,
+        mapping_key: RETEFUENTE_PRACTICED_KEY,
+        is_active: true,
+        origin: 'user',
+      },
+      select: { id: true },
+    });
+    return !!row;
   }
 
   /**

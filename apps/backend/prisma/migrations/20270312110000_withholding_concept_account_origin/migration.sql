@@ -8,7 +8,7 @@
 --                         column is added by
 --                         20270311090000_withholding_concepts_retefuente_auxiliaries,
 --                         which marks 'system' only the concepts it fills
---                         under its name guard, r9 H1) and a CHECK
+--                         under its name guard) and a CHECK
 --                         constraint. No row change.
 --   accounting_entries / accounting_entry_lines / withholding_calculations:
 --   NOT touched (posted history stays exactly as it is).

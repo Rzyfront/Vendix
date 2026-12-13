@@ -222,6 +222,23 @@ describe('migrations pinned to the meaning catalog', () => {
     expect(origin).toMatch(/withholding_concepts_account_origin_check/);
   });
 
+  /**
+   * Como comercio que apuntó la retención en la fuente a mi 236540 en Mapeos,
+   * quiero que la migración no le escriba a mis conceptos la auxiliar del
+   * sistema, para que mis retenciones sigan en mi cuenta.
+   */
+  it('0311 no toca los conceptos cuyo alcance tiene un mapeo de retefuente elegido por el comercio', () => {
+    const fill = withoutComments(read('20270311090000_withholding_concepts_retefuente_auxiliaries'));
+    const guard = fill.slice(fill.indexOf('AND NOT EXISTS (\n      SELECT 1\n      FROM accounting_account_mappings m'));
+    expect(guard).toMatch(/m\.mapping_key = 'withholding\.practiced\.retefuente_payable'/);
+    expect(guard).toMatch(/m\.is_active = TRUE/);
+    expect(guard).toMatch(/m\.origin = 'user'/);
+    // Scope the engine reads: organization rows, or the row of the concept's store.
+    expect(guard).toMatch(/fiscal_scope::text = 'ORGANIZATION' THEN m\.store_id IS NULL/);
+    expect(guard).toMatch(/ce\.store_id IS NOT NULL THEN m\.store_id = ce\.store_id/);
+    expect(fill.indexOf(guard)).toBeLessThan(fill.indexOf('UPDATE withholding_concepts'));
+  });
+
   it('S15: the migration creates the catalog suspense account under 2895 Diversos', () => {
     const sql = read('20270312090000_account_mapping_origin');
     expect(sql).toContain(`'${SUSPENSE_ACCOUNT.code}', '${SUSPENSE_ACCOUNT.name}'`);

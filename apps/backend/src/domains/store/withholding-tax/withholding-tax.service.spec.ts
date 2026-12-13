@@ -255,6 +255,7 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
   const calcFindMany = jest.fn();
   const update = jest.fn();
   const conceptFindFirst = jest.fn();
+  const mappingFindFirst = jest.fn();
   const candidatesQueue: any[][] = [];
 
   const mock_prisma: any = {
@@ -264,6 +265,7 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       update,
     },
     uvt_values: { findFirst: jest.fn().mockResolvedValue(null) },
+    accounting_account_mappings: { findFirst: mappingFindFirst },
     withholding_calculations: { aggregate, findMany: calcFindMany },
     suppliers: {
       findFirst: jest.fn().mockResolvedValue({ name: 'Proveedor', tax_id: '9' }),
@@ -332,6 +334,8 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     calcFindMany.mockReset().mockResolvedValue([]);
     update.mockReset().mockResolvedValue({ id: 9 });
     conceptFindFirst.mockReset().mockResolvedValue({ id: 9 });
+    mappingFindFirst.mockReset().mockResolvedValue(null);
+    fiscalScope.getFiscalScope.mockReset().mockResolvedValue('STORE');
   });
 
   it('getStats totals only practiced withholdings (monthly and yearly)', async () => {
@@ -508,6 +512,47 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       await inContext(() =>
         service.createConcept({ code: 'RF-O1', name: 'O', rate: 10, applies_to: 'fees' } as any),
       );
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: '236515', account_origin: 'system' });
+    });
+
+    /**
+     * Como comercio que eligió su 236540 para la retefuente en Mapeos, quiero
+     * que un concepto nuevo sin cuenta no reciba la auxiliar del sistema, para
+     * que sus retenciones sigan en mi cuenta.
+     */
+    it('crear sin cuenta con un mapeo de retefuente elegido por el comercio no asigna la auxiliar del sistema', async () => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      mappingFindFirst.mockResolvedValueOnce({ id: 1 });
+      await inContext(() =>
+        service.createConcept({ code: 'RF-O3', name: 'O', rate: 10, applies_to: 'fees' } as any),
+      );
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: null, account_origin: 'user' });
+      // STORE scope: the row of the concept's own store (context store 2).
+      expect(mappingFindFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organization_id: 1,
+            store_id: 2,
+            mapping_key: 'withholding.practiced.retefuente_payable',
+            origin: 'user',
+            is_active: true,
+          }),
+        }),
+      );
+    });
+
+    it('con fiscal_scope ORGANIZATION el mapeo que cuenta es el de la organización (store_id null)', async () => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      mappingFindFirst.mockResolvedValueOnce(null);
+      fiscalScope.getFiscalScope.mockResolvedValueOnce('ORGANIZATION');
+      await inContext(() =>
+        service.createConcept({ code: 'RF-O4', name: 'O', rate: 10, applies_to: 'fees' } as any),
+      );
+      expect(mappingFindFirst.mock.calls[0][0].where.store_id).toBeNull();
       expect(create.mock.calls[0][0].data).toMatchObject({ account_code: '236515', account_origin: 'system' });
     });
 

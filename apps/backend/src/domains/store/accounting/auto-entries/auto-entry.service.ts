@@ -975,6 +975,23 @@ export class AutoEntryService {
           item.concept_id,
         );
         if (concept?.account_origin === 'system' && concept.system_code) {
+          // The merchant's own choice in Mapeos beats a number the system
+          // wrote on the concept: the line carries the mapping with origin
+          // 'user', so `postAutoEntry` uses that account, or the suspense
+          // account with a notice when it is no longer usable — never the
+          // system auxiliary in silence.
+          const mapped = await this.resolveAccountLine(
+            organization_id,
+            item.account_role,
+            desc,
+            side === 'debit' ? amount : 0,
+            side === 'credit' ? amount : 0,
+            store_id,
+          );
+          if (mapped?.mapping?.origin === 'user') {
+            out.push(mapped);
+            continue;
+          }
           out.push({
             account_code: concept.system_code,
             description: desc,

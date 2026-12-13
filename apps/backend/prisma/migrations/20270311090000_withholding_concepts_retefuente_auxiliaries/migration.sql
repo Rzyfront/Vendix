@@ -3,7 +3,7 @@
 -- =====================================================
 -- DATA IMPACT:
 -- Tables affected:
---   withholding_concepts  ADD COLUMN account_origin (default 'user', r9 H1)
+--   withholding_concepts  ADD COLUMN account_origin (default 'user')
 --                         and UPDATE account_code + account_origin of the
 --                         rows below (no INSERT, no DELETE).
 --   accounting_entries / accounting_entry_lines / withholding_calculations:
@@ -30,6 +30,16 @@
 --   from Decreto 2650 (236520 Comisiones, 236525 Servicios...) therefore keep
 --   the concept without account, so it still falls to the editable mapping
 --   withholding.practiced.retefuente_payable.
+-- Merchant mapping guard: a concept is NOT touched when the merchant chose
+--   their own account for withholding.practiced.retefuente_payable
+--   (accounting_account_mappings.origin = 'user', is_active) in the scope the
+--   engine reads for that concept: organization-wide rows (store_id IS NULL)
+--   when the organization's fiscal_scope is ORGANIZATION; the row of the
+--   concept's store when it is STORE (any row of the organization when the
+--   concept has no store to tell). Those concepts keep posting through the
+--   merchant's mapping exactly as before the migration; if that mapping
+--   later stops being usable the engine sends the line to the suspense
+--   account with a notice.
 -- Destructive operations: none.
 -- FK/cascade risk: none (account_code is a plain VARCHAR, no FK).
 -- Idempotency: only rows with account_code IS NULL are updated; a second run
@@ -76,6 +86,22 @@ WITH expected(applies_to, code, name) AS (
           OR a.accounting_entity_id = c.accounting_entity_id
           OR a.accounting_entity_id IS NULL
         )
+    )
+    -- The merchant's own retefuente mapping keeps governing the concept.
+    AND NOT EXISTS (
+      SELECT 1
+      FROM accounting_account_mappings m
+      JOIN organizations o ON o.id = c.organization_id
+      LEFT JOIN accounting_entities ce ON ce.id = c.accounting_entity_id
+      WHERE m.organization_id = c.organization_id
+        AND m.mapping_key = 'withholding.practiced.retefuente_payable'
+        AND m.is_active = TRUE
+        AND m.origin = 'user'
+        AND CASE
+          WHEN o.fiscal_scope::text = 'ORGANIZATION' THEN m.store_id IS NULL
+          WHEN ce.store_id IS NOT NULL THEN m.store_id = ce.store_id
+          ELSE TRUE
+        END
     )
     -- No account with that code in the same scope means something else.
     AND NOT EXISTS (

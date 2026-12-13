@@ -373,6 +373,8 @@ describe('AutoEntryService.onWithholdingApplied · cuenta del concepto puesta po
     account_origin: 'system' | 'user',
     /** r9 H2: legacy concept without entity and the names of its code per chart. */
     shared?: { names: string[] },
+    /** What the effective retefuente mapping row of the merchant says. */
+    mapping?: { code: string; origin: 'system' | 'user' },
   ) => {
     const chart_of_accounts = {
       findFirst: jest.fn(async ({ where }: any) => ({ id: 1, code: where.code })),
@@ -388,13 +390,15 @@ describe('AutoEntryService.onWithholdingApplied · cuenta del concepto puesta po
       })),
     };
     const db = { chart_of_accounts, withholding_concepts };
+    const resolveForPosting = jest.fn(async (_o: number, key: string) => {
+      if (mapping) return { account_code: mapping.code, source: 'store', origin: mapping.origin };
+      const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
+      return code ? { account_code: code, source: 'default', origin: 'system' } : null;
+    });
     const service = new AutoEntryService(
       { ...db, withoutScope: () => db } as any,
       {
-        resolveForPosting: jest.fn(async (_o: number, key: string) => {
-          const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
-          return code ? { account_code: code, source: 'default', origin: 'system' } : null;
-        }),
+        resolveForPosting,
       } as any,
       { resolveAccountingEntityForFiscal: jest.fn() } as any,
       {
@@ -406,7 +410,7 @@ describe('AutoEntryService.onWithholdingApplied · cuenta del concepto puesta po
     jest.spyOn(service as any, 'entryAccountingEntityId').mockResolvedValue(10);
     jest.spyOn(service as any, 'isPostableForEntry').mockResolvedValue(true);
     const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
-    return { service, create, recordSkip: (service as any).entry_failure_service.recordSkip as jest.Mock, chart_of_accounts };
+    return { service, create, resolveForPosting, recordSkip: (service as any).entry_failure_service.recordSkip as jest.Mock, chart_of_accounts };
   };
   const event = {
     organization_id: 1,
@@ -443,6 +447,41 @@ describe('AutoEntryService.onWithholdingApplied · cuenta del concepto puesta po
       account_code: '236520',
       mapping: { key: 'withholding.practiced.retefuente_payable', origin: 'system' },
     });
+  });
+
+  /**
+   * Como contador que apuntó la retefuente a su 236540 en Mapeos, quiero que
+   * un concepto sembrado al que el sistema le puso la 236520 siga
+   * contabilizando en MI 236540, y que si esa cuenta deja de servir el
+   * asiento vaya a Partidas por Clasificar con aviso, nunca a otra cuenta.
+   */
+  it('concepto con cuenta del sistema y mapeo elegido por el comercio: gana el mapeo de la tienda', async () => {
+    const { service, create, resolveForPosting } = build('system', undefined, { code: '236540', origin: 'user' });
+    await service.onWithholdingApplied(event);
+    expect(credit(create)).toMatchObject({
+      account_code: '236540',
+      credit_amount: 40000,
+      mapping: { key: 'withholding.practiced.retefuente_payable', origin: 'user' },
+    });
+    expect(resolveForPosting).toHaveBeenCalledWith(1, 'withholding.practiced.retefuente_payable', 2);
+  });
+
+  it('un mapeo elegido que ya no sirve (agrupación) se juzga por la misma decisión y va a la transitoria', () => {
+    const decision = decideMappingAccount({
+      mapping_key: 'withholding.practiced.retefuente_payable',
+      code: '2365',
+      origin: 'user',
+      account: {
+        code: '2365',
+        name: 'Retención en la fuente',
+        account_type: 'liability',
+        nature: 'credit',
+        is_active: true,
+        accepts_entries: false,
+      },
+    });
+    expect(decision.status).toBe('meaning_mismatch');
+    expect(decision.account).toBeNull();
   });
 
   it('en un plan 2650 la decisión del motor no usa «Comisiones»: usa la equivalente de Servicios', () => {
