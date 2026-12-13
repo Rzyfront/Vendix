@@ -810,6 +810,10 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         // R8 (DT-86): entry to the fiscal wizard, also once areas are active.
+        // C6 (Parte C): sale del menú cuando la configuración está completa
+        // (`hiddenWhenFiscalSetupComplete`); sigue abriendo por URL y desde
+        // Operación fiscal › Configuración fiscal. No es el ocultado por
+        // «hay un área activa» que quitaron #1624/#1612.
         // Same key and permission as the wizard route
         // (MODULE_ROUTE_ALIASES.settings, fiscalManagementGuard); hidden from
         // whoever cannot manage fiscal setup (DT-20).
@@ -819,6 +823,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'settings',
         requiredFiscalScope: 'STORE',
         fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/fiscal'),
+        hiddenWhenFiscalSetupComplete: true,
       },
     ],
   },

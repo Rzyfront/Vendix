@@ -63,6 +63,7 @@ import {
   isFiscalStageReady,
   isFiscalStageSetupUrl,
   canManageFiscal,
+  isFiscalSetupComplete,
   resolveFiscalScope,
   type FiscalArea,
   type FiscalSetupRequirement,
@@ -758,6 +759,9 @@ export class MenuFilterService {
     activeFiscalAreas: FiscalArea[],
     fiscalScope: OrganizationFiscalScope = this.authFacade.fiscalScope(),
   ): boolean {
+    // C6 (Parte C): «configuración completa» oculta el ítem también en el panel
+    // de tienda con scope propio (isStoreFiscalOpen), síncrono con el estado cargado.
+    if (item.hiddenWhenFiscalSetupComplete && isFiscalSetupComplete(this.authFacade.fiscalStatus())) return false;
     if (this.isStoreFiscalOpen(item, fiscalScope)) return true;
     if (this.isFiscalSetupDone(item, activeFiscalAreas)) return false;
     if (!this.matchesFiscalStage(item, activeFiscalAreas)) return false;
@@ -1368,6 +1372,15 @@ export class MenuFilterService {
 
     // ─── 2. Fiscal area activation ───────────────────────────────────
     if (!this.matchesFiscalArea(menuItem, this.authFacade.activeFiscalAreas())) {
+      if (menuItem.hiddenWhenFiscalSetupComplete && isFiscalSetupComplete(this.authFacade.fiscalStatus())) {
+        return {
+          visible: false,
+          blockedBy: 'fiscal_area',
+          detail:
+            'La configuración fiscal ya está completa, así que el asistente se abre desde Operación fiscal (Configuración fiscal).',
+          fixPath: '/admin/fiscal',
+        };
+      }
       if (menuItem.hiddenWhenFiscalAreaActive === 'any') {
         return {
           visible: false,

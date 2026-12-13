@@ -112,15 +112,15 @@ const ALL_ACTIVE = (): FiscalStatusBlock =>
   });
 
 /** Fiscal states every case runs through (plan and wizard state never hide). */
-const FISCAL_STATES: ReadonlyArray<{ name: string; block: () => FiscalStatusBlock | null }> = [
+const FISCAL_STATES: ReadonlyArray<{ name: string; block: () => FiscalStatusBlock | null; complete?: boolean }> = [
   { name: 'sin fiscal_status', block: () => null },
   { name: 'todo INACTIVE (Oria)', block: () => fiscalStatus({}) },
   {
     name: 'wizard a medias',
     block: () => fiscalStatus({ invoicing: { state: 'WIP', completed: ['area_selection', 'legal_data'] } }),
   },
-  { name: 'solo facturación activa', block: () => fiscalStatus({ invoicing: { state: 'ACTIVE' } }) },
-  { name: 'todo activo (Pollo Árabe)', block: ALL_ACTIVE },
+  { name: 'solo facturación activa', block: () => fiscalStatus({ invoicing: { state: 'ACTIVE' } }), complete: true },
+  { name: 'todo activo (Pollo Árabe)', block: ALL_ACTIVE, complete: true },
 ];
 
 type Organization = { operating_scope: string; fiscal_scope: string };
@@ -306,6 +306,9 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       const wizard = finanzasItem('Asistente fiscal');
       expect(wizard.route).toBe('/admin/fiscal/wizard');
       expect(wizard.icon).toBe('list-checks');
+      // C6 (Parte C): sale del menú con la configuración completa; la ruta no cambia.
+      expect(wizard.hiddenWhenFiscalSetupComplete).toBe(true);
+      expect(wizard.hiddenWhenFiscalAreaActive).toBeUndefined();
     });
 
     it('F3 (S1): ningún ítem de Finanzas se esconde por área o etapa fiscal', () => {
@@ -327,7 +330,9 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       it(`dueño, ${state.name}: todos los módulos de Finanzas y «Asistente fiscal», sin candados`, async () => {
         setFiscal(state.block());
         const children = await finanzas();
-        expect(children.map((child) => child.label)).toEqual(FINANZAS_ORDER);
+        // C6 (Parte C): con la configuración completa «Asistente fiscal» sale del menú.
+        const expected = state.complete ? FINANZAS_ORDER.filter((label) => label !== 'Asistente fiscal') : FINANZAS_ORDER;
+        expect(children.map((child) => child.label)).toEqual(expected);
         expect(children.some((child) => child._locked)).toBe(false);
       });
     }
@@ -374,10 +379,10 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(await childLabels()).toEqual(FINANZAS_ORDER);
     });
 
-    it('Pollo Árabe (todo activo): los mismos módulos de hoy más «Asistente fiscal»', async () => {
+    it('C6: Pollo Árabe (todo activo, configuración completa): los mismos módulos y sin «Asistente fiscal»', async () => {
       setFiscal(ALL_ACTIVE());
       const labels = await childLabels();
-      expect(labels.filter((label) => label !== 'Asistente fiscal')).toEqual([
+      expect(labels).toEqual([
         'Gastos',
         'Impuestos de venta',
         'Operación fiscal',
@@ -386,7 +391,12 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         'Cartera',
         'Nómina',
       ]);
-      expect(labels).toContain('Asistente fiscal');
+      expect(labels).not.toContain('Asistente fiscal');
+    });
+
+    it('C6: una sola área activa con otra en WIP, o con señal pendiente, mantiene «Asistente fiscal»', async () => {
+      setFiscal(fiscalStatus({ invoicing: { state: 'ACTIVE', completed: DONE }, accounting: { state: 'WIP' } }));
+      expect(await childLabels()).toContain('Asistente fiscal');
     });
 
     it('panel_ui sigue mandando: un rol con solo expenses ve Finanzas > Gastos', async () => {
@@ -455,7 +465,12 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         expect(await childLabels()).withContext(state.name).not.toContain('Asistente fiscal');
         permissions$.next(['store:settings:fiscal_status:write']);
         setFiscal(state.block());
-        expect(await childLabels()).withContext(state.name).toContain('Asistente fiscal');
+        // C6: con la configuración completa el ítem sale del menú aun con el permiso.
+        if (state.complete) {
+          expect(await childLabels()).withContext(state.name).not.toContain('Asistente fiscal');
+        } else {
+          expect(await childLabels()).withContext(state.name).toContain('Asistente fiscal');
+        }
       }
     });
 
@@ -463,7 +478,8 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       owner = false;
       for (const role of ['super_admin', 'STORE_OWNER', 'ORG_OWNER']) {
         roles = [role];
-        setFiscal(ALL_ACTIVE());
+        // C6: el rol de confianza lo ve mientras la configuración no esté completa.
+        setFiscal(fiscalStatus({ invoicing: { state: 'ACTIVE' }, accounting: { state: 'WIP' } }));
         expect(await childLabels()).withContext(role).toContain('Asistente fiscal');
       }
     });
@@ -657,7 +673,9 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         setFiscal(state.block());
         for (const label of FINANZAS_ORDER) {
           const verdict = service.diagnose(finanzasItem(label));
-          expect(verdict.visible).withContext(`${state.name} ${label}`).toBe(true);
+          // C6: «Asistente fiscal» sale con la configuración completa.
+          const hiddenByC6 = label === 'Asistente fiscal' && state.complete === true;
+          expect(verdict.visible).withContext(`${state.name} ${label}`).toBe(!hiddenByC6);
           expect(verdict.detail).withContext(`${state.name} ${label}`).not.toContain('aparece cuando');
         }
       }

@@ -100,6 +100,7 @@ describe('MenuFilterService.diagnose', () => {
     fiscalScope: ReturnType<typeof signal<string>>;
     operatingScope: ReturnType<typeof signal<string>>;
     activeFiscalAreas: ReturnType<typeof signal<string[]>>;
+    fiscalStatus: ReturnType<typeof signal<any>>;
     storeSettings: ReturnType<typeof signal<any>>;
     userIndustries: ReturnType<typeof signal<string[]>>;
     userStoreType: ReturnType<typeof signal<string | null>>;
@@ -126,6 +127,7 @@ describe('MenuFilterService.diagnose', () => {
       fiscalScope: signal('STORE'),
       operatingScope: signal('STORE'),
       activeFiscalAreas: signal<string[]>([]),
+      fiscalStatus: signal<any>(null),
       storeSettings: signal<any>(null),
       userIndustries: signal<string[]>(['retail']),
       userStoreType: signal<string | null>('physical'),
@@ -240,6 +242,29 @@ describe('MenuFilterService.diagnose', () => {
     const result = service.diagnoseModule('inventory_pop');
     expect(result.visible).toBe(false);
     expect(result.blockedBy).toBe('user_panel_ui');
+  });
+
+  it('C6: hiddenWhenFiscalSetupComplete hides the item only when the fiscal setup is complete (synchronous, no extra load)', () => {
+    const wizard = item({ label: 'Asistente fiscal', route: '/admin/fiscal/wizard', hiddenWhenFiscalSetupComplete: true });
+    const area = (state: string) => ({ state, detector_signals: {}, wizard: { completed_steps: [] } });
+    const block = (invoicing: string, accounting: string, payroll: string) => ({
+      invoicing: area(invoicing), accounting: area(accounting), payroll: area(payroll),
+    });
+
+    authFacade.fiscalStatus.set(null);
+    expect(service.diagnose(wizard).visible).toBe(true);
+
+    authFacade.fiscalStatus.set(block('ACTIVE', 'WIP', 'INACTIVE'));
+    expect(service.diagnose(wizard).visible).toBe(true);
+
+    authFacade.fiscalStatus.set(block('ACTIVE', 'LOCKED', 'INACTIVE'));
+    const hidden = service.diagnose(wizard);
+    expect(hidden.visible).toBe(false);
+    expect(hidden.blockedBy).toBe('fiscal_area');
+    expect(hidden.fixPath).toBe('/admin/fiscal');
+
+    // Sin la bandera, el mismo estado no oculta nada.
+    expect(service.diagnose(item({ label: 'Asistente fiscal', route: '/admin/fiscal/wizard' })).visible).toBe(true);
   });
 });
 
@@ -372,6 +397,7 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
   let authFacade: {
     fiscalScope: ReturnType<typeof signal<string>>;
     operatingScope: ReturnType<typeof signal<string>>;
+    fiscalStatus: ReturnType<typeof signal<any>>;
     activeFiscalAreas: ReturnType<typeof signal<string[]>>;
     storeSettings: ReturnType<typeof signal<any>>;
     userIndustries: ReturnType<typeof signal<string[]>>;
@@ -396,6 +422,7 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
     authFacade = {
       fiscalScope: signal('STORE'),
       operatingScope: signal('STORE'),
+      fiscalStatus: signal<any>(null),
       activeFiscalAreas: signal<string[]>([]),
       storeSettings: signal<any>(null),
       userIndustries: signal<string[]>(['retail']),

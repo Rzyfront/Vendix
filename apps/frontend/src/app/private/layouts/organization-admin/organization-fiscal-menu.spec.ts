@@ -402,15 +402,24 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
     ]);
   });
 
-  it('F6-R1/F6-R2: el owner ve los 7 en cualquier estado del asistente, en ORGANIZATION y en STORE', async () => {
+  it('F6-R1/F6-R2 + C6: el owner ve los 7 en cualquier estado del asistente (con la configuración completa, sin «Asistente fiscal»), en ORGANIZATION y en STORE', async () => {
     for (const scope of ['ORGANIZATION', 'STORE'] as const) {
       for (const state of STATES) {
         setOrg(scope, state.block());
+        // El harness solo siembra el fiscal_status de la organización; en scope STORE el selector lee el de la tienda (vacío aquí).
+        const expected = scope === 'ORGANIZATION' && (state.name === 'todo activo' || state.name === 'solo facturación activa') ? F6_LABELS.filter((label) => label !== 'Asistente fiscal') : F6_LABELS;
         expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN))
           .withContext(`${scope} · ${state.name}`)
-          .toEqual(F6_LABELS);
+          .toEqual(expected);
       }
     }
+  });
+
+  it('C6: «Asistente fiscal» lleva hiddenWhenFiscalSetupComplete y sigue en /admin/fiscal/wizard', () => {
+    const wizard = ORG_FISCAL_MENU_CHILDREN.find((item) => item.label === 'Asistente fiscal');
+    expect(wizard?.route).toBe('/admin/fiscal/wizard');
+    expect(wizard?.hiddenWhenFiscalSetupComplete).toBe(true);
+    expect(wizard?.hiddenWhenFiscalAreaActive).toBeUndefined();
   });
 
   it('F6-R3: «Asistente fiscal» solo para quien gestiona lo fiscal (owner, rol de confianza o permiso exacto)', async () => {
