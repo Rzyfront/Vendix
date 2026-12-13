@@ -689,7 +689,7 @@ describe('InventoryAdjustmentsService — u0-06 characterization', () => {
       );
     });
 
-    it('batch errors: unknown batch is INV_ADJ_001, other product/location is INV_VALIDATE_001, below used is 400', async () => {
+    it('batch errors: unknown batch is INV_ADJ_001, other product/location is INV_VALIDATE_001, a negative target is 400 «below used», target 0 is accepted', async () => {
       tx.inventory_batches.findUnique.mockResolvedValueOnce(null);
       await expect(
         service.createAdjustmentInTransaction(tx, dto({ batch_id: 40 })),
@@ -722,6 +722,27 @@ describe('InventoryAdjustmentsService — u0-06 characterization', () => {
       ).rejects.toMatchObject({
         response: expect.objectContaining({ error_code: 'INV_VALIDATE_001' }),
       });
+
+      // new quantity = quantity_used + quantity_after, so only a negative
+      // target reaches the «below used» branch.
+      tx.inventory_batches.findUnique.mockResolvedValueOnce({
+        id: 40,
+        product_id: 1,
+        location_id: 2,
+        quantity: 20,
+        quantity_used: 15,
+      });
+      await expect(
+        service.createAdjustmentInTransaction(
+          tx,
+          dto({ batch_id: 40, quantity_after: -1 }),
+        ),
+      ).rejects.toMatchObject({
+        status: 400,
+        message: 'Cannot reduce batch quantity below used amount',
+      });
+      expect(tx.inventory_batches.update).not.toHaveBeenCalled();
+      expect(tx.inventory_adjustments.create).not.toHaveBeenCalled();
 
       tx.inventory_batches.findUnique.mockResolvedValueOnce({
         id: 40,

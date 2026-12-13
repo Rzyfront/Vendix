@@ -271,11 +271,13 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
         document_type: 'CC',
         document_number: '1001',
         hire_date: '2024-01-15',
-        contract_type: expect.any(String),
+        // Pinned legacy quirk: 'fijo' is not a key of CONTRACT_TYPE_MAP, so it
+        // silently falls back to 'indefinite' (no warning).
+        contract_type: 'indefinite',
         base_salary: 1500000,
         position: 'Cajera',
         department: undefined,
-        payment_frequency: expect.any(String),
+        payment_frequency: 'biweekly',
         bank_name: undefined,
         bank_account_number: undefined,
         bank_account_type: undefined,
@@ -319,6 +321,27 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
           arl_risk_level: 1,
         }),
       );
+    });
+
+    it('maps the contract and frequency labels case-insensitively; an unknown label falls back without a warning', async () => {
+      await upload([
+        row({ document_number: '1001', contract_type: ' Término Fijo ', payment_frequency: 'SEMANAL' }),
+        row({ document_number: '1002', contract_type: 'prestacion de servicios', payment_frequency: 'Mensual' }),
+        row({ document_number: '1003', contract_type: 'Aprendiz', payment_frequency: 'biweekly' }),
+        row({ document_number: '1004', contract_type: 'obra labor', payment_frequency: 'diario' }),
+      ]);
+      expect(
+        createOrAssociate.mock.calls.map(([dto]) => [
+          dto.document_number,
+          dto.contract_type,
+          dto.payment_frequency,
+        ]),
+      ).toEqual([
+        ['1001', 'fixed_term', 'weekly'],
+        ['1002', 'service', 'monthly'],
+        ['1003', 'apprentice', 'biweekly'],
+        ['1004', 'indefinite', 'monthly'],
+      ]);
     });
 
     it('counts updated and associated actions as successful with their own counters and messages', async () => {

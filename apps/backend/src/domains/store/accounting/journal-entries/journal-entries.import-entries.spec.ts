@@ -183,15 +183,18 @@ describe('JournalEntriesService.importEntries (u0-06 characterization)', () => {
   });
 
   describe('invalid entries (all or nothing, nothing written)', () => {
+    // Each rejection pins the message AND the error code (the handler rethrows
+    // VendixHttpException as is, so the code reaches Vex unchanged).
     const expectRejected = async (
       entries: any[],
       message: string,
       opts: Parameters<typeof build>[0] = {},
+      errorCode = 'ACC_VALIDATE_001',
     ) => {
       const { service, prisma } = build(opts);
       await expect(
         run(STORE_CTX, () => service.importEntries(entries)),
-      ).rejects.toMatchObject({ message });
+      ).rejects.toMatchObject({ message, errorCode });
       expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.tx.accounting_entries.create).not.toHaveBeenCalled();
       expect(prisma.tx.accounting_entry_lines.createMany).not.toHaveBeenCalled();
@@ -212,6 +215,8 @@ describe('JournalEntriesService.importEntries (u0-06 characterization)', () => {
       await expectRejected(
         [entry({ lines: [line(1, 100, 0), line(99, 0, 100)] })],
         'Asiento A-001: una de sus cuentas no existe en el plan de cuentas.',
+        {},
+        'ACC_FIND_001',
       );
     });
 
@@ -241,6 +246,7 @@ describe('JournalEntriesService.importEntries (u0-06 characterization)', () => {
         [entry()],
         'Asiento A-001: no existe el período contable de su fecha.',
         { period: null },
+        'ACC_FIND_003',
       );
     });
 
@@ -295,9 +301,14 @@ describe('JournalEntriesService.importEntries (u0-06 characterization)', () => {
       );
     });
 
-    it('has no per-entry balance ceiling (Q26: the «supera el máximo» error does not exist in this path)', async () => {
+    // importEntries has no amount ceiling of its own: the only limit is the
+    // column precision, Decimal(12, 2) (max 9,999,999,999.99), which the real
+    // database enforces on write and the mocked one cannot. This pins the
+    // largest amount the columns accept. Unrelated to Q26, which keeps the
+    // «El balance supera el máximo de un asiento» error of another path.
+    it('has no amount ceiling of its own: the largest Decimal(12,2) amount passes validation', async () => {
       const { service } = build();
-      const huge = 999999999999.99;
+      const huge = 9999999999.99;
       const result = await run(STORE_CTX, () =>
         service.importEntries([
           entry({ lines: [line(1, huge, 0), line(2, 0, huge)] }),

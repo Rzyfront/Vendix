@@ -3564,7 +3564,7 @@ describe('ProductsBulkService', () => {
       });
     });
 
-    it('duplicate: orphan variant row is skipped with VARIANT_PARENT_NOT_FOUND and counted in skipped', async () => {
+    it('orphan: a variant row without parent is skipped with VARIANT_PARENT_NOT_FOUND and counted in skipped', async () => {
       const orphan: any = base({ sku: 'V-1' });
       orphan[(service as any).ORPHAN_VARIANT_KEY] = true;
 

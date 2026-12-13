@@ -380,6 +380,36 @@ describe('u0-06 characterization — ProductsBulkImportHandler (Vex / bulk-impor
       );
     });
 
+    it('options.user (the authenticated request user) is forwarded as is instead of the session fallback', async () => {
+      productsBulk.uploadProducts.mockResolvedValue({
+        success: true,
+        total_processed: 1,
+        successful: 1,
+        failed: 0,
+        skipped: 0,
+        results: [
+          { product: { id: 9, name: 'Camisa' }, status: 'success', action: 'create', message: 'ok' },
+        ],
+      });
+      const requestUser = {
+        id: 77,
+        store_id: 10,
+        organization_id: 1,
+        roles: ['owner'],
+        permissions: ['store:products:create'],
+      };
+
+      await handler.applyPage(session, [prepared(2, 'Camisa')], opts({ user: requestUser }));
+
+      expect(productsBulk.uploadProducts).toHaveBeenCalledTimes(1);
+      expect(productsBulk.uploadProducts.mock.calls[0][1]).toBe(requestUser);
+      expect(productsBulk.uploadProducts).toHaveBeenCalledWith(
+        { products: [{ name: 'Camisa', sku: 'S-2', base_price: 10 }] },
+        requestUser,
+        { rowOffset: 0, initialLoad: false, allowVariantStock: true },
+      );
+    });
+
     it('update: service "update" action or a prepared "update" row maps to status "updated"', async () => {
       productsBulk.uploadProducts.mockResolvedValue({
         results: [

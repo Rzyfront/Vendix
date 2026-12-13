@@ -1,5 +1,5 @@
-// El servicio real arrastra mailparser/nodemailer (no instalados en el
-// worktree); para el contrato del handler basta con la clase mockeada.
+// The handler contract only needs the scanner as an injected double, so the
+// real class (and its heavy import chain) is replaced by an empty class.
 jest.mock('../../memberships/member-bulk-scanner.service', () => ({
   MemberBulkScannerService: class MemberBulkScannerService {},
 }));
@@ -7,8 +7,10 @@ jest.mock('../../memberships/member-bulk-scanner.service', () => ({
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 import { MembershipsBulkImportHandler } from './memberships-bulk-import.handler';
 
-// Las escrituras de este writer viven en MemberBulkScannerService.commitRoster
-// (el handler no toca prisma): se fija el payload exacto que le entrega.
+// The writes of this writer live in MemberBulkScannerService.commitRoster (the
+// handler never touches prisma): this spec pins the exact payload it hands over.
+// commitRoster itself is NOT characterized here; a unit that changes
+// member-bulk-scanner.service.ts must add its own no-regression spec.
 
 function analyzedMember(m: any, i: number, extra: Record<string, unknown> = {}) {
   return {
@@ -102,8 +104,8 @@ function prepared(row: number, data: Record<string, unknown>): any {
 }
 
 // u0-06 characterization (rule C2): pins the legacy behavior; do not edit from the unit that changes this writer.
-describe('MembershipsBulkImportHandler C2 — caso feliz', () => {
-  it('dryRun: arma el payload de analyzeRoster y la fila preparada exacta', async () => {
+describe('u0-06 characterization — MembershipsBulkImportHandler: happy path', () => {
+  it('dryRun: builds the analyzeRoster payload and the exact prepared row', async () => {
     const { handler, scanner } = buildHandler();
     const out = await handler.dryRun(
       ctx([
@@ -184,7 +186,7 @@ describe('MembershipsBulkImportHandler C2 — caso feliz', () => {
     ]);
   });
 
-  it('dryRun: plan inexistente se propone como nuevo (30 días, precio 0 si falta) con warning', async () => {
+  it('dryRun: an unknown plan is proposed as new (30 days, price 0 when missing) with a warning', async () => {
     const { handler } = buildHandler({
       plans: (scan) =>
         scan.detected_plans.map((_p: any, i: number) => ({ ref_index: i, status: 'new' })),
@@ -210,7 +212,7 @@ describe('MembershipsBulkImportHandler C2 — caso feliz', () => {
     ]);
   });
 
-  it('applyPage: entrega a commitRoster plans/members/sesión y devuelve created con id de membresía', async () => {
+  it('applyPage: hands plans/members/session to commitRoster and returns created with the membership id', async () => {
     const { handler, scanner } = buildHandler();
     const out = await handler.applyPage(
       SESSION,
@@ -233,8 +235,8 @@ describe('MembershipsBulkImportHandler C2 — caso feliz', () => {
 });
 
 // u0-06 characterization (rule C2): pins the legacy behavior; do not edit from the unit that changes this writer.
-describe('MembershipsBulkImportHandler C2 — fila inválida', () => {
-  it('dryRun: faltan columnas obligatorias emite MISSING_REQUIRED_COLUMNS en la fila 1', async () => {
+describe('u0-06 characterization — MembershipsBulkImportHandler: invalid row', () => {
+  it('dryRun: missing required columns emit MISSING_REQUIRED_COLUMNS at row 1', async () => {
     const { handler } = buildHandler();
     const c = ctx([{ full_name: 'X', plan_name: 'Mensual' }]);
     c.missing_required = [['first_name', 'full_name'], ['plan_name']];
@@ -247,14 +249,14 @@ describe('MembershipsBulkImportHandler C2 — fila inválida', () => {
     });
   });
 
-  it('dryRun: sin filas devuelve todo vacío y no llama al scanner', async () => {
+  it('dryRun: no rows returns everything empty and does not call the scanner', async () => {
     const { handler, scanner } = buildHandler();
     const out = await handler.dryRun(ctx([]));
     expect(out).toEqual({ rows: [], issues: [], duplicates: [], pending_decisions: [] });
     expect(scanner.analyzeRoster).not.toHaveBeenCalled();
   });
 
-  it('dryRun: errores y avisos del scanner pasan a MEMBER_INVALID/MEMBER_WARNING y la fila queda en error', async () => {
+  it('dryRun: scanner errors and warnings become MEMBER_INVALID/MEMBER_WARNING and the row is an error', async () => {
     const { handler } = buildHandler({
       memberExtra: (_m, i) =>
         i === 0
@@ -275,7 +277,7 @@ describe('MembershipsBulkImportHandler C2 — fila inválida', () => {
     expect(out.issues).toHaveLength(2);
   });
 
-  it('dryRun: fila sin plan emite PLAN_REQUIRED con el mensaje exacto y plan_ref_index indefinido', async () => {
+  it('dryRun: a row without plan emits PLAN_REQUIRED with the exact message and plan_ref_index undefined', async () => {
     const { handler } = buildHandler();
     const out = await handler.dryRun(ctx([{ full_name: 'Sin Plan' }]));
     expect(out.rows[0].action).toBe('error');
@@ -291,7 +293,7 @@ describe('MembershipsBulkImportHandler C2 — fila inválida', () => {
     ]);
   });
 
-  it('applyPage: item error del servicio -> failed MEMBER_COMMIT_FAILED con su mensaje (o el genérico)', async () => {
+  it('applyPage: a service item error -> failed MEMBER_COMMIT_FAILED with its message (or the generic one)', async () => {
     const { handler } = buildHandler({
       commit: (dto) => ({
         results: [
@@ -312,7 +314,7 @@ describe('MembershipsBulkImportHandler C2 — fila inválida', () => {
     ]);
   });
 
-  it('applyPage: fila sin resultado -> failed MEMBER_NO_RESULT', async () => {
+  it('applyPage: a row without result -> failed MEMBER_NO_RESULT', async () => {
     const { handler } = buildHandler({ commit: () => ({ results: [], plan_errors: [] }) });
     const out = await handler.applyPage(SESSION, [prepared(4, { first_name: 'Z' })], {} as any);
     expect(out).toEqual([
@@ -326,7 +328,7 @@ describe('MembershipsBulkImportHandler C2 — fila inválida', () => {
     ]);
   });
 
-  it('applyPage: plan_errors falla todas las filas con el detalle exacto', async () => {
+  it('applyPage: plan_errors fail every row with the exact detail', async () => {
     const { handler } = buildHandler({
       commit: () => ({
         results: [],
@@ -351,13 +353,13 @@ describe('MembershipsBulkImportHandler C2 — fila inválida', () => {
 });
 
 // u0-06 characterization (rule C2): pins the legacy behavior; do not edit from the unit that changes this writer.
-describe('MembershipsBulkImportHandler C2 — duplicados', () => {
+describe('u0-06 characterization — MembershipsBulkImportHandler: duplicates', () => {
   const dupRows = [
     { full_name: 'Uno', plan_name: 'Mensual', document_number: 'ABC' },
     { full_name: 'Dos', plan_name: 'Mensual', document_number: ' abc ' },
   ];
 
-  it('regla reject: AMBAS filas del grupo son DUPLICATE_MEMBER (error), tambien la primera, y se reporta el grupo', async () => {
+  it('rule reject: BOTH rows of the group are DUPLICATE_MEMBER (error), the first one too, and the group is reported', async () => {
     const { handler } = buildHandler();
     const out = await handler.dryRun(ctx(dupRows, 'reject'));
     expect(out.rows.map((r) => r.action)).toEqual(['error', 'error']);
@@ -377,7 +379,7 @@ describe('MembershipsBulkImportHandler C2 — duplicados', () => {
     );
   });
 
-  it('regla skip: la segunda fila queda skip con warning DUPLICATE_MEMBER_SKIPPED', async () => {
+  it('rule skip: the second row is skip with warning DUPLICATE_MEMBER_SKIPPED', async () => {
     const { handler } = buildHandler();
     const out = await handler.dryRun(ctx(dupRows, 'skip'));
     expect(out.rows.map((r) => r.action)).toEqual(['create', 'skip']);
@@ -392,13 +394,13 @@ describe('MembershipsBulkImportHandler C2 — duplicados', () => {
     ]);
   });
 
-  it('regla suffix se trata como skip (hoy no sufija documentos)', async () => {
+  it('rule suffix behaves as skip (documents are not suffixed today)', async () => {
     const { handler } = buildHandler();
     const out = await handler.dryRun(ctx(dupRows, 'suffix'));
     expect(out.rows.map((r) => r.action)).toEqual(['create', 'skip']);
   });
 
-  it('cliente ya existente: la fila es update con existing_customer_id/existing_id', async () => {
+  it('existing customer: the row is update with existing_customer_id/existing_id', async () => {
     const { handler } = buildHandler({
       memberExtra: () => ({ action: 'reuse', existing_customer_id: 77, plan_name: 'Mensual' }),
     });
@@ -410,7 +412,7 @@ describe('MembershipsBulkImportHandler C2 — duplicados', () => {
     expect(out.rows[0].data.existing_customer_id).toBe(77);
   });
 
-  it('applyPage: cliente existente -> updated con mensaje; skipped del servicio -> skipped con su error', async () => {
+  it('applyPage: existing customer -> updated with message; service skipped -> skipped with its error', async () => {
     const { handler } = buildHandler({
       commit: () => ({
         results: [

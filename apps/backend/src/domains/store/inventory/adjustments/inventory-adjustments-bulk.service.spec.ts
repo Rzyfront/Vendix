@@ -954,9 +954,12 @@ describe('InventoryAdjustmentsBulkService', () => {
         quantity_after: 2,
         description: 'Faltante',
       });
-      expect(items[1]).toMatchObject({
+      // The per-row «Precio Compra» (comma decimal) travels as unit_cost only
+      // on initial_load rows.
+      expect(items[1]).toEqual({
         product_id: 2,
         type: 'initial_load',
+        unit_cost: 12.5,
         quantity_after: 8,
         description: 'Ajuste masivo de inventario',
       });
@@ -984,8 +987,8 @@ describe('InventoryAdjustmentsBulkService', () => {
 
       expect(res.success).toBe(false);
       expect(res.total_processed).toBe(2);
-      // Pinned legacy quirk: the counters are computed after the outcomes,
-      // so a settled failure is counted as failed.
+      // The counters are computed after the settled outcomes, so a settled
+      // failure is counted as failed (not as successful).
       expect(res.failed).toBe(1);
       expect(res.successful).toBe(1);
       expect(res.results[1]).toMatchObject({

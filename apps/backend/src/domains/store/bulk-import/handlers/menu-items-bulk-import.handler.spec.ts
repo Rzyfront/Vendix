@@ -2,9 +2,9 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 import { MenuItemsBulkImportHandler } from './menu-items-bulk-import.handler';
 
-// Escrituras de este writer: menusService.create, menuSectionsService.createSection/addItem
-// y productsService.create (platos nuevos). Los colaterales (recetas, categorias,
-// estaciones) NO los crea este handler hoy: se fija que no se invocan.
+// Writes of this writer: menusService.create, menuSectionsService.createSection/addItem
+// and productsService.create (new dishes). Side records (recipes, categories,
+// stations) are NOT created by this handler today: the spec pins that they are not called.
 
 const ALL = ['store:menus:update', 'store:menus:create', 'store:products:create'];
 
@@ -86,8 +86,8 @@ function prepared(row: number, data: Record<string, unknown>): any {
 }
 
 // u0-06 characterization (rule C2): pins the legacy behavior; do not edit from the unit that changes this writer.
-describe('MenuItemsBulkImportHandler C2 — caso feliz', () => {
-  it('dryRun: plato existente por SKU o nombre -> fila create con data exacta y sin issues', async () => {
+describe('u0-06 characterization — MenuItemsBulkImportHandler: happy path', () => {
+  it('dryRun: an existing dish by SKU or name -> create row with the exact data and no issues', async () => {
     const { handler, prisma } = build({
       products: [product(), product({ id: 2, name: 'Sancocho', sku: null })],
     });
@@ -145,7 +145,7 @@ describe('MenuItemsBulkImportHandler C2 — caso feliz', () => {
     ]);
   });
 
-  it('dryRun: usa default_menu_name/default_section_name cuando la fila no los trae', async () => {
+  it('dryRun: uses default_menu_name/default_section_name when the row does not bring them', async () => {
     const { handler } = build({ products: [product()] });
     const out = await handler.dryRun(
       ctx([{ product_name: 'Bandeja Paisa' }], {
@@ -158,7 +158,7 @@ describe('MenuItemsBulkImportHandler C2 — caso feliz', () => {
     expect(out.rows[0].data).toMatchObject({ menu_name: 'Carta', section_name: 'Fuertes' });
   });
 
-  it('dryRun: create_missing_dishes con precio y permiso marca will_create_product', async () => {
+  it('dryRun: create_missing_dishes with price and permission sets will_create_product', async () => {
     const { handler } = build();
     const out = await handler.dryRun(
       ctx([{ menu_name: 'Carta', section_name: 'Postres', product_name: 'Flan', base_price: '8.500', cost_price: '3000' }], {
@@ -176,7 +176,7 @@ describe('MenuItemsBulkImportHandler C2 — caso feliz', () => {
     });
   });
 
-  it('applyPage: crea menu, seccion y vincula el plato; devuelve created con id y label', async () => {
+  it('applyPage: creates the menu and section and links the dish; returns created with id and label', async () => {
     const { handler, menusService, menuSectionsService, productsService, prisma } = build();
     const out = await inContext(() =>
       handler.applyPage({} as any, [prepared(1, { sort_order: 2 })], {} as any),
@@ -192,7 +192,7 @@ describe('MenuItemsBulkImportHandler C2 — caso feliz', () => {
     ]);
   });
 
-  it('applyPage: reutiliza menu y seccion existentes (no los crea) por nombre sin distinguir mayusculas', async () => {
+  it('applyPage: reuses the existing menu and section (does not create them) by case-insensitive name', async () => {
     const { handler, menusService, menuSectionsService } = build({
       menus: [{ id: 7, name: 'CARTA', sections: [{ id: 8, name: 'fuertes' }] }],
     });
@@ -202,7 +202,7 @@ describe('MenuItemsBulkImportHandler C2 — caso feliz', () => {
     expect(menuSectionsService.addItem).toHaveBeenCalledWith(7, 8, { product_id: 1, sort_order: undefined });
   });
 
-  it('applyPage: plato nuevo se crea una sola vez como prepared/sellable y se reutiliza en filas siguientes', async () => {
+  it('applyPage: a new dish is created once as prepared/sellable and reused by the following rows', async () => {
     const { handler, productsService, menuSectionsService } = build();
     const row = (n: number, section: string) =>
       prepared(n, {
@@ -236,8 +236,8 @@ describe('MenuItemsBulkImportHandler C2 — caso feliz', () => {
 });
 
 // u0-06 characterization (rule C2): pins the legacy behavior; do not edit from the unit that changes this writer.
-describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
-  it('dryRun: faltan columnas obligatorias emite MISSING_REQUIRED_COLUMNS en la fila 1', async () => {
+describe('u0-06 characterization — MenuItemsBulkImportHandler: invalid row', () => {
+  it('dryRun: missing required columns emit MISSING_REQUIRED_COLUMNS at row 1', async () => {
     const { handler } = build();
     const c = ctx([{ menu_name: 'Carta', section_name: 'S', product_name: 'X' }]);
     c.missing_required = [['product_name', 'sku']];
@@ -250,7 +250,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     });
   });
 
-  it('dryRun: fila vacia acumula MENU_NAME_REQUIRED, SECTION_NAME_REQUIRED y DISH_REQUIRED con mensajes exactos', async () => {
+  it('dryRun: an empty row accumulates MENU_NAME_REQUIRED, SECTION_NAME_REQUIRED and DISH_REQUIRED with exact messages', async () => {
     const { handler } = build();
     const out = await handler.dryRun(ctx([{ description: 'x' }]));
     expect(out.rows[0].action).toBe('error');
@@ -279,7 +279,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     ]);
   });
 
-  it('dryRun: nombres de menu/seccion de mas de 100 caracteres', async () => {
+  it('dryRun: menu/section names longer than 100 characters', async () => {
     const { handler } = build({ products: [product()] });
     const long = 'a'.repeat(101);
     const out = await handler.dryRun(
@@ -291,7 +291,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     ]);
   });
 
-  it('dryRun: menu nuevo sin permiso store:menus:create -> MENU_CREATE_PERMISSION_REQUIRED', async () => {
+  it('dryRun: a new menu without store:menus:create -> MENU_CREATE_PERMISSION_REQUIRED', async () => {
     const { handler } = build({ products: [product()] });
     const out = await handler.dryRun(
       ctx([{ menu_name: 'Nueva', section_name: 'S', product_name: 'Bandeja Paisa' }], { uniqueness_rule: 'reject' }, ['store:menus:update']),
@@ -308,7 +308,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     ]);
   });
 
-  it('dryRun: plato inexistente sin create_missing_dishes -> PRODUCT_NOT_FOUND', async () => {
+  it('dryRun: an unknown dish without create_missing_dishes -> PRODUCT_NOT_FOUND', async () => {
     const { handler } = build();
     const out = await handler.dryRun(
       ctx([{ menu_name: 'Carta', section_name: 'S', product_name: 'Fantasma' }]),
@@ -326,7 +326,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     ]);
   });
 
-  it('dryRun: create_missing_dishes sin precio y sin permiso de productos', async () => {
+  it('dryRun: create_missing_dishes without price and without products permission', async () => {
     const { handler } = build();
     const input = { uniqueness_rule: 'reject', create_missing_dishes: true };
     const noPrice = await handler.dryRun(
@@ -356,7 +356,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     ]);
   });
 
-  it('dryRun: create_missing_dishes solo con SKU (sin nombre) -> DISH_NAME_REQUIRED', async () => {
+  it('dryRun: create_missing_dishes with only a SKU (no name) -> DISH_NAME_REQUIRED', async () => {
     const { handler } = build();
     const out = await handler.dryRun(
       ctx([{ menu_name: 'C', section_name: 'S', sku: 'ZZ', base_price: '100' }], {
@@ -368,7 +368,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     expect(out.issues[0].message).toBe('Para crear un plato nuevo se requiere su nombre.');
   });
 
-  it('dryRun: alojamiento e insumo puro no se pueden agregar al menu', async () => {
+  it('dryRun: lodging and pure supply products cannot be added to the menu', async () => {
     const { handler } = build({
       products: [
         product({ id: 3, name: 'Cabana', sku: null, lodging_unit_type: { id: 1 } }),
@@ -391,7 +391,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     ]);
   });
 
-  it('applyPage: producto sin id y sin will_create_product -> failed con mensaje exacto', async () => {
+  it('applyPage: a product without id and without will_create_product -> failed with the exact message', async () => {
     const { handler, menuSectionsService } = build();
     const out = await inContext(() =>
       handler.applyPage({} as any, [prepared(1, { product_id: null })], {} as any),
@@ -407,7 +407,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     ]);
   });
 
-  it('applyPage: addItem lanza -> failed con response.message, luego message, luego generico; sigue con la siguiente fila', async () => {
+  it('applyPage: addItem throws -> failed with response.message, then message, then the generic one; continues with the next row', async () => {
     const { handler, menuSectionsService } = build({ products: [] });
     menuSectionsService.addItem
       .mockRejectedValueOnce({ response: { message: 'Ya existe en la sección' } })
@@ -425,7 +425,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     ]);
   });
 
-  it('applyPage: servicio sin id al crear menu -> failed con el error de requireNumericId', async () => {
+  it('applyPage: the service returns no id when creating the menu -> failed with the requireNumericId error', async () => {
     const { handler, menusService } = build();
     menusService.create.mockResolvedValueOnce({} as any);
     const out = await inContext(() => handler.applyPage({} as any, [prepared(1, {})], {} as any));
@@ -439,7 +439,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
     ]);
   });
 
-  it('applyPage: sin permiso para crear menu/plato falla la fila y NO escribe', async () => {
+  it('applyPage: without permission to create the menu/dish the row fails and nothing is written', async () => {
     const { handler, menusService, productsService } = build({
       menus: [{ id: 7, name: 'Existente', sections: [{ id: 8, name: 'S' }] }],
     });
@@ -477,7 +477,7 @@ describe('MenuItemsBulkImportHandler C2 — fila invalida', () => {
 });
 
 // u0-06 characterization (rule C2): pins the legacy behavior; do not edit from the unit that changes this writer.
-describe('MenuItemsBulkImportHandler C2 — duplicados', () => {
+describe('u0-06 characterization — MenuItemsBulkImportHandler: duplicates', () => {
   const menus = [
     {
       name: 'Carta',
@@ -485,7 +485,7 @@ describe('MenuItemsBulkImportHandler C2 — duplicados', () => {
     },
   ];
 
-  it('ya existente en la seccion, regla reject -> MENU_SECTION_ITEM_DUP (error)', async () => {
+  it('already in the section, rule reject -> MENU_SECTION_ITEM_DUP (error)', async () => {
     const { handler } = build({ menus, products: [product()] });
     const out = await handler.dryRun(
       ctx([{ menu_name: 'carta', section_name: 'FUERTES', product_name: 'Bandeja Paisa' }]),
@@ -502,7 +502,7 @@ describe('MenuItemsBulkImportHandler C2 — duplicados', () => {
     ]);
   });
 
-  it('ya existente en la seccion, regla skip -> action skip + warning MENU_SECTION_ITEM_DUP_SKIPPED', async () => {
+  it('already in the section, rule skip -> action skip + warning MENU_SECTION_ITEM_DUP_SKIPPED', async () => {
     const { handler } = build({ menus, products: [product()] });
     const out = await handler.dryRun(
       ctx([{ menu_name: 'Carta', section_name: 'Fuertes', product_name: 'Bandeja Paisa' }], { uniqueness_rule: 'skip' }),
@@ -519,7 +519,7 @@ describe('MenuItemsBulkImportHandler C2 — duplicados', () => {
     ]);
   });
 
-  it('repetido en el archivo, regla reject: solo la segunda fila es DUPLICATE_IN_FILE (error)', async () => {
+  it('repeated in the file, rule reject: only the second row is DUPLICATE_IN_FILE (error)', async () => {
     const { handler } = build({ products: [product()] });
     const row = { menu_name: 'Carta', section_name: 'Fuertes', product_name: 'Bandeja Paisa' };
     const out = await handler.dryRun(ctx([row, { ...row, sku: 'bp-1' }]));
@@ -534,7 +534,7 @@ describe('MenuItemsBulkImportHandler C2 — duplicados', () => {
     ]);
   });
 
-  it('repetido en el archivo, regla skip: segunda fila skip + warning DUPLICATE_IN_FILE_SKIPPED', async () => {
+  it('repeated in the file, rule skip: the second row is skip + warning DUPLICATE_IN_FILE_SKIPPED', async () => {
     const { handler } = build({ products: [product()] });
     const row = { menu_name: 'Carta', section_name: 'Fuertes', product_name: 'Bandeja Paisa' };
     const out = await handler.dryRun(ctx([row, row], { uniqueness_rule: 'skip' }));
@@ -549,7 +549,7 @@ describe('MenuItemsBulkImportHandler C2 — duplicados', () => {
     ]);
   });
 
-  it('mismo plato en secciones distintas no es duplicado', async () => {
+  it('the same dish in different sections is not a duplicate', async () => {
     const { handler } = build({ products: [product()] });
     const out = await handler.dryRun(
       ctx([
