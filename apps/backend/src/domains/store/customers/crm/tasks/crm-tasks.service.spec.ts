@@ -1320,7 +1320,7 @@ describe('CrmTasksService', () => {
           previous_task: { id: data.previous_task_id, title: 'Llamar a Laura', status: 'done' },
         });
         rows.set(row.id, row);
-        return { id: row.id };
+        return row;
       });
       prisma.$transaction.mockImplementation(async (work: (tx: unknown) => unknown) => {
         const before = await original({ where: { id: 50 } });
