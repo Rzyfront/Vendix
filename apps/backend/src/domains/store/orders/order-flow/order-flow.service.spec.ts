@@ -2580,6 +2580,72 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
     });
   });
 
+  describe('QUI-1210 S3.3 — detalle de la orden con abono (allowPartialPayment)', () => {
+    const freshOrderAfterRecalc = (txMock: any, fresh: Record<string, unknown>) => {
+      txMock.orders.findFirst.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.select?.grand_total ? fresh : { active_financial_split_id: null },
+        ),
+      );
+    };
+
+    it('cancela la línea cuando el abono cabe en el total que queda', async () => {
+      const { service, txMock } = buildService({
+        order: { id: ORDER_ID, store_id: 4, state: 'processing', payments: [{ state: 'succeeded' }] },
+      });
+      txMock.payments.findFirst.mockResolvedValue({ id: 81 });
+      freshOrderAfterRecalc(txMock, {
+        grand_total: new Prisma.Decimal(70000),
+        payments: [{ state: 'succeeded', amount: new Prisma.Decimal(30000), withheld_amount: 0 }],
+        refunds: [],
+      });
+
+      await service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+        allowPartialPayment: true,
+      });
+
+      expect(txMock.order_items.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: ITEM_ID },
+          data: expect.objectContaining({ cancelled_at: expect.any(Date) }),
+        }),
+      );
+    });
+
+    it('rechaza (y revierte) si lo pagado supera el total que quedaría: la salida es el reembolso', async () => {
+      const { service, txMock } = buildService({
+        order: { id: ORDER_ID, store_id: 4, state: 'processing', payments: [{ state: 'succeeded' }] },
+      });
+      freshOrderAfterRecalc(txMock, {
+        grand_total: new Prisma.Decimal(60000),
+        payments: [{ state: 'succeeded', amount: new Prisma.Decimal(100000), withheld_amount: 0 }],
+        refunds: [],
+      });
+
+      await expect(
+        service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+          allowPartialPayment: true,
+        }),
+      ).rejects.toMatchObject({
+        errorCode: 'ORD_ITEM_CANCEL_PAID_001',
+        message: expect.stringContaining('reembólsalo desde el detalle de la orden'),
+      });
+    });
+
+    it('una orden finalizada sigue bloqueada aunque venga del detalle', async () => {
+      const { service, prismaMock } = buildService({
+        order: { id: ORDER_ID, state: 'finished', payments: [{ state: 'succeeded' }] },
+      });
+
+      await expect(
+        service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+          allowPartialPayment: true,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' });
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
   it('si el pago entra después de la prelectura, el lock impide cancelar la línea', async () => {
     const { service, txMock } = buildService({
       order: { id: ORDER_ID, store_id: 4, state: 'created', payments: [] },

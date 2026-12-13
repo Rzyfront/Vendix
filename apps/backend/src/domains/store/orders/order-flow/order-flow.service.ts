@@ -31,6 +31,8 @@ import {
   canCancelPayment,
   canCancelPaymentAsRole,
   canRefund,
+  REFUNDABLE_ORDER_STATES,
+  orderOverpaidAfterRemoving,
   canCancel,
   canAssignShipping,
   canConfirmDelivery,
@@ -5208,7 +5210,7 @@ export class OrderFlowService {
       hasOrderItems: (order.order_items ?? []).length > 0,
       // Only the refund predicate reads it: resolved for the refundable states alone.
       hasLiveDepositAdvance:
-        state === 'delivered' || state === 'finished'
+        REFUNDABLE_ORDER_STATES.includes(state)
           ? await hasLiveDepositAdvance(this.prisma, orderId, order.payments ?? [])
           : undefined,
     };
@@ -5447,7 +5449,8 @@ export class OrderFlowService {
     // `hasRefundableBalance`, which already treat them identically). Only
     // advertising it for `delivered` was a parity gap: a `finished` order
     // could be refunded at the endpoint but the action never appeared here.
-    if (state === 'delivered' || state === 'finished') {
+    // QUI-1210 S4.2 — also before delivery (`canRefund` asks for a fully paid order there).
+    if (REFUNDABLE_ORDER_STATES.includes(state)) {
       actions.push({ code: 'refund', label_key: 'ORD_ACTION_REFUND', ...canRefund(snapshot) });
     }
 
@@ -6316,10 +6319,15 @@ export class OrderFlowService {
    * El orden de evaluación (pagada primero, luego terminal) es el histórico de
    * `cancelOrderItem`. Lee solo lo ya cargado en `order` (`payments`, `state`).
    */
-  public getOrderItemCancelBlock(order: any): OrderItemCancelBlock | null {
-    const isPaid = order.payments?.some((payment: any) =>
-      SETTLED_PAYMENT_STATES.has(payment.state),
-    );
+  public getOrderItemCancelBlock(
+    order: any,
+    opts: { ignorePaid?: boolean } = {},
+  ): OrderItemCancelBlock | null {
+    const isPaid =
+      !opts.ignorePaid &&
+      order.payments?.some((payment: any) =>
+        SETTLED_PAYMENT_STATES.has(payment.state),
+      );
     if (isPaid) {
       return {
         code: ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
@@ -6347,6 +6355,7 @@ export class OrderFlowService {
     tx: Prisma.TransactionClient,
     orderId: number,
     storeId: number,
+    opts: { ignorePaid?: boolean } = {},
   ): Promise<void> {
     const lockedOrder = await this.assertUnsplitOrderAfterLock(tx, orderId, storeId);
     if (['finished', 'cancelled', 'refunded'].includes(lockedOrder.state)) {
@@ -6356,6 +6365,7 @@ export class OrderFlowService {
         { reason: 'terminal_state', state: lockedOrder.state },
       );
     }
+    if (opts.ignorePaid) return;
     const settledPayment = await tx.payments.findFirst({
       where: {
         order_id: orderId,
@@ -6500,7 +6510,13 @@ export class OrderFlowService {
     orderItemId: number,
     reason: string,
     cancellationType?: OrderItemCancellationType,
+    /** QUI-1210 S3.3 — only the order detail passes it: a partial payment
+     * does not block while what was paid fits in the total that remains
+     * (checked on the recalculated order, inside the transaction). Table and
+     * station keep refusing any charged line. */
+    opts: { allowPartialPayment?: boolean } = {},
   ) {
+    const allowPartialPayment = opts.allowPartialPayment === true;
     // 1. Orden debe existir en la tienda del contexto. `getOrder` lanza 404
     //    si no la encuentra o no pertenece al scope.
     const order = await this.getOrder(orderId);
@@ -6509,7 +6525,9 @@ export class OrderFlowService {
 
     // No `payment_status` column exists on orders. Settlement is evidenced by
     // the payment rows, just as in cancelDeliveredOrderItem (ADR-02).
-    const orderBlock = this.getOrderItemCancelBlock(order);
+    const orderBlock = this.getOrderItemCancelBlock(order, {
+      ignorePaid: allowPartialPayment,
+    });
     if (orderBlock) {
       throw new VendixHttpException(orderBlock.code, orderBlock.message);
     }
@@ -6546,14 +6564,20 @@ export class OrderFlowService {
     // Explicit budget (repo convention): the 5 s Prisma default expired in
     // rush hour, when restaurant cancellations take 7-11 s.
     const effects = await this.prisma.$transaction(async (tx) => {
-      await this.assertOrderItemsCancellableInTx(tx, orderId, order.store_id);
-      return this.cancelOrderItemInTx(tx, {
+      await this.assertOrderItemsCancellableInTx(tx, orderId, order.store_id, {
+        ignorePaid: allowPartialPayment,
+      });
+      const result = await this.cancelOrderItemInTx(tx, {
         order: { ...order, id: orderId },
         orderItemId,
         reason,
         cancellationType,
         classification,
       });
+      if (allowPartialPayment && !result.alreadyCancelled) {
+        await this.assertNotOverpaidAfterItemCancelInTx(tx, orderId);
+      }
+      return result;
     }, { timeout: 20_000, maxWait: 5_000 });
 
     if (effects.alreadyCancelled) return this.getOrder(orderId);
@@ -6574,6 +6598,33 @@ export class OrderFlowService {
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `deliverOrderItem`).
     return this.getOrder(orderId);
+  }
+
+  /**
+   * QUI-1210 S3.3 — after the line left the order (totals recalculated in the
+   * same tx), what was paid net of completed refunds must still fit in the new
+   * total: the deposit stays applied and no money has to go back. Otherwise
+   * the whole cancel rolls back and the refund is the way out.
+   */
+  private async assertNotOverpaidAfterItemCancelInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+  ): Promise<void> {
+    const fresh = await tx.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        grand_total: true,
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        refunds: { select: { state: true, amount: true } },
+      },
+    });
+    if (fresh && orderOverpaidAfterRemoving(fresh as any, 0)) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_ITEM_CANCEL_PAID_001,
+        'Lo pagado supera el total que quedaría sin este ítem: reembólsalo desde el detalle de la orden (si la orden tiene saldo pendiente, cóbralo primero).',
+        { reason: 'overpaid_after_cancel' },
+      );
+    }
   }
 
   /**
@@ -6812,6 +6863,60 @@ export class OrderFlowService {
    * insumos, registra la disposición de platos preparados y emite los SSE del
    * KDS. No hace nada si la línea ya estaba cancelada.
    */
+  /**
+   * QUI-1210 S4 — a refund of an order that is not delivered yet takes the
+   * undelivered lines it refunds out of the order, inside the refund's own
+   * transaction: the shared cancel core (KDS, reservation release, dish
+   * disposition) runs per line and the totals are recalculated once, so the
+   * line is never delivered nor committed afterwards. The money side stays in
+   * `RefundFlowService.createRefund`. `order` has the `getOrder` shape, read
+   * before the transaction. Returns the post-commit effects to run once the
+   * refund committed.
+   */
+  public async cancelRefundedUndeliveredLinesInTx(
+    tx: Prisma.TransactionClient,
+    order: any,
+    lines: ReadonlyArray<{ orderItemId: number; cancellationType?: OrderItemCancellationType }>,
+    reason: string,
+  ): Promise<() => Promise<void>> {
+    const orderId: number = order.id;
+    const done: OrderItemCancelEffects[] = [];
+    for (const line of lines) {
+      done.push(
+        await this.cancelOrderItemInTx(tx, {
+          order,
+          orderItemId: line.orderItemId,
+          reason,
+          cancellationType: line.cancellationType,
+          skipTotalsRecalc: true,
+        }),
+      );
+    }
+    if (done.some((effects) => !effects.alreadyCancelled)) {
+      await this.recalcOrderTotalsFromActiveLinesInTx(tx, order, orderId);
+    }
+    return async () => {
+      const cancelled = done.filter((effects) => !effects.alreadyCancelled);
+      for (const effects of cancelled) {
+        await this.runOrderItemCancelEffectsAfterCommit(
+          orderId,
+          effects.orderItemId,
+          order.store_id,
+          effects,
+        );
+      }
+      if (cancelled.length === 0) return;
+      await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
+      for (const effects of cancelled) {
+        this.announceItemCancelled({
+          store_id: order.store_id,
+          order_id: orderId,
+          order_item_id: effects.orderItemId,
+        });
+      }
+    };
+  }
+
   public async runOrderItemCancelEffectsAfterCommit(
     orderId: number,
     orderItemId: number,

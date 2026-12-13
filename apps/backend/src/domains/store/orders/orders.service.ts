@@ -109,6 +109,8 @@ import {
   canAssignShipping,
   canConfirmDelivery,
   canRefund,
+  REFUNDABLE_ORDER_STATES,
+  orderOverpaidAfterRemoving,
   canReactivateAsRole,
   canFastTrack,
   canCreditPayment,
@@ -2475,7 +2477,7 @@ export class OrdersService {
     // entirely from data this query already loaded (plus the `refunds`
     // include added above) — no extra queries.
     const hasLiveAdvance =
-      order.state === 'delivered' || order.state === 'finished'
+      REFUNDABLE_ORDER_STATES.includes(order.state)
         ? await hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
         : false;
     const available_actions = this.buildOrderAvailableActions(order, hasIssuedSalesInvoice, hasLiveAdvance);
@@ -2504,6 +2506,14 @@ export class OrdersService {
         cancelled_at: item.cancelled_at,
         latestKitchenStatus: item.kitchen_ticket_items?.[0]?.status,
         orderHasSettledPayment,
+        // QUI-1210 S3.3 — with a partial payment the order detail still
+        // cancels the line while what was paid fits in what remains.
+        cancelLeavesOrderOverpaid:
+          orderHasSettledPayment &&
+          orderOverpaidAfterRemoving(
+            order as any,
+            Number(item.total_price ?? 0) + resolveOrderLineTaxTotal(item),
+          ),
         kitchen_mode: kitchenMode,
         invoiceLocked,
       }),
@@ -3020,7 +3030,8 @@ export class OrdersService {
       });
     }
 
-    if (state === 'delivered' || state === 'finished') {
+    // QUI-1210 S4.2 — also before delivery (`canRefund` asks for a fully paid order there).
+    if (REFUNDABLE_ORDER_STATES.includes(state)) {
       actions.push({ code: 'refund', label_key: 'ORD_ACTION_REFUND', ...canRefund(snapshot) });
     }
 

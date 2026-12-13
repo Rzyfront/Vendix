@@ -15,6 +15,7 @@ import { isFinancialSplitSettled } from '../shared/financial-split-policy';
 import {
   getSettledOrderAmount,
   isOrderFullyPaid,
+  getCompletedRefundAmount,
 } from '../../payments/services/payment-validator.service';
 import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
 
@@ -233,8 +234,30 @@ export function canCancelPaymentAsRole(
  * removes). `getAvailableActions` previously only advertised `refund` for
  * `delivered`, never `finished`, even though the refund endpoint and the
  * web's own `hasRefundableBalance` treat them identically — parity fix. */
-export const REFUNDABLE_ORDER_STATES: ReadonlyArray<string> = ['delivered', 'finished'];
+/** QUI-1210 (decisión de Rafael, 13-dic) — un ítem cobrado se reembolsa desde
+ * el detalle de la orden aunque la orden todavía no esté entregada ni
+ * finalizada. En estos estados el reembolso exige la orden pagada por
+ * completo y cancela, en la misma transacción, las líneas no entregadas que
+ * reembolsa (`RefundFlowService.createRefund`). `draft` queda fuera: las
+ * cuentas abiertas de mesa y estación se cobran y devuelven por su flujo. */
+export const PRE_DELIVERY_REFUNDABLE_ORDER_STATES: ReadonlyArray<string> = [
+  'created',
+  'pending_payment',
+  'processing',
+  'shipped',
+  'pending_delivery',
+];
+const PRE_DELIVERY_REFUNDABLE_STATES = new Set(PRE_DELIVERY_REFUNDABLE_ORDER_STATES);
+export const REFUNDABLE_ORDER_STATES: ReadonlyArray<string> = [
+  'delivered',
+  'finished',
+  ...PRE_DELIVERY_REFUNDABLE_ORDER_STATES,
+];
 const REFUNDABLE_STATES = new Set(REFUNDABLE_ORDER_STATES);
+
+export function isPreDeliveryRefundState(state: string | null | undefined): boolean {
+  return state != null && PRE_DELIVERY_REFUNDABLE_STATES.has(state);
+}
 
 /** Same text as the refund preview/creation guard (`LIVE_ADVANCE_REFUND_MESSAGE` in refund-flow.service.ts). */
 export const LIVE_DEPOSIT_ADVANCE_REFUND_REASON =
@@ -243,6 +266,12 @@ export const LIVE_DEPOSIT_ADVANCE_REFUND_REASON =
 export function canRefund(order: OrderActionSnapshot): OrderActionResult {
   if (!REFUNDABLE_STATES.has(order.state)) return { enabled: false };
   if (order.hasLiveDepositAdvance) return { enabled: false, reason: LIVE_DEPOSIT_ADVANCE_REFUND_REASON };
+  if (isPreDeliveryRefundState(order.state)) {
+    if (!hasSettledPayment(order)) return { enabled: false };
+    if (!isOrderFullyPaid(toSettlementSnapshot(order))) {
+      return { enabled: false, reason: ErrorCodes.REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001.code };
+    }
+  }
   return { enabled: true };
 }
 
@@ -821,6 +850,11 @@ export interface OrderItemActionSnapshot {
   /** Whether the order has ANY settled payment — mirrors
    * `cancelOrderItem`'s `TABLE_SESSION_ITEM_NOT_REMOVABLE` guard. */
   orderHasSettledPayment?: boolean;
+  /** QUI-1210 — resolved by the caller: cancelling this line would leave the
+   * net paid amount above the order total that remains. Only an order-detail
+   * cancel tolerates a partial payment, and only while this is `false`.
+   * Unresolved means `true` (historic behavior: any payment blocks). */
+  cancelLeavesOrderOverpaid?: boolean;
   /** H3 fix — same restaurant gate as `kitchenHandoffBlocker`: only required
    * when the caller resolves it AND the line has no kitchen ticket yet.
    * Defaults to `true` (historic behavior) when unresolved. */
@@ -899,7 +933,7 @@ export function canCancelItem(item: OrderItemActionSnapshot): OrderActionResult 
   if (['finished', 'cancelled', 'refunded'].includes(item.order_state)) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_STATE_001' };
   }
-  if (item.orderHasSettledPayment) {
+  if (item.orderHasSettledPayment && (item.cancelLeavesOrderOverpaid ?? true)) {
     return { enabled: false, reason: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' };
   }
   if (item.invoiceLocked) {
@@ -909,6 +943,20 @@ export function canCancelItem(item: OrderItemActionSnapshot): OrderActionResult 
     return { enabled: false, reason: 'ITEM_ALREADY_DELIVERED' };
   }
   return { enabled: true };
+}
+
+/** QUI-1210 — net paid (settled − completed refunds) left above the order
+ * total once `lineGross` (the line's total with tax) leaves the order. Used
+ * for `cancelLeavesOrderOverpaid` (read path) and, with `lineGross = 0` on
+ * the recalculated order, by `cancelOrderItem` inside its transaction. */
+export function orderOverpaidAfterRemoving(
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'payments' | 'refunds'>,
+  lineGross: number,
+): boolean {
+  const settlement = toSettlementSnapshot(order as OrderActionSnapshot);
+  const netPaid = getSettledOrderAmount(settlement).minus(getCompletedRefundAmount(settlement));
+  const remaining = Number(order.grand_total ?? 0) - lineGross;
+  return netPaid.toNumber() > remaining + 0.01;
 }
 
 /** `reverse_delivered` (item) — mirrors
