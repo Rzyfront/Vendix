@@ -38,7 +38,7 @@ function build(entry_lines: number, expense_categories: Array<{ name: string }> 
   const fiscalScope: any = {
     resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),
   };
-  return { service: new ChartOfAccountsService(prisma, fiscalScope), prisma };
+  return { service: new ChartOfAccountsService(prisma, fiscalScope, { getMappings: jest.fn().mockResolvedValue([]) } as any), prisma };
 }
 
 describe('ChartOfAccountsService · código bloqueado con movimientos (QUI-1112)', () => {

@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ChartOfAccountsService } from './chart-of-accounts.service';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
@@ -12,7 +13,24 @@ import { getColombiaPucAccounts } from '../../../../common/services/data/colombi
 const CTX = { organization_id: 1, store_id: 70, app_type: 'STORE_ADMIN' } as any;
 const run = <T>(fn: () => Promise<T>) => RequestContextService.run(CTX, fn);
 
-function build(accounts: any[], mappings: any[] = [], users: Record<string, any[]> = {}) {
+/**
+ * Entry of `AccountMappingService.getMappings` (the single reader): the
+ * configured code/account of a key in the scope the engine reads.
+ */
+const mapped = (mapping_key: string, account_code: string, extra: Record<string, unknown> = {}) => ({
+  mapping_key,
+  account_code,
+  ...extra,
+});
+
+function build(
+  accounts: any[],
+  mappings: any[] = [],
+  users: Record<string, any[]> = {},
+  getMappings: jest.Mock = jest.fn().mockResolvedValue(
+    Object.entries(DEFAULT_ACCOUNT_MAPPINGS).map(([key, d]) => mapped(key, d.code)),
+  ),
+) {
   const named = (model: string) => ({
     findMany: jest.fn(async () => users[model] ?? []),
     count: jest.fn(async () => (users[model] ?? []).length),
@@ -36,12 +54,12 @@ function build(accounts: any[], mappings: any[] = [], users: Record<string, any[
       update: jest.fn(async ({ data }: any) => ({ ...accounts[0], ...data })),
     },
     accounting_entry_lines: { count: jest.fn().mockResolvedValue(0) },
-    accounting_account_mappings: { findMany: jest.fn().mockResolvedValue(mappings) },
   };
   const fiscalScope: any = {
     resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),
   };
-  return { service: new ChartOfAccountsService(prisma, fiscalScope), prisma };
+  const accountMappings: any = { getMappings };
+  return { service: new ChartOfAccountsService(prisma, fiscalScope, accountMappings), prisma, getMappings };
 }
 
 const group = { id: 5, code: '1105', name: 'Caja', level: 3, accepts_entries: false };
@@ -176,7 +194,7 @@ describe('ChartOfAccountsService · aviso al editar una cuenta usada por un conc
 
     const same = build([caja]);
     expect((await run(() => same.service.update(10, { is_active: true } as any)) as any).mapping_notice).toBeUndefined();
-    expect(same.prisma.accounting_account_mappings.findMany).not.toHaveBeenCalled();
+    expect(same.getMappings).not.toHaveBeenCalled();
   });
 
   /**
@@ -203,31 +221,52 @@ describe('ChartOfAccountsService · aviso al editar una cuenta usada por un conc
   });
 
   it('un mapeo explícito a la cuenta también cuenta; un default sobrescrito no', async () => {
-    const { service } = build([{ ...caja, code: '110595' }], [
-      { mapping_key: 'payment.received.cash', account_id: 10 },
-    ]);
+    // getMappings already resolved the scope: payment.received.cash points to
+    // account 10 (explicit row), the other keys keep their defaults.
+    const { service } = build(
+      [{ ...caja, code: '110595' }],
+      [],
+      {},
+      jest.fn().mockResolvedValue([
+        mapped('payment.received.cash', '110595', { account_id: 10 }),
+        mapped('payment.received.card', '111005'),
+      ]),
+    );
     const result: any = await run(() => service.update(10, { name: 'Caja POS' } as any));
     expect(result.mapping_notice).toContain('La cuenta 110595 la usan este concepto:');
   });
 
   /**
-   * r4 H7 — Como contador de una tienda, si renombro la caja general, el aviso
-   * incluye los conceptos que mi tienda sigue tomando del sistema aunque otra
-   * tienda de la organización los haya personalizado.
+   * H4 (r13) — Como contador, el aviso al renombrar una cuenta sale del lector
+   * único de mapeos con el ámbito de la petición (tienda o organización según
+   * el ámbito fiscal), sin filtro propio: lo que el motor contabiliza ahí
+   * aparece, también los equivalentes.
    */
-  it('r4 H7: la personalización de otra tienda no quita el concepto del aviso; la de la tienda actual o la organización sí', async () => {
-    // The notice shows five labels and «y N más»: compare the total.
-    const total = Object.values(DEFAULT_ACCOUNT_MAPPINGS).filter((d) => d.code === '110505').length;
-    const notice = async (store_id: number | null) => {
-      const { service } = build([caja], [
-        { mapping_key: 'payment.received.cash', account_id: 77, store_id },
-      ]);
-      const result: any = await run(() => service.update(10, { name: 'Caja menor' } as any));
-      return (result.mapping_notice ?? '') as string;
-    };
-    expect(await notice(71)).toContain(`y ${total - 5} más`);
-    expect(await notice(70)).toContain(`y ${total - 6} más`);
-    expect(await notice(null)).toContain(`y ${total - 6} más`);
+  it('H4: lee con el lector único (organización de la petición, tienda por contexto) y cuenta los equivalentes que el motor usa', async () => {
+    const getMappings = jest.fn().mockResolvedValue([
+      mapped('payment.received.cash', '110505'),
+      mapped('sales.revenue', '413500', { effective_account_code: '110505' }),
+      mapped('payment.received.card', '111005'),
+    ]);
+    const { service } = build([caja], [], {}, getMappings);
+    const result: any = await run(() => service.update(10, { name: 'Caja menor' } as any));
+    expect(getMappings).toHaveBeenCalledTimes(1);
+    expect(getMappings).toHaveBeenCalledWith(1);
+    expect(result.mapping_notice).toContain('La cuenta 110505 la usan estos conceptos:');
+    expect(result.mapping_notice).not.toContain('y 1 más');
+  });
+
+  it('H4: con contabilidad por tienda y sin tienda elegida avisa que depende de cada tienda (no calla ni inventa)', async () => {
+    const getMappings = jest.fn().mockRejectedValue(new BadRequestException('Elige la tienda'));
+    const { service } = build([caja], [], {}, getMappings);
+    const result: any = await run(() => service.update(10, { name: 'Caja menor' } as any));
+    expect(result.mapping_notice).toContain('depende de cada tienda');
+  });
+
+  it('H4: un error distinto no se traga', async () => {
+    const getMappings = jest.fn().mockRejectedValue(new Error('db down'));
+    const { service } = build([caja], [], {}, getMappings);
+    await expect(run(() => service.update(10, { name: 'Caja menor' } as any))).rejects.toThrow('db down');
   });
 });
 
@@ -254,7 +293,7 @@ describe('ChartOfAccountsService · importación en lote (r3 H2)', () => {
     const fiscalScope: any = {
       resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),
     };
-    return { service: new ChartOfAccountsService(prisma, fiscalScope), prisma, tx };
+    return { service: new ChartOfAccountsService(prisma, fiscalScope, { getMappings: jest.fn() } as any), prisma, tx };
   }
 
   it('con una fila mala no escribe nada y devuelve los errores por fila', async () => {

@@ -60,7 +60,7 @@ describe('ChartOfAccountsService.findAllPaginated · code_prefixes (r2 H3)', () 
     const fiscalScope: any = {
       resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),
     };
-    return { service: new ChartOfAccountsService(prisma, fiscalScope), prisma };
+    return { service: new ChartOfAccountsService(prisma, fiscalScope, { getMappings: jest.fn().mockResolvedValue([]) } as any), prisma };
   };
 
   it('el filtro llega a la consulta y al conteo, combinado con la búsqueda', async () => {

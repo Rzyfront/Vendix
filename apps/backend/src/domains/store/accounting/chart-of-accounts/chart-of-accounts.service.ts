@@ -1,4 +1,4 @@
-import { Injectable, ConflictException } from '@nestjs/common';
+import { Injectable, ConflictException, BadRequestException } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -6,8 +6,10 @@ import {
   CreateAccountDto,
   natureForAccount,
 } from './dto/create-account.dto';
-import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
-import { mappingConceptLabel } from '../account-mappings/account-mapping.service';
+import {
+  AccountMappingService,
+  mappingConceptLabel,
+} from '../account-mappings/account-mapping.service';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { QueryAccountDto } from './dto/query-account.dto';
 import { EntryLinesDelegate, withMovementFlags } from './movement-flags.util';
@@ -22,6 +24,7 @@ export class ChartOfAccountsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly fiscalScopeService: FiscalScopeService,
+    private readonly accountMappings: AccountMappingService,
   ) {}
 
   private getContext() {
@@ -531,36 +534,47 @@ export class ChartOfAccountsService {
   }
 
   /**
-   * Concepts that post to this account: explicit mappings pointing to it and
-   * system defaults with this code that the organization has not overridden.
+   * Concepts that post to this account, read from the single mapping service
+   * (`AccountMappingService.getMappings`) in the scope the posting engine
+   * reads: rows of the effective store (fiscal STORE) or of the organization
+   * (fiscal ORGANIZATION), the system default where no row exists, and the
+   * account the engine really uses when it is an equivalent. This notice never
+   * filters mapping rows on its own.
    */
   private async affectedMappingsNotice(
     code: string,
     account_id: number,
   ): Promise<string | null> {
-    const { organization_id, store_id } = this.getContext();
-    const rows = await this.prisma.accounting_account_mappings.findMany({
-      where: { organization_id: organization_id! },
-      select: { mapping_key: true, account_id: true, store_id: true },
-    });
-    // r4 H7: a default stays in use unless the organization row or the
-    // current store's row overrides it; another store's override does not
-    // shield this store (in the organization view, only organization rows).
-    const overridden = new Set<string>(
-      rows
-        .filter((r) => r.store_id == null || (store_id != null && r.store_id === store_id))
-        .map((r) => r.mapping_key),
-    );
-    const keys = new Set<string>(
-      rows.filter((r) => r.account_id === account_id).map((r) => r.mapping_key),
-    );
-    for (const [key, def] of Object.entries(DEFAULT_ACCOUNT_MAPPINGS)) {
-      if (def.code === code && !overridden.has(key)) keys.add(key);
+    const { organization_id } = this.getContext();
+    const keys = new Set<string>();
+    let scope_unknown = false;
+    try {
+      const mappings = await this.accountMappings.getMappings(organization_id!);
+      for (const m of mappings) {
+        if (
+          m.account_id === account_id ||
+          m.account_code === code ||
+          m.effective_account_code === code
+        ) {
+          keys.add(m.mapping_key);
+        }
+      }
+    } catch (error) {
+      // Fiscal scope STORE with several stores and no store in the request:
+      // which concepts post here depends on each store's mappings.
+      if (!(error instanceof BadRequestException)) throw error;
+      scope_unknown = true;
     }
     const entities = await this.entitiesUsingAccount(code);
-    if (keys.size === 0 && entities.length === 0) return null;
+    if (keys.size === 0 && entities.length === 0 && !scope_unknown) return null;
 
     const parts: string[] = [];
+    if (scope_unknown) {
+      parts.push(
+        `No se pudo saber qué conceptos de Mapeos usan la cuenta ${code}: con contabilidad por tienda depende de cada tienda. ` +
+          `Si cambió su significado, revisa Contabilidad → Configuración → Mapeos en cada tienda.`,
+      );
+    }
     if (keys.size > 0) {
       const labels = [...keys].sort().map((k) => `«${mappingConceptLabel(k)}»`);
       const shown = labels.slice(0, 5).join(', ');

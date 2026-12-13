@@ -37,4 +37,26 @@ describe('single account-mapping resolver (S3)', () => {
       expect({ file: f.replace(SRC, ''), tagged: tagged >= calls }).toEqual({ file: f.replace(SRC, ''), tagged: true });
     }
   });
+
+  /**
+   * H4 (r13) — one reader of mapping rows: nobody reads or writes
+   * `accounting_account_mappings` with a scope filter of its own. Only the
+   * mapping service (engine, Mapeos, wizard) and the fiscal status (which
+   * reads the same scope for its checks) may touch the table; every other
+   * screen, notice or flow goes through `AccountMappingService`.
+   */
+  it('only the mapping service and the fiscal status touch accounting_account_mappings rows', () => {
+    const ALLOWED = [
+      '/domains/store/accounting/account-mappings/account-mapping.service.ts',
+      '/common/services/fiscal-status.service.ts',
+    ];
+    const access =
+      /accounting_account_mappings\s*\??\.\s*(findFirst|findMany|findUnique|findFirstOrThrow|findUniqueOrThrow|upsert|update|updateMany|create|createMany|delete|deleteMany|count|groupBy|aggregate)\b/;
+    const offenders = files
+      .filter((f) => access.test(readFileSync(f, 'utf8')))
+      .map((f) => f.replace(SRC, ''))
+      .filter((f) => !ALLOWED.includes(f))
+      .sort();
+    expect(offenders).toEqual([]);
+  });
 });
