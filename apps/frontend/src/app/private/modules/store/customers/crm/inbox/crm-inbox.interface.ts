@@ -387,5 +387,7 @@ export interface CrmPaymentLinkResult {
 
 export interface CrmQuotationShareResult {
   quotation_id: number;
+  /** False when the summary went out but the quotation stayed in draft. */
+  quotation_sent?: boolean;
   message: CrmMessage;
 }

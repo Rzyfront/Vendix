@@ -1,6 +1,6 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import {
   CrmConversation,
@@ -170,6 +170,9 @@ export class CrmInboxService {
 export class CrmQuickRepliesService {
   private readonly http = inject(HttpClient);
   readonly baseUrl = `${environment.apiUrl}/store/customers/crm/quick-replies`;
+  private readonly versionState = signal(0);
+  /** Bumped on every create, update or delete: lists cached elsewhere reload. */
+  readonly version = this.versionState.asReadonly();
 
   /** `onlyActive`: the ones the composer offers. */
   list(onlyActive = false): Observable<CrmQuickReply[]> {
@@ -182,19 +185,28 @@ export class CrmQuickRepliesService {
   create(data: CrmQuickReplyInput): Observable<CrmQuickReply> {
     return this.http
       .post<ApiResponse<CrmQuickReply>>(this.baseUrl, data)
-      .pipe(map((response) => response.data));
+      .pipe(
+        map((response) => response.data),
+        tap(() => this.versionState.update((v) => v + 1)),
+      );
   }
 
   update(id: number, data: Partial<CrmQuickReplyInput>): Observable<CrmQuickReply> {
     return this.http
       .patch<ApiResponse<CrmQuickReply>>(`${this.baseUrl}/${id}`, data)
-      .pipe(map((response) => response.data));
+      .pipe(
+        map((response) => response.data),
+        tap(() => this.versionState.update((v) => v + 1)),
+      );
   }
 
   remove(id: number): Observable<{ id: number }> {
     return this.http
       .delete<ApiResponse<{ id: number }>>(`${this.baseUrl}/${id}`)
-      .pipe(map((response) => response.data));
+      .pipe(
+        map((response) => response.data),
+        tap(() => this.versionState.update((v) => v + 1)),
+      );
   }
 
   /** Body with the variables of the conversation already replaced. */

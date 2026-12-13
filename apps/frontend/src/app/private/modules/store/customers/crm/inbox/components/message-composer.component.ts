@@ -170,8 +170,8 @@ const MAX_SUGGESTIONS = 8;
             aria-label="Enviar link de pago"
             [title]="windowClosed() ? windowClosedHint : 'Enviar link de pago'"
             data-testid="payment-link-button"
-            [disabled]="sending() || windowClosed()"
-            (click)="paymentOpen.set(true)"
+            [disabled]="sending()"
+            (click)="openPaymentLink()"
           >
             <app-icon name="credit-card" [size]="16"></app-icon>
           </button>
@@ -182,8 +182,8 @@ const MAX_SUGGESTIONS = 8;
               aria-label="Enviar cotización"
               [title]="quoteHint()"
               data-testid="quotation-button"
-              [disabled]="sending() || windowClosed() || !conversation().customer"
-              (click)="quotationOpen.set(true)"
+              [disabled]="sending() || (!windowClosed() && !conversation().customer)"
+              (click)="openQuotation()"
             >
               <app-icon name="file-plus" [size]="16"></app-icon>
             </button>
@@ -352,6 +352,11 @@ export class MessageComposerComponent {
   });
 
   constructor() {
+    // A reply created, edited or deleted in the manager: the «/» list reloads.
+    effect(() => {
+      void this.quickRepliesApi.version();
+      untracked(() => this.quickReplies.set(null));
+    });
     // A different conversation starts a fresh draft.
     effect(() => {
       void this.conversationId();
@@ -448,6 +453,26 @@ export class MessageComposerComponent {
     }
   }
 
+  /**
+   * QUI-1218 · Outside the WhatsApp 24 h window the link and the quotation
+   * cannot go as free text: the approved-template picker opens instead.
+   */
+  protected openPaymentLink(): void {
+    if (this.windowClosed()) return this.offerTemplate();
+    this.paymentOpen.set(true);
+  }
+
+  protected openQuotation(): void {
+    if (this.windowClosed()) return this.offerTemplate();
+    if (!this.conversation().customer) return;
+    this.quotationOpen.set(true);
+  }
+
+  private offerTemplate(): void {
+    this.toast.info(this.windowClosedHint, undefined, 5000);
+    this.templateOpen.set(true);
+  }
+
   /** QUI-1218 · Creates the quotation with the quotations module and sends it to the chat. */
   protected async createAndShareQuotation(dto: QuotationFormSaveDto): Promise<void> {
     if (this.quoting()) return;
@@ -464,7 +489,13 @@ export class MessageComposerComponent {
         const result = await firstValueFrom(
           this.inbox.shareQuotation(conversationId, quotation.id, newClientRequestId()),
         );
-        this.toast.success(`Cotización ${quotation.quotation_number} enviada`);
+        if (result.quotation_sent === false) {
+          this.toast.warning(
+            `La cotización ${quotation.quotation_number} llegó al chat, pero sigue en borrador: márcala como enviada en Cotizaciones.`,
+          );
+        } else {
+          this.toast.success(`Cotización ${quotation.quotation_number} enviada`);
+        }
         this.quotationOpen.set(false);
         this.sent.emit(result.message);
       } catch (error) {
@@ -510,8 +541,11 @@ export class MessageComposerComponent {
   private async loadQuickReplies(): Promise<void> {
     if (this.quickRepliesLoading()) return;
     this.quickRepliesLoading.set(true);
+    const version = this.quickRepliesApi.version();
     try {
-      this.quickReplies.set(await firstValueFrom(this.quickRepliesApi.list(true)));
+      const replies = await firstValueFrom(this.quickRepliesApi.list(true));
+      // Changed while loading: leave it empty so the next «/» loads again.
+      this.quickReplies.set(version === this.quickRepliesApi.version() ? replies : null);
     } catch (error) {
       this.quickReplies.set([]);
       this.toast.error(parseApiError(error).userMessage);
