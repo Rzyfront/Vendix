@@ -7,6 +7,8 @@ import {
   CrmStage,
   CrmTask,
   CrmTaskMoveSkipReason,
+  CrmTaskStatus,
+  CrmTimelineItem,
   CrmTimelineType,
   personName,
 } from './crm.interface';
@@ -155,9 +157,45 @@ const MOVE_SKIP_MESSAGES: Record<CrmTaskMoveSkipReason, string> = {
  */
 export function taskCompletedMessage(task: CrmTask, fallback = 'Tarea completada'): string {
   const move = task.opportunity_move;
-  if (!move) return fallback;
+  const next = task.next_task ? ' · siguiente tarea creada' : '';
+  if (!move) return `${next ? 'Tarea completada' : fallback}${next}`;
   if (move.moved && move.stage) {
-    return `Tarea completada · oportunidad movida a «${move.stage.name}»`;
+    return `Tarea completada · oportunidad movida a «${move.stage.name}»${next}`;
   }
-  return `Tarea completada · ${MOVE_SKIP_MESSAGES[move.reason ?? 'failed']}`;
+  return `Tarea completada · ${MOVE_SKIP_MESSAGES[move.reason ?? 'failed']}${next}`;
+}
+
+/** Task status as people read it (QUI-1221). */
+export const CRM_TASK_STATUS_LABEL: Record<CrmTaskStatus, string> = {
+  pending: 'Pendiente',
+  done: 'Completada',
+  cancelled: 'Cancelada',
+};
+
+/**
+ * Badge of an activity item: tasks say their status in Spanish; other kinds
+ * keep the value the API sends.
+ */
+export function timelineStatusLabel(item: CrmTimelineItem): string | null {
+  if (!item.status) return null;
+  if (item.type === 'task') {
+    return CRM_TASK_STATUS_LABEL[item.status as CrmTaskStatus] ?? item.status;
+  }
+  return item.status;
+}
+
+/** Due shortcuts of the follow-up task (QUI-1221), in days from today. */
+export const NEXT_TASK_DUE_SHORTCUTS = [
+  { days: 1, label: 'Mañana' },
+  { days: 3, label: 'En 3 días' },
+  { days: 7, label: 'En 1 semana' },
+] as const;
+
+/**
+ * `datetime-local` value `days` days after `from`, at 9:00 of the browser's
+ * local time (a working hour, like the shortcuts of a calendar).
+ */
+export function dueInDays(days: number, from: Date = new Date()): string {
+  const date = new Date(from.getFullYear(), from.getMonth(), from.getDate() + days, 9, 0, 0, 0);
+  return toLocalInput(date.toISOString());
 }

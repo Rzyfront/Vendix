@@ -80,7 +80,7 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
     <div class="admin-layout-shell flex">
       <!-- Sidebar -->
       <!-- A.4: terminal garantizado. El árbol del sidebar marca varias entradas
-           audit-only (accessAuditOnly), pero si el usuario no tiene NINGÚN módulo activo
+           opt-out (panelUiOptOut), pero si el usuario no tiene NINGÚN módulo activo
            filteredMenuItems() es vacío y el sidebar quedaría en blanco. Aquí se
            muestra la pantalla de "sin módulos" y se evita una barra vacía. -->
       @if (filteredMenuItems().length > 0 || sidebarShimmer()) {

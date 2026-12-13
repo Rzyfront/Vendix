@@ -1,4 +1,4 @@
-import {Component, inject, output, input, model, signal, computed, DestroyRef} from '@angular/core';
+import {Component, inject, output, signal, computed, DestroyRef, OnInit} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe, UpperCasePipe } from '@angular/common';
 import {
@@ -7,7 +7,6 @@ import {
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms';
-import { ModalComponent } from '../modal/modal.component';
 import { AuthService } from '../../../core/services/auth.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { finalize } from 'rxjs';
@@ -46,7 +45,6 @@ import {
     DatePipe,
     UpperCasePipe,
     ReactiveFormsModule,
-    ModalComponent,
     ButtonComponent,
     InputComponent,
     PasswordRequirementsComponent,
@@ -56,14 +54,15 @@ import {
     UserAvatarComponent,
   ],
   template: `
-    <app-modal
-      [(isOpen)]="isOpen"
-      [title]="isEditing() ? 'Editar Perfil' : ''"
-      [subtitle]="isEditing() ? 'Actualiza tu información personal' : ''"
-      [size]="'lg'"
-      (closed)="onClose()"
-      (opened)="onOpen()"
-    >
+    <div class="profile-section">
+      @if (isEditing()) {
+        <div class="mb-4">
+          <h3 class="text-base font-semibold text-text-primary">Editar perfil</h3>
+          <p class="text-sm text-text-secondary">
+            Actualiza tu información personal
+          </p>
+        </div>
+      }
       @if (!isEditing()) {
         <div>
           <!-- ═══ VISTA DE PERFIL (Mobile-First) ═══ -->
@@ -485,8 +484,7 @@ import {
 
       <!-- ═══ FOOTER ═══ -->
       <div
-        slot="footer"
-        class="grid gap-2 sm:flex sm:justify-end sm:gap-3 w-full"
+        class="grid gap-2 sm:flex sm:justify-end sm:gap-3 w-full mt-6 pt-4 border-t border-border"
       >
         @if (!isEditing()) {
           <app-button
@@ -528,14 +526,14 @@ import {
           </app-button>
         }
       </div>
-    </app-modal>
+    </div>
   `,
   styles: [],
 })
-export class ProfileModalComponent {
+export class ProfileModalComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
-  readonly isOpen = model(false);
-  readonly isOpenChange = output<boolean>();
+  /** The «Cerrar» button asks the host («Mi perfil») to close. */
+  readonly closeRequested = output<void>();
 
   private fb = inject(FormBuilder);
   private authService = inject(AuthService);
@@ -668,6 +666,11 @@ export class ProfileModalComponent {
     }
   }
 
+  /** Embedded as the Perfil tab: load fresh data every time the tab shows. */
+  ngOnInit(): void {
+    this.onOpen();
+  }
+
   onOpen() {
     this.isEditing.set(false);
     this.showPasswordSection.set(false);
@@ -676,8 +679,7 @@ export class ProfileModalComponent {
   }
 
   onClose() {
-    this.isOpen.set(false);
-    this.isOpenChange.emit(false);
+    this.closeRequested.emit();
     this.isEditing.set(false);
     this.showPasswordSection.set(false);
   }

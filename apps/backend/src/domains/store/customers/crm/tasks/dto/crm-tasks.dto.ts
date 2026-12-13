@@ -5,6 +5,7 @@ import {
   IsInt,
   IsISO8601,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
@@ -12,8 +13,9 @@ import {
   MaxLength,
   Min,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 
 export const CRM_TASK_STATUSES = ['pending', 'done', 'cancelled'] as const;
 export type CrmTaskStatus = (typeof CRM_TASK_STATUSES)[number];
@@ -164,13 +166,55 @@ export class CreateCrmTaskDto {
   move_to_stage_id?: number | null;
 }
 
+/** Max length of the outcome note written when completing a task. */
+export const CRM_TASK_OUTCOME_NOTE_MAX = 5000;
+
+/**
+ * Follow-up task created in the same step that completes another one. It
+ * keeps the customer and the opportunity of the completed task; the assignee
+ * defaults to the completed task's assignee (to the viewer when they may not
+ * assign it to someone else).
+ */
+export class CompleteCrmNextTaskDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  title!: string;
+
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  due_at?: string;
+
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsInt()
+  @Min(1)
+  assigned_user_id?: number | null;
+}
+
 /**
  * Body of `POST /:id/complete`, optional. Empty, the task is just completed.
  * With both fields (a task that moves nothing, the seller chose on the spot),
  * completing it also moves that open opportunity of the task's customer to
  * that stage. One without the other is rejected.
+ *
+ * QUI-1221: `outcome_note` («¿Qué pasó?») is saved on the task and
+ * `next_task` creates the follow-up task, both in the same transaction that
+ * completes it.
  */
 export class CompleteCrmTaskDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(CRM_TASK_OUTCOME_NOTE_MAX)
+  outcome_note?: string;
+
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => CompleteCrmNextTaskDto)
+  next_task?: CompleteCrmNextTaskDto;
+
   @ValidateIf(
     (dto: CompleteCrmTaskDto) =>
       dto.opportunity_id !== undefined || dto.move_to_stage_id !== undefined,

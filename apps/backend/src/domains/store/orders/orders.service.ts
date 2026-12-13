@@ -11,7 +11,7 @@ import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
 import { resolveKitchenMode } from '../kitchen-fire/kitchen-mode.util';
 import { Injectable, ConflictException, Logger, Optional, Inject, forwardRef, BadRequestException, NotFoundException } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
-import { assertOrderNotInvoiceLocked } from './utils/invoice-lock.util';
+import { assertOrderNotInvoiceLocked, isOrderInvoiceLocked } from './utils/invoice-lock.util';
 import { executeApplyOrderCoupon } from './utils/apply-order-coupon.util';
 import type { OrderItemOptionSnapshot } from '../product-options/option-pricing.service';
 import {
@@ -109,6 +109,9 @@ import {
   canAssignShipping,
   canConfirmDelivery,
   canRefund,
+  REFUNDABLE_ORDER_STATES,
+  isPreDeliveryRefundState,
+  orderOverpaidAfterRemoving,
   canReactivateAsRole,
   canFastTrack,
   canCreditPayment,
@@ -2475,10 +2478,18 @@ export class OrdersService {
     // entirely from data this query already loaded (plus the `refunds`
     // include added above) — no extra queries.
     const hasLiveAdvance =
-      order.state === 'delivered' || order.state === 'finished'
+      REFUNDABLE_ORDER_STATES.includes(order.state)
         ? await hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
         : false;
-    const available_actions = this.buildOrderAvailableActions(order, hasIssuedSalesInvoice, hasLiveAdvance);
+    const refundInvoiceLocked = isPreDeliveryRefundState(order.state)
+      ? await isOrderInvoiceLocked(this.prisma, id)
+      : false;
+    const available_actions = this.buildOrderAvailableActions(
+      order,
+      hasIssuedSalesInvoice,
+      hasLiveAdvance,
+      refundInvoiceLocked,
+    );
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
     );
@@ -2504,6 +2515,14 @@ export class OrdersService {
         cancelled_at: item.cancelled_at,
         latestKitchenStatus: item.kitchen_ticket_items?.[0]?.status,
         orderHasSettledPayment,
+        // QUI-1210 S3.3 — with a partial payment the order detail still
+        // cancels the line while what was paid fits in what remains.
+        cancelLeavesOrderOverpaid:
+          orderHasSettledPayment &&
+          orderOverpaidAfterRemoving(
+            order as any,
+            Number(item.total_price ?? 0) + resolveOrderLineTaxTotal(item),
+          ),
         kitchen_mode: kitchenMode,
         invoiceLocked,
       }),
@@ -2782,6 +2801,7 @@ export class OrdersService {
     order: any,
     hasIssuedSalesInvoice: boolean,
     hasLiveAdvance = false,
+    invoiceLocked = false,
   ): Array<{ code: string; label_key: string; enabled: boolean; reason?: string }> {
     const actions: Array<{
       code: string;
@@ -2825,6 +2845,7 @@ export class OrdersService {
       hasOrderItems: (order.order_items ?? []).length > 0,
       hasIssuedSalesInvoice,
       hasLiveDepositAdvance: hasLiveAdvance,
+      invoiceLocked,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
 
@@ -3020,7 +3041,8 @@ export class OrdersService {
       });
     }
 
-    if (state === 'delivered' || state === 'finished') {
+    // QUI-1210 S4.2 — also before delivery (`canRefund` asks for a fully paid order there).
+    if (REFUNDABLE_ORDER_STATES.includes(state)) {
       actions.push({ code: 'refund', label_key: 'ORD_ACTION_REFUND', ...canRefund(snapshot) });
     }
 

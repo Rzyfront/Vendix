@@ -2580,6 +2580,165 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
     });
   });
 
+  describe('QUI-1210 S4 — reembolso antes de entrega con descuento de orden', () => {
+    const lineRow = {
+      id: 11,
+      total_price: new Prisma.Decimal(600),
+      tax_amount_item: 0,
+      quantity: 1,
+      weight: null,
+      price_unit_quantity: null,
+      order_item_taxes: [],
+    };
+
+    it('baja del descuento de cabecera la parte que se fue con el reembolso', async () => {
+      const { service, txMock } = buildService({
+        order: { id: ORDER_ID, store_id: 4, state: 'processing', payments: [] },
+      });
+      txMock.orders.findFirst.mockResolvedValue({ discount_amount: new Prisma.Decimal(100) });
+      txMock.order_items.findMany.mockResolvedValue([lineRow]);
+      jest
+        .spyOn(service as any, 'cancelOrderItemInTx')
+        .mockResolvedValue({ orderItemId: 11, alreadyCancelled: false });
+      const recalc = jest
+        .spyOn(service as any, 'recalcOrderTotalsFromActiveLinesInTx')
+        .mockResolvedValue(undefined);
+      // Line gross 600, its share of the discount 60: the refund returned 540.
+      await service.cancelRefundedUndeliveredLinesInTx(
+        txMock as any,
+        { id: ORDER_ID, store_id: 4 },
+        [{ orderItemId: 11, refundAmount: 540 }],
+        'cliente no lo quiso',
+      );
+      expect(recalc).toHaveBeenCalledWith(txMock, expect.anything(), ORDER_ID, {
+        discountOverride: 40,
+      });
+    });
+
+    it('sin descuento de orden recalcula como antes', async () => {
+      const { service, txMock } = buildService({
+        order: { id: ORDER_ID, store_id: 4, state: 'processing', payments: [] },
+      });
+      txMock.orders.findFirst.mockResolvedValue({ discount_amount: new Prisma.Decimal(0) });
+      jest
+        .spyOn(service as any, 'cancelOrderItemInTx')
+        .mockResolvedValue({ orderItemId: 11, alreadyCancelled: false });
+      const recalc = jest
+        .spyOn(service as any, 'recalcOrderTotalsFromActiveLinesInTx')
+        .mockResolvedValue(undefined);
+      await service.cancelRefundedUndeliveredLinesInTx(
+        txMock as any,
+        { id: ORDER_ID, store_id: 4 },
+        [{ orderItemId: 11, refundAmount: 600 }],
+        'cliente no lo quiso',
+      );
+      expect(recalc).toHaveBeenCalledWith(txMock, expect.anything(), ORDER_ID, undefined);
+    });
+  });
+
+  describe('QUI-1210 S3.3 — detalle de la orden con abono (allowPartialPayment)', () => {
+    const freshOrderAfterRecalc = (txMock: any, fresh: Record<string, unknown>) => {
+      txMock.orders.findFirst.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.select?.grand_total ? fresh : { active_financial_split_id: null },
+        ),
+      );
+    };
+
+    it('cancela la línea cuando el abono cabe en el total que queda', async () => {
+      const { service, txMock } = buildService({
+        order: { id: ORDER_ID, store_id: 4, state: 'processing', payments: [{ state: 'succeeded' }] },
+      });
+      txMock.payments.findFirst.mockResolvedValue({ id: 81 });
+      freshOrderAfterRecalc(txMock, {
+        grand_total: new Prisma.Decimal(70000),
+        payments: [{ state: 'succeeded', amount: new Prisma.Decimal(30000), withheld_amount: 0 }],
+        refunds: [],
+      });
+
+      await service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+        allowPartialPayment: true,
+      });
+
+      expect(txMock.order_items.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: ITEM_ID },
+          data: expect.objectContaining({ cancelled_at: expect.any(Date) }),
+        }),
+      );
+    });
+
+    it('rechaza (y revierte) si lo pagado supera el total que quedaría: la salida es el reembolso', async () => {
+      const { service, txMock } = buildService({
+        order: { id: ORDER_ID, store_id: 4, state: 'processing', payments: [{ state: 'succeeded' }] },
+      });
+      freshOrderAfterRecalc(txMock, {
+        grand_total: new Prisma.Decimal(60000),
+        payments: [{ state: 'succeeded', amount: new Prisma.Decimal(100000), withheld_amount: 0 }],
+        refunds: [],
+      });
+
+      await expect(
+        service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+          allowPartialPayment: true,
+        }),
+      ).rejects.toMatchObject({
+        errorCode: 'ORD_ITEM_CANCEL_PAID_001',
+        message: expect.stringContaining('reembólsalo desde el detalle de la orden'),
+      });
+    });
+
+    it('una orden finalizada sigue bloqueada aunque venga del detalle', async () => {
+      const { service, prismaMock } = buildService({
+        order: { id: ORDER_ID, state: 'finished', payments: [{ state: 'succeeded' }] },
+      });
+
+      await expect(
+        service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+          allowPartialPayment: true,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' });
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
+  it('QUI-1210 S2.4: con rejectSentOrDeliveredMessage (mesa), una línea disparada bajo el lock se rechaza y no se escribe', async () => {
+    const { service, txMock } = buildService({
+      order: { id: ORDER_ID, store_id: 4, state: 'created', payments: [] },
+    });
+    txMock.order_items.findFirst = jest.fn().mockResolvedValue({
+      delivered_at: null,
+      inventory_consumed_at_fire: true,
+      kitchen_ticket_items: [{ status: 'pending' }],
+    });
+
+    await expect(
+      service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+        rejectSentOrDeliveredMessage: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden',
+      }),
+    ).rejects.toMatchObject({
+      errorCode: 'TABLE_SESSION_ITEM_NOT_REMOVABLE',
+      message: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden',
+    });
+    expect(txMock.order_items.update).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1210 S2.4: con la línea aún sin enviar bajo el lock, la mesa cancela como antes', async () => {
+    const { service, txMock } = buildService({
+      order: { id: ORDER_ID, store_id: 4, state: 'created', payments: [] },
+    });
+    txMock.order_items.findFirst = jest.fn().mockResolvedValue({
+      delivered_at: null,
+      inventory_consumed_at_fire: false,
+      kitchen_ticket_items: [],
+    });
+
+    await service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+      rejectSentOrDeliveredMessage: 'x',
+    });
+    expect(txMock.order_items.update).toHaveBeenCalled();
+  });
+
   it('si el pago entra después de la prelectura, el lock impide cancelar la línea', async () => {
     const { service, txMock } = buildService({
       order: { id: ORDER_ID, store_id: 4, state: 'created', payments: [] },
