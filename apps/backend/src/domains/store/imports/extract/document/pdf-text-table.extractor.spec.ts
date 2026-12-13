@@ -20,7 +20,7 @@ import {
 
 /**
  * u4-01 · E2 (plan §7.2, §7.5). The PDFs of the golden set
- * (`test/fixtures/imports/golden`, 30 anonymized documents) are read by the
+ * (`test/fixtures/imports/golden`, 30+ synthetic documents) are read by the
  * REAL pdf.js in a Node child (Jest cannot load its ES module, same approach
  * as the u4-00 spec) and replayed into the REAL `DocumentPagesService`, so the
  * extractor sees exactly the items production would give it.
@@ -35,7 +35,13 @@ interface GoldenPage {
   page: number;
   layout: 'grid' | 'raw' | null;
   mode?: 'text' | 'text+image' | 'image';
-  tables: { headers: string[] | null; rows: string[][] }[];
+  tables: {
+    headers: string[] | null;
+    /** Raw pages: drawn texts of each line in reading order, padded. */
+    rows: string[][];
+    /** Raw pages: exact row for lines drawn in a declared column, else null. */
+    aligned_rows?: (string[] | null)[];
+  }[];
 }
 interface GoldenDoc {
   id: string;
@@ -210,6 +216,10 @@ async function extractDoc(
 const header = (result: PdfTextExtraction) =>
   Object.fromEntries(result.document_header.map((p) => [p.key, p.value]));
 
+/** The values of each row in reading order (what a raw row must carry). */
+const filled = (rows: readonly (readonly string[])[]) =>
+  rows.map((r) => r.filter((c) => c !== ''));
+
 // ─── unit: lines and pages ──────────────────────────────────────────────────
 
 describe('groupPdfTextLines / tabulatePdfPage', () => {
@@ -267,6 +277,121 @@ describe('groupPdfTextLines / tabulatePdfPage', () => {
       ['Uno', 'dos', 'tres'],
       ['Largo texto que cruza todo', '', ''],
     ]);
+  });
+
+  // Irregular invoice: the long description crosses the quantity column, so
+  // the page is raw; its columns come from the X cuts of the 5-cell lines.
+  const invoiceLine = (y: number, cells: [string, number, number][]) =>
+    cells.map(([t, x, w]) => item(t, x, y, w));
+  const irregular = () => [
+    ...invoiceLine(100, [
+      ['#', 50, 6],
+      ['Descripción', 70, 55],
+      ['Cant.', 300, 25],
+      ['V. unitario', 400, 50],
+      ['V. total', 520, 40],
+    ]),
+    ...invoiceLine(116, [
+      ['1', 50, 6],
+      ['Arroz presentación institucional caja', 75, 240],
+      ['12 und', 360, 30],
+      ['3.000', 425, 25],
+      ['36.000', 530, 30],
+    ]),
+    ...invoiceLine(132, [
+      ['2', 50, 6],
+      ['Azúcar', 75, 30],
+      ['4', 300, 6],
+      ['2.500', 425, 25],
+      ['10.000', 530, 30],
+    ]),
+  ];
+
+  it('raw rows keep a blank middle cell under its X column instead of sliding left', () => {
+    const lines = groupPdfTextLines([
+      ...irregular(),
+      ...invoiceLine(148, [
+        ['3', 50, 6],
+        ['Flete', 75, 25],
+        ['50.000', 530, 30],
+      ]),
+      ...invoiceLine(164, [
+        ['4', 50, 6],
+        ['Instalación', 75, 55],
+        ['85.000', 425, 30],
+        ['85.000', 530, 30],
+      ]),
+    ]);
+    const [table] = tabulatePdfPage(lines, 1, 1).tables;
+    expect(table.layout).toBe('raw');
+    expect(table.rows.slice(3)).toEqual([
+      ['3', 'Flete', '', '', '50.000'],
+      ['4', 'Instalación', '', '85.000', '85.000'],
+    ]);
+    expect(table.rows[1]).toEqual([
+      '1',
+      'Arroz presentación institucional caja',
+      '12 und',
+      '3.000',
+      '36.000',
+    ]);
+  });
+
+  it('a raw line that cannot be placed without doubt keeps its cells in reading order', () => {
+    const lines = groupPdfTextLines([
+      ...irregular(),
+      // «Nota» overlaps no column; one-cell titles stay in Columna 1.
+      ...invoiceLine(148, [
+        ['3', 50, 6],
+        ['Nota', 470, 20],
+      ]),
+      item('Gracias por su compra', 300, 180, 100),
+    ]);
+    const [table] = tabulatePdfPage(lines, 1, 1).tables;
+    expect(table.rows.slice(3)).toEqual([
+      ['3', 'Nota', '', '', ''],
+      ['Gracias por su compra', '', '', '', ''],
+    ]);
+  });
+
+  it('a «label │ value» footer next to a good grid does not turn the page raw; a real irregular block still does', () => {
+    const priceRowsFor = (y: number) => [
+      ...priceRow(y, 'Código', 'Producto', 'Precio'),
+      ...priceRow(y + 16, 'A1', 'Arroz blanco 500 g', '3.500'),
+      ...priceRow(y + 32, 'A2', 'Aceite 1 L', '9.900'),
+      ...priceRow(y + 48, 'B1', 'Gaseosa 1,5 L', '4.200'),
+      ...priceRow(y + 64, 'B2', 'Agua 600 ml', '1.800'),
+    ];
+    const grid = [
+      ...priceRowsFor(100),
+      item('Subtotal', 380, 260, 40),
+      item('1.000.000', 470, 260, 45),
+      item('IVA 19%', 380, 276, 35),
+      item('190.000', 475, 276, 40),
+    ];
+    const page = tabulatePdfPage(groupPdfTextLines(grid), 1, 1);
+    expect(page.tables.map((t) => t.layout)).toEqual(['grid']);
+    expect(page.outside.map((l) => l.segments[0].text)).toEqual([
+      'Subtotal',
+      'IVA 19%',
+    ]);
+    const withTable = [
+      ...priceRowsFor(100),
+      ...invoiceLine(260, [
+        ['A', 50, 6],
+        ['B', 200, 6],
+        ['C', 380, 6],
+      ]),
+      ...invoiceLine(276, [
+        ['D', 50, 6],
+        ['E', 300, 6],
+      ]),
+    ];
+    expect(
+      tabulatePdfPage(groupPdfTextLines(withTable), 1, 1).tables.map(
+        (t) => t.layout,
+      ),
+    ).toEqual(['raw']);
   });
 
   // Price list: Código x=60, Producto x=160, Precio x=480; rows 16 pt apart.
@@ -478,7 +603,7 @@ describe('PdfTextTableExtractor · five PDF fixtures (exact table, no AI)', () =
     expect(table.headers).toEqual(
       table.headers.map((_, i) => `Columna ${i + 1}`),
     );
-    expect(table.rows).toEqual(doc.pages[0].tables[0].rows);
+    expect(filled(table.rows)).toEqual(filled(doc.pages[0].tables[0].rows));
     expect(table.row_refs[0]).toBe('7:p1:f1');
     expect(calls).not.toContain('renderPdfPages');
     expect(calls).not.toContain('prepareForAi');
@@ -510,6 +635,35 @@ describe('PdfTextTableExtractor · five PDF fixtures (exact table, no AI)', () =
 
   it('PDF invoice with the buyer block above, a spaced prefix and a count «Total: 3» → issuer header, real total', async () => {
     const { doc, result } = await extractDoc('35');
+    expect(header(result)).toEqual(doc.header);
+  });
+
+  it('irregular invoice with blank middle cells → raw keeps each value under its X column; «Vendedor» on the customer line keeps the issuer NIT', async () => {
+    const { doc, result } = await extractDoc('36');
+    const [table] = result.tables;
+    expect(table.layout).toBe('raw');
+    const expected = doc.pages[0].tables[0].aligned_rows ?? [];
+    const placed = expected.flatMap((row, r) =>
+      row ? [[row, table.rows[r]]] : [],
+    );
+    expect(placed.length).toBeGreaterThanOrEqual(11);
+    placed.forEach(([want, have]) => expect(have).toEqual(want));
+    // «Flete» prints no quantity nor unit price: its total stays in Columna 5.
+    expect(table.rows.find((r) => r[1] === 'Flete')).toEqual([
+      '10',
+      'Flete',
+      '',
+      '',
+      '50.000',
+    ]);
+    expect(header(result)).toEqual(doc.header);
+  });
+
+  it('clean item grid with a «Subtotal │ IVA» footer of two cells stays grid; the footer feeds the header', async () => {
+    const { doc, result } = await extractDoc('37');
+    expect(result.tables.map((t) => t.layout)).toEqual(['grid']);
+    expect(result.tables[0].headers).toEqual(doc.pages[0].tables[0].headers);
+    expect(result.tables[0].rows).toEqual(doc.pages[0].tables[0].rows);
     expect(header(result)).toEqual(doc.header);
   });
 });
@@ -630,6 +784,25 @@ describe('DocumentHeaderDetector (clave: valor)', () => {
         ]),
       } as PdfTextExtraction),
     ).toEqual({ nit: '890.300.400-6' });
+  });
+
+  it('«Vendedor» on the customer line is the salesperson: that NIT stays the buyer one', () => {
+    expect(
+      header({
+        document_header: detectDocumentHeader([
+          'Distribuidora X S.A.S.\tNIT: 900.444.555-6',
+          'Señores: Mi Tienda\tNIT: 800.111.222-3\tVendedor: 01',
+        ]),
+      } as PdfTextExtraction),
+    ).toEqual({ nit: '900.444.555-6' });
+    expect(
+      header({
+        document_header: detectDocumentHeader([
+          'Cliente: Mi Tienda NIT: 800.111.222-3',
+          'Vendedor: Distribuidora X NIT: 900.444.555-6',
+        ]),
+      } as PdfTextExtraction),
+    ).toEqual({ nit: '900.444.555-6' });
   });
 
   it('a supplier name in a buyer block (ADQUIRIENTE / Razón social / NIT) loses to the issuer one', () => {
@@ -817,7 +990,7 @@ describe('AI cap 0: PDFs with native text never need AI (D20, S24) · E2 lane-ou
 
 // ─── golden set: per-cell metric (§7.5) ─────────────────────────────────────
 
-describe('golden set (30+ anonymized PDFs): per-cell metric', () => {
+describe('golden set (30+ synthetic PDFs): per-cell metric', () => {
   it('has at least the 30 documents of §7.5', () => {
     expect(manifest.length).toBeGreaterThanOrEqual(30);
   });
@@ -864,9 +1037,23 @@ describe('golden set (30+ anonymized PDFs): per-cell metric', () => {
             expected.headers.forEach((h, c) =>
               cells.push([h, table?.headers[c]]),
             );
-          expected.rows.forEach((row, r) =>
-            row.forEach((v, c) => cells.push([v, table?.rows[r]?.[c]])),
-          );
+          if (page.layout === 'grid') {
+            expected.rows.forEach((row, r) =>
+              row.forEach((v, c) => cells.push([v, table?.rows[r]?.[c]])),
+            );
+          } else {
+            // Raw: every drawn value, in reading order, on its line; and, for
+            // the lines drawn in a declared column, the exact X-cut position.
+            const have = filled(table?.rows ?? []);
+            filled(expected.rows).forEach((row, r) =>
+              row.forEach((v, c) => cells.push([v, have[r]?.[c]])),
+            );
+            expected.aligned_rows?.forEach((row, r) =>
+              row?.forEach((v, c) =>
+                cells.push([`@${c}:${v}`, `@${c}:${table?.rows[r]?.[c]}`]),
+              ),
+            );
+          }
           const ok = cells.filter(([want, have]) => want === have).length;
           if (page.layout === 'grid') {
             gridCells += cells.length;

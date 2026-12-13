@@ -3771,5 +3771,289 @@
       "date": "08/12/2026",
       "total": "$ 512.000"
     }
+  },
+  {
+    "id": "36-factura-celdas-intermedias-vacias-y-vendedor",
+    "file": "36-factura-celdas-intermedias-vacias-y-vendedor.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "COMERCIALIZADORA DEL LLANO S.A.S.",
+                "NIT: 900.444.555-6",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Factura electrónica de venta N.º CL-7781",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Fecha: 06/12/2026",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Señores: Mi Tienda",
+                "NIT: 800.111.222-3",
+                "Vendedor: 01",
+                "",
+                ""
+              ],
+              [
+                "#",
+                "Descripción",
+                "Cant.",
+                "V. unitario",
+                "V. total"
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "23",
+                "38.707",
+                "890.261"
+              ],
+              [
+                "2",
+                "Fríjol rojo 1 kg presentación institucional caja",
+                "7 und",
+                "7.518",
+                "52.626"
+              ],
+              [
+                "3",
+                "Leche entera 1 L",
+                "20",
+                "35.092",
+                "701.840"
+              ],
+              [
+                "4",
+                "Galletas saladas x 6",
+                "15",
+                "39.530",
+                "592.950"
+              ],
+              [
+                "5",
+                "Detergente 1 kg presentación institucional caja",
+                "19 und",
+                "9.011",
+                "171.209"
+              ],
+              [
+                "6",
+                "Gaseosa 1,5 L",
+                "13",
+                "15.236",
+                "198.068"
+              ],
+              [
+                "7",
+                "Tornillo drywall 6x1",
+                "3",
+                "38.876",
+                "116.628"
+              ],
+              [
+                "8",
+                "Bombillo LED 9 W presentación institucional caja",
+                "2 und",
+                "36.261",
+                "72.522"
+              ],
+              [
+                "9",
+                "Servicio de instalación",
+                "85.000",
+                "85.000",
+                ""
+              ],
+              [
+                "10",
+                "Flete",
+                "50.000",
+                "",
+                ""
+              ],
+              [
+                "Total a pagar",
+                "$ 2.418.300",
+                "",
+                "",
+                ""
+              ]
+            ],
+            "aligned_rows": [
+              null,
+              null,
+              null,
+              null,
+              [
+                "#",
+                "Descripción",
+                "Cant.",
+                "V. unitario",
+                "V. total"
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "23",
+                "38.707",
+                "890.261"
+              ],
+              [
+                "2",
+                "Fríjol rojo 1 kg presentación institucional caja",
+                "7 und",
+                "7.518",
+                "52.626"
+              ],
+              [
+                "3",
+                "Leche entera 1 L",
+                "20",
+                "35.092",
+                "701.840"
+              ],
+              [
+                "4",
+                "Galletas saladas x 6",
+                "15",
+                "39.530",
+                "592.950"
+              ],
+              [
+                "5",
+                "Detergente 1 kg presentación institucional caja",
+                "19 und",
+                "9.011",
+                "171.209"
+              ],
+              [
+                "6",
+                "Gaseosa 1,5 L",
+                "13",
+                "15.236",
+                "198.068"
+              ],
+              [
+                "7",
+                "Tornillo drywall 6x1",
+                "3",
+                "38.876",
+                "116.628"
+              ],
+              [
+                "8",
+                "Bombillo LED 9 W presentación institucional caja",
+                "2 und",
+                "36.261",
+                "72.522"
+              ],
+              [
+                "9",
+                "Servicio de instalación",
+                "",
+                "85.000",
+                "85.000"
+              ],
+              [
+                "10",
+                "Flete",
+                "",
+                "",
+                "50.000"
+              ],
+              null
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "nit": "900.444.555-6",
+      "invoice_number": "CL-7781",
+      "date": "06/12/2026",
+      "total": "$ 2.418.300"
+    }
+  },
+  {
+    "id": "37-factura-grilla-con-pie-subtotal-iva",
+    "file": "37-factura-grilla-con-pie-subtotal-iva.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Código",
+              "Producto",
+              "Cant.",
+              "Valor"
+            ],
+            "rows": [
+              [
+                "R-300",
+                "Lenteja 500 g",
+                "16",
+                "91.738"
+              ],
+              [
+                "R-301",
+                "Fríjol rojo 1 kg",
+                "1",
+                "68.546"
+              ],
+              [
+                "R-302",
+                "Pasta spaghetti 250 g",
+                "6",
+                "54.944"
+              ],
+              [
+                "R-303",
+                "Sal refinada 1 kg",
+                "6",
+                "88.256"
+              ],
+              [
+                "R-304",
+                "Harina de trigo 1 kg",
+                "20",
+                "46.668"
+              ],
+              [
+                "R-305",
+                "Avena hojuelas 400 g",
+                "18",
+                "73.545"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "supplier": "Surtidora La Montaña S.A.S.",
+      "nit": "830.777.666-5",
+      "invoice_number": "SM-2044",
+      "date": "11/12/2026",
+      "total": "$ 1.190.000"
+    }
   }
 ]

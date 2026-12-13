@@ -277,10 +277,13 @@ const BUYER_CONTEXT = new RegExp(
   'iu',
 );
 /** Lines about the issuer: their NIT and name are the supplier's. */
-const ISSUER_CONTEXT = new RegExp(
-  `${B}(?:proveedor|emisor|vendedor)${E}`,
-  'iu',
-);
+const ISSUER_CONTEXT = new RegExp(`${B}(?:proveedor|emisor)${E}`, 'iu');
+/**
+ * «Vendedor» names the issuer only on a line without buyer context: on a
+ * customer line («Señores: Mi Tienda NIT: … Vendedor: 01») it is the
+ * salesperson code, and the NIT there is the buyer's.
+ */
+const SELLER_CONTEXT = new RegExp(`${B}vendedor${E}`, 'iu');
 /** «Razón social» names a party: the issuer unless it sits in a buyer block. */
 const PARTY_NAME = new RegExp(`${B}raz[oó]n\\s+social${E}`, 'iu');
 /**
@@ -294,7 +297,9 @@ type LineParty = 'issuer' | 'neutral' | 'buyer';
 
 function lineParty(lineText: string, inBuyerBlock: boolean): LineParty {
   if (ISSUER_CONTEXT.test(lineText)) return 'issuer';
-  if (BUYER_CONTEXT.test(lineText) || inBuyerBlock) return 'buyer';
+  if (BUYER_CONTEXT.test(lineText)) return 'buyer';
+  if (SELLER_CONTEXT.test(lineText)) return 'issuer';
+  if (inBuyerBlock) return 'buyer';
   if (PARTY_NAME.test(lineText)) return 'issuer';
   return 'neutral';
 }
@@ -365,11 +370,18 @@ function nextPairStart(text: string, from: number): number {
   return best;
 }
 
+/** Drops trailing `:;,-` and spaces in one linear pass (no regex backtracking). */
+function trimTrailingPunctuation(text: string): string {
+  let end = text.length;
+  while (end > 0 && /[\s:;,-]/u.test(text[end - 1])) end -= 1;
+  return text.slice(0, end).trim();
+}
+
 function readValue(rule: HeaderKeyRule, raw: string): string | null {
   const text = raw.replace(SEPARATOR, '').trim();
   if (!text) return null;
   if (!rule.value) {
-    const free = text.replace(/[\s:;,-]+$/u, '').trim();
+    const free = trimTrailingPunctuation(text);
     return /\p{L}/u.test(free) && free.length <= 120 ? free : null;
   }
   const m = rule.value.exec(text);
@@ -865,6 +877,82 @@ function headerRowVerdict(
   return typedBelow ? 'header' : 'ambiguous';
 }
 
+/**
+ * Cells of a raw page placed by its X cuts (§7.2): the columns are the
+ * segments of the widest row-like lines (≥ 2 cells, not form lines), each
+ * column the union of the k-th segment of every such line. A narrower
+ * row-like line puts each segment under the column it overlaps most, so a
+ * line with a blank middle cell («Flete │ │ │ 50.000») keeps its values
+ * under their columns instead of sliding left. When a line cannot be placed
+ * without doubt (a segment overlaps no column, straddles two, or two
+ * segments land in the same column or out of order), that line keeps its
+ * cells in reading order: nothing is ever dropped or guessed. One-cell lines
+ * (titles, running text) and form lines stay left-aligned.
+ */
+export function rawPageRows(lines: readonly PdfTextLine[]): string[][] {
+  const rowLike = lines.filter((l) => l.segments.length >= 2 && !isFormLine(l));
+  const width = Math.max(1, ...lines.map((l) => l.segments.length));
+  const refWidth = Math.max(0, ...rowLike.map((l) => l.segments.length));
+  const cols: Column[] = [];
+  for (const line of rowLike) {
+    if (line.segments.length !== refWidth) continue;
+    line.segments.forEach((seg, k) => {
+      const col = cols[k];
+      if (!col) cols[k] = { x0: seg.x0, x1: seg.x1 };
+      else {
+        col.x0 = Math.min(col.x0, seg.x0);
+        col.x1 = Math.max(col.x1, seg.x1);
+      }
+    });
+  }
+  const placeable = new Set(rowLike);
+  const overlap = (seg: PdfTextSegment, col: Column) =>
+    Math.max(0, Math.min(seg.x1, col.x1) - Math.max(seg.x0, col.x0));
+  const place = (line: PdfTextLine): string[] | null => {
+    const cells = Array.from({ length: width }, () => '');
+    let last = -1;
+    for (const seg of line.segments) {
+      const scores = cols.map((c) => overlap(seg, c));
+      const best = Math.max(...scores);
+      if (best <= 0) return null;
+      const at = scores.indexOf(best);
+      const segWidth = Math.max(1, seg.x1 - seg.x0);
+      // Straddles two columns: a merged cell, not one of them.
+      if (scores.some((v, i) => i !== at && v >= 0.5 * segWidth)) return null;
+      if (at <= last) return null;
+      cells[at] = seg.text;
+      last = at;
+    }
+    return cells;
+  };
+  return lines.map((line) => {
+    if (placeable.has(line) && line.segments.length < refWidth) {
+      const placed = place(line);
+      if (placed) return placed;
+    }
+    const cells = line.segments.map((s) => s.text);
+    while (cells.length < width) cells.push('');
+    return cells;
+  });
+}
+
+/**
+ * A short block that is not a table but a pair of «label │ value» lines next
+ * to a real grid (the «Subtotal │ 1.000.000» / «IVA 19% │ 190.000» footer, an
+ * «Calle 10 # 5-20 │ Tel. 300…» heading): ≤ 2 lines of exactly two cells
+ * whose first cell is text. It does not turn a page with a good grid into
+ * raw; its lines stay outside the tables and feed the document header.
+ */
+function isLabelValueAside(block: GridBlock): boolean {
+  return (
+    block.rowLines.length <= 2 &&
+    block.lines.length === block.rowLines.length &&
+    block.rowLines.every(
+      (l) => l.segments.length === 2 && !isTypedCell(l.segments[0].text),
+    )
+  );
+}
+
 export function rawColumnHeaders(count: number): string[] {
   return Array.from(
     { length: Math.max(1, count) },
@@ -880,10 +968,11 @@ export interface TabulatedPage {
 
 /**
  * E2 over the lines of one page: rectangular blocks of ≥ 2 columns become
- * `grid` tables; if the page has none, or any block is irregular or of only
- * text with no way to tell its header from its first record, the whole page
- * is ONE `raw` table (one row per line, cells by the X gaps, padded), where
- * Revisar can assign the header row (§7.6).
+ * `grid` tables (a «label │ value» aside such as a totals footer does not
+ * spoil them); if the page has none, or any other block is irregular or of
+ * only text with no way to tell its header from its first record, the whole
+ * page is ONE `raw` table (one row per line, cells under the page's X cuts,
+ * see `rawPageRows`), where Revisar can assign the header row (§7.6).
  */
 export function tabulatePdfPage(
   lines: readonly PdfTextLine[],
@@ -899,7 +988,8 @@ export function tabulatePdfPage(
     verdict: judgeBlock(block),
   }));
   const grids = verdicts.filter((v) => v.verdict.grid);
-  if (grids.length && grids.length === verdicts.length) {
+  const others = verdicts.filter((v) => !v.verdict.grid);
+  if (grids.length && others.every((v) => isLabelValueAside(v.block))) {
     const inside = new Set<PdfTextLine>();
     const tables = grids.map(({ block, verdict }, k) => {
       if (!verdict.grid) throw new Error('grid verdict expected');
@@ -928,7 +1018,7 @@ export function tabulatePdfPage(
     return { tables, outside: content.filter((l) => !inside.has(l)) };
   }
 
-  const width = Math.max(...content.map((l) => l.segments.length));
+  const rows = rawPageRows(content);
   return {
     tables: [
       {
@@ -936,12 +1026,8 @@ export function tabulatePdfPage(
         locator: `pág. ${page}`,
         page,
         layout: 'raw',
-        headers: rawColumnHeaders(width),
-        rows: content.map((l) => {
-          const cells = l.segments.map((s) => s.text);
-          while (cells.length < width) cells.push('');
-          return cells;
-        }),
+        headers: rawColumnHeaders(rows[0].length),
+        rows,
         row_refs: content.map(ref),
         extracted_by: PDF_TEXT_EXTRACTED_BY,
         confidence: 1,

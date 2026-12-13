@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* eslint-disable */
 /**
- * Golden set of E2 (plan §7.5, u4-01): 30+ anonymized PDF documents with native
+ * Golden set of E2 (plan §7.5, u4-01): 30+ synthetic PDF documents with native
  * text, each with the tables and the document header it must produce.
  *
  * Every value is synthetic (fake companies, NITs, names, phones): no real
@@ -72,11 +72,28 @@ function gridLines(spec) {
   return lines;
 }
 
+// Raw pages: `rows` holds the drawn texts of each line in reading order (the
+// values the raw table must carry, whatever their column). `aligned_rows`
+// holds, for each line whose cells all declare the logical column `col` they
+// were drawn in, the exact row the raw table must have (blank where the line
+// prints nothing); `null` for lines without a declared column (titles, form
+// lines, footers). Both come from the drawing model, not from the extractor.
 function rawRows(lines) {
   const sorted = [...lines].sort((a, b) => a.y - b.y);
   const rows = sorted.map((l) => [...l.cells].sort((a, b) => a.x - b.x).map((c) => c.t));
   const width = Math.max(...rows.map((r) => r.length));
   return rows.map((r) => [...r, ...Array(width - r.length).fill('')]);
+}
+
+function alignedRows(lines) {
+  const sorted = [...lines].sort((a, b) => a.y - b.y);
+  const width = Math.max(...sorted.map((l) => l.cells.length));
+  return sorted.map((l) => {
+    if (!l.cells.every((c) => Number.isInteger(c.col))) return null;
+    const row = Array(width).fill('');
+    for (const c of l.cells) row[c.col] = c.t;
+    return row;
+  });
 }
 
 const docs = [];
@@ -655,6 +672,60 @@ function irregularItems(r, n, y0, pitch = 15) {
   add({ id: '35-factura-adquiriente-arriba-y-prefijo', pages: [{ lines, expect: { layout: 'raw' } }], header: { supplier: 'Café de la Sierra S.A.S.', nit: '811.222.333-4', invoice_number: 'SETP 990000001', date: '08/12/2026', total: '$ 512.000' } });
 }
 
+// ── 36 irregular invoice with blank middle cells; «Vendedor» on the customer line (review u4-01) ──
+// Freight and service lines print no quantity (and freight no unit price):
+// their values must stay under «V. unitario» / «V. total», not slide left.
+// The issuer heading has no label; the customer line carries the
+// salesperson code «Vendedor: 01», so its NIT is still the buyer's.
+{
+  const r = rng(36);
+  const lines = [
+    { y: 40, cells: [{ x: 50, t: 'COMERCIALIZADORA DEL LLANO S.A.S.' }, { x: 330, t: 'NIT: 900.444.555-6' }] },
+    { y: 56, cells: [{ x: 50, t: 'Factura electrónica de venta N.º CL-7781' }] },
+    { y: 72, cells: [{ x: 50, t: 'Fecha: 06/12/2026' }] },
+    { y: 88, cells: [{ x: 50, t: 'Señores: Mi Tienda' }, { x: 250, t: 'NIT: 800.111.222-3' }, { x: 430, t: 'Vendedor: 01' }] },
+    { y: 114, cells: [{ x: 50, t: '#', col: 0 }, { x: 70, t: 'Descripción', col: 1 }, { x: 300, t: 'Cant.', col: 2 }, { x: 450, t: 'V. unitario', right: true, col: 3 }, { x: 560, t: 'V. total', right: true, col: 4 }] },
+  ];
+  let y = 132;
+  for (let i = 0; i < 8; i++) {
+    const long = i % 3 === 1;
+    const desc = long ? `${PRODUCTS[(i * 5) % PRODUCTS.length]} presentación institucional caja` : PRODUCTS[(i * 5) % PRODUCTS.length];
+    const qty = 1 + Math.floor(r() * 24);
+    const unit = 1000 + Math.floor(r() * 40000);
+    const cells = [{ x: 50, t: String(i + 1), col: 0 }, { x: 75, t: desc, col: 1 }];
+    cells.push(long ? { x: 360, t: `${qty} und`, col: 2 } : { x: 300, t: String(qty), col: 2 });
+    cells.push({ x: 450, t: money(unit), right: true, col: 3 });
+    cells.push({ x: 560, t: money(unit * qty), right: true, col: 4 });
+    lines.push({ y, cells });
+    y += 15;
+  }
+  lines.push({ y, cells: [{ x: 50, t: '9', col: 0 }, { x: 75, t: 'Servicio de instalación', col: 1 }, { x: 450, t: '85.000', right: true, col: 3 }, { x: 560, t: '85.000', right: true, col: 4 }] });
+  y += 15;
+  lines.push({ y, cells: [{ x: 50, t: '10', col: 0 }, { x: 75, t: 'Flete', col: 1 }, { x: 560, t: '50.000', right: true, col: 4 }] });
+  y += 26;
+  lines.push({ y, cells: [{ x: 380, t: 'Total a pagar' }, { x: 560, t: '$ 2.418.300', right: true }] });
+  add({ id: '36-factura-celdas-intermedias-vacias-y-vendedor', pages: [{ lines, expect: { layout: 'raw' } }], header: { nit: '900.444.555-6', invoice_number: 'CL-7781', date: '06/12/2026', total: '$ 2.418.300' } });
+}
+
+// ── 37 invoice: clean item grid with a «Subtotal │ IVA» footer of two cells (review u4-01) ──
+// The footer is not a table and must not turn the good grid into raw.
+{
+  const r = rng(37);
+  const header = ['Código', 'Producto', 'Cant.', 'Valor'];
+  const rows = PRODUCTS.slice(4, 10).map((p, i) => [`R-${300 + i}`, p, String(1 + Math.floor(r() * 30)), money(2000 + r() * 90000)]);
+  const cols = [{ x: 50 }, { x: 120 }, { x: 380 }, { x: 560, right: true }];
+  const lines = [
+    { y: 40, cells: [{ x: 50, t: 'Proveedor: Surtidora La Montaña S.A.S.' }] },
+    { y: 56, cells: [{ x: 50, t: 'NIT: 830.777.666-5' }, { x: 350, t: 'Factura N.º SM-2044' }] },
+    { y: 72, cells: [{ x: 50, t: 'Fecha: 11/12/2026' }] },
+    ...gridLines({ cols, header, rows, y0: 104 }),
+    { y: 240, cells: [{ x: 380, t: 'Subtotal' }, { x: 560, t: '1.000.000', right: true }] },
+    { y: 256, cells: [{ x: 380, t: 'IVA 19%' }, { x: 560, t: '190.000', right: true }] },
+    { y: 272, cells: [{ x: 380, t: 'Total a pagar: $ 1.190.000' }] },
+  ];
+  add({ id: '37-factura-grilla-con-pie-subtotal-iva', pages: [{ lines, expect: { layout: 'grid', tables: [{ headers: header, rows }] } }], header: { supplier: 'Surtidora La Montaña S.A.S.', nit: '830.777.666-5', invoice_number: 'SM-2044', date: '11/12/2026', total: '$ 1.190.000' } });
+}
+
 // ─── render ─────────────────────────────────────────────────────────────────
 function stampPng(w, h) {
   const canvas = createCanvas(Math.round(w), Math.round(h));
@@ -705,7 +776,13 @@ function render(doc) {
       file: `${doc.id}.pdf`,
       pages: doc.pages.map((page, i) => {
         const e = page.expect;
-        const tables = e.layout === 'raw' ? [{ headers: null, rows: rawRows(page.lines) }] : e.layout === 'grid' ? e.tables : [];
+        const aligned = alignedRows(page.lines);
+        const tables =
+          e.layout === 'raw'
+            ? [{ headers: null, rows: rawRows(page.lines), ...(aligned.some(Boolean) ? { aligned_rows: aligned } : {}) }]
+            : e.layout === 'grid'
+              ? e.tables
+              : [];
         return { page: i + 1, layout: e.layout, ...(e.mode ? { mode: e.mode } : {}), tables };
       }),
       header: doc.header,
