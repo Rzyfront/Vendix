@@ -8,6 +8,7 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import {
   readOwnerIdentityNit,
   resolveDianConfigNitFromIdentity,
+  assertDianConfigNitNotRewritten,
 } from '@common/helpers/fiscal-identity.helper';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
@@ -414,6 +415,8 @@ export class OrgDianConfigService {
           config.enablement_status === 'enabled'
         ? null
         : await this.readIdentityNitForResync(owner);
+    // r4 H5: same rule as the store-level service.
+    if (touchesNit) assertDianConfigNitNotRewritten(config, identity);
     // P1-1: same rule as the store-level service.
     assertProductionDianUuids(
       dto.environment ?? config.environment,

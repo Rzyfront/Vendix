@@ -4811,6 +4811,18 @@ export const ErrorCodes = {
     },
     field: 'nit',
   },
+  /**
+   * C7 (Parte C, r4 H5) — una configuración DIAN habilitada en producción
+   * conserva el NIT del certificado; no se reescribe con el NIT nuevo de la
+   * identidad fiscal.
+   */
+  DIAN_CONFIG_NIT_REENABLE_001: {
+    code: 'DIAN_CONFIG_NIT_REENABLE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta configuración DIAN está habilitada en producción con el NIT anterior. Vuelve a habilitar la DIAN con el NIT nuevo.',
+    field: 'nit',
+  },
   FISCAL_DOCUMENT_UNSUPPORTED: {
     code: 'FISCAL_DOCUMENT_UNSUPPORTED',
     httpStatus: 501,

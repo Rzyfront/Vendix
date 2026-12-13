@@ -403,6 +403,39 @@ export async function resolveDianConfigNitFromIdentity(
   return identity;
 }
 
+/**
+ * C7 (r4 H5): una configuración DIAN en producción y habilitada es del NIT de su
+ * certificado. Si la identidad ya tiene otro NIT (DV o tipo), editarla con NIT
+ * en el payload no la reescribe: 409 `DIAN_CONFIG_NIT_REENABLE_001`. Cualquier
+ * otra fila (pruebas, no habilitada) o el mismo NIT se dejan pasar.
+ */
+export function assertDianConfigNitNotRewritten(
+  config: {
+    environment?: string | null;
+    enablement_status?: string | null;
+    nit?: string | null;
+    nit_dv?: string | null;
+    nit_type?: string | null;
+  },
+  identity: OwnerIdentityNit | null,
+): void {
+  if (!identity) return;
+  if (config.environment !== 'production' || config.enablement_status !== 'enabled') {
+    return;
+  }
+  const digits = (v: unknown) => String(v ?? '').replace(/\D/g, '');
+  const differs =
+    digits(config.nit) !== digits(identity.nit) ||
+    (!!config.nit_dv && String(config.nit_dv) !== String(identity.nit_dv)) ||
+    (!!config.nit_type && config.nit_type !== identity.nit_type);
+  if (differs) {
+    throw new VendixHttpException(ErrorCodes.DIAN_CONFIG_NIT_REENABLE_001, undefined, {
+      stored_nit: digits(config.nit),
+      identity_nit: identity.nit,
+    });
+  }
+}
+
 /** Código del aviso aditivo que devuelve el guardado de la identidad (C7e). */
 export const DIAN_NIT_CHANGED_WARNING_CODE = 'DIAN_NIT_CHANGED_WITH_ACTIVE_DIAN';
 

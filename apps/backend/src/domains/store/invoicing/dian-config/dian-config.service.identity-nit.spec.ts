@@ -233,6 +233,54 @@ describe('Config DIAN — NIT desde la identidad fiscal (C7a)', () => {
       expect(prisma.dian_configurations.update).not.toHaveBeenCalled();
     });
 
+    it('H5: production-enabled con NIT en el payload igual a la identidad pero distinto al guardado → 409 DIAN_CONFIG_NIT_REENABLE_001 y no reescribe', async () => {
+      const { service, prisma } = build(identityRow());
+      prisma.dian_configurations.findFirst.mockResolvedValue({
+        ...existing,
+        nit: '811999888',
+        nit_dv: '1',
+        nit_type: 'NIT',
+        environment: 'production',
+        enablement_status: 'enabled',
+      });
+
+      const error: any = await service
+        .update(10, { nit: IDENTITY_NIT } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_REENABLE_001');
+      expect(error.getStatus()).toBe(409);
+      expect(error.message).toContain('Vuelve a habilitar la DIAN con el NIT nuevo');
+      expect(prisma.dian_configurations.update).not.toHaveBeenCalled();
+    });
+
+    it('H5: production-enabled con el mismo NIT guardado se actualiza como antes; en test el NIT se reescribe', async () => {
+      const { service, prisma } = build(identityRow());
+      prisma.dian_configurations.findFirst.mockResolvedValue({
+        ...existing,
+        nit_type: 'NIT',
+        environment: 'production',
+        enablement_status: 'enabled',
+      });
+      await service.update(10, { nit: IDENTITY_NIT, name: 'Igual' } as any);
+      expect(prisma.dian_configurations.update.mock.calls[0][0].data).toMatchObject({
+        name: 'Igual',
+        nit: IDENTITY_NIT,
+      });
+
+      prisma.dian_configurations.update.mockClear();
+      prisma.dian_configurations.findFirst.mockResolvedValue({
+        ...existing,
+        nit: '811999888',
+        environment: 'test',
+        enablement_status: 'enabled',
+      });
+      await service.update(10, { nit: IDENTITY_NIT } as any);
+      expect(prisma.dian_configurations.update.mock.calls[0][0].data).toMatchObject({
+        nit: IDENTITY_NIT,
+      });
+    });
+
     it('H15: a production config not yet enabled is still re-aligned and recomputes the accounting entity when the NIT changes', async () => {
       const { service, prisma } = build(identityRow());
       prisma.dian_configurations.findFirst.mockResolvedValue({
@@ -455,6 +503,47 @@ describe('Config DIAN — NIT desde la identidad fiscal (C7a)', () => {
 
       expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
       expect(client.dian_configurations.update).not.toHaveBeenCalled();
+    });
+
+    it('H5: production-enabled con NIT en el payload igual a la identidad pero distinto al guardado → 409 y no reescribe', async () => {
+      const { service, client } = build(orgIdentity());
+      client.dian_configurations.findFirst.mockResolvedValue({
+        id: 20,
+        organization_id: 1,
+        store_id: null,
+        environment: 'production',
+        enablement_status: 'enabled',
+        nit: '811999888',
+        nit_dv: '1',
+        nit_type: 'NIT',
+      });
+
+      const error: any = await service
+        .update(20, { nit: IDENTITY_NIT } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_REENABLE_001');
+      expect(error.getStatus()).toBe(409);
+      expect(client.dian_configurations.update).not.toHaveBeenCalled();
+    });
+
+    it('H5: production-enabled con el mismo NIT guardado se actualiza como antes', async () => {
+      const { service, client } = build(orgIdentity());
+      client.dian_configurations.findFirst.mockResolvedValue({
+        id: 20,
+        organization_id: 1,
+        store_id: null,
+        environment: 'production',
+        enablement_status: 'enabled',
+        nit: IDENTITY_NIT,
+        nit_dv: IDENTITY_DV,
+        nit_type: 'NIT',
+      });
+      await service.update(20, { nit: IDENTITY_NIT, name: 'Igual' } as any);
+      expect(client.dian_configurations.update.mock.calls[0][0].data).toMatchObject({
+        name: 'Igual',
+        nit: IDENTITY_NIT,
+      });
     });
 
     it('H15: a non-production config recomputes the accounting entity when re-alignment changes the NIT', async () => {

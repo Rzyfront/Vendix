@@ -17,6 +17,7 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import {
   readOwnerIdentityNit,
   resolveDianConfigNitFromIdentity,
+  assertDianConfigNitNotRewritten,
 } from '@common/helpers/fiscal-identity.helper';
 import {
   emitFiscalOnboardingTransition,
@@ -698,6 +699,9 @@ export class DianConfigService {
           config.enablement_status === 'enabled'
         ? null
         : await this.readIdentityNitForResync(owner);
+
+    // r4 H5: a production-enabled row keeps its certificate NIT; re-enable it.
+    if (touchesNit) assertDianConfigNitNotRewritten(config, identity);
 
     if (
       identity &&
