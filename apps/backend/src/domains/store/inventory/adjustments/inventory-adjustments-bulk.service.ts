@@ -410,6 +410,7 @@ export class InventoryAdjustmentsBulkService {
       0,
       session_id,
       options.emit_accounting ?? true,
+      true,
     );
   }
 
@@ -458,6 +459,9 @@ export class InventoryAdjustmentsBulkService {
     row_offset: number,
     session_id?: string,
     emit_accounting = true,
+    // Only `applyParsedRows` reports `adjustment_id`: the legacy result and
+    // its durable receipts stay as they were (D4/C2).
+    with_adjustment_id = false,
   ): Promise<BulkAdjustmentUploadResultDto> {
     const evaluation = await this.evaluateRows(
       rows,
@@ -544,6 +548,7 @@ export class InventoryAdjustmentsBulkService {
             committedRow,
             result.adjustment,
             valid_items[index].type,
+            with_adjustment_id,
           );
           return { row: committedRow, adjustment: result };
         }, emit_accounting);
@@ -656,8 +661,11 @@ export class InventoryAdjustmentsBulkService {
       quantity_change: number;
     },
     requestedType: string,
+    withAdjustmentId = false,
   ): void {
-    if (adjustment.id !== undefined) row.adjustment_id = adjustment.id;
+    if (withAdjustmentId && adjustment.id !== undefined) {
+      row.adjustment_id = adjustment.id;
+    }
     if (adjustment.quantity_before === undefined) return;
     if (
       requestedType === 'initial_load' &&

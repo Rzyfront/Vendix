@@ -137,6 +137,25 @@ describe('InventoryAdjustmentsBulkService.applyParsedRows', () => {
     expect(receipts.has('bulk-adjustments:import:run-1:14')).toBe(true);
   });
 
+  it('la confirmación vieja por sesión no agrega adjustment_id a su resultado ni a su recibo', async () => {
+    cafe();
+    const res = await (service as any).processRows(
+      [{ __row_number: 14, sku: 'CAFE', quantity_after: 10 }],
+      { ...dto, adjustment_type: 'count_variance' },
+      1,
+      0,
+      'legacy-session',
+    );
+    expect(mockAdjustments.createAdjustmentInTransaction).toHaveBeenCalledTimes(1);
+    expect(res.results[0]).toEqual(expect.objectContaining({ status: 'success', quantity_after: 10 }));
+    expect(res.results[0]).not.toHaveProperty('adjustment_id');
+    const receipt = receipts.get('bulk-adjustments:legacy-session:14');
+    // The receipt's row (`new_values`) stays as before; `metadata.adjustment_id`
+    // was already there in the legacy path.
+    expect(receipt?.new_values).toBeDefined();
+    expect(receipt.new_values).not.toHaveProperty('adjustment_id');
+  });
+
   it('reintento de la misma sesión no vuelve a mover stock y conserva el id', async () => {
     cafe();
     const rows = [{ __row_number: 14, sku: 'CAFE', quantity_after: 10 }];
