@@ -1,0 +1,113 @@
+import { CUSTOM_ELEMENTS_SCHEMA } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { provideMockStore } from '@ngrx/store/testing';
+import { of } from 'rxjs';
+
+import { DianConfigFormComponent } from '../../../../../../../shared/components/forms/dian-config-form/dian-config-form.component';
+import { DianEnablementInheritancePanelComponent } from '../../../../../../../shared/components/dian/dian-enablement-inheritance-panel/dian-enablement-inheritance-panel.component';
+import { DianConfigApiService } from '../../../../../../../shared/services/dian';
+import { FiscalOperationsService } from '../../../../../fiscal-operations/services/fiscal-operations.service';
+import { ActivationSoftwareStepComponent } from './activation-software-step.component';
+
+describe('ActivationSoftwareStepComponent identidad fiscal (C7)', () => {
+  const update = jasmine.createSpy('updateDianConfig');
+  const create = jasmine.createSpy('createDianConfig');
+
+  function setup(config: Record<string, unknown> | null) {
+    update.calls.reset();
+    create.calls.reset();
+    update.and.returnValue(of({}));
+    create.and.returnValue(of({}));
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        provideMockStore({ initialState: {} }),
+        { provide: DianConfigApiService, useValue: { updateDianConfig: update, createDianConfig: create } },
+        {
+          provide: FiscalOperationsService,
+          useValue: {
+            getFiscalDataSettings: () =>
+              of({ fiscal_data: { nit: '900999888', nit_dv: '3', nit_type: 'NIT', legal_name: 'Acme SAS' } }),
+          },
+        },
+      ],
+    }).overrideComponent(ActivationSoftwareStepComponent, {
+      remove: { imports: [DianEnablementInheritancePanelComponent] },
+      add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+    });
+    const fixture = TestBed.createComponent(ActivationSoftwareStepComponent);
+    fixture.componentRef.setInput('context', {
+      scope: 'store',
+      readOnly: false,
+      readOnlyReason: null,
+      legalDataComplete: true,
+      axis: null,
+      config,
+    });
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  const oldConfig = {
+    id: 5,
+    name: 'DIAN',
+    nit: '800111222',
+    nit_dv: '1',
+    nit_type: 'CC',
+    environment: 'test',
+    software_id: 'abc',
+  };
+
+  it('con configuracion existente precarga NIT, DV y tipo desde la identidad fiscal', () => {
+    const fixture = setup(oldConfig);
+    const initial = fixture.componentInstance.initial();
+    expect(initial?.nit).toBe('900999888');
+    expect(initial?.nit_dv).toBe('3');
+    expect(initial?.nit_type).toBe('NIT');
+    expect(initial?.software_id).toBe('abc');
+  });
+
+  it('el formulario va bloqueado y muestra el enlace Editar en Identidad fiscal', () => {
+    const fixture = setup(oldConfig);
+    const form = fixture.debugElement.children
+      .flatMap(function walk(d): any[] { return [d, ...d.children.flatMap(walk)]; })
+      .map((d) => d.componentInstance)
+      .find((c) => c instanceof DianConfigFormComponent) as DianConfigFormComponent;
+    expect(form.identityLocked()).toBe(true);
+    const link = (fixture.nativeElement as HTMLElement).querySelector('a[href="/admin/fiscal/identity"]');
+    expect(link?.textContent).toContain('Editar en Identidad fiscal');
+  });
+
+  it('el escaner no aplica nit ni nit_dv', () => {
+    const fixture = setup(oldConfig);
+    const field = <T>(value: T) => ({ value, confidence: 1 }) as any;
+    fixture.componentInstance.onScanConfirmed({
+      name: field(null),
+      nit: field('111111111'),
+      nit_dv: field('9'),
+      software_id: field('sw-1'),
+      software_pin: field(null),
+      test_set_id: field(null),
+    } as any);
+    fixture.detectChanges();
+    fixture.componentInstance.save();
+    const body = update.calls.mostRecent().args[1];
+    expect(body.nit).toBe('900999888');
+    expect(body.nit_dv).toBe('3');
+    expect(body.software_id).toBe('sw-1');
+  });
+
+  it('guarda enviando los valores de la identidad fiscal', () => {
+    const fixture = setup(oldConfig);
+    fixture.componentInstance.save();
+    expect(update).toHaveBeenCalledWith(
+      5,
+      jasmine.objectContaining({ nit: '900999888', nit_dv: '3', nit_type: 'NIT' }),
+    );
+  });
+});

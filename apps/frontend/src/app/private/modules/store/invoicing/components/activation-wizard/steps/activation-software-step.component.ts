@@ -12,6 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { RouterLink } from '@angular/router';
 
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
@@ -54,6 +55,7 @@ const MASKED_SECRET = '****';
     ButtonComponent,
     CardComponent,
     IconComponent,
+    RouterLink,
     DianConfigFormComponent,
     DianHabilitationScannerModalComponent,
     DianEnablementInheritancePanelComponent,
@@ -108,8 +110,22 @@ const MASKED_SECRET = '****';
           </p>
         }
 
+        <div
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-secondary)] px-3 py-2"
+        >
+          <p class="text-xs text-[var(--color-text-secondary)]">
+            El tipo de documento, el NIT y el DV se toman de tu Identidad fiscal y no se editan aquí.
+          </p>
+          <a
+            routerLink="/admin/fiscal/identity"
+            class="inline-flex min-h-11 items-center text-sm font-medium text-[var(--color-primary)] underline"
+            >Editar en Identidad fiscal</a
+          >
+        </div>
+
         <app-dian-config-form
           #form
+          [identityLocked]="true"
           [initialValue]="initial()"
           [disabled]="saving() || context().readOnly"
           [hideCertificate]="true"
@@ -162,25 +178,27 @@ export class ActivationSoftwareStepComponent {
 
   readonly initial = computed<Partial<DianConfigValue> | null>(() => {
     const config = this.context().config;
+    const fiscal = this.fiscalData();
     if (config) {
+      // C7: NIT, DV and type always come from the fiscal identity when it is
+      // available; the saved copy is only a fallback if it could not be read.
       return {
         name: config.name ?? '',
-        nit: config.nit ?? '',
-        nit_dv: config.nit_dv ?? '',
-        nit_type: config.nit_type ?? 'NIT',
+        nit: fiscal ? (fiscal.nit ?? '') : (config.nit ?? ''),
+        nit_dv: fiscal ? (fiscal.nit_dv ?? '') : (config.nit_dv ?? ''),
+        nit_type: fiscal ? (fiscal.nit_type || 'NIT') : (config.nit_type ?? 'NIT'),
         environment: config.environment ?? 'test',
         software_id: config.software_id ?? '',
         software_pin: config.software_pin_encrypted ? MASKED_SECRET : '',
         test_set_id: config.test_set_id ?? '',
       };
     }
-    const fiscal = this.fiscalData();
     if (!fiscal) return null;
     return {
       name: fiscal.legal_name ?? '',
       nit: fiscal.nit ?? '',
       nit_dv: fiscal.nit_dv ?? '',
-      nit_type: 'NIT',
+      nit_type: fiscal.nit_type || 'NIT',
       environment: 'test',
       software_id: '',
       software_pin: '',
@@ -189,11 +207,11 @@ export class ActivationSoftwareStepComponent {
   });
 
   constructor() {
-    // Sin configuración todavía: hereda NIT, DV y razón social del paso 1.
+    // NIT, DV and type are always read from the fiscal identity (C7); without
+    // a config it also seeds the legal name.
     effect(() => {
-      const hasConfig = this.context().config !== null;
       const scope = this.context().scope;
-      if (hasConfig || untracked(() => this.fiscalData() !== null)) return;
+      if (untracked(() => this.fiscalData() !== null)) return;
       this.fiscalOps
         .getFiscalDataSettings(scope)
         .pipe(takeUntilDestroyed(this.destroyRef))
@@ -212,12 +230,10 @@ export class ActivationSoftwareStepComponent {
       if (field.value !== null && field.value !== undefined) patch[key] = field.value;
     };
     take('name', scan.name);
-    take('nit', scan.nit);
-    take('nit_dv', scan.nit_dv);
+    // C7: nit / nit_dv from the scan are ignored; identity owns them.
     take('software_id', scan.software_id);
     take('software_pin', scan.software_pin);
     take('test_set_id', scan.test_set_id);
-    if (patch.nit) patch.nit_type = 'NIT';
 
     this.form().applyScan(patch);
     this.error.set(null);
