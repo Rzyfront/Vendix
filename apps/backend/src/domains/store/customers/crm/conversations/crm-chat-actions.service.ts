@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, order_state_enum } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import {
@@ -7,6 +8,7 @@ import {
   resolveStorePublicOrigin,
 } from '../../../../../common/utils/store-public-origin.util';
 import { formatMoney } from '../../../documents/templates/template-tokens';
+import { mergeStoreSettingsWithDefaults } from '../../../settings/defaults/default-store-settings';
 import { PaymentRequestsService } from '../../../payment-requests/payment-requests.service';
 import { QuotationsService } from '../../../quotations/quotations.service';
 import { CrmConversationsService } from './crm-conversations.service';
@@ -31,8 +33,15 @@ export function conversationIdFromPurpose(purpose: string): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
+/**
+ * Sending a quotation (status `sent` + its email) is the quotations module's
+ * `update` action (`quotations.controller.ts` → `send`). The inbox permission
+ * alone does not grant it: checked in the service because the guard ORs.
+ */
+export const CRM_CHAT_QUOTATION_SEND_PERMISSION = 'store:quotations:update';
+
 /** Orders that are not a purchase (same rule as the customer's balance). */
-const NON_PURCHASE_ORDER_STATES: order_state_enum[] = [
+export const NON_PURCHASE_ORDER_STATES: order_state_enum[] = [
   order_state_enum.cancelled,
   order_state_enum.refunded,
   order_state_enum.draft,
@@ -56,6 +65,8 @@ function dateOnly(value: Date | null): string | null {
  */
 @Injectable()
 export class CrmChatActionsService {
+  private readonly logger = new Logger(CrmChatActionsService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly conversations: CrmConversationsService,
@@ -140,17 +151,55 @@ export class CrmChatActionsService {
     );
     const url = publicPaymentUrl(origin, `/pagar/${publicToken}`) as string;
     const body = `${description}: ${formatMoney(amount.toNumber(), currency)}\nPaga aquí: ${url}`;
-    const message = await this.conversations.send(
-      conversationId,
-      { body, client_request_id: dto.client_request_id },
-      { business_ref_type: 'payment_request', business_ref_id: request.id },
-    );
+    let message: Awaited<ReturnType<CrmConversationsService['send']>>;
+    try {
+      message = await this.conversations.send(
+        conversationId,
+        { body, client_request_id: dto.client_request_id },
+        { business_ref_type: 'payment_request', business_ref_id: request.id },
+      );
+    } catch (error) {
+      // The link never reached the chat: no pending request is left behind.
+      await this.cancelUnsent(request.id);
+      throw error;
+    }
+    if ('duplicate' in message && message.duplicate) {
+      // Retry of a link already sent: the customer has the first one. The
+      // request just created is cancelled and the answer is the original's.
+      await this.cancelUnsent(request.id);
+      const original = await this.prisma.crm_messages.findFirst({
+        where: { id: message.id },
+        select: { business_ref_id: true },
+      });
+      return {
+        payment_request_id: original?.business_ref_id ?? null,
+        url: /Paga aquí: (\S+)/.exec(message.body ?? '')?.[1] ?? null,
+        message,
+      };
+    }
     return { payment_request_id: request.id, url, message };
   }
 
+  private async cancelUnsent(paymentRequestId: number): Promise<void> {
+    try {
+      await this.paymentRequests.cancel(paymentRequestId);
+    } catch (err: unknown) {
+      this.logger.error(
+        `Unsent chat payment request ${paymentRequestId} not cancelled: ${err instanceof Error ? err.message : err}`,
+      );
+    }
+  }
+
   async shareQuotation(conversationId: number, dto: ShareCrmChatQuotationDto) {
+    this.assertCanSendQuotation();
     const conversation = await this.conversations.findOne(conversationId);
     this.assertWindowOpen(conversation);
+    // Without a linked customer no quotation can be "theirs" (a draft without
+    // customer of the store must not match a conversation without customer).
+    const customerId = conversation.customer?.id ?? null;
+    if (customerId == null) {
+      throw new VendixHttpException(ErrorCodes.CRM_CHAT_QUOTE_002);
+    }
 
     const quotation = await this.prisma.quotations.findFirst({
       where: { id: dto.quotation_id },
@@ -167,7 +216,6 @@ export class CrmChatActionsService {
         },
       },
     });
-    const customerId = conversation.customer?.id ?? null;
     if (
       !quotation ||
       quotation.customer_id !== customerId ||
@@ -176,15 +224,16 @@ export class CrmChatActionsService {
       throw new VendixHttpException(ErrorCodes.CRM_CHAT_QUOTE_001);
     }
 
+    const currency = await this.storeCurrency();
     const lines = quotation.quotation_items.map(
       (item) =>
-        `- ${item.quantity} × ${item.product_name}: ${formatMoney(Number(item.total_price), 'COP')}`,
+        `- ${item.quantity} × ${item.product_name}: ${formatMoney(Number(item.total_price), currency)}`,
     );
     const validUntil = dateOnly(quotation.valid_until);
     const body = [
       `Cotización ${quotation.quotation_number}`,
       ...lines,
-      `Total: ${formatMoney(Number(quotation.grand_total), 'COP')}`,
+      `Total: ${formatMoney(Number(quotation.grand_total), currency)}`,
       ...(validUntil ? [`Válida hasta: ${validUntil}`] : []),
     ].join('\n');
 
@@ -199,6 +248,24 @@ export class CrmChatActionsService {
       await this.quotations.send(quotation.id);
     }
     return { quotation_id: quotation.id, message };
+  }
+
+  private assertCanSendQuotation(): void {
+    const context = RequestContextService.getContext();
+    const allowed =
+      !!context?.is_super_admin ||
+      !!context?.is_owner ||
+      !!context?.permissions?.includes(CRM_CHAT_QUOTATION_SEND_PERMISSION);
+    if (!allowed) throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
+  }
+
+  /** Quotations have no currency of their own: the store's, as their totals. */
+  private async storeCurrency(): Promise<string> {
+    const row = await this.prisma.store_settings.findFirst({
+      where: { store_id: resolveInboxViewer().store_id },
+      select: { settings: true },
+    });
+    return mergeStoreSettingsWithDefaults(row?.settings)?.general?.currency || 'COP';
   }
 
   private assertWindowOpen(conversation: { channel: string; window_open: boolean }) {

@@ -68,6 +68,12 @@ function setup(conversation: Partial<Conversation> = {}) {
           : null,
       ),
     },
+    store_settings: {
+      findFirst: jest.fn(async () => ({ settings: { general: { currency: 'COP' } } })),
+    },
+    crm_messages: {
+      findFirst: jest.fn(async () => ({ business_ref_id: 30 })),
+    },
     $transaction: jest.fn(async (fn: (client: unknown) => unknown) => fn(tx)),
   };
   const conversations = {
@@ -82,6 +88,7 @@ function setup(conversation: Partial<Conversation> = {}) {
       request: { id: 31, ...input },
       publicToken: 'tok_abc',
     })),
+    cancel: jest.fn(async () => ({})),
   };
   const quotations = { send: jest.fn(async () => ({})) };
   const service = new CrmChatActionsService(
@@ -142,6 +149,47 @@ describe('CrmChatActionsService · payment link', () => {
       { business_ref_type: 'payment_request', business_ref_id: 31 },
     );
     expect(result.payment_request_id).toBe(31);
+  });
+
+  it('a retry with the same client_request_id cancels the new request and answers the original link', async () => {
+    const { service, paymentRequests, conversations, prisma } = setup();
+    conversations.send.mockResolvedValueOnce({
+      id: 70,
+      conversation_id: 5,
+      body: 'Anticipo: $50.000\nPaga aquí: https://tienda.vendix.com/pagar/tok_first',
+      duplicate: true,
+    } as any);
+    const result = await service.sendPaymentLink(5, {
+      amount: 50000,
+      description: 'Anticipo',
+      client_request_id: 'req_12345678',
+    });
+    expect(paymentRequests.cancel).toHaveBeenCalledWith(31);
+    expect(prisma.crm_messages.findFirst).toHaveBeenCalledWith({
+      where: { id: 70 },
+      select: { business_ref_id: true },
+    });
+    expect(result).toEqual(
+      expect.objectContaining({
+        payment_request_id: 30,
+        url: 'https://tienda.vendix.com/pagar/tok_first',
+      }),
+    );
+  });
+
+  it('when the chat send fails the new request is cancelled and the error reaches the caller', async () => {
+    const { service, paymentRequests, conversations } = setup();
+    conversations.send.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.CRM_INBOX_004));
+    expect(await codeOf(service.sendPaymentLink(5, { amount: 1000, client_request_id: 'req_12345678' }))).toBe(
+      'CRM_INBOX_004',
+    );
+    expect(paymentRequests.cancel).toHaveBeenCalledWith(31);
+  });
+
+  it('a normal send cancels nothing', async () => {
+    const { service, paymentRequests } = setup();
+    await service.sendPaymentLink(5, { amount: 1000, client_request_id: 'req_12345678' });
+    expect(paymentRequests.cancel).not.toHaveBeenCalled();
   });
 
   it('charges the pending balance of an order of the customer', async () => {
@@ -230,6 +278,61 @@ describe('CrmChatActionsService · quotation', () => {
     expect(other.conversations.send).not.toHaveBeenCalled();
   });
 
+  it('without store:quotations:update the inbox permission alone cannot send a quotation', async () => {
+    const { service, conversations, quotations } = setup();
+    (RequestContextService.getContext as jest.Mock).mockReturnValue({
+      store_id: STORE,
+      user_id: 2,
+      is_super_admin: false,
+      is_owner: false,
+      permissions: ['store:crm_inbox:read', 'store:crm_inbox:manage'],
+    });
+    expect(await codeOf(service.shareQuotation(5, { quotation_id: 9, client_request_id: 'req_12345678' }))).toBe(
+      'AUTH_PERM_001',
+    );
+    expect(conversations.send).not.toHaveBeenCalled();
+    expect(quotations.send).not.toHaveBeenCalled();
+  });
+
+  it('with store:quotations:update a non-owner can send it', async () => {
+    const { service, quotations } = setup();
+    (RequestContextService.getContext as jest.Mock).mockReturnValue({
+      store_id: STORE,
+      user_id: 2,
+      is_super_admin: false,
+      is_owner: false,
+      permissions: ['store:crm_inbox:manage', 'store:quotations:update'],
+    });
+    await service.shareQuotation(5, { quotation_id: 9, client_request_id: 'req_12345678' });
+    expect(quotations.send).toHaveBeenCalledWith(9);
+  });
+
+  it('a conversation without customer cannot send a quotation (not even a draft without customer)', async () => {
+    const { service, prisma, conversations, quotations } = setup({ customer: null });
+    prisma.quotations.findFirst.mockResolvedValueOnce({
+      id: 10,
+      quotation_number: 'COT-0010',
+      status: 'draft',
+      customer_id: null,
+      grand_total: new Prisma.Decimal(1),
+      valid_until: null,
+      quotation_items: [],
+    } as any);
+    expect(await codeOf(service.shareQuotation(5, { quotation_id: 10, client_request_id: 'req_12345678' }))).toBe(
+      'CRM_CHAT_QUOTE_002',
+    );
+    expect(conversations.send).not.toHaveBeenCalled();
+    expect(quotations.send).not.toHaveBeenCalled();
+  });
+
+  it('formats the summary in the store currency', async () => {
+    const { service, prisma, conversations } = setup();
+    prisma.store_settings.findFirst.mockResolvedValueOnce({ settings: { general: { currency: 'USD' } } });
+    await service.shareQuotation(5, { quotation_id: 9, client_request_id: 'req_12345678' });
+    const body: string = conversations.send.mock.calls[0][1].body;
+    expect(body).toBe('Cotización COT-0009\n- 2 × Camisa: USD 119.000\nTotal: USD 119.000\nVálida hasta: 31/12/2026');
+  });
+
   it('outside the window the quotation is not sent', async () => {
     const { service, conversations, quotations } = setup({ window_open: false });
     expect(await codeOf(service.shareQuotation(5, { quotation_id: 9, client_request_id: 'req_12345678' }))).toBe(
@@ -246,10 +349,14 @@ describe('CrmChatPaymentListener', () => {
     const runner = {
       runInStoreContext: jest.fn(async (_store: number, fn: () => unknown) => fn()),
     };
+    const prisma = {
+      payment_requests: { findFirst: jest.fn(async () => ({ currency: 'COP' })) },
+    };
     return {
-      listener: new CrmChatPaymentListener(conversations as any, runner as any),
+      listener: new CrmChatPaymentListener(conversations as any, runner as any, prisma as any),
       conversations,
       runner,
+      prisma,
     };
   }
 
@@ -269,6 +376,25 @@ describe('CrmChatPaymentListener', () => {
       'Pago recibido: $50.000 (pago en línea).',
       { business_ref_type: 'payment_request', business_ref_id: 31 },
     );
+  });
+
+  it('uses the currency of the paid request', async () => {
+    const { listener, conversations, prisma } = listenerSetup();
+    prisma.payment_requests.findFirst.mockResolvedValueOnce({ currency: 'USD' });
+    await listener.onPaymentRequestPaid({
+      store_id: STORE,
+      payment_request_id: 31,
+      purpose: 'crm_chat:5',
+      amount: 50000,
+      method: 'wompi',
+      paid_at: new Date(),
+    });
+    expect(prisma.payment_requests.findFirst).toHaveBeenCalledWith({
+      where: { id: 31 },
+      select: { currency: true },
+    });
+    const body: string = (conversations.addSystemNote.mock.calls[0] as unknown[])[1] as string;
+    expect(body).toBe('Pago recibido: USD 50.000 (pago en línea).');
   });
 
   it('ignores payment requests of other consumers', async () => {

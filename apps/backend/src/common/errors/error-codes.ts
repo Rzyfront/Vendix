@@ -10205,6 +10205,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'La cotización no es de este cliente o ya no se puede enviar.',
   },
+  CRM_CHAT_QUOTE_002: {
+    code: 'CRM_CHAT_QUOTE_002',
+    httpStatus: 422,
+    devMessage:
+      'La conversación no tiene un cliente vinculado. Vincula el cliente antes de enviar una cotización.',
+  },
   CRM_NOTE_001: {
     code: 'CRM_NOTE_001',
     httpStatus: 404,
