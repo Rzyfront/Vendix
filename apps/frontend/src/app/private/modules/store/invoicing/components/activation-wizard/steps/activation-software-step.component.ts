@@ -110,6 +110,13 @@ const MASKED_SECRET = '****';
           </p>
         }
 
+        @if (identityLoaded() && !identityHasNit()) {
+          <app-alert-banner variant="warning" heading="Completa tu NIT en Identidad fiscal" data-testid="dian-identity-missing">
+            Para guardar el software primero registra el NIT en Identidad fiscal.
+            <a bannerActions routerLink="/admin/fiscal/identity" class="text-sm font-medium text-primary underline min-h-11 inline-flex items-center">Editar en Identidad fiscal</a>
+          </app-alert-banner>
+        }
+
         <div
           class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-secondary)] px-3 py-2"
         >
@@ -148,7 +155,7 @@ const MASKED_SECRET = '****';
 
         @if (!context().readOnly) {
           <div class="flex justify-end">
-            <app-button variant="primary" [loading]="saving()" [disabled]="saving()" (clicked)="save()">
+            <app-button variant="primary" [loading]="saving()" [disabled]="saving() || !identityHasNit()" (clicked)="save()">
               Guardar y continuar
             </app-button>
           </div>
@@ -171,6 +178,8 @@ export class ActivationSoftwareStepComponent {
   readonly scannerOpen = signal(false);
   /** Identidad fiscal del paso 1, para sembrar el alta cuando aún no hay configuración. */
   private readonly fiscalData = signal<FiscalDataSettings | null>(null);
+  /** La lectura de la identidad terminó (con o sin datos). */
+  readonly identityLoaded = signal(false);
 
   private readonly form = viewChild.required<DianConfigFormComponent>('form');
 
@@ -206,6 +215,9 @@ export class ActivationSoftwareStepComponent {
     };
   });
 
+  /** C7 (H6): sin NIT en la identidad no se guarda; el control deshabilitado no se valida. */
+  readonly identityHasNit = computed(() => !!this.initial()?.nit?.toString().trim());
+
   constructor() {
     // NIT, DV and type are always read from the fiscal identity (C7); without
     // a config it also seeds the legal name.
@@ -216,9 +228,12 @@ export class ActivationSoftwareStepComponent {
         .getFiscalDataSettings(scope)
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
-          next: (envelope) => this.fiscalData.set(this.unwrap(envelope)),
-          // Best-effort: el formulario queda vacío y editable.
-          error: () => undefined,
+          next: (envelope) => {
+            this.fiscalData.set(this.unwrap(envelope));
+            this.identityLoaded.set(true);
+          },
+          // Best-effort: se usa el NIT guardado en la configuración, si lo hay.
+          error: () => this.identityLoaded.set(true),
         });
     });
   }
@@ -240,7 +255,7 @@ export class ActivationSoftwareStepComponent {
   }
 
   save(): void {
-    if (this.context().readOnly) return;
+    if (this.context().readOnly || !this.identityHasNit()) return;
     // F5-R14: guardar nunca se frena por un campo incompleto o con formato
     // dudoso (Software ID, PIN, Test Set ID). Se guarda lo que haya y el
     // asistente lista lo que queda pendiente («Software ID: no tiene formato

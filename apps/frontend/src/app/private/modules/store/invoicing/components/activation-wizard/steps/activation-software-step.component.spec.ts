@@ -16,7 +16,7 @@ describe('ActivationSoftwareStepComponent identidad fiscal (C7)', () => {
   const update = jasmine.createSpy('updateDianConfig');
   const create = jasmine.createSpy('createDianConfig');
 
-  function setup(config: Record<string, unknown> | null) {
+  function setup(config: Record<string, unknown> | null, fiscal: Record<string, unknown> | null = { nit: '900999888', nit_dv: '3', nit_type: 'NIT', legal_name: 'Acme SAS' }) {
     update.calls.reset();
     create.calls.reset();
     update.and.returnValue(of({}));
@@ -32,7 +32,7 @@ describe('ActivationSoftwareStepComponent identidad fiscal (C7)', () => {
           provide: FiscalOperationsService,
           useValue: {
             getFiscalDataSettings: () =>
-              of({ fiscal_data: { nit: '900999888', nit_dv: '3', nit_type: 'NIT', legal_name: 'Acme SAS' } }),
+              of({ fiscal_data: fiscal }),
           },
         },
       ],
@@ -109,5 +109,32 @@ describe('ActivationSoftwareStepComponent identidad fiscal (C7)', () => {
       5,
       jasmine.objectContaining({ nit: '900999888', nit_dv: '3', nit_type: 'NIT' }),
     );
+  });
+
+  describe('identidad sin NIT (H6)', () => {
+    const noNit = { nit: '', nit_dv: '', nit_type: 'NIT', legal_name: 'Acme SAS' };
+    const saveButton = (fixture: any) =>
+      (fixture.nativeElement as HTMLElement).querySelector('app-button[variant="primary"]') as any;
+
+    it('muestra el aviso, deshabilita Guardar y no llama al API', () => {
+      const fixture = setup({ ...oldConfig, nit: '', nit_dv: '' }, noNit);
+      fixture.detectChanges();
+      const el = fixture.nativeElement as HTMLElement;
+      const banner = el.querySelector('[data-testid="dian-identity-missing"]');
+      expect(banner).not.toBeNull();
+      expect(banner?.getAttribute('heading')).toBe('Completa tu NIT en Identidad fiscal');
+      expect(fixture.componentInstance.identityHasNit()).toBe(false);
+      fixture.componentInstance.save();
+      expect(update).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('con NIT no muestra el aviso y guarda', () => {
+      const fixture = setup(oldConfig);
+      fixture.detectChanges();
+      expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="dian-identity-missing"]')).toBeNull();
+      fixture.componentInstance.save();
+      expect(update).toHaveBeenCalled();
+    });
   });
 });
