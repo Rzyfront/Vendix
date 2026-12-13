@@ -15,6 +15,7 @@ import {
   ImportExtractError,
   ImportRowLimitError,
   importMaxBytesFor,
+  zipUncompressedTooLargeError,
 } from './tabular-limits';
 import type {
   TabularExtractor,
@@ -32,6 +33,12 @@ const TABULAR_ENTRY_CLASSES = new Set(['sheet', 'json', 'text', 'docx', 'xml']);
 
 const TABULAR_ENTRY_NAME = /\.(csv|tsv|txt|xlsx|xlsm|xls|ods|json|xml|docx)$/i;
 const NESTED_ARCHIVE_NAME = /\.(zip|rar|7z|gz|tgz|tar)$/i;
+/**
+ * Attachments an export carries next to its tables (images, PDF, media):
+ * skipped by name, never inflated and outside the uncompressed budget.
+ */
+const MEDIA_ENTRY_NAME =
+  /\.(pdf|png|jpe?g|gif|webp|heic|heif|tiff?|bmp|svg|ico|mp3|mp4|m4a|wav|mov|avi)$/i;
 
 function nestedArchive(name: string): ImportExtractError {
   return new ImportExtractError(
@@ -76,7 +83,8 @@ export interface ZipTabularEntry {
 
 /**
  * The tabular entries of a ZIP, one inflated at a time, after every guard:
- * the central directory is checked before inflating anything (declared total
+ * the central directory is checked before inflating anything (at most
+ * `IMPORT_ZIP_MAX_ENTRIES` entries, declared total of what may be inflated
  * ≤ `IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES`, at most `maxFilesPerRun` tabular
  * entries by name), an entry declaring more than the largest tabular class
  * cap is refused (or skipped, when its name is not tabular) WITHOUT inflating
@@ -92,7 +100,12 @@ export async function* zipTabularEntries(
   const entries = readZipDirectory(buffer).filter(
     (e) => !e.isDirectory && !isNoise(e.name),
   );
-  assertZipDeclaredFits(entries);
+  // Only what may be inflated counts against the uncompressed cap: media
+  // attachments are skipped by name below.
+  assertZipDeclaredFits(
+    entries.filter((e) => !MEDIA_ENTRY_NAME.test(e.name)),
+    zipUncompressedTooLargeError,
+  );
 
   // File count by name first: nothing is inflated for a ZIP with too many.
   const tabularByName = entries.filter((e) => TABULAR_ENTRY_NAME.test(e.name));
@@ -114,6 +127,10 @@ export async function* zipTabularEntries(
     await new Promise<void>((resolve) => setImmediate(resolve));
     throwIfAborted(signal);
     if (NESTED_ARCHIVE_NAME.test(item.name)) throw nestedArchive(item.name);
+    if (MEDIA_ENTRY_NAME.test(item.name)) {
+      skipped(item.name);
+      continue;
+    }
     if (item.declared > MAX_TABULAR_ENTRY_BYTES) {
       // Over every tabular cap: never inflated (it could not be read anyway).
       if (TABULAR_ENTRY_NAME.test(item.name)) throw entryTooLarge(item.name);

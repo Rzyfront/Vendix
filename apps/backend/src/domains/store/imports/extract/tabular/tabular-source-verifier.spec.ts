@@ -6,6 +6,7 @@ import {
   IMPORT_SPLIT_OFFER_LABEL,
   ImportRowLimitError,
   importRowLimitMessage,
+  importRowLimit,
   importRowLimitOffers,
   importRunRowLimit,
 } from './tabular-limits';
@@ -125,6 +126,17 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
         can_split: false,
         reason: expect.stringContaining('más de 105.000'),
       });
+    });
+
+    it('a sheet cut at its read cap with few non-blank rows publishes row_limit without a blind split', () => {
+      const limit = importRowLimit(30_000, { atLeast: true });
+      expect(limit).toMatchObject({ rows: 30_000, max: 50_000, can_split: false });
+      expect(limit?.reason).toBe(
+        'Tu archivo tiene datos más allá de la fila 100.000, con muchas filas en blanco en medio. Quita las filas en blanco (o divide el archivo) y vuelve a subirlo',
+      );
+      expect(importRowLimitOffers(30_000, { atLeast: true })).toEqual(['Quitar archivo']);
+      // Without the cut nothing changes: 30.000 rows fit.
+      expect(importRowLimit(30_000)).toBeUndefined();
     });
 
     it('JSON and pasted free text: JSON is counted, free text is known only after reading', async () => {

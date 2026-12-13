@@ -2,8 +2,10 @@ import * as AdmZip from 'adm-zip';
 import { inflateRawSync } from 'zlib';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import {
+  IMPORT_ZIP_MAX_ENTRIES,
   ImportExtractError,
   tooManySheetsError,
+  tooManyZipEntriesError,
   uncompressedTooLargeError,
 } from './tabular-limits';
 
@@ -30,15 +32,33 @@ export function zipBombError(): ImportExtractError {
   return new ImportExtractError('zip_bomb', BOMB_MESSAGE);
 }
 
+const DAMAGED_MESSAGE =
+  'No pudimos abrir el archivo: su contenido comprimido está dañado. Vuelve a guardarlo e inténtalo otra vez.';
+
+/**
+ * Reads the central directory, but only after its entry count passed
+ * `IMPORT_ZIP_MAX_ENTRIES` (§11.2). `new AdmZip(buffer)` reads only the end
+ * of central directory record (ZIP64 included; `readEntries` is off by
+ * default), so `getEntryCount()` is the very count AdmZip would then walk —
+ * a bomb of many empty entries is refused before any entry is built.
+ */
 export function readZipDirectory(buffer: Buffer): ZipDirectoryEntry[] {
+  let zip: AdmZip;
+  let count: number;
+  try {
+    zip = new AdmZip(buffer, { readEntries: false });
+    count = Number(zip.getEntryCount());
+  } catch {
+    throw new ImportExtractError('unreadable', DAMAGED_MESSAGE);
+  }
+  if (!Number.isFinite(count) || count > IMPORT_ZIP_MAX_ENTRIES) {
+    throw tooManyZipEntriesError(count);
+  }
   let entries: AdmZip.IZipEntry[];
   try {
-    entries = new AdmZip(buffer).getEntries();
+    entries = zip.getEntries();
   } catch {
-    throw new ImportExtractError(
-      'unreadable',
-      'No pudimos abrir el archivo: su contenido comprimido está dañado. Vuelve a guardarlo e inténtalo otra vez.',
-    );
+    throw new ImportExtractError('unreadable', DAMAGED_MESSAGE);
   }
   return entries.map((entry) => ({
     name: entry.entryName,
@@ -49,8 +69,14 @@ export function readZipDirectory(buffer: Buffer): ZipDirectoryEntry[] {
   }));
 }
 
-/** Sum of declared sizes; throws past `xlsxMaxUncompressedBytes` or on a lying 0-byte deflate header. */
-export function assertZipDeclaredFits(entries: ZipDirectoryEntry[]): number {
+/**
+ * Sum of declared sizes; throws past `xlsxMaxUncompressedBytes` (with
+ * `tooLarge`'s message) or on a lying 0-byte deflate header.
+ */
+export function assertZipDeclaredFits(
+  entries: ZipDirectoryEntry[],
+  tooLarge: (declared: number) => ImportExtractError = uncompressedTooLargeError,
+): number {
   for (const e of entries) {
     if (
       !e.isDirectory &&
@@ -63,7 +89,7 @@ export function assertZipDeclaredFits(entries: ZipDirectoryEntry[]): number {
   }
   const declared = entries.reduce((sum, e) => sum + e.declared, 0);
   if (declared > IMPORT_LIMITS.xlsxMaxUncompressedBytes) {
-    throw uncompressedTooLargeError(declared);
+    throw tooLarge(declared);
   }
   return declared;
 }

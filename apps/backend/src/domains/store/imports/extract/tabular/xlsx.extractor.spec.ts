@@ -1,8 +1,10 @@
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import type { RawTableChunk } from '../../contracts/imports-contract';
 import { ImportParseSemaphore } from './parse-semaphore';
+import * as XLSX from 'xlsx';
 import {
   IMPORT_ANALYZE_LOCK_DURATION_MS,
+  IMPORT_ZIP_MAX_ENTRIES,
   ImportExtractError,
   ImportRowLimitError,
 } from './tabular-limits';
@@ -194,14 +196,53 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     expect(rowsOf(chunks)).toHaveLength(31);
   });
 
-  it('a sheet cut at its read cap reports a lower bound: «más de N filas»', async () => {
+  it('a sheet with more rows than the cap reports its real count', async () => {
     const { buffer } = buildWideXlsx(500, 2);
     const error = await collect(
       new XlsxWorkerExtractor().extract(input(buffer), { ...ctx, maxRows: 100 }),
     ).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ImportRowLimitError);
-    expect((error as ImportRowLimitError).atLeast).toBe(true);
-    expect((error as Error).message).toMatch(/^Tu archivo tiene más de \d+ filas; el máximo por importación es 100$/);
+    expect((error as ImportRowLimitError).atLeast).toBe(false);
+    expect((error as Error).message).toBe('Tu archivo tiene 500 filas; el máximo por importación es 100');
+  });
+
+  it('data reaching row 60.000 through blank rows extracts like it was counted (no false row limit)', async () => {
+    const ws = XLSX.utils.aoa_to_sheet([['sku'], ['A-1']]);
+    XLSX.utils.sheet_add_aoa(ws, [['A-2']], { origin: 'A60000' });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Hoja1');
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer), ctx));
+    const filled = chunks.flatMap((c) =>
+      c.rows
+        .map((row, i) => ({ row, n: c.first_row_number + i }))
+        .filter(({ row }) => row.length > 0),
+    );
+    expect(filled).toEqual([
+      { row: ['sku'], n: 1 },
+      { row: ['A-1'], n: 2 },
+      { row: ['A-2'], n: 60_000 },
+    ]);
+  });
+
+  it('an xlsx whose ZIP declares more than 500 entries is refused before parsing', async () => {
+    const semaphore = new ImportParseSemaphore(1);
+    const extractor = new XlsxWorkerExtractor({}, { semaphore });
+    const parts = [
+      { name: '[Content_Types].xml', data: Buffer.from('<Types/>') },
+      { name: 'xl/workbook.xml', data: Buffer.from('<workbook/>') },
+      ...Array.from({ length: IMPORT_ZIP_MAX_ENTRIES }, (_, i) => ({
+        name: `xl/media/vacio${i}.bin`,
+        data: Buffer.alloc(0),
+      })),
+    ];
+    const acquire = jest.spyOn(semaphore, 'acquire');
+    const error = await collect(extractor.extract(input(buildHandZip(parts)), ctx)).catch(
+      (e: unknown) => e,
+    );
+    expect((error as ImportExtractError).reason).toBe('too_many_entries');
+    expect((error as Error).message).toContain('trae demasiados archivos (502; el máximo son 500)');
+    expect(acquire).not.toHaveBeenCalled();
   });
 
   it('rejects a workbook with more than 20 sheets before parsing', async () => {

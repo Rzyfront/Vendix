@@ -33,6 +33,17 @@ export const IMPORT_FINGERPRINT_MAX_ROWS = 10_000;
 export const IMPORT_ANALYZE_LOCK_DURATION_MS =
   IMPORT_LIMITS.xlsxParseTimeoutMs + 60_000;
 
+/**
+ * §11.2 «Bombas» · Most entries a ZIP container (zip, xlsx, ods, docx) may
+ * declare: «entradas de un ZIP ≤ 500 y profundidad 1». The figure is the
+ * plan's, not this unit's; `IMPORT_LIMITS` (u0-03) does not carry it yet, so
+ * it is named here until it moves there. It is checked from the end of
+ * central directory record BEFORE the directory is parsed: AdmZip keeps
+ * ~9 KB of heap per entry, so 200.000 empty entries (16 MB) would take
+ * ~1,7 GB of the job thread.
+ */
+export const IMPORT_ZIP_MAX_ENTRIES = 500;
+
 /** Rows of one chunk handed by an extractor (§3.5 `RawTableChunk`, ≤ 1.000). */
 export const IMPORT_EXTRACT_CHUNK_ROWS = IMPORT_LIMITS.stagingWriteChunkRows;
 
@@ -45,6 +56,7 @@ export type ImportExtractReason =
   | 'uncompressed_too_large'
   | 'too_many_sheets'
   | 'too_many_files'
+  | 'too_many_entries'
   | 'zip_bomb'
   | 'nested_archive'
   | 'line_too_long'
@@ -62,6 +74,7 @@ const REASON_TO_SOURCE_CODE: Record<ImportExtractReason, ImportSourceErrorCode> 
     uncompressed_too_large: 'file_unreadable',
     too_many_sheets: 'file_unreadable',
     too_many_files: 'file_unreadable',
+    too_many_entries: 'file_unreadable',
     zip_bomb: 'file_unreadable',
     nested_archive: 'format_unsupported',
     line_too_long: 'file_unreadable',
@@ -115,7 +128,20 @@ export function importRowLimit(
   rows: number,
   count: ImportRowCount = {},
 ): ImportRowLimit | undefined {
-  if (!Number.isFinite(rows) || rows <= IMPORT_MAX_ROWS) return undefined;
+  if (!Number.isFinite(rows)) return undefined;
+  if (rows <= IMPORT_MAX_ROWS) {
+    // A sheet cut by its read cap whose non-blank rows still fit: the data
+    // goes on past the last row read (blank rows in between), so the real
+    // count is unknown and the file cannot be split blindly.
+    if (!count.atLeast || rows > (count.max ?? IMPORT_MAX_ROWS)) return undefined;
+    return {
+      rows,
+      max: IMPORT_MAX_ROWS,
+      split_max: IMPORT_SPLIT_MAX_ROWS,
+      can_split: false,
+      reason: importRowLimitMessage(rows, count),
+    };
+  }
   if (rows <= IMPORT_SPLIT_MAX_ROWS) {
     return {
       rows,
@@ -167,6 +193,9 @@ export interface ImportRowCount {
 /** Copy of §14.9 (`row_limit`), with the real count. */
 export function importRowLimitMessage(rows: number, count: ImportRowCount = {}): string {
   const shown = `${count.atLeast ? 'más de ' : ''}${formatImportCount(rows)}`;
+  if (count.atLeast && rows <= (count.max ?? IMPORT_MAX_ROWS)) {
+    return `Tu archivo tiene datos más allá de la fila ${formatImportCount(IMPORT_SPLIT_MAX_ROWS)}, con muchas filas en blanco en medio. Quita las filas en blanco (o divide el archivo) y vuelve a subirlo`;
+  }
   if (rows > IMPORT_SPLIT_MAX_ROWS) {
     return `Tu archivo tiene ${shown} filas; es más de lo que podemos dividir. Reduce el archivo y vuelve a subirlo`;
   }
@@ -174,8 +203,9 @@ export function importRowLimitMessage(rows: number, count: ImportRowCount = {}):
 }
 
 /** Offers that go with the message: split (≤ 100.000) and remove the file. */
-export function importRowLimitOffers(rows: number): string[] {
-  return rows > IMPORT_SPLIT_MAX_ROWS
+export function importRowLimitOffers(rows: number, count: ImportRowCount = {}): string[] {
+  const unknownTotal = !!count.atLeast && rows <= (count.max ?? IMPORT_MAX_ROWS);
+  return rows > IMPORT_SPLIT_MAX_ROWS || unknownTotal
     ? [IMPORT_REMOVE_FILE_LABEL]
     : [IMPORT_SPLIT_OFFER_LABEL, IMPORT_REMOVE_FILE_LABEL];
 }
@@ -198,13 +228,13 @@ export class ImportRowLimitError extends Error {
   ) {
     super(importRowLimitMessage(rows, { atLeast, max }));
     this.name = 'ImportRowLimitError';
-    this.row_limit = importRowLimit(rows, { atLeast }) ?? {
+    this.row_limit = importRowLimit(rows, { atLeast, max }) ?? {
       rows,
       max,
       split_max: IMPORT_SPLIT_MAX_ROWS,
       can_split: null,
     };
-    this.offers = importRowLimitOffers(rows);
+    this.offers = importRowLimitOffers(rows, { atLeast, max });
   }
 }
 
@@ -242,6 +272,21 @@ export function uncompressedTooLargeError(declared: number): ImportExtractError 
   return new ImportExtractError(
     'uncompressed_too_large',
     `El archivo ocupa ${toMb(declared)} MB al abrirlo y el máximo son ${toMb(IMPORT_LIMITS.xlsxMaxUncompressedBytes)} MB. Divídelo en archivos más pequeños o guarda solo las hojas que necesitas.`,
+  );
+}
+
+/** The tabular entries of a ZIP declare more than the uncompressed cap. */
+export function zipUncompressedTooLargeError(declared: number): ImportExtractError {
+  return new ImportExtractError(
+    'uncompressed_too_large',
+    `Las tablas del ZIP ocupan ${toMb(declared)} MB al abrirlas y el máximo son ${toMb(IMPORT_LIMITS.xlsxMaxUncompressedBytes)} MB. Súbelas en varios ZIP más pequeños o en importaciones separadas.`,
+  );
+}
+
+export function tooManyZipEntriesError(entries: number): ImportExtractError {
+  return new ImportExtractError(
+    'too_many_entries',
+    `Este archivo comprimido trae demasiados archivos (${formatImportCount(entries)}; el máximo son ${formatImportCount(IMPORT_ZIP_MAX_ENTRIES)}). Descomprímelo y sube solo los archivos que necesitas.`,
   );
 }
 

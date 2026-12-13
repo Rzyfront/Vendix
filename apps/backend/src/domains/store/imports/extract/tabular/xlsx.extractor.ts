@@ -111,7 +111,8 @@ export async function fingerprintInWorker(
  * Extractor `xlsx` (§3.1 etapa 2, §12.2): xlsx, xlsm, xls (BIFF, HTML or
  * XML 2003 exported by ERPs) and ods. SheetJS runs in its own
  * `worker_thread` (never `SheetParserService`, whose `XLSX.read` is
- * synchronous on the main thread) with `sheetRows = sheetRowCap(maxRows)`,
+ * synchronous on the main thread) with `sheetRows =
+ * sheetRowCap(IMPORT_SPLIT_MAX_ROWS)` (the read cap of the count),
  * one slot of the parse semaphore, capped heap and time. Each visible sheet is
  * one table (`table_key = s<position>`, locator = sheet name), delivered in
  * chunks of ≤ 1.000 rows with backpressure.
@@ -151,7 +152,10 @@ export class XlsxWorkerExtractor implements TabularExtractor {
         signal: ctx.signal,
         onWarning: ctx.onWarning,
         semaphore: this.options.semaphore,
-        options: { sheetRows: sheetRowCap(maxRows), maxRows },
+        // Same read cap as the count of `uploaded`: a sheet whose data runs
+        // past row `maxRows` through blank rows is read as it was counted,
+        // so the run never fails here with fewer rows than the cap.
+        options: { sheetRows: sheetRowCap(IMPORT_SPLIT_MAX_ROWS), maxRows },
       },
       this.options.onOutcome,
     );
