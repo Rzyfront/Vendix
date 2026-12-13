@@ -113,7 +113,7 @@ interface TaxFormControls {
             [options]="taxTypeOptions()"
             formControlName="tax_type"
             [required]="true"
-            [helpText]="legacyWithholding() ? 'Tipo heredado: ya no se puede elegir en Impuestos de venta.' : 'Define cuenta PUC, declaración y código DIAN.'"
+            [helpText]="legacyWithholding() ? 'Tipo heredado: ya no se puede elegir en Impuestos de venta.' : 'Define en qué cuenta contable se registra, en qué declaración aparece y cómo se reporta a la DIAN.'"
           ></app-selector>
           <app-input
             label="Tasa (%)"
