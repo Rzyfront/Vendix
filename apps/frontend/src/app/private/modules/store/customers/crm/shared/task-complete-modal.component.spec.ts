@@ -73,6 +73,7 @@ interface DialogInternals {
   subtitle: Signal<string>;
   opportunities: Signal<CrmOpenOpportunity[]>;
   outcomeNote: WritableSignal<string>;
+  nextTitleError: Signal<string>;
   createNext: Signal<boolean>;
   nextTitle: WritableSignal<string>;
   nextDueAt: WritableSignal<string>;
@@ -533,6 +534,35 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
       expect(dialog().outcomeNote()).toBe('');
       dialog().dismiss();
       await fresh;
+    });
+
+    it('a follow-up without title says why it cannot be sent', async () => {
+      const result = fixture.componentInstance.complete(task());
+      await settle();
+      expect(dialog().nextTitleError()).toBe('');
+      dialog().setCreateNext(true);
+      dialog().nextTitle.set('  ');
+      expect(dialog().nextTitleError()).toBe('Escribe qué hay que hacer en la siguiente tarea.');
+      dialog().nextTitle.set('Llamar');
+      expect(dialog().nextTitleError()).toBe('');
+      dialog().dismiss();
+      await result;
+    });
+
+    it('the assignee picker is labelled «Responsable» for screen readers', async () => {
+      const result = fixture.componentInstance.complete(task());
+      await settle();
+      dialog().setCreateNext(true);
+      fixture.detectChanges();
+      const group = (fixture.nativeElement as HTMLElement).querySelector(
+        '[role="group"][aria-labelledby="next-task-assignee-label"]',
+      );
+      expect(group?.querySelector('app-store-user-select')).toBeTruthy();
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector('#next-task-assignee-label')?.textContent?.trim(),
+      ).toBe('Responsable');
+      dialog().dismiss();
+      await result;
     });
 
     it('a seller keeps the follow-up: no assignee is sent (the API makes it theirs)', async () => {

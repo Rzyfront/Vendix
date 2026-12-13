@@ -171,6 +171,7 @@ const TASK_TITLE_MAX = 200;
               placeholder="Ej.: Enviar la cotización"
               [maxlength]="titleMax"
               [disabled]="busy()"
+              [error]="nextTitleError()"
               [ngModel]="nextTitle()"
               (ngModelChange)="nextTitle.set($event)"
             ></app-input>
@@ -196,8 +197,8 @@ const TASK_TITLE_MAX = 200;
               </div>
             </div>
             @if (canSeeAll()) {
-              <div class="flex flex-col gap-1">
-                <span class="text-sm font-medium text-[var(--color-text-primary)]">Responsable</span>
+              <div class="flex flex-col gap-1" role="group" aria-labelledby="next-task-assignee-label">
+                <span id="next-task-assignee-label" class="text-sm font-medium text-[var(--color-text-primary)]">Responsable</span>
                 <app-store-user-select
                   placeholder="Buscar persona del equipo..."
                   lookupMode="staff"
@@ -303,6 +304,12 @@ export class TaskCompleteModalComponent {
   protected readonly outcomeNoteError = computed(() =>
     this.outcomeNote().length > OUTCOME_NOTE_MAX
       ? `No puede superar ${OUTCOME_NOTE_MAX} caracteres.`
+      : '',
+  );
+  /** Says why the buttons are off: the follow-up needs a title. */
+  protected readonly nextTitleError = computed(() =>
+    this.createNext() && !this.nextTitle().trim()
+      ? 'Escribe qué hay que hacer en la siguiente tarea.'
       : '',
   );
   /** The note fits and, when asked, the follow-up has a title. */
