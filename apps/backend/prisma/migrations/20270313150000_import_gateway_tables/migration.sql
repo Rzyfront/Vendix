@@ -1,7 +1,10 @@
 -- Importador universal v2 (ODD importador-universal §4.6, unidad u1-01; decisión K1).
--- Reescribe la migración F0 en el MISMO archivo: nunca se aplicó a una base compartida
--- ni se publicó. Si un entorno compartido ya hubiera aplicado la F0, este archivo no se
--- toca allí y se agrega una migración aditiva aparte (vendix-prisma-migrations, Rule 6).
+-- Reemplaza la migración F0 20270303090000_import_gateway_tables, que nunca se aplicó a
+-- una base compartida ni se publicó (no está en develop ni en main). La carpeta se renombra
+-- a un timestamp posterior a la última migración de develop (20270313090000) para que se
+-- aplique en orden; sigue siendo una sola migración de tablas (K1). Si un entorno
+-- compartido ya hubiera aplicado la F0, allí se agregaría una migración aditiva aparte
+-- (vendix-prisma-migrations, Rule 6).
 --
 -- DATA IMPACT: none.
 -- Tables affected: solo crea 9 tablas nuevas vacías (import_runs, import_sources,
@@ -68,7 +71,7 @@ CREATE TABLE IF NOT EXISTS "import_runs" (
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-CONSTRAINT "import_runs_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "import_runs_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -105,7 +108,7 @@ CREATE TABLE IF NOT EXISTS "import_sources" (
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-CONSTRAINT "import_sources_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "import_sources_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -139,7 +142,7 @@ CREATE TABLE IF NOT EXISTS "import_tables" (
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-CONSTRAINT "import_tables_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "import_tables_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -161,7 +164,7 @@ CREATE TABLE IF NOT EXISTS "import_decisions" (
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-CONSTRAINT "import_decisions_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "import_decisions_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -188,7 +191,7 @@ CREATE TABLE IF NOT EXISTS "import_staging_rows" (
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-CONSTRAINT "import_staging_rows_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "import_staging_rows_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -219,7 +222,7 @@ CREATE TABLE IF NOT EXISTS "import_run_items" (
     "reverted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-CONSTRAINT "import_run_items_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "import_run_items_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -243,7 +246,7 @@ CREATE TABLE IF NOT EXISTS "import_run_effects" (
     "compensated_by_ref_id" INTEGER,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-CONSTRAINT "import_run_effects_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "import_run_effects_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -265,7 +268,7 @@ CREATE TABLE IF NOT EXISTS "import_reverts" (
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-CONSTRAINT "import_reverts_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "import_reverts_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -281,7 +284,7 @@ CREATE TABLE IF NOT EXISTS "import_mapping_cache" (
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-CONSTRAINT "import_mapping_cache_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "import_mapping_cache_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateIndex

@@ -2839,7 +2839,7 @@ model bulk_upload_logs {
 // store_id); entre hijas, (x_id, run_id) → padre(id, run_id), así ningún hijo
 // del run A cuelga de una tabla, ítem o deshacer del run B (§4.2 regla 2).
 // Índices parciales que Prisma no expresa (viven solo en la migración
-// 20270303090000_import_gateway_tables):
+// 20270313150000_import_gateway_tables):
 //   import_runs (undo_until) WHERE undo_until IS NOT NULL
 //   import_runs (ai_resets_at) WHERE status = 'needs_input'
 //   import_runs (split_group_id) WHERE split_group_id IS NOT NULL
@@ -2853,8 +2853,9 @@ model import_runs {
   public_id                 String               @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   store_id                  Int
   organization_id           Int
-  // «Importación #N»: correlativo por tienda, asignado al crear el run con
-  // pg_advisory_xact_lock(hashtext('import-run-number:' || store_id)) + max + 1.
+  // «Importación #N»: correlativo por tienda (max + 1 al crear el run). Dos
+  // altas concurrentes se ordenan con un candado por tienda tomado en una
+  // sentencia previa, o reintentando ante el choque con UNIQUE (store_id, number).
   number                    Int
   user_id                   Int
   // importer | vex (la «Vía» de §2.6).
