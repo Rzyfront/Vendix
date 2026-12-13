@@ -1,4 +1,5 @@
 import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException } from '@common/errors';
 import { BadRequestException } from '@nestjs/common';
 import { TaxDeclarationDraftService } from './tax-declaration-draft.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
@@ -1738,10 +1739,11 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
       createService();
 
     await RequestContextService.run(requestContext, () =>
-      service.createDraft(context, {
-        declaration_type: 'exogenous',
-        period_year: 2026,
-      }),
+      service.createDraft(
+        context,
+        { declaration_type: 'exogenous', period_year: 2026 },
+        { allowLegacyExogenous: true },
+      ),
     );
 
     // Annual: generator receives the obligation year and the org/store scope
@@ -1792,10 +1794,11 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
   it('FQ5 (RQ5.6): no genera 1005/1006/1008/1009 y los deja como aviso del borrador', async () => {
     const { service, exogenousGenerator, getDraftData } = createService();
     await RequestContextService.run(requestContext, () =>
-      service.createDraft(context, {
-        declaration_type: 'exogenous',
-        period_year: 2026,
-      }),
+      service.createDraft(
+        context,
+        { declaration_type: 'exogenous', period_year: 2026 },
+        { allowLegacyExogenous: true },
+      ),
     );
     expect(getDraftData().validation_summary.warnings).toEqual(
       expect.arrayContaining([
@@ -1805,6 +1808,69 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
     for (const blocked of ['1005', '1006', '1008', '1009']) {
       expect((exogenousGenerator as any)[`generateFormat${blocked}`]).not.toHaveBeenCalled();
     }
+    expect(exogenousGenerator.generateFormat1001).toHaveBeenCalled();
+  });
+
+  it('C2: createDraft exogenous sin la opción → 422 con acción sugerida y sin escribir', async () => {
+    const { service, exogenousGenerator } = createService();
+    const err: any = await RequestContextService.run(requestContext, () =>
+      service
+        .createDraft(context, {
+          declaration_type: 'exogenous',
+          period_year: 2026,
+        })
+        .catch((e) => e),
+    );
+    expect(err).toBeInstanceOf(VendixHttpException);
+    expect(err.getStatus()).toBe(422);
+    expect(err.getResponse()).toMatchObject({
+      error_code: 'FISCAL_DECLARATION_EXOGENOUS_MOVED',
+      details: {
+        suggested_action: {
+          label: 'Ir a Retenciones y declaraciones',
+          route: '/admin/accounting/taxes/exogenous?year=2026',
+        },
+      },
+    });
+    expect(exogenousGenerator.generateFormat1001).not.toHaveBeenCalled();
+  });
+
+  it('C2: preview exogenous aplica la misma guarda', async () => {
+    const { service } = createService();
+    await expect(
+      RequestContextService.run(requestContext, () =>
+        service.preview(context, {
+          declaration_type: 'exogenous',
+          period_year: 2026,
+        }),
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('C2: recalculateDraft de un borrador exógena histórico sigue funcionando', async () => {
+    const { service, exogenousGenerator } = createService();
+    jest.spyOn(service as any, 'loadOne').mockResolvedValue({
+      id: 5,
+      status: 'ready',
+      organization_id: 1,
+      store_id: null,
+      accounting_entity_id: context.accounting_entity_id,
+      declaration_type: 'exogenous',
+      period_year: 2026,
+      period_month: null,
+      period_quarter: null,
+      periodicity: null,
+      obligation_id: null,
+    });
+    const createSpy = jest.spyOn(service, 'createDraft');
+    await RequestContextService.run(requestContext, () =>
+      service.recalculateDraft([context], 5),
+    );
+    expect(createSpy).toHaveBeenCalledWith(
+      context,
+      expect.objectContaining({ declaration_type: 'exogenous' }),
+      { allowLegacyExogenous: true },
+    );
     expect(exogenousGenerator.generateFormat1001).toHaveBeenCalled();
   });
 });

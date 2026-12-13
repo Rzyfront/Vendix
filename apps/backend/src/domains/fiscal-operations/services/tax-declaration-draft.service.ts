@@ -255,7 +255,9 @@ export class TaxDeclarationDraftService {
   async createDraft(
     context: FiscalOperationsContext,
     dto: CreateTaxDeclarationDraftDto,
+    opts?: { allowLegacyExogenous?: boolean },
   ) {
+    this.assertExogenousNotMoved(dto, opts);
     const prepared = await this.prepareCalculation(context, dto);
     const { effectiveDto, periodicity, period, calculation } = prepared;
 
@@ -350,6 +352,7 @@ export class TaxDeclarationDraftService {
     context: FiscalOperationsContext,
     dto: CreateTaxDeclarationDraftDto,
   ) {
+    this.assertExogenousNotMoved(dto);
     const { periodicity, period, calculation } = await this.prepareCalculation(
       context,
       dto,
@@ -381,6 +384,30 @@ export class TaxDeclarationDraftService {
       label:
         'Estimación preliminar; el motor fiscal completo está pendiente. No apta para presentar a DIAN.',
     };
+  }
+
+  /**
+   * C2 (Parte C) — la exógena se prepara solo en Contabilidad › Retenciones y
+   * declaraciones. Los borradores históricos siguen recalculables vía
+   * `allowLegacyExogenous`.
+   */
+  private assertExogenousNotMoved(
+    dto: CreateTaxDeclarationDraftDto,
+    opts?: { allowLegacyExogenous?: boolean },
+  ): void {
+    if (dto.declaration_type !== 'exogenous' || opts?.allowLegacyExogenous) {
+      return;
+    }
+    throw new VendixHttpException(
+      ErrorCodes.FISCAL_DECLARATION_EXOGENOUS_MOVED,
+      undefined,
+      {
+        suggested_action: {
+          label: 'Ir a Retenciones y declaraciones',
+          route: `/admin/accounting/taxes/exogenous?year=${dto.period_year}`,
+        },
+      },
+    );
   }
 
   private async prepareCalculation(
@@ -430,15 +457,19 @@ export class TaxDeclarationDraftService {
     );
     if (!context) throw new NotFoundException('Fiscal context not found');
 
-    const recalculated = await this.createDraft(context, {
-      declaration_type: draft.declaration_type,
-      period_year: draft.period_year,
-      period_month: draft.period_month ?? undefined,
-      period_quarter: draft.period_quarter ?? undefined,
-      periodicity: draft.periodicity ?? undefined,
-      obligation_id: draft.obligation_id ?? undefined,
-      store_id: draft.store_id ?? undefined,
-    });
+    const recalculated = await this.createDraft(
+      context,
+      {
+        declaration_type: draft.declaration_type,
+        period_year: draft.period_year,
+        period_month: draft.period_month ?? undefined,
+        period_quarter: draft.period_quarter ?? undefined,
+        periodicity: draft.periodicity ?? undefined,
+        obligation_id: draft.obligation_id ?? undefined,
+        store_id: draft.store_id ?? undefined,
+      },
+      { allowLegacyExogenous: true },
+    );
     if (recalculated) {
       await this.audit.logForResource(recalculated, {
         event_type: 'fiscal.declaration.recalculated',

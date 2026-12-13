@@ -239,7 +239,12 @@ export class OrgExogenousComponent {
   readonly feedback = signal<string | null>(null);
   readonly feedbackVariant = signal<'success' | 'warning'>('success');
 
-  readonly selectedYear = signal(new Date().getFullYear());
+  // C2 (Parte C) — `?year=AAAA` fija el año inicial; si falta o es inválido, año actual.
+  readonly selectedYear = signal(
+    /^\d{4}$/.test(this.route.snapshot.queryParamMap.get('year')?.trim() ?? '')
+      ? Number(this.route.snapshot.queryParamMap.get('year')!.trim())
+      : new Date().getFullYear(),
+  );
   readonly selectedFormat = signal('1007');
 
   readonly formats: ExogenousFormat[] = [
