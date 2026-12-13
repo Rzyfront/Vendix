@@ -59,4 +59,17 @@ describe('CompleteCrmTaskDto (QUI-1221)', () => {
       errorsOf({ next_task: { title: 'Ok', customer_id: 9, opportunity_id: 8 } }),
     ).toEqual(['next_task.customer_id', 'next_task.opportunity_id']);
   });
+
+  it('a blank follow-up title is rejected and a padded one is trimmed', () => {
+    expect(errorsOf({ next_task: { title: '   ' } })).toEqual(['next_task.title']);
+    const dto = plainToInstance(CompleteCrmTaskDto, {
+      next_task: { title: '  Llamar  ' },
+    });
+    expect(dto.next_task?.title).toBe('Llamar');
+  });
+
+  it('the follow-up must be an object, never an array', () => {
+    expect(errorsOf({ next_task: [] })).toContain('next_task');
+    expect(errorsOf({ next_task: [{ title: 'x' }] })).toContain('next_task');
+  });
 });

@@ -5,6 +5,7 @@ import {
   IsInt,
   IsISO8601,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
@@ -175,6 +176,7 @@ export const CRM_TASK_OUTCOME_NOTE_MAX = 5000;
  * assign it to someone else).
  */
 export class CompleteCrmNextTaskDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @IsNotEmpty()
   @MaxLength(200)
@@ -208,6 +210,7 @@ export class CompleteCrmTaskDto {
   outcome_note?: string;
 
   @IsOptional()
+  @IsObject()
   @ValidateNested()
   @Type(() => CompleteCrmNextTaskDto)
   next_task?: CompleteCrmNextTaskDto;
