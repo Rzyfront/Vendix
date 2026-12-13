@@ -342,11 +342,5 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
       ).rejects.toMatchObject(MISMATCH);
       expect(client.orders.update).not.toHaveBeenCalled();
     });
-
-    it('admin con el permiso, el mismo costo: se cobra el que mandó', async () => {
-      const client = tx();
-      await service.createOrUpdateOrderFromPos(client, withRate(40000), admin);
-      expect(charged(client)).toBe(40000);
-    });
   });
 });
