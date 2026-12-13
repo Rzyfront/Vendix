@@ -973,7 +973,7 @@ export class MenuFilterService {
       requiresFiscalArea: undefined,
       action: undefined,
       children: undefined,
-      accessAuditOnly: false,
+      panelUiOptOut: false,
       fiscalReadFallback: undefined,
       _fiscalReadFallbackActive: true,
     };
@@ -1023,7 +1023,8 @@ export class MenuFilterService {
   /**
    * Recursively filter menu items based on visible modules.
    * Handles nested children (submenus) and preserves structure.
-   * Audit-only items (`accessAuditOnly`, formerly `alwaysVisible`) stay shown in audit mode if their parent is visible.
+   * Opt-out items (`panelUiOptOut`, QUI-1213) show unless the user or the
+   * store/organization ceiling switched their key off (`optOutPanelAllows`).
    *
    * @param items - Menu items to filter
    * @param visibleModules - Array of visible module keys
@@ -1070,11 +1071,14 @@ export class MenuFilterService {
       }
       const locked = scopeOutcome === 'lock';
 
-      // Case 1: item that skipped every panel_ui layer before apps-f4 (it was
-      // `alwaysVisible`). It now carries its real key and goes through the
-      // access gate, but in audit mode it stays visible: the gate verdict is
-      // only recorded (S2). The enforce flag can only hide it by industry.
-      if (item.accessAuditOnly) {
+      // Case 1: opt-out entry (QUI-1213, formerly the apps-f4 audit-only
+      // `alwaysVisible` items that skipped panel_ui). Hidden when the user or
+      // the store/organization ceiling switched its key off; otherwise it
+      // still goes through the access gate (industry in enforce mode).
+      if (item.panelUiOptOut) {
+        if (!this.optOutPanelAllows(item)) {
+          return filtered;
+        }
         if (!this.applyAccessGate(this.gateKeysFor(item), true, 'sidebar', item.route)) {
           return filtered;
         }
@@ -1145,9 +1149,11 @@ export class MenuFilterService {
         // Fiscal setup entries must show precisely while their area is
         // inactive, when the selector has already dropped the fiscal keys:
         // they also accept the raw per-app key (same ceilings as the fallback).
+        // QUI-1213: `ownerAlwaysVisible` keeps the owner's way to undo a block.
         const legacyVisible = item._fiscalReadFallbackActive
           ? itemKeys.some((key) => fallbackModuleKeys.has(key))
-          : this.isModuleKeyVisible(moduleKey, visibleModules) ||
+          : (!!item.ownerAlwaysVisible && this.authFacade.isOwner()) ||
+            this.isModuleKeyVisible(moduleKey, visibleModules) ||
             (!!item.fiscalSetupPermissions && itemKeys.some((key) => fallbackModuleKeys.has(key)));
         // apps-f4 S4: same gate as the URL guard, the Apps card and Vexi.
         // Audit mode never hides beyond `legacyVisible`; it only records.
@@ -2131,11 +2137,12 @@ export class MenuFilterService {
         if (this.diagnose(item).visible) return item.fiscalReadFallback.route;
         continue;
       }
-      if (item.accessAuditOnly) {
-        // Ítem audit-only (antes `alwaysVisible`): se renderiza sin importar
-        // panel_ui en modo auditoría (filter Case 1);
-        // solo lo detienen los prefiltros de autorización y la suscripción.
+      if (item.panelUiOptOut) {
+        // Ítem opt-out (QUI-1213, filter Case 1): lo detienen el apagado
+        // explícito del usuario o del techo, los prefiltros de autorización
+        // y la suscripción.
         if (
+          this.optOutPanelAllows(item) &&
           this.passesAuthorizationGates(item) &&
           (!item.requiresFeature ||
             this.subscriptionAccess.canUseAI(item.requiresFeature)())
@@ -2219,12 +2226,13 @@ export class MenuFilterService {
   /** Normalizes `moduleKeyMap`'s `string | string[] | undefined` to an array. */
   private moduleKeysFor(item: MenuItem): string[] {
     if (item.panelUiAnyOf?.length) return this.anyOfKeysFor(item);
-    // apps-f4: `accessAuditOnly` items (the pre-F4 `alwaysVisible` ones) got
-    // their real `panelUiKey` only for the audit gate. Every pre-F4 path
+    // apps-f4: `panelUiOptOut` items (the pre-F4 `alwaysVisible` ones) got
+    // their real `panelUiKey` for the access gate and, since QUI-1213, for
+    // their opt-out panel verdict (`gateKeysFor`). Every pre-F4 path
     // (item lookup by key, diagnose, fiscal fallback) keeps resolving them by
     // label, as before; otherwise `findItemByModuleKey('accounting')` would
     // land on a different item and change the URL guard verdict.
-    if (item.accessAuditOnly) return this.labelKeysFor(item);
+    if (item.panelUiOptOut) return this.labelKeysFor(item);
     // QUI-XXX (c1-b): los nodos del catálogo llevan `panelUiKey` y el
     // `moduleKeyMap` está indexado por label del sidebar. Si una clave
     // viene del catálogo, no del sidebar, usar el label devuelve `[]` y el
@@ -2237,6 +2245,63 @@ export class MenuFilterService {
   private gateKeysFor(item: MenuItem): string[] {
     if (item.panelUiAnyOf?.length) return this.anyOfKeysFor(item);
     return item.panelUiKey ? [item.panelUiKey] : this.labelKeysFor(item);
+  }
+
+  /**
+   * QUI-1213: panel verdict of an opt-out entry (`panelUiOptOut`). Open when
+   * at least one of its keys is neither switched off in the user's own
+   * `panel_ui` of the current app (the owner skips this layer) nor by the
+   * store ceiling (`store_settings.panel_ui.STORE_ADMIN`, kitchen mode) or,
+   * in ORG_ADMIN, the organization ceiling. Only an explicit `false` closes:
+   * an absent key is shown as on by the «Módulos del Panel» editor, and the
+   * editor writes every key on save. `ownerAlwaysVisible` keeps it open for
+   * the owner whatever the ceiling says.
+   */
+  private optOutPanelAllows(item: MenuItem): boolean {
+    const isOwner = this.authFacade.isOwner();
+    if (item.ownerAlwaysVisible && isOwner) return true;
+    const keys = this.gateKeysFor(item);
+    if (!keys.length) return true;
+    const app = this.accessGate.currentApp();
+    const panel = this.authFacade.currentAppPanelUi() as
+      | Record<string, unknown>
+      | null
+      | undefined;
+    return keys.some(
+      (key) => (isOwner || panel?.[key] !== false) && this.storeAllowsKey(key, app),
+    );
+  }
+
+  /**
+   * QUI-1213: true when the sidebar entry that owns `url` (longest route
+   * prefix in `tree`), or one of its ancestors, is an opt-out entry
+   * (`panelUiOptOut`) switched off for this user. E.g. «Configuración»
+   * blocked closes `/admin/settings/users`. The URL guards apply it to
+   * non-owners so a link opens exactly what the sidebar shows.
+   */
+  closedByOptOutPanel(url: string, tree: MenuItem[]): boolean {
+    const clean = (url.split(/[?#]/)[0] || '/').replace(/\/+$/, '') || '/';
+    const best: { length: number; chain: MenuItem[] } = { length: -1, chain: [] };
+    const walk = (items: MenuItem[], ancestors: MenuItem[]): void => {
+      for (const item of items) {
+        const chain = [...ancestors, item];
+        if (item.route) {
+          const route = item.route.split('?')[0].replace(/\/+$/, '');
+          if (
+            (clean === route || clean.startsWith(`${route}/`)) &&
+            route.length > best.length
+          ) {
+            best.length = route.length;
+            best.chain = chain;
+          }
+        }
+        if (item.children?.length) walk(item.children, chain);
+      }
+    };
+    walk(tree, []);
+    return best.chain.some(
+      (item) => !!item.panelUiOptOut && !this.optOutPanelAllows(item),
+    );
   }
 
   private labelKeysFor(item: MenuItem): string[] {

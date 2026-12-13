@@ -739,7 +739,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     expect(result[0]?.children?.map((child) => child.route)).toEqual(['/admin/invoicing/received-documents']);
     expect(service.diagnose(buildTree()[0].children![1]).visible).toBe(true);
     expect(service.isMenuItemVisible(buildTree()[0].children![1])).toBe(true);
-    expect(result[0].children?.[0]).toEqual(jasmine.objectContaining({ label: 'Documentos recibidos', panelUiKey: 'invoicing', _fiscalReadFallbackActive: true, accessAuditOnly: false }) as any);
+    expect(result[0].children?.[0]).toEqual(jasmine.objectContaining({ label: 'Documentos recibidos', panelUiKey: 'invoicing', _fiscalReadFallbackActive: true, panelUiOptOut: false }) as any);
     expect(result[0].children?.[0]?.requiresFiscalArea).toBeUndefined();
     expect(result[0].children?.[0]?.requiredFiscalScope).toBeUndefined();
   });
@@ -790,7 +790,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     permissions$.next(['organization:invoicing:received:read']);
     // Same shape as the org admin layout entry (explicit `panelUiKey`).
     const tree = buildTree('ORGANIZATION');
-    tree[0].children![1] = { ...tree[0].children![1], panelUiKey: 'invoicing', accessAuditOnly: true };
+    tree[0].children![1] = { ...tree[0].children![1], panelUiKey: 'invoicing', panelUiOptOut: true };
     const children = (await firstValueFrom(service.filterMenuItems(tree).pipe(take(1))))[0]?.children ?? [];
     const inbox = children.find((child) => child.route === '/admin/invoicing/received-documents');
     expect(inbox).toEqual(jasmine.objectContaining({ label: 'Documentos recibidos', panelUiKey: 'invoicing', _fiscalReadFallbackActive: true }) as any);
@@ -818,7 +818,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
   it('hiddenWhenFiscalAreaActive (organization panel, unchanged until F6): shows the activation entry while the area is WIP and hides it once ACTIVE', async () => {
     const activation: MenuItem = {
       label: 'Activar facturación electrónica', icon: 'zap', route: '/admin/invoicing/activation',
-      accessAuditOnly: true, requiredFiscalScope: 'ORGANIZATION', hiddenWhenFiscalAreaActive: 'invoicing',
+      panelUiOptOut: true, requiredFiscalScope: 'ORGANIZATION', hiddenWhenFiscalAreaActive: 'invoicing',
     };
     const tree: MenuItem[] = [{ label: 'Fiscal', icon: 'landmark', children: [activation] }];
     const routes = async () => (await firstValueFrom(service.filterMenuItems(tree).pipe(take(1))))[0]?.children?.map((c) => c.route);
@@ -838,9 +838,9 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     expect(await routes()).toEqual(['/admin/invoicing/activation']);
   });
 
-  it('H0.5: an accessAuditOnly group with every child hidden is not rendered', async () => {
+  it('H0.5: an panelUiOptOut group with every child hidden is not rendered', async () => {
     const tree: MenuItem[] = [{
-      label: 'Configuración', icon: 'settings', accessAuditOnly: true,
+      label: 'Configuración', icon: 'settings', panelUiOptOut: true,
       children: [{ label: 'General', icon: 'circle', route: '/admin/settings/general' }],
     }];
     const labels = async () => (await firstValueFrom(service.filterMenuItems(tree).pipe(take(1)))).map((i) => i.label);
@@ -1215,7 +1215,7 @@ describe('MenuFilterService.canSeeKey / applyAccessGate (apps-f4 S4)', () => {
     );
   });
 
-  it('B1: un ítem accessAuditOnly sigue resolviéndose por su label en los caminos pre-F4', () => {
+  it('B1: un ítem panelUiOptOut sigue resolviéndose por su label en los caminos pre-F4', () => {
     // Pre-F4 «Contabilidad» de Reportes (sin key) mapeaba a `accounting` y,
     // por ir antes que Fiscal, era el ítem que el guard diagnosticaba.
     const tree: MenuItem[] = [
@@ -1223,7 +1223,7 @@ describe('MenuFilterService.canSeeKey / applyAccessGate (apps-f4 S4)', () => {
         label: 'Reportes', icon: '',
         children: [{
           label: 'Contabilidad', icon: '', route: '/admin/reports/accounting',
-          panelUiKey: 'reports_accounting', accessAuditOnly: true,
+          panelUiKey: 'reports_accounting', panelUiOptOut: true,
         }],
       },
       {
@@ -1971,5 +1971,177 @@ describe('MenuFilterService — Configuración → Plantillas (QUI-1199)', () =>
     expect(service.isPanelPathVisible([['customers'], ['customers_segments']])).toBe(false);
     setStorePanel({ marketing_email_templates: false });
     expect(service.isPanelPathVisible([['marketing'], ['marketing_email_templates']])).toBe(false);
+  });
+});
+
+/**
+ * QUI-1213: the entries that skipped panel_ui (apps-f4 `accessAuditOnly`,
+ * before that `alwaysVisible`) are opt-out now. «Configuración» switched off
+ * for a user (or for the whole store) disappears from the menu and its links
+ * close; the owner keeps Configuración → General and Usuarios.
+ */
+describe('MenuFilterService — QUI-1213: módulos bloqueados se ocultan de verdad', () => {
+  let service: MenuFilterService;
+  let visibleModules$: BehaviorSubject<string[]>;
+  let panelUi$: BehaviorSubject<Record<string, boolean>>;
+  let settings$: BehaviorSubject<Record<string, any>>;
+  let settingsState: WritableSignal<Record<string, any>>;
+  let panelUiState: WritableSignal<Record<string, boolean>>;
+  let owner: boolean;
+
+  const realEntry = (label: string): MenuItem => {
+    const entry = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === label);
+    if (!entry) throw new Error(`STORE_ADMIN_MENU_ITEMS has no «${label}»`);
+    return entry;
+  };
+  const tree = (): MenuItem[] => [realEntry('Analíticas'), realEntry('Configuración')];
+  const filtered = async (): Promise<MenuItem[]> =>
+    firstValueFrom(service.filterMenuItems(tree()).pipe(take(1)));
+  const labels = async () => (await filtered()).map((item) => item.label);
+  const childLabels = async (group: string) =>
+    (await filtered()).find((item) => item.label === group)?.children?.map((c) => c.label) ?? [];
+
+  /** What the «Módulos del Panel» editor saves: every key, explicit. */
+  const setUserPanel = (value: Record<string, boolean>) => {
+    panelUi$.next(value);
+    panelUiState.set(value);
+    visibleModules$.next(Object.keys(value).filter((key) => value[key] === true));
+  };
+  const setStorePanel = (value: Record<string, boolean>) => {
+    const next = { general: { store_type: 'hybrid' }, panel_ui: { STORE_ADMIN: value } };
+    settings$.next(next);
+    settingsState.set(next);
+  };
+
+  /** A cashier whose admin left Configuración and Analíticas on. */
+  const allowed: Record<string, boolean> = {
+    analytics: true,
+    analytics_overview: true,
+    analytics_sales: true,
+    settings: true,
+    settings_general: true,
+    settings_users: true,
+    settings_security: true,
+    marketing_social_sales: true,
+  };
+  /**
+   * Same user after the admin switched «Configuración» off: the editor
+   * cascades the parent onto its children, but «Canales»
+   * (`marketing_social_sales`, a Marketing key) stays on and «Agentes IA»
+   * (`settings_ai_agents`) is not in the editor at all.
+   */
+  const settingsBlocked: Record<string, boolean> = {
+    ...allowed,
+    settings: false,
+    settings_general: false,
+    settings_users: false,
+    settings_security: false,
+  };
+
+  beforeEach(() => {
+    visibleModules$ = new BehaviorSubject<string[]>([]);
+    panelUi$ = new BehaviorSubject<Record<string, boolean>>({});
+    settings$ = new BehaviorSubject<Record<string, any>>({ general: { store_type: 'hybrid' } });
+    settingsState = signal<Record<string, any>>({ general: { store_type: 'hybrid' } });
+    panelUiState = signal<Record<string, boolean>>({});
+    owner = false;
+    const authFacade = {
+      getVisibleModules$: () => visibleModules$.asObservable(),
+      userStoreType$: of('hybrid'), userIndustries$: of(['retail']), storeSettings$: settings$.asObservable(),
+      userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }), activeFiscalAreas$: of([]),
+      currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: of([]),
+      fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
+      storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('hybrid'),
+      currentAppPanelUi: panelUiState,
+      selectedAppType: signal<string | null>('STORE_ADMIN'),
+      isModuleVisible: (key: string) => panelUiState()[key] === true,
+      // A store admin: may manage users and AI agents (role gates of the
+      // children), so only panel_ui decides what they see.
+      hasPermission: () => true,
+      hasAnyRole: () => false, hasAnyPermission: () => false,
+      isOwner: () => owner, isAdmin: () => true,
+    };
+    TestBed.configureTestingModule({ providers: [
+      MenuFilterService, { provide: AuthFacade, useValue: authFacade },
+      { provide: AccessGateService, useValue: accessGateStub() },
+      { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
+    ] });
+    service = TestBed.inject(MenuFilterService);
+  });
+
+  it('«Configuración» lleva su key real, opt-out, y la excepción del dueño explícita', () => {
+    const settings = realEntry('Configuración');
+    expect(settings.panelUiKey).toBe('settings');
+    expect(settings.panelUiOptOut).toBeTrue();
+    expect(settings.ownerAlwaysVisible).toBeTrue();
+    const ownerChildren = (settings.children ?? [])
+      .filter((child) => child.ownerAlwaysVisible)
+      .map((child) => child.label);
+    expect(ownerChildren).toEqual(['General', 'Usuarios']);
+  });
+
+  it('Configuración bloqueada al usuario: no aparece en el menú', async () => {
+    setUserPanel(settingsBlocked);
+    expect(await labels()).toEqual(['Analíticas']);
+  });
+
+  it('Configuración permitida: sigue visible con sus hijos activos', async () => {
+    setUserPanel(allowed);
+    expect(await labels()).toEqual(['Analíticas', 'Configuración']);
+    expect(await childLabels('Configuración')).toEqual(
+      jasmine.arrayContaining(['General', 'Usuarios', 'Seguridad', 'Canales', 'Agentes IA']),
+    );
+  });
+
+  it('Configuración apagada para toda la tienda: el usuario tampoco la ve', async () => {
+    setUserPanel(allowed);
+    setStorePanel({ settings: false });
+    expect(await labels()).toEqual(['Analíticas']);
+  });
+
+  it('otro módulo marcado (Analíticas → Ventas) bloqueado se oculta; el permitido sigue', async () => {
+    setUserPanel({ ...allowed, analytics_sales: false });
+    const children = await childLabels('Analíticas');
+    expect(children).not.toContain('Ventas');
+    expect(children).toContain('Resumen');
+    // A key the stored map does not carry is shown as on by the editor: it stays visible.
+    expect(children).toContain('Inventario');
+  });
+
+  it('el dueño conserva Configuración → General y Usuarios aunque su panel o la tienda la apaguen', async () => {
+    owner = true;
+    setUserPanel(settingsBlocked);
+    setStorePanel({ settings: false, settings_general: false, settings_users: false });
+    expect(await labels()).toContain('Configuración');
+    expect(await childLabels('Configuración')).toEqual(jasmine.arrayContaining(['General', 'Usuarios']));
+    expect(await childLabels('Configuración')).not.toContain('Seguridad');
+  });
+
+  it('enlace directo: las rutas de Configuración se cierran cuando está bloqueada', () => {
+    setUserPanel(settingsBlocked);
+    for (const url of [
+      '/admin/settings/general',
+      '/admin/settings/users',
+      '/admin/settings/ai-agents',
+      '/admin/integrations/channels',
+      '/admin/settings/users?tab=roles',
+    ]) {
+      expect(service.closedByOptOutPanel(url, tree())).withContext(url).toBeTrue();
+    }
+    expect(service.closedByOptOutPanel('/admin/analytics/sales', tree())).toBeFalse();
+    expect(service.closedByOptOutPanel('/admin/pos', tree())).toBeFalse();
+  });
+
+  it('enlace directo: Configuración permitida abre y otro módulo marcado bloqueado se cierra', () => {
+    setUserPanel({ ...allowed, analytics_sales: false });
+    expect(service.closedByOptOutPanel('/admin/settings/users', tree())).toBeFalse();
+    expect(service.closedByOptOutPanel('/admin/analytics/sales', tree())).toBeTrue();
+    expect(service.closedByOptOutPanel('/admin/analytics/overview', tree())).toBeFalse();
+  });
+
+  it('el primer módulo activo nunca es una entrada cerrada (sin bucle en el guard)', () => {
+    setUserPanel(settingsBlocked);
+    const configFirst = [realEntry('Configuración'), realEntry('Analíticas')];
+    expect(service.firstActiveModuleRoute(configFirst)).toBe('/admin/analytics/overview');
   });
 });
