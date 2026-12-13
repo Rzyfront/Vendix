@@ -104,7 +104,7 @@ export const VARIANT_REFERENCING_TABLES: readonly VariantReference[] = [
     ref_column: 'id',
     own_items: { entity: 'price_tier_overrides', column: 'id' },
   },
-  // ── ON DELETE RESTRICT (11) ───────────────────────────────────────────────
+  // ── ON DELETE RESTRICT (9) ───────────────────────────────────────────────
   fk('inventory_transactions', 'restrict'),
   fk('order_items', 'restrict'),
   fk('invoice_items', 'restrict'),

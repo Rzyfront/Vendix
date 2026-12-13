@@ -42,7 +42,13 @@ import {
  *   `importSourceModule(run.public_id)` or `importRevertSourceModule(revert
  *   .public_id)` of its own reverts (always `public_id`, never
  *   `import_runs.id`) and rows that belong to other items of the same run.
- *   A sibling run of «Dividir» is another run: what it wrote blocks.
+ *   A sibling run of «Dividir» is another run: what it wrote blocks, until
+ *   that sibling is undone; then its own marks and the items its undo
+ *   reverted (or kept at 0 by compensating their stock) stop counting.
+ * - Legacy and synchronous writers (customers bulk/upload, employees upload,
+ *   products `upload/file` and `upload-session`, old adjustments, sales)
+ *   leave no import mark or another one, so whatever they wrote blocks: the
+ *   probe is writer-agnostic by design.
  *
  * Every SQL identifier interpolated with `Prisma.raw` comes from code
  * constants (handler specs, `VARIANT_REFERENCING_TABLES`) and is validated by
@@ -60,7 +66,22 @@ export interface PosteriorProbeRun {
   undo_until: Date | null;
   /** `source_module` marks of the run and of every revert of the run. */
   own_source_modules: readonly string[];
+  /**
+   * Sibling runs of «Dividir» (same `split_group_id`, same store) that were
+   * already undone (`reverted` / `partially_reverted`). What they wrote and
+   * then compensated stops counting once they are undone (§9.3: «tras
+   * deshacer la parte 2, se deshace»); third-party rows still block.
+   */
+  settled_sibling_run_ids: readonly number[];
+  /** Marks of the settled siblings and of their reverts (u0-03 builders). */
+  settled_sibling_source_modules: readonly string[];
 }
+
+/** Run statuses of a «Dividir» sibling whose undo already ran. */
+const SETTLED_SIBLING_STATUSES = ['reverted', 'partially_reverted'];
+
+/** Effect kinds that carry stock of an item (compensated by its undo). */
+const STOCK_EFFECT_KINDS = ['inventory_adjustment', 'inventory_movement'];
 
 type TenantColumn = 'store_id' | 'organization_id';
 
@@ -109,6 +130,16 @@ export interface CreatedDependentsSpec {
 export interface VariantProbeTarget {
   item_id: number;
   variant_id: number;
+}
+
+/** (product, variant, location, qty) of a stock item, from its effects. */
+interface StockTarget {
+  item_id: number;
+  product_id: number;
+  variant_id: number | null;
+  location_id: number;
+  applied_at: string;
+  qty: number;
 }
 
 /** Signal of a block with its typed reason. */
@@ -169,7 +200,7 @@ export const PRODUCT_VARIANT_ENTITY_TABLE: ProbeEntityTable =
  * the probe and the group rule recognise it by this string (u3-03 records
  * variant items with it).
  */
-export const PROBE_VARIANT_ENTITY = 'product_variants';
+export const PROBE_VARIANT_ENTITY: string = 'product_variants';
 
 // ─── Run context, marks and window ──────────────────────────────────────────
 
@@ -213,7 +244,9 @@ export function checkRevertWindow(
 
 /**
  * Loads the run and the public ids of its reverts inside `tx`, with the store
- * explicit. `null` when the run is not of that store.
+ * explicit, plus the «Dividir» siblings already undone. `null` when the run
+ * is not of that store: callers must treat it as an error (fail closed),
+ * never as «no blocks».
  */
 export async function loadPosteriorProbeRun(
   tx: Prisma.TransactionClient,
@@ -225,10 +258,12 @@ export async function loadPosteriorProbeRun(
     public_id: string;
     organization_id: number;
     undo_until: Date | null;
+    split_group_id: string | null;
   }>(
     tx,
     importScopedSql`
-      SELECT r."id", r."public_id"::text AS public_id, r."organization_id", r."undo_until"
+      SELECT r."id", r."public_id"::text AS public_id, r."organization_id", r."undo_until",
+        r."split_group_id"::text AS split_group_id
       FROM "import_runs" r
       WHERE r."id" = ${ref.run_id} AND ${tenantSql(scope, 'r')}`,
   );
@@ -242,6 +277,32 @@ export async function loadPosteriorProbeRun(
       WHERE v."run_id" = ${ref.run_id} AND ${tenantSql(scope, 'v')}
       ORDER BY v."id"`,
   );
+  const siblings =
+    run.split_group_id === null
+      ? []
+      : await raw<{ id: number; public_id: string }>(
+          tx,
+          importScopedSql`
+            SELECT s."id", s."public_id"::text AS public_id
+            FROM "import_runs" s
+            WHERE s."split_group_id" = ${run.split_group_id}::uuid
+              AND s."id" <> ${ref.run_id}
+              AND s."status" = ANY(${SETTLED_SIBLING_STATUSES}::text[])
+              AND ${tenantSql(scope, 's')}
+            ORDER BY s."id"`,
+        );
+  const siblingReverts =
+    siblings.length === 0
+      ? []
+      : await raw<{ run_id: number; public_id: string }>(
+          tx,
+          importScopedSql`
+            SELECT v."run_id", v."public_id"::text AS public_id
+            FROM "import_reverts" v
+            WHERE v."run_id" = ANY(${siblings.map((s) => s.id)}::int[])
+              AND ${tenantSql(scope, 'v')}
+            ORDER BY v."id"`,
+        );
   return {
     run_id: run.id,
     public_id: run.public_id,
@@ -251,6 +312,15 @@ export async function loadPosteriorProbeRun(
     own_source_modules: importOwnSourceModules(
       run.public_id,
       reverts.map((r) => r.public_id),
+    ),
+    settled_sibling_run_ids: siblings.map((s) => toId(s.id)),
+    settled_sibling_source_modules: siblings.flatMap((s) =>
+      importOwnSourceModules(
+        s.public_id,
+        siblingReverts
+          .filter((v) => toId(v.run_id) === toId(s.id))
+          .map((v) => v.public_id),
+      ),
     ),
   };
 }
@@ -320,14 +390,32 @@ const GROUP_DEPENDENCIES: Readonly<Record<string, readonly string[]>> = {
   products: [...IMPORT_REVERT_DEPENDENCIES.products, PROBE_VARIANT_ENTITY],
 };
 
+/** Entities a child entity depends on directly (one edge of the graph). */
+function parentEntities(entity: string): Set<string> {
+  const found = new Set<string>();
+  for (const [parent, children] of Object.entries(GROUP_DEPENDENCIES)) {
+    if (children.includes(entity)) found.add(parent);
+  }
+  return found;
+}
+
+/** Parents of `IMPORT_REVERT_DEPENDENCIES` only (without product → variant). */
+function contractParentEntities(entity: string): Set<string> {
+  const found = new Set<string>();
+  for (const [parent, children] of Object.entries(IMPORT_REVERT_DEPENDENCIES)) {
+    if ((children as readonly string[]).includes(entity)) found.add(parent);
+  }
+  return found;
+}
+
 /** Every entity a child entity depends on, transitively. */
 function ancestorEntities(entity: string): Set<string> {
   const found = new Set<string>();
   const queue = [entity];
   while (queue.length > 0) {
     const child = queue.shift() as string;
-    for (const [parent, children] of Object.entries(GROUP_DEPENDENCIES)) {
-      if (children.includes(child) && !found.has(parent)) {
+    for (const parent of parentEntities(child)) {
+      if (!found.has(parent)) {
         found.add(parent);
         queue.push(parent);
       }
@@ -337,13 +425,31 @@ function ancestorEntities(entity: string): Set<string> {
 }
 
 /**
+ * Record a child item points to (§9.5 references the adapters declare: an
+ * opening balance → its accounts, a receivable → its customer, a recipe →
+ * its product…). Exact links of the group rule.
+ */
+export interface RevertItemReference {
+  item_id: number;
+  entity: string;
+  entity_id: number;
+}
+
+/**
  * Propagation of the pre-pass blocks (§9.3): a blocked item blocks the items
- * it depends on — its `group_key` parent and the records its effects point to
- * (`product_id`, `variant_id`) along `IMPORT_REVERT_DEPENDENCIES` — with
- * `used_downstream` and a reference to the blocking item. A product CREATED
- * by the run falls with its whole tree: its variants have no state (H22), so
- * when it is blocked every variant item of its group is blocked too.
- * Siblings are otherwise independent (variants added to a foreign product).
+ * it depends on, with `used_downstream` and a reference to the blocking item:
+ * - its `group_key` parent (same sheet row group);
+ * - the records it points to along `IMPORT_REVERT_DEPENDENCIES`, across
+ *   groups: exact through the `product_id`/`variant_id` of its effects and
+ *   the `references` the adapters declare; when nothing exact is known for a
+ *   parent entity, conservatively every item of that entity the run CREATED
+ *   (§9.3: «un saldo inicial bloqueado por declaración deja las cuentas del
+ *   PUC que creó el run en blocked/used_downstream»). Adapters that declare
+ *   their references avoid that over-blocking.
+ * A product CREATED by the run falls with its whole tree: its variants have
+ * no state (H22), so when it is blocked every variant item of its group is
+ * blocked too. Variants added to a foreign product stay independent: the
+ * product → variant edge only links by `group_key`, effects or references.
  *
  * Pure and order independent: items are processed by id until a fixpoint, so
  * any input order gives the same result. Direct reasons are never replaced.
@@ -352,6 +458,7 @@ export function propagateRevertBlocks(
   items: readonly ImportRunItem[],
   found: readonly LaterActivity[],
   effects: readonly ImportRunEffect[] = [],
+  references: readonly RevertItemReference[] = [],
 ): LaterActivity[] {
   const live = [...items]
     .filter((item) => PROBED_STATUSES.has(item.revert_status))
@@ -363,17 +470,24 @@ export function propagateRevertBlocks(
     const key = `${item.entity}:${item.entity_id}`;
     byEntity.set(key, [...(byEntity.get(key) ?? []), item]);
   }
-  const effectsByItem = new Map<number, ImportRunEffect[]>();
+  const linksByItem = new Map<number, [string, number][]>();
+  const addLink = (itemId: number, entity: string, id: number | null) => {
+    if (id === null) return;
+    linksByItem.set(itemId, [...(linksByItem.get(itemId) ?? []), [entity, id]]);
+  };
   for (const effect of effects) {
-    effectsByItem.set(effect.item_id, [
-      ...(effectsByItem.get(effect.item_id) ?? []),
-      effect,
-    ]);
+    addLink(effect.item_id, 'products', effect.product_id);
+    addLink(effect.item_id, PROBE_VARIANT_ENTITY, effect.variant_id);
+  }
+  for (const reference of references) {
+    addLink(reference.item_id, reference.entity, reference.entity_id);
   }
 
   const parentsOf = (item: ImportRunItem): number[] => {
     const ancestors = ancestorEntities(item.entity);
     const parents = new Set<number>();
+    /** Parent entities with an exact link (group, effect or reference). */
+    const linked = new Set<string>();
     if (item.group_key) {
       for (const other of live) {
         if (
@@ -382,18 +496,26 @@ export function propagateRevertBlocks(
           ancestors.has(other.entity)
         ) {
           parents.add(other.id);
+          linked.add(other.entity);
         }
       }
     }
-    for (const effect of effectsByItem.get(item.id) ?? []) {
-      const refs: [string, number | null][] = [
-        ['products', effect.product_id],
-        [PROBE_VARIANT_ENTITY, effect.variant_id],
-      ];
-      for (const [entity, id] of refs) {
-        if (id === null || !ancestors.has(entity)) continue;
-        for (const parent of byEntity.get(`${entity}:${id}`) ?? []) {
-          if (parent.id !== item.id) parents.add(parent.id);
+    for (const [entity, id] of linksByItem.get(item.id) ?? []) {
+      if (!ancestors.has(entity)) continue;
+      linked.add(entity);
+      for (const parent of byEntity.get(`${entity}:${id}`) ?? []) {
+        if (parent.id !== item.id) parents.add(parent.id);
+      }
+    }
+    for (const entity of contractParentEntities(item.entity)) {
+      if (linked.has(entity)) continue;
+      for (const other of live) {
+        if (
+          other.id !== item.id &&
+          other.entity === entity &&
+          other.action === 'created'
+        ) {
+          parents.add(other.id);
         }
       }
     }
@@ -513,6 +635,17 @@ export class PosteriorActivityProbe {
     return run ? new PosteriorActivityProbe(ctx.tx, run, ctx.now) : null;
   }
 
+  /**
+   * Marks that never count as later activity: the run, its reverts and the
+   * «Dividir» siblings already undone (with their reverts).
+   */
+  private get excludedSourceModules(): string[] {
+    return [
+      ...this.run.own_source_modules,
+      ...this.run.settled_sibling_source_modules,
+    ];
+  }
+
   private get storeScope(): ImportTenantScope {
     return { store_id: this.run.store_id };
   }
@@ -535,9 +668,20 @@ export class PosteriorActivityProbe {
     );
   }
 
-  /** «Cualquiera» row: `now ≥ undo_until` blocks every item. */
-  windowExpired(items: readonly ImportRunItem[]): Found[] {
-    const check = checkRevertWindow(this.run.undo_until, this.now);
+  /**
+   * «Cualquiera» row: `now ≥ undo_until` blocks every item, except an undo
+   * that started in time, which finishes (§9.5 «Ventana»): pass its
+   * `import_reverts.started_at` and the window is checked at that instant.
+   * `now` keeps driving the other time rules (entry grace, open period).
+   */
+  windowExpired(
+    items: readonly ImportRunItem[],
+    revertStartedAt: Date | null = null,
+  ): Found[] {
+    const check = checkRevertWindow(
+      this.run.undo_until,
+      revertStartedAt ?? this.now,
+    );
     if (check.open) return [];
     return this.probed(items).map((item) => ({
       item_id: item.id,
@@ -645,6 +789,21 @@ export class PosteriorActivityProbe {
       .map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
   }
 
+  /**
+   * Rows whose record is gone are already undone outside (§9.3/§9.5: ZIP
+   * image or segment member already deleted) → `already_reverted`, which
+   * keeps `revert_status = 'reverted'`.
+   */
+  async alreadyGone(
+    items: readonly ImportRunItem[],
+    table: ProbeEntityTable,
+  ): Promise<Found[]> {
+    return (await this.notFound(items, table)).map((f) => ({
+      item_id: f.item_id,
+      reason: 'already_reverted' as const,
+    }));
+  }
+
   // ── Dependents (created) and variants ──────────────────────────────────────
 
   /**
@@ -682,15 +841,30 @@ export class PosteriorActivityProbe {
     if (dependent.source_module_column) {
       const mark = ident(dependent.source_module_column, 'd');
       filters.push(
-        Prisma.sql`(${mark} IS NULL OR ${mark} <> ALL(${[...this.run.own_source_modules]}::text[]))`,
+        Prisma.sql`(${mark} IS NULL OR ${mark} <> ALL(${this.excludedSourceModules}::text[]))`,
       );
     }
     if (dependent.own_items) {
+      // Items of this run (any status) are dragged, never blocking. Items of
+      // a «Dividir» sibling already undone stop counting when their undo
+      // reverted them, or kept them only because their own stock was
+      // compensated to 0 (§5.3.1 «queda en 0 y bloqueada»).
       filters.push(Prisma.sql`NOT EXISTS (
         SELECT 1 FROM "import_run_items" i
-        WHERE i."run_id" = ${this.run.run_id} AND i."store_id" = ${this.run.store_id}
+        WHERE i."store_id" = ${this.run.store_id}
           AND i."entity" = ${dependent.own_items.entity}
-          AND i."entity_id" = ${ident(dependent.own_items.column, 'd')})`);
+          AND i."entity_id" = ${ident(dependent.own_items.column, 'd')}
+          AND (i."run_id" = ${this.run.run_id}
+            OR (i."run_id" = ANY(${[...this.run.settled_sibling_run_ids]}::int[])
+              AND (i."revert_status" = 'reverted'
+                OR (i."revert_status" = 'blocked'
+                  AND EXISTS (SELECT 1 FROM "import_run_effects" f
+                    WHERE f."item_id" = i."id" AND f."store_id" = ${this.run.store_id}
+                      AND f."kind" = ANY(${STOCK_EFFECT_KINDS}::text[]))
+                  AND NOT EXISTS (SELECT 1 FROM "import_run_effects" f
+                    WHERE f."item_id" = i."id" AND f."store_id" = ${this.run.store_id}
+                      AND f."kind" = ANY(${STOCK_EFFECT_KINDS}::text[])
+                      AND f."compensated_by_ref_id" IS NULL))))))`);
     }
     const extra =
       filters.length > 0
@@ -981,7 +1155,7 @@ export class PosteriorActivityProbe {
             AND m."product_variant_id" IS NOT DISTINCT FROM t.variant_id
             AND (m."from_location_id" = t.location_id OR m."to_location_id" = t.location_id)
             AND m."created_at" > (t.applied_at AT TIME ZONE 'UTC')
-            AND (m."source_module" IS NULL OR m."source_module" <> ALL(${[...this.run.own_source_modules]}::text[]))
+            AND (m."source_module" IS NULL OR m."source_module" <> ALL(${this.excludedSourceModules}::text[]))
           ORDER BY m."created_at", m."id" LIMIT 1
         ) AS ref_id
         FROM unnest(
@@ -1005,7 +1179,9 @@ export class PosteriorActivityProbe {
   /**
    * Cost layers of the item: a `cost_layer` with `quantity_remaining < qty`
    * or gone, or a `cost_layer_consumed` whose layer no longer exists →
-   * `cost_layer_consumed`.
+   * `cost_layer_consumed`. What OTHER live items of this run consumed from
+   * the same layer is not later activity (§9.3): the reverse-order undo
+   * restores it first, so it is added back before comparing.
    */
   async costLayerConsumed(
     items: readonly ImportRunItem[],
@@ -1029,9 +1205,32 @@ export class PosteriorActivityProbe {
     const remaining = new Map(
       rows.map((r) => [toId(r.id), Number(r.quantity_remaining)]),
     );
+    const ownConsumed = await raw<{
+      item_id: number;
+      ref_id: number;
+      qty: string | null;
+    }>(
+      this.tx,
+      importScopedSql`
+        SELECT f."item_id", f."ref_id", f."qty"::text AS qty
+        FROM "import_run_effects" f
+        JOIN "import_run_items" i ON i."id" = f."item_id" AND i."run_id" = f."run_id"
+        WHERE f."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'f')}
+          AND f."kind" = 'cost_layer_consumed' AND f."compensated_by_ref_id" IS NULL
+          AND f."ref_id" = ANY(${layered.map((e) => e.ref_id as number)}::int[])
+          AND i."revert_status" = ANY(${[...PROBED_STATUSES]}::text[])`,
+    );
+    const ownBackOf = (layerId: number, itemId: number): number =>
+      ownConsumed
+        .filter((c) => toId(c.ref_id) === layerId && toId(c.item_id) !== itemId)
+        .reduce((sum, c) => sum + Math.abs(Number(c.qty ?? 0)), 0);
     const found: Found[] = [];
     for (const effect of layered) {
-      const left = remaining.get(effect.ref_id as number);
+      const stored = remaining.get(effect.ref_id as number);
+      const left =
+        stored === undefined
+          ? undefined
+          : stored + ownBackOf(effect.ref_id as number, effect.item_id);
       const consumed =
         left === undefined ||
         (effect.kind === 'cost_layer' &&
@@ -1096,15 +1295,8 @@ export class PosteriorActivityProbe {
   private stockTargets(
     items: readonly ImportRunItem[],
     effects: readonly ImportRunEffect[],
-  ): {
-    item_id: number;
-    product_id: number;
-    variant_id: number | null;
-    location_id: number;
-    applied_at: string;
-    qty: number;
-  }[] {
-    const result = [];
+  ): StockTarget[] {
+    const result: StockTarget[] = [];
     for (const item of this.probed(items)) {
       const own = effects.filter(
         (e) =>
@@ -1622,9 +1814,10 @@ export class PosteriorActivityProbe {
   }
 
   /**
-   * Gasto: `paid`/`refunded` → `payment_registered`; any other state than
-   * `pending` (approved, rejected, cancelled) or a `received_document_links`
-   * → `used_downstream`.
+   * Gasto: `paid`/`refunded` → `payment_registered`; `cancelled` is already
+   * undone outside (§9.5 «gasto cancelado») → `already_reverted`; a
+   * `received_document_links` or any other state than `pending` (approved,
+   * rejected) → `used_downstream`.
    */
   expenses(items: readonly ImportRunItem[]): Promise<Found[]> {
     return this.simpleProbe<{
@@ -1642,6 +1835,12 @@ export class PosteriorActivityProbe {
         if (row.state === 'paid' || row.state === 'refunded') {
           return {
             reason: 'payment_registered',
+            ref: { ref_table: 'expenses', ref_id: toId(row.id) },
+          };
+        }
+        if (row.state === 'cancelled') {
+          return {
+            reason: 'already_reverted',
             ref: { ref_table: 'expenses', ref_id: toId(row.id) },
           };
         }

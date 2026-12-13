@@ -248,7 +248,7 @@ describe('posterior-activity probe · pure rules', () => {
       });
     });
 
-    it('a blocked opening balance blocks the accounts of the chart created by the run (u0-03 graph)', () => {
+    it('same group_key: a blocked opening balance blocks its group parent account', () => {
       const account = baseItem({
         id: 6,
         entity: 'chart_of_accounts',
@@ -270,6 +270,138 @@ describe('posterior-activity probe · pure rules', () => {
         6: 'used_downstream',
         7: 'declaration_presented',
       });
+    });
+
+    it('across sheets (no shared group_key): a blocked opening balance blocks every account the run CREATED, never an updated one', () => {
+      const created = baseItem({
+        id: 6,
+        entity: 'chart_of_accounts',
+        entity_id: 50,
+        group_key: 's1:r1',
+      });
+      const updated = baseItem({
+        id: 8,
+        entity: 'chart_of_accounts',
+        entity_id: 51,
+        action: 'updated',
+        group_key: 's1:r2',
+      });
+      const opening = baseItem({
+        id: 7,
+        entity: 'opening_balances',
+        entity_id: 60,
+        action: 'posted',
+        group_key: 's2:r1',
+      });
+      for (const order of [
+        [created, updated, opening],
+        [opening, updated, created],
+      ]) {
+        expect(
+          reasons(
+            propagateRevertBlocks(order, [
+              { item_id: 7, reason: 'declaration_presented' },
+            ]),
+          ),
+        ).toEqual({ 6: 'used_downstream', 7: 'declaration_presented' });
+      }
+    });
+
+    it('declared references are exact: a receivable with payments blocks only its customer, and the chain continues (product → category)', () => {
+      const customerA = baseItem({
+        id: 10,
+        entity: 'customers',
+        entity_id: 70,
+        group_key: 's1:r1',
+      });
+      const customerB = baseItem({
+        id: 11,
+        entity: 'customers',
+        entity_id: 71,
+        group_key: 's1:r2',
+      });
+      const receivable = baseItem({
+        id: 12,
+        entity: 'receivables_opening',
+        entity_id: 80,
+        action: 'posted',
+        group_key: 's2:r1',
+      });
+      expect(
+        reasons(
+          propagateRevertBlocks(
+            [customerA, customerB, receivable],
+            [{ item_id: 12, reason: 'payment_registered' }],
+            [],
+            [{ item_id: 12, entity: 'customers', entity_id: 70 }],
+          ),
+        ),
+      ).toEqual({ 10: 'used_downstream', 12: 'payment_registered' });
+
+      const category = baseItem({
+        id: 20,
+        entity: 'categories' as ImportRunItem['entity'],
+        entity_id: 90,
+        group_key: 'c1',
+      });
+      const otherCategory = baseItem({
+        id: 21,
+        entity: 'categories' as ImportRunItem['entity'],
+        entity_id: 91,
+        group_key: 'c2',
+      });
+      const productItem = baseItem({
+        id: 22,
+        entity: 'products',
+        entity_id: 100,
+        group_key: 'p1',
+      });
+      const recipe = baseItem({
+        id: 23,
+        entity: 'recipes',
+        entity_id: 110,
+        group_key: 'r1',
+      });
+      const found = propagateRevertBlocks(
+        [category, otherCategory, productItem, recipe],
+        [{ item_id: 23, reason: 'used_downstream' }],
+        [],
+        [
+          { item_id: 23, entity: 'products', entity_id: 100 },
+          { item_id: 22, entity: 'categories', entity_id: 90 },
+        ],
+      );
+      expect(reasons(found)).toEqual({
+        20: 'used_downstream',
+        22: 'used_downstream',
+        23: 'used_downstream',
+      });
+      expect(found.find((f) => f.item_id === 20)?.ref).toEqual({
+        ref_table: 'import_run_items',
+        ref_id: 22,
+      });
+    });
+
+    it('a variant on a foreign product never blocks the products the run created (product → variant links only exactly)', () => {
+      const createdProduct = baseItem({
+        id: 30,
+        entity_id: 300,
+        group_key: 'p1',
+      });
+      const foreignVariant = baseItem({
+        id: 31,
+        entity: PROBE_VARIANT_ENTITY as ImportRunItem['entity'],
+        entity_id: 310,
+        group_key: 'p2',
+      });
+      expect(
+        reasons(
+          propagateRevertBlocks(
+            [createdProduct, foreignVariant],
+            [{ item_id: 31, reason: 'used_downstream' }],
+          ),
+        ),
+      ).toEqual({ 31: 'used_downstream' });
     });
 
     it('never blocks reverted items and keeps the first signal per item', () => {
@@ -455,10 +587,15 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
         slug: `a-${Date.now()}`,
         base_price: 1,
       })) as number;
-      const fromB = await h.tx.$queryRaw<unknown[]>(
-        Prisma.sql`SELECT id FROM products WHERE id = ${productA} AND store_id = ${h.b.store_id}`,
-      );
-      expect(fromB).toEqual([]);
+      const listOf = async (storeId: number): Promise<number[]> =>
+        (
+          await h.tx.$queryRaw<{ id: number }[]>(
+            Prisma.sql`SELECT id FROM products WHERE store_id = ${storeId}`,
+          )
+        ).map((r) => Number(r.id));
+      // Store B's whole catalogue (no id predicate) does not contain it; A's does.
+      expect(await listOf(h.b.store_id)).not.toContain(productA);
+      expect(await listOf(h.a.store_id)).toContain(productA);
       expect(h.a.organization_id).not.toBe(h.b.organization_id);
       expect(h.c.organization_id).toBe(h.a.organization_id);
       // A probe bound to a run of B never sees A's record.
@@ -483,6 +620,31 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
       expect(probe.windowExpired([item])).toEqual([
         { item_id: item.id, reason: 'window_expired' },
       ]);
+      // §9.5 «Ventana»: an undo that started before undo_until finishes.
+      expect(
+        probe.windowExpired([item], new Date(NOW.getTime() - 60_000)),
+      ).toEqual([]);
+      expect(probe.windowExpired([item], NOW)).toEqual([
+        { item_id: item.id, reason: 'window_expired' },
+      ]);
+    });
+  });
+
+  it('ZIP image / segment member already deleted outside → already_reverted', async () => {
+    await withTwoStores(async (h) => {
+      const ctx = await context(h);
+      const productId = await ctx.product();
+      const present = await ctx.item({
+        entity: 'product_images_zip',
+        entity_id: productId,
+      });
+      const gone = await ctx.item({
+        entity: 'product_images_zip',
+        entity_id: 2_000_000_000,
+      });
+      expect(
+        await (await ctx.probe()).alreadyGone([present, gone], PRODUCTS),
+      ).toEqual([{ item_id: gone.id, reason: 'already_reverted' }]);
     });
   });
 
@@ -557,7 +719,7 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
       });
     });
 
-    it('«Dividir»: the part 2 run uses the product of part 1 → part 1 blocked; free once part 2 is undone', async () => {
+    it('«Dividir»: the part 2 run uses the product of part 1 → part 1 blocked; free once part 2 is undone (compensation kept, variant kept at 0)', async () => {
       await withTwoStores(async (h) => {
         const split = '6f1e2d3c-1111-4222-8333-944455556666';
         const part1 = await context(h, h.a, {
@@ -578,8 +740,11 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
           product_id: productId,
           sku: 'XL',
         })) as number;
-        await part2.item({ entity: PROBE_VARIANT_ENTITY, entity_id: variant });
-        const stock = (await h.insert('inventory_movements', {
+        const variantItem = await part2.item({
+          entity: PROBE_VARIANT_ENTITY,
+          entity_id: variant,
+        });
+        const load = (await h.insert('inventory_movements', {
           organization_id: h.a.organization_id,
           product_id: productId,
           product_variant_id: variant,
@@ -588,11 +753,21 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
           movement_type: 'adjustment',
           source_module: importSourceModule(part2.run.public_id),
         })) as number;
+        await part2.effect(variantItem, {
+          kind: 'inventory_adjustment',
+          ref_table: 'inventory_movements',
+          ref_id: load,
+          product_id: productId,
+          variant_id: variant,
+          location_id: h.a.location_id,
+          qty: '3',
+        });
 
-        let found = await (
-          await part1.probe()
-        ).createdDependents([item], PRODUCT_DEPENDENTS);
-        expect(found).toEqual([
+        expect(
+          await (
+            await part1.probe()
+          ).createdDependents([item], PRODUCT_DEPENDENTS),
+        ).toEqual([
           {
             item_id: item.id,
             reason: 'used_downstream',
@@ -600,20 +775,138 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
           },
         ]);
 
-        // Part 2 undone: its stock compensated away and its variant deleted.
+        // Real undo of part 2 (§9.4, §5.3.1): nothing is deleted. Its stock
+        // is compensated with a new movement marked by its revert, the
+        // variant stays at 0 and its item stays blocked; the run ends
+        // partially_reverted.
+        const revert2 = await h.createRevert(part2.run, {
+          status: 'completed',
+        });
+        const compensation = (await h.insert('inventory_movements', {
+          organization_id: h.a.organization_id,
+          product_id: productId,
+          product_variant_id: variant,
+          from_location_id: h.a.location_id,
+          quantity: 3,
+          movement_type: 'adjustment',
+          source_module: importRevertSourceModule(revert2),
+        })) as number;
         await h.tx.$executeRaw(
-          Prisma.sql`DELETE FROM inventory_movements WHERE id = ${stock} AND organization_id = ${h.a.organization_id}`,
+          Prisma.sql`UPDATE import_run_effects SET compensated_by_ref_id = ${compensation} WHERE item_id = ${variantItem.id} AND store_id = ${h.a.store_id}`,
         );
         await h.tx.$executeRaw(
-          Prisma.sql`UPDATE import_run_items SET entity_id = NULL WHERE run_id = ${part2.run.id} AND store_id = ${h.a.store_id}`,
+          Prisma.sql`UPDATE import_run_items SET revert_status = 'blocked', revert_reason = 'used_downstream' WHERE id = ${variantItem.id} AND store_id = ${h.a.store_id}`,
         );
         await h.tx.$executeRaw(
-          Prisma.sql`DELETE FROM product_variants WHERE id = ${variant} AND product_id = ${productId}`,
+          Prisma.sql`UPDATE import_runs SET status = 'partially_reverted' WHERE id = ${part2.run.id} AND store_id = ${h.a.store_id}`,
         );
-        found = await (
-          await part1.probe()
-        ).createdDependents([item], PRODUCT_DEPENDENTS);
-        expect(found).toEqual([]);
+
+        const probe = await part1.probe();
+        expect(probe.run.settled_sibling_run_ids).toEqual([part2.run.id]);
+        expect(
+          await probe.createdDependents([item], PRODUCT_DEPENDENTS),
+        ).toEqual([]);
+
+        // A third party that used the kept variant still blocks part 1.
+        const sale = (await h.insert('inventory_movements', {
+          organization_id: h.a.organization_id,
+          product_id: productId,
+          product_variant_id: variant,
+          from_location_id: h.a.location_id,
+          quantity: 1,
+          movement_type: 'sale',
+        })) as number;
+        expect(
+          await (
+            await part1.probe()
+          ).createdDependents([item], PRODUCT_DEPENDENTS),
+        ).toEqual([
+          {
+            item_id: item.id,
+            reason: 'used_downstream',
+            ref: { ref_table: 'inventory_movements', ref_id: sale },
+          },
+        ]);
+      });
+    });
+
+    it('«Dividir»: a sibling item kept for another reason (no compensated stock) and a sibling of another group still block', async () => {
+      await withTwoStores(async (h) => {
+        const split = '6f1e2d3c-2222-4222-8333-944455556666';
+        const part1 = await context(h, h.a, {
+          split_group_id: split,
+          split_part: 1,
+        });
+        const part2 = contextFor(
+          h,
+          await h.createRun(h.a, {
+            split_group_id: split,
+            split_part: 2,
+            status: 'partially_reverted',
+          }),
+          h.a,
+        );
+        const other = contextFor(
+          h,
+          await h.createRun(h.a, {
+            split_group_id: '6f1e2d3c-3333-4222-8333-944455556666',
+            split_part: 2,
+            status: 'reverted',
+          }),
+          h.a,
+        );
+        const productId = await part1.product();
+        const item = await part1.item({
+          entity: 'products',
+          entity_id: productId,
+        });
+        const edited = (await h.insert('product_variants', {
+          product_id: productId,
+          sku: 'L',
+        })) as number;
+        await part2.item({
+          entity: PROBE_VARIANT_ENTITY,
+          entity_id: edited,
+          revert_status: 'blocked',
+          revert_reason: 'changed_after_import',
+        });
+        expect(
+          reasons(
+            await (
+              await part1.probe()
+            ).createdDependents([item], PRODUCT_DEPENDENTS),
+          ),
+        ).toEqual({ [item.id]: 'used_downstream' });
+
+        await h.tx.$executeRaw(
+          Prisma.sql`UPDATE import_run_items SET revert_status = 'reverted', revert_reason = NULL WHERE run_id = ${part2.run.id} AND store_id = ${h.a.store_id}`,
+        );
+        expect(
+          await (
+            await part1.probe()
+          ).createdDependents([item], PRODUCT_DEPENDENTS),
+        ).toEqual([]);
+
+        const stranger = (await h.insert('product_variants', {
+          product_id: productId,
+          sku: 'S',
+        })) as number;
+        await other.item({
+          entity: PROBE_VARIANT_ENTITY,
+          entity_id: stranger,
+          revert_status: 'reverted',
+        });
+        expect(
+          await (
+            await part1.probe()
+          ).createdDependents([item], PRODUCT_DEPENDENTS),
+        ).toEqual([
+          {
+            item_id: item.id,
+            reason: 'used_downstream',
+            ref: { ref_table: 'product_variants', ref_id: stranger },
+          },
+        ]);
       });
     });
   });
@@ -1063,6 +1356,48 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
         expect(reasons(await probe.costLayerConsumed([item], [gone]))).toEqual({
           [item.id]: 'cost_layer_consumed',
         });
+      });
+    });
+
+    it('cost layer consumed by a later item of the same run is not later activity; by anyone else it is', async () => {
+      await withTwoStores(async (h) => {
+        const { ctx, productId, item } = await stockFixture(h);
+        const layer = (await h.insert('inventory_cost_layers', {
+          organization_id: h.a.organization_id,
+          product_id: productId,
+          location_id: h.a.location_id,
+          quantity_remaining: 3,
+          unit_cost: 10,
+        })) as number;
+        const layerEffect = await ctx.effect(item, {
+          kind: 'cost_layer',
+          ref_table: 'inventory_cost_layers',
+          ref_id: layer,
+          qty: '5',
+        });
+        const later = await ctx.item({
+          entity: 'inventory_adjustments',
+          action: 'stock_set',
+          movement: 'stock_adjust',
+        });
+        await ctx.effect(later, {
+          kind: 'cost_layer_consumed',
+          ref_table: 'inventory_cost_layers',
+          ref_id: layer,
+          qty: '2',
+        });
+        expect(
+          await (await ctx.probe()).costLayerConsumed([item], [layerEffect]),
+        ).toEqual([]);
+
+        await h.tx.$executeRaw(
+          Prisma.sql`UPDATE inventory_cost_layers SET quantity_remaining = 2 WHERE id = ${layer} AND organization_id = ${h.a.organization_id}`,
+        );
+        expect(
+          reasons(
+            await (await ctx.probe()).costLayerConsumed([item], [layerEffect]),
+          ),
+        ).toEqual({ [item.id]: 'cost_layer_consumed' });
       });
     });
 
@@ -1610,6 +1945,51 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
     });
   });
 
+  it('CxP de apertura linked to a purchase reception (ap_reception_links) → used_downstream', async () => {
+    await withTwoStores(async (h) => {
+      const ctx = await context(h);
+      const supplier = (await h.insert('suppliers', {
+        organization_id: h.a.organization_id,
+        name: 'Prov',
+        code: `P-${uid()}`,
+      })) as number;
+      const ap = (await h.insert('accounts_payable', {
+        organization_id: h.a.organization_id,
+        store_id: h.a.store_id,
+        supplier_id: supplier,
+        source_type: 'import_opening',
+        original_amount: 50,
+        balance: 50,
+        issue_date: new Date('2026-12-01'),
+        due_date: new Date('2026-12-31'),
+      })) as number;
+      const item = await ctx.item({
+        entity: 'payables_opening',
+        entity_id: ap,
+        receipt: { ap_id: ap, opening_entry_id: 1 },
+      });
+      // Only the payable column is under test: the reception FK is off for this row.
+      await h.tx.$executeRawUnsafe(
+        `SET LOCAL session_replication_role = replica`,
+      );
+      const link = (await h.insert('ap_reception_links', {
+        accounts_payable_id: ap,
+        reception_id: 2_000_000_000,
+        gross_amount: 50,
+      })) as number;
+      await h.tx.$executeRawUnsafe(
+        `SET LOCAL session_replication_role = origin`,
+      );
+      expect(await (await ctx.probe()).payablesOpening([item])).toEqual([
+        {
+          item_id: item.id,
+          reason: 'used_downstream',
+          ref: { ref_table: 'ap_reception_links', ref_id: link },
+        },
+      ]);
+    });
+  });
+
   it('OC en borrador, gasto, transacción bancaria, serial y habitación', async () => {
     await withTwoStores(async (h) => {
       const ctx = await context(h);
@@ -1770,6 +2150,13 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
       expect(
         reasons(await (await ctx.probe()).expenses([expenseItem])),
       ).toEqual({ [expenseItem.id]: 'used_downstream' });
+      // §9.5: a cancelled expense is already undone outside.
+      await h.tx.$executeRaw(
+        Prisma.sql`UPDATE expenses SET state = 'cancelled' WHERE id = ${expense} AND store_id = ${h.a.store_id}`,
+      );
+      expect(
+        reasons(await (await ctx.probe()).expenses([expenseItem])),
+      ).toEqual({ [expenseItem.id]: 'already_reverted' });
     });
   });
 
