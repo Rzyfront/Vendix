@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
@@ -223,7 +224,7 @@ export class FiscalStatusService {
    * tolerance documented on {@link buildWizardPrefill}.
    */
   private async readWizardSources(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
@@ -451,7 +452,7 @@ export class FiscalStatusService {
    * {@link finalizeActivation} to reject activating areas with incomplete data.
    */
   private async computeSatisfiedSteps(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
@@ -466,7 +467,7 @@ export class FiscalStatusService {
   }
 
   private async readLegalData(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
@@ -622,7 +623,7 @@ export class FiscalStatusService {
   }
 
   private async readDianConfig(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
   ): Promise<FiscalWizardPrefill['dian_config']> {
@@ -743,7 +744,7 @@ export class FiscalStatusService {
    * surfaces it as prefill instead of silently dropping what the user typed.
    */
   private async readResolution(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     accounting_entity_id: number | null,
@@ -797,7 +798,7 @@ export class FiscalStatusService {
   }
 
   private async readPuc(
-    client: any,
+    client: Prisma.TransactionClient,
     accounting_entity_id: number | null,
   ): Promise<FiscalWizardPrefill['puc']> {
     // Scope the PUC count by the tenant's own accounting entity. Without an
@@ -819,7 +820,7 @@ export class FiscalStatusService {
   }
 
   private async readAccountingPeriod(
-    client: any,
+    client: Prisma.TransactionClient,
     accounting_entity_id: number | null,
   ): Promise<FiscalWizardPrefill['accounting_period']> {
     // Fiscal periods are owned per accounting entity (the column exists on
@@ -848,7 +849,7 @@ export class FiscalStatusService {
   }
 
   private async readDefaultTaxes(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
   ): Promise<FiscalWizardPrefill['default_taxes']> {
@@ -928,7 +929,7 @@ export class FiscalStatusService {
    * other scope is never read.
    */
   private async readAccountingMappings(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     accounting_entity_id: number | null,
@@ -950,6 +951,11 @@ export class FiscalStatusService {
       },
     });
     const mappings = rows;
+    // L11: the platform's own `saas_*` keys only count for the platform org.
+    const organization = await client.organizations.findUnique({
+      where: { id: organization_id },
+      select: { is_platform: true },
+    });
     // Balance groups (receivables, payables): members take the canonical
     // key's row exactly as `AccountMappingService.getMappingRow` does.
     const { suspense_keys } = await mappingCoverage(
@@ -969,6 +975,7 @@ export class FiscalStatusService {
             : [],
         ),
       ),
+      organization?.is_platform === true,
     );
     return {
       total: mappings.length,
@@ -981,7 +988,7 @@ export class FiscalStatusService {
   }
 
   private async readInitialInventory(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
@@ -1034,7 +1041,7 @@ export class FiscalStatusService {
   }
 
   private async readPayrollConfig(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
@@ -1381,7 +1388,7 @@ export class FiscalStatusService {
   }): Promise<{ locked: boolean; reasons: string[] }> {
     const areas = params.area ? [params.area] : FISCAL_AREAS;
     const client = this.globalPrisma.withoutScope();
-    const whereTenant: Record<string, unknown> = {
+    const whereTenant: { organization_id: number; store_id?: number } = {
       organization_id: params.organization_id,
     };
     if (params.store_id) {
@@ -1398,7 +1405,7 @@ export class FiscalStatusService {
             { accepted_at: { not: null } },
             { cufe: { not: null } },
           ],
-        } as any,
+        },
       });
       if (acceptedInvoices > 0) {
         reasons.push('accepted_invoice_with_cufe');
@@ -1407,7 +1414,7 @@ export class FiscalStatusService {
 
     if (areas.includes('accounting')) {
       const postedEntries = await client.accounting_entries.count({
-        where: { ...whereTenant, status: 'posted' } as any,
+        where: { ...whereTenant, status: 'posted' },
       });
       if (postedEntries > 0) {
         reasons.push('posted_accounting_entry');
@@ -1419,7 +1426,7 @@ export class FiscalStatusService {
         where: {
           ...whereTenant,
           status: { in: ['accepted', 'paid'] },
-        } as any,
+        },
       });
       if (settledPayroll > 0) {
         reasons.push('settled_payroll_run');
@@ -1537,7 +1544,7 @@ export class FiscalStatusService {
     before: FiscalStatusBlock;
     after: FiscalStatusBlock;
   }): Promise<void> {
-    const client = this.globalPrisma.withoutScope() as any;
+    const client = this.globalPrisma.withoutScope();
     for (const area of FISCAL_AREAS) {
       if (
         JSON.stringify(params.before[area]) ===
@@ -1553,8 +1560,8 @@ export class FiscalStatusService {
           from_state: params.before[area].state,
           to_state: params.after[area].state,
           source: params.source,
-          before_json: params.before[area] as any,
-          after_json: params.after[area] as any,
+          before_json: params.before[area] as unknown as Prisma.InputJsonValue,
+          after_json: params.after[area] as unknown as Prisma.InputJsonValue,
           changed_by_user_id: params.changed_by_user_id,
         },
       });

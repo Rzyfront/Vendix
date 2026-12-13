@@ -1,6 +1,9 @@
 import { matchesWhere } from '../../testing/prisma-where-matcher';
 import { getColombiaPucAccounts } from './data/colombia-puc.data';
-import { DEFAULT_ACCOUNT_MAPPINGS } from './data/default-account-mappings.data';
+import {
+  DEFAULT_ACCOUNT_MAPPINGS,
+  mappingKeysForOrganization,
+} from './data/default-account-mappings.data';
 import { FiscalStatusService } from './fiscal-status.service';
 
 /**
@@ -31,8 +34,16 @@ function vendixPlan(): Row[] {
   }));
 }
 
-function read(opts: { plan: Row[]; rows?: Row[]; entity?: number | null }) {
+function read(opts: {
+  plan: Row[];
+  rows?: Row[];
+  entity?: number | null;
+  is_platform?: boolean;
+}) {
   const client = {
+    organizations: {
+      findUnique: jest.fn().mockResolvedValue({ is_platform: opts.is_platform ?? false }),
+    },
     accounting_account_mappings: {
       findMany: jest.fn().mockResolvedValue(opts.rows ?? []),
     },
@@ -85,7 +96,7 @@ describe('FiscalStatusService · paso Mapeos contables (r5 H1)', () => {
   it('sin plan de cuentas (sin entidad contable) → pendiente', async () => {
     const result = await read({ plan: [], entity: null });
     expect(result.complete).toBe(false);
-    expect(result.suspense_keys).toHaveLength(Object.keys(DEFAULT_ACCOUNT_MAPPINGS).length);
+    expect(result.suspense_keys).toHaveLength(mappingKeysForOrganization(false).length);
     expect(derive(result).has('accounting_mappings')).toBe(false);
   });
 
@@ -103,6 +114,53 @@ describe('FiscalStatusService · paso Mapeos contables (r5 H1)', () => {
     expect(result.suspense_keys).toContain(key);
     expect(result.complete).toBe(false);
     expect(derive(result).has('accounting_mappings')).toBe(false);
+  });
+
+  /**
+   * L11 / L12 — a 2650 plan has no place for the platform's `saas_*` keys (they
+   * fall to the suspense account), and IVA self-withholding does not exist.
+   */
+  describe('L11 / L12: llaves que no cuentan', () => {
+    const saas = Object.keys(DEFAULT_ACCOUNT_MAPPINGS).filter((k) => k.startsWith('saas_'));
+    const reteiva = ['withholding.self.reteiva_payable', 'withholding.self.reteiva_advance'];
+
+    /** Plan 2650 where the codes the saas_* keys point to do not exist. */
+    function planWithoutSaasAccounts(): Row[] {
+      const codes = new Set(saas.map((k) => DEFAULT_ACCOUNT_MAPPINGS[k].code));
+      return vendixPlan().filter((a) => !codes.has(a.code));
+    }
+
+    it('organización que no es la de plataforma: las saas_* no cuentan en la cobertura', async () => {
+      const result = await read({ plan: planWithoutSaasAccounts(), is_platform: false });
+      expect(saas.length).toBeGreaterThan(0);
+      for (const key of saas) expect(result.suspense_keys).not.toContain(key);
+    });
+
+    it('organización de plataforma: las saas_* sí cuentan', async () => {
+      const result = await read({ plan: planWithoutSaasAccounts(), is_platform: true });
+      expect(result.suspense_keys).toEqual(expect.arrayContaining(saas));
+      expect(result.complete).toBe(false);
+    });
+
+    it('las llaves de autorretención de IVA no cuentan en ninguna organización', async () => {
+      const code = new Set(reteiva.map((k) => DEFAULT_ACCOUNT_MAPPINGS[k].code));
+      const plan = vendixPlan().filter((a) => !code.has(a.code));
+      for (const is_platform of [false, true]) {
+        const result = await read({ plan, is_platform });
+        for (const key of reteiva) expect(result.suspense_keys).not.toContain(key);
+      }
+      expect(mappingKeysForOrganization(true)).not.toEqual(expect.arrayContaining(reteiva));
+    });
+
+    it('ningún flujo emite autorretención de IVA: el resolvedor la excluye antes de que el motor arme la llave', () => {
+      // The engine only builds `withholding.self.<type>_*` from resolver lines
+      // of role `self`, and the resolver never produces reteiva for it.
+      const resolver = require('fs').readFileSync(
+        require('path').join(__dirname, '../../domains/store/withholding-tax/withholding-resolver.service.ts'),
+        'utf8',
+      ) as string;
+      expect(resolver).toMatch(/CASO 3 — self[\s\S]*?withholding_type === 'reteiva'\) continue;/);
+    });
   });
 
   /**
@@ -163,6 +221,7 @@ describe('FiscalStatusService · paso Mapeos contables (r5 H1)', () => {
     const key = 'invoice.validated.revenue';
     const build = (rows: Row[]) => {
       const client = {
+        organizations: { findUnique: jest.fn().mockResolvedValue({ is_platform: false }) },
         accounting_account_mappings: {
           findMany: jest.fn(async ({ where }: Row) =>
             rows.filter((r) => matchesWhere(r, where)),

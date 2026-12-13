@@ -1,3 +1,4 @@
+import { mappingConceptLabel } from '../../../store/accounting/account-mappings/account-mapping.service';
 import { AccountMappingsService } from './account-mappings.service';
 
 /**
@@ -52,6 +53,48 @@ describe('Superadmin AccountMappingsService · delega en AccountMappingService (
     expect(rows[0].allowed_prefixes.length).toBeGreaterThan(0);
     expect(db.accounting_account_mappings.findMany).not.toHaveBeenCalled();
     expect(db.chart_of_accounts.findMany).not.toHaveBeenCalled();
+  });
+
+  /**
+   * L13 — Como administrador de la plataforma, en Mapeos quiero ver el concepto
+   * («Evento · rol») y el nombre de la cuenta por separado: `description` ya no
+   * puede significar a veces una cosa y a veces la otra.
+   */
+  it('devuelve concept_label y account_name en campos separados, sin cambiar description', async () => {
+    const { service, mappings } = build();
+    mappings.getMappings.mockResolvedValue([
+      {
+        mapping_key: 'saas_revenue.revenue',
+        account_code: '413595',
+        description: 'Otros ingresos',
+        plan_account_name: 'Otros ingresos',
+        source: 'organization',
+        origin: 'user',
+        account_status: 'ok',
+        is_system_default: false,
+      },
+      {
+        mapping_key: 'saas_bad_debt.expense',
+        account_code: '529595',
+        description: 'Deterioro de cartera SaaS',
+        source: 'default',
+        origin: 'system',
+        account_status: 'missing',
+        is_system_default: true,
+      },
+    ]);
+    const rows = await service.getMappings('saas_');
+    expect(rows[0].concept_label).toBe(mappingConceptLabel('saas_revenue.revenue'));
+    expect(rows[0].concept_label).toContain(' · ');
+    expect(rows[0].account_name).toBe('Otros ingresos');
+    expect(rows[0].description).toBe('Otros ingresos');
+    // Default row: description keeps the concept text, no plan account → null.
+    expect(rows[1].concept_label).toBe(mappingConceptLabel('saas_bad_debt.expense'));
+    expect(rows[1].account_name).toBeNull();
+    expect(rows[1].description).toBe('Deterioro de cartera SaaS');
+    expect(Object.keys(rows[0])).toEqual(
+      expect.arrayContaining(['mapping_key', 'account_code', 'description', 'concept_label', 'account_name', 'allowed_prefixes']),
+    );
   });
 
   it('conserva follows_key y follows_label de los miembros de un grupo de saldo', async () => {

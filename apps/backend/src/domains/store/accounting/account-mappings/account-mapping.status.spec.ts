@@ -34,9 +34,13 @@ const account = (
 function build(opts: {
   rows: Array<{ mapping_key: string; origin?: 'user' | 'system'; account: Row }>;
   plan: Row[];
+  is_platform?: boolean;
 }) {
   const plan = [...opts.plan, ...opts.rows.map((r) => r.account)];
   const base = {
+    organizations: {
+      findUnique: jest.fn().mockResolvedValue({ is_platform: opts.is_platform ?? false }),
+    },
     accounting_account_mappings: {
       findMany: jest.fn().mockResolvedValue(
         opts.rows.map((r) => ({ origin: 'user', ...r })),
@@ -271,5 +275,38 @@ describe('AccountMappingService.getMappings · estado = resolvedor (S8)', () => 
     const rows = await service.getMappings(1, 'payroll.approved.health_employer');
     expect(rows[0]).toMatchObject({ account_status: 'ok' });
     expect(rows[0]).not.toHaveProperty('reason_text');
+  });
+});
+
+/**
+ * L11 / L12 — Como contador de una tienda con plan 2650, en Mapeos no quiero
+ * ver conceptos de la plataforma (`saas_*`) ni la autorretención de IVA, que no
+ * existe; la organización de plataforma sí ve sus `saas_*`.
+ */
+describe('AccountMappingService.getMappings · llaves que no se listan (L11, L12)', () => {
+  it('organización que no es la de plataforma: no aparece ninguna saas_*', async () => {
+    const { service } = build({ rows: [], plan: [], is_platform: false });
+    const rows = await service.getMappings(1);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.filter((r) => r.mapping_key.startsWith('saas_'))).toEqual([]);
+    expect(await service.getMappings(1, 'saas_')).toEqual([]);
+  });
+
+  it('organización de plataforma: las saas_* sí aparecen', async () => {
+    const { service } = build({ rows: [], plan: [], is_platform: true });
+    const rows = await service.getMappings(1, 'saas_');
+    expect(rows.map((r) => r.mapping_key)).toEqual(
+      expect.arrayContaining(['saas_revenue.revenue', 'saas_bad_debt.receivable']),
+    );
+  });
+
+  it('la autorretención de IVA no aparece en ninguna organización, y la de renta sí', async () => {
+    for (const is_platform of [false, true]) {
+      const { service } = build({ rows: [], plan: [], is_platform });
+      const keys = (await service.getMappings(1, 'withholding.self.')).map((r) => r.mapping_key);
+      expect(keys).not.toContain('withholding.self.reteiva_payable');
+      expect(keys).not.toContain('withholding.self.reteiva_advance');
+      expect(keys).toContain('withholding.self.retefuente_payable');
+    }
   });
 });

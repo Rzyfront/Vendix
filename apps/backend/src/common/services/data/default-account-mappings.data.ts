@@ -187,7 +187,8 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   // REFUND OVERHAUL — per-method credit-side routing (plan docs/plans/refund-modal-overhaul.md
   // step 5 / 8). Each refund_method credits a different PUC account based on where the
   // money actually moves: original_payment + bank_transfer → 1110 Bancos (processor /
-  // bank); store_credit → 2335 Wallet Pasivo (customer credit liability, not cash).
+  // bank); store_credit → 280505 Anticipos de clientes (customer credit liability,
+  // not cash; it used to be 2335, kept in FORMER_SYSTEM_DEFAULTS).
   // 'refund.completed.cash' remains the fallback for cash refunds (1105).
   'refund.completed.original_payment': {
     code: '111005',
@@ -1200,6 +1201,36 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   },
 };
 
+/**
+ * L11 — keys of the platform's own books (`saas_*`: SaaS refunds, bad debt,
+ * partner payouts, subscription expense and revenue). Only the platform
+ * organization (`organizations.is_platform`) posts them; for every other
+ * organization they are not counted in the fiscal coverage nor listed in
+ * Mapeos (they would fall to the suspense account of a 2650 plan and the
+ * step could never complete).
+ */
+export const PLATFORM_ONLY_MAPPING_KEY_PREFIX = 'saas_';
+
+/**
+ * L12 — keys kept in the catalog but hidden from coverage and Mapeos: Colombia
+ * has no IVA self-withholding (autorretención de IVA), so no flow reads them
+ * (`withholding.self.*` is only posted for retefuente and reteica). Rows and
+ * code stay as they are (no migration, nothing deleted).
+ */
+export const HIDDEN_MAPPING_KEYS: ReadonlySet<string> = new Set([
+  'withholding.self.reteiva_payable',
+  'withholding.self.reteiva_advance',
+]);
+
+/** Mapping keys that count (coverage) and show (Mapeos) for an organization. */
+export function mappingKeysForOrganization(is_platform: boolean): string[] {
+  return Object.keys(DEFAULT_ACCOUNT_MAPPINGS).filter(
+    (key) =>
+      !HIDDEN_MAPPING_KEYS.has(key) &&
+      (is_platform || !key.startsWith(PLATFORM_ONLY_MAPPING_KEY_PREFIX)),
+  );
+}
+
 // The meaning of every system code (name/type/nature) and the single matching
 // rule live in `system-account-meanings.data.ts` (D1/D2): this file only says
 // WHICH code each concept uses by default.
@@ -1213,8 +1244,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
  * backfill marks all of them 'system' so the engine validates their meaning.
  * Only PUBLISHED versions count (r9 H1): together with
  * `PUBLISHED_SYSTEM_DEFAULTS` (the defaults of the last published version)
- * this is everything the system ever wrote into a row in production. Pinned
- * to the SQL by `system-account-meanings.migration.spec.ts`.
+ * this is everything the system ever wrote into a row in production. The
+ * 2408 of the legacy `*.vat_payable` keys is NOT listed here: it is the
+ * default of the last published version, so it lives in
+ * `PUBLISHED_SYSTEM_DEFAULTS` (the `*.iva_payable` keys never defaulted to
+ * 2408: they were born on 240802). Pinned to the SQL by
+ * `system-account-meanings.migration.spec.ts`.
  */
 export const FORMER_SYSTEM_DEFAULTS: ReadonlyArray<readonly [mapping_key: string, code: string]> = [
   // r9 H1: only codes of PUBLISHED versions (ancestors of origin/develop).
@@ -1273,8 +1308,8 @@ export const FORMER_SYSTEM_DEFAULTS: ReadonlyArray<readonly [mapping_key: string
  *   by `layaway.payment`, drained by `layaway.completed` / `layaway.cancelled`),
  *   lodging (created by `lodging.folio_payment` / `lodging.deposit`, drained
  *   by `lodging.folio_settlement` / `lodging.deposit_retained`) and wallet
- *   (credited by `wallet.topup`, a store-credit refund or a layaway refund to
- *   wallet; drained by `wallet.debit`). Inside a family the creating and
+ *   (credited by `wallet.topup`, a store-credit refund, a layaway refund to
+ *   wallet or a station deposit `service_deposit`; drained by `wallet.debit`). Inside a family the creating and
  *   draining keys resolve the same account.
  * - `settlement.approved.salaries_payable` creates the final-settlement
  *   liability that `settlement.paid.salaries_payable` drains.
@@ -1375,6 +1410,11 @@ export const MAPPING_BALANCE_GROUPS: ReadonlyArray<MappingBalanceGroup> = [
     member_keys: groupMembers('wallet.debit.customer_advance', {
       explicit: [
         'wallet.topup.customer_advance',
+        // L14: the station deposit is a wallet advance (created by
+        // `service_deposit.received`, drained by `payment.received` with the
+        // wallet method → `wallet.debit.customer_advance`, or refunded by
+        // `service_deposit.refunded`): creating and draining resolve one account.
+        'service_deposit.customer_advance',
         'refund.completed.store_credit',
         'layaway.cancelled.refund_wallet',
       ],

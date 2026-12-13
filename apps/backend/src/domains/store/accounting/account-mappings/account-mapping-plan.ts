@@ -5,7 +5,11 @@
  * (`FiscalStatusService`, r5 H1) apply the exact same decision the posting
  * engine applies, without a dependency on `AccountMappingService`.
  */
-import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
+import { Prisma } from '@prisma/client';
+import {
+  DEFAULT_ACCOUNT_MAPPINGS,
+  mappingKeysForOrganization,
+} from '../../../../common/services/data/default-account-mappings.data';
 import { MatchableAccount } from '../../../../common/services/data/system-account-meanings.data';
 import {
   decideMappingAccount,
@@ -63,8 +67,7 @@ export function toPlanAccountMap(
 }
 
 /** Minimal client surface: `prisma.withoutScope()` or a transaction. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type PlanClient = { chart_of_accounts: { findMany: (args: any) => Promise<any[]> } };
+export type PlanClient = Pick<Prisma.TransactionClient, 'chart_of_accounts'>;
 
 /**
  * Plan accounts (with parent name) by code list or 4-digit prefix. Entity
@@ -168,9 +171,12 @@ export async function mappingCoverage(
   organization_id: number,
   accounting_entity_id: number | null,
   rows: ReadonlyArray<{ mapping_key: string; code: string; origin: MappingOrigin }>,
+  is_platform = false,
 ): Promise<{ total_keys: number; suspense_keys: string[] }> {
   const row_by_key = new Map(rows.map((r) => [r.mapping_key, r]));
-  const items = Object.keys(DEFAULT_ACCOUNT_MAPPINGS).map(
+  // L11/L12: `saas_*` only count for the platform organization; the IVA
+  // self-withholding keys count for nobody (see `mappingKeysForOrganization`).
+  const items = mappingKeysForOrganization(is_platform).map(
     (mapping_key) =>
       row_by_key.get(mapping_key) ?? {
         mapping_key,

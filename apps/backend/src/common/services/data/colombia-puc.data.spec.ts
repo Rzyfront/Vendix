@@ -318,14 +318,20 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
   it('step 3 prefers the current default of the key (same grouping) and mirrors the defaults', () => {
     const block = sql.slice(
       sql.indexOf('WITH key_default'),
-      sql.indexOf('name_guard(code, name)', sql.indexOf('WITH key_default')),
+      sql.indexOf('name_guard(code, name, account_type, nature)', sql.indexOf('WITH key_default')),
     );
     const key_default = Object.fromEntries(
       [...block.matchAll(/\('([a-z_][a-z_.0-9]*)', '(\d+)'\)/g)].map((m) => [m[1], m[2]]),
     );
+    // The self-withholding keys were born after this migration with the code
+    // that creates their rows, so no row can carry them when it runs: they
+    // are the only defaults step 3 does not need to mirror.
+    const bornLater = (key: string) => key.startsWith('withholding.self.');
     expect(key_default).toEqual(
       Object.fromEntries(
-        Object.entries(DEFAULT_ACCOUNT_MAPPINGS).map(([key, def]) => [key, def.code]),
+        Object.entries(DEFAULT_ACCOUNT_MAPPINGS)
+          .filter(([key]) => !bornLater(key))
+          .map(([key, def]) => [key, def.code]),
       ),
     );
     // e.g. ReteICA sufrida customised to grouping 1355 -> 135517, not 135510.
@@ -360,8 +366,10 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     // An imported 2650 chart already has 237025 as «Embargos judiciales»: the
     // compensation-fund mapping must stay on 2370 (flagged in Mapeos), not
     // silently move to it.
-    const guards = [...sql.matchAll(/name_guard\(code, name\) AS \(\s*VALUES([\s\S]*?)\n\)/g)].map(
-      (m) => Object.fromEntries([...m[1].matchAll(/\('(\d+)', '([^']+)'\)/g)].map((t) => [t[1], t[2]])),
+    const guards = [
+      ...sql.matchAll(/name_guard\(code, name, account_type, nature\) AS \(\s*VALUES([\s\S]*?)\n\)/g),
+    ].map((m) =>
+      Object.fromEntries([...m[1].matchAll(/\('(\d+)', '([^']+)', '\w+', '\w+'\)/g)].map((t) => [t[1], t[2]])),
     );
     expect(guards).toHaveLength(2);
     // r3 H5: each step guards ALL its destinations (pinned one by one in
@@ -377,12 +385,12 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     const step2 = sql.slice(sql.indexOf('-- 2b. Mappings still on'), sql.indexOf('-- 3. Mappings customised'));
     const step3 = sql.slice(sql.indexOf('-- 3. Mappings customised'));
     for (const step of [step2, step3]) {
-      expect(step).toContain(`AND ${norm('leaf.name')}\n            <> ${norm('g.name')}`);
+      expect(step).toContain(`${norm('leaf.name')}\n            <> ${norm('g.name')}`);
     }
     // Step 3 leaves the row when the key's own default under that grouping
     // carries a foreign name (it does not fall back to XX95 / XX05).
     expect(step3).toMatch(/own\.code = kd\.code/);
-    expect(step3).toContain(`AND ${norm('own.name')}\n            <> ${norm('g.name')}`);
+    expect(step3).toContain(`${norm('own.name')}\n            <> ${norm('g.name')}`);
   });
 
   it('never touches posted entries nor deletes data', () => {
@@ -415,5 +423,16 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
         /c\.organization_id = p\.organization_id\s+AND c\.accounting_entity_id IS NOT DISTINCT FROM p\.accounting_entity_id/,
       );
     }
+  });
+
+  it('L17: conserva 237010 y 238030, y los defaults de pensión usan 238030', () => {
+    expect(puc.get('237010')?.name).toBe('Aportes Pensión');
+    expect(puc.get('238030')?.name).toBe('Fondos de Cesantías y/o Pensiones');
+    expect(DEFAULT_ACCOUNT_MAPPINGS['payroll.approved.pension_payable'].code).toBe('238030');
+    expect(DEFAULT_ACCOUNT_MAPPINGS['settlement.paid.pension_deduction'].code).toBe('238030');
+    const pointingTo237010 = Object.entries(DEFAULT_ACCOUNT_MAPPINGS).filter(
+      ([, def]) => def.code === '237010',
+    );
+    expect(pointingTo237010).toEqual([]);
   });
 });

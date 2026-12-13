@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
-import { AccountMappingService } from '../../../store/accounting/account-mappings/account-mapping.service';
+import {
+  AccountMappingService,
+  mappingConceptLabel,
+} from '../../../store/accounting/account-mappings/account-mapping.service';
 import { mappingAllowedPrefixes } from '../../../store/accounting/account-mappings/account-mapping-resolver';
 
 type PlatformMappingList = Awaited<ReturnType<AccountMappingService['getMappings']>>;
@@ -13,6 +16,14 @@ type PlatformMappingList = Awaited<ReturnType<AccountMappingService['getMappings
  * and `follows_label` (same account as the canonical key, edited there).
  */
 export type PlatformMappingRow = PlatformMappingList[number] & {
+  /**
+   * L13 — «Evento · rol» of the concept (`mappingConceptLabel`). `description`
+   * keeps its meaning for existing consumers (account name when the row is
+   * saved, concept text when it is a default).
+   */
+  concept_label: string;
+  /** Name of the configured account in the plan; null when it is not in the plan. */
+  account_name: string | null;
   /** PUC classes the account picker may offer for this key (empty = any). */
   allowed_prefixes: string[];
   follows_key?: string;
@@ -41,6 +52,8 @@ export class AccountMappingsService {
     const rows = await this.mappings.getMappings(ctx.organization_id, prefix);
     return rows.map((row) => ({
       ...row,
+      concept_label: mappingConceptLabel(row.mapping_key),
+      account_name: row.plan_account_name ?? null,
       allowed_prefixes: mappingAllowedPrefixes(row.mapping_key),
     }));
   }

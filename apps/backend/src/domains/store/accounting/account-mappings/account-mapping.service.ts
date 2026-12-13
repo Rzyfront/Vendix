@@ -19,6 +19,7 @@ import {
   MAPPING_BALANCE_GROUPS,
   canonicalMappingKey,
   mappingBalanceGroup,
+  mappingKeysForOrganization,
 } from '../../../../common/services/data/default-account-mappings.data';
 import {
   decideMappingAccount,
@@ -46,6 +47,7 @@ import {
   loadPlanAccounts,
   PLAN_ACCOUNT_SELECT,
   PlanAccount,
+  PlanClient,
   toPlanAccountMap,
 } from './account-mapping-plan';
 
@@ -816,7 +818,7 @@ export class AccountMappingService {
    * type (not a PUC structure): the entry then goes to the pending tray.
    */
   private async suspensePlan(
-    db: any,
+    db: PlanClient,
     organization_id: number,
     accounting_entity_id: number,
   ): Promise<
@@ -919,7 +921,7 @@ export class AccountMappingService {
    * `db` = the caller's client (the entry transaction when there is one).
    */
   async ensureSuspenseAccount(
-    db: any,
+    db: PlanClient,
     organization_id: number,
     accounting_entity_id: number,
   ): Promise<PlanAccount | null> {
@@ -1013,7 +1015,7 @@ export class AccountMappingService {
    * transaction; the second writer waits for the first and then reads its row.
    */
   private async insertChartAccountOnce(
-    db: any,
+    db: PlanClient,
     accounting_entity_id: number,
     data: {
       organization_id: number;
@@ -1124,7 +1126,13 @@ export class AccountMappingService {
     });
     const row_by_key = new Map(rows.map((r) => [r.mapping_key, r]));
 
-    const all_keys = Object.keys(DEFAULT_ACCOUNT_MAPPINGS).filter(
+    // L11/L12: `saas_*` keys are listed only for the platform organization and
+    // the IVA self-withholding keys for nobody (same set as the fiscal coverage).
+    const organization = await base_client.organizations.findUnique({
+      where: { id: org_id },
+      select: { is_platform: true },
+    });
+    const all_keys = mappingKeysForOrganization(organization?.is_platform === true).filter(
       (key) => !prefix || key.startsWith(prefix),
     );
 

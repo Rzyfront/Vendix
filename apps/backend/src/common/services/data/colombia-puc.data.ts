@@ -253,6 +253,14 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('2370', 'Retenciones y Aportes de Nómina', 'liability', 'credit', '23'),
     a('237005', 'Aportes EPS', 'liability', 'credit', '2370'),
     a('237006', 'Aportes ARL', 'liability', 'credit', '2370'),
+    // L17: two pension accounts coexist on purpose. 238030 «Fondos de
+    // Cesantías y/o Pensiones» is the one the DEFAULT mappings use
+    // (`payroll.approved.pension_payable`, `settlement.paid.pension_deduction`):
+    // it is where the PUC the migrations seeded already held the pension payable.
+    // 237010 «Aportes Pensión» is the 2370 «Retenciones y Aportes de Nómina»
+    // auxiliary of the standard PUC; no default points to it, it stays for
+    // charts and merchants that book the contribution there, and a merchant
+    // may remap the pension keys to it. No data is moved or deleted.
     a('237010', 'Aportes Pensión', 'liability', 'credit', '2370'),
     a('237025', 'Aportes Caja de Compensación', 'liability', 'credit', '2370'),
     a('237030', 'Aportes ICBF', 'liability', 'credit', '2370'),

@@ -56,6 +56,7 @@ function build(initial: Array<{ mapping_key: string; code: string }> = []) {
     account: plan.find((a) => a.code === r.code),
   }));
   const base: Row = {
+    organizations: { findUnique: jest.fn().mockResolvedValue({ is_platform: false }) },
     accounting_account_mappings: {
       findFirst: jest.fn(async ({ where }: Row) =>
         rows.find((r) => matchesWhere(r, where)) ?? null,
@@ -364,6 +365,7 @@ describe('r14 H2 · parejas que crean y drenan el mismo saldo', () => {
         'wallet.debit.customer_advance',
         'refund.completed.store_credit',
         'layaway.cancelled.refund_wallet',
+        'service_deposit.customer_advance',
       ].sort(),
     );
     expect(groupOf('customer_advance_layaway').canonical_key).toBe('layaway.completed.customer_advance');
@@ -418,7 +420,6 @@ describe('r14 H2 · parejas que crean y drenan el mismo saldo', () => {
       'purchase_order.payment.supplier_advance',
       'payroll.approved.salaries_payable',
       'payroll.approved.health_payable',
-      'service_deposit.customer_advance',
       'vat.declaration.settled.vat_payable',
       'commission.calculated.payable',
       'credit_note.accepted.customer_refund_payable',
@@ -452,6 +453,16 @@ describe('r14 H2 · parejas que crean y drenan el mismo saldo', () => {
     for (const key of keysOf('customer_advance_wallet')) {
       expect(await service.resolveForPosting(1, key)).toMatchObject({ account_code: '280510' });
     }
+  });
+
+  it('L14: el anticipo de estación (service_deposit) se crea y se drena con la cuenta de la billetera', async () => {
+    const { service } = build();
+    expect(mappingBalanceGroup('service_deposit.customer_advance')?.id).toBe('customer_advance_wallet');
+    expect(canonicalMappingKey('service_deposit.customer_advance')).toBe('wallet.debit.customer_advance');
+    await service.upsertMapping(1, 'wallet.debit.customer_advance', idOf('280510'));
+    expect(await service.resolveForPosting(1, 'service_deposit.customer_advance')).toMatchObject({
+      account_code: '280510',
+    });
   });
 
   it('CxC: el cruce de folio y el castigo SaaS siguen a la canónica remapeada', async () => {
