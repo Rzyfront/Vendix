@@ -270,7 +270,9 @@ jobs:
   # guard de permisos (permisos F3) corre el seed real con un cliente falso y el
   # seed importa @prisma/client: falla si un @Permissions nuevo no está en el
   # seed o ningún rol base lo recibe sin decisión escrita
-  # (skills/vendix-permissions/SKILL.md).
+  # (skills/vendix-permissions/SKILL.md). El guardarraíl R7 del Importador
+  # (imports/architecture.spec.ts) escanea todos los controladores: debe correr
+  # aunque el PR que agrega una carga masiva nueva no toque ese spec.
   backend-guard-specs:
     name: Backend Guard Specs
     runs-on: ubuntu-latest
@@ -303,6 +305,7 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/testing/permission-decorator-scan.spec.ts
+          src/domains/store/imports/architecture.spec.ts
 
   # GUARDIA OBLIGATORIA (pedido de Rafael, 2026-11-24): el ícono dinámico de la
   # app instalada (PWA) por tienda. Check requerido en develop y main; el job,
