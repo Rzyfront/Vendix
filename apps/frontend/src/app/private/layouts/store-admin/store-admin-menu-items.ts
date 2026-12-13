@@ -920,6 +920,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/settings/bulk-uploads',
         panelUiKey: 'settings_general',
       },
+      // Importador universal: la entrada de menú llega en la entrega O5 (u5-01).
       {
         label: 'Seguridad',
         icon: 'circle',

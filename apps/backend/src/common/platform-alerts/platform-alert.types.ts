@@ -28,6 +28,8 @@ export const PLATFORM_ALERT_SEVERITIES: readonly PlatformAlertSeverity[] = [
  * - `fiscal`: facturación electrónica de suscripciones de la plataforma
  *   (`SubscriptionFiscalAlertsService`): factura saltada, emisión fallida,
  *   reintentos agotados o entidad fiscal de plataforma inconsistente.
+ * - `ai_cost`: un techo de gasto de IA que asume Vendix se acerca o se
+ *   alcanzó (techo mensual del clasificador del importador).
  * - `test`: alerta de prueba disparada desde Superadmin.
  */
 export type PlatformAlertSource =
@@ -39,6 +41,7 @@ export type PlatformAlertSource =
   | 'worker'
   | 'incident'
   | 'fiscal'
+  | 'ai_cost'
   | 'test';
 
 export type PlatformAlertStatus = 'open' | 'resolved';

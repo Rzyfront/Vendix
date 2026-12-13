@@ -2991,6 +2991,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'System AI application cannot be deleted',
   },
+  AI_APP_RETENTION_PROVIDER_REQUIRED: {
+    code: 'AI_APP_RETENTION_PROVIDER_REQUIRED',
+    httpStatus: 422,
+    devMessage:
+      'Esta app solo puede usar OpenRouter: es la única configuración que pide no retener las imágenes',
+  },
 
   // AI Queue
   AI_QUEUE_001: {
@@ -6528,6 +6534,135 @@ export const ErrorCodes = {
     code: 'BULK_JOB_NO_HANDLER',
     httpStatus: 500,
     devMessage: 'No hay procesador registrado para este tipo de carga.',
+  },
+  // Importador universal: run, análisis y cancelación (odd/tasks/importador-universal.md T0.5).
+  IMPORT_RUN_NOT_FOUND: {
+    code: 'IMPORT_RUN_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos esa importación.',
+  },
+  IMPORT_RUN_NOT_CANCELLABLE: {
+    code: 'IMPORT_RUN_NOT_CANCELLABLE',
+    httpStatus: 409,
+    devMessage:
+      'Esta importación ya no se puede cancelar desde aquí: ya terminó o está cargando datos.',
+  },
+  IMPORT_RUN_RATE_LIMITED: {
+    code: 'IMPORT_RUN_RATE_LIMITED',
+    httpStatus: 429,
+    devMessage:
+      'Alcanzaste el límite de importaciones nuevas por hora en esta tienda. Inténtalo más tarde.',
+  },
+  IMPORT_RUN_ENQUEUE_FAILED: {
+    code: 'IMPORT_RUN_ENQUEUE_FAILED',
+    httpStatus: 503,
+    devMessage:
+      'No pudimos iniciar el análisis por un problema técnico. Intenta de nuevo en unos minutos.',
+  },
+  IMPORT_RUN_AUTHOR_ONLY: {
+    code: 'IMPORT_RUN_AUTHOR_ONLY',
+    httpStatus: 403,
+    devMessage: 'Solo quien inició la importación puede hacer esta acción.',
+  },
+  IMPORT_RUN_STATE_CONFLICT: {
+    code: 'IMPORT_RUN_STATE_CONFLICT',
+    httpStatus: 409,
+    devMessage: 'La importación cambió de estado mientras hacías esta acción. Recarga para ver su estado actual.',
+  },
+  IMPORT_RUN_REVISION_CONFLICT: {
+    code: 'IMPORT_RUN_REVISION_CONFLICT',
+    httpStatus: 409,
+    devMessage: 'La vista previa cambió mientras la revisabas. Recarga para ver la versión actual.',
+  },
+  IMPORT_RUN_ROW_LIMIT: {
+    code: 'IMPORT_RUN_ROW_LIMIT',
+    httpStatus: 409,
+    devMessage: 'La importación supera el límite de filas. Divídela o quita archivos.',
+  },
+  IMPORT_RUN_AI_REVIEW_REQUIRED: {
+    code: 'IMPORT_RUN_AI_REVIEW_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Confirma que revisaste los datos leídos con IA antes de cargar.',
+  },
+  IMPORT_SPLIT_ORDER: {
+    code: 'IMPORT_SPLIT_ORDER',
+    httpStatus: 409,
+    devMessage: 'Carga primero la parte 1 de esta importación.',
+  },
+  IMPORT_UNDO_WINDOW_CLOSED: {
+    code: 'IMPORT_UNDO_WINDOW_CLOSED',
+    httpStatus: 409,
+    devMessage: 'El plazo para deshacer esta importación ya terminó.',
+  },
+  IMPORT_SOURCE_NOT_FOUND: {
+    code: 'IMPORT_SOURCE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos ese archivo.',
+  },
+  IMPORT_SOURCE_HASH_INVALID: {
+    code: 'IMPORT_SOURCE_HASH_INVALID',
+    httpStatus: 422,
+    devMessage: 'El archivo subido no coincide con el anunciado. Súbelo de nuevo.',
+  },
+  IMPORT_ATTACHMENT_NOT_FOUND: {
+    code: 'IMPORT_ATTACHMENT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos ese archivo.',
+  },
+  IMPORT_AI_CONSENT_REQUIRED: {
+    code: 'IMPORT_AI_CONSENT_REQUIRED',
+    httpStatus: 409,
+    devMessage: 'Esta importación necesita tu permiso para leer con IA.',
+  },
+  IMPORT_AI_RANGE_INVALID: {
+    code: 'IMPORT_AI_RANGE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Las páginas elegidas para leer con IA no son válidas.',
+  },
+  IMPORT_AI_QUOTA_STILL_PAUSED: {
+    code: 'IMPORT_AI_QUOTA_STILL_PAUSED',
+    httpStatus: 409,
+    devMessage: 'Todavía no hay saldo de IA para continuar la lectura.',
+  },
+  IMPORT_VEX_HANDOFF_REQUIRED: {
+    code: 'IMPORT_VEX_HANDOFF_REQUIRED',
+    httpStatus: 409,
+    devMessage: 'Esta carga se confirma en el Importador. Abre el enlace para revisarla.',
+  },
+  IMPORT_TABLE_LAYOUT_INVALID: {
+    code: 'IMPORT_TABLE_LAYOUT_INVALID',
+    httpStatus: 422,
+    devMessage: 'El ajuste de columnas de esta tabla no es válido.',
+  },
+  IMPORT_TABLE_OPENING_EXISTS: {
+    code: 'IMPORT_TABLE_OPENING_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ya existen saldos de apertura cargados para este periodo.',
+  },
+  IMPORT_TABLE_SOURCE_ID_RANGE: {
+    code: 'IMPORT_TABLE_SOURCE_ID_RANGE',
+    httpStatus: 422,
+    devMessage: 'Los identificadores de origen de esta tabla están fuera del rango permitido.',
+  },
+  IMPORT_TABLE_CODE_CONFLICT: {
+    code: 'IMPORT_TABLE_CODE_CONFLICT',
+    httpStatus: 409,
+    devMessage: 'Otro proceso usó el mismo código mientras se cargaba esta tabla.',
+  },
+  IMPORT_ROW_RELATION_MISSING: {
+    code: 'IMPORT_ROW_RELATION_MISSING',
+    httpStatus: 422,
+    devMessage: 'La fila apunta a un registro que no existe.',
+  },
+  IMPORT_ROW_INVALID: {
+    code: 'IMPORT_ROW_INVALID',
+    httpStatus: 422,
+    devMessage: 'La fila tiene datos que no son válidos.',
+  },
+  IMPORT_INFRA_UNAVAILABLE: {
+    code: 'IMPORT_INFRA_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'Algo falló de nuestro lado; tu importación quedó guardada y puedes continuar.',
   },
   BULK_PROD_UPLOAD_FAILED: {
     code: 'BULK_PROD_UPLOAD_FAILED',

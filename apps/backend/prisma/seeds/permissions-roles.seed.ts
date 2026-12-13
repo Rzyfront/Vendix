@@ -7,6 +7,7 @@ import {
   LODGING_ROLE_PERMISSIONS,
   RECEPTIONIST_ROLE,
 } from '../../src/common/constants/lodging-roles.constant';
+import { IMPORT_PERMISSIONS } from '../../src/domains/store/imports/contracts/imports-contract';
 
 /**
  * permisos-roles F2 (12-dic-2026): permisos de LECTURA u operación que cada
@@ -1970,6 +1971,28 @@ export async function seedPermissionsAndRoles(
       description: 'Ver historial de cargas masivas de la tienda',
       path: '/api/store/bulk-uploads',
       method: 'GET',
+    },
+    // Importador universal (odd/tasks/importador-universal.md §7, T0.2). Los
+    // nombres viven en `IMPORT_PERMISSIONS`. Owner, admin y manager los reciben
+    // por su filtro `store:*`; los roles operativos no. Cada carga exige además
+    // el permiso de escritura del módulo destino (handler).
+    {
+      name: IMPORT_PERMISSIONS.use,
+      description: 'Abrir el importador, subir y analizar archivos',
+      path: '/api/store/imports',
+      method: 'POST',
+    },
+    {
+      name: IMPORT_PERMISSIONS.read,
+      description: 'Ver el historial y el detalle de las importaciones',
+      path: '/api/store/imports',
+      method: 'GET',
+    },
+    {
+      name: IMPORT_PERMISSIONS.revert,
+      description: 'Deshacer una importación',
+      path: '/api/store/imports/:id/revert',
+      method: 'POST',
     },
     {
       name: 'store:settings:update',

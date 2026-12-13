@@ -143,6 +143,7 @@ export const ROLE_DEFAULT_PANEL_UI_KEYS: Record<
       'settings_cash_registers',
       'settings_print_formats',
       'settings_templates',
+      'settings_imports',
       'help',
       'help_support',
       'help_center',

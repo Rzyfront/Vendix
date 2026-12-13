@@ -506,6 +506,7 @@ export class MenuFilterService {
       'settings',
     ],
     'Precios y Tarifas': 'settings_price_tiers',
+    // Importador universal: la entrada de menú llega en la entrega O5 (u5-01).
     Apariencia: 'settings_appearance',
     Seguridad: 'settings_security',
     // 'Dominios' supports both ORG_ADMIN (domains) and STORE_ADMIN (settings_domains)
