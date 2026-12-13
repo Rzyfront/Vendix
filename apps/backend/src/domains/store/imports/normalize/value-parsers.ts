@@ -129,7 +129,7 @@ const UNIT_ALIASES: Record<string, string> = {
 export function unitOf(text: string): string | null {
   const key = text
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/\./g, '')
     .trim();

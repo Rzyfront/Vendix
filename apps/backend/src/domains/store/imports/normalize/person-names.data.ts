@@ -297,7 +297,7 @@ export const PERSON_SURNAMES: ReadonlySet<string> = new Set([
 export function nameWords(value: string): string[] {
   return value
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .split(/[^a-zñ]+/)
     .filter(Boolean);
