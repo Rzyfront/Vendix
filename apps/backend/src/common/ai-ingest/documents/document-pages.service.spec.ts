@@ -2,6 +2,7 @@ import { createCanvas } from '@napi-rs/canvas';
 import { BadRequestException } from '@nestjs/common';
 import {
   DocumentPagesService,
+  OpenedPdf,
   type DocumentSourceFile,
 } from './document-pages.service';
 import { IMPORT_LIMITS, IMPORT_PDF_MAX_BYTES } from '../../../domains/store/imports/contracts/import-decisions';
@@ -667,6 +668,63 @@ describe('DocumentPagesService', () => {
         errorCode: 'AI_INGEST_TOO_MANY_PAGES',
         message: 'El PDF excede el máximo de 50 páginas.',
       });
+    });
+
+    it('prepareForAi({ pdf }) inherits the cap openPdf validated and does not revalidate file.buffer at 10 MiB', async () => {
+      const pages = pagesOf(120, (n) => `${NATIVE} pagina ${n}`);
+      const mock = installPdfMock(pages);
+      const pdf = await service.openPdf(pdfFile().buffer);
+      const big = Buffer.concat([Buffer.from('%PDF-1.7 '), Buffer.alloc(40 * 1024 * 1024)]);
+      const file = { ...pdfFile(), buffer: big, size: big.length };
+      const result = await service.prepareForAi(file, { pdf, pageRange: { from: 111, to: 120 } });
+      expect(result.pages.map((p) => p.page_number)).toEqual([111, 112, 113, 114, 115, 116, 117, 118, 119, 120]);
+      expect(mock.getDocument).toHaveBeenCalledTimes(1);
+      await pdf.close();
+    });
+
+    it('prepareForAi({ pdf }) refuses a file that is not a PDF instead of silently reading the photo', async () => {
+      installPdfMock(pagesOf(2, () => NATIVE));
+      const pdf = await service.openPdf(pdfFile().buffer);
+      const png = createCanvas(4, 3).toBuffer('image/png');
+      await expect(
+        service.prepareForAi({ buffer: png, mimetype: 'image/png', size: png.length, originalname: 'foto.png' }, { pdf }),
+      ).rejects.toMatchObject({
+        errorCode: 'AI_INGEST_INVALID_FILE',
+        message: 'El documento abierto solo puede usarse con un archivo PDF.',
+      });
+      await pdf.close();
+    });
+
+    it('a closed document is refused by every reader', async () => {
+      installPdfMock(pagesOf(2, () => NATIVE));
+      const pdf = await service.openPdf(pdfFile().buffer);
+      await pdf.close();
+      expect(pdf.closed).toBe(true);
+      for (const read of [
+        () => service.readPdfTextItems(pdf),
+        () => service.classifyPdfPages(pdf),
+        () => service.renderPdfPages(pdf),
+        () => service.prepareForAi(pdfFile(), { pdf }),
+      ]) {
+        await expect(read()).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE', message: 'El PDF ya fue cerrado.' });
+      }
+    });
+
+    it('renderPdfPages(buffer) validates signature and the importer ceiling before opening the PDF', async () => {
+      const mock = installPdfMock(pagesOf(1, () => NATIVE));
+      await expect(service.renderPdfPages(Buffer.from('not a pdf'))).rejects.toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
+      const huge = Buffer.concat([Buffer.from('%PDF-1.7 '), Buffer.alloc(IMPORT_PDF_MAX_BYTES)]);
+      await expect(service.renderPdfPages(huge)).rejects.toMatchObject({
+        errorCode: 'AI_INGEST_INVALID_FILE',
+        message: 'El archivo debe pesar como máximo 50 MiB.',
+      });
+      expect(mock.getDocument).not.toHaveBeenCalled();
+    });
+
+    it('OpenedPdf can only be built by openPdf', () => {
+      expect(() => new OpenedPdf(Symbol('OpenedPdf'), 1, {}, async () => undefined)).toThrow(
+        'OpenedPdf solo puede crearse mediante DocumentPagesService.openPdf().',
+      );
     });
 
     const withTextItems = (page: MockPage, text: string) => {

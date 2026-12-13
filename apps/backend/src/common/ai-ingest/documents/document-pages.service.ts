@@ -70,9 +70,10 @@ export interface AiDocumentPagesOptions extends DocumentPagesOptions {
   pageRange?: PdfPageRange;
   /**
    * Importer only: pages the whole PDF may have. Default `maxPages` (today's
-   * behavior); never above `IMPORT_LIMITS.maxPagesTotal` (500). It never reads
-   * a long document in one call: without `pageRange` the whole document is the
-   * range and must still fit in `maxPages`.
+   * behavior), or the cap already validated by `openPdf` when `pdf` is passed;
+   * never above `IMPORT_LIMITS.maxPagesTotal` (500). It never reads a long
+   * document in one call: without `pageRange` the whole document is the range
+   * and must still fit in `maxPages`.
    */
   maxPagesTotal?: number;
   /**
@@ -83,7 +84,9 @@ export interface AiDocumentPagesOptions extends DocumentPagesOptions {
   importMaxBytes?: number;
   /**
    * Importer only: document already opened by {@link DocumentPagesService.openPdf}
-   * for this job, so every range reuses ONE `getDocument`. The caller closes it.
+   * for this job, so every range reuses ONE `getDocument` without revalidating
+   * `file.buffer` against the 10 MiB default. Requires a PDF `file.mimetype`;
+   * the caller closes it.
    */
   pdf?: OpenedPdf;
 }
@@ -169,10 +172,12 @@ interface PdfHandle {
   document: PdfDocument;
   loadingTask: PdfLoadingTask;
   canvases: PdfCanvasBudget;
+  maxPagesTotal: number;
   closed: boolean;
 }
 
 const OPENED_PDF_HANDLES = new WeakMap<OpenedPdf, PdfHandle>();
+const OPENED_PDF_TOKEN = Symbol('OpenedPdf');
 
 /**
  * A PDF opened once per import job ({@link DocumentPagesService.openPdf}): every
@@ -183,10 +188,14 @@ const OPENED_PDF_HANDLES = new WeakMap<OpenedPdf, PdfHandle>();
 export class OpenedPdf {
   /** @internal Built only by `DocumentPagesService.openPdf`; the handle stays private. */
   constructor(
+    token: symbol,
     readonly page_count: number,
     handle: unknown,
     private readonly release: () => Promise<void>,
   ) {
+    if (token !== OPENED_PDF_TOKEN) {
+      throw new Error('OpenedPdf solo puede crearse mediante DocumentPagesService.openPdf().');
+    }
     OPENED_PDF_HANDLES.set(this, handle as PdfHandle);
   }
 
@@ -390,14 +399,23 @@ export class DocumentPagesService {
     options: AiDocumentPagesOptions = {},
   ): Promise<AiDocumentPages> {
     let mimeType: string;
-    try {
-      mimeType = this.validateFile(file, {
-        allowHeic: true,
-        maxBytes: options.maxBytes,
-        importMaxBytes: options.importMaxBytes,
-      });
-    } catch (error) {
-      throw this.toIngestError(error);
+    if (options.pdf) {
+      if (file?.mimetype?.trim().toLowerCase() !== PDF_MIME) {
+        throw this.toIngestError(
+          this.badRequest('El documento abierto solo puede usarse con un archivo PDF.'),
+        );
+      }
+      mimeType = PDF_MIME;
+    } else {
+      try {
+        mimeType = this.validateFile(file, {
+          allowHeic: true,
+          maxBytes: options.maxBytes,
+          importMaxBytes: options.importMaxBytes,
+        });
+      } catch (error) {
+        throw this.toIngestError(error);
+      }
     }
 
     if (mimeType !== PDF_MIME) {
@@ -424,19 +442,22 @@ export class DocumentPagesService {
     let read: { pages: PdfPageResult[]; page_count: number; page_range: PdfPageRange };
     const ranged = options.pageRange != null;
     try {
+      const openedHandle = options.pdf ? this.handleOf(options.pdf) : undefined;
+      const maxPagesTotal =
+        options.maxPagesTotal != null
+          ? this.totalPageCap(options.maxPagesTotal)
+          : openedHandle?.maxPagesTotal;
       const config: PdfReadConfig = {
         maxPages: this.pageCap(options.maxPages),
-        ...(options.maxPagesTotal != null
-          ? { maxPagesTotal: this.totalPageCap(options.maxPagesTotal) }
-          : {}),
+        ...(maxPagesTotal != null ? { maxPagesTotal } : {}),
         ...(ranged ? { pageRange: options.pageRange } : {}),
         shouldRender: (text) =>
           !!options.renderTextPages || classifyPageText(text) !== 'text',
         tolerateRenderFailure: true,
         onPage: options.onPage,
       };
-      read = options.pdf
-        ? await this.withPdfErrors(() => this.readPages(this.handleOf(options.pdf!), config))
+      read = openedHandle
+        ? await this.withPdfErrors(() => this.readPages(openedHandle, config))
         : await this.readPdf(file.buffer, config);
     } catch (error) {
       throw this.toIngestError(error);
@@ -493,17 +514,14 @@ export class DocumentPagesService {
    */
   async openPdf(buffer: Buffer, options: OpenPdfOptions = {}): Promise<OpenedPdf> {
     try {
-      this.validateFile(
-        { buffer, mimetype: PDF_MIME, size: buffer?.length ?? 0, originalname: 'document.pdf' },
-        { importMaxBytes: options.importMaxBytes ?? IMPORT_PDF_MAX_BYTES },
-      );
-      const handle = await this.withPdfErrors(() => this.openHandle(buffer));
+      this.validatePdfBuffer(buffer, options.importMaxBytes ?? IMPORT_PDF_MAX_BYTES);
       const totalCap = this.totalPageCap(options.maxPagesTotal);
+      const handle = await this.withPdfErrors(() => this.openHandle(buffer, totalCap));
       if (handle.document.numPages > totalCap) {
         await this.closeHandle(handle);
         throw this.pageLimitError(totalCap);
       }
-      return new OpenedPdf(handle.document.numPages, handle, () => this.closeHandle(handle));
+      return new OpenedPdf(OPENED_PDF_TOKEN, handle.document.numPages, handle, () => this.closeHandle(handle));
     } catch (error) {
       throw this.toIngestError(error);
     }
@@ -573,9 +591,13 @@ export class DocumentPagesService {
         maxPagesTotal: this.totalPageCap(),
         ...(options.pageRange ? { pageRange: options.pageRange } : {}),
       };
-      const read = Buffer.isBuffer(source)
-        ? await this.readOwnedPdf(source, (handle) => this.readPages(handle, config))
-        : await this.withPdfErrors(() => this.readPages(this.handleOf(source), config));
+      let read: { pages: PdfPageResult[]; page_count: number; page_range: PdfPageRange };
+      if (Buffer.isBuffer(source)) {
+        this.validatePdfBuffer(source);
+        read = await this.readOwnedPdf(source, (handle) => this.readPages(handle, config));
+      } else {
+        read = await this.withPdfErrors(() => this.readPages(this.handleOf(source), config));
+      }
       return {
         pages: read.pages.map((p) => ({
           page_number: p.page_number,
@@ -687,10 +709,7 @@ export class DocumentPagesService {
         return build(handle.document.numPages, range, pages);
       };
       if (Buffer.isBuffer(source)) {
-        this.validateFile(
-          { buffer: source, mimetype: PDF_MIME, size: source.length, originalname: 'document.pdf' },
-          { importMaxBytes: IMPORT_PDF_MAX_BYTES },
-        );
+        this.validatePdfBuffer(source);
         return await this.readOwnedPdf(source, run);
       }
       return await this.withPdfErrors(() => run(this.handleOf(source)));
@@ -749,6 +768,13 @@ export class DocumentPagesService {
   private assertAiOutputSize(pages: AiDocumentPage[]): void {
     const bytes = pages.reduce((sum, page) => sum + Buffer.byteLength(page.image ?? '', 'utf8'), 0);
     if (bytes > MAX_TOTAL_OUTPUT_BYTES) throw this.badRequest('Las páginas preparadas exceden el límite de 20 MiB.');
+  }
+
+  private validatePdfBuffer(buffer: Buffer, importMaxBytes = IMPORT_PDF_MAX_BYTES): void {
+    this.validateFile(
+      { buffer, mimetype: PDF_MIME, size: buffer?.length ?? 0, originalname: 'document.pdf' },
+      { importMaxBytes },
+    );
   }
 
   private validateFile(
@@ -890,7 +916,7 @@ export class DocumentPagesService {
   }
 
   /** One `getDocument` with the hardened options; cleans up if it fails. */
-  private async openHandle(buffer: Buffer): Promise<PdfHandle> {
+  private async openHandle(buffer: Buffer, maxPagesTotal = this.totalPageCap()): Promise<PdfHandle> {
     const canvases = this.createCanvasBudget();
     let loadingTask: PdfLoadingTask | undefined;
     let pdfDocument: PdfDocument | undefined;
@@ -917,7 +943,7 @@ export class DocumentPagesService {
       if (!Number.isInteger(pdfDocument.numPages) || pdfDocument.numPages < 1) {
         throw this.badRequest('El PDF no contiene páginas válidas.');
       }
-      return { document: pdfDocument, loadingTask, canvases, closed: false };
+      return { document: pdfDocument, loadingTask, canvases, maxPagesTotal, closed: false };
     } catch (error) {
       await this.destroyPdf(canvases, pdfDocument, loadingTask);
       throw error;
@@ -1027,12 +1053,12 @@ export class DocumentPagesService {
     let text = '';
     try {
       const content = await page.getTextContent();
-      const contentItems = content.items ?? [];
+      const contentItems = content?.items ?? [];
       const textParts: string[] = [];
       let textLength = 0;
       for (let index = 0; index < contentItems.length && index < MAX_TEXT_ITEMS_PER_PAGE && textLength < MAX_TEXT_CHARS_PER_PAGE; index += 1) {
         const raw = contentItems[index];
-        const itemText = typeof raw.str === 'string' ? raw.str : '';
+        const itemText = raw && typeof raw.str === 'string' ? raw.str : '';
         if (!itemText) continue;
         const piece = `${textParts.length ? ' ' : ''}${itemText}`.slice(0, MAX_TEXT_CHARS_PER_PAGE - textLength);
         textParts.push(piece);
@@ -1061,7 +1087,7 @@ export class DocumentPagesService {
     const x = m[0] * t[4] + m[2] * t[5] + m[4];
     const y = m[1] * t[4] + m[3] * t[5] + m[5];
     const finite = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
-    const round = (value: number) => Math.round(value * 100) / 100;
+    const round = (value: number) => Math.round(value * 100) / 100 || 0;
     return {
       x: round(finite(x)),
       y: round(finite(y)),
