@@ -126,12 +126,40 @@ describe('DefaultTaxesSeederService (FQ5 · RQ5.9)', () => {
       expect(prisma.tax_categories.count).toHaveBeenCalledWith({
         where: {
           store_id: 1,
-          OR: [
-            { tax_type: null },
-            { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+          AND: [
+            {
+              OR: [
+                { tax_type: null },
+                { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+              ],
+            },
           ],
         },
       });
     });
+
+    it.each([false, true])(
+      'tienda con la retención legada (force=%s): la fila legada no recibe update ni delete',
+      async (force) => {
+        setup({ responsibilities: ['O-48'], municipality: '05001' });
+        const LEGACY = { id: 99, name: 'Retención en la Fuente 2.5%' };
+        prisma.tax_categories.delete = jest.fn();
+        prisma.tax_categories.deleteMany = jest.fn();
+        prisma.tax_categories.findFirst.mockImplementation(
+          async ({ where }: { where: { name: string } }) =>
+            where.name === LEGACY.name ? { id: LEGACY.id } : null,
+        );
+        // Sales-tax count ignores the legacy row, so it does not block the seed.
+        prisma.tax_categories.count.mockResolvedValue(0);
+        await service.seed({ scope: 'STORE', store_id: 1, organization_id: 10, force });
+        const updatedIds = prisma.tax_categories.update.mock.calls.map(
+          ([arg]: [{ where: { id: number } }]) => arg.where.id,
+        );
+        expect(updatedIds).not.toContain(LEGACY.id);
+        expect(prisma.tax_categories.delete).not.toHaveBeenCalled();
+        expect(prisma.tax_categories.deleteMany).not.toHaveBeenCalled();
+        expect(created).not.toContain(LEGACY.name);
+      },
+    );
   });
 });

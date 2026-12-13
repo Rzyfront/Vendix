@@ -173,7 +173,7 @@ export class DefaultTaxesSeederService {
       // Legacy withholding rows are hidden from «Impuestos de venta» (A4):
       // a scope that only has those still counts as empty.
       const existing = await this.prisma.withoutScope().tax_categories.count({
-        where: { ...countWhere, ...salesTaxTypeWhere() },
+        where: { ...countWhere, AND: [salesTaxTypeWhere()] },
       });
       if (existing > 0) {
         throw new VendixHttpException(ErrorCodes.TAXES_ALREADY_SEEDED);

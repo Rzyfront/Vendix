@@ -13,7 +13,7 @@ describe('FiscalStatusService.readDefaultTaxes — sin retenciones (A4)', () => 
         client: unknown,
         organization_id: number,
         store_id: number | null,
-      ) => Promise<{ total_categories: number }>;
+      ) => Promise<{ total_categories: number; categories: unknown[] }>;
     }
   ).readDefaultTaxes;
 
@@ -24,8 +24,17 @@ describe('FiscalStatusService.readDefaultTaxes — sin retenciones (A4)', () => 
     ],
   };
 
+  // Emulates the DB: only the sales-tax rows survive the where filter.
+  const IVA = {
+    id: 1,
+    name: 'IVA 19%',
+    tax_type: 'iva',
+    _count: { tax_rates: 1 },
+    tax_rates: [{ rate: 0.19 }],
+  };
+
   function client() {
-    return { tax_categories: { findMany: jest.fn().mockResolvedValue([]) } };
+    return { tax_categories: { findMany: jest.fn().mockResolvedValue([IVA]) } };
   }
 
   it('tienda: filtra las categorías de tipo retención', async () => {
@@ -33,9 +42,12 @@ describe('FiscalStatusService.readDefaultTaxes — sin retenciones (A4)', () => 
     const result = await readDefaultTaxes.call({}, c, 1, 5);
     expect(c.tax_categories.findMany.mock.calls[0][0].where).toEqual({
       store_id: 5,
-      ...salesOnly,
+      AND: [salesOnly],
     });
-    expect(result.total_categories).toBe(0);
+    expect(result.total_categories).toBe(1);
+    expect(result.categories).toEqual([
+      expect.objectContaining({ id: 1, tax_type: 'iva', rate: 0.19 }),
+    ]);
   });
 
   it('organización: filtra las categorías de tipo retención', async () => {
@@ -44,7 +56,7 @@ describe('FiscalStatusService.readDefaultTaxes — sin retenciones (A4)', () => 
     expect(c.tax_categories.findMany.mock.calls[0][0].where).toEqual({
       organization_id: 1,
       store_id: null,
-      ...salesOnly,
+      AND: [salesOnly],
     });
   });
 });

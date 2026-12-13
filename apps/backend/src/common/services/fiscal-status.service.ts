@@ -846,8 +846,8 @@ export class FiscalStatusService {
       // A4 (impuestos-venta): legacy withholding categories are not sales
       // taxes; they must not mark the «Impuestos de venta» step as done.
       where: store_id
-        ? { store_id, ...salesTaxTypeWhere() }
-        : { organization_id, store_id: null, ...salesTaxTypeWhere() },
+        ? { store_id, AND: [salesTaxTypeWhere()] }
+        : { organization_id, store_id: null, AND: [salesTaxTypeWhere()] },
       select: {
         id: true,
         name: true,
