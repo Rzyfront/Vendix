@@ -4,8 +4,8 @@ import { DEFAULT_ACCOUNT_MAPPINGS } from '../account-mappings/account-mapping.se
 /**
  * r2 H4 — C6 «igual en todos los flujos»: the revenue cascade
  * (variant > product > product category > mapping) also applies to the POS
- * sale without invoice, the credit sale, the layaway and the refund (debit
- * side), not only to the invoice.
+ * sale without invoice, the credit sale and the layaway, not only to the
+ * invoice. The refund is NOT part of it: it debits the returns key.
  */
 describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', () => {
   const POSTABLE = new Set(['413505', '414010', '413510', '110505', '417505']);
@@ -119,19 +119,26 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
     ]);
   });
 
-  it('devolución: debita la cuenta de la categoría con la base neta de impuesto', async () => {
-    const { service } = build([restaurantItem(60000), plainItem(40000)]);
-    const lines = await resolve(service, {
+  it('devolución: debita la llave de devoluciones (417505) sin cascada por categoría', async () => {
+    const { service, db } = build([restaurantItem(60000), plainItem(40000)]);
+    const create = (service as any).createAutoEntry as jest.Mock;
+    await service.onRefundCompleted({
+      refund_id: 8,
       organization_id: 1,
-      source: { kind: 'refund', refund_id: 8 },
-      revenue_total: 100000,
-      default_mapping_key: 'refund.completed.revenue',
-      label: 'Ingresos (reversa)',
-      side: 'debit',
+      store_id: 3,
+      amount: 119000,
+      tax_amount: 19000,
+      subtotal: 100000,
+      shipping: 0,
+      effective_channel: 'cash',
+      refund_method: 'cash',
     });
-    const byCode = Object.fromEntries(lines.map((l: any) => [l.account_code, l]));
-    expect(byCode['414010']).toMatchObject({ debit_amount: 60000, credit_amount: 0 });
-    expect(lines.reduce((s: number, l: any) => s + l.debit_amount, 0)).toBe(100000);
+    const lines = (create.mock.calls[0][0] as any).lines.filter(Boolean);
+    expect(lines).toContainEqual(
+      expect.objectContaining({ account_code: '417505', debit_amount: 100000, credit_amount: 0 }),
+    );
+    expect(lines.find((l: any) => l.account_code === '414010')).toBeUndefined();
+    expect(db.refund_items.findMany).not.toHaveBeenCalled();
   });
 
   it('sin pedido o sin cuentas propias: una sola línea al mapeo, como antes', async () => {
