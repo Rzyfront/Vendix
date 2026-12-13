@@ -143,6 +143,18 @@ export function importRowLimit(
     };
   }
   if (rows <= IMPORT_SPLIT_MAX_ROWS) {
+    // Cut by its read cap with blank rows in between: the real count is
+    // unknown and may exceed two parts, so the split is never offered (its
+    // extraction would hit the same cap).
+    if (count.atLeast) {
+      return {
+        rows,
+        max: IMPORT_MAX_ROWS,
+        split_max: IMPORT_SPLIT_MAX_ROWS,
+        can_split: false,
+        reason: importRowLimitMessage(rows, count),
+      };
+    }
     return {
       rows,
       max: IMPORT_MAX_ROWS,
@@ -193,7 +205,9 @@ export interface ImportRowCount {
 /** Copy of §14.9 (`row_limit`), with the real count. */
 export function importRowLimitMessage(rows: number, count: ImportRowCount = {}): string {
   const shown = `${count.atLeast ? 'más de ' : ''}${formatImportCount(rows)}`;
-  if (count.atLeast && rows <= (count.max ?? IMPORT_MAX_ROWS)) {
+  // The read cap is above IMPORT_SPLIT_MAX_ROWS (sheetRowCap): a lower bound
+  // at or below it means blank rows in between and an unknown total.
+  if (count.atLeast && rows <= IMPORT_SPLIT_MAX_ROWS) {
     return `Tu archivo tiene datos más allá de la fila ${formatImportCount(IMPORT_SPLIT_MAX_ROWS)}, con muchas filas en blanco en medio. Quita las filas en blanco (o divide el archivo) y vuelve a subirlo`;
   }
   if (rows > IMPORT_SPLIT_MAX_ROWS) {
@@ -204,7 +218,7 @@ export function importRowLimitMessage(rows: number, count: ImportRowCount = {}):
 
 /** Offers that go with the message: split (≤ 100.000) and remove the file. */
 export function importRowLimitOffers(rows: number, count: ImportRowCount = {}): string[] {
-  const unknownTotal = !!count.atLeast && rows <= (count.max ?? IMPORT_MAX_ROWS);
+  const unknownTotal = !!count.atLeast && rows <= IMPORT_SPLIT_MAX_ROWS;
   return rows > IMPORT_SPLIT_MAX_ROWS || unknownTotal
     ? [IMPORT_REMOVE_FILE_LABEL]
     : [IMPORT_SPLIT_OFFER_LABEL, IMPORT_REMOVE_FILE_LABEL];

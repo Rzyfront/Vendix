@@ -261,6 +261,21 @@ function countWorkbook(XLSX, wb) {
   return { tables, total, truncated };
 }
 
+/** Non-blank rows of the hidden sheets (only to bound the C4 re-read). */
+function countHiddenSheets(XLSX, wb) {
+  let rows = 0;
+  let truncated = false;
+  wb.SheetNames.forEach((name, i) => {
+    const meta = wb.Workbook && wb.Workbook.Sheets && wb.Workbook.Sheets[i];
+    const ws = wb.Sheets[name];
+    if (!meta || !meta.Hidden || !ws || !ws['!ref']) return;
+    const counted = countSheet(XLSX, ws, XLSX.utils.decode_range(ws['!ref']));
+    if (opts.sheetRows && counted.last >= opts.sheetRows - 1) truncated = true;
+    rows += counted.n;
+  });
+  return { rows, truncated };
+}
+
 async function xlsxExtract() {
   if (failOnBomb()) return;
   const XLSX = require(paths.xlsx);
@@ -294,8 +309,16 @@ function xlsxCount() {
   if (!wb) return fail('unreadable', 'No pudimos leer la hoja de cálculo. Verifica que no esté dañada o protegida con contraseña.');
   sampleHeap();
   const counted = countWorkbook(XLSX, wb);
+  const hidden = countHiddenSheets(XLSX, wb);
   let fingerprint = null;
-  if (!counted.truncated && counted.total <= opts.fingerprintMaxRows) {
+  // The C4 re-read has no sheetRows and covers hidden sheets too: they count
+  // for the cap, so a small visible sheet next to a huge hidden one gets no
+  // fingerprint instead of an unbounded re-read.
+  if (
+    !counted.truncated &&
+    !hidden.truncated &&
+    counted.total + hidden.rows <= opts.fingerprintMaxRows
+  ) {
     wb = null;
     fingerprint = fingerprintOf(XLSX, bytes, opts.fileName);
   }

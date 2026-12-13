@@ -139,6 +139,21 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
       expect(importRowLimit(30_000)).toBeUndefined();
     });
 
+    it('a lower bound between 50.000 and 100.000 never offers a blind split', () => {
+      // Cut by the read cap with blank rows in between: the total is unknown
+      // and may pass 100.000, so «Dividir» would fail later.
+      const limit = importRowLimit(60_000, { atLeast: true });
+      expect(limit).toMatchObject({ rows: 60_000, max: 50_000, can_split: false });
+      expect(limit?.reason).toContain('con muchas filas en blanco en medio');
+      expect(importRowLimitOffers(60_000, { atLeast: true })).toEqual(['Quitar archivo']);
+      const error = new ImportRowLimitError(60_000, 100_000, true);
+      expect(error.row_limit).toMatchObject({ can_split: false });
+      expect(error.offers).toEqual(['Quitar archivo']);
+      // An exact count in the same range keeps the split offer (u2-10 decides).
+      expect(importRowLimit(60_000)).toMatchObject({ can_split: null });
+      expect(importRowLimitOffers(60_000)).toContain(IMPORT_SPLIT_OFFER_LABEL);
+    });
+
     it('JSON and pasted free text: JSON is counted, free text is known only after reading', async () => {
       const json = Buffer.from(JSON.stringify(Array.from({ length: 12 }, (_, i) => ({ i }))));
       const counted = await verifyImportSource({ buffer: json, file_name: 'x.json' }, options());
@@ -201,6 +216,31 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
         options(),
       );
       expect(result.content_fingerprint).toBe(computeBulkFileFingerprint(buffer, 'Compras_año.csv'));
+    });
+
+    it('a hidden sheet counts for the fingerprint cap (no unbounded re-read)', async () => {
+      const XLSX = jest.requireActual<typeof import('xlsx')>('xlsx');
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.aoa_to_sheet([['sku'], ...Array.from({ length: 100 }, (_, i) => [`A${i}`])]),
+        'Visible',
+      );
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.aoa_to_sheet(Array.from({ length: 12_000 }, (_, i) => [`H${i}`])),
+        'Oculta',
+      );
+      wb.Workbook = { Sheets: [{ Hidden: 0 }, { Hidden: 1 }] };
+      const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      const result = await verifyImportSource({ buffer, file_name: 'libro.xlsx' }, options());
+      expect(result.error).toBeUndefined();
+      expect(result.row_count_estimate).toBe(100);
+      expect(result.content_fingerprint).toBeNull();
+      // With a small hidden sheet the fingerprint keeps parity.
+      wb.Sheets.Oculta = XLSX.utils.aoa_to_sheet([['H1']]);
+      const small = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      await expectParity(small, 'libro.xlsx');
     });
 
     it('non-sheet sources fall back to the byte sha256, like the util', async () => {
