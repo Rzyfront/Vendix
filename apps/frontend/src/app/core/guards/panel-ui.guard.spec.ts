@@ -52,8 +52,10 @@ describe('panelUiGuard', () => {
       'fiscalStageBlockForUrl',
       'isIndustryLocked',
       'administrationPermissionBlockForUrl',
+      'closedByOptOutPanel',
     ]);
     menuFilter.administrationPermissionBlockForUrl.and.returnValue(null);
+    menuFilter.closedByOptOutPanel.and.returnValue(false);
     // Por defecto las claves no son de un módulo siempre-compuerta
     // (`flows`, `documents`); el test del paywall de industria lo sobreescribe.
     menuFilter.isIndustryLocked.and.returnValue(false);
@@ -131,6 +133,47 @@ describe('panelUiGuard', () => {
 
     expect(result).toBeTrue();
     expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1213: entradas opt-out apagadas (p. ej. «Configuración»)', () => {
+    it('bloquea por enlace directo a un no-dueño, muestra ERR-10 y redirige al primer activo', async () => {
+      menuFilter.closedByOptOutPanel.and.returnValue(true);
+
+      const result = await runGuard('/admin/settings/users');
+
+      expect(result).toBeFalse();
+      expect(menuFilter.closedByOptOutPanel).toHaveBeenCalledWith('/admin/settings/users', []);
+      expect(toast.info).toHaveBeenCalledWith(ERR_10);
+      expect(router.navigateByUrl).toHaveBeenCalledWith('/admin/dashboard');
+    });
+
+    it('cierra también el terminal (/admin/settings/general) para un no-dueño', async () => {
+      menuFilter.closedByOptOutPanel.and.returnValue(true);
+      menuFilter.firstActiveModuleRoute.and.returnValue(PANEL_UI_NO_ACCESS_ROUTE);
+
+      const result = await runGuard(PANEL_UI_TERMINAL_ROUTE);
+
+      expect(result).toBeFalse();
+      expect(toast.info).toHaveBeenCalledWith(ERR_10);
+      expect(router.navigateByUrl).toHaveBeenCalledWith(PANEL_UI_NO_ACCESS_ROUTE);
+    });
+
+    it('el dueño pasa siempre, terminal incluido', async () => {
+      authFacade.isOwner.and.returnValue(true);
+      menuFilter.closedByOptOutPanel.and.returnValue(true);
+
+      expect(await runGuard(PANEL_UI_TERMINAL_ROUTE)).toBeTrue();
+      expect(await runGuard('/admin/settings/users')).toBeTrue();
+      expect(toast.info).not.toHaveBeenCalled();
+      expect(router.navigateByUrl).not.toHaveBeenCalled();
+    });
+
+    it('una entrada permitida sigue abriendo', async () => {
+      menuFilter.closedByOptOutPanel.and.returnValue(false);
+
+      expect(await runGuard('/admin/settings/users')).toBeTrue();
+      expect(toast.info).not.toHaveBeenCalled();
+    });
   });
 
   it('deja pasar la ruta terminal para no entrar en bucle de redirect', async () => {
@@ -364,6 +407,7 @@ describe('panelUiGuard', () => {
 
 
 describe('orgPanelUiGuard (apps-f4 S5)', () => {
+  let orgOwner: boolean;
   let menuFilter: jasmine.SpyObj<MenuFilterService>;
   let accessGate: jasmine.SpyObj<AccessGateService>;
   let toast: jasmine.SpyObj<ToastService>;
@@ -374,7 +418,10 @@ describe('orgPanelUiGuard (apps-f4 S5)', () => {
       'resolveGateKeysForRoute',
       'applyAccessGate',
       'industryBlockMessage',
+      'closedByOptOutPanel',
     ]);
+    menuFilter.closedByOptOutPanel.and.returnValue(false);
+    orgOwner = false;
     accessGate = jasmine.createSpyObj('AccessGateService', ['ensureLoaded']);
     toast = jasmine.createSpyObj('ToastService', ['info']);
     accessGate.ensureLoaded.and.resolveTo();
@@ -386,6 +433,7 @@ describe('orgPanelUiGuard (apps-f4 S5)', () => {
         { provide: MenuFilterService, useValue: menuFilter },
         { provide: AccessGateService, useValue: accessGate },
         { provide: ToastService, useValue: toast },
+        { provide: AuthFacade, useValue: { isOwner: () => orgOwner } },
       ],
     });
     router = TestBed.inject(Router);
@@ -417,6 +465,27 @@ describe('orgPanelUiGuard (apps-f4 S5)', () => {
     expect(result).toBeFalse();
     expect(toast.info).toHaveBeenCalled();
     expect(router.navigateByUrl).toHaveBeenCalledWith('/admin/dashboard');
+  });
+
+  it('QUI-1213: una entrada opt-out apagada al usuario no abre por enlace y vuelve al dashboard', async () => {
+    menuFilter.applyAccessGate.and.returnValue(true);
+    menuFilter.closedByOptOutPanel.and.returnValue(true);
+
+    const result = await run('/admin/accounting');
+
+    expect(result).toBeFalse();
+    expect(menuFilter.closedByOptOutPanel).toHaveBeenCalledWith('/admin/accounting', jasmine.any(Array));
+    expect(toast.info).toHaveBeenCalledWith(ERR_10);
+    expect(router.navigateByUrl).toHaveBeenCalledWith('/admin/dashboard');
+  });
+
+  it('QUI-1213: el dueño de la organización pasa aunque la entrada esté apagada', async () => {
+    orgOwner = true;
+    menuFilter.applyAccessGate.and.returnValue(true);
+    menuFilter.closedByOptOutPanel.and.returnValue(true);
+
+    expect(await run('/admin/accounting')).toBeTrue();
+    expect(toast.info).not.toHaveBeenCalled();
   });
 
   it('QUI-1092: la organización bloqueada solo recibe el aviso de industria, nunca uno de plan', async () => {
