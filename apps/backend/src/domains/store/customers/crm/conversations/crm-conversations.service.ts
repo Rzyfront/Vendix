@@ -59,6 +59,8 @@ const PERSON_SELECT = { id: true, first_name: true, last_name: true } as const;
 const CONVERSATION_INCLUDE = {
   customer: { select: PERSON_SELECT },
   assigned_user: { select: PERSON_SELECT },
+  // QUI-1216: badge «Llegó por el anuncio X».
+  ad: { select: { id: true, source_id: true, headline: true, source_url: true } },
 } as const;
 
 type ConversationRow = Prisma.crm_conversationsGetPayload<{
@@ -686,6 +688,8 @@ export class CrmConversationsService {
         row.channel === 'whatsapp' &&
         this.messaging.isWindowOpen(row.last_inbound_at),
       window_expires_at: windowExpiresAt,
+      ad: row.ad ?? null,
+      ad_referred_at: row.ad_referred_at ?? null,
     };
   }
 
