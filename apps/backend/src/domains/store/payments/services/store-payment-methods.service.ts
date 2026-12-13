@@ -21,10 +21,6 @@ import {
 } from '../dto';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import { CONFIG_VALIDATORS } from '../validators';
-import {
-  PAYMENT_METHOD_ACCOUNT_RULE,
-  assertEntityAccountCode,
-} from '../../accounting/shared/entity-account-code';
 
 @Injectable()
 export class StorePaymentMethodsService {
@@ -184,7 +180,6 @@ export class StorePaymentMethodsService {
       if (existing.state !== 'enabled') {
         if (enable_dto.custom_config) {
           this.validateConfig(providerType, enable_dto.custom_config);
-          await this.assertAccountingAccount(enable_dto.custom_config);
           if (providerType === 'bank_transfer') {
             await this.validateBankTransferAccountAvailability(
               store_id,
@@ -231,7 +226,6 @@ export class StorePaymentMethodsService {
     // Validate configuration against provider-specific validator
     if (enable_dto.custom_config) {
       this.validateConfig(providerType, enable_dto.custom_config);
-      await this.assertAccountingAccount(enable_dto.custom_config);
       if (providerType === 'bank_transfer') {
         await this.validateBankTransferAccountAvailability(
           store_id,
@@ -291,11 +285,6 @@ export class StorePaymentMethodsService {
       this.validateConfig(
         providerType,
         update_dto.custom_config as Record<string, any>,
-      );
-      await this.assertAccountingAccount(
-        update_dto.custom_config as Record<string, any>,
-        (method.custom_config as Record<string, any> | null)?.accounting
-          ?.account_code,
       );
       if (providerType === 'bank_transfer') {
         const targetStoreId =
@@ -505,47 +494,6 @@ export class StorePaymentMethodsService {
       failed_transactions: failed_transactions,
       total_revenue: parseFloat(payment_stats._sum.amount?.toString() || '0'),
     };
-  }
-
-  /**
-   * S9 / D6: `custom_config.accounting.account_code` is the counterpart
-   * account of INVOICE collections made with this method (the cash/bank line
-   * of `resolveInvoiceCounterpartLine`; other payment entries do not read
-   * it), so it must be an active auxiliary
-   * of 11 Disponible in the store's fiscal PUC (StorePrismaService scope).
-   * Empty clears the override. The normalized code is written back.
-   */
-  private async assertAccountingAccount(
-    custom_config: Record<string, any> | null | undefined,
-    /** r8 H10: the saved code; resending it unchanged is not re-validated. */
-    current_code?: unknown,
-  ): Promise<void> {
-    const accounting = custom_config?.accounting;
-    if (!accounting || typeof accounting !== 'object') return;
-    const raw = accounting.account_code;
-    if (raw == null || raw === '') return;
-    if (
-      typeof raw === 'string' &&
-      typeof current_code === 'string' &&
-      raw.trim() === current_code.trim()
-    ) {
-      return;
-    }
-    if (typeof raw !== 'string') {
-      throw new BadRequestException(
-        'La cuenta contable del medio de pago debe ser un código PUC.',
-      );
-    }
-    const organization_id = RequestContextService.getContext()?.organization_id;
-    if (!organization_id) {
-      throw new ForbiddenException('Organization context required for this operation');
-    }
-    accounting.account_code = await assertEntityAccountCode(
-      this.prisma,
-      organization_id,
-      raw,
-      PAYMENT_METHOD_ACCOUNT_RULE,
-    );
   }
 
   /**

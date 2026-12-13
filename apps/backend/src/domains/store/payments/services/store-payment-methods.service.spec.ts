@@ -56,9 +56,6 @@ describe('StorePaymentMethodsService', () => {
     store_users: {
       findFirst: jest.fn(),
     },
-    chart_of_accounts: {
-      findFirst: jest.fn(),
-    },
     stores: {
       findUnique: jest.fn(),
     },
@@ -231,77 +228,6 @@ describe('StorePaymentMethodsService', () => {
       const result = await service.updateStoreMethod(1, updateDto);
 
       expect(result).toEqual(updatedMethod);
-    });
-  });
-
-  /**
-   * S9 / D6 — Como administrador de tienda en Configuración → Medios de pago,
-   * quiero que la cuenta contable que asigno a un medio sea una auxiliar del
-   * disponible (11), para que los cobros no se registren en otra clase.
-   */
-  describe('custom_config.accounting.account_code (S9)', () => {
-    beforeEach(() => {
-      jest.clearAllMocks();
-      jest
-        .spyOn(RequestContextService, 'getContext')
-        .mockReturnValue({ store_id: 1, organization_id: 1 } as any);
-      mockPrismaService.store_payment_methods.findFirst.mockResolvedValue({
-        ...mockStorePaymentMethod,
-        system_payment_method: { ...mockSystemPaymentMethod, type: 'cash' },
-      });
-      mockPrismaService.store_payment_methods.update.mockResolvedValue(
-        mockStorePaymentMethod,
-      );
-    });
-
-    afterEach(() => {
-      jest.restoreAllMocks();
-    });
-
-    it('rejects an account outside 11 with the reason, and does not save', async () => {
-      mockPrismaService.chart_of_accounts.findFirst.mockResolvedValue({
-        code: '413505', name: 'Venta de mercancías', is_active: true, accepts_entries: true,
-      });
-      const error: any = await service
-        .updateStoreMethod(1, { custom_config: { accounting: { account_code: '413505' } } } as any)
-        .catch((e) => e);
-      expect(error.errorCode).toBe('ACC_ENTITY_ACCOUNT_001');
-      expect(error.getResponse().message).toBe(
-        'El medio de pago no se guardó: la cuenta 413505 (Venta de mercancías) no corresponde: debe ser una auxiliar del disponible (11: caja, bancos o cuentas de ahorro).',
-      );
-      expect(mockPrismaService.store_payment_methods.update).not.toHaveBeenCalled();
-    });
-
-    it('accepts a cash/bank auxiliary and saves it trimmed', async () => {
-      mockPrismaService.chart_of_accounts.findFirst.mockResolvedValue({
-        code: '111005', name: 'Moneda nacional', is_active: true, accepts_entries: true,
-      });
-      await service.updateStoreMethod(1, {
-        custom_config: { accounting: { account_code: ' 111005 ' } },
-      } as any);
-      const data = mockPrismaService.store_payment_methods.update.mock.calls[0][0].data;
-      expect(data.custom_config.accounting.account_code).toBe('111005');
-    });
-
-    // r8 H10 — Como admin, quiero editar un medio de pago cuya cuenta se
-    // guardó antes de la regla (1105, agrupación) sin que me bloquee.
-    it('r8 H10: reenviar la misma cuenta guardada no la revalida', async () => {
-      mockPrismaService.store_payment_methods.findFirst.mockResolvedValue({
-        ...mockStorePaymentMethod,
-        custom_config: { accounting: { account_code: '1105' } },
-        system_payment_method: { ...mockSystemPaymentMethod, type: 'cash' },
-      });
-      await service.updateStoreMethod(1, {
-        custom_config: { accounting: { account_code: '1105' }, note: 'x' },
-      } as any);
-      expect(mockPrismaService.chart_of_accounts.findFirst).not.toHaveBeenCalled();
-      expect(mockPrismaService.store_payment_methods.update).toHaveBeenCalled();
-    });
-
-    it('a config without accounting keeps working and reads no account', async () => {
-      await service.updateStoreMethod(1, { custom_config: { note: 'x' } } as any);
-      expect(mockPrismaService.chart_of_accounts.findFirst).not.toHaveBeenCalled();
-      expect(mockPrismaService.store_payment_methods.update).toHaveBeenCalled();
     });
   });
 
