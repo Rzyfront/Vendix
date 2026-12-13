@@ -33,12 +33,12 @@ describe('OrgWithholdingConceptFormModalComponent · cuenta del concepto (r8 H13
 
   const getAccountMappings = jasmine.createSpy('getAccountMappings');
 
-  function setup(value: OrgWithholdingConcept | null, storeId: string | null = null) {
+  function setup(value: OrgWithholdingConcept | null, storeId: string | null = null, status?: string) {
     getAccountMappings.calls.reset();
     getAccountMappings.and.returnValue(
       of({
         data: [
-          { mapping_key: 'withholding.practiced.retefuente_payable', account_code: '236540', effective_account_code: '236540', effective_account_name: 'Compras' },
+          { mapping_key: 'withholding.practiced.retefuente_payable', account_code: '236540', effective_account_code: '236540', effective_account_name: 'Compras', account_status: status },
           { mapping_key: 'withholding.practiced.reteiva_payable', account_code: '236705', effective_account_code: '236705', effective_account_name: 'Retención de IVA' },
         ],
       }),
@@ -116,5 +116,25 @@ describe('OrgWithholdingConceptFormModalComponent · cuenta del concepto (r8 H13
     fixture.detectChanges();
     expect(accountSelect(fixture).allowedPrefixes()).toEqual(['2367']);
     expect(accountSelect(fixture).inheritedAccount()).toEqual({ code: '236705', name: 'Retención de IVA' });
+  });
+
+  it('R4: con la cuenta del mapeo bloqueada no la ofrece como default y avisa en rojo', () => {
+    const { component, fixture } = setup(null, null, 'not_postable');
+    expect(component.defaultAccount()).toBeNull();
+    expect(accountSelect(fixture).inheritedAccount()).toBeNull();
+    const alert = (fixture.nativeElement as HTMLElement).querySelector('p.text-error[role="alert"]');
+    expect(alert?.textContent?.trim()).toBe(
+      'La cuenta por defecto no sirve: los asientos irán a Partidas por clasificar. Corrígela en Mapeos.',
+    );
+  });
+
+  it('L49: la ayuda de la cuenta es una sola frase de hasta 250 caracteres', () => {
+    const { fixture } = setup(null);
+    const help = (fixture.nativeElement as HTMLElement).querySelector('app-account-code-select')?.textContent ?? '';
+    const text = help.replace(/\s+/g, ' ');
+    const sentence = text.match(/Subcuenta de retenciones[^]*?Mapeos\./)?.[0] ?? '';
+    expect(sentence.length).toBeGreaterThan(0);
+    expect(sentence.length).toBeLessThanOrEqual(250);
+    expect(sentence.slice(0, -1)).not.toMatch(/\. /);
   });
 });

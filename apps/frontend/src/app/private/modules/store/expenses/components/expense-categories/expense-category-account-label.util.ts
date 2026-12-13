@@ -17,8 +17,9 @@ export function expenseCategoryAccountLabel(
     account_name?: string | null;
   },
   inherited?: AccountHint | null,
+  blocked = false,
 ): string {
   const code = category.account_code?.trim();
-  if (!code) return defaultAccountLabel(inherited);
+  if (!code) return defaultAccountLabel(inherited, blocked);
   return accountCodeNameLabel(code, category.account_name);
 }

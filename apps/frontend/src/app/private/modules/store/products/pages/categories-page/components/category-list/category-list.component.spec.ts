@@ -1,4 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 
@@ -12,48 +14,69 @@ import { ProductCategory } from '../../../../interfaces';
  * cuando la categoría no tiene la suya.
  */
 describe('CategoryListComponent · cuenta de ingreso (L46)', () => {
-  function setup() {
+  const revenueRow = {
+    mapping_key: 'invoice.validated.revenue',
+    account_code: '413595',
+    effective_account_code: '413595',
+    effective_account_name: 'Venta de otros',
+  };
+
+  function setup(rows: Array<Record<string, unknown>> = [revenueRow], renderTemplate = false) {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
         {
           provide: AccountMappingDefaultsService,
           useValue: {
-            storeRows: () =>
-              of([
-                {
-                  mapping_key: 'invoice.validated.revenue',
-                  account_code: '413595',
-                  effective_account_code: '413595',
-                  effective_account_name: 'Venta de otros',
-                },
-              ]),
+            storeRows: () => of(rows),
             namesByCode: (codes: string[]) =>
               of(codes.includes('413505') ? { '413505': 'Venta de bebidas' } : {}),
           },
         },
       ],
     });
-    TestBed.overrideComponent(CategoryListComponent, { set: { template: '', imports: [] } });
+    if (!renderTemplate) {
+      TestBed.overrideComponent(CategoryListComponent, { set: { template: '', imports: [] } });
+    }
     const fixture = TestBed.createComponent(CategoryListComponent);
     fixture.componentRef.setInput('items', [
       { id: 1, name: 'Bebidas', slug: 'bebidas', account_code: '413505' },
       { id: 2, name: 'Snacks', slug: 'snacks', account_code: null },
     ] as ProductCategory[]);
     fixture.detectChanges();
-    return fixture.componentInstance;
+    return fixture;
   }
 
   it('con cuenta propia muestra código y nombre', () => {
-    expect(setup().accountLabel('413505')).toBe('413505 · Venta de bebidas');
+    expect(setup().componentInstance.accountLabel('413505')).toBe('413505 · Venta de bebidas');
   });
 
   it('sin cuenta propia dice qué cuenta del mapeo se usará, en tabla y en tarjeta', () => {
-    const component = setup();
+    const component = setup().componentInstance;
     expect(component.accountLabel(null)).toBe('Por defecto: 413595 · Venta de otros');
-    const detail = component.cardConfig.detailKeys!.find((d) => d.key === 'account_code')!;
-    expect(detail.defaultValue).toBe('Por defecto: 413595 · Venta de otros');
-    const column = component.tableColumns.find((c) => c.key === 'account_code')!;
-    expect(column.transform!(null)).toBe('Por defecto: 413595 · Venta de otros');
+    expect(component.rows().map((r) => r.account_display)).toEqual([
+      '413505 · Venta de bebidas',
+      'Por defecto: 413595 · Venta de otros',
+    ]);
+    expect(component.tableColumns.find((c) => c.key === 'account_display')).toBeDefined();
+    expect(component.cardConfig.detailKeys!.some((d) => d.key === 'account_display')).toBeTrue();
+  });
+
+  it('la plantilla real: la fila sin cuenta propia dice «Por defecto: código · nombre» en la tabla', () => {
+    const fixture = setup([revenueRow], true);
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('413505 · Venta de bebidas');
+    expect(text).toContain('Por defecto: 413595 · Venta de otros');
+  });
+
+  it('la plantilla real: con el mapeo bloqueado avisa en vez de nombrar la cuenta (R4)', () => {
+    const fixture = setup([{ ...revenueRow, account_status: 'missing' }], true) ;
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
+    expect(text).not.toContain('Por defecto: 413595');
+    expect(text).toContain('Por defecto: no sirve, va a Partidas por clasificar');
   });
 });

@@ -1,6 +1,8 @@
 import {
   accountCodeNameLabel,
+  DEFAULT_ACCOUNT_BLOCKED_MESSAGE,
   defaultAccountLabel,
+  defaultAccountProblemFor,
   inheritedHintFor,
   withholdingMappingKeyFor,
 } from './account-mapping-defaults.util';
@@ -31,6 +33,39 @@ describe('account-mapping-defaults.util', () => {
     expect(defaultAccountLabel({ code: '519595', name: '' })).toBe('Por defecto: 519595');
     expect(defaultAccountLabel(null)).toBe('Por defecto');
     expect(accountCodeNameLabel(' ', 'x')).toBe('');
+  });
+
+  describe('R4 — una cuenta por defecto que el motor no usa no se muestra como default', () => {
+    const blocking = ['meaning_mismatch', 'missing', 'not_postable', 'inactive'];
+
+    for (const status of blocking) {
+      it(`con estado ${status} no hay cuenta heredada y sí aviso`, () => {
+        const blockedRows = [
+          { mapping_key: 'expense.approved.expense', account_code: '519595', account_status: status },
+        ];
+        expect(inheritedHintFor(blockedRows, 'expense.approved.expense')).toBeNull();
+        expect(defaultAccountProblemFor(blockedRows, 'expense.approved.expense')).toBe(
+          DEFAULT_ACCOUNT_BLOCKED_MESSAGE,
+        );
+      });
+    }
+
+    it('con estado equivalent u ok sigue mostrando la cuenta y no hay aviso', () => {
+      for (const status of ['equivalent', 'ok']) {
+        const okRows = [
+          { mapping_key: 'k', account_code: '519595', effective_account_code: '519595', effective_account_name: 'Otros', account_status: status },
+        ];
+        expect(inheritedHintFor(okRows, 'k')).toEqual({ code: '519595', name: 'Otros' });
+        expect(defaultAccountProblemFor(okRows, 'k')).toBeNull();
+      }
+    });
+
+    it('el rótulo de lista avisa en vez de nombrar la cuenta', () => {
+      expect(defaultAccountLabel(null, true)).toBe('Por defecto: no sirve, va a Partidas por clasificar');
+      expect(DEFAULT_ACCOUNT_BLOCKED_MESSAGE).toBe(
+        'La cuenta por defecto no sirve: los asientos irán a Partidas por clasificar. Corrígela en Mapeos.',
+      );
+    });
   });
 
   it('la llave de la retención sigue el tipo del concepto', () => {

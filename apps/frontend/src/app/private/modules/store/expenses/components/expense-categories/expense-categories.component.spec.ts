@@ -20,7 +20,7 @@ import { ExpenseCategory } from '../../interfaces/expense.interface';
  * opcional; vacía, viaja como null (la categoría vuelve al mapeo por defecto).
  */
 describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', () => {
-  function setup() {
+  function setup(status?: string) {
     const actions$ = new Subject<Action>();
     TestBed.configureTestingModule({
       providers: [
@@ -36,6 +36,7 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
                   account_code: '519595',
                   effective_account_code: '519595',
                   effective_account_name: 'Otros',
+                  account_status: status,
                 },
               ]),
           },
@@ -180,5 +181,11 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
     component.editCategory(row);
     expect(scrollIntoView).toHaveBeenCalled();
     expect(focus).toHaveBeenCalled();
+  });
+
+  it('R4: con el mapeo bloqueado el selector no hereda cuenta y el formulario avisa', () => {
+    const { component } = setup('missing');
+    expect(component.defaultAccount()).toBeNull();
+    expect(component.defaultAccountProblem()).toContain('La cuenta por defecto no sirve');
   });
 });

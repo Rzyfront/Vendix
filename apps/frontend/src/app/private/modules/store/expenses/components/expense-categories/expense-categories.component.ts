@@ -22,7 +22,7 @@ import { selectExpenseCategories, selectExpenseCategoriesLoading } from '../../s
 import { ExpenseCategory } from '../../interfaces/expense.interface';
 import { expenseCategoryAccountLabel } from './expense-category-account-label.util';
 import { AccountMappingDefaultsService } from '../../../../../../shared/services/account-mapping-defaults.service';
-import { DEFAULT_MAPPING_KEYS, inheritedHintFor } from '../../../../../../shared/utils/account-mapping-defaults.util';
+import { DEFAULT_MAPPING_KEYS, defaultAccountProblemFor, inheritedHintFor } from '../../../../../../shared/utils/account-mapping-defaults.util';
 import { EXPENSE_CATEGORY_ACCOUNT_PREFIXES } from '../../../../../../shared/utils/account-prefixes';
 
 @Component({
@@ -84,6 +84,9 @@ import { EXPENSE_CATEGORY_ACCOUNT_PREFIXES } from '../../../../../../shared/util
                 [inheritedAccount]="defaultAccount()"
                 helperText="Subcuenta de gasto o costo (clases 5, 6 o 7, sin 54 ni 59) de esta categoría; vacía, usa la cuenta por defecto de Mapeos."
               ></app-account-code-select>
+              @if (defaultAccountProblem(); as problem) {
+                <p class="mt-1 text-xs text-error" role="alert">{{ problem }}</p>
+              }
             </div>
             <div class="flex justify-end gap-2">
               @if (editingId()) {
@@ -165,12 +168,16 @@ export class ExpenseCategoriesComponent {
     inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.expense),
   );
 
+  readonly defaultAccountProblem = computed(() =>
+    defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.expense),
+  );
+
   readonly categories = toSignal(this.store.select(selectExpenseCategories), { initialValue: [] });
   readonly loading = toSignal(this.store.select(selectExpenseCategoriesLoading), { initialValue: false });
 
   /** r6 H9 — rows with «513530 · Arrendamientos» (or «Por defecto») for the table and cards. */
   readonly rows = computed(() =>
-    (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c, this.defaultAccount()) })),
+    (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c, this.defaultAccount(), !!this.defaultAccountProblem()) })),
   );
 
   // r5 H13 — typed form (vendix-angular-forms): `name` is a string.

@@ -30,6 +30,7 @@ import {
   DEFAULT_MAPPING_KEYS,
   accountCodeNameLabel,
   defaultAccountLabel,
+  defaultAccountProblemFor,
   inheritedHintFor,
 } from '../../../../../../../../shared/utils/account-mapping-defaults.util';
 
@@ -84,6 +85,10 @@ export class CategoryListComponent {
   readonly defaultAccount = computed(() =>
     inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
   );
+  /** R4 — la cuenta configurada no sirve (estado bloqueante): el asiento va a la transitoria. */
+  readonly defaultAccountProblem = computed(() =>
+    defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
+  );
   /** L46 — nombre del plan de cada código de cuenta de las categorías visibles. */
   private readonly accountNames = toSignal(
     toObservable(
@@ -97,8 +102,17 @@ export class CategoryListComponent {
     const trimmed = code?.trim();
     return trimmed
       ? accountCodeNameLabel(trimmed, this.accountNames()[trimmed])
-      : defaultAccountLabel(this.defaultAccount());
+      : defaultAccountLabel(this.defaultAccount(), !!this.defaultAccountProblem());
   }
+
+  /**
+   * Filas con la cuenta ya rotulada: la tabla de escritorio no llama a
+   * `transform` con valor vacío, así que la categoría sin cuenta propia lleva
+   * «Por defecto: código · nombre» como valor, igual en escritorio y móvil.
+   */
+  readonly rows = computed(() =>
+    this.items().map((c) => ({ ...c, account_display: this.accountLabel(c.account_code) })),
+  );
 
   searchTerm = signal('');
   selectedStatus = signal('');
@@ -189,10 +203,9 @@ export class CategoryListComponent {
     },
     {
       // r3 H10.4: the revenue account chosen for the category, or the mapping.
-      key: 'account_code',
+      key: 'account_display',
       label: 'Cuenta de ingreso',
       priority: 3,
-      transform: (value: string | null) => this.accountLabel(value),
     },
     {
       key: 'state',
@@ -275,11 +288,9 @@ export class CategoryListComponent {
     detailKeys: [
       { key: 'product_count', label: 'Productos', icon: 'package' },
       {
-        key: 'account_code',
+        key: 'account_display',
         label: 'Cuenta de ingreso',
         icon: 'book-open',
-        defaultValue: defaultAccountLabel(this.defaultAccount()),
-        transform: (value: string | null) => this.accountLabel(value),
       },
       {
         key: 'is_featured',

@@ -33,4 +33,10 @@ describe('expenseCategoryAccountLabel (r6 H9)', () => {
       ),
     ).toBe('513530 · Arrendamientos');
   });
+
+  it('R4: con el mapeo bloqueado avisa en vez de nombrar la cuenta', () => {
+    expect(expenseCategoryAccountLabel({ account_code: null }, null, true)).toBe(
+      'Por defecto: no sirve, va a Partidas por clasificar',
+    );
+  });
 });

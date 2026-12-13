@@ -14,7 +14,7 @@ import { AccountMappingDefaultsService } from '../../../../../../../shared/servi
  * an account does not send the field.
  */
 describe('CategoryFormModalComponent · cuenta de ingreso de la categoría', () => {
-  function setup(category: ProductCategory | null) {
+  function setup(category: ProductCategory | null, status?: string) {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -29,6 +29,7 @@ describe('CategoryFormModalComponent · cuenta de ingreso de la categoría', () 
                   account_code: '413595',
                   effective_account_code: '413595',
                   effective_account_name: 'Venta de otros',
+                  account_status: status,
                 },
               ]),
           },
@@ -78,5 +79,13 @@ describe('CategoryFormModalComponent · cuenta de ingreso de la categoría', () 
   it('L50: los prefijos de ingreso salen del util compartido', () => {
     const { component } = setup(null);
     expect(component.revenueAccountPrefixes).toBe(REVENUE_ACCOUNT_PREFIXES);
+  });
+
+  it('R4: con el mapeo bloqueado no hay cuenta heredada y sí aviso', () => {
+    const { component } = setup(null, 'meaning_mismatch');
+    expect(component.defaultAccount()).toBeNull();
+    expect(component.defaultAccountProblem()).toBe(
+      'La cuenta por defecto no sirve: los asientos irán a Partidas por clasificar. Corrígela en Mapeos.',
+    );
   });
 });

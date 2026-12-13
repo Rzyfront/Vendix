@@ -23,7 +23,13 @@ import { FixedAssetCategory } from '../../../interfaces/accounting.interface';
  * goes back to the default mapping.
  */
 describe('FixedAssetCategoriesModalComponent · cuentas de la categoría', () => {
-  function setup() {
+  const defaultRows = [
+    { mapping_key: 'depreciation.monthly.depreciation_expense', account_code: '516015', effective_account_code: '516015', effective_account_name: 'Equipo de computación' },
+    { mapping_key: 'depreciation.monthly.accumulated_depreciation', account_code: '159205', effective_account_code: '159205', effective_account_name: 'Depreciación construcciones' },
+    { mapping_key: 'disposal.fixed_asset.asset_cost', account_code: '152405', effective_account_code: '152405', effective_account_name: 'Equipo de oficina' },
+  ];
+
+  function setup(rows: Array<Record<string, unknown>> = defaultRows) {
     const service = {
       createFixedAssetCategory: jasmine.createSpy('create').and.returnValue(of({})),
       updateFixedAssetCategory: jasmine.createSpy('update').and.returnValue(of({})),
@@ -42,12 +48,7 @@ describe('FixedAssetCategoriesModalComponent · cuentas de la categoría', () =>
         {
           provide: AccountMappingDefaultsService,
           useValue: {
-            storeRows: () =>
-              of([
-                { mapping_key: 'depreciation.monthly.depreciation_expense', account_code: '516015', effective_account_code: '516015', effective_account_name: 'Equipo de computación' },
-                { mapping_key: 'depreciation.monthly.accumulated_depreciation', account_code: '159205', effective_account_code: '159205', effective_account_name: 'Depreciación construcciones' },
-                { mapping_key: 'disposal.fixed_asset.asset_cost', account_code: '152405', effective_account_code: '152405', effective_account_name: 'Equipo de oficina' },
-              ]),
+            storeRows: () => of(rows),
             namesByCode: () => of({ '516015': 'Depreciación equipo', '152805': 'Equipo de cómputo' }),
           },
         },
@@ -123,5 +124,31 @@ describe('FixedAssetCategoriesModalComponent · cuentas de la categoría', () =>
     expect(text).toContain('Activo: 152805 · Equipo de cómputo');
     expect(text).toContain('Gasto: 516015 · Depreciación equipo');
     expect(text).toContain('Dep. acumulada: 159230');
+  });
+
+  it('L46: una categoría sin cuentas propias muestra «Por defecto: código · nombre» por cada una', () => {
+    const { fixture } = setup();
+    fixture.componentRef.setInput('categories', [
+      { ...category, id: 8, expense_account_code: null, asset_account_code: null, depreciation_account_code: null },
+    ]);
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('Activo: Por defecto: 152405 · Equipo de oficina');
+    expect(text).toContain('Gasto: Por defecto: 516015 · Equipo de computación');
+    expect(text).toContain('Dep. acumulada: Por defecto: 159205 · Depreciación construcciones');
+  });
+
+  it('R4: con un mapeo bloqueado no ofrece su cuenta como default y avisa en rojo', () => {
+    const blocked = defaultRows.map((r) => ({ ...r, account_status: 'meaning_mismatch' }));
+    const { component, fixture } = setup(blocked);
+    fixture.componentRef.setInput('categories', [
+      { ...category, id: 8, expense_account_code: null, asset_account_code: null, depreciation_account_code: null },
+    ]);
+    component.showCreateForm();
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
+    expect(text).not.toContain('Por defecto: 152405');
+    expect(text).toContain('Activo: Por defecto: no sirve, va a Partidas por clasificar');
+    expect(fixture.nativeElement.querySelectorAll('p.text-error[role="alert"]').length).toBe(3);
   });
 });

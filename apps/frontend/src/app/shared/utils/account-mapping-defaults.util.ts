@@ -17,6 +17,23 @@ export interface MappingRowLike {
   plan_account_name?: string | null;
   effective_account_code?: string | null;
   effective_account_name?: string | null;
+  account_status?: string | null;
+}
+
+/** Estados en que el motor NO usa la cuenta de la fila y manda a la transitoria. */
+const BLOCKING_ACCOUNT_STATUSES: readonly string[] = [
+  'meaning_mismatch',
+  'missing',
+  'not_postable',
+  'inactive',
+];
+
+/** Aviso (en rojo) cuando la cuenta por defecto de Mapeos no sirve. */
+export const DEFAULT_ACCOUNT_BLOCKED_MESSAGE =
+  'La cuenta por defecto no sirve: los asientos irán a Partidas por clasificar. Corrígela en Mapeos.';
+
+function isBlockedRow(row: MappingRowLike): boolean {
+  return !!row.account_status && BLOCKING_ACCOUNT_STATUSES.includes(row.account_status);
 }
 
 /** Llaves de mapeo que aplica el motor por defecto en cada formulario. */
@@ -51,6 +68,8 @@ export function inheritedHintFor(
   for (const key of keys) {
     const row = (rows ?? []).find((r) => r?.mapping_key === key);
     if (!row) continue;
+    // Con un estado bloqueante el motor no usa esa cuenta: no se ofrece como default.
+    if (isBlockedRow(row)) return null;
     const code = (row.effective_account_code || row.account_code || '').trim();
     if (!code) continue;
     const name = (
@@ -60,6 +79,22 @@ export function inheritedHintFor(
       ''
     ).trim();
     return { code, name };
+  }
+  return null;
+}
+
+/**
+ * Aviso si la primera llave con fila tiene un estado bloqueante (la cuenta
+ * configurada no sirve y el asiento irá a la transitoria); `null` si sirve.
+ */
+export function defaultAccountProblemFor(
+  rows: readonly MappingRowLike[] | null | undefined,
+  ...keys: readonly string[]
+): string | null {
+  for (const key of keys) {
+    const row = (rows ?? []).find((r) => r?.mapping_key === key);
+    if (!row) continue;
+    return isBlockedRow(row) ? DEFAULT_ACCOUNT_BLOCKED_MESSAGE : null;
   }
   return null;
 }
@@ -76,7 +111,11 @@ export function accountCodeNameLabel(
 }
 
 /** «Por defecto: 519595 · Otros» o, sin mapeo conocido, «Por defecto». */
-export function defaultAccountLabel(hint: AccountHint | null | undefined): string {
+export function defaultAccountLabel(
+  hint: AccountHint | null | undefined,
+  blocked = false,
+): string {
+  if (blocked) return 'Por defecto: no sirve, va a Partidas por clasificar';
   return hint?.code
     ? `Por defecto: ${accountCodeNameLabel(hint.code, hint.name)}`
     : 'Por defecto';

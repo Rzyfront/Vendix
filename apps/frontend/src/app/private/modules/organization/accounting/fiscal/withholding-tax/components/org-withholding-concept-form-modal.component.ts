@@ -34,6 +34,7 @@ import { AccountCodeSelectComponent } from '../../../../../store/products/compon
 import { withholdingAccountPrefixesFor } from '../../../../../../../shared/utils/withholding-account-prefixes.util';
 import { OrgAccountingService } from '../../../services/org-accounting.service';
 import {
+  defaultAccountProblemFor,
   inheritedHintFor,
   withholdingMappingKeyFor,
 } from '../../../../../../../shared/utils/account-mapping-defaults.util';
@@ -151,6 +152,7 @@ interface ConceptFormControls {
               formControlName="applies_to"
               placeholder="Ej: compras, servicios"
             ></app-input>
+            <div>
             <app-account-code-select
               formControlName="account_code"
               scope="organization"
@@ -160,8 +162,12 @@ interface ConceptFormControls {
               placeholder="Por defecto (mapeo)"
               ariaLabel="Cuenta contable de la retención del concepto"
               [allowedPrefixes]="withholdingAccountPrefixes()"
-              helperText="Subcuenta de retenciones por pagar del tipo elegido. Si la dejas vacía en una retefuente, se usa la subcuenta de su tipo de operación cuando tu plan la tiene con ese significado; si no, la de Mapeos."
+              helperText="Subcuenta de retenciones por pagar del tipo elegido; vacía, una retefuente usa la subcuenta de su tipo de operación si tu plan la tiene con ese significado y, si no, la de Mapeos."
             ></app-account-code-select>
+            @if (defaultAccountProblem(); as problem) {
+              <p class="mt-1 text-xs text-error" role="alert">{{ problem }}</p>
+            }
+            </div>
           </div>
 
           <!-- Active Toggle -->
@@ -285,6 +291,13 @@ export class OrgWithholdingConceptFormModalComponent {
   /** La cuenta que el motor usa cuando el concepto no tiene la suya, según su tipo. */
   readonly defaultAccount = computed(() =>
     inheritedHintFor(
+      this.mappingRows(),
+      withholdingMappingKeyFor(this.withholdingType()),
+    ),
+  );
+
+  readonly defaultAccountProblem = computed(() =>
+    defaultAccountProblemFor(
       this.mappingRows(),
       withholdingMappingKeyFor(this.withholdingType()),
     ),

@@ -43,6 +43,7 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
 import { AccountMappingDefaultsService } from '../../../../../../../shared/services/account-mapping-defaults.service';
 import {
   DEFAULT_MAPPING_KEYS,
+  defaultAccountProblemFor,
   inheritedHintFor,
 } from '../../../../../../../shared/utils/account-mapping-defaults.util';
 import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../../shared/utils/account-prefixes';
@@ -168,8 +169,11 @@ import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../../shared/utils/acco
             ariaLabel="Cuenta contable de ingreso de la categoría"
             [allowedPrefixes]="revenueAccountPrefixes"
             [inheritedAccount]="defaultAccount()"
-            helperText="Subcuenta de ingresos (41 o 42, sin 4175) para las ventas de esta categoría; la del producto o la variante manda sobre esta. Vacía, usa la cuenta por defecto de Mapeos."
+            helperText="Subcuenta de ingresos (41 o 42, sin 4175) para las ventas de esta categoría; la del producto o la variante manda sobre esta, y vacía usa la cuenta por defecto de Mapeos."
           ></app-account-code-select>
+          @if (defaultAccountProblem(); as problem) {
+            <p class="mt-1 text-xs text-error" role="alert">{{ problem }}</p>
+          }
         </div>
       </form>
 
@@ -213,6 +217,9 @@ export class CategoryFormModalComponent {
   /** L46 — cuenta de ingreso que usa el motor cuando la categoría no tiene la suya. */
   readonly defaultAccount = computed(() =>
     inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
+  );
+  readonly defaultAccountProblem = computed(() =>
+    defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
   );
   readonly isOpen = input(false);
   readonly category = input<ProductCategory | null>(null);

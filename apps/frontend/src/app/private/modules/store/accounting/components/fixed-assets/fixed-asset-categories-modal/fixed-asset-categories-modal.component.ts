@@ -12,6 +12,9 @@ import { AccountMappingDefaultsService } from '../../../../../../../shared/servi
 import {
   DEFAULT_MAPPING_KEYS,
   accountCodeNameLabel,
+  defaultAccountLabel,
+  type AccountHint,
+  defaultAccountProblemFor,
   inheritedHintFor,
 } from '../../../../../../../shared/utils/account-mapping-defaults.util';
 import {
@@ -72,19 +75,11 @@ import {
                     <span>{{ cat.default_depreciation_method === 'straight_line' ? 'Línea Recta' : 'Saldo Decreciente' }}</span>
                     <span>Residual: {{ cat.default_salvage_percentage }}%</span>
                   </div>
-                  @if (cat.asset_account_code || cat.expense_account_code || cat.depreciation_account_code) {
-                    <div class="flex flex-wrap items-center gap-x-3 mt-0.5 text-xs text-text-secondary">
-                      @if (cat.asset_account_code) {
-                        <span>Activo: {{ accountLabel(cat.asset_account_code) }}</span>
-                      }
-                      @if (cat.expense_account_code) {
-                        <span>Gasto: {{ accountLabel(cat.expense_account_code) }}</span>
-                      }
-                      @if (cat.depreciation_account_code) {
-                        <span>Dep. acumulada: {{ accountLabel(cat.depreciation_account_code) }}</span>
-                      }
-                    </div>
-                  }
+                  <div class="flex flex-wrap items-center gap-x-3 mt-0.5 text-xs text-text-secondary">
+                    <span>Activo: {{ accountLabel(cat.asset_account_code, defaultAssetAccount(), !!assetProblem()) }}</span>
+                    <span>Gasto: {{ accountLabel(cat.expense_account_code, defaultExpenseAccount(), !!expenseProblem()) }}</span>
+                    <span>Dep. acumulada: {{ accountLabel(cat.depreciation_account_code, defaultDepreciationAccount(), !!depreciationProblem()) }}</span>
+                  </div>
                 </div>
                 <div class="flex items-center gap-1 ml-2">
                   <button (click)="editCategory(cat)"
@@ -142,6 +137,7 @@ import {
                   placeholder="10"
                 ></app-input>
 
+                <div>
                 <app-account-code-select
                   formControlName="expense_account_code"
                   label="Cuenta de gasto por depreciación (opcional)"
@@ -149,9 +145,14 @@ import {
                   ariaLabel="Cuenta de gasto por depreciación de la categoría"
                   [allowedPrefixes]="depreciationExpensePrefixes"
                   [inheritedAccount]="defaultExpenseAccount()"
-                  helperText="Subcuenta de gasto por depreciación o amortización (5160, 5165, 5260, 5265) o de costos indirectos (73). Vacía: se usa el mapeo por defecto."
+                  helperText="Subcuenta de gasto por depreciación o amortización (5160, 5165, 5260, 5265) o de costos indirectos (73); vacía, se usa el mapeo por defecto."
                 ></app-account-code-select>
+                @if (expenseProblem(); as problem) {
+                  <p class="mt-1 text-xs text-error" role="alert">{{ problem }}</p>
+                }
+                </div>
 
+                <div>
                 <app-account-code-select
                   formControlName="asset_account_code"
                   label="Cuenta del activo (opcional)"
@@ -159,9 +160,14 @@ import {
                   ariaLabel="Cuenta del activo de la categoría"
                   [allowedPrefixes]="assetCostPrefixes"
                   [inheritedAccount]="defaultAssetAccount()"
-                  helperText="Subcuenta de propiedades, planta y equipo (150 a 158). Vacía: la baja usa el mapeo por defecto."
+                  helperText="Subcuenta de propiedades, planta y equipo (150 a 158); vacía, la baja usa el mapeo por defecto."
                 ></app-account-code-select>
+                @if (assetProblem(); as problem) {
+                  <p class="mt-1 text-xs text-error" role="alert">{{ problem }}</p>
+                }
+                </div>
 
+                <div>
                 <app-account-code-select
                   formControlName="depreciation_account_code"
                   label="Cuenta de depreciación acumulada (opcional)"
@@ -169,8 +175,12 @@ import {
                   ariaLabel="Cuenta de depreciación acumulada de la categoría"
                   [allowedPrefixes]="accumulatedDepreciationPrefixes"
                   [inheritedAccount]="defaultDepreciationAccount()"
-                  helperText="Subcuenta 1592xx o 1597xx; también se usa al dar de baja el activo. Vacía: se usa el mapeo por defecto."
+                  helperText="Subcuenta 1592xx o 1597xx, también usada al dar de baja el activo; vacía, se usa el mapeo por defecto."
                 ></app-account-code-select>
+                @if (depreciationProblem(); as problem) {
+                  <p class="mt-1 text-xs text-error" role="alert">{{ problem }}</p>
+                }
+                </div>
               </div>
 
               <div class="flex justify-end gap-2 mt-3">
@@ -226,6 +236,15 @@ export class FixedAssetCategoriesModalComponent {
   readonly defaultDepreciationAccount = computed(() =>
     inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.accumulatedDepreciation),
   );
+  readonly expenseProblem = computed(() =>
+    defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.depreciationExpense),
+  );
+  readonly assetProblem = computed(() =>
+    defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.assetCost),
+  );
+  readonly depreciationProblem = computed(() =>
+    defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.accumulatedDepreciation),
+  );
   /** Nombre del plan de cada cuenta de la lista, para mostrar «código · nombre». */
   private readonly accountNames = toSignal(
     toObservable(
@@ -240,8 +259,14 @@ export class FixedAssetCategoriesModalComponent {
     { initialValue: {} as Record<string, string> },
   );
 
-  accountLabel(code: string | null | undefined): string {
+  /** «152805 · Equipo», o «Por defecto: 152405 · Equipo de oficina» sin cuenta propia. */
+  accountLabel(
+    code: string | null | undefined,
+    inherited?: AccountHint | null,
+    blocked = false,
+  ): string {
     const trimmed = code?.trim() ?? '';
+    if (!trimmed) return defaultAccountLabel(inherited, blocked);
     return accountCodeNameLabel(trimmed, this.accountNames()[trimmed]);
   }
 

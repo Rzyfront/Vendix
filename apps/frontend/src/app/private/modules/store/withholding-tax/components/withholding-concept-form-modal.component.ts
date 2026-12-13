@@ -138,7 +138,7 @@ interface ConceptFormControls {
             placeholder="Por defecto (mapeo)"
             ariaLabel="Cuenta contable de la retención del concepto"
             [allowedPrefixes]="withholdingAccountPrefixes()"
-            helperText="Subcuenta de retenciones por pagar del tipo elegido. Si la dejas vacía en una retefuente, se usa la subcuenta de su tipo de operación cuando tu plan la tiene con ese significado; si no, la de Mapeos."
+            helperText="Subcuenta de retenciones por pagar del tipo elegido; vacía en una retefuente, usa la de su tipo de operación si tu plan la tiene con ese significado, o la de Mapeos."
           ></app-account-code-select>
         </div>
 
