@@ -16,6 +16,7 @@ type MappingRow = {
   account_id?: number;
   account_code: string;
   effective_account_code?: string;
+  account_status?: string;
 };
 
 function build(getMappings: jest.Mock) {
@@ -90,6 +91,36 @@ describe('ChartOfAccountsService · aviso de mapeos al renombrar (L19)', () => {
     expect(result.mapping_notice).toContain(`«${mappingConceptLabel('payment.received.accounts_receivable')}»`);
     expect(result.mapping_notice).not.toContain(mappingConceptLabel('invoice.validated.revenue'));
     expect(result.mapping_notice).not.toContain(mappingConceptLabel('credit_sale.created.accounts_receivable'));
+  });
+
+  it('L19: una equivalente cuenta solo en la cuenta efectiva; las bloqueadas (van a la transitoria) no cuentan', async () => {
+    const mixed: MappingRow[] = [
+      // configured here but the engine posts to ANOTHER account: not listed
+      { mapping_key: 'invoice.validated.accounts_receivable', account_id: 10, account_code: '130505', account_status: 'equivalent', effective_account_code: '130510' },
+      // configured elsewhere, the engine posts HERE: listed
+      { mapping_key: 'credit_sale.created.accounts_receivable', account_code: '1305', account_status: 'equivalent', effective_account_code: '130505' },
+      // blocking states: the engine uses the suspense account, not this one
+      { mapping_key: 'payment.received.accounts_receivable', account_id: 10, account_code: '130505', account_status: 'meaning_mismatch' },
+      { mapping_key: 'ar.write_off.accounts_receivable', account_code: '130505', account_status: 'missing' },
+      { mapping_key: 'invoice.validated.revenue', account_code: '130505', account_status: 'inactive' },
+      { mapping_key: 'payment.received.cash', account_code: '130505', account_status: 'not_postable' },
+      // ok and configured here: listed
+      { mapping_key: 'refund.completed.revenue', account_code: '130505', account_status: 'ok' },
+    ];
+    const result = await rename(build(jest.fn().mockResolvedValue(mixed)));
+    const notice = result.mapping_notice as string;
+    for (const k of ['credit_sale.created.accounts_receivable', 'refund.completed.revenue']) {
+      expect(notice).toContain(`«${mappingConceptLabel(k)}»`);
+    }
+    for (const k of [
+      'invoice.validated.accounts_receivable',
+      'payment.received.accounts_receivable',
+      'ar.write_off.accounts_receivable',
+      'invoice.validated.revenue',
+      'payment.received.cash',
+    ]) {
+      expect(notice).not.toContain(`«${mappingConceptLabel(k)}»`);
+    }
   });
 
   it('sin conceptos que la usen: no hay aviso', async () => {

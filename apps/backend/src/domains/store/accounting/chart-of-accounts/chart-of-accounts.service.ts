@@ -19,6 +19,14 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { ImportAccountsDto } from './dto/import-accounts.dto';
 import { planAccountImport } from './account-import.util';
 
+/** Mapping states in which the engine does not post to the configured account. */
+const BLOCKING_MAPPING_STATUSES: ReadonlySet<string> = new Set([
+  'meaning_mismatch',
+  'missing',
+  'inactive',
+  'not_postable',
+]);
+
 @Injectable()
 export class ChartOfAccountsService {
   constructor(
@@ -551,13 +559,15 @@ export class ChartOfAccountsService {
     try {
       const mappings = await this.accountMappings.getMappings(organization_id!);
       for (const m of mappings) {
-        if (
-          m.account_id === account_id ||
-          m.account_code === code ||
-          m.effective_account_code === code
-        ) {
-          keys.add(m.mapping_key);
-        }
+        // The account the engine really posts to: the equivalent when there
+        // is one; the configured account only when it is usable. Blocking
+        // states (meaning mismatch, missing, inactive, not postable) go to
+        // the suspense account, so they are not «using» this account.
+        const posts_here = m.effective_account_code
+          ? m.effective_account_code === code
+          : !BLOCKING_MAPPING_STATUSES.has(m.account_status) &&
+            (m.account_id === account_id || m.account_code === code);
+        if (posts_here) keys.add(m.mapping_key);
       }
     } catch (error) {
       // Fiscal scope STORE with several stores and no store in the request:
