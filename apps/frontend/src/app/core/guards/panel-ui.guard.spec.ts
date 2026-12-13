@@ -523,4 +523,17 @@ describe('firstActiveModuleRedirectGuard (B.1)', () => {
 
     expect(router.serializeUrl(result as any)).toBe('/admin/pos');
   });
+
+  it('conserva los query params del aterrizaje (enlace viejo a Mis notificaciones)', () => {
+    const result = TestBed.runInInjectionContext(() =>
+      firstActiveModuleRedirectGuard(
+        { queryParams: { 'mi-perfil': 'notificaciones' } } as any,
+        { url: '/admin?mi-perfil=notificaciones' } as any,
+      ),
+    );
+
+    expect(router.serializeUrl(result as any)).toBe(
+      '/admin/pos?mi-perfil=notificaciones',
+    );
+  });
 });

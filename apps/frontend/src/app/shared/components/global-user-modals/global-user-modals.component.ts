@@ -1,47 +1,37 @@
-import { Component, inject } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
-import { ProfileModalComponent } from '../profile-modal/profile-modal.component';
-import { SettingsModalComponent } from '../settings-modal/settings-modal.component';
+import { Component, computed, inject } from '@angular/core';
+
+import { MyProfileModalComponent } from '../my-profile/my-profile-modal.component';
 import { UserUiService } from '../../services/user-ui.service';
+import { AuthFacade } from '../../../core/store/auth/auth.facade';
+
+/** Panels where «Mi perfil» exists (the storefront has its own customer account). */
+const MY_PROFILE_PATH_PREFIXES = ['/admin', '/super-admin'];
+
+export function isMyProfilePath(path: string): boolean {
+  return MY_PROFILE_PATH_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
+}
 
 @Component({
   selector: 'app-global-user-modals',
   standalone: true,
-  imports: [ProfileModalComponent, SettingsModalComponent],
+  imports: [MyProfileModalComponent],
   template: `
-    <app-profile-modal
-      [isOpen]="isProfileOpen() || false"
-      (isOpenChange)="onProfileClose($event)"
-    ></app-profile-modal>
-
-    <app-settings-modal
-      [isOpen]="isSettingsOpen() || false"
-      (isOpenChange)="onSettingsClose($event)"
-    ></app-settings-modal>
+    @if (isProfileOpen()) {
+      <app-my-profile-modal></app-my-profile-modal>
+    }
   `,
 })
 export class GlobalUserModalsComponent {
-  userUiService = inject(UserUiService);
+  private readonly userUiService = inject(UserUiService);
+  private readonly authFacade = inject(AuthFacade);
 
-  // Signal-based properties
-  readonly isProfileOpen = toSignal(this.userUiService.isProfileOpen$, {
-    initialValue: false,
-  });
-  readonly isSettingsOpen = toSignal(this.userUiService.isSettingsOpen$, {
-    initialValue: false,
-  });
-
-  constructor() {}
-
-  onProfileClose(isOpen: boolean) {
-    if (!isOpen) {
-      this.userUiService.closeProfile();
-    }
-  }
-
-  onSettingsClose(isOpen: boolean) {
-    if (!isOpen) {
-      this.userUiService.closeSettings();
-    }
-  }
+  /** Open while `?mi-perfil=` is in the URL of a signed-in admin panel. */
+  readonly isProfileOpen = computed(
+    () =>
+      this.userUiService.isProfileOpen() &&
+      this.authFacade.isAuthenticated() &&
+      isMyProfilePath(this.userUiService.currentPath()),
+  );
 }

@@ -1,12 +1,8 @@
-<div class="w-full max-w-3xl mx-auto space-y-4 p-2 md:p-4">
-  <div>
-    <h1 class="text-xl font-semibold text-[var(--color-text-primary)]">
-      Mis notificaciones
-    </h1>
-    <p class="text-sm text-[var(--color-text-secondary)]">
-      Elige qué avisos recibes y por qué canal. Solo afecta a tu usuario.
-    </p>
-  </div>
+<!-- Notificaciones tab of «Mi perfil»: the tab names the section. -->
+<div class="w-full max-w-3xl mx-auto space-y-4">
+  <p class="text-sm text-[var(--color-text-secondary)]">
+    Elige qué avisos recibes y por qué canal. Solo afecta a tu usuario.
+  </p>
 
   @if (!storeEmailEnabled()) {
     <app-alert-banner variant="warning" icon="mail">

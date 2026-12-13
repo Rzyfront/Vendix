@@ -6,6 +6,7 @@ import { AuthGuard } from '../../core/guards/auth.guard';
 import { stayInBuilderPreviewFrame } from '../../core/utils/builder-preview-frame.util';
 import { fiscalManagementGuard } from '../../core/guards/fiscal-management.guard';
 import { onboardingGuard } from '../../core/guards/onboarding.guard';
+import { MY_PROFILE_QUERY_PARAM } from '../../shared/components/my-profile/my-profile-sections';
 import { subscriptionManagementGuard } from '../../core/guards/subscription-management.guard';
 import { manageUsersGuard } from '../../core/guards/manage-users.guard';
 import { aiAgentsSettingsGuard } from '../../core/guards/vexi-settings.guard';
@@ -1049,14 +1050,17 @@ export const storeAdminRoutes: Routes = [
           },
         ],
       },
-      // Mis notificaciones: preferencias de avisos del propio usuario. Abierta a
-      // todo el personal de la tienda: sin guard de permisos ni key de panel_ui.
+      // Mis notificaciones vive ahora en «Mi perfil» → Notificaciones. El enlace
+      // viejo (también el que mandan los correos de avisos) aterriza en el panel
+      // con la pestaña abierta; `firstActiveModuleRedirectGuard` conserva el
+      // query param.
       {
         path: 'my-notifications',
-        loadComponent: () =>
-          import('../../private/modules/store/my-notifications/my-notifications.component').then(
-            (c) => c.MyNotificationsComponent,
-          ),
+        pathMatch: 'full',
+        redirectTo: () =>
+          inject(Router).createUrlTree(['/admin'], {
+            queryParams: { [MY_PROFILE_QUERY_PARAM]: 'notificaciones' },
+          }),
       },
       // Help Routes
       {

@@ -253,13 +253,16 @@ export const orgPanelUiGuard: CanActivateFn = async (
  * módulo activo (`firstActiveModuleRoute`). No crea la función — A.4 la posee;
  * esta guard la CONSUME devolviendo un `UrlTree` (redirect, sin navegación
  * imperativa). Siempre devuelve un `UrlTree`, nunca `true`/`false`, así que la
- * ruta a la que se aplica nunca llega a activar su componente.
+ * ruta a la que se aplica nunca llega a activar su componente. Conserva los
+ * query params del aterrizaje.
  */
-export const firstActiveModuleRedirectGuard: CanActivateFn = () => {
+export const firstActiveModuleRedirectGuard: CanActivateFn = (route) => {
   const router = inject(Router);
   const menuFilter = inject(MenuFilterService);
   const target = menuFilter.firstActiveModuleRoute(menuFilter.currentMenuTree());
-  return router.createUrlTree([target]);
+  // Keep the landing's query params: `/admin?mi-perfil=notificaciones` (the old
+  // «Mis notificaciones» link) must open «Mi perfil» on the first module.
+  return router.createUrlTree([target], { queryParams: route.queryParams });
 };
 
 /**
