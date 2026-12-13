@@ -158,8 +158,8 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
     expect(none.db.order_items.findMany).not.toHaveBeenCalled();
   });
 
-  it('si la lectura de ítems falla, el asiento no se pierde: cae al mapeo', async () => {
-    const { service, db } = build([]);
+  it('r13 H5: un fallo transitorio de lectura se reintenta y conserva la cascada (sin aviso)', async () => {
+    const { service, db, failures } = build([restaurantItem(1000)]);
     db.order_items.findMany.mockRejectedValueOnce(new Error('boom'));
     const lines = await resolve(service, {
       organization_id: 1,
@@ -168,7 +168,36 @@ describe('AutoEntryService · cascada de ingreso fuera de la factura (r2 H4)', (
       default_mapping_key: 'payment.received.revenue',
       label: 'Venta directa',
     });
+    expect(lines).toEqual([
+      expect.objectContaining({ account_code: '414010', credit_amount: 1000 }),
+    ]);
+    expect(failures.recordSkip).not.toHaveBeenCalled();
+  });
+
+  it('r13 H5: si la lectura de ítems sigue fallando, el asiento no se pierde pero deja aviso con el documento', async () => {
+    const { service, db, failures } = build([restaurantItem(1000)]);
+    db.order_items.findMany.mockRejectedValue(new Error('boom'));
+    const lines = await resolve(service, {
+      organization_id: 1,
+      store_id: 3,
+      source: { kind: 'order', order_id: 9 },
+      revenue_total: 1000,
+      default_mapping_key: 'payment.received.revenue',
+      label: 'Venta directa',
+    });
     expect(lines).toEqual([expect.objectContaining({ account_code: '413505', credit_amount: 1000 })]);
+    expect(lines.reduce((s: number, l: any) => s + l.credit_amount, 0)).toBe(1000);
+    expect(failures.recordSkip).toHaveBeenCalledTimes(1);
+    expect(failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organization_id: 1,
+        store_id: 3,
+        source_type: 'payment.received.revenue.fallback',
+        source_id: 9,
+        cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+        detail: expect.stringContaining('boom'),
+      }),
+    );
   });
 
   it('el separé completado cuadra con la línea de la categoría', async () => {

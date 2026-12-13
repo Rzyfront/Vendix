@@ -301,6 +301,13 @@ export interface AutoEntryLine {
    * suspense account «Partidas por Clasificar» with a notice (P1 = B).
    */
   mapping?: { key: string; origin: MappingOrigin };
+  /**
+   * r13 H11 — the line has NO account at all (e.g. a typed tax whose mapping
+   * key does not exist): `account_code` is a placeholder and `postAutoEntry`
+   * sends it to the suspense account «Partidas por Clasificar» with a notice
+   * that carries `reason_text`. Never posted on another concept's account.
+   */
+  unresolved?: { key: string; reason_text: string };
 }
 
 /**
@@ -780,8 +787,9 @@ export class AutoEntryService {
    * Resilience guarantees (so the entry always balances):
    * - If `breakdown` is absent/empty, falls back to a single line on `legacyKey`
    *   for the scalar `total` (back-compat with flows that don't emit a breakdown).
-   * - If a per-type mapping is missing (e.g. the Step 8 seed hasn't run yet),
-   *   falls back to `legacyKey` for that line so the amount is never dropped.
+   * - If a per-type mapping is missing (e.g. icui/ibua have no typed key), the
+   *   line goes to the suspense account with a notice (`unresolved`), never to
+   *   `legacyKey`: that is the IVA account, another tax (r13 H11).
    *
    * @param suffix logical role of the line (`payable` for sales, `deductible` for purchases)
    * @param side which column carries the amount (`credit` for payable, `debit` for deductible)
@@ -883,8 +891,20 @@ export class AutoEntryService {
         const desc = `${label} (${item.tax_type.toUpperCase()})`;
         let line = await makeLine(amount, typed_key, desc);
         if (!line) {
-          // Per-type mapping not configured: keep the entry balanced via legacy key.
-          line = await makeLine(amount, legacyKey, desc);
+          // r13 H11: no mapping key for this tax type (e.g. icui/ibua). Never
+          // post it on the legacy IVA key (a different tax): it goes to the
+          // suspense account with a notice, and the entry stays balanced.
+          line = {
+            account_code: '',
+            description: desc,
+            debit_amount: side === 'debit' ? amount : 0,
+            credit_amount: side === 'credit' ? amount : 0,
+            unresolved: {
+              key: typed_key,
+              reason_text:
+                `el impuesto ${item.tax_type.toUpperCase()} no tiene una cuenta definida en los mapeos`,
+            },
+          };
         }
         out.push(line);
       }
@@ -1434,11 +1454,13 @@ export class AutoEntryService {
    * mañana NO debe reescribir un asiento ya contabilizado. El asiento tiene que
    * poder reconstruirse desde el documento, no desde el catálogo vivo.
    *
-   * "El primero no nulo gana" — y si ese primero NO es contabilizable, se cae al
-   * DEFAULT, no al siguiente eslabón de la cadena. Es deliberado: los eslabones
-   * 2 y 3 son estado vivo que pudo cambiar después de emitir el documento, así
-   * que no son un sustituto legítimo de un snapshot inválido. Una sola regla,
-   * fácil de razonar, y el warning dice exactamente qué cuenta arreglar.
+   * "El primero CONTABILIZABLE gana": si un eslabón declara una cuenta que no
+   * sirve (inexistente, inactiva, de agrupación o fuera de 41/42 sin 4175), se
+   * deja un aviso (`DETECTED_ENTITY_ACCOUNT_FALLBACK`, por documento) y se
+   * prueba el SIGUIENTE eslabón (`splitRevenueByDeclaredAccount`); solo si
+   * ninguno sirve la línea cae al mapeo, con ese mismo aviso. Nunca cae
+   * callada. La devolución NO usa esta cascada: debita
+   * `refund.completed.revenue` (417505) con su base neta de impuesto.
    *
    * ═══ CÓMO SE RESUELVE EL REDONDEO (lo que impide descuadrar el asiento) ═══
    * El ancla es `revenue_total`: el MISMO escalar que la implementación legacy
@@ -1535,7 +1557,11 @@ export class AutoEntryService {
    * Per line:
    *   variant > product > first product category with account > mapping.
    * There is no line snapshot here (only invoices have one), so the live
-   * catalog is read. Same anchor and rounding rules as the invoice.
+   * catalog is read. Same anchor and rounding rules as the invoice. A level
+   * whose account is not postable leaves a notice and the next level is
+   * tried; if none is usable the line goes to the mapping (with that notice).
+   * If reading the items fails twice, all the revenue goes to the mapping AND a
+   * `DETECTED_ENTITY_ACCOUNT_FALLBACK` notice carries the document id (r13 H5).
    */
   private async resolveSaleRevenueLines(params: {
     organization_id: number;
@@ -1624,8 +1650,8 @@ export class AutoEntryService {
       source.kind === 'order'
         ? `Order #${source.order_id ?? '-'}`
         : `Layaway #${source.plan_id}`;
-    try {
-      return await this.splitRevenueByDeclaredAccount({
+    const attempt = () =>
+      this.splitRevenueByDeclaredAccount({
         ...params,
         side: params.side ?? 'credit',
         source_ref: ref,
@@ -1634,18 +1660,45 @@ export class AutoEntryService {
         proportional_to_anchor: source.kind === 'order',
         load_items,
       });
-    } catch (err) {
-      // Never lose the entry over the cascade: fall back to the mapping.
+    // The lines are computed BEFORE `createAutoEntry`, so a throw here has no
+    // event payload to retry from: the listeners only log it (or, for
+    // `payment.received`, break the payment). The entry must still post, but
+    // never silently on the default key (r13 H5): one retry for a transient
+    // read error, then a merchant-visible notice with the document id.
+    try {
+      return await attempt();
+    } catch (first_err) {
       this.logger.warn(
-        `${ref}: no se pudo aplicar la cascada de ingreso; se usa el mapeo ` +
-          `'${params.default_mapping_key}': ${(err as Error).message}`,
+        `${ref}: la cascada de ingreso falló (${(first_err as Error).message}); se reintenta una vez`,
       );
-      return this.splitRevenueByDeclaredAccount({
-        ...params,
-        side: params.side ?? 'credit',
-        source_ref: ref,
-        load_items: async () => [],
-      });
+      try {
+        return await attempt();
+      } catch (err) {
+        this.logger.warn(
+          `${ref}: no se pudo aplicar la cascada de ingreso; se usa el mapeo ` +
+            `'${params.default_mapping_key}': ${(err as Error).message}`,
+        );
+        if (source_document_id != null) {
+          await this.entry_failure_service.recordSkip({
+            organization_id,
+            store_id: params.store_id ?? null,
+            source_type: `${params.default_mapping_key}.fallback`.slice(0, 50),
+            source_id: source_document_id,
+            cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+            detail:
+              `no se pudieron leer las líneas de ${ref} para repartir el ingreso por la cuenta de ` +
+              `variante, producto o categoría (${(err as Error).message}); todo el ingreso se registró ` +
+              `en la cuenta por defecto del mapeo ${params.default_mapping_key}. Revisa el asiento y ` +
+              `reclasifica el ingreso a las cuentas de sus productos si corresponde.`,
+          });
+        }
+        return this.splitRevenueByDeclaredAccount({
+          ...params,
+          side: params.side ?? 'credit',
+          source_ref: ref,
+          load_items: async () => [],
+        });
+      }
     }
   }
 
@@ -2316,7 +2369,9 @@ export class AutoEntryService {
       const line = valid_lines[i];
       const account = account_map.get(line.account_code) ?? null;
       let reason_text: string | null = null;
-      if (line.mapping) {
+      if (line.unresolved) {
+        reason_text = line.unresolved.reason_text;
+      } else if (line.mapping) {
         const quick = decideMappingAccount({
           mapping_key: line.mapping.key,
           code: line.account_code,
@@ -2367,7 +2422,9 @@ export class AutoEntryService {
         organization_id,
         accounting_entity.id,
       );
-      const concept = line.mapping
+      const concept = line.unresolved
+        ? `la clave ${line.unresolved.key}`
+        : line.mapping
         ? `«${mappingConceptLabel(line.mapping.key)}» (clave ${line.mapping.key})`
         : `la línea «${line.description ?? line.account_code}»`;
       if (!suspense) {
@@ -2383,7 +2440,7 @@ export class AutoEntryService {
       // r8 H11: several lines of one key in the same entry (one per product,
       // per tax rate…) share one notice row (same source_type/source_id):
       // their amounts are summed so the notice says the whole amount to move.
-      const notice_type = `${line.mapping?.key ?? source_type}.suspense`.slice(0, 50);
+      const notice_type = `${line.unresolved?.key ?? line.mapping?.key ?? source_type}.suspense`.slice(0, 50);
       const group = suspense_groups.get(notice_type) ?? {
         concept,
         reason_text,
@@ -4574,7 +4631,8 @@ export class AutoEntryService {
    *      whitelist pública de `buildPaymentInstructions()`, así que no se filtra
    *      al storefront.
    *   3. switch canónico medio de pago → mapping key (`resolveCashBankKey`).
-   *   4. CxC (1305) — el histórico.
+   *   4. Sin `settlement`: CxC (1305) — el histórico. Con `settlement`, si la
+   *      clave del medio no existe se lanza un error (nunca cae a CxC).
    *
    * Cualquier override que no sea contabilizable se ignora con warning y se cae
    * al siguiente escalón: la contabilidad nunca se pierde por un dato mal
@@ -4699,8 +4757,16 @@ export class AutoEntryService {
       third_party,
     );
 
-    // 4. Sin mapping configurado para ese medio: CxC, nunca perder el asiento.
-    return line ?? (await receivableLine());
+    // 4. r13 H11: every cash/bank key has a system default, so `line` is only
+    //    null when the key itself is unknown. Never move the cash to CxC: it is
+    //    a code defect, so the handler fails (logged error) instead of posting
+    //    the collection on another account.
+    if (!line) {
+      throw new Error(
+        `La clave de mapeo '${key}' del medio de pago no existe; no se contabiliza el cobro en otra cuenta.`,
+      );
+    }
+    return line;
   }
 
   /**
