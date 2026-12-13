@@ -376,6 +376,8 @@ describe('CustomersImportTargetAdapter — revert', () => {
 
   it('reports that an updated customer only received a location, which stays', async () => {
     const { adapter, users } = setup();
+    // Ownership first proven through the scoped client (base adapter, F0).
+    users.findMany.mockResolvedValue([{ id: 70 }]);
     const outcome = await inStore(() =>
       adapter.revert(item({ action: 'updated', before: { phone: '1' }, after_hash: 'x' })),
     );

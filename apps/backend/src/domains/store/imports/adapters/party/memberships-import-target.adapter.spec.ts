@@ -173,7 +173,9 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
 
 describe('MembershipsImportTargetAdapter — revert', () => {
   it('withdraws a created membership with the soft delete', async () => {
-    const { adapter, txMemberships: memberships, queryRaw } = setup();
+    const { adapter, memberships: scoped, txMemberships: memberships, queryRaw } = setup();
+    // Ownership first proven through the scoped client (base adapter, F0).
+    scoped.findMany.mockResolvedValue([{ id: 90 }]);
     memberships.findMany.mockResolvedValue([{ id: 90 }]);
 
     const outcome = await inStore(() => adapter.revert(item()));
@@ -197,7 +199,9 @@ describe('MembershipsImportTargetAdapter — revert', () => {
   });
 
   it('blocks a membership the member already used to enter', async () => {
-    const { adapter, txMemberships: memberships, queryRaw } = setup();
+    const { adapter, memberships: scoped, txMemberships: memberships, queryRaw } = setup();
+    // Ownership first proven through the scoped client (base adapter, F0).
+    scoped.findMany.mockResolvedValue([{ id: 90 }]);
     memberships.findMany.mockResolvedValue([{ id: 90 }]);
     queryRaw.mockResolvedValueOnce([{ found: true }]);
 
@@ -212,7 +216,8 @@ describe('MembershipsImportTargetAdapter — revert', () => {
   });
 
   it('undoes an "updated" item (new membership of an existing member) as a creation', async () => {
-    const { adapter, txMemberships: memberships } = setup();
+    const { adapter, memberships: scoped, txMemberships: memberships } = setup();
+    scoped.findMany.mockResolvedValue([{ id: 90 }]);
     memberships.findMany.mockResolvedValue([{ id: 90 }]);
 
     const outcome = await inStore(() =>
@@ -224,8 +229,10 @@ describe('MembershipsImportTargetAdapter — revert', () => {
   });
 
   it('does not touch a membership of another store', async () => {
-    const { adapter, txMemberships, queryRaw } = setup();
-    // The store filter hides it in the unscoped transaction client.
+    const { adapter, memberships, txMemberships, queryRaw } = setup();
+    // The scoped read lets it through, so the store filter of the adapter
+    // inside the transaction is what hides it.
+    memberships.findMany.mockResolvedValue([{ id: 90 }]);
     txMemberships.findMany.mockImplementation(
       (args: { where: { AND?: unknown[] } }) =>
         Promise.resolve(
@@ -238,6 +245,9 @@ describe('MembershipsImportTargetAdapter — revert', () => {
     const outcome = await inStore(() => adapter.revert(item()));
 
     expect(outcome).toMatchObject({ status: 'skipped', reason: 'not_found' });
+    expect(txMemberships.findMany.mock.calls[0][0].where).toEqual({
+      AND: [{ id: { in: [90] } }, { store_id: 22 }],
+    });
     expect(queryRaw).not.toHaveBeenCalled();
     expect(txMemberships.updateMany).not.toHaveBeenCalled();
   });

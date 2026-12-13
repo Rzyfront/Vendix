@@ -262,7 +262,9 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
 
 describe('SuppliersImportTargetAdapter — revert', () => {
   it('blocks archiving a created supplier with purchase orders in any store of the organization', async () => {
-    const { adapter, txSuppliers: suppliers, queryRaw } = setup();
+    const { adapter, suppliers: scoped, txSuppliers: suppliers, queryRaw } = setup();
+    // Ownership first proven through the scoped client (base adapter, F0).
+    scoped.findMany.mockResolvedValue([{ id: 40 }]);
     suppliers.findMany.mockResolvedValue([{ id: 40 }]);
     queryRaw.mockResolvedValueOnce([{ found: true }]);
 
@@ -282,7 +284,9 @@ describe('SuppliersImportTargetAdapter — revert', () => {
   });
 
   it('archives a created supplier with no documents', async () => {
-    const { adapter, txSuppliers: suppliers, queryRaw } = setup();
+    const { adapter, suppliers: scoped, txSuppliers: suppliers, queryRaw } = setup();
+    // Ownership first proven through the scoped client (base adapter, F0).
+    scoped.findMany.mockResolvedValue([{ id: 40 }]);
     suppliers.findMany.mockResolvedValue([{ id: 40 }]);
 
     const outcome = await inStore(() => adapter.revert(item()));
@@ -298,8 +302,9 @@ describe('SuppliersImportTargetAdapter — revert', () => {
   });
 
   it('restores the previous values of an updated supplier while unchanged', async () => {
-    const { adapter, txSuppliers: suppliers } = setup();
+    const { adapter, suppliers: scoped, txSuppliers: suppliers } = setup();
     const after = { name: 'Acme Nuevo', payment_terms: '30 días' };
+    scoped.findMany.mockResolvedValue([{ id: 40 }]);
     suppliers.findMany.mockResolvedValue([{ id: 40, ...after }]);
     const hash = computeImportAfterHash(after, ['name', 'payment_terms']);
 
@@ -328,8 +333,10 @@ describe('SuppliersImportTargetAdapter — revert', () => {
   });
 
   it('does not touch a supplier of another organization or store', async () => {
-    const { adapter, txSuppliers, queryRaw } = setup();
-    // The tenant filter hides it in the unscoped transaction client.
+    const { adapter, suppliers, txSuppliers, queryRaw } = setup();
+    // The scoped read lets it through, so the tenant filter of the adapter
+    // inside the transaction is what hides it.
+    suppliers.findMany.mockResolvedValue([{ id: 40 }]);
     txSuppliers.findMany.mockImplementation(
       (args: { where: { AND?: unknown[] } }) =>
         Promise.resolve(
@@ -342,6 +349,9 @@ describe('SuppliersImportTargetAdapter — revert', () => {
     const outcome = await inStore(() => adapter.revert(item()));
 
     expect(outcome).toMatchObject({ status: 'skipped', reason: 'not_found' });
+    expect(txSuppliers.findMany.mock.calls[0][0].where).toEqual({
+      AND: [{ id: { in: [40] } }, TENANT],
+    });
     expect(queryRaw).not.toHaveBeenCalled();
     expect(txSuppliers.updateMany).not.toHaveBeenCalled();
   });
