@@ -1400,6 +1400,7 @@ model stores {
   user_reminders        user_reminders[]
   crm_campaigns         crm_campaigns[]
   crm_message_templates crm_message_templates[]
+  crm_quick_replies     crm_quick_replies[]
 
   @@unique([organization_id, slug])
   @@index([onboarding])
@@ -17878,6 +17879,26 @@ model crm_message_templates {
 
   @@unique([social_channel_id, name, language])
   @@index([store_id, status])
+}
+
+/// QUI-1218: saved answers of the CRM inbox. Typing «/» in the composer lists
+/// them; `body` may carry `{{cliente}}`, `{{tienda}}` and `{{ultimo_pedido}}`.
+model crm_quick_replies {
+  id         Int      @id @default(autoincrement())
+  store_id   Int
+  title      String   @db.VarChar(80)
+  /// Lowercase, no spaces; unique per store («/envio»).
+  shortcut   String   @db.VarChar(40)
+  body       String   @db.Text
+  category   String?  @db.VarChar(60)
+  is_active  Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamp(6)
+  updated_at DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, shortcut])
+  @@index([store_id, is_active])
 }
 
 /// QUI-1199 D9: version history of the templates of a store, one table for

@@ -12,6 +12,8 @@ import { CrmEmailResendLimiter } from './crm-email-resend-limiter';
 import { DocumentEmailMimeService } from '../../../../received-documents/services/document-email-mime.service';
 import { CrmEmailReplyReceiverService } from '../inbound/crm-email-reply-receiver.service';
 import { CRM_EMAIL_REPLY_RECEIVER } from '../inbound/crm-email-reply.types';
+import { CrmQuickRepliesController } from '../quick-replies/crm-quick-replies.controller';
+import { CrmQuickRepliesService } from '../quick-replies/crm-quick-replies.service';
 
 /**
  * Inbox of the store CRM (PLAN-CRM §4.3), its sent emails and the
@@ -26,12 +28,15 @@ import { CRM_EMAIL_REPLY_RECEIVER } from '../inbound/crm-email-reply.types';
     CrmConversationsController,
     CrmEmailsController,
     CustomerCrmEmailsController,
+    // QUI-1218: quick replies of the composer.
+    CrmQuickRepliesController,
   ],
   providers: [
     CrmConversationsService,
     CrmEmailsService,
     CrmEmailResendLimiter,
     CrmEmailReplyReceiverService,
+    CrmQuickRepliesService,
     { provide: CRM_EMAIL_REPLY_RECEIVER, useExisting: CrmEmailReplyReceiverService },
     // Default MIME limits (20 MB raw, 10 MB per part), like the document inbox.
     { provide: DocumentEmailMimeService, useFactory: () => new DocumentEmailMimeService() },
