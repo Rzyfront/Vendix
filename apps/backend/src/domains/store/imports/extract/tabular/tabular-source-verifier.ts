@@ -79,6 +79,13 @@ const COUNTED_BY_EXTRACTION = new Set(['sheet', 'json', 'docx', 'xml']);
  * rows. Above `IMPORT_MAX_ROWS` it returns `row_limit` with `can_split: null`
  * (≤ 100.000) or `false` (more): the offer «Dividir en 2 importaciones» runs
  * in u2-10.
+ *
+ * Wiring (outside this unit's files): u2-03 calls it from the short
+ * `import-analyze` job with the source in `uploaded` and persists
+ * `detected_type`, `row_count_estimate` and `content_fingerprint`; u2-04
+ * publishes `row_limit` in `ImportSourceView` and u2-10 sets `can_split`.
+ * The caller must not start another workbook parse while iterating an
+ * extractor: the parse semaphore has capacity 1 and would wait on itself.
  */
 export async function verifyImportSource(
   input: VerifyImportSourceInput,
