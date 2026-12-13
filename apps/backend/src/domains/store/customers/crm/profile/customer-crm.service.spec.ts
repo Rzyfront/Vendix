@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '../../../../../common/errors';
-import { CustomerCrmService } from './customer-crm.service';
+import { CustomerCrmService, businessDay } from './customer-crm.service';
 
 const STORE = 10;
 const OWNER = 1;
@@ -38,7 +38,9 @@ function membershipRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function setup(options: { member?: boolean; staff?: boolean } = {}) {
+function setup(
+  options: { member?: boolean; staff?: boolean; balance?: string | null; booking?: unknown } = {},
+) {
   const now = Date.now();
   const prisma = {
     store_users: {
@@ -78,6 +80,18 @@ function setup(options: { member?: boolean; staff?: boolean } = {}) {
       })),
     },
     crm_pipeline_stages: { findFirst: jest.fn(async () => ({ id: 7 })) },
+    // QUI-1219: header indicators.
+    accounts_receivable: {
+      aggregate: jest.fn(async () => ({
+        _sum: {
+          balance:
+            options.balance === null
+              ? null
+              : new Prisma.Decimal(options.balance ?? '0'),
+        },
+      })),
+    },
+    bookings: { findFirst: jest.fn(async () => options.booking ?? null) },
     crm_notes: {
       create: jest.fn(async ({ data }: any) => ({ id: 1, ...data })),
       findFirst: jest.fn(async () => null),
@@ -337,6 +351,7 @@ describe('CustomerCrmService', () => {
           customer_id: CUSTOMER,
           body: 'Llamar el lunes',
           is_pinned: false,
+          kind: 'note',
           created_by_user_id: SELLER,
         },
       }),
@@ -376,5 +391,68 @@ describe('CustomerCrmService', () => {
       },
     });
   });
-});
 
+  describe('QUI-1219 · indicadores del encabezado y actividades', () => {
+    it('suma el saldo pendiente de la cartera abierta y trae la próxima reserva', async () => {
+      as('owner');
+      const { service, prisma } = setup({
+        balance: '150000.50',
+        booking: {
+          id: 41,
+          booking_number: 'RES-41',
+          date: new Date('2027-01-10T00:00:00Z'),
+          start_time: '15:00',
+          status: 'confirmed',
+          product: { name: 'Corte' },
+        },
+      });
+      const profile = await service.getProfile(CUSTOMER);
+
+      expect(profile.pending_balance).toBe('150000.5');
+      expect(profile.next_booking).toEqual({
+        id: 41,
+        booking_number: 'RES-41',
+        date: '2027-01-10',
+        start_time: '15:00',
+        status: 'confirmed',
+        product_name: 'Corte',
+      });
+      expect(prisma.accounts_receivable.aggregate).toHaveBeenCalledWith({
+        where: { customer_id: CUSTOMER, status: { in: ['open', 'partial', 'overdue'] } },
+        _sum: { balance: true },
+      });
+      const bookingQuery = (prisma.bookings.findFirst as jest.Mock).mock.calls[0][0];
+      expect(bookingQuery.where).toMatchObject({
+        customer_id: CUSTOMER,
+        status: { in: ['pending', 'confirmed'] },
+      });
+      expect(bookingQuery.orderBy).toEqual([{ date: 'asc' }, { start_time: 'asc' }]);
+    });
+
+    it('sin cartera ni reservas: saldo 0 y sin próxima reserva', async () => {
+      as('owner');
+      const { service } = setup({ balance: null });
+      const profile = await service.getProfile(CUSTOMER);
+      expect(profile.pending_balance).toBe('0');
+      expect(profile.next_booking).toBeNull();
+    });
+
+    it('la próxima reserva cuenta desde el día de la tienda (Bogotá), no el UTC', () => {
+      // 20:00 en Bogotá del 9 de enero = 01:00 UTC del 10.
+      expect(businessDay(new Date('2027-01-10T01:00:00Z')).toISOString()).toBe(
+        '2027-01-09T00:00:00.000Z',
+      );
+    });
+
+    it('registrar una llamada guarda la nota con su tipo', async () => {
+      as('seller');
+      const { service, prisma } = setup();
+      await service.createNote(CUSTOMER, { body: 'Confirmó la entrega', kind: 'call' });
+      expect(prisma.crm_notes.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ body: 'Confirmó la entrega', kind: 'call' }),
+        }),
+      );
+    });
+  });
+});

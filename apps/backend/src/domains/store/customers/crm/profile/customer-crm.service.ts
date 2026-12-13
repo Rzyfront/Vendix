@@ -30,6 +30,23 @@ export { CRM_RFM_PERIOD_DAYS } from '../shared/crm-rfm';
 /** A customer owner must be able to read customers. */
 const CUSTOMER_OWNER_PERMISSION = 'store:customers:read';
 const PERSON_SELECT = { id: true, first_name: true, last_name: true } as const;
+/** QUI-1219 · Receivable statuses that still owe money (cartera abierta). */
+const OPEN_RECEIVABLE_STATUSES = ['open', 'partial', 'overdue'];
+/** QUI-1219 · Bookings that are still ahead (not attended, cancelled nor missed). */
+const UPCOMING_BOOKING_STATUSES = ['pending', 'confirmed'] as const;
+/** Business day of the store for «próxima reserva» (Vendix default zone). */
+const BOOKING_DAY_TIMEZONE = 'America/Bogota';
+
+/** `YYYY-MM-DD` of `now` in `timeZone`, as a UTC midnight Date for `@db.Date`. */
+export function businessDay(now: Date, timeZone = BOOKING_DAY_TIMEZONE): Date {
+  const ymd = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  return new Date(`${ymd}T00:00:00.000Z`);
+}
 
 /**
  * Customer 360 (PLAN-CRM §4.4): CRM attributes stored on `store_users` (the
@@ -62,8 +79,16 @@ export class CustomerCrmService {
       ? {}
       : { owner_user_id: viewer.user_id };
 
-    const [customer, tags, openTasks, overdueTasks, opportunities, rfm] =
-      await Promise.all([
+    const [
+      customer,
+      tags,
+      openTasks,
+      overdueTasks,
+      opportunities,
+      rfm,
+      receivables,
+      nextBooking,
+    ] = await Promise.all([
         this.prisma.users.findUnique({
           where: { id: customerId },
           select: PERSON_SELECT,
@@ -90,6 +115,30 @@ export class CustomerCrmService {
           _sum: { amount: true },
         }),
         this.rfm(customerId, now),
+        // QUI-1219 · header indicators: open receivables and next booking.
+        this.prisma.accounts_receivable.aggregate({
+          where: {
+            customer_id: customerId,
+            status: { in: OPEN_RECEIVABLE_STATUSES },
+          },
+          _sum: { balance: true },
+        }),
+        this.prisma.bookings.findFirst({
+          where: {
+            customer_id: customerId,
+            status: { in: [...UPCOMING_BOOKING_STATUSES] },
+            date: { gte: businessDay(now) },
+          },
+          orderBy: [{ date: 'asc' }, { start_time: 'asc' }],
+          select: {
+            id: true,
+            booking_number: true,
+            date: true,
+            start_time: true,
+            status: true,
+            product: { select: { name: true } },
+          },
+        }),
       ]);
 
     return {
@@ -122,6 +171,17 @@ export class CustomerCrmService {
         amount: opportunities._sum.amount?.toString() ?? '0',
       },
       rfm,
+      pending_balance: receivables._sum.balance?.toString() ?? '0',
+      next_booking: nextBooking
+        ? {
+            id: nextBooking.id,
+            booking_number: nextBooking.booking_number,
+            date: nextBooking.date.toISOString().slice(0, 10),
+            start_time: nextBooking.start_time,
+            status: nextBooking.status,
+            product_name: nextBooking.product?.name ?? null,
+          }
+        : null,
     };
   }
 
@@ -281,6 +341,7 @@ export class CustomerCrmService {
         customer_id: customerId,
         body: dto.body.trim(),
         is_pinned: dto.is_pinned ?? false,
+        kind: dto.kind ?? 'note',
         created_by_user_id: viewer.user_id,
       },
       include: { created_by: { select: PERSON_SELECT } },

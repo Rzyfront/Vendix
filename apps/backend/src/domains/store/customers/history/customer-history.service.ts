@@ -14,6 +14,13 @@ export const CRM_TIMELINE_TYPES = [
   'task',
   'note',
   'segment',
+  // QUI-1219 · `email`/`whatsapp` filter the inbox messages of that channel
+  // (the items stay `message`, with `channel`); `invoice` and `activity`
+  // (calls, meetings, visits logged as typed CRM notes) are their own items.
+  'email',
+  'whatsapp',
+  'invoice',
+  'activity',
 ] as const;
 export type CrmTimelineType = (typeof CRM_TIMELINE_TYPES)[number];
 
@@ -45,7 +52,27 @@ export interface CrmTimelineItem {
   previous_task?: { id: number; title: string } | null;
   /** QUI-1221 · Task due date, apart so the client formats it in the store time zone. */
   due_at?: Date | null;
+  /** QUI-1219 · Messages: their channel (`whatsapp`, `email`, `sms`, `internal_note`). */
+  channel?: string | null;
+  /** QUI-1219 · Activities: what was logged (`call`, `meeting`, `visit`, `other`). */
+  activity_kind?: string | null;
 }
+
+/** QUI-1219 · Kinds of a CRM note; anything but `note` is a logged activity. */
+export const CRM_NOTE_KINDS = ['note', 'call', 'meeting', 'visit', 'other'] as const;
+export type CrmNoteKind = (typeof CRM_NOTE_KINDS)[number];
+
+const ACTIVITY_TITLE: Record<string, string> = {
+  call: 'Llamada',
+  meeting: 'Reunión',
+  visit: 'Visita',
+  other: 'Actividad',
+};
+
+const INVOICE_TYPE_TITLE: Record<string, string> = {
+  credit_note: 'Nota crédito',
+  debit_note: 'Nota débito',
+};
 
 export interface CrmTimelineOptions {
   types?: CrmTimelineType[];
@@ -265,6 +292,12 @@ export class CustomerHistoryService {
         }
       : {};
     const none = Promise.resolve([] as CrmTimelineItem[]);
+    // QUI-1219: `message` reads every channel; otherwise `email`/`whatsapp`
+    // read only theirs.
+    const messageChannels = types.has('message')
+      ? null
+      : (['email', 'whatsapp'] as const).filter((channel) => types.has(channel));
+    const readMessages = messageChannels === null || messageChannels.length > 0;
 
     const sources: Promise<CrmTimelineItem[]>[] = [
       types.has('order')
@@ -390,11 +423,12 @@ export class CustomerHistoryService {
               })),
             )
         : none,
-      types.has('message')
+      readMessages
         ? this.prisma.crm_messages
             .findMany({
               where: {
                 ...createdBefore,
+                ...(messageChannels ? { channel: { in: [...messageChannels] } } : {}),
                 conversation: {
                   customer_id: customerId,
                   ...(ownOnly ? { assigned_user_id: me } : {}),
@@ -439,6 +473,7 @@ export class CustomerHistoryService {
                 ref: { kind: 'message' as const, id: row.conversation_id },
                 actor: row.sent_by,
                 origin: row.origin,
+                channel: row.channel,
               })),
             )
         : none,
@@ -530,7 +565,7 @@ export class CustomerHistoryService {
       types.has('note')
         ? this.prisma.crm_notes
             .findMany({
-              where: { customer_id: customerId, ...createdBefore },
+              where: { customer_id: customerId, kind: 'note', ...createdBefore },
               select: {
                 id: true,
                 body: true,
@@ -552,6 +587,74 @@ export class CustomerHistoryService {
                 currency: null,
                 ref: { kind: 'note' as const, id: row.id },
                 actor: row.created_by,
+              })),
+            )
+        : none,
+      // QUI-1219: calls, meetings and visits logged from the profile.
+      types.has('activity')
+        ? this.prisma.crm_notes
+            .findMany({
+              where: {
+                customer_id: customerId,
+                kind: { not: 'note' },
+                ...createdBefore,
+              },
+              select: {
+                id: true,
+                body: true,
+                kind: true,
+                created_at: true,
+                created_by: { select: TIMELINE_PERSON },
+              },
+              orderBy: { created_at: 'desc' },
+              take,
+            })
+            .then((rows) =>
+              rows.map((row) => ({
+                type: 'activity' as const,
+                at: row.created_at,
+                title: ACTIVITY_TITLE[row.kind] ?? 'Actividad',
+                summary: row.body,
+                status: null,
+                amount: null,
+                currency: null,
+                ref: { kind: 'activity' as const, id: row.id },
+                actor: row.created_by,
+                activity_kind: row.kind,
+              })),
+            )
+        : none,
+      // QUI-1219: invoices of the customer, at their issue date (always set).
+      types.has('invoice')
+        ? this.prisma.invoices
+            .findMany({
+              where: {
+                customer_id: customerId,
+                ...(options.before ? { issue_date: { lt: options.before } } : {}),
+              },
+              select: {
+                id: true,
+                invoice_number: true,
+                invoice_type: true,
+                status: true,
+                total_amount: true,
+                currency: true,
+                issue_date: true,
+              },
+              orderBy: { issue_date: 'desc' },
+              take,
+            })
+            .then((rows) =>
+              rows.map((row) => ({
+                type: 'invoice' as const,
+                at: row.issue_date,
+                title: `${INVOICE_TYPE_TITLE[row.invoice_type as string] ?? 'Factura'} ${row.invoice_number ?? '(borrador)'}`,
+                summary: null,
+                status: row.status,
+                amount: row.total_amount?.toString() ?? null,
+                currency: row.currency ?? null,
+                ref: { kind: 'invoice' as const, id: row.id },
+                actor: null,
               })),
             )
         : none,
