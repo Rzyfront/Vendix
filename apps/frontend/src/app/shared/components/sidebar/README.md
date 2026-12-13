@@ -60,7 +60,8 @@ interface MenuItem {
   children?: MenuItem[];
   badge?: string;
   action?: (item: MenuItem) => void;
-  accessAuditOnly?: boolean; // apps-f4: visible como antes; la compuerta solo registra
+  panelUiOptOut?: boolean; // QUI-1213: visible salvo que su key esté en false (usuario o techo)
+  ownerAlwaysVisible?: boolean; // QUI-1213: el dueño siempre lo ve (solo Configuración → General y Usuarios)
 }
 ```
 
@@ -70,5 +71,6 @@ interface MenuItem {
 - Los submenus usan comportamiento accordion exclusivo (solo uno abierto a la vez).
 - La navegacion de submenus auto-navega al primer hijo con ruta valida.
 - El slot `<ng-content select="[slot=footer]"></ng-content>` permite inyectar contenido en el footer.
-- `accessAuditOnly: true` (antes `alwaysVisible`) mantiene el item visible ignorando `panel_ui`; lleva su `panelUiKey` real y la compuerta de accesos (apps-f4) solo registra su veredicto hasta F5.
+- `panelUiOptOut: true` (antes `accessAuditOnly` / `alwaysVisible`): el item se ve salvo que su `panelUiKey` esté en `false` en el `panel_ui` del usuario (el dueño salta esta capa) o en el techo de tienda/organización. Los guards de URL aplican la misma regla (`closedByOptOutPanel`).
+- `ownerAlwaysVisible: true`: excepción explícita para que el dueño nunca pierda Configuración → General y Usuarios.
 - El scroll del body se bloquea cuando el drawer mobile esta abierto.
