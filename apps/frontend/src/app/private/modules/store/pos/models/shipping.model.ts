@@ -48,6 +48,8 @@ export interface PosShippingSaleData {
   shippingRateId?: number | null;
   /** Entrada digitada: bruto para tarifa inclusiva, base para tarifa aditiva. */
   manualShippingPrice?: number;
+  /** Motivo opcional del precio a mano (auditoría `shipping_price_overridden`). */
+  manualShippingReason?: string;
   manualCostOverride?: boolean;
 }
 

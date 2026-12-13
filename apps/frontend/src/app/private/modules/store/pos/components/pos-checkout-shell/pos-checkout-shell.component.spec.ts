@@ -186,6 +186,9 @@ class ShippingStub {
   readonly detailsInCliente = input(false);
   readonly embedded = input(false);
   readonly initialMethodId = input<number | null>(null);
+  /** Hotfix pos-direccion-cliente (P2). */
+  readonly canOverridePrice = input(false);
+  readonly manualShippingReason = signal('');
   readonly clientDeliveryDetails = viewChild<TemplateRef<unknown>>('clientDetails');
   // pos-envio-flujo — API que lee el paso «Pedido» unificado y el aviso de Cobro.
   readonly selectedShippingMethod = signal<{ id: number; name: string; type: string } | null>(
@@ -253,6 +256,11 @@ class ShippingStub {
   get detailsComplete(): boolean { return this.detailsCompleteSig(); }
   set detailsComplete(value: boolean) { this.detailsCompleteSig.set(value); }
   deliveryDetailsComplete(): boolean { return this.detailsCompleteSig(); }
+  /** Hotfix pos-direccion-cliente (H2/H4). */
+  missingDeliveryDetail(): 'shipping-method' | 'address' | null {
+    return this.detailsCompleteSig() ? null : 'address';
+  }
+  addressBelongsToOtherCustomer(): boolean { return false; }
   execute(_submit: unknown): void {}
 }
 
@@ -265,6 +273,9 @@ class ShippingQuoteNoticeStub {
   readonly flash = input(false);
   readonly fixAddressAllowed = input(true);
   readonly awaitingValue = input(false);
+  readonly manualAllowed = input(true);
+  readonly manualReason = input('');
+  readonly manualReasonChange = output<string>();
   readonly fixAddress = output<void>();
   readonly manualPrice = output<void>();
   readonly retry = output<void>();

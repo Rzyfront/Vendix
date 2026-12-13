@@ -526,6 +526,24 @@
   min-width: 0;
 }
 
+/* Motivo opcional del precio a mano (hotfix pos-direccion-cliente). */
+.manual-reason-input {
+  display: block;
+  width: 100%;
+  margin: 4px 0 8px;
+  padding: 8px 12px;
+  border: 1.5px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface-secondary);
+  color: var(--color-text-primary);
+  font-size: 14px;
+  outline: none;
+}
+
+.manual-reason-input:focus {
+  border-color: var(--color-primary);
+}
+
 .spinner-sm {
   width: 16px;
   height: 16px;

@@ -119,6 +119,29 @@ describe('PaymentsService — auditoría del precio de envío manual (POS)', () 
     });
   });
 
+  it('hotfix pos-direccion-cliente: el motivo opcional del precio a mano queda en la auditoría', async () => {
+    const client = tx();
+
+    await service.createOrUpdateOrderFromPos(client, dto({
+      manual_shipping_price: 7000, shipping_cost: 7000,
+      manual_shipping_reason: '  Cliente frecuente  ',
+    }), user);
+
+    expect(overrideCalls()[0][1].payload).toMatchObject({
+      manual_input: 7000, note: 'Cliente frecuente',
+    });
+  });
+
+  it('hotfix pos-direccion-cliente: sin motivo el evento no lleva `note`', async () => {
+    const client = tx();
+
+    await service.createOrUpdateOrderFromPos(client, dto({
+      manual_shipping_price: 7000, shipping_cost: 7000, manual_shipping_reason: '   ',
+    }), user);
+
+    expect(overrideCalls()[0][1].payload).not.toHaveProperty('note');
+  });
+
   it('tarifa personalizada sin tarifa (fuera de cobertura): calculated_available false y reason quote_unavailable', async () => {
     const client = tx();
 
