@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { Prisma } from '@prisma/client';
 import {
   PROBE_VARIANT_ENTITY,
@@ -75,6 +77,109 @@ describe('VARIANT_REFERENCING_TABLES · shape (H22)', () => {
       ]),
     );
     expect(fks.find((r) => r.table === 'recipes')?.on_delete).toBe('restrict');
+  });
+});
+
+// ─── Drift without a database (runs in every CI lane) ──────────────────────
+
+/** Table name of every model (`@@map` wins over the model name). */
+interface SchemaModel {
+  name: string;
+  table: string;
+  body: string;
+}
+
+function readSchemaModels(): SchemaModel[] {
+  const schema = readFileSync(
+    join(__dirname, '../../../../../prisma/schema.prisma'),
+    'utf8',
+  );
+  const models: SchemaModel[] = [];
+  for (const match of schema.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)) {
+    const [, name, body] = match;
+    const mapped = /^\s*@@map\("([^"]+)"\)/m.exec(body);
+    models.push({ name, table: mapped ? mapped[1] : name, body });
+  }
+  return models;
+}
+
+const PRISMA_ON_DELETE: Record<string, VariantReferenceOnDelete> = {
+  Cascade: 'cascade',
+  Restrict: 'restrict',
+  SetNull: 'set_null',
+  NoAction: 'no_action',
+};
+
+/** Integer `*variant_id` columns that do not point to `product_variants`. */
+const NOT_A_VARIANT_REFERENCE = new Set(['import_run_effects.variant_id']);
+
+describe('VARIANT_REFERENCING_TABLES · drift against schema.prisma (no database)', () => {
+  const models = readSchemaModels();
+
+  it('every relation to product_variants in schema.prisma is listed, with the same onDelete, and nothing else', () => {
+    const inSchema: string[] = [];
+    for (const model of models) {
+      for (const line of model.body.split('\n')) {
+        const field =
+          /^\s*\w+\s+product_variants\??\s+@relation\(([^)]*)\)/.exec(line);
+        if (!field) continue;
+        const column = /fields:\s*\[(\w+)\]/.exec(field[1]);
+        const onDelete = /onDelete:\s*(\w+)/.exec(field[1]);
+        // Prisma's default for an optional relation is SetNull.
+        const action = onDelete ? PRISMA_ON_DELETE[onDelete[1]] : 'set_null';
+        inSchema.push(`${model.table}.${column ? column[1] : '?'}:${action}`);
+      }
+    }
+    const listed = VARIANT_REFERENCING_TABLES.filter((r) => r.kind === 'fk')
+      .map((r) => `${variantReferenceKey(r)}:${r.on_delete}`)
+      .sort();
+    // A new relation that is not listed (or a listed one that is gone) fails here.
+    expect(inSchema.sort()).toEqual(listed);
+  });
+
+  it('the implicit many-to-many with supplier_products is the only many-to-many of product_variants and is listed', () => {
+    const variants = models.find((m) => m.name === 'product_variants');
+    const listTypes = new Set(
+      [...(variants?.body ?? '').matchAll(/^\s*\w+\s+(\w+)\[\]/gm)].map(
+        (m) => m[1],
+      ),
+    );
+    // Both sides are lists only in a many-to-many (its join table is implicit).
+    const manyToMany = models
+      .filter(
+        (m) =>
+          m.name !== 'product_variants' &&
+          listTypes.has(m.name) &&
+          /^\s*\w+\s+product_variants\[\]/m.test(m.body),
+      )
+      .map((m) => m.table);
+    expect(manyToMany).toEqual(['supplier_products']);
+    expect(
+      VARIANT_REFERENCING_TABLES.filter((r) => r.kind === 'implicit').map(
+        variantReferenceKey,
+      ),
+    ).toEqual(['_product_variantsTosupplier_products.A']);
+  });
+
+  it('every integer *variant_id column without a relation is listed as kind column', () => {
+    const relationColumns = new Set<string>();
+    const columns: string[] = [];
+    for (const model of models) {
+      for (const line of model.body.split('\n')) {
+        const rel = /@relation\([^)]*fields:\s*\[(\w+)\]/.exec(line);
+        if (rel) relationColumns.add(`${model.table}.${rel[1]}`);
+        const col = /^\s*(\w*variant_id)\s+Int\??(?:\s|$)/.exec(line);
+        if (col) columns.push(`${model.table}.${col[1]}`);
+      }
+    }
+    const relationLess = columns
+      .filter((c) => !relationColumns.has(c) && !NOT_A_VARIANT_REFERENCE.has(c))
+      .sort();
+    expect(relationLess).toEqual(
+      VARIANT_REFERENCING_TABLES.filter((r) => r.kind === 'column')
+        .map(variantReferenceKey)
+        .sort(),
+    );
   });
 });
 

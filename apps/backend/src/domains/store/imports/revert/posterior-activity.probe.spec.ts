@@ -404,6 +404,124 @@ describe('posterior-activity probe · pure rules', () => {
       ).toEqual({ 31: 'used_downstream' });
     });
 
+    it('already_reverted and not_found are reported but never propagate: a segment member or ZIP image gone outside does not block the customers or products the run created', () => {
+      const customers = [50, 51, 52].map((id) =>
+        baseItem({ id, entity: 'customers', entity_id: id * 10 }),
+      );
+      const member = baseItem({
+        id: 53,
+        entity: 'crm_segment_members',
+        entity_id: 530,
+      });
+      const createdProduct = baseItem({ id: 54, entity_id: 540 });
+      const image = baseItem({
+        id: 55,
+        entity: 'product_images_zip',
+        entity_id: 550,
+      });
+      const found = propagateRevertBlocks(
+        [...customers, member, createdProduct, image],
+        [
+          { item_id: 53, reason: 'already_reverted' },
+          { item_id: 55, reason: 'not_found' },
+        ],
+      );
+      expect(reasons(found)).toEqual({
+        53: 'already_reverted',
+        55: 'not_found',
+      });
+    });
+
+    it('a blocked item of the run keeps alive the variant it points to: an approved own PO with a line of a variant added to a foreign product → variant used_downstream, in both orders', () => {
+      const variantM = baseItem({
+        id: 60,
+        entity: PROBE_VARIANT_ENTITY as never,
+        entity_id: 600,
+        group_key: 'v',
+      });
+      const order = baseItem({
+        id: 61,
+        entity: 'purchase_orders',
+        entity_id: 610,
+        group_key: 'oc',
+      });
+      const otherVariant = baseItem({
+        id: 62,
+        entity: PROBE_VARIANT_ENTITY as never,
+        entity_id: 620,
+        group_key: 'v2',
+      });
+      const blockOrder: LaterActivity = {
+        item_id: 61,
+        reason: 'used_downstream',
+        ref: { ref_table: 'purchase_orders', ref_id: 610 },
+      };
+      const references = [
+        { item_id: 61, entity: PROBE_VARIANT_ENTITY, entity_id: 600 },
+      ];
+      const forward = propagateRevertBlocks(
+        [variantM, order, otherVariant],
+        [blockOrder],
+        [],
+        references,
+      );
+      const backward = propagateRevertBlocks(
+        [otherVariant, order, variantM],
+        [blockOrder],
+        [],
+        references,
+      );
+      expect(reasons(forward)).toEqual({
+        60: 'used_downstream',
+        61: 'used_downstream',
+      });
+      expect(forward.find((f) => f.item_id === 60)?.ref).toEqual({
+        ref_table: 'import_run_items',
+        ref_id: 61,
+      });
+      expect(backward).toEqual(forward);
+      // Same link through an effect variant_id.
+      expect(
+        reasons(
+          propagateRevertBlocks(
+            [variantM, order],
+            [blockOrder],
+            [effect({ item_id: 61, kind: 'inventory_movement', variant_id: 600 })],
+          ),
+        ),
+      ).toEqual({ 60: 'used_downstream', 61: 'used_downstream' });
+    });
+
+    it('a product created by the run falls with the variants of another sheet that point to it', () => {
+      const createdProduct = baseItem({
+        id: 70,
+        entity_id: 700,
+        group_key: 'productos:1',
+      });
+      const linked = baseItem({
+        id: 71,
+        entity: PROBE_VARIANT_ENTITY as never,
+        entity_id: 710,
+        group_key: 'variantes:1',
+      });
+      const unrelated = baseItem({
+        id: 72,
+        entity: PROBE_VARIANT_ENTITY as never,
+        entity_id: 720,
+        group_key: 'variantes:2',
+      });
+      expect(
+        reasons(
+          propagateRevertBlocks(
+            [createdProduct, linked, unrelated],
+            [{ item_id: 70, reason: 'changed_after_import' }],
+            [],
+            [{ item_id: 71, entity: 'products', entity_id: 700 }],
+          ),
+        ),
+      ).toEqual({ 70: 'changed_after_import', 71: 'used_downstream' });
+    });
+
     it('never blocks reverted items and keeps the first signal per item', () => {
       const reverted = { ...product, revert_status: 'reverted' as const };
       expect(
@@ -1837,6 +1955,7 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
         period_start: NOW,
         period_end: NOW,
         status: 'paid',
+        created_at: naiveUtc(new Date(NOW.getTime() + HOUR)),
       })) as number;
       await h.insert('payroll_items', {
         payroll_run_id: payroll,
@@ -1844,6 +1963,7 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
         accounting_entity_id: entity,
         base_salary: 1,
         worked_days: 30,
+        created_at: naiveUtc(new Date(NOW.getTime() + HOUR)),
       });
       probe = await ctx.probe();
       expect(await probe.provisioned([item])).toEqual([
@@ -2286,6 +2406,356 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
         stock_run: { ref_table: 'inventory_movements', ref_id: runStock },
       });
       expect(found.every((f) => f.reason === 'used_downstream')).toBe(true);
+    });
+  });
+
+  // ─── Review fixes (u3-01 review 2) ────────────────────────────────────────
+
+  it('«Dividir»: a part 2 partially_reverted that keeps a live stock load on the product of part 1 still blocks it (dependents and stock); once that load is compensated it does not', async () => {
+    await withTwoStores(async (h) => {
+      const split = '6f1e2d3c-4444-4222-8333-944455556666';
+      const part1 = await context(h, h.a, {
+        split_group_id: split,
+        split_part: 1,
+      });
+      const part2 = contextFor(
+        h,
+        await h.createRun(h.a, {
+          split_group_id: split,
+          split_part: 2,
+          status: 'partially_reverted',
+        }),
+        h.a,
+      );
+      const productId = await part1.product();
+      const item = await part1.item({
+        entity: 'products',
+        entity_id: productId,
+      });
+      const adjustment = await part1.item({
+        entity: 'inventory_adjustments',
+        entity_id: productId,
+        action: 'stock_set',
+        movement: 'initial_stock',
+        applied_at: new Date(NOW.getTime() - 2 * HOUR),
+      });
+      const adjustmentEffects = [
+        await part1.effect(adjustment, {
+          kind: 'inventory_adjustment',
+          ref_table: 'inventory_adjustments',
+          ref_id: 1,
+          product_id: productId,
+          location_id: h.a.location_id,
+          qty: '5',
+        }),
+      ];
+      // Part 2 loaded 10 units of P (its stock item is still alive) and
+      // created a customer that its partial undo did revert.
+      const stockItem = await part2.item({
+        entity: 'inventory_adjustments',
+        entity_id: productId,
+        action: 'stock_set',
+        movement: 'initial_stock',
+      });
+      await part2.item({
+        entity: 'customers',
+        entity_id: 1,
+        revert_status: 'reverted',
+      });
+      const load = (await h.insert('inventory_movements', {
+        organization_id: h.a.organization_id,
+        product_id: productId,
+        to_location_id: h.a.location_id,
+        quantity: 10,
+        movement_type: 'adjustment',
+        created_at: naiveUtc(new Date(NOW.getTime() - HOUR)),
+        source_module: importSourceModule(part2.run.public_id),
+      })) as number;
+      await part2.effect(stockItem, {
+        kind: 'inventory_adjustment',
+        ref_table: 'inventory_movements',
+        ref_id: load,
+        product_id: productId,
+        location_id: h.a.location_id,
+        qty: '10',
+      });
+
+      let probe = await part1.probe();
+      expect(probe.run.partial_sibling_run_ids).toEqual([part2.run.id]);
+      expect(
+        await probe.createdDependents([item], PRODUCT_DEPENDENTS),
+      ).toEqual([
+        {
+          item_id: item.id,
+          reason: 'used_downstream',
+          ref: { ref_table: 'inventory_movements', ref_id: load },
+        },
+      ]);
+      expect(
+        await probe.stockMovedAfter([adjustment], adjustmentEffects),
+      ).toEqual([
+        {
+          item_id: adjustment.id,
+          reason: 'stock_moved_after',
+          ref: { ref_table: 'inventory_movements', ref_id: load },
+          effect_kind: 'inventory_movement',
+        },
+      ]);
+
+      // A later undo of part 2 compensates that load: it stops counting.
+      const revert2 = await h.createRevert(part2.run, { status: 'completed' });
+      const compensation = (await h.insert('inventory_movements', {
+        organization_id: h.a.organization_id,
+        product_id: productId,
+        from_location_id: h.a.location_id,
+        quantity: 10,
+        movement_type: 'adjustment',
+        created_at: naiveUtc(new Date(NOW.getTime() - HOUR / 2)),
+        source_module: importRevertSourceModule(revert2),
+      })) as number;
+      await h.tx.$executeRaw(
+        Prisma.sql`UPDATE import_run_effects SET compensated_by_ref_id = ${compensation} WHERE item_id = ${stockItem.id} AND store_id = ${h.a.store_id}`,
+      );
+      probe = await part1.probe();
+      expect(
+        await probe.createdDependents([item], PRODUCT_DEPENDENTS),
+      ).toEqual([]);
+      expect(
+        await probe.stockMovedAfter([adjustment], adjustmentEffects),
+      ).toEqual([]);
+    });
+  });
+
+  it('a variant added to a foreign product with a line in an OWN purchase order that is blocked (approved) → used_downstream; pending own PO → free', async () => {
+    await withTwoStores(async (h) => {
+      const ctx = await context(h);
+      const foreignProduct = await ctx.product({ name: 'Camiseta existente' });
+      const variant = (await h.insert('product_variants', {
+        product_id: foreignProduct,
+        sku: 'M',
+      })) as number;
+      const variantItem = await ctx.item({
+        entity: PROBE_VARIANT_ENTITY,
+        entity_id: variant,
+        group_key: 'foreign',
+      });
+      const supplier = (await h.insert('suppliers', {
+        organization_id: h.a.organization_id,
+        name: 'P',
+        code: `P-${uid()}`,
+      })) as number;
+      const order = (await h.insert('purchase_orders', {
+        organization_id: h.a.organization_id,
+        supplier_id: supplier,
+        location_id: h.a.location_id,
+        order_number: `OC-${uid()}`,
+        status: 'draft',
+      })) as number;
+      const line = (await h.insert('purchase_order_items', {
+        purchase_order_id: order,
+        product_id: foreignProduct,
+        product_variant_id: variant,
+        quantity_ordered: 1,
+      })) as number;
+      const orderItem = await ctx.item({
+        entity: 'purchase_orders',
+        entity_id: order,
+        movement: 'purchase',
+      });
+      const target = [{ item_id: variantItem.id, variant_id: variant }];
+      expect(await (await ctx.probe()).variantReferences(target)).toEqual([]);
+
+      await h.tx.$executeRaw(
+        Prisma.sql`UPDATE import_run_items SET revert_status = 'blocked', revert_reason = 'used_downstream' WHERE id = ${orderItem.id} AND store_id = ${h.a.store_id}`,
+      );
+      expect(await (await ctx.probe()).variantReferences(target)).toEqual([
+        {
+          item_id: variantItem.id,
+          reason: 'used_downstream',
+          ref: { ref_table: 'purchase_order_items', ref_id: line },
+        },
+      ]);
+    });
+  });
+
+  it('C9 fails closed: a created item without after (or with an unreadable key) → changed_after_import', async () => {
+    await withTwoStores(async (h) => {
+      const ctx = await context(h);
+      const productId = await ctx.product();
+      const noAfter = await ctx.item({
+        entity: 'products',
+        entity_id: productId,
+        after_hash: 'x'.repeat(64),
+      });
+      const badKey = await ctx.item({
+        entity: 'products',
+        entity_id: await ctx.product(),
+        after: { 'name"; --': 'Camiseta' },
+        after_hash: 'y'.repeat(64),
+      });
+      expect(
+        reasons(
+          await (await ctx.probe()).changedAfterImport([noAfter, badKey], PRODUCTS),
+        ),
+      ).toEqual({
+        [noAfter.id]: 'changed_after_import',
+        [badKey.id]: 'changed_after_import',
+      });
+    });
+  });
+
+  it('provisioned: a payroll settled BEFORE applied_at does not block; one settled after does; a password reset used after → user_logged_in_after_import', async () => {
+    await withTwoStores(async (h) => {
+      const ctx = await context(h);
+      const entity = (await h.insert('accounting_entities', {
+        organization_id: h.a.organization_id,
+        name: 'E',
+        scope: 'STORE',
+      })) as number;
+      const user = (await h.insert('users', {
+        organization_id: h.a.organization_id,
+        username: `emp-${uid()}`,
+        first_name: 'E',
+        last_name: 'P',
+        password: 'x',
+      })) as number;
+      const employee = (await h.insert('employees', {
+        organization_id: h.a.organization_id,
+        user_id: user,
+        employee_code: `E-${uid()}`,
+        first_name: 'E',
+        last_name: 'P',
+        document_type: 'CC',
+        document_number: `${uid()}`,
+        hire_date: NOW,
+        base_salary: 1,
+      })) as number;
+      const item = await ctx.item({
+        entity: 'employees',
+        entity_id: employee,
+        action: 'provisioned',
+        movement: 'employee_provision',
+        receipt: {
+          employee_id: employee,
+          user_id: user,
+          user_created: true,
+          store_user_created: true,
+          role_ids_added: [],
+        },
+      });
+      const payroll = async (at: Date): Promise<number> => {
+        const id = (await h.insert('payroll_runs', {
+          organization_id: h.a.organization_id,
+          accounting_entity_id: entity,
+          payroll_number: `N-${uid()}`,
+          period_start: at,
+          period_end: at,
+          status: 'paid',
+          created_at: naiveUtc(at),
+          approved_at: naiveUtc(at),
+        })) as number;
+        await h.insert('payroll_items', {
+          payroll_run_id: id,
+          employee_id: employee,
+          accounting_entity_id: entity,
+          base_salary: 1,
+          worked_days: 30,
+          created_at: naiveUtc(at),
+        });
+        return id;
+      };
+      await payroll(new Date(NOW.getTime() - 24 * HOUR));
+      expect(await (await ctx.probe()).provisioned([item])).toEqual([]);
+
+      await h.insert('password_reset_tokens', {
+        user_id: user,
+        token: `t-${uid()}`,
+        expires_at: naiveUtc(new Date(NOW.getTime() + 24 * HOUR)),
+        used: true,
+        created_at: naiveUtc(new Date(NOW.getTime() + HOUR)),
+      });
+      expect(await (await ctx.probe()).provisioned([item])).toEqual([
+        {
+          item_id: item.id,
+          reason: 'user_logged_in_after_import',
+          ref: { ref_table: 'users', ref_id: user },
+        },
+      ]);
+
+      const after = await payroll(new Date(NOW.getTime() + HOUR));
+      expect(await (await ctx.probe()).provisioned([item])).toEqual([
+        {
+          item_id: item.id,
+          reason: 'payroll_settled',
+          ref: { ref_table: 'payroll_runs', ref_id: after },
+        },
+      ]);
+    });
+  });
+
+  it('posted entry without accounting_entity_id: a presented declaration of the organization → declaration_presented (fail closed)', async () => {
+    await withTwoStores(async (h) => {
+      const ctx = await context(h);
+      const entity = (await h.insert('accounting_entities', {
+        organization_id: h.a.organization_id,
+        name: 'Entidad',
+        scope: 'STORE',
+      })) as number;
+      const periodId = (await h.insert('fiscal_periods', {
+        organization_id: h.a.organization_id,
+        accounting_entity_id: entity,
+        name: 'P',
+        start_date: new Date('2026-12-01T00:00:00Z'),
+        end_date: new Date('2026-12-31T00:00:00Z'),
+        status: 'open',
+      })) as number;
+      const entry = (await h.insert('accounting_entries', {
+        organization_id: h.a.organization_id,
+        fiscal_period_id: periodId,
+        entry_number: `AE-${uid()}`,
+        entry_date: new Date('2026-12-10T00:00:00Z'),
+        status: 'posted',
+      })) as number;
+      const item = await ctx.item({
+        entity: 'opening_balances',
+        entity_id: entry,
+        action: 'posted',
+        movement: 'opening_balance',
+      });
+      const declaration = (await h.insert('tax_declaration_drafts', {
+        organization_id: h.a.organization_id,
+        accounting_entity_id: entity,
+        declaration_type: 'vat',
+        status: 'accepted',
+        period_year: 2026,
+        period_start: new Date('2026-11-01'),
+        period_end: new Date('2026-12-31'),
+      })) as number;
+      expect(await (await ctx.probe()).postedEntries([item])).toEqual([
+        {
+          item_id: item.id,
+          reason: 'declaration_presented',
+          ref: { ref_table: 'tax_declaration_drafts', ref_id: declaration },
+          effect_kind: 'accounting_entry',
+        },
+      ]);
+    });
+  });
+
+  it('items of another run or store are reported not_found by outOfRun, never free', async () => {
+    await withTwoStores(async (h) => {
+      const ctx = await context(h);
+      const other = contextFor(h, await h.createRun(h.a), h.a);
+      const productId = await ctx.product();
+      const own = await ctx.item({ entity: 'products', entity_id: productId });
+      const foreign = await other.item({
+        entity: 'products',
+        entity_id: productId,
+      });
+      const probe = await ctx.probe();
+      expect(probe.outOfRun([own, foreign])).toEqual([
+        { item_id: foreign.id, reason: 'not_found' },
+      ]);
     });
   });
 });

@@ -50,6 +50,14 @@ import {
  *   leave no import mark or another one, so whatever they wrote blocks: the
  *   probe is writer-agnostic by design.
  *
+ * - Items of another run or store are skipped by every method; merge
+ *   `outOfRun(items)` so they fail closed as `not_found`.
+ *
+ * Not here: the §9.3 row «Ajuste en tienda gobernada → approval_required»
+ * needs the public `adjustmentGateInput(…, db?)` of u3-05
+ * (`inventory-adjustments.service.ts`, still private); u3-05 composes it in
+ * its `laterActivity`.
+ *
  * Every SQL identifier interpolated with `Prisma.raw` comes from code
  * constants (handler specs, `VARIANT_REFERENCING_TABLES`) and is validated by
  * `ident`; values always go as bound parameters.
@@ -73,8 +81,22 @@ export interface PosteriorProbeRun {
    * deshacer la parte 2, se deshace»); third-party rows still block.
    */
   settled_sibling_run_ids: readonly number[];
-  /** Marks of the settled siblings and of their reverts (u0-03 builders). */
+  /**
+   * Marks that never count: the reverts of every settled sibling (they only
+   * compensate) and the load of a sibling fully `reverted` (nothing of it is
+   * alive, §9.5).
+   */
   settled_sibling_source_modules: readonly string[];
+  /**
+   * Siblings `partially_reverted`: «algo deshecho y algo vivo» (§9.5), so
+   * their load mark alone proves nothing. A stock movement with that mark
+   * stops counting only when the sibling has no live (not compensated) stock
+   * effect on the same product, variant and location; any other row with it
+   * still blocks.
+   */
+  partial_sibling_run_ids: readonly number[];
+  /** Load marks (`importSourceModule`) of the `partially_reverted` siblings. */
+  partial_sibling_source_modules: readonly string[];
 }
 
 /** Run statuses of a «Dividir» sibling whose undo already ran. */
@@ -115,7 +137,11 @@ export interface ProbeDependent {
   tenant: TenantColumn | 'none';
   /** Column with `source_module` marks: rows of the run or its reverts are skipped. */
   source_module_column?: string;
-  /** Rows that are items of the same run (any status): dragged, never blocking (§9.5). */
+  /**
+   * Rows that are items of the same run and not blocked: dragged or already
+   * reverted, never blocking (§9.5). A blocked item of the run stays alive,
+   * so its row counts.
+   */
   own_items?: { entity: string; column: string };
   /** Static SQL over alias `d` (code constant): the row only counts when it holds. */
   where?: string;
@@ -280,10 +306,10 @@ export async function loadPosteriorProbeRun(
   const siblings =
     run.split_group_id === null
       ? []
-      : await raw<{ id: number; public_id: string }>(
+      : await raw<{ id: number; public_id: string; status: string }>(
           tx,
           importScopedSql`
-            SELECT s."id", s."public_id"::text AS public_id
+            SELECT s."id", s."public_id"::text AS public_id, s."status"::text AS status
             FROM "import_runs" s
             WHERE s."split_group_id" = ${run.split_group_id}::uuid
               AND s."id" <> ${ref.run_id}
@@ -303,6 +329,7 @@ export async function loadPosteriorProbeRun(
               AND ${tenantSql(scope, 'v')}
             ORDER BY v."id"`,
         );
+  const partial = siblings.filter((s) => s.status === 'partially_reverted');
   return {
     run_id: run.id,
     public_id: run.public_id,
@@ -314,13 +341,15 @@ export async function loadPosteriorProbeRun(
       reverts.map((r) => r.public_id),
     ),
     settled_sibling_run_ids: siblings.map((s) => toId(s.id)),
-    settled_sibling_source_modules: siblings.flatMap((s) =>
-      importOwnSourceModules(
-        s.public_id,
-        siblingReverts
-          .filter((v) => toId(v.run_id) === toId(s.id))
-          .map((v) => v.public_id),
-      ),
+    settled_sibling_source_modules: [
+      ...siblings
+        .filter((s) => s.status === 'reverted')
+        .map((s) => importSourceModule(s.public_id)),
+      ...siblingReverts.map((v) => importRevertSourceModule(v.public_id)),
+    ],
+    partial_sibling_run_ids: partial.map((s) => toId(s.id)),
+    partial_sibling_source_modules: partial.map((s) =>
+      importSourceModule(s.public_id),
     ),
   };
 }
@@ -384,6 +413,15 @@ const costKey = (refTable: string, refId: number): string =>
 
 // ─── Group rule (§9.3 «Propagación de bloqueos») ────────────────────────────
 
+/**
+ * Direct signals that never propagate to parents: the item is already undone
+ * outside (§9.5) or its record no longer exists.
+ */
+const NON_PROPAGATING_REASONS: ReadonlySet<RevertBlockReason> = new Set([
+  'already_reverted',
+  'not_found',
+]);
+
 /** Parent → children of the group rule: the u0-03 graph plus product → variant. */
 const GROUP_DEPENDENCIES: Readonly<Record<string, readonly string[]>> = {
   ...IMPORT_REVERT_DEPENDENCIES,
@@ -446,10 +484,16 @@ export interface RevertItemReference {
  *   (§9.3: «un saldo inicial bloqueado por declaración deja las cuentas del
  *   PUC que creó el run en blocked/used_downstream»). Adapters that declare
  *   their references avoid that over-blocking.
+ * - the variant items it points to (effect `variant_id` or a reference),
+ *   whatever its entity: a variant has no state and deleting it cascades
+ *   over the rows of the blocked item (H22, §5.3.1).
  * A product CREATED by the run falls with its whole tree: its variants have
- * no state (H22), so when it is blocked every variant item of its group is
- * blocked too. Variants added to a foreign product stay independent: the
- * product → variant edge only links by `group_key`, effects or references.
+ * no state (H22), so when it is blocked every variant item of its group, or
+ * linked to it from another sheet, is blocked too. Variants added to a
+ * foreign product stay independent: the product → variant edge only links by
+ * `group_key`, effects or references.
+ * `already_reverted` and `not_found` are kept as direct signals but never
+ * propagate (nothing alive uses the parents).
  *
  * Pure and order independent: items are processed by id until a fixpoint, so
  * any input order gives the same result. Direct reasons are never replaced.
@@ -501,7 +545,10 @@ export function propagateRevertBlocks(
       }
     }
     for (const [entity, id] of linksByItem.get(item.id) ?? []) {
-      if (!ancestors.has(entity)) continue;
+      // A variant has no state and anything may reference it (H22): a
+      // blocked item that points to a variant of the run keeps it alive
+      // (deleting it would cascade over that item's rows, §5.3.1).
+      if (!ancestors.has(entity) && entity !== PROBE_VARIANT_ENTITY) continue;
       linked.add(entity);
       for (const parent of byEntity.get(`${entity}:${id}`) ?? []) {
         if (parent.id !== item.id) parents.add(parent.id);
@@ -522,15 +569,24 @@ export function propagateRevertBlocks(
     return [...parents].sort((a, b) => a - b);
   };
 
-  /** Stateless tree of a product created by the run: its variant items. */
+  /**
+   * Stateless tree of a product created by the run: its variant items, in
+   * its `group_key` or in another sheet when they point to it (effect
+   * `product_id` or a declared reference).
+   */
   const treeOf = (item: ImportRunItem): number[] =>
-    item.entity === 'products' && item.action === 'created' && item.group_key
+    item.entity === 'products' && item.action === 'created'
       ? live
           .filter(
             (o) =>
               o.id !== item.id &&
-              o.group_key === item.group_key &&
-              o.entity === PROBE_VARIANT_ENTITY,
+              o.entity === PROBE_VARIANT_ENTITY &&
+              ((item.group_key !== null && o.group_key === item.group_key) ||
+                (item.entity_id !== null &&
+                  (linksByItem.get(o.id) ?? []).some(
+                    ([entity, id]) =>
+                      entity === 'products' && id === item.entity_id,
+                  ))),
           )
           .map((o) => o.id)
       : [];
@@ -542,7 +598,13 @@ export function propagateRevertBlocks(
     }
   }
 
-  const queue = [...result.keys()].sort((a, b) => a - b);
+  // Signals that do not keep the record alive are reported but never
+  // propagate: `already_reverted` counts as undone (§9.5) and `not_found`
+  // has no record left that could use its parents.
+  const queue = [...result.values()]
+    .filter((signal) => !NON_PROPAGATING_REASONS.has(signal.reason))
+    .map((signal) => signal.item_id)
+    .sort((a, b) => a - b);
   while (queue.length > 0) {
     const blockedId = queue.shift() as number;
     const blocked = byId.get(blockedId) as ImportRunItem;
@@ -646,6 +708,35 @@ export class PosteriorActivityProbe {
     ];
   }
 
+  /**
+   * A row with `mark` counts as later activity: no mark, or a mark that is
+   * neither excluded nor the load of a `partially_reverted` sibling.
+   */
+  private markFilter(mark: Prisma.Sql): Prisma.Sql {
+    return Prisma.sql`(${mark} IS NULL OR (${mark} <> ALL(${this.excludedSourceModules}::text[])
+      AND ${mark} <> ALL(${[...this.run.partial_sibling_source_modules]}::text[])))`;
+  }
+
+  /**
+   * `markFilter` for `inventory_movements` (alias `m`): a load movement of a
+   * `partially_reverted` sibling still counts while that sibling keeps a live
+   * stock effect on the same product, variant and location (§9.5: its undo
+   * compensated only part of what it loaded).
+   */
+  private movementMarkFilter(alias: string): Prisma.Sql {
+    const mark = ident('source_module', alias);
+    return Prisma.sql`(${mark} IS NULL OR (${mark} <> ALL(${this.excludedSourceModules}::text[])
+      AND (${mark} <> ALL(${[...this.run.partial_sibling_source_modules]}::text[])
+        OR EXISTS (SELECT 1 FROM "import_run_effects" sf
+          WHERE sf."run_id" = ANY(${[...this.run.partial_sibling_run_ids]}::int[])
+            AND sf."store_id" = ${this.run.store_id}
+            AND sf."kind" = ANY(${STOCK_EFFECT_KINDS}::text[])
+            AND sf."compensated_by_ref_id" IS NULL
+            AND sf."product_id" = ${ident('product_id', alias)}
+            AND sf."variant_id" IS NOT DISTINCT FROM ${ident('product_variant_id', alias)}
+            AND sf."location_id" IN (${ident('from_location_id', alias)}, ${ident('to_location_id', alias)})))))`;
+  }
+
   private get storeScope(): ImportTenantScope {
     return { store_id: this.run.store_id };
   }
@@ -666,6 +757,21 @@ export class PosteriorActivityProbe {
         item.store_id === this.run.store_id &&
         PROBED_STATUSES.has(item.revert_status),
     );
+  }
+
+  /**
+   * Items of another run or store passed by mistake: every other method skips
+   * them, so the handler merges this to fail closed (`not_found`) instead of
+   * reporting them free.
+   */
+  outOfRun(items: readonly ImportRunItem[]): Found[] {
+    return items
+      .filter(
+        (item) =>
+          item.run_id !== this.run.run_id ||
+          item.store_id !== this.run.store_id,
+      )
+      .map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
   }
 
   /**
@@ -839,22 +945,27 @@ export class PosteriorActivityProbe {
     if (dependent.where)
       filters.push(Prisma.sql`(${Prisma.raw(dependent.where)})`);
     if (dependent.source_module_column) {
-      const mark = ident(dependent.source_module_column, 'd');
       filters.push(
-        Prisma.sql`(${mark} IS NULL OR ${mark} <> ALL(${this.excludedSourceModules}::text[]))`,
+        dependent.table === 'inventory_movements'
+          ? this.movementMarkFilter('d')
+          : this.markFilter(ident(dependent.source_module_column, 'd')),
       );
     }
     if (dependent.own_items) {
-      // Items of this run (any status) are dragged, never blocking. Items of
-      // a «Dividir» sibling already undone stop counting when their undo
-      // reverted them, or kept them only because their own stock was
-      // compensated to 0 (§5.3.1 «queda en 0 y bloqueada»).
+      // Items of this run that are not blocked are dragged by the undo or
+      // already reverted (§9.5), never blocking. A BLOCKED item of the run
+      // stays alive and is not undone, so its row is a use like any other
+      // (an approved purchase order of the run keeps the variant: deleting
+      // it would cascade over the order line). Items of a «Dividir» sibling
+      // already undone stop counting when their undo reverted them, or kept
+      // them only because their own stock was compensated to 0 (§5.3.1
+      // «queda en 0 y bloqueada»).
       filters.push(Prisma.sql`NOT EXISTS (
         SELECT 1 FROM "import_run_items" i
         WHERE i."store_id" = ${this.run.store_id}
           AND i."entity" = ${dependent.own_items.entity}
           AND i."entity_id" = ${ident(dependent.own_items.column, 'd')}
-          AND (i."run_id" = ${this.run.run_id}
+          AND ((i."run_id" = ${this.run.run_id} AND i."revert_status" <> 'blocked')
             OR (i."run_id" = ANY(${[...this.run.settled_sibling_run_ids]}::int[])
               AND (i."revert_status" = 'reverted'
                 OR (i."revert_status" = 'blocked'
@@ -980,8 +1091,12 @@ export class PosteriorActivityProbe {
     if (targets.length === 0) return [];
     const scopeIds = new Set(this.probed(items).map((item) => item.id));
     const found: Found[] = [];
-    const columnsOf = (item: ImportRunItem): string[] =>
+    const keysOf = (item: ImportRunItem): string[] =>
       Object.keys(item.after ?? item.before ?? {}).filter((c) => c !== 'id');
+    // Only keys that are valid identifiers reach the SQL (no throw inside the
+    // transaction); an item with any other key fails closed below.
+    const columnsOf = (item: ImportRunItem): string[] =>
+      keysOf(item).filter((c) => IDENTIFIER.test(c));
 
     const allColumns = [...new Set(targets.flatMap(columnsOf))];
     const current = await this.readRows(
@@ -993,14 +1108,19 @@ export class PosteriorActivityProbe {
 
     for (const item of targets) {
       const columns = columnsOf(item);
-      if (columns.length === 0) continue;
       const row = current.get(item.entity_id as number);
       if (!row) {
         found.push({ item_id: item.id, reason: 'not_found' });
         continue;
       }
-      if (!item.after_hash) {
-        // Purged (past `undo_until`) or never captured: nothing proves the record is ours.
+      if (
+        !item.after_hash ||
+        columns.length === 0 ||
+        columns.length !== keysOf(item).length
+      ) {
+        // Fail closed: without `after_hash`, without captured columns (a
+        // `created` with no `after`) or with a key that cannot be read,
+        // nothing proves the record is still what the run wrote (C9).
         found.push({ item_id: item.id, reason: 'changed_after_import' });
         continue;
       }
@@ -1077,6 +1197,9 @@ export class PosteriorActivityProbe {
    * §9.3 row «Ajuste initial_load con cost_price_change»: every cost column
    * touched by the run must hold its expected value. A mismatch blocks the
    * owner of the last live effect, or the product item when none is live.
+   * When that item is outside `items` no signal is returned here: the undo
+   * engine drags the dependents of the blamed item (§9.5) and probes it in
+   * its own scope (u3-13).
    */
   async costRule(
     items: readonly ImportRunItem[],
@@ -1137,7 +1260,10 @@ export class PosteriorActivityProbe {
    * synchronous paths (old importers, sales) carry another or no mark, so
    * they block. `inventory_movements.created_at` is a timestamp WITHOUT zone
    * written in UTC: it is compared with `applied_at AT TIME ZONE 'UTC'`, so
-   * the session `TimeZone` cannot move the boundary.
+   * the session `TimeZone` cannot move the boundary; a movement without
+   * `created_at` counts (fail closed). A load movement of a
+   * `partially_reverted` «Dividir» sibling counts while that sibling keeps a
+   * live stock effect there (`movementMarkFilter`).
    */
   async stockMovedAfter(
     items: readonly ImportRunItem[],
@@ -1154,8 +1280,8 @@ export class PosteriorActivityProbe {
             AND m."product_id" = t.product_id
             AND m."product_variant_id" IS NOT DISTINCT FROM t.variant_id
             AND (m."from_location_id" = t.location_id OR m."to_location_id" = t.location_id)
-            AND m."created_at" > (t.applied_at AT TIME ZONE 'UTC')
-            AND (m."source_module" IS NULL OR m."source_module" <> ALL(${this.excludedSourceModules}::text[]))
+            AND (m."created_at" IS NULL OR m."created_at" > (t.applied_at AT TIME ZONE 'UTC'))
+            AND ${this.movementMarkFilter('m')}
           ORDER BY m."created_at", m."id" LIMIT 1
         ) AS ref_id
         FROM unnest(
@@ -1426,7 +1552,9 @@ export class PosteriorActivityProbe {
    * `posted` items (`entity_id` = the entry): voided with its reversal →
    * `already_reverted`; a bank reconciliation match → `entry_reconciled`; a
    * declaration `submitted/accepted/paid` covering `entry_date` →
-   * `declaration_presented` (also in an open period); a closed or closing
+   * `declaration_presented` (also in an open period; an entry without
+ * `accounting_entity_id` matches any declaration of the organization, fail
+ * closed); a closed or closing
    * period of another year, or with no open period for today →
    * `period_closed` (same rules as `resolveVoidPlacement`, read only).
    */
@@ -1458,7 +1586,8 @@ export class PosteriorActivityProbe {
             WHERE m."accounting_entry_id" = e."id" ORDER BY m."id" LIMIT 1) AS match_id,
           (SELECT d."id" FROM "tax_declaration_drafts" d
             WHERE d."organization_id" = e."organization_id"
-              AND d."accounting_entity_id" = e."accounting_entity_id"
+              AND (d."accounting_entity_id" = e."accounting_entity_id"
+                OR e."accounting_entity_id" IS NULL)
               AND d."status"::text = ANY(${PRESENTED_DECLARATION_STATUSES}::text[])
               AND d."period_start" <= e."entry_date"
               AND d."period_end" >= date_trunc('day', e."entry_date")
@@ -1522,8 +1651,8 @@ export class PosteriorActivityProbe {
   // ── Employees (provisioned) ────────────────────────────────────────────────
 
   /**
-   * `provisioned` items: the employee in a settled payroll →
-   * `payroll_settled`; a user the run CREATED that logged in (or used a
+   * `provisioned` items: the employee in a payroll settled after
+   * `applied_at` → `payroll_settled`; a user the run CREATED that logged in (or used a
    * password reset, which `invite` counts as a first login) after
    * `applied_at` → `user_logged_in_after_import`.
    */
@@ -1536,19 +1665,29 @@ export class PosteriorActivityProbe {
       }))
       .filter(({ receipt }) => Number.isInteger(receipt.employee_id));
     if (targets.length === 0) return [];
-    const settled = await raw<{ employee_id: number; run_id: number }>(
+    // Only payrolls that took the employee after `applied_at` (item added or
+    // payroll approved later): one settled before the import does not make
+    // its provisioning impossible to undo.
+    const settled = await raw<{ item_id: string; run_id: number }>(
       this.tx,
       importScopedSql`
-        SELECT DISTINCT ON (pi."employee_id") pi."employee_id", pr."id" AS run_id
-        FROM "payroll_items" pi
+        SELECT DISTINCT ON (t.item_id) t.item_id::text AS item_id, pr."id" AS run_id
+        FROM unnest(
+          ${targets.map((t) => t.item.id)}::bigint[],
+          ${targets.map((t) => t.receipt.employee_id)}::int[],
+          ${targets.map((t) => new Date(t.item.applied_at).toISOString())}::timestamptz[]
+        ) AS t(item_id, employee_id, applied_at)
+        JOIN "payroll_items" pi ON pi."employee_id" = t.employee_id
         JOIN "payroll_runs" pr ON pr."id" = pi."payroll_run_id"
         WHERE ${tenantSql(this.orgScope, 'pr')}
-          AND pi."employee_id" = ANY(${targets.map((t) => t.receipt.employee_id)}::int[])
           AND pr."status"::text = ANY(${SETTLED_PAYROLL_STATUSES}::text[])
-        ORDER BY pi."employee_id", pr."id"`,
+          AND (pi."created_at" > (t.applied_at AT TIME ZONE 'UTC')
+            OR pr."approved_at" > (t.applied_at AT TIME ZONE 'UTC')
+            OR pr."created_at" > (t.applied_at AT TIME ZONE 'UTC'))
+        ORDER BY t.item_id, pr."id"`,
     );
     const settledBy = new Map(
-      settled.map((r) => [toId(r.employee_id), toId(r.run_id)]),
+      settled.map((r) => [Number(r.item_id), toId(r.run_id)]),
     );
     const created = targets.filter(
       (t) => t.receipt.user_created && t.receipt.user_id !== null,
@@ -1575,7 +1714,7 @@ export class PosteriorActivityProbe {
     const loggedIn = new Set(logins.map((r) => Number(r.item_id)));
     const found: Found[] = [];
     for (const { item, receipt } of targets) {
-      const run = settledBy.get(receipt.employee_id);
+      const run = settledBy.get(item.id);
       if (run !== undefined) {
         found.push({
           item_id: item.id,
