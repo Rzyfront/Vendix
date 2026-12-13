@@ -186,6 +186,7 @@ describe('AutoEntryService — retención sufrida en venta POS de contado (QUI-5
         store_id: 2,
         breakdown: [item],
         side,
+        self_only: item.role === 'self',
       });
 
     it('practiced: respeta el override del concepto (236515 honorarios)', async () => {

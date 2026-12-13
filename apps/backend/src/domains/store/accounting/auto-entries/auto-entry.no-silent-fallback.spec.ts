@@ -1,7 +1,7 @@
 import { matchesWhere } from '../../../../testing/prisma-where-matcher';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
-import { AutoEntryService } from './auto-entry.service';
+import { AutoEntryService, suspenseNoticeType } from './auto-entry.service';
 
 /**
  * r13 H11 — «Nunca hay fallback silencioso» (CONTRATO-CONTABLE §3).
@@ -147,7 +147,7 @@ describe('r13 H11 · sin fallback silencioso en impuestos y cobros', () => {
     expect(t.failures.recordSkip).toHaveBeenCalledWith(
       expect.objectContaining({
         cause: 'DETECTED_ACCOUNT_SUSPENSE',
-        source_type: 'invoice.validated.icui_payable.suspense',
+        source_type: suspenseNoticeType('payment.received', 'invoice.validated.icui_payable'),
         source_id: 77,
         detail: expect.stringContaining('ICUI'),
       }),

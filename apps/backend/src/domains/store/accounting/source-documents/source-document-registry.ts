@@ -169,6 +169,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'credit_note.accepted': doc('Nota crédito', 'invoice'),
   'support_document.accepted': doc('Documento soporte', 'invoice'),
   'withholding.applied': doc('Retención en factura', 'invoice'),
+  'invoice.self_withholding': doc('Autorretención de factura', 'invoice'),
   purchase_vat: doc('IVA de compra', 'invoice'),
   'lodging.folio_settlement': doc('Factura de hospedaje', 'invoice'),
   // Ventas y órdenes

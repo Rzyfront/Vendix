@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
 import { Prisma } from '@prisma/client';
@@ -6,7 +7,10 @@ import { AccountMappingService } from '../account-mappings/account-mapping.servi
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
-import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import {
+  WithholdingLine,
+  splitWithholdingByRole,
+} from '@common/interfaces/withholding-breakdown.interface';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import {
   MappingOrigin,
@@ -217,6 +221,23 @@ const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'saas_bad_debt',
   'saas_partner_payout',
 ]);
+
+/**
+ * r14 H14 — `source_type` of the suspense notice of one mapping key. It must
+ * carry the DOCUMENT type: the withholding keys are the same in an invoice, a
+ * payment and a purchase order, so «key + source_id» alone made invoice 12 and
+ * payment 12 overwrite each other's notice. A key that already belongs to the
+ * document (`invoice.validated.*` in `invoice.validated`) keeps the historic
+ * `<key>.suspense`. The column is `VarChar(50)`: a longer value keeps its head
+ * and ends in an 8-char hash of the full value, so two distinct pairs never
+ * collapse into the same truncated string.
+ */
+export function suspenseNoticeType(source_type: string, key: string): string {
+  const own = key === source_type || key.startsWith(`${source_type}.`);
+  const full = own ? `${key}.suspense` : `${source_type}:${key}.suspense`;
+  if (full.length <= 50) return full;
+  return `${full.slice(0, 41)}~${createHash('sha1').update(full).digest('hex').slice(0, 8)}`;
+}
 
 export interface AutoEntryEventData {
   /** Replanned under a per-account lock, including retry-queue replay. */
@@ -958,13 +979,21 @@ export class AutoEntryService {
      * under `<account_role>.fallback` / this id.
      */
     source_id: number;
-  }): Promise<(AutoEntryLine | null)[]> {
+    /**
+     * r14 H1 — which roles the call books. Default (`false`): the counterparty
+     * roles (`practiced` / `suffered`); `self` lines are IGNORED, an
+     * autorretención is never the debit of the sufrida nor the credit of the
+     * practicada. `true`: ONLY the `self` lines (the self-withholding entry).
+     */
+    self_only?: boolean;
+  }): Promise<AutoEntryLine[]> {
     const { organization_id, store_id, breakdown, side, source_id } = params;
     if (!breakdown || breakdown.length === 0) return [];
 
-    const out: (AutoEntryLine | null)[] = [];
+    const out: AutoEntryLine[] = [];
     let entity_id: number | null | undefined;
     for (const item of breakdown) {
+      if (params.self_only ? item.role !== 'self' : item.role === 'self') continue;
       const amount = Number(item.amount || 0);
       if (amount <= 0) continue;
 
@@ -1120,7 +1149,20 @@ export class AutoEntryService {
             line = { ...line, account_code: concept_code };
           }
         }
-        out.push(line);
+        // r14 H1: a withholding key with no account (e.g. a role/type pair the
+        // catalog does not carry) never yields a `null` line, which unbalanced
+        // the entry and left the document without it: it goes to the suspense
+        // account with a notice, like an uncatalogued tax (r13 H11).
+        out.push(
+          line ??
+            this.unresolvedLine(
+              item.account_role,
+              desc,
+              side === 'debit' ? amount : 0,
+              side === 'credit' ? amount : 0,
+              `la retención ${item.withholding_type.toUpperCase()} (${item.concept_code}) no tiene una cuenta definida en los mapeos`,
+            ),
+        );
         continue;
       }
 
@@ -1132,6 +1174,97 @@ export class AutoEntryService {
       });
     }
     return out;
+  }
+
+  /** Placeholder line for a key with no account: `postAutoEntry` sends it to the suspense account with a notice. */
+  private unresolvedLine(
+    key: string,
+    description: string,
+    debit_amount: number,
+    credit_amount: number,
+    reason_text: string,
+  ): AutoEntryLine {
+    return {
+      account_code: '',
+      description,
+      debit_amount,
+      credit_amount,
+      unresolved: { key, reason_text },
+    };
+  }
+
+  /**
+   * r14 H1 — own entry of the autorretención (`role: 'self'` lines):
+   *   DR `withholding.self.<type>_advance` (anticipo de impuesto, 1355xx)
+   *   CR `withholding.self.<type>_payable` (pasivo con la DIAN, 2365/2367/2368,
+   *      or the concept's own auxiliary)
+   * A key with no account goes to the suspense account with a notice. It never
+   * touches the receivable. Best-effort relative to the sale: `createAutoEntry`
+   * already records the failure for retry, and the sale entry is not lost.
+   */
+  private async postSelfWithholdingEntry(params: {
+    organization_id: number;
+    store_id?: number;
+    accounting_entity_id?: number;
+    source_type: string;
+    source_id: number;
+    description: string;
+    breakdown: WithholdingLine[];
+    user_id?: number;
+  }): Promise<void> {
+    const { organization_id, store_id, breakdown } = params;
+    const credits = await this.resolveWithholdingLines({
+      organization_id,
+      store_id,
+      breakdown,
+      side: 'credit',
+      source_id: params.source_id,
+      self_only: true,
+    });
+    const lines: AutoEntryLine[] = [];
+    for (const item of breakdown) {
+      const amount = Number(item.amount || 0);
+      if (item.role !== 'self' || amount <= 0) continue;
+      const key = `withholding.self.${item.withholding_type}_advance`;
+      const desc = `Anticipo autorretención ${item.withholding_type.toUpperCase()} (${item.concept_code})`;
+      lines.push(
+        (await this.resolveAccountLine(
+          organization_id,
+          key,
+          desc,
+          amount,
+          0,
+          store_id,
+        )) ??
+          this.unresolvedLine(
+            key,
+            desc,
+            amount,
+            0,
+            `la autorretención ${item.withholding_type.toUpperCase()} no tiene una cuenta de anticipo definida en los mapeos`,
+          ),
+      );
+    }
+    if (lines.length === 0) return;
+    try {
+      await this.createAutoEntry({
+        source_type: params.source_type,
+        source_id: params.source_id,
+        organization_id,
+        store_id,
+        accounting_entity_id: params.accounting_entity_id,
+        description: params.description,
+        lines: [...lines, ...credits],
+        user_id: params.user_id,
+      });
+    } catch (error) {
+      this.logger.error(
+        `${params.source_type} #${params.source_id}: el asiento de autorretención falló ` +
+          `(queda en la bandeja de contabilidad para reintento): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+      );
+    }
   }
 
   /**
@@ -1287,20 +1420,7 @@ export class AutoEntryService {
    * abrirla. Repetir la lectura dentro de la transacción sería una consulta por
    * variante contra el pool ya comprometido.
    *
-   * Conserva la firma de un solo código por compatibilidad; la lectura real la
-   * hace `validateProductAccountCodes`, que es la que se debe usar cuando hay
-   * más de un código en juego.
-   */
-  async validateProductAccountCode(
-    organization_id: number,
-    code?: string | null,
-  ): Promise<void> {
-    await this.validateProductAccountCodes(organization_id, [code]);
-  }
-
-  /**
-   * Versión POR LOTE de `validateProductAccountCode`, y la única que consulta la
-   * base: valida TODOS los códigos de un guardado (producto + sus variantes) con
+   * Valida TODOS los códigos de un guardado (producto + sus variantes) con
    * UNA sola query sobre `chart_of_accounts`.
    *
    * Existe por rendimiento, no por estética. Un producto con 50 variantes que
@@ -2440,7 +2560,10 @@ export class AutoEntryService {
       // r8 H11: several lines of one key in the same entry (one per product,
       // per tax rate…) share one notice row (same source_type/source_id):
       // their amounts are summed so the notice says the whole amount to move.
-      const notice_type = `${line.unresolved?.key ?? line.mapping?.key ?? source_type}.suspense`.slice(0, 50);
+      const notice_type = suspenseNoticeType(
+        source_type,
+        line.unresolved?.key ?? line.mapping?.key ?? source_type,
+      );
       const group = suspense_groups.get(notice_type) ?? {
         concept,
         reason_text,
@@ -2533,6 +2656,7 @@ export class AutoEntryService {
       'depreciation.period': 'auto_depreciation',
       'disposal.fixed_asset': 'auto_depreciation',
       'withholding.applied': 'auto_expense',
+      'invoice.self_withholding': 'auto_invoice',
       'withholding.late_absorbed': 'auto_expense',
       payroll_item: 'auto_payroll',
       'settlement.approved': 'auto_payroll',
@@ -3400,6 +3524,28 @@ export class AutoEntryService {
     /** `invoice_id` is a platform `fiscal_transmissions.id` (see AutoEntryEventData). */
     platform_transmission?: boolean;
   }) {
+    // r14 H1 — the autorretención (`self`) is NOT a withholding suffered: it
+    // never lowers the receivable nor is debited as 1355 in the sale entry. It
+    // is booked on its own (DR advance of tax / CR 2365xx), before the sale
+    // paths below so it is posted even when the sale was recognised elsewhere.
+    const { self: self_withholding, others: counterparty_withholding } =
+      splitWithholdingByRole(data.withholding_breakdown);
+    data = { ...data, withholding_breakdown: counterparty_withholding };
+    // Also for open-account invoices (`financial_account_id`): the
+    // autorretención depends on the issuer, not on how the sale is collected.
+    if (self_withholding.length > 0) {
+      await this.postSelfWithholdingEntry({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        accounting_entity_id: data.accounting_entity_id,
+        source_type: 'invoice.self_withholding',
+        source_id: data.invoice_id,
+        description: `Autorretención factura #${data.invoice_id}`,
+        breakdown: self_withholding,
+        user_id: data.user_id,
+      });
+    }
+
     if (data.financial_account_id) {
       return this.createAutoEntry({
         source_type: 'invoice.validated', source_id: data.invoice_id,
@@ -4404,6 +4550,11 @@ export class AutoEntryService {
     total: number;
     user_id?: number;
   }) {
+    // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
+    data = {
+      ...data,
+      withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
+    };
     const purchase_base = Math.max(
       0,
       Number(data.subtotal || 0) - Number(data.discount_amount || 0),
@@ -4600,10 +4751,39 @@ export class AutoEntryService {
    * Fallback idéntico al histórico cuando la etiqueta no se reconoce: sin dato
    * ⇒ Caja; con dato irreconocible ⇒ Bancos.
    */
-  private resolveCashBankKey(payment_method?: string): string {
+  private resolveCashBankKey(
+    payment_method?: string,
+    /**
+     * r14 H14 — document that is booking the payment. When the label is not
+     * recognised and the money goes to Bancos, a notice is left in the
+     * accounting tray (best-effort) so the fallback is never silent.
+     */
+    notice?: {
+      organization_id: number;
+      store_id?: number | null;
+      source_type: string;
+      source_id?: number | null;
+    },
+  ): string {
     const canonical = this.normalizePaymentMethodCode(payment_method);
     if (canonical) {
       return AutoEntryService.PAYMENT_METHOD_MAPPING_KEYS[canonical];
+    }
+    if (payment_method && notice) {
+      void Promise.resolve(
+        this.entry_failure_service.recordSkip({
+          organization_id: notice.organization_id,
+          store_id: notice.store_id ?? null,
+          source_type: `${notice.source_type}.payment_method`.slice(0, 50),
+          source_id: notice.source_id ?? null,
+          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+          detail:
+            `el medio de pago «${payment_method}» del documento ${notice.source_type} ` +
+            `#${notice.source_id ?? '?'} no es uno que el sistema reconozca; el dinero se ` +
+            `registró en Bancos (payment.received.bank). Revisa el medio de pago de la tienda ` +
+            `y, si corresponde, reclasifica el asiento.`,
+        }),
+      ).catch(() => undefined);
     }
     return payment_method
       ? 'payment.received.bank'
@@ -4746,7 +4926,12 @@ export class AutoEntryService {
     }
 
     // 3. Switch canónico medio de pago → mapping key.
-    const key = this.resolveCashBankKey(settlement.payment_method);
+    const key = this.resolveCashBankKey(settlement.payment_method, {
+      organization_id,
+      store_id,
+      source_type: 'invoice.validated',
+      source_id: params.source_id,
+    });
     const line = await this.resolveAccountLine(
       organization_id,
       key,
@@ -4819,6 +5004,11 @@ export class AutoEntryService {
      */
     customer?: { id: number; name?: string; tax_id?: string };
   }) {
+    // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
+    data = {
+      ...data,
+      withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
+    };
     if (data.financial_account_id) {
       return this.createAutoEntry({
         source_type: 'payment.received', source_id: data.payment_id,
@@ -4882,7 +5072,12 @@ export class AutoEntryService {
       : 'Pago recibido';
     const order_ref = data.order_number ? ` - Orden ${data.order_number}` : '';
 
-    const cash_bank_key = this.resolveCashBankKey(data.payment_method);
+    const cash_bank_key = this.resolveCashBankKey(data.payment_method, {
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      source_type: 'payment.received',
+      source_id: data.payment_id,
+    });
     let lines: (AutoEntryLine | null)[];
 
     if (has_invoice) {
@@ -5243,6 +5438,11 @@ export class AutoEntryService {
     /** Override opcional de la descripción del asiento. */
     description?: string;
   }) {
+    // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
+    data = {
+      ...data,
+      withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
+    };
     const sale_source_type = data.source_type ?? 'credit_sale.created';
     const customer_third_party: AutoEntryThirdParty | undefined = data.customer
       ? {
@@ -5487,7 +5687,11 @@ export class AutoEntryService {
       ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
       : undefined;
 
-    const cash_bank_key = this.resolveCashBankKey(data.payment_method);
+    const cash_bank_key = this.resolveCashBankKey(data.payment_method, {
+      organization_id: data.organization_id,
+      source_type: 'platform_invoice.payment_received',
+      source_id: data.evidence_id,
+    });
     const ref = data.reference ? ` (${data.reference})` : '';
     const label = `Cobro factura ${data.document_number}${ref}`;
 
@@ -6976,6 +7180,11 @@ export class AutoEntryService {
      */
     withholding_reversal?: WithholdingLine[];
   }, transaction?: Prisma.TransactionClient) {
+    // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
+    data = {
+      ...data,
+      withholding_reversal: splitWithholdingByRole(data.withholding_reversal).others,
+    };
     const from_return_order = data.source === 'return_order';
     const withholding_reversal_cents = (data.withholding_reversal ?? []).reduce(
       (sum, line) => sum + Math.max(0, Math.round(Number(line.amount || 0) * 100)),
@@ -7800,6 +8009,11 @@ export class AutoEntryService {
      */
     withholding_breakdown?: WithholdingLine[];
   }) {
+    // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
+    data = {
+      ...data,
+      withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
+    };
     const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
       ? {
           id: data.supplier.id,
@@ -8119,7 +8333,12 @@ export class AutoEntryService {
           })
         : this.resolveAccountLine(
             data.organization_id,
-            this.resolveCashBankKey(payment_method_name),
+            this.resolveCashBankKey(payment_method_name, {
+              organization_id: data.organization_id,
+              store_id: data.store_id,
+              source_type: 'installment_payment',
+              source_id: data.payment_id,
+            }),
             debit_description,
             data.amount,
             0,
@@ -9396,6 +9615,11 @@ export class AutoEntryService {
     withholding_breakdown?: WithholdingLine[];
     user_id?: number;
   }) {
+    // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
+    data = {
+      ...data,
+      withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
+    };
     const has_breakdown =
       !!data.withholding_breakdown && data.withholding_breakdown.length > 0;
     const breakdown_total = has_breakdown
@@ -10125,6 +10349,11 @@ export class AutoEntryService {
     /** R9 · DT-76 — retención tardía descontada del pago (CR 2365xx). */
     withholding_breakdown?: WithholdingLine[];
   }) {
+    // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
+    data = {
+      ...data,
+      withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
+    };
     const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
       ? {
           id: data.supplier.id,
@@ -10206,6 +10435,11 @@ export class AutoEntryService {
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
   }) {
+    // r14 H1: an autorretención (`self`) never moves this document's counterparty balance.
+    data = {
+      ...data,
+      withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
+    };
     const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
       ? {
           id: data.supplier.id,

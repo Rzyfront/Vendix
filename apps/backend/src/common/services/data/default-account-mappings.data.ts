@@ -662,6 +662,37 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '135517',
     description: 'ICA Retenido a Favor (ReteICA sufrida)',
   },
+  // r14 H1 — AUTORRETENCIÓN (role `self`): the store sells and withholds
+  // ITSELF. It never touches the customer's receivable: its own entry books
+  // DR advance of tax (1355xx, the `_advance` key) / CR liability with the DIAN
+  // (2365/2367/2368, the `_payable` key). The Vendix PUC has no dedicated
+  // «Autorretenciones» auxiliary (135518 / 236575), so the defaults use the
+  // existing auxiliary of each type; a concept account (`account_code`) or the
+  // merchant's own mapping refines it.
+  'withholding.self.retefuente_payable': {
+    code: '236570',
+    description: 'Autorretención en la Fuente por Pagar (Otras Retenciones)',
+  },
+  'withholding.self.reteiva_payable': {
+    code: '236705',
+    description: 'Autorretención de IVA por Pagar',
+  },
+  'withholding.self.reteica_payable': {
+    code: '236805',
+    description: 'Autorretención de ICA por Pagar',
+  },
+  'withholding.self.retefuente_advance': {
+    code: '135510',
+    description: 'Anticipo por Autorretención en la Fuente',
+  },
+  'withholding.self.reteiva_advance': {
+    code: '135515',
+    description: 'Anticipo por Autorretención de IVA',
+  },
+  'withholding.self.reteica_advance': {
+    code: '135517',
+    description: 'Anticipo por Autorretención de ICA',
+  },
   // Settlement (Liquidación por Terminación)
   // Settlement ACCRUAL (devengo) — al aprobar, la liquidación DRENA las
   // provisiones prestacionales 25xx acumuladas mes a mes por la causación de

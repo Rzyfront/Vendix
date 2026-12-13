@@ -246,6 +246,7 @@ export const MAPPING_EVENT_LABELS: Record<string, string> = {
   'withholding.applied': 'Retención aplicada',
   'withholding.late_absorbed': 'Retención tardía asumida',
   'withholding.practiced': 'Retención practicada',
+  'withholding.self': 'Autorretención',
   'withholding.suffered': 'Retención sufrida',
 };
 

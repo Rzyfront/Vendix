@@ -106,6 +106,7 @@ export const MAPPING_GROUP_DEFINITIONS: MappingGroupDefinition[] = [
       'withholding.applied.',
       'withholding.practiced.',
       'withholding.suffered.',
+      'withholding.self.',
       'withholding.late_absorbed.',
     ],
   },

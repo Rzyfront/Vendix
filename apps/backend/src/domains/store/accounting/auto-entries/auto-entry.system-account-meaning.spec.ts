@@ -1,7 +1,7 @@
 import { matchesWhere } from '../../../../testing/prisma-where-matcher';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
-import { AutoEntryService } from './auto-entry.service';
+import { AutoEntryService, suspenseNoticeType } from './auto-entry.service';
 import { getColombiaPucAccounts } from '../../../../common/services/data/colombia-puc.data';
 import { natureOfType } from '../../../../common/services/data/system-account-meanings.data';
 import { natureForAccount } from '../chart-of-accounts/dto/create-account.dto';
@@ -180,7 +180,7 @@ describe('Significado de las cuentas del sistema al contabilizar (S4, P1 = B)', 
     const notice = t.failures.recordSkip.mock.calls[0][0];
     expect(notice).toMatchObject({
       cause: 'DETECTED_ACCOUNT_SUSPENSE',
-      source_type: `${KEY}.suspense`,
+      source_type: suspenseNoticeType('payment.received', KEY),
       source_id: 55,
     });
     expect(notice.detail).toContain(`clave ${KEY}`);
