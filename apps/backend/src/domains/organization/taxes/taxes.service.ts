@@ -12,6 +12,10 @@ import {
   computeTaxStats,
   archiveFilter,
 } from '../../store/taxes/utils/tax-category-persistence.util';
+import {
+  assertSalesTaxType,
+  salesTaxTypeWhere,
+} from '../../store/taxes/utils/sales-tax-type.util';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -88,6 +92,8 @@ export class OrgTaxesService {
   }
 
   async create(dto: CreateTaxCategoryDto, _user: any) {
+    // A3/A5: withholdings are not sales taxes.
+    assertSalesTaxType(dto.tax_type);
     const target = await this.resolveTaxTarget(dto.store_id);
     const is_inclusive = dto.is_inclusive ?? false;
 
@@ -118,12 +124,18 @@ export class OrgTaxesService {
     const target = await this.resolveTaxTarget(query.store_id);
     const { page = 1, limit = 10, search, status } = query;
     const skip = (page - 1) * limit;
+    // A4: legacy withholding categories are kept but no longer listed.
     const where: any = target.store_id
-      ? { store_id: target.store_id, ...archiveFilter(status) }
+      ? {
+          store_id: target.store_id,
+          ...archiveFilter(status),
+          ...salesTaxTypeWhere(),
+        }
       : {
           organization_id: target.organization_id,
           store_id: null,
           ...archiveFilter(status),
+          ...salesTaxTypeWhere(),
         };
 
     if (search) {
@@ -150,8 +162,12 @@ export class OrgTaxesService {
   async getStats(store_id?: number) {
     const target = await this.resolveTaxTarget(store_id);
     const where = target.store_id
-      ? { store_id: target.store_id }
-      : { organization_id: target.organization_id, store_id: null };
+      ? { store_id: target.store_id, ...salesTaxTypeWhere() }
+      : {
+          organization_id: target.organization_id,
+          store_id: null,
+          ...salesTaxTypeWhere(),
+        };
     const categories = await this.prisma
       .withoutScope()
       .tax_categories.findMany({ where, include: { tax_rates: true } });
@@ -180,7 +196,8 @@ export class OrgTaxesService {
   }
 
   async update(id: number, dto: UpdateTaxCategoryDto, user: any) {
-    await this.findOne(id, user);
+    const current = await this.findOne(id, user);
+    assertSalesTaxType(dto.tax_type, current.tax_type);
 
     // Same mapping as the store service: tax_type and is_inclusive on the
     // category, percentage / is_inclusive on the rate (kept in sync).

@@ -26,6 +26,10 @@ import {
 } from './utils/tax-category-persistence.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
+  assertSalesTaxType,
+  salesTaxTypeWhere,
+} from './utils/sales-tax-type.util';
+import {
   FiscalScopeService,
   OrganizationFiscalScope,
 } from '@common/services/fiscal-scope.service';
@@ -275,6 +279,8 @@ export class TaxesService {
     if (context.fiscal_scope === 'ORGANIZATION') {
       throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
     }
+    // A3/A5: withholdings are not sales taxes (also guards Vex and the wizard).
+    assertSalesTaxType(createTaxCategoryDto.tax_type);
 
     // Idempotent upsert-by-(store_id, name). The fiscal wizard's "use Colombian
     // defaults" and manual creation can both target the same category name;
@@ -360,10 +366,12 @@ export class TaxesService {
             where: {
               organization_id: context.organization_id,
               store_id: null,
+              ...salesTaxTypeWhere(),
             },
             include: { tax_rates: true },
           })
         : await this.prisma.tax_categories.findMany({
+            where: salesTaxTypeWhere(),
             include: { tax_rates: true },
           });
     return computeTaxStats(categories);
@@ -373,7 +381,8 @@ export class TaxesService {
     const context = await this.getFiscalContext();
     const { page = 1, limit = 10, search, status } = query;
     const skip = (page - 1) * limit;
-    const where: any = { ...archiveFilter(status) };
+    // A4: legacy withholding categories are kept but no longer listed.
+    const where: any = { ...archiveFilter(status), AND: [salesTaxTypeWhere()] };
 
     if (search)
       where.OR = [{ name: { contains: search, mode: 'insensitive' } }];
@@ -453,7 +462,8 @@ export class TaxesService {
     if (context.fiscal_scope === 'ORGANIZATION') {
       throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
     }
-    await this.findOne(id, user);
+    const current = await this.findOne(id, user);
+    assertSalesTaxType(updateTaxCategoryDto.tax_type, current.tax_type);
 
     // `rate`, `is_compound` and `sort_order` are NOT columns of
     // `tax_categories`: they live on `tax_rates`. `is_inclusive` lives on both.
