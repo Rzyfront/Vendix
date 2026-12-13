@@ -58,7 +58,7 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
   function setup(
     scope: 'store' | 'organization' | 'platform' = 'store',
     tab: 'obligations' | 'declarations' | 'close' = 'obligations',
-    auth: { owner?: boolean; roles?: string[] } = { owner: true },
+    auth: { owner?: boolean; roles?: string[]; permissions?: string[] } = { owner: true },
   ) {
     service = jasmine.createSpyObj<FiscalOperationsService>('FiscalOperationsService', [
       'getOverview',
@@ -96,6 +96,8 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
             isOwner: () => !!auth.owner,
             hasAnyRole: (roles: string[]) => (auth.roles ?? []).some((r) => roles.includes(r)),
             userRoles: () => auth.roles ?? [],
+            hasAnyPermission: (perms: string[]) =>
+              (auth.permissions ?? []).some((p) => perms.includes(p)),
           },
         },
         {
@@ -752,5 +754,43 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     expect(
       component.exogenousQueryParams({ period_year: 2026 } as never),
     ).toEqual({ year: 2026, store_id: 7 });
+  });
+
+  // --- H5 · el enlace a Retenciones y declaraciones revisa el permiso ---------
+
+  const exoObligation = {
+    id: 9,
+    type: 'exogenous_report',
+    status: 'pending',
+    period_year: 2026,
+    period_month: null,
+    due_date: null,
+  };
+
+  function openExogenousFocus(permissions: string[]): HTMLElement {
+    service.listObligations.and.returnValue(
+      of({ success: true, data: [exoObligation], meta: { total: 1 } }) as never,
+    );
+    setup('store', 'obligations', { roles: ['fiscal_supervisor'], permissions });
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it('H5: sin exogenous:read no se ofrece el enlace y se dice quién lo revisa', () => {
+    openExogenousFocus([]);
+    expect(fixture.componentInstance.canOpenExogenous()).toBeFalse();
+    expect(fixture.componentInstance.fixOwnerText(fixture.componentInstance.exogenousRoute)).toContain('Lo revisa quien gestiona');
+  });
+
+  it('H5: con exogenous:read el enlace se ofrece', () => {
+    openExogenousFocus(['organization:exogenous:read']);
+    expect(fixture.componentInstance.canOpenExogenous()).toBeTrue();
+  });
+
+  it('H5/H21: la acción de la tabla usa un icono interno', () => {
+    setup('store', 'obligations');
+    const action = fixture.componentInstance.obligationActions.find(
+      (a) => a.label === 'Ir a Retenciones y declaraciones',
+    );
+    expect(action?.icon).toBe('arrow-right');
   });
 });

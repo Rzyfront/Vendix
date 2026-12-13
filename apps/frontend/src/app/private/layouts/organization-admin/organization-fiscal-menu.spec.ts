@@ -422,9 +422,11 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
     // ORGANIZATION nunca pide el estado por tienda.
     httpMock.expectNone((req) => req.url.endsWith('/organization/settings/fiscal-status'));
     for (const state of STATES) {
-      // STORE, mientras no llega el estado de las tiendas: se muestra (sin parpadeo).
+      // STORE, mientras no llega el estado de las tiendas: no se pinta (H6: no aparece y desaparece).
       setOrg('STORE', state.block());
-      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).withContext(`STORE · ${state.name}`).toEqual(F6_LABELS);
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN))
+        .withContext(`STORE · ${state.name}`)
+        .toEqual(F6_LABELS.filter((label) => label !== 'Asistente fiscal'));
     }
   });
 
@@ -447,7 +449,8 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
 
     it('todas las tiendas con la configuración completa → sale del menú', async () => {
       setOrg('STORE', COMPLETE());
-      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).toContain('Asistente fiscal');
+      // H6: while the statuses are unknown the entry is not painted (no appear-then-vanish).
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).not.toContain('Asistente fiscal');
       statusRequest().flush(storeStatuses(COMPLETE(), fiscalStatus({ invoicing: 'ACTIVE' })));
       expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).toEqual(F6_LABELS.filter((label) => label !== 'Asistente fiscal'));
     });
@@ -482,10 +485,10 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
         emissions.push((items.find((item) => item.label === 'Fiscal')?.children ?? []).map((item) => item.label)),
       );
       TestBed.tick();
-      expect(emissions.at(-1)).toContain('Asistente fiscal');
-      statusRequest().flush(storeStatuses(COMPLETE()));
-      TestBed.tick();
       expect(emissions.at(-1)).not.toContain('Asistente fiscal');
+      statusRequest().flush(storeStatuses(COMPLETE(), fiscalStatus({ invoicing: 'ACTIVE', accounting: 'WIP' })));
+      TestBed.tick();
+      expect(emissions.at(-1)).toContain('Asistente fiscal');
       sub.unsubscribe();
     });
 

@@ -211,12 +211,19 @@ function nitDigits(value: unknown): string {
                 }
                 <span class="text-xs text-text-secondary">El NIT, el DV y el tipo se toman de la Identidad fiscal y no se editan aquí.</span>
               </div>
-              <a
-                routerLink="/admin/fiscal/identity"
-                class="inline-flex min-h-11 items-center text-sm font-medium text-primary underline"
-                data-testid="org-dian-identity-link"
-                >Editar en Identidad fiscal</a
-              >
+              @if (identityEditableHere()) {
+                <a
+                  routerLink="/admin/fiscal/identity"
+                  class="inline-flex min-h-11 items-center text-sm font-medium text-primary underline"
+                  data-testid="org-dian-identity-link"
+                  >Editar en Identidad fiscal</a
+                >
+              } @else {
+                <!-- H18: the organization panel edits the organization identity, never a store's. -->
+                <span class="text-xs text-text-secondary" data-testid="org-dian-identity-store-note">
+                  Este NIT es el de la tienda elegida. Se edita desde la Identidad fiscal de esa tienda.
+                </span>
+              }
             </section>
             @if (mismatchedRows().length) {
               <p
@@ -466,6 +473,14 @@ export class OrgDianConfigComponent {
     } finally { this.switchingReceptionStore.set(false); }
   }
   readonly requiresStoreSelector = computed(() => this.auth.fiscalScope() === 'STORE');
+  /**
+   * H18: the organization «Identidad fiscal» screen reads and saves the
+   * organization's data only, so with a store chosen (STORE scope) the shown
+   * NIT is the store's and the link would open a different identity.
+   */
+  readonly identityEditableHere = computed(
+    () => !(this.requiresStoreSelector() && this.selectedStoreId()),
+  );
   /** W-12/F-13: under STORE with no store chosen the screen asks for one. */
   readonly needsStore = computed(() => this.requiresStoreSelector() && !this.selectedStoreId());
   readonly emptyTitle = computed(() =>

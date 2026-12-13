@@ -5,6 +5,7 @@ import {
   REOPEN_REASON_MIN_LENGTH,
   ReopenPeriodModalComponent,
   YEAR_LOCKED_TEXT,
+  yearLockedNotice,
 } from './reopen-period-modal.component';
 import { FiscalPeriod } from '../../interfaces/accounting.interface';
 
@@ -102,5 +103,34 @@ describe('ReopenPeriodModalComponent', () => {
 
   it('H12: the closed-year text is a single literal shared with Operación fiscal', () => {
     expect(YEAR_LOCKED_TEXT).toBe('Año cerrado: no se puede reabrir (C. Comercio art. 57)');
+  });
+
+  it('H20: el contador no sale en rojo antes de escribir, y sí con un motivo corto', async () => {
+    const fixture = create();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const counter = () =>
+      document.querySelector('[data-testid="reopen-counter"]') as HTMLElement;
+    expect(counter().classList.contains('text-error')).toBeFalse();
+    expect(document.querySelector('[data-testid="reopen-reason"]')!.getAttribute('aria-describedby')).toBe(counter().id);
+
+    await typeReason(fixture, 'Corto');
+    fixture.detectChanges();
+    expect(counter().classList.contains('text-error')).toBeTrue();
+  });
+
+  it('H20: el error se anuncia con role="alert"', async () => {
+    const fixture = create();
+    fixture.componentRef.setInput('errorMessage', 'El año 2026 está cerrado');
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const error = document.querySelector('[data-testid="reopen-error"]')!;
+    expect(error.getAttribute('role')).toBe('alert');
+    expect(error.getAttribute('aria-live')).toBe('assertive');
+  });
+
+  it('H21: el aviso de año cerrado no repite los dos puntos', () => {
+    expect(yearLockedNotice([2026])).toBe('Año 2026 cerrado: no se puede reabrir (C. Comercio art. 57)');
+    expect(yearLockedNotice([2025, 2026])).toBe('Años 2025, 2026 cerrados: no se puede reabrir (C. Comercio art. 57)');
   });
 });

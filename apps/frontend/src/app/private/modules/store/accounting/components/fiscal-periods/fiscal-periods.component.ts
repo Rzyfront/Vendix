@@ -11,6 +11,7 @@ import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
 
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 
@@ -30,6 +31,7 @@ import { CloseYearGuideModalComponent } from './close-year-guide-modal.component
 import {
   ReopenPeriodModalComponent,
   YEAR_LOCKED_TEXT,
+  yearLockedNotice,
   canReopenFiscalPeriods,
   lockedYearsOf,
 } from './reopen-period-modal.component';
@@ -133,13 +135,15 @@ interface PeriodStats {
               Meses contables ({{ periods().length }})
             </h2>
             <div class="flex items-center gap-2 w-full md:w-auto">
-              <a
-                routerLink="/admin/fiscal/close"
-                class="text-sm text-primary underline"
-                data-testid="close-checklist-link"
-              >
-                Ver qué falta para cerrar en Operación fiscal
-              </a>
+              @if (canOpenCloseChecklist()) {
+                <a
+                  routerLink="/admin/fiscal/close"
+                  class="text-sm text-primary underline"
+                  data-testid="close-checklist-link"
+                >
+                  Ver qué falta para cerrar en Operación fiscal
+                </a>
+              }
               <app-button variant="outline" size="sm" (clicked)="is_guide_open.set(true)">
                 Cómo cerrar el año 2026
               </app-button>
@@ -161,7 +165,7 @@ interface PeriodStats {
               icon="lock"
               data-testid="year-locked-notice"
             >
-              {{ yearLockedText }}: {{ locked_years().join(', ') }}
+              {{ yearLockedNotice(locked_years()) }}
             </app-alert-banner>
           }
           <app-responsive-data-view
@@ -272,6 +276,11 @@ export class FiscalPeriodsComponent {
 
   /** C1 (H12) — un año cerrado es irreversible (C. Comercio art. 57). */
   readonly yearLockedText = YEAR_LOCKED_TEXT;
+  readonly yearLockedNotice = yearLockedNotice;
+  private menuFilter = inject(MenuFilterService);
+  /** H17: same panel/permission layers the URL guard applies. */
+  readonly canOpenCloseChecklist = (): boolean =>
+    this.menuFilter.canOpenFiscalRoute('/admin/fiscal/close', 'store');
   private readonly yearLockedTpl = viewChild<TemplateRef<unknown>>('yearLockedTpl');
 
   /** Años cerrados presentes en el listado (para el aviso del art. 57). */

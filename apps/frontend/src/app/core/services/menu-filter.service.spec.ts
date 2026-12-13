@@ -325,8 +325,53 @@ describe('MenuFilterService · C6 (H8): configuración fiscal completa en el pan
 
   afterEach(() => httpMock.verify());
 
-  it('STORE: diagnose lo oculta solo cuando TODAS las tiendas tienen la configuración completa', () => {
+  it('STORE: mientras llegan los estados no se pinta (no aparece y desaparece)', () => {
+    expect(service.diagnose(wizard).visible).toBe(false);
+    httpMock.expectOne(isStatusUrl).flush({
+      data: {
+        fiscal_scope: 'STORE',
+        store_statuses: [
+          { store_id: 1, store_name: 'A', fiscal_status: block('ACTIVE', 'WIP', 'INACTIVE') },
+        ],
+      },
+    });
     expect(service.diagnose(wizard).visible).toBe(true);
+  });
+
+  it('STORE: si la lectura falla, el asistente se muestra (conservador)', () => {
+    expect(service.diagnose(wizard).visible).toBe(false);
+    httpMock.expectOne(isStatusUrl).flush('fail', { status: 403, statusText: 'Forbidden' });
+    expect(service.diagnose(wizard).visible).toBe(true);
+  });
+
+  it('STORE: tras parchear el estado fiscal se vuelven a leer los estados de las tiendas', () => {
+    service.diagnose(wizard);
+    httpMock.expectOne(isStatusUrl).flush({
+      data: {
+        fiscal_scope: 'STORE',
+        store_statuses: [
+          { store_id: 1, store_name: 'A', fiscal_status: block('ACTIVE', 'WIP', 'INACTIVE') },
+        ],
+      },
+    });
+    expect(service.diagnose(wizard).visible).toBe(true);
+    TestBed.tick();
+    fiscalStatus.set(block('ACTIVE', 'LOCKED', 'INACTIVE'));
+    TestBed.tick();
+    service.diagnose(wizard);
+    httpMock.expectOne(isStatusUrl).flush({
+      data: {
+        fiscal_scope: 'STORE',
+        store_statuses: [
+          { store_id: 1, store_name: 'A', fiscal_status: block('ACTIVE', 'LOCKED', 'INACTIVE') },
+        ],
+      },
+    });
+    expect(service.diagnose(wizard).visible).toBe(false);
+  });
+
+  it('STORE: diagnose lo oculta solo cuando TODAS las tiendas tienen la configuración completa', () => {
+    service.diagnose(wizard);
     httpMock.expectOne(isStatusUrl).flush({
       data: {
         fiscal_scope: 'STORE',

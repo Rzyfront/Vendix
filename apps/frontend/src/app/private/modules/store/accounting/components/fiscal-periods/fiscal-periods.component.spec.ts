@@ -9,6 +9,7 @@ import { of, throwError } from 'rxjs';
 import { FiscalPeriodsComponent } from './fiscal-periods.component';
 import { YEAR_LOCKED_TEXT, lockedYearsOf } from './reopen-period-modal.component';
 import { AccountingService } from '../../services/accounting.service';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { selectFiscalPeriodsLoading } from '../../state/selectors/accounting.selectors';
 
@@ -16,6 +17,7 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
   const dispatch = jasmine.createSpy('dispatch');
   const reopen = jasmine.createSpy('reopenFiscalPeriod');
   let owner = true;
+  let canOpenClose = true;
   let roles: string[] = [];
   let periods: any[] = [];
 
@@ -35,6 +37,7 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
           },
         },
         { provide: AccountingService, useValue: { reopenFiscalPeriod: reopen } },
+        { provide: MenuFilterService, useValue: { canOpenFiscalRoute: () => canOpenClose } },
         {
           provide: AuthFacade,
           useValue: { isOwner: () => owner, userRoles: () => roles },
@@ -50,6 +53,7 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
     dispatch.calls.reset();
     reopen.calls.reset();
     owner = true;
+    canOpenClose = true;
     roles = [];
     periods = [];
   });
@@ -111,6 +115,15 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
     expect(link.getAttribute('href')).toBe('/admin/fiscal/close');
   });
 
+  it('H17: sin acceso a Cierre no se ofrece «Ver qué falta para cerrar»', () => {
+    canOpenClose = false;
+    const fixture = create();
+    fixture.detectChanges();
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('[data-testid="close-checklist-link"]'),
+    ).toBeNull();
+  });
+
   it('el aviso del año cerrado usa el texto del art. 57 y lista los años', () => {
     expect(YEAR_LOCKED_TEXT).toBe('Año cerrado: no se puede reabrir (C. Comercio art. 57)');
     expect(
@@ -140,7 +153,7 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
     fixture.detectChanges();
     root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('[data-testid="year-locked-notice"]')!.textContent!.trim()).toBe(
-      'Año cerrado: no se puede reabrir (C. Comercio art. 57): 2025',
+      'Año 2025 cerrado: no se puede reabrir (C. Comercio art. 57)',
     );
     expect(fixture.componentInstance.columns().find((col) => col.key === 'year_locked')!.template).toBeDefined();
   });

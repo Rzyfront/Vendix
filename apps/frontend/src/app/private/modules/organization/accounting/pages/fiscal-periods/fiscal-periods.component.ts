@@ -27,11 +27,13 @@ import {
   TableAction,
   TableColumn,
 } from '../../../../../../shared/components/index';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 // C1 (Parte C): one «Reabrir mes» modal and one owner/admin rule for both panels.
 import {
   ReopenPeriodModalComponent,
   YEAR_LOCKED_TEXT,
+  yearLockedNotice,
   canReopenFiscalPeriods,
   lockedYearsOf,
 } from '../../../../store/accounting/components/fiscal-periods/reopen-period-modal.component';
@@ -88,7 +90,7 @@ import {
           [loading]="loading()"
         />
         <app-stats
-          title="Asientos"
+          title="Movimientos contables"
           [value]="entryCount()"
           smallText="Registros asociados"
           iconName="file-text"
@@ -116,13 +118,15 @@ import {
               <p class="hidden text-sm text-text-secondary md:block">
                 Meses contables del alcance fiscal seleccionado.
               </p>
-              <a
-                routerLink="/admin/fiscal/close"
-                class="text-sm text-primary underline"
-                data-testid="close-checklist-link"
-              >
-                Ver qué falta para cerrar en Operación fiscal
-              </a>
+              @if (canOpenCloseChecklist()) {
+                <a
+                  routerLink="/admin/fiscal/close"
+                  class="text-sm text-primary underline"
+                  data-testid="close-checklist-link"
+                >
+                  Ver qué falta para cerrar en Operación fiscal
+                </a>
+              }
             </div>
 
             <div class="flex w-full items-center gap-2 md:w-auto">
@@ -156,7 +160,7 @@ import {
               icon="lock"
               data-testid="year-locked-notice"
             >
-              {{ yearLockedText }}: {{ lockedYears().join(', ') }}
+              {{ yearLockedNotice(lockedYears()) }}
             </app-alert-banner>
           }
           <app-responsive-data-view
@@ -216,6 +220,11 @@ export class OrgFiscalPeriodsComponent {
 
   // C1 (Parte C) — «Reabrir» (owner/admin, motivo >= 20) and the closed year.
   readonly yearLockedText = YEAR_LOCKED_TEXT;
+  readonly yearLockedNotice = yearLockedNotice;
+  private readonly menuFilter = inject(MenuFilterService);
+  /** H17: same panel/permission layers the URL guard applies. */
+  readonly canOpenCloseChecklist = (): boolean =>
+    this.menuFilter.canOpenFiscalRoute('/admin/fiscal/close', 'organization');
   readonly reopenOpen = signal(false);
   readonly reopeningPeriod = signal<FiscalPeriodRow | null>(null);
   readonly reopenLoading = signal(false);
@@ -286,7 +295,7 @@ export class OrgFiscalPeriodsComponent {
     },
     {
       key: '_count.accounting_entries',
-      label: 'Asientos',
+      label: 'Movimientos contables',
       align: 'right',
       priority: 3,
       transform: (value) => String(value || 0),
@@ -343,7 +352,7 @@ export class OrgFiscalPeriodsComponent {
       },
       { key: 'start_date', label: 'Inicio', icon: 'calendar', transform: (value) => this.formatDate(value) },
       { key: 'end_date', label: 'Fin', icon: 'calendar', transform: (value) => this.formatDate(value) },
-      { key: '_count.accounting_entries', label: 'Asientos', icon: 'file-text', transform: (value) => String(value || 0) },
+      { key: '_count.accounting_entries', label: 'Movimientos contables', icon: 'file-text', transform: (value) => String(value || 0) },
     ],
   };
 

@@ -11,16 +11,22 @@ import type { FiscalStatusBlock, FiscalStatusReadResult } from '../models/fiscal
  * organization panel has no store settings of its own, so this is what tells
  * the sidebar whether the fiscal setup is complete there.
  *
- * `null` means "not known yet" (not requested, in flight or failed): callers
- * keep the current behavior (the entry shows) so nothing flickers. HttpClient
- * is optional so the many menu specs that build `MenuFilterService` without
- * an HTTP backend keep working (they never load, the entry just shows).
+ * `null` means "not known yet". `isPending()` tells «still loading» (the menu
+ * keeps the wizard entry hidden so it never appears and then disappears) from
+ * «failed or not requested» (the menu shows the entry, the conservative
+ * choice). HttpClient is optional so the many menu specs that build
+ * `MenuFilterService` without an HTTP backend keep working (they never load,
+ * the entry just shows).
  */
 @Injectable({ providedIn: 'root' })
 export class OrganizationStoreFiscalStatusService {
   private readonly http = inject(HttpClient, { optional: true });
   private readonly loaded = signal<{ key: string; statuses: FiscalStatusBlock[] } | null>(null);
   private loadedFor: string | null = null;
+  /** Organization whose read failed (signal: the menu re-filters on failure). */
+  private readonly failedKey = signal<string | null>(null);
+  /** Bumped by `invalidate()` so the menu re-filters and asks again. */
+  readonly version = signal(0);
 
   /**
    * Fiscal status per active store of `organizationKey`, or `null` while
@@ -31,6 +37,25 @@ export class OrganizationStoreFiscalStatusService {
     return loaded?.key === organizationKey ? loaded.statuses : null;
   }
 
+  /** True while the first answer for `organizationKey` is still in flight. */
+  isPending(organizationKey: string): boolean {
+    return (
+      this.loadedFor === organizationKey &&
+      this.storeStatuses(organizationKey) === null &&
+      this.failedKey() !== organizationKey
+    );
+  }
+
+  /**
+   * Drops the cache so the next `ensureLoaded` asks again (after the fiscal
+   * wizard changed a store). The previous answer stays until the new one
+   * arrives, so the entry does not flicker while refreshing.
+   */
+  invalidate(): void {
+    this.loadedFor = null;
+    this.version.update((v) => v + 1);
+  }
+
   /**
    * Requests the statuses once per organization (`organizationKey`). Writes no
    * signal synchronously, so it is safe to call while the menu is computed. A
@@ -39,6 +64,7 @@ export class OrganizationStoreFiscalStatusService {
   ensureLoaded(organizationKey: string): void {
     if (!this.http || this.loadedFor === organizationKey) return;
     this.loadedFor = organizationKey;
+    if (this.failedKey() === organizationKey) this.failedKey.set(null);
     this.http
       .get<{ data?: FiscalStatusReadResult } | FiscalStatusReadResult>(
         `${environment.apiUrl}/organization/settings/fiscal-status`,
@@ -52,7 +78,9 @@ export class OrganizationStoreFiscalStatusService {
             statuses: (payload?.store_statuses ?? []).map((store) => store.fiscal_status),
           });
         },
-        error: () => undefined,
+        error: () => {
+          if (this.loadedFor === organizationKey) this.failedKey.set(organizationKey);
+        },
       });
   }
 }

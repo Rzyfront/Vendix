@@ -315,13 +315,22 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                 <div class="mt-2 flex flex-wrap gap-2">
                   @if (isExogenousObligation(focused)) {
                     @if (fiscalScope !== 'platform') {
-                      <a
-                        class="inline-flex items-center rounded-xl bg-primary px-3 py-1.5 text-xs font-semibold text-on-primary"
-                        data-testid="exogenous-link"
-                        [routerLink]="exogenousRoute"
-                        [queryParams]="exogenousQueryParams(focused)"
-                        >Ir a Retenciones y declaraciones</a
-                      >
+                      @if (canOpenExogenous()) {
+                        <a
+                          class="inline-flex items-center rounded-xl bg-primary px-3 py-1.5 text-xs font-semibold text-on-primary"
+                          data-testid="exogenous-link"
+                          [routerLink]="exogenousRoute"
+                          [queryParams]="exogenousQueryParams(focused)"
+                          >Ir a Retenciones y declaraciones</a
+                        >
+                      } @else {
+                        <p
+                          class="text-xs text-text-secondary"
+                          data-testid="exogenous-owner"
+                        >
+                          {{ fixOwnerText(exogenousRoute) }}
+                        </p>
+                      }
                     }
                   } @else if (canPrepareDeclaration(focused)) {
                     <app-button
@@ -1182,7 +1191,7 @@ export class FiscalOperationsComponent {
   ];
 
   readonly obligationActions: TableAction[] = [
-    { label: 'Ir a Retenciones y declaraciones', icon: 'external-link', variant: 'primary', action: (i) => this.goToExogenous(i), show: (i) => this.fiscalScope !== 'platform' && this.isExogenousObligation(i) },
+    { label: 'Ir a Retenciones y declaraciones', icon: 'arrow-right', variant: 'primary', action: (i) => this.goToExogenous(i), show: (i) => this.fiscalScope !== 'platform' && this.isExogenousObligation(i) && this.canOpenExogenous() },
     { label: 'Preparar declaración', icon: 'file-edit', variant: 'primary', action: (i) => this.prepareDeclaration(i), disabled: () => this.working(), show: (i) => this.canPrepareDeclaration(i) },
     { label: 'En progreso', icon: 'edit-3', variant: 'ghost', action: (i) => this.setObligationStatus(i, 'in_progress'), disabled: () => this.working() },
     { label: 'Lista', icon: 'check-square', variant: 'ghost', action: (i) => this.setObligationStatus(i, 'ready'), disabled: () => this.working() },
@@ -2263,6 +2272,15 @@ export class FiscalOperationsComponent {
   }
 
   readonly exogenousRoute = '/admin/accounting/taxes/exogenous';
+
+  /** H5: the exogenous screen needs its own read permission and a panel the guards accept. */
+  canOpenExogenous(): boolean {
+    if (!this.canOpenFixRoute(this.exogenousRoute)) return false;
+    return (
+      this.authFacade.isOwner() ||
+      this.authFacade.hasAnyPermission(['exogenous:read', 'organization:exogenous:read'])
+    );
+  }
 
   isExogenousObligation(item: FiscalObligation): boolean {
     return item.type === 'exogenous_report';

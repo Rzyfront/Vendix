@@ -6,6 +6,7 @@ import { of, throwError } from 'rxjs';
 import { OrgFiscalPeriodsComponent } from './fiscal-periods.component';
 import { FiscalPeriodRow, OrgAccountingService } from '../../services/org-accounting.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 /**
@@ -17,6 +18,7 @@ describe('OrgFiscalPeriodsComponent — reabrir y año cerrado (C1 Parte C)', ()
   const getFiscalPeriods = jasmine.createSpy('getFiscalPeriods');
   const reopenFiscalPeriod = jasmine.createSpy('reopenFiscalPeriod');
   let owner = false;
+  let canOpenClose = true;
   let roles: string[] = [];
   let storeId: string | null = null;
 
@@ -50,6 +52,7 @@ describe('OrgFiscalPeriodsComponent — reabrir y año cerrado (C1 Parte C)', ()
               err?.error?.message ?? fallback,
           },
         },
+        { provide: MenuFilterService, useValue: { canOpenFiscalRoute: () => canOpenClose } },
         { provide: AuthFacade, useValue: { isOwner: () => owner, userRoles: () => roles } },
         {
           provide: ActivatedRoute,
@@ -70,6 +73,7 @@ describe('OrgFiscalPeriodsComponent — reabrir y año cerrado (C1 Parte C)', ()
 
   beforeEach(() => {
     TestBed.resetTestingModule();
+    canOpenClose = true;
     getFiscalPeriods.calls.reset();
     reopenFiscalPeriod.calls.reset();
     getFiscalPeriods.and.returnValue(of({ data: [closed, lockedMonth] }));
@@ -136,7 +140,7 @@ describe('OrgFiscalPeriodsComponent — reabrir y año cerrado (C1 Parte C)', ()
     const root = fixture.nativeElement as HTMLElement;
 
     expect(root.querySelector('[data-testid="year-locked-notice"]')!.textContent!.trim()).toBe(
-      'Año cerrado: no se puede reabrir (C. Comercio art. 57): 2025',
+      'Año 2025 cerrado: no se puede reabrir (C. Comercio art. 57)',
     );
     expect(
       fixture.componentInstance.tableColumns().find((col) => col.key === 'year_locked')!.template,
@@ -145,6 +149,24 @@ describe('OrgFiscalPeriodsComponent — reabrir y año cerrado (C1 Parte C)', ()
     expect(link.textContent!.trim()).toBe('Ver qué falta para cerrar en Operación fiscal');
     expect(link.getAttribute('href')).toBe('/admin/fiscal/close');
     expect(root.querySelector('h2')!.textContent!.trim()).toBe('Meses contables (2)');
+  });
+
+  it('H17: sin acceso a Cierre no se ofrece «Ver qué falta para cerrar»', async () => {
+    canOpenClose = false;
+    const fixture = create();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('[data-testid="close-checklist-link"]'),
+    ).toBeNull();
+  });
+
+  it('H8: la columna de movimientos se llama «Movimientos contables»', () => {
+    const fixture = create();
+    const labels = fixture.componentInstance.tableColumns().map((c) => c.label);
+    expect(labels).toContain('Movimientos contables');
+    expect(labels).not.toContain('Asientos');
   });
 
   it('sin meses de año cerrado no hay aviso', async () => {

@@ -37,6 +37,14 @@ export function canReopenFiscalPeriods(
 /** C1 (H12) — single closed-year text, shared by Meses contables and Operación fiscal (S1, paso 8). */
 export const YEAR_LOCKED_TEXT = 'Año cerrado: no se puede reabrir (C. Comercio art. 57)';
 
+/** H21: closed-year notice with the years inside the sentence (no double colon). */
+export function yearLockedNotice(years: readonly number[]): string {
+  const rest = YEAR_LOCKED_TEXT.replace(/^Año cerrado: /, '');
+  return years.length === 1
+    ? `Año ${years[0]} cerrado: ${rest}`
+    : `Años ${years.join(', ')} cerrados: ${rest}`;
+}
+
 /** Años (por fecha de inicio, UTC) de los meses que pertenecen a un año cerrado. */
 export function lockedYearsOf(
   periods: readonly { year_locked?: boolean; start_date?: string }[],
@@ -70,19 +78,26 @@ export function lockedYearsOf(
           class="w-full rounded-xl border border-border bg-surface text-text-primary px-3 py-2 text-sm"
           rows="4"
           aria-label="Motivo de la reapertura"
+          aria-describedby="reopen-counter"
           data-testid="reopen-reason"
           [ngModel]="reason()"
-          (ngModelChange)="reason.set($event)"
+          (ngModelChange)="onReasonChange($event)"
         ></textarea>
         <p
+          id="reopen-counter"
           class="text-xs"
-          [class]="isValid() ? 'text-text-secondary' : 'text-error'"
+          [class]="showCounterError() ? 'text-error' : 'text-text-secondary'"
           data-testid="reopen-counter"
         >
           Mínimo {{ minLength }} caracteres ({{ trimmedLength() }}/{{ minLength }})
         </p>
         @if (errorMessage()) {
-          <p class="text-sm text-error" data-testid="reopen-error">{{ errorMessage() }}</p>
+          <p
+            class="text-sm text-error"
+            role="alert"
+            aria-live="assertive"
+            data-testid="reopen-error"
+          >{{ errorMessage() }}</p>
         }
       </div>
       <div slot="footer">
@@ -115,6 +130,9 @@ export class ReopenPeriodModalComponent {
   readonly minLength = REOPEN_REASON_MIN_LENGTH;
   readonly reason = signal('');
   readonly trimmedLength = computed(() => this.reason().trim().length);
+  /** H20: the counter only turns red after the user typed something. */
+  readonly touched = signal(false);
+  readonly showCounterError = computed(() => this.touched() && !this.isValid());
   readonly isValid = computed(() => this.trimmedLength() >= REOPEN_REASON_MIN_LENGTH);
 
   constructor() {
@@ -132,7 +150,13 @@ export class ReopenPeriodModalComponent {
     this.confirmed.emit(this.reason().trim());
   }
 
+  onReasonChange(value: string): void {
+    this.touched.set(true);
+    this.reason.set(value);
+  }
+
   reset(): void {
+    this.touched.set(false);
     this.reason.set('');
   }
 }

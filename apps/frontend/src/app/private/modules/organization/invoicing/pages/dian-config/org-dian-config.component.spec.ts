@@ -164,6 +164,17 @@ describe('OrgDianConfigComponent (W-12)', () => {
       expect(service.getFiscalIdentity).toHaveBeenCalledWith(7);
     });
 
+    it('STORE with a store: no link to the organization identity, the NIT is edited in the store', async () => {
+      const fixture = configure('STORE', { store_id: '7' }, { identity });
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.querySelector('[data-testid="org-dian-identity-link"]')).toBeNull();
+      expect(root.querySelector('[data-testid="org-dian-identity-store-note"]')!.textContent).toContain(
+        'Identidad fiscal de esa tienda',
+      );
+    });
+
     it('STORE without a store: neither identity nor link is shown', () => {
       const fixture = configure('STORE', {}, { identity });
       expect(service.getFiscalIdentity).not.toHaveBeenCalled();

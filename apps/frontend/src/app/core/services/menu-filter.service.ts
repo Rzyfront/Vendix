@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, isDevMode, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, isDevMode, signal, untracked } from '@angular/core';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { Observable, combineLatest } from 'rxjs';
 import { map } from 'rxjs/operators';
@@ -30,6 +30,7 @@ import {
   STORE_MODULE_BY_KEY,
 } from '../../shared/constants/store-module-catalog.constant';
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
+import { ORG_ADMIN_MENU_ITEMS } from '../../private/layouts/organization-admin/organization-admin-menu-items';
 import { applyAppsMenu } from '../../private/layouts/store-admin/apps-menu.util';
 import {
   AccessDecision,
@@ -292,6 +293,21 @@ export class MenuFilterService {
 
   /** Caché del índice ruta → keys panel_ui. */
   private routeKeysIndexCache: Record<string, string[]> | null = null;
+  /**
+   * H6: when the session fiscal status is patched (the wizard saved a step),
+   * the per-store statuses of the organization panel are stale: drop the cache
+   * so the next filter pass reads them again.
+   */
+  private seenFiscalStatus: unknown = undefined;
+  private readonly refreshStoreStatusesOnPatch = effect(() => {
+    const status = this.authFacade.fiscalStatus?.();
+    const previous = this.seenFiscalStatus;
+    this.seenFiscalStatus = status;
+    // The first run only records the current status.
+    if (previous === undefined || previous === status) return;
+    untracked(() => this.orgStoreFiscalStatus.invalidate());
+  });
+
   private gateRouteIndexCache: Record<string, string[]> | null = null;
   private orgRouteIndexCache: Record<string, string[]> | null = null;
 
@@ -783,7 +799,9 @@ export class MenuFilterService {
    *   active store is complete (`store_statuses` of the existing
    *   `GET /organization/settings/fiscal-status`). Unknown (not loaded, failed,
    *   no stores, or a user who cannot read it) counts as incomplete, so the
-   *   entry keeps showing as before: no flicker.
+   *   entry shows. While the first answer is still in flight the entry is
+   *   hidden (counts as complete), so it never appears and then disappears; a
+   *   failed read shows it (conservative).
    */
   private isFiscalSetupCompleteHere(
     fiscalScope: OrganizationFiscalScope = this.authFacade.fiscalScope(),
@@ -795,6 +813,7 @@ export class MenuFilterService {
     const key = this.organizationKey();
     this.orgStoreFiscalStatus.ensureLoaded(key);
     const statuses = this.orgStoreFiscalStatus.storeStatuses(key);
+    if (statuses === null && this.orgStoreFiscalStatus.isPending(key)) return true;
     return !!statuses?.length && statuses.every((status) => isFiscalSetupComplete(status));
   }
 
@@ -818,8 +837,16 @@ export class MenuFilterService {
    */
   private readonly orgStoresFiscalSetupMarker = computed(() => {
     if (this.authFacade.selectedAppType?.() !== 'ORG_ADMIN') return '';
-    const statuses = this.orgStoreFiscalStatus.storeStatuses(this.organizationKey());
-    return statuses === null ? 'unknown' : String(statuses.map((status) => isFiscalSetupComplete(status)));
+    const key = this.organizationKey();
+    const version = this.orgStoreFiscalStatus.version();
+    const statuses = this.orgStoreFiscalStatus.storeStatuses(key);
+    const state =
+      statuses === null
+        ? this.orgStoreFiscalStatus.isPending(key)
+          ? 'loading'
+          : 'unknown'
+        : String(statuses.map((status) => isFiscalSetupComplete(status)));
+    return `${version}:${state}`;
   });
 
   /**
@@ -2374,6 +2401,39 @@ export class MenuFilterService {
     return best.chain.some(
       (item) => !!item.panelUiOptOut && !this.optOutPanelAllows(item),
     );
+  }
+
+  /**
+   * H17: true when a link to `route` opens for the current user, using the
+   * same layers the URL guards apply (`panelUiGuard` / `orgPanelUiGuard`):
+   * fiscal stage, opt-out panel entries and panel_ui / permission blocks.
+   * The owner skips the user/store panel layers, as in the guards.
+   */
+  canOpenFiscalRoute(route: string, scope: 'store' | 'organization'): boolean {
+    const isOwner = this.authFacade.isOwner();
+    if (scope === 'organization') {
+      return isOwner || !this.closedByOptOutPanel(route, ORG_ADMIN_MENU_ITEMS);
+    }
+    if (this.fiscalStageBlockForUrl(route)) return false;
+    if (isOwner) return true;
+    const tree = this.currentMenuTree();
+    if (this.closedByOptOutPanel(route, tree)) return false;
+    const keys = this.resolveKeysForRoute(route);
+    if (!keys.length) return true;
+    const blocking: readonly ModuleBlockReason[] = [
+      'industry',
+      'user_panel_ui',
+      'store_panel_ui',
+      'permission',
+    ];
+    const blocked = (key: string): boolean => {
+      const { blockedBy } = this.diagnoseModule(key, tree.length ? tree : undefined);
+      return blockedBy !== null && blocking.includes(blockedBy);
+    };
+    if (keys.length > 1 && this.routeAcceptsAnyKey(route)) {
+      return keys.some((key) => !blocked(key));
+    }
+    return !keys.some(blocked);
   }
 
   private labelKeysFor(item: MenuItem): string[] {
