@@ -9,7 +9,7 @@ import {
   ImportRowLimitError,
 } from './tabular-limits';
 import type { TabularExtractWarning } from './tabular-extract.types';
-import { TabularWorkerOutcome, runTabularWorker } from './tabular-worker';
+import { TabularWorkerOutcome, runTabularWorker, threadBytes } from './tabular-worker';
 import { XlsxWorkerExtractor } from './xlsx.extractor';
 import {
   buildHandZip,
@@ -88,7 +88,7 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
         biggest = Math.max(biggest, chunk.rows.length);
         first ??= chunk;
         lastChunk = chunk;
-        // Staging write simulated: the consumer is slower than the thread.
+        // Staging write simulated (the slow-consumer proof is the next spec).
         if (chunks % 10 === 0) await sleep(1);
       }
     } finally {
@@ -118,6 +118,45 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
     expect(IMPORT_ANALYZE_LOCK_DURATION_MS).toBeGreaterThan(
       IMPORT_LIMITS.xlsxParseTimeoutMs,
     );
+  });
+
+  it('backpressure: with a slow consumer the thread never posts a chunk before the ack', async () => {
+    // 12 chunks; the consumer takes 40 ms per chunk, far more than the thread
+    // needs to build the next one. Without the ack wait every chunk would
+    // pile up in the job's thread while the consumer sleeps.
+    const { buffer } = buildWideXlsx(12_000, 5);
+    let outcome: TabularWorkerOutcome | null = null;
+    let chunks = 0;
+    for await (const _chunk of runTabularWorker(
+      {
+        mode: 'xlsx_extract',
+        bytes: buffer,
+        options: { sheetRows: 20_000, maxRows: 50_000 },
+        semaphore: new ImportParseSemaphore(1),
+      },
+      (o) => (outcome = o),
+    )) {
+      chunks++;
+      await sleep(40);
+    }
+    expect(chunks).toBeGreaterThanOrEqual(12);
+    expect(outcome).not.toBeNull();
+    expect(outcome!.max_buffered_chunks).toBe(1);
+  });
+
+  it('a view over a bigger buffer reaches the thread as its exact bytes only', async () => {
+    const book = buildXlsx({ Hoja1: [['sku'], ['A-1']] });
+    // Like a stored ZIP entry: a slice of a much bigger buffer.
+    const whole = Buffer.concat([Buffer.alloc(4 * 1024 * 1024), book, Buffer.alloc(1024)]);
+    const view = whole.subarray(4 * 1024 * 1024, 4 * 1024 * 1024 + book.length);
+    expect(view.buffer.byteLength).toBeGreaterThan(4 * 1024 * 1024);
+    const copy = threadBytes(view);
+    expect(copy.buffer.byteLength).toBe(book.length);
+    expect(Buffer.from(copy).equals(book)).toBe(true);
+    // The caller's buffer is not detached by the transfer and still parses.
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(view), ctx));
+    expect(rowsOf(chunks)).toEqual([['sku'], ['A-1']]);
+    expect(view.equals(book)).toBe(true);
   });
 
   it('two xlsx at once: the second waits for the first (one parse per process)', async () => {

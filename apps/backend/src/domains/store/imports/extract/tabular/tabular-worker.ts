@@ -57,6 +57,18 @@ const PARSE_TIMEOUT_MESSAGE =
 const OUT_OF_MEMORY_MESSAGE =
   'El archivo es demasiado grande para leerlo de una vez. Divídelo en archivos más pequeños o guarda solo las hojas que necesitas.';
 
+/**
+ * The thread gets exactly the bytes of the view. Structured clone copies the
+ * whole ArrayBuffer behind a Buffer, so a view over a bigger buffer (a stored
+ * ZIP entry is a slice of the whole ZIP) would copy all of it. A fresh,
+ * unpooled copy of the view is transferred instead (one copy, exact size).
+ */
+export function threadBytes(view: Uint8Array): Uint8Array {
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(view);
+  return copy;
+}
+
 let libraryPaths: Record<string, string> | null = null;
 function resolveLibraries(): Record<string, string> {
   libraryPaths ??= {
@@ -110,11 +122,13 @@ export async function* runTabularWorker(
     notify();
   };
   try {
+    const bytes = threadBytes(job.bytes);
     worker = new Worker(TABULAR_WORKER_SOURCE, {
       eval: true,
+      transferList: [bytes.buffer],
       workerData: {
         mode: job.mode,
-        bytes: job.bytes,
+        bytes,
         paths: resolveLibraries(),
         options: {
           chunkRows: IMPORT_EXTRACT_CHUNK_ROWS,
