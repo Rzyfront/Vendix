@@ -677,12 +677,13 @@ type SectionId = ProfileScreenSectionId;
                                     icon="info"
                                     tone="token"
                                 >
-                                    Las cinco cuentas de este perfil —
-                                    Administración, Imprevistos, Utilidad, Costo
-                                    reembolsable e IVA por pagar— se configuran en
+                                    Las cuatro cuentas de ingreso de este perfil —
+                                    Administración, Imprevistos, Utilidad y Costo
+                                    reembolsable— se configuran en
                                     <strong>Configuración AIU</strong>, bloque
                                     «Cuentas para contabilización AIU». Es la misma
-                                    sección que ve quien emite la factura.
+                                    sección que ve quien emite la factura. El IVA
+                                    generado sale de Mapeos.
                                 </app-alert-banner>
                             } @else {
                                 <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
@@ -1736,15 +1737,15 @@ export class InvoiceProfileEditorComponent {
      * Resumen de la cabecera de «Contabilidad».
      *
      * Cambia con el régimen porque el CONTENIDO de la sección cambia: en un
-     * perfil AIU las cinco cuentas se editan en la sección AIU —la misma que
+     * perfil AIU las cuatro cuentas de ingreso se editan en la sección AIU —la misma que
      * ve quien emite la factura— y acá sólo queda el señalamiento. Anunciar
-     * «Costo reembolsable e IVA por pagar» sobre una sección que no los pinta
-     * mandaría al operador a abrirla para no encontrarlos.
+     * «Costo reembolsable» sobre una sección que no lo pinta mandaría al
+     * operador a abrirla para no encontrarlo.
      */
     readonly accountingSummary = computed<string>(() => {
         return this.isAiu()
             ? 'Las cuentas AIU se editan en Configuración AIU'
-            : 'Costo reembolsable e IVA por pagar';
+            : 'Costo reembolsable';
     });
 
     /**
