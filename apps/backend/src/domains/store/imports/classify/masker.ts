@@ -174,6 +174,8 @@ const HOLD_BASE = 0xe100;
 const HOLD = /\uE000([\uE100-\uF8FF])\uE001/g;
 
 /** Tokens that may hold an e-mail: anything between spaces and delimiters. */
+/** Letters or digits on both sides of `@`: an address, even malformed. */
+const LOOSE_EMAIL = /^[^\s@]*[\p{L}\d][^\s@]*@[^\s@]*[\p{L}\d][^\s@]*$/u;
 const EMAIL_TOKEN = /[^\s,;|<>()[\]"'\uE000-\uF8FF]+/g;
 /** Private-use characters already in the input (escaped before masking). */
 const PRIVATE_USE_RUN = /[\uE000-\uF8FF]+/g;
@@ -302,7 +304,9 @@ class UnitMasker {
       const lead = /^[.:¡¿!?]*/.exec(tok)?.[0] ?? '';
       const trail = /[.:!?]*$/.exec(tok.slice(lead.length))?.[0] ?? '';
       const core = tok.slice(lead.length, tok.length - trail.length);
-      return isEmailText(core)
+      // Rule 8: a malformed address («juan@x», no TLD) still leaks its
+      // local part, so letters or digits on both sides of `@` mask too.
+      return isEmailText(core) || LOOSE_EMAIL.test(core)
         ? `${lead}${this.hold('email', core, 0)}${trail}`
         : tok;
     });
@@ -328,7 +332,8 @@ class UnitMasker {
       if (amounts) {
         // An amount column keeps its figures; a mistyped column of NITs or
         // phones («Valor» with cédulas) still masks what can only be one.
-        const kind = amountColumnIdentity(trimmed, digits);
+        const after = whole.slice(offset + trimmed.length, offset + trimmed.length + 3);
+        const kind = amountColumnIdentity(trimmed, digits, after);
         return kind ? `${this.hold(kind, trimmed, digits)}${rest}` : run;
       }
       if (ISO_DATE.test(trimmed) || DMY_DATE.test(trimmed)) return run;
@@ -408,12 +413,18 @@ class UnitMasker {
       // One given name: after a person cue, or alone with a capital in a
       // typed column that is not a catalog («Gracias Carlos por la compra»
       // in Observaciones). Free text keeps «Arroz Diana 500 g».
+      const afterCue = prev !== null && PERSON_CUES.has(prev);
       const cued =
         names.length === 1 &&
-        PERSON_GIVEN_NAMES.has(names[0]) &&
         !CATALOG_NAME_WORDS.has(names[0]) &&
-        ((prev !== null && PERSON_CUES.has(prev)) ||
-          (loneNames && isCapitalizedWord(text, words[i].start)));
+        (PERSON_GIVEN_NAMES.has(names[0])
+          ? afterCue || (loneNames && isCapitalizedWord(text, words[i].start))
+          : // A lone dictionary surname with a capital right after a person
+            // cue («llamar a Gómez mañana»), outside catalog and code columns
+            // («Salsa de Gómez» in a product column stays).
+            afterCue &&
+            isCapitalizedWord(text, words[i].start) &&
+            this.surnamesAfterCueMasked());
       if (several || cued) {
         // Out-of-dictionary surnames right after the run («Juan Pérez
         // Yepes») and given names right before it, unless that word opens
@@ -449,6 +460,17 @@ class UnitMasker {
       out = `${out.slice(0, start)}${this.hold('name', out.slice(start, end), 0)}${out.slice(end)}`;
     }
     return out;
+  }
+
+  /** A lone surname after a person cue masks in this column (or free text). */
+  private surnamesAfterCueMasked(): boolean {
+    const semantic = this.ctx.semantic ?? null;
+    return (
+      semantic === null ||
+      (semantic !== 'company_name' &&
+        !CATALOG_SEMANTICS.has(semantic) &&
+        !CODE_SEMANTICS.has(semantic))
+    );
   }
 
   /** A lone given name inside a longer text masks in this column. */
@@ -515,10 +537,18 @@ function isCompanyWord(text: string, word: { start: number; end: number }): bool
  * is masked — a NIT with DV, or a bare 10-digit series that is a phone (no
  * thousands separators, no decimals).
  */
-function amountColumnIdentity(run: string, digits: number): MaskKind | null {
+function amountColumnIdentity(
+  run: string,
+  digits: number,
+  after: string,
+): MaskKind | null {
   const dv = /^(\d[\d. ]*\d)\s?-\s?\d$/.exec(run);
   if (dv && digitCount(dv[1]) >= 6 && digitCount(dv[1]) <= 10) return 'doc';
   if (/^\d{10}$/.test(run) && isPhoneRun(run, digits)) return 'phone';
+  // Rule 8: a bare series of 10 or more digits (no thousands separators, no
+  // decimals) reads as a cédula in a mislabeled column, not as an amount
+  // («1032456789» → `[NUM-10]`; «1.032.456.789» and «1032456789,25» stay).
+  if (/^\d{10,}$/.test(run) && !/^[.,]\d/.test(after)) return 'num';
   return null;
 }
 

@@ -307,6 +307,44 @@ describe('maskClassifierText (texto libre, nombres de archivo)', () => {
   });
 });
 
+describe('ronda 4: hallazgos menores de la lista cerrada', () => {
+  it('correo mal formado (sin TLD) sale como [EMAIL]; un «@» sin letras a un lado no', () => {
+    expect(maskClassifierCell('juan@x', 'text')).toBe('[EMAIL]');
+    expect(maskClassifierText('Escribir a juan@x hoy')).toBe('Escribir a [EMAIL] hoy');
+    const masker = new ValueMasker();
+    const out = masker.maskText('Contacto juan@x');
+    expect(out).not.toContain('juan');
+    expect(masker.restore(out).value).toBe('Contacto juan@x');
+    expect(maskClassifierCell('@ventas', 'text')).toBe('@ventas');
+  });
+
+  it('cédula sin separadores en una columna de dinero sale como [NUM-10]; los montos se conservan', () => {
+    expect(maskClassifierCell('1032456789', 'money')).toBe('[NUM-10]');
+    expect(maskClassifierCell('1032456789', 'quantity')).toBe('[NUM-10]');
+    expect(maskClassifierCell('1.032.456.789', 'money')).toBe('1.032.456.789');
+    expect(maskClassifierCell('1032456789,25', 'money')).toBe('1032456789,25');
+    expect(maskClassifierCell('1500000', 'money')).toBe('1500000');
+    expect(maskClassifierCell('52123456', 'money')).toBe('52123456');
+  });
+
+  it('apellido del diccionario suelto tras una palabra de persona en texto largo sale como [NOMBRE]', () => {
+    expect(maskClassifierText('Por favor llamar a Gómez mañana temprano')).toBe(
+      'Por favor llamar a [NOMBRE] mañana temprano',
+    );
+    expect(maskClassifierCell('Entregar al señor Gómez mañana en la tarde', 'text')).toBe(
+      'Entregar al señor [NOMBRE] mañana en la tarde',
+    );
+    const masker = new ValueMasker();
+    const out = masker.maskText('Pedido para Gómez mañana temprano');
+    expect(out).toBe('Pedido para [NOM#1] mañana temprano');
+    expect(masker.restore(out).value).toBe('Pedido para Gómez mañana temprano');
+    // Catalog columns keep a surname-like origin word.
+    expect(maskClassifierCell('Salsa de Gómez 250 g', 'product_name')).toBe(
+      'Salsa de Gómez 250 g',
+    );
+  });
+});
+
 describe('splitFreeTextSegments', () => {
   it('parte por línea, «,», «;», «|», tabulador y 2 o más espacios, y se reconstruye igual', () => {
     const text = 'a, b;c|d\te  f\ng';
