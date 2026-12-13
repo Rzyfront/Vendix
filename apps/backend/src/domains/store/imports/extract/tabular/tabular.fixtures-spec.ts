@@ -162,6 +162,8 @@ export interface HandZipEntry {
   data: Buffer;
   /** Uncompressed size written in the headers (defaults to the real one). */
   declaredSize?: number;
+  /** Sets the «encrypted» general-purpose flag (bit 0). */
+  encrypted?: boolean;
 }
 
 /** ZIP with deflated entries whose declared sizes can lie. */
@@ -177,7 +179,7 @@ export function buildHandZip(entries: HandZipEntry[]): Buffer {
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(e.encrypted ? 1 : 0, 6);
     local.writeUInt16LE(8, 8);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(compressed.length, 18);
@@ -188,6 +190,7 @@ export function buildHandZip(entries: HandZipEntry[]): Buffer {
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(e.encrypted ? 1 : 0, 8);
     central.writeUInt16LE(8, 10);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(compressed.length, 20);

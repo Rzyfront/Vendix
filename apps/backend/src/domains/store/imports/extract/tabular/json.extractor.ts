@@ -48,6 +48,11 @@ export async function* jsonRecords(
   let escaped = false;
   let record = '';
   let sampled = false;
+  /** The records array is a value of the root object (`{"data": [...]}`). */
+  let arrayInRoot = false;
+  let recordsInArray = 0;
+  /** An empty array of the root object was skipped: its text is no record. */
+  let skippedEmptyArray = false;
 
   const parse = (raw: string): unknown => {
     try {
@@ -114,13 +119,16 @@ export async function* jsonRecords(
         );
       }
       if (mode === 'root_object') {
-        // Looks for the first array value of the root object; meanwhile the
+        // Looks for the first non-empty array value of the root object
+        // (`{"warnings": [], "data": [...]}` reads `data`); meanwhile the
         // object text is kept in case it holds no array (single record).
         const structural = track(ch);
         if (structural && ch === '[' && depth === 1) {
           mode = 'records';
           depth = 0;
           record = '';
+          arrayInRoot = true;
+          recordsInArray = 0;
           continue;
         }
         record += ch;
@@ -130,7 +138,7 @@ export async function* jsonRecords(
         else if (ch === '}' || ch === ']') {
           depth--;
           if (depth === 0) {
-            out.push(parse(record));
+            if (!skippedEmptyArray) out.push(parse(record));
             record = '';
             mode = 'after';
           }
@@ -141,13 +149,26 @@ export async function* jsonRecords(
       const structural = track(ch);
       if (structural && depth === 0) {
         if (/\s/.test(ch) || ch === ',') {
-          if (record.trim()) out.push(parse(record));
+          if (record.trim()) {
+            out.push(parse(record));
+            recordsInArray++;
+          }
           record = '';
           continue;
         }
         if (ch === ']') {
-          if (record.trim()) out.push(parse(record));
+          if (record.trim()) {
+            out.push(parse(record));
+            recordsInArray++;
+          }
           record = '';
+          if (arrayInRoot && recordsInArray === 0) {
+            // Empty array of the root object: keep looking in the object.
+            mode = 'root_object';
+            depth = 1;
+            skippedEmptyArray = true;
+            continue;
+          }
           mode = 'after';
           continue;
         }
@@ -160,6 +181,7 @@ export async function* jsonRecords(
         depth--;
         if (depth === 0) {
           out.push(parse(record));
+          recordsInArray++;
           record = '';
         }
       }

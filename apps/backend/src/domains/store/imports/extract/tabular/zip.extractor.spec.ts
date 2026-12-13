@@ -56,6 +56,18 @@ describe('ZipExtractor (u1-04, §3.1 etapa 2, D19)', () => {
     ]);
   });
 
+  it('a password-protected entry says so; `./` paths are not noise', async () => {
+    const locked = buildHandZip([
+      { name: 'clientes.csv', data: Buffer.from(csvText(2)), encrypted: true },
+    ]);
+    const error = await collect(extractor().extract(input(locked), ctx)).catch((e: unknown) => e);
+    expect((error as Error).message).toContain('está protegido con contraseña');
+
+    const dotted = zipOf({ './datos.csv': csvText(2) });
+    const chunks = await collect(extractor().extract(input(dotted), ctx));
+    expect(rowsOf(chunks)).toHaveLength(3);
+  });
+
   it('rejects a bomb whose entry inflates past its declared size', async () => {
     const bomb = buildHandZip([
       { name: 'datos.csv', data: Buffer.alloc(5 * 1024 * 1024, 0x61), declaredSize: 1_024 },

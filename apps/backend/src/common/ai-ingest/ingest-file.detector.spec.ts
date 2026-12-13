@@ -141,6 +141,16 @@ describe('detectImportFile (u1-04, §3.1 etapa 1)', () => {
     expect(detectImportFile(file('<html><body>hola</body></html>', 'p.html'))).toBeNull();
   });
 
+  it('an XML export with a `table` element is xml, not an HTML table', () => {
+    const pma =
+      '<?xml version="1.0" encoding="utf-8"?><pma_xml_export><database name="tienda"><table name="productos"><column name="sku">A1</column></table></database></pma_xml_export>';
+    expect(detectImportFile(file(pma, 'productos.xml'))).toMatchObject({ detected_class: 'xml' });
+    expect(detectImportFile(file('<table><tr><td>1</td></tr></table>', 'erp.xls'))).toMatchObject({
+      detected_class: 'sheet',
+      sheetFormat: 'xls',
+    });
+  });
+
   it('JSON (array, object, NDJSON) is json', () => {
     expect(detectImportFile(file('[{"sku":"A1"}]', 'p.json'))).toMatchObject({
       detected_class: 'json',

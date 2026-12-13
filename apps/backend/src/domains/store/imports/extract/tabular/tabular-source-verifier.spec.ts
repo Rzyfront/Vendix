@@ -117,6 +117,14 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
       // The cap is per run: two sources of 30.000 publish it too.
       expect(importRunRowLimit([30_000, 30_000])).toMatchObject({ rows: 60_000 });
       expect(importRunRowLimit([30_000, null])).toBeUndefined();
+      // A source cut at its read cap keeps «más de N» in the run total.
+      expect(
+        importRunRowLimit([{ rows: 100_000, atLeast: true }, 5_000]),
+      ).toMatchObject({
+        rows: 105_000,
+        can_split: false,
+        reason: expect.stringContaining('más de 105.000'),
+      });
     });
 
     it('JSON and pasted free text: JSON is counted, free text is known only after reading', async () => {

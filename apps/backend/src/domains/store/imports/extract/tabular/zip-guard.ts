@@ -91,6 +91,13 @@ export function assertWorkbookFits(buffer: Buffer): void {
 export function inflateZipEntry(item: ZipDirectoryEntry, maxBytes: number): Buffer {
   if (item.declared > maxBytes) throw uncompressedTooLargeError(item.declared);
   const method = Number(item.entry.header.method);
+  // General-purpose flag bit 0 (and AES, method 99): encrypted entry.
+  if ((Number(item.entry.header.flags) & 1) === 1 || method === 99) {
+    throw new ImportExtractError(
+      'unsupported',
+      `«${item.name}» está protegido con contraseña. Quítale la contraseña y súbelo otra vez.`,
+    );
+  }
   const raw = item.entry.getCompressedData();
   let data: Buffer;
   if (method === 0) {

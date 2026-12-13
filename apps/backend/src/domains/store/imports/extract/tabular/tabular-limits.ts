@@ -133,12 +133,27 @@ export function importRowLimit(
   };
 }
 
-/** Same rule over every source of the run (the cap is per run, §12.1). */
+/**
+ * Same rule over every source of the run (the cap is per run, §12.1). A
+ * source counted only up to its read cap (`{ rows, atLeast: true }`, e.g. a
+ * workbook cut by `sheetRows`) makes the total a lower bound too: the message
+ * says «más de N».
+ */
 export function importRunRowLimit(
-  rowsBySource: readonly (number | null | undefined)[],
+  rowsBySource: readonly (number | { rows: number; atLeast?: boolean } | null | undefined)[],
 ): ImportRowLimit | undefined {
-  const total = rowsBySource.reduce<number>((sum, r) => sum + (r ?? 0), 0);
-  return importRowLimit(total);
+  let total = 0;
+  let atLeast = false;
+  for (const source of rowsBySource) {
+    if (source == null) continue;
+    if (typeof source === 'number') {
+      total += source;
+    } else {
+      total += source.rows;
+      atLeast ||= !!source.atLeast;
+    }
+  }
+  return importRowLimit(total, { atLeast });
 }
 
 /** How a row count was obtained. */

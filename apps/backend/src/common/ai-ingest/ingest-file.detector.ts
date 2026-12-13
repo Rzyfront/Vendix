@@ -440,7 +440,13 @@ export function detectImportFile(file: IngestFileLike): DetectedImportFile | nul
     ) {
       return result('sheet', XLS_MIME, extension, { sheetFormat: 'xls' });
     }
-    if (/<(html|table)[\s>]/i.test(trimmed.slice(0, 4096))) {
+    const probe = trimmed.slice(0, 4096);
+    // `<table>` alone is HTML only without an XML prolog: an XML export may
+    // use a `table` element (phpMyAdmin `<table name="productos">`).
+    if (
+      /<!doctype\s+html|<html[\s>]/i.test(probe) ||
+      (!probe.startsWith('<?xml') && /<table[\s>]/i.test(probe))
+    ) {
       // ERPs export «xls» that is really an HTML table.
       return ['xls', 'xlsx'].includes(extension)
         ? result('sheet', XLS_MIME, extension, { sheetFormat: 'xls' })

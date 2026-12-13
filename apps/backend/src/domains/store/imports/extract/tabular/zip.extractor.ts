@@ -50,7 +50,7 @@ function tooManyFiles(): ImportExtractError {
 /** Finder / OS noise that is never data. */
 const isNoise = (name: string): boolean =>
   name.startsWith('__MACOSX/') ||
-  name.split('/').some((part) => part.startsWith('.')) ||
+  name.split('/').some((part) => part !== '.' && part.startsWith('.')) ||
   /(^|\/)(Thumbs\.db|desktop\.ini)$/i.test(name);
 
 export type ExtractorResolver = (meta: ImportSourceMeta) => TabularExtractor | null;
@@ -109,6 +109,9 @@ export async function* zipTabularEntries(
 
   let tables = 0;
   for (const item of entries) {
+    // Inflating runs in the job thread: yield to the event loop between
+    // entries, tabular or not, so a ZIP of many small files never blocks it.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     throwIfAborted(signal);
     if (NESTED_ARCHIVE_NAME.test(item.name)) throw nestedArchive(item.name);
     if (item.declared > MAX_TABULAR_ENTRY_BYTES) {

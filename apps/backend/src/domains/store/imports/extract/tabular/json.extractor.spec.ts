@@ -55,6 +55,21 @@ describe('JsonExtractor (u1-04, §3.1 etapa 2)', () => {
     expect(rowsOf(chunks)).toEqual([[1, '900', 'ACME', '["a"]'], [2]]);
   });
 
+  it('skips empty arrays of the root object and reads the data array after them', async () => {
+    const chunks = await collect(
+      new JsonExtractor().extract(
+        input('{"warnings": [], "errors":[ ], "data": [{"id":1},{"id":2}], "meta": {"n": 2}}'),
+        ctx,
+      ),
+    );
+    expect(rowsOf(chunks)).toEqual([[1], [2]]);
+    // An object whose only array is empty has no records (not a broken record).
+    const empty = await collect(
+      new JsonExtractor().extract(input('{"warnings": [], "total": 0}'), ctx),
+    );
+    expect(rowsOf(empty)).toEqual([]);
+  });
+
   it('reads NDJSON line by line', async () => {
     const chunks = await collect(
       new JsonExtractor().extract(input('{"a":1}\n{"a":2}\n{"a":3}\n', 'x.ndjson'), ctx),
