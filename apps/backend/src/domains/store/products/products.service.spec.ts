@@ -1360,25 +1360,57 @@ describe('ProductsService', () => {
   // variantes no se vuelven a juzgar: un producto con una cuenta anterior a la
   // regla de ingreso se puede editar en precio o stock.
   describe('subcuenta PUC al editar (r5 H2)', () => {
-    it('pasa los códigos guardados del producto y sus variantes como already_stored', async () => {
+    it('cada código se exime solo contra el que ya tenía su propia posición (producto o variante con id)', async () => {
       mockAutoEntryService.validateProductAccountCodes.mockClear();
       mockPrismaService.product_variants.findMany.mockResolvedValueOnce([
-        { account_code: '425050' },
-        { account_code: null },
+        { id: 5, account_code: '425050' },
+        { id: 6, account_code: null },
       ]);
       await (service as any).assertAccountCodesArePostable(
-        { account_code: '110505', variants: [{ account_code: '425050' }] },
+        { account_code: '110505', variants: [{ id: 5, account_code: '425050' }] },
         { id: 9, account_code: '110505' },
       );
       expect(mockPrismaService.product_variants.findMany).toHaveBeenCalledWith({
         where: { product_id: 9 },
-        select: { account_code: true },
+        select: { id: true, account_code: true },
       });
-      expect(mockAutoEntryService.validateProductAccountCodes).toHaveBeenCalledWith(
-        1,
-        ['110505', '425050'],
-        { already_stored: ['110505', '425050', null] },
+      const calls = mockAutoEntryService.validateProductAccountCodes.mock.calls;
+      expect(calls).toEqual([
+        [1, ['110505'], { already_stored: ['110505'] }],
+        [1, ['425050'], { already_stored: ['425050'] }],
+      ]);
+    });
+
+    // r11 H14 — un código heredado inutilizable (p. ej. 110505) del producto no
+    // se copia a otra variante sin juzgarse.
+    it('el código heredado del producto copiado a una variante nueva NO queda exento', async () => {
+      mockAutoEntryService.validateProductAccountCodes.mockClear();
+      mockPrismaService.product_variants.findMany.mockResolvedValueOnce([
+        { id: 5, account_code: null },
+      ]);
+      await (service as any).assertAccountCodesArePostable(
+        { variants: [{ account_code: '110505' }, { id: 5, account_code: '110505' }] },
+        { id: 9, account_code: '110505' },
       );
+      expect(
+        mockAutoEntryService.validateProductAccountCodes.mock.calls,
+      ).toEqual([
+        [1, ['110505'], { already_stored: [] }],
+        [1, ['110505'], { already_stored: [null] }],
+      ]);
+    });
+
+    it('el código heredado copiado se rechaza con el error real del validador', async () => {
+      mockAutoEntryService.validateProductAccountCodes.mockClear();
+      mockAutoEntryService.validateProductAccountCodes.mockRejectedValueOnce(
+        new Error('cuenta inutilizable'),
+      );
+      await expect(
+        (service as any).assertAccountCodesArePostable(
+          { variants: [{ account_code: '110505' }] },
+          { id: 9, account_code: '110505' },
+        ),
+      ).rejects.toThrow('cuenta inutilizable');
     });
 
     it('al crear no hay códigos guardados: se juzga todo, como antes', async () => {

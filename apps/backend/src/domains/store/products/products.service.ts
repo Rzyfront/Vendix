@@ -406,7 +406,9 @@ export class ProductsService {
   private async assertAccountCodesArePostable(
     payload: {
       account_code?: string | null;
-      variants?: Array<{ account_code?: string | null } | undefined> | null;
+      variants?: Array<
+        { id?: number; account_code?: string | null } | undefined
+      > | null;
     },
     /**
      * r5 H2 — al editar, el producto guardado: sus códigos (y los de sus
@@ -418,34 +420,53 @@ export class ProductsService {
     const organization_id = RequestContextService.getOrganizationId();
     if (!organization_id) return;
 
-    const codes: Array<string | null | undefined> = [];
+    // r11 H14 — la exención de «ya guardado» es POR POSICIÓN: el código del
+    // producto solo se exime contra el código guardado del producto, y el de
+    // una variante solo contra el guardado de ESA variante (por `id`). Un
+    // código heredado inutilizable no se puede copiar a otra variante o a una
+    // variante nueva sin que se juzgue.
+    const checks: Array<{
+      code: string | null | undefined;
+      stored: Array<string | null | undefined>;
+    }> = [];
     if ('account_code' in payload && payload.account_code !== undefined) {
-      codes.push(payload.account_code);
-    }
-    for (const variant of payload.variants ?? []) {
-      if (variant && variant.account_code !== undefined) {
-        codes.push(variant.account_code);
-      }
-    }
-    if (codes.length === 0) return;
-
-    const already_stored: Array<string | null | undefined> = [];
-    if (existing) {
-      already_stored.push(existing.account_code);
-      if ((payload.variants ?? []).some((v) => v?.account_code)) {
-        const stored_variants = await this.prisma.product_variants.findMany({
-          where: { product_id: existing.id },
-          select: { account_code: true },
-        });
-        already_stored.push(...stored_variants.map((v) => v.account_code));
-      }
+      checks.push({
+        code: payload.account_code,
+        stored: existing ? [existing.account_code] : [],
+      });
     }
 
-    await this.autoEntryService.validateProductAccountCodes(
-      organization_id,
-      codes,
-      { already_stored },
+    const variant_payloads = (payload.variants ?? []).filter(
+      (v): v is NonNullable<typeof v> =>
+        !!v && v.account_code !== undefined,
     );
+    const stored_by_variant_id = new Map<number, string | null>();
+    if (existing && variant_payloads.some((v) => v.id != null && v.account_code)) {
+      const stored_variants = await this.prisma.product_variants.findMany({
+        where: { product_id: existing.id },
+        select: { id: true, account_code: true },
+      });
+      for (const row of stored_variants) {
+        stored_by_variant_id.set(row.id, row.account_code);
+      }
+    }
+    for (const variant of variant_payloads) {
+      checks.push({
+        code: variant.account_code,
+        stored:
+          variant.id != null && stored_by_variant_id.has(variant.id)
+            ? [stored_by_variant_id.get(variant.id)]
+            : [],
+      });
+    }
+
+    for (const { code, stored } of checks) {
+      await this.autoEntryService.validateProductAccountCodes(
+        organization_id,
+        [code],
+        { already_stored: stored },
+      );
+    }
   }
 
   /**
