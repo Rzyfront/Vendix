@@ -133,6 +133,7 @@ describe('WithholdingTaxService.previewWithholding — suffered por grupos', () 
     undefined as any,
     { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
     { resolveSufferedByOperation } as any,
+    {} as any,
   );
 
   beforeEach(() => {
@@ -211,6 +212,7 @@ describe('WithholdingTaxService.previewWithholding — suffered por grupos', () 
       undefined as any,
       { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
       { resolveSufferedByOperation, resolvePracticed } as any,
+      {} as any,
     );
 
     const result = await practicedService.previewWithholding({

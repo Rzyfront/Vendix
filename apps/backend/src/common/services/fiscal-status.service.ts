@@ -568,7 +568,6 @@ export class FiscalStatusService {
       fiscal_data: fiscalData ?? null,
       organization: {
         legal_name: organization.legal_name,
-        name: organization.name,
       },
     });
     const legal_name = identity.legal_name;
@@ -632,7 +631,7 @@ export class FiscalStatusService {
     const tenant_where = this.tenantWhere(organization_id, store_id);
     const query_args = {
       where: tenant_where,
-      orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
+      orderBy: [{ is_default: 'desc' as const }, { id: 'asc' as const }],
       select: {
         id: true,
         name: true,

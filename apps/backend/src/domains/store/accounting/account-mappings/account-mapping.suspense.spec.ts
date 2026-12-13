@@ -122,7 +122,7 @@ describe('AccountMappingService · la transitoria se crea en todo plan importado
       {} as any,
       {} as any,
     );
-    const account = await service.ensureSuspenseAccount(db, 1, 7);
+    const account = await service.ensureSuspenseAccount(db as any, 1, 7);
     return { account, db, preview: await service.previewSuspenseAccount(1, 7) };
   };
   const byCode = (db: { rows: Row[] }, code: string) => db.rows.find((r) => r.code === code);

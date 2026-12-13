@@ -122,7 +122,9 @@ describe('AutoEntryService · cascada de cuentas por entidad (C5/C6)', () => {
     });
 
     it('r8 H3: el activo se lee dentro de la organización del evento', async () => {
-      const { service, db } = build({ asset_category: { depreciation_account_code: '159220' } });
+      const { service, db } = build({
+        asset_category: { depreciation_account_code: '159220', expense_account_code: null },
+      });
       await service.onDepreciationPosted(dep);
       expect(db.fixed_assets.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 9, organization_id: 1 } }),
