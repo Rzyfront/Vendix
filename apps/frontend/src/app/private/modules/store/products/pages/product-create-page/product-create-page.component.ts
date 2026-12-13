@@ -1918,14 +1918,18 @@ export class ProductCreatePageComponent {
    * llegue el listado.
    */
   private readonly legacyTaxCategories = signal<
-    Record<number, { name?: string; tax_type?: string | null }>
+    Record<
+      number,
+      { name?: string; tax_type?: string | null; rateFraction?: number }
+    >
   >({});
   private readonly taxCategoriesLoaded = signal(false);
 
   /**
    * C3: categorías asignadas que el backend ya no lista (ICA y retenciones
    * legadas). Se conservan en el payload hasta que la persona las quite; el
-   * precio no se recalcula por mostrarlas.
+   * precio no cambia por mostrarlas y el estimado las sigue sumando, igual que
+   * el cobro del backend (H18).
    */
   readonly hiddenTaxAssignments = computed<{ id: number; label: string }[]>(() => {
     if (!this.taxCategoriesLoaded()) return [];
@@ -3430,6 +3434,45 @@ export class ProductCreatePageComponent {
     return 'Incluye algunos impuestos; otros se agregan a la oferta';
   }
 
+  /**
+   * C3 (D6): nombre, tipo y tarifa de cada categoría asignada. La tarifa es la
+   * suma de TODAS sus tarifas, igual que `TaxesService.calculateProductTaxes`
+   * en el backend: así una ICA legada que el listado ya no trae sigue sumando
+   * en el estimado lo mismo que se cobra.
+   */
+  private patchLegacyTaxCategories(assignments: any[]): void {
+    this.legacyTaxCategories.set(
+      Object.fromEntries(
+        assignments
+          .filter((ta: any) => ta?.tax_category_id !== undefined)
+          .map((ta: any) => [
+            ta.tax_category_id,
+            {
+              name: ta.tax_categories?.name,
+              tax_type: ta.tax_categories?.tax_type,
+              rateFraction: (ta.tax_categories?.tax_rates ?? []).reduce(
+                (sum: number, r: { rate?: unknown }) =>
+                  sum + parseTaxRateFraction(r?.rate),
+                0,
+              ),
+            },
+          ]),
+      ),
+    );
+  }
+
+  /**
+   * Tarifa (fracción) de una categoría seleccionada: la del listado si la trae;
+   * si no (ICA legada oculta, D6), la que el producto ya tenía asignada.
+   */
+  private selectedTaxRateFraction(id: number): number {
+    const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
+    if (taxCat) {
+      return parseTaxRateFraction(taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0);
+    }
+    return this.legacyTaxCategories()[id]?.rateFraction ?? 0;
+  }
+
   private estimateConfiguredPrice(price: number): number {
     return estimatePriceWithTax(price, this.selectedTaxEstimateInputs());
   }
@@ -3444,17 +3487,10 @@ export class ProductCreatePageComponent {
 
     return selectedTaxIds
       .filter((id: number) => !(blocked && ivaIds.has(id)))
-      .map((id: number) => {
-        const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
-        return {
-          rateFraction: taxCat
-            ? parseTaxRateFraction(
-                taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0,
-              )
-            : 0,
-          inclusive: this.isTaxInclusive(id),
-        };
-      });
+      .map((id: number) => ({
+        rateFraction: this.selectedTaxRateFraction(id),
+        inclusive: this.isTaxInclusive(id),
+      }));
   }
 
   get taxBreakdown(): {
@@ -3473,11 +3509,8 @@ export class ProductCreatePageComponent {
     let inclusiveRate = 0;
     selectedTaxIds.forEach((id: number) => {
       if (blocked && ivaIds.has(id)) return;
-      const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
-      if (taxCat && this.isTaxInclusive(id)) {
-        inclusiveRate += parseTaxRateFraction(
-          taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0,
-        );
+      if (this.isTaxInclusive(id)) {
+        inclusiveRate += this.selectedTaxRateFraction(id);
       }
     });
 
@@ -3488,15 +3521,15 @@ export class ProductCreatePageComponent {
       .map((id: number) => {
         if (blocked && ivaIds.has(id)) return null;
         const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
-        if (!taxCat) return null;
-        const finalRate = parseTaxRateFraction(
-          taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0,
-        );
+        // C3 (D6): una ICA legada oculta también figura, como en el cobro.
+        const name =
+          taxCat?.name ?? this.legacyTaxCategories()[id]?.name ?? 'Impuesto';
+        const finalRate = this.selectedTaxRateFraction(id);
         if (finalRate === 0) return null;
         const isInc = this.isTaxInclusive(id);
         const amount = netBase * finalRate;
         return {
-          name: taxCat.name,
+          name,
           rate: finalRate,
           amount,
           is_inclusive: isInc,
@@ -3585,19 +3618,7 @@ export class ProductCreatePageComponent {
       .filter((id) => id !== undefined);
 
     // C3: nombre/tipo de lo asignado, para rotular lo que el listado ya no ofrece.
-    this.legacyTaxCategories.set(
-      Object.fromEntries(
-        (product.product_tax_assignments || [])
-          .filter((ta: any) => ta.tax_category_id !== undefined)
-          .map((ta: any) => [
-            ta.tax_category_id,
-            {
-              name: ta.tax_categories?.name,
-              tax_type: ta.tax_categories?.tax_type,
-            },
-          ]),
-      ),
-    );
+    this.patchLegacyTaxCategories(product.product_tax_assignments || []);
 
     this.loadedSlugNormalized = product.slug
       ? ProductUtils.generateSlug(product.slug)
