@@ -816,7 +816,7 @@ async function ensurePlatformDefaultTaxes(
     name: string;
     description: string;
     rate: number;
-    tax_type: 'iva' | 'inc' | 'ica' | 'withholding';
+    tax_type: 'iva' | 'inc' | 'ica';
     priority: number;
   }[] = [
     {
@@ -856,13 +856,8 @@ async function ensurePlatformDefaultTaxes(
       tax_type: 'ica',
       priority: 20,
     },
-    {
-      name: 'Retención en la Fuente 2.5%',
-      description: 'Retención en la fuente - Servicios generales',
-      rate: 0.025,
-      tax_type: 'withholding',
-      priority: 30,
-    },
+    // A4 (impuestos-venta): no withholding template. Withholdings are not
+    // sales taxes; they live in Contabilidad → Retenciones y declaraciones.
   ];
 
   let processed = 0;

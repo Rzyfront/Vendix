@@ -65,13 +65,13 @@ describe('DefaultTaxesSeederService (FQ5 · RQ5.9)', () => {
   it('responsable de IVA (O-48): crea IVA 19, 5 y 0 pero no INC', async () => {
     setup({ responsibilities: ['O-48'], municipality: '05001' });
     await run();
-    expect(created.filter((n) => !/Retenci/.test(n))).toEqual(['IVA 19%', 'IVA 5%', 'IVA 0%']);
+    expect(created).toEqual(['IVA 19%', 'IVA 5%', 'IVA 0%']);
   });
 
   it('restaurante responsable de INC (O-33) sin O-48: solo Impoconsumo', async () => {
     setup({ responsibilities: ['O-33'], municipality: '05001' });
     await run();
-    expect(created.filter((n) => !/Retenci/.test(n))).toEqual(['Impoconsumo 8%']);
+    expect(created).toEqual(['Impoconsumo 8%']);
   });
 
   it('nunca crea «ICA Bogotá» en otra ciudad; usa la tarifa del municipio propio si existe', async () => {
@@ -103,9 +103,35 @@ describe('DefaultTaxesSeederService (FQ5 · RQ5.9)', () => {
   it('sin responsabilidades declaradas (indeterminado) falla cerrado: no crea IVA ni INC', async () => {
     setup({ responsibilities: [], municipality: null });
     const result = await run();
-    // Sin responsabilidades declaradas no se crea IVA, INC ni ICA (la
-    // retención de la precarga no depende del RUT y se conserva como antes).
-    expect(created).toEqual(['Retención en la Fuente 2.5%']);
-    expect(result.categories_processed).toBe(1);
+    // Sin responsabilidades declaradas no se crea IVA, INC ni ICA.
+    expect(created).toEqual([]);
+    expect(result.categories_processed).toBe(0);
+  });
+
+  describe('A4 (impuestos-venta): sin retención como impuesto de venta', () => {
+    it('nunca siembra «Retención en la Fuente 2.5%» ni ninguna categoría de tipo retención', async () => {
+      setup({ responsibilities: ['O-48', 'O-33'], municipality: '11001' });
+      await run();
+      const types = prisma.tax_categories.create.mock.calls.map(
+        ([arg]: [{ data: { tax_type: string } }]) => arg.data.tax_type,
+      );
+      expect(created).not.toContain('Retención en la Fuente 2.5%');
+      expect(types.some((t: string) => ['withholding', 'reteiva', 'reteica'].includes(t))).toBe(false);
+      expect(created).toEqual(['IVA 19%', 'IVA 5%', 'IVA 0%', 'Impoconsumo 8%', 'ICA Bogotá']);
+    });
+
+    it('una tienda que solo tiene la retención legada cuenta como vacía: el conteo ignora los tipos de retención', async () => {
+      setup({ responsibilities: ['O-48'], municipality: '05001' });
+      await run();
+      expect(prisma.tax_categories.count).toHaveBeenCalledWith({
+        where: {
+          store_id: 1,
+          OR: [
+            { tax_type: null },
+            { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+          ],
+        },
+      });
+    });
   });
 });

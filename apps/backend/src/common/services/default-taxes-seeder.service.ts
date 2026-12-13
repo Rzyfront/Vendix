@@ -3,6 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../errors';
 import { TaxFiscalTypeValue } from '../interfaces/tax-breakdown.interface';
+import { salesTaxTypeWhere } from '../../domains/store/taxes/utils/sales-tax-type.util';
 import {
   resolveIncResponsibility,
   resolveVatResponsibility,
@@ -52,7 +53,7 @@ interface DefaultTaxTemplate {
  *
  * HTTP-triggered, tenant-scoped seeder for the Colombian default tax
  * catalogue (IVA 19/5/0 for VAT-responsible, INC 8% for INC-responsible, ICA of the
- * entity's own municipality, plus the generic 2.5% withholding as before). Created so the
+ * entity's own municipality). Created so the
  * fiscal-activation wizard can offer a one-click "Use Colombian defaults"
  * option without forcing operators to type the rates by hand.
  *
@@ -76,10 +77,11 @@ export class DefaultTaxesSeederService {
   /**
    * IVA requires VAT responsibility (O-48) and INC requires INC responsibility
    * (O-33), both read from RUT box 53. ICA is built per municipality in
-   * `resolveIcaTemplate`. Withholdings are NOT product taxes: their concepts
-   * live in the withholding module. The only exception is the legacy
-   * «Retención en la Fuente 2.5%» category below (tax_type `withholding`),
-   * kept as-is so existing stores keep seeing it.
+   * `resolveIcaTemplate`. Withholdings are NOT sales taxes: their concepts
+   * live in Contabilidad → Retenciones y declaraciones (`withholding_concepts`).
+   * A4 (impuestos-venta): the legacy «Retención en la Fuente 2.5%» template
+   * (tax_type `withholding`) is no longer seeded; rows already created stay
+   * untouched and are simply not listed (`salesTaxTypeWhere`).
    */
   private readonly defaultTaxes: DefaultTaxTemplate[] = [
     {
@@ -114,13 +116,6 @@ export class DefaultTaxesSeederService {
       tax_type: 'inc',
       priority: 15,
       requires: 'inc',
-    },
-    {
-      name: 'Retención en la Fuente 2.5%',
-      description: 'Retención en la fuente - Servicios generales',
-      rate: 0.025,
-      tax_type: 'withholding',
-      priority: 30,
     },
   ];
 
@@ -175,8 +170,10 @@ export class DefaultTaxesSeederService {
     }
 
     if (!force) {
+      // Legacy withholding rows are hidden from «Impuestos de venta» (A4):
+      // a scope that only has those still counts as empty.
       const existing = await this.prisma.withoutScope().tax_categories.count({
-        where: countWhere,
+        where: { ...countWhere, ...salesTaxTypeWhere() },
       });
       if (existing > 0) {
         throw new VendixHttpException(ErrorCodes.TAXES_ALREADY_SEEDED);
