@@ -102,6 +102,16 @@ export interface PdfRangeOptions {
   pageRange?: PdfPageRange;
   /** Pages the whole PDF may have. Default and ceiling `IMPORT_LIMITS.maxPagesTotal`. */
   maxPagesTotal?: number;
+  /** Size ceiling when the source is a buffer. Default and ceiling `IMPORT_PDF_MAX_BYTES`. */
+  importMaxBytes?: number;
+}
+
+export interface ReadPdfTextItemsOptions extends PdfRangeOptions {
+  /**
+   * Pages read per call (default 10, never above 50): text items are always
+   * read by ranges; without `pageRange` the whole document must fit.
+   */
+  maxPages?: number;
 }
 
 export interface OpenPdfOptions {
@@ -115,7 +125,7 @@ export interface OpenPdfOptions {
  * One native text run of a PDF page with its box, in PDF points (scale 1) and
  * with the origin at the TOP-LEFT corner of the page: `x` is the left edge,
  * `y` the distance from the top of the page to the text baseline (the glyphs
- * go from `y - height` to `y`).
+ * go from `y - height` to `y`). Whitespace-only runs (pdf.js gaps) are not items.
  */
 export interface PdfTextItem {
   str: string;
@@ -132,6 +142,8 @@ export interface PdfTextPage {
   /** Same text `prepareForAi` reads (items joined by a space, capped). */
   text: string;
   items: PdfTextItem[];
+  /** True when the page had more text than the per-page caps and items were cut. */
+  truncated: boolean;
 }
 
 export interface PdfTextItems {
@@ -160,6 +172,8 @@ export interface PdfPagesClassification {
 
 export interface RenderPdfPagesOptions {
   pageRange?: PdfPageRange;
+  /** Size ceiling when the source is a buffer. Default and ceiling `IMPORT_PDF_MAX_BYTES`. */
+  importMaxBytes?: number;
   /** Pages rendered per call. Default 10, never above 50. */
   maxPages?: number;
 }
@@ -266,6 +280,7 @@ interface PdfTextPageResult {
   page_number: number;
   text: string;
   items?: PdfTextItem[];
+  truncated?: boolean;
   width_pt: number;
   height_pt: number;
 }
@@ -534,9 +549,10 @@ export class DocumentPagesService {
    */
   async readPdfTextItems(
     source: Buffer | OpenedPdf,
-    options: PdfRangeOptions = {},
+    options: ReadPdfTextItemsOptions = {},
   ): Promise<PdfTextItems> {
-    return this.withTextPages(source, options, true, (page_count, page_range, pages) => ({
+    const perCall = { ...options, maxPages: this.pageCap(options.maxPages) };
+    return this.withTextPages(source, perCall, true, (page_count, page_range, pages) => ({
       page_count,
       page_range,
       pages: pages.map((p) => ({
@@ -545,6 +561,7 @@ export class DocumentPagesService {
         height_pt: p.height_pt,
         text: p.text,
         items: p.items ?? [],
+        truncated: p.truncated ?? false,
       })),
     }));
   }
@@ -593,7 +610,7 @@ export class DocumentPagesService {
       };
       let read: { pages: PdfPageResult[]; page_count: number; page_range: PdfPageRange };
       if (Buffer.isBuffer(source)) {
-        this.validatePdfBuffer(source);
+        this.validatePdfBuffer(source, options.importMaxBytes);
         read = await this.readOwnedPdf(source, (handle) => this.readPages(handle, config));
       } else {
         read = await this.withPdfErrors(() => this.readPages(this.handleOf(source), config));
@@ -676,7 +693,7 @@ export class DocumentPagesService {
 
   private async withTextPages<T>(
     source: Buffer | OpenedPdf,
-    options: PdfRangeOptions,
+    options: PdfRangeOptions & { maxPages?: number },
     withItems: boolean,
     build: (pageCount: number, range: PdfPageRange, pages: PdfTextPageResult[]) => T,
   ): Promise<T> {
@@ -684,7 +701,7 @@ export class DocumentPagesService {
       const totalCap = this.totalPageCap(options.maxPagesTotal);
       const run = async (handle: PdfHandle) => {
         const range = this.resolveRange(handle.document.numPages, {
-          maxPages: totalCap,
+          maxPages: options.maxPages ?? totalCap,
           maxPagesTotal: totalCap,
           pageRange: options.pageRange,
         });
@@ -699,6 +716,7 @@ export class DocumentPagesService {
               page_number: pageNumber,
               text: extracted.text,
               items: extracted.items,
+              truncated: extracted.truncated,
               width_pt: viewport.width,
               height_pt: viewport.height,
             });
@@ -709,7 +727,7 @@ export class DocumentPagesService {
         return build(handle.document.numPages, range, pages);
       };
       if (Buffer.isBuffer(source)) {
-        this.validatePdfBuffer(source);
+        this.validatePdfBuffer(source, options.importMaxBytes);
         return await this.readOwnedPdf(source, run);
       }
       return await this.withPdfErrors(() => run(this.handleOf(source)));
@@ -1044,35 +1062,45 @@ export class DocumentPagesService {
   private async extractPageText(
     page: PdfPage,
     viewport?: PdfViewport,
-  ): Promise<{ text: string; items?: PdfTextItem[] }> {
+  ): Promise<{ text: string; items?: PdfTextItem[]; truncated: boolean }> {
     const items: PdfTextItem[] | undefined = viewport ? [] : undefined;
     const pageTransform =
       viewport && Array.isArray(viewport.transform) && viewport.transform.length === 6 && viewport.transform.every(Number.isFinite)
         ? viewport.transform
         : [1, 0, 0, -1, 0, viewport?.height ?? 0];
     let text = '';
+    let truncated = false;
     try {
       const content = await page.getTextContent();
       const contentItems = content?.items ?? [];
       const textParts: string[] = [];
       let textLength = 0;
-      for (let index = 0; index < contentItems.length && index < MAX_TEXT_ITEMS_PER_PAGE && textLength < MAX_TEXT_CHARS_PER_PAGE; index += 1) {
+      let index = 0;
+      for (; index < contentItems.length && index < MAX_TEXT_ITEMS_PER_PAGE && textLength < MAX_TEXT_CHARS_PER_PAGE; index += 1) {
         const raw = contentItems[index];
         const itemText = raw && typeof raw.str === 'string' ? raw.str : '';
         if (!itemText) continue;
-        const piece = `${textParts.length ? ' ' : ''}${itemText}`.slice(0, MAX_TEXT_CHARS_PER_PAGE - textLength);
+        const full = `${textParts.length ? ' ' : ''}${itemText}`;
+        const piece = full.slice(0, MAX_TEXT_CHARS_PER_PAGE - textLength);
+        if (piece.length < full.length) truncated = true;
         textParts.push(piece);
         textLength += piece.length;
         if (items) {
           const str = textParts.length > 1 ? piece.slice(1) : piece;
-          if (str) items.push({ str, ...this.textItemBox(raw, pageTransform) });
+          // pdf.js emits whitespace-only runs for gaps: kept in `text`, not as positioned items.
+          if (str.trim()) items.push({ str, ...this.textItemBox(raw, pageTransform) });
         }
       }
       text = textParts.join('');
+      if (!truncated) {
+        truncated = contentItems
+          .slice(index)
+          .some((raw) => !!raw && typeof raw.str === 'string' && raw.str.length > 0);
+      }
     } catch {
       // OCR remains possible from the rendered image when PDF text extraction fails.
     }
-    return items ? { text, items } : { text };
+    return items ? { text, items, truncated } : { text, truncated };
   }
 
   /** pdf.js item transform (user space) × viewport transform → top-left box. */
