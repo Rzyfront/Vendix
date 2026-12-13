@@ -53,6 +53,8 @@ export class OrganizationStoreFiscalStatusService {
    */
   invalidate(): void {
     this.loadedFor = null;
+    // Reset here (event context), never in `ensureLoaded` (reactive context).
+    this.failedKey.set(null);
     this.version.update((v) => v + 1);
   }
 
@@ -64,7 +66,6 @@ export class OrganizationStoreFiscalStatusService {
   ensureLoaded(organizationKey: string): void {
     if (!this.http || this.loadedFor === organizationKey) return;
     this.loadedFor = organizationKey;
-    if (this.failedKey() === organizationKey) this.failedKey.set(null);
     this.http
       .get<{ data?: FiscalStatusReadResult } | FiscalStatusReadResult>(
         `${environment.apiUrl}/organization/settings/fiscal-status`,
