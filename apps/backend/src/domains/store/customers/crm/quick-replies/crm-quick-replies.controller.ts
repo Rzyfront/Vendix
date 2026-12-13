@@ -39,12 +39,6 @@ export class CrmQuickRepliesController {
     return this.response.success(await this.service.list(active === 'true'));
   }
 
-  @Get('variables')
-  @Permissions('store:crm_inbox:read')
-  variables() {
-    return this.response.success(this.service.variables());
-  }
-
   @Post()
   @Permissions('store:crm_inbox:manage')
   async create(@Body() dto: CreateCrmQuickReplyDto) {

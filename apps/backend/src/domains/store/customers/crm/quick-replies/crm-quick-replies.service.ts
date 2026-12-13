@@ -8,11 +8,8 @@ import {
   CreateCrmQuickReplyDto,
   UpdateCrmQuickReplyDto,
 } from './dto/crm-quick-replies.dto';
-import {
-  CRM_QUICK_REPLY_VARIABLES,
-  normalizeShortcut,
-  renderQuickReply,
-} from './crm-quick-replies.render';
+import { normalizeShortcut, renderQuickReply } from './crm-quick-replies.render';
+import { NON_PURCHASE_ORDER_STATES } from '../conversations/crm-chat-actions.service';
 
 /**
  * QUI-1218 · Saved answers of the store inbox. Every query goes through
@@ -33,10 +30,6 @@ export class CrmQuickRepliesService {
       // Category then title: the composer groups by category; uncategorized last.
       orderBy: [{ category: 'asc' }, { title: 'asc' }, { id: 'asc' }],
     });
-  }
-
-  variables() {
-    return CRM_QUICK_REPLY_VARIABLES;
   }
 
   async create(dto: CreateCrmQuickReplyDto) {
@@ -99,7 +92,10 @@ export class CrmQuickRepliesService {
       }),
       customer
         ? this.prisma.orders.findFirst({
-            where: { customer_id: customer.id },
+            where: {
+              customer_id: customer.id,
+              state: { notIn: NON_PURCHASE_ORDER_STATES },
+            },
             orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
             select: { order_number: true },
           })

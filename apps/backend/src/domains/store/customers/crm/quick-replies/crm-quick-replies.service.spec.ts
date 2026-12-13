@@ -154,7 +154,9 @@ describe('CrmQuickRepliesService · render', () => {
       body: 'Hola Ana Pérez, gracias por escribir a Tienda Sol. Tu último pedido es ORD-0042.',
     });
     expect(prisma.orders.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { customer_id: 7 } }),
+      expect.objectContaining({
+        where: { customer_id: 7, state: { notIn: ['cancelled', 'refunded', 'draft'] } },
+      }),
     );
   });
 
@@ -183,6 +185,23 @@ describe('renderQuickReply', () => {
     ).toBe('Hola Ana\n{{otra}} y');
   });
 
+  it('cleans only around an empty variable and keeps the rest of the text as written', () => {
+    expect(
+      renderQuickReply('Hola {{cliente}}, tu pedido {{ultimo_pedido}} sale hoy.\n  Precio : 5  (IVA incluido)\n{{cliente}} gracias', {
+        cliente: null,
+        ultimo_pedido: '',
+      }),
+    ).toBe('Hola, tu pedido sale hoy.\n  Precio : 5  (IVA incluido)\ngracias');
+  });
+
+  it('two empty variables in a row leave a single space', () => {
+    expect(renderQuickReply('A {{cliente}} {{tienda}} B', {})).toBe('A B');
+  });
+
+  it('a variable with data does not touch the spacing around it', () => {
+    expect(renderQuickReply('Hola  {{cliente}} !', { cliente: 'Ana' })).toBe('Hola  Ana !');
+  });
+
   it('normalizes shortcuts', () => {
     expect(normalizeShortcut(' /Envio_Rapido ')).toBe('envio_rapido');
   });
@@ -197,7 +216,6 @@ describe('CrmQuickRepliesController · permisos', () => {
 
   it.each([
     ['list', 'store:crm_inbox:read'],
-    ['variables', 'store:crm_inbox:read'],
     ['render', 'store:crm_inbox:read'],
     ['create', 'store:crm_inbox:manage'],
     ['update', 'store:crm_inbox:manage'],
