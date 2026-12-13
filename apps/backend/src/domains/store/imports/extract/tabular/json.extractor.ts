@@ -42,7 +42,8 @@ export async function* jsonRecords(
   signal?: AbortSignal,
 ): AsyncGenerator<unknown> {
   const maxRecord = IMPORT_LIMITS.maxCsvLineChars;
-  let mode: 'start' | 'root_object' | 'records' | 'ndjson' | 'after' = 'start';
+  let mode: 'start' | 'root_object' | 'root_peek' | 'records' | 'ndjson' | 'after' =
+    'start';
   let depth = 0;
   let inString = false;
   let escaped = false;
@@ -124,11 +125,11 @@ export async function* jsonRecords(
         // object text is kept in case it holds no array (single record).
         const structural = track(ch);
         if (structural && ch === '[' && depth === 1) {
-          mode = 'records';
-          depth = 0;
-          record = '';
-          arrayInRoot = true;
-          recordsInArray = 0;
+          // Its first element decides: objects or arrays are records,
+          // scalars (`"tags": ["x", "y"]`) are a field of a single record.
+          mode = 'root_peek';
+          record += ch;
+          depth = 2;
           continue;
         }
         record += ch;
@@ -143,6 +144,33 @@ export async function* jsonRecords(
             mode = 'after';
           }
         }
+        continue;
+      }
+      if (mode === 'root_peek') {
+        if (/\s/.test(ch)) {
+          record += ch;
+          if (record.length > maxRecord) throw tooLarge();
+          continue;
+        }
+        if (ch === '{' || ch === '[') {
+          mode = 'records';
+          depth = 0;
+          record = '';
+          arrayInRoot = true;
+          recordsInArray = 0;
+          i--; // the element starts here: read it as a record
+          continue;
+        }
+        if (ch === ']') {
+          // Empty array of the root object: keep looking in the object.
+          mode = 'root_object';
+          depth = 1;
+          record += ch;
+          skippedEmptyArray = true;
+          continue;
+        }
+        mode = 'root_object'; // a scalar: the array is a plain field
+        i--;
         continue;
       }
       // mode 'records': elements of the array, split at depth 0.
@@ -192,12 +220,32 @@ export async function* jsonRecords(
     if (record.trim()) yield parse(record);
     return;
   }
-  if (mode === 'records' || mode === 'root_object') {
+  if (mode === 'records' || mode === 'root_object' || mode === 'root_peek') {
     throw new ImportExtractError(
       'unreadable',
       'No pudimos leer el JSON: está incompleto (falta cerrar la lista o el objeto).',
     );
   }
+}
+
+/** A first record that names columns: a non-empty array of distinct, non-blank strings. */
+function isHeaderArray(record: unknown): record is string[] {
+  if (!Array.isArray(record) || record.length === 0) return false;
+  if (!record.every((cell) => typeof cell === 'string' && cell.trim() !== '')) {
+    return false;
+  }
+  return new Set(record.map((cell: string) => cell.trim())).size === record.length;
+}
+
+/** A row array under the header array; extra cells get `columna N`. */
+function positional(row: unknown[], headers: string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  row.forEach((value, i) => {
+    const key = i < headers.length ? headers[i].trim() : `columna ${i + 1}`;
+    out[key] =
+      value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
+  });
+  return out;
 }
 
 /** One record → `{column: value}`, nested objects flattened one level. */
@@ -259,10 +307,23 @@ export async function* jsonTable(
   let firstRow = 1;
   let total = 0;
   let warned = false;
+  /** `[["sku", "precio"], ["A", 1]]`: the first array names the columns. */
+  let arrayHeaders: string[] | null = null;
+  let first = true;
   for await (const record of records) {
+    if (first) {
+      first = false;
+      if (isHeaderArray(record)) {
+        arrayHeaders = record;
+        continue;
+      }
+    }
     total++;
     if (total > maxRows) continue; // only the count goes on
-    const flat = flatten(record);
+    const flat =
+      arrayHeaders && Array.isArray(record)
+        ? positional(record, arrayHeaders)
+        : flatten(record);
     const row: unknown[] = [];
     for (const [key, value] of Object.entries(flat)) {
       let at = index.get(key);
@@ -302,6 +363,15 @@ export async function countJsonRecords(
   signal?: AbortSignal,
 ): Promise<number> {
   let n = 0;
-  for await (const _record of jsonRecords(text, signal)) n++;
+  let first = true;
+  for await (const record of jsonRecords(text, signal)) {
+    // Same rule as `jsonTable`: a leading header array is no row.
+    if (first && isHeaderArray(record)) {
+      first = false;
+      continue;
+    }
+    first = false;
+    n++;
+  }
   return n;
 }

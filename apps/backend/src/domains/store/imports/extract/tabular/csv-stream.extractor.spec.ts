@@ -1,5 +1,5 @@
 import { CsvStreamExtractor, countDelimitedRows } from './csv-stream.extractor';
-import { decodeTextStream } from './byte-source';
+import { SNIFF_BYTES, decodeTextStream } from './byte-source';
 import { ImportExtractError, ImportRowLimitError } from './tabular-limits';
 import { TabularExtractorRegistry } from './tabular-extractors';
 import type { TabularExtractWarning } from './tabular-extract.types';
@@ -108,6 +108,18 @@ describe('CsvStreamExtractor (u1-04, §12.2 «una página»)', () => {
     const rows = rowsOf(await collect(new CsvStreamExtractor().extract(input(buffer), ctx)));
     expect(rows[rows.length - 1]).toEqual(['C999999', 'Muñoz', 'PIÑA']);
     expect(rows.flat().join('')).not.toContain('\ufffd');
+  });
+
+  it('a mixed file: a UTF-8 character split across pieces survives the switch at a later invalid byte', async () => {
+    async function* pieces(): AsyncGenerator<Buffer> {
+      // First piece: valid UTF-8 with an accent, ends with the lead byte of «ñ».
+      yield Buffer.concat([Buffer.from(`${'a'.repeat(SNIFF_BYTES)}é`, 'utf8'), Buffer.from([0xc3])]);
+      // Second: the rest of «ñ», then an invalid byte, then ASCII.
+      yield Buffer.from([0xb1, 0xff, 0x41]);
+    }
+    let text = '';
+    for await (const piece of decodeTextStream(pieces())) text += piece;
+    expect(text.endsWith('éñ\ufffdA')).toBe(true);
   });
 
   it('fails a line longer than 64 KB with a clear message', async () => {

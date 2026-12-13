@@ -507,8 +507,34 @@ function recordSet(root) {
   return { name: best.name, records: elementChildren(best.parent).filter((k) => localOf(k) === best.name) };
 }
 
+/**
+ * XML bytes → text by the XML rules: a BOM decides (UTF-8, UTF-16 LE/BE);
+ * otherwise the encoding of the declaration (<?xml … encoding="ISO-8859-1"?>,
+ * common in exports of local ERPs, D19); without one, strict UTF-8 and, when
+ * that fails, Windows-1252 (the same fallback as the CSV reader).
+ */
+function decodeXml(data) {
+  if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) return data.toString('utf8', 3);
+  if (data[0] === 0xff && data[1] === 0xfe) return new TextDecoder('utf-16le').decode(data.subarray(2));
+  if (data[0] === 0xfe && data[1] === 0xff) return new TextDecoder('utf-16be').decode(data.subarray(2));
+  const head = data.toString('latin1', 0, Math.min(data.length, 256));
+  const declared = /^\s*<\?xml[^>]*?encoding\s*=\s*["']([A-Za-z0-9._-]+)["']/.exec(head);
+  if (declared) {
+    try {
+      return new TextDecoder(declared[1].toLowerCase()).decode(data);
+    } catch (e) {
+      // Unknown label: fall through to the sniffing below.
+    }
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(data);
+  } catch (e) {
+    return new TextDecoder('windows-1252').decode(data);
+  }
+}
+
 async function xmlMode() {
-  let text = bytes.toString('utf8');
+  let text = decodeXml(bytes);
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   const doc = parseXml(text);
   text = null;

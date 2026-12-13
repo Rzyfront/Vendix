@@ -136,4 +136,19 @@ describe('XmlUblExtractor (u1-04, §3.1 etapa 2, §5.3.3)', () => {
     expect(extractor.canHandle(input('<a/>'))).toBe(true);
     expect(extractor.canHandle({ ...input('<a/>'), format: 'text' })).toBe(false);
   });
+  it('decodes a non-UTF-8 XML by its declaration or BOM (exports of local ERPs keep their accents)', async () => {
+    const body = '<clientes><cliente><nombre>Ferretería Ñandú</nombre></cliente><cliente><nombre>Café</nombre></cliente></clientes>';
+    const latin1 = Buffer.from(`<?xml version="1.0" encoding="ISO-8859-1"?>${body}`, 'latin1');
+    const undeclared = Buffer.from(`<?xml version="1.0"?>${body}`, 'latin1');
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`<?xml version="1.0" encoding="UTF-16"?>${body}`, 'utf16le')]);
+    for (const buffer of [latin1, undeclared, utf16]) {
+      const chunks = await collect(
+        new XmlUblExtractor({}, { semaphore: new ImportParseSemaphore(1) }).extract(
+          { ...input(''), file_name: 'clientes.xml', buffer, size_bytes: buffer.length },
+          ctx,
+        ),
+      );
+      expect(rowsOf(chunks).flat()).toEqual(expect.arrayContaining(['Ferretería Ñandú', 'Café']));
+    }
+  });
 });

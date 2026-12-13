@@ -70,6 +70,28 @@ describe('JsonExtractor (u1-04, §3.1 etapa 2)', () => {
     expect(rowsOf(empty)).toEqual([]);
   });
 
+  it('a root object whose array holds scalars is ONE record (the array is a field)', async () => {
+    const chunks = await collect(
+      new JsonExtractor().extract(input('{"sku":"A","tags":["x","y"],"precio":10}'), ctx),
+    );
+    expect(chunks[0].headers).toEqual(['sku', 'tags', 'precio']);
+    expect(rowsOf(chunks)).toEqual([['A', '["x","y"]', 10]]);
+    // A later array of objects is still the data.
+    const wrapped = await collect(
+      new JsonExtractor().extract(input('{"tags":["x"],"data":[{"id":1},{"id":2}]}'), ctx),
+    );
+    expect(rowsOf(wrapped)).toEqual([[1], [2]]);
+  });
+
+  it('an array of arrays uses its first row of names as headers', async () => {
+    const chunks = await collect(
+      new JsonExtractor().extract(input('[["sku","precio"],["A",1],["B",2,"extra"]]'), ctx),
+    );
+    expect(chunks[0].headers).toEqual(['sku', 'precio', 'columna 3']);
+    expect(rowsOf(chunks)).toEqual([['A', 1], ['B', 2, 'extra']]);
+    expect(chunks[0].first_row_number).toBe(1);
+  });
+
   it('reads NDJSON line by line', async () => {
     const chunks = await collect(
       new JsonExtractor().extract(input('{"a":1}\n{"a":2}\n{"a":3}\n', 'x.ndjson'), ctx),

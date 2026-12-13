@@ -135,21 +135,42 @@ class StrictUtf8Decoder {
   private decoder: TextDecoder = new TextDecoder('utf-8', { fatal: true });
   private asciiSoFar = true;
   private strict = true;
+  /** Incomplete UTF-8 sequence the strict decoder holds from the last piece. */
+  private carry: Buffer = Buffer.alloc(0);
 
   decode(bytes: Buffer, stream: boolean): string {
     if (!this.strict) return this.decoder.decode(bytes, { stream });
     try {
       const text = this.decoder.decode(bytes, { stream });
       if (this.asciiSoFar) this.asciiSoFar = isAscii(bytes);
+      this.carry = stream
+        ? incompleteUtf8Tail(Buffer.concat([this.carry, bytes]).subarray(-4))
+        : Buffer.alloc(0);
       return text;
     } catch {
       this.strict = false;
       this.decoder = this.asciiSoFar
         ? new TextDecoder('windows-1252')
         : new TextDecoder('utf-8');
-      return this.decoder.decode(bytes, { stream });
+      // The new decoder never saw the pending bytes of the previous piece:
+      // hand them over so a character split across pieces is not lost.
+      const pending = this.asciiSoFar ? Buffer.alloc(0) : this.carry;
+      this.carry = Buffer.alloc(0);
+      return this.decoder.decode(Buffer.concat([pending, bytes]), { stream });
     }
   }
+}
+
+/** The trailing bytes of `b` that start a UTF-8 sequence not yet complete. */
+function incompleteUtf8Tail(b: Buffer): Buffer {
+  for (let i = 1; i <= Math.min(3, b.length); i++) {
+    const byte = b[b.length - i];
+    if ((byte & 0xc0) === 0x80) continue; // continuation byte
+    if (byte < 0xc0) return Buffer.alloc(0);
+    const need = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : 2;
+    return need > i ? Buffer.from(b.subarray(b.length - i)) : Buffer.alloc(0);
+  }
+  return Buffer.alloc(0);
 }
 
 function decoderFor(encoding: TextEncodingName, bom: number): {
