@@ -38,6 +38,7 @@ import { CostingMethodResolverService } from '../shared/services/costing-method-
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import {
   ApprovalGateInput,
+  GATE_RETRY_BY_REQUESTER,
   GateDecision,
   consumeApproval,
   enforceApproval,
@@ -104,7 +105,7 @@ export interface AdjustmentTransactionResult {
   adjustment_type: string;
 }
 
-interface AdjustmentCreationOptions {
+export interface AdjustmentCreationOptions {
   approvedByUserId?: number;
   /** Solo importadores: una carga inicial obsoleta se convierte en conteo. */
   initialLoadFallback?: boolean;
@@ -113,6 +114,25 @@ interface AdjustmentCreationOptions {
    * opening its transaction. Without it, the adjustment asks for it itself.
    */
   approval?: GateDecision;
+  /**
+   * Universal importer (§5.1 H9): `inventory_movements.source_module` of the
+   * stock movement, e.g. `imports:<run public_id>` on a load and
+   * `import_revert:<revert public_id>` on its compensation, so the undo probe
+   * tells its own movements from later ones. Absent = the movement keeps no
+   * mark, as every other caller does today.
+   */
+  source_module?: string;
+}
+
+/** Options of {@link InventoryAdjustmentsService.requestAdjustmentApprovals}. */
+export interface AdjustmentApprovalRequestOptions {
+  /**
+   * The request runs once in the caller (the importer applies the adjustment
+   * inside its own transaction): `request.method = GATE_RETRY_BY_REQUESTER`,
+   * so the gate worker replays nothing once approved. Absent = today's
+   * request (`createAdjustment`, replayed by the worker).
+   */
+  retry_by_requester?: boolean;
 }
 
 export type BatchAdjustmentOutcome =
@@ -247,11 +267,19 @@ export class InventoryAdjustmentsService {
    */
   async requestAdjustmentApprovals(
     items: CreateAdjustmentDto[],
+    options: AdjustmentApprovalRequestOptions = {},
   ): Promise<GateDecision[]> {
     const inputs: (ApprovalGateInput | null)[] = [];
     const decisions: GateDecision[] = [];
     for (const item of items) {
-      const input = await this.adjustmentGateInput(item);
+      const gateInput = await this.adjustmentGateInput(item);
+      const input =
+        gateInput && options.retry_by_requester
+          ? {
+              ...gateInput,
+              request: { method: GATE_RETRY_BY_REQUESTER, args: [item] },
+            }
+          : gateInput;
       inputs.push(input);
       decisions.push(
         input ? await requestApproval(this.prisma, input) : { status: 'free' },
@@ -266,18 +294,34 @@ export class InventoryAdjustmentsService {
     return decisions;
   }
 
-  private async adjustmentGateInput(
+  /**
+   * Gate input of one adjustment, or `null` when no flow governs it (an
+   * initial load is never held). Public for the universal importer (§5.3.2,
+   * §9.3): it resolves the gate BEFORE opening its transaction, and its undo
+   * probe evaluates it inside the item's transaction.
+   *
+   * `db` (optional): the caller's transaction. That client has no store
+   * scope, so the stock and product reads then carry the tenant explicitly
+   * (organization of the location, store of the product). Without it, the
+   * scoped client reads as it always did. Whether a flow governs the
+   * operation is always read from the workflow definitions of the context
+   * store (`operationIsGoverned`), which no import transaction writes.
+   */
+  async adjustmentGateInput(
     data: CreateAdjustmentDto,
+    db?: Prisma.TransactionClient,
   ): Promise<ApprovalGateInput | null> {
     if (data.type === 'initial_load') return null;
     if (!(await operationIsGoverned(this.prisma, 'inventory_adjustment.create'))) {
       return null;
     }
-    const level = await this.prisma.stock_levels.findFirst({
+    const reader = db ?? this.prisma;
+    const level = await reader.stock_levels.findFirst({
       where: {
         product_id: data.product_id,
         product_variant_id: data.product_variant_id ?? null,
         location_id: data.location_id,
+        ...(db ? { inventory_locations: this.contextOrganizationWhere() } : {}),
       },
       select: { quantity_on_hand: true },
     });
@@ -285,8 +329,11 @@ export class InventoryAdjustmentsService {
     // for an adjustment that could never run.
     if (!level) return null;
     const change = Number(data.quantity_after) - Number(level.quantity_on_hand);
-    const product = await this.prisma.products.findFirst({
-      where: { id: data.product_id },
+    const product = await reader.products.findFirst({
+      where: {
+        id: data.product_id,
+        ...(db ? this.contextStoreWhere() : {}),
+      },
       select: { name: true },
     });
     return {
@@ -309,6 +356,20 @@ export class InventoryAdjustmentsService {
       },
       request: { method: 'createAdjustment', args: [data] },
     };
+  }
+
+  /** Explicit organization predicate for reads through an unscoped `db`. */
+  private contextOrganizationWhere(): { organization_id: number } {
+    return { organization_id: this.resolveAdjustmentActor().organizationId };
+  }
+
+  /** Explicit store predicate for reads through an unscoped `db`. */
+  private contextStoreWhere(): { store_id: number } {
+    const storeId = Number(RequestContextService.getStoreId());
+    if (!Number.isSafeInteger(storeId) || storeId <= 0) {
+      throw new VendixHttpException(ErrorCodes.INV_CONTEXT_001);
+    }
+    return { store_id: storeId };
   }
 
   /**
@@ -565,11 +626,18 @@ export class InventoryAdjustmentsService {
         user_id: userId || undefined,
         create_movement: true,
         validate_availability: false,
+        ...(options.source_module
+          ? { source_module: options.source_module }
+          : {}),
       },
       prisma,
     );
 
-    // Flujos P1.1: inventory.adjusted in the same transaction (one per row)
+    // Flujos P1.1: inventory.adjusted in the same transaction (one per row).
+    // `reason_code` (optional) lets a flow tell an importer undo
+    // (`import_revert`) from a real correction. Only importer writes (marked
+    // with `options.source_module`) carry it, so every legacy payload stays
+    // byte-identical, even when the adjustment has a reason code.
     await recordTriggerEvent(prisma, 'inventory.adjusted', {
       store_id: RequestContextService.getStoreId(),
       adjustment_id: adjustment.id,
@@ -577,6 +645,9 @@ export class InventoryAdjustmentsService {
       location_id: locationId,
       quantity_change: quantityChange,
       adjustment_type: data.type,
+      ...(options.source_module && data.reason_code
+        ? { reason_code: data.reason_code }
+        : {}),
     });
 
     // 5. Transformar respuesta para mapear nombres de relaciones
