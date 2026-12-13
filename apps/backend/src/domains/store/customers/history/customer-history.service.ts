@@ -43,6 +43,8 @@ export interface CrmTimelineItem {
   event?: 'created' | 'completed';
   outcome_note?: string | null;
   previous_task?: { id: number; title: string } | null;
+  /** QUI-1221 · Task due date, apart so the client formats it in the store time zone. */
+  due_at?: Date | null;
 }
 
 export interface CrmTimelineOptions {
@@ -467,12 +469,9 @@ export class CustomerHistoryService {
                 type: 'task' as const,
                 at: row.created_at,
                 title: row.title,
-                summary: [
-                  row.previous_task ? `Viene de «${row.previous_task.title}»` : null,
-                  row.due_at ? `Vence ${row.due_at.toISOString()}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ') || null,
+                summary: row.previous_task
+                  ? `Viene de «${row.previous_task.title}»`
+                  : null,
                 status: row.status,
                 amount: null,
                 currency: null,
@@ -481,6 +480,7 @@ export class CustomerHistoryService {
                 event: 'created' as const,
                 outcome_note: row.outcome_note,
                 previous_task: row.previous_task,
+                due_at: row.due_at,
               })),
             )
         : none,

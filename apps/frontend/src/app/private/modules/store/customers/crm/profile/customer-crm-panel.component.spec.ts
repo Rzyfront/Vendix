@@ -420,6 +420,7 @@ describe('CustomerCrmPanelComponent', () => {
           title: 'Enviar cotización',
           summary: 'Viene de «Primera llamada»',
           status: 'pending',
+          due_at: '2026-11-03T14:00:00Z',
           amount: null,
           currency: null,
           ref: { kind: 'task', id: 63 },
@@ -463,6 +464,16 @@ describe('CustomerCrmPanelComponent', () => {
       ].map((fragment) => content.indexOf(fragment));
       expect(order.every((index) => index >= 0)).toBeTrue();
       expect([...order].sort((a, b) => a - b)).toEqual(order);
+      // Statuses in Spanish and the due date in the store time zone, never raw.
+      const badges = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('app-badge'),
+      ).map((badge) => badge.textContent?.trim());
+      expect(badges).toContain('Pendiente');
+      expect(badges).toContain('Completada');
+      expect(badges).not.toContain('done');
+      expect(badges).not.toContain('pending');
+      expect(content).toContain('Vence 03/11/2026 09:00');
+      expect(content).not.toContain('2026-11-03T14:00');
     });
 
     it('a pending follow-up says which task it came from', async () => {

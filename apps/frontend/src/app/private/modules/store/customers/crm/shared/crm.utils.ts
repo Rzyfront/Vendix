@@ -7,6 +7,8 @@ import {
   CrmStage,
   CrmTask,
   CrmTaskMoveSkipReason,
+  CrmTaskStatus,
+  CrmTimelineItem,
   CrmTimelineType,
   personName,
 } from './crm.interface';
@@ -161,6 +163,25 @@ export function taskCompletedMessage(task: CrmTask, fallback = 'Tarea completada
     return `Tarea completada · oportunidad movida a «${move.stage.name}»${next}`;
   }
   return `Tarea completada · ${MOVE_SKIP_MESSAGES[move.reason ?? 'failed']}${next}`;
+}
+
+/** Task status as people read it (QUI-1221). */
+export const CRM_TASK_STATUS_LABEL: Record<CrmTaskStatus, string> = {
+  pending: 'Pendiente',
+  done: 'Completada',
+  cancelled: 'Cancelada',
+};
+
+/**
+ * Badge of an activity item: tasks say their status in Spanish; other kinds
+ * keep the value the API sends.
+ */
+export function timelineStatusLabel(item: CrmTimelineItem): string | null {
+  if (!item.status) return null;
+  if (item.type === 'task') {
+    return CRM_TASK_STATUS_LABEL[item.status as CrmTaskStatus] ?? item.status;
+  }
+  return item.status;
 }
 
 /** Due shortcuts of the follow-up task (QUI-1221), in days from today. */

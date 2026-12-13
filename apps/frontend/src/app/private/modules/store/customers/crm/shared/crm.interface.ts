@@ -134,6 +134,8 @@ export interface CrmTimelineItem {
   outcome_note?: string | null;
   /** A follow-up task names the task it came from. */
   previous_task?: { id: number; title: string } | null;
+  /** Tasks: due date, formatted in the store time zone. */
+  due_at?: string | null;
 }
 
 export interface CrmTimelinePage {

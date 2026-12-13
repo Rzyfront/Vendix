@@ -385,8 +385,11 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
       expect(item).toMatchObject({
         event: 'created',
         title: 'Enviar cotización',
-        summary: 'Viene de «Primera llamada» · Vence 2026-11-03T14:00:00.000Z',
+        // The due date goes apart (never a raw ISO in the text): the client
+        // formats it in the store time zone.
+        summary: 'Viene de «Primera llamada»',
         previous_task: { id: 62, title: 'Primera llamada' },
+        due_at: new Date('2026-11-03T14:00:00.000Z'),
       });
     });
 
