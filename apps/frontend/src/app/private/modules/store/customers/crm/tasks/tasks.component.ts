@@ -265,9 +265,10 @@ const ALL_TAB: ScrollableTab = { id: 'all', label: 'Todas', icon: 'list-checks' 
                     }
                   </div>
                   @if (task.outcome_note) {
-                    <p class="mt-1 flex items-start gap-1 whitespace-pre-line text-xs text-[var(--color-text-secondary)]">
+                    <p class="mt-1 flex items-start gap-1 text-xs text-[var(--color-text-secondary)]">
                       <app-icon name="message-square" [size]="12" class="mt-0.5 shrink-0"></app-icon>
-                      <span>Resultado: {{ task.outcome_note }}</span>
+                      <!-- Two lines in the list; the detail and the activity show it whole. -->
+                      <span class="line-clamp-2 break-words" [title]="task.outcome_note">Resultado: {{ task.outcome_note }}</span>
                     </p>
                   }
                 </div>

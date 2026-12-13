@@ -179,5 +179,10 @@ describe('TasksComponent — «Todas» tab and «Personas» filter', () => {
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('Viene de «Primera llamada»');
     expect(text).toContain('Resultado: La aceptó por correo');
+    // A long note takes two lines in the list; the detail shows it whole.
+    const note = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('span'),
+    ).find((span) => span.textContent?.includes('Resultado:'));
+    expect(note?.classList).toContain('line-clamp-2');
   });
 });
