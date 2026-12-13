@@ -119,6 +119,10 @@ export interface FiscalIdentitySource {
   config_name?: string | null;
   /** `organization_settings.settings.fiscal_data` o su equivalente de tienda. */
   fiscal_data?: Record<string, unknown> | null;
+  /** Columna `stores.ciiu_code` / `organizations.ciiu_code` — respaldo del CIIU. */
+  ciiu_code?: string | null;
+  /** Legado `settings.ica.ciiu_code` — último respaldo del CIIU. */
+  ica_ciiu_code?: unknown;
   /** Fila de la entidad contable (`accounting_entities`). */
   entity?: { legal_name?: string | null; name?: string | null } | null;
   /** Fila de `organizations` con campos de respaldo. */
@@ -160,6 +164,8 @@ function str(source: Record<string, unknown> | null | undefined, key: string) {
 // Es la misma precedencia que el emisor ya aplica al XML, así que toda lectura
 // que use estas funciones deja de divergir de él sin migrar datos: en prod hay
 // 2 tiendas con `tax_id` viejo y 1 con dos CIIU, y la lectura única los resuelve.
+// Los lectores usan `resolveCiiu` (CIIU) y `resolveIdentityNit` /
+// `readOwnerIdentityNit` (NIT); `pick*` son sus piezas internas.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** NIT crudo de la identidad: `nit` gana, `tax_id` es respaldo. */
@@ -183,6 +189,58 @@ export function pickIdentityCiiu(
   return (
     str(fiscalData, 'ciiu') || str(fiscalData, 'ciiu_code') || fromFallbacks || ''
   );
+}
+
+/**
+ * Lo que un dueño fiscal (tienda u organización) guarda sobre su CIIU, en los
+ * tres sitios donde ha vivido.
+ */
+export interface CiiuOwnerSource {
+  /** `settings.fiscal_data` del dueño (claves `ciiu` y `ciiu_code`). */
+  fiscal_data?: Record<string, unknown> | null;
+  /** Columna proyectada `stores.ciiu_code` / `organizations.ciiu_code`. */
+  ciiu_code?: string | null;
+  /** Legado `settings.ica.ciiu_code` del mismo dueño. */
+  ica_ciiu_code?: unknown;
+}
+
+/**
+ * LA lectura del CIIU (C7d, r1 H6). Toda superficie que lee el CIIU del emisor
+ * —XML, GET de identidad de tienda y de organización, tarifas ICA, declaración
+ * ICA y estado fiscal— pasa por aquí para que ninguna aplique su propio orden.
+ *
+ * Por dueño: `fiscal_data.ciiu` > `fiscal_data.ciiu_code` > columna >
+ * `settings.ica.ciiu_code`. Los dueños se recorren en orden (la tienda antes
+ * que su organización) y gana el primero que tenga algún CIIU.
+ *
+ * @returns el CIIU sin espacios, o `null` si ningún dueño lo tiene.
+ */
+export function resolveCiiu(
+  ...owners: Array<CiiuOwnerSource | null | undefined>
+): string | null {
+  for (const owner of owners) {
+    if (!owner) continue;
+    const value = pickIdentityCiiu(
+      owner.fiscal_data,
+      owner.ciiu_code,
+      typeof owner.ica_ciiu_code === 'string' ? owner.ica_ciiu_code : null,
+    );
+    if (value) return value;
+  }
+  return null;
+}
+
+/**
+ * NIT crudo para mostrar en un formulario: el par del JSON (`nit` > `tax_id`)
+ * gana y la columna proyectada (`stores.tax_id` / `organizations.tax_id`) es
+ * respaldo. Misma precedencia que `readOwnerIdentityNit` y el emisor.
+ */
+export function resolveIdentityNit(
+  fiscalData: Record<string, unknown> | null | undefined,
+  columnNit?: string | null,
+): string | undefined {
+  const column = typeof columnNit === 'string' ? columnNit.trim() : '';
+  return pickIdentityNit(fiscalData) || column || undefined;
 }
 
 /** Identidad mínima del NIT del dueño fiscal (tienda u organización). */
@@ -452,7 +510,12 @@ function buildFiscalIdentity(
         source.organization?.fiscal_responsibilities,
       ),
       tax_scheme: str(fiscalData, 'tax_scheme'),
-      ciiu_code: pickIdentityCiiu(fiscalData),
+      ciiu_code:
+        resolveCiiu({
+          fiscal_data: fiscalData,
+          ciiu_code: source.ciiu_code,
+          ica_ciiu_code: source.ica_ciiu_code,
+        }) ?? '',
     },
   };
 }

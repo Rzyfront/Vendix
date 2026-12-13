@@ -41,6 +41,7 @@ import {
   isBlockedLegacyFormat,
 } from '../../store/exogenous/exogenous-generator.service';
 import { ExogenousLineData } from '../../store/exogenous/interfaces/exogenous.interface';
+import { resolveCiiu } from '@common/helpers/fiscal-identity.helper';
 
 interface DeclarationCalculation {
   totals: Record<string, number>;
@@ -255,28 +256,38 @@ export class TaxDeclarationDraftService {
   async createDraft(
     context: FiscalOperationsContext,
     dto: CreateTaxDeclarationDraftDto,
-    opts?: { allowLegacyExogenous?: boolean },
+    opts?: {
+      allowLegacyExogenous?: boolean;
+      /**
+       * r1 H9 — recálculo de un borrador histórico: se actualiza SOLO este id.
+       * Si ya no está editable (p. ej. anulado), no se crea una copia.
+       */
+      legacyDraftId?: number;
+    },
   ) {
     this.assertExogenousNotMoved(dto, opts);
     const prepared = await this.prepareCalculation(context, dto);
     const { effectiveDto, periodicity, period, calculation } = prepared;
 
-    const existing = await this.prisma.tax_declaration_drafts.findFirst({
-      where: {
-        organization_id: context.organization_id,
-        accounting_entity_id: context.accounting_entity_id,
-        declaration_type: dto.declaration_type,
-        period_year: period.period_year,
-        period_month: period.period_month,
-        period_quarter: period.period_quarter,
-        periodicity: periodicity ?? null,
-        jurisdiction_key: DEFAULT_FISCAL_JURISDICTION_KEY,
-        status: {
-          notIn: [...LOCKED_DECLARATION_STATUSES, 'voided'],
-        },
-      },
-      orderBy: { id: 'desc' },
-    });
+    const existing =
+      opts?.legacyDraftId != null
+        ? await this.findEditableLegacyDraft(context, dto, opts.legacyDraftId)
+        : await this.prisma.tax_declaration_drafts.findFirst({
+            where: {
+              organization_id: context.organization_id,
+              accounting_entity_id: context.accounting_entity_id,
+              declaration_type: dto.declaration_type,
+              period_year: period.period_year,
+              period_month: period.period_month,
+              period_quarter: period.period_quarter,
+              periodicity: periodicity ?? null,
+              jurisdiction_key: DEFAULT_FISCAL_JURISDICTION_KEY,
+              status: {
+                notIn: [...LOCKED_DECLARATION_STATUSES, 'voided'],
+              },
+            },
+            orderBy: { id: 'desc' },
+          });
 
     const draft = await this.prisma.$transaction(async (tx) => {
       const data = this.buildDraftData(
@@ -387,6 +398,34 @@ export class TaxDeclarationDraftService {
   }
 
   /**
+   * r1 H9 — el borrador histórico que se recalcula, solo si sigue editable.
+   * Para la exógena, no encontrarlo (anulado o bloqueado en paralelo) es un
+   * rechazo: crear uno nuevo abriría una segunda puerta fuera de Retenciones y
+   * declaraciones.
+   */
+  private async findEditableLegacyDraft(
+    context: FiscalOperationsContext,
+    dto: CreateTaxDeclarationDraftDto,
+    id: number,
+  ) {
+    const draft = await this.prisma.tax_declaration_drafts.findFirst({
+      where: {
+        id,
+        organization_id: context.organization_id,
+        accounting_entity_id: context.accounting_entity_id,
+        declaration_type: dto.declaration_type,
+        status: { notIn: [...LOCKED_DECLARATION_STATUSES, 'voided'] },
+      },
+    });
+    if (!draft && dto.declaration_type === 'exogenous') {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_DECLARATION_EXOGENOUS_VOIDED,
+      );
+    }
+    return draft;
+  }
+
+  /**
    * C2 (Parte C) — la exógena se prepara solo en Contabilidad › Retenciones y
    * declaraciones. Los borradores históricos siguen recalculables vía
    * `allowLegacyExogenous`.
@@ -440,6 +479,14 @@ export class TaxDeclarationDraftService {
 
   async recalculateDraft(contexts: FiscalOperationsContext[], id: number) {
     const draft = await this.loadOne(contexts, id);
+    const isExogenous = draft.declaration_type === 'exogenous';
+    // r1 H9 — una exógena anulada no se recalcula: recalcularla creaba una
+    // copia nueva fuera de Retenciones y declaraciones.
+    if (isExogenous && draft.status === 'voided') {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_DECLARATION_EXOGENOUS_VOIDED,
+      );
+    }
     if (LOCKED_DECLARATION_STATUSES.includes(draft.status)) {
       throw new BadRequestException(
         'Approved/submitted declarations cannot be recalculated in place',
@@ -468,7 +515,9 @@ export class TaxDeclarationDraftService {
         obligation_id: draft.obligation_id ?? undefined,
         store_id: draft.store_id ?? undefined,
       },
-      { allowLegacyExogenous: true },
+      isExogenous
+        ? { allowLegacyExogenous: true, legacyDraftId: draft.id }
+        : { allowLegacyExogenous: true },
     );
     if (recalculated) {
       await this.audit.logForResource(recalculated, {
@@ -1865,8 +1914,9 @@ export class TaxDeclarationDraftService {
     // fiscal_scope=ORGANIZATION + operating_scope=ORGANIZATION ⇒ varios stores
     // consolidados), cada municipio genera SU PROPIO renglón de declaración.
     //
-    // CIIU en cascada store→org→null: store.ciiu_code ?? organization.ciiu_code
-    // ?? null. La búsqueda en ica_municipal_rates primero intenta match
+    // CIIU con la regla única `resolveCiiu` (r1 H6), la misma de las tarifas
+    // ICA: la tienda (fiscal_data `ciiu` > `ciiu_code` > columna > legado
+    // `ica.ciiu_code`) y, si no tiene ninguno, la organización. La búsqueda en ica_municipal_rates primero intenta match
     // (municipality+CIIU); si no hay, fallback a (municipality+NULL = tarifa
     // genérica municipal); si tampoco, NO se inventa tarifa — warning
     // `ICA_RATE_NOT_CONFIGURED` y sin renglón para ese municipio.
@@ -1902,9 +1952,16 @@ export class TaxDeclarationDraftService {
 
     const organization = await this.prisma.organizations.findUnique({
       where: { id: context.organization_id },
-      select: { ciiu_code: true },
+      select: {
+        ciiu_code: true,
+        organization_settings: { select: { settings: true } },
+      },
     });
-    const orgCiiu = organization?.ciiu_code ?? null;
+    const orgCiiu = resolveCiiu({
+      fiscal_data: (organization?.organization_settings?.settings as any)
+        ?.fiscal_data,
+      ciiu_code: organization?.ciiu_code,
+    });
 
     // Resolución de tiendas a iterar:
     // - STORE scope → solo la tienda dueña del accounting_entity.
@@ -1913,6 +1970,7 @@ export class TaxDeclarationDraftService {
       id: number;
       municipality_code: string | null;
       ciiu_code: string | null;
+      store_settings?: { settings: Prisma.JsonValue } | null;
     }> = [];
     if (context.fiscal_scope === 'STORE' && context.store_id) {
       const store = await this.prisma.stores.findUnique({
@@ -1921,6 +1979,7 @@ export class TaxDeclarationDraftService {
           id: true,
           municipality_code: true,
           ciiu_code: true,
+          store_settings: { select: { settings: true } },
         },
       });
       storesToIterate = store ? [store] : [];
@@ -1931,6 +1990,7 @@ export class TaxDeclarationDraftService {
           id: true,
           municipality_code: true,
           ciiu_code: true,
+          store_settings: { select: { settings: true } },
         },
       });
     }
@@ -1967,7 +2027,16 @@ export class TaxDeclarationDraftService {
     }> = [];
 
     for (const store of storesToIterate) {
-      const storeCiiu = store.ciiu_code ?? orgCiiu ?? null;
+      const storeSettings = store.store_settings?.settings as
+        | Record<string, any>
+        | null
+        | undefined;
+      const storeCiiu =
+        resolveCiiu({
+          fiscal_data: storeSettings?.fiscal_data,
+          ciiu_code: store.ciiu_code,
+          ica_ciiu_code: storeSettings?.ica?.ciiu_code,
+        }) ?? orgCiiu;
       const municipalityCode = store.municipality_code
         ? String(store.municipality_code).trim()
         : null;

@@ -6,6 +6,7 @@ import {
   type TenantTarget,
 } from '@common/context/tenant-context-runner.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { resolveCiiu } from '@common/helpers/fiscal-identity.helper';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 
 import type { TenantDirectoryQueryDto } from './dto/tenant-directory-query.dto';
@@ -199,7 +200,8 @@ export class TenantDirectoryService {
         person_type: fiscalData.person_type ?? null,
         tax_regime: fiscalData.tax_regime ?? null,
         responsibilities: fiscalData.tax_responsibilities ?? [],
-        ciiu: fiscalData.ciiu ?? fiscalData.ciiu_code ?? null,
+        // C7 (r1 H6): misma lectura única del CIIU que el resto de la app.
+        ciiu: resolveCiiu({ fiscal_data: fiscalData }) ?? null,
         fiscal_address: fiscalData.fiscal_address ?? null,
         municipality_code: fiscalData.municipality_code ?? null,
       },

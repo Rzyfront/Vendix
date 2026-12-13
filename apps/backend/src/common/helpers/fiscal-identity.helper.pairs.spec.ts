@@ -3,6 +3,8 @@ import {
   pickIdentityCiiu,
   pickIdentityNit,
   readOwnerIdentityNit,
+  resolveCiiu,
+  resolveIdentityNit,
   tryResolveTenantFiscalIdentity,
 } from './fiscal-identity.helper';
 
@@ -38,6 +40,53 @@ describe('pares de la identidad fiscal (C7d)', () => {
     });
     expect(identity.nit).toBe('900123456');
     expect(identity.ciiu_code).toBe('4711');
+  });
+
+  /**
+   * r1 H6 — la tienda de prod «con dos CIIU»: el JSON dice A, la columna B y el
+   * legado de ICA C. Una sola regla: gana A; sin JSON, B; sin columna, C.
+   */
+  describe('resolveCiiu (caso «dos CIIU»)', () => {
+    const A = '4711';
+    const B = '4719';
+    const C = '5611';
+
+    it('JSON ciiu gana a la columna y al legado de ICA', () => {
+      expect(resolveCiiu({ fiscal_data: { ciiu: A }, ciiu_code: B, ica_ciiu_code: C })).toBe(A);
+      expect(resolveCiiu({ fiscal_data: { ciiu_code: A }, ciiu_code: B, ica_ciiu_code: C })).toBe(A);
+    });
+
+    it('solo columna → B; solo legado → C; nada → null', () => {
+      expect(resolveCiiu({ fiscal_data: {}, ciiu_code: B, ica_ciiu_code: C })).toBe(B);
+      expect(resolveCiiu({ fiscal_data: null, ciiu_code: null, ica_ciiu_code: ` ${C} ` })).toBe(C);
+      expect(resolveCiiu({ fiscal_data: null, ica_ciiu_code: 5611 })).toBeNull();
+      expect(resolveCiiu(null, undefined)).toBeNull();
+    });
+
+    it('la tienda va antes que su organización; la organización solo es respaldo', () => {
+      expect(resolveCiiu({ ciiu_code: B }, { fiscal_data: { ciiu: A } })).toBe(B);
+      expect(resolveCiiu({ fiscal_data: {} }, { fiscal_data: { ciiu: A }, ciiu_code: B })).toBe(A);
+      expect(resolveCiiu({}, { ciiu_code: B })).toBe(B);
+    });
+
+    it('el XML (resolvedor del emisor) usa la misma regla con columna y legado', () => {
+      const base = { nit: '900123456' };
+      const xml = (src: Record<string, unknown>) =>
+        tryResolveTenantFiscalIdentity({ ...base, ...src }).identity.ciiu_code;
+      expect(xml({ fiscal_data: { ciiu: A }, ciiu_code: B, ica_ciiu_code: C })).toBe(A);
+      expect(xml({ fiscal_data: {}, ciiu_code: B, ica_ciiu_code: C })).toBe(B);
+      expect(xml({ fiscal_data: {}, ica_ciiu_code: C })).toBe(C);
+      expect(xml({ fiscal_data: {} })).toBe('');
+    });
+  });
+
+  describe('resolveIdentityNit', () => {
+    it('par del JSON (nit > tax_id) gana a la columna; la columna es respaldo', () => {
+      expect(resolveIdentityNit({ nit: '900123456', tax_id: '111' }, '555')).toBe('900123456');
+      expect(resolveIdentityNit({ tax_id: '111' }, '555')).toBe('111');
+      expect(resolveIdentityNit({}, ' 555 ')).toBe('555');
+      expect(resolveIdentityNit(null, null)).toBeUndefined();
+    });
   });
 
   describe('readOwnerIdentityNit', () => {

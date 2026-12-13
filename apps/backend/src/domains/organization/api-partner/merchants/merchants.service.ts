@@ -6,6 +6,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
 import { buildTenantFiscalColumns } from '@common/helpers/organization-fiscal-columns.helper';
 import { normalizeNit, onlyDigits } from '@common/utils/nit.util';
+import { resolveCiiu } from '@common/helpers/fiscal-identity.helper';
 import {
   API_PARTNER_ACCOUNT_TYPE,
   assertApiPartnerNitAvailable,
@@ -225,7 +226,13 @@ export class ApiPartnerMerchantsService {
         email: fiscalData.email ?? null,
         phone: fiscalData.phone ?? null,
         municipality_code: store.municipality_code ?? null,
-        ciiu_code: store.ciiu_code ?? null,
+        // C7 (r1 H6): una sola lectura del CIIU (JSON > columna > settings.ica).
+        ciiu_code:
+          resolveCiiu({
+            fiscal_data: fiscalData,
+            ciiu_code: store.ciiu_code,
+            ica_ciiu_code: store.store_settings?.settings?.ica?.ciiu_code,
+          }) ?? null,
       },
       subscription: store.subscription
         ? {

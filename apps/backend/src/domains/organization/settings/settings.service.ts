@@ -28,8 +28,8 @@ import { buildTenantFiscalColumns, mergeFiscalData } from '@common/helpers/organ
 import {
   buildDianNitChangedWarning,
   type FiscalDataSaveWarning,
-  pickIdentityCiiu,
   pickIdentityNit,
+  resolveCiiu,
 } from '@common/helpers/fiscal-identity.helper';
 import {
   API_PARTNER_ACCOUNT_TYPE,
@@ -410,14 +410,20 @@ export class SettingsService {
       ]);
       const fiscalData = ((row?.settings as any)?.fiscal_data ??
         {}) as OrganizationFiscalData;
+      // C7d (r1 H6): regla única del CIIU, proyectada en `ciiu` y `ciiu_code`.
+      const storeCiiu =
+        resolveCiiu({
+          fiscal_data: fiscalData as Record<string, unknown>,
+          ciiu_code: store?.ciiu_code,
+          ica_ciiu_code: (row?.settings as any)?.ica?.ciiu_code,
+        }) ?? undefined;
       return {
         ...fiscalData,
+        ...this.identityNitPair(fiscalData),
         municipality_code:
           store?.municipality_code ?? fiscalData.municipality_code,
-        // C7d (Parte C): lectura única del par ciiu/ciiu_code.
-        ciiu_code: store?.ciiu_code ||
-          pickIdentityCiiu(fiscalData as Record<string, unknown>) ||
-          undefined,
+        ...(storeCiiu ? { ciiu: storeCiiu } : {}),
+        ciiu_code: storeCiiu,
       };
     }
 
@@ -430,13 +436,30 @@ export class SettingsService {
     ]);
     const fiscalData = ((row?.settings as any)?.fiscal_data ??
       {}) as OrganizationFiscalData;
+    const organizationCiiu =
+      resolveCiiu({
+        fiscal_data: fiscalData as Record<string, unknown>,
+        ciiu_code: organization?.ciiu_code,
+        ica_ciiu_code: (row?.settings as any)?.ica?.ciiu_code,
+      }) ?? undefined;
     return {
       ...fiscalData,
-      ciiu_code:
-        organization?.ciiu_code ||
-        pickIdentityCiiu(fiscalData as Record<string, unknown>) ||
-        undefined,
+      ...this.identityNitPair(fiscalData),
+      ...(organizationCiiu ? { ciiu: organizationCiiu } : {}),
+      ciiu_code: organizationCiiu,
     };
+  }
+
+  /**
+   * C7d (r1 H6): el par `nit`/`tax_id` sale con un solo valor (`nit` gana) para
+   * que el formulario no muestre ni re-guarde un NIT viejo de la clave
+   * secundaria.
+   */
+  private identityNitPair(
+    fiscalData: OrganizationFiscalData,
+  ): Partial<OrganizationFiscalData> {
+    const nit = pickIdentityNit(fiscalData as Record<string, unknown>);
+    return nit ? { nit, tax_id: nit } : {};
   }
 
   /**

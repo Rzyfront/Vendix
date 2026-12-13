@@ -62,8 +62,9 @@ import {
 import {
   buildDianNitChangedWarning,
   type FiscalDataSaveWarning,
-  pickIdentityCiiu,
   pickIdentityNit,
+  resolveCiiu,
+  resolveIdentityNit,
   tryResolveTenantFiscalIdentity,
 } from '@common/helpers/fiscal-identity.helper';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
@@ -1730,19 +1731,33 @@ export class SettingsService {
       await this.fiscalScope.requireFiscalScope(organization_id);
 
     if (fiscalScope === 'ORGANIZATION') {
-      const orgSettings = await this.organizationPrisma
-        .withoutScope()
-        .organization_settings.findFirst({
-          where: { organization_id },
-          select: { settings: true },
-        });
+      const [orgSettings, organization] = await Promise.all([
+        this.organizationPrisma
+          .withoutScope()
+          .organization_settings.findFirst({
+            where: { organization_id },
+            select: { settings: true },
+          }),
+        this.prisma.withoutScope().organizations.findUnique({
+          where: { id: organization_id },
+          select: { ciiu_code: true },
+        }),
+      ]);
       const orgFiscalData = ((orgSettings?.settings as any)?.fiscal_data ??
         {}) as Record<string, unknown>;
+      // r1 H6: el CIIU sale de la regla única y se proyecta en las dos claves.
+      const orgCiiu =
+        resolveCiiu({
+          fiscal_data: orgFiscalData,
+          ciiu_code: organization?.ciiu_code,
+          ica_ciiu_code: (orgSettings?.settings as any)?.ica?.ciiu_code,
+        }) ?? undefined;
       // CP-PURCHASE-TRANSPARENCY B.2 — bajo alcance fiscal ORGANIZATION la
       // tienda NO tiene identidad propia: todo el bloque es de la organización,
       // así que el origen es 'organization' sin ambigüedad.
       return {
         ...orgFiscalData,
+        ...(orgCiiu ? { ciiu: orgCiiu, ciiu_code: orgCiiu } : {}),
         tax_responsibilities_source: 'organization',
         tax_regime_source: 'organization',
       } as StoreSettings['fiscal_data'];
@@ -1768,20 +1783,33 @@ export class SettingsService {
     ]);
     const fiscalData = (mergeStoreSettingsWithDefaults(existing?.settings)
       .fiscal_data ?? {}) as Record<string, unknown>;
-    // C7d (Parte C): lectura única de los pares nit/tax_id y ciiu/ciiu_code. La
-    // columna proyectada gana; si falta, la clave principal (`nit`, `ciiu`) del
-    // JSON gana sobre la secundaria. Ambas claves del par salen con el mismo valor
-    // para que ningún formulario muestre (y re-guarde) el viejo.
-    const identityNit = store?.tax_id ?? pickIdentityNit(fiscalData);
+    // C7d (Parte C, r1 H6): lectura única de los pares nit/tax_id y
+    // ciiu/ciiu_code, con la MISMA precedencia que el emisor, el ICA y la
+    // declaración: el JSON (`nit` > `tax_id`, `ciiu` > `ciiu_code`) gana; la
+    // columna (y para el CIIU el legado `ica.ciiu_code`) es respaldo. Ambas
+    // claves del par salen con el mismo valor para que ningún formulario
+    // muestre (y re-guarde) el viejo sobre la clave principal.
+    const jsonNit = pickIdentityNit(fiscalData);
+    const identityNit = resolveIdentityNit(fiscalData, store?.tax_id);
+    // El DV acompaña al NIT elegido: el del JSON si el NIT salió del JSON.
+    const identityNitDv = jsonNit
+      ? (fiscalData.nit_dv ?? fiscalData.tax_id_dv ?? store?.tax_id_dv)
+      : (store?.tax_id_dv ?? fiscalData.nit_dv);
     const identityCiiu =
-      store?.ciiu_code || pickIdentityCiiu(fiscalData) || undefined;
+      resolveCiiu({
+        fiscal_data: fiscalData,
+        ciiu_code: store?.ciiu_code,
+        ica_ciiu_code: (existing?.settings as any)?.ica?.ciiu_code,
+      }) ?? undefined;
     const storeLevel: Record<string, unknown> = {
       ...fiscalData,
       legal_name: store?.legal_name ?? fiscalData.legal_name,
       nit: identityNit,
-      nit_dv: store?.tax_id_dv ?? fiscalData.nit_dv,
+      nit_dv: identityNitDv,
       tax_id: identityNit,
-      tax_id_dv: store?.tax_id_dv ?? fiscalData.tax_id_dv,
+      tax_id_dv: jsonNit
+        ? identityNitDv
+        : (store?.tax_id_dv ?? fiscalData.tax_id_dv),
       nit_type: store?.nit_type ?? fiscalData.nit_type,
       municipality_code: store?.municipality_code ?? fiscalData.municipality_code,
       ciiu_code: identityCiiu,
@@ -1871,7 +1899,7 @@ export class SettingsService {
       const orgFiscal = ((orgSettings?.settings as any)?.fiscal_data ??
         {}) as Record<string, unknown>;
       const orgLegalName = orgFiscal.legal_name ?? organization?.legal_name;
-      const orgTaxId = orgFiscal.tax_id ?? orgFiscal.nit ?? organization?.tax_id;
+      const orgTaxId = resolveIdentityNit(orgFiscal, organization?.tax_id);
       const orgTaxIdDv = orgFiscal.tax_id_dv ?? orgFiscal.nit_dv;
       const orgNitType = orgFiscal.nit_type;
 
