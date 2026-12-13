@@ -109,6 +109,13 @@ describe('aplicaciones de IA del importador (semilla)', () => {
     );
   });
 
+  it('D1/D3: la semilla no promete IA gratis ni topes diarios (sin «Lo asume Vendix»)', () => {
+    for (const app of [IMPORT_CLASSIFIER_APPLICATION, IMPORT_DOCUMENT_EXTRACT_APPLICATION]) {
+      expect(app.description).not.toMatch(/Lo asume Vendix|tope diario|uso del plan/);
+      expect(app.description).toMatch(/saldo de IA de la tienda/);
+    }
+  });
+
   it('todas las aplicaciones de extracción del importador quedan en async_queue', async () => {
     const { client, rows } = fakeSeedClient();
     await seedAIEngineApps(client);
