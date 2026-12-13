@@ -45,11 +45,20 @@ describe('served-line.util (D9: una sola regla de «lo servido»)', () => {
   });
 
   it('quitar: cada hecho con su motivo; una línea viva sin enviar ni producir se puede quitar', () => {
-    expect(removeBlockedReason(base, false)).toBeNull();
-    expect(removeBlockedReason({ ...base, cancelled_at: when }, false)).toBe('Gaseosa se canceló: no se cobra y queda como registro.');
-    expect(removeBlockedReason({ ...base, delivered_at: when }, false)).toBe('Gaseosa ya se entregó al cliente; no se puede quitar de la cuenta.');
+    const fired = 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden';
+    expect(removeBlockedReason(base, false, false)).toBeNull();
+    expect(removeBlockedReason({ ...base, cancelled_at: when }, false, false)).toBe('Gaseosa se canceló: no se cobra y queda como registro.');
+    expect(removeBlockedReason({ ...base, delivered_at: when }, false, false)).toBe(fired);
     // A KDS row, even a cancelled one, keeps the ticket history.
-    expect(removeBlockedReason({ ...base, kitchen_ticket_items: [{ id: 1 }] }, false)).toBe('Gaseosa ya se envió a cocina; no se puede quitar de la cuenta.');
-    expect(removeBlockedReason(base, true)).toBe('Gaseosa ya se produjo; no se puede quitar de la cuenta.');
+    expect(removeBlockedReason({ ...base, kitchen_ticket_items: [{ id: 1 }] }, false, false)).toBe(fired);
+    expect(removeBlockedReason({ ...base, inventory_consumed_at_fire: true }, false, false)).toBe(fired);
+    expect(removeBlockedReason(base, true, false)).toBe('Gaseosa ya se produjo; no se puede quitar de la cuenta.');
+  });
+
+  it('cobrada: el motivo es CHARGED y gana sobre entregado, cocina y producido; la cancelada conserva el suyo', () => {
+    const charged = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
+    expect(removeBlockedReason(base, false, true)).toBe(charged);
+    expect(removeBlockedReason({ ...base, delivered_at: when, kitchen_ticket_items: [{ id: 1 }] }, true, true)).toBe(charged);
+    expect(removeBlockedReason({ ...base, cancelled_at: when }, false, true)).toBe('Gaseosa se canceló: no se cobra y queda como registro.');
   });
 });

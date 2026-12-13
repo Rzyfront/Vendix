@@ -944,44 +944,36 @@ export class TableSessionPageComponent implements OnInit {
     return item.inventory_consumed_at_fire || this.kitchenStatusFor(item) != null;
   }
 
-  /**
-   * Can the operator remove this line from the open check? (Frente 2)
-   *
-   * Rules mirror the backend gate:
-   *   - not closed, and
-   *   - the item was NEVER fired  → deletable outright, or
-   *   - `pending` → backend cancels KDS and returns inputs automatically;
-   *   - `in_preparation` / `ready` → the modal requires reuse or waste.
-   * Delivered and cancelled remain unavailable in this normal-cancel seam.
-   */
-  canRemoveItem(item: TableSessionOrderItem): boolean {
-    if (this.isClosed() || this.hasFinancialSplit()) return false;
-    // Paso 6 plan 1060 — espejo del bloqueo en mesa: un ítem entregado
-    // (`delivered_at`, hecho de servicio) ya no se puede cancelar. Solo
-    // presentación: el enforcement real lo pone el backend (paso 1).
-    if (this.isDelivered(item)) return false;
-    if (!this.isItemFired(item)) return true;
-    const kitchenStatus = this.kitchenStatusFor(item);
-    return kitchenStatus === 'pending' ||
-      kitchenStatus === 'in_preparation' || kitchenStatus === 'ready';
-  }
+  /** QUI-1210: the account is charged (paid or with a settled payment): lines are refunded from the order detail. */
+  readonly isAccountCharged = computed(() => this.isPaid() || !!this.session()?.order?.has_settled_payment);
 
-  /**
-   * Paso 6 plan 1060 — motivo del botón eliminar cuando está bloqueado por
-   * entrega, patrón `deliverDisabledReason` del KDS: el botón queda VISIBLE
-   * pero deshabilitado con tooltip. Solo cubre `delivered_at`/entregado;
-   * el resto de estados bloqueados siguen ocultos (comportamiento actual).
-   * Retorna null cuando no hay bloqueo por entrega que señalizar.
-   */
+  readonly chargedLineText = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
+  readonly firedOrDeliveredLineText = 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden';
   readonly splitLockedAddReason = 'Cuenta dividida: quita la división para agregar productos';
   readonly splitLockedCancelReason = 'Cuenta dividida: quita la división para cancelar productos';
 
+  /**
+   * QUI-1210: the table only removes what was never sent to the kitchen, delivered or charged. The rest is
+   * cancelled (fired / delivered) or refunded (charged) from the order detail. Presentation only: the backend
+   * enforces the same rule.
+   */
+  canRemoveItem(item: TableSessionOrderItem): boolean {
+    if (this.isClosed() || this.hasFinancialSplit()) return false;
+    if (this.isAccountCharged()) return false;
+    if (this.isDelivered(item)) return false;
+    return !this.isItemFired(item);
+  }
+
+  /**
+   * Reason of the disabled trash (visible, with tooltip): split lock first, then sent to kitchen / delivered.
+   * A charged account renders no trash at all (one notice above the list), so it returns null.
+   */
   removeDisabledReason(item: TableSessionOrderItem): string | null {
     if (this.isClosed()) return null;
     if (item.cancelled_at) return null;
     if (this.hasFinancialSplit()) return this.splitLockedCancelReason;
-    if (this.isDelivered(item))
-      return 'Ya fue entregado al cliente. No se puede cancelar.';
+    if (this.isAccountCharged()) return null;
+    if (this.isDelivered(item) || this.isItemFired(item)) return this.firedOrDeliveredLineText;
     return null;
   }
 

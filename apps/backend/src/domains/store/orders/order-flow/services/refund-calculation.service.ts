@@ -404,9 +404,18 @@ export class RefundCalculationService {
     const grand_total = Number(order.grand_total);
     // B19 — no se puede devolver más de lo que entró: en órdenes con saldo
     // parcial o a crédito `grand_total` es mayor que lo cobrado.
+    // QUI-1210 — un reembolso antes de la entrega cancela su línea y baja
+    // `grand_total`, pero su monto sigue en `already_refunded`. Sin volver a
+    // sumar lo devuelto de líneas ya canceladas, el techo se descontaría dos
+    // veces y bloquearía el siguiente reembolso de la misma orden.
+    const activeLineIds = new Set(order.order_items.map((item) => item.id));
+    const refundedOnCancelledLines = [...coverageLedger.values()]
+      .filter((cov) => !activeLineIds.has(cov.order_item_id))
+      .reduce((sum, cov) => sum + Number(cov.refunded_amount), 0);
+    const ceiling_total = grand_total + refundedOnCancelledLines;
     const refund_base = skip_paid_cap
-      ? grand_total
-      : Math.min(grand_total, await this.paidTotal(order, client));
+      ? ceiling_total
+      : Math.min(ceiling_total, await this.paidTotal(order, client));
     const max_refundable = refund_base - already_refunded;
     const subtotal_amount = Number(order.subtotal_amount) || 0;
     const discount_amount = Number(order.discount_amount) || 0;

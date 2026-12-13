@@ -385,11 +385,14 @@ export class OrderFlowController {
     @Param('orderItemId', ParseIntPipe) orderItemId: number,
     @Body() dto: CancelOrderItemDto,
   ) {
+    // QUI-1210 S3.3 — the order detail is the one place that cancels a line
+    // of an order with a partial payment (table/station never do).
     const order = await this.orderFlowService.cancelOrderItem(
       orderId,
       orderItemId,
       dto.reason,
       dto.cancellation_type,
+      { allowPartialPayment: true },
     );
     return this.responseService.success(
       order,

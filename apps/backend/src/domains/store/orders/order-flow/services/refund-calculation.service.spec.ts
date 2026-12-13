@@ -820,3 +820,71 @@ describe('RefundCalculationService — retención sufrida en venta POS de contad
     });
   });
 });
+
+describe('RefundCalculationService — QUI-1210 second refund before delivery', () => {
+  const prisma = {
+    orders: { findFirst: jest.fn() },
+    accounts_receivable: { findMany: jest.fn() },
+  };
+  const service = new RefundCalculationService(
+    prisma as unknown as StorePrismaService,
+  );
+
+  // Two lines of 500, paid 1000. Line 1 was refunded before delivery, which
+  // cancelled it and lowered grand_total to 500: only line 2 stays active.
+  function afterFirstRefund() {
+    return buildOrder({
+      id: 9101,
+      state: 'processing',
+      subtotal_amount: new Prisma.Decimal(500),
+      grand_total: new Prisma.Decimal(500),
+      tax_amount: new Prisma.Decimal(0),
+      payments: [{ id: 60, amount: new Prisma.Decimal(1000) }],
+      refunds: [
+        {
+          state: 'completed',
+          amount: new Prisma.Decimal(500),
+          refund_items: [
+            { order_item_id: 1, quantity: 1, refund_amount: new Prisma.Decimal(500) },
+          ],
+        },
+      ],
+      order_items: [
+        buildOrderItem({
+          id: 2,
+          quantity: 1,
+          unit_price: new Prisma.Decimal(500),
+          total_price: new Prisma.Decimal(500),
+          tax_rate: new Prisma.Decimal(0),
+          tax_amount_item: new Prisma.Decimal(0),
+        }),
+      ],
+    });
+  }
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    prisma.orders.findFirst.mockResolvedValue(afterFirstRefund());
+    prisma.accounts_receivable.findMany.mockResolvedValue([]);
+  });
+
+  it('does not count the first refund twice: the remaining line is refundable', async () => {
+    const result = await service.calculate({
+      order_id: 9101,
+      items: [{ order_item_id: 2, quantity: 1, inventory_action: 'restock' }],
+      include_shipping: false,
+    });
+    expect(result.max_refundable).toBe(500);
+    expect(result.total_refund).toBe(500);
+  });
+
+  it('keeps the same ceiling for a cancellation (skip_paid_cap)', async () => {
+    const result = await service.calculate({
+      order_id: 9101,
+      items: [],
+      include_shipping: false,
+      skip_paid_cap: true,
+    });
+    expect(result.max_refundable).toBe(500);
+  });
+});

@@ -470,6 +470,10 @@
                 </div>
               }
 
+              @if (isAccountCharged() && !isClosed()) {
+                <p class="charged-line-notice" role="status">{{ chargedLineText }}</p>
+              }
+
               <!-- Item List -->
               <ul class="item-list" role="list">
                 @for (item of filteredItems(); track trackById($index, item)) {

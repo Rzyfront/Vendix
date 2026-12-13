@@ -38,12 +38,17 @@ import {
   buildOrderItemPriceRows,
   buildOrderItemStateChips,
   bookingStatusLabel,
+  buildOrderItemStatusColumnHeader,
   resolveOrderItemBookings,
   OrderItemBookingMatch,
   OrderItemFallbackChip,
   OrderItemPriceRows,
   OrderItemStateChip,
 } from './order-item-row-summary.util';
+import {
+  isOrderRefundableNow,
+  refundUnavailableMessage,
+} from './order-refund-availability.util';
 import {
   isReadyForHandOff,
   itemDeliveryControl,
@@ -1727,7 +1732,8 @@ export class OrderDetailsPageComponent {
   readonly hasRefundableBalance = computed(() => {
     const order = this.order();
     if (!order) return false;
-    if (!['delivered', 'finished'].includes(order.state)) return false;
+    // QUI-1210 S4.2 — also before delivery when the order is fully paid.
+    if (!isOrderRefundableNow(order)) return false;
     return (order.order_items ?? []).some(
       (item) => this.lineRefundRemaining(item) > 0,
     );
@@ -2127,6 +2133,10 @@ export class OrderDetailsPageComponent {
   /** True if the active store is a restaurant (industries cascade). */
   readonly isRestaurant = computed<boolean>(() =>
     this.authFacade.isRestaurant(),
+  );
+  /** QUI-1210 S1 — «Cocina / Estado» solo en restaurantes; si no, «Estado». */
+  readonly itemStatusColumnHeader = computed(() =>
+    buildOrderItemStatusColumnHeader(this.isRestaurant()),
   );
   /**
    * C.7 (§5.3, base gross) — esta superficie pinta líneas en BRUTO
@@ -5641,10 +5651,8 @@ export class OrderDetailsPageComponent {
     // parcial): la acción/botón ya se oculta, esta guarda cubre CTAs legacy
     // (banner fiscal `open-refund`, link por línea) y llamadas directas.
     const order = this.order();
-    if (!order || !['delivered', 'finished'].includes(order.state)) {
-      this.toastService.info(
-        'Solo se pueden reembolsar órdenes entregadas o finalizadas.',
-      );
+    if (!order || !isOrderRefundableNow(order)) {
+      this.toastService.info(refundUnavailableMessage(order));
       return;
     }
     if (!this.hasRefundableBalance()) {
@@ -7622,7 +7630,10 @@ export class OrderDetailsPageComponent {
       (!!item.delivered_at || !item.cancelled_at) &&
       !this.splitLocked() &&
       this.cancellationPaid() &&
-      this.lineHasRefundableBalance(item)
+      this.lineHasRefundableBalance(item) &&
+      // QUI-1210 — offered when the refund can open, or when cancelling is
+      // not available either (the line never ends without a way out).
+      (isOrderRefundableNow(this.order()) || !this.canCancelItem(item))
     );
   }
 
@@ -7992,8 +8003,14 @@ export class OrderDetailsPageComponent {
     );
   });
 
-  private cancellationBlockedByPayment(): boolean {
+  private cancellationBlockedByPayment(target?: {
+    item: OrderItem;
+    mode: ItemCancellationMode;
+  }): boolean {
     if (!isOrderItemCancellationPaid(this.order())) return false;
+    // QUI-1210 S3.3 — with a partial payment the backend keeps `cancel`
+    // enabled while what was paid fits in what remains: cancel, no refund.
+    if (target?.mode === 'cancel' && this.canCancelItem(target.item)) return false;
     this.closeItemCancellationModal();
     this.toastService.warning(
       'La orden ya fue cobrada. Usa Reembolso para devolver el plato.',
@@ -8033,7 +8050,7 @@ export class OrderDetailsPageComponent {
     // otro flujo (dos tx sobre la misma orden compiten por el pool).
     if (this.cancellingItemId() !== null || this.reversingItemId() !== null)
       return;
-    if (this.cancellationBlockedByPayment()) return;
+    if (this.cancellationBlockedByPayment({ item, mode: 'cancel' })) return;
     if (!this.canCancelItem(item)) return;
     const orderId = this.order()?.id;
     if (!orderId) return;
@@ -8147,7 +8164,7 @@ export class OrderDetailsPageComponent {
    */
   reverseDeliveredItem(item: OrderItem): void {
     if (this.splitLocked()) return;
-    if (this.cancellationBlockedByPayment()) return;
+    if (this.cancellationBlockedByPayment({ item, mode: 'reverse' })) return;
     if (!this.canReverseDeliveredItem(item) || !this.canUseReverseDelivered())
       return;
     this.openItemCancellationModal(item, 'reverse');
@@ -8163,8 +8180,8 @@ export class OrderDetailsPageComponent {
   }
 
   submitItemCancellation(result: ItemCancellationSubmit): void {
-    if (this.cancellationBlockedByPayment()) return;
     const target = this.cancellationTarget();
+    if (this.cancellationBlockedByPayment(target ?? undefined)) return;
     const orderId = this.order()?.id;
     if (
       !target ||
@@ -8217,8 +8234,10 @@ export class OrderDetailsPageComponent {
         const parsed = parseApiError(err);
         if (parsed.errorCode === 'ORD_ITEM_CANCEL_PAID_001') {
           this.closeItemCancellationModal();
+          // QUI-1210 — the server says why (e.g. the deposit would exceed the new total).
           this.toastService.warning(
-            'La orden ya fue cobrada. Usa Reembolso para devolver el plato.',
+            parsed.userMessage ||
+              'La orden ya fue cobrada. Usa Reembolso para devolver el plato.',
           );
           this.openRefundModal();
           return;
