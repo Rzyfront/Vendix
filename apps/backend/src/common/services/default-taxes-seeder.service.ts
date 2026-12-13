@@ -128,9 +128,9 @@ export class DefaultTaxesSeederService {
       target,
     );
     const { skipped, conclusive } = resolved;
-    // C3 (Parte C): ICA is not a sales tax, so «ICA <municipio>» is never
-    // seeded. Existing ICA rows are left untouched.
-    const templates = resolved.templates.filter((t) => t.tax_type !== 'ica');
+    // C3 (Parte C): ICA is not a sales tax and is no longer a template, so the
+    // resolver never returns it. Existing ICA rows are left untouched.
+    const templates = resolved.templates;
 
     // H1 (impuestos-venta): a conclusive profile with nothing to charge (e.g.
     // O-49 without INC and without a municipal ICA rate) is recorded so the

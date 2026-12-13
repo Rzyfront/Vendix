@@ -36,7 +36,7 @@ export interface DefaultTaxTemplate {
  */
 export type SalesTaxTemplatesDb = Pick<
   PrismaClient,
-  'store_settings' | 'organization_settings' | 'ica_municipal_rates' | 'addresses'
+  'store_settings' | 'organization_settings'
 >;
 
 export interface SalesTaxTemplatesTarget {
@@ -168,26 +168,11 @@ export async function resolveSalesTaxTemplates(
 async function readFiscalProfile(
   db: SalesTaxTemplatesDb,
   target: SalesTaxTemplatesTarget,
-): Promise<{
-  fiscal_data: Record<string, unknown> | null;
-  municipality_code: string | null;
-}> {
+): Promise<{ fiscal_data: Record<string, unknown> | null }> {
   const settings = await readTargetSettings(db, target);
   const fiscal_data =
     (settings?.fiscal_data as Record<string, unknown> | undefined) ?? null;
-
-  let municipality_code: string | null =
-    typeof fiscal_data?.municipality_code === 'string'
-      ? (fiscal_data.municipality_code as string)
-      : null;
-  if (!municipality_code && target.store_id) {
-    const address = await db.addresses.findFirst({
-      where: { store_id: target.store_id, is_primary: true },
-      select: { municipality_code: true },
-    });
-    municipality_code = address?.municipality_code ?? null;
-  }
-  return { fiscal_data, municipality_code };
+  return { fiscal_data };
 }
 
 /**
