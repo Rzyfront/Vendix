@@ -25,7 +25,9 @@ export function fiscalChecklistRoute(
       : '/admin/invoicing/activation',
     'accounting/chart-of-accounts': '/admin/accounting/chart-of-accounts',
     'accounting/periods': '/admin/accounting/fiscal-periods',
-    taxes: '/admin/accounting/taxes',
+    // Sales-tax categories/rates (IVA, INC, ICA) live in Impuestos de venta;
+    // withholdings have their own hints (fiscal/withholding, fiscal/uvt).
+    taxes: '/admin/taxes',
     'accounting/mappings': '/admin/accounting/configuration/mappings',
     'fiscal/withholding': '/admin/accounting/taxes/withholding',
     'invoicing/resolutions': '/admin/invoicing/resolutions',

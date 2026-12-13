@@ -234,4 +234,21 @@ describe('FiscalConfigChecklistService', () => {
     expect(pending.all).toHaveBeenCalledWith({ organization_id: 1, store_id: 10 });
     expect(result.emission_pending).toEqual(emission_pending);
   });
+
+  it('default_taxes is the sales-tax item with the sales-tax CTA', async () => {
+    const { service } = createService({
+      prefill: {
+        ...completePrefill,
+        default_taxes: { total_categories: 0, total_rates: 0, categories: [] },
+      },
+    });
+
+    const result = await service.build(context as any);
+    const item = result.items.find((i) => i.key === 'default_taxes')!;
+
+    expect(item.label).toBe('Impuestos de venta configurados');
+    expect(item.complete).toBe(false);
+    expect(item.link_hint).toBe('taxes');
+    expect(item.action?.label).toBe('Configurar impuestos de venta');
+  });
 });

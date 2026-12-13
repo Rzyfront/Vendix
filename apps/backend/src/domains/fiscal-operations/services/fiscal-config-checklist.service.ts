@@ -204,16 +204,16 @@ export class FiscalConfigChecklistService {
       },
       {
         key: 'default_taxes',
-        label: 'Impuestos configurados',
+        label: 'Impuestos de venta configurados',
         complete: taxesComplete,
         detail: taxesComplete
           ? `${prefill.default_taxes!.total_categories} categorías y ${prefill.default_taxes!.total_rates} tarifas`
-          : 'No hay categorías de impuestos configuradas',
+          : 'No hay categorías de impuestos de venta configuradas',
         link_hint: 'taxes',
         severity: 'required',
         action: this.actionFor(
           taxesComplete,
-          'Configurar impuestos',
+          'Configurar impuestos de venta',
           'taxes',
         ),
       },
