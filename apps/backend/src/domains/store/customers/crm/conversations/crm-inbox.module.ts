@@ -14,6 +14,11 @@ import { CrmEmailReplyReceiverService } from '../inbound/crm-email-reply-receive
 import { CRM_EMAIL_REPLY_RECEIVER } from '../inbound/crm-email-reply.types';
 import { CrmQuickRepliesController } from '../quick-replies/crm-quick-replies.controller';
 import { CrmQuickRepliesService } from '../quick-replies/crm-quick-replies.service';
+import { PaymentRequestsModule } from '../../../payment-requests/payment-requests.module';
+import { QuotationsModule } from '../../../quotations/quotations.module';
+import { CrmChatActionsController } from './crm-chat-actions.controller';
+import { CrmChatActionsService } from './crm-chat-actions.service';
+import { CrmChatPaymentListener } from './crm-chat-payment.listener';
 
 /**
  * Inbox of the store CRM (PLAN-CRM §4.3), its sent emails and the
@@ -23,13 +28,15 @@ import { CrmQuickRepliesService } from '../quick-replies/crm-quick-replies.servi
  * Prisma services are global; `EmailModule` is not.
  */
 @Module({
-  imports: [ResponseModule, EmailModule],
+  // QUI-1218: payment links and quotations from the composer.
+  imports: [ResponseModule, EmailModule, PaymentRequestsModule, QuotationsModule],
   controllers: [
     CrmConversationsController,
     CrmEmailsController,
     CustomerCrmEmailsController,
     // QUI-1218: quick replies of the composer.
     CrmQuickRepliesController,
+    CrmChatActionsController,
   ],
   providers: [
     CrmConversationsService,
@@ -37,6 +44,8 @@ import { CrmQuickRepliesService } from '../quick-replies/crm-quick-replies.servi
     CrmEmailResendLimiter,
     CrmEmailReplyReceiverService,
     CrmQuickRepliesService,
+    CrmChatActionsService,
+    CrmChatPaymentListener,
     { provide: CRM_EMAIL_REPLY_RECEIVER, useExisting: CrmEmailReplyReceiverService },
     // Default MIME limits (20 MB raw, 10 MB per part), like the document inbox.
     { provide: DocumentEmailMimeService, useFactory: () => new DocumentEmailMimeService() },
