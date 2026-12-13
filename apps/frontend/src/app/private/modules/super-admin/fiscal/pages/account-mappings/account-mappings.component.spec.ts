@@ -203,6 +203,17 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
       expect(toast.success).toHaveBeenCalledWith('Cuenta guardada para «Ingreso por suscripción».');
     });
 
+    it('R9: Enter en el formulario no guarda si Guardar está deshabilitado (sin cambio)', () => {
+      const { component, api } = setup();
+      component.openModal(eq);
+      expect(component.saveDisabled()).toBeTrue();
+      component.onSubmit();
+      expect(api.setMappingOverride).not.toHaveBeenCalled();
+      component.form.controls.account_id.setValue(31);
+      component.onSubmit();
+      expect(api.setMappingOverride).toHaveBeenCalledWith('k.eq', 31);
+    });
+
     it('L45: el badge de origen usa tokens del tema, sin hex', () => {
       const { component } = setup();
       const map = component.columns.find((c) => c.key === 'source')?.badgeConfig?.colorMap as Record<string, string>;

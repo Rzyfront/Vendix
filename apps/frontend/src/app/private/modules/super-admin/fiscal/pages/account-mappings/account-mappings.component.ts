@@ -537,7 +537,8 @@ export class AccountMappingsComponent {
   }
 
   onSubmit(): void {
-    if (this.formInvalid()) return;
+    // Enter dentro del formulario envía aunque «Guardar» esté deshabilitado.
+    if (this.saveDisabled()) return;
     const m = this.selectedMapping();
     if (!m) return;
     // LA CUENTA QUE ELIGIÓ EL USUARIO, no la que el mapeo ya tenía. La versión
