@@ -5602,7 +5602,10 @@ export class AutoEntryService {
    * beats a system proposal row (the published wizard saved one per key):
    *  1. the variant has a merchant row → the variant;
    *  2. the base key has a merchant row → the base (the merchant edited
-   *     «Gastos de Personal» in Mapeos or in the wizard);
+   *     «Gastos de Personal» in Mapeos or in the wizard); for the sales and
+   *     operational cost centers only if the base account is of their own
+   *     class (52xx / 72xx), never moving selling or production cost to
+   *     administration;
    *  3. the variant has a system row → the variant; then the base's;
    *  4. otherwise → the variant default (or the base default if the variant
    *     key does not exist).
@@ -5622,20 +5625,27 @@ export class AutoEntryService {
     const cc = cost_center || 'administrative';
     const variant_key = `${base_key}.${cc}`;
     const [variant, base] = await Promise.all([
-      this.account_mapping_service.resolveForPosting(
+      this.account_mapping_service.configuredMapping(
         org_id,
         variant_key,
         store_id,
       ),
-      this.account_mapping_service.resolveForPosting(org_id, base_key, store_id),
+      this.account_mapping_service.configuredMapping(org_id, base_key, store_id),
     ]);
     const has_row = (m: typeof variant) => !!m && m.source !== 'default';
     const chosen = (m: typeof variant) => has_row(m) && m?.origin === 'user';
+    // «Gastos de Personal» is the administration expense: a merchant row on it
+    // covers the sales and operational cost centers only when its account
+    // sits in the same class (52xx / 72xx) as the variant's own account;
+    // otherwise it would move selling or production cost to administration.
+    const base_fits_cost_center = (code?: string | null): boolean =>
+      cc === 'administrative' ||
+      (!!code && !!variant && code.slice(0, 2) === variant.account_code.slice(0, 2));
     let key: string;
     if (chosen(variant)) key = variant_key;
-    else if (chosen(base)) key = base_key;
+    else if (chosen(base) && base_fits_cost_center(base?.account_code)) key = base_key;
     else if (has_row(variant)) key = variant_key;
-    else if (has_row(base)) key = base_key;
+    else if (has_row(base) && base_fits_cost_center(base?.account_code)) key = base_key;
     else key = variant ? variant_key : base_key;
     return this.resolveAccountLine(
       org_id,
@@ -7077,9 +7087,9 @@ export class AutoEntryService {
 
     // La base del envío devuelto se reversa contra el ingreso por fletes
     // (414505), la misma cuenta que la acreditó en la venta, no contra 4135.
-    // FALLBACK: si la organización no puede resolver la clave o no tiene la
-    // cuenta en su plan, se reversa todo contra `refund.completed.revenue`,
-    // exactamente como antes (organizaciones existentes sin el mapping).
+    // Si la organización no puede resolver la clave se reversa todo contra
+    // `refund.completed.revenue`; si la cuenta resuelta no sirve en su plan,
+    // `postAutoEntry` la lleva a «Partidas por Clasificar» con aviso.
     const shipping_line = await this.resolveRefundShippingLine({
       organization_id: data.organization_id,
       store_id: data.store_id,
@@ -7228,26 +7238,9 @@ export class AutoEntryService {
       0,
       params.store_id,
     );
-    if (!line) return null;
-    // `getMapping` cae al default constante (414505) aunque la organización no
-    // tenga esa cuenta en su plan; postear así haría fallar el asiento entero
-    // (`Account code not found`). Sin la cuenta ⇒ fallback histórico.
-    const account = await (params.transaction ?? this.prisma.withoutScope())
-      .chart_of_accounts.findFirst({
-        where: {
-          organization_id: params.organization_id,
-          code: line.account_code,
-        },
-        select: { id: true },
-      });
-    if (!account) {
-      this.logger.warn(
-        `refund.completed: cuenta ${line.account_code} de ` +
-          `'refund.completed.shipping_income_reversal' no existe en la org ` +
-          `#${params.organization_id}; el envío se reversa contra el ingreso.`,
-      );
-      return null;
-    }
+    // The line carries its mapping key and origin: `postAutoEntry` decides the
+    // account (usable, equivalent, or the suspense account with a notice), the
+    // same as for every other mapped line.
     return line;
   }
 

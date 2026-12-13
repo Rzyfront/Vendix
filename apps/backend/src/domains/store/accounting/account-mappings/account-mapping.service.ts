@@ -606,6 +606,20 @@ export class AccountMappingService {
   }
 
   /**
+   * Key selection only (payroll cost-center variant vs «Gastos de Personal»):
+   * the saved row of a key in the engine's scope, or the system default, with
+   * its origin and source. No meaning decision and never used to post: the
+   * line itself is built afterwards through `resolveForPosting`.
+   */
+  async configuredMapping(
+    org_id: number,
+    mapping_key: string,
+    store_id?: number,
+  ): Promise<ConfiguredMapping | null> {
+    return this.getMappingRow(org_id, mapping_key, store_id);
+  }
+
+  /**
    * Reader entry point (VAT settlement, provisions, AI tools, wizard,
    * withholding concepts): the account the engine would post to for this key
    * in the given accounting entity, after the meaning decision. `account_code`

@@ -29,7 +29,7 @@ describe('AutoEntryService · nómina por centro de costo respeta la clave base 
     });
     const service = new AutoEntryService(
       {} as any,
-      { resolveForPosting } as any,
+      { resolveForPosting, configuredMapping: resolveForPosting } as any,
       {} as any,
       {} as any,
       { recordFailure: jest.fn() } as any,
@@ -47,17 +47,37 @@ describe('AutoEntryService · nómina por centro de costo respeta la clave base 
     return { line };
   };
 
-  it('base remapped and no variant row: posts to the base account', async () => {
+  it('base remapped to an administration account: administrative follows it, sales and operational keep their own class', async () => {
     const { line } = build({ [BASE]: '510503' });
-    for (const cc of ['administrative', 'sales', 'operational']) {
+    expect(await line('administrative')).toEqual(
+      expect.objectContaining({
+        account_code: '510503',
+        debit_amount: 100_000,
+        mapping: { key: BASE, origin: 'user' },
+      }),
+    );
+    for (const cc of ['sales', 'operational']) {
       expect(await line(cc)).toEqual(
         expect.objectContaining({
-          account_code: '510503',
-          debit_amount: 100_000,
-          mapping: { key: BASE, origin: 'user' },
+          account_code: DEFAULT_ACCOUNT_MAPPINGS[`${BASE}.${cc}`].code,
+          mapping: { key: `${BASE}.${cc}`, origin: 'system' },
         }),
       );
     }
+  });
+
+  it('base remapped within the cost center class (52xx / 72xx) is followed there', async () => {
+    const sales = build({ [BASE]: '520510' });
+    expect(await sales.line('sales')).toEqual(
+      expect.objectContaining({ account_code: '520510', mapping: { key: BASE, origin: 'user' } }),
+    );
+    const ops = build({ [BASE]: '720510' });
+    expect(await ops.line('operational')).toEqual(
+      expect.objectContaining({ account_code: '720510', mapping: { key: BASE, origin: 'user' } }),
+    );
+    expect((await ops.line('sales')).account_code).toBe(
+      DEFAULT_ACCOUNT_MAPPINGS[`${BASE}.sales`].code,
+    );
   });
 
   it('variant with its own row wins over the remapped base', async () => {
@@ -74,14 +94,14 @@ describe('AutoEntryService · nómina por centro de costo respeta la clave base 
     expect((await line('administrative')).account_code).toBe('510503');
   });
 
-  it('a merchant base row beats a system proposal row on the variant', async () => {
+  it('a merchant base row of the same class beats a system proposal row on the variant', async () => {
     const { line } = build({
-      [BASE]: '510503',
+      [BASE]: '520510',
       [`${BASE}.sales`]: { code: '520506', origin: 'system' },
     });
     expect(await line('sales')).toEqual(
       expect.objectContaining({
-        account_code: '510503',
+        account_code: '520510',
         mapping: { key: BASE, origin: 'user' },
       }),
     );

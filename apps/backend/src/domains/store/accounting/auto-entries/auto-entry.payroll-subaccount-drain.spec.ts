@@ -63,7 +63,7 @@ describe('AutoEntryService · nómina cuadra por subcuenta entre causación y pa
     });
     const service = new AutoEntryService(
       prisma,
-      { resolveForPosting } as any,
+      { resolveForPosting, configuredMapping: resolveForPosting } as any,
       {} as any,
       {} as any,
       { recordFailure: jest.fn() } as any,
