@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { RequestContextService } from '../../../../common/context/request-context.service';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { BulkUploadType } from '../../bulk-uploads/bulk-upload-log.types';
 import type {
@@ -14,23 +15,32 @@ import type {
   BulkPreparedRow,
 } from '../../bulk-import/bulk-import.types';
 import type {
+  ApplyCtx,
+  ImportTargetHandler as ImportTargetHandlerV2,
   ImportValidateScope,
+  RevertCtx,
 } from '../contracts/import-target-handler.types';
 import type {
   FieldSpec,
   FieldSpecType,
   ImportRowIssue,
   ImportRowValidation,
+  ImportRunEffect,
+  ImportRunItem as ImportRunItemV2,
   ImportStagingRow,
   ImportTargetKey,
+  LaterActivity,
   MovementKind,
   RelationSpec,
+  RevertBlockReason,
+  RevertOutcome as RevertOutcomeV2,
 } from '../contracts/imports-contract';
 import type {
   ImportRunItemF0 as ImportRunItem,
   ImportTargetHandlerF0 as ImportTargetHandler,
   RevertOutcomeF0 as RevertOutcome,
 } from '../contracts/imports-f0-legacy.types';
+import { tenantWhere, type ImportTenantScope } from '../common/import-tenant-sql';
 
 /** A row elsewhere that makes a created record "already used" (§9.2). */
 export interface ImportTargetDependent {
@@ -114,6 +124,19 @@ interface ScopedModelDelegate {
 
 /** Store-scoped client or the transaction client it hands out. */
 type ScopedClient = Record<string, unknown>;
+
+/** Methods of the target model the tenant-filtered transaction client keeps. */
+const TENANT_FILTERED_METHODS: ReadonlySet<string> = new Set([
+  'findMany',
+  'updateMany',
+  'count',
+]);
+
+/** v2 undo surface (§9.3, contract of u0-03) the base adapter serves. */
+type ImportTargetUndoV2 = Pick<
+  ImportTargetHandlerV2,
+  'refineValidations' | 'snapshotBefore' | 'captureAfter' | 'laterActivity' | 'revert'
+>;
 
 /** Tenant and identity columns: never snapshotted, hashed or restored. */
 const PROTECTED_COLUMNS: ReadonlySet<string> = new Set([
@@ -257,11 +280,19 @@ function matchesType(type: FieldSpecType, value: unknown): boolean {
  *   `updated` → restore `before` only while `after_hash` still matches (§9.2).
  *   Other actions (stock, accounting, provisioning) belong to the adapters that
  *   own them, which override `revert`.
+ * - Undo v2 (§9.3, u0-01): `laterActivity(items, ctx)` and
+ *   `revert(items, effects, ctx)` run inside `ctx.tx` (never a transaction of
+ *   their own when it exists). Inside a transaction the store scope does not
+ *   apply, so every read and write of the target model carries an explicit
+ *   `store_id` (`tenantWhere`, u0-03). The F0 shape (`revert(item)`) stays
+ *   until u3-04 ports the party adapters and the registry drops `registerF0`.
  *
  * Concrete adapters (products, customers, …) extend this class with their
  * config and may override `validateRowData` for target-specific rules.
  */
-export class BulkImportTargetAdapter implements ImportTargetHandler {
+export class BulkImportTargetAdapter
+  implements ImportTargetHandler, ImportTargetUndoV2
+{
   readonly key: ImportTargetKey;
   readonly entity: ImportTargetKey;
   readonly defaultUploadType: BulkUploadType;
@@ -348,7 +379,7 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
     );
     const existing = await this.resolveExisting(candidates);
 
-    return all.map((row) => {
+    const validations = all.map((row): ImportRowValidation => {
       if (row.action === 'skip') {
         return {
           row_id: row.id,
@@ -393,6 +424,22 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
         issues,
       };
     });
+    return this.refineValidations(validations, all, scope);
+  }
+
+  /**
+   * Last pass over the validations, with the full data of every row they
+   * cover (subset and siblings, same order). Adapters whose rows need context
+   * beyond one row (e.g. product variants and their parent) override it; the
+   * base returns the validations untouched (5c5054099, argument order of the
+   * v2 contract).
+   */
+  refineValidations(
+    validations: ImportRowValidation[],
+    _rows: ImportStagingRow[],
+    _scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    return Promise.resolve(validations);
   }
 
   /** Target-specific checks of one row; the base adds none. */
@@ -716,14 +763,33 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
 
   // ─── Undo capture (§9.1) ──────────────────────────────────────────────────
 
+  /**
+   * Allowed columns of `ids` before the write. With `ctx.tx` (the runner's
+   * transaction; for `atomicity: 'table'` the same one as `applyPage`) it
+   * reads inside it with the run's `store_id` explicit; without it, through
+   * the store-scoped client.
+   */
   async snapshotBefore(
     ids: number[],
     fields: string[],
+    ctx?: ApplyCtx,
   ): Promise<Record<number, Record<string, unknown>>> {
-    const records = await this.readColumns(ids, fields);
+    const records = await this.readColumns(ids, fields, this.applyClient(ctx));
     const result: Record<number, Record<string, unknown>> = {};
     for (const { id, values } of records) result[id] = values;
     return result;
+  }
+
+  /**
+   * Same columns after `applyPage` (source of `after` and `after_hash`), in
+   * the same client as `snapshotBefore`.
+   */
+  captureAfter(
+    ids: number[],
+    fields: string[],
+    ctx?: ApplyCtx,
+  ): Promise<Record<number, Record<string, unknown>>> {
+    return this.snapshotBefore(ids, fields, ctx);
   }
 
   /**
@@ -734,19 +800,246 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
   async computeAfterHashes(
     ids: number[],
     fields: string[],
+    ctx?: ApplyCtx,
   ): Promise<Record<number, string>> {
     const columns = this.allowedColumns(fields);
-    const records = await this.readColumns(ids, columns);
+    const after = await this.captureAfter(ids, columns, ctx);
     const result: Record<number, string> = {};
-    for (const { id, values } of records) {
-      result[id] = computeImportAfterHash(values, columns);
+    for (const [id, values] of Object.entries(after)) {
+      result[Number(id)] = computeImportAfterHash(values, columns);
     }
     return result;
   }
 
-  // ─── Undo (§9.2) ──────────────────────────────────────────────────────────
+  // ─── Undo (§9.2, §9.3) ────────────────────────────────────────────────────
 
-  async revert(item: ImportRunItem): Promise<RevertOutcome> {
+  /**
+   * Probe of later activity of v2 items (§9.3): never writes, never throws.
+   * It reads inside `ctx.tx` with the store explicit. The same checks run
+   * again inside `revert`, so a probe that could not read leaves nothing out.
+   */
+  async laterActivity(
+    items: ImportRunItemV2[],
+    ctx: RevertCtx,
+  ): Promise<LaterActivity[]> {
+    const found: LaterActivity[] = [];
+    try {
+      const scope = this.revertTenant();
+      if (!scope) return found;
+      const client = this.tenantClient(ctx.tx as unknown as ScopedClient, scope);
+      const candidates = items.filter(
+        (item) =>
+          item.revert_status !== 'reverted' &&
+          item.entity === this.key &&
+          (item.action === 'created' || item.action === 'updated'),
+      );
+      const owned = await this.ownedIds(candidates, scope, client);
+      for (const item of candidates) {
+        const reason =
+          item.store_id === scope.store_id && owned.has(item.entity_id ?? -1)
+            ? await this.probeItem(item, client)
+            : 'not_found';
+        if (reason) found.push({ item_id: item.id, reason });
+      }
+    } catch (error) {
+      this.logger.warn(
+        `laterActivity(${this.key}, ${items.length} items) could not probe: ${(error as Error)?.message ?? String(error)}`,
+      );
+      return [];
+    }
+    return found;
+  }
+
+  /**
+   * F0: undoes one item in a serializable transaction of its own.
+   * v2 (§9.3): undoes `items` inside `ctx.tx` — the undo engine's transaction —
+   * without opening another one; only without `ctx.tx` it opens its own
+   * serializable transaction. Database errors propagate so the engine rolls
+   * the transaction back and retries (`P2034`).
+   */
+  revert(item: ImportRunItem): Promise<RevertOutcome>;
+  revert(
+    items: ImportRunItemV2[],
+    effects: ImportRunEffect[],
+    ctx: RevertCtx,
+  ): Promise<RevertOutcomeV2[]>;
+  revert(
+    itemOrItems: ImportRunItem | ImportRunItemV2[],
+    _effects?: ImportRunEffect[],
+    ctx?: RevertCtx,
+  ): Promise<RevertOutcome | RevertOutcomeV2[]> {
+    if (!Array.isArray(itemOrItems)) return this.revertOne(itemOrItems);
+    const items = itemOrItems;
+    if (ctx?.tx) {
+      return this.revertItems(items, ctx.tx as unknown as ScopedClient);
+    }
+    return this.prisma.$transaction(
+      (tx: ScopedClient) => this.revertItems(items, tx),
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+  }
+
+  /** v2 items inside `tx`; the target model always filtered by store. */
+  private async revertItems(
+    items: ImportRunItemV2[],
+    tx: ScopedClient,
+  ): Promise<RevertOutcomeV2[]> {
+    const scope = this.revertTenant();
+    if (!scope) {
+      return items.map((item) => this.toOutcomeV2(item.id, { status: 'failed' }));
+    }
+    const client = this.tenantClient(tx, scope);
+    const outcomes = new Map<number, RevertOutcomeV2>();
+    const pending: ImportRunItemV2[] = [];
+    for (const item of items) {
+      const early = this.precheckV2(item, scope);
+      if (early) outcomes.set(item.id, this.toOutcomeV2(item.id, early));
+      else pending.push(item);
+    }
+
+    const owned = await this.ownedIds(pending, scope, client);
+    for (const item of pending) {
+      if (!owned.has(item.entity_id as number)) {
+        outcomes.set(item.id, this.toOutcomeV2(item.id, this.notFound()));
+        continue;
+      }
+      const hookItem = this.toHookItem(item);
+      const outcome =
+        item.action === 'created'
+          ? await this.revertCreated(hookItem, client)
+          : await this.revertUpdated(hookItem, client);
+      outcomes.set(item.id, this.toOutcomeV2(item.id, outcome));
+    }
+    return items.map((item) => outcomes.get(item.id) as RevertOutcomeV2);
+  }
+
+  /** Outcome decided without reading the target, or `null` to go on. */
+  private precheckV2(
+    item: ImportRunItemV2,
+    scope: { store_id: number },
+  ): RevertOutcome | null {
+    if (item.revert_status === 'reverted') {
+      return { status: 'skipped', reason: 'already_reverted' };
+    }
+    if (item.entity !== this.key) return { status: 'failed' };
+    if (item.action !== 'created' && item.action !== 'updated') {
+      return { status: 'failed' };
+    }
+    // An item of another store, or one without a record, has nothing here.
+    if (item.entity_id === null || item.store_id !== scope.store_id) {
+      return this.notFound();
+    }
+    return null;
+  }
+
+  /** Read-only checks of one owned item, as `revertCreated`/`revertUpdated`. */
+  private async probeItem(
+    item: ImportRunItemV2,
+    client: ScopedClient,
+  ): Promise<RevertBlockReason | null> {
+    const entityId = item.entity_id as number;
+    if (item.action === 'created') {
+      for (const dependent of this.config.dependents) {
+        const uses = await this.delegate(dependent.model, client).count({
+          where: { [dependent.foreignKey]: entityId },
+        });
+        if (uses > 0) return 'used_downstream';
+      }
+      return null;
+    }
+    if (!item.before) return 'window_expired';
+    const columns = this.allowedColumns(Object.keys(item.before));
+    if (columns.length === 0) return null;
+    if (!item.after_hash) return 'changed_after_import';
+    const [current] = await this.readColumns([entityId], columns, client);
+    if (!current) return 'not_found';
+    return computeImportAfterHash(current.values, columns) === item.after_hash
+      ? null
+      : 'changed_after_import';
+  }
+
+  /** Ids among `items` whose record belongs to the store (read in `client`). */
+  private async ownedIds(
+    items: ImportRunItemV2[],
+    scope: ImportTenantScope,
+    client: ScopedClient,
+  ): Promise<Set<number>> {
+    const ids = [
+      ...new Set(
+        items
+          .map((item) => item.entity_id)
+          .filter((id): id is number => id !== null),
+      ),
+    ];
+    if (ids.length === 0) return new Set();
+    const rows = await this.delegate(this.config.model, client).findMany({
+      where: tenantWhere(scope, { id: { in: ids } }),
+      select: { id: true },
+    });
+    return new Set(rows.map((row) => Number(row.id)));
+  }
+
+  /**
+   * Store of the undo, from the request context the worker builds with
+   * `runIsolated`. Read from the AsyncLocalStorage only: `getStoreId()` falls
+   * back to the static context the last `run(...)` left (§4.5), which would
+   * adopt another tenant. `null` (and a warning) when there is none: the undo
+   * then fails closed without touching the database.
+   */
+  private revertTenant(): { store_id: number } | null {
+    const storeId = RequestContextService.asyncLocalStorage.getStore()?.store_id;
+    if (typeof storeId !== 'number' || !Number.isSafeInteger(storeId) || storeId <= 0) {
+      this.logger.warn(`undo of ${this.key} without a store in the request context`);
+      return null;
+    }
+    return { store_id: storeId };
+  }
+
+  /** v2 item in the shape the per-item hooks (`revertCreated`…) take. */
+  private toHookItem(item: ImportRunItemV2): ImportRunItem {
+    return {
+      id: item.id,
+      run_id: item.run_id,
+      store_id: item.store_id,
+      entity: item.entity,
+      entity_id: item.entity_id as number,
+      action: item.action as 'created' | 'updated',
+      before: item.before,
+      after_hash: item.after_hash,
+      receipt: null,
+      reverted_at: item.reverted_at,
+    };
+  }
+
+  /**
+   * Per-item outcome in the v2 vocabulary (there is no `skipped`, §4.6):
+   * already reverted → `reverted`; not found in this store → `not_applicable`
+   * (nothing of the store to undo); changed after the import → `blocked`.
+   * Text is a copy key; the screen builds it (§4.4 regla 3).
+   */
+  private toOutcomeV2(itemId: number, outcome: RevertOutcome): RevertOutcomeV2 {
+    let status: RevertOutcomeV2['status'];
+    if (outcome.status !== 'skipped') status = outcome.status;
+    else if (outcome.reason === 'already_reverted') status = 'reverted';
+    else if (outcome.reason === 'not_found') status = 'not_applicable';
+    else status = 'blocked';
+    return {
+      item_id: itemId,
+      status,
+      ...(outcome.reason ? { reason: outcome.reason } : {}),
+      message_key: `import_revert.${outcome.reason ?? outcome.status}`,
+      ...(outcome.compensation
+        ? {
+            compensation: {
+              ref_table: outcome.compensation.entity,
+              ref_id: outcome.compensation.entity_id,
+            },
+          }
+        : {}),
+    };
+  }
+
+  private async revertOne(item: ImportRunItem): Promise<RevertOutcome> {
     if (item.reverted_at) {
       return {
         status: 'skipped',
@@ -936,6 +1229,47 @@ export class BulkImportTargetAdapter implements ImportTargetHandler {
 
   private scopedClient(): ScopedClient {
     return this.prisma as unknown as ScopedClient;
+  }
+
+  /** Client of the capture: the runner's `tx` with the run store, or scoped. */
+  private applyClient(ctx?: ApplyCtx): ScopedClient {
+    if (!ctx?.tx) return this.scopedClient();
+    return this.tenantClient(ctx.tx as unknown as ScopedClient, {
+      store_id: ctx.snapshot.store_id,
+    });
+  }
+
+  /**
+   * `tx` with an explicit tenant predicate (`tenantWhere`, u0-03) on every
+   * `findMany` / `updateMany` / `count` of the target model; its other methods
+   * are hidden, so nothing reaches the model without the predicate. Other
+   * models (dependents) pass through: they are only read by the id of a
+   * record already proven to be the store's.
+   */
+  protected tenantClient(tx: ScopedClient, scope: ImportTenantScope): ScopedClient {
+    const model = this.config.model;
+    return new Proxy(tx, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop !== model) {
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
+        const delegate = value as Record<string, unknown>;
+        return new Proxy(delegate, {
+          get(inner, method) {
+            const fn = Reflect.get(inner, method, inner);
+            if (typeof method !== 'string' || !TENANT_FILTERED_METHODS.has(method)) {
+              return typeof fn === 'function' ? undefined : fn;
+            }
+            return (args: { where?: Record<string, unknown> } = {}) =>
+              (fn as (a: unknown) => unknown).call(inner, {
+                ...args,
+                where: tenantWhere(scope, args.where ?? {}),
+              });
+          },
+        });
+      },
+    });
   }
 
   private delegate(

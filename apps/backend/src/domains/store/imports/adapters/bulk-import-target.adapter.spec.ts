@@ -5,13 +5,21 @@ import type {
   BulkPreparedRow,
 } from '../../bulk-import/bulk-import.types';
 import type {
+  ImportRowValidation,
+  ImportRunItem as ImportRunItemV2,
   ImportStagingRow,
 } from '../contracts/imports-contract';
+import type {
+  ApplyCtx,
+  ImportValidateScope,
+  RevertCtx,
+} from '../contracts/import-target-handler.types';
 import type {
   ImportRunItemF0 as ImportRunItem,
 } from '../contracts/imports-f0-legacy.types';
 import { Prisma } from '@prisma/client';
 import { Logger } from '@nestjs/common';
+import { RequestContextService } from '../../../../common/context/request-context.service';
 import {
   BulkImportTargetAdapter,
   type BulkImportTargetAdapterConfig,
@@ -674,5 +682,432 @@ describe('BulkImportTargetAdapter.revert', () => {
       status: 'failed',
     });
     expect(prisma.products.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('BulkImportTargetAdapter.refineValidations', () => {
+  it('hands every validation and its row to the refine hook and returns what it gives back', async () => {
+    const seen: { validations: ImportRowValidation[]; rows: ImportStagingRow[]; scope: ImportValidateScope }[] = [];
+    class GroupAdapter extends BulkImportTargetAdapter {
+      override refineValidations(
+        validations: ImportRowValidation[],
+        rows: ImportStagingRow[],
+        scope: ImportValidateScope,
+      ): Promise<ImportRowValidation[]> {
+        seen.push({ validations, rows, scope });
+        return Promise.resolve(
+          validations.map((v) => ({ ...v, status: 'warning' as const })),
+        );
+      }
+    }
+    const base = setup();
+    const adapter = new GroupAdapter(
+      base.inner,
+      base.prisma as unknown as StorePrismaService,
+      (base.adapter as unknown as { config: BulkImportTargetAdapterConfig }).config,
+    );
+    const scope: ImportValidateScope = {
+      table_id: 't1',
+      movement: 'create',
+      decisions: { duplicate: 'keep_first' },
+    };
+
+    const result = await adapter.validateRows(
+      [row(1, { sku: 'A-1', name: 'Camisa' }), row(2, { sku: 'B-1', name: 'Pantalón' })],
+      scope,
+    );
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0].rows.map((r) => r.id)).toEqual([1, 2]);
+    expect(seen[0].validations.map((v) => [v.row_id, v.status])).toEqual([
+      [1, 'valid'],
+      [2, 'valid'],
+    ]);
+    expect(seen[0].scope).toBe(scope);
+    expect(result.map((v) => v.status)).toEqual(['warning', 'warning']);
+  });
+
+  it('changes nothing in the base adapter', async () => {
+    const { adapter } = setup();
+    const validations: ImportRowValidation[] = [
+      { row_id: 1, status: 'valid', action: 'create', existing_id: null, issues: [] },
+    ];
+    await expect(
+      adapter.refineValidations(validations, [row(1, { sku: 'A-1' })], { table_id: 't1' }),
+    ).resolves.toBe(validations);
+  });
+});
+
+/**
+ * Contrato v2 del deshacer (§9.3, u0-03): `laterActivity(items, ctx)` y
+ * `revert(items, effects, ctx)` con `ctx = { tx, revert_public_id, now }`.
+ *
+ * Como dueño de una tienda que deshace una importación, quiero que el deshacer
+ * solo toque registros de mi tienda y corra dentro de la transacción que abrió
+ * el motor de deshacer, para que un registro de otra tienda nunca se archive
+ * ni se restaure y para que un fallo a mitad no deje cambios a medias.
+ *
+ * Dentro de `ctx.tx` el alcance de StorePrismaService no aplica: el adaptador
+ * pone `store_id` explícito en cada lectura y escritura del modelo destino.
+ */
+describe('BulkImportTargetAdapter v2 undo (ctx.tx)', () => {
+  const STORE = 1;
+  const OTHER_STORE = 2;
+
+  const asStore = <T>(storeId: number | undefined, fn: () => Promise<T>) =>
+    RequestContextService.runIsolated(
+      { store_id: storeId, organization_id: 10, is_super_admin: false, is_owner: false },
+      fn,
+    );
+
+  /** Fake interactive transaction client: records with their store. */
+  function txWith(records: { id: number; store_id: number; [k: string]: unknown }[]) {
+    const matches = (record: Record<string, unknown>, where: Record<string, unknown>) =>
+      Object.entries(where).every(([key, cond]) => {
+        if (cond && typeof cond === 'object' && 'in' in (cond as object)) {
+          return ((cond as { in: unknown[] }).in).includes(record[key]);
+        }
+        return record[key] === cond;
+      });
+    const tx = {
+      products: {
+        findMany: jest.fn(
+          async ({ where, select }: { where: Record<string, unknown>; select?: Record<string, boolean> }) =>
+            records
+              .filter((r) => matches(r, where))
+              .map((r) =>
+                select
+                  ? Object.fromEntries(Object.keys(select).map((k) => [k, r[k]]))
+                  : r,
+              ),
+        ),
+        updateMany: jest.fn(
+          async ({ where }: { where: Record<string, unknown> }) => ({
+            count: records.filter((r) => matches(r, where)).length,
+          }),
+        ),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      sales_order_items: { findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn().mockResolvedValue(0) },
+    };
+    return tx;
+  }
+
+  const ctxOf = (tx: unknown): RevertCtx => ({
+    tx: tx as RevertCtx['tx'],
+    revert_public_id: 'rv_1',
+    now: new Date('2026-12-12T12:00:00Z'),
+  });
+
+  const v2Item = (extra: Partial<ImportRunItemV2>): ImportRunItemV2 => ({
+    id: 501,
+    run_id: 1,
+    store_id: STORE,
+    table_id: 't1',
+    row_ref: 'r1',
+    entity: 'products',
+    entity_id: 7,
+    action: 'created',
+    movement: 'create',
+    group_key: null,
+    undo_mode: 'exact',
+    normalized_row: null,
+    before: null,
+    after: null,
+    after_hash: null,
+    receipt: null,
+    applied_at: '2026-12-10T12:00:00.000Z',
+    revert_status: 'pending',
+    revert_reason: null,
+    revert_message: null,
+    revert_ref: null,
+    revert_id: null,
+    reverted_at: null,
+    ...extra,
+  });
+
+  it('archives a created record with ctx.tx: no own $transaction and every write through ctx.tx', async () => {
+    const { adapter, prisma } = setup();
+    const tx = txWith([{ id: 7, store_id: STORE }]);
+
+    const outcomes = await asStore(STORE, () =>
+      adapter.revert([v2Item({ action: 'created' })], [], ctxOf(tx)),
+    );
+
+    expect(outcomes).toEqual([
+      { item_id: 501, status: 'reverted', message_key: 'import_revert.reverted' },
+    ]);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.products.findMany).not.toHaveBeenCalled();
+    expect(prisma.products.updateMany).not.toHaveBeenCalled();
+    expect(prisma.sales_order_items.count).not.toHaveBeenCalled();
+    expect(tx.sales_order_items.count).toHaveBeenCalledWith({ where: { product_id: 7 } });
+    expect(tx.products.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.products.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, store_id: STORE },
+      data: { state: 'archived' },
+    });
+    for (const [args] of tx.products.findMany.mock.calls) {
+      expect(args.where).toMatchObject({ store_id: STORE });
+    }
+  });
+
+  it('restores `before` with ctx.tx and the store predicate when the hash still matches', async () => {
+    const { adapter, prisma } = setup();
+    const after = { name: 'Camisa nueva', base_price: '12.00' };
+    const tx = txWith([{ id: 7, store_id: STORE, ...after }]);
+
+    const outcomes = await asStore(STORE, () =>
+      adapter.revert(
+        [
+          v2Item({
+            action: 'updated',
+            movement: 'update',
+            before: { name: 'Camisa', base_price: '10.00' },
+            after_hash: computeImportAfterHash(after, ['base_price', 'name']),
+          }),
+        ],
+        [],
+        ctxOf(tx),
+      ),
+    );
+
+    expect(outcomes).toEqual([
+      { item_id: 501, status: 'reverted', message_key: 'import_revert.reverted' },
+    ]);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.products.updateMany).not.toHaveBeenCalled();
+    expect(tx.products.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, store_id: STORE },
+      data: { name: 'Camisa', base_price: '10.00' },
+    });
+  });
+
+  it('returns not_found and writes nothing for a record of another store', async () => {
+    const { adapter, prisma } = setup();
+    // Product 7 exists, but in store 2; the undo runs for store 1.
+    const tx = txWith([{ id: 7, store_id: OTHER_STORE, name: 'Ajeno' }]);
+
+    const outcomes = await asStore(STORE, () =>
+      adapter.revert(
+        [
+          v2Item({ id: 501, action: 'created' }),
+          v2Item({
+            id: 502,
+            action: 'updated',
+            movement: 'update',
+            before: { name: 'Camisa' },
+            after_hash: computeImportAfterHash({ name: 'Ajeno' }, ['name']),
+          }),
+        ],
+        [],
+        ctxOf(tx),
+      ),
+    );
+
+    expect(outcomes).toEqual([
+      { item_id: 501, status: 'not_applicable', reason: 'not_found', message_key: 'import_revert.not_found' },
+      { item_id: 502, status: 'not_applicable', reason: 'not_found', message_key: 'import_revert.not_found' },
+    ]);
+    expect(tx.products.updateMany).not.toHaveBeenCalled();
+    expect(tx.sales_order_items.count).not.toHaveBeenCalled();
+    expect(prisma.products.updateMany).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('returns not_found without querying for an item stamped with another store', async () => {
+    const { adapter } = setup();
+    const tx = txWith([{ id: 7, store_id: OTHER_STORE }]);
+    const outcomes = await asStore(STORE, () =>
+      adapter.revert([v2Item({ store_id: OTHER_STORE })], [], ctxOf(tx)),
+    );
+    expect(outcomes).toEqual([
+      { item_id: 501, status: 'not_applicable', reason: 'not_found', message_key: 'import_revert.not_found' },
+    ]);
+    expect(tx.products.findMany).not.toHaveBeenCalled();
+    expect(tx.products.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without a store in the request context', async () => {
+    const { adapter } = setup();
+    const tx = txWith([{ id: 7, store_id: STORE }]);
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const outcomes = await asStore(undefined, () =>
+      adapter.revert([v2Item({})], [], ctxOf(tx)),
+    );
+    warn.mockRestore();
+    expect(outcomes).toEqual([
+      { item_id: 501, status: 'failed', message_key: 'import_revert.failed' },
+    ]);
+    expect(tx.products.findMany).not.toHaveBeenCalled();
+    expect(tx.products.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('ignores the static context a past run(...) left outside the AsyncLocalStorage', async () => {
+    const { adapter } = setup();
+    const tx = txWith([{ id: 7, store_id: STORE }]);
+    // A request of store 1 ran with `run`, which leaves a static fallback.
+    RequestContextService.run(
+      { store_id: STORE, is_super_admin: false, is_owner: false },
+      () => undefined,
+    );
+    expect(RequestContextService.getStoreId()).toBe(STORE);
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const outcomes = await adapter.revert([v2Item({})], [], ctxOf(tx));
+    warn.mockRestore();
+    expect(outcomes).toEqual([
+      { item_id: 501, status: 'failed', message_key: 'import_revert.failed' },
+    ]);
+    expect(tx.products.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('maps the per-item checks to v2 outcomes (used, changed, expired, already reverted, foreign action)', async () => {
+    const { adapter } = setup();
+    const tx = txWith([
+      { id: 7, store_id: STORE, name: 'Editado a mano' },
+      { id: 8, store_id: STORE, name: 'Camisa' },
+    ]);
+    tx.sales_order_items.count.mockResolvedValue(2);
+
+    const outcomes = await asStore(STORE, () =>
+      adapter.revert(
+        [
+          v2Item({ id: 1, entity_id: 8, action: 'created' }),
+          v2Item({
+            id: 2,
+            action: 'updated',
+            before: { name: 'Camisa' },
+            after_hash: computeImportAfterHash({ name: 'Camisa nueva' }, ['name']),
+          }),
+          v2Item({ id: 3, action: 'updated', before: null, after_hash: 'x' }),
+          v2Item({ id: 4, revert_status: 'reverted', reverted_at: '2026-12-11T00:00:00.000Z' }),
+          v2Item({ id: 5, action: 'stock_set' }),
+          v2Item({ id: 6, entity: 'customers' }),
+          v2Item({ id: 7, entity_id: null }),
+        ],
+        [],
+        ctxOf(tx),
+      ),
+    );
+
+    expect(outcomes.map((o) => [o.item_id, o.status, o.reason])).toEqual([
+      [1, 'blocked', 'used_downstream'],
+      [2, 'blocked', 'changed_after_import'],
+      [3, 'blocked', 'window_expired'],
+      [4, 'reverted', 'already_reverted'],
+      [5, 'failed', undefined],
+      [6, 'failed', undefined],
+      [7, 'not_applicable', 'not_found'],
+    ]);
+    expect(tx.products.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('lets a database error inside ctx.tx propagate so the undo engine rolls back and retries', async () => {
+    const { adapter } = setup();
+    const tx = txWith([{ id: 7, store_id: STORE }]);
+    tx.products.updateMany.mockRejectedValueOnce(
+      Object.assign(new Error('serialization failure'), { code: 'P2034' }),
+    );
+    await expect(
+      asStore(STORE, () => adapter.revert([v2Item({})], [], ctxOf(tx))),
+    ).rejects.toMatchObject({ code: 'P2034' });
+  });
+
+  it('opens its own serializable transaction only when no ctx.tx is given', async () => {
+    const { adapter, prisma } = setup();
+    const tx = txWith([{ id: 7, store_id: STORE }]);
+    prisma.$transaction.mockImplementation((fn: (client: unknown) => Promise<unknown>) => fn(tx));
+    const outcomes = await asStore(STORE, () =>
+      adapter.revert([v2Item({})], [], { ...ctxOf(undefined), tx: undefined } as unknown as RevertCtx),
+    );
+    expect(outcomes[0]).toMatchObject({ status: 'reverted' });
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+    });
+    expect(tx.products.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, store_id: STORE },
+      data: { state: 'archived' },
+    });
+  });
+
+  it('probes later activity through ctx.tx without writing and without throwing', async () => {
+    const { adapter, prisma } = setup();
+    const tx = txWith([
+      { id: 7, store_id: STORE, name: 'Editado a mano' },
+      { id: 8, store_id: STORE },
+      { id: 9, store_id: OTHER_STORE },
+    ]);
+    tx.sales_order_items.count.mockImplementation(
+      async ({ where }: { where: { product_id: number } }) => (where.product_id === 8 ? 1 : 0),
+    );
+
+    const found = await asStore(STORE, () =>
+      adapter.laterActivity(
+        [
+          v2Item({ id: 1, entity_id: 8, action: 'created' }),
+          v2Item({
+            id: 2,
+            entity_id: 7,
+            action: 'updated',
+            before: { name: 'Camisa' },
+            after_hash: computeImportAfterHash({ name: 'Camisa nueva' }, ['name']),
+          }),
+          v2Item({ id: 3, entity_id: 9, action: 'created' }),
+          v2Item({ id: 4, entity_id: 7, action: 'updated', before: null }),
+          // Stamped with another store: nothing of this store, even if id 8 is.
+          v2Item({ id: 5, entity_id: 8, store_id: OTHER_STORE }),
+          // Already undone or another target's: no later activity to report.
+          v2Item({ id: 6, entity_id: 8, revert_status: 'reverted' }),
+          v2Item({ id: 7, entity_id: 8, entity: 'customers' }),
+        ],
+        ctxOf(tx),
+      ),
+    );
+
+    expect(found).toEqual([
+      { item_id: 1, reason: 'used_downstream' },
+      { item_id: 2, reason: 'changed_after_import' },
+      { item_id: 3, reason: 'not_found' },
+      { item_id: 4, reason: 'window_expired' },
+      { item_id: 5, reason: 'not_found' },
+    ]);
+    expect(tx.products.updateMany).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    for (const [args] of tx.products.findMany.mock.calls) {
+      expect(args.where).toMatchObject({ store_id: STORE });
+    }
+
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    tx.products.findMany.mockRejectedValueOnce(new Error('boom'));
+    await expect(
+      asStore(STORE, () => adapter.laterActivity([v2Item({})], ctxOf(tx))),
+    ).resolves.toEqual([]);
+    warn.mockRestore();
+  });
+
+  it('reads snapshotBefore and captureAfter through ctx.tx with the run store', async () => {
+    const { adapter, prisma } = setup();
+    const tx = txWith([
+      { id: 7, store_id: STORE, name: 'Camisa', base_price: '10.00' },
+      { id: 8, store_id: OTHER_STORE, name: 'Ajeno', base_price: '1.00' },
+    ]);
+    const ctx = {
+      tx,
+      snapshot: { store_id: STORE, organization_id: 10 },
+      run_public_id: 'run_1',
+    } as unknown as ApplyCtx;
+
+    await expect(
+      adapter.snapshotBefore([7, 8], ['name', 'base_price', 'store_id'], ctx),
+    ).resolves.toEqual({ 7: { name: 'Camisa', base_price: '10.00' } });
+    await expect(adapter.captureAfter([7, 8], ['name'], ctx)).resolves.toEqual({
+      7: { name: 'Camisa' },
+    });
+    expect(tx.products.findMany).toHaveBeenCalledWith({
+      where: { id: { in: [7, 8] }, store_id: STORE },
+      select: { id: true, name: true, base_price: true },
+    });
+    expect(prisma.products.findMany).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });
