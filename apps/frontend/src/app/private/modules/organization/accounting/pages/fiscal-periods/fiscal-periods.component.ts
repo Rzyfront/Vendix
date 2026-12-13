@@ -36,7 +36,8 @@ import {
   yearLockedNotice,
   canReopenFiscalPeriods,
   lockedYearsOf,
-} from '../../../../store/accounting/components/fiscal-periods/reopen-period-modal.component';
+} from '../../../../../../shared/components/reopen-period-modal/reopen-period-modal.component';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
@@ -206,6 +207,7 @@ import {
 export class OrgFiscalPeriodsComponent {
   private readonly service = inject(OrgAccountingService);
   private readonly errors = inject(ApiErrorService);
+  private readonly toast = inject(ToastService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
   private readonly auth = inject(AuthFacade);
@@ -405,6 +407,7 @@ export class OrgFiscalPeriodsComponent {
         next: () => {
           this.reopenLoading.set(false);
           this.reopenOpen.set(false);
+          this.toast.success('Mes reabierto');
           this.reload$.next();
         },
         error: (err) => {

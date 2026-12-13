@@ -13,6 +13,7 @@ import { Store } from '@ngrx/store';
 
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 
 import { AccountingService } from '../../services/accounting.service';
@@ -34,7 +35,7 @@ import {
   yearLockedNotice,
   canReopenFiscalPeriods,
   lockedYearsOf,
-} from './reopen-period-modal.component';
+} from '../../../../../../shared/components/reopen-period-modal/reopen-period-modal.component';
 import {
   AlertBannerComponent,
   BadgeComponent,
@@ -226,6 +227,7 @@ export class FiscalPeriodsComponent {
   private store = inject(Store);
   private accounting = inject(AccountingService);
   private errors = inject(ApiErrorService);
+  private toast = inject(ToastService);
   private destroyRef = inject(DestroyRef);
 
   // State via toSignal
@@ -438,6 +440,7 @@ export class FiscalPeriodsComponent {
         next: () => {
           this.reopen_loading.set(false);
           this.is_reopen_open.set(false);
+          this.toast.success('Mes reabierto');
           this.store.dispatch(loadFiscalPeriods());
         },
         error: (err) => {

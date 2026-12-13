@@ -10,7 +10,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
-import { ButtonComponent, ModalComponent } from '../../../../../../shared/components/index';
+import { ButtonComponent, ModalComponent } from '../index';
 
 /** C1 (Parte C) — mínimo de caracteres del motivo (el backend exige lo mismo). */
 export const REOPEN_REASON_MIN_LENGTH = 20;

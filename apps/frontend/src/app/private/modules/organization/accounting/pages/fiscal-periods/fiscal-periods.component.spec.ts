@@ -7,6 +7,7 @@ import { OrgFiscalPeriodsComponent } from './fiscal-periods.component';
 import { FiscalPeriodRow, OrgAccountingService } from '../../services/org-accounting.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 /**
@@ -119,6 +120,15 @@ describe('OrgFiscalPeriodsComponent — reabrir y año cerrado (C1 Parte C)', ()
     );
     expect(c.reopenOpen()).toBeFalse();
     expect(getFiscalPeriods).toHaveBeenCalledTimes(2);
+  });
+
+  it('H12: al reabrir con éxito muestra el aviso «Mes reabierto»', () => {
+    reopenFiscalPeriod.and.returnValue(of({ data: {} }));
+    const c = create().componentInstance;
+    const success = spyOn(TestBed.inject(ToastService), 'success');
+    c.onReopen(closed);
+    c.confirmReopen('Ajuste de una factura registrada en marzo');
+    expect(success).toHaveBeenCalledWith('Mes reabierto');
   });
 
   it('un error del backend queda visible y el modal sigue abierto', () => {

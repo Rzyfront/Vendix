@@ -7,7 +7,8 @@ import { Store } from '@ngrx/store';
 import { of, throwError } from 'rxjs';
 
 import { FiscalPeriodsComponent } from './fiscal-periods.component';
-import { YEAR_LOCKED_TEXT, lockedYearsOf } from './reopen-period-modal.component';
+import { YEAR_LOCKED_TEXT, lockedYearsOf } from '../../../../../../shared/components/reopen-period-modal/reopen-period-modal.component';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AccountingService } from '../../services/accounting.service';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -166,6 +167,24 @@ describe('FiscalPeriodsComponent — reabrir (C1 Parte C)', () => {
     expect(reopen).toHaveBeenCalledWith(5, 'Motivo con más de veinte caracteres');
     expect(c.is_reopen_open()).toBeFalse();
     expect(dispatch).toHaveBeenCalled();
+  });
+
+  it('H12: al reabrir con éxito muestra el aviso «Mes reabierto»', () => {
+    reopen.and.returnValue(of({ data: {} }));
+    const c = create().componentInstance;
+    const success = spyOn(TestBed.inject(ToastService), 'success');
+    c.onReopen(closed);
+    c.confirmReopen('Motivo con más de veinte caracteres');
+    expect(success).toHaveBeenCalledWith('Mes reabierto');
+  });
+
+  it('H12: si falla la reapertura no hay aviso de éxito', () => {
+    reopen.and.returnValue(throwError(() => ({ error: { message: 'x' } })));
+    const c = create().componentInstance;
+    const success = spyOn(TestBed.inject(ToastService), 'success');
+    c.onReopen(closed);
+    c.confirmReopen('Motivo con más de veinte caracteres');
+    expect(success).not.toHaveBeenCalled();
   });
 
   it('un error del backend queda visible y el modal sigue abierto', () => {

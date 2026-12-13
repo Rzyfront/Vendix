@@ -600,6 +600,46 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     expect(host.querySelector('[data-testid="reopen-close"]')).not.toBeNull();
   });
 
+  it('Cierre anual: avisa que es irreversible y deshabilita «Cerrar» a quien no es dueño ni admin', async () => {
+    const host = await renderClose(
+      'store',
+      { owner: false, roles: ['accountant'] },
+      { close_type: 'annual', status: 'approved' },
+    );
+    expect(host.querySelector('[data-testid="annual-close-warning"]')?.textContent).toContain(
+      'El cierre del año es irreversible. Hazlo después de que la asamblea apruebe los estados financieros.',
+    );
+    expect(host.querySelector('[data-testid="annual-close-forbidden"]')?.textContent).toContain(
+      'Solo el dueño o un administrador puede cerrar el año',
+    );
+    const close = host.querySelector('[data-testid="close-session"]') as HTMLElement;
+    expect(close.querySelector('button')?.disabled).toBeTrue();
+  });
+
+  it('Cierre anual: el dueño ve el aviso, puede cerrar y no ve el texto de restricción', async () => {
+    const host = await renderClose(
+      'store',
+      { owner: true },
+      { close_type: 'annual', status: 'approved' },
+    );
+    expect(host.querySelector('[data-testid="annual-close-warning"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="annual-close-forbidden"]')).toBeNull();
+    const close = host.querySelector('[data-testid="close-session"]') as HTMLElement;
+    expect(close.querySelector('button')?.disabled).toBeFalse();
+  });
+
+  it('Cierre mensual: sin aviso anual y el contador puede cerrar', async () => {
+    const host = await renderClose(
+      'store',
+      { owner: false, roles: ['accountant'] },
+      { close_type: 'monthly', status: 'approved' },
+    );
+    expect(host.querySelector('[data-testid="annual-close-warning"]')).toBeNull();
+    expect(host.querySelector('[data-testid="annual-close-forbidden"]')).toBeNull();
+    const close = host.querySelector('[data-testid="close-session"]') as HTMLElement;
+    expect(close.querySelector('button')?.disabled).toBeFalse();
+  });
+
   it('Año cerrado: sin botón y con el texto del art. 57', async () => {
     const host = await renderClose('store', { owner: true }, { close_type: 'annual' });
     expect(host.querySelector('[data-testid="reopen-close"]')).toBeNull();

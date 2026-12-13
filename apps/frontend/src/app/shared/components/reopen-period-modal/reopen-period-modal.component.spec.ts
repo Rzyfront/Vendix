@@ -7,7 +7,7 @@ import {
   YEAR_LOCKED_TEXT,
   yearLockedNotice,
 } from './reopen-period-modal.component';
-import { FiscalPeriod } from '../../interfaces/accounting.interface';
+import { FiscalPeriod } from '../../../private/modules/store/accounting/interfaces/accounting.interface';
 
 /**
  * C1 (Parte C) · H11/H16 — «Reabrir mes» asks for a reason of at least 20

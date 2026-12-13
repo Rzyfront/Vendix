@@ -70,7 +70,7 @@ import {
   ReopenPeriodModalComponent,
   YEAR_LOCKED_TEXT,
   canReopenFiscalPeriods,
-} from '../store/accounting/components/fiscal-periods/reopen-period-modal.component';
+} from '../../../shared/components/reopen-period-modal/reopen-period-modal.component';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { finanzasSectionForUrl } from '../../../core/guards/panel-ui.guard';
 
@@ -633,12 +633,30 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                     [disabled]="
                       working() ||
                       (session.status !== 'approved' &&
-                        session.status !== 'ready')
+                        session.status !== 'ready') ||
+                      !canCloseSession(session)
                     "
                     (clicked)="closeFiscalSession(session)"
+                    data-testid="close-session"
                   >
                     Cerrar
                   </app-button>
+                  @if (session.close_type === 'annual' && session.status !== 'closed') {
+                    <p
+                      class="w-full text-xs font-medium text-text-secondary"
+                      data-testid="annual-close-warning"
+                    >
+                      El cierre del año es irreversible. Hazlo después de que la asamblea apruebe los estados financieros.
+                    </p>
+                    @if (!canCloseSession(session)) {
+                      <p
+                        class="w-full text-xs font-medium text-text-secondary"
+                        data-testid="annual-close-forbidden"
+                      >
+                        Solo el dueño o un administrador puede cerrar el año
+                      </p>
+                    }
+                  }
                   @if (isYearLocked(session)) {
                     <p
                       class="self-center text-xs font-medium text-text-secondary"
@@ -1972,6 +1990,11 @@ export class FiscalOperationsComponent {
       });
   }
 
+  /** H2: el cierre anual es irreversible; solo dueño o administrador (el backend lo exige igual). */
+  canCloseSession(session: FiscalCloseSession): boolean {
+    return session.close_type !== 'annual' || this.canReopen();
+  }
+
   /** C1 (Parte C): solo owner/admin reabren (el backend lo exige igual). */
   canReopen(): boolean {
     return (
@@ -2145,15 +2168,15 @@ export class FiscalOperationsComponent {
     const labels: Record<string, string> = {
       vat_return: 'IVA',
       withholding_return: 'Retención en la fuente',
-      reteiva_return: 'ReteIVA',
-      reteica_return: 'ReteICA',
+      reteiva_return: 'Retención de IVA',
+      reteica_return: 'Retención de ICA',
       ica_return: 'ICA',
       inc_return: 'Impuesto al consumo (INC)',
       income_tax_return: 'Declaración de renta',
       simple_advance_payment: 'Anticipo bimestral del Régimen Simple',
       simple_annual_return: 'Declaración anual del Régimen Simple',
       exogenous_report: 'Información exógena',
-      income_tax_precierre: 'Pre-cierre renta',
+      income_tax_precierre: 'Pre-cierre de renta',
       electronic_invoice_review: 'Revisión factura electrónica',
       support_document_review: 'Documento soporte',
       payroll_electronic_review: 'Nómina electrónica',
@@ -2324,13 +2347,13 @@ export class FiscalOperationsComponent {
   declarationLabel(type: string): string {
     const labels: Record<string, string> = {
       vat: 'IVA',
-      withholding: 'Retención',
-      reteiva: 'ReteIVA',
-      reteica: 'ReteICA',
+      withholding: 'Retención en la fuente',
+      reteiva: 'Retención de IVA',
+      reteica: 'Retención de ICA',
       ica: 'ICA',
       inc: 'INC',
       exogenous: 'Reporte anual a la DIAN (exógena)',
-      income_tax_precierre: 'Pre-cierre renta',
+      income_tax_precierre: 'Pre-cierre de renta',
     };
     return labels[type] || this.humanize(type);
   }
