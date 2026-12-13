@@ -1,0 +1,288 @@
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { DianConfigService } from './dian-config.service';
+import { OrgDianConfigService } from '../../../organization/invoicing/dian-config/dian-config.service';
+
+/**
+ * C7a (Parte C): la configuración DIAN (tienda y organización) toma NIT/DV/tipo
+ * de la identidad fiscal. Un NIT distinto en el payload se rechaza con
+ * DIAN_CONFIG_NIT_MISMATCH_001 y nada se guarda.
+ *
+ * Historia: como dueño de una tienda que factura electrónicamente, quiero
+ * escribir NIT y DV una sola vez en Identidad fiscal y que Config DIAN use ese
+ * dato, para que la DIAN no rechace facturas por un NIT viejo.
+ */
+describe('Config DIAN — NIT desde la identidad fiscal (C7a)', () => {
+  // NIT 900123456 → DV 8 (módulo 11).
+  const IDENTITY_NIT = '900123456';
+  const IDENTITY_DV = '8';
+
+  const identityRow = (overrides: Record<string, unknown> = {}) => ({
+    tax_id: IDENTITY_NIT,
+    nit_type: null,
+    store_settings: null,
+    ...overrides,
+  });
+
+  describe('tienda', () => {
+    const build = (identity: Record<string, unknown> | null) => {
+      const client: any = {
+        dian_configurations: {
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        stores: { findFirst: jest.fn().mockResolvedValue(identity) },
+      };
+      const prisma: any = {
+        dian_configurations: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          count: jest.fn().mockResolvedValue(0),
+          create: jest
+            .fn()
+            .mockImplementation(({ data }) => ({ id: 77, ...data })),
+          update: jest
+            .fn()
+            .mockImplementation(({ data }) => ({ id: 10, ...data })),
+        },
+        withoutScope: jest.fn(() => client),
+      };
+      const fiscalScope: any = {
+        requireFiscalScope: jest.fn().mockResolvedValue('STORE'),
+        resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 5 }),
+      };
+      const service = new DianConfigService(
+        prisma,
+        { encrypt: jest.fn((v: string) => `enc:${v}`) } as any,
+        fiscalScope,
+        {} as any,
+        {} as any,
+        { emit: jest.fn() } as any,
+      );
+      jest.spyOn(service as any, 'ensureSingleDefault').mockResolvedValue(undefined);
+      return { service, prisma };
+    };
+
+    const existing = {
+      id: 10,
+      organization_id: 1,
+      store_id: 2,
+      nit: IDENTITY_NIT,
+      nit_dv: IDENTITY_DV,
+      environment: 'test',
+    };
+
+    beforeEach(() => {
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 2 } as any);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it('create con el NIT igual (con puntos y DV) guarda el de la identidad con su DV', async () => {
+      const { service, prisma } = build(identityRow());
+
+      await service.create({
+        nit: '900.123.456-8',
+        nit_dv: '3',
+        nit_type: 'CC',
+        name: 'Principal',
+      } as any);
+
+      expect(prisma.dian_configurations.create.mock.calls[0][0].data).toMatchObject({
+        nit: IDENTITY_NIT,
+        nit_dv: IDENTITY_DV,
+        nit_type: 'NIT',
+      });
+    });
+
+    it('create sin NIT en el payload usa el de la identidad (JSON: nit gana sobre tax_id)', async () => {
+      const { service, prisma } = build(
+        identityRow({
+          tax_id: '111111111',
+          store_settings: {
+            settings: { fiscal_data: { nit: IDENTITY_NIT, tax_id: '999999999', nit_type: 'NIT' } },
+          },
+        }),
+      );
+
+      await service.create({ name: 'Principal' } as any);
+
+      expect(prisma.dian_configurations.create.mock.calls[0][0].data).toMatchObject({
+        nit: IDENTITY_NIT,
+        nit_dv: IDENTITY_DV,
+      });
+    });
+
+    it('create con un NIT distinto → DIAN_CONFIG_NIT_MISMATCH_001 (400) y no crea nada', async () => {
+      const { service, prisma } = build(identityRow());
+
+      const error: any = await service
+        .create({ nit: '811999888', name: 'Principal' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse().message).toContain('Identidad fiscal');
+      expect(prisma.dian_configurations.create).not.toHaveBeenCalled();
+    });
+
+    it('create con la identidad sin NIT → mismo código pidiendo completar Identidad fiscal', async () => {
+      const { service, prisma } = build(identityRow({ tax_id: null }));
+
+      const error: any = await service
+        .create({ nit: IDENTITY_NIT, name: 'Principal' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
+      expect(error.getResponse().message).toContain('no tiene NIT');
+      expect(prisma.dian_configurations.create).not.toHaveBeenCalled();
+    });
+
+    it('update con el NIT igual guarda el NIT/DV/tipo de la identidad', async () => {
+      const { service, prisma } = build(identityRow());
+      prisma.dian_configurations.findFirst.mockResolvedValue({ ...existing, nit: '900123456' });
+
+      await service.update(10, { nit: IDENTITY_NIT, nit_dv: '1' } as any);
+
+      expect(prisma.dian_configurations.update.mock.calls[0][0].data).toMatchObject({
+        nit: IDENTITY_NIT,
+        nit_dv: IDENTITY_DV,
+        nit_type: 'NIT',
+      });
+    });
+
+    it('update con un NIT distinto → DIAN_CONFIG_NIT_MISMATCH_001 y no actualiza', async () => {
+      const { service, prisma } = build(identityRow());
+      prisma.dian_configurations.findFirst.mockResolvedValue(existing);
+
+      const error: any = await service
+        .update(10, { nit: '811999888' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
+      expect(prisma.dian_configurations.update).not.toHaveBeenCalled();
+    });
+
+    it('update con identidad sin NIT y NIT en el payload → rechaza; sin tocar NIT no consulta la identidad', async () => {
+      const { service, prisma } = build(identityRow({ tax_id: null }));
+      prisma.dian_configurations.findFirst.mockResolvedValue(existing);
+
+      const error: any = await service
+        .update(10, { nit: IDENTITY_NIT } as any)
+        .catch((e) => e);
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
+
+      prisma.withoutScope.mockClear();
+      await service.update(10, { name: 'Renombrada' } as any);
+      expect(prisma.withoutScope).not.toHaveBeenCalled();
+      expect(prisma.dian_configurations.update.mock.calls[0][0].data).not.toHaveProperty('nit');
+    });
+  });
+
+  describe('organización', () => {
+    const build = (identity: Record<string, unknown> | null) => {
+      const client: any = {
+        dian_configurations: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          count: jest.fn().mockResolvedValue(0),
+          findMany: jest.fn().mockResolvedValue([]),
+          create: jest
+            .fn()
+            .mockImplementation(({ data }) => ({ id: 88, ...data })),
+          update: jest
+            .fn()
+            .mockImplementation(({ data }) => ({ id: 20, ...data })),
+        },
+        organizations: { findUnique: jest.fn().mockResolvedValue(identity) },
+      };
+      const prisma: any = { withoutScope: jest.fn(() => client) };
+      const fiscalScope: any = {
+        requireFiscalScope: jest.fn().mockResolvedValue('ORGANIZATION'),
+        resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 5 }),
+      };
+      const service = new OrgDianConfigService(
+        prisma,
+        { encrypt: jest.fn((v: string) => `enc:${v}`) } as any,
+        fiscalScope,
+      );
+      jest.spyOn(service as any, 'ensureSingleDefault').mockResolvedValue(undefined);
+      return { service, client };
+    };
+    // La identidad de las organizaciones de prod vive solo en columnas.
+    const orgIdentity = (overrides: Record<string, unknown> = {}) => ({
+      tax_id: IDENTITY_NIT,
+      organization_settings: null,
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1 } as any);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it('create con el NIT igual guarda el de la identidad (columna de la organización)', async () => {
+      const { service, client } = build(orgIdentity());
+
+      await service.create({ nit: '900123456', nit_dv: '0', name: 'Org' } as any);
+
+      expect(client.dian_configurations.create.mock.calls[0][0].data).toMatchObject({
+        nit: IDENTITY_NIT,
+        nit_dv: IDENTITY_DV,
+        nit_type: 'NIT',
+      });
+    });
+
+    it('create sin NIT en el payload usa el de la identidad', async () => {
+      const { service, client } = build(orgIdentity());
+
+      await service.create({ name: 'Org' } as any);
+
+      expect(client.dian_configurations.create.mock.calls[0][0].data.nit).toBe(IDENTITY_NIT);
+    });
+
+    it('create con un NIT distinto → DIAN_CONFIG_NIT_MISMATCH_001', async () => {
+      const { service, client } = build(orgIdentity());
+
+      const error: any = await service
+        .create({ nit: '811999888', name: 'Org' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
+      expect(client.dian_configurations.create).not.toHaveBeenCalled();
+    });
+
+    it('create con la identidad sin NIT → mismo código pidiendo completar Identidad fiscal', async () => {
+      const { service } = build(orgIdentity({ tax_id: null }));
+
+      const error: any = await service
+        .create({ nit: IDENTITY_NIT, name: 'Org' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
+      expect(error.getResponse().message).toContain('no tiene NIT');
+    });
+
+    it('update con NIT igual guarda el de la identidad y con NIT distinto rechaza', async () => {
+      const { service, client } = build(orgIdentity());
+      client.dian_configurations.findFirst.mockResolvedValue({
+        id: 20,
+        organization_id: 1,
+        store_id: null,
+        environment: 'test',
+      });
+
+      await service.update(20, { nit: IDENTITY_NIT } as any);
+      expect(client.dian_configurations.update.mock.calls[0][0].data).toMatchObject({
+        nit: IDENTITY_NIT,
+        nit_dv: IDENTITY_DV,
+      });
+
+      client.dian_configurations.update.mockClear();
+      const error: any = await service
+        .update(20, { nit: '811999888' } as any)
+        .catch((e) => e);
+      expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
+      expect(client.dian_configurations.update).not.toHaveBeenCalled();
+    });
+  });
+});

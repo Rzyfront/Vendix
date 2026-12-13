@@ -59,7 +59,13 @@ import {
   buildTenantFiscalColumns,
   mergeFiscalData,
 } from '@common/helpers/organization-fiscal-columns.helper';
-import { tryResolveTenantFiscalIdentity } from '@common/helpers/fiscal-identity.helper';
+import {
+  buildDianNitChangedWarning,
+  type FiscalDataSaveWarning,
+  pickIdentityCiiu,
+  pickIdentityNit,
+  tryResolveTenantFiscalIdentity,
+} from '@common/helpers/fiscal-identity.helper';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { assertCanChangeOverbooking } from '../hospitality/unit-types/overbooking-permission';
 import {
@@ -1762,16 +1768,24 @@ export class SettingsService {
     ]);
     const fiscalData = (mergeStoreSettingsWithDefaults(existing?.settings)
       .fiscal_data ?? {}) as Record<string, unknown>;
+    // C7d (Parte C): lectura única de los pares nit/tax_id y ciiu/ciiu_code. La
+    // columna proyectada gana; si falta, la clave principal (`nit`, `ciiu`) del
+    // JSON gana sobre la secundaria. Ambas claves del par salen con el mismo valor
+    // para que ningún formulario muestre (y re-guarde) el viejo.
+    const identityNit = store?.tax_id ?? pickIdentityNit(fiscalData);
+    const identityCiiu =
+      store?.ciiu_code || pickIdentityCiiu(fiscalData) || undefined;
     const storeLevel: Record<string, unknown> = {
       ...fiscalData,
       legal_name: store?.legal_name ?? fiscalData.legal_name,
-      nit: store?.tax_id ?? fiscalData.nit,
+      nit: identityNit,
       nit_dv: store?.tax_id_dv ?? fiscalData.nit_dv,
-      tax_id: store?.tax_id ?? fiscalData.tax_id,
+      tax_id: identityNit,
       tax_id_dv: store?.tax_id_dv ?? fiscalData.tax_id_dv,
       nit_type: store?.nit_type ?? fiscalData.nit_type,
       municipality_code: store?.municipality_code ?? fiscalData.municipality_code,
-      ciiu_code: store?.ciiu_code ?? fiscalData.ciiu_code,
+      ciiu_code: identityCiiu,
+      ...(identityCiiu ? { ciiu: identityCiiu } : {}),
     };
 
     // Pre-fill defaults for a freshly created per-store-scope store: it has no
@@ -1926,6 +1940,8 @@ export class SettingsService {
   async updateFiscalDataWithCalendar(dto: Record<string, unknown>): Promise<{
     fiscal_data: StoreSettings['fiscal_data'];
     fiscal_calendar: FiscalCalendarSummary | null;
+    /** C7e: avisos aditivos (nunca bloquean el guardado). */
+    warnings: FiscalDataSaveWarning[];
   }> {
     const decision = (dto.vat_calendar_change ?? null) as VatCalendarChangeDecision | null;
     const persisted = await this.persistFiscalData(dto);
@@ -1948,7 +1964,11 @@ export class SettingsService {
         );
       }
     }
-    return { fiscal_data: persisted.next, fiscal_calendar };
+    return {
+      fiscal_data: persisted.next,
+      fiscal_calendar,
+      warnings: persisted.warnings,
+    };
   }
 
   private async persistFiscalData(dto: Record<string, unknown>): Promise<{
@@ -1957,6 +1977,7 @@ export class SettingsService {
     user_id: number | null;
     previous: StoreSettings['fiscal_data'];
     next: StoreSettings['fiscal_data'];
+    warnings: FiscalDataSaveWarning[];
   }> {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -2029,6 +2050,23 @@ export class SettingsService {
       fiscal_data: nextFiscalData as StoreSettings['fiscal_data'],
     };
 
+    // C7e: NIT anterior = JSON (par nit/tax_id) o, si no había, la columna,
+    // leído ANTES de que la proyección la reescriba.
+    let previousNit: string | null | undefined = pickIdentityNit(
+      previousFiscalData as Record<string, unknown>,
+    );
+    if (!previousNit) {
+      try {
+        previousNit = (
+          await this.prisma
+            .withoutScope()
+            .stores.findUnique({ where: { id: store_id }, select: { tax_id: true } })
+        )?.tax_id;
+      } catch {
+        previousNit = null;
+      }
+    }
+
     await this.prisma.$transaction(async (tx: any) => {
       await tx.store_settings.upsert({
         where: { store_id },
@@ -2066,12 +2104,30 @@ export class SettingsService {
       );
     }
 
+    // C7e (Parte C): cambiar el NIT con la DIAN activa SOLO avisa, no bloquea.
+    const warnings: FiscalDataSaveWarning[] = [];
+    try {
+      const nitWarning = await buildDianNitChangedWarning(
+        this.prisma.withoutScope(),
+        { organization_id, store_id },
+        previousNit,
+        (storeColumns as any).tax_id ??
+          pickIdentityNit(nextFiscalData as Record<string, unknown>),
+      );
+      if (nitWarning) warnings.push(nitWarning);
+    } catch (err) {
+      this.logger.warn(
+        `DIAN NIT-change warning failed: ${(err as Error).message}`,
+      );
+    }
+
     return {
       organization_id,
       store_id,
       user_id: user_id ?? null,
       previous: previousFiscalData as StoreSettings['fiscal_data'],
       next: nextFiscalData as StoreSettings['fiscal_data'],
+      warnings,
     };
   }
 

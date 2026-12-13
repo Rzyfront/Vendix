@@ -13,16 +13,19 @@ describe('ReceivedBuyerEventEnablementService', () => {
     evidence: { organization_id: 5, accounting_entity_id: 7, evidence_type: 'test_set', storage_key: 'secret-evidence-key', content_hash: null },
   });
   let findEnablement: jest.Mock;
-  let db: { received_buyer_event_enablements: { findFirst: jest.Mock }; accounting_entities: { findFirst: jest.Mock } };
+  let db: { received_buyer_event_enablements: { findFirst: jest.Mock }; accounting_entities: { findFirst: jest.Mock }; stores: { findFirst: jest.Mock } };
   let findEntity: jest.Mock;
+  let findStore: jest.Mock;
   let assertContext: jest.Mock;
   let service: ReceivedBuyerEventEnablementService;
 
   beforeEach(() => {
     findEnablement = jest.fn().mockResolvedValue(validRow());
-    findEntity = jest.fn().mockResolvedValue({ tax_id: '900123456-8' });
+    findEntity = jest.fn().mockResolvedValue({ fiscal_scope: 'STORE', store_id: 11 });
+    // C7c: el NIT sale de la identidad fiscal de la tienda, no de accounting_entities.tax_id.
+    findStore = jest.fn().mockResolvedValue({ tax_id: '900123456', nit_type: null, store_settings: null });
     assertContext = jest.fn().mockResolvedValue(undefined);
-    db = { received_buyer_event_enablements: { findFirst: findEnablement }, accounting_entities: { findFirst: findEntity } };
+    db = { received_buyer_event_enablements: { findFirst: findEnablement }, accounting_entities: { findFirst: findEntity }, stores: { findFirst: findStore } };
     service = new ReceivedBuyerEventEnablementService(
       { withoutScope: jest.fn().mockReturnValue(db) } as unknown as GlobalPrismaService,
       { assertContext } as unknown as ReceivedDocumentsService,
@@ -123,7 +126,7 @@ describe('ReceivedBuyerEventEnablementService', () => {
     const result = await service.getReadiness(context, '030');
     expect(result).toEqual({ status: 'verified', ready: true, blockers: [], event_codes: ['030', '031'] });
     expect(assertContext).toHaveBeenCalledWith(context);
-    expect(findEntity).toHaveBeenCalledWith({ where: { id: 7, organization_id: 5, is_active: true }, select: { tax_id: true } });
+    expect(findEntity).toHaveBeenCalledWith({ where: { id: 7, organization_id: 5, is_active: true }, select: { fiscal_scope: true, store_id: true } });
     expect(JSON.stringify(result)).not.toMatch(/secret-cert-key|secret-password|software-id|fingerprint\":/i);
   });
 
@@ -168,10 +171,32 @@ describe('ReceivedBuyerEventEnablementService', () => {
     expect(JSON.stringify(result)).not.toMatch(/secret-cert-key|secret-password|software-id|fingerprint\":/i);
   });
 
+  // C7c (Parte C): historia — como dueño con RADIAN, quiero que el NIT salga de mi
+  // Identidad fiscal para que una copia vacía en la entidad contable no bloquee la habilitación.
+  it('C7c: una copia accounting_entities.tax_id vacía ya no bloquea: el NIT sale de la identidad', async () => {
+    findEntity.mockResolvedValue({ fiscal_scope: 'STORE', store_id: 11, tax_id: '' });
+    const result = await service.getReadiness(context, '030');
+    expect(result.blockers).not.toContain('nit_mismatch');
+    expect(result.ready).toBe(true);
+  });
+
+  it('C7c: la identidad tiene un NIT distinto al de la configuración → nit_mismatch', async () => {
+    findStore.mockResolvedValue({ tax_id: '800987654', nit_type: null, store_settings: null });
+    const result = await service.getReadiness(context, '030');
+    expect(result.blockers).toContain('nit_mismatch');
+  });
+
+  it('C7c: la identidad sin NIT → nit_mismatch; el par nit/tax_id del JSON respeta la precedencia nit > tax_id', async () => {
+    findStore.mockResolvedValue({ tax_id: null, nit_type: null, store_settings: null });
+    expect((await service.getReadiness(context, '030')).blockers).toContain('nit_mismatch');
+    findStore.mockResolvedValue({ tax_id: '111111111', nit_type: null, store_settings: { settings: { fiscal_data: { nit: '900123456', tax_id: '999999999' } } } });
+    expect((await service.getReadiness(context, '030')).blockers).not.toContain('nit_mismatch');
+  });
+
   it('never performs writes', async () => {
     const result = await service.getReadiness(context, '030');
     expect(Object.keys(findEnablement.mock.calls[0][0])).toEqual(['where', 'select']);
-    expect(findEntity.mock.calls[0][0]).toEqual({ where: { id: 7, organization_id: 5, is_active: true }, select: { tax_id: true } });
+    expect(findEntity.mock.calls[0][0]).toEqual({ where: { id: 7, organization_id: 5, is_active: true }, select: { fiscal_scope: true, store_id: true } });
     expect(result.ready).toBe(true);
   });
 
@@ -274,7 +299,8 @@ describe('ReceivedBuyerEventEnablementService', () => {
       const fresh = { ...pending, status: 'verified', version: 4, verification_source: 'test_set', verified_by_user_id: 9, verified_at: verifiedAt, software_id_snapshot: 'secret-software', certificate_fingerprint_snapshot: 'secret-fingerprint' };
       const tx: any = {
         $queryRaw: jest.fn().mockResolvedValue([{ id: 7 }]),
-        accounting_entities: { findFirst: jest.fn().mockResolvedValue({ id: 7, tax_id: '900123456-8' }) },
+        accounting_entities: { findFirst: jest.fn().mockResolvedValue({ id: 7, fiscal_scope: 'STORE', store_id: 11 }) },
+        stores: { findFirst: jest.fn().mockResolvedValue({ tax_id: '900123456', nit_type: null, store_settings: null }) },
         received_buyer_event_enablements: { findFirst: jest.fn().mockResolvedValueOnce(pending).mockResolvedValueOnce(fresh), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
         dian_configurations: { findFirst: jest.fn().mockResolvedValue({ id: 20, organization_id: 5, accounting_entity_id: 7, configuration_type: 'invoicing', operation_mode: 'own_software', environment: 'production', enablement_status: 'enabled', software_id: 'secret-software', certificate_fingerprint: 'secret-fingerprint', certificate_s3_key: 'secret-cert-key', certificate_password_encrypted: 'secret-password', certificate_expiry: new Date(Date.now() + 86400000), nit: '900123456-8', nit_dv: '8' }) },
         fiscal_evidences: { findFirst: jest.fn().mockResolvedValue({ id: 30, organization_id: 5, accounting_entity_id: 7, evidence_type: 'test_set', storage_key: 'secret-evidence-key', content_hash: null }) },
@@ -295,7 +321,7 @@ describe('ReceivedBuyerEventEnablementService', () => {
       const { tx } = makeReviewTx();
       const result = await perform(tx);
       expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
-      expect(tx.accounting_entities.findFirst).toHaveBeenCalledWith({ where: { id: 7, organization_id: 5, is_active: true }, select: { id: true, tax_id: true } });
+      expect(tx.accounting_entities.findFirst).toHaveBeenCalledWith({ where: { id: 7, organization_id: 5, is_active: true }, select: { id: true, fiscal_scope: true, store_id: true } });
       expect(tx.dian_configurations.findFirst.mock.calls[0][0].where).toEqual({ id: 20, organization_id: 5, accounting_entity_id: 7 });
       expect(tx.fiscal_evidences.findFirst.mock.calls[0][0].where).toEqual({ id: 30, organization_id: 5, accounting_entity_id: 7 });
       expect(tx.received_buyer_event_enablements.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 4, organization_id: 5, accounting_entity_id: 7, version: 3, status: 'testing' }, data: expect.objectContaining({ status: 'verified', verification_source: 'test_set', verified_by_user_id: 9, software_id_snapshot: 'secret-software', certificate_fingerprint_snapshot: 'secret-fingerprint', version: { increment: 1 } }) }));
@@ -343,7 +369,7 @@ describe('ReceivedBuyerEventEnablementService', () => {
         evidence: { organization_id: 5, accounting_entity_id: 7, evidence_type: 'test_set', storage_key: 'secret-evidence-key', content_hash: null },
       };
       const readEnablement = jest.fn().mockResolvedValue(readRow);
-      (service as any).prisma.withoutScope.mockReturnValue({ received_buyer_event_enablements: { findFirst: readEnablement }, accounting_entities: { findFirst: jest.fn().mockResolvedValue({ tax_id: '900123456-8' }) } });
+      (service as any).prisma.withoutScope.mockReturnValue({ received_buyer_event_enablements: { findFirst: readEnablement }, accounting_entities: { findFirst: jest.fn().mockResolvedValue({ fiscal_scope: 'STORE', store_id: 11 }) }, stores: { findFirst: jest.fn().mockResolvedValue({ tax_id: '900123456', nit_type: null, store_settings: null }) } });
       expect((await service.getReadiness(context, '030')).ready).toBe(true);
       const unapproved = await service.getReadiness(context, '032');
       expect(unapproved.ready).toBe(false);
@@ -376,7 +402,7 @@ describe('ReceivedBuyerEventEnablementService', () => {
       const statusReadRow = { ...after, verification_source: before.verification_source, verified_by_user_id: before.verified_by_user_id, verified_at: before.verified_at, software_id_snapshot: before.software_id_snapshot, certificate_fingerprint_snapshot: before.certificate_fingerprint_snapshot,
         dian_configuration: { organization_id: 5, accounting_entity_id: 7, configuration_type: 'invoicing', operation_mode: 'own_software', environment: 'production', enablement_status: 'enabled', software_id: 'secret-software', certificate_fingerprint: 'secret-fingerprint', certificate_s3_key: 'cert', certificate_password_encrypted: 'encrypted', certificate_kms_key_id: null, certificate_expiry: new Date(Date.now() + 86400000), nit: '900123456-8', nit_dv: '8' },
         evidence: { organization_id: 5, accounting_entity_id: 7, evidence_type: 'test_set', storage_key: 'evidence', content_hash: null } };
-      (service as any).prisma.withoutScope.mockReturnValue({ received_buyer_event_enablements: { findFirst: jest.fn().mockResolvedValue(statusReadRow) }, accounting_entities: { findFirst: jest.fn().mockResolvedValue({ tax_id: '900123456-8' }) } });
+      (service as any).prisma.withoutScope.mockReturnValue({ received_buyer_event_enablements: { findFirst: jest.fn().mockResolvedValue(statusReadRow) }, accounting_entities: { findFirst: jest.fn().mockResolvedValue({ fiscal_scope: 'STORE', store_id: 11 }) }, stores: { findFirst: jest.fn().mockResolvedValue({ tax_id: '900123456', nit_type: null, store_settings: null }) } });
       const readiness = await service.getReadiness(context, '030');
       expect(readiness.ready).toBe(false);
       expect(readiness.status).toBe('suspended');

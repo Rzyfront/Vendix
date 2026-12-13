@@ -26,6 +26,12 @@ import { AuditService, AuditResource } from '@common/audit/audit.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { buildTenantFiscalColumns, mergeFiscalData } from '@common/helpers/organization-fiscal-columns.helper';
 import {
+  buildDianNitChangedWarning,
+  type FiscalDataSaveWarning,
+  pickIdentityCiiu,
+  pickIdentityNit,
+} from '@common/helpers/fiscal-identity.helper';
+import {
   API_PARTNER_ACCOUNT_TYPE,
   assertApiPartnerNitAvailable,
   lockApiPartnerNit,
@@ -408,7 +414,10 @@ export class SettingsService {
         ...fiscalData,
         municipality_code:
           store?.municipality_code ?? fiscalData.municipality_code,
-        ciiu_code: store?.ciiu_code ?? fiscalData.ciiu_code,
+        // C7d (Parte C): lectura única del par ciiu/ciiu_code.
+        ciiu_code: store?.ciiu_code ||
+          pickIdentityCiiu(fiscalData as Record<string, unknown>) ||
+          undefined,
       };
     }
 
@@ -423,7 +432,10 @@ export class SettingsService {
       {}) as OrganizationFiscalData;
     return {
       ...fiscalData,
-      ciiu_code: organization?.ciiu_code ?? fiscalData.ciiu_code,
+      ciiu_code:
+        organization?.ciiu_code ||
+        pickIdentityCiiu(fiscalData as Record<string, unknown>) ||
+        undefined,
     };
   }
 
@@ -457,13 +469,18 @@ export class SettingsService {
   ): Promise<{
     fiscal_data: OrganizationFiscalData;
     fiscal_calendar: FiscalCalendarSummary | null;
+    /** C7e: avisos aditivos (nunca bloquean el guardado). */
+    warnings: FiscalDataSaveWarning[];
   }> {
     const context = RequestContextService.getContext();
     if (!context?.organization_id) {
       throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
     }
     const decision = (dto.vat_calendar_change ?? null) as VatCalendarChangeDecision | null;
-    const { target, previous, next } = await this.persistFiscalData(dto, store_id);
+    const { target, previous, next, warnings } = await this.persistFiscalData(
+      dto,
+      store_id,
+    );
     const fiscal_calendar = await this.emitFiscalDataUpdated({
       organization_id: context.organization_id,
       store_id: target.scope === 'store' ? target.store_id : null,
@@ -472,7 +489,7 @@ export class SettingsService {
       next_fiscal_data: next as Record<string, unknown>,
       vat_calendar_change: decision,
     });
-    return { fiscal_data: next, fiscal_calendar };
+    return { fiscal_data: next, fiscal_calendar, warnings };
   }
 
   private async emitFiscalDataUpdated(
@@ -498,6 +515,7 @@ export class SettingsService {
     target: { scope: 'organization' } | { scope: 'store'; store_id: number };
     previous: OrganizationFiscalData;
     next: OrganizationFiscalData;
+    warnings: FiscalDataSaveWarning[];
   }> {
     const context = RequestContextService.getContext();
     if (!context?.organization_id) {
@@ -544,6 +562,12 @@ export class SettingsService {
         'store',
         cleanDto,
         nextFiscalData as Record<string, unknown>,
+      );
+
+      // C7e: NIT anterior (JSON o columna) leído antes de reescribir la columna.
+      const previousNit = await this.readPreviousIdentityNit(
+        previousFiscalData as Record<string, unknown>,
+        { organization_id: context.organization_id, store_id: target.store_id },
       );
 
       const writeStoreFiscal = async (db: any) => {
@@ -612,7 +636,19 @@ export class SettingsService {
         }
       }
 
-      return { target, previous: previousFiscalData, next: nextFiscalData };
+      const warnings = await this.collectNitChangeWarnings(
+        { organization_id: context.organization_id, store_id: target.store_id },
+        previousNit,
+        storeColumns.tax_id ??
+          pickIdentityNit(nextFiscalData as Record<string, unknown>),
+      );
+
+      return {
+        target,
+        previous: previousFiscalData,
+        next: nextFiscalData,
+        warnings,
+      };
     }
 
     const existing = await this.prisma.organization_settings.findFirst();
@@ -628,6 +664,12 @@ export class SettingsService {
       previousFiscalData as Record<string, unknown>,
       cleanDto,
     ) as OrganizationFiscalData;
+
+    // C7e: NIT anterior (JSON o columna) leído antes de reescribir la columna.
+    const previousNit = await this.readPreviousIdentityNit(
+      previousFiscalData as Record<string, unknown>,
+      { organization_id: context.organization_id, store_id: null },
+    );
 
     const nextSettings: OrganizationSettings = {
       ...((currentSettings as OrganizationSettings | null) ??
@@ -706,7 +748,73 @@ export class SettingsService {
       }
     }
 
-    return { target, previous: previousFiscalData, next: nextFiscalData };
+    const warnings = await this.collectNitChangeWarnings(
+      { organization_id: context.organization_id, store_id: null },
+      previousNit,
+      fiscalColumns.tax_id ??
+        pickIdentityNit(nextFiscalData as Record<string, unknown>),
+    );
+
+    return {
+      target,
+      previous: previousFiscalData,
+      next: nextFiscalData,
+      warnings,
+    };
+  }
+
+  /**
+   * C7e — NIT anterior de la identidad: par `nit`/`tax_id` del JSON o, si no
+   * había, la columna proyectada. Se lee ANTES de que el guardado la reescriba.
+   * Nunca lanza: sin NIT anterior simplemente no hay aviso.
+   */
+  private async readPreviousIdentityNit(
+    previousFiscalData: Record<string, unknown>,
+    owner: { organization_id: number; store_id: number | null },
+  ): Promise<string | null | undefined> {
+    const fromJson = pickIdentityNit(previousFiscalData);
+    if (fromJson) return fromJson;
+    try {
+      const db = this.prisma.withoutScope() as any;
+      const row =
+        owner.store_id != null
+          ? await db.stores.findUnique({
+              where: { id: owner.store_id },
+              select: { tax_id: true },
+            })
+          : await db.organizations.findUnique({
+              where: { id: owner.organization_id },
+              select: { tax_id: true },
+            });
+      return row?.tax_id;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * C7e — aviso (no bloqueo) si el NIT cambió con la DIAN ya activa. Un fallo
+   * aquí nunca rompe el guardado de la identidad.
+   */
+  private async collectNitChangeWarnings(
+    owner: { organization_id: number; store_id: number | null },
+    previousNit: string | null | undefined,
+    nextNit: string | null | undefined,
+  ): Promise<FiscalDataSaveWarning[]> {
+    try {
+      const warning = await buildDianNitChangedWarning(
+        this.prisma.withoutScope(),
+        owner,
+        previousNit,
+        nextNit,
+      );
+      return warning ? [warning] : [];
+    } catch (err) {
+      this.logger.warn(
+        `DIAN NIT-change warning failed: ${(err as Error).message}`,
+      );
+      return [];
+    }
   }
 
   /**
