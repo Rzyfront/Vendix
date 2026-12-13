@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
-import { Prisma } from '@prisma/client';
+import { Prisma, invoice_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -1213,8 +1213,8 @@ export class AutoEntryService {
   /**
    * r14 H1 — own entry of the autorretención (`role: 'self'` lines):
    *   DR `withholding.self.<type>_advance` (anticipo de impuesto, 1355xx)
-   *   CR `withholding.self.<type>_payable` (pasivo con la DIAN, 2365/2367/2368,
-   *      or the concept's own auxiliary)
+   *   CR `withholding.self.<type>_payable` (liability with the DIAN, always the
+   *      account mapped in Mapeos for that key, never the concept's own account)
    * A key with no account goes to the suspense account with a notice. It never
    * touches the receivable. Best-effort relative to the sale: `createAutoEntry`
    * already records the failure for retry, and the sale entry is not lost.
@@ -1296,16 +1296,57 @@ export class AutoEntryService {
 
   private async guardedSelfWithholdingReversal(
     run: () => Promise<void>,
+    origin: {
+      organization_id: number;
+      store_id?: number;
+      source_type: string;
+      source_id: number;
+    },
   ): Promise<void> {
     try {
       await run();
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       this.logger.error(
-        `la reversa de autorretención no pudo prepararse: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `la reversa de autorretención no pudo prepararse: ${message}`,
       );
+      // R6: the failure must be visible to the merchant, not only in the log.
+      await this.entry_failure_service.recordSkip({
+        organization_id: origin.organization_id,
+        store_id: origin.store_id ?? null,
+        source_type: origin.source_type,
+        source_id: origin.source_id,
+        cause: 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED',
+        detail:
+          `no se pudo preparar la reversa de la autorretención (${message}); ` +
+          `revisar el asiento de autorretención de la factura y reclasificar con un asiento manual`,
+      });
     }
+  }
+
+  /**
+   * R3 — one reversal lane per economic event: has an entry of the OTHER lane
+   * (credit note vs refund / return) already reversed the autorretención of
+   * this invoice? Reversal entries carry the invoice tag in their description.
+   */
+  private async selfWithholdingReversedByLane(
+    organization_id: number,
+    original_invoice_id: number,
+    sources: readonly string[],
+    db: Pick<Prisma.TransactionClient, 'accounting_entries'> = this.prisma.withoutScope(),
+  ): Promise<boolean> {
+    const found = await db.accounting_entries.findFirst({
+      where: {
+        organization_id,
+        status: 'posted',
+        source_type: { in: [...sources] },
+        description: {
+          contains: AutoEntryService.selfReversalTag(original_invoice_id),
+        },
+      },
+      select: { id: true },
+    });
+    return !!found;
   }
 
   /**
@@ -1329,7 +1370,7 @@ export class AutoEntryService {
     source_id: number;
     description: string;
     user_id?: number;
-  }): Promise<void> {
+  }, transaction?: Prisma.TransactionClient): Promise<void> {
     const original_cents = getCents(params.original_total);
     if (original_cents <= 0n) return;
     const returned_cents = getCents(params.returned_total);
@@ -1416,14 +1457,25 @@ export class AutoEntryService {
           })),
         ],
         user_id: params.user_id,
-      });
+      }, transaction);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       this.logger.error(
         `${params.source_type} #${params.source_id}: la reversa de autorretención falló ` +
-          `(queda en la bandeja de contabilidad para reintento): ${
-            error instanceof Error ? error.message : String(error)
-          }`,
+          `(queda en la bandeja de contabilidad para reintento): ${message}`,
       );
+      // Inside a caller transaction `createAutoEntry` records no failure
+      // itself (the caller owns it): leave the tray row here.
+      if (transaction) {
+        await this.entry_failure_service.recordSkip({
+          organization_id: params.organization_id,
+          store_id: params.store_id ?? null,
+          source_type: params.source_type,
+          source_id: params.source_id,
+          cause: 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED',
+          detail: `la reversa de la autorretención no se pudo postear (${message})`,
+        });
+      }
     }
   }
 
@@ -4004,11 +4056,8 @@ export class AutoEntryService {
   private static readonly RETURN_ORDER_RECLASSIFICATION_SOURCE =
     'return_order.reclassification';
 
-  private static readonly SALE_RECOGNITION_INVOICE_TYPES = [
-    'sales_invoice',
-    'export_invoice',
-    'pos_equivalent_document',
-  ];
+  private static readonly SALE_RECOGNITION_INVOICE_TYPES: readonly invoice_type_enum[] =
+    ['sales_invoice', 'export_invoice', 'pos_equivalent_document'];
 
   /**
    * Lane marker of `payment.received` (review r6 H1). `onPaymentReceived`
@@ -4094,7 +4143,7 @@ export class AutoEntryService {
     if (
       !invoice?.order_id ||
       !AutoEntryService.SALE_RECOGNITION_INVOICE_TYPES.includes(
-        invoice.invoice_type as string,
+        invoice.invoice_type,
       )
     ) {
       return null;
@@ -4240,17 +4289,21 @@ export class AutoEntryService {
 
   /**
    * Para una NC: ¿su factura de origen se omitió porque la venta la reconoció
-   * `payment.received` (venta POS pagada)? Devuelve la orden y la cuenta de
-   * caja/banco que recibió el cobro (la línea DR del asiento de pago que no es
-   * ingreso, descuento 4175 ni retención 1355). `null` ⇒ carril histórico
-   * (CR 1305). Una venta a crédito (`credit_sale.created`) también devuelve
-   * `null`: ahí la 1305 SÍ existe.
+   * `payment.received` (venta POS pagada)? Devuelve la orden. `null` ⇒ carril
+   * histórico (CR 1305). Una venta a crédito (`credit_sale.created`) también
+   * devuelve `null`: ahí la 1305 SÍ existe.
+   *
+   * R1: the lane is decided by the ORIGIN of the collection entry
+   * (`recognizesSale`), never by the cash/bank account it debited. Entries
+   * posted before a mapping moved (migration or Mapeos) hold the account the
+   * keys used then, so matching by account code sent those notes to the
+   * receivable lane, which the sale never debited.
    */
   private async findPosRecognizedSaleForCreditNote(
     credit_note_id: number,
     organization_id: number,
-    store_id?: number,
-  ): Promise<{ order_id: number; cash_account_code: string } | null> {
+    _store_id?: number,
+  ): Promise<{ order_id: number } | null> {
     const db = this.prisma.withoutScope();
     const note = await db.invoices.findFirst({
       where: { id: credit_note_id, organization_id },
@@ -4285,64 +4338,17 @@ export class AutoEntryService {
       where: {
         organization_id,
         source_type: 'payment.received',
-        source_id: { in: payments.map((row: any) => row.id) },
+        source_id: { in: payments.map((row) => row.id) },
         status: 'posted',
       },
-      select: {
-        id: true,
-        source_type: true,
-        description: true,
-        accounting_entry_lines: {
-          select: {
-            debit_amount: true,
-            credit_amount: true,
-            account: { select: { code: true } },
-          },
-        },
-      },
+      select: { id: true, source_type: true, description: true },
       orderBy: { id: 'asc' },
     });
-    const collection_codes = new Set<string>();
-    for (const key of new Set(
-      Object.values(AutoEntryService.PAYMENT_METHOD_MAPPING_KEYS),
-    )) {
-      const mapped = await this.account_mapping_service.resolve({
-        organization_id,
-        mapping_key: key,
-        store_id,
-      });
-      if (mapped?.account_code) collection_codes.add(mapped.account_code);
-    }
-    for (const entry of entries as any[]) {
-      const lines = entry.accounting_entry_lines ?? [];
-      // r6 H1: the sale lane by origin, not by a class-4 credit (the revenue
-      // may sit in the suspense account).
-      if (!AutoEntryService.recognizesSale(entry)) continue;
-      // Accounts credited in this entry (revenue, taxes, suspense, tip) are
-      // never the cash/bank that received the money.
-      const credited = new Set(
-        lines
-          .filter((l: any) => getCents(l.credit_amount ?? 0) > 0n)
-          .map((l: any) => String(l.account?.code ?? '')),
-      );
-      // L10 (contract §5.1): the cash/bank line is the one posted to an
-      // account the collection keys resolve to, never a class/prefix guess.
-      const cash = lines
-        .filter((l: any) => {
-          const code = String(l.account?.code ?? '');
-          return (
-            getCents(l.debit_amount ?? 0) > 0n &&
-            code &&
-            !credited.has(code) &&
-            collection_codes.has(code)
-          );
-        })
-        .sort((a: any, b: any) =>
-          getCents(b.debit_amount) > getCents(a.debit_amount) ? 1 : -1,
-        )[0];
-      if (cash) return { order_id, cash_account_code: String(cash.account.code) };
-    }
-    return null;
+    // r6 H1: the sale lane by origin, not by a class-4 credit (the revenue
+    // may sit in the suspense account).
+    return entries.some((entry) => AutoEntryService.recognizesSale(entry))
+      ? { order_id }
+      : null;
   }
 
   /**
@@ -4409,7 +4415,7 @@ export class AutoEntryService {
         order_id: original.order_id,
         id: { in: reissued_ids },
         invoice_type: {
-          in: AutoEntryService.SALE_RECOGNITION_INVOICE_TYPES as any,
+          in: [...AutoEntryService.SALE_RECOGNITION_INVOICE_TYPES],
         },
         status: { notIn: ['cancelled', 'voided', 'rejected'] },
       },
@@ -4699,29 +4705,47 @@ export class AutoEntryService {
     );
 
     // L2: a credit note over a self-withholding invoice reverses its
-    // autorretención in proportion to the note.
+    // autorretención in proportion to the note. R3: unless a refund / return
+    // of the same invoice already did (one lane per economic event).
     if (!data.platform_transmission) {
-      await this.guardedSelfWithholdingReversal(async () => {
-        const related = await this.prisma.withoutScope().invoices.findFirst({
-          where: { id: data.invoice_id, organization_id: data.organization_id },
-          select: {
-            related_invoice: { select: { id: true, total_amount: true } },
-          },
-        });
-        if (!related?.related_invoice) return;
-        await this.reverseSelfWithholdingForNote({
+      await this.guardedSelfWithholdingReversal(
+        async () => {
+          const related = await this.prisma.withoutScope().invoices.findFirst({
+            where: { id: data.invoice_id, organization_id: data.organization_id },
+            select: {
+              related_invoice: { select: { id: true, total_amount: true } },
+            },
+          });
+          if (!related?.related_invoice) return;
+          if (
+            await this.selfWithholdingReversedByLane(
+              data.organization_id,
+              related.related_invoice.id,
+              ['refund.self_withholding_reversal', 'return_order.self_withholding_reversal'],
+              undefined,
+            )
+          )
+            return;
+          await this.reverseSelfWithholdingForNote({
+            organization_id: data.organization_id,
+            store_id: data.store_id,
+            accounting_entity_id: data.accounting_entity_id,
+            original_invoice_id: related.related_invoice.id,
+            original_total: Number(related.related_invoice.total_amount ?? 0),
+            returned_total: data.total,
+            source_type: 'credit_note.self_withholding_reversal',
+            source_id: data.invoice_id,
+            description: `Reversa autorretención nota crédito #${data.invoice_id}`,
+            user_id: data.user_id,
+          });
+        },
+        {
           organization_id: data.organization_id,
           store_id: data.store_id,
-          accounting_entity_id: data.accounting_entity_id,
-          original_invoice_id: related.related_invoice.id,
-          original_total: Number(related.related_invoice.total_amount ?? 0),
-          returned_total: data.total,
           source_type: 'credit_note.self_withholding_reversal',
           source_id: data.invoice_id,
-          description: `Reversa autorretención nota crédito #${data.invoice_id}`,
-          user_id: data.user_id,
-        });
-      });
+        },
+      );
     }
 
     return this.createAutoEntry({
@@ -7276,35 +7300,57 @@ export class AutoEntryService {
     // it in proportion to the returned value. When a POS credit note already
     // took the lane, the note did (or will do) the reversal: not twice.
     if (!credit_note_lane && data.order_id) {
-      await this.guardedSelfWithholdingReversal(async () => {
-      const invoice = await this.prisma.withoutScope().invoices.findFirst({
-        where: {
-          order_id: data.order_id,
-          organization_id: data.organization_id,
-          invoice_type: {
-            in: AutoEntryService.SALE_RECOGNITION_INVOICE_TYPES as any,
-          },
-          status: { notIn: ['cancelled', 'voided', 'rejected'] },
+      const reversal_source_type = from_return_order
+        ? 'return_order.self_withholding_reversal'
+        : 'refund.self_withholding_reversal';
+      await this.guardedSelfWithholdingReversal(
+        async () => {
+          const invoice = await this.prisma.withoutScope().invoices.findFirst({
+            where: {
+              order_id: data.order_id,
+              organization_id: data.organization_id,
+              invoice_type: {
+                in: [...AutoEntryService.SALE_RECOGNITION_INVOICE_TYPES],
+              },
+              status: { notIn: ['cancelled', 'voided', 'rejected'] },
+            },
+            orderBy: { id: 'asc' },
+            select: { id: true, total_amount: true },
+          });
+          if (!invoice) return;
+          // R3: a credit note of the same invoice already reversed it.
+          if (
+            await this.selfWithholdingReversedByLane(
+              data.organization_id,
+              invoice.id,
+              ['credit_note.self_withholding_reversal'],
+              transaction,
+            )
+          )
+            return;
+          // R7: the reversal posts inside the refund's own transaction.
+          await this.reverseSelfWithholdingForNote(
+            {
+              organization_id: data.organization_id,
+              store_id: data.store_id,
+              original_invoice_id: invoice.id,
+              original_total: Number(invoice.total_amount ?? 0),
+              returned_total: gross_amount - Number(data.tip_amount ?? 0),
+              source_type: reversal_source_type,
+              source_id: data.refund_id,
+              description: `Reversa autorretención ${from_return_order ? 'devolución' : 'reembolso'} #${data.refund_id}`,
+              user_id: data.user_id,
+            },
+            transaction,
+          );
         },
-        orderBy: { id: 'asc' },
-        select: { id: true, total_amount: true },
-      });
-      if (invoice) {
-        await this.reverseSelfWithholdingForNote({
+        {
           organization_id: data.organization_id,
           store_id: data.store_id,
-          original_invoice_id: invoice.id,
-          original_total: Number(invoice.total_amount ?? 0),
-          returned_total: gross_amount - Number(data.tip_amount ?? 0),
-          source_type: from_return_order
-            ? 'return_order.self_withholding_reversal'
-            : 'refund.self_withholding_reversal',
+          source_type: reversal_source_type,
           source_id: data.refund_id,
-          description: `Reversa autorretención ${from_return_order ? 'devolución' : 'reembolso'} #${data.refund_id}`,
-          user_id: data.user_id,
-        });
-      }
-      });
+        },
+      );
     }
     if (credit_note_lane) {
       // Σ de TODOS los refunds completados de la orden (incluye éste): los que

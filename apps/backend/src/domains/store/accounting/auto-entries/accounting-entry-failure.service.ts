@@ -86,6 +86,12 @@ export interface AccountingEntryRetryJob {
  *                              la clave, el motivo y cómo reclasificar. Sin
  *                              reintento: hay que reclasificar con un asiento
  *                              manual y elegir la cuenta en Mapeos.
+ * - `SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED` R6 — la reversa de la
+ *                              autorretención de una factura (nota crédito,
+ *                              reembolso o devolución) no se pudo preparar o
+ *                              postear. El asiento de la nota/reembolso sigue
+ *                              su curso; hay que reclasificar la autorretención
+ *                              con un asiento manual. Sin reintento.
  * - `DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH` H1 r10 — histórico (filas viejas);
  *                              ya no se emite.
  */
@@ -95,6 +101,7 @@ export type AutoEntrySkipCause =
   | 'SKIPPED_AREA_INACTIVE'
   | 'SKIPPED_MISSING_MAPPING'
   | 'SKIPPED_PARTIAL_COVERAGE_UNSCALABLE'
+  | 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED'
   | 'DETECTED_TAX_MISMATCH'
   | 'DETECTED_ENTITY_ACCOUNT_FALLBACK'
   | 'DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH'

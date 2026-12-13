@@ -195,6 +195,9 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
       jest
         .spyOn(ctx.service as any, 'isReissueMirrorCreditNote')
         .mockResolvedValue(false);
+      const other_lane = jest
+        .spyOn(ctx.service as any, 'selfWithholdingReversedByLane')
+        .mockResolvedValue(false);
       jest
         .spyOn(ctx.service as any, 'postedLedger')
         .mockImplementation(async (_org: any, where: any, side: any) => {
@@ -209,7 +212,7 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
             : (original ? '236570' : '135510');
           return amount > 0 ? new Map([[code, amount]]) : new Map();
         });
-      return ctx;
+      return { ...ctx, other_lane };
     };
 
     it('una nota crédito del 40 % reversa el 40 % de la autorretención: DR pasivo / CR anticipo', async () => {
@@ -307,6 +310,127 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
         expect(
           calls.some((c) => String(c.source_type).includes('self_withholding_reversal')),
         ).toBe(false);
+      });
+    });
+
+    describe('R3 · un solo carril de reverso por evento económico', () => {
+      it('la NC no reversa la autorretención si un reembolso de la misma factura ya lo hizo', async () => {
+        const { service, create, other_lane } = prepare({ advance: 25, payable: 25 });
+        other_lane.mockResolvedValue(true);
+        await service.onCreditNoteAccepted(credit_note(400));
+        expect(other_lane).toHaveBeenCalledWith(
+          1,
+          12,
+          ['refund.self_withholding_reversal', 'return_order.self_withholding_reversal'],
+          undefined,
+        );
+        expect(
+          create.mock.calls.some(
+            (c) => (c[0] as any).source_type === 'credit_note.self_withholding_reversal',
+          ),
+        ).toBe(false);
+      });
+
+      it('el reembolso no reversa la autorretención si una NC de la misma factura ya lo hizo', async () => {
+        const ctx = prepare({ advance: 25, payable: 25 });
+        ctx.other_lane.mockResolvedValue(true);
+        jest
+          .spyOn(ctx.service as any, 'findPostedPosCreditNoteReversal')
+          .mockResolvedValue(null);
+        (ctx.service as any).prisma.withoutScope = () => ({
+          invoices: {
+            findFirst: jest.fn().mockResolvedValue({ id: 12, total_amount: 1000 }),
+          },
+        });
+        await ctx.service
+          .onRefundCompleted({
+            refund_id: 90, organization_id: 1, store_id: 2, amount: 500, order_id: 7,
+            effective_channel: 'cash',
+          } as any)
+          .catch(() => undefined);
+        expect(ctx.other_lane).toHaveBeenCalledWith(
+          1,
+          12,
+          ['credit_note.self_withholding_reversal'],
+          undefined,
+        );
+        expect(
+          ctx.create.mock.calls.some((c) =>
+            String((c[0] as any).source_type).includes('self_withholding_reversal'),
+          ),
+        ).toBe(false);
+      });
+
+      it('la consulta busca los asientos posteados del otro carril con la etiqueta de la factura, en el cliente dado', async () => {
+        const { service } = build();
+        const findFirst = jest.fn().mockResolvedValue({ id: 3 });
+        const db = { accounting_entries: { findFirst } };
+        const found = await (service as any).selfWithholdingReversedByLane(
+          1,
+          12,
+          ['credit_note.self_withholding_reversal'],
+          db,
+        );
+        expect(found).toBe(true);
+        expect(findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              organization_id: 1,
+              status: 'posted',
+              source_type: { in: ['credit_note.self_withholding_reversal'] },
+              description: { contains: '(factura #12)' },
+            }),
+          }),
+        );
+      });
+    });
+
+    describe('R6 · el reverso que falla deja fila en la bandeja de fallos', () => {
+      it('si la preparación del reverso lanza, queda una omisión visible con el origen de la NC', async () => {
+        const ctx = prepare({ advance: 25, payable: 25 });
+        jest
+          .spyOn(ctx.service as any, 'postedLedger')
+          .mockRejectedValue(new Error('boom'));
+        await ctx.service.onCreditNoteAccepted(credit_note(400));
+        expect(ctx.recordSkip).toHaveBeenCalledWith(
+          expect.objectContaining({
+            organization_id: 1,
+            store_id: 2,
+            source_type: 'credit_note.self_withholding_reversal',
+            source_id: 55,
+            cause: 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED',
+            detail: expect.stringContaining('boom'),
+          }),
+        );
+      });
+    });
+
+    describe('R7 · el reverso del reembolso usa la transacción del reembolso', () => {
+      it('createAutoEntry del reverso recibe el cliente transaccional', async () => {
+        const ctx = prepare({ advance: 25, payable: 25 });
+        const tx = { tx: true } as any;
+        jest
+          .spyOn(ctx.service as any, 'findPostedPosCreditNoteReversal')
+          .mockResolvedValue(null);
+        (ctx.service as any).prisma.withoutScope = () => ({
+          invoices: {
+            findFirst: jest.fn().mockResolvedValue({ id: 12, total_amount: 1000 }),
+          },
+        });
+        await ctx.service
+          .onRefundCompleted(
+            {
+              refund_id: 90, organization_id: 1, store_id: 2, amount: 500, order_id: 7,
+              effective_channel: 'cash',
+            } as any,
+            tx,
+          )
+          .catch(() => undefined);
+        const call = ctx.create.mock.calls.find(
+          (c) => (c[0] as any).source_type === 'refund.self_withholding_reversal',
+        );
+        expect(call).toBeDefined();
+        expect(call![1]).toBe(tx);
       });
     });
 
