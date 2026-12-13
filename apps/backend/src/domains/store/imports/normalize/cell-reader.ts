@@ -1,0 +1,110 @@
+/**
+ * Reads one cell by the semantic type of its column. A cell that does not
+ * fit keeps its `raw`, gets `value: null` and an `issue` (never a silent 0).
+ * `source` is the value as the extractor gave it: a native number (JSON) is
+ * handed to `parseMoneyCell` as a number, the same call the writer makes,
+ * so `0.125` stays 0.125 instead of being re-read as «0.125» (thousands).
+ * A figure rendered by SheetJS in en-US (column `decimal_separator: '.'`)
+ * is turned into its number first and takes the same path.
+ */
+import type { NormalizedCell, NormalizedColumn } from './normalize.types';
+import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
+import {
+  parseBooleanCell,
+  parseDateCell,
+  parseDocumentCell,
+  parseNumberCell,
+  parsePhoneCell,
+  parseQuantityCell,
+  parseRenderedNumber,
+  isEmailText,
+  hasTwoDigitYear,
+  pastCenturyDate,
+} from './value-parsers';
+
+/** Columns whose dates can only be in the past («Fecha de nacimiento»). */
+function isPastOnlyDate(column: NormalizedColumn): boolean {
+  return / (nacimiento|nacio|cumpleanos) /.test(` ${column.header_key} `);
+}
+
+/**
+ * `today` (ISO `YYYY-MM-DD`) decides the century of a two-digit birth year;
+ * the session injects it so the same file always reads the same.
+ */
+export function readCell(
+  text: string,
+  column: NormalizedColumn,
+  source?: unknown,
+  today: string = new Date().toISOString().slice(0, 10),
+): NormalizedCell {
+  if (text === '') return { raw: '', value: null };
+  const rendered =
+    column.decimal_separator === '.' ? parseRenderedNumber(text) : null;
+  const native =
+    typeof source === 'number' && Number.isFinite(source)
+      ? parseMoneyCell(source)
+      : rendered !== null
+        ? parseMoneyCell(rendered)
+        : null;
+
+  switch (column.semantic) {
+    case 'money':
+    case 'percent':
+    case 'number':
+    case 'integer': {
+      const value = native ?? parseNumberCell(text);
+      return value === null
+        ? { raw: text, value: null, issue: 'invalid_number' }
+        : { raw: text, value };
+    }
+    case 'quantity': {
+      if (native !== null) return { raw: text, value: native };
+      const parsed = parseQuantityCell(text);
+      if (!parsed) return { raw: text, value: null, issue: 'invalid_number' };
+      const cell: NormalizedCell = { raw: text, value: parsed.value };
+      if (parsed.unit && parsed.unit !== column.unit) cell.unit = parsed.unit;
+      return cell;
+    }
+    case 'date': {
+      let value = parseDateCell(text, column.date_order ?? 'dmy', true);
+      // A birth date is never in the future: «1/1/28» is 1928.
+      if (value !== null && isPastOnlyDate(column) && hasTwoDigitYear(text))
+        value = pastCenturyDate(value, today);
+      return value === null
+        ? { raw: text, value: null, issue: 'invalid_date' }
+        : { raw: text, value };
+    }
+    case 'email': {
+      const value = text.toLowerCase();
+      return isEmailText(value)
+        ? { raw: text, value }
+        : { raw: text, value: null, issue: 'invalid_email' };
+    }
+    case 'phone': {
+      const value = parsePhoneCell(text);
+      return value === null
+        ? { raw: text, value: null, issue: 'invalid_phone' }
+        : { raw: text, value };
+    }
+    case 'document': {
+      const parsed = parseDocumentCell(text, column.document_kind ?? 'mixed');
+      if (!parsed) return { raw: text, value: null, issue: 'invalid_document' };
+      const cell: NormalizedCell = {
+        raw: text,
+        value: parsed.document.number,
+        document: parsed.document,
+      };
+      if (parsed.dv_mismatch) cell.issue = 'nit_dv_mismatch';
+      return cell;
+    }
+    case 'boolean': {
+      const value = parseBooleanCell(text);
+      return value === null ? { raw: text, value: text } : { raw: text, value };
+    }
+    case 'barcode':
+    case 'account_code':
+      return { raw: text, value: text.replace(/[\s.]/g, '') };
+    default:
+      return { raw: text, value: text };
+  }
+}

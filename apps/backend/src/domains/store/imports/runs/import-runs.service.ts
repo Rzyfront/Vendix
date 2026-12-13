@@ -1,6 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
 import type { Queue } from 'bullmq';
+import { Prisma } from '@prisma/client';
 import { AuditService } from '@common/audit/audit.service';
 import {
   RequestContextService,
@@ -29,6 +30,7 @@ import {
   type ImportAnalyzeJobData,
 } from '../analysis/import-analyze.types';
 import { ImportRunLimitsService } from './import-run-limits.service';
+import { nextImportRunNumber } from './import-run-number';
 import {
   IMPORT_RUN_IMMEDIATE_CANCEL_STATUSES,
   initialImportStageProgress,
@@ -84,6 +86,29 @@ export class ImportRunsService {
     private readonly audit: AuditService,
   ) {}
 
+  /**
+   * Inserts the run with the next per-store `number` (the «#N» of the UI,
+   * UNIQUE (store_id, number), §4.6): the store's advisory lock and max + 1 in
+   * the same transaction as the INSERT, so concurrent creations of one store
+   * (UI and Vex, two tabs) are serialized instead of colliding. Inside the
+   * transaction there is no automatic scoping (§4.5): `store_id` is explicit
+   * in the lock, the MAX and the row.
+   */
+  private async createWithNextNumber(
+    storeId: number,
+    data: (number: number) => Record<string, unknown>,
+  ): Promise<ImportRunRow> {
+    return this.prisma.withoutScope().$transaction(async (tx) => {
+      const number = await nextImportRunNumber(tx, storeId);
+      return (await tx.import_runs.create({
+        data: {
+          ...data(number),
+          store_id: storeId,
+        } as Prisma.import_runsUncheckedCreateInput,
+      })) as unknown as ImportRunRow;
+    });
+  }
+
   // ─── HTTP flows ─────────────────────────────────────────────────────────
 
   /** Creates the run (`uploaded`) and enqueues its analysis. */
@@ -94,20 +119,19 @@ export class ImportRunsService {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_RATE_LIMITED);
     }
 
-    const run = (await this.prisma.import_runs.create({
-      data: {
-        organization_id: ctx.organization_id,
-        user_id: ctx.user_id,
-        origin: input.origin,
-        context: input.context ?? undefined,
-        status: 'uploaded',
-        revision: 0,
-        stage_progress: initialImportStageProgress(),
-        expires_at: new Date(
-          Date.now() + IMPORT_LIMITS.unconfirmedStagingTtlHours * 3_600_000,
-        ),
-      },
-    })) as ImportRunRow;
+    const run = await this.createWithNextNumber(ctx.store_id, (number) => ({
+      number,
+      organization_id: ctx.organization_id,
+      user_id: ctx.user_id,
+      origin: input.origin,
+      context: input.context ?? undefined,
+      status: 'uploaded',
+      revision: 0,
+      stage_progress: initialImportStageProgress(),
+      expires_at: new Date(
+        Date.now() + IMPORT_LIMITS.unconfirmedStagingTtlHours * 3_600_000,
+      ),
+    }));
 
     const data: ImportAnalyzeJobData = {
       run_id: run.id,

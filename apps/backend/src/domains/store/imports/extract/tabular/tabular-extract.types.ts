@@ -1,0 +1,47 @@
+import type { Readable } from 'stream';
+import type {
+  Extractor,
+  ExtractorContext,
+  ExtractorInput,
+} from '../../contracts/import-target-handler.types';
+import type { RawTableChunk } from '../../contracts/imports-contract';
+
+/** Something an extractor warns about without failing (shown in Archivos). */
+export interface TabularExtractWarning {
+  code:
+    | 'columns_truncated'
+    | 'hidden_sheet_skipped'
+    | 'zip_entry_skipped';
+  message: string;
+  /** Sheet or ZIP entry the warning is about. */
+  locator?: string;
+}
+
+/**
+ * Context of the tabular extractors: the contract's `ExtractorContext` plus
+ * the row cap of the run (`IMPORT_MAX_ROWS`, or `IMPORT_SPLIT_MAX_ROWS` for a
+ * run the user asked to split, u2-10) and a warning sink.
+ */
+export interface TabularExtractorContext extends ExtractorContext {
+  maxRows?: number;
+  onWarning?: (warning: TabularExtractWarning) => void;
+}
+
+/**
+ * Opens a stored source as a byte stream (S3 `GetObject` body). Injected by
+ * whoever wires the extractors (the analysis lane): the extractors never talk
+ * to S3 themselves.
+ */
+export type ImportSourceOpener = (s3Key: string) => Promise<Readable>;
+
+export interface TabularExtractorDeps {
+  openSource?: ImportSourceOpener;
+}
+
+/** An `Extractor` of §3.5 that also honours the tabular context. */
+export interface TabularExtractor extends Extractor {
+  extract(
+    input: ExtractorInput,
+    ctx: TabularExtractorContext,
+  ): AsyncIterable<RawTableChunk>;
+}

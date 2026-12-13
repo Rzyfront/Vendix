@@ -1,0 +1,423 @@
+import { IMPORT_LIMITS } from '../../contracts/import-decisions';
+import type { RawTableChunk } from '../../contracts/imports-contract';
+import { ImportParseSemaphore } from './parse-semaphore';
+import * as XLSX from 'xlsx';
+import {
+  IMPORT_ANALYZE_LOCK_DURATION_MS,
+  IMPORT_ZIP_MAX_ENTRIES,
+  ImportExtractError,
+  ImportRowLimitError,
+} from './tabular-limits';
+import type { TabularExtractWarning } from './tabular-extract.types';
+import { TabularWorkerOutcome, runTabularWorker, threadBytes } from './tabular-worker';
+import { XlsxWorkerExtractor } from './xlsx.extractor';
+import {
+  buildHandZip,
+  buildWideXlsx,
+  buildXlsx,
+  collect,
+  rowsOf,
+} from './tabular.fixtures-spec';
+
+const ctx = { store_id: 1, locale: 'es-CO' };
+const XLSX_MIME =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function input(buffer: Buffer, file_name = 'productos.xlsx') {
+  return {
+    source_id: 1,
+    file_name,
+    mime: XLSX_MIME,
+    format: 'sheet' as const,
+    size_bytes: buffer.length,
+    buffer,
+  };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
+  jest.setTimeout(180_000);
+
+  it('handles workbooks of the sheet class only', () => {
+    const extractor = new XlsxWorkerExtractor();
+    expect(extractor.canHandle(input(Buffer.alloc(1)))).toBe(true);
+    expect(
+      extractor.canHandle({ ...input(Buffer.alloc(1), 'datos.ods'), mime: '' }),
+    ).toBe(true);
+    expect(
+      extractor.canHandle({ ...input(Buffer.alloc(1), 'a.csv'), mime: 'text/csv' }),
+    ).toBe(false);
+    expect(
+      extractor.canHandle({ ...input(Buffer.alloc(1)), format: 'pdf' }),
+    ).toBe(false);
+  });
+
+  it('50.000 × 40: chunks of ≤ 1.000 rows, worker heap under its cap, job event loop never blocked', async () => {
+    const { buffer, xmlBytes } = buildWideXlsx(50_000, 40);
+    // The wide fixture fits the uncompressed cap (§12.1, calibrated by u5-15).
+    expect(xmlBytes).toBeLessThan(IMPORT_LIMITS.xlsxMaxUncompressedBytes);
+
+    let outcome: TabularWorkerOutcome | null = null;
+    const extractor = new XlsxWorkerExtractor(
+      {},
+      {
+        semaphore: new ImportParseSemaphore(1),
+        onOutcome: (o) => (outcome = o),
+      },
+    );
+
+    // Event-loop lag of the job's thread while the worker parses.
+    let maxLag = 0;
+    let last = Date.now();
+    const probe = setInterval(() => {
+      const now = Date.now();
+      maxLag = Math.max(maxLag, now - last - 20);
+      last = now;
+    }, 20);
+
+    let rows = 0;
+    let chunks = 0;
+    let biggest = 0;
+    let first: RawTableChunk | null = null;
+    let lastChunk: RawTableChunk | null = null;
+    try {
+      for await (const chunk of extractor.extract(input(buffer), ctx)) {
+        chunks++;
+        rows += chunk.rows.length;
+        biggest = Math.max(biggest, chunk.rows.length);
+        first ??= chunk;
+        lastChunk = chunk;
+        // Staging write simulated (the slow-consumer proof is the next spec).
+        if (chunks % 10 === 0) await sleep(1);
+      }
+    } finally {
+      clearInterval(probe);
+    }
+
+    expect(rows).toBe(50_001); // header + 50.000
+    expect(biggest).toBeLessThanOrEqual(1_000);
+    expect(chunks).toBe(51);
+    expect(first!.table_key).toBe('s1');
+    expect(first!.locator).toBe('Datos1');
+    expect(first!.first_row_number).toBe(1);
+    expect(first!.rows[0]).toHaveLength(40);
+    expect(first!.rows[1].slice(0, 3)).toEqual(['S1-0', '8', '9']);
+    expect(lastChunk!.done).toBe(true);
+    expect(lastChunk!.first_row_number).toBe(50_001);
+
+    expect(outcome).not.toBeNull();
+    const peakMb = outcome!.peak_heap_bytes / 1024 / 1024;
+    expect(peakMb).toBeGreaterThan(0);
+    expect(peakMb).toBeLessThan(IMPORT_LIMITS.xlsxWorkerHeapMb);
+    // Backpressure: the thread never got ahead of the consumer.
+    expect(outcome!.max_buffered_chunks).toBe(1);
+    // The job's lock is renewed by its event loop: it was never blocked for
+    // anything close to the lock (a stalled job needs lockDuration).
+    expect(maxLag).toBeLessThan(1_000);
+    expect(IMPORT_ANALYZE_LOCK_DURATION_MS).toBeGreaterThan(
+      IMPORT_LIMITS.xlsxParseTimeoutMs,
+    );
+  });
+
+  it('backpressure: with a slow consumer the thread never posts a chunk before the ack', async () => {
+    // 12 chunks; the consumer takes 40 ms per chunk, far more than the thread
+    // needs to build the next one. Without the ack wait every chunk would
+    // pile up in the job's thread while the consumer sleeps.
+    const { buffer } = buildWideXlsx(12_000, 5);
+    let outcome: TabularWorkerOutcome | null = null;
+    let chunks = 0;
+    for await (const _chunk of runTabularWorker(
+      {
+        mode: 'xlsx_extract',
+        bytes: buffer,
+        options: { sheetRows: 20_000, maxRows: 50_000 },
+        semaphore: new ImportParseSemaphore(1),
+      },
+      (o) => (outcome = o),
+    )) {
+      chunks++;
+      await sleep(40);
+    }
+    expect(chunks).toBeGreaterThanOrEqual(12);
+    expect(outcome).not.toBeNull();
+    expect(outcome!.max_buffered_chunks).toBe(1);
+  });
+
+  it('a view over a bigger buffer reaches the thread as its exact bytes only', async () => {
+    const book = buildXlsx({ Hoja1: [['sku'], ['A-1']] });
+    // Like a stored ZIP entry: a slice of a much bigger buffer.
+    const whole = Buffer.concat([Buffer.alloc(4 * 1024 * 1024), book, Buffer.alloc(1024)]);
+    const view = whole.subarray(4 * 1024 * 1024, 4 * 1024 * 1024 + book.length);
+    expect(view.buffer.byteLength).toBeGreaterThan(4 * 1024 * 1024);
+    const copy = threadBytes(view);
+    expect(copy.buffer.byteLength).toBe(book.length);
+    expect(Buffer.from(copy).equals(book)).toBe(true);
+    // The caller's buffer is not detached by the transfer and still parses.
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(view), ctx));
+    expect(rowsOf(chunks)).toEqual([['sku'], ['A-1']]);
+    expect(view.equals(book)).toBe(true);
+  });
+
+  it('two xlsx at once: the second waits for the first (one parse per process)', async () => {
+    const semaphore = new ImportParseSemaphore(1);
+    const extractor = new XlsxWorkerExtractor({}, { semaphore });
+    const a = buildXlsx({ A: [['sku'], ['A-1'], ['A-2']] });
+    const b = buildXlsx({ B: [['sku'], ['B-1']] });
+
+    const first = extractor.extract(input(a), ctx)[Symbol.asyncIterator]();
+    const firstChunk = await first.next();
+    expect(firstChunk.value.rows).toEqual([['sku'], ['A-1'], ['A-2']]);
+    expect(semaphore.stats()).toEqual({ active: 1, waiting: 0 });
+
+    let secondStarted = false;
+    const second = collect(extractor.extract(input(b), ctx)).then((c) => {
+      secondStarted = true;
+      return c;
+    });
+    await sleep(300);
+    expect(semaphore.stats()).toEqual({ active: 1, waiting: 1 });
+    expect(secondStarted).toBe(false);
+
+    await first.next(); // finishes the first parse
+    const chunks = await second;
+    expect(rowsOf(chunks)).toEqual([['sku'], ['B-1']]);
+    expect(semaphore.stats()).toEqual({ active: 0, waiting: 0 });
+  });
+
+  it('rejects an xlsx above IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES before parsing', async () => {
+    const semaphore = new ImportParseSemaphore(1);
+    const extractor = new XlsxWorkerExtractor({}, { semaphore });
+    const bomb = buildHandZip([
+      { name: '[Content_Types].xml', data: Buffer.from('<Types/>') },
+      { name: 'xl/workbook.xml', data: Buffer.from('<workbook/>') },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        data: Buffer.from('<worksheet/>'),
+        declaredSize: 433 * 1024 * 1024,
+      },
+    ]);
+    const acquire = jest.spyOn(semaphore, 'acquire');
+    const error = await collect(extractor.extract(input(bomb), ctx)).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ImportExtractError);
+    expect((error as ImportExtractError).reason).toBe('uncompressed_too_large');
+    expect((error as ImportExtractError).code).toBe('file_unreadable');
+    expect((error as Error).message).toBe(
+      'El archivo ocupa 434 MB al abrirlo y el máximo son 128 MB. Divídelo en archivos más pequeños o guarda solo las hojas que necesitas.',
+    );
+    // No parse thread was ever requested.
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it('a lying header inside an xlsx (5 MB part declared as 1 KB) is a ZIP bomb, refused before SheetJS', async () => {
+    const bomb = buildHandZip([
+      { name: '[Content_Types].xml', data: Buffer.from('<Types/>') },
+      { name: 'xl/workbook.xml', data: Buffer.from('<workbook/>') },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        data: Buffer.alloc(5 * 1024 * 1024, 0x41),
+        declaredSize: 1024,
+      },
+    ]);
+    const error = await collect(new XlsxWorkerExtractor().extract(input(bomb), ctx)).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ImportExtractError);
+    expect((error as ImportExtractError).reason).toBe('zip_bomb');
+    expect((error as Error).message).toContain('posible archivo malicioso');
+  });
+
+  it('a <dimension> inflated by formatted empty cells (30 rows, 200.000 declared) reads its 30 rows', async () => {
+    const { buffer } = buildWideXlsx(30, 2, 1, { dimensionRows: 200_000 });
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer), ctx));
+    expect(rowsOf(chunks)).toHaveLength(31);
+  });
+
+  it('a sheet with more rows than the cap reports its real count', async () => {
+    const { buffer } = buildWideXlsx(500, 2);
+    const error = await collect(
+      new XlsxWorkerExtractor().extract(input(buffer), { ...ctx, maxRows: 100 }),
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ImportRowLimitError);
+    expect((error as ImportRowLimitError).atLeast).toBe(false);
+    expect((error as Error).message).toBe('Tu archivo tiene 500 filas; el máximo por importación es 100');
+  });
+
+  it('data reaching row 60.000 through blank rows extracts like it was counted (no false row limit)', async () => {
+    const ws = XLSX.utils.aoa_to_sheet([['sku'], ['A-1']]);
+    XLSX.utils.sheet_add_aoa(ws, [['A-2']], { origin: 'A60000' });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Hoja1');
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const chunks = await collect(new XlsxWorkerExtractor().extract(input(buffer), ctx));
+    const filled = chunks.flatMap((c) =>
+      c.rows
+        .map((row, i) => ({ row, n: c.first_row_number + i }))
+        .filter(({ row }) => row.length > 0),
+    );
+    expect(filled).toEqual([
+      { row: ['sku'], n: 1 },
+      { row: ['A-1'], n: 2 },
+      { row: ['A-2'], n: 60_000 },
+    ]);
+  });
+
+  it('an xlsx whose ZIP declares more than 500 entries is refused before parsing', async () => {
+    const semaphore = new ImportParseSemaphore(1);
+    const extractor = new XlsxWorkerExtractor({}, { semaphore });
+    const parts = [
+      { name: '[Content_Types].xml', data: Buffer.from('<Types/>') },
+      { name: 'xl/workbook.xml', data: Buffer.from('<workbook/>') },
+      ...Array.from({ length: IMPORT_ZIP_MAX_ENTRIES }, (_, i) => ({
+        name: `xl/media/vacio${i}.bin`,
+        data: Buffer.alloc(0),
+      })),
+    ];
+    const acquire = jest.spyOn(semaphore, 'acquire');
+    const error = await collect(extractor.extract(input(buildHandZip(parts)), ctx)).catch(
+      (e: unknown) => e,
+    );
+    expect((error as ImportExtractError).reason).toBe('too_many_entries');
+    expect((error as Error).message).toContain('trae demasiados archivos (502; el máximo son 500)');
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it('rejects a workbook with more than 20 sheets before parsing', async () => {
+    const { buffer } = buildWideXlsx(1, 2, 21);
+    const error = await collect(
+      new XlsxWorkerExtractor().extract(input(buffer), ctx),
+    ).catch((e: unknown) => e);
+    expect((error as ImportExtractError).reason).toBe('too_many_sheets');
+    expect((error as Error).message).toContain('tiene 21 hojas y el máximo son 20');
+  });
+
+  it('applies the sheet cap to ods and xls too (no per-sheet ZIP entries to pre-check)', async () => {
+    const sheets = Object.fromEntries(
+      Array.from({ length: 21 }, (_, i) => [`Hoja${i + 1}`, [['a'], ['1']]]),
+    );
+    for (const [bookType, name] of [
+      ['ods', 'alegra.ods'],
+      ['biff8', 'siigo.xls'],
+    ] as const) {
+      const error = await collect(
+        new XlsxWorkerExtractor().extract(input(buildXlsx(sheets, bookType), name), ctx),
+      ).catch((e: unknown) => e);
+      expect((error as ImportExtractError).reason).toBe('too_many_sheets');
+      expect((error as Error).message).toContain('tiene 21 hojas y el máximo son 20');
+    }
+  });
+
+  it('kills a parse past its time budget, but staging time does not count', async () => {
+    const { buffer } = buildWideXlsx(20_000, 20);
+    const tooSlow = await collect(
+      runTabularWorker({
+        mode: 'xlsx_extract',
+        bytes: buffer,
+        timeoutMs: 5,
+        semaphore: new ImportParseSemaphore(1),
+        options: { sheetRows: 30_000, maxRows: 50_000 },
+      }),
+    ).catch((e: unknown) => e);
+    expect((tooSlow as ImportExtractError).reason).toBe('parse_timeout');
+
+    const small = buildXlsx({ H: [['a'], ['1'], ['2']] });
+    const chunks: RawTableChunk[] = [];
+    for await (const chunk of runTabularWorker({
+      mode: 'xlsx_extract',
+      bytes: small,
+      timeoutMs: 1_500,
+      semaphore: new ImportParseSemaphore(1),
+      options: { sheetRows: 200, maxRows: 50_000 },
+    })) {
+      chunks.push(chunk);
+      await sleep(2_000); // slower than the whole budget
+    }
+    expect(rowsOf(chunks)).toEqual([['a'], ['1'], ['2']]);
+  });
+
+  it('turns a heap overflow of the thread into a readable error', async () => {
+    // 2M dense cells: far beyond 16 MB on any platform (20.000 × 20 fit on
+    // Linux under aggressive GC, so the overflow was not deterministic).
+    // Both caps sit above the fixture: with `sheetRows` below its rows the
+    // read is cut and, where the cut part fits the heap (Linux CI), the parse
+    // ends in ImportRowLimitError instead of the overflow under test.
+    const { buffer } = buildWideXlsx(50_000, 40);
+    const error = await collect(
+      runTabularWorker({
+        mode: 'xlsx_extract',
+        bytes: buffer,
+        heapMb: 16,
+        semaphore: new ImportParseSemaphore(1),
+        options: { sheetRows: 60_000, maxRows: 100_000 },
+      }),
+    ).catch((e: unknown) => e);
+    expect((error as ImportExtractError).reason).toBe('parse_out_of_memory');
+    expect((error as Error).message).toContain('demasiado grande para leerlo');
+  });
+
+  it('skips hidden sheets, cuts columns past 200 and keeps blank rows as []', async () => {
+    const wide = [Array.from({ length: 205 }, (_, c) => `c${c}`), Array(205).fill('x')];
+    const XLSX = jest.requireActual<typeof import('xlsx')>('xlsx');
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([['sku', 'precio'], ['A', '1'], [], ['B', '2']]),
+      'Visible',
+    );
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['secreto']]), 'Oculta');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(wide), 'Ancha');
+    wb.Workbook = { Sheets: [{ Hidden: 0 }, { Hidden: 1 }, { Hidden: 0 }] };
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    const warnings: TabularExtractWarning[] = [];
+    const chunks = await collect(
+      new XlsxWorkerExtractor().extract(input(buffer), {
+        ...ctx,
+        onWarning: (w) => warnings.push(w),
+      }),
+    );
+    expect(chunks.map((c) => c.table_key)).toEqual(['s1', 's3']);
+    expect(rowsOf(chunks, 's1')).toEqual([['sku', 'precio'], ['A', '1'], [], ['B', '2']]);
+    expect(rowsOf(chunks, 's3')[0]).toHaveLength(200);
+    expect(warnings.map((w) => w.code).sort()).toEqual([
+      'columns_truncated',
+      'hidden_sheet_skipped',
+    ]);
+  });
+
+  it('reads xls (BIFF) and ods exports the same way (D19)', async () => {
+    const aoa = [['NIT', 'Razón social'], ['900123456', 'Cliente Uno']];
+    for (const [bookType, name] of [
+      ['biff8', 'siigo.xls'],
+      ['ods', 'alegra.ods'],
+    ] as const) {
+      const chunks = await collect(
+        new XlsxWorkerExtractor().extract(input(buildXlsx({ Hoja1: aoa }, bookType), name), ctx),
+      );
+      expect(rowsOf(chunks)).toEqual(aoa);
+    }
+  });
+
+  it('raises ImportRowLimitError above the run cap with the full count', async () => {
+    const { buffer } = buildWideXlsx(150, 3);
+    const error = await collect(
+      new XlsxWorkerExtractor().extract(input(buffer), { ...ctx, maxRows: 100 }),
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ImportRowLimitError);
+    expect((error as ImportRowLimitError).rows).toBe(150);
+  });
+
+  it('a damaged workbook is a readable error, not a crash', async () => {
+    const broken = Buffer.concat([
+      Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+      Buffer.from('basura que no es un zip'),
+    ]);
+    const error = await collect(
+      new XlsxWorkerExtractor().extract(input(broken), ctx),
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ImportExtractError);
+    expect((error as ImportExtractError).code).toBe('file_unreadable');
+  });
+});

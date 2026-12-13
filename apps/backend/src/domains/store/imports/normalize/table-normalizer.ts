@@ -1,0 +1,725 @@
+/**
+ * `TableNormalizer` (§3.1 etapa 3): `RawTable` (or its chunks) →
+ * `NormalizedTable[]`.
+ *
+ * - Header row: the first row of labels among the first 20 non-blank rows;
+ *   titles above it are reported as `title`; a band of group titles right
+ *   above it is joined to the header («Datos del cliente · Nombre»).
+ * - Merged cells: inside the data, a range spanning several rows repeats
+ *   its value down its first column only (a description merged over B:D
+ *   never fills the price column). One-row ranges (titles, section labels, a
+ *   header band) and rows above the header are never filled, so a merged
+ *   title is never taken for the header.
+ * - Several tables in one sheet: after a gap, a new row of labels followed
+ *   by values starts another table (`<key>.t2`, «tabla 2 de Hoja1»).
+ * - Totals, blank rows and repeated headers are dropped and reported.
+ * - Each column gets a semantic type from a sample of its first rows
+ *   (`sampleRows`); every cell is then read by that type (numbers only with
+ *   `parseMoneyCell`, NIT DV derived and checked, phones, dates, units).
+ *
+ * The session works chunk by chunk: rows are handed back as soon as their
+ * table's columns are decided, so the whole table is never held (only the
+ * sample and a few lookahead rows).
+ */
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { MAX_COLUMNS as MAX_MERGE_COLUMNS } from '@common/ai-ingest/sheets/sheet-parser.service';
+import { readCell } from './cell-reader';
+import {
+  GAP_LOOKAHEAD_ROWS,
+  HEADER_SCAN_ROWS,
+  SourceLine,
+  buildHeaderNames,
+  findHeaderIndex,
+  isBlankLine,
+  isHeaderBand,
+  isTotalLine,
+  lineKey,
+  newTableStartIndex,
+  nonEmptyCount,
+  positionalHeader,
+} from './layout-detection';
+import type {
+  NormalizeInput,
+  NormalizeMergedRange,
+  NormalizeSkippedRow,
+  NormalizeTextRendering,
+  NormalizedCell,
+  NormalizedColumn,
+  NormalizedRow,
+  NormalizedRowBatch,
+  NormalizedTable,
+  TableNormalizerOptions,
+} from './normalize.types';
+import { computeNitDv } from '@common/utils/nit.util';
+import { headerSemantic, inferColumnSemantics } from './semantic-types';
+import { cellText, isCompanyText, isPersonNameText } from './value-parsers';
+
+export const NORMALIZER_DEFAULT_LOCALE = 'es-CO';
+/** Data rows sampled per table to decide the column types. */
+export const NORMALIZER_SAMPLE_ROWS = 200;
+/**
+ * Lines (blank ones included) held while looking for a header or deciding a
+ * gap: a sheet with thousands of empty rows is decided at this point instead
+ * of being buffered.
+ */
+const MAX_BUFFERED_LINES = 1_000;
+
+interface Segment {
+  table_key: string;
+  header_source: NormalizedTable['header_source'];
+  header_row_number: number | null;
+  /** `lineKey` of the header row, to drop repeated headers. */
+  header_key: string | null;
+  /** Names by source column. */
+  names: string[];
+  /**
+   * Header cell by source column, without the band label: the column type
+   * is read from it («Producto · Precio» is money, not a product name).
+   */
+  base_names: string[];
+  columns: NormalizedColumn[] | null;
+  sample: SourceLine[];
+  skipped: NormalizeSkippedRow[];
+  /** Blank rows seen since the last data row (reported only if data follows). */
+  pending_blanks: number[];
+}
+
+interface MergeState extends NormalizeMergedRange {
+  anchor: string | null;
+  anchorValue: unknown;
+}
+
+/** Fill a data row takes from a merged range: its first source column. */
+interface MergeFill {
+  /** Anchor row of the range. */
+  first_row: number;
+  column: number;
+  text: string;
+  value: unknown;
+}
+
+interface BufferedLine extends SourceLine {
+  fills?: MergeFill[];
+}
+
+type Mode = 'seek' | 'data' | 'gap';
+
+export interface TableNormalizerSessionMeta {
+  table_key: string;
+  locator: string;
+  headers?: string[];
+  merges?: NormalizeMergedRange[];
+  text_rendering?: NormalizeTextRendering;
+}
+
+export class TableNormalizerSession {
+  private readonly locale: string;
+  private readonly sampleRows: number;
+  private readonly today: string;
+  private readonly segments: Segment[] = [];
+  /** Multi-row merged ranges not reached yet, by first row. */
+  private readonly merges: MergeState[];
+  private nextMerge = 0;
+  /** Ranges covering the current row (closed ones are pruned). */
+  private openMerges: MergeState[] = [];
+  private mode: Mode = 'seek';
+  private seekBuffer: SourceLine[] = [];
+  private seekFilled = 0;
+  private gapBuffer: SourceLine[] = [];
+  private gapFilled = 0;
+  private out: NormalizedRowBatch[] = [];
+  private finished = false;
+
+  constructor(
+    private readonly meta: TableNormalizerSessionMeta,
+    options: TableNormalizerOptions = {},
+  ) {
+    this.locale = options.locale ?? NORMALIZER_DEFAULT_LOCALE;
+    this.sampleRows = Math.max(1, options.sampleRows ?? NORMALIZER_SAMPLE_ROWS);
+    this.today = options.today ?? new Date().toISOString().slice(0, 10);
+    this.merges = (meta.merges ?? [])
+      .filter((m) => m.last_row > m.first_row)
+      .map((m) => ({ ...m, anchor: null, anchorValue: undefined }))
+      .sort((a, b) => a.first_row - b.first_row);
+    if (meta.headers?.length) this.startGivenSegment(meta.headers);
+  }
+
+  /**
+   * Feeds consecutive source rows (`firstRowNumber` = number of `rows[0]`).
+   * `headers` (JSON/XML chunks) may grow from one chunk to the next. Returns
+   * the rows whose table already has its columns decided.
+   */
+  push(
+    rows: readonly unknown[][],
+    firstRowNumber: number,
+    headers?: string[],
+  ): NormalizedRowBatch[] {
+    if (this.finished)
+      throw new Error('TableNormalizerSession already finished');
+    if (headers?.length) this.growGivenHeaders(headers);
+    rows.forEach((row, i) =>
+      this.acceptLine(this.toLine(row, firstRowNumber + i)),
+    );
+    return this.drain();
+  }
+
+  /** Closes the source: decides what is pending and returns the last rows. */
+  finish(): { batches: NormalizedRowBatch[]; tables: NormalizedTable[] } {
+    if (!this.finished) {
+      if (this.mode === 'seek') this.resolveHeader();
+      // Rows fed while resolving a gap may open another gap.
+      while (this.mode === 'gap') this.resolveGap(true);
+      for (const segment of this.segments) this.decide(segment);
+      this.finished = true;
+    }
+    return { batches: this.drain(), tables: this.layouts() };
+  }
+
+  /** Current layout of every table found (rows are not retained). */
+  layouts(): NormalizedTable[] {
+    const many = this.segments.length > 1;
+    return this.segments.map((s, i) => ({
+      table_key: s.table_key,
+      source_table_key: this.meta.table_key,
+      locator: many
+        ? `tabla ${i + 1} de ${this.meta.locator}`
+        : this.meta.locator,
+      header_source: s.header_source,
+      header_row_number: s.header_row_number,
+      columns: s.columns ? s.columns.map((c) => ({ ...c })) : [],
+      rows: [],
+      skipped: [...s.skipped].sort((a, b) => a.row_number - b.row_number),
+    }));
+  }
+
+  // ─── Lines ────────────────────────────────────────────────────────────────
+
+  private toLine(row: readonly unknown[], rowNumber: number): BufferedLine {
+    const values = Array.isArray(row) ? [...row] : [];
+    const cells = values.map(cellText);
+    const line: BufferedLine = { row_number: rowNumber, cells, values };
+    while (
+      this.nextMerge < this.merges.length &&
+      this.merges[this.nextMerge].first_row <= rowNumber
+    ) {
+      this.openMerges.push(this.merges[this.nextMerge++]);
+    }
+    if (!this.openMerges.length) return line;
+    this.openMerges = this.openMerges.filter((m) => m.last_row >= rowNumber);
+    const fills: MergeFill[] = [];
+    for (const merge of this.openMerges) {
+      if (merge.first_row === rowNumber) {
+        merge.anchor = cells[merge.first_col] ?? '';
+        merge.anchorValue = values[merge.first_col];
+      }
+      if (!merge.anchor || merge.first_col >= MAX_MERGE_COLUMNS) continue;
+      fills.push({
+        first_row: merge.first_row,
+        column: merge.first_col,
+        text: merge.anchor,
+        value: merge.anchorValue,
+      });
+    }
+    if (fills.length) line.fills = fills;
+    return line;
+  }
+
+  /**
+   * Repeats the multi-row merged ranges over a data row (titles, the band
+   * and the header never get here, so they keep their anchors only). A range
+   * anchored on or above the header row («Reporte» merged A1:A4) is a title:
+   * it never spreads into the data below.
+   */
+  private withMerges(segment: Segment, line: BufferedLine): SourceLine {
+    if (!line.fills) return line;
+    const headerRow = segment.header_row_number ?? 0;
+    const fills = line.fills.filter((f) => f.first_row > headerRow);
+    if (!fills.length) return line;
+    const cells = [...line.cells];
+    const values = [...(line.values ?? [])];
+    for (const fill of fills) {
+      while (cells.length <= fill.column) cells.push('');
+      cells[fill.column] = fill.text;
+      values[fill.column] = fill.value;
+    }
+    return { row_number: line.row_number, cells, values };
+  }
+
+  private acceptLine(line: SourceLine): void {
+    const blank = isBlankLine(line.cells);
+    if (this.mode === 'seek') {
+      if (blank && !this.seekBuffer.length) return;
+      this.seekBuffer.push(line);
+      if (!blank) this.seekFilled++;
+      if (
+        this.seekFilled >= HEADER_SCAN_ROWS ||
+        this.seekBuffer.length >= MAX_BUFFERED_LINES
+      ) {
+        this.resolveHeader();
+      }
+      return;
+    }
+    const segment = this.current();
+    if (this.mode === 'data') {
+      if (blank) {
+        segment.pending_blanks.push(line.row_number);
+        this.mode = 'gap';
+        this.gapBuffer = [];
+        this.gapFilled = 0;
+      } else {
+        this.dataLine(segment, line);
+      }
+      return;
+    }
+    // gap
+    if (blank) {
+      if (!this.gapBuffer.length) {
+        segment.pending_blanks.push(line.row_number);
+        return;
+      }
+      this.gapBuffer.push(line);
+      if (this.gapBuffer.length >= MAX_BUFFERED_LINES) this.resolveGap(false);
+      return;
+    }
+    this.gapBuffer.push(line);
+    if (++this.gapFilled >= GAP_LOOKAHEAD_ROWS) this.resolveGap(false);
+  }
+
+  private current(): Segment {
+    return this.segments[this.segments.length - 1];
+  }
+
+  // ─── Header and tables ────────────────────────────────────────────────────
+
+  private startGivenSegment(headers: string[]): void {
+    const names = buildHeaderNames(
+      headers.map((h) => cellText(h)),
+      headers.length,
+    );
+    this.segments.push(this.newSegment('given', null, null, names));
+    this.mode = 'data';
+  }
+
+  private growGivenHeaders(headers: string[]): void {
+    const segment = this.segments[0];
+    if (!segment || segment.header_source !== 'given') {
+      if (!this.segments.length) this.startGivenSegment(headers);
+      return;
+    }
+    if (headers.length <= segment.names.length) return;
+    segment.names = buildHeaderNames(
+      headers.map((h) => cellText(h)),
+      headers.length,
+    );
+    if (segment.columns) {
+      for (let i = segment.columns.length; i < headers.length; i++) {
+        if (!segment.columns.some((c) => c.source_index === i))
+          this.appendColumn(segment, i, []);
+      }
+    }
+  }
+
+  private newSegment(
+    source: Segment['header_source'],
+    headerRow: number | null,
+    headerKeyValue: string | null,
+    names: string[],
+    baseNames: string[] = [],
+  ): Segment {
+    const n = this.segments.length + 1;
+    return {
+      table_key: n === 1 ? this.meta.table_key : `${this.meta.table_key}.t${n}`,
+      header_source: source,
+      header_row_number: headerRow,
+      header_key: headerKeyValue,
+      names,
+      base_names: baseNames,
+      columns: null,
+      sample: [],
+      skipped: [],
+      pending_blanks: [],
+    };
+  }
+
+  /** Header search over the first non-blank rows (start of the source). */
+  private resolveHeader(): void {
+    const lines = this.seekBuffer;
+    this.seekBuffer = [];
+    this.seekFilled = 0;
+    this.mode = 'data';
+    if (!lines.length) return;
+    const filled = lines.filter((l) => !isBlankLine(l.cells));
+    const found = findHeaderIndex(filled);
+    this.openSegment(
+      lines,
+      found === null ? null : lines.indexOf(filled[found]),
+    );
+  }
+
+  /**
+   * Opens a table whose header is `lines[index]` (or positional when `null`)
+   * and feeds the following lines as its data.
+   */
+  private openSegment(lines: SourceLine[], index: number | null): void {
+    this.mode = 'data';
+    if (index === null) {
+      const width = Math.max(0, ...lines.map((l) => l.cells.length));
+      this.segments.push(
+        this.newSegment(
+          'positional',
+          null,
+          null,
+          buildHeaderNames(null, width),
+        ),
+      );
+      for (const line of lines) this.acceptLine(line);
+      return;
+    }
+    const header = lines[index];
+    const bandLine =
+      index > 0 && isHeaderBand(lines[index - 1], header)
+        ? lines[index - 1]
+        : null;
+    const width = Math.max(header.cells.length, bandLine?.cells.length ?? 0);
+    const names = buildHeaderNames(
+      header.cells,
+      width,
+      bandLine?.cells ?? null,
+    );
+    const segment = this.newSegment(
+      'detected',
+      header.row_number,
+      lineKey(header.cells),
+      names,
+      bandLine ? header.cells : [],
+    );
+    for (let i = 0; i < index; i++) {
+      if (lines[i] !== bandLine && !isBlankLine(lines[i].cells)) {
+        segment.skipped.push({
+          row_number: lines[i].row_number,
+          reason: 'title',
+        });
+      }
+    }
+    this.segments.push(segment);
+    // Skip the blank rows between the header and its first data row.
+    let from = index + 1;
+    while (from < lines.length && isBlankLine(lines[from].cells)) from++;
+    for (const line of lines.slice(from)) this.acceptLine(line);
+  }
+
+  /**
+   * Decides the rows read after a gap: another table, or more rows of the
+   * current one. At the end of the source, one-cell rows of a wider table
+   * after the gap are footers («Generado por…») and reported as `title`.
+   */
+  private resolveGap(final: boolean): void {
+    const lines = this.gapBuffer;
+    this.gapBuffer = [];
+    this.gapFilled = 0;
+    this.mode = 'data';
+    const segment = this.current();
+    const filled = lines.filter((l) => !isBlankLine(l.cells));
+    const start =
+      segment.header_source === 'given'
+        ? null
+        : newTableStartIndex(filled, segment.header_key, (cells) =>
+            this.looksLikeDataRow(segment, cells),
+          );
+    if (start !== null) {
+      this.decide(segment);
+      segment.pending_blanks = [];
+      const sub = lines.slice(lines.indexOf(filled[0]));
+      this.openSegment(sub, sub.indexOf(filled[start]));
+      return;
+    }
+    const width = segment.columns?.length ?? segment.names.length;
+    const allFooters =
+      final && width >= 3 && filled.every((l) => nonEmptyCount(l.cells) === 1);
+    for (const line of lines) {
+      if (allFooters) {
+        if (!isBlankLine(line.cells))
+          segment.skipped.push({
+            row_number: line.row_number,
+            reason: 'title',
+          });
+      } else {
+        this.acceptLine(line);
+      }
+    }
+  }
+
+  private dataLine(segment: Segment, buffered: BufferedLine): void {
+    const line = this.withMerges(segment, buffered);
+    if (
+      segment.header_key !== null &&
+      lineKey(line.cells) === segment.header_key
+    ) {
+      segment.skipped.push({
+        row_number: line.row_number,
+        reason: 'repeated_header',
+      });
+      return;
+    }
+    if (isTotalLine(line.cells)) {
+      segment.skipped.push({ row_number: line.row_number, reason: 'total' });
+      return;
+    }
+    for (const row of segment.pending_blanks)
+      segment.skipped.push({ row_number: row, reason: 'blank' });
+    segment.pending_blanks = [];
+    if (!segment.columns) {
+      segment.sample.push(line);
+      if (segment.sample.length >= this.sampleRows) this.decide(segment);
+      return;
+    }
+    this.emit(segment, line);
+  }
+
+  // ─── Columns and rows ─────────────────────────────────────────────────────
+
+  /**
+   * A row after a gap that reads as data of the current table: most of its
+   * cells under value-checkable columns (money, date, phone, document, a
+   * person name…) fit that column's type. It never starts another table,
+   * however much text it has («Juan Pérez | Bogotá | VIP | 3001234567»).
+   * Before the columns are decided they are typed from the sample so far.
+   */
+  private looksLikeDataRow(
+    segment: Segment,
+    cells: readonly string[],
+  ): boolean {
+    const columns = segment.columns ?? this.typeColumns(segment);
+    let checked = 0;
+    let fits = 0;
+    for (const column of columns) {
+      const text = cells[column.source_index] ?? '';
+      if (text === '') continue;
+      const fit = fitsColumn(text, column);
+      if (fit === null) continue;
+      checked++;
+      if (fit) fits++;
+    }
+    return checked > 0 && fits * 2 >= checked;
+  }
+
+  /** Types the columns from the sample and emits the sampled rows. */
+  private decide(segment: Segment): void {
+    if (segment.columns) return;
+    segment.columns = this.typeColumns(segment);
+    const sample = segment.sample;
+    segment.sample = [];
+    for (const line of sample) this.emit(segment, line);
+  }
+
+  /** Columns typed from the current sample (the segment is not changed). */
+  private typeColumns(segment: Segment): NormalizedColumn[] {
+    const width = Math.max(
+      segment.names.length,
+      ...segment.sample.map((l) => l.cells.length),
+    );
+    const columns: NormalizedColumn[] = [];
+    for (let i = 0; i < width; i++) {
+      const values: string[] = [];
+      const written: string[] = [];
+      for (const line of segment.sample) {
+        const text = line.cells[i] ?? '';
+        if (text === '') continue;
+        values.push(text);
+        if (typeof line.values?.[i] !== 'number') written.push(text);
+      }
+      const named =
+        segment.header_source !== 'positional' &&
+        i < segment.names.length &&
+        !/^Columna [A-Z]+$/.test(segment.names[i]);
+      if (!named && !values.length && segment.header_source !== 'given')
+        continue;
+      columns.push(this.column(segment, columns.length, i, values, written));
+    }
+    return columns;
+  }
+
+  private column(
+    segment: Segment,
+    index: number,
+    sourceIndex: number,
+    values: string[],
+    written: string[] = values,
+  ): NormalizedColumn {
+    const header = segment.names[sourceIndex] ?? positionalHeader(sourceIndex);
+    // Under a band, the header cell decides the type; the band only when the
+    // cell says nothing («Producto · Nombre» is a product name).
+    const base = segment.base_names[sourceIndex] ?? '';
+    const typingHeader =
+      base !== '' && headerSemantic(base) !== null ? base : header;
+    const semantics = inferColumnSemantics(
+      typingHeader,
+      values,
+      this.locale,
+      written,
+      { textRendering: this.meta.text_rendering },
+    );
+    return {
+      index,
+      source_index: sourceIndex,
+      header,
+      header_key: headerKey(header),
+      ...semantics,
+    };
+  }
+
+  /** A later row filled a column the sample never saw: it becomes a column. */
+  private appendColumn(
+    segment: Segment,
+    sourceIndex: number,
+    values: string[],
+  ): void {
+    const columns = segment.columns!;
+    columns.push(this.column(segment, columns.length, sourceIndex, values));
+  }
+
+  private emit(segment: Segment, line: SourceLine): void {
+    const columns = segment.columns!;
+    const known = new Set(columns.map((c) => c.source_index));
+    line.cells.forEach((text, i) => {
+      if (text !== '' && !known.has(i)) {
+        this.appendColumn(segment, i, [text]);
+        known.add(i);
+      }
+    });
+    const row: NormalizedRow = {
+      row_number: line.row_number,
+      cells: columns.map((c) =>
+        readCell(
+          line.cells[c.source_index] ?? '',
+          c,
+          line.values?.[c.source_index],
+          this.today,
+        ),
+      ),
+    };
+    checkSeparateDv(columns, row.cells);
+    const last = this.out[this.out.length - 1];
+    if (last && last.table_key === segment.table_key) last.rows.push(row);
+    else this.out.push({ table_key: segment.table_key, rows: [row] });
+  }
+
+  private drain(): NormalizedRowBatch[] {
+    const batches = this.out;
+    this.out = [];
+    return batches;
+  }
+}
+
+const VALUE_CHECKED_TYPES = new Set<NormalizedColumn['semantic']>([
+  'money',
+  'percent',
+  'number',
+  'integer',
+  'quantity',
+  'date',
+  'email',
+  'phone',
+  'document',
+]);
+
+/**
+ * Whether a cell fits its column's type: `null` when the type accepts any
+ * text (product, category, free text) and so tells nothing.
+ */
+function fitsColumn(text: string, column: NormalizedColumn): boolean | null {
+  switch (column.semantic) {
+    case 'person_name':
+    case 'first_name':
+    case 'last_name':
+      return isPersonNameText(text);
+    case 'company_name':
+      return isCompanyText(text);
+    default:
+      if (!VALUE_CHECKED_TYPES.has(column.semantic)) return null;
+      return readCell(text, column).issue === undefined;
+  }
+}
+
+/** «DV», «Dígito de verificación»: the NIT DV in its own column (Siigo). */
+function isDvHeader(key: string): boolean {
+  return /(^| )(dv|digito de verificacion|digito verificacion|dig verificacion)$/.test(
+    key,
+  );
+}
+
+/**
+ * The DV written in its own column is checked against the NIT of the nearest
+ * document column on its left: the document cell gets `dv`/`provided_dv` and
+ * `nit_dv_mismatch` when they differ. A cédula column (`cc`) has no DV.
+ */
+function checkSeparateDv(
+  columns: readonly NormalizedColumn[],
+  cells: NormalizedCell[],
+): void {
+  for (const dvColumn of columns) {
+    if (!isDvHeader(dvColumn.header_key)) continue;
+    const documentColumn = columns
+      .filter(
+        (c) =>
+          c.semantic === 'document' && c.source_index < dvColumn.source_index,
+      )
+      .sort((a, b) => b.source_index - a.source_index)[0];
+    if (!documentColumn) continue;
+    const documentCell = cells[documentColumn.index];
+    const provided = cells[dvColumn.index]?.raw ?? '';
+    const document = documentCell?.document;
+    if (!document || !/^\d$/.test(provided)) continue;
+    if (document.kind !== 'nit' && document.kind !== 'unknown') continue;
+    // A DV already written in the NIT cell («900123456-8») was checked there.
+    if (document.provided_dv) continue;
+    const dv = computeNitDv(document.number);
+    documentCell.document = {
+      kind: 'nit',
+      number: document.number,
+      dv,
+      provided_dv: provided,
+    };
+    if (provided !== dv) documentCell.issue = 'nit_dv_mismatch';
+  }
+}
+
+/**
+ * Stage 3 entry point. `session()` for chunked sources; `normalize()` for a
+ * table already in memory (a `RawTable` of the document readers, tests).
+ */
+export class TableNormalizer {
+  constructor(private readonly options: TableNormalizerOptions = {}) {}
+
+  session(meta: TableNormalizerSessionMeta): TableNormalizerSession {
+    return new TableNormalizerSession(meta, this.options);
+  }
+
+  normalize(input: NormalizeInput): NormalizedTable[] {
+    const session = this.session({
+      table_key: input.table_key,
+      locator: input.locator,
+      headers: input.headers,
+      merges: input.merges,
+      text_rendering: input.text_rendering,
+    });
+    const batches = session.push(input.rows, input.first_row_number ?? 1);
+    const end = session.finish();
+    const rowsByTable = new Map<string, NormalizedRow[]>();
+    for (const batch of [...batches, ...end.batches]) {
+      const rows = rowsByTable.get(batch.table_key) ?? [];
+      rows.push(...batch.rows);
+      rowsByTable.set(batch.table_key, rows);
+    }
+    return end.tables.map((table) => {
+      const rows = rowsByTable.get(table.table_key) ?? [];
+      const width = table.columns.length;
+      // Rows emitted before a column was appended get its empty cell.
+      for (const row of rows) {
+        while (row.cells.length < width)
+          row.cells.push({ raw: '', value: null });
+      }
+      return { ...table, rows };
+    });
+  }
+}

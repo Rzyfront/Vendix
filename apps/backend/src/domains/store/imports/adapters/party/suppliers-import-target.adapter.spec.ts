@@ -88,7 +88,7 @@ const inStore = <T>(fn: () => Promise<T>): Promise<T> =>
 
 const row = (id: number, data: Record<string, unknown>): ImportStagingRow => ({
   id,
-  table_id: 't1',
+  table_id: '1',
   row_ref: `Hoja1!${id}`,
   row_number: id,
   data,
@@ -140,7 +140,7 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
 
     const [v] = await inStore(() =>
       adapter.validateRows([row(1, { name: 'Acme', code: 'prv-01' })], {
-        table_id: 't1',
+        table_id: '1',
         movement: 'update',
       }),
     );
@@ -165,7 +165,7 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
       adapter.validateRows(
         // No document type: the hyphen sets off the DV, so it is a NIT.
         [row(1, { name: 'Acme Dos', code: 'PRV-02', tax_id: '900123456-8' })],
-        { table_id: 't1', movement: 'upsert' },
+        { table_id: '1', movement: 'upsert' },
       ),
     );
 
@@ -194,7 +194,7 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
     const [v] = await inStore(() =>
       adapter.validateRows(
         [row(1, { name: 'Acme', code: 'PRV-01', document_type: 'NIT', tax_id: '900.123.456' })],
-        { table_id: 't1', movement: 'upsert' },
+        { table_id: '1', movement: 'upsert' },
       ),
     );
 
@@ -208,7 +208,7 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
     const [v] = await inStore(() =>
       adapter.validateRows(
         [row(1, { name: 'A', code: 'P1', tax_id: '900.123.456-1' })],
-        { table_id: 't1', movement: 'create' },
+        { table_id: '1', movement: 'create' },
       ),
     );
     expect(v.issues).toContainEqual(
@@ -220,7 +220,7 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
     const { adapter } = setup();
     const [v] = await inStore(() =>
       adapter.validateRows([row(1, { name: 'Acme', code: 'PRV-09' })], {
-        table_id: 't1',
+        table_id: '1',
         movement: 'update',
       }),
     );
@@ -237,7 +237,7 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
           row(3, { name: 'C' }),
           row(4, { name: 'D', code: 'P4', document_type: 'NIT', tax_id: '900123456', verification_digit: 'X' }),
         ],
-        { table_id: 't1', movement: 'create' },
+        { table_id: '1', movement: 'create' },
       ),
     );
     const codes = (id: number) =>
@@ -253,7 +253,7 @@ describe('SuppliersImportTargetAdapter — validateRows', () => {
     const out = await inStore(() =>
       adapter.validateRows(
         [row(1, { name: 'A', code: 'p1' }), row(2, { name: 'B', code: 'P1 ' })],
-        { table_id: 't1', movement: 'create' },
+        { table_id: '1', movement: 'create' },
       ),
     );
     expect(out.every((v) => v.issues.some((i) => i.code === 'duplicate_in_file'))).toBe(true);

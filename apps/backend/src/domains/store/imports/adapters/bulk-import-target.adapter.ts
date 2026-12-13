@@ -575,20 +575,21 @@ export class BulkImportTargetAdapter
     const none = { siblings: [], context: [], complete: true };
     if (subset.length === 0 || this.keyFields().length === 0) return none;
 
+    const tableId = toTableId(scope.table_id);
     const staging = this.delegate('import_staging_rows');
     const ids = subset.map((row) => BigInt(row.id));
     // Scoped read: proves the subset belongs to this store and gives its run.
     const persisted = await staging.findMany({
       where: {
         id: { in: ids },
-        table_id: scope.table_id,
+        table_id: tableId,
         ...(scope.run_id !== undefined ? { run_id: scope.run_id } : {}),
       },
       select: { id: true, run_id: true, store_id: true, data: true },
     });
     if (persisted.length === 0) return none;
     const { run_id: runId, store_id: storeId } = persisted[0];
-    const target = { storeId, runId, tableId: scope.table_id };
+    const target = { storeId, runId, tableId };
 
     const first = await this.findRowsSharingKeys(
       [
@@ -628,7 +629,7 @@ export class BulkImportTargetAdapter
   private async findRowsSharingKeys(
     dataSets: Record<string, unknown>[],
     excludeIds: bigint[],
-    target: { storeId: unknown; runId: unknown; tableId: string },
+    target: { storeId: unknown; runId: unknown; tableId: bigint },
   ): Promise<{ rows: ImportStagingRow[]; truncated: boolean }> {
     const values = new Map<string, Set<string>>();
     for (const data of dataSets) {
@@ -1324,4 +1325,15 @@ export class BulkImportTargetAdapter
     }
     return candidate as ScopedModelDelegate;
   }
+}
+
+/**
+ * `import_staging_rows.table_id` is BIGINT; the contract carries it as a
+ * string. A non-numeric value can never match a row, so it fails closed.
+ */
+function toTableId(value: string): bigint {
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`validateRows: table_id must be a numeric id, got "${value}"`);
+  }
+  return BigInt(value);
 }
