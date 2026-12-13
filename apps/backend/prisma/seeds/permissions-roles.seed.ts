@@ -149,7 +149,10 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
  * Excluidos a propósito (ver PENDING_DECISION.accountant): usuarios y roles,
  * suscripciones/planes/pagos, `store:settings:*`, escrituras de facturación,
  * todo `:delete`, escrituras de identidad/estado fiscal, escrituras de cuentas
- * y mapeos (#1836), cartera de pagos, nómina y `organization:*`.
+ * y mapeos (#1836), cartera de pagos, nómina y `organization:*` salvo el par
+ * de organización de la exógena (`organization:exogenous:read/preview`, reglas
+ * de Luna del 13-dic: exógena, reportes financieros y `taxes:ica:report`
+ * generan archivo en S3, pero son su trabajo).
  * Vex no cambia: sigue siendo de owner y admin.
  */
 export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
@@ -206,6 +209,10 @@ export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
   'exogenous:write',
   'store:exogenous:config:write',
   'store:exogenous:preview',
+  // Reglas de Luna (13-dic): el par de organización de la exógena (leer y
+  // previsualizar). Genera archivo en S3, pero es su trabajo (C5).
+  'organization:exogenous:read',
+  'organization:exogenous:preview',
   'taxes:ica:report',
   // Operación fiscal · escritura (obligaciones, declaraciones, cierre, evidencia)
   'store:fiscal:obligations:write',

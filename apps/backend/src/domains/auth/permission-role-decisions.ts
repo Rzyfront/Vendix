@@ -103,6 +103,19 @@ export const PENDING_DECISION: Record<string, string[]> = {
   // C5 (Parte C): rol `accountant` (Contador). Lo que NO recibe a propósito
   // (la lista completa de grupos excluidos está en ACCOUNTANT_PERMISSIONS, seed).
   accountant: [
+    // Reglas de Luna (13-dic): fuera de «contabilidad e impuestos», con datos
+    // personales (nómina) o con efectos de escritura ajenos.
+    'store:payroll:runs:read',
+    'organization:payroll:runs:read',
+    'store:payroll:runs:manage',
+    'organization:payroll:runs:manage',
+    'store:payroll:advances:read',
+    'store:payroll:employees:read',
+    'organization:payroll:employees:read',
+    'store:payroll:read',
+    'payroll:read',
+    'store:accounts_payable:export',
+    'organization:accounts_payable:export',
     // Escrituras de facturación: el contador lee, no emite ni edita.
     'invoicing:write',
     // Identidad y estado fiscal: solo lectura (punto 7, fuera de alcance).

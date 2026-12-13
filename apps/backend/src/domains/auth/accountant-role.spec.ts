@@ -66,6 +66,8 @@ const EXPECTED: string[] = [
   'exogenous:write',
   'store:exogenous:config:write',
   'store:exogenous:preview',
+  'organization:exogenous:read',
+  'organization:exogenous:preview',
   'taxes:ica:report',
   'store:fiscal:obligations:write',
   'store:fiscal:declarations:write',
@@ -77,7 +79,7 @@ const EXPECTED: string[] = [
 
 const MIGRATION = resolve(
   __dirname,
-  '../../../prisma/migrations/20270315090000_accountant_role/migration.sql',
+  '../../../prisma/migrations/20270314090000_accountant_role/migration.sql',
 );
 
 const FORBIDDEN_PREFIXES = [
@@ -115,8 +117,12 @@ describe('C5 · rol accountant', () => {
     expect([...held.accountant].sort()).toEqual([...EXPECTED].sort());
   });
 
-  it('no tiene usuarios, roles, suscripción, pagos, configuración general, :delete ni organización', () => {
+  // Única excepción de organización (reglas de Luna, 13-dic): el par de la exógena.
+  const ORG_EXOGENOUS_PAIR = ['organization:exogenous:read', 'organization:exogenous:preview'];
+
+  it('no tiene usuarios, roles, suscripción, pagos, configuración general, :delete ni organización (salvo el par de exógena)', () => {
     for (const name of held.accountant) {
+      if (ORG_EXOGENOUS_PAIR.includes(name)) continue;
       expect(FORBIDDEN_PREFIXES.some((p) => name.startsWith(p))).toBe(false);
       expect(name.endsWith(':delete')).toBe(false);
     }

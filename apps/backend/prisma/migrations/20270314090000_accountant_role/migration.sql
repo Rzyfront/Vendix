@@ -9,14 +9,17 @@
 -- Excluidos a propósito: usuarios y roles, suscripciones/planes/pagos,
 -- store:settings:*, escrituras de facturación, todo :delete, escrituras de
 -- fiscal_data/fiscal_status, escrituras de cuentas y mapeos (#1836), cartera de
--- pagos, nómina y organization:*. Vex no cambia (owner y admin).
+-- pagos, nómina y organization:* salvo el par de organización de la exógena
+-- (organization:exogenous:read/preview, reglas de Luna 13-dic: exógena,
+-- reportes financieros y taxes:ica:report generan archivo en S3 y son su
+-- trabajo). Vex no cambia (owner y admin).
 -- Misma lista que ACCOUNTANT_PERMISSIONS en `permissions-roles.seed.ts`; la fija
 -- `src/domains/auth/accountant-role.spec.ts`.
 --
--- DATA IMPACT: roles +1 (accountant, global) ; role_permissions +51
+-- DATA IMPACT: roles +1 (accountant, global) ; role_permissions +53
 -- solo INSERT idempotente; no toca otros roles
 --   Tables affected: roles (+1 fila de sistema, organization_id NULL),
---     role_permissions (+51 filas del rol accountant).
+--     role_permissions (+53 filas del rol accountant).
 --   Destructive operations: none. Sin UPDATE, DELETE ni DDL.
 --   FK/cascade risk: none.
 --   Locks: tablas pequeñas; lock_timeout acotado.
@@ -83,6 +86,8 @@ FROM (VALUES
   ('accountant', 'exogenous:write'),
   ('accountant', 'store:exogenous:config:write'),
   ('accountant', 'store:exogenous:preview'),
+  ('accountant', 'organization:exogenous:read'),
+  ('accountant', 'organization:exogenous:preview'),
   ('accountant', 'taxes:ica:report'),
   ('accountant', 'store:fiscal:obligations:write'),
   ('accountant', 'store:fiscal:declarations:write'),
