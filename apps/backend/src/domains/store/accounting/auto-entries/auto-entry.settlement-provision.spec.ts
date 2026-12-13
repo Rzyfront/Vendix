@@ -19,6 +19,7 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
     { id: 5, code: '2505', accounting_entity_id: 10 },
     { id: 6, code: '250505', accounting_entity_id: 10 },
     { id: 7, code: '251010', accounting_entity_id: 10 },
+    { id: 8, code: '251095', accounting_entity_id: 10 },
   ];
 
   const matches = (a: Account, where: any) => {
@@ -40,7 +41,12 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
   };
 
   /** Posted credit balances by account id (credit − debit already netted). */
-  const build = (ledger: Record<number, number>) => {
+  const build = (
+    ledger: Record<number, number>,
+    rows: Record<string, string> = {},
+  ) => {
+    const codeOf = (key: string) =>
+      rows[key] ?? DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
     const db = {
       accounting_entities: {
         findFirst: jest.fn().mockResolvedValue({ id: 10 }),
@@ -65,11 +71,11 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
     const prisma = { withoutScope: () => db };
     const mapping = {
       resolveForPosting: jest.fn(async (_o: number, key: string) => {
-        const code = DEFAULT_ACCOUNT_MAPPINGS[key]?.code;
+        const code = codeOf(key);
         return code ? { account_code: code, source: 'default' } : null;
       }),
       resolve: jest.fn(async ({ mapping_key }: { mapping_key: string }) => {
-        const code = DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code;
+        const code = codeOf(mapping_key);
         return code ? { account_code: code, configured_code: code, source: 'default' } : null;
       }),
     };
@@ -150,5 +156,28 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
       ]),
     );
     expect(lines.find((l: any) => l.account_code === '251010')).toBeUndefined();
+  });
+
+  it('drains the provision on the account the payroll accrual credited when the merchant remapped it', async () => {
+    // Payroll accrued severance on 251095 (merchant row on
+    // `payroll.approved.severance_payable`); the settlement must drain that
+    // same account instead of reading 251005 and booking a shortfall.
+    const { service, create } = build(
+      { 8: 500000, 3: 60000 },
+      { 'payroll.approved.severance_payable': '251095' },
+    );
+    await service.onSettlementApproved(settlement);
+    const { lines } = create.mock.calls[0][0] as any;
+    expect(lines.find((l: any) => l.account_code === shortfallCode)).toBeUndefined();
+    expect(lines.find((l: any) => l.account_code === '251005')).toBeUndefined();
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ account_code: '251095', debit_amount: 500000 }),
+        expect.objectContaining({ account_code: '251505', debit_amount: 60000 }),
+      ]),
+    );
+    const debit = lines.reduce((s: number, l: any) => s + l.debit_amount, 0);
+    const credit = lines.reduce((s: number, l: any) => s + l.credit_amount, 0);
+    expect(debit).toBe(credit);
   });
 });

@@ -673,22 +673,11 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   // Si el monto liquidado excede el saldo provisionado, `onSettlementApproved`
   // capa el débito 25xx al saldo disponible y lleva el exceso a gasto 5105
   // (`settlement.approved.provision_shortfall`).
-  'settlement.approved.severance': {
-    code: '251005',
-    description: 'Cesantías Consolidadas por Pagar (drenaje liquidación)',
-  },
-  'settlement.approved.severance_interest': {
-    code: '251505',
-    description: 'Intereses sobre Cesantías por Pagar (drenaje liquidación)',
-  },
-  'settlement.approved.bonus': {
-    code: '252005',
-    description: 'Prima de Servicios por Pagar (drenaje liquidación)',
-  },
-  'settlement.approved.vacation': {
-    code: '252505',
-    description: 'Vacaciones Consolidadas por Pagar (drenaje liquidación)',
-  },
+  // The settlement drains with the `payroll.approved.*_payable` keys
+  // themselves (as the payroll payment does), so a remapped provision
+  // liability is drained where it was accrued. The former
+  // settlement.approved.{severance,severance_interest,bonus,vacation} keys were
+  // removed (no handler reads them; their rows stay in the table, unread).
   // Exceso de liquidación sobre lo provisionado (bajo-provisión) → GASTO 5105,
   // para no dejar el pasivo de provisión 25xx en negativo.
   'settlement.approved.provision_shortfall': {
@@ -1223,9 +1212,5 @@ export const FORMER_SYSTEM_DEFAULTS: ReadonlyArray<readonly [mapping_key: string
   ['refund.completed.store_credit', '2335'], // b3868812b9
   ['saas_bad_debt.expense', '5295'], // 0c99920e54
   ['saas_revenue.revenue', '4135'], // origin/develop (r8 H6)
-  ['settlement.approved.bonus', '2620'], // 0c866fb716
-  ['settlement.approved.severance', '2610'], // 0c866fb716
-  ['settlement.approved.severance_interest', '2615'], // 0c866fb716
-  ['settlement.approved.vacation', '2625'], // 0c866fb716
   ['withholding.late_absorbed.expense', '5315'], // 0c99920e54
 ];

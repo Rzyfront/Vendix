@@ -80,7 +80,9 @@
 --   r11 H5: parents must be grouping accounts of the same type; new accounts
 --   take the parent's level + 1. r11 H7: the unused settlement.paid.{severance,
 --   severance_interest,bonus,vacation} keys are not moved (no handler uses
---   them). The meaning of every moved row is validated again by the engine
+--   them), nor are settlement.approved.{severance,severance_interest,bonus,
+--   vacation}: the settlement drains the payroll.approved.*_payable keys.
+--   The meaning of every moved row is validated again by the engine
 --   (moved rows are marked origin 'system', r9 H1).
 --   Production counts (2026-12-12, production, read-only): pending.
 --   Not run from development: the production image ships only dist/ (no
@@ -677,17 +679,13 @@ BEGIN
       ('service_deposit.refund_bank', '1110'),
       ('service_deposit.refund_cash', '1105'),
       ('settlement.approved.bonus', '2520'),
-      ('settlement.approved.bonus', '2620'),
       ('settlement.approved.indemnification', '5105'),
       ('settlement.approved.pending_salary', '5105'),
       ('settlement.approved.provision_shortfall', '5105'),
       ('settlement.approved.salaries_payable', '2505'),
       ('settlement.approved.severance', '2510'),
-      ('settlement.approved.severance', '2610'),
       ('settlement.approved.severance_interest', '2515'),
-      ('settlement.approved.severance_interest', '2615'),
       ('settlement.approved.vacation', '2525'),
-      ('settlement.approved.vacation', '2625'),
       ('settlement.paid.bank', '1110'),
       ('settlement.paid.bonus', '2620'),
       ('settlement.paid.indemnification', '5105'),
@@ -846,13 +844,9 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('settlement.approved.salaries_payable', '2505', '250505'),
     ('settlement.paid.salaries_payable', '2505', '250505'),
     ('payroll.approved.severance_payable', '2510', '251005'),
-    ('settlement.approved.severance', '2510', '251005'),
     ('payroll.approved.severance_interest_payable', '2515', '251505'),
-    ('settlement.approved.severance_interest', '2515', '251505'),
     ('payroll.approved.bonus_payable', '2520', '252005'),
-    ('settlement.approved.bonus', '2520', '252005'),
     ('payroll.approved.vacation_payable', '2525', '252505'),
-    ('settlement.approved.vacation', '2525', '252505'),
     ('cash_register.movement.other', '2805', '138095'),
     ('credit_note.accepted.customer_refund_payable', '2805', '280505'),
     ('layaway.cancelled.advance', '2805', '280505'),
@@ -931,11 +925,7 @@ WITH moves(mapping_key, old_code, new_code) AS (
     ('payroll.approved.provision_severance_interest', '5205', '510533'),
     ('payroll.approved.provision_vacation', '5205', '510539'),
     ('payroll.approved.sena_expense', '5110', '510578'),
-    ('refund.completed.store_credit', '2335', '280505'),
-    ('settlement.approved.bonus', '2620', '252005'),
-    ('settlement.approved.severance', '2610', '251005'),
-    ('settlement.approved.severance_interest', '2615', '251505'),
-    ('settlement.approved.vacation', '2625', '252505')
+    ('refund.completed.store_credit', '2335', '280505')
 ), name_guard(code, name) AS (
   VALUES
     ('110505', 'Caja General'),
@@ -1251,14 +1241,10 @@ WITH key_default(mapping_key, code) AS (
     ('service_deposit.customer_advance', '280505'),
     ('service_deposit.refund_bank', '111005'),
     ('service_deposit.refund_cash', '110505'),
-    ('settlement.approved.bonus', '252005'),
     ('settlement.approved.indemnification', '510560'),
     ('settlement.approved.pending_salary', '510506'),
     ('settlement.approved.provision_shortfall', '510595'),
     ('settlement.approved.salaries_payable', '250505'),
-    ('settlement.approved.severance', '251005'),
-    ('settlement.approved.severance_interest', '251505'),
-    ('settlement.approved.vacation', '252505'),
     ('settlement.paid.bank', '111005'),
     ('settlement.paid.indemnification', '510560'),
     ('settlement.paid.pending_salary', '510506'),

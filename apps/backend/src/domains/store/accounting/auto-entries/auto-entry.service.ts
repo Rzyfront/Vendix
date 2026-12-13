@@ -9588,28 +9588,32 @@ export class AutoEntryService {
     // ── Provisiones prestacionales: DRENAR el pasivo 25xx hasta el saldo
     // disponible; el exceso (bajo-provisión) va a gasto 5105 para no dejar el
     // pasivo de provisión en negativo.
+    // The drain reads and debits the SAME `payroll.approved.*_payable` key the
+    // monthly accrual credited (as the payroll payment does with
+    // `PAYROLL_DRAINED_PAYABLES`), so a merchant who remaps a provision
+    // liability in Mapeos drains that account instead of a zero-balance one.
     const provision_specs: Array<{
       key: string;
       label: string;
       amount: number;
     }> = [
       {
-        key: 'settlement.approved.severance',
+        key: 'payroll.approved.severance_payable',
         label: 'Cesantías',
         amount: data.severance,
       },
       {
-        key: 'settlement.approved.severance_interest',
+        key: 'payroll.approved.severance_interest_payable',
         label: 'Intereses Cesantías',
         amount: data.severance_interest,
       },
       {
-        key: 'settlement.approved.bonus',
+        key: 'payroll.approved.bonus_payable',
         label: 'Prima Proporcional',
         amount: data.bonus,
       },
       {
-        key: 'settlement.approved.vacation',
+        key: 'payroll.approved.vacation_payable',
         label: 'Vacaciones Proporcionales',
         amount: data.vacation,
       },
