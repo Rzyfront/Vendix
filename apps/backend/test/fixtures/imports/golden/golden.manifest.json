@@ -1,0 +1,3350 @@
+[
+  {
+    "id": "01-lista-precios-3-columnas",
+    "file": "01-lista-precios-3-columnas.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Código",
+              "Producto",
+              "Precio"
+            ],
+            "rows": [
+              [
+                "P-101",
+                "Arroz blanco 500 g",
+                "$ 26.583"
+              ],
+              [
+                "P-102",
+                "Aceite girasol 1 L",
+                "$ 1.609"
+              ],
+              [
+                "P-103",
+                "Azúcar morena 1 kg",
+                "$ 22.598"
+              ],
+              [
+                "P-104",
+                "Café molido 250 g",
+                "$ 40.742"
+              ],
+              [
+                "P-105",
+                "Lenteja 500 g",
+                "$ 40.235"
+              ],
+              [
+                "P-106",
+                "Fríjol rojo 1 kg",
+                "$ 12.744"
+              ],
+              [
+                "P-107",
+                "Pasta spaghetti 250 g",
+                "$ 26.014"
+              ],
+              [
+                "P-108",
+                "Sal refinada 1 kg",
+                "$ 30.330"
+              ],
+              [
+                "P-109",
+                "Harina de trigo 1 kg",
+                "$ 18.532"
+              ],
+              [
+                "P-110",
+                "Avena hojuelas 400 g",
+                "$ 41.293"
+              ],
+              [
+                "P-111",
+                "Leche entera 1 L",
+                "$ 19.711"
+              ],
+              [
+                "P-112",
+                "Queso campesino 500 g",
+                "$ 21.052"
+              ],
+              [
+                "P-113",
+                "Mantequilla 250 g",
+                "$ 7.057"
+              ],
+              [
+                "P-114",
+                "Huevos AA x 30",
+                "$ 17.650"
+              ],
+              [
+                "P-115",
+                "Chocolate de mesa 500 g",
+                "$ 11.401"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "02-catalogo-exportado-6-columnas",
+    "file": "02-catalogo-exportado-6-columnas.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Código",
+              "Nombre",
+              "Referencia",
+              "Unidad",
+              "Costo",
+              "Precio venta"
+            ],
+            "rows": [
+              [
+                "2001",
+                "Fríjol rojo 1 kg",
+                "REF-3924",
+                "KG",
+                "23.028",
+                "29.936"
+              ],
+              [
+                "2002",
+                "Pasta spaghetti 250 g",
+                "REF-8877",
+                "CAJA",
+                "17.139",
+                "22.280"
+              ],
+              [
+                "2003",
+                "Sal refinada 1 kg",
+                "REF-4215",
+                "PAQ",
+                "15.976",
+                "20.769"
+              ],
+              [
+                "2004",
+                "Harina de trigo 1 kg",
+                "REF-8072",
+                "UND",
+                "4.421",
+                "5.747"
+              ],
+              [
+                "2005",
+                "Avena hojuelas 400 g",
+                "REF-8514",
+                "CAJA",
+                "13.727",
+                "17.845"
+              ],
+              [
+                "2006",
+                "Leche entera 1 L",
+                "REF-7050",
+                "KG",
+                "5.230",
+                "6.799"
+              ],
+              [
+                "2007",
+                "Queso campesino 500 g",
+                "REF-1352",
+                "PAQ",
+                "30.148",
+                "39.193"
+              ],
+              [
+                "2008",
+                "Mantequilla 250 g",
+                "REF-2152",
+                "UND",
+                "2.865",
+                "3.725"
+              ],
+              [
+                "2009",
+                "Huevos AA x 30",
+                "REF-9460",
+                "KG",
+                "1.213",
+                "1.577"
+              ],
+              [
+                "2010",
+                "Chocolate de mesa 500 g",
+                "REF-9895",
+                "UND",
+                "20.040",
+                "26.051"
+              ],
+              [
+                "2011",
+                "Galletas saladas x 6",
+                "REF-4134",
+                "UND",
+                "15.039",
+                "19.551"
+              ],
+              [
+                "2012",
+                "Atún en aceite 170 g",
+                "REF-1858",
+                "UND",
+                "16.637",
+                "21.628"
+              ],
+              [
+                "2013",
+                "Salsa de tomate 400 g",
+                "REF-8245",
+                "UND",
+                "29.809",
+                "38.751"
+              ],
+              [
+                "2014",
+                "Mayonesa 200 g",
+                "REF-1652",
+                "PAQ",
+                "30.462",
+                "39.601"
+              ],
+              [
+                "2015",
+                "Jabón de barra x 3",
+                "REF-2752",
+                "CAJA",
+                "16.822",
+                "21.868"
+              ],
+              [
+                "2016",
+                "Detergente 1 kg",
+                "REF-8001",
+                "PAQ",
+                "2.544",
+                "3.308"
+              ],
+              [
+                "2017",
+                "Papel higiénico x 4",
+                "REF-5011",
+                "PAQ",
+                "25.814",
+                "33.558"
+              ],
+              [
+                "2018",
+                "Crema dental 100 ml",
+                "REF-7426",
+                "PAQ",
+                "3.134",
+                "4.075"
+              ],
+              [
+                "2019",
+                "Champú 400 ml",
+                "REF-6774",
+                "CAJA",
+                "26.166",
+                "34.016"
+              ],
+              [
+                "2020",
+                "Desodorante 150 ml",
+                "REF-8638",
+                "PAQ",
+                "1.994",
+                "2.592"
+              ],
+              [
+                "2021",
+                "Gaseosa 1,5 L",
+                "REF-3812",
+                "PAQ",
+                "17.440",
+                "22.671"
+              ],
+              [
+                "2022",
+                "Agua sin gas 600 ml",
+                "REF-5022",
+                "KG",
+                "28.851",
+                "37.506"
+              ],
+              [
+                "2023",
+                "Jugo de naranja 1 L",
+                "REF-9570",
+                "KG",
+                "1.553",
+                "2.019"
+              ],
+              [
+                "2024",
+                "Cerveza lata 330 ml",
+                "REF-8192",
+                "PAQ",
+                "14.148",
+                "18.392"
+              ],
+              [
+                "2025",
+                "Vino tinto 750 ml",
+                "REF-4886",
+                "UND",
+                "28.586",
+                "37.161"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "03-conteo-inventario",
+    "file": "03-conteo-inventario.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "SKU",
+              "Producto",
+              "Bodega",
+              "Cantidad"
+            ],
+            "rows": [
+              [
+                "SKU-3100",
+                "Leche entera 1 L",
+                "Sur",
+                "11"
+              ],
+              [
+                "SKU-3101",
+                "Queso campesino 500 g",
+                "Norte",
+                "22"
+              ],
+              [
+                "SKU-3102",
+                "Mantequilla 250 g",
+                "Sur",
+                "144"
+              ],
+              [
+                "SKU-3103",
+                "Huevos AA x 30",
+                "Norte",
+                "48"
+              ],
+              [
+                "SKU-3104",
+                "Chocolate de mesa 500 g",
+                "Principal",
+                "165"
+              ],
+              [
+                "SKU-3105",
+                "Galletas saladas x 6",
+                "Principal",
+                "25"
+              ],
+              [
+                "SKU-3106",
+                "Atún en aceite 170 g",
+                "Sur",
+                "143"
+              ],
+              [
+                "SKU-3107",
+                "Salsa de tomate 400 g",
+                "Sur",
+                "263"
+              ],
+              [
+                "SKU-3108",
+                "Mayonesa 200 g",
+                "Principal",
+                "207"
+              ],
+              [
+                "SKU-3109",
+                "Jabón de barra x 3",
+                "Principal",
+                "201"
+              ],
+              [
+                "SKU-3110",
+                "Detergente 1 kg",
+                "Norte",
+                "249"
+              ],
+              [
+                "SKU-3111",
+                "Papel higiénico x 4",
+                "Norte",
+                "3"
+              ],
+              [
+                "SKU-3112",
+                "Crema dental 100 ml",
+                "Sur",
+                "93"
+              ],
+              [
+                "SKU-3113",
+                "Champú 400 ml",
+                "Sur",
+                "230"
+              ],
+              [
+                "SKU-3114",
+                "Desodorante 150 ml",
+                "Norte",
+                "214"
+              ],
+              [
+                "SKU-3115",
+                "Gaseosa 1,5 L",
+                "Principal",
+                "110"
+              ],
+              [
+                "SKU-3116",
+                "Agua sin gas 600 ml",
+                "Sur",
+                "0"
+              ],
+              [
+                "SKU-3117",
+                "Jugo de naranja 1 L",
+                "Principal",
+                "143"
+              ],
+              [
+                "SKU-3118",
+                "Cerveza lata 330 ml",
+                "Sur",
+                "180"
+              ],
+              [
+                "SKU-3119",
+                "Vino tinto 750 ml",
+                "Sur",
+                "235"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "04-clientes",
+    "file": "04-clientes.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Documento",
+              "Nombre",
+              "Teléfono",
+              "Correo",
+              "Ciudad"
+            ],
+            "rows": [
+              [
+                "29950110",
+                "Tomás López",
+                "302 5084968",
+                "tomas.0@correo.test",
+                "Bogotá"
+              ],
+              [
+                "72173389",
+                "Tomás Vargas",
+                "373 7324949",
+                "tomas.1@correo.test",
+                "Pasto"
+              ],
+              [
+                "47957141",
+                "Sofía Moreno",
+                "347 9307232",
+                "sofia.2@correo.test",
+                "Pasto"
+              ],
+              [
+                "80928141",
+                "Mateo Herrera",
+                "327 5275725",
+                "mateo.3@correo.test",
+                "Cali"
+              ],
+              [
+                "53690639",
+                "Mateo Gómez",
+                "357 0953648",
+                "mateo.4@correo.test",
+                "Manizales"
+              ],
+              [
+                "59246540",
+                "Valentina López",
+                "306 2782958",
+                "valentina.5@correo.test",
+                "Bucaramanga"
+              ],
+              [
+                "86731698",
+                "Andrés Parra",
+                "393 1861813",
+                "andres.6@correo.test",
+                "Pereira"
+              ],
+              [
+                "79040476",
+                "Mateo Gómez",
+                "390 4816584",
+                "mateo.7@correo.test",
+                "Pasto"
+              ],
+              [
+                "98463647",
+                "Mariana Rojas",
+                "327 3618043",
+                "mariana.8@correo.test",
+                "Barranquilla"
+              ],
+              [
+                "31562709",
+                "Mariana Gómez",
+                "357 8538609",
+                "mariana.9@correo.test",
+                "Bogotá"
+              ],
+              [
+                "98082018",
+                "Mateo Vargas",
+                "362 7086800",
+                "mateo.10@correo.test",
+                "Manizales"
+              ],
+              [
+                "79581952",
+                "Julián Parra",
+                "319 3838826",
+                "julian.11@correo.test",
+                "Pasto"
+              ],
+              [
+                "20929007",
+                "Tomás Castro",
+                "300 1139340",
+                "tomas.12@correo.test",
+                "Pereira"
+              ],
+              [
+                "94294735",
+                "Andrés Ríos",
+                "363 3826589",
+                "andres.13@correo.test",
+                "Pereira"
+              ],
+              [
+                "66776648",
+                "Daniela Martínez",
+                "376 8635537",
+                "daniela.14@correo.test",
+                "Pasto"
+              ],
+              [
+                "69627228",
+                "Mariana Rodríguez",
+                "381 2817366",
+                "mariana.15@correo.test",
+                "Pereira"
+              ],
+              [
+                "92554236",
+                "Valentina Parra",
+                "307 4054457",
+                "valentina.16@correo.test",
+                "Pasto"
+              ],
+              [
+                "72125104",
+                "Sofía Gómez",
+                "308 6123684",
+                "sofia.17@correo.test",
+                "Bucaramanga"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "05-proveedores",
+    "file": "05-proveedores.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Razón social",
+              "NIT",
+              "Ciudad",
+              "Teléfono"
+            ],
+            "rows": [
+              [
+                "Distribuidora Norte SAS",
+                "968.977.491-7",
+                "Medellín",
+                "360 5921649"
+              ],
+              [
+                "Lácteos La Pradera Ltda",
+                "972.010.224-4",
+                "Pasto",
+                "327 7406128"
+              ],
+              [
+                "Ferretería Central SAS",
+                "966.056.005-0",
+                "Barranquilla",
+                "338 2881158"
+              ],
+              [
+                "Aseo Total SAS",
+                "975.529.717-7",
+                "Cali",
+                "307 2082874"
+              ],
+              [
+                "Bebidas del Sur SA",
+                "927.261.931-1",
+                "Barranquilla",
+                "392 0809448"
+              ],
+              [
+                "Granos Andinos SAS",
+                "984.859.309-3",
+                "Barranquilla",
+                "392 3861024"
+              ],
+              [
+                "Papelería Alfa SAS",
+                "921.725.866-8",
+                "Pereira",
+                "385 8050686"
+              ],
+              [
+                "Carnes Selectas SAS",
+                "964.915.567-1",
+                "Pereira",
+                "353 7788855"
+              ],
+              [
+                "Frutas del Campo SAS",
+                "960.941.809-0",
+                "Pasto",
+                "333 8746024"
+              ],
+              [
+                "Empaques Rápidos SAS",
+                "924.919.505-1",
+                "Manizales",
+                "329 0137255"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "06-plan-de-cuentas",
+    "file": "06-plan-de-cuentas.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Código",
+              "Nombre de la cuenta",
+              "Naturaleza"
+            ],
+            "rows": [
+              [
+                "1",
+                "Activo",
+                "Débito"
+              ],
+              [
+                "11",
+                "Efectivo y equivalentes",
+                "Débito"
+              ],
+              [
+                "1105",
+                "Caja",
+                "Débito"
+              ],
+              [
+                "110505",
+                "Caja general",
+                "Débito"
+              ],
+              [
+                "1110",
+                "Bancos",
+                "Débito"
+              ],
+              [
+                "13",
+                "Deudores",
+                "Débito"
+              ],
+              [
+                "1305",
+                "Clientes",
+                "Débito"
+              ],
+              [
+                "14",
+                "Inventarios",
+                "Débito"
+              ],
+              [
+                "2",
+                "Pasivo",
+                "Crédito"
+              ],
+              [
+                "22",
+                "Proveedores",
+                "Crédito"
+              ],
+              [
+                "2205",
+                "Nacionales",
+                "Crédito"
+              ],
+              [
+                "24",
+                "Impuestos por pagar",
+                "Crédito"
+              ],
+              [
+                "3",
+                "Patrimonio",
+                "Crédito"
+              ],
+              [
+                "4",
+                "Ingresos",
+                "Crédito"
+              ],
+              [
+                "4135",
+                "Comercio al por mayor y menor",
+                "Crédito"
+              ],
+              [
+                "5",
+                "Gastos",
+                "Débito"
+              ],
+              [
+                "6",
+                "Costos de ventas",
+                "Débito"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "07-extracto-bancario-grid",
+    "file": "07-extracto-bancario-grid.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Fecha",
+              "Descripción",
+              "Referencia",
+              "Débito",
+              "Crédito",
+              "Saldo"
+            ],
+            "rows": [
+              [
+                "2026-11-01",
+                "Pago servicios",
+                "769902",
+                "69.567",
+                "",
+                "4.930.433"
+              ],
+              [
+                "2026-11-02",
+                "Transferencia recibida",
+                "723992",
+                "",
+                "344.417",
+                "5.274.850"
+              ],
+              [
+                "2026-11-03",
+                "Consignación",
+                "715594",
+                "",
+                "603.858",
+                "5.878.708"
+              ],
+              [
+                "2026-11-04",
+                "Consignación",
+                "736795",
+                "",
+                "434.722",
+                "6.313.430"
+              ],
+              [
+                "2026-11-05",
+                "Retiro cajero",
+                "797793",
+                "447.792",
+                "",
+                "5.865.638"
+              ],
+              [
+                "2026-11-06",
+                "Pago proveedor",
+                "714365",
+                "722.224",
+                "",
+                "5.143.414"
+              ],
+              [
+                "2026-11-07",
+                "Comisión manejo",
+                "776186",
+                "252.761",
+                "",
+                "4.890.653"
+              ],
+              [
+                "2026-11-08",
+                "Comisión manejo",
+                "762161",
+                "750.353",
+                "",
+                "4.140.300"
+              ],
+              [
+                "2026-11-09",
+                "Transferencia recibida",
+                "792119",
+                "",
+                "792.792",
+                "4.933.092"
+              ],
+              [
+                "2026-11-10",
+                "Consignación",
+                "735697",
+                "",
+                "51.983",
+                "4.985.075"
+              ],
+              [
+                "2026-11-11",
+                "Pago proveedor",
+                "776800",
+                "36.141",
+                "",
+                "4.948.934"
+              ],
+              [
+                "2026-11-12",
+                "Retiro cajero",
+                "794621",
+                "361.373",
+                "",
+                "4.587.561"
+              ],
+              [
+                "2026-11-13",
+                "Consignación",
+                "735633",
+                "",
+                "570.638",
+                "5.158.199"
+              ],
+              [
+                "2026-11-14",
+                "Pago servicios",
+                "732242",
+                "126.635",
+                "",
+                "5.031.564"
+              ],
+              [
+                "2026-11-15",
+                "Retiro cajero",
+                "704363",
+                "525.767",
+                "",
+                "4.505.797"
+              ],
+              [
+                "2026-11-16",
+                "Transferencia recibida",
+                "782656",
+                "",
+                "757.097",
+                "5.262.894"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "08-lista-precios-dos-paginas",
+    "file": "08-lista-precios-dos-paginas.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Referencia",
+              "Descripción",
+              "Precio unitario"
+            ],
+            "rows": [
+              [
+                "R8000",
+                "Arroz blanco 500 g",
+                "14.867"
+              ],
+              [
+                "R8001",
+                "Aceite girasol 1 L",
+                "57.067"
+              ],
+              [
+                "R8002",
+                "Azúcar morena 1 kg",
+                "27.860"
+              ],
+              [
+                "R8003",
+                "Café molido 250 g",
+                "63.436"
+              ],
+              [
+                "R8004",
+                "Lenteja 500 g",
+                "53.451"
+              ],
+              [
+                "R8005",
+                "Fríjol rojo 1 kg",
+                "41.246"
+              ],
+              [
+                "R8006",
+                "Pasta spaghetti 250 g",
+                "74.488"
+              ],
+              [
+                "R8007",
+                "Sal refinada 1 kg",
+                "22.293"
+              ],
+              [
+                "R8008",
+                "Harina de trigo 1 kg",
+                "46.396"
+              ],
+              [
+                "R8009",
+                "Avena hojuelas 400 g",
+                "6.212"
+              ],
+              [
+                "R8010",
+                "Leche entera 1 L",
+                "47.077"
+              ],
+              [
+                "R8011",
+                "Queso campesino 500 g",
+                "7.402"
+              ],
+              [
+                "R8012",
+                "Mantequilla 250 g",
+                "52.051"
+              ],
+              [
+                "R8013",
+                "Huevos AA x 30",
+                "20.632"
+              ],
+              [
+                "R8014",
+                "Chocolate de mesa 500 g",
+                "15.249"
+              ],
+              [
+                "R8015",
+                "Galletas saladas x 6",
+                "86.726"
+              ],
+              [
+                "R8016",
+                "Atún en aceite 170 g",
+                "63.209"
+              ],
+              [
+                "R8017",
+                "Salsa de tomate 400 g",
+                "8.990"
+              ],
+              [
+                "R8018",
+                "Mayonesa 200 g",
+                "12.303"
+              ],
+              [
+                "R8019",
+                "Jabón de barra x 3",
+                "4.345"
+              ],
+              [
+                "R8020",
+                "Detergente 1 kg",
+                "50.839"
+              ],
+              [
+                "R8021",
+                "Papel higiénico x 4",
+                "40.769"
+              ],
+              [
+                "R8022",
+                "Crema dental 100 ml",
+                "68.545"
+              ],
+              [
+                "R8023",
+                "Champú 400 ml",
+                "70.477"
+              ],
+              [
+                "R8024",
+                "Desodorante 150 ml",
+                "4.370"
+              ],
+              [
+                "R8025",
+                "Gaseosa 1,5 L",
+                "41.655"
+              ],
+              [
+                "R8026",
+                "Agua sin gas 600 ml",
+                "33.075"
+              ],
+              [
+                "R8027",
+                "Jugo de naranja 1 L",
+                "45.837"
+              ],
+              [
+                "R8028",
+                "Cerveza lata 330 ml",
+                "29.692"
+              ],
+              [
+                "R8029",
+                "Vino tinto 750 ml",
+                "47.470"
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "page": 2,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Referencia",
+              "Descripción",
+              "Precio unitario"
+            ],
+            "rows": [
+              [
+                "R8030",
+                "Tornillo drywall 6x1",
+                "12.017"
+              ],
+              [
+                "R8031",
+                "Martillo de uña 16 oz",
+                "78.282"
+              ],
+              [
+                "R8032",
+                "Cinta aislante 18 m",
+                "29.960"
+              ],
+              [
+                "R8033",
+                "Pintura vinilo galón",
+                "66.780"
+              ],
+              [
+                "R8034",
+                "Brocha 2 pulgadas",
+                "81.770"
+              ],
+              [
+                "R8035",
+                "Bombillo LED 9 W",
+                "46.826"
+              ],
+              [
+                "R8036",
+                "Extensión eléctrica 3 m",
+                "62.445"
+              ],
+              [
+                "R8037",
+                "Candado 40 mm",
+                "68.698"
+              ],
+              [
+                "R8038",
+                "Silicona transparente",
+                "59.231"
+              ],
+              [
+                "R8039",
+                "Lija de agua 220",
+                "28.501"
+              ],
+              [
+                "R8040",
+                "Arroz blanco 500 g",
+                "25.701"
+              ],
+              [
+                "R8041",
+                "Aceite girasol 1 L",
+                "10.168"
+              ],
+              [
+                "R8042",
+                "Azúcar morena 1 kg",
+                "28.713"
+              ],
+              [
+                "R8043",
+                "Café molido 250 g",
+                "90.788"
+              ],
+              [
+                "R8044",
+                "Lenteja 500 g",
+                "51.939"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "09-tabla-sin-encabezado",
+    "file": "09-tabla-sin-encabezado.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Columna 1",
+              "Columna 2",
+              "Columna 3"
+            ],
+            "rows": [
+              [
+                "900",
+                "Arroz blanco 500 g",
+                "10.936"
+              ],
+              [
+                "901",
+                "Café molido 250 g",
+                "43.561"
+              ],
+              [
+                "902",
+                "Pasta spaghetti 250 g",
+                "8.088"
+              ],
+              [
+                "903",
+                "Avena hojuelas 400 g",
+                "42.084"
+              ],
+              [
+                "904",
+                "Mantequilla 250 g",
+                "37.190"
+              ],
+              [
+                "905",
+                "Galletas saladas x 6",
+                "35.443"
+              ],
+              [
+                "906",
+                "Mayonesa 200 g",
+                "14.136"
+              ],
+              [
+                "907",
+                "Papel higiénico x 4",
+                "46.973"
+              ],
+              [
+                "908",
+                "Desodorante 150 ml",
+                "7.543"
+              ],
+              [
+                "909",
+                "Jugo de naranja 1 L",
+                "32.615"
+              ],
+              [
+                "910",
+                "Tornillo drywall 6x1",
+                "35.901"
+              ],
+              [
+                "911",
+                "Pintura vinilo galón",
+                "30.364"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "10-celdas-envueltas",
+    "file": "10-celdas-envueltas.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Código",
+              "Descripción",
+              "Cantidad",
+              "Valor"
+            ],
+            "rows": [
+              [
+                "A-01",
+                "Silla plástica blanca apilable",
+                "12",
+                "420.000"
+              ],
+              [
+                "A-02",
+                "Mesa plegable rectangular de 1,80 m",
+                "3",
+                "510.000"
+              ],
+              [
+                "A-03",
+                "Mantel antifluido",
+                "10",
+                "180.000"
+              ],
+              [
+                "A-04",
+                "Carpa 3x3 con paredes laterales y bolsa",
+                "1",
+                "650.000"
+              ],
+              [
+                "A-05",
+                "Vasos desechables x 50",
+                "20",
+                "96.000"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "11-insumos-restaurante",
+    "file": "11-insumos-restaurante.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Insumo",
+              "Unidad",
+              "Costo unitario",
+              "Stock mínimo"
+            ],
+            "rows": [
+              [
+                "Harina",
+                "L",
+                "16.398",
+                "25"
+              ],
+              [
+                "Queso mozzarella",
+                "L",
+                "26.023",
+                "22"
+              ],
+              [
+                "Tomate chonto",
+                "kg",
+                "16.415",
+                "25"
+              ],
+              [
+                "Cebolla cabezona",
+                "g",
+                "14.901",
+                "34"
+              ],
+              [
+                "Pechuga de pollo",
+                "g",
+                "20.606",
+                "28"
+              ],
+              [
+                "Carne molida",
+                "kg",
+                "5.855",
+                "12"
+              ],
+              [
+                "Aceite",
+                "g",
+                "11.809",
+                "24"
+              ],
+              [
+                "Papa pastusa",
+                "kg",
+                "18.412",
+                "24"
+              ],
+              [
+                "Lechuga crespa",
+                "g",
+                "25.828",
+                "33"
+              ],
+              [
+                "Pan brioche",
+                "und",
+                "10.028",
+                "25"
+              ],
+              [
+                "Tocineta",
+                "g",
+                "2.187",
+                "30"
+              ],
+              [
+                "Salsa BBQ",
+                "und",
+                "9.405",
+                "6"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "12-remision-grid-con-encabezado",
+    "file": "12-remision-grid-con-encabezado.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Ítem",
+              "Producto",
+              "Cantidad"
+            ],
+            "rows": [
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "6"
+              ],
+              [
+                "2",
+                "Aceite girasol 1 L",
+                "9"
+              ],
+              [
+                "3",
+                "Azúcar morena 1 kg",
+                "12"
+              ],
+              [
+                "4",
+                "Café molido 250 g",
+                "15"
+              ],
+              [
+                "5",
+                "Lenteja 500 g",
+                "18"
+              ],
+              [
+                "6",
+                "Fríjol rojo 1 kg",
+                "21"
+              ],
+              [
+                "7",
+                "Pasta spaghetti 250 g",
+                "24"
+              ],
+              [
+                "8",
+                "Sal refinada 1 kg",
+                "27"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "nit": "900.456.789-1",
+      "date": "05/12/2026"
+    }
+  },
+  {
+    "id": "13-factura-proveedor-lineas-irregulares",
+    "file": "13-factura-proveedor-lineas-irregulares.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "DISTRIBUIDORA ANDINA S.A.S.",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "NIT: 900.123.456-7",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Factura electrónica de venta N.º FE-10234",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Fecha de emisión: 03/12/2026",
+                "Fecha de vencimiento: 02/01/2027",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Cliente: Tienda Ejemplo",
+                "NIT: 901.555.222-1",
+                "",
+                "",
+                ""
+              ],
+              [
+                "#",
+                "Descripción",
+                "Cant.",
+                "V. unitario",
+                "V. total"
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "14",
+                "15.404",
+                "215.656"
+              ],
+              [
+                "2",
+                "Sal refinada 1 kg presentación institucional caja",
+                "2 und",
+                "2.926",
+                "5.852"
+              ],
+              [
+                "3",
+                "Chocolate de mesa 500 g",
+                "1",
+                "1.270",
+                "1.270"
+              ],
+              [
+                "4",
+                "Papel higiénico x 4",
+                "3",
+                "15.166",
+                "45.498"
+              ],
+              [
+                "5",
+                "Cerveza lata 330 ml presentación institucional caja",
+                "14 und",
+                "35.823",
+                "501.522"
+              ],
+              [
+                "6",
+                "Bombillo LED 9 W",
+                "16",
+                "31.373",
+                "501.968"
+              ],
+              [
+                "7",
+                "Azúcar morena 1 kg",
+                "7",
+                "7.655",
+                "53.585"
+              ],
+              [
+                "8",
+                "Avena hojuelas 400 g presentación institucional caja",
+                "14 und",
+                "15.610",
+                "218.540"
+              ],
+              [
+                "9",
+                "Atún en aceite 170 g",
+                "14",
+                "25.619",
+                "358.666"
+              ],
+              [
+                "Subtotal",
+                "1.000.000",
+                "",
+                "",
+                ""
+              ],
+              [
+                "IVA 19%",
+                "190.000",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Total a pagar",
+                "$ 1.190.000",
+                "",
+                "",
+                ""
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "nit": "900.123.456-7",
+      "invoice_number": "FE-10234",
+      "date": "03/12/2026",
+      "total": "$ 1.190.000"
+    }
+  },
+  {
+    "id": "14-factura-nit-con-puntos",
+    "file": "14-factura-nit-con-puntos.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Razón social: Lácteos del Valle Ltda",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "N.I.T. 805.333.444-2",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Factura No. 4567",
+                "Fecha: 2026-12-01",
+                "",
+                "",
+                ""
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "11",
+                "18.032",
+                "198.352"
+              ],
+              [
+                "2",
+                "Sal refinada 1 kg presentación institucional caja",
+                "13 und",
+                "15.153",
+                "196.989"
+              ],
+              [
+                "3",
+                "Chocolate de mesa 500 g",
+                "5",
+                "18.021",
+                "90.105"
+              ],
+              [
+                "4",
+                "Papel higiénico x 4",
+                "17",
+                "1.428",
+                "24.276"
+              ],
+              [
+                "5",
+                "Cerveza lata 330 ml presentación institucional caja",
+                "23 und",
+                "36.032",
+                "828.736"
+              ],
+              [
+                "6",
+                "Bombillo LED 9 W",
+                "9",
+                "3.502",
+                "31.518"
+              ],
+              [
+                "7",
+                "Azúcar morena 1 kg",
+                "19",
+                "1.427",
+                "27.113"
+              ],
+              [
+                "TOTAL: 845.300",
+                "",
+                "",
+                "",
+                ""
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "supplier": "Lácteos del Valle Ltda",
+      "nit": "805.333.444-2",
+      "invoice_number": "4567",
+      "date": "2026-12-01",
+      "total": "845.300"
+    }
+  },
+  {
+    "id": "15-factura-variantes-de-clave",
+    "file": "15-factura-variantes-de-clave.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Proveedor: Ferretería El Tornillo",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Nit No. 800.200.300-1",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "No. Factura: A-998",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Fecha factura 10-dic-2026",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "6",
+                "17.164",
+                "102.984"
+              ],
+              [
+                "2",
+                "Sal refinada 1 kg presentación institucional caja",
+                "10 und",
+                "18.846",
+                "188.460"
+              ],
+              [
+                "3",
+                "Chocolate de mesa 500 g",
+                "6",
+                "27.442",
+                "164.652"
+              ],
+              [
+                "4",
+                "Papel higiénico x 4",
+                "23",
+                "13.221",
+                "304.083"
+              ],
+              [
+                "5",
+                "Cerveza lata 330 ml presentación institucional caja",
+                "2 und",
+                "16.196",
+                "32.392"
+              ],
+              [
+                "6",
+                "Bombillo LED 9 W",
+                "9",
+                "13.457",
+                "121.113"
+              ],
+              [
+                "Valor total",
+                "$ 2.345.678,50",
+                "",
+                "",
+                ""
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "supplier": "Ferretería El Tornillo",
+      "nit": "800.200.300-1",
+      "invoice_number": "A-998",
+      "date": "10-dic-2026",
+      "total": "$ 2.345.678,50"
+    }
+  },
+  {
+    "id": "16-factura-dos-paginas-segunda-text-image",
+    "file": "16-factura-dos-paginas-segunda-text-image.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "mode": "text",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "COMERCIALIZADORA DEL LLANO S.A.S.",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "NIT 900.888.111-4",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Factura de venta N.º FV-5521",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Fecha: 06/12/2026",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "16",
+                "6.772",
+                "108.352"
+              ],
+              [
+                "2",
+                "Sal refinada 1 kg presentación institucional caja",
+                "19 und",
+                "16.530",
+                "314.070"
+              ],
+              [
+                "3",
+                "Chocolate de mesa 500 g",
+                "9",
+                "1.787",
+                "16.083"
+              ],
+              [
+                "4",
+                "Papel higiénico x 4",
+                "23",
+                "21.534",
+                "495.282"
+              ],
+              [
+                "5",
+                "Cerveza lata 330 ml presentación institucional caja",
+                "5 und",
+                "38.341",
+                "191.705"
+              ],
+              [
+                "6",
+                "Bombillo LED 9 W",
+                "11",
+                "1.237",
+                "13.607"
+              ],
+              [
+                "7",
+                "Azúcar morena 1 kg",
+                "7",
+                "17.710",
+                "123.970"
+              ],
+              [
+                "8",
+                "Avena hojuelas 400 g presentación institucional caja",
+                "14 und",
+                "34.848",
+                "487.872"
+              ],
+              [
+                "9",
+                "Atún en aceite 170 g",
+                "9",
+                "17.629",
+                "158.661"
+              ],
+              [
+                "10",
+                "Champú 400 ml",
+                "21",
+                "7.465",
+                "156.765"
+              ],
+              [
+                "11",
+                "Tornillo drywall 6x1 presentación institucional caja",
+                "17 und",
+                "13.739",
+                "233.563"
+              ],
+              [
+                "12",
+                "Candado 40 mm",
+                "16",
+                "31.346",
+                "501.536"
+              ],
+              [
+                "13",
+                "Lenteja 500 g",
+                "12",
+                "21.059",
+                "252.708"
+              ],
+              [
+                "14",
+                "Queso campesino 500 g presentación institucional caja",
+                "20 und",
+                "32.903",
+                "658.060"
+              ],
+              [
+                "15",
+                "Mayonesa 200 g",
+                "4",
+                "1.947",
+                "7.788"
+              ],
+              [
+                "16",
+                "Gaseosa 1,5 L",
+                "21",
+                "6.748",
+                "141.708"
+              ],
+              [
+                "17",
+                "Cinta aislante 18 m presentación institucional caja",
+                "22 und",
+                "25.740",
+                "566.280"
+              ],
+              [
+                "18",
+                "Lija de agua 220",
+                "18",
+                "20.362",
+                "366.516"
+              ],
+              [
+                "19",
+                "Pasta spaghetti 250 g",
+                "14",
+                "27.585",
+                "386.190"
+              ],
+              [
+                "20",
+                "Huevos AA x 30 presentación institucional caja",
+                "19 und",
+                "16.576",
+                "314.944"
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "page": 2,
+        "layout": "raw",
+        "mode": "text+image",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Total a pagar: $ 3.456.000"
+              ],
+              [
+                "Gracias por su compra. Firma y sello del proveedor."
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "nit": "900.888.111-4",
+      "invoice_number": "FV-5521",
+      "date": "06/12/2026",
+      "total": "$ 3.456.000"
+    },
+    "total_page": 2
+  },
+  {
+    "id": "17-factura-persona-natural",
+    "file": "17-factura-persona-natural.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Factura N° 15",
+                ""
+              ],
+              [
+                "Andrea Pérez Quintero",
+                ""
+              ],
+              [
+                "NIT 1.020.345.678-9",
+                ""
+              ],
+              [
+                "Fecha 7 de diciembre de 2026",
+                ""
+              ],
+              [
+                "Por concepto de servicios de diseño gráfico prestados durante",
+                ""
+              ],
+              [
+                "el mes de noviembre, según cotización aprobada.",
+                ""
+              ],
+              [
+                "Diseño de logotipo",
+                "300.000"
+              ],
+              [
+                "Piezas para redes sociales (10)",
+                "150.000"
+              ],
+              [
+                "Total",
+                "$ 450.000"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "nit": "1.020.345.678-9",
+      "invoice_number": "15",
+      "date": "7 de diciembre de 2026",
+      "total": "$ 450.000"
+    }
+  },
+  {
+    "id": "18-remision-irregular",
+    "file": "18-remision-irregular.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Remisión de mercancía",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "NIT: 830.222.333-5",
+                "Fecha: 04/12/2026",
+                "",
+                "",
+                ""
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "10",
+                "25.135",
+                "251.350"
+              ],
+              [
+                "2",
+                "Sal refinada 1 kg presentación institucional caja",
+                "13 und",
+                "8.957",
+                "116.441"
+              ],
+              [
+                "3",
+                "Chocolate de mesa 500 g",
+                "20",
+                "22.288",
+                "445.760"
+              ],
+              [
+                "4",
+                "Papel higiénico x 4",
+                "18",
+                "9.372",
+                "168.696"
+              ],
+              [
+                "5",
+                "Cerveza lata 330 ml presentación institucional caja",
+                "4 und",
+                "22.902",
+                "91.608"
+              ],
+              [
+                "6",
+                "Bombillo LED 9 W",
+                "10",
+                "21.329",
+                "213.290"
+              ],
+              [
+                "7",
+                "Azúcar morena 1 kg",
+                "5",
+                "19.830",
+                "99.150"
+              ],
+              [
+                "8",
+                "Avena hojuelas 400 g presentación institucional caja",
+                "16 und",
+                "4.527",
+                "72.432"
+              ],
+              [
+                "Entregado por: Conductor ruta 4",
+                "",
+                "",
+                "",
+                ""
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "nit": "830.222.333-5",
+      "date": "04/12/2026"
+    }
+  },
+  {
+    "id": "19-trampas-vencimiento-y-total-iva",
+    "file": "19-trampas-vencimiento-y-total-iva.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Aseo Integral S.A.S.",
+                "NIT: 901.010.020-3",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Fecha de vencimiento: 30/12/2026",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Fecha de emisión: 01/12/2026",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Factura N.º AI-332",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "2",
+                "14.075",
+                "28.150"
+              ],
+              [
+                "2",
+                "Sal refinada 1 kg presentación institucional caja",
+                "11 und",
+                "31.277",
+                "344.047"
+              ],
+              [
+                "3",
+                "Chocolate de mesa 500 g",
+                "24",
+                "13.900",
+                "333.600"
+              ],
+              [
+                "4",
+                "Papel higiénico x 4",
+                "16",
+                "22.251",
+                "356.016"
+              ],
+              [
+                "5",
+                "Cerveza lata 330 ml presentación institucional caja",
+                "13 und",
+                "33.890",
+                "440.570"
+              ],
+              [
+                "6",
+                "Bombillo LED 9 W",
+                "3",
+                "20.494",
+                "61.482"
+              ],
+              [
+                "Subtotal",
+                "500.000",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Total IVA",
+                "95.000",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Total",
+                "595.000",
+                "",
+                "",
+                ""
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "nit": "901.010.020-3",
+      "invoice_number": "AI-332",
+      "date": "01/12/2026",
+      "total": "595.000"
+    }
+  },
+  {
+    "id": "20-dos-nit-y-total-a-pagar",
+    "file": "20-dos-nit-y-total-a-pagar.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Bebidas del Sur S.A.",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "NIT: 890.300.400-6",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Factura electrónica N.º BS-7781",
+                "Fecha: 09/12/2026",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Adquiriente: Minimercado El Ahorro",
+                "NIT: 901.444.555-0",
+                "",
+                "",
+                ""
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "19",
+                "16.400",
+                "311.600"
+              ],
+              [
+                "2",
+                "Sal refinada 1 kg presentación institucional caja",
+                "15 und",
+                "12.484",
+                "187.260"
+              ],
+              [
+                "3",
+                "Chocolate de mesa 500 g",
+                "11",
+                "8.671",
+                "95.381"
+              ],
+              [
+                "4",
+                "Papel higiénico x 4",
+                "18",
+                "35.301",
+                "635.418"
+              ],
+              [
+                "5",
+                "Cerveza lata 330 ml presentación institucional caja",
+                "10 und",
+                "39.422",
+                "394.220"
+              ],
+              [
+                "6",
+                "Bombillo LED 9 W",
+                "6",
+                "7.604",
+                "45.624"
+              ],
+              [
+                "7",
+                "Azúcar morena 1 kg",
+                "7",
+                "23.339",
+                "163.373"
+              ],
+              [
+                "8",
+                "Avena hojuelas 400 g presentación institucional caja",
+                "6 und",
+                "9.387",
+                "56.322"
+              ],
+              [
+                "Total",
+                "1.100.000",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Retención en la fuente",
+                "27.500",
+                "",
+                "",
+                ""
+              ],
+              [
+                "Total a pagar",
+                "$ 1.072.500",
+                "",
+                "",
+                ""
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "nit": "890.300.400-6",
+      "invoice_number": "BS-7781",
+      "date": "09/12/2026",
+      "total": "$ 1.072.500"
+    }
+  },
+  {
+    "id": "21-tirilla-pos",
+    "file": "21-tirilla-pos.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "PANADERÍA LA ESPIGA",
+                ""
+              ],
+              [
+                "NIT 900.777.888-0",
+                ""
+              ],
+              [
+                "Fecha: 12/12/2026 10:31",
+                ""
+              ],
+              [
+                "Factura POS N.º P-88812",
+                ""
+              ],
+              [
+                "Pan blandito x2",
+                "5.000"
+              ],
+              [
+                "Café con leche",
+                "3.500"
+              ],
+              [
+                "Almojábana x3 rellena de queso",
+                "6.500"
+              ],
+              [
+                "TOTAL",
+                "15.000"
+              ],
+              [
+                "Gracias por su visita",
+                ""
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "nit": "900.777.888-0",
+      "invoice_number": "P-88812",
+      "date": "12/12/2026",
+      "total": "15.000"
+    }
+  },
+  {
+    "id": "22-factura-con-tabla-limpia",
+    "file": "22-factura-con-tabla-limpia.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Código",
+              "Descripción",
+              "Cant.",
+              "V. unitario",
+              "V. total"
+            ],
+            "rows": [
+              [
+                "C-400",
+                "Detergente 1 kg",
+                "8",
+                "5.734",
+                "45.872"
+              ],
+              [
+                "C-401",
+                "Papel higiénico x 4",
+                "3",
+                "5.106",
+                "15.318"
+              ],
+              [
+                "C-402",
+                "Crema dental 100 ml",
+                "5",
+                "18.942",
+                "94.710"
+              ],
+              [
+                "C-403",
+                "Champú 400 ml",
+                "6",
+                "14.464",
+                "86.784"
+              ],
+              [
+                "C-404",
+                "Desodorante 150 ml",
+                "9",
+                "1.330",
+                "11.970"
+              ],
+              [
+                "C-405",
+                "Gaseosa 1,5 L",
+                "2",
+                "3.687",
+                "7.374"
+              ],
+              [
+                "C-406",
+                "Agua sin gas 600 ml",
+                "3",
+                "10.956",
+                "32.868"
+              ],
+              [
+                "C-407",
+                "Jugo de naranja 1 L",
+                "2",
+                "12.041",
+                "24.082"
+              ],
+              [
+                "C-408",
+                "Cerveza lata 330 ml",
+                "3",
+                "12.243",
+                "36.729"
+              ],
+              [
+                "C-409",
+                "Vino tinto 750 ml",
+                "10",
+                "14.313",
+                "143.130"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "supplier": "Aseo Total SAS",
+      "nit": "901.234.567-8",
+      "invoice_number": "AT-2045",
+      "date": "11/12/2026",
+      "total": "$ 498.837"
+    }
+  },
+  {
+    "id": "23-orden-compra-exportada",
+    "file": "23-orden-compra-exportada.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Item",
+              "Producto",
+              "Cantidad",
+              "Costo",
+              "Subtotal"
+            ],
+            "rows": [
+              [
+                "1",
+                "Tornillo drywall 6x1",
+                "5",
+                "1.524",
+                "7.620"
+              ],
+              [
+                "2",
+                "Martillo de uña 16 oz",
+                "32",
+                "5.082",
+                "162.624"
+              ],
+              [
+                "3",
+                "Cinta aislante 18 m",
+                "17",
+                "3.714",
+                "63.138"
+              ],
+              [
+                "4",
+                "Pintura vinilo galón",
+                "26",
+                "14.801",
+                "384.826"
+              ],
+              [
+                "5",
+                "Brocha 2 pulgadas",
+                "42",
+                "634",
+                "26.628"
+              ],
+              [
+                "6",
+                "Bombillo LED 9 W",
+                "36",
+                "3.630",
+                "130.680"
+              ],
+              [
+                "7",
+                "Extensión eléctrica 3 m",
+                "5",
+                "15.281",
+                "76.405"
+              ],
+              [
+                "8",
+                "Candado 40 mm",
+                "42",
+                "7.583",
+                "318.486"
+              ],
+              [
+                "9",
+                "Silicona transparente",
+                "38",
+                "1.329",
+                "50.502"
+              ],
+              [
+                "10",
+                "Lija de agua 220",
+                "23",
+                "10.328",
+                "237.544"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "24-movimientos-irregulares",
+    "file": "24-movimientos-irregulares.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Movimientos de la cuenta corriente",
+                "",
+                "",
+                ""
+              ],
+              [
+                "2026-12-01",
+                "Transferencia a terceros por pago de nómina quincenal",
+                "176.010",
+                ""
+              ],
+              [
+                "2026-12-02",
+                "Abono",
+                "Ref 100001",
+                "491.924"
+              ],
+              [
+                "2026-12-03",
+                "Retiro",
+                "Ref 100002",
+                "53.864"
+              ],
+              [
+                "2026-12-04",
+                "Abono",
+                "Ref 100003",
+                "68.469"
+              ],
+              [
+                "2026-12-05",
+                "Transferencia a terceros por pago de nómina quincenal",
+                "239.724",
+                ""
+              ],
+              [
+                "2026-12-06",
+                "Pago PSE",
+                "Ref 100005",
+                "448.739"
+              ],
+              [
+                "2026-12-07",
+                "Abono",
+                "Ref 100006",
+                "331.945"
+              ],
+              [
+                "2026-12-08",
+                "Abono",
+                "Ref 100007",
+                "55.126"
+              ],
+              [
+                "2026-12-09",
+                "Transferencia a terceros por pago de nómina quincenal",
+                "345.661",
+                ""
+              ],
+              [
+                "2026-12-10",
+                "Pago PSE",
+                "Ref 100009",
+                "189.735"
+              ],
+              [
+                "2026-12-11",
+                "Retiro",
+                "Ref 100010",
+                "467.473"
+              ],
+              [
+                "2026-12-12",
+                "Pago PSE",
+                "Ref 100011",
+                "170.110"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "25-carta-texto-corrido",
+    "file": "25-carta-texto-corrido.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Bogotá, 2 de diciembre de 2026"
+              ],
+              [
+                "Señores"
+              ],
+              [
+                "Tienda Ejemplo"
+              ],
+              [
+                "Ciudad"
+              ],
+              [
+                "Asunto: actualización de condiciones comerciales"
+              ],
+              [
+                "Cordial saludo. Por medio de la presente les informamos que a partir del"
+              ],
+              [
+                "próximo mes las entregas se realizarán los martes y viernes en horario de"
+              ],
+              [
+                "la mañana. Agradecemos confirmar la recepción de este comunicado."
+              ],
+              [
+                "Atentamente,"
+              ],
+              [
+                "Departamento comercial"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "26-condiciones-dos-paginas",
+    "file": "26-condiciones-dos-paginas.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Cláusula 1. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 2. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 3. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 4. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 5. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 6. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 7. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 8. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 9. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 10. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 11. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 12. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 13. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 14. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 15. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 16. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 17. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 18. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 19. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Cláusula 20. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "page": 2,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "Parágrafo 1. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Parágrafo 2. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Parágrafo 3. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Parágrafo 4. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Parágrafo 5. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Parágrafo 6. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Parágrafo 7. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ],
+              [
+                "Parágrafo 8. El proveedor se obliga a entregar la mercancía en buen estado y en el plazo pactado."
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "27-mixto-tabla-y-escaneo",
+    "file": "27-mixto-tabla-y-escaneo.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Código",
+              "Producto",
+              "Precio"
+            ],
+            "rows": [
+              [
+                "2700",
+                "Arroz blanco 500 g",
+                "4.629"
+              ],
+              [
+                "2701",
+                "Aceite girasol 1 L",
+                "1.237"
+              ],
+              [
+                "2702",
+                "Azúcar morena 1 kg",
+                "1.191"
+              ],
+              [
+                "2703",
+                "Café molido 250 g",
+                "2.522"
+              ],
+              [
+                "2704",
+                "Lenteja 500 g",
+                "8.480"
+              ],
+              [
+                "2705",
+                "Fríjol rojo 1 kg",
+                "3.164"
+              ],
+              [
+                "2706",
+                "Pasta spaghetti 250 g",
+                "3.435"
+              ],
+              [
+                "2707",
+                "Sal refinada 1 kg",
+                "1.827"
+              ],
+              [
+                "2708",
+                "Harina de trigo 1 kg",
+                "5.256"
+              ],
+              [
+                "2709",
+                "Avena hojuelas 400 g",
+                "5.670"
+              ]
+            ]
+          }
+        ]
+      },
+      {
+        "page": 2,
+        "layout": null,
+        "mode": "image",
+        "tables": []
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "28-dos-tablas-en-una-pagina",
+    "file": "28-dos-tablas-en-una-pagina.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Producto",
+              "Precio"
+            ],
+            "rows": [
+              [
+                "Arroz blanco 500 g",
+                "4.857"
+              ],
+              [
+                "Aceite girasol 1 L",
+                "7.357"
+              ],
+              [
+                "Azúcar morena 1 kg",
+                "7.637"
+              ],
+              [
+                "Café molido 250 g",
+                "7.725"
+              ],
+              [
+                "Lenteja 500 g",
+                "3.477"
+              ],
+              [
+                "Fríjol rojo 1 kg",
+                "3.555"
+              ]
+            ]
+          },
+          {
+            "headers": [
+              "Sede",
+              "Dirección",
+              "Teléfono"
+            ],
+            "rows": [
+              [
+                "Centro",
+                "Calle 10 # 5-20",
+                "340 9645365"
+              ],
+              [
+                "Norte",
+                "Carrera 15 # 120-08",
+                "349 8387357"
+              ],
+              [
+                "Sur",
+                "Avenida 1 de Mayo # 30-45",
+                "380 3258378"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "29-columnas-estrechas",
+    "file": "29-columnas-estrechas.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "grid",
+        "tables": [
+          {
+            "headers": [
+              "Cód",
+              "Und",
+              "Cant",
+              "Valor"
+            ],
+            "rows": [
+              [
+                "K10",
+                "kg",
+                "15",
+                "2.920"
+              ],
+              [
+                "K11",
+                "kg",
+                "39",
+                "3.214"
+              ],
+              [
+                "K12",
+                "lb",
+                "32",
+                "2.325"
+              ],
+              [
+                "K13",
+                "kg",
+                "65",
+                "145"
+              ],
+              [
+                "K14",
+                "lb",
+                "74",
+                "8.782"
+              ],
+              [
+                "K15",
+                "lb",
+                "69",
+                "599"
+              ],
+              [
+                "K16",
+                "und",
+                "84",
+                "6.889"
+              ],
+              [
+                "K17",
+                "kg",
+                "57",
+                "993"
+              ],
+              [
+                "K18",
+                "kg",
+                "9",
+                "750"
+              ],
+              [
+                "K19",
+                "lb",
+                "26",
+                "3.225"
+              ],
+              [
+                "K20",
+                "kg",
+                "32",
+                "5.726"
+              ],
+              [
+                "K21",
+                "kg",
+                "88",
+                "6.791"
+              ],
+              [
+                "K22",
+                "lb",
+                "33",
+                "7.567"
+              ],
+              [
+                "K23",
+                "lb",
+                "81",
+                "839"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {}
+  },
+  {
+    "id": "30-variantes-en-mayusculas",
+    "file": "30-variantes-en-mayusculas.pdf",
+    "pages": [
+      {
+        "page": 1,
+        "layout": "raw",
+        "tables": [
+          {
+            "headers": null,
+            "rows": [
+              [
+                "FACTURA ELECTRÓNICA DE VENTA",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "RAZÓN SOCIAL: GRANOS ANDINOS S.A.S.",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "N.I.T. 830.111.222-3",
+                "",
+                "",
+                "",
+                ""
+              ],
+              [
+                "FACTURA DE VENTA N.º FV-2231",
+                "FECHA DE EMISIÓN 2026/12/02",
+                "",
+                "",
+                ""
+              ],
+              [
+                "1",
+                "Arroz blanco 500 g",
+                "21",
+                "35.859",
+                "753.039"
+              ],
+              [
+                "2",
+                "Sal refinada 1 kg presentación institucional caja",
+                "11 und",
+                "8.269",
+                "90.959"
+              ],
+              [
+                "3",
+                "Chocolate de mesa 500 g",
+                "4",
+                "18.368",
+                "73.472"
+              ],
+              [
+                "4",
+                "Papel higiénico x 4",
+                "21",
+                "18.710",
+                "392.910"
+              ],
+              [
+                "5",
+                "Cerveza lata 330 ml presentación institucional caja",
+                "23 und",
+                "15.772",
+                "362.756"
+              ],
+              [
+                "6",
+                "Bombillo LED 9 W",
+                "20",
+                "18.306",
+                "366.120"
+              ],
+              [
+                "7",
+                "Azúcar morena 1 kg",
+                "21",
+                "30.269",
+                "635.649"
+              ],
+              [
+                "TOTAL A PAGAR",
+                "$ 980.400",
+                "",
+                "",
+                ""
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "header": {
+      "supplier": "GRANOS ANDINOS S.A.S.",
+      "nit": "830.111.222-3",
+      "invoice_number": "FV-2231",
+      "date": "2026/12/02",
+      "total": "$ 980.400"
+    }
+  }
+]
