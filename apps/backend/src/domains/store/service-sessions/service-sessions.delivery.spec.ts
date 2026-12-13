@@ -204,6 +204,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       const tx: any = {
         $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
         service_sessions: { findFirst: jest.fn().mockResolvedValue({ settled_at: null }) },
+        payments: { findMany: jest.fn().mockResolvedValue([]) },
         order_items: {
           findFirst: jest.fn().mockResolvedValue({ id: 7, product_name: 'Hamburguesa', product_id: 5, quantity: 1, products: null, product_variants: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [], ...item }),
           delete: jest.fn(),
@@ -216,13 +217,13 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
 
     it('rechaza quitar un ítem entregado', async () => {
       const tx = buildTx({ delivered_at: new Date() });
-      await expect(service.removeItem(30, 7)).rejects.toMatchObject({ message: 'Hamburguesa ya se entregó al cliente; no se puede quitar de la cuenta.' });
+      await expect(service.removeItem(30, 7)).rejects.toMatchObject({ message: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden' });
       expect(tx.order_items.delete).not.toHaveBeenCalled();
     });
 
     it('rechaza quitar un ítem ya enviado a cocina', async () => {
       const tx = buildTx({ kitchen_ticket_items: [{ id: 3 }] });
-      await expect(service.removeItem(30, 7)).rejects.toMatchObject({ message: 'Hamburguesa ya se envió a cocina; no se puede quitar de la cuenta.' });
+      await expect(service.removeItem(30, 7)).rejects.toMatchObject({ message: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden' });
       expect(tx.order_items.delete).not.toHaveBeenCalled();
     });
 
@@ -396,6 +397,7 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       const tx: any = {
         $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: 'draft' }]),
         service_sessions: { findFirst: jest.fn().mockResolvedValue({ settled_at: null }) },
+        payments: { findMany: jest.fn().mockResolvedValue([]) },
         order_items: {
           findFirst: jest.fn().mockResolvedValue({ id: 7, product_name: 'Torta', product_id: 5, quantity: 1, products: null, product_variants: null, delivered_at: null, cancelled_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [], ...item }),
           delete: jest.fn(),

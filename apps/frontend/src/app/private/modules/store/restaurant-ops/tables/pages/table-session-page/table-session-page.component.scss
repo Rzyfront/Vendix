@@ -528,6 +528,18 @@
 }
 
 /* ── Item list ─────────────────────────────────────────────────────────── */
+/* QUI-1210: one-line notice for a charged account (lines are refunded from the order detail). */
+.charged-line-notice {
+  margin: 0 0 0.5rem;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 0.5rem);
+}
+
 .item-list {
   display: flex;
   flex-direction: column;

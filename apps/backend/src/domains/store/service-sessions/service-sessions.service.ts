@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { entity_type_enum, order_items, Prisma } from '@prisma/client';
+import { entity_type_enum, order_items, payments_state_enum, Prisma } from '@prisma/client';
 import { filter } from 'rxjs';
 import { resolveStationUsageRules, stationNeedsProvider } from '../service-stations/station-usage-rules.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
@@ -71,6 +71,8 @@ import { buildEntityQueries, EntityContext, resolveEntityId } from '../data-coll
 import { ReissueServiceSessionLinkDto } from './dto/reissue-service-session-link.dto';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { ACTIVE_SERVICE_SESSION_STATUSES } from './utils/session-status.util';
+import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
+import { LINE_CHARGED_TEXT } from '../tables/utils/table-line-remove-block.util';
 import { isServedLine, PRODUCED_VOID_REASON, removeBlockedReason, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './utils/served-line.util';
 import { PRODUCTION_SALE_CANCELLED_EVENT, requestProductionSaleSync } from '../production/production-sale-sync';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
@@ -159,6 +161,8 @@ const CHARGE_PAYMENT_SELECT = {
   paid_at: true,
   created_at: true,
   gateway_response: true,
+  // QUI-1210: a deposit advance does not make the account «charged» (internal, not projected).
+  transaction_id: true,
   store_payment_method: { select: { display_name: true, system_payment_method: { select: { display_name: true, type: true } } } },
   // QUI-1195: a transfer (deposit or payment) shows the account it went to.
   bank_account: { select: { name: true, bank_name: true, account_number: true } },
@@ -2505,13 +2509,22 @@ export class ServiceSessionsService {
       order?.order_items.find(
         (line) => line.item_type === 'service' && !line.service_line_kind && !line.cancelled_at && session.product_id != null && line.product_id === session.product_id,
       )?.id ?? null;
+    // QUI-1210: a charged account (settled, left draft or holds a settled payment) is only refunded from the order
+    // detail. A deposit advance is not a charge of the lines: it keeps the account editable, as before.
+    const accountCharged =
+      !!session.settled_at ||
+      (!!order &&
+        (order.state !== 'draft' ||
+          (order.payments ?? []).some(
+            (payment) => SETTLED_PAYMENT_STATES.has(payment.state) && !isDepositAdvancePayment(payment.transaction_id),
+          )));
     const normalizedOrder = order
       ? (({ users, payments, ...orderData }) => ({
           ...orderData,
           order_items: orderData.order_items.map((line) => {
             const produced = line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id));
             // The trash shows the API's own reason (same function `removeItem` throws).
-            return { ...line, produced, remove_blocked_reason: removeBlockedReason(line, produced), is_main_service: line.id === mainServiceLineId };
+            return { ...line, produced, remove_blocked_reason: removeBlockedReason(line, produced, accountCharged), is_main_service: line.id === mainServiceLineId };
           }),
           payments: payments?.map((payment) => ({
             id: payment.id,
@@ -3075,18 +3088,24 @@ export class ServiceSessionsService {
     if (!ITEM_SESSION_STATUSES.includes(session.status)) {
       throw new VendixHttpException(ErrorCodes.STATION_006, 'La atención no está activa.');
     }
-    if (session.settled_at) throw this.settledDepositError();
+    // QUI-1210: removing from a charged account says where to go (refund), keeping the error codes.
+    if (session.settled_at) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_009, LINE_CHARGED_TEXT);
     const now = new Date();
 
     const result = await this.prisma.$transaction(async (tx) => {
       // Con la orden bloqueada: si ya se cobró (dejó de ser borrador) la cuenta no se edita.
       const order = await lockOrderLifecycle(tx, session.order_id!, storeId);
       if (order.state !== 'draft') {
-        throw new VendixHttpException(ErrorCodes.STATION_006, 'La cuenta ya fue cobrada; no se pueden quitar ítems.');
+        throw new VendixHttpException(ErrorCodes.STATION_006, LINE_CHARGED_TEXT);
       }
       // Settle takes the same lock: re-read so a settlement committed after the first read freezes the lines.
       const live = await tx.service_sessions.findFirst({ where: { id: session.id, store_id: storeId }, select: { settled_at: true } });
-      if (live?.settled_at) throw this.settledDepositError();
+      if (live?.settled_at) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_009, LINE_CHARGED_TEXT);
+      const settledPayments = await tx.payments.findMany({ where: { order_id: session.order_id!, state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] } }, select: { transaction_id: true } });
+      // A deposit advance is not a charge of the lines (see `findOne`).
+      if (settledPayments.some((payment) => !isDepositAdvancePayment(payment.transaction_id))) {
+        throw new VendixHttpException(ErrorCodes.STATION_006, LINE_CHARGED_TEXT);
+      }
       // Se lee bajo el lock: dos borrados simultáneos dan "no encontrado", no un P2025.
       const item = await tx.order_items.findFirst({
         where: { id: itemId, order_id: session.order_id! },
@@ -3115,7 +3134,7 @@ export class ServiceSessionsService {
               select: { id: true },
             }))
           : false;
-      const blocked = removeBlockedReason(item, produced);
+      const blocked = removeBlockedReason(item, produced, false);
       if (blocked) throw new VendixHttpException(ErrorCodes.STATION_006, blocked);
       const tracked = item.products?.product_type === 'physical'
         && (item.product_variants?.track_inventory_override ?? item.products?.track_inventory);

@@ -639,6 +639,227 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     });
   });
 
+  describe('QUI-1210 S4 — reembolso de una orden todavía no entregada', () => {
+    const cash = { state: 'enabled', system_payment_method: { type: 'cash', is_active: true } };
+    let orderFlowMock: { getOrder: jest.Mock; cancelRefundedUndeliveredLinesInTx: jest.Mock };
+    let afterCommit: jest.Mock;
+    let resolveSpy: jest.SpyInstance;
+
+    const arrange = (opts: {
+      state?: string;
+      paid?: number;
+      line?: Record<string, unknown>;
+      refundQty?: number;
+      action?: string;
+    }) => {
+      afterCommit = jest.fn().mockResolvedValue(undefined);
+      orderFlowMock = {
+        getOrder: jest.fn().mockResolvedValue({ id: 8101, store_id: 10, payments: [] }),
+        cancelRefundedUndeliveredLinesInTx: jest.fn().mockResolvedValue(afterCommit),
+      };
+      resolveSpy = jest
+        .spyOn(service as any, 'resolveOrderFlowService')
+        .mockResolvedValue(orderFlowMock);
+      (mockPrisma as any).invoices = { findFirst: jest.fn().mockResolvedValue(null) };
+      mockPrisma.orders.findFirst.mockResolvedValue({
+        id: 8101,
+        store_id: 10,
+        state: opts.state ?? 'processing',
+        grand_total: 1000,
+        payments: [
+          { id: 12, state: 'succeeded', amount: opts.paid ?? 1000, withheld_amount: 0, store_payment_method: cash },
+        ],
+        refunds: [],
+        stores: { id: 10, organization_id: 1 },
+        order_items: [
+          {
+            id: 1,
+            quantity: 1,
+            delivered_at: null,
+            inventory_consumed_at_fire: false,
+            skip_kds: true,
+            fulfillment_destination: 'stock',
+            products: { id: 77, product_type: 'physical', track_inventory: true },
+            product_variants: null,
+            ...opts.line,
+          },
+        ],
+      });
+      mockCalculationService.calculate.mockResolvedValue({
+        items: [
+          {
+            order_item_id: 1, product_name: 'Gaseosa', quantity: opts.refundQty ?? 1,
+            inventory_action: opts.action ?? 'restock', location_id: 5, refund_amount: 1000,
+            tax_amount: 0, discount_amount: 0, unit_price: 1000, gross_amount: 1000, net_amount: 1000,
+          },
+        ],
+        subtotal_refund: 1000, tax_refund: 0, shipping_refund: 0, total_refund: 1000,
+        is_full_refund: true, already_refunded: 0, max_refundable: 1000,
+      });
+      mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: 5, organization_id: 1 });
+      mockPrisma.refunds.create.mockResolvedValue({ id: 3003, state: 'processing' });
+      mockPrisma.refunds.update.mockResolvedValue({ id: 3003, state: 'completed', payment_id: 12, refund_items: [] });
+      mockPrisma.order_items.findMany.mockResolvedValue([]);
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
+      mockPrisma.refund_items.create.mockResolvedValue({ id: 1 });
+      mockPrisma.payments.update.mockResolvedValue({});
+      mockPrisma.orders.update.mockResolvedValue({});
+    };
+
+    const refund = (qty = 1, action = 'restock') =>
+      service.createRefund(8101, {
+        items: [{ order_item_id: 1, quantity: qty, inventory_action: action }],
+        include_shipping: false, refund_method: 'cash', reason: 'cliente no lo quiso',
+      } as any);
+
+    it('orden pagada y no entregada: reembolsa y saca la línea no entregada de la orden en la misma tx', async () => {
+      arrange({});
+      await refund();
+      expect(mockPrisma.refunds.create).toHaveBeenCalled();
+      expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
+        mockPrisma,
+        expect.objectContaining({ id: 8101 }),
+        [{ orderItemId: 1, refundAmount: 1000 }],
+        'cliente no lo quiso',
+      );
+      // The cancel core owns the line's stock: no refund restock (no phantom units).
+      expect(mockStockLevelManager.updateStock).not.toHaveBeenCalled();
+      expect(afterCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it('plato ya enviado a cocina: dar de baja se traduce en desechar los insumos', async () => {
+      arrange({
+        line: {
+          skip_kds: false,
+          inventory_consumed_at_fire: true,
+          products: { id: 78, product_type: 'prepared', track_inventory: false },
+        },
+        action: 'write_off',
+      });
+      await refund(1, 'write_off');
+      expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
+        mockPrisma,
+        expect.anything(),
+        [{ orderItemId: 1, refundAmount: 1000, cancellationType: 'after_fire_waste' }],
+        'cliente no lo quiso',
+      );
+    });
+
+    it('línea ya descontada del stock sin entregar (inventory_committed): el reembolso repone y la línea sale de la orden', async () => {
+      arrange({ line: { inventory_committed: true } });
+      await refund();
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledWith(
+        expect.objectContaining({ product_id: 77, quantity_change: 1, movement_type: 'return' }),
+        expect.anything(),
+      );
+      expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
+        mockPrisma, expect.anything(), [{ orderItemId: 1, refundAmount: 1000 }], 'cliente no lo quiso',
+      );
+    });
+
+    it('dar de baja una línea retail solo reservada registra la baja (no se ignora la elección)', async () => {
+      arrange({ action: 'write_off' });
+      await refund(1, 'write_off');
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledWith(
+        expect.objectContaining({ product_id: 77, quantity_change: -1, movement_type: 'damage' }),
+        expect.anything(),
+      );
+    });
+
+    it('por la pasarela (reversa diferida) se rechaza antes de escribir: la línea no queda cancelada sin dinero', async () => {
+      arrange({});
+      mockPrisma.orders.findFirst.mockResolvedValue({
+        ...(await mockPrisma.orders.findFirst()),
+        payments: [
+          {
+            id: 12, state: 'succeeded', amount: 1000, withheld_amount: 0,
+            store_payment_method: { state: 'enabled', system_payment_method: { type: 'wompi', is_active: true } },
+          },
+        ],
+      });
+      await expect(
+        service.createRefund(8101, {
+          items: [{ order_item_id: 1, quantity: 1, inventory_action: 'restock' }],
+          include_shipping: false, refund_method: 'original_payment', reason: 'cliente no lo quiso',
+        } as any),
+      ).rejects.toMatchObject({ errorCode: 'REFUND_PRE_DELIVERY_GATEWAY_001' });
+      expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+    });
+
+    it('«sin devolución» en una línea retail ya descontada y no entregada vuelve al stock (nunca se pierde)', async () => {
+      arrange({ line: { inventory_committed: true }, action: 'no_return' });
+      await refund(1, 'no_return');
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledWith(
+        expect.objectContaining({ product_id: 77, quantity_change: 1, movement_type: 'return' }),
+        expect.anything(),
+      );
+      expect(mockPrisma.refund_items.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ inventory_action: 'restock' }),
+        }),
+      );
+    });
+
+    it('orden con cuentas independientes: no saca líneas de la orden (SPLIT_ACCOUNT_LOCKED)', async () => {
+      arrange({});
+      mockPrisma.orders.findFirst.mockResolvedValue({
+        ...(await mockPrisma.orders.findFirst()),
+        active_financial_split_id: 7,
+      });
+      await expect(refund()).rejects.toMatchObject({ errorCode: 'SPLIT_ACCOUNT_LOCKED' });
+      expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).not.toHaveBeenCalled();
+    });
+
+    it('orden facturada: no edita sus líneas (ORD_INVOICED_LOCKED_001)', async () => {
+      arrange({});
+      (mockPrisma as any).invoices = {
+        findFirst: jest.fn().mockResolvedValue({ id: 5, status: 'accepted' }),
+      };
+      await expect(refund()).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
+      expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+    });
+
+    it('con un abono (orden no pagada por completo) se rechaza y no escribe nada', async () => {
+      arrange({ paid: 300 });
+      await expect(refund()).rejects.toMatchObject({
+        errorCode: 'REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001',
+      });
+      expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+    });
+
+    it('una línea no entregada se reembolsa completa', async () => {
+      arrange({ line: { quantity: 2 }, refundQty: 1 });
+      await expect(refund(1)).rejects.toMatchObject({
+        errorCode: 'REFUND_PRE_DELIVERY_PARTIAL_LINE_001',
+      });
+      expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+    });
+
+    it('una línea ya entregada de una orden en curso sigue el reembolso de siempre', async () => {
+      arrange({ line: { delivered_at: new Date() } });
+      await refund();
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledWith(
+        expect.objectContaining({ product_id: 77, quantity_change: 1, movement_type: 'return' }),
+        expect.anything(),
+      );
+    });
+
+    it('una orden finalizada se reembolsa como hoy (sin cancelar líneas)', async () => {
+      arrange({ state: 'finished' });
+      await refund();
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledTimes(1);
+    });
+
+    it('el preview aplica la misma regla de pago completo', async () => {
+      arrange({ paid: 300 });
+      await expect(
+        service.previewRefund(8101, { items: [], include_shipping: false } as any),
+      ).rejects.toMatchObject({ errorCode: 'REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001' });
+    });
+  });
+
   describe('QUI-432 — combo that deducted its components', () => {
     const comboOrder = {
       id: 1,
