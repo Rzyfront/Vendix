@@ -1,9 +1,6 @@
 import { SubscriptionAccessService } from '../../subscriptions/services/subscription-access.service';
 import type { AccessCheckResult } from '../../subscriptions/types/access.types';
-import {
-  IMPORT_FORMATS_AI_PLANS_ONLY,
-  IMPORT_FORMATS_ALL_PLANS,
-} from '../contracts/import-decisions';
+import { IMPORT_FORMATS_ALL_PLANS } from '../contracts/import-decisions';
 import { ImportPlanCapabilitiesService } from './import-plan-capabilities.service';
 
 function access(result: Partial<AccessCheckResult> | Error) {
@@ -46,23 +43,24 @@ describe('ImportPlanCapabilitiesService (Q3 = B)', () => {
         text: true,
         pdf: true,
         image: true,
-        xml: false,
-        zip: false,
-        bank: false,
+        xml: true,
+        zip: true,
+        bank: true,
       },
       ai_classification: true,
       llm_extraction: true,
     });
   });
 
-  it('plan sin IA: solo hojas, CSV, JSON y texto, sin clasificador ni LLM, con el código del CTA', async () => {
+  it('plan sin IA: todos los formatos (D3), sin clasificador ni LLM, con el código del CTA', async () => {
     const { service } = access({ reason: 'SUBSCRIPTION_005' });
     const caps = await service.forStore(5);
 
     for (const format of IMPORT_FORMATS_ALL_PLANS)
       expect(caps.formats[format as 'sheet']).toBe(true);
-    for (const format of IMPORT_FORMATS_AI_PLANS_ONLY)
-      expect(caps.formats[format as 'pdf']).toBe(false);
+    // D3: PDF e imágenes también en planes sin IA (un solo nivel de formatos).
+    expect(caps.formats.pdf).toBe(true);
+    expect(caps.formats.image).toBe(true);
     expect(caps).toMatchObject({
       ai_included: false,
       ai_reason: 'SUBSCRIPTION_005',

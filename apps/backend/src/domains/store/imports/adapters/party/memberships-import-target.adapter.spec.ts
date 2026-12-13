@@ -2,9 +2,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
 import type {
-  ImportRunItem,
   ImportStagingRow,
 } from '../../contracts/imports-contract';
+import type {
+  ImportRunItemF0 as ImportRunItem,
+} from '../../contracts/imports-f0-legacy.types';
 import {
   MEMBERSHIP_IMPORT_REVERT_REASON,
   MembershipsImportTargetAdapter,

@@ -12,10 +12,7 @@ import {
 } from '../../../../../prisma/seeds/import-ai.application';
 import { BATCH_CLASSIFIER_DEFAULTS } from '../../../../ai-engine/classifier/classifier-client.service';
 import { isSystemAppKey } from '../../../../ai-engine/system-app-keys';
-import {
-  CLASSIFIER_DEFAULTS,
-  IMPORT_CLASSIFIER_DAILY_CALLS_PER_STORE_DEFAULT,
-} from '../contracts/import-decisions';
+import { CLASSIFIER_DEFAULTS } from '../contracts/import-decisions';
 import {
   IMPORT_CLASSIFIER_APP_KEY,
   IMPORT_CLASSIFIER_GLOBAL_ALERT_RATIO_DEFAULT,
@@ -95,9 +92,8 @@ describe('aplicaciones de IA del importador (semilla)', () => {
     expect(meta.total_timeout_ms).toBe(
       BATCH_CLASSIFIER_DEFAULTS.defaultTotalTimeoutMs,
     );
-    expect(meta[IMPORT_CLASSIFIER_QUOTA_METADATA.dailyPerStore]).toBe(
-      IMPORT_CLASSIFIER_DAILY_CALLS_PER_STORE_DEFAULT,
-    );
+    // D1/D3: sin tope diario por tienda.
+    expect(meta).not.toHaveProperty('daily_calls_per_store');
     expect(meta[IMPORT_CLASSIFIER_QUOTA_METADATA.monthlyGlobal]).toBe(
       IMPORT_CLASSIFIER_GLOBAL_MONTHLY_CALLS_DEFAULT,
     );

@@ -9,10 +9,12 @@ import type { ImportValidateScope } from '../../contracts/import-target-handler.
 import type {
   ImportRowIssue,
   ImportRowValidation,
-  ImportRunItem,
   ImportStagingRow,
-  RevertOutcome,
 } from '../../contracts/imports-contract';
+import type {
+  ImportRunItemF0 as ImportRunItem,
+  RevertOutcomeF0 as RevertOutcome,
+} from '../../contracts/imports-f0-legacy.types';
 import {
   BulkImportTargetAdapter,
   type BulkImportTargetAdapterConfig,

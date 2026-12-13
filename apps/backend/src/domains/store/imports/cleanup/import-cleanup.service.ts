@@ -6,8 +6,7 @@ import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_LIMITS,
-  ORIGINAL_FILE_RETENTION_DAYS,
-  UNDO_WINDOW_ANCHOR,
+  IMPORT_ORIGINAL_MAX_AGE_HOURS,
   undoWindowCutoff,
 } from '../contracts/import-decisions';
 import { IMPORTS_S3_PREFIX } from '../contracts/imports-contract';
@@ -29,6 +28,14 @@ import {
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * The contract anchors the undo window on `completed_at` (D15,
+ * `UNDO_WINDOW_ANCHOR`), a column the u1-01 migration adds. Until then this
+ * job keeps counting from `updated_at`; u2-11 switches it to the contract
+ * anchor.
+ */
+const CLEANUP_UNDO_ANCHOR = 'updated_at' as const;
 
 export interface ImportCleanupSummary {
   /** Unconfirmed runs moved to `expired`. */
@@ -62,7 +69,7 @@ export interface LegacyTempPrefixResult {
  *
  * - Unconfirmed runs past 24 h become `expired`; staging goes 24 h after an
  *   unconfirmed or cancelled run starts and 7 days after a load finishes.
- * - The original file goes from S3 at 30 days (Q5); the `import_sources` row
+ * - The original file goes from S3 at 72 h at most (D5); the `import_sources` row
  *   keeps `sha256`, name, size and type, and gets `deleted_at`.
  * - At the end of the undo window (Q2, 7 days) `before` and `receipt` become
  *   null; the item row stays as the audit trail.
@@ -175,7 +182,7 @@ export class ImportCleanupService {
           },
           {
             status: { in: [...IMPORT_CLEANUP_FINISHED_STATUSES] },
-            [UNDO_WINDOW_ANCHOR]: { lte: finishedCutoff },
+            [CLEANUP_UNDO_ANCHOR]: { lte: finishedCutoff },
           },
         ],
       },
@@ -214,7 +221,7 @@ export class ImportCleanupService {
 
   /**
    * At the end of the undo window `before` and `receipt` become null. The
-   * window is counted from `UNDO_WINDOW_ANCHOR` of the run (shared with the
+   * window is counted from `CLEANUP_UNDO_ANCHOR` of the run (shared with the
    * undo service), so a run still being applied or reverted keeps its undo
    * data. Expired runs are picked first (few rows) and their items are then
    * cleared by `run_id`, which is indexed: the item table keeps growing as
@@ -233,7 +240,7 @@ export class ImportCleanupService {
     const runs = await db.import_runs.findMany({
       where: {
         status: { notIn: [...IMPORT_CLEANUP_BUSY_STATUSES] },
-        [UNDO_WINDOW_ANCHOR]: { lte: cutoff },
+        [CLEANUP_UNDO_ANCHOR]: { lte: cutoff },
         items: { some: hasUndoData },
       },
       select: { id: true, store_id: true },
@@ -285,7 +292,7 @@ export class ImportCleanupService {
   ): Promise<{ deleted: number; failed: number }> {
     const db = this.prisma.withoutScope();
     const cutoff = new Date(
-      now.getTime() - ORIGINAL_FILE_RETENTION_DAYS * DAY_MS,
+      now.getTime() - IMPORT_ORIGINAL_MAX_AGE_HOURS * HOUR_MS,
     );
 
     const sources = await db.import_sources.findMany({

@@ -1,5 +1,10 @@
 import type { ImportTargetHandler } from '../contracts/import-target-handler.types';
-import type { ImportTargetKey } from '../contracts/imports-contract';
+import type { ImportTargetHandlerF0 } from '../contracts/imports-f0-legacy.types';
+import {
+  IMPORT_TARGET_MOVEMENTS,
+  IMPORT_TARGET_PERMISSIONS,
+  type ImportTargetKey,
+} from '../contracts/imports-contract';
 import {
   ImportTargetCycleError,
   ImportTargetRegistry,
@@ -17,21 +22,28 @@ function fakeTarget(
   key: ImportTargetKey,
   dependsOn: ImportTargetKey[] = [],
 ): ImportTargetHandler {
+  const movements = IMPORT_TARGET_MOVEMENTS[key];
+  const entry = IMPORT_TARGET_PERMISSIONS[key];
+  const requiredPermission = Object.fromEntries(
+    movements.map((m) => [m, entry.load[m] ?? entry.load_any_of?.[0] ?? []]),
+  );
   return {
     key,
-    entity: key,
-    defaultUploadType: 'products',
-    defaultApplyEndpoint: `store/bulk-import/${key}/apply`,
-    requiredPermission: `store:${key}:create`,
-    movements: ['create'],
+    movements,
+    requiredPermission,
+    revertPermission: entry.revert,
+    atomicity: 'page',
+    undo: 'exact',
     fields: [],
     relations: [],
     dependsOn,
     matchKeys: [],
-    dryRun: jest.fn(),
+    impact: jest.fn(),
     applyPage: jest.fn(),
     validateRows: jest.fn(),
     snapshotBefore: jest.fn(),
+    captureAfter: jest.fn(),
+    laterActivity: jest.fn(),
     revert: jest.fn(),
   } as unknown as ImportTargetHandler;
 }
@@ -67,11 +79,57 @@ describe('ImportTargetRegistry', () => {
     );
   });
 
-  it('rejects a handler whose entity differs from its key', () => {
-    const bad = { ...fakeTarget('products'), entity: 'customers' };
-    expect(() => registry.register(bad as ImportTargetHandler)).toThrow(
-      'entity "customers" must equal key "products"',
+  it('rejects a handler with a movement without requiredPermission', () => {
+    const base = fakeTarget('products');
+    const bad = {
+      ...base,
+      requiredPermission: { ...base.requiredPermission, price_update: undefined },
+    } as unknown as ImportTargetHandler;
+    expect(() => registry.register(bad)).toThrow(
+      'movement "price_update" of "products" has no requiredPermission',
     );
+    expect(registry.has('products')).toBe(false);
+  });
+
+  it('rejects a handler with an empty permission list for a movement', () => {
+    const base = fakeTarget('customers');
+    const bad = {
+      ...base,
+      requiredPermission: { ...base.requiredPermission, create: [] },
+    } as unknown as ImportTargetHandler;
+    expect(() => registry.register(bad)).toThrow(
+      'movement "create" of "customers" has no requiredPermission',
+    );
+  });
+
+  it('rejects a writing handler without revertPermission', () => {
+    const bad = {
+      ...fakeTarget('suppliers'),
+      revertPermission: [],
+    } as unknown as ImportTargetHandler;
+    expect(() => registry.register(bad)).toThrow(
+      'target "suppliers" has no revertPermission',
+    );
+  });
+
+  it('rejects a movement outside the catalogue of its target', () => {
+    const base = fakeTarget('customers');
+    const bad = {
+      ...base,
+      movements: ['create', 'initial_stock'],
+      requiredPermission: {
+        ...base.requiredPermission,
+        initial_stock: ['store:inventory:adjustments:create'],
+      },
+    } as unknown as ImportTargetHandler;
+    expect(() => registry.register(bad)).toThrow(
+      'movement "initial_stock" is not in the catalogue of "customers"',
+    );
+  });
+
+  it('accepts a target that writes nothing without revertPermission', () => {
+    registry.register(fakeTarget('document_lines'));
+    expect(registry.has('document_lines')).toBe(true);
   });
 
   it('orders a subset so every target loads after its dependencies', () => {
@@ -82,7 +140,7 @@ describe('ImportTargetRegistry', () => {
 
     expect(
       registry.loadOrder(['recipes', 'customers', 'products', 'suppliers']),
-    ).toEqual(['customers', 'suppliers', 'products', 'recipes']);
+    ).toEqual(['suppliers', 'customers', 'products', 'recipes']);
   });
 
   it('ignores dependencies outside the requested subset (they already exist)', () => {
@@ -104,7 +162,7 @@ describe('ImportTargetRegistry', () => {
 
     expect(
       registry.loadOrder(['services', 'customers', 'products', 'customers']),
-    ).toEqual(['products', 'customers', 'services']);
+    ).toEqual(['customers', 'products', 'services']);
   });
 
   it('loadOrder() fails for an unregistered key', () => {
@@ -167,5 +225,67 @@ describe('ImportTargetRegistry', () => {
       'suppliers',
       'products',
     ]);
+  });
+
+  it('rejects a v2 handler whose permissions differ from the §5.5 table', () => {
+    const suppliers = fakeTarget('suppliers');
+    const diverging = {
+      ...suppliers,
+      revertPermission: ['store:inventory:suppliers:create'],
+    } as ImportTargetHandler;
+    expect(() => registry.register(diverging)).toThrow(
+      'target "suppliers" declares a revertPermission different from §5.5',
+    );
+    expect(registry.has('suppliers')).toBe(false);
+  });
+
+  describe('F0 adapters (coexistence with the legacy importers, D4)', () => {
+    const fakeF0 = (
+      key: ImportTargetKey,
+      requiredPermission: string,
+      dependsOn: ImportTargetKey[] = [],
+    ): ImportTargetHandlerF0 =>
+      ({
+        key,
+        entity: key,
+        movements: ['create', 'upsert'],
+        requiredPermission,
+        fields: [],
+        relations: [],
+        dependsOn,
+        matchKeys: [],
+        dryRun: jest.fn(),
+        applyPage: jest.fn(),
+        validateRows: jest.fn(),
+        snapshotBefore: jest.fn(),
+        computeAfterHashes: jest.fn(),
+        revert: jest.fn(),
+      }) as unknown as ImportTargetHandlerF0;
+
+    it('registers an F0 adapter with its single permission and orders it with v2 targets', () => {
+      registry.registerF0(fakeF0('customers', 'store:customers:create'));
+      registry.register(fakeTarget('memberships', ['customers']));
+      expect(registry.loadOrder(['memberships', 'customers'])).toEqual([
+        'customers',
+        'memberships',
+      ]);
+      expect(registry.require('customers').requiredPermission).toBe(
+        'store:customers:create',
+      );
+    });
+
+    it('rejects an F0 adapter without requiredPermission', () => {
+      expect(() => registry.registerF0(fakeF0('customers', ''))).toThrow(
+        'Import target "customers": F0 handler has no requiredPermission',
+      );
+      expect(registry.has('customers')).toBe(false);
+    });
+
+    it('rejects an F0 adapter for a key already registered', () => {
+      registry.register(fakeTarget('customers'));
+      expect(() =>
+        registry.registerF0(fakeF0('customers', 'store:customers:create')),
+      ).toThrow('Import target "customers" is already registered');
+    });
   });
 });

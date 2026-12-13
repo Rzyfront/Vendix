@@ -5,7 +5,7 @@ import type { ImportRunStatus } from '../contracts/imports-contract';
  * S12, §7 «Vida y borrado»). The business windows live in
  * `contracts/import-decisions.ts` (`IMPORT_LIMITS.unconfirmedStagingTtlHours`,
  * `IMPORT_LIMITS.completedStagingTtlDays`, `UNDO_WINDOW_DAYS`,
- * `ORIGINAL_FILE_RETENTION_DAYS`); this file only holds the technical knobs
+ * `IMPORT_ORIGINAL_MAX_AGE_HOURS`); this file only holds the technical knobs
  * of the sweep and the legacy temp prefixes it cleans.
  */
 

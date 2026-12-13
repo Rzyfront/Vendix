@@ -44,15 +44,13 @@ export const IMPORT_CLASSIFIER_PROFILE: ClassifierProfile = {
  * Q1 = B · Monthly platform ceiling of classifier calls (all stores) and the
  * share of it that raises the alert. Provisional; overridable in the
  * `import_classifier` metadata (`monthly_calls_global`, `global_alert_ratio`).
- * The per-store daily default lives in `import-decisions.ts`
- * (`IMPORT_CLASSIFIER_DAILY_CALLS_PER_STORE_DEFAULT`).
+ * There is no per-store daily cap (D1/D3).
  */
 export const IMPORT_CLASSIFIER_GLOBAL_MONTHLY_CALLS_DEFAULT = 100_000;
 export const IMPORT_CLASSIFIER_GLOBAL_ALERT_RATIO_DEFAULT = 0.8;
 
 /** `metadata` keys of `import_classifier` read by the quota service. */
 export const IMPORT_CLASSIFIER_QUOTA_METADATA = {
-  dailyPerStore: 'daily_calls_per_store',
   monthlyGlobal: 'monthly_calls_global',
   alertRatio: 'global_alert_ratio',
 } as const;

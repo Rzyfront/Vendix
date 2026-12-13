@@ -24,13 +24,13 @@ export class PartyImportTargetsRegistrar implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.registry.register(
+    this.registry.registerF0(
       new CustomersImportTargetAdapter(this.customers, this.prisma),
     );
-    this.registry.register(
+    this.registry.registerF0(
       new SuppliersImportTargetAdapter(this.suppliers, this.prisma),
     );
-    this.registry.register(
+    this.registry.registerF0(
       new MembershipsImportTargetAdapter(this.memberships, this.prisma),
     );
   }

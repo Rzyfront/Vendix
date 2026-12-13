@@ -1,7 +1,4 @@
-import {
-  IMPORT_FORMATS_AI_PLANS_ONLY,
-  IMPORT_FORMATS_ALL_PLANS,
-} from '../contracts/import-decisions';
+import { IMPORT_FORMATS_ALL_PLANS } from '../contracts/import-decisions';
 import {
   IMPORT_FORMAT_CLASSES,
   ImportFormatClass,
@@ -25,7 +22,9 @@ export const IMPORT_PLAN_CAPABILITY_MAP = {
     llmExtraction: false,
   },
   aiPlans: {
-    formats: [...IMPORT_FORMATS_ALL_PLANS, ...IMPORT_FORMATS_AI_PLANS_ONLY],
+    // D3 (u0-03): one capability level for formats; the AI flags of this map
+    // are reworked by their own unit.
+    formats: IMPORT_FORMATS_ALL_PLANS,
     aiClassification: true,
     llmExtraction: true,
   },

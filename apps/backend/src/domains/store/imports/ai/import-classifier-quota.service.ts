@@ -3,7 +3,6 @@ import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { PlatformAlertService } from '../../../../common/platform-alerts/platform-alert.service';
-import { IMPORT_CLASSIFIER_DAILY_CALLS_PER_STORE_DEFAULT } from '../contracts/import-decisions';
 import {
   IMPORT_CLASSIFIER_APP_KEY,
   IMPORT_CLASSIFIER_GLOBAL_ALERT_RATIO_DEFAULT,
@@ -13,17 +12,17 @@ import {
 
 /**
  * Q1 = B · Caps of the importer classifier (K level), paid by Vendix and
- * never charged to the plan: a daily cap per store and a monthly platform
- * ceiling that alerts when it gets close. Pattern `vendix-redis-quota`:
+ * never charged to the plan. D1/D3 (u0-03): there is NO daily cap per store;
+ * the per-store daily counter is kept only as information. The monthly
+ * platform ceiling alerts when it gets close. Pattern `vendix-redis-quota`:
  * UTC period keys, read-only check before the call, idempotent consumption
  * (Lua + request-id dedup) only after a successful call.
  *
- * At either cap `check()` answers `allowed: false` and the caller degrades to
+ * At the global cap `check()` answers `allowed: false` and the caller degrades to
  * U (the user decides) without an error: the import is never blocked.
  */
 
 export type ImportClassifierQuotaDenial =
-  | 'store_daily_cap'
   | 'global_monthly_cap'
   | 'quota_unavailable';
 
@@ -41,7 +40,6 @@ export interface ImportClassifierQuotaCheck {
 }
 
 export interface ImportClassifierQuotaLimits {
-  dailyPerStore: number | null;
   monthlyGlobal: number | null;
   alertRatio: number;
 }
@@ -101,10 +99,6 @@ export function importClassifierLimitsFrom(
       : {};
   const keys = IMPORT_CLASSIFIER_QUOTA_METADATA;
   return {
-    dailyPerStore: capFrom(
-      meta[keys.dailyPerStore],
-      IMPORT_CLASSIFIER_DAILY_CALLS_PER_STORE_DEFAULT,
-    ),
     monthlyGlobal: capFrom(
       meta[keys.monthlyGlobal],
       IMPORT_CLASSIFIER_GLOBAL_MONTHLY_CALLS_DEFAULT,
@@ -188,7 +182,7 @@ export class ImportClassifierQuotaService {
     const empty: ImportClassifierQuotaCheck = {
       allowed: false,
       reason: 'quota_unavailable',
-      store: { used: 0, cap: limits.dailyPerStore },
+      store: { used: 0, cap: null },
       global: { used: 0, cap: limits.monthlyGlobal },
     };
     if (!isStoreId(storeId)) return empty;
@@ -209,14 +203,12 @@ export class ImportClassifierQuotaService {
       return empty;
     }
 
-    const store = { used: storeUsed, cap: limits.dailyPerStore };
+    const store = { used: storeUsed, cap: null };
     const global = { used: globalUsed, cap: limits.monthlyGlobal };
     const reason: ImportClassifierQuotaDenial | null =
       global.cap !== null && global.used >= global.cap
         ? 'global_monthly_cap'
-        : store.cap !== null && store.used >= store.cap
-          ? 'store_daily_cap'
-          : null;
+        : null;
     return { allowed: reason === null, reason, store, global };
   }
 
@@ -271,29 +263,18 @@ export class ImportClassifierQuotaService {
     if (storeAfter < 0 || globalAfter < 0) return; // replayed request id
 
     const limits = await this.limits();
-    this.observeCrossings(storeId, now, units, storeAfter, globalAfter, limits);
+    this.observeCrossings(now, units, globalAfter, limits);
   }
 
   /** Logs / alerts exactly once per period: when a counter crosses a line. */
   private observeCrossings(
-    storeId: number,
     now: Date,
     units: number,
-    storeAfter: number,
     globalAfter: number,
     limits: ImportClassifierQuotaLimits,
   ): void {
     const crossed = (after: number, line: number) =>
       after >= line && after - units < line;
-
-    if (
-      limits.dailyPerStore !== null &&
-      crossed(storeAfter, limits.dailyPerStore)
-    ) {
-      this.logger.log(
-        `IMPORT_CLASSIFIER_STORE_DAILY_CAP_REACHED store=${storeId} used=${storeAfter} cap=${limits.dailyPerStore}`,
-      );
-    }
 
     const cap = limits.monthlyGlobal;
     if (cap === null) return;
