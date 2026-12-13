@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { ImportTargetHandler } from '../contracts/import-target-handler.types';
 import {
   IMPORT_TARGET_KEYS,
+  importHandlerPermissionProblems,
   type ImportTargetKey,
 } from '../contracts/imports-contract';
 
@@ -32,10 +33,11 @@ export class ImportTargetRegistry {
 
   register(handler: ImportTargetHandler): void {
     const { key } = handler;
-    if (handler.entity !== key) {
-      throw new Error(
-        `Import target "${key}": entity "${handler.entity}" must equal key "${key}"`,
-      );
+    // §3.5/§5.5: a movement without its permission list (or an empty one), or
+    // a writing target without revertPermission, never reaches the registry.
+    const problems = importHandlerPermissionProblems(handler);
+    if (problems.length > 0) {
+      throw new Error(`Import target "${key}": ${problems.join('; ')}`);
     }
     if (this.handlers.has(key)) {
       throw new Error(`Import target "${key}" is already registered`);
