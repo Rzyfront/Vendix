@@ -171,4 +171,57 @@ describe('InventoryReconciliationService', () => {
       }),
     );
   });
+
+  // R5: a key with no valid account is never skipped silently, and when no key
+  // resolves the accounting side is NOT presented as a real 0 difference.
+  describe('R5: inventory keys without a valid account are reported', () => {
+    const run = (service: InventoryReconciliationService) =>
+      RequestContextService.runIsolated(
+        { organization_id: 3, store_id: 7 } as any,
+        () =>
+          service.getInventoryReconciliation({ fiscal_period_id: 10 } as any),
+      );
+
+    it('ninguna llave resuelve: lista las llaves sin cuenta, avisa y no inventa una diferencia', async () => {
+      const { service } = createService({
+        mapping: { resolve: jest.fn().mockResolvedValue(null) },
+      });
+      const result: any = await run(service);
+      expect(result.accounting_side.accounts).toEqual([]);
+      expect(result.accounting_side.accounts_unresolved).toContain(
+        'inventory.adjusted.inventory',
+      );
+      expect(result.difference).toBeNull();
+      expect(result.is_reconciled).toBe(false);
+      expect(result.warning).toContain('Mapeos');
+    });
+
+    it('una llave que falla al resolverse también se lista (no se traga el error)', async () => {
+      const resolve = jest.fn(async ({ mapping_key }: any) => {
+        if (mapping_key === 'inventory.adjusted.inventory') {
+          throw new Error('boom');
+        }
+        return { account_code: '143505' };
+      });
+      const { service } = createService({ mapping: { resolve } });
+      const result: any = await run(service);
+      expect(result.accounting_side.accounts_unresolved).toEqual([
+        'inventory.adjusted.inventory',
+      ]);
+      expect(result.warning).toContain('Mapeos');
+      expect(typeof result.difference).toBe('number');
+    });
+
+    it('todas resuelven: sin lista ni aviso', async () => {
+      const { service } = createService({
+        mapping: {
+          resolve: jest.fn().mockResolvedValue({ account_code: '143505' }),
+        },
+      });
+      const result: any = await run(service);
+      expect(result.accounting_side.accounts_unresolved).toEqual([]);
+      expect(result.warning).toBeNull();
+      expect(result.difference).toBe(0);
+    });
+  });
 });

@@ -39,11 +39,13 @@ export class InventoryReconciliationService {
    * engine resolves for the inventory-asset keys (those whose system default
    * lives in the same PUC group as `inventory.adjusted.inventory`), not a
    * fixed prefix. Returns the distinct 4-digit PUC groups of the resolved
-   * codes; keys with no valid account are skipped.
+   * codes. R5: a key with no valid account (or whose resolution failed) is
+   * never skipped silently: it is returned in `unresolved` so the response
+   * says so.
    */
   private async resolveInventoryGroups(
     accounting_entity_id: number,
-  ): Promise<string[]> {
+  ): Promise<{ groups: string[]; unresolved: string[] }> {
     const groupOf = (code: string) => code.slice(0, 4);
     const base = DEFAULT_ACCOUNT_MAPPINGS['inventory.adjusted.inventory'];
     const default_group = base ? groupOf(base.code) : null;
@@ -53,6 +55,7 @@ export class InventoryReconciliationService {
     const context = RequestContextService.getContext();
     const organization_id = context?.organization_id;
     const groups = new Set<string>();
+    const unresolved: string[] = [];
     if (organization_id) {
       const resolved = await Promise.all(
         keys.map((mapping_key) =>
@@ -66,13 +69,14 @@ export class InventoryReconciliationService {
             .catch(() => null),
         ),
       );
-      for (const r of resolved) {
+      resolved.forEach((r, i) => {
         if (r?.account_code) groups.add(groupOf(r.account_code));
-      }
+        else unresolved.push(keys[i]);
+      });
     } else if (default_group) {
       groups.add(default_group);
     }
-    return [...groups];
+    return { groups: [...groups], unresolved };
   }
 
   async getInventoryReconciliation(query: InventoryReconciliationQueryDto) {
@@ -140,8 +144,15 @@ export class InventoryReconciliationService {
       this.getAccountingSideTotal(accounting_entity_id, period_end, visibility),
     ]);
 
-    const difference =
-      inventory_side.total_value - accounting_side.total_balance;
+    // R5: when no inventory key resolves to an account there is no accounting
+    // side to compare against: the difference is unknown (null), never a real 0.
+    const no_accounts_resolved = accounting_side.groups_resolved === 0;
+    const difference = no_accounts_resolved
+      ? null
+      : inventory_side.total_value - accounting_side.total_balance;
+    const warning = accounting_side.accounts_unresolved.length
+      ? `Los conceptos de inventario ${accounting_side.accounts_unresolved.join(', ')} no tienen una cuenta válida en el plan de esta contabilidad${no_accounts_resolved ? ': no hay saldo contable contra el cual conciliar' : ': el saldo contable puede dejar cuentas por fuera'}. Revisa Contabilidad → Configuración → Mapeos.`
+      : null;
 
     return {
       fiscal_period: {
@@ -160,9 +171,11 @@ export class InventoryReconciliationService {
       accounting_side: {
         total_balance: accounting_side.total_balance,
         accounts: accounting_side.accounts,
+        accounts_unresolved: accounting_side.accounts_unresolved,
       },
       difference,
-      is_reconciled: Math.abs(difference) < 0.01,
+      is_reconciled: difference !== null && Math.abs(difference) < 0.01,
+      warning,
       entries_detail: accounting_side.entries_detail,
     };
   }
@@ -282,9 +295,17 @@ export class InventoryReconciliationService {
     period_end: Date,
     visibility: StoreVisibilityContext = { fiscal_scope: null, store_id: null },
   ) {
-    const groups = await this.resolveInventoryGroups(accounting_entity_id);
+    const { groups, unresolved: accounts_unresolved } =
+      await this.resolveInventoryGroups(accounting_entity_id);
+    const groups_resolved = groups.length;
     if (groups.length === 0) {
-      return { total_balance: 0, accounts: [], entries_detail: [] };
+      return {
+        total_balance: 0,
+        accounts: [],
+        entries_detail: [],
+        accounts_unresolved,
+        groups_resolved,
+      };
     }
     const accounts = await this.prisma.chart_of_accounts.findMany({
       where: {
@@ -295,7 +316,13 @@ export class InventoryReconciliationService {
     });
 
     if (accounts.length === 0) {
-      return { total_balance: 0, accounts: [], entries_detail: [] };
+      return {
+        total_balance: 0,
+        accounts: [],
+        entries_detail: [],
+        accounts_unresolved,
+        groups_resolved,
+      };
     }
 
     const account_ids = accounts.map((a) => a.id);
@@ -325,6 +352,8 @@ export class InventoryReconciliationService {
           balance: 0,
         })),
         entries_detail: [],
+        accounts_unresolved,
+        groups_resolved,
       };
     }
 
@@ -412,6 +441,8 @@ export class InventoryReconciliationService {
       total_balance,
       accounts: accounts_detail,
       entries_detail,
+      accounts_unresolved,
+      groups_resolved,
     };
   }
 }
