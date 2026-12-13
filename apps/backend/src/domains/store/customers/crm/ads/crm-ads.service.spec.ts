@@ -186,6 +186,36 @@ describe('CrmAdsService · report (QUI-1216)', () => {
     expect(report.rows[1]).toMatchObject({ key: 'campaign:none', campaign_id: null });
     expect(report.totals.investment).toBe('490000.00');
   });
+
+  it('total investment is the same in both views: a campaign amount counts once, also per ad', async () => {
+    const ads = [
+      ad({
+        id: 1,
+        campaign_id: 8,
+        campaign: { id: 8, name: 'Navidad', investment_amount: new Prisma.Decimal('1000000') },
+      }),
+      ad({
+        id: 2,
+        campaign_id: 8,
+        campaign: { id: 8, name: 'Navidad', investment_amount: new Prisma.Decimal('1000000') },
+        investment_amount: new Prisma.Decimal('300000'),
+      }),
+      ad({ id: 5, investment_amount: new Prisma.Decimal('50000') }),
+    ];
+    const counts = [countsA, countsB];
+
+    const perAd = await setup({ ads, counts }).service.report({ group_by: 'ad' });
+    const perCampaign = await setup({ ads, counts }).service.report({ group_by: 'campaign' });
+
+    expect(perAd.totals.investment).toBe('1050000.00');
+    expect(perCampaign.totals).toEqual(perAd.totals);
+    // Rows keep their own amount: the campaign amount is not split by ad.
+    expect(perAd.rows.map((row) => [row.key, row.investment])).toEqual([
+      ['ad:1', null],
+      ['ad:2', '300000.00'],
+      ['ad:5', '50000.00'],
+    ]);
+  });
 });
 
 describe('CrmAdsService · campaigns and investment (QUI-1216)', () => {

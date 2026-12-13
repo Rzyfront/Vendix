@@ -189,10 +189,10 @@ export class CrmAdsService {
         ? this.campaignRows(ads, byAd)
         : this.adRows(ads, byAd);
 
-    const totalsInvestment =
-      groupBy === 'campaign'
-        ? sumInvestments(rows.map((row) => row.investment))
-        : sumInvestments(ads.map((ad) => money(ad.investment_amount)));
+    // One rule for both views, so the total return never changes by tab.
+    const totalsInvestment = sumInvestments(
+      [...groupByCampaign(ads).values()].map(groupInvestment),
+    );
     return {
       group_by: groupBy,
       window_days: windowDays,
@@ -231,27 +231,12 @@ export class CrmAdsService {
     ads: AdRow[],
     byAd: Map<number, AdCounts>,
   ): CrmAdReportRow[] {
-    const groups = new Map<
-      number | null,
-      { name: string | null; own: string | null; ads: AdRow[] }
-    >();
-    for (const ad of ads) {
-      const key = ad.campaign_id ?? null;
-      const group = groups.get(key) ?? {
-        name: ad.campaign?.name ?? null,
-        own: money(ad.campaign?.investment_amount),
-        ads: [],
-      };
-      group.ads.push(ad);
-      groups.set(key, group);
-    }
     const rows: CrmAdReportRow[] = [];
-    for (const [campaignId, group] of groups) {
+    for (const [campaignId, group] of groupByCampaign(ads)) {
       const counts = sumAdCounts(
         group.ads.map((ad) => byAd.get(ad.id) ?? EMPTY_AD_COUNTS),
       );
-      const investment =
-        group.own ?? sumInvestments(group.ads.map((ad) => money(ad.investment_amount)));
+      const investment = groupInvestment(group);
       if (counts.chats === 0 && investment === null) continue;
       rows.push({
         key: campaignId === null ? 'campaign:none' : `campaign:${campaignId}`,
@@ -324,6 +309,37 @@ export class CrmAdsService {
     }
     return error;
   }
+}
+
+interface CampaignGroup {
+  name: string | null;
+  own: string | null;
+  ads: AdRow[];
+}
+
+/** Ads grouped by campaign label; `null` holds the ads without one. */
+function groupByCampaign(ads: AdRow[]): Map<number | null, CampaignGroup> {
+  const groups = new Map<number | null, CampaignGroup>();
+  for (const ad of ads) {
+    const key = ad.campaign_id ?? null;
+    const group = groups.get(key) ?? {
+      name: ad.campaign?.name ?? null,
+      own: money(ad.campaign?.investment_amount),
+      ads: [],
+    };
+    group.ads.push(ad);
+    groups.set(key, group);
+  }
+  return groups;
+}
+
+/**
+ * Investment rule (also the report total in both views): a campaign counts its
+ * own amount or, without one, the sum of its ads' amounts; an ad without a
+ * campaign counts its own amount. Null when nothing is set.
+ */
+function groupInvestment(group: CampaignGroup): string | null {
+  return group.own ?? sumInvestments(group.ads.map((ad) => money(ad.investment_amount)));
 }
 
 function toCounts(row: AdCountsRow): AdCounts {
