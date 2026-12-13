@@ -11,6 +11,7 @@ import {
   FISCAL_AREA_LABELS,
   FiscalArea,
   FiscalAreaStatus,
+  canManageFiscal,
   fiscalStepLabel,
 } from '../../../core/models/fiscal-status.model';
 import { IconComponent } from '../icon/icon.component';
@@ -187,6 +188,7 @@ const LOCKED_REASON_LABELS: Record<string, string> = {
               </p>
             </div>
             <!-- C6: permanent entry to the wizard, also when every area is active or locked -->
+            @if (canManage()) {
             <a
               class="inline-flex h-10 flex-none items-center justify-center gap-1.5 rounded-xl border border-primary/25 bg-primary/10 px-3 text-sm font-semibold text-primary-on-tint transition-colors hover:bg-primary/15"
               data-testid="open-fiscal-wizard"
@@ -196,6 +198,7 @@ const LOCKED_REASON_LABELS: Record<string, string> = {
               <app-icon name="list-checks" [size]="16" />
               Abrir asistente fiscal
             </a>
+            }
           </header>
 
           <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -295,6 +298,10 @@ export class FiscalManagementPanelComponent implements OnInit {
   readonly areas = FISCAL_AREAS;
   readonly labels = FISCAL_AREA_LABELS;
   readonly fiscalStatus = this.service.effectiveFiscalStatus;
+  /** Misma regla que el guard del asistente y el aviso de módulo: dueño o permiso de gestión fiscal. */
+  readonly canManage = computed<boolean>(
+    () => this.authFacade.isOwner() || canManageFiscal(this.authFacade),
+  );
   readonly activeAreas = computed(() => this.authFacade.activeFiscalAreas());
   readonly deactivationContext = signal<DeactivationContext | null>(null);
   readonly fiscalData = signal<StoreFiscalData | null>(null);

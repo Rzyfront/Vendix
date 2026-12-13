@@ -75,7 +75,7 @@ describe('FiscalManagementPanelComponent · Paso pendiente', () => {
       providers: [
         provideRouter([]),
         { provide: FiscalActivationWizardService, useValue: service },
-        { provide: AuthFacade, useValue: { activeFiscalAreas: () => [] } },
+        { provide: AuthFacade, useValue: { activeFiscalAreas: () => [], isOwner: () => true } },
         {
           provide: StoreSettingsService,
           useValue: { getFiscalData: () => of({ data: null }) },
@@ -134,7 +134,10 @@ describe('FiscalManagementPanelComponent · Abrir asistente fiscal', () => {
     };
   }
 
-  function setup(targetStoreId: number | null): HTMLElement {
+  function setup(
+    targetStoreId: number | null,
+    access: { owner?: boolean; permission?: boolean } = { owner: true },
+  ): HTMLElement {
     const service = {
       effectiveFiscalStatus: signal<FiscalStatusBlock | null>({
         invoicing: activeArea(),
@@ -158,7 +161,16 @@ describe('FiscalManagementPanelComponent · Abrir asistente fiscal', () => {
       providers: [
         provideRouter([]),
         { provide: FiscalActivationWizardService, useValue: service },
-        { provide: AuthFacade, useValue: { activeFiscalAreas: () => [] } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            activeFiscalAreas: () => [],
+            isOwner: () => !!access.owner,
+            hasAnyRole: () => false,
+            hasPermission: () => !!access.permission,
+            selectedAppType: () => 'STORE_ADMIN',
+          },
+        },
         {
           provide: StoreSettingsService,
           useValue: { getFiscalData: () => of({ data: null }) },
@@ -189,5 +201,15 @@ describe('FiscalManagementPanelComponent · Abrir asistente fiscal', () => {
       '[data-testid="open-fiscal-wizard"]',
     ) as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/admin/fiscal/wizard?store_id=42');
+  });
+
+  it('sin permiso de gestión fiscal no muestra «Abrir asistente fiscal»', () => {
+    const root = setup(null, { owner: false, permission: false });
+    expect(root.querySelector('[data-testid="open-fiscal-wizard"]')).toBeNull();
+  });
+
+  it('con el permiso de gestión fiscal (sin ser dueño) sí lo muestra', () => {
+    const root = setup(null, { owner: false, permission: true });
+    expect(root.querySelector('[data-testid="open-fiscal-wizard"]')).not.toBeNull();
   });
 });
