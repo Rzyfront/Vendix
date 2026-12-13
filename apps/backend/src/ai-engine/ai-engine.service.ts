@@ -61,7 +61,11 @@ import { OpenAICompatibleProvider } from './providers/openai-compatible.provider
 import { AnthropicCompatibleProvider } from './providers/anthropic-compatible.provider';
 import { MinimaxSpeechProvider } from './providers/minimax-speech.provider';
 import { GeminiSpeechProvider } from './providers/gemini-speech.provider';
-import { VendixHttpException, ErrorCodes } from '../common/errors';
+import {
+  VendixHttpException,
+  ErrorCodes,
+  type ErrorCodeEntry,
+} from '../common/errors';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../common/redis/redis.module';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -3189,9 +3193,10 @@ export class AIEngineService implements OnModuleInit {
     );
 
     if (result.mode === 'block' && this.gateConfig.isEnforce()) {
-      const entry =
+      // Widened index: the literal union of every ErrorCodes entry hits TS2590.
+      const entry: ErrorCodeEntry =
         (result.reason
-          ? ErrorCodes[result.reason as keyof typeof ErrorCodes]
+          ? (ErrorCodes as Record<string, ErrorCodeEntry>)[result.reason]
           : undefined) ?? ErrorCodes.SUBSCRIPTION_004;
       throw new VendixHttpException(entry, undefined, {
         gate: 'state',
