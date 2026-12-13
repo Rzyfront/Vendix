@@ -3914,7 +3914,11 @@ export class OrdersService {
     }
   }
 
-  /** Hotfix pos-direccion-cliente (P2): precio de envío a mano. */
+  /**
+   * Hotfix pos-direccion-cliente (P2): precio de envío a mano en el POS.
+   * Misma puerta que `requirePosPriceOverridePermission` (arriba), pero con el
+   * permiso que decide quién puede cambiar el precio del envío.
+   */
   private requireShippingPriceOverridePermission(): void {
     const ctx = RequestContextService.getContext();
     const roles = ctx?.roles || [];

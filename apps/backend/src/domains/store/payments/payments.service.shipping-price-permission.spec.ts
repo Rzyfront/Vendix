@@ -315,4 +315,38 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
       expect(overrideCalls()).toHaveLength(0);
     });
   });
+
+  /**
+   * r3 — cierra los dos atajos que la revisión ciega marcó como P1: un cajero
+   * que manda `shipping_cost` por la API sin `manual_shipping_price` no puede
+   * fijar el envío que quiera.
+   */
+  describe('atajo sin tarifa y con tarifa: el costo del cliente no manda', () => {
+    it('cajero sin permiso, sin tarifa y un costo de $50.000: rechaza', async () => {
+      const client = tx();
+      await expect(
+        service.createOrUpdateOrderFromPos(
+          client,
+          dto({ shipping_rate_id: undefined, shipping_cost: 50000 }),
+          cashier,
+        ),
+      ).rejects.toMatchObject(MISMATCH);
+      expect(client.orders.update).not.toHaveBeenCalled();
+      expect(overrideCalls()).toHaveLength(0);
+    });
+
+    it('cajero sin permiso, con tarifa y un costo distinto al recalculado: rechaza', async () => {
+      const client = tx();
+      await expect(
+        service.createOrUpdateOrderFromPos(client, withRate(40000), cashier),
+      ).rejects.toMatchObject(MISMATCH);
+      expect(client.orders.update).not.toHaveBeenCalled();
+    });
+
+    it('admin con el permiso, el mismo costo: se cobra el que mandó', async () => {
+      const client = tx();
+      await service.createOrUpdateOrderFromPos(client, withRate(40000), admin);
+      expect(charged(client)).toBe(40000);
+    });
+  });
 });
