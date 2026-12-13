@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { withStoreVisibility } from '../../../common/helpers/store-visibility.helper';
@@ -36,14 +36,15 @@ import {
   withholdingConceptAccountRule,
 } from '../accounting/shared/entity-account-code';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from 'src/common/services/data/default-account-mappings.data';
-import { loadPlanAccounts } from '../accounting/account-mappings/account-mapping-plan';
-import { RETEFUENTE_PRACTICED_KEY } from '../accounting/account-mappings/account-mapping-resolver';
+import type { PlanAccount } from '../accounting/account-mappings/account-mapping-plan';
 import {
-  findEquivalentAccount,
-  matchSystemAccount,
-  meaningMismatchText,
-  SYSTEM_ACCOUNT_MEANINGS,
-} from 'src/common/services/data/system-account-meanings.data';
+  RETEFUENTE_PRACTICED_KEY,
+  type MappingDecision,
+} from '../accounting/account-mappings/account-mapping-resolver';
+import {
+  AccountMappingService,
+  type ConfiguredMapping,
+} from '../accounting/account-mappings/account-mapping.service';
 
 /**
  * r6 H2 — what happens to a retefuente concept left without an account of its
@@ -55,6 +56,13 @@ import {
 const NO_OWN_ACCOUNT_TEXT =
   'el concepto queda sin cuenta propia: hasta que le elijas una, sus retenciones irán a Partidas por Clasificar (con aviso), o a la cuenta de retención en la fuente que elijas en Mapeos.';
 
+/**
+ * Fiscal scope STORE and no store in the request (several stores): the
+ * mapping that governs the concept is the store's, which is unknown here.
+ */
+const NO_STORE_FOR_ACCOUNT_TEXT =
+  'con contabilidad por tienda no se eligió una tienda, así que no se asignó una cuenta del sistema: el concepto queda sin cuenta propia; hasta que le elijas una, sus retenciones irán a Partidas por Clasificar (con aviso), o a la cuenta de retención en la fuente que elijas en Mapeos de cada tienda.';
+
 @Injectable()
 export class WithholdingTaxService {
   constructor(
@@ -64,6 +72,7 @@ export class WithholdingTaxService {
     private readonly fiscalScope: FiscalScopeService,
     private readonly fiscalGate: FiscalGateService,
     private readonly withholdingFlow: WithholdingFlowService,
+    private readonly accountMappings: AccountMappingService,
   ) {}
 
   // ===== Withholding Concepts CRUD =====
@@ -177,115 +186,80 @@ export class WithholdingTaxService {
     if (!default_code) return { code: null };
     // The merchant's own retefuente mapping in Mapeos governs the concept:
     // writing the system auxiliary on it would silently override that choice.
-    if (await this.hasMerchantRetefuenteMapping(organization_id)) {
-      return { code: null };
+    // It is read through the single mapping service, in the scope the posting
+    // engine reads (fiscal scope + store), never with a filter of our own.
+    let configured: ConfiguredMapping | null;
+    try {
+      configured = await this.accountMappings.configuredMapping(
+        organization_id,
+        RETEFUENTE_PRACTICED_KEY,
+      );
+    } catch (error) {
+      // Fiscal scope STORE with several stores and no store in the request
+      // (Organización → Retenciones): there is no single mapping to compare
+      // with, so the system must not pick an account silently. The concept is
+      // saved without an account of its own, with a notice (never a guess).
+      if (error instanceof BadRequestException) {
+        return { code: null, notice: NO_STORE_FOR_ACCOUNT_TEXT };
+      }
+      throw error;
     }
+    if (configured?.origin === 'user') return { code: null };
     // r2 H3: missing, inactive or grouping is just another mismatch: the
     // equivalent search and the notice run the same way as for a foreign
-    // meaning (never a silent empty account).
-    return this.systemWithholdingAccount(
+    // meaning (never a silent empty account). The decision is the resolver's
+    // (`decideInPlan` -> `decideMappingAccount`), the same one the engine takes.
+    const decision = await this.accountMappings.decideInPlan(
       organization_id,
       accounting_entity_id,
+      RETEFUENTE_PRACTICED_KEY,
       default_code,
-      rule,
+      'system',
     );
-  }
-
-  /**
-   * True when the merchant picked the account of the practiced retefuente in
-   * Mapeos (origin 'user') in the scope the posting engine reads: the row of
-   * the current store, or the organization row when the fiscal scope is
-   * ORGANIZATION.
-   */
-  private async hasMerchantRetefuenteMapping(
-    organization_id: number,
-  ): Promise<boolean> {
-    const scope = await this.fiscalScope.getFiscalScope(organization_id);
-    const store_id =
-      scope === 'ORGANIZATION'
-        ? null
-        : (RequestContextService.getContext()?.store_id ?? null);
-    const row = await this.prisma.withoutScope().accounting_account_mappings.findFirst({
-      where: {
-        organization_id,
-        store_id,
-        mapping_key: RETEFUENTE_PRACTICED_KEY,
-        is_active: true,
-        origin: 'user',
-      },
-      select: { id: true },
-    });
-    return !!row;
-  }
-
-  /**
-   * S7 — meaning check of a retefuente system default in the plan of the
-   * concept's accounting entity (legacy organization accounts included).
-   */
-  private async systemWithholdingAccount(
-    organization_id: number,
-    accounting_entity_id: number,
-    code: string,
-    rule: ReturnType<typeof withholdingConceptAccountRule>,
-  ): Promise<{ code: string | null; notice?: string }> {
-    // r6 H3: the plan is read like the resolver reads it (`loadPlanAccounts`):
-    // an account of the concept's entity wins over a legacy organization-wide
-    // one with the same code, so the same code is never two candidates (a
-    // false ambiguity) nor the legacy row instead of the entity row.
-    const base = this.prisma.withoutScope();
-    const account =
-      (
-        await loadPlanAccounts(base, organization_id, accounting_entity_id, {
-          codes: [code],
-        })
-      ).get(code) ?? null;
-    const match = matchSystemAccount(code, account);
-    if (match.ok && matchesEntityRule(code, rule)) return { code };
-    const reason = match.ok ? 'unknown_code' : match.reason;
-    const why = meaningMismatchText(reason, code, account);
-    const structural = reason === 'missing' || reason === 'inactive' || reason === 'not_postable';
-    const lead = structural
-      ? `La cuenta del sistema ${code} no se puede usar en tu plan (${why})`
-      : `La cuenta del sistema ${code} no corresponde en tu plan (${why})`;
-    const meaning = SYSTEM_ACCOUNT_MEANINGS[code];
-    const candidates = meaning
-      ? [
-          ...(
-            await loadPlanAccounts(base, organization_id, accounting_entity_id, {
-              prefix: meaning.code.slice(0, 4),
-            })
-          ).values(),
-        ]
-      : [];
-    const equivalent = meaning
-      ? findEquivalentAccount(meaning, candidates, code)
-      : null;
-    if (equivalent && matchesEntityRule(equivalent.code, rule)) {
+    const decided = decision.account;
+    if (decided && matchesEntityRule(decided.code, rule)) {
+      if (decision.status === 'ok') return { code: decided.code };
+      const lead = this.systemAccountLead(decision, default_code);
       return {
-        code: equivalent.code,
-        notice: `${lead}; se usó ${equivalent.code} «${equivalent.name}», su equivalente.`,
+        code: decided.code,
+        notice: `${lead}; se usó ${decided.code} «${decided.name}», su equivalente.`,
       };
     }
-    return {
-      code: null,
-      notice: `${lead}; ${NO_OWN_ACCOUNT_TEXT}`,
-    };
+    const lead = this.systemAccountLead(decision, default_code);
+    return { code: null, notice: `${lead}; ${NO_OWN_ACCOUNT_TEXT}` };
+  }
+
+  private systemAccountLead(
+    decision: MappingDecision<PlanAccount>,
+    code: string,
+  ): string {
+    const why = decision.reason_text ?? '';
+    const structural =
+      decision.reason === 'missing' ||
+      decision.reason === 'inactive' ||
+      decision.reason === 'not_postable';
+    return structural
+      ? `La cuenta del sistema ${code} no se puede usar en tu plan (${why})`
+      : `La cuenta del sistema ${code} no corresponde en tu plan (${why})`;
   }
 
   async updateConcept(id: number, dto: UpdateWithholdingConceptDto) {
     const current = await this.findOneConcept(id);
 
-    const data: any = {};
+    const data: Prisma.withholding_conceptsUncheckedUpdateInput = {};
+    type ConceptUpdate = Prisma.withholding_conceptsUncheckedUpdateInput;
     if (dto.code !== undefined) data.code = dto.code;
     if (dto.name !== undefined) data.name = dto.name;
     if (dto.rate !== undefined) data.rate = new Prisma.Decimal(dto.rate);
     if (dto.min_uvt_threshold !== undefined)
       data.min_uvt_threshold = new Prisma.Decimal(dto.min_uvt_threshold);
-    if (dto.applies_to !== undefined) data.applies_to = dto.applies_to;
+    if (dto.applies_to !== undefined) data.applies_to = dto.applies_to as ConceptUpdate['applies_to'];
     if (dto.supplier_type_filter !== undefined)
-      data.supplier_type_filter = dto.supplier_type_filter;
+      data.supplier_type_filter =
+        dto.supplier_type_filter as ConceptUpdate['supplier_type_filter'];
     if (dto.withholding_type !== undefined)
-      data.withholding_type = dto.withholding_type;
+      data.withholding_type =
+        dto.withholding_type as ConceptUpdate['withholding_type'];
     const effective_type = dto.withholding_type ?? current.withholding_type;
     // r1 H6: the account the system gave the concept for its previous
     // `applies_to` (default code or the equivalent it stored) follows a

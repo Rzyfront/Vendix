@@ -1,4 +1,5 @@
 import { WithholdingTaxService } from './withholding-tax.service';
+import { AccountMappingService } from '../accounting/account-mappings/account-mapping.service';
 import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from 'src/common/services/data/default-account-mappings.data';
 
 /**
@@ -18,10 +19,11 @@ describe('WithholdingTaxService.findAllCalculations', () => {
 
   // Only `prisma` is exercised by findAllCalculations; other deps are unused.
   // Positional construction means every constructor widening lands here — the
-  // count must match calculator, event_emitter, fiscalScope, fiscalGate and
-  // withholdingFlow, in that order.
+  // count must match calculator, event_emitter, fiscalScope, fiscalGate,
+  // withholdingFlow and accountMappings, in that order.
   const service = new WithholdingTaxService(
     mock_prisma as any,
+    undefined as any,
     undefined as any,
     undefined as any,
     undefined as any,
@@ -266,6 +268,10 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     },
     uvt_values: { findFirst: jest.fn().mockResolvedValue(null) },
     accounting_account_mappings: { findFirst: mappingFindFirst },
+    stores: {
+      findFirst: jest.fn().mockResolvedValue({ id: 2 }),
+      findMany: jest.fn().mockResolvedValue([{ id: 2 }]),
+    },
     withholding_calculations: { aggregate, findMany: calcFindMany },
     suppliers: {
       findFirst: jest.fn().mockResolvedValue({ name: 'Proveedor', tax_id: '9' }),
@@ -304,7 +310,17 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 5 }),
     // develop: getStats filtra por visibilidad de tienda según el fiscal_scope.
     getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+    // The single mapping service reads the scope through `requireFiscalScope`.
+    requireFiscalScope: jest.fn().mockResolvedValue('STORE'),
   };
+  // The REAL mapping service (the engine's resolver) over the mocked Prisma:
+  // the concept decision must come from it, not from a copy.
+  const accountMappings = new AccountMappingService(
+    mock_prisma as any,
+    { get: jest.fn().mockResolvedValue(undefined), set: jest.fn() } as any,
+    { keys: jest.fn().mockResolvedValue([]), del: jest.fn() } as any,
+    fiscalScope as any,
+  );
   const service = new WithholdingTaxService(
     mock_prisma as any,
     undefined as any,
@@ -312,7 +328,12 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     fiscalScope as any,
     undefined as any,
     undefined as any,
+    accountMappings,
   );
+  const userRetefuenteRow = (code = '236540') => ({
+    origin: 'user',
+    account: { id: 1, code },
+  });
 
   let RequestContextService: any;
   beforeAll(async () => {
@@ -336,6 +357,9 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     conceptFindFirst.mockReset().mockResolvedValue({ id: 9 });
     mappingFindFirst.mockReset().mockResolvedValue(null);
     fiscalScope.getFiscalScope.mockReset().mockResolvedValue('STORE');
+    fiscalScope.requireFiscalScope.mockReset().mockResolvedValue('STORE');
+    mock_prisma.stores.findFirst.mockReset().mockResolvedValue({ id: 2 });
+    mock_prisma.stores.findMany.mockReset().mockResolvedValue([{ id: 2 }]);
   });
 
   it('getStats totals only practiced withholdings (monthly and yearly)', async () => {
@@ -524,7 +548,7 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       const create = jest.fn(async ({ data }: any) => data);
       (mock_prisma.withholding_concepts as any).create = create;
       conceptFindFirst.mockResolvedValueOnce(null);
-      mappingFindFirst.mockResolvedValueOnce({ id: 1 });
+      mappingFindFirst.mockResolvedValueOnce(userRetefuenteRow());
       await inContext(() =>
         service.createConcept({ code: 'RF-O3', name: 'O', rate: 10, applies_to: 'fees' } as any),
       );
@@ -536,7 +560,6 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
             organization_id: 1,
             store_id: 2,
             mapping_key: 'withholding.practiced.retefuente_payable',
-            origin: 'user',
             is_active: true,
           }),
         }),
@@ -548,12 +571,48 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
       (mock_prisma.withholding_concepts as any).create = create;
       conceptFindFirst.mockResolvedValueOnce(null);
       mappingFindFirst.mockResolvedValueOnce(null);
-      fiscalScope.getFiscalScope.mockResolvedValueOnce('ORGANIZATION');
+      fiscalScope.requireFiscalScope.mockResolvedValueOnce('ORGANIZATION');
       await inContext(() =>
         service.createConcept({ code: 'RF-O4', name: 'O', rate: 10, applies_to: 'fees' } as any),
       );
       expect(mappingFindFirst.mock.calls[0][0].where.store_id).toBeNull();
       expect(create.mock.calls[0][0].data).toMatchObject({ account_code: '236515', account_origin: 'system' });
+    });
+
+    /**
+     * H3 (r13) — Como contador de una organización con contabilidad por tienda,
+     * al crear un concepto de retefuente desde Organización → Retenciones (sin
+     * tienda en la petición) no quiero que el sistema decida una cuenta a
+     * ciegas: queda sin cuenta propia y el modal me avisa.
+     */
+    it('fiscal STORE + petición de organización con varias tiendas: no asigna cuenta del sistema y avisa', async () => {
+      const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      mock_prisma.stores.findMany.mockResolvedValueOnce([{ id: 2 }, { id: 3 }]);
+      const result: any = await RequestContextService.run(
+        { organization_id: 1, is_super_admin: false },
+        () => service.createConcept({ code: 'RF-ORG', name: 'O', rate: 10, applies_to: 'fees' } as any),
+      );
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: null, account_origin: 'user' });
+      expect(result.account_notice).toContain('no se eligió una tienda');
+      // Never reads the organization row (store_id null) on its own.
+      expect(mappingFindFirst).not.toHaveBeenCalled();
+    });
+
+    it('fiscal STORE + petición de organización con una sola tienda: lee el mapeo de esa tienda como el motor', async () => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      mappingFindFirst.mockResolvedValueOnce(userRetefuenteRow());
+      mock_prisma.stores.findMany.mockResolvedValueOnce([{ id: 7 }]);
+      await RequestContextService.run(
+        { organization_id: 1, is_super_admin: false },
+        () => service.createConcept({ code: 'RF-ORG2', name: 'O', rate: 10, applies_to: 'fees' } as any),
+      );
+      expect(mappingFindFirst.mock.calls[0][0].where).toMatchObject({ store_id: 7 });
+      // The store chose its own retefuente account: the concept does not override it.
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: null, account_origin: 'user' });
     });
 
     it('crear con una cuenta elegida guarda origen user', async () => {
