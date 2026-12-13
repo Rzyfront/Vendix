@@ -43,10 +43,12 @@ export class CrmAdsController {
   }
 
   @Get('campaigns')
+  // `crm_campaigns:send` too: whoever manages ads needs both lists.
   @Permissions(
     'store:customers:read',
     'store:crm_segments:manage',
     'store:analytics:read',
+    'store:crm_campaigns:send',
   )
   async campaigns() {
     return this.response.success(await this.service.listCampaigns());
@@ -83,10 +85,12 @@ export class CrmAdsController {
   }
 
   @Get()
+  // `crm_campaigns:send` too: whoever manages ads needs both lists.
   @Permissions(
     'store:customers:read',
     'store:crm_segments:manage',
     'store:analytics:read',
+    'store:crm_campaigns:send',
   )
   async list() {
     return this.response.success(await this.service.listAds());

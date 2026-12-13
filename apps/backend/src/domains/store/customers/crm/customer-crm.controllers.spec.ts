@@ -85,8 +85,8 @@ describe('CRM 360, tareas y pipeline · permisos', () => {
 
   it.each([
     ['report', ['store:analytics:read', 'store:crm_campaigns:send']],
-    ['list', ['store:customers:read', 'store:crm_segments:manage', 'store:analytics:read']],
-    ['campaigns', ['store:customers:read', 'store:crm_segments:manage', 'store:analytics:read']],
+    ['list', ['store:customers:read', 'store:crm_segments:manage', 'store:analytics:read', 'store:crm_campaigns:send']],
+    ['campaigns', ['store:customers:read', 'store:crm_segments:manage', 'store:analytics:read', 'store:crm_campaigns:send']],
     ['update', ['store:crm_campaigns:send']],
     ['createCampaign', ['store:crm_campaigns:send']],
     ['updateCampaign', ['store:crm_campaigns:send']],
