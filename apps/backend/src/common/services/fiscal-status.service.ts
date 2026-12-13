@@ -24,6 +24,7 @@ import {
   normalizeFiscalStatusBlock,
 } from '../interfaces/fiscal-status.interface';
 import { FiscalScopeService } from './fiscal-scope.service';
+import { deriveBalanceGroupRows } from './data/default-account-mappings.data';
 import { mappingCoverage } from '../../domains/store/accounting/account-mappings/account-mapping-plan';
 import { salesTaxTypeWhere } from '../../domains/store/taxes/utils/sales-tax-type.util';
 import { isNoSalesTaxesApplicable } from './sales-tax-templates.util';
@@ -949,20 +950,24 @@ export class FiscalStatusService {
       },
     });
     const mappings = rows;
+    // Balance groups (receivables, payables): members take the canonical
+    // key's row exactly as `AccountMappingService.getMappingRow` does.
     const { suspense_keys } = await mappingCoverage(
       client,
       organization_id,
       accounting_entity_id,
-      mappings.flatMap((m) =>
-        m.account?.code
-          ? [
-              {
-                mapping_key: m.mapping_key,
-                code: m.account.code,
-                origin: m.origin === 'system' ? ('system' as const) : ('user' as const),
-              },
-            ]
-          : [],
+      deriveBalanceGroupRows(
+        mappings.flatMap((m) =>
+          m.account?.code
+            ? [
+                {
+                  mapping_key: m.mapping_key,
+                  code: m.account.code,
+                  origin: m.origin === 'system' ? ('system' as const) : ('user' as const),
+                },
+              ]
+            : [],
+        ),
       ),
     );
     return {

@@ -14,7 +14,12 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 export { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
-import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
+import {
+  DEFAULT_ACCOUNT_MAPPINGS,
+  MAPPING_BALANCE_GROUPS,
+  canonicalMappingKey,
+  mappingBalanceGroup,
+} from '../../../../common/services/data/default-account-mappings.data';
 import {
   decideMappingAccount,
   equivalentPrefix,
@@ -577,6 +582,9 @@ export class AccountMappingService {
     mapping_key: string,
     store_id?: number,
   ): Promise<ConfiguredMapping | null> {
+    // One balance, one account: a key of a balance group (receivables,
+    // payables) reads the canonical key's row in the same scope.
+    mapping_key = canonicalMappingKey(mapping_key);
     const effective_store_id = await this.resolveEffectiveMappingStoreId(
       org_id,
       store_id,
@@ -1050,6 +1058,18 @@ export class AccountMappingService {
        */
       suspense_account_code?: string | null;
       suspense_account_name?: string | null;
+      /**
+       * Balance groups (receivables, payables): the key whose account this
+       * row follows and its human label. Absent on the canonical key and on
+       * ungrouped keys.
+       */
+      follows_key?: string;
+      follows_label?: string;
+      /**
+       * The merchant had saved another account on this member key (legacy
+       * separation, ignored by the engine): the notice that says so.
+       */
+      follows_notice?: string;
       is_system_default: boolean;
     }>
   > {
@@ -1067,7 +1087,18 @@ export class AccountMappingService {
         organization_id: org_id,
         store_id: effective_store_id ?? null,
         is_active: true,
-        ...(prefix && { mapping_key: { startsWith: prefix } }),
+        // The canonical rows of the balance groups are always read: a member
+        // key inside the prefix follows them even when they are outside it.
+        ...(prefix && {
+          OR: [
+            { mapping_key: { startsWith: prefix } },
+            {
+              mapping_key: {
+                in: MAPPING_BALANCE_GROUPS.map((g) => g.canonical_key),
+              },
+            },
+          ],
+        }),
       },
       select: {
         mapping_key: true,
@@ -1097,8 +1128,17 @@ export class AccountMappingService {
       );
     }
 
+    // Balance groups: a member key shows the canonical key's account (the one
+    // the engine posts to). Its own saved row, when it differs, is a legacy
+    // separation and only produces a notice.
+    const legacy_own = new Map<string, string>();
     const configured = all_keys.map((mapping_key) => {
-      const row = row_by_key.get(mapping_key);
+      const canonical_key = canonicalMappingKey(mapping_key);
+      const own_row = row_by_key.get(mapping_key);
+      const row = row_by_key.get(canonical_key);
+      if (canonical_key !== mapping_key && own_row && own_row.account.code !== (row?.account.code ?? DEFAULT_ACCOUNT_MAPPINGS[canonical_key].code)) {
+        legacy_own.set(mapping_key, own_row.account.code);
+      }
       return row
         ? {
             mapping_key,
@@ -1109,7 +1149,7 @@ export class AccountMappingService {
           }
         : {
             mapping_key,
-            code: DEFAULT_ACCOUNT_MAPPINGS[mapping_key].code,
+            code: DEFAULT_ACCOUNT_MAPPINGS[canonical_key].code,
             origin: 'system' as MappingOrigin,
             source: 'default' as MappingSource,
             description: DEFAULT_ACCOUNT_MAPPINGS[mapping_key].description,
@@ -1130,6 +1170,14 @@ export class AccountMappingService {
       const account = plan.get(c.code) ?? null;
       const decision = decisions[i];
       const status = decisionStatus(decision);
+      const canonical_key = canonicalMappingKey(c.mapping_key);
+      const group = mappingBalanceGroup(c.mapping_key);
+      const own_code = legacy_own.get(c.mapping_key);
+      const follows = canonical_key !== c.mapping_key;
+      const separated_text =
+        follows && own_code && group
+          ? `Tenías otra cuenta aquí (${own_code}); las ${group.noun} ${group.verbs} con la cuenta de «${mappingConceptLabel(canonical_key)}», cámbiala allí.`
+          : undefined;
       return {
         mapping_key: c.mapping_key,
         account_code: c.code,
@@ -1146,11 +1194,17 @@ export class AccountMappingService {
             effective_account_name: decision.account.name,
           }),
         ...(decision.reason_text && { reason_text: decision.reason_text }),
+        ...(follows && {
+          follows_key: canonical_key,
+          follows_label: mappingConceptLabel(canonical_key),
+        }),
+        ...(separated_text && { follows_notice: separated_text }),
         ...(!decision.account && {
           suspense_account_code: suspense?.code ?? null,
           suspense_account_name: suspense?.name ?? null,
         }),
-        is_system_default: DEFAULT_ACCOUNT_MAPPINGS[c.mapping_key]?.code === c.code,
+        is_system_default:
+          DEFAULT_ACCOUNT_MAPPINGS[canonical_key]?.code === c.code,
       };
     });
   }
@@ -1191,6 +1245,8 @@ export class AccountMappingService {
     await this.assertAccountsUsableForMapping(accountingEntity.id, [
       { mapping_key, account_id },
     ]);
+    // Editing any key of a balance group edits the group (its canonical row).
+    mapping_key = canonicalMappingKey(mapping_key);
 
     const base_client = this.prisma.withoutScope();
 
@@ -1362,6 +1418,31 @@ export class AccountMappingService {
     // accept entries. Nothing is written when one of them fails.
     await this.assertAccountsUsableForMapping(accountingEntity.id, mappings);
 
+    // Balance groups: every key of a group writes the canonical row. Two keys
+    // of one group with different accounts cannot be both honoured.
+    const merged = new Map<
+      string,
+      { mapping_key: string; account_id: number; origin?: MappingOrigin }
+    >();
+    for (const m of mappings) {
+      const canonical_key = canonicalMappingKey(m.mapping_key);
+      const previous = merged.get(canonical_key);
+      if (previous && Number(previous.account_id) !== Number(m.account_id)) {
+        const group = mappingBalanceGroup(canonical_key);
+        throw new VendixHttpException(
+          ErrorCodes.ACC_MAPPING_001,
+          `No se guardó ningún cambio. Las ${group?.noun ?? 'cuentas'} ${group?.verbs ?? 'se crean y se cierran'} con la misma cuenta: elige una sola.`,
+        );
+      }
+      merged.set(canonical_key, {
+        mapping_key: canonical_key,
+        account_id: m.account_id,
+        origin:
+          previous?.origin === 'user' || m.origin !== 'system' ? 'user' : 'system',
+      });
+    }
+    mappings = [...merged.values()];
+
     const base_client = this.prisma.withoutScope();
 
     // Fetch existing mappings for this org/store combination
@@ -1408,6 +1489,34 @@ export class AccountMappingService {
     await this.invalidateCache(org_id, effective_store_id);
 
     return results;
+  }
+
+  /**
+   * Delete the saved row of ONE key in the effective scope, so the key goes
+   * back to the system default. A key of a balance group resets its group
+   * (the canonical row), the same row `upsertMapping` writes. Returns how many
+   * rows were removed (0 = the key had no saved row).
+   */
+  async resetMapping(
+    org_id: number,
+    mapping_key: string,
+    store_id?: number,
+  ): Promise<number> {
+    const effective_store_id = await this.resolveEffectiveMappingStoreId(
+      org_id,
+      store_id,
+    );
+    const { count } = await this.prisma
+      .withoutScope()
+      .accounting_account_mappings.deleteMany({
+        where: {
+          organization_id: org_id,
+          store_id: effective_store_id ?? null,
+          mapping_key: canonicalMappingKey(mapping_key),
+        },
+      });
+    await this.invalidateCache(org_id, effective_store_id);
+    return count;
   }
 
   /**

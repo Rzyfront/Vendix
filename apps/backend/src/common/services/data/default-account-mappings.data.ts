@@ -1214,3 +1214,99 @@ export const FORMER_SYSTEM_DEFAULTS: ReadonlyArray<readonly [mapping_key: string
   ['saas_revenue.revenue', '4135'], // origin/develop (r8 H6)
   ['withholding.late_absorbed.expense', '5315'], // 0c99920e54
 ];
+
+/**
+ * One balance (receivables / payables) that several mapping keys create and
+ * drain. The keys of a group resolve the SAME account: the one of the
+ * canonical key (CONTRATO-CONTABLE §4c). Remapping any key of the group
+ * remaps the whole group, so a balance created by one key is always drained
+ * by another key on the same account.
+ *
+ * Evidence (auto-entry.service.ts): the receivable is created by
+ * `invoice.validated` / `credit_sale.created` and drained by
+ * `payment.received`, `installment_payment.received`, `credit_note.accepted`
+ * and `ar.write_off`; the payable is created by `expense.approved`,
+ * `purchase_order.received`, `dispatch_note.received`,
+ * `support_document.accepted`, `dispatch_route.settlement` and drained by
+ * `ap.payment`, `expense.paid`, `purchase_order.payment`, `ap.write_off`,
+ * `withholding.applied` (net payable). All of them hit the same
+ * `accounts_receivable` / `accounts_payable` tables.
+ */
+export interface MappingBalanceGroup {
+  id: 'receivable' | 'payable';
+  /** The key whose row decides the account of the whole group. */
+  canonical_key: string;
+  /** Every OTHER key of the group (derived from the catalog by suffix). */
+  member_keys: string[];
+  /** Spanish noun phrase for merchant-facing copy. */
+  noun: string;
+  /** Spanish phrase: «se crean y se cobran» / «se crean y se pagan». */
+  verbs: string;
+}
+
+function groupMembers(suffix: string, canonical_key: string): string[] {
+  return Object.keys(DEFAULT_ACCOUNT_MAPPINGS).filter(
+    (key) => key.endsWith(suffix) && key !== canonical_key,
+  );
+}
+
+export const MAPPING_BALANCE_GROUPS: ReadonlyArray<MappingBalanceGroup> = [
+  {
+    id: 'receivable',
+    canonical_key: 'payment.received.accounts_receivable',
+    member_keys: groupMembers(
+      '.accounts_receivable',
+      'payment.received.accounts_receivable',
+    ),
+    noun: 'cuentas por cobrar',
+    verbs: 'se crean y se cobran',
+  },
+  {
+    id: 'payable',
+    canonical_key: 'ap.payment.accounts_payable',
+    member_keys: groupMembers('.accounts_payable', 'ap.payment.accounts_payable'),
+    noun: 'cuentas por pagar',
+    verbs: 'se crean y se pagan',
+  },
+];
+
+/** Balance group a key belongs to (canonical or member), or null. */
+export function mappingBalanceGroup(key: string): MappingBalanceGroup | null {
+  return (
+    MAPPING_BALANCE_GROUPS.find(
+      (g) => g.canonical_key === key || g.member_keys.includes(key),
+    ) ?? null
+  );
+}
+
+/** The key whose row decides the account of `key` (itself when ungrouped). */
+export function canonicalMappingKey(key: string): string {
+  return mappingBalanceGroup(key)?.canonical_key ?? key;
+}
+
+/**
+ * Rows of one scope as the engine reads them: every member key takes the
+ * canonical key's row, or the canonical default when the canonical has no row
+ * (a member's own saved row is ignored). Rows of ungrouped keys pass through.
+ */
+export function deriveBalanceGroupRows<T extends { mapping_key: string; code: string; origin: 'system' | 'user' }>(
+  rows: ReadonlyArray<T>,
+): Array<{ mapping_key: string; code: string; origin: 'system' | 'user' }> {
+  const by_key = new Map(rows.map((r) => [r.mapping_key, r]));
+  const out: Array<{ mapping_key: string; code: string; origin: 'system' | 'user' }> =
+    rows.filter((r) => !mappingBalanceGroup(r.mapping_key)).map((r) => ({
+      mapping_key: r.mapping_key,
+      code: r.code,
+      origin: r.origin,
+    }));
+  for (const group of MAPPING_BALANCE_GROUPS) {
+    const canonical = by_key.get(group.canonical_key);
+    const code =
+      canonical?.code ?? DEFAULT_ACCOUNT_MAPPINGS[group.canonical_key].code;
+    const origin = canonical?.origin ?? 'system';
+    for (const mapping_key of [group.canonical_key, ...group.member_keys]) {
+      out.push({ mapping_key, code, origin });
+    }
+  }
+  return out;
+}

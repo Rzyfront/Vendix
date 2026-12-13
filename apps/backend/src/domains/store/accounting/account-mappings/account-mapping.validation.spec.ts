@@ -53,6 +53,8 @@ function build() {
 }
 
 const KEY = 'invoice.validated.accounts_receivable';
+// r13 H2: a member key writes the canonical row of its balance group.
+const CANONICAL_KEY = 'payment.received.accounts_receivable';
 
 describe('AccountMappingService · validación previa del mapeo (QUI-1112)', () => {
   it('guarda cuando la cuenta está activa y acepta movimientos', async () => {
@@ -60,7 +62,7 @@ describe('AccountMappingService · validación previa del mapeo (QUI-1112)', () 
     await service.bulkUpsertMappings(1, [{ mapping_key: KEY, account_id: 1 }]);
     expect(base.$transaction).toHaveBeenCalledTimes(1);
     expect(base.accounting_account_mappings.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ mapping_key: KEY, account_id: 1 }),
+      data: expect.objectContaining({ mapping_key: CANONICAL_KEY, account_id: 1 }),
     });
   });
 
@@ -98,7 +100,7 @@ describe('AccountMappingService · validación previa del mapeo (QUI-1112)', () 
     await service.bulkUpsertMappings(1, [{ mapping_key: KEY, account_id: 5 }]);
     expect(base.$transaction).toHaveBeenCalledTimes(1);
     expect(base.accounting_account_mappings.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ mapping_key: KEY, account_id: 5 }),
+      data: expect.objectContaining({ mapping_key: CANONICAL_KEY, account_id: 5 }),
     });
   });
 

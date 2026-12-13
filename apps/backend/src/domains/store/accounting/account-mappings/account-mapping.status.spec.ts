@@ -79,7 +79,8 @@ describe('AccountMappingService.getMappings · estado = resolvedor (S8)', () => 
     const { service } = build({
       rows: [
         {
-          mapping_key: 'invoice.validated.accounts_receivable',
+          // r13 H2: the receivable keys follow the canonical row.
+          mapping_key: 'payment.received.accounts_receivable',
           account: account(1, '130510', 'Clientes del exterior', { account_type: 'asset', nature: 'debit' }),
         },
         {
@@ -192,7 +193,8 @@ describe('AccountMappingService.getMappings · estado = resolvedor (S8)', () => 
           account: account(1, '413505', 'Venta de Mercancías', { account_type: 'revenue' }),
         },
         {
-          mapping_key: 'invoice.validated.accounts_receivable',
+          // r13 H2: the receivable keys follow the canonical row.
+          mapping_key: 'payment.received.accounts_receivable',
           account: account(2, '130510', 'Clientes del exterior', { account_type: 'asset', nature: 'debit' }),
         },
       ],

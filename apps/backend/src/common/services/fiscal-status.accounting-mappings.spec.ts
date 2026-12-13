@@ -106,6 +106,39 @@ describe('FiscalStatusService · paso Mapeos contables (r5 H1)', () => {
   });
 
   /**
+   * r13 H2 — one balance, one account: a receivable/payable member key counts
+   * as covered or uncovered exactly like its canonical key.
+   */
+  it('r13 H2: un miembro de CxC con fila propia mala queda cubierto si la canónica sirve', async () => {
+    const result = await read({
+      plan: vendixPlan(),
+      rows: [
+        { mapping_key: 'invoice.validated.accounts_receivable', store_id: null, origin: 'user', account: { code: '13' } },
+        { mapping_key: 'payment.received.accounts_receivable', store_id: null, origin: 'user', account: { code: '130505' } },
+      ],
+    });
+    expect(result.suspense_keys).not.toContain('invoice.validated.accounts_receivable');
+    expect(result.complete).toBe(true);
+  });
+
+  it('r13 H2: la canónica de CxP mala deja sin cubrir a todos sus miembros', async () => {
+    const result = await read({
+      plan: vendixPlan(),
+      rows: [
+        { mapping_key: 'ap.payment.accounts_payable', store_id: null, origin: 'user', account: { code: '2205' } },
+      ],
+    });
+    expect(result.suspense_keys).toEqual(
+      expect.arrayContaining([
+        'ap.payment.accounts_payable',
+        'purchase_order.received.accounts_payable',
+        'expense.paid.accounts_payable',
+      ]),
+    );
+    expect(result.complete).toBe(false);
+  });
+
+  /**
    * r8 H8 — Como contador, quiero que el paso no salga «completo» por haber
    * guardado una fila mientras otros conceptos van a Partidas por Clasificar.
    */
