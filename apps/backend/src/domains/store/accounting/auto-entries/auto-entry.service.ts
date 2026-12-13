@@ -2724,6 +2724,68 @@ export class AutoEntryService {
   // These can be called directly by other services or wired via @OnEvent()
 
   /**
+   * C6 — revenue of a split (financial) account goes through the same cascade
+   * as every other sale: per item line, variant > product > first product
+   * category with account > mapping. `revenue_total` is only the share this
+   * payment or invoice recognizes, so it is prorated against the line bases
+   * (the gross subtotal of each item line, the same base the revenue
+   * component is built from). The total credited never changes; it is only
+   * split by account. Invalid declared accounts fall back to the mapping with
+   * a notice, exactly as in {@link splitRevenueByDeclaredAccount}.
+   */
+  private async resolveFinancialAccountRevenueLines(params: {
+    organization_id: number;
+    store_id: number;
+    source_id: number;
+    source_ref: string;
+    default_mapping_key: string;
+    label: string;
+    revenue_total: number;
+    item_lines: ReadonlyArray<{
+      subtotal_amount?: Prisma.Decimal | string | number | null;
+      source_order_item?: {
+        products?: {
+          account_code: string | null;
+          product_categories?: Array<{
+            categories: { account_code: string | null; state?: string | null } | null;
+          }>;
+        } | null;
+        product_variants?: { account_code: string | null } | null;
+      } | null;
+    }>;
+    third_party?: AutoEntryThirdParty;
+  }): Promise<(AutoEntryLine | null)[]> {
+    const { item_lines, third_party } = params;
+    const revenue_lines = await this.splitRevenueByDeclaredAccount({
+      organization_id: params.organization_id,
+      store_id: params.store_id,
+      revenue_total: params.revenue_total,
+      default_mapping_key: params.default_mapping_key,
+      label: params.label,
+      side: 'credit',
+      source_ref: params.source_ref,
+      source_id: params.source_id,
+      proportional_to_anchor: true,
+      load_items: async () =>
+        item_lines.map((line) => {
+          const item = line.source_order_item;
+          return {
+            base: Number(line.subtotal_amount ?? 0),
+            declared:
+              item?.product_variants?.account_code ??
+              item?.products?.account_code ??
+              firstCategoryAccountCode(item?.products?.product_categories) ??
+              null,
+          };
+        }),
+    });
+    // Keep the customer on every revenue line, as the single line had it.
+    return third_party
+      ? revenue_lines.map((line) => (line ? { ...line, third_party } : line))
+      : revenue_lines;
+  }
+
+  /**
    * Financial-account events share one database transaction/advisory lock.
    * The journal, not the order-wide invoice lookup or a timestamp, determines
    * whether this money already recognized revenue. Retry payloads come through
@@ -2787,7 +2849,28 @@ export class AutoEntryService {
         },
         lines: {
           orderBy: { id: 'asc' },
-          include: { taxes: { orderBy: { id: 'asc' } } },
+          include: {
+            taxes: { orderBy: { id: 'asc' } },
+            // Revenue cascade (variant > product > category > mapping).
+            source_order_item: {
+              select: {
+                products: {
+                  select: {
+                    account_code: true,
+                    product_categories: {
+                      select: {
+                        categories: {
+                          select: { account_code: true, state: true },
+                        },
+                      },
+                      orderBy: { category_id: 'asc' },
+                    },
+                  },
+                },
+                product_variants: { select: { account_code: true } },
+              },
+            },
+          },
         },
         payments: { select: { id: true, amount: true } },
       },
@@ -3136,15 +3219,17 @@ export class AutoEntryService {
           ),
         );
       lines.push(
-        await this.resolveAccountLine(
-          event.organization_id,
-          `${prefix}.revenue`,
-          description,
-          0,
-          asMoney(recognized.amounts[0] + recognized.discount),
-          event.store_id,
-          event.financial_customer,
-        ),
+        ...(await this.resolveFinancialAccountRevenueLines({
+          organization_id: event.organization_id,
+          store_id: event.store_id,
+          source_id: event.source_id,
+          source_ref: `Cuenta financiera #${account.id}`,
+          default_mapping_key: `${prefix}.revenue`,
+          label: description,
+          revenue_total: asMoney(recognized.amounts[0] + recognized.discount),
+          item_lines: itemLines,
+          third_party: event.financial_customer,
+        })),
       );
       const taxBreakdown: TaxBreakdownItem[] = [];
       components.forEach((component, index) => {
