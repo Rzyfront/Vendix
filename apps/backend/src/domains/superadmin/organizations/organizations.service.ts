@@ -21,6 +21,11 @@ import {
   withVendixUser,
 } from '@common/utils/vendix-user.util';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
+import {
+  pickIdentityNit,
+  resolveCiiu,
+  resolveIdentityNit,
+} from '@common/helpers/fiscal-identity.helper';
 import type {
   OrganizationDetailContract,
   OrganizationPrimaryAddressContract,
@@ -883,13 +888,39 @@ export class OrganizationsService {
       chargeback_count: organization.chargeback_count ?? 0,
     };
 
+    // ---- fiscal identity (NIT / CIIU) --------------------------------------
+    // C7 (r2 H13): single read rule shared with the organization identity
+    // GET, the emitter and ICA. `settings.fiscal_data` (`nit` > `tax_id`,
+    // `ciiu` > `ciiu_code`) wins; the projected column and, for the CIIU, the
+    // legacy `settings.ica.ciiu_code` are fallbacks. `organization_settings`
+    // is already included by every caller, so no extra query is issued.
+    const fiscalData =
+      settings?.fiscal_data && typeof settings.fiscal_data === 'object'
+        ? (settings.fiscal_data as Record<string, unknown>)
+        : null;
+    const icaSettings =
+      settings?.ica && typeof settings.ica === 'object'
+        ? (settings.ica as Record<string, unknown>)
+        : null;
+    const identityTaxId =
+      resolveIdentityNit(fiscalData, organization.tax_id) ?? null;
+    // The DV goes with the chosen NIT (same rule as the identity GET).
+    const identityNitDv = pickIdentityNit(fiscalData)
+      ? (fiscalData?.nit_dv ?? fiscalData?.tax_id_dv ?? organization.verification_digit ?? null)
+      : (organization.verification_digit ?? fiscalData?.nit_dv ?? null);
+    const identityCiiu = resolveCiiu({
+      fiscal_data: fiscalData,
+      ciiu_code: organization.ciiu_code,
+      ica_ciiu_code: icaSettings?.ciiu_code,
+    });
+
     // ---- assemble the normalized payload -----------------------------------
     return {
       id: organization.id,
       name: organization.name,
       slug: organization.slug,
       legal_name: organization.legal_name ?? null,
-      tax_id: organization.tax_id ?? null,
+      tax_id: identityTaxId,
       email: organization.email,
       phone: organization.phone ?? null,
       website: organization.website ?? null,
@@ -907,11 +938,11 @@ export class OrganizationsService {
 
       // ---- DIAN fiscal identity ----
       document_type: organization.document_type ?? null,
-      verification_digit: organization.verification_digit ?? null,
+      verification_digit: (identityNitDv as string | null) ?? null,
       person_type: organization.person_type ?? null,
       tax_regime: organization.tax_regime ?? null,
       fiscal_responsibilities: organization.fiscal_responsibilities ?? [],
-      ciiu_code: organization.ciiu_code ?? null,
+      ciiu_code: identityCiiu,
 
       // ---- scopes ----
       account_type: organization.account_type,
