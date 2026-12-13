@@ -1,6 +1,7 @@
 import {
   assertChangedAccountCode,
   assertEntityAccountCode,
+  assertOrganizationWideAccountCode,
   PRODUCT_CATEGORY_ACCOUNT_RULE,
 } from '../accounting/shared/entity-account-code';
 import {
@@ -213,13 +214,26 @@ export class CategoriesService {
     const account_code = await assertChangedAccountCode(
       updateCategoryDto.account_code,
       (category as { account_code?: string | null }).account_code,
-      (code) =>
-        assertEntityAccountCode(
+      async (code) => {
+        const organization_id = RequestContextService.getOrganizationId()!;
+        const checked = await assertEntityAccountCode(
           this.prisma,
-          RequestContextService.getOrganizationId()!,
+          organization_id,
           code,
           PRODUCT_CATEGORY_ACCOUNT_RULE,
-        ),
+        );
+        // r14 H13: a category of the organization (no store) posts in the
+        // chart of every store: the code must mean the same account in all.
+        if (!category.store_id) {
+          await assertOrganizationWideAccountCode(
+            this.prisma,
+            organization_id,
+            checked,
+            PRODUCT_CATEGORY_ACCOUNT_RULE,
+          );
+        }
+        return checked;
+      },
     );
     if (account_code !== undefined) updateData.account_code = account_code;
     // store_id se gestiona automáticamente por el contexto de Prisma

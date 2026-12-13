@@ -543,6 +543,81 @@ describe('CategoriesService', () => {
       delete (mockPrismaService as any).chart_of_accounts;
     });
 
+    // r14 H13 — a category of the organization (store_id null) posts in the
+    // chart of EVERY store: a changed account must name the same account in
+    // all of them, like expense and fixed-asset categories.
+    describe('r14 H13: cuenta de una categoría de la organización', () => {
+      const postable = {
+        code: '413540',
+        name: 'Ventas A',
+        is_active: true,
+        accepts_entries: true,
+      };
+      const setup = (store_id: number | null, rows: any[]) => {
+        const category = {
+          id: 1,
+          name: 'Bebidas',
+          slug: 'bebidas',
+          store_id,
+          state: CategoryState.ACTIVE,
+          account_code: null,
+        };
+        mockPrismaService.categories.findFirst.mockResolvedValue(category);
+        mockPrismaService.categories.update.mockResolvedValue(category);
+        const findMany = jest.fn().mockResolvedValue(rows);
+        (mockPrismaService as any).chart_of_accounts = {
+          findFirst: jest.fn().mockResolvedValue(postable),
+        };
+        (mockPrismaService as any).withoutScope = () => ({
+          chart_of_accounts: { findMany },
+        });
+        return findMany;
+      };
+      afterEach(() => {
+        delete (mockPrismaService as any).chart_of_accounts;
+        delete (mockPrismaService as any).withoutScope;
+      });
+
+      it('rechaza la cuenta que significa cosas distintas en los planes de la organización', async () => {
+        setup(null, [
+          { name: 'Ventas A', accounting_entity: { name: 'Tienda A' } },
+          { name: 'Otra cosa', accounting_entity: { name: 'Tienda B' } },
+        ]);
+        const error: any = await service
+          .update(1, { account_code: '413540' } as UpdateCategoryDto, { id: 1, organization_id: 1 })
+          .catch((e) => e);
+        expect(error.errorCode).toBe('ACC_ENTITY_ACCOUNT_001');
+        expect(mockPrismaService.categories.update).not.toHaveBeenCalled();
+      });
+
+      it('acepta la cuenta igual en todos los planes', async () => {
+        setup(null, [
+          { name: 'Ventas A', accounting_entity: { name: 'Tienda A' } },
+          { name: 'ventas a', accounting_entity: { name: 'Tienda B' } },
+        ]);
+        await service.update(1, { account_code: '413540' } as UpdateCategoryDto, {
+          id: 1,
+          organization_id: 1,
+        });
+        expect(mockPrismaService.categories.update.mock.calls[0][0].data).toEqual({
+          account_code: '413540',
+        });
+      });
+
+      it('una categoría de la tienda (store_id) solo se valida contra el plan de su tienda', async () => {
+        const findMany = setup(1, [
+          { name: 'Ventas A', accounting_entity: { name: 'Tienda A' } },
+          { name: 'Otra cosa', accounting_entity: { name: 'Tienda B' } },
+        ]);
+        await service.update(1, { account_code: '413540' } as UpdateCategoryDto, {
+          id: 1,
+          organization_id: 1,
+        });
+        expect(findMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.categories.update).toHaveBeenCalled();
+      });
+    });
+
     it('should throw VendixHttpException when category not found for update', async () => {
       const categoryId = 999;
       const updateCategoryDto: UpdateCategoryDto = {
