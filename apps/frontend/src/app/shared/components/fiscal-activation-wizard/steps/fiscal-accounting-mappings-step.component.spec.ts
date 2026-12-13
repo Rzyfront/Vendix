@@ -39,6 +39,7 @@ describe('FiscalAccountingMappingsStepComponent — r13 H7/H13/H2', () => {
   let fixture: ComponentFixture<FiscalAccountingMappingsStepComponent>;
   let wizard: { commitStep: jasmine.Spy; loadPrefill: jasmine.Spy; [k: string]: unknown };
   let keysResponse: unknown;
+  let httpRef: { put: jasmine.Spy };
 
   const keys = [
     { key: 'invoice.validated.revenue', label: 'Factura validada · Ingresos' },
@@ -64,6 +65,7 @@ describe('FiscalAccountingMappingsStepComponent — r13 H7/H13/H2', () => {
       },
       put: jasmine.createSpy('put').and.returnValue(of({})),
     };
+    httpRef = http;
     await TestBed.configureTestingModule({
       imports: [FiscalAccountingMappingsStepComponent],
       providers: [
@@ -177,5 +179,28 @@ describe('FiscalAccountingMappingsStepComponent — r13 H7/H13/H2', () => {
     expect(cmp.formKeys().find((k) => k.key === 'invoice.validated.revenue')?.followsNote).toBeNull();
     form.value = { mappings: { 'invoice.validated.accounts_receivable': 5, 'payment.received.accounts_receivable': null } };
     expect(await cmp.submit()).not.toBeNull();
+  });
+
+  it('r14 H4: an equivalent row preloads the effective account, and keeping it is not a change', async () => {
+    const { cmp, form } = await create([
+      {
+        mapping_key: 'invoice.validated.revenue', account_id: 5, source: 'default', account_status: 'equivalent',
+        effective_account_id: 8, effective_account_code: '236575', effective_account_name: 'Retenciones',
+      },
+    ]);
+    expect(cmp.initial()?.mappings?.['invoice.validated.revenue']).toBe(8);
+    // The line says «Usamos…», never «Cambio sin guardar», on the untouched row.
+    expect(cmp.rowNotes()['invoice.validated.revenue']?.text).toContain('Usamos 236575');
+    form.value = { mappings: { 'invoice.validated.revenue': 8 } };
+    expect(await cmp.submit()).not.toBeNull();
+    expect(httpRef.put).not.toHaveBeenCalled();
+    expect(wizard.commitStep).toHaveBeenCalled();
+  });
+
+  it('r14 H4: an equivalent row without effective id keeps the system account (previous behavior)', async () => {
+    const { cmp } = await create([
+      { mapping_key: 'invoice.validated.revenue', account_id: 5, source: 'default', account_status: 'equivalent' },
+    ]);
+    expect(cmp.initial()?.mappings?.['invoice.validated.revenue']).toBe(5);
   });
 });

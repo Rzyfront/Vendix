@@ -407,7 +407,16 @@ export class FiscalAccountingMappingsStepComponent
       const unusable: Record<string, number | null> = {};
       const sources: Record<string, string> = {};
       mappingItems.forEach((m) => {
-        if (m?.mapping_key) initialMap[m.mapping_key] = m.account_id ?? null;
+        // r14 H4: on an `equivalent` row the engine posts to the effective
+        // account, so that is the one the selector shows (and the baseline
+        // `hasChanges`/`changedMappingRows` compare against), never the
+        // system code, which may be another account or not exist.
+        if (m?.mapping_key) {
+          initialMap[m.mapping_key] =
+            m.account_status === 'equivalent' && m.effective_account_id != null
+              ? m.effective_account_id
+              : (m.account_id ?? null);
+        }
         if (m?.mapping_key) sources[m.mapping_key] = String(proposalSource(m));
         if (
           m?.mapping_key &&
