@@ -56,6 +56,10 @@ export const CRM_TIMELINE_META: Record<
   task: { label: 'Tareas', icon: 'check-square' },
   note: { label: 'Notas', icon: 'sticky-note' },
   segment: { label: 'Segmentos', icon: 'users' },
+  email: { label: 'Correos', icon: 'mail' },
+  whatsapp: { label: 'WhatsApp', icon: 'message-circle' },
+  invoice: { label: 'Facturas', icon: 'receipt' },
+  activity: { label: 'Llamadas y actividades', icon: 'phone' },
 };
 
 /** `datetime-local` value (browser local time) of an ISO instant. */

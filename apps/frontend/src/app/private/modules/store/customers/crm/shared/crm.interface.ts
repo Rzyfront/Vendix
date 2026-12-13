@@ -111,6 +111,21 @@ export interface CustomerCrmProfile {
   open_opportunities: { count: number; amount: string };
   rfm: CrmRfm;
   ad_origin?: CrmAdOrigin | null;
+  /** QUI-1219 · Open receivables balance (cartera `open|partial|overdue`), decimal string. */
+  pending_balance?: string;
+  /** QUI-1219 · Next `pending|confirmed` booking from today, or null. */
+  next_booking?: CrmNextBooking | null;
+}
+
+/** QUI-1219 · Next booking shown in the profile header. */
+export interface CrmNextBooking {
+  id: number;
+  booking_number: string;
+  /** `YYYY-MM-DD` (date only). */
+  date: string;
+  start_time: string;
+  status: string;
+  product_name: string | null;
 }
 
 export interface UpdateCustomerCrmProfile {
@@ -128,7 +143,16 @@ export type CrmTimelineType =
   | 'message'
   | 'task'
   | 'note'
-  | 'segment';
+  | 'segment'
+  // QUI-1219 · filters: `email`/`whatsapp` return `message` items of that
+  // channel; `invoice` and `activity` (calls, meetings, visits) are items.
+  | 'email'
+  | 'whatsapp'
+  | 'invoice'
+  | 'activity';
+
+/** QUI-1219 · Kind of a CRM note: a plain note or a logged activity. */
+export type CrmNoteKind = 'note' | 'call' | 'meeting' | 'visit' | 'other';
 
 export interface CrmTimelineItem {
   type: CrmTimelineType;
@@ -147,6 +171,10 @@ export interface CrmTimelineItem {
   previous_task?: { id: number; title: string } | null;
   /** Tasks: due date, formatted in the store time zone. */
   due_at?: string | null;
+  /** QUI-1219 · Messages: channel (`whatsapp`, `email`, `sms`, `internal_note`). */
+  channel?: string | null;
+  /** QUI-1219 · Activities: what was logged (call, meeting, visit, other). */
+  activity_kind?: CrmNoteKind | null;
 }
 
 export interface CrmTimelinePage {
@@ -158,6 +186,8 @@ export interface CrmNote {
   id: number;
   body: string;
   is_pinned: boolean;
+  /** QUI-1219 · `note` unless it is a logged activity. */
+  kind?: CrmNoteKind;
   created_at: string;
   created_by: CrmPerson | null;
 }

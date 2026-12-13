@@ -1,0 +1,181 @@
+import { TestBed } from '@angular/core/testing';
+import { Subject, of } from 'rxjs';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { ToastService } from '../../../../../../shared/components';
+import { CrmSegmentsService } from '../../crm/shared/crm-segments.service';
+import { CrmService } from '../../crm/shared/crm.service';
+import { CrmPerson, CrmTask, CrmTimelineItem } from '../../crm/shared/crm.interface';
+import type { CrmEmailListItem } from '../../crm/inbox/crm-inbox.interface';
+import { CustomersService } from '../../services/customers.service';
+import { CustomerProfileStore, TaskCompleter } from './customer-profile.store';
+
+const CARLA: CrmPerson = { id: 5, first_name: 'Carla', last_name: 'Ruiz' };
+
+const email = (subject: string): CrmEmailListItem =>
+  ({ id: 40, conversation_id: 9, subject, status: 'delivered' }) as unknown as CrmEmailListItem;
+
+const timelineItem = (title: string): CrmTimelineItem => ({
+  type: 'order',
+  at: '2026-10-30T12:00:00Z',
+  title,
+  summary: null,
+  status: null,
+  amount: null,
+  currency: null,
+  ref: { kind: 'order', id: 1 },
+  actor: null,
+});
+
+describe('CustomerProfileStore', () => {
+  let store: CustomerProfileStore;
+  let crm: jasmine.SpyObj<CrmService>;
+  let toast: jasmine.SpyObj<ToastService>;
+
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve));
+
+  beforeEach(() => {
+    crm = jasmine.createSpyObj<CrmService>('CrmService', [
+      'profile',
+      'notes',
+      'tags',
+      'customerSegments',
+      'tasks',
+      'pipelines',
+      'board',
+      'timeline',
+      'customerEmails',
+      'completeTask',
+    ]);
+    crm.profile.and.returnValue(of({ customer: CARLA } as never));
+    crm.notes.and.returnValue(of([]));
+    crm.tags.and.returnValue(of([]));
+    crm.customerSegments.and.returnValue(of({ customer_id: 5, tags: [], segments: [] }));
+    crm.tasks.and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 } as never));
+    crm.pipelines.and.returnValue(of([]));
+    crm.board.and.returnValue(of({ stages: [] } as never));
+    crm.timeline.and.returnValue(of({ data: [], meta: { has_more: false, next_before: null } }));
+    crm.customerEmails.and.returnValue(of({ data: [], total: 0 }));
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
+
+    TestBed.configureTestingModule({
+      providers: [
+        CustomerProfileStore,
+        { provide: CrmService, useValue: crm },
+        { provide: CrmSegmentsService, useValue: { segments: () => of([]) } },
+        {
+          provide: CustomersService,
+          useValue: { getCustomer: () => of({ id: 5, first_name: 'Carla' }) },
+        },
+        { provide: ToastService, useValue: toast },
+        {
+          provide: AuthFacade,
+          useValue: { isOwner: () => true, hasPermission: () => true, userId: () => 7 },
+        },
+      ],
+    });
+    store = TestBed.inject(CustomerProfileStore);
+  });
+
+  it('r4 H4: the late answer of the previous customer neither shows its emails nor ends the loading of the new one', async () => {
+    const first = new Subject<{ data: CrmEmailListItem[]; total: number }>();
+    const second = new Subject<{ data: CrmEmailListItem[]; total: number }>();
+    const answers = [first, second];
+    crm.customerEmails.and.callFake(() => answers.shift()!.asObservable());
+
+    store.load(5);
+    await flush();
+    store.load(6);
+    await flush();
+    first.next({ data: [email('Correo de otro cliente')], total: 1 });
+    first.complete();
+    await flush();
+
+    expect(store.emailsLoading()).toBeTrue();
+    expect(store.emails()).toEqual([]);
+
+    second.next({ data: [email('Correo de este cliente')], total: 1 });
+    second.complete();
+    await flush();
+
+    expect(store.emailsLoading()).toBeFalse();
+    expect(store.emails()[0].subject).toBe('Correo de este cliente');
+  });
+
+  it('a new customer discards the state of the previous one', async () => {
+    crm.timeline.and.returnValue(
+      of({ data: [timelineItem('Pedido viejo')], meta: { has_more: false, next_before: null } }),
+    );
+    store.load(5);
+    await flush();
+    expect(store.timeline().length).toBe(1);
+
+    crm.timeline.and.returnValue(new Subject<never>().asObservable());
+    store.load(6);
+
+    expect(store.customerId()).toBe(6);
+    expect(store.timeline()).toEqual([]);
+    expect(store.profile()).toBeNull();
+  });
+
+  it('the latest timeline request wins over one still in flight', async () => {
+    const slow = new Subject<{ data: CrmTimelineItem[]; meta: { has_more: boolean; next_before: string | null } }>();
+    crm.timeline.and.returnValue(slow.asObservable());
+    store.load(5);
+    await flush();
+
+    crm.timeline.and.returnValue(
+      of({ data: [timelineItem('Filtrado')], meta: { has_more: false, next_before: null } }),
+    );
+    store.setTypes(['order']);
+    await flush();
+    slow.next({ data: [timelineItem('Tardío')], meta: { has_more: true, next_before: 'x' } });
+    slow.complete();
+    await flush();
+
+    expect(store.timeline().map((row) => row.title)).toEqual(['Filtrado']);
+    expect(store.nextBefore()).toBeNull();
+    expect(store.timelineLoading()).toBeFalse();
+  });
+
+  describe('completeTask', () => {
+    const task = { id: 63, title: 'Enviar cotización' } as CrmTask;
+
+    it('does nothing when the outcome modal is dismissed', async () => {
+      store.load(5);
+      await flush();
+      const completer: TaskCompleter = { complete: () => Promise.resolve(null) };
+      const timelines = crm.timeline.calls.count();
+
+      await store.completeTask(task, completer);
+
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(crm.timeline.calls.count()).toBe(timelines);
+      expect(store.completingId()).toBeNull();
+    });
+
+    it('reloads the board when the task moved an opportunity', async () => {
+      crm.pipelines.and.returnValue(
+        of([{ id: 2, name: 'Ventas', is_default: true, stages: [] }] as never),
+      );
+      store.load(5);
+      await flush();
+      const completed = {
+        id: 63,
+        opportunity_move: { moved: true, stage: { id: 20, name: 'Prospecto' } },
+      } as unknown as CrmTask;
+      const completer: TaskCompleter = { complete: () => Promise.resolve(completed) };
+      const boards = crm.board.calls.count();
+      const timelines = crm.timeline.calls.count();
+
+      await store.completeTask(task, completer);
+      await flush();
+
+      expect(toast.success).toHaveBeenCalledWith(
+        'Tarea completada · oportunidad movida a «Prospecto»',
+      );
+      expect(crm.timeline.calls.count()).toBeGreaterThan(timelines);
+      expect(crm.board.calls.count()).toBeGreaterThan(boards);
+      expect(store.completingId()).toBeNull();
+    });
+  });
+});

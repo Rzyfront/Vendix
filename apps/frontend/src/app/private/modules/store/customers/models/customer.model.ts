@@ -40,6 +40,8 @@ export interface Customer {
     /** Total de esa última compra (`null` = sin compras). */
     last_order_total?: number | null;
     state?: 'active' | 'inactive';
+    /** Foto del cliente (`users.avatar_url`), cuando la tiene. */
+    avatar_url?: string | null;
     /** Dirección de envío primaria (backend la incluye solo en `findOne`). */
     addresses?: CustomerAddress[];
     /**
