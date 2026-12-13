@@ -521,6 +521,20 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
       await result;
     });
 
+    it('a reopened task comes with its previous note, to keep or change', async () => {
+      const result = fixture.componentInstance.complete(task({ outcome_note: 'No contestó' }));
+      await settle();
+      expect(dialog().outcomeNote()).toBe('No contestó');
+      dialog().dismiss();
+      await result;
+
+      const fresh = fixture.componentInstance.complete(task());
+      await settle();
+      expect(dialog().outcomeNote()).toBe('');
+      dialog().dismiss();
+      await fresh;
+    });
+
     it('a seller keeps the follow-up: no assignee is sent (the API makes it theirs)', async () => {
       canSeeAllTasks = false;
       const result = fixture.componentInstance.complete(task());

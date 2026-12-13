@@ -364,7 +364,9 @@ export class TaskCompleteModalComponent {
     const segments = await this.segmentChoicesFor(task, allOpen);
 
     this.task.set(task);
-    this.outcomeNote.set('');
+    // A reopened task keeps its previous note: who completes it sees it and
+    // decides (the backend saves what is sent, or clears it when blank).
+    this.outcomeNote.set(task.outcome_note ?? '');
     this.createNext.set(false);
     this.nextTitle.set(`Seguimiento: ${task.title}`.slice(0, TASK_TITLE_MAX));
     this.nextDueAt.set(dueInDays(1));
