@@ -518,7 +518,7 @@ interface NormalizedTier {
         <!-- Auto-apply + Priority -->
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
           <app-setting-toggle
-            label="Aplicar automaticamente"
+            label="Aplicar automáticamente"
             description="Se aplica sin necesidad de código"
             formControlName="is_auto_apply"
           ></app-setting-toggle>

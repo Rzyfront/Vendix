@@ -13,1146 +13,49 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
-export const DEFAULT_ACCOUNT_MAPPINGS: Record<
-  string,
-  { code: string; description: string }
-> = {
-  'invoice.validated.accounts_receivable': {
-    code: '1305',
-    description: 'Cuentas por Cobrar',
-  },
-  'invoice.validated.revenue': { code: '4135', description: 'Ingresos' },
-  // Plan Despacho Economía — FASE 4 paso 13. Ingreso de flete separado
-  // en 414505 "Transporte Terrestre". Se reconoce al validar la factura
-  // (shipping_amount > 0) y al recibir un pago POS con flete sin factura.
-  'invoice.validated.shipping_income': {
-    code: '414505',
-    description: 'Transporte Terrestre (Ingresos por Fletes)',
-  },
-  'payment.received.shipping_income': {
-    code: '414505',
-    description: 'Transporte Terrestre (Ingresos por Fletes)',
-  },
-  'credit_sale.created.shipping_income': {
-    code: '414505',
-    description: 'Transporte Terrestre (Ingresos por Fletes)',
-  },
-  'refund.completed.shipping_income_reversal': {
-    code: '414505',
-    description: 'Transporte Terrestre (Reversión Ingresos por Fletes)',
-  },
-  'invoice.validated.vat_payable': {
-    code: '2408',
-    description: 'IVA por Pagar',
-  },
-  'payment.received.cash': { code: '1105', description: 'Caja/Banco' },
-  'payment.received.accounts_receivable': {
-    code: '1305',
-    description: 'Cuentas por Cobrar',
-  },
-  'payment.received.revenue': {
-    code: '4135',
-    description: 'Ingresos por Ventas (venta directa sin factura)',
-  },
-  'expense.approved.expense': { code: '5195', description: 'Gastos Diversos' },
-  'expense.approved.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores',
-  },
-  'expense.paid.accounts_payable': { code: '2205', description: 'Proveedores' },
-  'expense.paid.cash': { code: '1105', description: 'Caja/Banco' },
-  'expense.refunded.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores (Reversión)',
-  },
-  'expense.refunded.cash': {
-    code: '1105',
-    description: 'Caja/Banco (Reembolso)',
-  },
-  'expense.refunded.expense': {
-    code: '5195',
-    description: 'Gastos Diversos (Reversión)',
-  },
-  'expense.cancelled.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores (Cancelación)',
-  },
-  'expense.cancelled.expense': {
-    code: '5195',
-    description: 'Gastos Diversos (Cancelación)',
-  },
-  'payroll.approved.payroll_expense': {
-    code: '5105',
-    description: 'Gastos de Personal',
-  },
-  'payroll.approved.social_security': {
-    // 5105 (Gastos de Personal), NO 5110 (Honorarios). Los aportes patronales
-    // de seguridad social son gasto de personal; 5110 es "Honorarios" —
-    // clasificación errónea (Decreto 2650). Alineado con el seed espejo.
-    code: '5105',
-    description: 'Seguridad Social',
-  },
-  // Cost center: Administrative
-  'payroll.approved.payroll_expense.administrative': {
-    code: '5105',
-    description: 'Gastos de Personal (Administrativo)',
-  },
-  'payroll.approved.social_security.administrative': {
-    code: '5105',
-    description: 'Seguridad Social (Administrativo)',
-  },
-  // Cost center: Operational (Mano de Obra Directa - Costo)
-  'payroll.approved.payroll_expense.operational': {
-    code: '7205',
-    description: 'Mano de Obra Directa (Operacional)',
-  },
-  'payroll.approved.social_security.operational': {
-    code: '7205',
-    description: 'Seguridad Social M.O.D. (Operacional)',
-  },
-  // Cost center: Sales (Gastos de Personal - Ventas)
-  'payroll.approved.payroll_expense.sales': {
-    code: '5205',
-    description: 'Gastos de Personal (Ventas)',
-  },
-  'payroll.approved.social_security.sales': {
-    code: '5205',
-    description: 'Seguridad Social (Ventas)',
-  },
-  'payroll.approved.salaries_payable': {
-    code: '2505',
-    description: 'Salarios por Pagar',
-  },
-  'payroll.approved.health_payable': { code: '2370', description: 'EPS' },
-  'payroll.approved.pension_payable': { code: '2380', description: 'Pension' },
-  'payroll.approved.withholdings': { code: '2365', description: 'Retenciones' },
-  // B1: segregación de retefuente laboral en 236505 (child of 2365).
-  // El resto de retenciones distintas a retención en la fuente laboral se
-  // sigue acreditando a la cuenta 2365 genérica vía `payroll.approved.withholdings`.
-  'payroll.approved.labor_withholding': {
-    code: '236505',
-    description: 'Retención en la Fuente - Laboral',
-  },
-  'payroll.paid.salaries_payable': {
-    code: '2505',
-    description: 'Salarios por Pagar',
-  },
-  // Drenaje de aportes al pagar la nómina: 2370 (EPS/ARL/SENA/ICBF/CCF) y 2380
-  // (pensión). Débitos del asiento de pago contra banco.
-  'payroll.paid.health_social_payable': {
-    code: '2370',
-    description: 'Aportes EPS/Parafiscales por Pagar',
-  },
-  'payroll.paid.pension_social_payable': {
-    code: '2380',
-    description: 'Aportes Pensión por Pagar',
-  },
-  'payroll.paid.bank': { code: '1110', description: 'Banco' },
-  'order.completed.cogs': { code: '6135', description: 'Costo de Ventas' },
-  'order.completed.inventory': { code: '1435', description: 'Inventario' },
-  // Remisiones bidireccionales (Fase 4). Reutilizan las mismas cuentas PUC que
-  // order.completed / purchase_order.received; separadas por mapping key para
-  // permitir override por tienda sin tocar los flujos existentes.
-  'dispatch_note.delivered.cogs': {
-    code: '6135',
-    description: 'Costo de ventas (remisión)',
-  },
-  'dispatch_note.delivered.inventory': {
-    code: '1435',
-    description: 'Inventario (remisión entregada)',
-  },
-  'dispatch_note.received.inventory': {
-    code: '1435',
-    description: 'Inventario (recepción remisión)',
-  },
-  'dispatch_note.received.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores (recepción remisión)',
-  },
-  'dispatch_note.return.inventory': {
-    code: '1435',
-    description: 'Inventario (devolución de cliente)',
-  },
-  'dispatch_note.return.cogs': {
-    code: '6135',
-    description: 'Reversa costo de ventas (devolución)',
-  },
-  'refund.completed.revenue': {
-    code: '4135',
-    description: 'Ingresos (reversa)',
-  },
-  'refund.completed.cash': { code: '1105', description: 'Caja/Banco' },
-  // REFUND OVERHAUL — per-method credit-side routing (plan docs/plans/refund-modal-overhaul.md
-  // step 5 / 8). Each refund_method credits a different PUC account based on where the
-  // money actually moves: original_payment + bank_transfer → 1110 Bancos (processor /
-  // bank); store_credit → 2335 Wallet Pasivo (customer credit liability, not cash).
-  // 'refund.completed.cash' remains the fallback for cash refunds (1105).
-  'refund.completed.original_payment': {
-    code: '1110',
-    description: 'Bancos (reversa processor)',
-  },
-  'refund.completed.bank_transfer': {
-    code: '1110',
-    description: 'Bancos (bank transfer)',
-  },
-  'refund.completed.store_credit': {
-    code: '2805',
-    description: 'Anticipos de clientes (customer credit — wallet pasivo)',
-  },
-  'purchase_order.received.inventory': {
-    code: '1435',
-    description: 'Inventario',
-  },
-  'purchase_order.received.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores',
-  },
-  // CP-PURCHASE-TRANSPARENCY C.6 — flete de compra ASUMIDO como gasto
-  // (`purchase_orders.shipping_cost_allocation = 'expense'`).
-  //
-  // La asimetría del negocio: con `prorate` el flete entra al costo de los
-  // productos y viaja dentro de `total_amount` del evento, así que NO necesita
-  // línea propia (ya está en el DR 1435). Con `expense` el flete NO toca el
-  // costo unitario, pero SIGUE siendo un costo de la orden y una deuda con el
-  // proveedor: sin esta clave el asiento salía con menos de dos líneas válidas
-  // y `postAutoEntry` lo descartaba devolviendo `null` — recepción sin asiento
-  // y sin fila de fallo.
-  //
-  // 513550 «Transporte, Fletes y Acarreos» (Decreto 2650/1993) es cuenta de
-  // DETALLE, no grupo: 5135 «Servicios» es el grupo y no admite movimiento.
-  'purchase_order.received.shipping_expense': {
-    code: '513550',
-    description: 'Transporte, Fletes y Acarreos (flete de compra asumido)',
-  },
-  'support_document.accepted.expense': {
-    code: '5195',
-    description: 'Compra/Gasto soportado',
-  },
-  'support_document.accepted.vat_deductible': {
-    code: '240804',
-    description: 'IVA Descontable en Compras',
-  },
-  'support_document.accepted.iva_deductible': {
-    code: '240804',
-    description: 'IVA Descontable en Compras (tipado)',
-  },
-  'support_document.accepted.withholding_payable': {
-    code: '2365',
-    description: 'Retenciones por pagar',
-  },
-  'support_document.accepted.accounts_payable': {
-    code: '2205',
-    description: 'Proveedor documento soporte',
-  },
-  // F2 IVA lifecycle — VAT-only recognition of a POP purchase (O-48
-  // responsible). `purchase_order.received` already posts DR 1435(net)/CR
-  // 2205(net); this complement posts ONLY DR 240804 (IVA descontable) / CR
-  // 2205 (proveedores) for the deductible VAT, completing the payable to gross
-  // WITHOUT touching inventory or contabilizing expense (5195). Do NOT reuse
-  // support_document.accepted here — that handler also debits 5195 + full 2205.
-  'purchase.vat_recognized.iva_deductible': {
-    code: '240804',
-    description: 'IVA Descontable en Compras (reconocimiento POP)',
-  },
-  'purchase.vat_recognized.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores (complemento IVA compra)',
-  },
-  // Purchase order payments
-  'purchase_order.payment.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores (pago OC)',
-  },
-  'purchase_order.payment.cash_bank': {
-    code: '1110',
-    description: 'Banco (pago OC)',
-  },
-  // Anticipo a proveedores: pagar una OC ANTES de recibirla no extingue un
-  // pasivo (aún no existe CxP), sino que crea un ACTIVO (anticipo). El pago
-  // anticipado debita 133005 en vez de 2205; al recibir, una reclasificación
-  // (DR 2205 / CR 133005) traslada el anticipo contra la CxP creada.
-  'purchase_order.payment.supplier_advance': {
-    code: '133005',
-    description: 'Anticipos a proveedores',
-  },
-  'inventory.adjusted.inventory': { code: '1435', description: 'Inventario' },
-  'inventory.initial_load.equity': {
-    code: '3105',
-    description: 'Capital suscrito y pagado (carga inicial de inventario)',
-  },
-  'inventory.adjusted.shrinkage': {
-    code: '5295',
-    description: 'Faltantes de Inventario',
-  },
-  // Fired prepared dishes already credited inventory at kitchen fire.
-  // Cancellation waste only reclassifies that item's booked COGS.
-  'order_item.prepared_waste.shrinkage': {
-    code: '5295',
-    description: 'Merma de plato preparado',
-  },
-  'order_item.prepared_reuse.inventory': {
-    code: '1435',
-    description: 'Reuso de insumos de plato preparado',
-  },
-  'order_item.prepared_disposition.cogs': {
-    code: '6135',
-    description: 'Reclasificación costo de cocina',
-  },
-  // Restaurant Suite Fase C — sub-recipe batch production.
-  // Produccion is a value transfer between inventory buckets: DR 1435
-  // (finished good received) / CR 1435 (ingredient stock consumed).
-  // Two keys so a custom PUC override (e.g. 1435 vs 1420 vs 1430) can be
-  // applied independently for debit/credit if the org splits sub-inventory.
-  'production.completed.finished_goods': {
-    code: '1435',
-    description: 'Inventario de productos terminados (producción)',
-  },
-  'production.completed.ingredient_consumed': {
-    code: '1435',
-    description: 'Inventario de insumos consumidos (producción)',
-  },
-  // Restaurant Suite Fase D — fire-to-kitchen COGS.
-  // Fired items get their inventory consumed at the moment of fire (not
-  // at sale/payment). Same COGS-vs-inventory shape as order.completed but
-  // with a distinct source_type to keep audit lines independent.
-  'kitchen.fired.cogs': {
-    code: '6135',
-    description: 'Costo de Ventas (fire-to-kitchen)',
-  },
-  'kitchen.fired.inventory': {
-    code: '1435',
-    description: 'Inventario (fire-to-kitchen)',
-  },
-  // Phase 1: IVA on direct POS sales
-  'payment.received.bank': {
-    code: '1110',
-    description: 'Banco (Transferencia/Tarjeta)',
-  },
-  'payment.received.vat_payable': {
-    code: '2408',
-    description: 'IVA por Pagar (venta directa)',
-  },
-  // Phase 1: Credit sales
-  'credit_sale.created.accounts_receivable': {
-    code: '1305',
-    description: 'Cuentas por Cobrar (venta a crédito)',
-  },
-  'credit_sale.created.revenue': {
-    code: '4135',
-    description: 'Ingresos por Ventas (venta a crédito)',
-  },
-  'credit_sale.created.vat_payable': {
-    code: '2408',
-    description: 'IVA por Pagar (venta a crédito)',
-  },
-  // Phase 1: Refund VAT reversal
-  'refund.completed.vat_payable': {
-    code: '2408',
-    description: 'IVA por Pagar (reversa devolución)',
-  },
-  // ── Typed fiscal tax routing (per tax_type) ───────────────────────────
-  // AutoEntryService.resolveTaxLines posts one line per fiscal type using
-  // `<event>.<tax_type>_payable`. IVA → 240802 (IVA Generado por Ventas, hoja
-  // del control 2408), INC → 2436 (Impuesto al Consumo), ICA → 2412. The legacy
-  // `vat_payable` keys above remain in 2408 as fallback when no breakdown is present.
-  'invoice.validated.iva_payable': {
-    code: '240802',
-    description: 'IVA Generado por Ventas (factura)',
-  },
-  'invoice.validated.inc_payable': {
-    code: '2436',
-    description: 'Impuesto al Consumo por Pagar (factura)',
-  },
-  'invoice.validated.ica_payable': {
-    code: '2412',
-    description: 'ICA por Pagar (factura)',
-  },
-  'payment.received.iva_payable': {
-    code: '240802',
-    description: 'IVA Generado por Ventas (venta directa)',
-  },
-  'payment.received.inc_payable': {
-    code: '2436',
-    description: 'Impuesto al Consumo por Pagar (venta directa)',
-  },
-  'payment.received.ica_payable': {
-    code: '2412',
-    description: 'ICA por Pagar (venta directa)',
-  },
-  'credit_sale.created.iva_payable': {
-    code: '240802',
-    description: 'IVA Generado por Ventas (venta a crédito)',
-  },
-  'credit_sale.created.inc_payable': {
-    code: '2436',
-    description: 'Impuesto al Consumo por Pagar (venta a crédito)',
-  },
-  'credit_sale.created.ica_payable': {
-    code: '2412',
-    description: 'ICA por Pagar (venta a crédito)',
-  },
-  'refund.completed.iva_payable': {
-    code: '240802',
-    description: 'IVA Generado por Ventas (reversa devolución)',
-  },
-  'refund.completed.inc_payable': {
-    code: '2436',
-    description: 'Impuesto al Consumo por Pagar (reversa devolución)',
-  },
-  'refund.completed.ica_payable': {
-    code: '2412',
-    description: 'ICA por Pagar (reversa devolución)',
-  },
-  // Credit notes (nota crédito aceptada por DIAN) — reversa espejo de la venta:
-  // DR devoluciones (4175), DR pasivo de cada impuesto, CR cartera (1305).
-  // Keys propias (no reusa invoice.validated.*) para permitir override
-  // independiente de las cuentas de devolución.
-  'credit_note.accepted.sales_returns': {
-    code: '4175',
-    description: 'Devoluciones en Ventas (nota crédito)',
-  },
-  'credit_note.accepted.iva_payable': {
-    code: '240802',
-    description: 'IVA Generado por Ventas (reversa nota crédito)',
-  },
-  'credit_note.accepted.inc_payable': {
-    code: '2436',
-    description: 'Impuesto al Consumo por Pagar (reversa nota crédito)',
-  },
-  'credit_note.accepted.ica_payable': {
-    code: '2412',
-    description: 'ICA por Pagar (reversa nota crédito)',
-  },
-  'credit_note.accepted.accounts_receivable': {
-    code: '1305',
-    description: 'Cuentas por Cobrar (reversa nota crédito)',
-  },
-  // NC sobre venta POS ya cobrada y sin refund: el dinero sigue en caja; se
-  // debe al cliente hasta que refund.completed lo pague (cruza este pasivo).
-  'credit_note.accepted.customer_refund_payable': {
-    code: '2805',
-    description: 'Saldo a favor del cliente (nota crédito sin reembolso)',
-  },
-  // Phase 2: Sales discounts (POS coupons, manual discounts)
-  'payment.received.sales_discount': {
-    code: '4175',
-    description: 'Descuentos en Ventas (POS)',
-  },
-  // GAP-6 (QR mesa dine-in): Propina recaudada en venta POS directa. Pasivo
-  // custodio (dinero de los empleados en poder del establecimiento), SIN IVA y
-  // NO es ingreso. Por defecto a 238005 "Acreedores Varios"; una tienda puede
-  // sobreescribir el mapping a una subcuenta dedicada "Propinas por Pagar".
-  'payment.received.tip_payable': {
-    code: '238005',
-    description: 'Propinas por Pagar a Empleados (venta directa)',
-  },
-  'credit_sale.created.sales_discount': {
-    code: '4175',
-    description: 'Descuentos en Ventas (Crédito)',
-  },
-  // Hotelería (H3.4) — payment of an open guest folio before its invoice:
-  // received as a customer advance, never as revenue (the folio invoice
-  // recognizes the sale and crosses the advance).
-  'lodging.folio_payment.cash': {
-    code: '1105',
-    description: 'Caja (pago de folio hotelero)',
-  },
-  'lodging.folio_payment.bank': {
-    code: '1110',
-    description: 'Banco (pago de folio hotelero)',
-  },
-  'lodging.folio_payment.customer_advance': {
-    code: '2805',
-    description: 'Anticipos de Clientes (folio hotelero)',
-  },
-  // Hotelería (H3.5) — reservation deposit: a customer advance (D3), applied
-  // to the folio or retained as the cancellation / no-show penalty.
-  'lodging.deposit.cash': {
-    code: '1105',
-    description: 'Caja (depósito de reserva)',
-  },
-  'lodging.deposit.bank': {
-    code: '1110',
-    description: 'Banco (depósito de reserva)',
-  },
-  'lodging.deposit.customer_advance': {
-    code: '2805',
-    description: 'Anticipos de Clientes (depósito de reserva)',
-  },
-  // Estaciones — anticipo consumible: anticipo de cliente en la billetera,
-  // aplicado a la cuenta, devuelto o dejado como saldo a favor.
-  'service_deposit.cash': {
-    code: '1105',
-    description: 'Caja (anticipo de estación)',
-  },
-  'service_deposit.bank': {
-    code: '1110',
-    description: 'Banco (anticipo de estación)',
-  },
-  'service_deposit.customer_advance': {
-    code: '2805',
-    description: 'Anticipos de Clientes (anticipo de estación)',
-  },
-  'service_deposit.refund_cash': {
-    code: '1105',
-    description: 'Caja (devolución de anticipo de estación)',
-  },
-  'service_deposit.refund_bank': {
-    code: '1110',
-    description: 'Banco (devolución de anticipo de estación)',
-  },
-  'lodging.deposit_retained.customer_advance': {
-    code: '2805',
-    description: 'Anticipos de Clientes (depósito retenido)',
-  },
-  'lodging.deposit_retained.penalty_income': {
-    code: '4295',
-    description: 'Ingresos Diversos (penalidad de reserva)',
-  },
-  // Hotelería (H3.7) — the folio invoice crosses the advance (payments and
-  // applied deposit) against the receivable it booked.
-  'lodging.folio_settlement.customer_advance': {
-    code: '2805',
-    description: 'Anticipos de Clientes (cruce con la factura del folio)',
-  },
-  'lodging.folio_settlement.receivable': {
-    code: '1305',
-    description: 'Clientes (factura del folio hotelero)',
-  },
-  // Layaway (Plan Separé)
-  'layaway.payment.cash': {
-    code: '1105',
-    description: 'Caja (pago cuota separé)',
-  },
-  'layaway.payment.bank': {
-    code: '1110',
-    description: 'Banco (pago cuota separé)',
-  },
-  'layaway.payment.customer_advance': {
-    code: '2805',
-    description: 'Anticipos de Clientes (separé)',
-  },
-  'layaway.completed.customer_advance': {
-    code: '2805',
-    description: 'Anticipos de Clientes (separé completado)',
-  },
-  'layaway.completed.revenue': {
-    code: '4135',
-    description: 'Ingresos por Ventas (separé completado)',
-  },
-  // Layaway cancellation — reverse the customer advance (2805): refund the
-  // returned cash/bank and recognize any retained cancellation fee as income.
-  'layaway.cancelled.advance': {
-    code: '2805',
-    description: 'Anticipos de Clientes (reversa separé cancelado)',
-  },
-  'layaway.cancelled.refund': {
-    code: '1105',
-    description: 'Caja/Banco (devolución separé cancelado)',
-  },
-  // QUI-893 B2 — the refund credit follows the method the cashier picked:
-  // transfer/card leave the bank, a wallet refund stays as customer balance.
-  'layaway.cancelled.refund_bank': {
-    code: '1110',
-    description: 'Bancos (devolución separé cancelado por transferencia/tarjeta)',
-  },
-  'layaway.cancelled.refund_wallet': {
-    code: '2805',
-    description: 'Anticipos de clientes (devolución separé a la billetera)',
-  },
-  'layaway.cancelled.forfeit_income': {
-    code: '4295',
-    description: 'Otros Ingresos (penalización separé cancelado)',
-  },
-  // Fixed Assets - Depreciation
-  'depreciation.monthly.depreciation_expense': {
-    code: '5199',
-    description: 'Gasto por Depreciación',
-  },
-  'depreciation.monthly.accumulated_depreciation': {
-    code: '1592',
-    description: 'Depreciación Acumulada',
-  },
-  // Fixed Assets - Disposal
-  'disposal.fixed_asset.asset_cost': {
-    code: '1520',
-    description: 'Propiedad Planta y Equipo',
-  },
-  'disposal.fixed_asset.accumulated_depreciation': {
-    code: '1592',
-    description: 'Depreciación Acumulada (baja)',
-  },
-  'disposal.fixed_asset.loss': {
-    code: '5310',
-    description: 'Pérdida en Baja de Activos',
-  },
-  'disposal.fixed_asset.gain': {
-    code: '4245',
-    description: 'Utilidad en Venta de Activos',
-  },
-  'disposal.fixed_asset.cash': {
-    code: '1105',
-    description: 'Caja (venta activo)',
-  },
-  // Withholding Tax (Retención en la Fuente)
-  'withholding.applied.expense': {
-    code: '5195',
-    description: 'Gasto / Compra (base retención)',
-  },
-  'withholding.applied.withholding_payable': {
-    code: '2365',
-    description: 'Retención en la Fuente por Pagar',
-  },
-  'withholding.applied.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores (neto después de retención)',
-  },
-  // R9 · DT-76 — retención tardía de una compra ya pagada que la empresa
-  // asume: gasto propio contra el pasivo con la DIAN (2365xx por tipo).
-  'withholding.late_absorbed.expense': {
-    code: '5315',
-    description: 'Retención asumida (gasto no deducible)',
-  },
-  // Withholding ENGINE (Block B) — dual-role routing by withholding_type.
-  // practiced (retenedor, tenant buys → liability credit): 2365/2367/2368.
-  //   The generic retefuente default is 236525 (Compras); per-concept
-  //   `withholding_concepts.account_code` overrides it (e.g. 236515 honorarios,
-  //   236520 servicios, 236530 arriendos).
-  // suffered (retenido, tenant sells → asset debit): 1355xx.
-  'withholding.practiced.retefuente_payable': {
-    code: '236525',
-    description: 'Retención en la Fuente por Pagar (Compras)',
-  },
-  'withholding.practiced.reteiva_payable': {
-    code: '236705',
-    description: 'IVA Retenido por Pagar (ReteIVA practicada)',
-  },
-  'withholding.practiced.reteica_payable': {
-    code: '236805',
-    description: 'ICA Retenido por Pagar (ReteICA practicada)',
-  },
-  'withholding.suffered.retefuente_receivable': {
-    code: '135510',
-    description: 'Retención en la Fuente a Favor (ReteFuente sufrida)',
-  },
-  'withholding.suffered.reteiva_receivable': {
-    code: '135515',
-    description: 'IVA Retenido a Favor (ReteIVA sufrida)',
-  },
-  'withholding.suffered.reteica_receivable': {
-    code: '135517',
-    description: 'ICA Retenido a Favor (ReteICA sufrida)',
-  },
-  // Settlement (Liquidación por Terminación)
-  // Settlement ACCRUAL (devengo) — al aprobar, la liquidación DRENA las
-  // provisiones prestacionales 25xx acumuladas mes a mes por la causación de
-  // nómina (`payroll.approved.*_payable`: 2510/2515/2520/2525). NO usa las 26xx
-  // obsoletas: debitar 26xx (que nunca se acreditaron) dejaba saldos crédito
-  // huérfanos en 25xx + activo/pasivo fantasma en 26xx. Estas claves apuntan a
-  // los MISMOS PUC que los pasivos de provisión de nómina para que el débito de
-  // liquidación reverse exactamente el bucket que la causación mensual llenó.
-  // Si el monto liquidado excede el saldo provisionado, `onSettlementApproved`
-  // capa el débito 25xx al saldo disponible y lleva el exceso a gasto 5105
-  // (`settlement.approved.provision_shortfall`).
-  'settlement.approved.severance': {
-    code: '2510',
-    description: 'Cesantías Consolidadas por Pagar (drenaje liquidación)',
-  },
-  'settlement.approved.severance_interest': {
-    code: '2515',
-    description: 'Intereses sobre Cesantías por Pagar (drenaje liquidación)',
-  },
-  'settlement.approved.bonus': {
-    code: '2520',
-    description: 'Prima de Servicios por Pagar (drenaje liquidación)',
-  },
-  'settlement.approved.vacation': {
-    code: '2525',
-    description: 'Vacaciones Consolidadas por Pagar (drenaje liquidación)',
-  },
-  // Exceso de liquidación sobre lo provisionado (bajo-provisión) → GASTO 5105,
-  // para no dejar el pasivo de provisión 25xx en negativo.
-  'settlement.approved.provision_shortfall': {
-    code: '5105',
-    description: 'Gastos de Personal - Exceso Liquidación sobre Provisión',
-  },
-  'settlement.approved.pending_salary': {
-    code: '5105',
-    description: 'Gastos de Personal - Salario Pendiente (causación)',
-  },
-  'settlement.approved.indemnification': {
-    code: '5105',
-    description: 'Gastos de Personal - Indemnización (causación)',
-  },
-  'settlement.approved.salaries_payable': {
-    code: '2505',
-    description: 'Salarios por Pagar (causación liquidación)',
-  },
-  'settlement.paid.severance': {
-    code: '2610',
-    description: 'Cesantías Consolidadas',
-  },
-  'settlement.paid.severance_interest': {
-    code: '2615',
-    description: 'Intereses sobre Cesantías',
-  },
-  'settlement.paid.bonus': {
-    code: '2620',
-    description: 'Prima de Servicios por Pagar',
-  },
-  'settlement.paid.vacation': {
-    code: '2625',
-    description: 'Vacaciones por Pagar',
-  },
-  'settlement.paid.pending_salary': {
-    code: '5105',
-    description: 'Gastos de Personal (Salario Pendiente)',
-  },
-  'settlement.paid.indemnification': {
-    code: '5105',
-    description: 'Gastos de Personal (Indemnización)',
-  },
-  'settlement.paid.social_deductions': {
-    code: '2370',
-    description: 'Retenciones y Aportes de Nómina',
-  },
-  'settlement.paid.bank': {
-    code: '1110',
-    description: 'Bancos (Pago Liquidación)',
-  },
-  // Devengo: el pago SOLO drena el pasivo laboral 2505 causado en approved.
-  'settlement.paid.salaries_payable': {
-    code: '2505',
-    description: 'Salarios por Pagar (drenaje pago liquidación)',
-  },
-  // Wompi Gateway (Nequi, PSE, Tarjetas locales, Bancolombia)
-  'payment.received.wompi': {
-    code: '1110',
-    description: 'Banco (Wompi - Nequi/PSE/Tarjeta)',
-  },
-  // Accounts Receivable - Write-off (Castigo de Cartera)
-  'ar.write_off.bad_debt': {
-    code: '5199',
-    description: 'Provisión Cartera Dudosa',
-  },
-  'ar.write_off.accounts_receivable': {
-    code: '1305',
-    description: 'Cuentas por Cobrar (castigo)',
-  },
-  // Wallet Interna (Anticipos de Clientes)
-  'wallet.topup.customer_advance': {
-    code: '2805',
-    description: 'Anticipos de Clientes (Wallet)',
-  },
-  'wallet.topup.cash_bank': {
-    code: '1105',
-    description: 'Caja (recarga wallet)',
-  },
-  'wallet.debit.customer_advance': {
-    code: '2805',
-    description: 'Anticipos de Clientes (uso wallet)',
-  },
-  'wallet.debit.revenue': {
-    code: '4135',
-    description: 'Ingresos por Ventas (pago con wallet)',
-  },
-  // Accounts Payable (CxP)
-  'ap.payment.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores (pago CxP)',
-  },
-  'ap.payment.cash_bank': {
-    code: '1110',
-    description: 'Banco (pago a proveedor)',
-  },
-  'ap.write_off.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores (castigo CxP)',
-  },
-  'ap.write_off.other_income': {
-    code: '4295',
-    description: 'Otros Ingresos (castigo CxP a favor)',
-  },
-  // Stock Transfers
-  'stock_transfer.completed.inventory_origin': {
-    code: '1435',
-    description: 'Inventario (tienda origen)',
-  },
-  'stock_transfer.completed.inventory_destination': {
-    code: '1435',
-    description: 'Inventario (tienda destino)',
-  },
-  'intercompany_transfer.shipped.receivable': {
-    code: '1365',
-    description: 'Cuentas por cobrar a vinculados',
-  },
-  'intercompany_transfer.shipped.inventory': {
-    code: '1435',
-    description: 'Inventario transferido a vinculada',
-  },
-  'intercompany_transfer.received.inventory': {
-    code: '1435',
-    description: 'Inventario recibido de vinculada',
-  },
-  'intercompany_transfer.received.payable': {
-    code: '2355',
-    description: 'Cuentas por pagar a vinculados',
-  },
-  // Comisiones (Pasarelas de Pago)
-  'commission.calculated.expense': {
-    code: '5295',
-    description: 'Gastos Diversos - Comisiones',
-  },
-  'commission.calculated.payable': {
-    code: '2335',
-    description: 'Costos y Gastos por Pagar - Comisiones',
-  },
-  // Nómina individual — gastos de nómina (débitos)
-  'payroll.approved.transport_subsidy': {
-    code: '5105',
-    description: 'Aux. Transporte Nómina',
-  },
-  // Provisiones prestacionales — GASTO (Decreto 2650: subcuentas 5105/5205/7205
-  // por centro de costo, antes 5205 plano). Base = administrativo.
-  'payroll.approved.provision_severance': {
-    code: '510530',
-    description: 'Gasto Cesantías',
-  },
-  'payroll.approved.provision_severance_interest': {
-    code: '510533',
-    description: 'Gasto Intereses Cesantías',
-  },
-  'payroll.approved.provision_vacation': {
-    code: '510539',
-    description: 'Gasto Vacaciones',
-  },
-  'payroll.approved.provision_bonus': {
-    code: '510536',
-    description: 'Gasto Prima de Servicios',
-  },
-  // Aportes patronales — GASTO (Decreto 2650: subcuentas 5105, antes 5110
-  // "Honorarios" = clasificación errónea). Base = administrativo.
-  'payroll.approved.health_employer': {
-    code: '510568',
-    description: 'Aportes EPS Empleador (Gasto)',
-  },
-  'payroll.approved.pension_employer': {
-    code: '510569',
-    description: 'Aportes Pensión Empleador (Gasto)',
-  },
-  'payroll.approved.arl_expense': {
-    code: '510570',
-    description: 'Aportes ARL (Gasto)',
-  },
-  'payroll.approved.sena_expense': {
-    code: '510578',
-    description: 'Aportes SENA (Gasto)',
-  },
-  'payroll.approved.icbf_expense': {
-    code: '510575',
-    description: 'Aportes ICBF (Gasto)',
-  },
-  'payroll.approved.compensation_fund_expense': {
-    code: '510572',
-    description: 'Aportes Caja Compensación (Gasto)',
-  },
-  // Provisiones prestacionales — PASIVO (Decreto 2650: 2510/2515/2520/2525).
-  // Claves NUEVAS (las 26xx anteriores quedan obsoletas): keys nuevas evitan
-  // depender del re-seed de mappings ya materializados (seed CREATE-ONLY).
-  'payroll.approved.severance_payable': {
-    code: '2510',
-    description: 'Cesantías Consolidadas por Pagar',
-  },
-  'payroll.approved.severance_interest_payable': {
-    code: '2515',
-    description: 'Intereses sobre Cesantías por Pagar',
-  },
-  'payroll.approved.vacation_payable': {
-    code: '2525',
-    description: 'Vacaciones Consolidadas por Pagar',
-  },
-  'payroll.approved.bonus_payable': {
-    code: '2520',
-    description: 'Prima de Servicios por Pagar',
-  },
-  // Reembolsables de incapacidad/licencia (EPS día 3+ / ARL) → CxC 1355.
-  'payroll.approved.reimbursable_receivable': {
-    code: '1355',
-    description: 'Incapacidades/Licencias por Cobrar (EPS/ARL)',
-  },
-  // Aportes patronales GASTO por centro de costo (ventas 52xx / operativo 72xx).
-  'payroll.approved.health_employer.administrative': {
-    code: '510568',
-    description: 'Aportes EPS Empleador (Admin)',
-  },
-  'payroll.approved.health_employer.sales': {
-    code: '520568',
-    description: 'Aportes EPS Empleador (Ventas)',
-  },
-  'payroll.approved.health_employer.operational': {
-    code: '720568',
-    description: 'Aportes EPS Empleador (Operativo)',
-  },
-  'payroll.approved.pension_employer.administrative': {
-    code: '510569',
-    description: 'Aportes Pensión Empleador (Admin)',
-  },
-  'payroll.approved.pension_employer.sales': {
-    code: '520569',
-    description: 'Aportes Pensión Empleador (Ventas)',
-  },
-  'payroll.approved.pension_employer.operational': {
-    code: '720569',
-    description: 'Aportes Pensión Empleador (Operativo)',
-  },
-  'payroll.approved.arl_expense.administrative': {
-    code: '510570',
-    description: 'Aportes ARL (Admin)',
-  },
-  'payroll.approved.arl_expense.sales': {
-    code: '520570',
-    description: 'Aportes ARL (Ventas)',
-  },
-  'payroll.approved.arl_expense.operational': {
-    code: '720570',
-    description: 'Aportes ARL (Operativo)',
-  },
-  'payroll.approved.sena_expense.administrative': {
-    code: '510578',
-    description: 'Aportes SENA (Admin)',
-  },
-  'payroll.approved.sena_expense.sales': {
-    code: '5205',
-    description: 'Aportes SENA (Ventas)',
-  },
-  'payroll.approved.sena_expense.operational': {
-    code: '7205',
-    description: 'Aportes SENA (Operativo)',
-  },
-  'payroll.approved.icbf_expense.administrative': {
-    code: '510575',
-    description: 'Aportes ICBF (Admin)',
-  },
-  'payroll.approved.icbf_expense.sales': {
-    code: '5205',
-    description: 'Aportes ICBF (Ventas)',
-  },
-  'payroll.approved.icbf_expense.operational': {
-    code: '7205',
-    description: 'Aportes ICBF (Operativo)',
-  },
-  'payroll.approved.compensation_fund_expense.administrative': {
-    code: '510572',
-    description: 'Aportes Caja Compensación (Admin)',
-  },
-  'payroll.approved.compensation_fund_expense.sales': {
-    code: '520572',
-    description: 'Aportes Caja Compensación (Ventas)',
-  },
-  'payroll.approved.compensation_fund_expense.operational': {
-    code: '7205',
-    description: 'Aportes Caja Compensación (Operativo)',
-  },
-  // Provisiones prestacionales GASTO por centro de costo.
-  'payroll.approved.provision_severance.administrative': {
-    code: '510530',
-    description: 'Gasto Cesantías (Admin)',
-  },
-  'payroll.approved.provision_severance.sales': {
-    code: '520530',
-    description: 'Gasto Cesantías (Ventas)',
-  },
-  'payroll.approved.provision_severance.operational': {
-    code: '720530',
-    description: 'Gasto Cesantías (Operativo)',
-  },
-  'payroll.approved.provision_severance_interest.administrative': {
-    code: '510533',
-    description: 'Gasto Intereses Cesantías (Admin)',
-  },
-  'payroll.approved.provision_severance_interest.sales': {
-    code: '520533',
-    description: 'Gasto Intereses Cesantías (Ventas)',
-  },
-  'payroll.approved.provision_severance_interest.operational': {
-    code: '720533',
-    description: 'Gasto Intereses Cesantías (Operativo)',
-  },
-  'payroll.approved.provision_vacation.administrative': {
-    code: '510539',
-    description: 'Gasto Vacaciones (Admin)',
-  },
-  'payroll.approved.provision_vacation.sales': {
-    code: '520539',
-    description: 'Gasto Vacaciones (Ventas)',
-  },
-  'payroll.approved.provision_vacation.operational': {
-    code: '720539',
-    description: 'Gasto Vacaciones (Operativo)',
-  },
-  'payroll.approved.provision_bonus.administrative': {
-    code: '510536',
-    description: 'Gasto Prima de Servicios (Admin)',
-  },
-  'payroll.approved.provision_bonus.sales': {
-    code: '520536',
-    description: 'Gasto Prima de Servicios (Ventas)',
-  },
-  'payroll.approved.provision_bonus.operational': {
-    code: '720536',
-    description: 'Gasto Prima de Servicios (Operativo)',
-  },
-  // Nómina individual — aportes patronales por pagar (créditos)
-  'payroll.approved.health_employer_payable': {
-    code: '2370',
-    description: 'EPS Empleador por Pagar',
-  },
-  'payroll.approved.pension_employer_payable': {
-    code: '2380',
-    description: 'AFP Empleador por Pagar',
-  },
-  'payroll.approved.arl_payable': {
-    code: '2370',
-    description: 'ARL por Pagar',
-  },
-  'payroll.approved.sena_payable': {
-    code: '2370',
-    description: 'SENA por Pagar',
-  },
-  'payroll.approved.icbf_payable': {
-    code: '2370',
-    description: 'ICBF por Pagar',
-  },
-  'payroll.approved.compensation_fund_payable': {
-    code: '2370',
-    description: 'Caja Compensación por Pagar',
-  },
-  'payroll.approved.advance_deduction': {
-    code: '1450',
-    description: 'Descuento Anticipos Empleados',
-  },
-  // Cash Register
-  'cash_register.opened.cash': { code: '1105', description: 'Caja (apertura)' },
-  'cash_register.opened.cash_base': {
-    code: '1110',
-    description: 'Banco/Fondo base (apertura)',
-  },
-  'cash_register.closed.cash': { code: '1105', description: 'Caja (cierre)' },
-  'cash_register.closed.bank': {
-    code: '1110',
-    description: 'Banco (cierre/consignación)',
-  },
-  'cash_register.closed.surplus': {
-    code: '4295',
-    description: 'Sobrante de caja',
-  },
-  'cash_register.closed.shortage': {
-    code: '5295',
-    description: 'Faltante de caja',
-  },
-  // Dispatch routes (planillas DSD) — cash variance reconciliation at close.
-  // Recaudo y retenciones por parada ya se contabilizan vía payment.received;
-  // aquí SOLO se reconoce el sobrante/faltante de efectivo del conductor.
-  'dispatch_route.closed.cash': {
-    code: '1105',
-    description: 'Caja (cuadre planilla de ruta)',
-  },
-  'dispatch_route.closed.surplus': {
-    code: '4295',
-    description: 'Otros Ingresos (sobrante de ruta)',
-  },
-  'dispatch_route.closed.shortage_receivable': {
-    code: '1365',
-    description: 'Cuentas por Cobrar a Trabajadores (faltante de ruta, conductor)',
-  },
-  // Plan Despacho Economía — FASE 5 paso 17. Costo del transportador al
-  // liquidar la ruta. DR 523550 (gross), CR 2205→banco (pago neto).
-  'dispatch_route.settlement.transport_cost': {
-    code: '523550',
-    description: 'Servicio de Transporte (costo de la ruta)',
-  },
-  'dispatch_route.settlement.accounts_payable': {
-    code: '2205',
-    description: 'Proveedores (transportador por pagar)',
-  },
-  'cash_register.movement.cash': {
-    code: '1105',
-    description: 'Caja (movimiento manual)',
-  },
-  'cash_register.movement.other': {
-    code: '2805',
-    description: 'Otros (movimiento manual caja)',
-  },
-  // SaaS Refund (RNC-MF-3) — Reversa del ingreso cuando Vendix devuelve dinero a un tenant
-  'saas_refund.revenue': {
-    code: '4175',
-    description: 'Devoluciones en Ventas (SaaS refund)',
-  },
-  'saas_refund.cash_bank': {
-    code: '1110',
-    description: 'Bancos (reembolso SaaS)',
-  },
-  // SaaS Payment Failed (RNC-MF-3) — Provisión de incobrable cuando un cobro Wompi falla
-  'saas_bad_debt.expense': {
-    code: '5295',
-    description: 'Gasto Incobrable SaaS',
-  },
-  'saas_bad_debt.receivable': {
-    code: '1305',
-    description: 'Cuentas por Cobrar SaaS (provisión incobrable)',
-  },
-  // Partner Payout Paid (RNC-MF-3) — Pago de batch de comisiones a partner
-  'saas_partner_payout.commissions_payable': {
-    code: '2335',
-    description: 'CxP Comisiones Partners',
-  },
-  'saas_partner_payout.cash_bank': {
-    code: '1110',
-    description: 'Bancos (pago comisiones partner)',
-  },
-  // SaaS Subscription (RNC-31) — Store-cliente side: gasto admin del cliente
-  'saas_subscription_expense.expense': {
-    code: '5135',
-    description: 'Gasto suscripción SaaS Vendix (cliente)',
-  },
-  'saas_subscription_expense.cash_bank': {
-    code: '1110',
-    description: 'Pago a Vendix (suscripción) — banco del cliente',
-  },
-  // SaaS Subscription (RNC-31) — Platform side: ingreso Vendix + partner payable
-  'saas_revenue.cash_bank': {
-    code: '1110',
-    description: 'Bancos (cobro suscripción SaaS — plataforma Vendix)',
-  },
-  'saas_revenue.revenue': {
-    code: '4135',
-    description: 'Ingreso suscripción SaaS (plataforma Vendix)',
-  },
-  'saas_revenue.partner_payable': {
-    code: '2335',
-    description: 'CxP Comisión partner SaaS (plataforma Vendix)',
-  },
-  // VAT settlement (liquidación de IVA al aprobar la declaración) — netea el
-  // IVA generado contra el descontable y deja el neto a pagar o a favor:
-  //   DR 240802 (generado) / CR 240804 (descontable) + neto → CR 240810 (a
-  //   pagar) o DR 135520 (a favor). Ver AutoEntryService.onVatSettlement (F5).
-  'vat.declaration.settled.iva_generated': {
-    code: '240802',
-    description: 'IVA Generado por Ventas (liquidación)',
-  },
-  'vat.declaration.settled.iva_deductible': {
-    code: '240804',
-    description: 'IVA Descontable en Compras (liquidación)',
-  },
-  'vat.declaration.settled.vat_payable': {
-    code: '240810',
-    description: 'IVA por Pagar - Liquidación',
-  },
-  'vat.declaration.settled.vat_favor': {
-    code: '135520',
-    description: 'Saldo a Favor en IVA',
-  },
-};
+export { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
+import {
+  DEFAULT_ACCOUNT_MAPPINGS,
+  MAPPING_BALANCE_GROUPS,
+  canonicalMappingKey,
+  mappingBalanceGroup,
+  mappingKeysForOrganization,
+} from '../../../../common/services/data/default-account-mappings.data';
+import {
+  decideMappingAccount,
+  equivalentPrefix,
+  mappingAllowedPrefixes,
+  mappingExpectedMeaning,
+  MappingDecision,
+  MappingOrigin,
+  MappingSource,
+  userAccountMismatch,
+} from './account-mapping-resolver';
+import {
+  matchMeaning,
+  namesMatch,
+  SUSPENSE_ACCOUNT,
+} from '../../../../common/services/data/system-account-meanings.data';
+import {
+  INDUSTRY_ACCOUNT_PRESETS,
+  PresetIndustry,
+  industryMappingProposal,
+  pickPresetIndustry,
+} from '../../../../common/services/data/industry-account-presets.data';
+import {
+  decideManyInPlan,
+  loadPlanAccounts,
+  PLAN_ACCOUNT_SELECT,
+  PlanAccount,
+  PlanClient,
+  toPlanAccountMap,
+} from './account-mapping-plan';
+
+export {
+  PLAN_ACCOUNT_SELECT,
+  toPlanAccountMap,
+} from './account-mapping-plan';
+export type { PlanAccount } from './account-mapping-plan';
 
 /**
  * Human label for the *event* half of a mapping key (everything before the
@@ -1164,13 +67,21 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
  * anything missing degrades to the raw prefix instead of breaking the catalog.
  */
 /**
- * Whether the account a mapping points to can take the automatic entry, read
- * up front so the screen flags broken rows before anyone edits them. Same
- * three failures `assertAccountsUsableForMapping` rejects on save (QUI-1112),
- * in the same order: missing from the entity's PUC, inactive, grouping.
+ * Status of a Mapeos row = the decision of the single resolver
+ * (`account-mapping-resolver.ts`), the same one the engine applies:
+ * - `ok`: the engine posts to the configured account.
+ * - `equivalent`: the configured system code means something else in this
+ *   plan; the engine posts to the single equivalent (`effective_account_*`).
+ * - `meaning_mismatch`: the system code means something else and there is
+ *   no single equivalent; the engine posts to «Partidas por Clasificar».
+ * - `missing` / `inactive` / `not_postable`: the configured account cannot
+ *   take movements (user rows or system codes); the engine also posts to
+ *   «Partidas por Clasificar» (P1 = B) until the merchant picks another.
  */
 export type MappingAccountStatus =
   | 'ok'
+  | 'equivalent'
+  | 'meaning_mismatch'
   | 'missing'
   | 'inactive'
   | 'not_postable';
@@ -1184,19 +95,104 @@ export function mappingAccountStatus(
   return 'ok';
 }
 
-const MAPPED_ACCOUNT_SELECT = {
-  id: true,
-  code: true,
-  name: true,
-  is_active: true,
-  accepts_entries: true,
-} as const;
+/** Status shown on Mapeos for a resolver decision. */
+export function decisionStatus(decision: MappingDecision): MappingAccountStatus {
+  if (decision.status === 'ok') return 'ok';
+  if (decision.status === 'equivalent') return 'equivalent';
+  if (
+    decision.reason === 'missing' ||
+    decision.reason === 'inactive' ||
+    decision.reason === 'not_postable'
+  ) {
+    return decision.reason;
+  }
+  return 'meaning_mismatch';
+}
 
-interface ResolvedMappingAccount {
+export interface ConfiguredMapping {
   account_code: string;
-  account_id: number;
-  description: string;
-  account_status: MappingAccountStatus;
+  account_id?: number;
+  source: MappingSource;
+  origin: MappingOrigin;
+}
+
+export interface ResolvedMapping extends Omit<ConfiguredMapping, 'account_code'> {
+  status: MappingDecision['status'];
+  /** Account the engine uses; null = suspense («Partidas por Clasificar»). */
+  account_code: string | null;
+  account_name: string | null;
+  configured_code: string;
+  reason?: string;
+  reason_text?: string;
+}
+
+
+/** Meaning of the suspense account «Partidas por Clasificar» (D7). */
+/**
+ * r8 H4 — parents that may hold the suspense account: 2895 «Diversos», and
+ * 2890 when the imported plan uses 2895 for something else (2890 is free in
+ * the Decreto 2650). Accepted names of an existing parent.
+ */
+const SUSPENSE_PARENT_CODES = [SUSPENSE_ACCOUNT.parent_code, '2890'] as const;
+const SUSPENSE_PARENT_NAMES = [SUSPENSE_ACCOUNT.parent_name, 'Otros'];
+/** Auxiliary codes tried under one parent: XXXX90, XXXX80, XXXX70. */
+function suspenseCodesUnder(parent_code: string): string[] {
+  return [SUSPENSE_ACCOUNT.code, ...SUSPENSE_ACCOUNT.alternative_codes].map(
+    (code) => `${parent_code}${code.slice(4)}`,
+  );
+}
+
+const SUSPENSE_MEANING = {
+  code: SUSPENSE_ACCOUNT.code,
+  names: [SUSPENSE_ACCOUNT.name],
+  account_type: SUSPENSE_ACCOUNT.account_type,
+  nature: SUSPENSE_ACCOUNT.nature,
+};
+
+
+const NATURE_LABELS: Record<string, string> = {
+  debit: 'débito',
+  credit: 'crédito',
+};
+
+const ACCOUNT_TYPE_LABELS: Record<string, string> = {
+  asset: 'activo',
+  liability: 'pasivo',
+  equity: 'patrimonio',
+  revenue: 'ingreso',
+  expense: 'gasto o costo',
+};
+
+/**
+ * D6 (r4 H3, r14 H3) — one rule for every Mapeos (store, organization,
+ * platform): the person may pick any name, but the account must be of the
+ * accounting type and nature the concept expects (CONTRATO-CONTABLE §2).
+ * Returns the reason (without the concept) or null when it fits.
+ */
+export function mappingAccountTypeProblem(
+  mapping_key: string,
+  account: {
+    code: string;
+    name: string;
+    account_type?: string | null;
+    nature?: string | null;
+  },
+): string | null {
+  const expected = mappingExpectedMeaning(mapping_key);
+  const mismatch = userAccountMismatch(mapping_key, account);
+  if (!expected || !mismatch) return null;
+  if (mismatch === 'type') {
+    return `la cuenta ${account.code} ${account.name} es de tipo ${ACCOUNT_TYPE_LABELS[account.account_type ?? ''] ?? account.account_type} y este concepto necesita una cuenta de ${ACCOUNT_TYPE_LABELS[expected.account_type]}`;
+  }
+  return `la cuenta ${account.code} ${account.name} tiene naturaleza ${NATURE_LABELS[account.nature ?? ''] ?? account.nature} y este concepto necesita una cuenta de naturaleza ${NATURE_LABELS[expected.nature]}`;
+}
+
+/** «Evento · rol» label of a mapping key, as shown on Mapeos. */
+export function mappingConceptLabel(key: string): string {
+  const def = DEFAULT_ACCOUNT_MAPPINGS[key];
+  if (!def) return key;
+  const { event } = splitMappingKey(key);
+  return `${MAPPING_EVENT_LABELS[event] ?? event} · ${def.description}`;
 }
 
 export const MAPPING_EVENT_LABELS: Record<string, string> = {
@@ -1222,7 +218,9 @@ export const MAPPING_EVENT_LABELS: Record<string, string> = {
   'expense.refunded': 'Gasto reembolsado',
   'intercompany_transfer.received': 'Transferencia intercompany recibida',
   'intercompany_transfer.shipped': 'Transferencia intercompany enviada',
+  'installment_payment.received': 'Abono a cuota de crédito',
   'inventory.adjusted': 'Ajuste de inventario',
+  'inventory.initial_load': 'Carga inicial de inventario',
   'invoice.validated': 'Factura validada',
   'kitchen.fired': 'Fired a cocina',
   'layaway.cancelled': 'Plan separe cancelado',
@@ -1234,6 +232,7 @@ export const MAPPING_EVENT_LABELS: Record<string, string> = {
   'lodging.folio_sale_settlement': 'Cruce de anticipos de venta de folio hotelero',
   'lodging.deposit': 'Depósito de reserva hotelera',
   'lodging.deposit_retained': 'Penalidad retenida del depósito',
+  service_deposit: 'Anticipo de estación',
   'service_deposit.received': 'Anticipo de estación recibido',
   'service_deposit.refunded': 'Anticipo de estación devuelto',
   'lodging.reservation_payment_retained': 'Penalidad retenida del pago en línea',
@@ -1264,6 +263,7 @@ export const MAPPING_EVENT_LABELS: Record<string, string> = {
   'withholding.applied': 'Retención aplicada',
   'withholding.late_absorbed': 'Retención tardía asumida',
   'withholding.practiced': 'Retención practicada',
+  'withholding.self': 'Autorretención',
   'withholding.suffered': 'Retención sufrida',
 };
 
@@ -1279,6 +279,10 @@ export interface MappingKeyCatalogEntry {
   default_code: string;
   /** Raw account description from `DEFAULT_ACCOUNT_MAPPINGS`. */
   description: string;
+  /** Accounting type the account of this key must have (null = unknown). */
+  account_type: string | null;
+  /** PUC classes an account picker may offer for this key (empty = any). */
+  allowed_prefixes: string[];
 }
 
 /** Splits `invoice.validated.accounts_receivable` into event + role. */
@@ -1297,8 +301,12 @@ function splitMappingKey(key: string): { event: string; role: string } {
  * partial copy of it (and drifted: 234 keys here vs 179 there), so it is now
  * exposed over HTTP instead of being duplicated.
  */
-export function buildMappingKeyCatalog(): MappingKeyCatalogEntry[] {
-  return Object.entries(DEFAULT_ACCOUNT_MAPPINGS).map(([key, def]) => {
+export function buildMappingKeyCatalog(
+  is_platform = false,
+): MappingKeyCatalogEntry[] {
+  // L11/L12: the same key set Mapeos and the fiscal coverage use.
+  return mappingKeysForOrganization(is_platform).map((key) => {
+    const def = DEFAULT_ACCOUNT_MAPPINGS[key];
     const { event, role } = splitMappingKey(key);
     const eventLabel = MAPPING_EVENT_LABELS[event] ?? event;
     return {
@@ -1308,6 +316,8 @@ export function buildMappingKeyCatalog(): MappingKeyCatalogEntry[] {
       role,
       default_code: def.code,
       description: def.description,
+      account_type: mappingExpectedMeaning(key)?.account_type ?? null,
+      allowed_prefixes: mappingAllowedPrefixes(key),
     };
   });
 }
@@ -1322,6 +332,20 @@ export class AccountMappingService {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly fiscalScopeService: FiscalScopeService,
   ) {}
+
+  /** Whether the organization is the platform's own (`organizations.is_platform`). */
+  private async isPlatformOrganization(org_id: number): Promise<boolean> {
+    const organization = await this.prisma.withoutScope().organizations.findUnique({
+      where: { id: org_id },
+      select: { is_platform: true },
+    });
+    return organization?.is_platform === true;
+  }
+
+  /** `/keys`: the catalog of the keys that apply to this organization. */
+  async getMappingKeyCatalog(org_id: number): Promise<MappingKeyCatalogEntry[]> {
+    return buildMappingKeyCatalog(await this.isPlatformOrganization(org_id));
+  }
 
   private getContext() {
     const context = RequestContextService.getContext();
@@ -1390,107 +414,661 @@ export class AccountMappingService {
   }
 
   /**
-   * Get a single mapping with cascade resolution:
-   * 1. Store override (if store_id provided)
-   * 2. Org base (store_id = null)
-   * 3. Fallback to DEFAULT_ACCOUNT_MAPPINGS
+   * C3 — accounts the setup wizard proposes for this store's type of
+   * business: the system defaults plus the operating revenue and cost of
+   * sales of its industry (restaurant 414010/614010, hotel 414005/614005…).
+   * Only accounts that exist in the store's PUC as active auxiliaries are
+   * proposed; nothing is saved here — the wizard shows the proposal and the
+   * merchant reviews it and saves through `bulkUpsertMappings`.
    */
-  async getMapping(
+  async getIndustrySuggestions(
     org_id: number,
-    mapping_key: string,
     store_id?: number,
   ): Promise<{
-    account_code: string;
-    account_id?: number;
-    source: 'store' | 'organization' | 'default';
-  } | null> {
+    industry: PresetIndustry;
+    industry_label: string;
+    /** Set when the proposal had to fall back to the general accounts. */
+    notice?: string;
+    items: Array<{
+      mapping_key: string;
+      account_code: string;
+      account_id: number;
+      account_name: string;
+      differs_from_default: boolean;
+      /** Set when the account is the plan's equivalent of this system code. */
+      equivalent_of?: string;
+    }>;
+    /** Concepts whose proposed code does not mean them in this plan. */
+    requires_choice: Array<{
+      mapping_key: string;
+      proposed_code: string;
+      reason_text: string;
+    }>;
+  }> {
+    const base_client = this.prisma.withoutScope();
     const effective_store_id = await this.resolveEffectiveMappingStoreId(
       org_id,
       store_id,
     );
-    const cacheKey = `acctmap:${org_id}:${effective_store_id || 'org'}:${mapping_key}`;
-    const cached = await this.cache.get<{
+    let industry: PresetIndustry;
+    let notice: string | undefined;
+    if (effective_store_id) {
+      // Per-store mappings: the industry of that store.
+      const store = await base_client.stores.findFirst({
+        where: { organization_id: org_id, is_active: true, id: effective_store_id },
+        select: { industries: true },
+      });
+      industry = pickPresetIndustry(store?.industries as string[] | undefined);
+    } else {
+      // H10 — organization-wide mappings apply to EVERY store: the industry
+      // is only proposed when all active stores agree; otherwise the general
+      // accounts (retail = system defaults) and a notice, never the industry
+      // of whichever store happens to be the oldest.
+      const stores = await base_client.stores.findMany({
+        where: { organization_id: org_id, is_active: true },
+        select: { industries: true },
+      });
+      const picked = new Set(
+        stores.map((s: { industries?: unknown }) =>
+          pickPresetIndustry(s.industries as string[] | undefined),
+        ),
+      );
+      if (picked.size === 1) {
+        industry = [...picked][0];
+      } else {
+        industry = 'retail';
+        if (picked.size > 1) {
+          notice =
+            'Las tiendas de la organización tienen tipos de negocio distintos y comparten los mismos mapeos: se proponen las cuentas generales de ingresos y costo de ventas.';
+        }
+      }
+    }
+    const proposal = industryMappingProposal(industry);
+
+    const entity = await this.fiscalScopeService.resolveAccountingEntityForFiscal({
+      organization_id: org_id,
+      store_id: effective_store_id ?? null,
+    });
+    // S6 / r11 H1, H8 — the proposal goes through the resolver: a proposed
+    // code that means something else in this plan is replaced by its single
+    // equivalent, or left out as «requires your choice» (never applied).
+    // L11/L12: only the keys that apply to this organization (same set as
+    // Mapeos and the coverage), never `saas_*` or hidden keys.
+    const applicable = new Set(
+      mappingKeysForOrganization(await this.isPlatformOrganization(org_id)),
+    );
+    const entries = Object.entries(proposal).filter(([key]) => applicable.has(key));
+    const { decisions } = await this.decideManyInPlan(
+      org_id,
+      entity.id,
+      entries.map(([mapping_key, code]) => ({ mapping_key, code, origin: 'system' as const })),
+    );
+
+    const items: Array<{
+      mapping_key: string;
       account_code: string;
-      account_id?: number;
-      source: 'store' | 'organization' | 'default';
-    }>(cacheKey);
+      account_id: number;
+      account_name: string;
+      differs_from_default: boolean;
+      equivalent_of?: string;
+    }> = [];
+    const requires_choice: Array<{
+      mapping_key: string;
+      proposed_code: string;
+      reason_text: string;
+    }> = [];
+    // Keys whose CURRENT configuration (stored row or system default) already
+    // resolves to an account the engine posts to are never «requires choice»:
+    // the merchant configured them right and nothing goes to the suspense.
+    const stored_rows = await base_client.accounting_account_mappings.findMany({
+      where: {
+        organization_id: org_id,
+        store_id: effective_store_id ?? null,
+        is_active: true,
+      },
+      select: { mapping_key: true, origin: true, account: { select: { code: true } } },
+    });
+    const stored_by_key = new Map<
+      string,
+      { code: string; origin: MappingOrigin }
+    >(
+      stored_rows.map(
+        (r: { mapping_key: string; origin: string; account: { code: string } }) => [
+          r.mapping_key,
+          {
+            code: r.account.code,
+            origin: (r.origin === 'system' ? 'system' : 'user') as MappingOrigin,
+          },
+        ],
+      ),
+    );
+    const current_items = entries.map(([mapping_key]) => {
+      const stored = stored_by_key.get(mapping_key);
+      return {
+        mapping_key,
+        code: stored?.code ?? DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code ?? '',
+        origin: stored?.origin ?? ('system' as MappingOrigin),
+      };
+    });
+    const { decisions: current } = await this.decideManyInPlan(
+      org_id,
+      entity.id,
+      current_items,
+    );
+    const configured_ok = new Set(
+      current_items
+        .filter((_, i) => current[i].account && current[i].status !== 'meaning_mismatch')
+        .map((c) => c.mapping_key),
+    );
+
+    entries.forEach(([mapping_key, code], i) => {
+      const decision = decisions[i];
+      // Same scope as the save path (`assertAccountsUsableForMapping`): the
+      // accounts of this accounting entity plus legacy organization-wide ones
+      // without entity (the plan already prefers the entity's own account).
+      if (
+        decision.account &&
+        decision.status !== 'meaning_mismatch' &&
+        (decision.account.accounting_entity_id === entity.id ||
+          decision.account.accounting_entity_id == null)
+      ) {
+        items.push({
+          mapping_key,
+          account_code: decision.account.code,
+          account_id: decision.account.id as number,
+          account_name: decision.account.name,
+          differs_from_default:
+            DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code !== decision.account.code,
+          ...(decision.status === 'equivalent' && { equivalent_of: code }),
+        });
+      } else if (!configured_ok.has(mapping_key)) {
+        requires_choice.push({
+          mapping_key,
+          proposed_code: code,
+          reason_text: decision.reason_text ?? `la cuenta ${code} no se puede usar`,
+        });
+      }
+    });
+
+    // The proposal only uses accounts the save path accepts (see
+    // assertAccountsUsableForMapping). When the chart has none of them, say so
+    // instead of showing nothing.
+    if (items.length === 0) {
+      notice = [
+        notice,
+        'El plan de cuentas de esta contabilidad no tiene las subcuentas auxiliares que se proponen. Créelas o importe el PUC en Contabilidad → Plan de cuentas y vuelva a este paso; mientras tanto puede elegir las cuentas a mano.',
+      ]
+        .filter(Boolean)
+        .join(' ');
+    }
+
+    return {
+      industry,
+      industry_label: INDUSTRY_ACCOUNT_PRESETS[industry].label,
+      ...(notice && { notice }),
+      items,
+      requires_choice,
+    };
+  }
+
+  /**
+   * Configured row of a mapping key with cascade resolution (store override,
+   * organization base, system default) and its origin. PRIVATE on purpose:
+   * nobody may use a code without the meaning decision (`resolve` for readers,
+   * `resolveForPosting` + `createAutoEntry` for the engine). Pinned by
+   * `account-mapping.architecture.spec.ts`.
+   */
+  private async getMappingRow(
+    org_id: number,
+    mapping_key: string,
+    store_id?: number,
+  ): Promise<ConfiguredMapping | null> {
+    // One balance, one account: a key of a balance group (receivables,
+    // payables) reads the canonical key's row in the same scope.
+    mapping_key = canonicalMappingKey(mapping_key);
+    const effective_store_id = await this.resolveEffectiveMappingStoreId(
+      org_id,
+      store_id,
+    );
+    const cacheKey = `acctmap:${org_id}:${effective_store_id || 'org'}:v2:${mapping_key}`;
+    const cached = await this.cache.get<ConfiguredMapping>(cacheKey);
     if (cached) return cached;
 
     const base_client = this.prisma.withoutScope();
+    let result: ConfiguredMapping | null = null;
 
-    let result: {
-      account_code: string;
-      account_id?: number;
-      source: 'store' | 'organization' | 'default';
-    } | null = null;
-
-    // 1. Check store override
-    if (effective_store_id) {
-      const store_mapping =
-        await base_client.accounting_account_mappings.findFirst({
-          where: {
-            organization_id: org_id,
-            store_id: effective_store_id,
-            mapping_key: mapping_key,
-            is_active: true,
-          },
-          include: { account: { select: { id: true, code: true } } },
-        });
-
-      if (store_mapping) {
-        result = {
-          account_code: store_mapping.account.code,
-          account_id: store_mapping.account.id,
-          source: 'store',
-        };
-      }
+    // Store override (fiscal STORE) or organization base (fiscal ORGANIZATION).
+    const row = await base_client.accounting_account_mappings.findFirst({
+      where: {
+        organization_id: org_id,
+        store_id: effective_store_id ?? null,
+        mapping_key,
+        is_active: true,
+      },
+      select: {
+        origin: true,
+        account: { select: { id: true, code: true } },
+      },
+    });
+    if (row) {
+      result = {
+        account_code: row.account.code,
+        account_id: row.account.id,
+        source: effective_store_id ? 'store' : 'organization',
+        origin: row.origin === 'system' ? 'system' : 'user',
+      };
     }
 
-    // 2. Check org base (store_id = null)
-    if (!result && !effective_store_id) {
-      const org_mapping =
-        await base_client.accounting_account_mappings.findFirst({
-          where: {
-            organization_id: org_id,
-            store_id: null,
-            mapping_key: mapping_key,
-            is_active: true,
-          },
-          include: { account: { select: { id: true, code: true } } },
-        });
-
-      if (org_mapping) {
-        result = {
-          account_code: org_mapping.account.code,
-          account_id: org_mapping.account.id,
-          source: 'organization',
-        };
-      }
-    }
-
-    // 3. Fallback to defaults
     if (!result) {
       const default_mapping = DEFAULT_ACCOUNT_MAPPINGS[mapping_key];
       if (!default_mapping) {
         this.logger.debug(`Mapping key '${mapping_key}' not found, skipping`);
         return null;
       }
-
       result = {
         account_code: default_mapping.code,
         source: 'default',
+        origin: 'system',
       };
     }
 
-    if (result) {
-      await this.cache.set(cacheKey, result, 300_000);
-    }
-
+    await this.cache.set(cacheKey, result, 300_000);
     return result;
   }
 
   /**
-   * List all mappings (merge store overrides + org base + defaults) with source indicator.
+   * Engine entry point: the configured code and its origin. The meaning
+   * decision runs in `AutoEntryService.createAutoEntry` (where the plan of the
+   * entry's accounting entity is already loaded) with the same
+   * `decideMappingAccount`, so every posted mapping line is validated.
+   */
+  async resolveForPosting(
+    org_id: number,
+    mapping_key: string,
+    store_id?: number,
+  ): Promise<ConfiguredMapping | null> {
+    return this.getMappingRow(org_id, mapping_key, store_id);
+  }
+
+  /**
+   * Key selection only (payroll cost-center variant vs «Gastos de Personal»):
+   * the saved row of a key in the engine's scope, or the system default, with
+   * its origin and source. No meaning decision and never used to post: the
+   * line itself is built afterwards through `resolveForPosting`.
+   */
+  async configuredMapping(
+    org_id: number,
+    mapping_key: string,
+    store_id?: number,
+  ): Promise<ConfiguredMapping | null> {
+    return this.getMappingRow(org_id, mapping_key, store_id);
+  }
+
+  /**
+   * Reader entry point (VAT settlement, provisions, AI tools, wizard,
+   * withholding concepts): the account the engine would post to for this key
+   * in the given accounting entity, after the meaning decision. `account_code`
+   * is null when the configured code does not mean the concept and the plan
+   * has no single equivalent (the engine would use the suspense account).
+   */
+  async resolve(params: {
+    organization_id: number;
+    mapping_key: string;
+    store_id?: number;
+    accounting_entity_id?: number | null;
+  }): Promise<ResolvedMapping | null> {
+    const configured = await this.getMappingRow(
+      params.organization_id,
+      params.mapping_key,
+      params.store_id,
+    );
+    if (!configured) return null;
+    let entity_id = params.accounting_entity_id ?? null;
+    if (entity_id == null) {
+      try {
+        const entity =
+          await this.fiscalScopeService.resolveAccountingEntityForFiscal({
+            organization_id: params.organization_id,
+            store_id: params.store_id ?? null,
+          });
+        entity_id = entity?.id ?? null;
+      } catch {
+        entity_id = null;
+      }
+    }
+    const decision = await this.decideInPlan(
+      params.organization_id,
+      entity_id,
+      params.mapping_key,
+      configured.account_code,
+      configured.origin,
+    );
+    return {
+      ...configured,
+      status: decision.status,
+      account_code: decision.account?.code ?? null,
+      configured_code: configured.account_code,
+      account_name: decision.account?.name ?? null,
+      ...(decision.reason && { reason: decision.reason }),
+      ...(decision.reason_text && { reason_text: decision.reason_text }),
+    };
+  }
+
+  /**
+   * Loads what `decideMappingAccount` needs from the plan of one accounting
+   * entity (legacy organization-wide accounts without entity included, the
+   * entity's own account wins) and decides.
+   */
+  async decideInPlan(
+    organization_id: number,
+    accounting_entity_id: number | null,
+    mapping_key: string,
+    code: string,
+    origin: MappingOrigin,
+  ): Promise<MappingDecision<PlanAccount>> {
+    const accounts = await this.loadPlanAccounts(
+      organization_id,
+      accounting_entity_id,
+      { codes: [code] },
+    );
+    const account = accounts.get(code) ?? null;
+    const first = decideMappingAccount({ mapping_key, code, origin, account });
+    if (first.status === 'ok' || origin === 'user') return first;
+    const prefix = equivalentPrefix(mapping_key, code);
+    if (!prefix) return first;
+    const candidates = await this.loadPlanAccounts(
+      organization_id,
+      accounting_entity_id,
+      { prefix },
+    );
+    return decideMappingAccount({
+      mapping_key,
+      code,
+      origin,
+      account,
+      candidates: [...candidates.values()],
+    });
+  }
+
+  /**
+   * Plan accounts (with parent name) by code list or 4-digit prefix. Entity
+   * accounts win over legacy organization-wide ones with the same code.
+   */
+  loadPlanAccounts(
+    organization_id: number,
+    accounting_entity_id: number | null,
+    filter: { codes?: string[]; prefix?: string },
+  ): Promise<Map<string, PlanAccount>> {
+    return loadPlanAccounts(
+      this.prisma.withoutScope(),
+      organization_id,
+      accounting_entity_id,
+      filter,
+    );
+  }
+
+  /**
+   * The resolver decision for many (key, code, origin) at once against one
+   * plan (`decideManyInPlan` of `account-mapping-plan.ts`, also used by the
+   * fiscal status). Used by the Mapeos screen and the wizard proposal.
+   */
+  decideManyInPlan(
+    organization_id: number,
+    accounting_entity_id: number | null,
+    items: ReadonlyArray<{ mapping_key: string; code: string; origin: MappingOrigin }>,
+  ): Promise<{ plan: Map<string, PlanAccount>; decisions: MappingDecision<PlanAccount>[] }> {
+    return decideManyInPlan(
+      this.prisma.withoutScope(),
+      organization_id,
+      accounting_entity_id,
+      items,
+    );
+  }
+
+  /**
+   * Read-only part of `ensureSuspenseAccount`: what the plan of one
+   * accounting entity offers for the suspense account. `existing` = an active
+   * postable liability meaning «Partidas por Clasificar» (any code of class
+   * 2); else the chain to create, each link reused when present:
+   * class 2 (liability grouping) → 28 → 2895 «Diversos» (or 2890 when 2895
+   * means something else) → first free code of that parent.
+   *
+   * r8 H4 (Rafael P9: «la transitoria existe/se crea en todos los planes,
+   * incluidos los importados»): a plan imported without 28 gets 28 «Otros
+   * Pasivos» under its class 2, and a 28 named otherwise («Pasivos diversos»)
+   * is accepted when it is a liability grouping. null only when the plan has
+   * no liability class 2, or its 28 / both parents are postable or of another
+   * type (not a PUC structure): the entry then goes to the pending tray.
+   */
+  private async suspensePlan(
+    db: PlanClient,
+    organization_id: number,
+    accounting_entity_id: number,
+  ): Promise<
+    | { kind: 'existing'; account: PlanAccount }
+    | {
+        kind: 'create';
+        /** Class 2 «Pasivo»: only read when 28 has to be created. */
+        root: PlanAccount | null;
+        /** 28, null = to create under `root`. */
+        group: PlanAccount | null;
+        /** Parent grouping, null = to create with `parent_code`. */
+        parent: PlanAccount | null;
+        parent_code: string;
+        free_codes: string[];
+      }
+    | null
+  > {
+    const scope = {
+      organization_id,
+      OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
+    };
+    const liabilities = toPlanAccountMap(
+      await db.chart_of_accounts.findMany({
+        where: { ...scope, code: { startsWith: '2' } },
+        select: PLAN_ACCOUNT_SELECT,
+        orderBy: { accounting_entity_id: 'desc' },
+      }),
+      accounting_entity_id,
+    );
+    const existing = [...liabilities.values()]
+      .filter((a) => matchMeaning(SUSPENSE_MEANING, a).ok)
+      .sort((a, b) => a.code.localeCompare(b.code))[0];
+    if (existing) return { kind: 'existing', account: existing };
+
+    const isLiabilityGrouping = (a: PlanAccount | undefined | null) =>
+      !!a && !a.accepts_entries && a.account_type === SUSPENSE_ACCOUNT.account_type;
+
+    let root: PlanAccount | null = null;
+    const group = liabilities.get(SUSPENSE_ACCOUNT.grandparent_code) ?? null;
+    if (group) {
+      // r3 H13 / r8 H4: never hang it from a postable 28 or one of another
+      // type; any liability grouping 28 is accepted, whatever its name.
+      if (!isLiabilityGrouping(group)) return null;
+    } else {
+      root = liabilities.get('2') ?? null;
+      if (!isLiabilityGrouping(root)) return null;
+    }
+
+    for (const parent_code of SUSPENSE_PARENT_CODES) {
+      const parent = liabilities.get(parent_code) ?? null;
+      if (
+        parent &&
+        (!isLiabilityGrouping(parent) ||
+          !namesMatch(SUSPENSE_PARENT_NAMES, parent.name))
+      ) {
+        continue; // Means something else: try the next parent code.
+      }
+      const free_codes = suspenseCodesUnder(parent_code).filter(
+        (code) => !liabilities.has(code), // Taken codes mean something else.
+      );
+      if (free_codes.length === 0) continue;
+      return { kind: 'create', root, group, parent, parent_code, free_codes };
+    }
+    return null;
+  }
+
+  /**
+   * r1 H5 — the suspense account the engine WOULD use for this entity, without
+   * writing anything (Mapeos and the wizard say exactly what the engine does):
+   * the existing one, or the code it would create; null = the plan has no
+   * place for it and the entry goes to the pending tray.
+   */
+  async previewSuspenseAccount(
+    organization_id: number,
+    accounting_entity_id: number | null,
+  ): Promise<{ code: string; name: string } | null> {
+    if (accounting_entity_id == null) return null;
+    const plan = await this.suspensePlan(
+      this.prisma.withoutScope(),
+      organization_id,
+      accounting_entity_id,
+    );
+    if (!plan) return null;
+    if (plan.kind === 'existing') {
+      return { code: plan.account.code, name: plan.account.name };
+    }
+    return { code: plan.free_codes[0], name: SUSPENSE_ACCOUNT.name };
+  }
+
+  /**
+   * D7 (P1 = B) — the suspense account «Partidas por Clasificar» of one
+   * accounting entity, created on demand when missing (see `suspensePlan`):
+   * 1. an active postable liability account whose name means it (any code);
+   * 2. else 289590 (then 289580, 289570) under 2895 «Diversos»; 2895 is
+   *    created under 28 when missing, and 28 «Otros Pasivos» under class 2
+   *    when the imported plan lacks it (r8 H4). When 2895 means something
+   *    else, 2890 «Diversos» takes its place. A code already used with
+   *    another meaning is never reused.
+   * Returns null only when the plan has no PUC liability structure.
+   * `db` = the caller's client (the entry transaction when there is one).
+   */
+  async ensureSuspenseAccount(
+    db: PlanClient,
+    organization_id: number,
+    accounting_entity_id: number,
+  ): Promise<PlanAccount | null> {
+    const plan = await this.suspensePlan(db, organization_id, accounting_entity_id);
+    if (!plan) return null;
+    if (plan.kind === 'existing') return plan.account;
+    const { free_codes, parent_code } = plan;
+    const levelOf = async (id: number, fallback: number) =>
+      (
+        await db.chart_of_accounts.findFirst({
+          where: { id },
+          select: { id: true, level: true },
+        })
+      )?.level ?? fallback;
+    const grouping = (code: string, name: string, parent_id: number, level: number) => ({
+      organization_id,
+      accounting_entity_id,
+      code,
+      name,
+      account_type: 'liability' as const,
+      nature: 'credit' as const,
+      parent_id,
+      level,
+      is_active: true,
+      accepts_entries: false,
+    });
+    const stillGrouping = (a: PlanAccount | null) =>
+      !!a && !a.accepts_entries && a.account_type === SUSPENSE_ACCOUNT.account_type;
+
+    let group = plan.group;
+    if (!group) {
+      const root = plan.root as PlanAccount;
+      group = await this.insertChartAccountOnce(
+        db,
+        accounting_entity_id,
+        grouping(
+          SUSPENSE_ACCOUNT.grandparent_code,
+          SUSPENSE_ACCOUNT.grandparent_name,
+          root.id,
+          (await levelOf(root.id, 1)) + 1,
+        ),
+      );
+      // A concurrent writer may have created another 28: same checks.
+      if (!stillGrouping(group)) return null;
+    }
+    let parent = plan.parent;
+    if (!parent) {
+      const g = group as PlanAccount;
+      parent = await this.insertChartAccountOnce(
+        db,
+        accounting_entity_id,
+        grouping(parent_code, SUSPENSE_ACCOUNT.parent_name, g.id, (await levelOf(g.id, 2)) + 1),
+      );
+      if (
+        !stillGrouping(parent) ||
+        !namesMatch(SUSPENSE_PARENT_NAMES, (parent as PlanAccount).name)
+      ) {
+        return null;
+      }
+    }
+    const p = parent as PlanAccount;
+    const parent_level = await levelOf(p.id, 3);
+    for (const code of free_codes) {
+      const created = await this.insertChartAccountOnce(db, accounting_entity_id, {
+        organization_id,
+        accounting_entity_id,
+        code,
+        name: SUSPENSE_ACCOUNT.name,
+        account_type: 'liability',
+        nature: 'credit',
+        parent_id: p.id,
+        level: parent_level + 1,
+        is_active: true,
+        accepts_entries: true,
+      });
+      // Ours or a concurrent one: it is used only if it is the suspense account.
+      if (!created || !matchMeaning(SUSPENSE_MEANING, created).ok) continue;
+      this.logger.warn(
+        `Suspense account ${code} «${SUSPENSE_ACCOUNT.name}» ready for org=${organization_id} entity=${accounting_entity_id}`,
+      );
+      return created;
+    }
+    return null;
+  }
+
+  /**
+   * r1 H4 — creates a chart account unless it already exists and reads it
+   * back. Two entries in flight on a plan without the suspense account both
+   * try to create it: `createMany({ skipDuplicates })` is INSERT … ON CONFLICT
+   * DO NOTHING, which (unlike catching P2002) never aborts the caller's
+   * transaction; the second writer waits for the first and then reads its row.
+   */
+  private async insertChartAccountOnce(
+    db: PlanClient,
+    accounting_entity_id: number,
+    data: {
+      organization_id: number;
+      accounting_entity_id: number;
+      code: string;
+      name: string;
+      account_type: 'liability';
+      nature: 'credit';
+      parent_id: number;
+      level: number;
+      is_active: boolean;
+      accepts_entries: boolean;
+    },
+  ): Promise<PlanAccount | null> {
+    await db.chart_of_accounts.createMany({ data: [data], skipDuplicates: true });
+    const row = await db.chart_of_accounts.findFirst({
+      where: {
+        organization_id: data.organization_id,
+        accounting_entity_id: data.accounting_entity_id,
+        code: data.code,
+      },
+      select: PLAN_ACCOUNT_SELECT,
+    });
+    return row ? (toPlanAccountMap([row], accounting_entity_id).get(row.code) ?? null) : null;
+  }
+
+  /**
+   * List all mapping keys with the configured account, its origin and the
+   * decision of the single resolver (the same one the engine applies), so a
+   * row is green only when the engine posts to that account.
    * If prefix provided, filter by mapping_key starting with prefix.
    */
   async getMappings(
@@ -1503,8 +1081,37 @@ export class AccountMappingService {
       account_code: string;
       account_id?: number;
       description: string;
-      source: 'store' | 'organization' | 'default';
+      source: MappingSource;
+      origin: MappingOrigin;
       account_status: MappingAccountStatus;
+      /** Name of the configured account in the plan (when it exists). */
+      plan_account_name?: string;
+      /** Account the engine really uses when it differs (equivalent). */
+      effective_account_code?: string;
+      effective_account_id?: number;
+      effective_account_name?: string;
+      /** Plain-language reason when the row is not `ok`. */
+      reason_text?: string;
+      /**
+       * r1 H5 — only on rows the engine cannot post to their account: the
+       * suspense account it uses instead for this entity (null = the plan has
+       * no place for it and the entry waits in the pending tray).
+       */
+      suspense_account_code?: string | null;
+      suspense_account_name?: string | null;
+      /**
+       * Balance groups (receivables, payables): the key whose account this
+       * row follows and its human label. Absent on the canonical key and on
+       * ungrouped keys.
+       */
+      follows_key?: string;
+      follows_label?: string;
+      /**
+       * The merchant had saved another account on this member key (legacy
+       * separation, ignored by the engine): the notice that says so.
+       */
+      follows_notice?: string;
+      is_system_default: boolean;
     }>
   > {
     const base_client = this.prisma.withoutScope();
@@ -1513,154 +1120,138 @@ export class AccountMappingService {
       store_id,
     );
 
-    // Fetch org-level mappings only when they are the current fiscal source of
-    // truth. In fiscal STORE mode, store mappings fall back directly to
-    // defaults instead of inheriting stale org-level mappings.
-    const org_mappings = effective_store_id
-      ? []
-      : await base_client.accounting_account_mappings.findMany({
-          where: {
-            organization_id: org_id,
-            store_id: null,
-            is_active: true,
-            ...(prefix && { mapping_key: { startsWith: prefix } }),
-          },
-          include: { account: { select: MAPPED_ACCOUNT_SELECT } },
-        });
+    // Fiscal ORGANIZATION: organization rows. Fiscal STORE: that store's rows
+    // (store mappings fall back directly to the defaults, never to stale
+    // organization rows).
+    const rows = await base_client.accounting_account_mappings.findMany({
+      where: {
+        organization_id: org_id,
+        store_id: effective_store_id ?? null,
+        is_active: true,
+        // The canonical rows of the balance groups are always read: a member
+        // key inside the prefix follows them even when they are outside it.
+        ...(prefix && {
+          OR: [
+            { mapping_key: { startsWith: prefix } },
+            {
+              mapping_key: {
+                in: MAPPING_BALANCE_GROUPS.map((g) => g.canonical_key),
+              },
+            },
+          ],
+        }),
+      },
+      select: {
+        mapping_key: true,
+        origin: true,
+        account: { select: { id: true, code: true, name: true } },
+      },
+    });
+    const row_by_key = new Map(rows.map((r) => [r.mapping_key, r]));
 
-    // Fetch store-level mappings if store_id provided
-    let store_mappings: typeof org_mappings = [];
-    if (effective_store_id) {
-      store_mappings = await base_client.accounting_account_mappings.findMany({
-        where: {
-          organization_id: org_id,
-          store_id: effective_store_id,
-          is_active: true,
-          ...(prefix && { mapping_key: { startsWith: prefix } }),
-        },
-        include: { account: { select: MAPPED_ACCOUNT_SELECT } },
-      });
-    }
-
-    // Build org map
-    const org_map = new Map<string, ResolvedMappingAccount>();
-    for (const m of org_mappings) {
-      org_map.set(m.mapping_key, {
-        account_code: m.account.code,
-        account_id: m.account.id,
-        description: m.account.name,
-        account_status: mappingAccountStatus(m.account),
-      });
-    }
-
-    // Build store map
-    const store_map = new Map<string, ResolvedMappingAccount>();
-    for (const m of store_mappings) {
-      store_map.set(m.mapping_key, {
-        account_code: m.account.code,
-        account_id: m.account.id,
-        description: m.account.name,
-        account_status: mappingAccountStatus(m.account),
-      });
-    }
-
-    // Merge: iterate all default keys and resolve with cascade
-    const all_keys = Object.keys(DEFAULT_ACCOUNT_MAPPINGS).filter(
+    // L11/L12: `saas_*` keys are listed only for the platform organization and
+    // the IVA self-withholding keys for nobody (same set as the fiscal coverage).
+    const all_keys = mappingKeysForOrganization(
+      await this.isPlatformOrganization(org_id),
+    ).filter(
       (key) => !prefix || key.startsWith(prefix),
     );
 
-    // Resolve account_id for the `default` cascade branch in a single query.
-    // Without this, `default` entries return `account_code` but no `account_id`,
-    // which breaks the frontend mapping selector (it binds by numeric id).
-    //
-    // We scope the lookup to the accounting_entity that the cascade would
-    // target if the user actually persisted a default value. This matches
-    // ORG vs STORE operating_scope behavior in `chart_of_accounts`.
-    const default_account_by_code = new Map<
-      string,
-      { id: number; is_active: boolean; accepts_entries: boolean }
-    >();
+    let entity_id: number | null = null;
     try {
       const accountingEntity =
         await this.fiscalScopeService.resolveAccountingEntityForFiscal({
           organization_id: org_id,
           store_id: effective_store_id ?? null,
         });
-
-      const default_codes = Array.from(
-        new Set(all_keys.map((key) => DEFAULT_ACCOUNT_MAPPINGS[key].code)),
-      );
-
-      if (default_codes.length > 0) {
-        const default_accounts = await base_client.chart_of_accounts.findMany({
-          where: {
-            accounting_entity_id: accountingEntity.id,
-            code: { in: default_codes },
-          },
-          select: {
-            id: true,
-            code: true,
-            is_active: true,
-            accepts_entries: true,
-          },
-        });
-
-        for (const acc of default_accounts) {
-          default_account_by_code.set(acc.code, acc);
-        }
-      }
+      entity_id = accountingEntity?.id ?? null;
     } catch (err) {
-      // If accounting entity is not yet materialised (e.g. wizard still in
-      // progress before COA seed), fall back to undefined `account_id` on
-      // default entries — the frontend tolerates that.
+      // Accounting entity not materialised yet (wizard before the PUC seed):
+      // every row resolves against an empty plan (`missing`).
       this.logger.debug(
-        `Could not prefetch default chart_of_accounts ids for org=${org_id} store=${effective_store_id ?? 'org'}: ${(err as Error).message}`,
+        `Could not resolve accounting entity for org=${org_id} store=${effective_store_id ?? 'org'}: ${(err as Error).message}`,
       );
     }
 
-    const result = all_keys.map((mapping_key) => {
-      // Store override takes priority
-      if (store_map.has(mapping_key)) {
-        const store_entry = store_map.get(mapping_key)!;
-        return {
-          mapping_key,
-          account_code: store_entry.account_code,
-          account_id: store_entry.account_id,
-          description: store_entry.description,
-          source: 'store' as const,
-          account_status: store_entry.account_status,
-        };
+    // Balance groups: a member key shows the canonical key's account (the one
+    // the engine posts to). Its own saved row, when it differs, is a legacy
+    // separation and only produces a notice.
+    const legacy_own = new Map<string, string>();
+    const configured = all_keys.map((mapping_key) => {
+      const canonical_key = canonicalMappingKey(mapping_key);
+      const own_row = row_by_key.get(mapping_key);
+      const row = row_by_key.get(canonical_key);
+      if (canonical_key !== mapping_key && own_row && own_row.account.code !== (row?.account.code ?? DEFAULT_ACCOUNT_MAPPINGS[canonical_key].code)) {
+        legacy_own.set(mapping_key, own_row.account.code);
       }
-
-      // Then org base
-      if (org_map.has(mapping_key)) {
-        const org_entry = org_map.get(mapping_key)!;
-        return {
-          mapping_key,
-          account_code: org_entry.account_code,
-          account_id: org_entry.account_id,
-          description: org_entry.description,
-          source: 'organization' as const,
-          account_status: org_entry.account_status,
-        };
-      }
-
-      // Fallback to default — resolve account_id from prefetched map when the
-      // PUC code already exists in chart_of_accounts; otherwise leave it
-      // undefined (frontend will handle missing id).
-      const default_entry = DEFAULT_ACCOUNT_MAPPINGS[mapping_key];
-      const default_account = default_account_by_code.get(default_entry.code);
-      return {
-        mapping_key,
-        account_code: default_entry.code,
-        account_id: default_account?.id,
-        description: default_entry.description,
-        source: 'default' as const,
-        account_status: mappingAccountStatus(default_account),
-      };
+      return row
+        ? {
+            mapping_key,
+            code: row.account.code,
+            origin: (row.origin === 'system' ? 'system' : 'user') as MappingOrigin,
+            source: (effective_store_id ? 'store' : 'organization') as MappingSource,
+            description: row.account.name,
+          }
+        : {
+            mapping_key,
+            code: DEFAULT_ACCOUNT_MAPPINGS[canonical_key].code,
+            origin: 'system' as MappingOrigin,
+            source: 'default' as MappingSource,
+            description: DEFAULT_ACCOUNT_MAPPINGS[mapping_key].description,
+          };
     });
 
-    return result;
+    const { plan, decisions } = await this.decideManyInPlan(
+      org_id,
+      entity_id,
+      configured.map((c) => ({ mapping_key: c.mapping_key, code: c.code, origin: c.origin })),
+    );
+
+    const suspense = decisions.some((d) => !d.account)
+      ? await this.previewSuspenseAccount(org_id, entity_id)
+      : null;
+
+    return configured.map((c, i) => {
+      const account = plan.get(c.code) ?? null;
+      const decision = decisions[i];
+      const status = decisionStatus(decision);
+      const canonical_key = canonicalMappingKey(c.mapping_key);
+      const group = mappingBalanceGroup(c.mapping_key);
+      const own_code = legacy_own.get(c.mapping_key);
+      const follows = canonical_key !== c.mapping_key;
+      const separated_text =
+        follows && own_code && group
+          ? `Tenías otra cuenta aquí (${own_code}); las ${group.noun} ${group.verbs} con la cuenta de «${mappingConceptLabel(canonical_key)}», cámbiala allí.`
+          : undefined;
+      return {
+        mapping_key: c.mapping_key,
+        account_code: c.code,
+        account_id: account?.id,
+        description: c.description,
+        source: c.source,
+        origin: c.origin,
+        account_status: status,
+        ...(account && { plan_account_name: account.name }),
+        ...(decision.status === 'equivalent' &&
+          decision.account && {
+            effective_account_code: decision.account.code,
+            effective_account_id: decision.account.id,
+            effective_account_name: decision.account.name,
+          }),
+        ...(decision.reason_text && { reason_text: decision.reason_text }),
+        ...(follows && {
+          follows_key: canonical_key,
+          follows_label: mappingConceptLabel(canonical_key),
+        }),
+        ...(separated_text && { follows_notice: separated_text }),
+        ...(!decision.account && {
+          suspense_account_code: suspense?.code ?? null,
+          suspense_account_name: suspense?.name ?? null,
+        }),
+        is_system_default:
+          DEFAULT_ACCOUNT_MAPPINGS[canonical_key]?.code === c.code,
+      };
+    });
   }
 
   /**
@@ -1673,6 +1264,8 @@ export class AccountMappingService {
     mapping_key: string,
     account_id: number,
     store_id?: number,
+    /** D4 — 'user' from the Mapeos selector; 'system' for wizard proposals. */
+    origin: MappingOrigin = 'user',
   ) {
     const effective_store_id = await this.resolveEffectiveMappingStoreId(
       org_id,
@@ -1697,6 +1290,8 @@ export class AccountMappingService {
     await this.assertAccountsUsableForMapping(accountingEntity.id, [
       { mapping_key, account_id },
     ]);
+    // Editing any key of a balance group edits the group (its canonical row).
+    mapping_key = canonicalMappingKey(mapping_key);
 
     const base_client = this.prisma.withoutScope();
 
@@ -1716,6 +1311,7 @@ export class AccountMappingService {
         where: { id: existing.id },
         data: {
           account_id: account_id,
+          origin,
           is_active: true,
           updated_at: new Date(),
         },
@@ -1727,6 +1323,7 @@ export class AccountMappingService {
           store_id: effective_store_id ?? null,
           mapping_key: mapping_key,
           account_id: account_id,
+          origin,
         },
       });
     }
@@ -1748,29 +1345,56 @@ export class AccountMappingService {
     mappings: Array<{ mapping_key: string; account_id: number }>,
   ): Promise<void> {
     const account_ids = [...new Set(mappings.map((m) => Number(m.account_id)))];
+    // r9 H5: the plan of an accounting entity is its own accounts plus the
+    // legacy organization rows without entity (the same filter as
+    // `loadPlanAccounts`, which the screen and the engine read). A legacy row
+    // only counts while the entity has no account with that code: the engine
+    // resolves the code to the entity account, so choosing the legacy one
+    // would post somewhere else.
     const accounts: Array<{
       id: number;
       code: string;
       name: string;
+      account_type?: string | null;
+      nature?: string | null;
       is_active: boolean;
       accepts_entries: boolean;
+      accounting_entity_id: number | null;
     }> = await this.prisma.chart_of_accounts.findMany({
-      where: { id: { in: account_ids }, accounting_entity_id },
+      where: {
+        id: { in: account_ids },
+        OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
+      },
       select: {
         id: true,
         code: true,
         name: true,
+        account_type: true,
+        nature: true,
         is_active: true,
         accepts_entries: true,
+        accounting_entity_id: true,
       },
     });
-    const by_id = new Map(accounts.map((a) => [a.id, a]));
-    const conceptLabel = (key: string) => {
-      const def = DEFAULT_ACCOUNT_MAPPINGS[key];
-      if (!def) return key;
-      const { event } = splitMappingKey(key);
-      return `${MAPPING_EVENT_LABELS[event] ?? event} · ${def.description}`;
-    };
+    const legacy_codes = accounts
+      .filter((a) => a.accounting_entity_id == null)
+      .map((a) => a.code);
+    const shadowed = new Set<string>(
+      legacy_codes.length
+        ? (
+            await this.prisma.chart_of_accounts.findMany({
+              where: { accounting_entity_id, code: { in: legacy_codes } },
+              select: { code: true },
+            })
+          ).map((a: { code: string }) => a.code)
+        : [],
+    );
+    const by_id = new Map(
+      accounts
+        .filter((a) => a.accounting_entity_id != null || !shadowed.has(a.code))
+        .map((a) => [a.id, a]),
+    );
+    const conceptLabel = mappingConceptLabel;
 
     const problems: string[] = [];
     for (const m of mappings) {
@@ -1788,6 +1412,11 @@ export class AccountMappingService {
         problems.push(
           `«${concept}»: la cuenta ${account.code} ${account.name} es de agrupación y no acepta movimientos`,
         );
+      } else {
+        // D6 — the merchant may pick any name, but the account must be of the
+        // accounting type the concept expects (revenue for a revenue concept…).
+        const type_problem = mappingAccountTypeProblem(m.mapping_key, account);
+        if (type_problem) problems.push(`«${concept}»: ${type_problem}`);
       }
     }
 
@@ -1804,7 +1433,12 @@ export class AccountMappingService {
    */
   async bulkUpsertMappings(
     org_id: number,
-    mappings: Array<{ mapping_key: string; account_id: number }>,
+    mappings: Array<{
+      mapping_key: string;
+      account_id: number;
+      /** D4 — default 'user' (explicit choice); 'system' = wizard proposal. */
+      origin?: MappingOrigin;
+    }>,
     store_id?: number,
   ) {
     const effective_store_id = await this.resolveEffectiveMappingStoreId(
@@ -1831,6 +1465,31 @@ export class AccountMappingService {
     // accept entries. Nothing is written when one of them fails.
     await this.assertAccountsUsableForMapping(accountingEntity.id, mappings);
 
+    // Balance groups: every key of a group writes the canonical row. Two keys
+    // of one group with different accounts cannot be both honoured.
+    const merged = new Map<
+      string,
+      { mapping_key: string; account_id: number; origin?: MappingOrigin }
+    >();
+    for (const m of mappings) {
+      const canonical_key = canonicalMappingKey(m.mapping_key);
+      const previous = merged.get(canonical_key);
+      if (previous && Number(previous.account_id) !== Number(m.account_id)) {
+        const group = mappingBalanceGroup(canonical_key);
+        throw new VendixHttpException(
+          ErrorCodes.ACC_MAPPING_001,
+          `No se guardó ningún cambio. Las ${group?.noun ?? 'cuentas'} ${group?.verbs ?? 'se crean y se cierran'} con la misma cuenta: elige una sola.`,
+        );
+      }
+      merged.set(canonical_key, {
+        mapping_key: canonical_key,
+        account_id: m.account_id,
+        origin:
+          previous?.origin === 'user' || m.origin !== 'system' ? 'user' : 'system',
+      });
+    }
+    mappings = [...merged.values()];
+
     const base_client = this.prisma.withoutScope();
 
     // Fetch existing mappings for this org/store combination
@@ -1855,6 +1514,7 @@ export class AccountMappingService {
           where: { id: existing.id },
           data: {
             account_id: m.account_id,
+            origin: m.origin === 'system' ? 'system' : 'user',
             is_active: true,
             updated_at: new Date(),
           },
@@ -1866,6 +1526,7 @@ export class AccountMappingService {
           store_id: effective_store_id ?? null,
           mapping_key: m.mapping_key,
           account_id: m.account_id,
+          origin: m.origin === 'system' ? 'system' : 'user',
         },
       });
     });
@@ -1875,6 +1536,34 @@ export class AccountMappingService {
     await this.invalidateCache(org_id, effective_store_id);
 
     return results;
+  }
+
+  /**
+   * Delete the saved row of ONE key in the effective scope, so the key goes
+   * back to the system default. A key of a balance group resets its group
+   * (the canonical row), the same row `upsertMapping` writes. Returns how many
+   * rows were removed (0 = the key had no saved row).
+   */
+  async resetMapping(
+    org_id: number,
+    mapping_key: string,
+    store_id?: number,
+  ): Promise<number> {
+    const effective_store_id = await this.resolveEffectiveMappingStoreId(
+      org_id,
+      store_id,
+    );
+    const { count } = await this.prisma
+      .withoutScope()
+      .accounting_account_mappings.deleteMany({
+        where: {
+          organization_id: org_id,
+          store_id: effective_store_id ?? null,
+          mapping_key: canonicalMappingKey(mapping_key),
+        },
+      });
+    await this.invalidateCache(org_id, effective_store_id);
+    return count;
   }
 
   /**

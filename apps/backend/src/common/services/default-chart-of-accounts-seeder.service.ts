@@ -8,6 +8,7 @@ import {
   getColombiaPucAccounts,
   type PucAccountInput,
 } from './data/colombia-puc.data';
+import { forcedSeedSkips } from './data/puc-2650-clashes.data';
 
 export interface SeedChartOfAccountsParams {
   organization_id: number;
@@ -52,8 +53,8 @@ export interface SeedChartOfAccountsResult {
  * Pre-check + 409 contract:
  *   - When `force=false` (default) and at least one chart_of_accounts row
  *     already exists for any of the org's accounting entities, the service
- *     throws CHART_ALREADY_SEEDED (HTTP 409). Callers wanting to repair
- *     drift after manual edits must pass `force=true`.
+ *     throws CHART_ALREADY_SEEDED (HTTP 409). `force=true` only creates the
+ *     missing PUC accounts; it never rewrites an existing account (S13).
  */
 @Injectable()
 export class DefaultChartOfAccountsSeederService {
@@ -85,18 +86,19 @@ export class DefaultChartOfAccountsSeederService {
       : [null];
 
     if (!force) {
-      const existingCount = await this.prisma.withoutScope().chart_of_accounts.count({
-        where: {
-          organization_id,
-          ...(accounting_entities.length
-            ? {
-                accounting_entity_id: {
-                  in: accounting_entities.map((entity) => entity.id),
-                },
-              }
-            : {}),
-        },
-      });
+      // Rows without an entity are the organization's inherited plan: they
+      // count as an existing chart for every entity of the organization.
+      const existingCount = await this.prisma
+        .withoutScope()
+        .chart_of_accounts.count({
+          where: {
+            organization_id,
+            OR: [
+              { accounting_entity_id: { in: accounting_entity_ids.filter((id): id is number => id !== null) } },
+              { accounting_entity_id: null },
+            ],
+          },
+        });
 
       if (existingCount > 0) {
         throw new VendixHttpException(ErrorCodes.CHART_ALREADY_SEEDED);
@@ -111,7 +113,40 @@ export class DefaultChartOfAccountsSeederService {
     await this.prisma.withoutScope().$transaction(
       async (tx) => {
         for (const accounting_entity_id of accounting_entity_ids) {
+          // On an existing plan (force), never create a Vendix code that
+          // means another concept in a 2650 plan, nor an account under a
+          // parent that receives movements or is of another type. The plan
+          // is what the entity sees: its own rows plus the organization's
+          // inherited rows (no entity), so an imported plan that lives as
+          // inherited rows is protected too.
+          const plan = force
+            ? await tx.chart_of_accounts.findMany({
+                where: {
+                  organization_id,
+                  OR:
+                    accounting_entity_id === null
+                      ? [{ accounting_entity_id: null }]
+                      : [{ accounting_entity_id }, { accounting_entity_id: null }],
+                },
+                select: {
+                  code: true,
+                  name: true,
+                  accepts_entries: true,
+                  account_type: true,
+                  accounting_entity_id: true,
+                },
+              })
+            : [];
+          const skips = forcedSeedSkips(accounts, plan);
+          // A code the entity already sees through an inherited row is not
+          // created again: it would shadow the imported account.
+          if (accounting_entity_id !== null) {
+            for (const row of plan) {
+              if (row.accounting_entity_id === null) skips.add(row.code);
+            }
+          }
           for (const account of accounts) {
+            if (skips.has(account.code)) continue;
             await this.upsertAccount(
               tx,
               organization_id,
@@ -151,12 +186,23 @@ export class DefaultChartOfAccountsSeederService {
   ): Promise<void> {
     let parent_id: number | null = null;
     if (account.parent_code) {
+      // The plan of an entity is its own rows plus the organization's
+      // inherited ones (no entity): an auxiliary hangs from the parent the
+      // entity sees, preferring the entity's own row (r15 H2).
       const parent = await tx.chart_of_accounts.findFirst({
-        where: this.buildAccountFilter(
-          organization_id,
-          accounting_entity_id,
-          account.parent_code,
-        ),
+        where:
+          accounting_entity_id === null
+            ? this.buildAccountFilter(
+                organization_id,
+                null,
+                account.parent_code,
+              )
+            : {
+                organization_id,
+                code: account.parent_code,
+                OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
+              },
+        orderBy: { accounting_entity_id: { sort: 'desc', nulls: 'last' } },
         select: { id: true },
       });
       parent_id = parent?.id ?? null;
@@ -181,13 +227,11 @@ export class DefaultChartOfAccountsSeederService {
       select: { id: true },
     });
 
-    if (existing) {
-      await tx.chart_of_accounts.update({
-        where: { id: existing.id },
-        data: writeData,
-      });
-      return;
-    }
+    // S13: an existing account is the store's own plan. `force` only creates
+    // what is missing; it never rewrites the name, type, nature, parent or
+    // postability of an account the store already has (a custom or imported
+    // plan may give the code another meaning, and mappings/entries use it).
+    if (existing) return;
 
     try {
       await tx.chart_of_accounts.create({
@@ -223,10 +267,7 @@ export class DefaultChartOfAccountsSeederService {
         if (!racy) {
           throw error;
         }
-        await tx.chart_of_accounts.update({
-          where: { id: racy.id },
-          data: writeData,
-        });
+        // Created concurrently: keep it as it is (S13, never rewrite).
         return;
       }
       throw error;

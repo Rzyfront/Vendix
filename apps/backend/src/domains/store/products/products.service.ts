@@ -403,28 +403,70 @@ export class ProductsService {
    * responsabilidad del guard/ALS, y fallar aquí convertiría un contexto
    * incompleto en un error de "cuenta contable" que no le dice nada al usuario.
    */
-  private async assertAccountCodesArePostable(payload: {
-    account_code?: string | null;
-    variants?: Array<{ account_code?: string | null } | undefined> | null;
-  }): Promise<void> {
+  private async assertAccountCodesArePostable(
+    payload: {
+      account_code?: string | null;
+      variants?: Array<
+        { id?: number; account_code?: string | null } | undefined
+      > | null;
+    },
+    /**
+     * r5 H2 — al editar, el producto guardado: sus códigos (y los de sus
+     * variantes) no se vuelven a juzgar. El formulario reenvía siempre
+     * `account_code`, así que la regla solo aplica a un código que cambia.
+     */
+    existing?: { id: number; account_code?: string | null },
+  ): Promise<void> {
     const organization_id = RequestContextService.getOrganizationId();
     if (!organization_id) return;
 
-    const codes: Array<string | null | undefined> = [];
+    // r11 H14 — la exención de «ya guardado» es POR POSICIÓN: el código del
+    // producto solo se exime contra el código guardado del producto, y el de
+    // una variante solo contra el guardado de ESA variante (por `id`). Un
+    // código heredado inutilizable no se puede copiar a otra variante o a una
+    // variante nueva sin que se juzgue.
+    const checks: Array<{
+      code: string | null | undefined;
+      stored: Array<string | null | undefined>;
+    }> = [];
     if ('account_code' in payload && payload.account_code !== undefined) {
-      codes.push(payload.account_code);
+      checks.push({
+        code: payload.account_code,
+        stored: existing ? [existing.account_code] : [],
+      });
     }
-    for (const variant of payload.variants ?? []) {
-      if (variant && variant.account_code !== undefined) {
-        codes.push(variant.account_code);
+
+    const variant_payloads = (payload.variants ?? []).filter(
+      (v): v is NonNullable<typeof v> =>
+        !!v && v.account_code !== undefined,
+    );
+    const stored_by_variant_id = new Map<number, string | null>();
+    if (existing && variant_payloads.some((v) => v.id != null && v.account_code)) {
+      const stored_variants = await this.prisma.product_variants.findMany({
+        where: { product_id: existing.id },
+        select: { id: true, account_code: true },
+      });
+      for (const row of stored_variants) {
+        stored_by_variant_id.set(row.id, row.account_code);
       }
     }
-    if (codes.length === 0) return;
+    for (const variant of variant_payloads) {
+      checks.push({
+        code: variant.account_code,
+        stored:
+          variant.id != null && stored_by_variant_id.has(variant.id)
+            ? [stored_by_variant_id.get(variant.id)]
+            : [],
+      });
+    }
 
-    await this.autoEntryService.validateProductAccountCodes(
-      organization_id,
-      codes,
-    );
+    for (const { code, stored } of checks) {
+      await this.autoEntryService.validateProductAccountCodes(
+        organization_id,
+        [code],
+        { already_stored: stored },
+      );
+    }
   }
 
   /**
@@ -4828,7 +4870,9 @@ export class ProductsService {
       // `account_code` histórico quedó inválido (cuenta borrada o desactivada
       // después) se sigue pudiendo editar en precio, nombre o stock; sólo se le
       // exige una cuenta contabilizable a quien la está escribiendo ahora.
-      await this.assertAccountCodesArePostable(sanitizedDto);
+      // r5 H2: el formulario reenvía siempre el código; el ya guardado no se
+      // vuelve a juzgar.
+      await this.assertAccountCodesArePostable(sanitizedDto, existingProduct);
 
       sanitizedDto = await this.applyProductionSite(
         sanitizedDto,

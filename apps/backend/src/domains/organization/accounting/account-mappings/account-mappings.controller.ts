@@ -15,7 +15,6 @@ import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '../../../../common/responses/response.service';
 
 import { OrgAccountMappingsService } from './account-mappings.service';
-import { buildMappingKeyCatalog } from '../../../store/accounting/account-mappings/account-mapping.service';
 import {
   UpsertAccountMappingDto,
   ResetAccountMappingDto,
@@ -48,8 +47,17 @@ export class OrgAccountMappingsController {
    */
   @Get('keys')
   @Permissions('organization:accounting:account_mappings:read')
-  getMappingKeys() {
-    return this.responseService.success(buildMappingKeyCatalog());
+  async getMappingKeys() {
+    return this.responseService.success(await this.mappings.getMappingKeyCatalog());
+  }
+
+  /** Org mirror of `GET /store/accounting/account-mappings/suggestions` (C3). */
+  @Get('suggestions')
+  @Permissions('organization:accounting:account_mappings:read')
+  async getSuggestions(@Query('store_id') storeIdRaw?: string) {
+    const store_id = storeIdRaw ? +storeIdRaw : undefined;
+    const result = await this.mappings.getIndustrySuggestions(store_id);
+    return this.responseService.success(result);
   }
 
   @Get()

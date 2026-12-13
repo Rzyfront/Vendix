@@ -157,7 +157,7 @@ describe('Cancelación de una venta POS con retención sufrida — cableado hast
       }),
     };
     const mapping = {
-      getMapping: jest.fn(async (_org: number, key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
         MAPPINGS[key] ? { account_code: MAPPINGS[key], source: 'default' } : null,
       ),
     };

@@ -353,54 +353,13 @@ export const stage01Foundation: Stage = {
 
     // === 10. PUC chart of accounts (reuses default-puc.seed for this org) ===
     log('  · Seeding PUC chart of accounts');
-    try {
-      const pucSeed = await import('../../../prisma/seeds/default-puc.seed');
-      const pucResult = await pucSeed.seedDefaultPuc(org.id, prisma);
-      counts.chartOfAccounts = pucResult.accounts_created;
-    } catch (e: any) {
-      log(`    ! PUC seed failed (${e?.message ?? e}); falling back to direct import`);
-      const pucDataMod = await import('../../../src/common/services/data/colombia-puc.data');
-      const accounts = pucDataMod.getColombiaPucAccounts();
-      let n = 0;
-      for (const a of accounts) {
-        const parent = a.parent_code
-          ? await prisma.chart_of_accounts.findFirst({
-              where: { organization_id: org.id, accounting_entity_id: null, code: a.parent_code },
-              select: { id: true },
-            })
-          : null;
-        await prisma.chart_of_accounts.upsert({
-          where: { id: -1 } as any,
-          update: {},
-          create: {
-            organization_id: org.id,
-            code: a.code,
-            name: a.name,
-            account_type: a.account_type as any,
-            nature: a.nature as any,
-            parent_id: parent?.id ?? null,
-            level: a.level,
-            is_active: true,
-            accepts_entries: a.accepts_entries,
-          } as any,
-        }).catch(async () => {
-          await prisma.chart_of_accounts.updateMany({
-            where: { organization_id: org.id, code: a.code, accounting_entity_id: null } as any,
-            data: {
-              name: a.name,
-              account_type: a.account_type as any,
-              nature: a.nature as any,
-              parent_id: parent?.id ?? null,
-              level: a.level,
-              is_active: true,
-              accepts_entries: a.accepts_entries,
-            },
-          });
-        });
-        n++;
-      }
-      counts.chartOfAccounts = n;
-    }
+    // Contract §4: the PUC is seeded only through
+    // DefaultChartOfAccountsSeederService (default-puc.seed delegates to it).
+    // No fallback that writes or rewrites accounts: a failure must be fixed,
+    // not hidden.
+    const pucSeed = await import('../../../prisma/seeds/default-puc.seed');
+    const pucResult = await pucSeed.seedDefaultPuc(org.id, prisma);
+    counts.chartOfAccounts = pucResult.accounts_created;
 
     // === 11. Accounting entity ===
     log('  · Creating accounting entity');
@@ -425,17 +384,12 @@ export const stage01Foundation: Stage = {
       data.accountingEntity = entity;
     }
 
-    // === 12. Account mappings (default) ===
-    log('  · Seeding account mappings');
-    try {
-      const amSeed = await import('../../../prisma/seeds/default-account-mappings.seed');
-      await amSeed.seedDefaultAccountMappings(prisma);
-      counts.accountMappings = (await prisma.accounting_account_mappings.count({
-        where: { organization_id: org.id },
-      }));
-    } catch (e: any) {
-      log(`    ! Account mappings seed failed: ${e?.message ?? e}`);
-    }
+    // === 12. Account mappings ===
+    // No rows are seeded (D4): the system defaults are resolved in code and
+    // validated by meaning; only the merchant's own choices create rows.
+    counts.accountMappings = await prisma.accounting_account_mappings.count({
+      where: { organization_id: org.id },
+    });
 
     // === 13. Fiscal periods (Dec-2025 .. Jun-2026) ===
     log('  · Creating 7 fiscal periods');

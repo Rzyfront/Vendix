@@ -45,7 +45,7 @@ import type {
 import type { SelectorOption } from '../selector/selector.component';
 import type { InheritedAccountHint } from '../../../shared/components/account-select/account-select.component';
 import type { InvoiceSectionContext } from './invoice-section-context';
-import { optionalControl, requireControl } from './invoice-section-controls';
+import { requireControl } from './invoice-section-controls';
 import {
   AiuAccountDefaultsResolver,
   EMPTY_AIU_INHERITED_DEFAULTS,
@@ -80,6 +80,7 @@ import type {
   AiuTaxRuleValue,
   AiuTaxSuggestion,
 } from './invoice-section-aiu.logic';
+import { REVENUE_ACCOUNT_PREFIXES } from '../../utils/account-prefixes';
 
 /**
  * Una sugerencia YA RESUELTA para la plantilla: el tributo, de dónde sale, qué
@@ -383,8 +384,8 @@ const SECTION = 'AIU';
         </div>
         <div class="p-3 space-y-2">
           <p class="text-xs text-text-secondary">
-            Cuenta del PUC contra la que se reconoce el ingreso de cada porción,
-            más el IVA generado. Lo marcado «heredado» es lo que aplica hoy el
+            Cuenta del PUC contra la que se reconoce el ingreso de cada porción
+            (el IVA generado va a la cuenta de su mapeo). Lo marcado «heredado» es lo que aplica hoy el
             mapeo contable de la tienda: se muestra, no se guarda — elegir otra
             cuenta lo convierte en override de este documento/perfil, y «volver
             al valor del sistema» restaura la herencia.
@@ -395,6 +396,7 @@ const SECTION = 'AIU';
                 [label]="componentLabel(component)"
                 [formControl]="revenueAccountControl(component)"
                 placeholder="Mapeo contable de la tienda"
+                [allowedPrefixes]="revenuePrefixes"
                 [inheritedAccount]="inheritedForBucket(component)"
                 [error]="
                   issueFor('accounting.revenue_account_by_bucket.' + component)
@@ -407,18 +409,10 @@ const SECTION = 'AIU';
               label="Ingreso · Costo reembolsable"
               [formControl]="revenueAccountControl('costo')"
               placeholder="Mapeo contable de la tienda"
+              [allowedPrefixes]="revenuePrefixes"
               [inheritedAccount]="inheritedForBucket('costo')"
               [error]="issueFor('accounting.revenue_account_by_bucket.costo')"
             ></app-account-code-select>
-            @if (vatPayableAccountControl(); as vatControl) {
-              <app-account-code-select
-                label="Cuenta de IVA por pagar"
-                [formControl]="vatControl"
-                placeholder="Mapeo contable de la tienda"
-                [inheritedAccount]="inheritedVat()"
-                [error]="issueFor('accounting.vat_payable_account')"
-              ></app-account-code-select>
-            }
           </div>
           @if (departed('accounts')) {
             <p class="flex items-start gap-1.5 text-[11px] text-warning">
@@ -803,6 +797,12 @@ const SECTION = 'AIU';
   `,
 })
 export class InvoiceSectionAiuComponent implements OnInit {
+  /**
+   * L51 — el ingreso AIU solo admite 41/42 sin 4175. No hay selector de IVA por
+   * pagar: el motor contabiliza el IVA por su llave de mapeo (L28).
+   */
+  protected readonly revenuePrefixes = REVENUE_ACCOUNT_PREFIXES;
+
   private readonly fb = inject(FormBuilder);
 
   /**
@@ -1031,21 +1031,6 @@ export class InvoiceSectionAiuComponent implements OnInit {
       ) as FormControl,
   );
 
-  /**
-   * La quinta cuenta es OPCIONAL en el mapa a propósito: una pantalla que no
-   * tenga dónde guardar el IVA generado no debe reventar por eso, y el campo
-   * simplemente no se pinta. Las otras cuatro sí son obligatorias — un campo
-   * fiscal que desaparece de la pantalla y viaja ausente al backend es peor que
-   * un error en desarrollo.
-   */
-  readonly vatPayableAccountControl = computed<FormControl | null>(
-    () =>
-      optionalControl(
-        this.form(),
-        this.paths().vat_payable_account,
-      ) as FormControl | null,
-  );
-
   componentControl(component: AiuComponentLiteral): FormControl {
     return requireControl(
       this.form(),
@@ -1079,11 +1064,6 @@ export class InvoiceSectionAiuComponent implements OnInit {
    */
   inheritedForBucket(bucket: AiuBucket): InheritedAccountHint | null {
     return this.inheritedDefaults().revenue[bucket];
-  }
-
-  /** Idem para la quinta cuenta, el IVA por pagar del AIU (C.8). */
-  inheritedVat(): InheritedAccountHint | null {
-    return this.inheritedDefaults().vat;
   }
 
   taxableBasis(): AiuTaxableBasis {

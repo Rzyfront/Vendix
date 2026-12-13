@@ -14,26 +14,23 @@
           >
             Mapeo de Cuentas PUC
           </h2>
-          <p class="text-xs text-text-secondary mt-0.5 md:text-sm">
-            Configure las cuentas contables para los asientos automáticos
-          </p>
         </div>
         <div class="flex items-center gap-2">
           <app-button
             variant="outline"
             size="sm"
             (clicked)="resetMappings()"
-            [disabled]="!has_custom_mappings()"
+            [disabled]="!has_custom_mappings() || readOnlyOrganization()"
           >
             <app-icon name="refresh-cw" [size]="14" slot="icon" ></app-icon>
-            <span class="hidden sm:inline">Restablecer Defaults</span>
-            <span class="sm:hidden">Reset</span>
+            <span class="hidden sm:inline">Volver a las cuentas del sistema</span>
+            <span class="sm:hidden">Del sistema</span>
           </app-button>
           <app-button
             variant="primary"
             size="sm"
             (clicked)="saveMappings()"
-            [disabled]="!has_changes()"
+            [disabled]="!has_changes() || readOnlyOrganization()"
           >
             <app-icon name="save" [size]="14" slot="icon" ></app-icon>
             <span class="hidden sm:inline">Guardar Cambios</span>
@@ -41,6 +38,40 @@
           </app-button>
         </div>
       </div>
+    </div>
+
+    <!-- Explanation: one line, details on demand (outside the sticky block) -->
+    <div class="px-2 pb-1 md:px-4 md:pt-2">
+      @if (readOnlyOrganization()) {
+        <p class="mb-1 flex items-start gap-1 text-xs font-medium text-[var(--color-info)]">
+          <app-icon name="info" [size]="12"></app-icon>
+          <span>Estos mapeos son de la organización (contabilidad consolidada). Solo se pueden consultar aquí.</span>
+        </p>
+      }
+      <details class="text-xs text-text-secondary">
+        <summary class="cursor-pointer">
+          Cada fila muestra la cuenta que usan los asientos automáticos.
+          <span class="underline">Ver más</span>
+        </summary>
+        <div class="mt-1 space-y-1">
+          <p>
+            Los asientos ya contabilizados no cambian. Si una cuenta de agrupación
+            (p. ej. 1105) tiene saldo anterior, trasládalo a su subcuenta (110505)
+            con un asiento manual de reclasificación.
+          </p>
+          <p>
+            Si la cuenta del sistema significa otra cosa en tu plan o es de
+            agrupación, usamos su equivalente cuando existe. Si no, los asientos
+            de ese concepto van a Partidas por Clasificar (o quedan pendientes si
+            tu plan no tiene dónde crearla) hasta que elijas una subcuenta
+            auxiliar que acepte movimientos.
+          </p>
+          <p>
+            Si una fila dice «Cuenta del sistema» y la elegiste a propósito,
+            elígela de nuevo en su fila y guarda: quedará como «Elegida por ti».
+          </p>
+        </div>
+      </details>
     </div>
 
     <!-- Search and filters -->
@@ -85,7 +116,7 @@
           <app-empty-state
             icon="link"
             title="No hay mapeos configurados"
-            description="Los mapeos se generan automaticamente al configurar el Plan de Cuentas."
+            description="Los mapeos se generan automáticamente al configurar el Plan de Cuentas."
             [showActionButton]="false"
             [showRefreshButton]="false"
             [showClearFilters]="false"
@@ -161,7 +192,7 @@
                   'bg-[var(--color-border)] border-border': !isFlowEnabled(group.key),
                 }"
                 (click)="toggleFlow(group.key)"
-                [attr.aria-label]="'Toggle ' + group.label"
+                [attr.aria-label]="'Activar o desactivar el flujo ' + group.label"
               >
                 <span
                   class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-[var(--color-surface)] shadow-md ring-0 transition duration-200 ease-in-out"
@@ -186,8 +217,8 @@
               <div
                 class="md:hidden p-3 mx-2 my-1 bg-[var(--color-surface)] rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.07)]"
                 [class.border-l-4]="rowState(mapping) !== 'ok'"
-                [class.border-error]="rowState(mapping) === 'invalid'"
-                [class.border-warning]="rowState(mapping) === 'unassigned'"
+                [class.border-error]="rowTone(mapping) === 'error'"
+                [class.border-warning]="rowTone(mapping) === 'warning'"
               >
                 <div class="flex flex-col gap-2">
                   <div class="flex items-center justify-between gap-2">
@@ -214,26 +245,41 @@
                     </span>
                   </div>
                   <div class="text-xs text-text-secondary font-mono">
-                    {{ mapping.account_code }} - {{ mapping.description }}
+                    {{ shownAccountCode(mapping) }} - {{ shownAccountName(mapping) }}
                   </div>
-                  @if (problemLabel(mapping); as problem) {
+                  @if (statusLine(mapping); as line) {
                     <p
-                      class="flex items-center gap-1 text-xs font-medium"
-                      [class.text-error]="rowState(mapping) === 'invalid'"
-                      [class.text-warning]="rowState(mapping) === 'unassigned'"
+                      class="flex items-start gap-1 text-xs font-medium"
+                      [class.text-success]="line.tone === 'success'"
+                      [ngClass]="{ 'text-[var(--color-info)]': line.tone === 'info' }"
+                      [class.text-error]="line.tone === 'error'"
+                      [class.text-warning]="line.tone === 'warning'"
                     >
-                      <app-icon name="alert-triangle" [size]="12"></app-icon>
-                      {{ problem }}
+                      <app-icon
+                        [name]="line === unsavedLine ? 'clock' : line.tone === 'success' || line.tone === 'info' ? 'check-circle' : 'alert-triangle'"
+                        [size]="12"
+                      ></app-icon>
+                      <span>{{ line.text }}</span>
                     </p>
                   }
-                  <app-account-select
-                    [ngModel]="getSelectedAccountId(mapping)"
-                    [ngModelOptions]="{ standalone: true }"
-                    (ngModelChange)="
-                      onAccountSelected(mapping.mapping_key, $event)
-                    "
-                    placeholder="-- Seleccionar cuenta --"
-                  ></app-account-select>
+                  @if (followsLine(mapping); as follows) {
+                    <p class="flex items-start gap-1 text-xs text-text-secondary">
+                      <app-icon name="link" [size]="12"></app-icon>
+                      <span>{{ follows }}</span>
+                    </p>
+                  } @else {
+                    <app-account-select
+                      [ngModel]="getSelectedAccountId(mapping)"
+                      [ngModelOptions]="{ standalone: true }"
+                      (ngModelChange)="
+                        onAccountSelected(mapping.mapping_key, $event)
+                      "
+                      [allowedPrefixes]="getAllowedPrefixes(mapping.mapping_key)"
+                      [clearable]="false"
+                      [disabled]="readOnlyOrganization()"
+                      placeholder="-- Seleccionar cuenta --"
+                    ></app-account-select>
+                  }
                 </div>
               </div>
 
@@ -241,8 +287,8 @@
               <div
                 class="hidden md:grid md:grid-cols-12 gap-2 px-4 py-2.5 items-center hover:bg-[var(--color-surface-secondary)] transition-colors border-b border-border/50 last:border-b-0"
                 [class.border-l-4]="rowState(mapping) !== 'ok'"
-                [class.border-l-error]="rowState(mapping) === 'invalid'"
-                [class.border-l-warning]="rowState(mapping) === 'unassigned'"
+                [class.border-l-error]="rowTone(mapping) === 'error'"
+                [class.border-l-warning]="rowTone(mapping) === 'warning'"
               >
                 <div class="col-span-3 text-sm font-medium text-text-primary">
                   {{ getLabel(mapping.mapping_key) }}
@@ -251,21 +297,10 @@
                   }
                 </div>
                 <div class="col-span-2 text-xs text-text-secondary font-mono">
-                  {{ mapping.account_code }}
-                  @if (problemLabel(mapping); as problem) {
-                    <p
-                      class="mt-0.5 flex items-center gap-1 font-sans font-medium"
-                      [class.text-error]="rowState(mapping) === 'invalid'"
-                      [class.text-warning]="rowState(mapping) === 'unassigned'"
-                      [attr.title]="problem"
-                    >
-                      <app-icon name="alert-triangle" [size]="12"></app-icon>
-                      <span class="truncate">{{ problem }}</span>
-                    </p>
-                  }
+                  {{ shownAccountCode(mapping) }}
                 </div>
                 <div class="col-span-2 text-xs text-text-secondary truncate">
-                  {{ mapping.description }}
+                  {{ shownAccountName(mapping) }}
                 </div>
                 <div class="col-span-1 text-center">
                   <span
@@ -282,14 +317,41 @@
                   </span>
                 </div>
                 <div class="col-span-4">
-                  <app-account-select
-                    [ngModel]="getSelectedAccountId(mapping)"
-                    [ngModelOptions]="{ standalone: true }"
-                    (ngModelChange)="
-                      onAccountSelected(mapping.mapping_key, $event)
-                    "
-                    placeholder="-- Seleccionar cuenta --"
-                  ></app-account-select>
+                  @if (followsLine(mapping); as follows) {
+                    <p class="flex items-start gap-1 text-xs text-text-secondary">
+                      <app-icon name="link" [size]="12"></app-icon>
+                      <span>{{ follows }}</span>
+                    </p>
+                  } @else {
+                    <app-account-select
+                      [ngModel]="getSelectedAccountId(mapping)"
+                      [ngModelOptions]="{ standalone: true }"
+                      (ngModelChange)="
+                        onAccountSelected(mapping.mapping_key, $event)
+                      "
+                      [allowedPrefixes]="getAllowedPrefixes(mapping.mapping_key)"
+                      [clearable]="false"
+                      [disabled]="readOnlyOrganization()"
+                      placeholder="-- Seleccionar cuenta --"
+                    ></app-account-select>
+                  }
+                </div>
+                <div class="col-span-12 text-xs empty:hidden">
+                  @if (statusLine(mapping); as line) {
+                    <p
+                      class="flex items-start gap-1 font-sans font-medium"
+                      [class.text-success]="line.tone === 'success'"
+                      [ngClass]="{ 'text-[var(--color-info)]': line.tone === 'info' }"
+                      [class.text-error]="line.tone === 'error'"
+                      [class.text-warning]="line.tone === 'warning'"
+                    >
+                      <app-icon
+                        [name]="line === unsavedLine ? 'clock' : line.tone === 'success' || line.tone === 'info' ? 'check-circle' : 'alert-triangle'"
+                        [size]="12"
+                      ></app-icon>
+                      <span>{{ line.text }}</span>
+                    </p>
+                  }
                 </div>
               </div>
             }

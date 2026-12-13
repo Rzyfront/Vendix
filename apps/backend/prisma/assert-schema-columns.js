@@ -39,6 +39,16 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Cuentas contables de raíz (PR #1836: 20270310090100, 20270310090200,
+  // 20270312090000, 20270312100000 y 20270312110000) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, Mapeos,
+  // categorías de productos, gastos y activos fijos y los conceptos de
+  // retención dan 500, y cada asiento automático falla al leer su mapeo.
+  'accounting_account_mappings.origin',
+  'categories.account_code',
+  'expense_categories.account_code',
+  'fixed_asset_categories.asset_account_code',
+  'withholding_concepts.account_origin',
   // --- Fuente del alta (OPS-37, 20270310090000) ---
   // Prisma nombra todas las columnas en cada SELECT de organizations: sin la
   // migración, el login, el registro y casi todo el panel dan 500.

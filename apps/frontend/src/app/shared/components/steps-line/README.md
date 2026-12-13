@@ -42,4 +42,4 @@ steps = [{ label: "Carrito" }, { label: "Pago" }, { label: "Confirmacion" }];
 - Pasos completados muestran un check SVG en lugar del numero
 - El paso actual muestra un `box-shadow` de foco (glow effect)
 - `primaryColor` se usa directamente en `background-color` — puede ser cualquier color CSS valido
-- `primaryColorAlpha` se calcula automaticamente para el glow effect del paso actual
+- `primaryColorAlpha` se calcula automáticamente para el glow effect del paso actual

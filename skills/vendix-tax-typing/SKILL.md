@@ -71,23 +71,19 @@ the failure mode.
 - `apps/backend/src/common/interfaces/tax-breakdown.interface.ts` — `TaxBreakdownItem`, `buildTaxBreakdown(rows)` (groups by type, fallback iva), `scaleBreakdownToTotal(base, total)` (proportional for partial refunds)
 - `apps/backend/src/domains/store/accounting/auto-entries/auto-entry.service.ts` — `resolveTaxLines({prefix, suffix, side, total, breakdown, legacyKey})`
 - `apps/backend/src/domains/store/accounting/account-mappings/account-mapping.service.ts` — `DEFAULT_ACCOUNT_MAPPINGS` typed keys
-- `apps/backend/prisma/seeds/default-account-mappings.seed.ts` — `MAPPING_DEFAULTS` (must mirror the const)
+- `apps/backend/src/common/services/data/system-account-meanings.data.ts` — meaning of every system code (the code must exist in the Vendix PUC)
 - `apps/backend/src/domains/fiscal-operations/services/tax-declaration-draft.service.ts` — `calculateVat`, `calculateInc`, dispatcher
 - `apps/backend/src/domains/store/invoicing/providers/dian-direct/xml/ubl-common.builder.ts` — `resolveTaxCodeFromTax`, `buildTaxTotals`
 - `apps/frontend/src/app/shared/components/forms/default-taxes-form/default-taxes-form.component.ts` — `UI_TO_FISCAL_TAX_TYPE`
 
-## Dual-Source Mapping (the non-obvious one)
+## Default Mapping (the non-obvious one)
 
-`getMapping(org_id, key, store_id)` with a `store_id` present **and no per-store
-override** does NOT fall to the org-level DB row — the org-level lookup is guarded
-by `!effective_store_id`. It falls straight to `DEFAULT_ACCOUNT_MAPPINGS` (the
-const). Therefore a typed mapping key MUST exist in **both**:
-
-1. `DEFAULT_ACCOUNT_MAPPINGS` in `account-mapping.service.ts` (the const).
-2. `MAPPING_DEFAULTS` in `default-account-mappings.seed.ts` (the seed).
-
-Mapping only the seed leaves store-scoped sales unable to separate the new tax type
-→ it silently posts to the legacy account. Always grep both files together.
+`resolveForPosting(org_id, key, store_id)` with a `store_id` present **and no
+per-store override** does NOT fall to the org-level DB row; it falls straight to
+`DEFAULT_ACCOUNT_MAPPINGS` (the const). The seed no longer creates mapping rows,
+so a typed mapping key MUST exist in `DEFAULT_ACCOUNT_MAPPINGS`, and its code must
+exist in the Vendix PUC so `SYSTEM_ACCOUNT_MEANINGS` covers it. Otherwise the line
+cannot be validated by meaning and posts to the suspense account 289590.
 
 ## Journal Line Contract
 

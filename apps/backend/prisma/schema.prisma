@@ -1696,6 +1696,8 @@ model categories {
   image_url            String?
   is_featured          Boolean                @default(false)
   state                category_state_enum    @default(active)
+  /// Cuenta de ingreso propia (auxiliar 41/42, sin 4175) para la venta de sus productos (factura, POS, crédito, separé y devolución); cascada variante > producto > categoría activa > mapeo.
+  account_code         String?                @db.VarChar(20)
   stores               stores?                @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   product_categories   product_categories[]
   promotion_categories promotion_categories[]
@@ -4754,6 +4756,8 @@ model expense_categories {
   name            String    @db.VarChar(100)
   description     String?   @db.VarChar(255)
   color           String?   @db.VarChar(7) // Hex color code
+  /// Cuenta contable propia (auxiliar clase 5/6/7) para los asientos de gastos de esta categoría; null = mapeo por defecto.
+  account_code    String?   @db.VarChar(20)
   is_active       Boolean   @default(true)
   created_at      DateTime? @default(now()) @db.Timestamp(6)
   updated_at      DateTime? @default(now()) @db.Timestamp(6)
@@ -9738,6 +9742,9 @@ model accounting_account_mappings {
   mapping_key          String    @db.VarChar(100)
   account_id           Int
   is_active            Boolean   @default(true)
+  /// 'user' = chosen by the merchant in Mapeos (respected in meaning);
+  /// 'system' = system code (seed, wizard proposal) validated by meaning.
+  origin               String    @default("user") @db.VarChar(10)
   created_at           DateTime? @default(now()) @db.Timestamp(6)
   updated_at           DateTime? @default(now()) @db.Timestamp(6)
 
@@ -11984,6 +11991,8 @@ model fixed_asset_categories {
   default_salvage_percentage  Decimal                  @default(0) @db.Decimal(5, 2)
   depreciation_account_code   String?                  @db.VarChar(20)
   expense_account_code        String?                  @db.VarChar(20)
+  /// S12: asset cost account (auxiliary 15xx, not 1592/1597) credited on disposal; null = mapping.
+  asset_account_code          String?                  @db.VarChar(20)
   is_active                   Boolean                  @default(true)
   created_at                  DateTime?                @default(now()) @db.Timestamp(6)
   updated_at                  DateTime?                @default(now()) @db.Timestamp(6)
@@ -12359,6 +12368,9 @@ model withholding_concepts {
   supplier_type_filter withholding_supplier_type_enum @default(any)
   withholding_type     withholding_type_enum          @default(retefuente)
   account_code         String?                        @db.VarChar(20)
+  /// r7 H4: 'system' when the system gave the account (validated by meaning
+  /// when posting), 'user' when the merchant chose it (respected).
+  account_origin       String                         @default("user") @db.VarChar(10)
   is_active            Boolean                        @default(true)
   created_at           DateTime?                      @default(now()) @db.Timestamp(6)
   updated_at           DateTime?                      @default(now()) @db.Timestamp(6)

@@ -1660,6 +1660,16 @@ export const ErrorCodes = {
     devMessage:
       'La cuenta contable indicada es de agrupación y no admite movimientos; se requiere una subcuenta',
   },
+  /**
+   * S9 / D6: the override must be a revenue account (41/42, without 4175
+   * Devoluciones en ventas), the same rule as the product category.
+   */
+  PROD_ACCOUNT_CODE_TYPE_001: {
+    code: 'PROD_ACCOUNT_CODE_TYPE_001',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta contable indicada no es una cuenta de ingreso (41 o 42, sin 4175 devoluciones)',
+  },
 
   // Quotations
   QUOTE_DESTINATION_001: {
@@ -5065,6 +5075,13 @@ export const ErrorCodes = {
     code: 'ACC_MAPPING_002',
     httpStatus: 400,
     devMessage: 'El concepto del mapeo no existe en el catálogo.',
+  },
+  ACC_ENTITY_ACCOUNT_001: {
+    code: 'ACC_ENTITY_ACCOUNT_001',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta contable personalizada no se puede usar: debe existir en el plan de cuentas, estar activa, ser una subcuenta auxiliar (las cuentas de agrupación no reciben asientos) y pertenecer a la clase que corresponde.',
+    field: 'account_code',
   },
   ACC_ACCOUNT_CODE_LOCKED: {
     code: 'ACC_ACCOUNT_CODE_LOCKED',
