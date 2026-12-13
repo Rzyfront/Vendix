@@ -1601,6 +1601,57 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
       });
     });
 
+    it.each(['blocked', 'failed'] as const)(
+      'cost layer consumed by an item of the same run that stays alive (%s) is not given back → cost_layer_consumed; the same consumer pending → free',
+      async (status) => {
+        await withTwoStores(async (h) => {
+          const { ctx, productId, item } = await stockFixture(h);
+          // X loaded 10 units into layer L; Y (same run) consumed 4 of them.
+          const layer = (await h.insert('inventory_cost_layers', {
+            organization_id: h.a.organization_id,
+            product_id: productId,
+            location_id: h.a.location_id,
+            quantity_remaining: 6,
+            unit_cost: 10,
+          })) as number;
+          const layerEffect = await ctx.effect(item, {
+            kind: 'cost_layer',
+            ref_table: 'inventory_cost_layers',
+            ref_id: layer,
+            qty: '10',
+          });
+          const consumer = await ctx.item({
+            entity: 'inventory_adjustments',
+            action: 'stock_set',
+            movement: 'stock_adjust',
+          });
+          await ctx.effect(consumer, {
+            kind: 'cost_layer_consumed',
+            ref_table: 'inventory_cost_layers',
+            ref_id: layer,
+            qty: '4',
+          });
+          expect(
+            await (await ctx.probe()).costLayerConsumed([item], [layerEffect]),
+          ).toEqual([]);
+
+          await h.tx.$executeRaw(
+            Prisma.sql`UPDATE import_run_items SET revert_status = ${status} WHERE id = ${consumer.id} AND store_id = ${h.a.store_id}`,
+          );
+          expect(
+            await (await ctx.probe()).costLayerConsumed([item], [layerEffect]),
+          ).toEqual([
+            {
+              item_id: item.id,
+              reason: 'cost_layer_consumed',
+              ref: { ref_table: 'inventory_cost_layers', ref_id: layer },
+              effect_kind: 'cost_layer',
+            },
+          ]);
+        });
+      },
+    );
+
     it('reservations that would leave the available stock below zero → stock_moved_after', async () => {
       await withTwoStores(async (h) => {
         const { ctx, productId, item, effects } = await stockFixture(h);
@@ -2657,6 +2708,117 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
           ref: { ref_table: 'purchase_order_items', ref_id: line },
         },
       ]);
+    });
+  });
+
+  // ─── Review fixes (u3-01 review 4) ────────────────────────────────────────
+
+  it('a variant with a line in an OWN purchase order whose undo FAILED (rolled back, still alive) → used_downstream; reverted → free', async () => {
+    await withTwoStores(async (h) => {
+      const ctx = await context(h);
+      const foreignProduct = await ctx.product({ name: 'Camiseta existente' });
+      const variant = (await h.insert('product_variants', {
+        product_id: foreignProduct,
+        sku: 'M',
+      })) as number;
+      const variantItem = await ctx.item({
+        entity: PROBE_VARIANT_ENTITY,
+        entity_id: variant,
+        group_key: 'foreign',
+      });
+      const supplier = (await h.insert('suppliers', {
+        organization_id: h.a.organization_id,
+        name: 'P',
+        code: `P-${uid()}`,
+      })) as number;
+      const order = (await h.insert('purchase_orders', {
+        organization_id: h.a.organization_id,
+        supplier_id: supplier,
+        location_id: h.a.location_id,
+        order_number: `OC-${uid()}`,
+        status: 'approved',
+      })) as number;
+      const line = (await h.insert('purchase_order_items', {
+        purchase_order_id: order,
+        product_id: foreignProduct,
+        product_variant_id: variant,
+        quantity_ordered: 1,
+      })) as number;
+      const orderItem = await ctx.item({
+        entity: 'purchase_orders',
+        entity_id: order,
+        movement: 'purchase',
+        revert_status: 'failed',
+      });
+      const target = [{ item_id: variantItem.id, variant_id: variant }];
+      expect(await (await ctx.probe()).variantReferences(target)).toEqual([
+        {
+          item_id: variantItem.id,
+          reason: 'used_downstream',
+          ref: { ref_table: 'purchase_order_items', ref_id: line },
+        },
+      ]);
+
+      await h.tx.$executeRaw(
+        Prisma.sql`UPDATE import_run_items SET revert_status = 'reverted' WHERE id = ${orderItem.id} AND store_id = ${h.a.store_id}`,
+      );
+      expect(await (await ctx.probe()).variantReferences(target)).toEqual([]);
+    });
+  });
+
+  it('«Dividir»: outside inventory_movements, a row with the load mark of a partially_reverted sibling still blocks (fails closed); with the mark of the own run it does not', async () => {
+    await withTwoStores(async (h) => {
+      const split = '7a2b3c4d-5555-4333-8444-a55566667777';
+      const part1 = await context(h, h.a, {
+        split_group_id: split,
+        split_part: 1,
+      });
+      const part2 = contextFor(
+        h,
+        await h.createRun(h.a, {
+          split_group_id: split,
+          split_part: 2,
+          status: 'partially_reverted',
+        }),
+        h.a,
+      );
+      const productId = await part1.product();
+      const item = await part1.item({
+        entity: 'products',
+        entity_id: productId,
+      });
+      // `sku` stands in for a future `source_module` column of a non-movement
+      // table (today only inventory_movements has one).
+      const marked: CreatedDependentsSpec = {
+        entity_table: PRODUCTS,
+        dependents: [
+          {
+            table: 'product_variants',
+            column: 'product_id',
+            tenant: 'none',
+            source_module_column: 'sku',
+          },
+        ],
+      };
+      const variant = (await h.insert('product_variants', {
+        product_id: productId,
+        sku: importSourceModule(part2.run.public_id),
+      })) as number;
+      let probe = await part1.probe();
+      expect(probe.run.partial_sibling_run_ids).toEqual([part2.run.id]);
+      expect(await probe.createdDependents([item], marked)).toEqual([
+        {
+          item_id: item.id,
+          reason: 'used_downstream',
+          ref: { ref_table: 'product_variants', ref_id: variant },
+        },
+      ]);
+
+      await h.tx.$executeRaw(
+        Prisma.sql`UPDATE product_variants SET sku = ${importSourceModule(part1.run.public_id)} WHERE id = ${variant} AND product_id = ${productId}`,
+      );
+      probe = await part1.probe();
+      expect(await probe.createdDependents([item], marked)).toEqual([]);
     });
   });
 

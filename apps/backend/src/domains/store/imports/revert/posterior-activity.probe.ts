@@ -91,8 +91,8 @@ export interface PosteriorProbeRun {
    * Siblings `partially_reverted`: «algo deshecho y algo vivo» (§9.5), so
    * their load mark alone proves nothing. A stock movement with that mark
    * stops counting only when the sibling has no live (not compensated) stock
-   * effect on the same product, variant and location; any other row with it
-   * still blocks.
+   * effect on the same product, variant and location (`movementMarkFilter`);
+   * a row of any other table with that mark still blocks (`markFilter`).
    */
   partial_sibling_run_ids: readonly number[];
   /** Load marks (`importSourceModule`) of the `partially_reverted` siblings. */
@@ -177,6 +177,13 @@ const PROBED_STATUSES: ReadonlySet<string> = new Set([
   'blocked',
   'failed',
 ]);
+
+/**
+ * Item states of the run that stay alive after this undo: a `blocked` item is
+ * not undone and a `failed` one rolled back (§9.5). Their rows and their cost
+ * layer consumption are not given back by the reverse-order undo.
+ */
+const ALIVE_OWN_ITEM_STATUSES = ['blocked', 'failed'];
 
 /** Accounting entry statuses of a presented declaration (`resolveVoidPlacement`). */
 const PRESENTED_DECLARATION_STATUSES = ['submitted', 'accepted', 'paid'];
@@ -713,11 +720,12 @@ export class PosteriorActivityProbe {
 
   /**
    * A row with `mark` counts as later activity: no mark, or a mark that is
-   * neither excluded nor the load of a `partially_reverted` sibling.
+   * not excluded. The load mark of a `partially_reverted` sibling still counts
+   * (fails closed): outside `inventory_movements` there is no live-effect
+   * check that could prove the row was compensated.
    */
   private markFilter(mark: Prisma.Sql): Prisma.Sql {
-    return Prisma.sql`(${mark} IS NULL OR (${mark} <> ALL(${this.excludedSourceModules}::text[])
-      AND ${mark} <> ALL(${[...this.run.partial_sibling_source_modules]}::text[])))`;
+    return Prisma.sql`(${mark} IS NULL OR ${mark} <> ALL(${this.excludedSourceModules}::text[]))`;
   }
 
   /**
@@ -955,11 +963,16 @@ export class PosteriorActivityProbe {
       );
     }
     if (dependent.own_items) {
-      // Items of this run that are not blocked are dragged by the undo or
-      // already reverted (§9.5), never blocking. A BLOCKED item of the run
-      // stays alive and is not undone, so its row is a use like any other
-      // (an approved purchase order of the run keeps the variant: deleting
-      // it would cascade over the order line). Items of a «Dividir» sibling
+      // Items of this run still `pending` are dragged by the undo, and the
+      // `reverted` (or `not_applicable`) ones left nothing alive (§9.5): never
+      // blocking. A BLOCKED or FAILED item of the run stays alive (a failed
+      // undo rolled back; §9.5 «Reintentar los fallidos»), so its row is a use
+      // like any other (an approved purchase order of the run keeps the
+      // variant: deleting it would cascade over the order line). Contract with
+      // u3-13: in the previous pass every item is still `pending`, so an own
+      // row only blocks there through the group rule (the adapter declares
+      // `references` to the variant) or when the engine persists the blocks of
+      // the previous pass before the per-item transactions re-probe. Items of a «Dividir» sibling
       // already undone stop counting when their undo reverted them, or kept
       // them only because their own stock was compensated to 0 (§5.3.1
       // «queda en 0 y bloqueada»).
@@ -968,7 +981,7 @@ export class PosteriorActivityProbe {
         WHERE i."store_id" = ${this.run.store_id}
           AND i."entity" = ${dependent.own_items.entity}
           AND i."entity_id" = ${ident(dependent.own_items.column, 'd')}
-          AND ((i."run_id" = ${this.run.run_id} AND i."revert_status" <> 'blocked')
+          AND ((i."run_id" = ${this.run.run_id} AND i."revert_status" <> ALL(${ALIVE_OWN_ITEM_STATUSES}::text[]))
             OR (i."run_id" = ANY(${[...this.run.settled_sibling_run_ids]}::int[])
               AND (i."revert_status" = 'reverted'
                 OR (i."revert_status" = 'blocked'
@@ -1354,9 +1367,12 @@ export class PosteriorActivityProbe {
   /**
    * Cost layers of the item: a `cost_layer` with `quantity_remaining < qty`
    * or gone, or a `cost_layer_consumed` whose layer no longer exists →
-   * `cost_layer_consumed`. What OTHER live items of this run consumed from
-   * the same layer is not later activity (§9.3): the reverse-order undo
-   * restores it first, so it is added back before comparing.
+   * `cost_layer_consumed`. What OTHER items of this run that the undo will
+   * still drag (`pending`) consumed from the same layer is not later activity
+   * (§9.3): the reverse-order undo restores it first, so it is added back
+   * before comparing. A `blocked` or `failed` item of the run stays alive
+   * (`ALIVE_OWN_ITEM_STATUSES`): what it consumed never comes back, so it is
+   * not added back (fails closed, like `own_items`).
    */
   async costLayerConsumed(
     items: readonly ImportRunItem[],
@@ -1393,7 +1409,7 @@ export class PosteriorActivityProbe {
         WHERE f."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'f')}
           AND f."kind" = 'cost_layer_consumed' AND f."compensated_by_ref_id" IS NULL
           AND f."ref_id" = ANY(${layered.map((e) => e.ref_id as number)}::int[])
-          AND i."revert_status" = ANY(${[...PROBED_STATUSES]}::text[])`,
+          AND i."revert_status" = 'pending'`,
     );
     const ownBackOf = (layerId: number, itemId: number): number =>
       ownConsumed
