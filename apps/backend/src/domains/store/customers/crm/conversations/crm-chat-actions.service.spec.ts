@@ -177,13 +177,50 @@ describe('CrmChatActionsService · payment link', () => {
     );
   });
 
-  it('when the chat send fails the new request is cancelled and the error reaches the caller', async () => {
-    const { service, paymentRequests, conversations } = setup();
+  it('when the chat send fails before creating the message the new request is cancelled and the error reaches the caller', async () => {
+    const { service, paymentRequests, conversations, prisma } = setup();
     conversations.send.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.CRM_INBOX_004));
+    prisma.crm_messages.findFirst.mockResolvedValueOnce(null as any);
     expect(await codeOf(service.sendPaymentLink(5, { amount: 1000, client_request_id: 'req_12345678' }))).toBe(
       'CRM_INBOX_004',
     );
+    expect(prisma.crm_messages.findFirst).toHaveBeenCalledWith({
+      where: { business_ref_type: 'payment_request', business_ref_id: 31 },
+      select: { id: true },
+    });
     expect(paymentRequests.cancel).toHaveBeenCalledWith(31);
+  });
+
+  it('when the send fails after the message with the link exists the request stays pending', async () => {
+    const { service, paymentRequests, conversations, prisma } = setup();
+    conversations.send.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.CRM_INBOX_004));
+    prisma.crm_messages.findFirst.mockResolvedValueOnce({ id: 88 } as any);
+    expect(await codeOf(service.sendPaymentLink(5, { amount: 1000, client_request_id: 'req_12345678' }))).toBe(
+      'CRM_INBOX_004',
+    );
+    expect(paymentRequests.cancel).not.toHaveBeenCalled();
+  });
+
+  it('if the lookup of the message fails the request is kept rather than cancelled', async () => {
+    const { service, paymentRequests, conversations, prisma } = setup();
+    conversations.send.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.CRM_INBOX_004));
+    prisma.crm_messages.findFirst.mockRejectedValueOnce(new Error('db down'));
+    expect(await codeOf(service.sendPaymentLink(5, { amount: 1000, client_request_id: 'req_12345678' }))).toBe(
+      'CRM_INBOX_004',
+    );
+    expect(paymentRequests.cancel).not.toHaveBeenCalled();
+  });
+
+  it('a free amount uses the store currency for the request and the message', async () => {
+    const { service, paymentRequests, conversations, prisma } = setup();
+    prisma.store_settings.findFirst.mockResolvedValueOnce({ settings: { general: { currency: 'USD' } } });
+    await service.sendPaymentLink(5, { amount: 25, description: 'Anticipo', client_request_id: 'req_12345678' });
+    expect(paymentRequests.createInTx).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ currency: 'USD' }),
+    );
+    const body = (conversations.send.mock.calls[0] as unknown as [number, { body: string }])[1].body;
+    expect(body.split('\n')[0]).toBe('Anticipo: USD 25');
   });
 
   it('a normal send cancels nothing', async () => {
@@ -265,6 +302,14 @@ describe('CrmChatActionsService · quotation', () => {
       { business_ref_type: 'quotation', business_ref_id: 9 },
     );
     expect(quotations.send).toHaveBeenCalledWith(9);
+  });
+
+  it('if marking the quotation as sent fails after the summary went out, it answers without error', async () => {
+    const { service, conversations, quotations } = setup();
+    quotations.send.mockRejectedValueOnce(new Error('transition failed'));
+    const result = await service.shareQuotation(5, { quotation_id: 9, client_request_id: 'req_12345678' });
+    expect(conversations.send).toHaveBeenCalledTimes(1);
+    expect(result).toEqual(expect.objectContaining({ quotation_id: 9, quotation_sent: false }));
   });
 
   it('rejects a quotation of another customer or one not found', async () => {

@@ -108,7 +108,7 @@ export class CrmChatActionsService {
 
     let amount: Prisma.Decimal;
     let description: string;
-    let currency = 'COP';
+    let currency: string;
     if (dto.order_id) {
       const order = conversation.customer
         ? await this.prisma.orders.findFirst({
@@ -125,7 +125,7 @@ export class CrmChatActionsService {
         throw new VendixHttpException(ErrorCodes.CRM_CHAT_PAYMENT_002);
       }
       amount = balance;
-      currency = order.currency || 'COP';
+      currency = order.currency || (await this.storeCurrency());
       description = dto.description?.trim() || `Pedido ${order.order_number}`;
     } else {
       amount = new Prisma.Decimal(dto.amount ?? 0);
@@ -133,6 +133,7 @@ export class CrmChatActionsService {
         throw new VendixHttpException(ErrorCodes.CRM_CHAT_PAYMENT_003);
       }
       description = dto.description?.trim() || 'Pago';
+      currency = await this.storeCurrency();
     }
 
     const origin = await resolveStorePublicOrigin(
@@ -159,8 +160,12 @@ export class CrmChatActionsService {
         { business_ref_type: 'payment_request', business_ref_id: request.id },
       );
     } catch (error) {
-      // The link never reached the chat: no pending request is left behind.
-      await this.cancelUnsent(request.id);
+      // Cancel only when no message carries the link: once the row exists (a
+      // later step of the send failed) the link is in the thread and must
+      // keep working.
+      if (!(await this.linkInThread(request.id))) {
+        await this.cancelUnsent(request.id);
+      }
       throw error;
     }
     if ('duplicate' in message && message.duplicate) {
@@ -178,6 +183,21 @@ export class CrmChatActionsService {
       };
     }
     return { payment_request_id: request.id, url, message };
+  }
+
+  private async linkInThread(paymentRequestId: number): Promise<boolean> {
+    const row = await this.prisma.crm_messages
+      .findFirst({
+        where: {
+          business_ref_type: 'payment_request',
+          business_ref_id: paymentRequestId,
+        },
+        select: { id: true },
+      })
+      // Unknown: keeping a pending request is safer than cancelling a link
+      // the customer may have.
+      .catch(() => ({ id: 0 }));
+    return row !== null;
   }
 
   private async cancelUnsent(paymentRequestId: number): Promise<void> {
@@ -244,10 +264,20 @@ export class CrmChatActionsService {
     );
     // Existing "send" of the quotation module: status `sent` (and its email
     // when the customer has one). A quotation already sent stays as it is.
+    // The summary already reached the customer: a failure here is logged and
+    // reported, never answered as an error.
+    let quotationSent = true;
     if (quotation.status === 'draft') {
-      await this.quotations.send(quotation.id);
+      try {
+        await this.quotations.send(quotation.id);
+      } catch (err: unknown) {
+        quotationSent = false;
+        this.logger.error(
+          `Quotation ${quotation.id} shared in conversation ${conversationId} but not marked as sent: ${err instanceof Error ? err.message : err}`,
+        );
+      }
     }
-    return { quotation_id: quotation.id, message };
+    return { quotation_id: quotation.id, quotation_sent: quotationSent, message };
   }
 
   private assertCanSendQuotation(): void {
