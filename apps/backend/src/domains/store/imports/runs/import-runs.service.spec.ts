@@ -59,6 +59,10 @@ function fakePrisma() {
         state.runs.push(row);
         return { ...row };
       }),
+      aggregate: jest.fn(async () => {
+        const numbers = scoped(state.runs).map((r) => Number(r.number ?? 0));
+        return { _max: { number: numbers.length ? Math.max(...numbers) : null } };
+      }),
       findFirst: jest.fn(async ({ where }: Row) => {
         const row = scoped(state.runs, where)[0];
         return row ? { ...row } : null;
@@ -236,6 +240,50 @@ describe('ImportRunsService', () => {
       });
       expect(state.runs[0].status).toBe('failed');
       expect(audit.log).not.toHaveBeenCalled();
+    });
+
+    it('numera los runs «#N» correlativos por tienda: 1 y 2 en una, 1 en otra', async () => {
+      await as({}, () => service.create({ origin: 'ui' }));
+      await as({}, () => service.create({ origin: 'ui' }));
+      await as({ store_id: STORE + 1 }, () => service.create({ origin: 'ui' }));
+
+      expect(state.runs.map((r) => [r.store_id, r.number])).toEqual([
+        [STORE, 1],
+        [STORE, 2],
+        [STORE + 1, 1],
+      ]);
+    });
+
+    it('si otra alta concurrente tomó el número (P2002 en number), reintenta con el siguiente', async () => {
+      seedRun({ id: 501, number: 1 });
+      prisma.import_runs.create.mockImplementationOnce(async () => {
+        // The concurrent request commits #2 between our MAX and our INSERT.
+        seedRun({ id: 502, number: 2 });
+        throw Object.assign(new Error('Unique constraint failed'), {
+          code: 'P2002',
+          meta: { target: ['store_id', 'number'] },
+        });
+      });
+
+      await as({}, () => service.create({ origin: 'ui' }));
+
+      expect(prisma.import_runs.create).toHaveBeenCalledTimes(2);
+      expect(state.runs.map((r) => r.number)).toEqual([1, 2, 3]);
+    });
+
+    it('un P2002 que no es del número no se reintenta', async () => {
+      prisma.import_runs.create.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed'), {
+          code: 'P2002',
+          meta: { target: ['public_id'] },
+        }),
+      );
+
+      await expect(as({}, () => service.create({ origin: 'ui' }))).rejects.toMatchObject({
+        code: 'P2002',
+      });
+      expect(prisma.import_runs.create).toHaveBeenCalledTimes(1);
+      expect(queue.add).not.toHaveBeenCalled();
     });
 
     it('sin tienda en el contexto responde STORE_CONTEXT_001', async () => {
